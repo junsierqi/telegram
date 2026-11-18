@@ -6518,10 +6518,45 @@ private:
         return action;
     }
 
-    void populate_header_peer_menu(QMenu* menu,const desktop_ui::DesktopConversation& peer,bool infoVisible,bool canManage=false) {
+    struct HeaderPeerMenuOptions {
+        bool info_visible=false;
+        bool can_manage=false;
+        bool premium=false;
+        bool skip_creation=false;
+    };
+
+    static QString native_peer_mute_remaining(double seconds) {
+        // ui/text/format_values.cpp FormatMuteForTiny; avoid a misleading0m
+        // below one minute and keep year/forever boundaries distinct.
+        if(seconds<=60 || seconds>366.*86400) return {};
+        const auto value=[seconds](double unit,const char* suffix) { return QString::number(qRound(seconds/unit))+QLatin1String(suffix); };
+        if(seconds<=59*60) return value(60,"m");
+        if(seconds<=23*3600) return value(3600,"h");
+        if(seconds<=6*86400) return value(86400,"d");
+        if(seconds<=21*86400) return value(7*86400,"w");
+        if(seconds<=11.*31*86400) return value(31*86400,"m");
+        return value(365.*86400,"y");
+    }
+
+    void request_header_account_features() {
+        if(!client_ || store_.current_user_id().empty()) return;
+        const auto provider=client_; const auto generation=session_generation_; const auto user=store_.current_user_id();
+        if(header_features_owner_.lock()==provider && header_features_generation_==generation && header_features_user_==user) return;
+        header_features_owner_=provider; header_features_generation_=generation; header_features_user_=user; header_premium_.reset();
+        if(desktop_ui::is_preview_backend(*provider)) { const auto result=provider->account_features_get(); if(result.ok && result.user_id==user) header_premium_=result.premium; return; }
+        std::thread([this,guard=QPointer<DesktopWindow>(this),provider,generation,user] {
+            const auto result=provider->account_features_get();
+            QMetaObject::invokeMethod(qApp,[this,guard,provider,generation,user,result] {
+                if(!guard || shutting_down_ || client_!=provider || session_generation_!=generation || store_.current_user_id()!=user || header_features_owner_.lock()!=provider || header_features_generation_!=generation || header_features_user_!=user) return;
+                if(result.ok && result.user_id==user) header_premium_=result.premium;
+            },Qt::QueuedConnection);
+        }).detach();
+    }
+
+    void populate_header_peer_menu(QMenu* menu,const desktop_ui::DesktopConversation& peer,const HeaderPeerMenuOptions& options) {
         configure_telegram_menu(menu); menu->setProperty("nativeExpandedSeparator",true);
-        const auto id=peer.conversation_id; const auto provider=client_; const auto generation=session_generation_;
-        const auto valid=[this,id,provider,generation] { return provider && client_==provider && session_generation_==generation && store_.selected_conversation_id()==id; };
+        const auto id=peer.conversation_id; const auto provider=client_; const auto generation=session_generation_; const auto user=store_.current_user_id();
+        const auto valid=[this,id,provider,generation,user] { return provider && client_==provider && session_generation_==generation && store_.selected_conversation_id()==id && store_.current_user_id()==user; };
         const bool channel=peer.peer_kind=="channel", supergroup=peer.peer_kind=="supergroup";
         const bool group=peer.peer_kind=="group" || supergroup;
         const bool self=is_saved_messages_peer(peer);
@@ -6531,7 +6566,7 @@ private:
         if(!self) {
             const bool muted=peer.muted_until_ms==-1 || peer.muted_until_ms>QDateTime::currentMSecsSinceEpoch();
             const auto apply=[this,valid,id](int seconds) { if(!valid()) return; bool pinned=false,archived=false; long long oldMute=0; conversation_flag_snapshot(id,pinned,archived,oldMute); run_conversation_flag_action(id,ConversationFlagOp::Mute,pinned,archived,seconds<0 ? -1 : seconds==0 ? 0 : QDateTime::currentMSecsSinceEpoch()+qint64(seconds)*1000); };
-            if(muted) add("Unmute","unmute",[apply] { apply(0); });
+            if(muted) { const auto remaining=peer.muted_until_ms<0 ? QString() : native_peer_mute_remaining((peer.muted_until_ms-QDateTime::currentMSecsSinceEpoch())/1000.); add(remaining.isEmpty() ? QStringLiteral("Unmute") : "Unmute\t"+remaining,"unmute",[apply] { apply(0); }); }
             else {
                 auto* action=add("Mute notifications","mute"); action->setEnabled(true); action->setToolTip({});
                 auto* submenu=new QMenu(menu); submenu->setObjectName("peerMuteSubmenu"); configure_telegram_menu(submenu); action->setMenu(submenu);
@@ -6543,11 +6578,14 @@ private:
             }
             menu->addSeparator();
         }
-        if(!self && !infoVisible) add(channel ? "View channel info" : group ? "View group info" : "View profile",group || channel ? "info" : "account",[this] { show_chat_info_dialog(); });
-        if(canManage && (group || channel)) add(channel ? "Manage Channel" : "Manage Group","header_manage");
+        if(!self && !options.info_visible) add(channel ? "View channel info" : group ? "View group info" : "View profile",group || channel ? "info" : "account",[this] { show_chat_info_dialog(); });
+        if(options.can_manage && (group || channel)) add(channel ? "Manage Channel" : "Manage Group","header_manage");
         if(channel || supergroup) add(channel ? "Boost Channel" : "Boost Group","header_boost");
         const auto details=provider && desktop_ui::is_preview_backend(*provider) ? desktop_ui::preview_peer_details(*provider,id) : desktop_ui::PreviewPeerDetails{};
-        if(group || (channel && details.can_send.value_or(false))) add("Create poll","poll");
+        const bool bot=peer.peer_kind=="bot";
+        const bool skipCreation=options.skip_creation || (bot && peer.messages.empty() && peer.last_message_id.empty());
+        if(!skipCreation && (self || bot || (group && details.can_send.value_or(true)) || (channel && details.can_send.value_or(false)))) add("Create poll","poll");
+        if(!skipCreation && options.premium && !channel && (!group || details.can_send.value_or(true))) add("Create Checklist","header_checklist");
         if(!group && !channel) {
             add("Set Wallpaper","settings_account_colors");
             if(!self && peer.peer_kind!="bot" && peer.peer_kind!="service") add("Disable Sharing","header_no_share");
@@ -6561,11 +6599,20 @@ private:
         else add("Delete chat","delete",{},true);
     }
 
+    void populate_header_peer_menu(QMenu* menu,const desktop_ui::DesktopConversation& peer,bool infoVisible,bool canManage=false) {
+        HeaderPeerMenuOptions options; options.info_visible=infoVisible; options.can_manage=canManage; populate_header_peer_menu(menu,peer,options);
+    }
+
     void show_header_peer_menu() {
         if(header_peer_menu_ && header_peer_menu_->isVisible()) { header_peer_menu_->close(); return; }
         const auto* peer=store_.selected_conversation(); if(!peer || !chat_info_btn_) return;
         auto* menu=new QMenu(this); menu->setObjectName("topOverflowMenu"); menu->setAttribute(Qt::WA_DeleteOnClose); menu->setAttribute(Qt::WA_NoMouseReplay);
-        populate_header_peer_menu(menu,*peer,details_panel_ && details_panel_->isVisible());
+        request_header_account_features(); HeaderPeerMenuOptions options; options.info_visible=details_panel_ && details_panel_->isVisible(); options.premium=header_premium_.value_or(false);
+        if(client_ && desktop_ui::is_preview_backend(*client_) && !is_group_detail_kind(detail_peer_kind_for(*peer,{})) && peer->peer_kind!="channel") {
+            const auto blocked=desktop_ui::preview_blocked_users(*client_); const auto user=peer_user_id_for(*peer);
+            options.skip_creation=std::any_of(blocked.begin(),blocked.end(),[&](const auto& entry) { return qstr(entry.user_id)==user; });
+        }
+        populate_header_peer_menu(menu,*peer,options);
         header_peer_menu_=menu;
         QObject::connect(menu,&QMenu::aboutToHide,chat_info_btn_,[button=QPointer<QToolButton>(chat_info_btn_)] { if(button) button->update(); });
         menu->ensurePolished(); menu->adjustSize();
@@ -12317,8 +12364,9 @@ protected:
         const auto capture=[this](QWidget* widget,const QString& name) { if(!args_.smoke_save_dir.empty()) widget->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(name+"-runtime.png")); };
         const auto labels=[](QMenu* menu) { QStringList list; for(auto* action:menu->actions()) list.push_back(action->isSeparator() ? "|" : action->text()); return list; };
         const auto find=[](QMenu* menu,const QString& text)->QAction* { for(auto* action:menu->actions()) if(action->text()==text) return action; return nullptr; };
-        const auto scene=[&](const desktop_ui::DesktopConversation& peer,const QString& name,const QStringList& expected) {
-            QMenu menu(this); populate_header_peer_menu(&menu,peer,false); menu.popup(mapToGlobal(QPoint(80,80))); qApp->processEvents();
+        const auto scene=[&](const desktop_ui::DesktopConversation& peer,const QString& name,const QStringList& expected,bool premium=false) {
+            HeaderPeerMenuOptions options; options.premium=premium;
+            QMenu menu(this); populate_header_peer_menu(&menu,peer,options); menu.popup(mapToGlobal(QPoint(80,80))); qApp->processEvents();
             std::cout << "[peer menu] " << name.toStdString() << ": " << labels(&menu).join(" / ").toStdString() << '\n';
             require(labels(&menu)==expected,"peer menu content/order diverged from source history branch");
             for(auto* action:menu.actions()) {
@@ -12338,7 +12386,21 @@ protected:
         scene(channel,"channel",{"Unmute","|","View channel info","Boost Channel","Export chat history","Report","Leave channel"});
         auto unmutedChannel=channel; unmutedChannel.muted_until_ms=0;
         scene(unmutedChannel,"channel-unmuted",{"Mute notifications","|","View channel info","Boost Channel","Export chat history","Report","Leave channel"});
-        scene(self,"saved",{"Set Wallpaper","Export chat history","Clear history","Delete chat"});
+        scene(self,"saved",{"Create poll","Set Wallpaper","Export chat history","Clear history","Delete chat"});
+        scene(user,"user-premium",{"Mute notifications","|","View profile","Create Checklist","Set Wallpaper","Disable Sharing","Export chat history","Clear history","Delete chat"},true);
+        scene(group,"group-premium",{"Mute notifications","|","View group info","Create poll","Create Checklist","Export chat history","Report","Clear history","Delete and leave"},true);
+        scene(self,"saved-premium",{"Create poll","Create Checklist","Set Wallpaper","Export chat history","Clear history","Delete chat"},true);
+        scene(channel,"channel-premium",{"Unmute","|","View channel info","Boost Channel","Export chat history","Report","Leave channel"},true);
+        auto bot=user; bot.peer_kind="bot";
+        scene(bot,"bot",{"Mute notifications","|","View profile","Create poll","Set Wallpaper","Export chat history","Clear history","Delete chat"});
+        bot.messages.clear(); bot.last_message_id.clear();
+        scene(bot,"bot-start",{"Mute notifications","|","View profile","Set Wallpaper","Export chat history","Clear history","Delete chat"},true);
+        auto finite=user; finite.muted_until_ms=QDateTime::currentMSecsSinceEpoch()+3600000;
+        scene(finite,"user-muted-hour",{"Unmute\t1h","|","View profile","Set Wallpaper","Disable Sharing","Export chat history","Clear history","Delete chat"});
+        require(native_peer_mute_remaining(60).isEmpty() && native_peer_mute_remaining(3540)=="59m" && native_peer_mute_remaining(3600)=="1h" && native_peer_mute_remaining(366.*86400)=="1y" && native_peer_mute_remaining(366.*86400+1).isEmpty(),"native finite-mute caption boundaries changed");
+        { QMenu restricted(this); HeaderPeerMenuOptions options; options.premium=true; options.skip_creation=true; populate_header_peer_menu(&restricted,group,options); require(!find(&restricted,"Create poll") && !find(&restricted,"Create Checklist"),"restricted creation exposed poll/Checklist actions"); }
+        request_header_account_features(); require(header_premium_.value_or(false) && header_features_owner_.lock()==client_,"preview account Premium was not cached");
+        const auto sameAccount=client_; client_=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),"bob"); request_header_account_features(); require(!header_premium_.has_value(),"mismatched account feature result exposed Premium"); client_=sameAccount; request_header_account_features(); require(header_premium_.value_or(false),"Premium cache did not recover for its owner");
         { QMenu menu(this); populate_header_peer_menu(&menu,group,true,true); require(!find(&menu,"View group info") && find(&menu,"Manage Group"),"info-visible/admin-capability variant missing"); }
         auto muted=user; muted.muted_until_ms=-1; { QMenu menu(this); populate_header_peer_menu(&menu,muted,false); require(menu.actions().front()->text()=="Unmute" && !menu.actions().front()->menu(),"muted peer did not expose direct Unmute"); }
         store_.set_selected_conversation(group.conversation_id); conversation_->setText(qstr(group.conversation_id)); render_store();
@@ -12357,6 +12419,7 @@ protected:
         const auto click=[&] { for(const auto type:{QEvent::MouseButtonPress,QEvent::MouseButtonRelease}) { QMouseEvent event(type,QPointF(chat_info_btn_->rect().center()),QPointF(chat_info_btn_->mapToGlobal(chat_info_btn_->rect().center())),Qt::LeftButton,type==QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton,Qt::NoModifier); QApplication::sendEvent(chat_info_btn_,&event); } qApp->processEvents(); };
         click(); require(header_peer_menu_ && header_peer_menu_->isVisible(),"actual header button failed to open peer popup");
         auto* actual=header_peer_menu_.data(); auto* header=findChild<QWidget*>("chatHeader"); const auto point=header->mapToGlobal(QPoint(header->width()-6-actual->width(),45));
+        require(find(actual,"Create Checklist"),"actual header popup did not consume its account Premium capability"); capture(actual,"peer-menu-actual-premium");
         if(screen()->availableGeometry().contains(QRect(point,actual->size()))) require(actual->pos()==point,"header peer popup anchor differs from source(-6,45)");
         capture(header,"peer-header-open");
         auto* mute=find(actual,"Mute notifications"); require(mute && mute->menu(),"actual header mute submenu missing");
@@ -17111,6 +17174,7 @@ protected:
                 refresh_profile();
                 refresh_devices();
                 refresh_contacts();
+                request_header_account_features();
             }, Qt::QueuedConnection);
         }).detach();
     }
@@ -18927,6 +18991,10 @@ protected:
     // store snapshot.
     QToolButton* chat_info_btn_ {nullptr};
     QPointer<QMenu> header_peer_menu_;
+    std::weak_ptr<backend::ChatBackend> header_features_owner_;
+    std::string header_features_user_;
+    std::uint64_t header_features_generation_=0;
+    std::optional<bool> header_premium_;
     NativeTopBarButton* header_call_ {nullptr};
     NativeHeaderActions* header_actions_ {nullptr};
     QToolButton* details_toggle_btn_ {nullptr};

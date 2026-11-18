@@ -3,7 +3,7 @@
   "resource_prefix": ":/native/",
   "tdesktop_commit": "690d9209eebef6b2d4efc1778b2a100b9fa6d55f",
   "lib_ui_commit": "2485c73fa0d5bd387a218461467d048ba7203f6a",
-  "asset_count": 573,
+  "asset_count": 576,
   "assets": [
     {
       "path": "fonts/OpenSans-Italic.ttf",
@@ -7578,6 +7578,72 @@
       "implementation_target": "client/src/app_desktop/assets/native/icons/menu/boosts@3x.png"
     },
     {
+      "path": "icons/menu/select.png",
+      "sha256": "9c4a9cbfd2031a45895ab2c4c5348034ae68b759804a11bbc659b9197303e84d",
+      "bytes": 562,
+      "source": "Telegram/Resources/icons/menu/select.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/menu/select.png",
+      "source_sha256": "9c4a9cbfd2031a45895ab2c4c5348034ae68b759804a11bbc659b9197303e84d",
+      "pixel_size": [
+        24,
+        24
+      ],
+      "scale": 1,
+      "rgba_sha256": "2a5cd5e5ff2ae790d28a22e9ffa9f75ea089afbe540fe3800023dc1019e691af",
+      "id": "A-native-menu-select-1x",
+      "type": "icon-mask",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp fillHistoryActions / menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
+      "status": "reused",
+      "handling_decision": "Original PNG bytes and24px canvas unchanged.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/menu/select.png"
+    },
+    {
+      "path": "icons/menu/select@2x.png",
+      "sha256": "b657187aed5416e6973775066258092e068a8db53a31403471ed387c39fa8b87",
+      "bytes": 940,
+      "source": "Telegram/Resources/icons/menu/select@2x.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/menu/select@2x.png",
+      "source_sha256": "b657187aed5416e6973775066258092e068a8db53a31403471ed387c39fa8b87",
+      "pixel_size": [
+        48,
+        48
+      ],
+      "scale": 2,
+      "rgba_sha256": "7ae62d0797697cd4711f9c2e2d57566da22097130232e5e749138da1afbf379f",
+      "id": "A-native-menu-select-2x",
+      "type": "icon-mask",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp fillHistoryActions / menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
+      "status": "reused",
+      "handling_decision": "Original PNG bytes and24px canvas unchanged.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/menu/select@2x.png"
+    },
+    {
+      "path": "icons/menu/select@3x.png",
+      "sha256": "a394b83b8de203f9ae7e6a4fed5c4fb4ab2c30c6d94d1010ae461a781813a045",
+      "bytes": 1467,
+      "source": "Telegram/Resources/icons/menu/select@3x.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/menu/select@3x.png",
+      "source_sha256": "a394b83b8de203f9ae7e6a4fed5c4fb4ab2c30c6d94d1010ae461a781813a045",
+      "pixel_size": [
+        72,
+        72
+      ],
+      "scale": 3,
+      "rgba_sha256": "73be76ea8198ce6a7e1f8312fb12ee663a4cfedcd3f2d9d03515713a963a89fb",
+      "id": "A-native-menu-select-3x",
+      "type": "icon-mask",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp fillHistoryActions / menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
+      "status": "reused",
+      "handling_decision": "Original PNG bytes and24px canvas unchanged.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/menu/select@3x.png"
+    },
+    {
       "path": "icons/menu/share_off.svg",
       "sha256": "30c500efeb311f654f4325e2bec45e2c07efc9abb28a43ecb2746178c5b00ee1",
       "bytes": 2825,
@@ -10752,11 +10818,11 @@
     },
     {
       "path": "NOTICE.md",
-      "sha256": "38e9115d893b2ab726b4302794728017c4bd5db1a536731f0aeedb24a5f42fa3"
+      "sha256": "ac66c20f81b5e58605b9b5c4c16438451b00a792ea7cfb921be26ce388928364"
     },
     {
       "path": "icon-map.json",
-      "sha256": "316f855513afc2991d3ad12f443d9cf0cf0e85fd4e22e55efbee3e84d4eac6d3"
+      "sha256": "31b81677887b7f91b65576338f17c92267986f7cabdbe0739bbab9b5432b1025"
     },
     {
       "path": "qrcodegen/LICENSE-MIT.txt",

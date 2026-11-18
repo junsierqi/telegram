@@ -365,3 +365,7 @@ Original Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f menu/submenu_
 ## Peer header menu masks
 
 Original export/clear/manage/report/boosts PNGs and original share_off.svg from Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f are preserved at1x/2x/3x; window_peer_menu.cpp fillHistoryActions and menu_icons.style.
+
+## Peer checklist mask
+
+Original Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f menu/select PNGs retain24px canvas and original bytes at1x/2x/3x; menuIconCreateTodoList and PeerData::canCreateTodoLists.

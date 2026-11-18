@@ -187,5 +187,6 @@
   "header_manage": "menu/manage",
   "header_report": "menu/report",
   "header_boost": "menu/boosts",
-  "header_no_share": "menu/share_off.svg"
+  "header_no_share": "menu/share_off.svg",
+  "header_checklist": "menu/select"
 }

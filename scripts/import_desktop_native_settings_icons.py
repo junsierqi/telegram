@@ -28,7 +28,7 @@ def main():
     for entry in manifest['assets'] + manifest['support_files']:
         assert digest((TARGET / entry['path']).read_bytes()) == entry['sha256'], entry['path']
     prepared, records = {}, []
-    for name, side in (('menu/network',24), ('menu/colors',24), ('settings/premium/features/feature_color_names',24), ('dialogs/dialogs_cancel_search',18), ('info/info_back',32), ('menu/payment_email',24), ('settings/photo',24), ('info/edit/links_link',32), ('stickers_reorder',20), ('history_file_download',32), ('menu/submenu_arrow',24), ('menu/export',24), ('menu/clear',24), ('menu/manage',24), ('menu/report',24), ('menu/boosts',24)):
+    for name, side in (('menu/network',24), ('menu/colors',24), ('settings/premium/features/feature_color_names',24), ('dialogs/dialogs_cancel_search',18), ('info/info_back',32), ('menu/payment_email',24), ('settings/photo',24), ('info/edit/links_link',32), ('stickers_reorder',20), ('history_file_download',32), ('menu/submenu_arrow',24), ('menu/export',24), ('menu/clear',24), ('menu/manage',24), ('menu/report',24), ('menu/boosts',24), ('menu/select',24)):
         for scale in (1, 2, 3):
             suffix = '' if scale == 1 else f'@{scale}x'
             source = f'Telegram/Resources/icons/{name}{suffix}.png'
@@ -58,7 +58,7 @@ def main():
     index = next(i for i, entry in enumerate(original) if entry['path'].startswith('icons/controls/'))
     manifest['assets'] = original[:index] + records + original[index:]
     manifest['asset_count'] = len(manifest['assets'])
-    assert len({entry['path'] for entry in manifest['assets']}) == manifest['asset_count'] == 573
+    assert len({entry['path'] for entry in manifest['assets']}) == manifest['asset_count'] == 576
     icons = json.loads((TARGET / 'icon-map.json').read_text(encoding='utf-8'))
     icons['settings_network'] = 'menu/network'
     icons['settings_account_colors'] = 'menu/colors'
@@ -72,7 +72,7 @@ def main():
     icons['username_reorder'] = 'stickers_reorder'
     icons['download'] = 'history_file_download'
     icons['menu_submenu_arrow'] = 'menu/submenu_arrow'
-    icons.update({'header_export':'menu/export','header_clear':'menu/clear','header_manage':'menu/manage','header_report':'menu/report','header_boost':'menu/boosts','header_no_share':'menu/share_off.svg'})
+    icons.update({'header_export':'menu/export','header_clear':'menu/clear','header_manage':'menu/manage','header_report':'menu/report','header_boost':'menu/boosts','header_no_share':'menu/share_off.svg','header_checklist':'menu/select'})
     prepared['icon-map.json'] = (json.dumps(icons, indent=2) + '\n').encode()
     notice = (TARGET / 'NOTICE.md').read_text(encoding='utf-8')
     if '## Settings connection masks' not in notice:
@@ -119,6 +119,11 @@ def main():
         prepared['NOTICE.md'] = notice.encode()
         for entry in manifest['support_files']:
             if entry['path']=='NOTICE.md': entry['sha256']=digest(prepared['NOTICE.md'])
+    if '## Peer checklist mask' not in notice:
+        notice += f'\n## Peer checklist mask\n\nOriginal Telegram Desktop {TD} menu/select PNGs retain24px canvas and original bytes at1x/2x/3x; menuIconCreateTodoList and PeerData::canCreateTodoLists.\n'
+        prepared['NOTICE.md'] = notice.encode()
+        for entry in manifest['support_files']:
+            if entry['path']=='NOTICE.md': entry['sha256']=digest(prepared['NOTICE.md'])
     prepared['manifest.json'] = (json.dumps(manifest, indent=2) + '\n').encode()
     for path, data in prepared.items():
         destination = TARGET / path
@@ -127,7 +132,7 @@ def main():
         else:
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(data)
-    print(('Verified' if args.verify_only else 'Imported') + '573assets/13support;48original settings/sidebar/account/document/menu masks and1vector')
+    print(('Verified' if args.verify_only else 'Imported') + '576assets/13support;51original settings/sidebar/account/document/menu masks and1vector')
     return 0
 
 
