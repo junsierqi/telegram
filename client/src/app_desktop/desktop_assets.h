@@ -45,6 +45,8 @@ FontRegistration register_native_fonts();
 // font ascent as their ink canvas; caller tint does not override these two keys.
 // Unknown keys return a null icon, so integration can explicitly choose a fallback.
 QIcon native_icon(const QString& key, int side = 24, const QColor& color = QColor("#707579"));
+// Original PNG coverage, tinted at its complete source canvas (also non-square).
+QImage native_mask_image(const QString& key,int scale,const QColor& color);
 QStringList native_icon_keys();
 
 // Original contact action frames0..21. Preserve the full44px canvas at each

@@ -321,3 +321,18 @@ Run scripts/import_desktop_native_call_panel.py with the pinned checkout.
 Original player_check PNG mask from Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f
 is preserved byte-for-byte at1x/2x/3x with its24px canvas. No redraw or resampling.
 Run scripts/import_desktop_native_reaction_settings.py with the pinned checkout.
+
+## Notification controls and preview artwork
+
+Original dock_bounce, calls_receive, group_reactions and monitor PNG masks from Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f
+are preserved byte-for-byte at1x/2x/3x, including the300x229 monitor canvas. The original126x126 Dino SVG
+retains all vector colors and paths and renders at source36px size. No redraw or image resampling.
+Run scripts/import_desktop_native_notifications.py with the pinned checkout.
+
+## Small close masks
+
+Original lib_ui 2485c73fa0d5bd387a218461467d048ba7203f6a simple_close PNGs at1x/2x/3x retain their10px canvas and original bytes. Used by the native notification sample close glyph.
+
+## Notification sample logo
+
+Original Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f art/logo_256_no_margin.png (256x256) is preserved byte-for-byte for the notification sample and anonymous preview avatar.

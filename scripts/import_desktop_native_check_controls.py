@@ -62,14 +62,30 @@ def main():
                             source_evidence=f'lib_ui {UI} widgets.style backButtonIcon; intro.style introBackButton56/ripple40',
                             status='reused', handling_decision='Original16px mask bytes centered in native56px intro back button; no resampling.',
                             implementation_target='client/src/app_desktop/assets/native/' + path))
+    for scale in (1, 2, 3):
+        suffix = '' if scale == 1 else f'@{scale}x'
+        source = f'icons/simple_close{suffix}.png'
+        data = subprocess.check_output(['git', '-C', str(args.lib_ui_root), 'show', UI + ':' + source])
+        image = Image.open(io.BytesIO(data))
+        assert image.size == (10 * scale, 10 * scale)
+        prepared[source] = data
+        records.append(dict(path=source, sha256=digest(data), bytes=len(data), source=source, source_commit=UI,
+                            source_url=f'https://raw.githubusercontent.com/desktop-app/lib_ui/{UI}/{source}',
+                            pixel_size=list(image.size), scale=scale, rgba_sha256=digest(image.convert('RGBA').tobytes()),
+                            id=f'A-native-simple-close-{scale}x', type='icon-mask', required=True,
+                            license='GPL-3.0-or-later; see NOTICE.md and LICENSE-GPL-3.0.txt',
+                            source_evidence=f'lib_ui {UI} basic.style smallCloseIcon; window.style notifyClose',
+                            status='reused', handling_decision='Original10px mask bytes; no resampling.',
+                            implementation_target='client/src/app_desktop/assets/native/' + source))
     original = [entry for entry in manifest['assets'] if entry['path'] not in prepared]
     index = next(i for i, entry in enumerate(original) if entry['path'].startswith('photo-editor/'))
     manifest['assets'] = original[:index] + records + original[index:]
     manifest['asset_count'] = len(manifest['assets'])
-    assert len({entry['path'] for entry in manifest['assets']}) == manifest['asset_count'] == 510
+    assert len({entry['path'] for entry in manifest['assets']}) == manifest['asset_count'] == 530
     icons = json.loads((TARGET / 'icon-map.json').read_text(encoding='utf-8'))
     icons['checkbox_check'] = 'controls/default_checkbox_check'
     icons['intro_back'] = 'box_button_back'
+    icons['notification_close'] = 'simple_close'
     prepared['icon-map.json'] = (json.dumps(icons, indent=2) + '\n').encode()
     notice = (TARGET / 'NOTICE.md').read_text(encoding='utf-8')
     if '## Checkbox control masks' not in notice:
@@ -80,6 +96,8 @@ def main():
     if '## Intro back masks' not in notice:
         notice += (f'\n## Intro back masks\n\nOriginal lib_ui {UI} box_button_back PNGs at1x/2x/3x are copied byte-for-byte.\n'
                    'introBackButton uses the16px mask centered in a56px control with a40px ripple area.\n')
+    if '## Small close masks' not in notice:
+        notice += f'\n## Small close masks\n\nOriginal lib_ui {UI} simple_close PNGs at1x/2x/3x retain their10px canvas and original bytes. Used by the native notification sample close glyph.\n'
     prepared['NOTICE.md'] = notice.encode()
     for entry in manifest['support_files']:
         if entry['path'] in prepared:
@@ -92,7 +110,7 @@ def main():
         else:
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(data)
-    print(('Verified' if args.verify_only else 'Imported') + '510assets/13support;6original lib_ui checkbox/intro masks')
+    print(('Verified' if args.verify_only else 'Imported') + '530assets/13support;9original lib_ui checkbox/intro/close masks')
     return 0
 
 

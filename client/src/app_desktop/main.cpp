@@ -209,6 +209,7 @@ struct Args {
     bool preview_proxy = false;
     bool preview_colors = false;
     bool preview_calls = false;
+    bool preview_notifications = false;
     bool ui_workflow_smoke = false;
 };
 
@@ -2294,12 +2295,13 @@ bool parse_args(int argc, char** argv, Args& out) {
             const auto* value = next("--backend");
             if (!value) return false;
             out.backend_provider = value;
-        } else if (arg == "--ui-preview" || arg == "--ui-preview-smoke" || arg == "--ui-preview-login" || arg == "--ui-preview-login-smoke" || arg == "--ui-preview-profile-smoke" || arg == "--ui-preview-contacts-smoke" || arg == "--ui-preview-power-smoke" || arg == "--ui-preview-media-smoke" || arg == "--ui-preview-birthday-smoke" || arg == "--ui-preview-group-smoke" || arg == "--ui-preview-channel-smoke" || arg == "--ui-preview-language-smoke" || arg == "--ui-preview-photo-smoke" || arg == "--ui-preview-proxy-smoke" || arg == "--ui-preview-colors-smoke" || arg == "--ui-preview-calls-smoke") {
+        } else if (arg == "--ui-preview" || arg == "--ui-preview-smoke" || arg == "--ui-preview-login" || arg == "--ui-preview-login-smoke" || arg == "--ui-preview-profile-smoke" || arg == "--ui-preview-contacts-smoke" || arg == "--ui-preview-power-smoke" || arg == "--ui-preview-media-smoke" || arg == "--ui-preview-birthday-smoke" || arg == "--ui-preview-group-smoke" || arg == "--ui-preview-channel-smoke" || arg == "--ui-preview-language-smoke" || arg == "--ui-preview-photo-smoke" || arg == "--ui-preview-proxy-smoke" || arg == "--ui-preview-colors-smoke" || arg == "--ui-preview-calls-smoke" || arg == "--ui-preview-notifications-smoke") {
             out.ui_preview = true;
-            out.preview_smoke = arg == "--ui-preview-calls-smoke" || arg == "--ui-preview-colors-smoke" || arg == "--ui-preview-proxy-smoke" || arg == "--ui-preview-photo-smoke" || arg == "--ui-preview-language-smoke" || arg == "--ui-preview-channel-smoke" || arg == "--ui-preview-group-smoke" || arg == "--ui-preview-birthday-smoke" || arg == "--ui-preview-media-smoke" || arg == "--ui-preview-power-smoke" || arg == "--ui-preview-smoke" || arg == "--ui-preview-login-smoke" || arg == "--ui-preview-profile-smoke" || arg == "--ui-preview-contacts-smoke";
+            out.preview_smoke = arg == "--ui-preview-notifications-smoke" || arg == "--ui-preview-calls-smoke" || arg == "--ui-preview-colors-smoke" || arg == "--ui-preview-proxy-smoke" || arg == "--ui-preview-photo-smoke" || arg == "--ui-preview-language-smoke" || arg == "--ui-preview-channel-smoke" || arg == "--ui-preview-group-smoke" || arg == "--ui-preview-birthday-smoke" || arg == "--ui-preview-media-smoke" || arg == "--ui-preview-power-smoke" || arg == "--ui-preview-smoke" || arg == "--ui-preview-login-smoke" || arg == "--ui-preview-profile-smoke" || arg == "--ui-preview-contacts-smoke";
             out.preview_profile = arg == "--ui-preview-profile-smoke";
             out.preview_contacts = arg == "--ui-preview-contacts-smoke";
             out.preview_calls = arg == "--ui-preview-calls-smoke";
+            out.preview_notifications = arg == "--ui-preview-notifications-smoke";
             out.preview_power = arg == "--ui-preview-power-smoke";
             out.preview_media = arg == "--ui-preview-media-smoke";
             out.preview_birthday = arg == "--ui-preview-birthday-smoke";
@@ -5414,7 +5416,7 @@ public:
         if (args_.ui_preview) {
             if(args_.preview_login) QTimer::singleShot(0,this,[this] { show_login_dialog(); });
             else QTimer::singleShot(0, this, [this] { connect_and_sync(); });
-            if(args_.preview_smoke) QTimer::singleShot(250,this,[this] { if(args_.preview_login) run_preview_login_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_calls || args_.preview_contacts || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
+            if(args_.preview_smoke) QTimer::singleShot(250,this,[this] { if(args_.preview_login) run_preview_login_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_notifications || args_.preview_calls || args_.preview_contacts || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
         } else if (args_.ui_workflow_smoke) {
             QTimer::singleShot(250, this, [this] { run_ui_workflow_smoke(); });
         } else if (has_remembered_login_ && !args_.gui_smoke && !password_->text().isEmpty()) {
@@ -5726,7 +5728,7 @@ private:
     QPushButton* make_native_message_notification(const desktop_ui::DesktopConversation& conversation,const desktop_ui::DesktopMessage& message) {
         auto* notice=new QPushButton(this); notice->setObjectName("desktopNotification"); notice->setWindowFlags(Qt::Tool|Qt::FramelessWindowHint|Qt::WindowStaysOnTopHint|Qt::WindowDoesNotAcceptFocus); notice->setAttribute(Qt::WA_ShowWithoutActivating); notice->setAttribute(Qt::WA_DeleteOnClose); notice->setAttribute(Qt::WA_QuitOnClose,false); notice->setFocusPolicy(Qt::NoFocus); notice->setFixedSize(320,80); notice->setCursor(Qt::PointingHandCursor);
         const auto& theme=desktop_ui::design::active_theme(); notice->setStyleSheet(QString("QPushButton#desktopNotification {background:%1;border:1px solid %2;border-radius:0;padding:0;min-width:318px;max-width:318px;min-height:78px;max-height:78px;}").arg(QString::fromUtf8(theme.surface),QString::fromUtf8(theme.border_subtle)));
-        const bool names=QSettings().value("notifications/Show sender names",true).toBool(); const bool previews=QSettings().value("notifications/Show message previews",true).toBool();
+        const bool names=QSettings().value("notifications/Show sender names",true).toBool(); const bool previews=names && QSettings().value("notifications/Show message previews",true).toBool();
         auto* photo=new QLabel(notice); photo->setGeometry(9,9,62,62); photo->setAttribute(Qt::WA_TransparentForMouseEvents); photo->setPixmap(names ? avatar_pixmap_for(peer_avatar_seed(conversation),peer_display_title(conversation),62) : native_application_icon().pixmap(62,62));
         auto* title=new QLabel(notice); title->setObjectName("notificationTitle"); title->setTextFormat(Qt::PlainText); title->setGeometry(83,7,206,20); title->setAttribute(Qt::WA_TransparentForMouseEvents); QFont title_font("Open Sans"); title_font.setPixelSize(13); title_font.setWeight(QFont::DemiBold); title->setFont(title_font); title->setText(title->fontMetrics().elidedText(names ? peer_display_title(conversation) : QStringLiteral("Telegram-like"),Qt::ElideRight,206)); title->setStyleSheet("background:transparent;");
         QString text=previews ? qstr(message.text) : QStringLiteral("New message"); if(text.startsWith("[system]")) text=text.mid(8).trimmed(); if(text.isEmpty()) text=message.mime_type.rfind("image/",0)==0 ? "Photo" : message.mime_type.rfind("video/",0)==0 ? "Video" : message.mime_type.rfind("audio/",0)==0 ? "Voice message" : "New message";
@@ -5738,9 +5740,16 @@ private:
         QObject::connect(notice,&QPushButton::clicked,this,[open] { open(false); }); QObject::connect(reply,&QPushButton::clicked,this,[open] { open(true); }); QObject::connect(read,&QPushButton::clicked,this,[this,client,id,mid,notice=QPointer<QPushButton>(notice)] { if(client_==client) run_mark_conversation_read(id,mid); if(notice) notice->close(); }); return notice;
     }
 
+    static QString notification_screen_key(QScreen* display) {
+        if(!display) return {}; return QString::fromLatin1(QCryptographicHash::hash((display->name()+"\n"+display->manufacturer()+"\n"+display->model()+"\n"+display->serialNumber()).toUtf8(),QCryptographicHash::Sha256).toHex());
+    }
+    QRect notification_display_area() const {
+        const auto selected=QSettings().value("notifications/display").toString(); if(!selected.isEmpty()) for(auto* display:QGuiApplication::screens()) if(notification_screen_key(display)==selected) return display->availableGeometry();
+        return screen() ? screen()->availableGeometry() : QRect(0,0,1280,720);
+    }
     void position_native_notifications() {
         desktop_notices_.erase(std::remove_if(desktop_notices_.begin(),desktop_notices_.end(),[](const auto& item) { return item.isNull(); }),desktop_notices_.end());
-        const auto area=screen() ? screen()->availableGeometry() : QRect(0,0,1280,720); const auto corner=QSettings().value("notifications/position","Bottom Right").toString(); int offset=7;
+        const auto area=notification_display_area(); const auto corner=QSettings().value("notifications/position","Bottom Right").toString(); int offset=7;
         for(auto i=desktop_notices_.rbegin();i!=desktop_notices_.rend();++i) if(*i) { const bool left=corner.endsWith("Left"); const bool top=corner.startsWith("Top"); (*i)->move(left ? area.left()+6 : area.right()-(*i)->width()-5,top ? area.top()+offset : area.bottom()-offset-(*i)->height()+1); offset+=(*i)->height()+7; }
     }
 
@@ -5751,12 +5760,14 @@ private:
         QSettings prefs; const auto now=QDateTime::currentMSecsSinceEpoch();
         for(const auto& conversation:store_.conversations()) {
             if(conversation.messages.empty()) continue; const auto& message=conversation.messages.back(); const auto id=qstr(conversation.conversation_id); const auto mid=qstr(message.message_id); if(notification_seen_.value(id)==mid) continue; notification_seen_[id]=mid;
-            if(message.deleted || message.sender_user_id==store_.current_user_id() || message.created_at_ms<notification_started_at_ || isActiveWindow() || !prefs.value("notifications/Desktop notifications",true).toBool() || (conversation.muted_until_ms!=0 && (conversation.muted_until_ms<0 || conversation.muted_until_ms>now))) continue;
+            if(message.deleted || message.sender_user_id==store_.current_user_id() || message.created_at_ms<notification_started_at_ || isActiveWindow() || (conversation.muted_until_ms!=0 && (conversation.muted_until_ms<0 || conversation.muted_until_ms>now))) continue;
             const QString type=conversation.peer_kind=="channel" ? "Channels" : conversation.peer_kind=="group" || conversation.peer_kind=="supergroup" ? "Groups" : "Private chats"; if(!prefs.value("notifications/"+type,true).toBool()) continue;
             bool read=false; for(const auto& marker:conversation.read_markers) if(marker.user_id==store_.current_user_id() && marker.last_read_message_id==message.message_id) read=true; if(read) continue;
-            auto* notice=make_native_message_notification(conversation,message); desktop_notices_.push_back(notice); const int maximum=std::clamp(prefs.value("notifications/maximum",3).toInt(),1,5); while(desktop_notices_.size()>maximum) { if(desktop_notices_.front()) desktop_notices_.front()->close(); desktop_notices_.removeFirst(); }
+            if(!message.silent && prefs.value("notifications/Play a sound",true).toBool() && prefs.value("notifications/sound/"+type,true).toBool()) QApplication::beep(); if(prefs.value("notifications/Flash the taskbar icon",true).toBool()) QApplication::alert(this);
+            if(!prefs.value("notifications/Desktop notifications",true).toBool()) continue;
+            auto* notice=make_native_message_notification(conversation,message); desktop_notices_.push_back(notice); const int maximum=std::clamp(prefs.value("notifications/maximum",3).toInt(),1,5); while(desktop_notices_.size()>maximum) { const auto oldest=desktop_notices_.takeFirst(); if(oldest) oldest->close(); }
             QObject::connect(notice,&QObject::destroyed,this,[this] { if(!shutting_down_) position_native_notifications(); }); position_native_notifications(); notice->show();
-            auto* fade=new QPropertyAnimation(notice,"windowOpacity",notice); fade->setDuration(150); fade->setStartValue(0.0); fade->setEndValue(1.0); fade->start(QAbstractAnimation::DeleteWhenStopped); QTimer::singleShot(7000,notice,&QWidget::close); if(prefs.value("notifications/Play a sound",true).toBool()) QApplication::beep();
+            auto* fade=new QPropertyAnimation(notice,"windowOpacity",notice); fade->setDuration(150); fade->setStartValue(0.0); fade->setEndValue(1.0); fade->start(QAbstractAnimation::DeleteWhenStopped); QTimer::singleShot(7000,notice,&QWidget::close);
         }
     }
 
@@ -9191,10 +9202,112 @@ protected:
     }
 
     void show_native_notifications_page() {
-        auto sheet=native_settings_sheet("Notifications and Sounds","notificationSettingsModal",580); native_settings_section(sheet.body,"Notifications for messages");
-        for(const auto& text:{QString("Desktop notifications"),QString("Show sender names"),QString("Show message previews"),QString("Play a sound"),QString("Private chats"),QString("Groups"),QString("Channels")}) { auto* row=new NativeSettingsRow(text); auto* layout=new QHBoxLayout(row); layout->setContentsMargins(22,0,22,0); layout->addStretch(); auto* toggle=new NightModeToggle(); toggle->setAccessibleName(text); const QString key="notifications/"+text; toggle->setChecked(QSettings().value(key,true).toBool()); layout->addWidget(toggle); QObject::connect(row,&QPushButton::clicked,toggle,&QPushButton::toggle); QObject::connect(toggle,&QPushButton::toggled,sheet.dialog,[key](bool checked) { QSettings().setValue(key,checked); }); sheet.body->addWidget(row); }
-        auto* position=native_settings_row(sheet.body,"Notification position",QSettings().value("notifications/position","Bottom Right").toString()); QObject::connect(position,&QPushButton::clicked,sheet.dialog,[this,position=QPointer<NativeSettingsRow>(position)] { native_settings_choice("Notification position",{"Bottom Right","Top Right","Bottom Left","Top Left"},QSettings().value("notifications/position","Bottom Right").toString(),true,[this,position](QString value) { QSettings().setValue("notifications/position",value); if(position) position->setValue(value); position_native_notifications(); }); });
-        native_settings_help(sheet.body,"These notification preferences apply to this device."); sheet.body->addStretch(); present_dialog(sheet.dialog);
+        using desktop_ui::NativeNotificationPreview; using desktop_ui::NativeNotificationTypeRow;
+        using desktop_ui::NativeNotificationPosition; using desktop_ui::NativeNotificationCountSlider; using desktop_ui::NativeSlideWrap;
+        auto sheet=native_settings_sheet("Notifications and Sounds","notificationSettingsModal",580);
+        const bool fixture=client_ && desktop_ui::is_preview_backend(*client_);
+        const auto title=[](QVBoxLayout* body,const QString& text) { auto* label=new NativeSettingsTitle(text); label->setProperty("nativeSettingsSection",true); label->setProperty("nativeSourceActiveText",true); label->setProperty("nativeSourceTextTop",7); label->setContentsMargins(22,0,10,0); label->setFixedHeight(36); label->setStyleSheet("background:transparent;font-size:14px;font-weight:600;"); body->addWidget(label); };
+        const auto section=[title](QVBoxLayout* body,const QString& text) { body->addSpacing(12); body->addWidget(new NativeSettingsDivider()); body->addSpacing(12); title(body,text); };
+        const auto toggle=[](QVBoxLayout* body,const QString& text,const QString& key,const QString& icon=QString(),bool available=true) {
+            auto* row=new NativeSettingsToggleRow(text); row->setObjectName("notificationRow_"+key.section('/',-1));
+            if(!icon.isEmpty()) { row->setIcon(line_icon(icon,24,native_settings_muted_ink())); row->setFixedHeight(40); row->setProperty("nativeSettingsIcon",icon); row->setProperty("nativeSettingsIconTone","muted"); }
+            row->toggleButton()->setChecked(QSettings().value(key,true).toBool()); row->setEnabled(available);
+            if(!available) row->setToolTip("This preference is not supported by your account service yet.");
+            QObject::connect(row->toggleButton(),&QPushButton::toggled,row,[key](bool checked) { QSettings().setValue(key,checked); }); body->addWidget(row); return row->toggleButton();
+        };
+        sheet.body->addSpacing(14); title(sheet.body,"Global settings");
+        auto* desktop=toggle(sheet.body,"Desktop notifications","notifications/Desktop notifications","notifications");
+        toggle(sheet.body,"Flash the taskbar icon","notifications/Flash the taskbar icon","notify_flash");
+        toggle(sheet.body,"Allow sound","notifications/Play a sound","unmute");
+        if(fixture) {
+            title(sheet.body,"Volume"); auto* volumeRow=new QHBoxLayout(); volumeRow->setContentsMargins(21,7,21,4); volumeRow->setSpacing(8);
+            auto* volume=new NativeSettingsScaleSlider(); volume->setObjectName("notificationVolume"); volume->setAccessibleName("Notification volume"); volume->setRange(1,100); volume->setValue(QSettings().value("preview/notifications/volume",100).toInt());
+            auto* value=new QLabel(QString::number(volume->value())+"%"); value->setFixedWidth(value->fontMetrics().horizontalAdvance("100%")); value->setProperty("nativeSourceActiveText",true); volumeRow->addWidget(volume,1); volumeRow->addWidget(value); sheet.body->addLayout(volumeRow);
+            QObject::connect(volume,&QSlider::valueChanged,sheet.dialog,[value](int amount) { value->setText(QString::number(amount)+"%"); QSettings().setValue("preview/notifications/volume",amount); });
+        }
+        sheet.body->addSpacing(6);
+        if(!QSettings().value("notifications/Show sender names",true).toBool()) QSettings().setValue("notifications/Show message previews",false);
+        auto* preview=new NativeNotificationPreview(QSettings().value("notifications/Show sender names",true).toBool(),QSettings().value("notifications/Show message previews",true).toBool()); preview->setObjectName("notificationPreview");
+        const auto& theme=desktop_ui::design::active_theme(); preview->setPreviewColors(QColor(theme.peer_bubble),QColor(theme.peer_bubble_text),QColor(theme.chat_area),desktop_ui::design::is_dark_theme());
+        auto* previewWrap=new NativeSlideWrap(preview); auto* dividerWrap=new NativeSlideWrap(new NativeSettingsDivider()); previewWrap->setShown(desktop->isChecked(),false); dividerWrap->setShown(!desktop->isChecked(),false); sheet.body->addWidget(previewWrap); sheet.body->addWidget(dividerWrap); sheet.body->addSpacing(9);
+        QObject::connect(desktop,&QPushButton::toggled,sheet.dialog,[this,previewWrap,dividerWrap](bool enabled) { previewWrap->setShown(enabled); dividerWrap->setShown(!enabled); if(!enabled) { const auto windows=desktop_notices_; desktop_notices_.clear(); for(const auto& window:windows) if(window) window->close(); } });
+        QObject::connect(preview,&NativeNotificationPreview::viewChanged,sheet.dialog,[](bool name,bool text) { QSettings().setValue("notifications/Show sender names",name); QSettings().setValue("notifications/Show message previews",text); });
+        title(sheet.body,"Notifications for chats");
+        for(const auto& spec:QList<QStringList>{{"Private Chats","Private chats","profile"},{"Groups","Groups","group"},{"Channels","Channels","channel"},{"Reactions","Reactions","notify_reactions"}}) {
+            const QString key=spec[1]=="Reactions" ? QStringLiteral("preview/notifications/Reactions") : "notifications/"+spec[1];
+            auto* check=new NightModeToggle(); check->setChecked(QSettings().value(key,true).toBool()); check->setAccessibleName(spec[0]);
+            auto* row=new NativeNotificationTypeRow(spec[0],line_icon(spec[2],24,native_settings_muted_ink()),check); row->setObjectName("notificationType_"+spec[1]); row->setDetails("Click here to change"); sheet.body->addWidget(row);
+            if(spec[1]=="Reactions") { QStringList details; if(QSettings().value("preview/notifications/reactions/messages",2).toInt()) details<<"Messages"; if(QSettings().value("preview/notifications/reactions/polls",2).toInt()) details<<"Poll votes"; if(!details.isEmpty()) row->setDetails(details.join(", ")); check->setChecked(!details.isEmpty()); }
+            if(spec[1]=="Reactions" && !fixture) { row->toggleArea()->setEnabled(false); row->setToolTip("Reaction notification preferences are unavailable from your account service."); }
+            QObject::connect(row,&NativeNotificationTypeRow::enabledChanged,sheet.dialog,[key,row,reactions=spec[1]=="Reactions"](bool checked) { QSettings().setValue(key,checked); if(reactions) { QSettings().setValue("preview/notifications/reactions/messages",checked ? 2 : 0); QSettings().setValue("preview/notifications/reactions/polls",checked ? 2 : 0); row->setDetails(checked ? "Messages, Poll votes" : "Click here to change"); } });
+            QObject::connect(row,&NativeNotificationTypeRow::detailsRequested,sheet.dialog,[this,label=spec[0],category=spec[1],check=QPointer<NightModeToggle>(check),parentRow=QPointer<NativeNotificationTypeRow>(row),title,toggle,section,fixture] {
+                const bool reactions=category=="Reactions";
+                auto child=native_settings_sheet(label,"notificationTypeModal",580); child.body->addSpacing(reactions ? 12 : 14); if(!reactions) title(child.body,label);
+                if(reactions) {
+                    title(child.body,"Notify me about");
+                    const auto updateParent=[parentRow,check] {
+                        QStringList details; if(QSettings().value("preview/notifications/reactions/messages",2).toInt()!=0) details<<"Messages"; if(QSettings().value("preview/notifications/reactions/polls",2).toInt()!=0) details<<"Poll votes";
+                        if(parentRow) parentRow->setDetails(details.isEmpty() ? QStringLiteral("Click here to change") : details.join(", ")); if(check) { const QSignalBlocker block(check); check->setChecked(!details.isEmpty()); }
+                    };
+                    for(const auto& spec:QList<QStringList>{{"Reactions to my messages","messages","notify_message_reactions"},{"Votes in my polls","polls","notify_poll_votes"}}) {
+                        const QString key="preview/notifications/reactions/"+spec[1]; auto* on=new NightModeToggle(); on->setChecked(QSettings().value(key,2).toInt()!=0);
+                        auto* row=new NativeNotificationTypeRow(spec[0],line_icon(spec[2],24,native_settings_muted_ink()),on); row->setObjectName("notificationReaction_"+spec[1]); row->setEnabled(fixture); child.body->addWidget(row);
+                        const auto refresh=[row,key,on,updateParent] { const int from=QSettings().value(key,2).toInt(); row->setDetails(from==0 ? "Off" : from==1 ? "From my contacts" : "From everyone"); const QSignalBlocker block(on); on->setChecked(from!=0); updateParent(); }; refresh();
+                        QObject::connect(row,&NativeNotificationTypeRow::enabledChanged,child.dialog,[key,refresh](bool checked) { QSettings().setValue(key,checked ? 2 : 0); refresh(); });
+                        QObject::connect(row,&NativeNotificationTypeRow::detailsRequested,child.dialog,[this,key,refresh,owner=QPointer<NativeNotificationTypeRow>(row)] {
+                            if(QSettings().value(key,2).toInt()==0) { QSettings().setValue(key,2); refresh(); return; }
+                            auto* box=new QDialog(this); box->setObjectName("notificationReactionFromModal"); box->setAttribute(Qt::WA_DeleteOnClose); box->resize(320,186); auto* body=new QVBoxLayout(box); body->setContentsMargins(0,0,0,0); body->setSpacing(0);
+                            auto* heading=new NativeSettingsTitle("Notify about reactions from"); heading->setFixedHeight(48); heading->setContentsMargins(24,0,24,0); body->addWidget(heading); auto* group=new QButtonGroup(box);
+                            for(int from:{2,1}) { auto* radio=new NativeRadioButton(from==2 ? "From everyone" : "From my contacts"); radio->setFixedHeight(42); radio->setContentsMargins(24,0,24,20); radio->setProperty("nativeIndicatorTop",0); radio->setProperty("nativeIndicatorTextSkip",12); radio->setProperty("nativeIndicatorTextTop",1); radio->setStyleSheet("background:transparent;font-size:14px;"); radio->setChecked(QSettings().value(key,2).toInt()==from); group->addButton(radio,from); body->addWidget(radio); }
+                            auto* actions=new QHBoxLayout(); actions->setContentsMargins(6,10,10,10); actions->setSpacing(0); actions->addStretch(); auto* cancel=new NativeBoxButton("Cancel"); auto* ok=new NativeBoxButton("OK"); for(auto* button:{cancel,ok}) { button->setProperty("nativeCallFooter",true); button->setAutoDefault(false); button->setFixedHeight(34); actions->addWidget(button); } body->addLayout(actions);
+                            QObject::connect(cancel,&QPushButton::clicked,box,&QDialog::reject); QObject::connect(ok,&QPushButton::clicked,box,[box,key,group,owner,refresh] { if(owner && group->checkedId()>0) { QSettings().setValue(key,group->checkedId()); refresh(); } box->accept(); }); refresh_calls_dialog_palette(box); present_dialog(box); refresh_calls_dialog_palette(box);
+                        });
+                    }
+                    section(child.body,"Settings"); toggle(child.body,"Show sender's name","preview/notifications/reactions/showSender",{},fixture);
+                }
+                else {
+                    auto* enabled=toggle(child.body,"Enable notifications","notifications/"+category,"notifications");
+                    QObject::connect(enabled,&QPushButton::toggled,child.dialog,[check](bool on) { if(check) check->setChecked(on); });
+                    auto* soundContent=new QWidget(); auto* soundBody=new QVBoxLayout(soundContent); soundBody->setContentsMargins(0,0,0,0); soundBody->setSpacing(0); auto* sound=toggle(soundBody,"Sound","notifications/sound/"+category,"unmute");
+                    auto* toneContent=new QWidget(); auto* toneBody=new QVBoxLayout(toneContent); toneBody->setContentsMargins(0,0,0,0); toneBody->setSpacing(0);
+                    auto* tone=native_settings_row(toneBody,"Notification tone","Default","notify_tone"); tone->setEnabled(false); tone->setToolTip("Custom notification tones require account service support.");
+                    if(fixture) {
+                        title(toneBody,category=="Private chats" ? "Notifications volume for private chats" : category=="Groups" ? "Notifications volume for groups" : "Notifications volume for channels");
+                        auto* volumeRow=new QHBoxLayout(); volumeRow->setContentsMargins(21,7,21,4); volumeRow->setSpacing(8); const QString key="preview/notifications/volume/"+category;
+                        auto* volume=new NativeSettingsScaleSlider(); volume->setObjectName("notificationCategoryVolume"); volume->setRange(1,100); volume->setValue(QSettings().value(key,100).toInt()); auto* value=new QLabel(QString::number(volume->value())+"%"); value->setFixedWidth(value->fontMetrics().horizontalAdvance("100%")); volumeRow->addWidget(volume,1); volumeRow->addWidget(value); toneBody->addLayout(volumeRow); QObject::connect(volume,&QSlider::valueChanged,child.dialog,[value,key](int amount) { value->setText(QString::number(amount)+"%"); QSettings().setValue(key,amount); });
+                    }
+                    auto* toneWrap=new NativeSlideWrap(toneContent); soundBody->addWidget(toneWrap); toneWrap->setShown(sound->isChecked(),false);
+                    auto* soundWrap=new NativeSlideWrap(soundContent); child.body->addWidget(soundWrap); soundWrap->setShown(enabled->isChecked(),false); toneWrap->heightChanged=[soundWrap] { soundWrap->refreshContentHeight(); };
+                    QObject::connect(enabled,&QPushButton::toggled,child.dialog,[soundWrap](bool on) { soundWrap->setShown(on); }); QObject::connect(sound,&QPushButton::toggled,child.dialog,[toneWrap](bool on) { toneWrap->setShown(on); });
+                    child.body->addSpacing(6); child.body->addWidget(new NativeSettingsDivider()); child.body->addSpacing(6);
+                    auto* add=native_settings_row(child.body,"Add an exception",{},"notify_invite"); add->setEnabled(false); add->setToolTip("Notification exceptions require account service support.");
+                }
+                child.body->addStretch(); present_dialog(child.dialog);
+            });
+        }
+        section(sheet.body,"Events"); toggle(sheet.body,"Contact joined Telegram","notifications/Contact joined Telegram","notify_invite",false); toggle(sheet.body,"Pinned messages","notifications/Pinned messages","pin",false);
+        section(sheet.body,"Calls"); toggle(sheet.body,"Accept calls on this device","notifications/Accept calls on this device","notify_receive_calls",false);
+        section(sheet.body,"Badge counter"); toggle(sheet.body,"Include muted chats in unread count","notifications/Include muted chats in unread count",{},false); toggle(sheet.body,"Count unread messages","notifications/Count unread messages",{},false);
+        section(sheet.body,"System integration"); auto* native=toggle(sheet.body,"Use Windows notifications","preview/notifications/native",{},fixture); native->setChecked(fixture && QSettings().value("preview/notifications/native",false).toBool());
+        auto* advanced=new QWidget(); auto* advancedBody=new QVBoxLayout(advanced); advancedBody->setContentsMargins(0,0,0,0); advancedBody->setSpacing(0);
+        toggle(advancedBody,"Respect system Focus mode","preview/notifications/focus",{},false);
+        const auto displays=QGuiApplication::screens(); auto* displayGroup=new QButtonGroup(sheet.dialog); const QString displayKey=fixture ? "preview/notifications/display" : "notifications/display";
+        if(displays.size()>1 || fixture) {
+            section(advancedBody,"Display for notifications"); const auto addDisplay=[&](const QString& label,const QString& key) { auto* radio=new NativeRadioButton(label); radio->setObjectName("notificationDisplay_"+key); radio->setFixedHeight(32); radio->setContentsMargins(22,0,10,0); radio->setProperty("nativeIndicatorTop",5); radio->setProperty("nativeIndicatorTextSkip",15); radio->setProperty("nativeIndicatorTextTop",1); radio->setStyleSheet("background:transparent;font-size:14px;"); displayGroup->addButton(radio); radio->setChecked(QSettings().value(displayKey).toString()==key); advancedBody->addWidget(radio); radio->setProperty("notificationDisplayKey",key); };
+            addDisplay("Default",{}); if(fixture) { addDisplay(QString::fromUtf8("Display 1 (1920\xC3\x97" "1080)"),"preview-display-1"); addDisplay(QString::fromUtf8("Display 2 (2560\xC3\x97" "1440)"),"preview-display-2"); }
+            else for(auto* display:displays) { const auto size=display->geometry().size(); const auto name=display->name().isEmpty() ? QStringLiteral("Display") : display->name(); addDisplay(name+QString(" (%1%2%3)").arg(size.width()).arg(QChar(0x00d7)).arg(size.height()),notification_screen_key(display)); }
+            if(!displayGroup->checkedButton()) displayGroup->buttons().front()->setChecked(true);
+        }
+        section(advancedBody,"Location on the screen"); advancedBody->addSpacing(12);
+        auto* position=new NativeNotificationPosition(); position->setObjectName("notificationPosition"); position->setCorner(QSettings().value("notifications/position","Bottom Right").toString()); position->setCount(QSettings().value("notifications/maximum",3).toInt(),false); position->setDisplayGeometry(notification_display_area()); advancedBody->addWidget(position);
+        QObject::connect(displayGroup,&QButtonGroup::buttonToggled,sheet.dialog,[this,position,displayKey,fixture](QAbstractButton* button,bool checked) { if(!checked) return; QSettings().setValue(displayKey,button->property("notificationDisplayKey").toString()); if(!fixture) { position->setDisplayGeometry(notification_display_area()); position_native_notifications(); } });
+        advancedBody->addSpacing(12); title(advancedBody,"Notifications count");
+        auto* countRow=new QHBoxLayout(); countRow->setContentsMargins(21,7,21,4); auto* count=new NativeNotificationCountSlider(); count->setObjectName("notificationCount"); count->setValue(std::clamp(QSettings().value("notifications/maximum",3).toInt(),1,5)); countRow->addWidget(count); advancedBody->addLayout(countRow); advancedBody->addSpacing(12);
+        auto* advancedWrap=new NativeSlideWrap(advanced); advancedWrap->setObjectName("notificationAdvanced"); advancedWrap->setShown(!native->isChecked(),false); sheet.body->addWidget(advancedWrap);
+        QObject::connect(native,&QPushButton::toggled,sheet.dialog,[advancedWrap](bool on) { advancedWrap->setShown(!on); });
+        QObject::connect(position,&NativeNotificationPosition::cornerChanged,sheet.dialog,[this](const QString& corner) { QSettings().setValue("notifications/position",corner); position_native_notifications(); });
+        QObject::connect(count,&QSlider::valueChanged,sheet.dialog,[this,position](int amount) { QSettings().setValue("notifications/maximum",amount); position->setCount(amount); while(desktop_notices_.size()>amount) { const auto window=desktop_notices_.takeFirst(); if(window) window->close(); } position_native_notifications(); });
+        sheet.body->addStretch(); present_dialog(sheet.dialog);
     }
 
     void show_native_settings_page(const QString& label) {
@@ -11521,6 +11634,50 @@ protected:
         std::cout << "[ok ] account color entry/tabs/actual message color/independent drafts/reset/cancel/provider guard/short scroll; authoritative catalogs, patterns and premium conditions unverified\n";
     }
 
+    void check_preview_notifications() {
+        using desktop_ui::NativeNotificationPreview; using desktop_ui::NativeNotificationTypeRow; using desktop_ui::NativeNotificationPosition; using desktop_ui::NativeNotificationCountSlider;
+        const auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
+        const auto wait=[](auto ready) { QElapsedTimer timer; timer.start(); while(!ready() && timer.elapsed()<5000) { QEventLoop loop; QTimer::singleShot(10,&loop,&QEventLoop::quit); loop.exec(); } return ready(); };
+        QSettings prefs; QMap<QString,QVariant> saved; for(const auto& key:prefs.allKeys()) if(key.startsWith("notifications/") || key.startsWith("preview/notifications/")) saved.insert(key,prefs.value(key));
+        const auto restore=qScopeGuard([this,saved] { modal_host_->dismissAll(); QSettings prefs; prefs.remove("notifications"); prefs.remove("preview/notifications"); for(auto i=saved.begin();i!=saved.end();++i) prefs.setValue(i.key(),i.value()); });
+        prefs.setValue("notifications/Desktop notifications",true); prefs.setValue("notifications/Show sender names",true); prefs.setValue("notifications/Show message previews",true); prefs.setValue("notifications/position","Bottom Right"); prefs.setValue("notifications/maximum",3); prefs.setValue("preview/notifications/native",false); prefs.setValue("notifications/sound/Groups",true); prefs.setValue("preview/notifications/reactions/messages",2); prefs.setValue("preview/notifications/reactions/polls",2);
+        if(const auto* peer=store_.selected_conversation()) { prefs.setValue("notifications/Show sender names",false); desktop_ui::DesktopMessage message; message.message_id="notification_privacy"; message.conversation_id=peer->conversation_id; message.sender_user_id="other"; message.text="private message preview"; auto* notice=make_native_message_notification(*peer,message); auto* body=notice->findChild<QLabel*>("notificationBody"); require(body && !body->text().contains("private message preview"),"legacy inconsistent notification preferences leaked hidden message text"); notice->deleteLater(); prefs.setValue("notifications/Show sender names",true); }
+        const auto click=[](QWidget* widget,QPoint point) { for(const auto type:{QEvent::MouseButtonPress,QEvent::MouseButtonRelease}) { QMouseEvent event(type,QPointF(point),QPointF(widget->mapToGlobal(point)),Qt::LeftButton,type==QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton,Qt::NoModifier); QApplication::sendEvent(widget,&event); } };
+        const auto capture=[this](QWidget* widget,const QString& name) { if(!args_.smoke_save_dir.empty()) widget->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(name+"-runtime.png")); };
+        const auto* current=store_.selected_conversation(); const auto muteBefore=current ? current->muted_until_ms : 0; QListWidgetItem settingsEntry; settingsEntry.setData(DetailRowKindRole,"right_info_notification_settings"); handle_detail_row_activated(&settingsEntry);
+        auto* page=qobject_cast<QDialog*>(first_top_level("notificationSettingsModal")); require(page && wait([page] { return page->isVisible(); }),"native notification page missing");
+        for(const auto& icon:{"notify_message_reactions","notify_poll_votes","notify_tone","notify_invite","notification_close"}) require(!desktop_assets::native_icon(icon,24,QColor(Qt::black)).isNull(),"notification original icon mapping missing");
+        const auto mask=desktop_assets::native_mask_image("notify_monitor",2,Qt::white); require(mask.size()==QSize(600,458) && mask.devicePixelRatio()==2 && mask.pixelColor(300,100).alpha()==0 && mask.pixelColor(40,8).alpha()>240,"monitor grayscale coverage became opaque or changed source canvas");
+        auto* preview=page->findChild<NativeNotificationPreview*>("notificationPreview"); require(preview && preview->artworkValid() && preview->height()==preview->heightForWidth(preview->width()),"native Dino artwork or adaptive preview height missing");
+        require(preview->nameShown() && preview->textShown(),"notification Name/Text initial state wrong"); capture(page,"notifications-global");
+        click(preview->nameButton(),preview->nameButton()->rect().center()); require(!preview->nameShown() && !preview->textShown() && !prefs.value("notifications/Show message previews").toBool(),"Name off must turn Text off");
+        click(preview->textButton(),preview->textButton()->rect().center()); require(preview->nameShown() && preview->textShown() && prefs.value("notifications/Show sender names").toBool(),"Text on must turn Name on");
+        auto* desktop=dynamic_cast<NativeSettingsToggleRow*>(page->findChild<QPushButton*>("notificationRow_Desktop notifications")); require(desktop,"desktop toggle missing"); desktop->click(); require(wait([preview] { return preview->parentWidget()->height()==0; }),"desktop off did not collapse preview"); desktop->click(); require(wait([preview] { return preview->parentWidget()->height()>=preview->height(); }),"desktop on did not restore preview");
+        auto* type=page->findChild<NativeNotificationTypeRow*>("notificationType_Groups"); require(type && type->height()==48 && type->toggleArea()->width()==70,"native48px split row or70px toggle area missing");
+        const bool before=type->toggleButton()->isChecked(); click(type->toggleArea(),type->toggleArea()->rect().center()); require(type->toggleButton()->isChecked()!=before && prefs.value("notifications/Groups").toBool()!=before,"category right area did not toggle persisted delivery flag");
+        type->detailsButton()->click(); auto* child=qobject_cast<QDialog*>(first_top_level("notificationTypeModal")); require(child,"category details did not open"); require(type->toggleButton()->isChecked()!=before,"opening category details changed enabled flag");
+        auto* categoryEnabled=child->findChild<QPushButton*>("notificationRow_Groups"); auto* volume=child->findChild<QSlider*>("notificationCategoryVolume"); require(categoryEnabled && volume,"category toggle/volume capability fixture missing"); if(!volume->isVisible()) categoryEnabled->click(); require(wait([volume] { return volume->isVisible() && volume->parentWidget()->parentWidget()->height()>0; }),"category enable did not reveal sound/tone/volume");
+        QKeyEvent home(QEvent::KeyPress,Qt::Key_Home,Qt::NoModifier); QApplication::sendEvent(volume,&home); QKeyEvent right(QEvent::KeyPress,Qt::Key_Right,Qt::NoModifier); QApplication::sendEvent(volume,&right); require(volume->value()==2 && prefs.value("preview/notifications/volume/Groups").toInt()==2,"category volume keyboard/preference wiring wrong"); { QEventLoop settle; QTimer::singleShot(220,&settle,&QEventLoop::quit); settle.exec(); } capture(child,"notifications-category"); child->reject(); qApp->processEvents();
+        auto* reactions=page->findChild<NativeNotificationTypeRow*>("notificationType_Reactions"); require(reactions,"reaction category missing"); reactions->detailsButton()->click(); child=qobject_cast<QDialog*>(first_top_level("notificationTypeModal")); auto* messages=child ? child->findChild<NativeNotificationTypeRow*>("notificationReaction_messages") : nullptr; require(messages,"native reaction source rows missing"); messages->detailsButton()->click(); auto* from=qobject_cast<QDialog*>(first_top_level("notificationReactionFromModal")); require(from && from->width()==320 && from->height()==186,"native reaction source box geometry wrong"); capture(from,"notifications-reaction-source");
+        for(auto* radio:from->findChildren<QRadioButton*>()) if(radio->text()=="From my contacts") radio->click(); from->reject(); qApp->processEvents(); require(prefs.value("preview/notifications/reactions/messages",2).toInt()==2,"reaction source Cancel leaked draft");
+        messages->detailsButton()->click(); from=qobject_cast<QDialog*>(first_top_level("notificationReactionFromModal")); require(from,"reaction source reopen failed"); for(auto* radio:from->findChildren<QRadioButton*>()) if(radio->text()=="From my contacts") radio->click(); for(auto* button:from->findChildren<QPushButton*>()) if(button->text()=="OK") { button->click(); break; } require(prefs.value("preview/notifications/reactions/messages").toInt()==1 && messages->toggleButton()->isChecked(),"reaction source save overwrote Contacts with All"); capture(child,"notifications-reactions"); child->reject(); qApp->processEvents();
+        auto* scroll=dynamic_cast<NativeSettingsScrollArea*>(page->findChild<QScrollArea*>("nativeSettingsScrollArea")); require(scroll,"notification scroll missing"); auto* position=page->findChild<NativeNotificationPosition*>("notificationPosition"); auto* count=page->findChild<NativeNotificationCountSlider*>("notificationCount"); require(position && count && position->artworkValid(),"native monitor or count control missing");
+        scroll->ensureWidgetVisible(position); qApp->processEvents(); const auto screen=position->screenRect(); click(position,screen.topLeft()+QPoint(8,8)); require(position->corner()=="Top Left" && prefs.value("notifications/position").toString()=="Top Left","monitor corner selection did not persist");
+        click(position,screen.center()); require(position->corner()=="Top Left","monitor center must not act as a native corner target");
+        auto* display=page->findChild<QRadioButton*>("notificationDisplay_preview-display-2"); require(display,"isolated multiple-display rows missing"); display->click(); require(prefs.value("preview/notifications/display").toString()=="preview-display-2","display selection did not persist");
+        click(count,QPoint(count->width()-2,6)); require(count->value()==5 && !count->isSliderDown() && prefs.value("notifications/maximum").toInt()==5,"count slider final section or mouse release broken");
+        QWheelEvent wheel(QPointF(30,6),QPointF(count->mapToGlobal(QPoint(30,6))),QPoint(),QPoint(0,-120),Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false); QApplication::sendEvent(count,&wheel); require(count->value()==5,"count slider consumed scrolling");
+        QKeyEvent key(QEvent::KeyPress,Qt::Key_Down,Qt::NoModifier); QApplication::sendEvent(position,&key); require(position->corner()=="Bottom Left","monitor keyboard navigation broken");
+        QMouseEvent hover(QEvent::MouseMove,QPointF(screen.topRight()+QPoint(-8,8)),QPointF(position->mapToGlobal(screen.topRight()+QPoint(-8,8))),Qt::NoButton,Qt::NoButton,Qt::NoModifier); QApplication::sendEvent(position,&hover);
+        const auto visibleDemos=[position] { int count=0; for(auto* widget:position->findChildren<QWidget*>("notificationPositionDemo")) if(widget->isVisible()) ++count; return count; }; require(wait([&] { return visibleDemos()==5; }),"monitor hover did not show five non-interactive samples");
+        { QEventLoop settle; QTimer::singleShot(200,&settle,&QEventLoop::quit); settle.exec(); } for(auto* widget:position->findChildren<QWidget*>("notificationPositionDemo")) if(widget->isVisible()) { require(widget->size()==QSize(320,80) && widget->testAttribute(Qt::WA_TransparentForMouseEvents) && widget->windowFlags().testFlag(Qt::WindowDoesNotAcceptFocus),"notification demo geometry/focus isolation wrong"); capture(widget,"notifications-hover-sample"); break; }
+        QEvent leave(QEvent::Leave); QApplication::sendEvent(position,&leave); require(wait([&] { return visibleDemos()==0; }),"notification samples lingered after leaving monitor");
+        scroll->verticalScrollBar()->setValue(scroll->verticalScrollBar()->maximum()); wait([position] { return position->count()==5; }); { QEventLoop settle; QTimer::singleShot(240,&settle,&QEventLoop::quit); settle.exec(); } capture(page,"notifications-position");
+        page->reject(); qApp->processEvents(); show_native_notifications_page(); page=qobject_cast<QDialog*>(first_top_level("notificationSettingsModal")); require(page && page->findChild<NativeNotificationPosition*>()->corner()=="Bottom Left" && page->findChild<NativeNotificationCountSlider*>()->value()==5,"notification position/count did not survive reopen");
+        require(!store_.selected_conversation() || store_.selected_conversation()->muted_until_ms==muteBefore,"opening notification Settings changed conversation mute state");
+        modal_host_->dismissAll(); std::cout << "[ok ] native notification sections, Name/Text coupling, split rows, monitor/count inputs and persistence\n";
+    }
+
     void check_preview_calls() {
         const auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
         const auto wait=[](auto ready) { QElapsedTimer timer; timer.start(); while(!ready() && timer.elapsed()<5000) { QEventLoop loop; QTimer::singleShot(10,&loop,&QEventLoop::quit); loop.exec(); } return ready(); };
@@ -11646,7 +11803,7 @@ protected:
         try {
             QElapsedTimer timer; timer.start(); while((!logged_in_ || !client_) && timer.elapsed()<5000) { QEventLoop loop; QTimer::singleShot(20,&loop,&QEventLoop::quit); loop.exec(); }
             if(!client_ || !desktop_ui::is_preview_backend(*client_) || !active_cache_file_.empty()) throw std::runtime_error("focused checks require isolated preview backend");
-            if(args_.preview_calls) check_preview_calls(); else if(args_.preview_colors) check_preview_peer_colors(); else if(args_.preview_proxy) check_preview_proxy(); else if(args_.preview_photo) check_preview_photo_editor(); else if(args_.preview_language) check_preview_language(); else if(args_.preview_channel) check_preview_channel_description(); else if(args_.preview_group) check_preview_group_options(); else if(args_.preview_birthday) check_preview_birthday(); else if(args_.preview_media) check_preview_media_preferences(); else if(args_.preview_power) check_preview_power_usage(); else check_preview_contact_note_limit(); modal_host_->dismissAll(); std::cout << (args_.preview_calls ? "desktop preview calls frontend smoke ok\n" : args_.preview_colors ? "desktop preview colors frontend smoke ok\n" : args_.preview_proxy ? "desktop preview proxy frontend smoke ok\n" : args_.preview_photo ? "desktop preview photo frontend smoke ok\n" : args_.preview_language ? "desktop preview language frontend smoke ok\n" : args_.preview_channel ? "desktop preview channel frontend smoke ok\n" : args_.preview_group ? "desktop preview group frontend smoke ok\n" : args_.preview_birthday ? "desktop preview birthday frontend smoke ok\n" : args_.preview_media ? "desktop preview media frontend smoke ok\n" : args_.preview_power ? "desktop preview power frontend smoke ok\n" : "desktop preview contacts frontend smoke ok\n"); qApp->exit(0);
+            if(args_.preview_notifications) check_preview_notifications(); else if(args_.preview_calls) check_preview_calls(); else if(args_.preview_colors) check_preview_peer_colors(); else if(args_.preview_proxy) check_preview_proxy(); else if(args_.preview_photo) check_preview_photo_editor(); else if(args_.preview_language) check_preview_language(); else if(args_.preview_channel) check_preview_channel_description(); else if(args_.preview_group) check_preview_group_options(); else if(args_.preview_birthday) check_preview_birthday(); else if(args_.preview_media) check_preview_media_preferences(); else if(args_.preview_power) check_preview_power_usage(); else check_preview_contact_note_limit(); modal_host_->dismissAll(); std::cout << (args_.preview_notifications ? "desktop preview notifications frontend smoke ok\n" : args_.preview_calls ? "desktop preview calls frontend smoke ok\n" : args_.preview_colors ? "desktop preview colors frontend smoke ok\n" : args_.preview_proxy ? "desktop preview proxy frontend smoke ok\n" : args_.preview_photo ? "desktop preview photo frontend smoke ok\n" : args_.preview_language ? "desktop preview language frontend smoke ok\n" : args_.preview_channel ? "desktop preview channel frontend smoke ok\n" : args_.preview_group ? "desktop preview group frontend smoke ok\n" : args_.preview_birthday ? "desktop preview birthday frontend smoke ok\n" : args_.preview_media ? "desktop preview media frontend smoke ok\n" : args_.preview_power ? "desktop preview power frontend smoke ok\n" : "desktop preview contacts frontend smoke ok\n"); qApp->exit(0);
         } catch(const std::exception& error) { std::cerr << "desktop preview focused frontend smoke failed: " << error.what() << "\n"; qApp->exit(1); }
     }
 
@@ -12741,7 +12898,7 @@ protected:
                 capture_settings("profile-theme-"+dt::theme_name(variant).toLower());
             }
             check_preview_profile_name();
-            modal_host_->dismissAll(); check_preview_about(); check_preview_native_messages(); check_preview_contact_delete_confirmation(); check_preview_chat_send_settings(); check_preview_calls(); std::cout << "[ok ] profile links/header icons and settings hints follow live native schemes\n"; std::cout << "[timing] cumulative_ms=" << smoke_elapsed.elapsed() << std::endl;
+            modal_host_->dismissAll(); check_preview_about(); check_preview_native_messages(); check_preview_contact_delete_confirmation(); check_preview_chat_send_settings(); check_preview_notifications(); check_preview_calls(); std::cout << "[ok ] profile links/header icons and settings hints follow live native schemes\n"; std::cout << "[timing] cumulative_ms=" << smoke_elapsed.elapsed() << std::endl;
 
 
             show_native_privacy_page(); auto* privacy=first_top_level("privacySettingsModal"); require(privacy && !privacy->findChild<QLineEdit*>("privacyTargetUser"),"native Privacy exposed a debug form"); capture_settings("privacy-runtime"); auto* phone_row=settings_row(privacy,"Phone Number"); require(phone_row,"privacy phone row missing"); phone_row->click(); auto* choice=first_top_level("settingsChoiceModal"); require(choice,"privacy choices missing"); for(auto* radio:choice->findChildren<QRadioButton*>()) if(radio->text()=="Nobody") radio->setChecked(true); button(choice,"Save")->click(); require(phone_row->value()=="Nobody","preview privacy choice did not update"); modal_host_->dismissAll();
@@ -14522,13 +14679,12 @@ protected:
             return;
         }
         if (kind == QLatin1String("right_info_security")) {
-            open_settings_page_by_name(QStringLiteral("Privacy"));
+            show_native_privacy_page();
             statusBar()->showMessage("Opened security and privacy settings", 1800);
             return;
         }
         if (kind == QLatin1String("right_info_notification_settings")) {
-            set_selected_conversation_notifications(false);
-            open_settings_page_by_name(QStringLiteral("Privacy"));
+            show_native_notifications_page();
             return;
         }
         if (kind == QLatin1String("right_info_add_bot")) {

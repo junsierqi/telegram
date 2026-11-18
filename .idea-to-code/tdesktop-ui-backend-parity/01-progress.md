@@ -3,8 +3,8 @@
 ## Current Phase
 
 - Status: in_progress
-- Current focus: TASK-5 REQ-5 native UI details
-- Next gate: Overall pixel parity and remaining native pages stay incomplete; backend/hardware validation deferred by user
+- Current focus: TASK-5 REQ-5 native UI details and F711 remaining notification paths
+- Next gate: Overall pixel parity and feasible remaining native UI
 
 ## Local Records
 
@@ -13,9 +13,9 @@
 | Role | Latest Evidence | Covers |
 |------|-----------------|--------|
 | Planner | Requirements and Acceptance Matrix for REQ-5 TASK-5 cover feasible native UI pending/error states with backend validation deferred. Plan revision36 registers desktop_chat_store.h/cpp and store_test.cpp for F524, a backward-compatible optional pending reply target after timestamp. Preserve production backend interfaces/wire/cache schema and pre-existing dirty model changes. Planned verification: compiled app_desktop_store_test pending/failure/cache checks and actual Qt pre-response quote plus acknowledged-result separation. Implementation Quality Contract keeps one native Qt/controller/store path and forbids private state mutation or fake sent delivery. Implementation plan-check passed, backlog synchronized, Exploration and READY brief shown in main chat and bound to tdesktop-ui-backend-parity-r36-20261116041133. | REQ-5 |
-| Implementer | Implemented REQ-5 TASK-5 final F709/F710 refinements after source/manual review: source10px vertical preview padding via opt-in shared bubble renderer, source corner placement, frameless preview, native box footer hover/font/width, current-window DPR emoji painting and no extra native tooltip surfaces. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118065103 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133. Prior252d full light68.564s/dark92.650s,35state GUI x2,TCP7/7 passed. DPR1 failure in252c was a pre-existing round-versus-floor test-probe error: final diagnostic sample18,94 is white while old19,95 hits avatar #ec7a98; avatar/ring painter and gap acceptance unchanged, raw before/after PNGs preserved. Added exact preview geometry assertions;252e final build pending, no full parity/real media claim. | REQ-5 |
-| Validator | Ran REQ-5 TASK-5 final252e mock-only full lightDPR1 PASS66.527s/darkDPR2 PASS94.115s and WindowsDPR1 Calls PASS12.748s; WindowsDPR2/offscreenDPR1 each35 GUI states; real-product-path TCP UI7/7; source-only independent index export32/32 (22 source,10 resource),562 captured source hashes match index. SHA620ab9491d281809a381d0bb0330bc0c71abfa03f8ac5b4ae0fe5942b257f242. Manual-inspection final dark/light favorite PNGs and raw peer-avatar before/after. Preserved252c light failure and diagnostic252d group1x pixel proof; exact original gap assertion retained, source avatar/ring paint unchanged. Strict pixel26failed9unverified; geometry contracts PASS only; original favorite/Calls PNG and real media/catalogue remain unverified. Original mobile hashes preserved. | REQ-5 |
-| Reviewer | Reviewed REQ-5 TASK-5 F709/F710; same-agent review by root only; no separate agent ran checks. Implementation Quality Contract: pinned original masks, current-DPR emoji, shared real message renderer with opt-in padding default0, full-area reaction action independent of Reply mode, exclusive draft/Save/Cancel and stale account guard, no native tooltip popup, source window geometry, mobile isolation. Obvious better alternative check: importing the Telegram reaction subsystem would require MTProto/premium media dependencies; the existing frontend's five token choices with original artwork and honest unavailable catalogue is appropriate for this UI scope. Source/manual review caught footer theme contract, preview frame/padding and provenance label mistakes; these are execution inspection omissions under existing code-grounded rules, not a reason to weaken checks. DPR1 sample mapping fixed with raw proof, no acceptance tolerance change. Remaining native UI/notification routes and call state/media integration still open; overall parity not accepted. | REQ-5 |
+| Implementer | Implemented REQ-5 TASK-5 F711 first native notification slice: source sections, coupled Dino Name/Text preview,48px split category/reaction rows, native320x186 source box with draft Cancel/OK, fixture category volume, display radios, monitor/count inputs and150ms nonactivating samples. Reused shared grayscale coverage/tint for original non-square monitor; imported20 original resources,total530assets. Fixed right-info Settings mute side effect, Privacy routing, inconsistent hidden-name/body preference, sound/category/silent/desktop/flash handling and notice-limit removal order. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118081831 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133. Actual Qt tests added to focused and full modes. Compile-time symbol, no-Q_OBJECT and fixture-domain type mistakes corrected before runtime acceptance. Native category mute menus, older actual-banner UI/lifetime and unsupported capability examples remain explicit next work; parent not complete. | REQ-5 |
+| Validator | Ran REQ-5 TASK-5 final253f: mock-only full actual Qt lightDPR1 PASS74.084s/darkDPR2 PASS95.098s within original360s; focused notifications PASS3.616s/4.256s; native WindowsDPR1 notifications5.606s and Calls11.127s; WindowsDPR2/offscreenDPR1 GUI35states each. real-product-path disposable custom-backend TCP UI7/7. source-only independent staged export33/33 (22source/11resource);582 build/capture inputs match working/index/export; six manifests match source fingerprints and SHAa7eb8a9366c08a6ff3c806a656b0c1c66c78b084c8eea80a1d9391bc209c185b. manual-inspection final global/category/reaction-source/monitor/demo PNGs. Kept initial rejected monitor PNG and source-check count failure diagnostics. Strict pixel26failed9unverified; geometry PASS only. Mobile hashes unchanged,unstaged. Visible responsive preview52552 left open. No hardware/official-provider/original-new-page pixel acceptance. | REQ-5 |
+| Reviewer | Reviewed REQ-5 TASK-5 F711 implementation and253f verification. same-agent review by root only; no separate agent ran checks. Implementation Quality Contract: source-driven shared Qt controls, original masks and one existing notification delivery path; no invented production RPC/ack, no real audio/capture claim. Obvious better alternative check: reused NightModeToggle, NativeSettingsRow, NativeSlideWrap, NativeSettingsScaleSlider and existing grayscale/tint conversion; exposed original-canvas mask helper rather than duplicating decoding or cropping monitor. Runtime/manual review caught valid source bytes used incorrectly as alpha, added actual mask/DPR regression; existing runtime-inspection rule already covered this, execution omission rather than a skill rule gap. Verified drafts/coupling/input independence/privacy normalization/persistence and separate device fixtures. Overall intent remains unfinished: category mute/time menus, older actual-notice UI/session guard, capability examples and other UI gaps follow; strict26failed9unverified unchanged. Source and runner remained frozen through captures; no threshold/reference changes; original mobile edits excluded. Coherent local checkpoint is appropriate before next slice; no push and no overall completion claim. | REQ-5 |
 | Closer | Pre-close verify passed; prior role evidence is current. TASK-5 REQ-5 identified transient top-level menu-window source is closed by a partial milestone, while full native pixel acceptance remains incomplete. Final decision Progress with gate alignment partial26failed9unverified; final preview restarted and available. No commit,push,publish or baseline promotion. Continue static Settings/chat/info alignment with both Show-event and animation regressions retained; no blanket all-display no-flicker claim. | REQ-5 |
 
 ## Milestone History
@@ -4424,5 +4424,76 @@ Validation types: real-product-path, mock-only, fixture-only, source-only, dom-o
 ### 2026-11-18T07:04:13+00:00 - checkpoint
 
 - Detail: Pass252e F709 call chrome and F710 favorite reaction: REQ-5 TASK-5 native call overlay geometry,source favorite reaction selector/shared preview/footer/current-DPR original emoji,account guard;510assets;DPR1 test probe repaired with unchanged gap assertion; verified: mock-only full light66.527s/dark94.115s,35GUIstates x2,Windows Calls12.748s; real-product-path TCP7/7; source-only index export32/32 and562 input hashes; manual-inspection final PNGs; strict26fail9unverified; real media/catalogue unverified; gate: partial
+- Covers: REQ-5
+
+### 2026-11-18T07:28:30+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r36-20261118072830: agent owns TASK-5
+
+### 2026-11-18T07:28:30+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r36-20261118072830 for TASK-5
+
+### 2026-11-18T07:34:17+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r36-20261118073416: agent owns TASK-5
+
+### 2026-11-18T07:34:17+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r36-20261118073417 for TASK-5
+
+### 2026-11-18T07:39:37+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r36-20261118073937: agent owns TASK-5
+
+### 2026-11-18T07:39:38+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r36-20261118073938 for TASK-5
+
+### 2026-11-18T08:14:36+00:00 - role-implementer
+
+- Detail: Implemented REQ-5 TASK-5 F711 native notification preview, source section geometry, split category/reaction rows, source-selection draft Cancel/OK, monitor/count controls and local preference wiring. Imported16 original resources,526 assets. Fixed right-info Settings mute side effect and legacy Privacy route; notification audio consumes category flag and suppresses silent messages. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118073938 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133. Added focused actual Qt mode and full-suite coverage. First build failed overbroad symbol rename; second failed findChild on no-Q_OBJECT local class; corrected via exact native symbol and Qt-base query/dynamic_cast. Current build pending; prior33source/asset checks passed before latest changes. No runtime/pixel/media acceptance claim. No useful skill-rule gap: these are execution inspection omissions under existing requirements.
+- Covers: REQ-5
+
+### 2026-11-18T08:18:22+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r36-20261118081822: agent owns TASK-5
+
+### 2026-11-18T08:18:31+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r36-20261118081831 for TASK-5
+
+### 2026-11-18T09:02:31+00:00 - role-implementer
+
+- Detail: Implemented REQ-5 TASK-5 F711 first native notification slice: source sections, coupled Dino Name/Text preview,48px split category/reaction rows, native320x186 source box with draft Cancel/OK, fixture category volume, display radios, monitor/count inputs and150ms nonactivating samples. Reused shared grayscale coverage/tint for original non-square monitor; imported20 original resources,total530assets. Fixed right-info Settings mute side effect, Privacy routing, inconsistent hidden-name/body preference, sound/category/silent/desktop/flash handling and notice-limit removal order. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118081831 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133. Actual Qt tests added to focused and full modes. Compile-time symbol, no-Q_OBJECT and fixture-domain type mistakes corrected before runtime acceptance. Native category mute menus, older actual-banner UI/lifetime and unsupported capability examples remain explicit next work; parent not complete.
+- Covers: REQ-5
+
+### 2026-11-18T09:02:50+00:00 - role-validator
+
+- Detail: Ran REQ-5 TASK-5 final253f: mock-only full actual Qt lightDPR1 PASS74.084s/darkDPR2 PASS95.098s within original360s; focused notifications PASS3.616s/4.256s; native WindowsDPR1 notifications5.606s and Calls11.127s; WindowsDPR2/offscreenDPR1 GUI35states each. real-product-path disposable custom-backend TCP UI7/7. source-only independent staged export33/33 (22source/11resource);582 build/capture inputs match working/index/export; six manifests match source fingerprints and SHAa7eb8a9366c08a6ff3c806a656b0c1c66c78b084c8eea80a1d9391bc209c185b. manual-inspection final global/category/reaction-source/monitor/demo PNGs. Kept initial rejected monitor PNG and source-check count failure diagnostics. Strict pixel26failed9unverified; geometry PASS only. Mobile hashes unchanged,unstaged. Visible responsive preview52552 left open. No hardware/official-provider/original-new-page pixel acceptance.
+- Covers: REQ-5
+
+### 2026-11-18T09:03:04+00:00 - role-reviewer
+
+- Detail: Reviewed REQ-5 TASK-5 F711 implementation and253f verification. same-agent review by root only; no separate agent ran checks. Implementation Quality Contract: source-driven shared Qt controls, original masks and one existing notification delivery path; no invented production RPC/ack, no real audio/capture claim. Obvious better alternative check: reused NightModeToggle, NativeSettingsRow, NativeSlideWrap, NativeSettingsScaleSlider and existing grayscale/tint conversion; exposed original-canvas mask helper rather than duplicating decoding or cropping monitor. Runtime/manual review caught valid source bytes used incorrectly as alpha, added actual mask/DPR regression; existing runtime-inspection rule already covered this, execution omission rather than a skill rule gap. Verified drafts/coupling/input independence/privacy normalization/persistence and separate device fixtures. Overall intent remains unfinished: category mute/time menus, older actual-notice UI/session guard, capability examples and other UI gaps follow; strict26failed9unverified unchanged. Source and runner remained frozen through captures; no threshold/reference changes; original mobile edits excluded. Coherent local checkpoint is appropriate before next slice; no push and no overall completion claim.
+- Covers: REQ-5
+
+## F711 native notification settings first slice (gate: partial)
+
+- Timestamp: 2026-11-18T09:03:16+00:00
+- Delivered: Native notification sections, coupled preview, category/reaction controls, display/monitor/count and original resources; fixed settings mute side effect and hidden-content preference mismatch
+- Verified: mock-only:253f full lightDPR1/darkDPR2,focused notification and Windows Calls/notifications,35GUIstates x2; real-product-path:TCP UI7/7; source-only:independent index33/33 and582fingerprints; manual-inspection:final raw PNGs; strict pixel26failed9unverified, no full parity acceptance
+- Next: Commit validated253f slice locally, then implement category native mute/time menus and align older notification banner title/close/hover with session-generation guard; continue remaining native UI with menu regression
+- Covers: REQ-5
+
+### Verification - F711 native notification settings first slice (gate: partial)
+
+- Timestamp: 2026-11-18T09:03:16+00:00
+- Verified: mock-only:253f full lightDPR1/darkDPR2,focused notification and Windows Calls/notifications,35GUIstates x2; real-product-path:TCP UI7/7; source-only:independent index33/33 and582fingerprints; manual-inspection:final raw PNGs; strict pixel26failed9unverified, no full parity acceptance
+- Covers: REQ-5
+
+### 2026-11-18T09:03:16+00:00 - checkpoint
+
+- Detail: F711 native notification settings first slice: Native notification sections, coupled preview, category/reaction controls, display/monitor/count and original resources; fixed settings mute side effect and hidden-content preference mismatch; verified: mock-only:253f full lightDPR1/darkDPR2,focused notification and Windows Calls/notifications,35GUIstates x2; real-product-path:TCP UI7/7; source-only:independent index33/33 and582fingerprints; manual-inspection:final raw PNGs; strict pixel26failed9unverified, no full parity acceptance; gate: partial
 - Covers: REQ-5
 

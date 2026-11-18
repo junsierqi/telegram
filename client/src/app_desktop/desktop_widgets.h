@@ -3,6 +3,7 @@
 #include <QPlainTextEdit>
 #include <QCheckBox>
 #include <QRadioButton>
+#include <QSlider>
 #include <QFrame>
 #include <QStringList>
 #include <QPointer>
@@ -133,6 +134,97 @@ private:
     QString value_;
     bool trailing_chevron_ = false;
     NativeRippleAnimation ripple_;
+};
+
+// Pinned settings_notifications.cpp preview; no notification or capture starts.
+class NativeNotificationPreview final : public QWidget {
+    Q_OBJECT
+public:
+    explicit NativeNotificationPreview(bool nameShown=true,bool textShown=true,QWidget* parent=nullptr);
+    ~NativeNotificationPreview() override;
+    QAbstractButton* nameButton() const;
+    QAbstractButton* textButton() const;
+    bool nameShown() const;
+    bool textShown() const;
+    bool artworkValid() const;
+    void setView(bool nameShown,bool textShown);
+    void setPreviewColors(QColor card,QColor text,QColor wallpaper,bool dark);
+    QSize sizeHint() const override;
+    bool hasHeightForWidth() const override { return true; }
+    int heightForWidth(int width) const override;
+signals:
+    void viewChanged(bool nameShown,bool textShown);
+protected:
+    void paintEvent(QPaintEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+// Source48px split row: open details on the left; toggle in the right70px.
+class NativeNotificationTypeRow final : public QWidget {
+    Q_OBJECT
+public:
+    NativeNotificationTypeRow(QString title,QIcon icon,QAbstractButton* toggle,QWidget* parent=nullptr);
+    ~NativeNotificationTypeRow() override;
+    void setDetails(const QString& text);
+    QPushButton* detailsButton() const;
+    QPushButton* toggleArea() const;
+    QAbstractButton* toggleButton() const;
+signals:
+    void detailsRequested();
+    void enabledChanged(bool enabled);
+protected:
+    void resizeEvent(QResizeEvent* event) override;
+    void paintEvent(QPaintEvent* event) override;
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+class NativeNotificationPosition final : public QWidget {
+    Q_OBJECT
+public:
+    explicit NativeNotificationPosition(QWidget* parent=nullptr);
+    ~NativeNotificationPosition() override;
+    void setCorner(const QString& corner);
+    QString corner() const;
+    void setCount(int count,bool animated=true);
+    int count() const;
+    QRect screenRect() const;
+    void setDisplayGeometry(QRect available);
+    bool artworkValid() const;
+signals:
+    void cornerChanged(QString corner);
+protected:
+    void paintEvent(QPaintEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
+    void leaveEvent(QEvent* event) override;
+    void hideEvent(QHideEvent* event) override;
+    void keyPressEvent(QKeyEvent* event) override;
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+// settingsSlider: five sections,39px,3px bars at5, labels at17,150ms.
+class NativeNotificationCountSlider final : public QSlider {
+    Q_OBJECT
+public:
+    explicit NativeNotificationCountSlider(QWidget* parent=nullptr);
+    ~NativeNotificationCountSlider() override;
+protected:
+    void paintEvent(QPaintEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
+    void wheelEvent(QWheelEvent* event) override;
+private:
+    class Motion;
+    std::unique_ptr<Motion> motion_;
 };
 
 // Source color ids and rendering stay independent of backend transport.

@@ -27,6 +27,9 @@
 #include <QTextBlock>
 #include <QTextCursor>
 #include <QTextDocument>
+#include <QTextImageFormat>
+#include <QSvgRenderer>
+#include <QSignalBlocker>
 #include <QTextLayout>
 #include <QTimer>
 #include <QToolButton>
@@ -831,7 +834,7 @@ void NativeSettingsRow::paintEvent(QPaintEvent*) {
     // Ui::Text::Renderer uses top + styleFont.ascent with the font's rounded
     // QFontMetricsF ascent; it does not center text within SettingsButton's
     // nominal 20px content area. Keep that exact baseline for both labels.
-    const int textTop = property("nativePowerRow").toBool() ? 8 : 10;
+    const int textTop = property("nativeSettingsTextTop").isValid() ? property("nativeSettingsTextTop").toInt() : property("nativePowerRow").toBool() ? 8 : 10;
     const int baseline = textTop + qRound(QFontMetricsF(rowFont).ascent());
     const bool rtl = layoutDirection() == Qt::RightToLeft;
     const auto visual = [this](const QRect& rect) {
@@ -894,6 +897,201 @@ void NativeSettingsRow::paintEvent(QPaintEvent*) {
     const int iconLeft=property("nativeSettingsIconLeft").isValid() ? property("nativeSettingsIconLeft").toInt() : 20;
     if (!icon().isNull()) icon().paint(&painter, visual(QRect(iconLeft, (height() - iconSide) / 2, iconSide, iconSide)), Qt::AlignCenter,
                                       isEnabled() ? QIcon::Normal : QIcon::Disabled);
+}
+
+namespace {
+QFont notification_font(int size,bool semibold=false) {
+    QFont font("Open Sans"); font.setPixelSize(size); font.setWeight(semibold ? QFont::DemiBold : QFont::Normal); return font;
+}
+QColor notification_service_bg() {
+    const QColor colors[]={QColor(0x51,0x7c,0x41,0x7f),QColor(0,0x51,0x80,0x59),QColor(0x21,0x30,0x40,0xd5),QColor(0x36,0x3c,0x43,0xc8)};
+    const auto variant=design::active_theme_variant(); return design::colorize_theme_color(colors[int(variant)],variant);
+}
+
+// boxes.style backgroundCheckbox/backgroundCheck, including its200ms
+// circle-fill/check-cutout transition. The source service check has no ripple.
+class NotificationServiceCheck final : public QCheckBox {
+public:
+    NotificationServiceCheck(const QString& text,QWidget* parent):QCheckBox(text,parent),motion_(this) {
+        setFont(notification_font(13,true)); setCursor(Qt::PointingHandCursor); setFocusPolicy(Qt::StrongFocus);
+        setFixedSize(46+qCeil(QFontMetricsF(font()).horizontalAdvance(text)),30); motion_.setDuration(200);
+        motion_.setObjectName("notificationServiceCheckAnimation");
+        connect(&motion_,&QVariantAnimation::valueChanged,this,[this](const QVariant& value) { level_=value.toReal(); update(); });
+        connect(this,&QCheckBox::toggled,this,[this] { sync(); });
+    }
+protected:
+    bool hitButton(const QPoint& point) const override { return rect().contains(point); }
+    void checkStateSet() override { QCheckBox::checkStateSet(); sync(); }
+    void hideEvent(QHideEvent* event) override { motion_.stop(); level_=isChecked() ? 1. : 0.; QCheckBox::hideEvent(event); }
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this); p.setRenderHint(QPainter::Antialiasing); p.setPen(Qt::NoPen); p.setBrush(notification_service_bg()); p.drawRoundedRect(rect(),15,15);
+        const qreal dpr=devicePixelRatioF(),level=qRound(std::clamp(level_,0.,1.)*29)/29.;
+        QImage check(QSize(qCeil(18*dpr),qCeil(18*dpr)),QImage::Format_ARGB32_Premultiplied); check.setDevicePixelRatio(dpr); check.fill(Qt::transparent);
+        { QPainter icon(&check); icon.setRenderHint(QPainter::Antialiasing); icon.setPen(Qt::NoPen); icon.setBrush(Qt::white);
+          const qreal progress=level<=.5 ? 2*level : 2*level-1,shift=level<=.5 ? progress*2 : (1-progress)*2;
+          icon.drawEllipse(QRectF(shift,shift,18-2*shift,18-2*shift)); icon.setCompositionMode(QPainter::CompositionMode_Source);
+          if(level<=.5 && progress<1) { const qreal inset=2+progress*7; icon.setBrush(Qt::transparent); icon.drawEllipse(QRectF(inset,inset,18-2*inset,18-2*inset)); }
+          else if(level>.5 && progress>0) { const QPointF tip(7,13); QPainterPath path; path.moveTo(tip-QPointF(3,3)*progress); path.lineTo(tip); path.lineTo(tip-QPointF(-6,6)*progress); icon.setBrush(Qt::NoBrush); icon.setPen(QPen(Qt::transparent,2,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin)); icon.drawPath(path); }
+        }
+        p.drawImage(QRectF(10,6,18,18),check,QRectF(check.rect())); p.setFont(font()); p.setPen(Qt::white);
+        auto metrics=font(); metrics.setWeight(QFont::Normal); p.drawText(QPointF(36,6+qRound(QFontMetricsF(metrics).ascent())),text());
+    }
+private:
+    void sync() { const bool next=isChecked(); if(target_==next && motion_.state()==QAbstractAnimation::Running) return; target_=next; motion_.stop(); if(!isVisible()) { level_=next ? 1. : 0.; update(); return; } motion_.setStartValue(level_); motion_.setEndValue(next ? 1. : 0.); motion_.start(); }
+    QVariantAnimation motion_; qreal level_=0.; bool target_=false;
+};
+
+class NotificationSeparator final : public QWidget {
+public:
+    using QWidget::QWidget;
+protected:
+    void paintEvent(QPaintEvent*) override { const auto variant=design::active_theme_variant(); const char* colors[]={"#f1f1f1","#f1f1f1","#232e3c","#313b43"}; QPainter p(this); p.fillRect(rect(),design::colorize_theme_color(QColor(colors[int(variant)]),variant)); }
+};
+class NotificationTypeTitle final : public NativeSettingsRow {
+public:
+    NotificationTypeTitle(const QString& title,const QIcon& icon,QWidget* parent):NativeSettingsRow(title,{},icon,parent) { setFixedHeight(48); setProperty("nativeSettingsTextTop",4); setAutoDefault(false); }
+    QString details;
+protected:
+    void paintEvent(QPaintEvent* event) override { NativeSettingsRow::paintEvent(event); QPainter p(this); const auto font=notification_font(13); p.setFont(font); p.setPen(QColor(design::active_theme().text_muted)); const auto text=QFontMetrics(font).elidedText(details,Qt::ElideRight,std::max(0,width()-82)); p.drawText(QPointF(60,26+qRound(QFontMetricsF(font).ascent())),text); }
+};
+} // namespace
+
+struct NativeNotificationPreview::Impl {
+    Impl(NativeNotificationPreview* owner):owner(owner),name(new NotificationServiceCheck("Name",owner)),text(new NotificationServiceCheck("Text",owner)),dino(QStringLiteral(":/native/icons/settings/dino.svg")) {}
+    NativeNotificationPreview* owner; NotificationServiceCheck* name; NotificationServiceCheck* text; QSvgRenderer dino;
+    QColor card=Qt::white,ink=Qt::black,wallpaper=QColor("#e6ebee"); bool dark=false;
+    int cardHeight(int width) const { const auto font=notification_font(14); const qreal full=QFontMetricsF(font).horizontalAdvance("It's morning in Tokyo ")+18,hidden=QFontMetricsF(font).horizontalAdvance("You have a new message"); return 58+(std::max(full,hidden)>=width-78 ? QFontMetrics(font).height() : 0); }
+    void position() { const int height=cardHeight(owner->width()-80)+78; if(owner->height()!=height) owner->setFixedHeight(height); const int left=(owner->width()-name->width()-12-text->width())/2,top=height-(58+30)/2; name->move(left,top); text->move(left+name->width()+12,top); }
+};
+NativeNotificationPreview::NativeNotificationPreview(bool nameShown,bool textShown,QWidget* parent):QWidget(parent),impl_(std::make_unique<Impl>(this)) {
+    setObjectName("nativeNotificationPreview"); setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);
+    impl_->name->setObjectName("notificationPreviewName"); impl_->text->setObjectName("notificationPreviewText");
+    impl_->name->setChecked(nameShown); impl_->text->setChecked(nameShown && textShown);
+    connect(impl_->name,&QCheckBox::toggled,this,[this](bool on) { if(!on) { const QSignalBlocker block(impl_->text); impl_->text->setChecked(false); } update(); emit viewChanged(this->nameShown(),this->textShown()); });
+    connect(impl_->text,&QCheckBox::toggled,this,[this](bool on) { if(on) { const QSignalBlocker block(impl_->name); impl_->name->setChecked(true); } update(); emit viewChanged(this->nameShown(),this->textShown()); });
+    impl_->position();
+}
+NativeNotificationPreview::~NativeNotificationPreview()=default;
+QAbstractButton* NativeNotificationPreview::nameButton() const { return impl_->name; }
+QAbstractButton* NativeNotificationPreview::textButton() const { return impl_->text; }
+bool NativeNotificationPreview::nameShown() const { return impl_->name->isChecked(); }
+bool NativeNotificationPreview::textShown() const { return impl_->text->isChecked(); }
+bool NativeNotificationPreview::artworkValid() const { return impl_->dino.isValid(); }
+void NativeNotificationPreview::setView(bool name,bool text) { const bool beforeName=nameShown(),beforeText=textShown(); { const QSignalBlocker a(impl_->name),b(impl_->text); impl_->name->setChecked(name); impl_->text->setChecked(name && text); } update(); if(beforeName!=nameShown() || beforeText!=textShown()) emit viewChanged(nameShown(),textShown()); }
+void NativeNotificationPreview::setPreviewColors(QColor card,QColor text,QColor wallpaper,bool dark) { impl_->card=card; impl_->ink=text; impl_->wallpaper=wallpaper; impl_->dark=dark; update(); }
+QSize NativeNotificationPreview::sizeHint() const { return QSize(392,heightForWidth(392)); }
+int NativeNotificationPreview::heightForWidth(int width) const { return impl_->cardHeight(width-80)+78; }
+void NativeNotificationPreview::resizeEvent(QResizeEvent* event) { QWidget::resizeEvent(event); impl_->position(); }
+void NativeNotificationPreview::paintEvent(QPaintEvent* event) {
+    QPainter p(this); p.setRenderHint(QPainter::Antialiasing); desktop_assets::paint_native_wallpaper(p,QRect(0,0,width(),window()->height()),event->rect(),impl_->dark,impl_->wallpaper);
+    const QRect card(40,20,std::max(1,width()-80),impl_->cardHeight(width()-80)); p.setPen(Qt::NoPen); p.setBrush(impl_->card); p.drawRoundedRect(card,8,8);
+    const QRectF photo(card.x()+14,card.y()+11,36,36);
+    if(nameShown()) impl_->dino.render(&p,photo);
+    else { p.setRenderHint(QPainter::SmoothPixmapTransform); p.drawImage(photo,QImage(":/native/art/logo_256_no_margin.png")); }
+    const auto titleFont=notification_font(14,true); auto titleMetrics=titleFont; titleMetrics.setWeight(QFont::Normal); p.setFont(titleFont); p.setPen(impl_->ink);
+    const auto title=nameShown() ? QStringLiteral("Dino Rex") : QStringLiteral("Telegram Desktop");
+    p.drawText(QPointF(card.x()+64,card.y()+9+qRound(QFontMetricsF(titleMetrics).ascent())),QFontMetrics(titleFont).elidedText(title,Qt::ElideRight,std::max(1,card.width()-78)));
+    QTextDocument document; document.setDefaultFont(notification_font(14)); document.setDocumentMargin(0); QTextCursor cursor(&document); QTextBlockFormat block; block.setLineHeight(QFontMetrics(notification_font(14)).height(),QTextBlockFormat::FixedHeight); cursor.setBlockFormat(block); QTextCharFormat format; format.setForeground(impl_->ink); cursor.setCharFormat(format);
+    if(textShown()) { cursor.insertText("It's morning in Tokyo "); const QUrl url("emoji://notification-sunglasses"); document.addResource(QTextDocument::ImageResource,url,desktop_assets::native_emoji_pixmap(QStringLiteral("\U0001f60e"),18,devicePixelRatioF()).toImage()); QTextImageFormat image; image.setName(url.toString()); image.setWidth(18); image.setHeight(18); image.setVerticalAlignment(QTextCharFormat::AlignMiddle); cursor.insertImage(image); }
+    else cursor.insertText("You have a new message");
+    document.setTextWidth(std::max(1,card.width()-78)); p.save(); p.translate(card.x()+64,card.y()+30); p.setClipRect(QRect(0,0,std::max(1,card.width()-78),2*QFontMetrics(notification_font(14)).height())); document.drawContents(&p); p.restore();
+}
+
+struct NativeNotificationTypeRow::Impl {
+    Impl(const QString& title,const QIcon& icon,QAbstractButton* check,NativeNotificationTypeRow* owner):left(new NotificationTypeTitle(title,icon,owner)),right(new NativeSettingsRow({}, {}, {},owner)),toggle(check),separator(new NotificationSeparator(owner)) {
+        right->setFixedHeight(48); right->setAutoDefault(false); right->setAccessibleName("Toggle "+title); toggle->setParent(right); toggle->setFocusPolicy(Qt::NoFocus); toggle->setAttribute(Qt::WA_TransparentForMouseEvents); toggle->setAccessibleName(title); separator->setAttribute(Qt::WA_TransparentForMouseEvents);
+    }
+    NotificationTypeTitle* left; NativeSettingsRow* right; QAbstractButton* toggle; QWidget* separator;
+};
+NativeNotificationTypeRow::NativeNotificationTypeRow(QString title,QIcon icon,QAbstractButton* toggle,QWidget* parent):QWidget(parent),impl_(std::make_unique<Impl>(title,icon,toggle,this)) {
+    setFixedHeight(48); impl_->left->setObjectName("notificationTypeDetails"); impl_->right->setObjectName("notificationTypeToggleArea");
+    connect(impl_->left,&QPushButton::clicked,this,&NativeNotificationTypeRow::detailsRequested); connect(impl_->right,&QPushButton::clicked,toggle,&QAbstractButton::click); connect(toggle,&QAbstractButton::toggled,this,&NativeNotificationTypeRow::enabledChanged);
+}
+NativeNotificationTypeRow::~NativeNotificationTypeRow()=default;
+void NativeNotificationTypeRow::setDetails(const QString& text) { impl_->left->details=text; impl_->left->update(); }
+QPushButton* NativeNotificationTypeRow::detailsButton() const { return impl_->left; }
+QPushButton* NativeNotificationTypeRow::toggleArea() const { return impl_->right; }
+QAbstractButton* NativeNotificationTypeRow::toggleButton() const { return impl_->toggle; }
+void NativeNotificationTypeRow::resizeEvent(QResizeEvent* event) { QWidget::resizeEvent(event); impl_->left->setGeometry(0,0,std::max(0,width()-70),48); impl_->right->setGeometry(std::max(0,width()-70),0,70,48); impl_->toggle->move((70-impl_->toggle->width())/2,(48-impl_->toggle->height())/2); impl_->separator->setGeometry(width()-71,6,1,36); impl_->separator->raise(); }
+void NativeNotificationTypeRow::paintEvent(QPaintEvent* event) { QWidget::paintEvent(event); }
+
+namespace {
+class NotificationDemo final : public QWidget {
+public:
+    explicit NotificationDemo(QWidget* parent):QWidget(parent,Qt::Tool|Qt::FramelessWindowHint|Qt::WindowStaysOnTopHint|Qt::NoDropShadowWindowHint|Qt::WindowDoesNotAcceptFocus),opacity_(this) {
+        setObjectName("notificationPositionDemo"); setFixedSize(320,80); setAttribute(Qt::WA_ShowWithoutActivating); setAttribute(Qt::WA_TransparentForMouseEvents); setAttribute(Qt::WA_OpaquePaintEvent); setFocusPolicy(Qt::NoFocus); opacity_.setDuration(150);
+        connect(&opacity_,&QVariantAnimation::valueChanged,this,[this](const QVariant& value) { setWindowOpacity(value.toReal()); }); connect(&opacity_,&QVariantAnimation::finished,this,[this] { if(!shown_) hide(); });
+    }
+    void setShown(bool on) { if(shown_==on) return; shown_=on; opacity_.stop(); const qreal current=isVisible() ? windowOpacity() : 0.; if(on) { setWindowOpacity(current); show(); } opacity_.setStartValue(current); opacity_.setEndValue(on ? 1. : 0.); opacity_.start(); }
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this); const auto& theme=design::active_theme(); const auto variant=design::active_theme_variant(); const int scheme=int(variant); const char* borders[]={"#f1f1f1","#f1f1f1","#17212b","#282e33"},*service[]={"#168acd","#168acd","#73b9f5","#ebebeb"},*close[]={"#c7c7c7","#c7c7c7","#55616c","#6d6d6d"}; p.fillRect(rect(),QColor(theme.surface)); const auto border=design::colorize_theme_color(QColor(borders[scheme]),variant); for(const auto& edge:{QRect(0,0,319,1),QRect(319,0,1,79),QRect(1,79,319,1),QRect(0,1,1,79)}) p.fillRect(edge,border);
+        p.setRenderHint(QPainter::SmoothPixmapTransform); p.drawImage(QRect(9,9,62,62),QImage(":/native/art/logo_256_no_margin.png")); const int available=206;
+        const auto name=notification_font(14,true),text=notification_font(13); auto ascentFont=name; ascentFont.setWeight(QFont::Normal); p.setFont(name); p.setPen(QColor(theme.text_primary)); p.drawText(QPoint(83,7+qRound(QFontMetricsF(ascentFont).ascent())),QFontMetrics(name).elidedText("Telegram Desktop",Qt::ElideRight,available));
+        p.setFont(text); p.setPen(design::colorize_theme_color(QColor(service[scheme]),variant)); p.drawText(QPoint(83,12+QFontMetrics(name).height()+qRound(QFontMetricsF(text).ascent())),QFontMetrics(text).elidedText("This is a sample notification",Qt::ElideRight,available)); desktop_assets::native_icon("notification_close",10,design::colorize_theme_color(QColor(close[scheme]),variant)).paint(&p,QRect(299,12,10,10));
+    }
+private:
+    QVariantAnimation opacity_; bool shown_=false;
+};
+QString notification_corner_at(QRect screen,QPoint point) {
+    if(!screen.contains(point)) return {}; const int x=point.x()-screen.x(),y=point.y()-screen.y(),w=screen.width()/3,h=screen.height()/3;
+    if((x>=w && x<screen.width()-w) || (y>=h && y<screen.height()-h)) return {};
+    return QString(y<h ? "Top " : "Bottom ")+(x<w ? "Left" : "Right");
+}
+}
+struct NativeNotificationPosition::Impl {
+    explicit Impl(NativeNotificationPosition* owner):motion(owner) { motion.setDuration(150); QObject::connect(&motion,&QVariantAnimation::valueChanged,owner,[this,owner](const QVariant& value) { level=value.toReal(); owner->update(); }); }
+    QString corner="Bottom Right",pressed,hovered; int count=3; qreal level=3.; QVariantAnimation motion; QImage monitor; QColor tint; int scale=0; QRect display; QVector<NotificationDemo*> demos;
+    void showDemos(NativeNotificationPosition* owner,const QString& next) {
+        hovered=next; owner->setCursor(next.isEmpty() ? Qt::ArrowCursor : Qt::PointingHandCursor);
+        const auto area=display.isValid() ? display : owner->screen() ? owner->screen()->availableGeometry() : QRect(0,0,1280,720);
+        for(int i=0;i<5;++i) { if(!next.isEmpty() && i<count && demos.size()<=i) demos.push_back(new NotificationDemo(owner)); if(demos.size()<=i) continue;
+            const bool left=next.endsWith("Left"),top=next.startsWith("Top"); if(!next.isEmpty()) demos[i]->move(left ? area.left()+6 : area.right()-320-5,top ? area.top()+7+i*87 : area.bottom()-80-6-i*87); demos[i]->setShown(!next.isEmpty() && i<count);
+        }
+    }
+};
+NativeNotificationPosition::NativeNotificationPosition(QWidget* parent):QWidget(parent),impl_(std::make_unique<Impl>(this)) { setFixedHeight(229); setFocusPolicy(Qt::StrongFocus); setMouseTracking(true); setAccessibleName("Notification position"); setAccessibleDescription(impl_->corner); }
+NativeNotificationPosition::~NativeNotificationPosition()=default;
+QString NativeNotificationPosition::corner() const { return impl_->corner; }
+int NativeNotificationPosition::count() const { return impl_->count; }
+QRect NativeNotificationPosition::screenRect() const { return QRect((width()-280)/2,10,280,160); }
+void NativeNotificationPosition::setDisplayGeometry(QRect available) { impl_->display=available; if(!impl_->hovered.isEmpty()) impl_->showDemos(this,impl_->hovered); }
+bool NativeNotificationPosition::artworkValid() const { return !QImage(":/native/icons/monitor.png").isNull(); }
+void NativeNotificationPosition::setCorner(const QString& corner) { static const QStringList corners={"Top Left","Top Right","Bottom Left","Bottom Right"}; if(!corners.contains(corner) || corner==impl_->corner) return; impl_->corner=corner; setAccessibleDescription(corner); update(); emit cornerChanged(corner); }
+void NativeNotificationPosition::setCount(int count,bool animated) { count=std::clamp(count,1,5); impl_->count=count; if(!impl_->hovered.isEmpty()) impl_->showDemos(this,impl_->hovered); impl_->motion.stop(); if(!animated || !isVisible()) { impl_->level=count; update(); return; } impl_->motion.setStartValue(impl_->level); impl_->motion.setEndValue(double(count)); impl_->motion.start(); }
+void NativeNotificationPosition::mousePressEvent(QMouseEvent* event) { impl_->pressed.clear(); if(event->button()==Qt::LeftButton) { impl_->pressed=notification_corner_at(screenRect(),event->position().toPoint()); if(!impl_->pressed.isEmpty()) { setFocus(Qt::MouseFocusReason); event->accept(); return; } } QWidget::mousePressEvent(event); }
+void NativeNotificationPosition::mouseReleaseEvent(QMouseEvent* event) { const auto pressed=impl_->pressed; impl_->pressed.clear(); if(event->button()==Qt::LeftButton && !pressed.isEmpty()) { const auto chosen=notification_corner_at(screenRect(),event->position().toPoint()); if(chosen==pressed) setCorner(chosen); event->accept(); return; } QWidget::mouseReleaseEvent(event); }
+void NativeNotificationPosition::mouseMoveEvent(QMouseEvent* event) { impl_->showDemos(this,notification_corner_at(screenRect(),event->position().toPoint())); QWidget::mouseMoveEvent(event); }
+void NativeNotificationPosition::leaveEvent(QEvent* event) { impl_->showDemos(this,{}); QWidget::leaveEvent(event); }
+void NativeNotificationPosition::hideEvent(QHideEvent* event) { impl_->pressed.clear(); impl_->showDemos(this,{}); QWidget::hideEvent(event); }
+void NativeNotificationPosition::keyPressEvent(QKeyEvent* event) { auto next=corner(); if(event->key()==Qt::Key_Left) next.replace("Right","Left"); else if(event->key()==Qt::Key_Right) next.replace("Left","Right"); else if(event->key()==Qt::Key_Up) next.replace("Bottom","Top"); else if(event->key()==Qt::Key_Down) next.replace("Top","Bottom"); else { QWidget::keyPressEvent(event); return; } setCorner(next); event->accept(); }
+void NativeNotificationPosition::paintEvent(QPaintEvent*) {
+    QPainter p(this); p.setRenderHint(QPainter::Antialiasing); const auto variant=design::active_theme_variant(); const int scheme=int(variant); const char* screen[]={"#419fd9","#419fd9","#2b5278","#009687"},*foreground[]={"#000000","#000000","#f5f5f5","#f5f5f5"}; const auto area=screenRect(); p.fillRect(area,design::colorize_theme_color(QColor(screen[scheme]),variant));
+    const int scale=std::clamp(qCeil(devicePixelRatioF()),1,3); const QColor tint=design::colorize_theme_color(QColor(foreground[scheme]),variant);
+    if(impl_->monitor.isNull() || impl_->scale!=scale || impl_->tint!=tint) { impl_->monitor=desktop_assets::native_mask_image("notify_monitor",scale,tint); impl_->scale=scale; impl_->tint=tint; }
+    p.drawImage(QPoint((width()-300)/2,0),impl_->monitor);
+    const char* text[]={"#d7d7d7","#d7d7d7","#d7d7d7","#d7d7d7"},*name[]={"#939393","#939393","#939393","#939393"};
+    const auto sample=[&](int x,int y,qreal opacity) { p.save(); p.setOpacity(opacity); p.fillRect(QRect(x,y,64,16),QColor(design::active_theme().surface)); p.setPen(Qt::NoPen); p.setBrush(QColor(design::native_settings_colors().checkbox_active)); p.drawEllipse(QRect(x+2,y+2,12,12)); p.setBrush(design::colorize_theme_color(QColor(name[scheme]),variant)); p.drawRoundedRect(QRect(x+16,y+3,16,2),1,1); p.setBrush(design::colorize_theme_color(QColor(text[scheme]),variant)); for(int dy:{7,11}) p.drawRoundedRect(QRect(x+16,y+dy,42,2),1,1); p.fillRect(QRect(x+60,y+2,2,2),design::colorize_theme_color(QColor(text[scheme]),variant)); p.restore(); };
+    for(const auto& corner:{QString("Top Left"),QString("Top Right"),QString("Bottom Left"),QString("Bottom Right")}) { const bool top=corner.startsWith("Top"),left=corner.endsWith("Left"),active=corner==impl_->corner; const int x=left ? area.x()+5 : area.x()+area.width()-5-64,y=top ? area.y()+5 : area.y()+area.height()-5-16; if(!active) sample(x,y,.5); else for(int i=0;i<5;++i) { const qreal opacity=std::clamp(impl_->level-i,0.,1.); if(opacity>0) sample(x,y+(top ? 1 : -1)*i*18,opacity); } }
+}
+
+class NativeNotificationCountSlider::Motion {
+public:
+    explicit Motion(NativeNotificationCountSlider* owner):animation(owner) { animation.setDuration(150); QObject::connect(&animation,&QVariantAnimation::valueChanged,owner,[this,owner](const QVariant& value) { active=value.toReal(); owner->update(); }); }
+    QVariantAnimation animation; qreal active=0.;
+};
+NativeNotificationCountSlider::NativeNotificationCountSlider(QWidget* parent):QSlider(Qt::Horizontal,parent),motion_(std::make_unique<Motion>(this)) { setRange(1,5); setSingleStep(1); setPageStep(1); setFixedHeight(39); setFocusPolicy(Qt::StrongFocus); setAccessibleName("Notifications count"); connect(this,&QSlider::valueChanged,this,[this](int value) { motion_->animation.stop(); if(!isVisible()) { motion_->active=value-1; update(); return; } motion_->animation.setStartValue(motion_->active); motion_->animation.setEndValue(double(value-1)); motion_->animation.start(); }); }
+NativeNotificationCountSlider::~NativeNotificationCountSlider()=default;
+void NativeNotificationCountSlider::mousePressEvent(QMouseEvent* event) { if(event->button()==Qt::LeftButton) { setSliderDown(true); setValue(std::clamp(int(event->position().x()*5/std::max(1,width()))+1,1,5)); event->accept(); return; } QSlider::mousePressEvent(event); }
+void NativeNotificationCountSlider::mouseMoveEvent(QMouseEvent* event) { if(event->buttons().testFlag(Qt::LeftButton)) { setValue(std::clamp(int(event->position().x()*5/std::max(1,width()))+1,1,5)); event->accept(); return; } QSlider::mouseMoveEvent(event); }
+void NativeNotificationCountSlider::mouseReleaseEvent(QMouseEvent* event) { if(event->button()==Qt::LeftButton && isSliderDown()) { setSliderDown(false); event->accept(); return; } QSlider::mouseReleaseEvent(event); }
+void NativeNotificationCountSlider::wheelEvent(QWheelEvent* event) { event->ignore(); }
+void NativeNotificationCountSlider::paintEvent(QPaintEvent*) {
+    QPainter p(this); p.setRenderHint(QPainter::Antialiasing); p.setPen(Qt::NoPen); const auto variant=design::active_theme_variant(); const int scheme=int(variant); const char* bg[]={"#f1f1f1","#f1f1f1","#232e3c","#313b43"},*active[]={"#40a7e3","#40a7e3","#5288c1","#3fc1b0"};
+    const auto bar=[&](qreal index) { const qreal unit=(width()-12)/5.; const int left=int(std::floor(index*unit))+qRound(index*3); return QRectF(left,5,std::max(0,qRound((index+1)*unit)-int(std::floor(index*unit))),3); };
+    const int from=std::clamp(int(std::floor(motion_->active)),0,4),to=std::min(from+1,4); const qreal progress=motion_->active-from; const auto first=bar(from),last=bar(to); const QRectF range(qRound(first.x()+(last.x()-first.x())*progress),5,qRound(first.width()+(last.width()-first.width())*progress),3);
+    p.setBrush(design::colorize_theme_color(QColor(bg[scheme]),variant)); QPainterPath clip; for(int i=0;i<5;++i) { const auto rect=bar(i); p.drawRoundedRect(rect,1,1); clip.addRoundedRect(rect,1,1); } p.save(); p.setClipPath(clip); p.fillRect(range,design::colorize_theme_color(QColor(active[scheme]),variant)); p.restore();
+    const auto font=notification_font(13); const QColor normal(design::active_theme().text_muted),selected(design::native_settings_colors().active_text); p.setFont(font); for(int i=0;i<5;++i) { const auto rect=bar(i); const qreal level=1.-std::clamp(std::abs(range.x()-rect.x())/std::max(1.,std::min(range.width(),rect.width())),0.,1.); p.setPen(QColor(qRound(normal.red()+(selected.red()-normal.red())*level),qRound(normal.green()+(selected.green()-normal.green())*level),qRound(normal.blue()+(selected.blue()-normal.blue())*level))); const QString label=QString::number(i+1); p.drawText(QPointF(rect.x()+int((rect.width()-qCeil(QFontMetricsF(font).horizontalAdvance(label)))/2),17+qRound(QFontMetricsF(font).ascent())),label); }
 }
 
 // Pinned chat_style.cpp ColorIndexToPaletteIndex and four original palettes.

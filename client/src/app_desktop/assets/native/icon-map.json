@@ -160,5 +160,14 @@
   "call_picker_video": "info/info_media_video",
   "call_screencast": "calls/calls_present",
   "call_device_arrow": "calls/mini_calls_arrow",
-  "favorite_reaction_check": "player/player_check"
+  "favorite_reaction_check": "player/player_check",
+  "notify_flash": "menu/dock_bounce",
+  "notify_receive_calls": "menu/calls_receive",
+  "notify_reactions": "menu/group_reactions",
+  "notify_monitor": "monitor",
+  "notification_close": "simple_close",
+  "notify_message_reactions": "menu/unread",
+  "notify_poll_votes": "menu/create_poll",
+  "notify_tone": "menu/sound_enable",
+  "notify_invite": "menu/invite"
 }
