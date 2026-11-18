@@ -159,5 +159,6 @@
   "call_create_link": "info/edit/group_manage_links",
   "call_picker_video": "info/info_media_video",
   "call_screencast": "calls/calls_present",
-  "call_device_arrow": "calls/mini_calls_arrow"
+  "call_device_arrow": "calls/mini_calls_arrow",
+  "favorite_reaction_check": "player/player_check"
 }

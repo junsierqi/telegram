@@ -3,8 +3,8 @@
 ## Current Phase
 
 - Status: in_progress
-- Current focus: TASK-5 REQ-5 ongoing; Calls history frontend checkpoint does not accept full call panel or global parity
-- Next gate: Keep original-reference parity failures and missing backend/history/conference/media/hardware evidence explicit.
+- Current focus: TASK-5 REQ-5 native UI details
+- Next gate: Overall pixel parity and remaining native pages stay incomplete; backend/hardware validation deferred by user
 
 ## Local Records
 
@@ -13,9 +13,9 @@
 | Role | Latest Evidence | Covers |
 |------|-----------------|--------|
 | Planner | Requirements and Acceptance Matrix for REQ-5 TASK-5 cover feasible native UI pending/error states with backend validation deferred. Plan revision36 registers desktop_chat_store.h/cpp and store_test.cpp for F524, a backward-compatible optional pending reply target after timestamp. Preserve production backend interfaces/wire/cache schema and pre-existing dirty model changes. Planned verification: compiled app_desktop_store_test pending/failure/cache checks and actual Qt pre-response quote plus acknowledged-result separation. Implementation Quality Contract keeps one native Qt/controller/store path and forbids private state mutation or fake sent delivery. Implementation plan-check passed, backlog synchronized, Exploration and READY brief shown in main chat and bound to tdesktop-ui-backend-parity-r36-20261116041133. | REQ-5 |
-| Implementer | Implemented REQ-5 TASK-5 F708 call-panel source geometry and full-size controls, native labels/state colors, original device/screencast icons507assets, device menus preserving settings, source selection unavailable state,1px history/picker centering, long-name elision and GUI regression coverage. READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133 PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118055112. Pass250 and251 intermediate focused UI runs passed; final251b binary checks pending; no real calls, capture or media success claimed. Original mobile edits excluded. | REQ-5 |
-| Validator | Ran REQ-5 TASK-5 final251c source-only22 plus asset9 checks31/31 in independent staged export,559 captured source hashes match index; mock-only Calls darkDPR2/lightDPR1/native WindowsDPR1 PASS, full preview91.150s PASS on SHA21be8d74b9997a36324d5c47f72f7fff85094c0a2265a2dfe6fc241c352d64d1; WindowsDPR2/offscreenDPR1 each35 states PASS; real-product-path custom TCP UI7/7 PASS. Layout dimensions PASS; strict pixel26failed9unverified, original Calls PNG absent, real media/backend history unverified. Manual-inspection opened actual Windows call panel; device menu Computer Use click failed twice with element50 unavailable in cached app state, so manual devices acceptance not claimed; native Windows Qt interactions passed separately. Mobile hashes preserved. | REQ-5 |
-| Reviewer | Reviewed REQ-5 TASK-5 F708; same-agent review by root only; no separate agent ran checks. Implementation Quality Contract: reuse pinned original masks and animated native radio controls, preserve provider/session ownership, local preference roundtrip, unavailable production source state, single-flight accept and late cleanup, isolated fixture/draft/mobile files. Obvious better alternative check: media-engine migration or protocol expansion cannot establish frontend pixel fidelity and exceeds this UI slice; source geometry plus actual Qt interaction is appropriate while backend/media checks remain deferred. Fixed source centering, footer inherited backgrounds, long-name clipping, exact call radio colors and importer count/owned-order defects. No full parity claim; frame24px overhead, established-call lifecycle/bar and pending UI pages remain open. | REQ-5 |
+| Implementer | Implemented REQ-5 TASK-5 final F709/F710 refinements after source/manual review: source10px vertical preview padding via opt-in shared bubble renderer, source corner placement, frameless preview, native box footer hover/font/width, current-window DPR emoji painting and no extra native tooltip surfaces. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118065103 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133. Prior252d full light68.564s/dark92.650s,35state GUI x2,TCP7/7 passed. DPR1 failure in252c was a pre-existing round-versus-floor test-probe error: final diagnostic sample18,94 is white while old19,95 hits avatar #ec7a98; avatar/ring painter and gap acceptance unchanged, raw before/after PNGs preserved. Added exact preview geometry assertions;252e final build pending, no full parity/real media claim. | REQ-5 |
+| Validator | Ran REQ-5 TASK-5 final252e mock-only full lightDPR1 PASS66.527s/darkDPR2 PASS94.115s and WindowsDPR1 Calls PASS12.748s; WindowsDPR2/offscreenDPR1 each35 GUI states; real-product-path TCP UI7/7; source-only independent index export32/32 (22 source,10 resource),562 captured source hashes match index. SHA620ab9491d281809a381d0bb0330bc0c71abfa03f8ac5b4ae0fe5942b257f242. Manual-inspection final dark/light favorite PNGs and raw peer-avatar before/after. Preserved252c light failure and diagnostic252d group1x pixel proof; exact original gap assertion retained, source avatar/ring paint unchanged. Strict pixel26failed9unverified; geometry contracts PASS only; original favorite/Calls PNG and real media/catalogue remain unverified. Original mobile hashes preserved. | REQ-5 |
+| Reviewer | Reviewed REQ-5 TASK-5 F709/F710; same-agent review by root only; no separate agent ran checks. Implementation Quality Contract: pinned original masks, current-DPR emoji, shared real message renderer with opt-in padding default0, full-area reaction action independent of Reply mode, exclusive draft/Save/Cancel and stale account guard, no native tooltip popup, source window geometry, mobile isolation. Obvious better alternative check: importing the Telegram reaction subsystem would require MTProto/premium media dependencies; the existing frontend's five token choices with original artwork and honest unavailable catalogue is appropriate for this UI scope. Source/manual review caught footer theme contract, preview frame/padding and provenance label mistakes; these are execution inspection omissions under existing code-grounded rules, not a reason to weaken checks. DPR1 sample mapping fixed with raw proof, no acceptance tolerance change. Remaining native UI/notification routes and call state/media integration still open; overall parity not accepted. | REQ-5 |
 | Closer | Pre-close verify passed; prior role evidence is current. TASK-5 REQ-5 identified transient top-level menu-window source is closed by a partial milestone, while full native pixel acceptance remains incomplete. Final decision Progress with gate alignment partial26failed9unverified; final preview restarted and available. No commit,push,publish or baseline promotion. Continue static Settings/chat/info alignment with both Show-event and animation regressions retained; no blanket all-display no-flicker claim. | REQ-5 |
 
 ## Milestone History
@@ -4346,5 +4346,83 @@ Validation types: real-product-path, mock-only, fixture-only, source-only, dom-o
 ### 2026-11-18T06:10:03+00:00 - role-reviewer
 
 - Detail: Reviewed REQ-5 TASK-5 F708; same-agent review by root only; no separate agent ran checks. Implementation Quality Contract: reuse pinned original masks and animated native radio controls, preserve provider/session ownership, local preference roundtrip, unavailable production source state, single-flight accept and late cleanup, isolated fixture/draft/mobile files. Obvious better alternative check: media-engine migration or protocol expansion cannot establish frontend pixel fidelity and exceeds this UI slice; source geometry plus actual Qt interaction is appropriate while backend/media checks remain deferred. Fixed source centering, footer inherited backgrounds, long-name clipping, exact call radio colors and importer count/owned-order defects. No full parity claim; frame24px overhead, established-call lifecycle/bar and pending UI pages remain open.
+- Covers: REQ-5
+
+## Pass251c F708 call-panel controls/device/source frontend (gate: partial)
+
+- Timestamp: 2026-11-18T06:10:53+00:00
+- Delivered: REQ-5 TASK-5 source call geometry/full-area labels,device menus,original masks507assets,screen source unavailable UI,1px icon centering,long-name elision and scoped async repair; local commit599a9c9
+- Verified: mock-only focused darkDPR2/lightDPR1/WindowsDPR1,full91.150s,35states x2; real-product-path TCP7/7; source-only index export31/31,559hashes; manual-inspection actual call panel; strict26fail9unverified; real media unverified; mobile preserved
+- Next: Remove call caption24px overhead, then align favorite-reaction chooser and remaining native UI
+- Covers: REQ-5
+
+### Verification - Pass251c F708 call-panel controls/device/source frontend (gate: partial)
+
+- Timestamp: 2026-11-18T06:10:53+00:00
+- Verified: mock-only focused darkDPR2/lightDPR1/WindowsDPR1,full91.150s,35states x2; real-product-path TCP7/7; source-only index export31/31,559hashes; manual-inspection actual call panel; strict26fail9unverified; real media unverified; mobile preserved
+- Covers: REQ-5
+
+### 2026-11-18T06:10:53+00:00 - checkpoint
+
+- Detail: Pass251c F708 call-panel controls/device/source frontend: REQ-5 TASK-5 source call geometry/full-area labels,device menus,original masks507assets,screen source unavailable UI,1px icon centering,long-name elision and scoped async repair; local commit599a9c9; verified: mock-only focused darkDPR2/lightDPR1/WindowsDPR1,full91.150s,35states x2; real-product-path TCP7/7; source-only index export31/31,559hashes; manual-inspection actual call panel; strict26fail9unverified; real media unverified; mobile preserved; gate: partial
+- Covers: REQ-5
+
+### 2026-11-18T06:11:37+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r36-20261118061137 for TASK-5
+
+### 2026-11-18T06:12:20+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r36-20261118061220: agent owns TASK-5
+
+### 2026-11-18T06:12:20+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r36-20261118061220 for TASK-5
+
+### 2026-11-18T06:29:29+00:00 - role-implementer
+
+- Detail: Implemented REQ-5 TASK-5 F709 call caption overlay720x540/min380x520 without24px body displacement; F710 favorite reaction40/20/right23 button,364px chooser with shared message preview/source sample text,exclusive40px rows/25px original emoji/player_check,Save/Cancel and local account/provider/generation guard;510assets. READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133 PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118061220. Initial252 full frontend89.896s and Calls lightDPR1 passed; manual screenshot caught generic footer border, repaired shared native box footer palette/hover/font/width; final252b run pending. Five tokens are the existing frontend list; dynamic catalogue/premium animation remain provider work.
+- Covers: REQ-5
+
+### 2026-11-18T06:51:02+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r36-20261118065102: agent owns TASK-5
+
+### 2026-11-18T06:51:03+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r36-20261118065103 for TASK-5
+
+### 2026-11-18T06:52:44+00:00 - role-implementer
+
+- Detail: Implemented REQ-5 TASK-5 final F709/F710 refinements after source/manual review: source10px vertical preview padding via opt-in shared bubble renderer, source corner placement, frameless preview, native box footer hover/font/width, current-window DPR emoji painting and no extra native tooltip surfaces. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118065103 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133. Prior252d full light68.564s/dark92.650s,35state GUI x2,TCP7/7 passed. DPR1 failure in252c was a pre-existing round-versus-floor test-probe error: final diagnostic sample18,94 is white while old19,95 hits avatar #ec7a98; avatar/ring painter and gap acceptance unchanged, raw before/after PNGs preserved. Added exact preview geometry assertions;252e final build pending, no full parity/real media claim.
+- Covers: REQ-5
+
+### 2026-11-18T07:03:47+00:00 - role-validator
+
+- Detail: Ran REQ-5 TASK-5 final252e mock-only full lightDPR1 PASS66.527s/darkDPR2 PASS94.115s and WindowsDPR1 Calls PASS12.748s; WindowsDPR2/offscreenDPR1 each35 GUI states; real-product-path TCP UI7/7; source-only independent index export32/32 (22 source,10 resource),562 captured source hashes match index. SHA620ab9491d281809a381d0bb0330bc0c71abfa03f8ac5b4ae0fe5942b257f242. Manual-inspection final dark/light favorite PNGs and raw peer-avatar before/after. Preserved252c light failure and diagnostic252d group1x pixel proof; exact original gap assertion retained, source avatar/ring paint unchanged. Strict pixel26failed9unverified; geometry contracts PASS only; original favorite/Calls PNG and real media/catalogue remain unverified. Original mobile hashes preserved.
+- Covers: REQ-5
+
+### 2026-11-18T07:03:48+00:00 - role-reviewer
+
+- Detail: Reviewed REQ-5 TASK-5 F709/F710; same-agent review by root only; no separate agent ran checks. Implementation Quality Contract: pinned original masks, current-DPR emoji, shared real message renderer with opt-in padding default0, full-area reaction action independent of Reply mode, exclusive draft/Save/Cancel and stale account guard, no native tooltip popup, source window geometry, mobile isolation. Obvious better alternative check: importing the Telegram reaction subsystem would require MTProto/premium media dependencies; the existing frontend's five token choices with original artwork and honest unavailable catalogue is appropriate for this UI scope. Source/manual review caught footer theme contract, preview frame/padding and provenance label mistakes; these are execution inspection omissions under existing code-grounded rules, not a reason to weaken checks. DPR1 sample mapping fixed with raw proof, no acceptance tolerance change. Remaining native UI/notification routes and call state/media integration still open; overall parity not accepted.
+- Covers: REQ-5
+
+## Pass252e F709 call chrome and F710 favorite reaction (gate: partial)
+
+- Timestamp: 2026-11-18T07:04:13+00:00
+- Delivered: REQ-5 TASK-5 native call overlay geometry,source favorite reaction selector/shared preview/footer/current-DPR original emoji,account guard;510assets;DPR1 test probe repaired with unchanged gap assertion
+- Verified: mock-only full light66.527s/dark94.115s,35GUIstates x2,Windows Calls12.748s; real-product-path TCP7/7; source-only index export32/32 and562 input hashes; manual-inspection final PNGs; strict26fail9unverified; real media/catalogue unverified
+- Next: Save this local UI checkpoint, then fix Notification settings mute side effect and legacy routes,align native Notifications page and continue remaining static UI
+- Covers: REQ-5
+
+### Verification - Pass252e F709 call chrome and F710 favorite reaction (gate: partial)
+
+- Timestamp: 2026-11-18T07:04:13+00:00
+- Verified: mock-only full light66.527s/dark94.115s,35GUIstates x2,Windows Calls12.748s; real-product-path TCP7/7; source-only index export32/32 and562 input hashes; manual-inspection final PNGs; strict26fail9unverified; real media/catalogue unverified
+- Covers: REQ-5
+
+### 2026-11-18T07:04:13+00:00 - checkpoint
+
+- Detail: Pass252e F709 call chrome and F710 favorite reaction: REQ-5 TASK-5 native call overlay geometry,source favorite reaction selector/shared preview/footer/current-DPR original emoji,account guard;510assets;DPR1 test probe repaired with unchanged gap assertion; verified: mock-only full light66.527s/dark94.115s,35GUIstates x2,Windows Calls12.748s; real-product-path TCP7/7; source-only index export32/32 and562 input hashes; manual-inspection final PNGs; strict26fail9unverified; real media/catalogue unverified; gate: partial
 - Covers: REQ-5
 

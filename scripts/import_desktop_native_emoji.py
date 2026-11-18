@@ -85,15 +85,15 @@ def main():
     for algorithm in manifest.get('source_algorithms',[]):
         if 'GenerateSmallComplexGradient' in algorithm.get('scope',''):
             algorithm['scope']='GenerateSmallComplexGradient16native phase/half-step endpoints,64to512smoothscale,DitherGeneric3 fixedseed adaptation; phase0 unchanged'
-    assert len({x['path'] for x in manifest['assets']})==manifest['asset_count']==507
+    assert len({x['path'] for x in manifest['assets']})==manifest['asset_count']==510
     if args.verify_only:
         for path,content in prepared.items(): assert (target/path).read_bytes()==content,path
         assert (target/'manifest.json').read_text(encoding='utf-8')==json.dumps(manifest,indent=2)+'\n','Manifest regeneration differs'
-        print('Verified507assets/13support files;8lossless atlas sheets and3736glyphs; no files changed')
+        print('Verified510assets/13support files;8lossless atlas sheets and3736glyphs; no files changed')
         return 0
     for path,content in prepared.items():
         destination=target/path; destination.parent.mkdir(parents=True,exist_ok=True); destination.write_bytes(content)
     (target/'manifest.json').write_text(json.dumps(manifest,indent=2)+'\n',encoding='utf-8')
-    print(f'Imported8pixel-identical atlases,3736glyphs,3767aliases,7static categories and24mask files;507assets/13support files')
+    print(f'Imported8pixel-identical atlases,3736glyphs,3767aliases,7static categories and24mask files;510assets/13support files')
     return 0
 if __name__=='__main__': raise SystemExit(main())

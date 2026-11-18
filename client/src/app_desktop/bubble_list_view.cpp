@@ -40,6 +40,12 @@ constexpr int kBubbleRadius    = 16; // chat_style_radius.cpp default large radi
 constexpr int kMinBubbleWidth  = 32; // Plain text has no media-card minimum.
 constexpr int kMaxBubbleWidth  = 408; // 430 including native 11px left/right padding.
 
+// Isolated settings previews retain the real message renderer and wallpaper,
+// with the source settingsForwardPrivacyPadding around each sample message.
+int settings_preview_padding(const QStyleOptionViewItem& option) {
+    return option.widget ? std::clamp(option.widget->property("nativeSettingsPreviewPadding").toInt(),0,40) : 0;
+}
+
 QString initials_for(const QString& seed) {
     if (seed.isEmpty()) return QStringLiteral("?");
     QString out;
@@ -694,15 +700,16 @@ BubbleDelegate::LayoutMetrics BubbleDelegate::measure(const QModelIndex& index,
 }
 
 int BubbleDelegate::topPadding(const QStyleOptionViewItem& option,const QModelIndex& index) const {
-    if(index.row()!=0) return 0;
+    const int padding=settings_preview_padding(option);
+    if(index.row()!=0) return padding;
     const auto* view=qobject_cast<const QAbstractItemView*>(option.widget);
-    if(!view || !index.model()) return 0;
+    if(!view || !index.model()) return padding;
     int total=0;
     for(int row=0;row<index.model()->rowCount();++row) {
         const auto item=index.model()->index(row,0);
-        total += timeline_row_height(item,measure(item,view->viewport()->width()).bubbleSize.height());
+        total += timeline_row_height(item,measure(item,view->viewport()->width()).bubbleSize.height())+2*padding;
     }
-    return std::max(0,view->viewport()->height()-total);
+    return padding+std::max(0,view->viewport()->height()-total);
 }
 
 QSize BubbleDelegate::sizeHint(const QStyleOptionViewItem& option,
@@ -713,7 +720,7 @@ QSize BubbleDelegate::sizeHint(const QStyleOptionViewItem& option,
         : (option.widget ? option.widget->width() : 600);
     if(index.data(BubbleMessageModel::UnreadBarRole).toBool()) return QSize(width,40+topPadding(option,index));
     const auto m = measure(index, width);
-    const int rowHeight = timeline_row_height(index,m.bubbleSize.height()) + topPadding(option,index);
+    const int rowHeight = timeline_row_height(index,m.bubbleSize.height()) + topPadding(option,index) + settings_preview_padding(option);
     return QSize(width, rowHeight);
 }
 

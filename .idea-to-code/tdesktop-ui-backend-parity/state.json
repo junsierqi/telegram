@@ -3,7 +3,7 @@
   "title": "Telegram Desktop UI and backend parity improvement",
   "slug": "tdesktop-ui-backend-parity",
   "created_at_utc": "2026-11-14T08:44:20+00:00",
-  "updated_at_utc": "2026-11-18T06:10:03+00:00",
+  "updated_at_utc": "2026-11-18T07:04:13+00:00",
   "state": "in_progress",
   "phase": "ready_to_implement",
   "implementation_ready": true,
@@ -15,8 +15,8 @@
   "ready_task_output_id": "tdesktop-ui-backend-parity-r36-20261116041133",
   "ready_task_output_plan_revision": 36,
   "ready_task_output_at_utc": "2026-11-16T04:11:33+00:00",
-  "current_focus": "TASK-5 REQ-5 ongoing; Calls history frontend checkpoint does not accept full call panel or global parity",
-  "next_gate": "Keep original-reference parity failures and missing backend/history/conference/media/hardware evidence explicit.",
+  "current_focus": "TASK-5 REQ-5 native UI details",
+  "next_gate": "Overall pixel parity and remaining native pages stay incomplete; backend/hardware validation deferred by user",
   "finalized_at_utc": null,
   "milestones": [
     {
@@ -174,6 +174,30 @@
       "covers": [
         "REQ-5"
       ]
+    },
+    {
+      "name": "Pass251c F708 call-panel controls/device/source frontend",
+      "timestamp_utc": "2026-11-18T06:10:53+00:00",
+      "event_sequence": 892,
+      "delivered": "REQ-5 TASK-5 source call geometry/full-area labels,device menus,original masks507assets,screen source unavailable UI,1px icon centering,long-name elision and scoped async repair; local commit599a9c9",
+      "verified": "mock-only focused darkDPR2/lightDPR1/WindowsDPR1,full91.150s,35states x2; real-product-path TCP7/7; source-only index export31/31,559hashes; manual-inspection actual call panel; strict26fail9unverified; real media unverified; mobile preserved",
+      "next": "Remove call caption24px overhead, then align favorite-reaction chooser and remaining native UI",
+      "gate_status": "partial",
+      "covers": [
+        "REQ-5"
+      ]
+    },
+    {
+      "name": "Pass252e F709 call chrome and F710 favorite reaction",
+      "timestamp_utc": "2026-11-18T07:04:13+00:00",
+      "event_sequence": 902,
+      "delivered": "REQ-5 TASK-5 native call overlay geometry,source favorite reaction selector/shared preview/footer/current-DPR original emoji,account guard;510assets;DPR1 test probe repaired with unchanged gap assertion",
+      "verified": "mock-only full light66.527s/dark94.115s,35GUIstates x2,Windows Calls12.748s; real-product-path TCP7/7; source-only index export32/32 and562 input hashes; manual-inspection final PNGs; strict26fail9unverified; real media/catalogue unverified",
+      "next": "Save this local UI checkpoint, then fix Notification settings mute side effect and legacy routes,align native Notifications page and continue remaining static UI",
+      "gate_status": "partial",
+      "covers": [
+        "REQ-5"
+      ]
     }
   ],
   "blocks": [],
@@ -215,7 +239,7 @@
     }
   ],
   "plan_revision": 36,
-  "event_sequence": 891,
+  "event_sequence": 902,
   "last_verified_event_sequence": 249,
   "last_verify_ok": false,
   "last_verified_plan_revision": null,
@@ -1944,6 +1968,26 @@
           "REQ-5"
         ],
         "plan_revision": 36
+      },
+      {
+        "timestamp_utc": "2026-11-18T06:29:29+00:00",
+        "event_sequence": 896,
+        "role": "implementer",
+        "evidence": "Implemented REQ-5 TASK-5 F709 call caption overlay720x540/min380x520 without24px body displacement; F710 favorite reaction40/20/right23 button,364px chooser with shared message preview/source sample text,exclusive40px rows/25px original emoji/player_check,Save/Cancel and local account/provider/generation guard;510assets. READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133 PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118061220. Initial252 full frontend89.896s and Calls lightDPR1 passed; manual screenshot caught generic footer border, repaired shared native box footer palette/hover/font/width; final252b run pending. Five tokens are the existing frontend list; dynamic catalogue/premium animation remain provider work.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 36
+      },
+      {
+        "timestamp_utc": "2026-11-18T06:52:44+00:00",
+        "event_sequence": 899,
+        "role": "implementer",
+        "evidence": "Implemented REQ-5 TASK-5 final F709/F710 refinements after source/manual review: source10px vertical preview padding via opt-in shared bubble renderer, source corner placement, frameless preview, native box footer hover/font/width, current-window DPR emoji painting and no extra native tooltip surfaces. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118065103 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133. Prior252d full light68.564s/dark92.650s,35state GUI x2,TCP7/7 passed. DPR1 failure in252c was a pre-existing round-versus-floor test-probe error: final diagnostic sample18,94 is white while old19,95 hits avatar #ec7a98; avatar/ring painter and gap acceptance unchanged, raw before/after PNGs preserved. Added exact preview geometry assertions;252e final build pending, no full parity/real media claim.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 36
       }
     ],
     "validator": [
@@ -3162,6 +3206,16 @@
         "event_sequence": 890,
         "role": "validator",
         "evidence": "Ran REQ-5 TASK-5 final251c source-only22 plus asset9 checks31/31 in independent staged export,559 captured source hashes match index; mock-only Calls darkDPR2/lightDPR1/native WindowsDPR1 PASS, full preview91.150s PASS on SHA21be8d74b9997a36324d5c47f72f7fff85094c0a2265a2dfe6fc241c352d64d1; WindowsDPR2/offscreenDPR1 each35 states PASS; real-product-path custom TCP UI7/7 PASS. Layout dimensions PASS; strict pixel26failed9unverified, original Calls PNG absent, real media/backend history unverified. Manual-inspection opened actual Windows call panel; device menu Computer Use click failed twice with element50 unavailable in cached app state, so manual devices acceptance not claimed; native Windows Qt interactions passed separately. Mobile hashes preserved.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 36
+      },
+      {
+        "timestamp_utc": "2026-11-18T07:03:47+00:00",
+        "event_sequence": 900,
+        "role": "validator",
+        "evidence": "Ran REQ-5 TASK-5 final252e mock-only full lightDPR1 PASS66.527s/darkDPR2 PASS94.115s and WindowsDPR1 Calls PASS12.748s; WindowsDPR2/offscreenDPR1 each35 GUI states; real-product-path TCP UI7/7; source-only independent index export32/32 (22 source,10 resource),562 captured source hashes match index. SHA620ab9491d281809a381d0bb0330bc0c71abfa03f8ac5b4ae0fe5942b257f242. Manual-inspection final dark/light favorite PNGs and raw peer-avatar before/after. Preserved252c light failure and diagnostic252d group1x pixel proof; exact original gap assertion retained, source avatar/ring paint unchanged. Strict pixel26failed9unverified; geometry contracts PASS only; original favorite/Calls PNG and real media/catalogue remain unverified. Original mobile hashes preserved.",
         "covers": [
           "REQ-5"
         ],
@@ -4418,6 +4472,16 @@
           "REQ-5"
         ],
         "plan_revision": 36
+      },
+      {
+        "timestamp_utc": "2026-11-18T07:03:48+00:00",
+        "event_sequence": 901,
+        "role": "reviewer",
+        "evidence": "Reviewed REQ-5 TASK-5 F709/F710; same-agent review by root only; no separate agent ran checks. Implementation Quality Contract: pinned original masks, current-DPR emoji, shared real message renderer with opt-in padding default0, full-area reaction action independent of Reply mode, exclusive draft/Save/Cancel and stale account guard, no native tooltip popup, source window geometry, mobile isolation. Obvious better alternative check: importing the Telegram reaction subsystem would require MTProto/premium media dependencies; the existing frontend's five token choices with original artwork and honest unavailable catalogue is appropriate for this UI scope. Source/manual review caught footer theme contract, preview frame/padding and provenance label mistakes; these are execution inspection omissions under existing code-grounded rules, not a reason to weaken checks. DPR1 sample mapping fixed with raw proof, no acceptance tolerance change. Remaining native UI/notification routes and call state/media integration still open; overall parity not accepted.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 36
       }
     ],
     "closer": [
@@ -4654,14 +4718,14 @@
     }
   ],
   "pre_edit_guard_required": true,
-  "pre_edit_ok_id": "tdesktop-ui-backend-parity-preedit-r36-20261118055112",
+  "pre_edit_ok_id": "tdesktop-ui-backend-parity-preedit-r36-20261118065103",
   "pre_edit_plan_revision": 36,
-  "pre_edit_at_utc": "2026-11-18T05:51:12+00:00",
-  "pre_edit_event_sequence": 888,
+  "pre_edit_at_utc": "2026-11-18T06:51:03+00:00",
+  "pre_edit_event_sequence": 898,
   "pre_edit_task_id": "TASK-5",
   "pre_edit_files": [
     "client/src/app_desktop/main.cpp",
-    "client/src/app_desktop/desktop_widgets.cpp",
+    "client/src/app_desktop/bubble_list_view.cpp",
     "scripts/",
     "client/src/app_desktop/assets/native/",
     "docs/architecture/desktop-ui-trace.md",
@@ -9476,6 +9540,59 @@
       "plan_revision": 36,
       "event_sequence": 888,
       "at_utc": "2026-11-18T05:51:12+00:00"
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-preedit-r36-20261118061137",
+      "task_id": "TASK-5",
+      "owner": "agent",
+      "files": [
+        "client/src/app_desktop/main.cpp",
+        "docs/architecture/desktop-ui-trace.md",
+        "docs/architecture/tdesktop-parity-audit.md"
+      ],
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r36-20261116041133",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r36-20261116041131",
+      "visible_output_id": "tdesktop-ui-backend-parity-visible-r36-20261116041307",
+      "plan_revision": 36,
+      "event_sequence": 893,
+      "at_utc": "2026-11-18T06:11:37+00:00"
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-preedit-r36-20261118061220",
+      "task_id": "TASK-5",
+      "owner": "agent",
+      "files": [
+        "client/src/app_desktop/main.cpp",
+        "scripts/",
+        "client/src/app_desktop/assets/native/",
+        "docs/architecture/desktop-ui-trace.md",
+        "docs/architecture/tdesktop-parity-audit.md"
+      ],
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r36-20261116041133",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r36-20261116041131",
+      "visible_output_id": "tdesktop-ui-backend-parity-visible-r36-20261116041307",
+      "plan_revision": 36,
+      "event_sequence": 895,
+      "at_utc": "2026-11-18T06:12:20+00:00"
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-preedit-r36-20261118065103",
+      "task_id": "TASK-5",
+      "owner": "agent",
+      "files": [
+        "client/src/app_desktop/main.cpp",
+        "client/src/app_desktop/bubble_list_view.cpp",
+        "scripts/",
+        "client/src/app_desktop/assets/native/",
+        "docs/architecture/desktop-ui-trace.md",
+        "docs/architecture/tdesktop-parity-audit.md"
+      ],
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r36-20261116041133",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r36-20261116041131",
+      "visible_output_id": "tdesktop-ui-backend-parity-visible-r36-20261116041307",
+      "plan_revision": 36,
+      "event_sequence": 898,
+      "at_utc": "2026-11-18T06:51:03+00:00"
     }
   ],
   "pre_edit_noncompliance": [
@@ -10229,6 +10346,41 @@
       "exploration_output_id": "tdesktop-ui-backend-parity-explore-r36-20261116041131",
       "event_sequence": 887,
       "acquired_at_utc": "2026-11-18T05:51:12+00:00"
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-lease-r36-20261118061220",
+      "owner": "agent",
+      "task_id": "TASK-5",
+      "files": [
+        "client/src/app_desktop/main.cpp",
+        "scripts/",
+        "client/src/app_desktop/assets/native/",
+        "docs/architecture/desktop-ui-trace.md",
+        "docs/architecture/tdesktop-parity-audit.md"
+      ],
+      "plan_revision": 36,
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r36-20261116041133",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r36-20261116041131",
+      "event_sequence": 894,
+      "acquired_at_utc": "2026-11-18T06:12:20+00:00"
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-lease-r36-20261118065102",
+      "owner": "agent",
+      "task_id": "TASK-5",
+      "files": [
+        "client/src/app_desktop/main.cpp",
+        "client/src/app_desktop/bubble_list_view.cpp",
+        "scripts/",
+        "client/src/app_desktop/assets/native/",
+        "docs/architecture/desktop-ui-trace.md",
+        "docs/architecture/tdesktop-parity-audit.md"
+      ],
+      "plan_revision": 36,
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r36-20261116041133",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r36-20261116041131",
+      "event_sequence": 897,
+      "acquired_at_utc": "2026-11-18T06:51:02+00:00"
     }
   ],
   "delegation_records": [
@@ -10684,7 +10836,9 @@
         "TASK-5 Pass246 local-change review and reply entry fixes",
         "Pass247 authorized local baseline commits",
         "Pass248 native double-click settings after baseline commits",
-        "Pass249 Calls native history and New Call frontend"
+        "Pass249 Calls native history and New Call frontend",
+        "Pass251c F708 call-panel controls/device/source frontend",
+        "Pass252e F709 call chrome and F710 favorite reaction"
       ],
       "covered_requirements": [
         "REQ-5"

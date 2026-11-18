@@ -315,3 +315,9 @@ No redraw, resampling or license changes. Run scripts/import_desktop_native_call
 Original calls_present and mini_calls_arrow PNG masks from Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f
 are preserved byte-for-byte at1x/2x/3x with24px/16px canvases. No redraw or resampling.
 Run scripts/import_desktop_native_call_panel.py with the pinned checkout.
+
+## Favorite reaction selection mask
+
+Original player_check PNG mask from Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f
+is preserved byte-for-byte at1x/2x/3x with its24px canvas. No redraw or resampling.
+Run scripts/import_desktop_native_reaction_settings.py with the pinned checkout.

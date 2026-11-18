@@ -1513,6 +1513,51 @@ private:
     NativeRippleAnimation ripple_; bool keyboard_focus_=false;
 };
 
+QString native_favorite_reaction_symbol(const QString& token) {
+    static const QMap<QString,QString> symbols={{"+1",QStringLiteral("\U0001f44d")},{"heart",QStringLiteral("\u2764\ufe0f")},{"fire",QStringLiteral("\U0001f525")},{"laugh",QStringLiteral("\U0001f602")},{"sad",QStringLiteral("\U0001f622")}};
+    return symbols.value(token,token);
+}
+
+// settings_chat.cpp:40px circle,20px reaction,23px right skip, independent
+// of whether Reply or React is selected; sibling placement avoids clipping.
+class NativeFavoriteReactionButton final : public QPushButton {
+public:
+    explicit NativeFavoriteReactionButton(QRadioButton* radio):QPushButton(radio->parentWidget()),radio_(radio),ripple_(this) {
+        setObjectName("favoriteReactionButton"); setAccessibleName("Choose your favorite reaction"); setFixedSize(40,40); setAutoDefault(false); setCursor(Qt::PointingHandCursor); setStyleSheet("background:transparent;border:none;padding:0;min-height:0;");
+        radio->installEventFilter(this); parentWidget()->installEventFilter(this); relocate();
+        connect(this,&QPushButton::released,this,[this] { ripple_.stop(); });
+    }
+    void setReaction(const QString& token) { token_=token; update(); }
+protected:
+    bool eventFilter(QObject* watched,QEvent* event) override { if(event->type()==QEvent::Resize || event->type()==QEvent::Move || event->type()==QEvent::Show) relocate(); return QPushButton::eventFilter(watched,event); }
+    void mousePressEvent(QMouseEvent* event) override { if(event->button()==Qt::LeftButton) ripple_.start(event->position(),rect()); QPushButton::mousePressEvent(event); }
+    void hideEvent(QHideEvent* event) override { ripple_.clear(); QPushButton::hideEvent(event); }
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this); p.setRenderHint(QPainter::Antialiasing); QPainterPath circle; circle.addEllipse(rect()); p.setClipPath(circle);
+        const auto variant=desktop_ui::design::active_theme_variant(); const char* over[]={"#f1f1f1","#f1f1f1","#232e3c","#313b43"}; const auto ink=desktop_ui::design::colorize_theme_color(QColor(over[int(variant)]),variant);
+        if(underMouse() || isDown()) p.fillPath(circle,ink); ripple_.paint(p,ink);
+        p.drawPixmap(10,10,desktop_assets::native_emoji_pixmap(native_favorite_reaction_symbol(token_),20,devicePixelRatioF()));
+        if(hasFocus()) { p.setPen(QPen(QColor(desktop_ui::design::native_settings_colors().active_text),1,Qt::DotLine)); p.setBrush(Qt::NoBrush); p.drawEllipse(QRectF(2,2,36,36)); }
+    }
+private:
+    void relocate() { if(radio_ && parentWidget()) { move(std::max(0,parentWidget()->width()-23-40),radio_->y()+(radio_->height()-40)/2); raise(); } }
+    QPointer<QRadioButton> radio_; QString token_; NativeRippleAnimation ripple_;
+};
+
+class NativeFavoriteReactionRow final : public NativeSettingsRow {
+public:
+    NativeFavoriteReactionRow(const QString& label,const QString& token):NativeSettingsRow(label,{},QIcon([] { QPixmap empty(25,25); empty.fill(Qt::transparent); return empty; }())),token_(token) {
+        setObjectName("favoriteReactionOption"); setProperty("reactionToken",token); setProperty("nativeSettingsIconSize",25); setCheckable(true); setAutoDefault(false);
+    }
+protected:
+    void paintEvent(QPaintEvent* event) override {
+        NativeSettingsRow::paintEvent(event); QPainter p(this); p.drawPixmap(20,(height()-25)/2,desktop_assets::native_emoji_pixmap(native_favorite_reaction_symbol(token_),25,devicePixelRatioF())); if(!isChecked()) return;
+        desktop_assets::native_icon("favorite_reaction_check",24,QColor(desktop_ui::design::native_settings_colors().active_text)).paint(&p,QRect(width()-49,(height()-24)/2,24,24));
+    }
+private:
+    QString token_;
+};
+
 // calls.style callButton:68x79,44px circle at12/12,36px icon at16/16.
 class NativeCallDeviceButton final : public QPushButton {
 public:
@@ -1541,10 +1586,10 @@ public:
     void setAppearance(const QString& key,const QString& label,QColor background,QColor foreground=Qt::white) {
         key_=key; background_=background; foreground_=foreground;
         if(corner_) { corner_->light=foreground.lightness()<128; corner_->update(); }
-        setText(label); setAccessibleName(label); setToolTip(label); update();
+        setText(label); setAccessibleName(label); update();
     }
     QPushButton* addDeviceButton(const QString& label) {
-        corner_=new NativeCallDeviceButton(this); corner_->light=foreground_.lightness()<128; corner_->setAccessibleName(label); corner_->setToolTip(label); corner_->show(); return corner_;
+        corner_=new NativeCallDeviceButton(this); corner_->light=foreground_.lightness()<128; corner_->setAccessibleName(label); corner_->show(); return corner_;
     }
 protected:
     void mousePressEvent(QMouseEvent* event) override {
@@ -1573,6 +1618,7 @@ private:
 class NativeCallBody final : public QWidget {
 public:
     QLabel* photo=nullptr; QLabel* title=nullptr; QLabel* status=nullptr; QWidget* controls=nullptr;
+    QPointer<QWidget> titleOverlay;
     void syncGeometry() {
         if(!photo || !title || !status || !controls) return;
         const int top=-8+(height()-87+8-284)/2;
@@ -1581,6 +1627,7 @@ public:
         title->setText(title->fontMetrics().elidedText(title->property("callPeerTitle").toString(),Qt::ElideRight,std::max(1,width()-24)));
         status->setGeometry(12,top+254,std::max(1,width()-24),60);
         controls->setGeometry(0,height()-87,width(),87);
+        if(titleOverlay) { titleOverlay->setGeometry(0,0,width(),24); titleOverlay->raise(); }
     }
 protected:
     void resizeEvent(QResizeEvent* event) override { QWidget::resizeEvent(event); syncGeometry(); }
@@ -3113,15 +3160,26 @@ private:
 // The color sheet renders the same message component as the conversation UI.
 class NativePeerColorMessagePreview final : public desktop_ui::BubbleListView {
 public:
-    explicit NativePeerColorMessagePreview(QWidget* parent=nullptr):BubbleListView(parent) { setObjectName("peerColorMessagePreview"); setAttribute(Qt::WA_TransparentForMouseEvents); setFocusPolicy(Qt::NoFocus); setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff); setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff); resize(364,160); }
+    explicit NativePeerColorMessagePreview(QWidget* parent=nullptr):BubbleListView(parent) { setObjectName("peerColorMessagePreview"); setFrameShape(QFrame::NoFrame); setStyleSheet("QListView {border:none;} QListView::item:selected {background:transparent;}"); setAttribute(Qt::WA_TransparentForMouseEvents); setFocusPolicy(Qt::NoFocus); setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff); setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff); resize(364,160); }
     ~NativePeerColorMessagePreview() override { setStore(nullptr,{}); }
     void setPreviewStore(std::shared_ptr<desktop_ui::DesktopChatStore> previewData,const QHash<QString,QString>& names) { data_=std::move(previewData); setStore(data_.get(),"color_preview_reader"); if(auto* messages=qobject_cast<desktop_ui::BubbleMessageModel*>(model())) messages->setSenderNames(names); layoutPreview(); }
+    void setReactionPreview(const QString& token,QColor background) { reaction_=token; reaction_background_=background; viewport()->update(); }
     void setPeerColor(const QColor& color) { if(auto* delegate=dynamic_cast<desktop_ui::BubbleDelegate*>(itemDelegate())) delegate->setPreviewPeerColor(color); }
 protected:
+    void paintEvent(QPaintEvent* event) override {
+        BubbleListView::paintEvent(event); if(reaction_.isEmpty() || !model() || !model()->rowCount()) return;
+        const auto index=model()->index(model()->rowCount()-1,0); auto* delegate=dynamic_cast<desktop_ui::BubbleDelegate*>(itemDelegate()); if(!delegate) return;
+        QStyleOptionViewItem option; option.widget=this; option.rect=visualRect(index); const auto reply=delegate->replyRect(option,index); if(reply.isEmpty()) return;
+        // Existing bubble padding11 and bottom margin2; source corner28x22
+        // extends11px beyond the message and sits6px above its bottom edge.
+        const QRect corner(reply.right()+23,option.rect.bottom()-29-property("nativeSettingsPreviewPadding").toInt(),28,22); QPainter p(viewport()); p.setRenderHint(QPainter::Antialiasing); p.setPen(Qt::NoPen);
+        p.setBrush(QColor(0,0,0,25)); p.drawRoundedRect(corner.translated(0,1),11,11); p.setBrush(reaction_background_); p.drawRoundedRect(corner,11,11);
+        p.drawPixmap(corner.x()+5,corner.y()+2,desktop_assets::native_emoji_pixmap(native_favorite_reaction_symbol(reaction_),18,devicePixelRatioF()));
+    }
     void resizeEvent(QResizeEvent* event) override { BubbleListView::resizeEvent(event); layoutPreview(); }
 private:
     void layoutPreview() { if(measuring_ || !data_ || !model() || !model()->rowCount()) return; QScopedValueRollback<bool> guard(measuring_,true); const auto last=model()->index(model()->rowCount()-1,0); QStyleOptionViewItem option; option.widget=this; option.rect=QRect(0,0,std::max(1,viewport()->width()),1); const int wanted=itemDelegate()->sizeHint(option,last).height(); if(height()!=wanted) setFixedHeight(wanted); doItemsLayout(); scrollTo(last,QAbstractItemView::PositionAtBottom); }
-    std::shared_ptr<desktop_ui::DesktopChatStore> data_; bool measuring_=false;
+    std::shared_ptr<desktop_ui::DesktopChatStore> data_; bool measuring_=false; QString reaction_; QColor reaction_background_;
 };
 
 class NativeIntroCoverLabel final : public QLabel {
@@ -5810,7 +5868,8 @@ private:
         const auto& colors=desktop_ui::design::native_settings_colors(); const auto background=QString::fromUtf8(desktop_ui::design::active_theme().surface);
         for(auto* button:dialog->findChildren<QPushButton*>()) if(button->property("nativeCallFooter").toBool()) {
             QFont f("Open Sans"); f.setPixelSize(14); f.setWeight(QFont::DemiBold); button->setFont(f);
-            button->setStyleSheet(QString("background:%1;color:%2;border:none;padding:0;font-size:14px;font-weight:600;").arg(background,QString::fromUtf8(colors.active_text)));
+            const char* hover[]={"#e3f1fa","#e3f1fa","#1d2a39","#313b43"}; const auto variant=desktop_ui::design::active_theme_variant(); const auto over=desktop_ui::design::colorize_theme_color(QColor(hover[int(variant)]),variant).name();
+            button->setStyleSheet(QString("QPushButton {background:%1;color:%2;border:none;border-radius:4px;padding:0;font-size:14px;font-weight:600;} QPushButton:hover {background:%3;}").arg(background,QString::fromUtf8(colors.active_text),over));
             button->setFixedWidth(qCeil(QFontMetricsF(f).horizontalAdvance(button->text()))+30);
         }
         for(auto* browser:dialog->findChildren<QTextBrowser*>()) if(auto* paragraph=dynamic_cast<NativeRichTextParagraph*>(browser)) paragraph->refreshNativePalette();
@@ -6028,12 +6087,12 @@ private:
         const auto fallback=selected && (group || peer_user_id_for(*selected)==peer) ? peer_display_title(*selected) : incoming ? QStringLiteral("Unknown caller") : peer;
         const QString name=group || known_name.isEmpty() ? fallback : known_name;
         auto* window=new QMainWindow(this,Qt::Window); native_call_window_=window; window->setObjectName("nativeCallWindow"); window->setAttribute(Qt::WA_DeleteOnClose); window->setProperty("callPanelDark",true); window->setWindowTitle((incoming ? "Incoming call — " : group ? "Video Chat — " : "Call — ")+name); window->setWindowIcon(native_application_icon());
-        int caption_height=0;
+        DesktopCaption* caption=nullptr;
 #ifdef Q_OS_WIN
-        if(QApplication::platformName()!="offscreen" && !QSettings().value("appearance/system_window_frame",false).toBool()) { window->setWindowFlag(Qt::FramelessWindowHint); window->setMenuWidget(new DesktopCaption(window)); caption_height=24; }
+        if(QApplication::platformName()!="offscreen" && !QSettings().value("appearance/system_window_frame",false).toBool()) { window->setWindowFlag(Qt::FramelessWindowHint); caption=new DesktopCaption(window); }
 #endif
-        window->resize(720,540+caption_height); window->setMinimumSize(380,520+caption_height);
-        auto* body=new NativeCallBody(); window->setCentralWidget(body); body->setObjectName("callBody");
+        window->resize(720,540); window->setMinimumSize(380,520);
+        auto* body=new NativeCallBody(); window->setCentralWidget(body); body->setObjectName("callBody"); body->titleOverlay=caption; if(caption) caption->show();
         body->setStyleSheet("QWidget#callBody { background:#1b1f23;color:#ffffff; }");
         auto* photo=new QLabel(body); photo->setObjectName("callPhoto"); photo->setPixmap(avatar_pixmap_for(str(peer),name,160));
         auto* title=new QLabel(name,body); title->setObjectName("callPeerName"); title->setProperty("callPeerTitle",name); title->setTextFormat(Qt::PlainText); title->setAlignment(Qt::AlignHCenter|Qt::AlignTop); title->setStyleSheet("font-size:21px;font-weight:600;background:transparent;color:white;");
@@ -9625,9 +9684,44 @@ protected:
             const auto action=prefs.value("chat/double_click_action","reply").toString();
             radio->setChecked(reply ? action!="react" && action!="none" : action=="react"); sheet.body->addWidget(radio);
             QObject::connect(radio,&QRadioButton::toggled,sheet.dialog,[reply](bool checked) { if(checked) QSettings().setValue("chat/double_click_action",reply ? "reply" : "react"); });
+            if(!reply) { auto* favorite=new NativeFavoriteReactionButton(radio); favorite->setReaction(QSettings().value(chat_favorite_reaction_key(),"+1").toString()); QObject::connect(favorite,&QPushButton::clicked,sheet.dialog,[this,button=QPointer<NativeFavoriteReactionButton>(favorite)] { show_favorite_reaction_dialog(button); }); }
+
         }
         sheet.body->addSpacing(5); // settingsSendTypeSkip after both radio groups.
         sheet.body->addStretch(); present_dialog(sheet.dialog); refresh_chat_background_controls();
+    }
+
+    void show_favorite_reaction_dialog(QPointer<NativeFavoriteReactionButton> ownerButton) {
+        const auto key=chat_favorite_reaction_key(); const auto owner=client_; const auto generation=session_generation_;
+        auto selected=std::make_shared<QString>(QSettings().value(key,"+1").toString());
+        auto* dialog=new QDialog(this); dialog->setObjectName("favoriteReactionModal"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->resize(364,500);
+        auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0);
+        auto* title=new NativeSettingsTitle("Quick Reaction"); title->setFixedHeight(48); title->setContentsMargins(24,0,24,0); root->addWidget(title);
+        auto* preview=new NativePeerColorMessagePreview(); preview->setObjectName("favoriteReactionPreview"); preview->setProperty("nativeSettingsPreviewPadding",10); preview->viewport()->setProperty("nativeSettingsPreviewPadding",10); const auto palette=bubble_palette_from_theme(); preview->setBubblePalette(palette);
+        auto sample=std::make_shared<desktop_ui::DesktopChatStore>(); sample->set_current_user("color_preview_reader"); transport::SyncResult sync; sync.ok=true; const auto time=QDateTime::currentMSecsSinceEpoch();
+        auto quote=gui_smoke_message("reaction_quote","reaction_quote_author","Good morning",time); auto message=gui_smoke_message("reaction_message","reaction_preview_author","Do you know what time it is?",time); message.reply_to_message_id="reaction_quote";
+        auto conversation=gui_smoke_conversation("reaction_preview","Quick Reaction",{"color_preview_reader","reaction_quote_author","reaction_preview_author"},{quote,message},1); conversation.peer_kind="user"; sync.conversations.push_back(conversation); sample->apply_sync(sync); sample->set_selected_conversation("reaction_preview");
+        preview->setPreviewStore(sample,{{"reaction_quote_author","Bob Harris"},{"reaction_preview_author","Bob Harris"}}); preview->setReactionPreview(*selected,QColor(palette.peer_bubble)); root->addSpacing(6); root->addWidget(preview); root->addSpacing(4);
+        auto* subtitle=new NativeSettingsTitle("Choose your favorite reaction"); subtitle->setProperty("nativeSourceActiveText",true); subtitle->setProperty("nativeSourceTextTop",7); subtitle->setContentsMargins(22,0,10,0); subtitle->setFixedHeight(36); subtitle->setStyleSheet("font-size:14px;font-weight:600;background:transparent;"); root->addWidget(subtitle);
+        auto* scroll=new NativeSettingsScrollArea(); scroll->setObjectName("favoriteReactionScroll"); scroll->setWidgetResizable(true); scroll->setFrameShape(QFrame::NoFrame); scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        auto* body=new QWidget(); auto* list=new QVBoxLayout(body); list->setContentsMargins(0,0,0,0); list->setSpacing(0); auto* group=new QButtonGroup(dialog); group->setExclusive(true);
+        // The existing frontend offers these five quick-reaction tokens. A dynamic
+        // Telegram reaction catalogue/custom animations require a provider.
+        const QVector<QPair<QString,QString>> entries={{"+1","Thumbs Up"},{"heart","Red Heart"},{"fire","Fire"},{"laugh","Face with Tears of Joy"},{"sad","Crying Face"}};
+        for(const auto& entry:entries) {
+            auto* row=new NativeFavoriteReactionRow(entry.second,entry.first); row->setFixedHeight(40); group->addButton(row); row->setChecked(entry.first==*selected); list->addWidget(row);
+            QObject::connect(row,&QPushButton::clicked,dialog,[row,selected,preview,palette] { *selected=row->property("reactionToken").toString(); preview->setReactionPreview(*selected,QColor(palette.peer_bubble)); });
+        }
+        scroll->setWidget(body); scroll->setFixedHeight(entries.size()*40); root->addWidget(scroll);
+        auto* actions=new QHBoxLayout(); actions->setContentsMargins(6,10,10,10); actions->setSpacing(0); actions->addStretch(); auto* cancel=new NativeBoxButton("Cancel"); auto* save=new NativeBoxButton("Save"); save->setObjectName("favoriteReactionSave");
+        for(auto* button:{cancel,save}) { button->setProperty("nativeCallFooter",true); button->setAutoDefault(false); button->setFixedHeight(34); actions->addWidget(button); } root->addLayout(actions);
+        QObject::connect(cancel,&QPushButton::clicked,dialog,&QDialog::reject);
+        QObject::connect(save,&QPushButton::clicked,dialog,[this,page=QPointer<QDialog>(dialog),ownerButton,owner,generation,key,selected] {
+            if(!page) return; if(owner!=client_ || generation!=session_generation_ || key!=chat_favorite_reaction_key()) { page->reject(); show_native_toast("Account changed. Open Quick Reaction again."); return; }
+            QSettings().setValue(key,*selected); if(ownerButton) ownerButton->setReaction(*selected); page->accept();
+        });
+        dialog->setAccessibleDescription("Local account reaction preference; dynamic reaction catalogue and animated custom emoji are unavailable.");
+        dialog->resize(364,48+6+preview->height()+4+36+entries.size()*40+54); refresh_calls_dialog_palette(dialog); present_dialog(dialog); refresh_calls_dialog_palette(dialog); cancel->setFocus();
     }
 
     QString chat_favorite_reaction_key() const {
@@ -11035,11 +11129,16 @@ protected:
             qApp->processEvents(); auto* nativeMembers=dynamic_cast<NativeConversationList*>(members); require(nativeMembers,"group selection lost native list");
             const auto selectedIndex=members->model()->index(members->row(chosen_member),0);
             const auto avatarGap=nativeMembers->peerRowRect(chosen_member).topLeft()+QPoint(18,28);
-            const auto avatarBefore=members->viewport()->grab().toImage(); const auto avatarDpr=avatarBefore.devicePixelRatio(); const QPoint gapPixel(qRound((avatarGap.x()+.5)*avatarDpr),qRound((avatarGap.y()+.5)*avatarDpr));
+            const auto avatarBefore=members->viewport()->grab().toImage(); const auto avatarDpr=avatarBefore.devicePixelRatio(); const QPoint gapPixel(qFloor((avatarGap.x()+.5)*avatarDpr),qFloor((avatarGap.y()+.5)*avatarDpr));
             chosen_member->setSelected(true); require(chosen_member->data(Qt::UserRole+3).toBool(),"group selection marker missing");
             require(nativeMembers->peerSelectionLevel(selectedIndex,true,true)<1. && nativeMembers->peerSelectionLevel(selectedIndex,true,false)<1.,"peer selection changed instantly");
             require(wait([&] { return std::abs(nativeMembers->peerSelectionLevel(selectedIndex,true,true)-1.)<.0001 && nativeMembers->peerSelectionLevel(selectedIndex,true,false)==1.; }),"peer avatar/check selection did not settle");
             const auto avatarAfter=members->viewport()->grab().toImage();
+            // floor maps a logical pixel centre to its containing physical
+            // pixel; round shifts the DPR1 probe one pixel into the avatar.
+            const QPoint oldRounded(qRound((avatarGap.x()+.5)*avatarDpr),qRound((avatarGap.y()+.5)*avatarDpr));
+            std::cout<<"[pixel] peer avatar dpr="<<avatarDpr<<" probe="<<gapPixel.x()<<","<<gapPixel.y()<<" before="<<avatarBefore.pixelColor(gapPixel).name().toStdString()<<" after="<<avatarAfter.pixelColor(gapPixel).name().toStdString()<<" expected="<<native_contact_color(NativeContactColor::Background).name().toStdString()<<" old-rounded="<<oldRounded.x()<<","<<oldRounded.y()<<":"<<avatarAfter.pixelColor(oldRounded).name().toStdString()<<"\n";
+            if(!args_.smoke_save_dir.empty()) { avatarBefore.save(QDir(qstr(args_.smoke_save_dir)).filePath("group-peer-avatar-before-runtime.png")); avatarAfter.save(QDir(qstr(args_.smoke_save_dir)).filePath("group-peer-avatar-after-runtime.png")); }
             require(avatarBefore.pixelColor(gapPixel)!=avatarAfter.pixelColor(gapPixel) && avatarAfter.pixelColor(gapPixel)==native_contact_color(NativeContactColor::Background),"selected avatar did not expose source3px gap inside outer ring");
             if(!args_.smoke_save_dir.empty()) members->viewport()->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("group-peer-selected-runtime.png"));
     }
@@ -11473,6 +11572,8 @@ protected:
         auto checkCallPanel=[&](bool video,bool incoming) {
             auto* window=native_call_window_.data(); require(window,"call window missing");
             auto* body=dynamic_cast<NativeCallBody*>(window->centralWidget()); require(body,"native call layout missing");
+            require(window->size()==QSize(720,540) && window->minimumSize()==QSize(380,520),"call source window dimensions include extra title height");
+            require(!window->menuWidget() && body->pos()==QPoint(0,0),"call caption still shifts content");
             auto* camera=window->findChild<QPushButton*>("callCamera"); auto* microphone=window->findChild<QPushButton*>("callMicrophone"); auto* hangup=window->findChild<QPushButton*>("callHangup");
             require(camera && microphone && hangup && camera->isChecked()==video,"initial video state incorrect");
             auto geometry=[&] {
@@ -11641,7 +11742,7 @@ protected:
         const auto restore=qScopeGuard([this,original,originalMode] { QSettings().setValue("chat/send_on_enter",original); composer_->setSendOnEnter(originalMode); });
         const auto quickOriginal=QSettings().value("chat/double_click_action"); const auto favoriteKey=chat_favorite_reaction_key(); const auto favoriteOriginal=QSettings().value(favoriteKey);
         const auto restoreQuick=qScopeGuard([quickOriginal,favoriteKey,favoriteOriginal] { QSettings prefs; if(quickOriginal.isValid()) prefs.setValue("chat/double_click_action",quickOriginal); else prefs.remove("chat/double_click_action"); if(favoriteOriginal.isValid()) prefs.setValue(favoriteKey,favoriteOriginal); else prefs.remove(favoriteKey); });
-        QSettings().remove("chat/double_click_action");
+        QSettings().remove("chat/double_click_action"); QSettings().setValue(favoriteKey,"+1");
         show_chat_settings_dialog(); auto* dialog=qobject_cast<QDialog*>(first_top_level("chatSettingsModal")); require(dialog,"Chat Settings did not open");
         QCoreApplication::sendPostedEvents(nullptr,QEvent::LayoutRequest); qApp->processEvents(QEventLoop::ExcludeUserInputEvents,20);
         auto* enter=dialog->findChild<NativeRadioButton*>("sendWithEnter"); auto* ctrl=dialog->findChild<NativeRadioButton*>("sendWithCtrlEnter");
@@ -11669,6 +11770,23 @@ protected:
         schedule_theme_scheme(originalVariant); require(waitScheme(originalVariant),"section theme was not restored");
         auto* scroll=dialog->findChild<QScrollArea*>("nativeSettingsScrollArea"); require(scroll,"Chat Settings scroll missing"); scroll->ensureWidgetVisible(react); qApp->processEvents(); require(react->visibleRegion().boundingRect().height()==32,"Chat Settings bottom radio clipped");
         if(!args_.smoke_save_dir.empty()) dialog->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("chat-send-modes-runtime.png"));
+        auto* favorite=dialog->findChild<QPushButton*>("favoriteReactionButton"); require(favorite && favorite->size()==QSize(40,40),"source favorite reaction button missing");
+        require(favorite->x()==favorite->parentWidget()->width()-63 && favorite->y()==react->y()-4,"favorite reaction40px circle/source23px right inset drifted");
+        const auto clickFavorite=[&] { QMouseEvent press(QEvent::MouseButtonPress,QPointF(20,20),QPointF(favorite->mapToGlobal(QPoint(20,20))),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier); QApplication::sendEvent(favorite,&press); QMouseEvent release(QEvent::MouseButtonRelease,QPointF(20,20),QPointF(favorite->mapToGlobal(QPoint(20,20))),Qt::LeftButton,Qt::NoButton,Qt::NoModifier); QApplication::sendEvent(favorite,&release); };
+        auto findOption=[](QDialog* picker,const QString& token)->QPushButton* { for(auto* row:picker->findChildren<QPushButton*>("favoriteReactionOption")) if(row->property("reactionToken").toString()==token) return row; return nullptr; };
+        auto textButton=[](QDialog* picker,const QString& text)->QPushButton* { for(auto* row:picker->findChildren<QPushButton*>()) if(row->text()==text) return row; return nullptr; };
+        clickFavorite(); auto* reactionPicker=qobject_cast<QDialog*>(first_top_level("favoriteReactionModal")); require(reactionPicker && reactionPicker->width()==364 && reply->isChecked(),"favorite picker changed quick action or source width");
+        auto* reactionPreview=dynamic_cast<desktop_ui::BubbleListView*>(reactionPicker->findChild<QListView*>("favoriteReactionPreview")); require(reactionPreview && reactionPreview->frameWidth()==0,"reaction preview inherited a native list frame");
+        const auto previewIndex=reactionPreview->model()->index(reactionPreview->model()->rowCount()-1,0); QStyleOptionViewItem previewOption; previewOption.widget=reactionPreview; previewOption.rect=reactionPreview->visualRect(previewIndex); auto* previewDelegate=dynamic_cast<desktop_ui::BubbleDelegate*>(reactionPreview->itemDelegate()); require(previewDelegate && previewDelegate->replyRect(previewOption,previewIndex).top()-previewOption.rect.top()==24,"reaction preview lacks source10px vertical padding");
+        auto* saveReaction=reactionPicker->findChild<QPushButton*>("favoriteReactionSave"); require(saveReaction && saveReaction->height()==34 && saveReaction->font().pixelSize()==14 && saveReaction->font().weight()==QFont::DemiBold && saveReaction->width()==qCeil(QFontMetricsF(saveReaction->font()).horizontalAdvance("Save"))+30,"favorite footer lost native font/size");
+        require(reactionPicker->findChildren<QPushButton*>("favoriteReactionOption").size()==5 && findOption(reactionPicker,"+1")->isChecked() && findOption(reactionPicker,"fire")->height()==40,"reaction source rows/default check missing");
+        findOption(reactionPicker,"heart")->click(); require(findOption(reactionPicker,"heart")->isChecked() && !findOption(reactionPicker,"+1")->isChecked() && QSettings().value(favoriteKey).toString()=="+1","reaction draft was not exclusive or persisted before Save");
+        textButton(reactionPicker,"Cancel")->click(); QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete); require(QSettings().value(favoriteKey).toString()=="+1","favorite reaction Cancel persisted draft");
+        clickFavorite(); reactionPicker=qobject_cast<QDialog*>(first_top_level("favoriteReactionModal")); require(findOption(reactionPicker,"+1")->isChecked(),"favorite reaction Cancel leaked selection"); findOption(reactionPicker,"fire")->click(); qApp->processEvents();
+        if(!args_.smoke_save_dir.empty()) reactionPicker->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("favorite-reaction-selection-runtime.png"));
+        reactionPicker->findChild<QPushButton*>("favoriteReactionSave")->click(); QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete); require(QSettings().value(favoriteKey).toString()=="fire" && reply->isChecked(),"favorite Save not persisted or changed double-click action");
+        clickFavorite(); reactionPicker=qobject_cast<QDialog*>(first_top_level("favoriteReactionModal")); require(findOption(reactionPicker,"fire")->isChecked(),"favorite selection did not survive reopening"); reactionPicker->reject(); QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
+        const auto generation=session_generation_; clickFavorite(); reactionPicker=qobject_cast<QDialog*>(first_top_level("favoriteReactionModal")); findOption(reactionPicker,"sad")->click(); ++session_generation_; reactionPicker->findChild<QPushButton*>("favoriteReactionSave")->click(); session_generation_=generation; QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete); require(QSettings().value(favoriteKey).toString()=="fire","stale favorite picker changed account settings");
         ComposerField keyboard; int submissions=0; connect(&keyboard,&ComposerField::returnPressed,&keyboard,[&submissions] { ++submissions; });
         const auto key=[&](Qt::KeyboardModifiers modifiers) { QKeyEvent event(QEvent::KeyPress,Qt::Key_Return,modifiers); QApplication::sendEvent(&keyboard,&event); };
         ctrl->click(); require(!composer_->sendOnEnter() && !QSettings().value("chat/send_on_enter").toBool(),"Ctrl+Enter control not consumed"); keyboard.setSendOnEnter(composer_->sendOnEnter()); keyboard.setText("Draft"); key(Qt::NoModifier); require(submissions==0 && keyboard.text().contains('\n'),"Ctrl mode Enter submitted instead of newline"); key(Qt::ControlModifier); require(submissions==1,"Ctrl mode Ctrl+Enter did not submit");
@@ -15373,7 +15491,7 @@ protected:
         if(login_dialog_) if(auto* chrome=dynamic_cast<NativeIntroChrome*>(login_dialog_->findChild<QWidget*>("loginChrome"))) chrome->refreshNativePalette();
         for(auto* dialog:findChildren<QDialog*>()) if(auto* about=dynamic_cast<NativeAboutDialog*>(dialog)) about->refreshNativePalette();
         for(auto* dialog:findChildren<QDialog*>()) if(auto* message=dynamic_cast<NativeMessageDialog*>(dialog)) message->refreshNativePalette();
-        for(auto* dialog:findChildren<QDialog*>()) if(dialog->objectName()=="callsModal" || dialog->objectName()=="newCallModal" || dialog->objectName()=="clearCallsModal" || dialog->objectName()=="deleteCallModal") refresh_calls_dialog_palette(dialog);
+        for(auto* dialog:findChildren<QDialog*>()) if(dialog->objectName()=="callsModal" || dialog->objectName()=="newCallModal" || dialog->objectName()=="clearCallsModal" || dialog->objectName()=="deleteCallModal" || dialog->objectName()=="favoriteReactionModal") refresh_calls_dialog_palette(dialog);
         for(auto* row:findChildren<NativeSettingsRow*>()) { const auto animation=row->property("nativeContactAnimation").toString(); if(!animation.isEmpty()) row->setIcon(desktop_assets::native_contact_action_icon(animation,row->property("nativeContactFrame").toInt(),QColor(dt::native_settings_colors().active_text))); const auto key=row->property("nativeSettingsIcon").toString(); const auto tone=row->property("nativeSettingsIconTone").toString(); const int side=row->property("nativeSettingsIconSize").isValid() ? row->property("nativeSettingsIconSize").toInt() : 24; if(!key.isEmpty()) row->setIcon(line_icon(key,side,tone=="active" ? QColor(dt::native_settings_colors().active_text) : tone=="muted" ? native_settings_muted_ink() : native_settings_body_ink())); }
         for(auto* label:findChildren<QLabel*>()) if(label->property("nativeSettingsSection").toBool()) label->update();
         for(auto* label:findChildren<QLabel*>()) if(label->property("nativeSettingsHelp").toBool()) label->setStyleSheet(QString("color:%1;background:transparent;font-size:13px;padding:10px 22px 14px;").arg(t.text_muted));
