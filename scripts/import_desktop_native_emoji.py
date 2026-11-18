@@ -72,7 +72,11 @@ def main():
         notice+='\n## Emoji atlas and catalogue\n\nOriginal Telegram emoji atlas and category masks come from the same pinned checkout.\nThe eight WebP atlas sheets are losslessly re-encoded as PNG for the Qt build without\na WebP plugin; decoded RGBA hashes and original hashes are retained in emoji/provenance.json.\nThe 72px cells,32columns and glyph coordinates are unchanged.\nCatalogue data is the exact export of pinned desktop-app/codegen '+CG+'\nPrepareData,ReadData and compatibility data functions, using lib_ui '+UI+' emoji.txt.\nSource notices and upstream resource licensing remain with their original authors;\nthis project does not claim authorship of the emoji artwork or Unicode metadata.\n'
     prepared['NOTICE.md']=notice.encode()
     replaced=set(x['path'] for x in records)
-    manifest['assets']=[x for x in manifest['assets'] if x['path'] not in replaced]+records
+    # Rebuild this module in its existing slot. Later independent imports
+    # (for example Calls masks) must retain their own manifest positions.
+    existing=manifest['assets']
+    insertion=next((i for i,x in enumerate(existing) if x['path'] in replaced),len(existing))
+    manifest['assets']=existing[:insertion]+records+[x for x in existing[insertion:] if x['path'] not in replaced]
     manifest['asset_count']=len(manifest['assets'])
     support={x['path']:x for x in manifest['support_files']}
     for path in ('NOTICE.md','icon-map.json','emoji/provenance.json'):
@@ -81,15 +85,15 @@ def main():
     for algorithm in manifest.get('source_algorithms',[]):
         if 'GenerateSmallComplexGradient' in algorithm.get('scope',''):
             algorithm['scope']='GenerateSmallComplexGradient16native phase/half-step endpoints,64to512smoothscale,DitherGeneric3 fixedseed adaptation; phase0 unchanged'
-    assert len({x['path'] for x in manifest['assets']})==manifest['asset_count']==489
+    assert len({x['path'] for x in manifest['assets']})==manifest['asset_count']==501
     if args.verify_only:
         for path,content in prepared.items(): assert (target/path).read_bytes()==content,path
         assert (target/'manifest.json').read_text(encoding='utf-8')==json.dumps(manifest,indent=2)+'\n','Manifest regeneration differs'
-        print('Verified489assets/13support files;8lossless atlas sheets and3736glyphs; no files changed')
+        print('Verified501assets/13support files;8lossless atlas sheets and3736glyphs; no files changed')
         return 0
     for path,content in prepared.items():
         destination=target/path; destination.parent.mkdir(parents=True,exist_ok=True); destination.write_bytes(content)
     (target/'manifest.json').write_text(json.dumps(manifest,indent=2)+'\n',encoding='utf-8')
-    print(f'Imported8pixel-identical atlases,3736glyphs,3767aliases,7static categories and24mask files;489assets/13support files')
+    print(f'Imported8pixel-identical atlases,3736glyphs,3767aliases,7static categories and24mask files;501assets/13support files')
     return 0
 if __name__=='__main__': raise SystemExit(main())

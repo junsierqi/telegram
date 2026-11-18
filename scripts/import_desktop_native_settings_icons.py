@@ -50,7 +50,7 @@ def main():
     index = next(i for i, entry in enumerate(original) if entry['path'].startswith('icons/controls/'))
     manifest['assets'] = original[:index] + records + original[index:]
     manifest['asset_count'] = len(manifest['assets'])
-    assert len({entry['path'] for entry in manifest['assets']}) == manifest['asset_count'] == 489
+    assert len({entry['path'] for entry in manifest['assets']}) == manifest['asset_count'] == 501
     icons = json.loads((TARGET / 'icon-map.json').read_text(encoding='utf-8'))
     icons['settings_network'] = 'menu/network'
     icons['settings_account_colors'] = 'menu/colors'
@@ -104,7 +104,7 @@ def main():
         else:
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(data)
-    print(('Verified' if args.verify_only else 'Imported') + '489assets/13support;27original settings/sidebar/account masks')
+    print(('Verified' if args.verify_only else 'Imported') + '501assets/13support;27original settings/sidebar/account masks')
     return 0
 
 

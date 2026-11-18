@@ -153,5 +153,9 @@
   "username_reorder": "stickers_reorder",
   "settings_account_colors": "menu/colors",
   "settings_account_color_pattern": "settings/premium/features/feature_color_names",
-  "intro_back": "box_button_back"
+  "intro_back": "box_button_back",
+  "call_arrow_in": "calls/call_arrow_in",
+  "call_arrow_out": "calls/call_arrow_out",
+  "call_create_link": "info/edit/group_manage_links",
+  "call_picker_video": "info/info_media_video"
 }

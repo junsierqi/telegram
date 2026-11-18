@@ -208,6 +208,7 @@ struct Args {
     bool preview_photo = false;
     bool preview_proxy = false;
     bool preview_colors = false;
+    bool preview_calls = false;
     bool ui_workflow_smoke = false;
 };
 
@@ -923,6 +924,13 @@ QColor native_contact_color(NativeContactColor role) {
 class NativeConversationList final : public QListWidget {
 public:
     std::function<void()> widthClassChanged;
+    std::function<void(QListWidgetItem*,int)> callAction;
+    int callActionAt(QPoint point) const {
+        const int x=point.x(), width=viewport()->width();
+        if(property("nativeCallHistory").toBool()) return x>=width-56 && x<width-16 ? 1 : 0;
+        if(property("nativeCallPicker").toBool()) return x>=width-46 && x<width-10 ? 2 : x>=width-86 && x<width-50 ? 1 : 0;
+        return 0;
+    }
     explicit NativeConversationList(QWidget* parent=nullptr) : QListWidget(parent) {
         status_=new QLabel(viewport()); status_->setObjectName("conversationListStatus");
         status_->setAlignment(Qt::AlignHCenter|Qt::AlignVCenter); status_->setAttribute(Qt::WA_TransparentForMouseEvents); status_->hide();
@@ -942,7 +950,9 @@ public:
         if(property("nativePeerListStyle").toBool()) { const auto style=QString("QListWidget {background:%1;border:none;} QListWidget::item {padding:0;margin:0;border:none;}").arg(native_contact_color(NativeContactColor::Background).name()); if(styleSheet()!=style) setStyleSheet(style); }
         const auto statusStyle=QString("background:transparent;color:%1;font-size:13px;font-weight:400;").arg(desktop_ui::design::active_theme().text_muted);
         if(status_->styleSheet()!=statusStyle) status_->setStyleSheet(statusStyle);
-        status_->setGeometry(0,66,viewport()->width(),22); status_->raise();
+        const bool calls=property("nativeCallHistory").toBool() || property("nativeCallPicker").toBool();
+        status_->setAlignment(calls ? Qt::AlignLeft|Qt::AlignTop : Qt::AlignHCenter|Qt::AlignVCenter); status_->setWordWrap(calls);
+        status_->setGeometry(calls ? 16 : 0,property("nativeCallHistory").toBool() ? 82 : 66,std::max(1,viewport()->width()-(calls ? 32 : 0)),calls ? 44 : 22); status_->raise();
     }
 protected:
     void doItemsLayout() override {
@@ -969,7 +979,14 @@ protected:
         for(auto it=motions_.begin();it!=motions_.end();) { if(!it.key().isValid()) it=motions_.erase(it); else ++it; }
     }
     bool inPeerPadding(QMouseEvent* event) const { if(!property("nativePeerListBox").toBool()) return false; const auto* hit=itemAt(event->position().toPoint()); return !hit || !peerRowRect(hit).contains(event->position().toPoint()); }
-    void mousePressEvent(QMouseEvent* event) override { if(inPeerPadding(event)) { event->accept(); return; } QListWidget::mousePressEvent(event); }
+    void mousePressEvent(QMouseEvent* event) override {
+        if(inPeerPadding(event)) { event->accept(); return; }
+        if(callAction && event->button()==Qt::LeftButton) {
+            callPressed_=indexAt(event->position().toPoint()); callPressedAction_=callActionAt(event->position().toPoint());
+            if(callPressed_.isValid() && callPressedAction_>0) { event->accept(); return; }
+        }
+        QListWidget::mousePressEvent(event);
+    }
     void mouseReleaseEvent(QMouseEvent* event) override {
         if(inPeerPadding(event)) {
             // Let Qt clear pressed/drag state with an empty release target;
@@ -977,10 +994,28 @@ protected:
             QMouseEvent canceled(event->type(),QPointF(-1,-1),event->globalPosition(),event->button(),event->buttons(),event->modifiers(),event->pointingDevice());
             QListWidget::mouseReleaseEvent(&canceled); event->accept(); return;
         }
+        if(callAction && event->button()==Qt::LeftButton) {
+            const auto hit=QPersistentModelIndex(indexAt(event->position().toPoint())); const int action=callActionAt(event->position().toPoint());
+            const bool activate=hit.isValid() && hit==callPressed_ && action==callPressedAction_;
+            const bool buttonPress=callPressedAction_>0; callPressed_=QPersistentModelIndex(); callPressedAction_=-1;
+            const auto handler=callAction; const QPointer<NativeConversationList> alive(this);
+            if(buttonPress) event->accept(); else QListWidget::mouseReleaseEvent(event);
+            if(alive && activate && hit.isValid()) handler(itemFromIndex(hit),action);
+            return;
+        }
         QListWidget::mouseReleaseEvent(event);
     }
     void mouseMoveEvent(QMouseEvent* event) override { if(inPeerPadding(event)) { event->accept(); return; } QListWidget::mouseMoveEvent(event); }
     void mouseDoubleClickEvent(QMouseEvent* event) override { if(inPeerPadding(event)) { event->accept(); return; } QListWidget::mouseDoubleClickEvent(event); }
+    void keyPressEvent(QKeyEvent* event) override {
+        if(callAction && currentItem()) {
+            const bool picker=property("nativeCallPicker").toBool(); int action=-1;
+            if(event->key()==Qt::Key_Return || event->key()==Qt::Key_Enter) { action=0; if(picker) currentItem()->setSelected(!currentItem()->isSelected()); }
+            else if(picker && event->modifiers()==Qt::AltModifier && (event->key()==Qt::Key_A || event->key()==Qt::Key_V)) action=event->key()==Qt::Key_V ? 2 : 1;
+            if(action>=0) { event->accept(); const auto handler=callAction; handler(currentItem(),action); return; }
+        }
+        QListWidget::keyPressEvent(event);
+    }
     void changeEvent(QEvent* event) override { QListWidget::changeEvent(event); if(event->type()==QEvent::StyleChange || event->type()==QEvent::PaletteChange) refreshStatusPalette(); }
     void resizeEvent(QResizeEvent* event) override { QListWidget::resizeEvent(event); refreshStatusPalette(); }
     bool viewportEvent(QEvent* event) override {
@@ -997,6 +1032,8 @@ private:
     int first_peer_row_=-1,last_peer_row_=-1;
     QLabel* status_=nullptr;
     int widthClass_=-1;
+    QPersistentModelIndex callPressed_;
+    int callPressedAction_=-1;
 };
 
 // intro.style: centered step406px, minimum top76; phone fields300px.
@@ -1474,6 +1511,58 @@ protected:
     }
 private:
     NativeRippleAnimation ripple_; bool keyboard_focus_=false;
+};
+
+// calls.style/boxes.style:37px invite row,14px semibold at74/8,24px icon23/8.
+class NativeCallStartButton final : public QPushButton {
+public:
+    explicit NativeCallStartButton(const QString& text,QWidget* parent=nullptr):QPushButton(text,parent),ripple_(this) { setFixedHeight(37); setAutoDefault(false); setCursor(Qt::PointingHandCursor); setStyleSheet("background:transparent;border:none;padding:0;min-height:0;"); }
+    QSize sizeHint() const override { return QSize(364,37); }
+protected:
+    void mousePressEvent(QMouseEvent* event) override { if(event->button()==Qt::LeftButton && rect().contains(event->position().toPoint())) ripple_.start(event->position(),rect()); QPushButton::mousePressEvent(event); }
+    void mouseReleaseEvent(QMouseEvent* event) override { const QPointer<NativeCallStartButton> alive(this); QPushButton::mouseReleaseEvent(event); if(alive) ripple_.stop(); }
+    void hideEvent(QHideEvent* event) override { ripple_.clear(); QPushButton::hideEvent(event); }
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this); const auto variant=desktop_ui::design::active_theme_variant(); const int scheme=int(variant);
+        const char* bg[]={"#ffffff","#ffffff","#17212b","#282e33"},*over[]={"#f1f1f1","#f1f1f1","#232e3c","#313b43"},*ripples[]={"#e5e5e5","#e5e5e5","#24303d","#3f4850"};
+        p.fillRect(rect(),desktop_ui::design::colorize_theme_color(QColor((isDown() || underMouse() ? over : bg)[scheme]),variant)); ripple_.paint(p,desktop_ui::design::colorize_theme_color(QColor(ripples[scheme]),variant));
+        const auto ink=QColor(desktop_ui::design::native_settings_colors().active_text); QFont f("Open Sans"); f.setPixelSize(14); f.setWeight(QFont::DemiBold); p.setFont(f); p.setPen(ink);
+        p.drawText(QPointF(74,8+qRound(QFontMetricsF(f).ascent())),QFontMetrics(f).elidedText(text(),Qt::ElideRight,std::max(0,width()-82)));
+        desktop_assets::native_icon("call_create_link",24,ink).paint(&p,QRect(23,8,24,24));
+        if(hasFocus()) { p.setPen(QPen(ink,1,Qt::DotLine)); p.setBrush(Qt::NoBrush); p.drawRect(rect().adjusted(2,2,-3,-3)); }
+    }
+private:
+    NativeRippleAnimation ripple_;
+};
+
+// lib_ui widgets.style menuWithIcons:15/5 icon,54/8 text,13px font,
+// font-height+16 rows,156px minimum and normal/attention text palettes.
+class NativeCallsMenuAction final : public QAbstractButton {
+public:
+    NativeCallsMenuAction(QMenu* menu,QAction* action,QString key,bool attention):QAbstractButton(menu),menu_(menu),action_(action),key_(std::move(key)),attention_(attention),ripple_(this) {
+        setText(action->text()); setAccessibleName(text()); setFocusPolicy(Qt::NoFocus); setMouseTracking(true); setCursor(Qt::PointingHandCursor);
+        QFont f("Open Sans"); f.setPixelSize(13); setFont(f); setFixedHeight(fontMetrics().height()+16);
+        connect(menu,&QMenu::hovered,this,[this] { update(); });
+        connect(this,&QAbstractButton::clicked,this,[menu=QPointer<QMenu>(menu),action=QPointer<QAction>(action)] { if(menu) menu->close(); if(action) action->trigger(); });
+    }
+    QSize sizeHint() const override { return QSize(std::clamp(fontMetrics().horizontalAdvance(text())+71,156,300),fontMetrics().height()+16); }
+protected:
+    void enterEvent(QEnterEvent* event) override { if(menu_ && action_) menu_->setActiveAction(action_); QAbstractButton::enterEvent(event); update(); }
+    void mousePressEvent(QMouseEvent* event) override { if(event->button()==Qt::LeftButton) ripple_.start(event->position(),rect()); QAbstractButton::mousePressEvent(event); }
+    void mouseReleaseEvent(QMouseEvent* event) override { const QPointer<NativeCallsMenuAction> alive(this); QAbstractButton::mouseReleaseEvent(event); if(alive) ripple_.stop(); }
+    void hideEvent(QHideEvent* event) override { ripple_.clear(); QAbstractButton::hideEvent(event); }
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this); const auto variant=desktop_ui::design::active_theme_variant(); const int scheme=int(variant);
+        if(menu_) { const auto origin=mapTo(menu_,QPoint()); QPainterPath mask; mask.addRoundedRect(QRectF(-origin.x(),-origin.y(),menu_->width(),menu_->height()),8,8); p.setClipPath(mask); }
+        const char* bg[]={"#ffffff","#ffffff","#17212b","#282e33"},*over[]={"#f1f1f1","#f1f1f1","#232e3c","#313b43"},*ripples[]={"#e5e5e5","#e5e5e5","#24303d","#3f4850"},*icons[]={"#999999","#999999","#6c7883","#808080"};
+        const bool selected=underMouse() || isDown() || (menu_ && menu_->activeAction()==action_);
+        p.fillRect(rect(),desktop_ui::design::colorize_theme_color(QColor((selected ? over : bg)[scheme]),variant)); ripple_.paint(p,desktop_ui::design::colorize_theme_color(QColor(ripples[scheme]),variant));
+        const auto ink=attention_ ? native_attention_ink() : native_contact_color(NativeContactColor::Name); p.setPen(ink); p.setFont(font());
+        p.drawText(QPointF(54,8+qRound(QFontMetricsF(font()).ascent())),fontMetrics().elidedText(text(),Qt::ElideRight,std::max(0,width()-71)));
+        desktop_assets::native_icon(key_,24,attention_ ? ink : desktop_ui::design::colorize_theme_color(QColor(icons[scheme]),variant)).paint(&p,QRect(15,5,24,24));
+    }
+private:
+    QPointer<QMenu> menu_; QPointer<QAction> action_; QString key_; bool attention_; NativeRippleAnimation ripple_;
 };
 
 class NativeAccountToggle final : public QPushButton {
@@ -2085,11 +2174,12 @@ bool parse_args(int argc, char** argv, Args& out) {
             const auto* value = next("--backend");
             if (!value) return false;
             out.backend_provider = value;
-        } else if (arg == "--ui-preview" || arg == "--ui-preview-smoke" || arg == "--ui-preview-login" || arg == "--ui-preview-login-smoke" || arg == "--ui-preview-profile-smoke" || arg == "--ui-preview-contacts-smoke" || arg == "--ui-preview-power-smoke" || arg == "--ui-preview-media-smoke" || arg == "--ui-preview-birthday-smoke" || arg == "--ui-preview-group-smoke" || arg == "--ui-preview-channel-smoke" || arg == "--ui-preview-language-smoke" || arg == "--ui-preview-photo-smoke" || arg == "--ui-preview-proxy-smoke" || arg == "--ui-preview-colors-smoke") {
+        } else if (arg == "--ui-preview" || arg == "--ui-preview-smoke" || arg == "--ui-preview-login" || arg == "--ui-preview-login-smoke" || arg == "--ui-preview-profile-smoke" || arg == "--ui-preview-contacts-smoke" || arg == "--ui-preview-power-smoke" || arg == "--ui-preview-media-smoke" || arg == "--ui-preview-birthday-smoke" || arg == "--ui-preview-group-smoke" || arg == "--ui-preview-channel-smoke" || arg == "--ui-preview-language-smoke" || arg == "--ui-preview-photo-smoke" || arg == "--ui-preview-proxy-smoke" || arg == "--ui-preview-colors-smoke" || arg == "--ui-preview-calls-smoke") {
             out.ui_preview = true;
-            out.preview_smoke = arg == "--ui-preview-colors-smoke" || arg == "--ui-preview-proxy-smoke" || arg == "--ui-preview-photo-smoke" || arg == "--ui-preview-language-smoke" || arg == "--ui-preview-channel-smoke" || arg == "--ui-preview-group-smoke" || arg == "--ui-preview-birthday-smoke" || arg == "--ui-preview-media-smoke" || arg == "--ui-preview-power-smoke" || arg == "--ui-preview-smoke" || arg == "--ui-preview-login-smoke" || arg == "--ui-preview-profile-smoke" || arg == "--ui-preview-contacts-smoke";
+            out.preview_smoke = arg == "--ui-preview-calls-smoke" || arg == "--ui-preview-colors-smoke" || arg == "--ui-preview-proxy-smoke" || arg == "--ui-preview-photo-smoke" || arg == "--ui-preview-language-smoke" || arg == "--ui-preview-channel-smoke" || arg == "--ui-preview-group-smoke" || arg == "--ui-preview-birthday-smoke" || arg == "--ui-preview-media-smoke" || arg == "--ui-preview-power-smoke" || arg == "--ui-preview-smoke" || arg == "--ui-preview-login-smoke" || arg == "--ui-preview-profile-smoke" || arg == "--ui-preview-contacts-smoke";
             out.preview_profile = arg == "--ui-preview-profile-smoke";
             out.preview_contacts = arg == "--ui-preview-contacts-smoke";
+            out.preview_calls = arg == "--ui-preview-calls-smoke";
             out.preview_power = arg == "--ui-preview-power-smoke";
             out.preview_media = arg == "--ui-preview-media-smoke";
             out.preview_birthday = arg == "--ui-preview-birthday-smoke";
@@ -2406,6 +2496,8 @@ public:
     void paint(QPainter* painter,const QStyleOptionViewItem& option,const QModelIndex& index) const override {
         const auto* list=dynamic_cast<const NativeConversationList*>(parent());
         const bool standard=list && list->property("nativePeerListBox").toBool(),checked=index.data(Qt::UserRole+3).toBool() && option.state.testFlag(QStyle::State_Selected);
+        const bool history=list && list->property("nativeCallHistory").toBool(),picker=list && list->property("nativeCallPicker").toBool();
+        const int actionsWidth=history ? 40 : picker ? 80 : 0;
         const QRect row=standard ? option.rect.adjusted(0,list->peerTopInset(index.row()),0,-list->peerBottomInset(index.row())) : option.rect;
         const bool over=option.state.testFlag(QStyle::State_MouseOver) && (!standard || list->peerHovered(row));
         const qreal level=list && index.data(Qt::UserRole+3).toBool() ? list->peerSelectionLevel(index,checked,true) : 0.;
@@ -2420,12 +2512,29 @@ public:
         if(level>0.) { painter->save(); painter->setOpacity(std::clamp(level,0.,1.)); painter->setBrush(Qt::NoBrush); painter->setPen(QPen(QColor(desktop_ui::design::native_settings_colors().checkbox_active),2)); painter->drawEllipse(QRectF(photo)); painter->restore(); }
         const auto lines=index.data(Qt::DisplayRole).toString().split('\n');
         QFont name("Open Sans"); name.setPixelSize(13); name.setWeight(QFont::DemiBold); painter->setFont(name); const auto from=native_contact_color(NativeContactColor::Name),to=native_contact_color(NativeContactColor::CheckedName); const qreal ratio=std::clamp(level,0.,1.); painter->setPen(QColor::fromRgbF(from.redF()+(to.redF()-from.redF())*ratio,from.greenF()+(to.greenF()-from.greenF())*ratio,from.blueF()+(to.blueF()-from.blueF())*ratio));
-        const QRect name_rect(row.left()+(standard ? 74 : 70),row.top()+(standard ? 9 : 7),option.rect.width()-(standard ? 92 : 88),19);
+        const QRect name_rect(row.left()+(standard ? 74 : 70),row.top()+(standard ? 9 : 7),option.rect.width()-(standard ? 92 : 88)-actionsWidth,19);
         painter->drawText(QPoint(name_rect.left(),name_rect.top()+qRound(QFontMetricsF(name).ascent())),painter->fontMetrics().elidedText(lines.value(0),Qt::ElideRight,name_rect.width()));
         QFont status("Open Sans"); status.setPixelSize(13); painter->setFont(status);
         painter->setPen(native_contact_color(index.data(Qt::UserRole+2).toBool() ? NativeContactColor::Online : over ? NativeContactColor::StatusOver : NativeContactColor::Status));
-        const QRect status_rect(row.left()+(standard ? 74 : 70),row.top()+(standard ? 30 : 27),option.rect.width()-(standard ? 92 : 88),19);
+        QRect status_rect(row.left()+(standard ? 74 : 70),row.top()+(standard ? 30 : 27),option.rect.width()-(standard ? 92 : 88)-actionsWidth,19);
+        if(history) {
+            // calls.style callArrowPosition(-2,1), original16px mask,4px skip.
+            const int type=index.data(Qt::UserRole+10).toInt(),scheme=static_cast<int>(desktop_ui::design::active_theme_variant());
+            const char* arrows[][2]={{"#2dad2d","#dd5b4a"},{"#2dad2d","#dd5b4a"},{"#5598db","#dc3d3d"},{"#56dbce","#d84d4d"}};
+            const auto ink=desktop_ui::design::colorize_theme_color(QColor(arrows[scheme][type==2]),desktop_ui::design::active_theme_variant());
+            desktop_assets::native_icon(type==1 ? "call_arrow_out" : "call_arrow_in",16,ink).paint(painter,QRect(status_rect.x()-2,status_rect.y()+1,16,16)); status_rect.adjust(18,0,0,0);
+        }
         painter->drawText(QPoint(status_rect.left(),status_rect.top()+qRound(QFontMetricsF(status).ascent())),painter->fontMetrics().elidedText(lines.value(1),Qt::ElideRight,status_rect.width()));
+        if(history || picker) {
+            const int scheme=static_cast<int>(desktop_ui::design::active_theme_variant()); const char* menus[]={"#999999","#999999","#6c7883","#808080"};
+            const auto muted=desktop_ui::design::colorize_theme_color(QColor(menus[scheme]),desktop_ui::design::active_theme_variant());
+            if(history) desktop_assets::native_icon(index.data(Qt::UserRole+11).toBool() ? "call_camera_active" : "call_answer",36,muted).paint(painter,QRect(row.right()-54,row.top()+9,36,36));
+            else {
+                const bool video=index.data(Qt::UserRole+11).toBool(); const auto active=QColor(desktop_ui::design::native_settings_colors().active_text);
+                desktop_assets::native_icon("drawer_call",24,checked && !video ? active : muted).paint(painter,QRect(row.right()-80,row.top()+13,24,24));
+                desktop_assets::native_icon("call_picker_video",32,checked && video ? active : muted).paint(painter,QRect(row.right()-44,row.top()+9,32,32));
+            }
+        }
         if(checkLevel>0.) {
             const qreal dpr=painter->device()->devicePixelRatioF(); QPixmap badge(qRound(60*dpr),qRound(60*dpr)); badge.setDevicePixelRatio(dpr); badge.fill(Qt::transparent);
             QPainter p(&badge); p.setRenderHint(QPainter::Antialiasing); const qreal round=std::min(1.,checkLevel/.75),scale=round+(1-round)*.9;
@@ -5174,7 +5283,7 @@ public:
         if (args_.ui_preview) {
             if(args_.preview_login) QTimer::singleShot(0,this,[this] { show_login_dialog(); });
             else QTimer::singleShot(0, this, [this] { connect_and_sync(); });
-            if(args_.preview_smoke) QTimer::singleShot(250,this,[this] { if(args_.preview_login) run_preview_login_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_contacts || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
+            if(args_.preview_smoke) QTimer::singleShot(250,this,[this] { if(args_.preview_login) run_preview_login_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_calls || args_.preview_contacts || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
         } else if (args_.ui_workflow_smoke) {
             QTimer::singleShot(250, this, [this] { run_ui_workflow_smoke(); });
         } else if (has_remembered_login_ && !args_.gui_smoke && !password_->text().isEmpty()) {
@@ -5599,7 +5708,182 @@ private:
         menu.exec(ttl_button_->mapToGlobal(QPoint(0,0)));
     }
 
-    void show_call_window(bool incoming=false,const QString& incoming_id={},const QString& explicit_peer={}) {
+    struct CallHistoryEntry {
+        QString id,peer,name,conversation,message;
+        QDateTime time;
+        int direction=0,count=1; // In, Out, Missed; grouped calls on the same day.
+        bool video=false;
+    };
+
+    void prepare_preview_call_history() {
+        if(!client_ || !desktop_ui::is_preview_backend(*client_)) return;
+        if(preview_calls_owner_.lock()==client_ && preview_calls_generation_==session_generation_) return;
+        preview_calls_owner_=client_; preview_calls_generation_=session_generation_;
+        const auto today=QDate::currentDate();
+        preview_calls_={{"preview_call_out","blake",sender_names_.value("blake","Blake"),"ref_user_hello_blake","ref_user_1",QDateTime(today,QTime(14,35)),1,2,false},
+                        {"preview_call_missed","charlie","Charlie",{},{},QDateTime(today,QTime(13,10)),2,1,true},
+                        {"preview_call_in","dana","Dana",{},{},QDateTime(today.addDays(-1),QTime(18,20)),0,1,false}};
+    }
+
+    QString call_history_status(const CallHistoryEntry& entry) const {
+        const auto date=entry.time.date(),today=QDate::currentDate();
+        const auto time=QLocale().toString(entry.time.time(),QLocale::ShortFormat);
+        const auto text=date==today ? time : date.addDays(1)==today ? "yesterday at "+time : QLocale(QLocale::English).toString(date,"MMMM d")+" at "+time;
+        return entry.count>1 ? QString("(%1) %2").arg(entry.count).arg(text) : text;
+    }
+
+    void refresh_calls_dialog_palette(QDialog* dialog) {
+        if(!dialog) return;
+        const auto& colors=desktop_ui::design::native_settings_colors(); const auto background=QString::fromUtf8(desktop_ui::design::active_theme().surface);
+        for(auto* button:dialog->findChildren<QPushButton*>()) if(button->property("nativeCallFooter").toBool()) {
+            QFont f("Open Sans"); f.setPixelSize(14); f.setWeight(QFont::DemiBold); button->setFont(f);
+            button->setStyleSheet(QString("background:%1;color:%2;border:none;padding:0;font-size:14px;font-weight:600;").arg(background,QString::fromUtf8(colors.active_text)));
+            button->setFixedWidth(qCeil(QFontMetricsF(f).horizontalAdvance(button->text()))+30);
+        }
+        for(auto* browser:dialog->findChildren<QTextBrowser*>()) if(auto* paragraph=dynamic_cast<NativeRichTextParagraph*>(browser)) paragraph->refreshNativePalette();
+    }
+
+    void configure_calls_menu(QMenu* menu) const {
+        menu->setAttribute(Qt::WA_TranslucentBackground); menu->setWindowFlag(Qt::NoDropShadowWindowHint,false);
+        menu->setStyleSheet(QString("QMenu {background:%1;border:none;border-radius:8px;padding:5px 0;}").arg(desktop_ui::design::active_theme().surface));
+    }
+
+    QAction* add_calls_menu_action(QMenu* menu,const QString& label,const QString& icon,std::function<void()> handler,bool attention=false) {
+        auto* action=new QWidgetAction(menu); action->setText(label); action->setProperty("attention",attention);
+        action->setDefaultWidget(new NativeCallsMenuAction(menu,action,icon,attention)); menu->addAction(action);
+        QObject::connect(action,&QAction::triggered,menu,[handler=std::move(handler)] { if(handler) handler(); }); return action;
+    }
+
+    void open_call_history_peer(const CallHistoryEntry& entry) {
+        if(!client_) return;
+        auto conversation=str(entry.conversation);
+        if(conversation.empty()) {
+            if(!desktop_ui::is_preview_backend(*client_)) return;
+            conversation="preview_call_"+str(entry.peer);
+            store_.ensure_local_conversation(conversation,str(entry.name),{store_.current_user_id(),str(entry.peer)});
+        }
+        modal_host_->dismissAll(); narrow_show_list_=false; store_.set_selected_conversation(conversation); conversation_->setText(qstr(conversation)); render_store();
+        if(!entry.message.isEmpty()) for(int row=0;row<messages_->model()->rowCount();++row) {
+            const auto index=messages_->model()->index(row,0);
+            if(index.data(desktop_ui::BubbleMessageModel::MessageIdRole).toString()==entry.message) { messages_->setCurrentIndex(index); messages_->scrollTo(index,QAbstractItemView::PositionAtCenter); break; }
+        }
+        request_open_chat_focus();
+    }
+
+    void show_clear_calls_dialog(QPointer<QDialog> history,std::function<void()> refresh,const QString& entryId={}) {
+        if(!history || !client_ || !desktop_ui::is_preview_backend(*client_)) return;
+        auto* dialog=new QDialog(this); dialog->setObjectName(entryId.isEmpty() ? "clearCallsModal" : "deleteCallModal"); dialog->setAttribute(Qt::WA_DeleteOnClose);
+        auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0);
+        auto* body=new QWidget(); auto* content=new QVBoxLayout(body); content->setContentsMargins(24,22,24,8); content->setSpacing(8);
+        auto* text=new NativeRichTextParagraph(entryId.isEmpty() ? "Are you sure you want to completely clear your calls log?" : "Delete the selected calls?",316,14,22); text->setFocusPolicy(Qt::NoFocus); text->setOpenExternalLinks(false); content->addWidget(text);
+        auto* everyone=new NativeCheckBox("Delete for everyone"); everyone->setObjectName("callsDeleteForEveryone"); everyone->setFixedHeight(32); content->addWidget(everyone); root->addWidget(body);
+        auto* footer=new QWidget(); footer->setFixedHeight(54); auto* actions=new QHBoxLayout(footer); actions->setContentsMargins(6,10,10,10); actions->setSpacing(0); actions->addStretch();
+        auto* cancel=new NativeBoxButton("Cancel"); auto* clear=new NativeBoxButton(entryId.isEmpty() ? "Clear" : "Delete"); clear->setObjectName(entryId.isEmpty() ? "callsClearConfirm" : "callsDeleteConfirm");
+        for(auto* action:{cancel,clear}) { action->setProperty("nativeCallFooter",true); action->setAutoDefault(false); action->setFixedHeight(34); actions->addWidget(action); } root->addWidget(footer);
+        QObject::connect(cancel,&QPushButton::clicked,dialog,&QDialog::reject);
+        QObject::connect(clear,&QPushButton::clicked,dialog,[this,page=QPointer<QDialog>(dialog),history,owner=client_,generation=session_generation_,refresh,entryId] { if(!page || !history || owner!=client_ || generation!=session_generation_ || !owner || !desktop_ui::is_preview_backend(*owner)) return; if(entryId.isEmpty()) preview_calls_.clear(); else preview_calls_.erase(std::remove_if(preview_calls_.begin(),preview_calls_.end(),[&](const auto& entry) { return entry.id==entryId; }),preview_calls_.end()); page->accept(); refresh(); });
+        refresh_calls_dialog_palette(dialog); dialog->resize(364,root->sizeHint().height()); present_dialog(dialog); refresh_calls_dialog_palette(dialog); cancel->setFocus();
+    }
+
+    void show_new_call_dialog(QPointer<QDialog> history={}) {
+        if(auto* existing=qobject_cast<QDialog*>(first_top_level("newCallModal"))) { present_dialog(existing); return; }
+        auto* dialog=new QDialog(this); dialog->setObjectName("newCallModal"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->resize(364,594);
+        auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0);
+        auto* title=new NativeSettingsTitle("New Call"); title->setFixedHeight(48); title->setContentsMargins(24,0,24,0); root->addWidget(title);
+        auto* searchWrap=new NativeMemberSearch([this](const QString& id,const QString& name) { return avatar_pixmap_for(str(id),name,32); },dialog); searchWrap->setObjectName("newCallSearchWrap"); auto* search=searchWrap->searchField(); search->setObjectName("newCallSearch"); root->addWidget(searchWrap);
+        auto* link=new NativeCallStartButton("Create Call Link"); link->setObjectName("newCallCreateLink"); root->addWidget(link);
+        auto* list=new NativeConversationList(); list->setObjectName("newCallPeers"); list->setProperty("nativeCallPicker",true); list->setPeerListStyle(false); list->setSelectionMode(QAbstractItemView::MultiSelection); list->setItemDelegate(new ContactsDelegate(list)); list->setMouseTracking(true); list->setFrameShape(QFrame::NoFrame); list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff); list->setStatus("Loading..."); root->addWidget(list,1); searchWrap->bind(list);
+        auto* note=new QLabel(); note->setObjectName("newCallError"); note->setWordWrap(true); note->setTextFormat(Qt::PlainText); note->setContentsMargins(24,8,24,8); note->hide(); root->addWidget(note);
+        auto* actions=new QHBoxLayout(); actions->setContentsMargins(6,10,10,10); actions->setSpacing(0); actions->addStretch(); auto* close=new NativeBoxButton("Close"); auto* create=new NativeBoxButton("Create"); create->setObjectName("newCallSubmit");
+        for(auto* action:{close,create}) { action->setProperty("nativeCallFooter",true); action->setAutoDefault(false); action->setFixedHeight(34); actions->addWidget(action); } root->addLayout(actions);
+        QObject::connect(close,&QPushButton::clicked,dialog,&QDialog::reject);
+        const auto owner=client_; const auto generation=session_generation_; auto lastVideo=std::make_shared<bool>(false);
+        const auto unavailable=[note] { note->setText("Conference calls and call links are not available for this account."); note->show(); };
+        QObject::connect(link,&QPushButton::clicked,dialog,unavailable);
+        QObject::connect(list,&QListWidget::itemSelectionChanged,dialog,[this,list,create,dialog] { create->setText(list->selectedItems().empty() ? "Create" : "Call"); refresh_calls_dialog_palette(dialog); });
+        list->callAction=[list,lastVideo](QListWidgetItem* item,int action) {
+            if(!item) return;
+            if(action) { *lastVideo=action==2; item->setData(Qt::UserRole+11,*lastVideo); item->setSelected(true); }
+            else if(item->isSelected()) item->setData(Qt::UserRole+11,*lastVideo);
+            list->viewport()->update();
+        };
+        QObject::connect(search,&QLineEdit::textChanged,list,[list,link](const QString& query) { int count=0; for(int row=0;row<list->count();++row) { auto* item=list->item(row); const bool match=item->text().contains(query.trimmed(),Qt::CaseInsensitive); item->setHidden(!match); count+=match; } link->setVisible(query.trimmed().isEmpty()); list->setStatus(count ? QString() : QString("No contacts found")); });
+        QObject::connect(search,&QLineEdit::returnPressed,dialog,[list,lastVideo] { for(int row=0;row<list->count();++row) { auto* item=list->item(row); if(item->isHidden()) continue; item->setData(Qt::UserRole+11,*lastVideo); item->setSelected(!item->isSelected()); list->setCurrentItem(item,QItemSelectionModel::NoUpdate); break; } });
+        QObject::connect(create,&QPushButton::clicked,dialog,[this,page=QPointer<QDialog>(dialog),history,owner,generation,list,unavailable] {
+            if(!page || owner!=client_ || generation!=session_generation_ || !owner) return;
+            const auto chosen=list->selectedItems(); if(chosen.size()!=1) { unavailable(); return; }
+            const auto peer=chosen.front()->data(Qt::UserRole).toString(); const bool video=chosen.front()->data(Qt::UserRole+11).toBool();
+            page->accept(); if(history) history->accept(); QTimer::singleShot(0,this,[this,owner,generation,peer,video] { if(owner==client_ && generation==session_generation_) show_call_window(false,{},peer,video); });
+        });
+        present_dialog(dialog); refresh_calls_dialog_palette(dialog); search->setFocus();
+        if(!owner) { list->setStatus("Connect to load contacts."); create->setEnabled(false); return; }
+        std::thread([this,guard=QPointer<DesktopWindow>(this),page=QPointer<QDialog>(dialog),list=QPointer<NativeConversationList>(list),owner,generation] {
+            const auto result=owner->list_contacts();
+            QMetaObject::invokeMethod(qApp,[this,guard,page,list,owner,generation,result] {
+                if(!guard || !page || !list || owner!=client_ || generation!=session_generation_ || shutting_down_) return;
+                if(!result.ok) { list->setStatus("Contacts could not be loaded. Close and try again."); return; }
+                remember_contacts(result); list->clear();
+                for(const auto& contact:result.contacts) {
+                    if(contact.user_id==store_.current_user_id()) continue;
+                    const auto id=qstr(contact.user_id),name=qstr(contact.display_name.empty() ? contact.user_id : contact.display_name); sender_names_[id]=name;
+                    auto* item=new QListWidgetItem(QIcon(avatar_pixmap_for(contact.user_id,name,42)),name+"\n"+(contact.online ? "online" : "last seen recently"),list);
+                    item->setData(Qt::UserRole,id); item->setData(Qt::UserRole+1,id); item->setData(Qt::UserRole+2,contact.online); item->setData(Qt::UserRole+3,true); item->setSizeHint(QSize(0,52));
+                }
+                list->setStatus(list->count() ? QString() : QString("No contacts found"));
+                if(auto* query=page->findChild<QLineEdit*>("newCallSearch")) QMetaObject::invokeMethod(query,"textChanged",Qt::DirectConnection,Q_ARG(QString,query->text()));
+            },Qt::QueuedConnection);
+        }).detach();
+    }
+
+    void show_calls_dialog() {
+        if(auto* existing=qobject_cast<QDialog*>(first_top_level("callsModal"))) { present_dialog(existing); return; }
+        prepare_preview_call_history();
+        auto* dialog=new QDialog(this); dialog->setObjectName("callsModal"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->resize(364,594);
+        auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0);
+        auto* header=new QWidget(); header->setFixedHeight(48); auto* bar=new QHBoxLayout(header); bar->setContentsMargins(24,0,0,0); bar->setSpacing(0);
+        auto* title=new NativeSettingsTitle("Calls"); bar->addWidget(title,1); auto* menu=new NativeTopBarButton("more"); menu->setObjectName("callsMore"); menu->setAccessibleName("Calls menu"); menu->setFixedSize(48,48); bar->addWidget(menu); root->addWidget(header);
+        auto* start=new NativeCallStartButton("Start New Call"); start->setObjectName("callsStartNew"); root->addWidget(start); root->addSpacing(6);
+        const bool preview=client_ && desktop_ui::is_preview_backend(*client_);
+        auto* help=new NativeSettingsHelpDivider(preview ? "You can add up to 100 participants to a call." : "Choose contacts to start a call."); root->addWidget(help);
+        auto* list=new NativeConversationList(); list->setObjectName("callsHistoryList"); list->setProperty("nativeCallHistory",true); list->setPeerListStyle(true); list->setSelectionMode(QAbstractItemView::NoSelection); list->setItemDelegate(new ContactsDelegate(list)); list->setMouseTracking(true); list->setFrameShape(QFrame::NoFrame); list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff); root->addWidget(list,1);
+        auto* footer=new QHBoxLayout(); footer->setContentsMargins(6,10,10,10); footer->setSpacing(0); footer->addStretch(); auto* close=new NativeBoxButton("Close"); close->setProperty("nativeCallFooter",true); close->setObjectName("callsClose"); close->setAutoDefault(false); close->setFixedHeight(34); footer->addWidget(close); root->addLayout(footer);
+        const auto owner=client_; const auto generation=session_generation_;
+        const auto valid=[this,owner,generation] { return owner==client_ && generation==session_generation_; };
+        const auto render=[this,page=QPointer<QDialog>(dialog),list=QPointer<NativeConversationList>(list),owner,generation] {
+            if(!page || !list || owner!=client_ || generation!=session_generation_) return;
+            list->clear(); if(!owner || !desktop_ui::is_preview_backend(*owner)) { list->setStatus(owner ? "Call history is not available for this account." : "Connect to view your calls."); return; }
+            for(const auto& entry:preview_calls_) {
+                auto* item=new QListWidgetItem(QIcon(avatar_pixmap_for(str(entry.peer),entry.name,42)),entry.name+"\n"+call_history_status(entry),list);
+                item->setData(Qt::UserRole,entry.id); item->setData(Qt::UserRole+1,entry.peer); item->setData(Qt::UserRole+10,entry.direction); item->setData(Qt::UserRole+11,entry.video);
+            }
+            list->setStatus(list->count() ? QString() : QString("You haven't made any Telegram calls yet."));
+        };
+        QObject::connect(close,&QPushButton::clicked,dialog,&QDialog::reject);
+        QObject::connect(start,&QPushButton::clicked,dialog,[this,page=QPointer<QDialog>(dialog),valid] { if(page && valid()) show_new_call_dialog(page); });
+        list->callAction=[this,page=QPointer<QDialog>(dialog),valid](QListWidgetItem* item,int action) {
+            if(!page || !valid() || !item) return;
+            const auto id=item->data(Qt::UserRole).toString(); const auto found=std::find_if(preview_calls_.begin(),preview_calls_.end(),[&](const auto& entry) { return entry.id==id; }); if(found==preview_calls_.end()) return;
+            const auto entry=*found; if(action) { if(!sender_names_.contains(entry.peer)) sender_names_[entry.peer]=entry.name; page->accept(); show_call_window(false,{},entry.peer,entry.video); } else open_call_history_peer(entry);
+        };
+        list->setContextMenuPolicy(Qt::CustomContextMenu);
+        QObject::connect(list,&QListWidget::customContextMenuRequested,dialog,[this,page=QPointer<QDialog>(dialog),list,valid,render](QPoint point) {
+            if(!page || !valid()) return; const auto* item=list->itemAt(point); if(!item) return;
+            const auto id=item->data(Qt::UserRole).toString(); QMenu actions(page); configure_calls_menu(&actions);
+            add_calls_menu_action(&actions,"Delete","delete",[this,page,valid,render,id] { if(page && valid()) show_clear_calls_dialog(page,render,id); });
+            add_calls_menu_action(&actions,"Show in Chat","menu/show_in_chat",[this,page,valid,id] { if(!page || !valid()) return; const auto found=std::find_if(preview_calls_.begin(),preview_calls_.end(),[&](const auto& entry) { return entry.id==id; }); if(found!=preview_calls_.end()) { const auto entry=*found; open_call_history_peer(entry); } });
+            actions.exec(list->viewport()->mapToGlobal(point));
+        });
+        QObject::connect(menu,&QToolButton::clicked,dialog,[this,page=QPointer<QDialog>(dialog),list,menu,valid,render] {
+            if(!page || !valid()) return; QMenu actions(page); actions.setObjectName("callsPopupMenu"); configure_calls_menu(&actions);
+            add_calls_menu_action(&actions,"Call Settings","settings",[this,page,valid] { if(page && valid()) show_media_preferences_dialog(); });
+            if(list->count()) add_calls_menu_action(&actions,"Clear All","delete",[this,page,valid,render] { if(page && valid()) show_clear_calls_dialog(page,render); },true);
+            actions.exec(menu->mapToGlobal(QPoint(0,menu->height())));
+        });
+        list->setStatus("Loading..."); present_dialog(dialog); refresh_calls_dialog_palette(dialog);
+        QTimer::singleShot(0,dialog,render);
+    }
+
+    void show_call_window(bool incoming=false,const QString& incoming_id={},const QString& explicit_peer={},bool video=false) {
         if(native_call_window_) { native_call_window_->showNormal(); native_call_window_->raise(); native_call_window_->activateWindow(); return; }
         const auto* selected=store_.selected_conversation();
         const bool group=explicit_peer.isEmpty() && selected && (is_group_detail_kind(detail_peer_kind_for(*selected,{})) || selected->peer_kind=="channel");
@@ -5629,14 +5913,15 @@ private:
         auto* microphone=control("call_record_active","Microphone",QColor(255,255,255,31)); microphone->setCheckable(true);
         QObject::connect(microphone,&QPushButton::toggled,window,[microphone](bool checked) { microphone->setIcon(desktop_assets::native_icon(checked ? "call_record_muted" : "call_record_active",36,checked ? QColor("#222222") : Qt::white)); microphone->setStyleSheet(checked ? "background:#e5e5e5;border:none;border-radius:22px;padding:0;" : "background:rgba(255,255,255,31);border:none;border-radius:22px;padding:0;"); });
         auto* camera=control("call_camera_muted","Camera",QColor(255,255,255,31)); camera->setCheckable(true); QObject::connect(camera,&QPushButton::toggled,window,[camera](bool checked) { camera->setIcon(desktop_assets::native_icon(checked ? "call_camera_active" : "call_camera_muted",36,Qt::white)); });
+        camera->setChecked(video);
         auto accepted=std::make_shared<std::atomic<bool>>(false);
         auto client=client_; auto id=std::make_shared<std::string>(str(incoming_id)); auto cancelled=std::make_shared<std::atomic<bool>>(false);
         if(incoming) { auto* answer=control("call_answer","Answer",QColor("#66c95b")); QObject::connect(answer,&QPushButton::clicked,window,[this,client,id,accepted,status=QPointer<QLabel>(status)] { if(!client) return; std::thread([client,id,accepted,status] { const auto result=client->call_accept(*id); if(result.ok) accepted->store(true); QMetaObject::invokeMethod(qApp,[status,result] { if(status) status->setText(result.ok ? "Connecting…" : "The call could not be accepted."); },Qt::QueuedConnection); }).detach(); }); }
         auto* end=control("call_discard",incoming ? "Decline" : "End Call",QColor("#d75a5a")); QObject::connect(end,&QPushButton::clicked,window,&QWidget::close); row->addStretch(); layout->addWidget(controls);
         QObject::connect(window,&QObject::destroyed,this,[client,id,cancelled,incoming,accepted] { cancelled->store(true); if(client && !id->empty()) std::thread([client,id,incoming,accepted] { if(incoming && !accepted->load()) client->call_decline(*id); else client->call_end(*id); }).detach(); });
         window->show();
-        if(!incoming && client && !group) std::thread([this,guard=QPointer<DesktopWindow>(this),client,peer,id,cancelled,status=QPointer<QLabel>(status)] {
-            const auto result=client->call_invite(str(peer),"desktop","audio");
+        if(!incoming && client && !group) std::thread([this,guard=QPointer<DesktopWindow>(this),client,peer,id,cancelled,status=QPointer<QLabel>(status),video] {
+            const auto result=client->call_invite(str(peer),"desktop",video ? "video" : "audio");
             if(cancelled->load() && result.ok) { client->call_end(result.call_id); return; }
             QMetaObject::invokeMethod(qApp,[this,guard,client,result,id,status] {
                 if(!guard || client_!=client || !status) { if(result.ok) std::thread([client,result] { client->call_end(result.call_id); }).detach(); return; }
@@ -6408,9 +6693,10 @@ private:
             show_contacts_dialog();
         });
         auto* calls_row = add_row("drawer_call", "Calls");
+        calls_row->setObjectName("drawerCallsButton");
         QObject::connect(calls_row, &QPushButton::clicked, drawer, [this, close_drawer] {
             close_drawer();
-            open_settings_page_by_name(QStringLiteral("Calls"));
+            show_calls_dialog();
         });
         auto* saved_row = add_row("saved", "Saved Messages");
         QObject::connect(saved_row, &QPushButton::clicked, drawer, [this, close_drawer] {
@@ -10970,12 +11256,81 @@ protected:
         std::cout << "[ok ] account color entry/tabs/actual message color/independent drafts/reset/cancel/provider guard/short scroll; authoritative catalogs, patterns and premium conditions unverified\n";
     }
 
+    void check_preview_calls() {
+        const auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
+        const auto wait=[](auto ready) { QElapsedTimer timer; timer.start(); while(!ready() && timer.elapsed()<5000) { QEventLoop loop; QTimer::singleShot(10,&loop,&QEventLoop::quit); loop.exec(); } return ready(); };
+        const auto oldProvider=client_; const auto oldPeer=store_.selected_conversation_id(); const auto oldField=conversation_->text(); const auto oldDraft=composer_snapshot(); const auto oldDrafts=composer_drafts_; const auto oldBefore=composer_before_edit_; const auto oldDraftPeer=composer_draft_peer_;
+        const auto oldCalls=preview_calls_; const auto oldOwner=preview_calls_owner_; const auto oldGeneration=preview_calls_generation_; const auto oldNames=sender_names_;
+        const auto restore=qScopeGuard([this,oldProvider,oldPeer,oldField,oldDraft,oldDrafts,oldBefore,oldDraftPeer,oldCalls,oldOwner,oldGeneration,oldNames] {
+            modal_host_->dismissAll(); if(native_call_window_) native_call_window_->close();
+            client_=oldProvider;
+            store_.set_selected_conversation(oldPeer); conversation_->setText(oldField); render_store(); apply_composer_snapshot(oldDraft); composer_drafts_=oldDrafts; composer_before_edit_=oldBefore; composer_draft_peer_=oldDraftPeer;
+            preview_calls_=oldCalls; preview_calls_owner_=oldOwner; preview_calls_generation_=oldGeneration; sender_names_=oldNames;
+        });
+        const auto button=[](QWidget* owner,const QString& text)->QPushButton* { for(auto* action:owner->findChildren<QPushButton*>()) if(action->text()==text) return action; return nullptr; };
+        const auto capture=[this](QWidget* widget,const QString& name) { if(!args_.smoke_save_dir.empty()) widget->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(name+"-runtime.png")); };
+        const auto mouse=[](QWidget* widget,QPoint point,QEvent::Type type,Qt::MouseButtons held) { QMouseEvent event(type,QPointF(point),QPointF(widget->mapToGlobal(point)),Qt::LeftButton,held,Qt::NoModifier); QApplication::sendEvent(widget,&event); };
+        const auto click=[&](QWidget* widget,QPoint point) { mouse(widget,point,QEvent::MouseButtonPress,Qt::LeftButton); mouse(widget,point,QEvent::MouseButtonRelease,Qt::NoButton); };
+        preview_calls_owner_.reset(); prepare_preview_call_history(); const auto fixtures=preview_calls_;
+        const int previousNav=settings_nav_->currentRow(),previousStack=details_stack_->currentIndex();
+        show_account_drawer(); require(wait([this] { return account_drawer_ && account_drawer_->isVisible(); }),"Calls drawer missing");
+        auto* entry=account_drawer_->findChild<QPushButton*>("drawerCallsButton"); require(entry,"drawer Calls entry missing"); click(entry,entry->rect().center());
+        auto* dialog=qobject_cast<QDialog*>(first_top_level("callsModal")); require(dialog && dialog->width()==364,"Calls must open native364px box");
+        require(settings_nav_->currentRow()==previousNav && details_stack_->currentIndex()==previousStack,"Calls exposed legacy diagnostics");
+        auto* list=dynamic_cast<NativeConversationList*>(dialog->findChild<QListWidget*>("callsHistoryList")); require(list && wait([list] { return list->count()==3; }),"preview call-history rows missing");
+        QCoreApplication::sendPostedEvents(nullptr,QEvent::LayoutRequest); qApp->processEvents(); require(list->peerRowRect(list->item(0)).height()==56,"Calls source56px rows missing");
+        require(dialog->findChild<QPushButton*>("callsStartNew")->height()==37,"Calls source37px start row missing");
+        require(list->item(0)->text().contains("(2)") && list->item(1)->data(Qt::UserRole+10).toInt()==2 && list->item(1)->data(Qt::UserRole+11).toBool(),"Calls grouped/missed/video metadata lost"); capture(dialog,"calls-history-populated");
+        const auto menu=[&](QDialog* page,int activate) {
+            auto labels=std::make_shared<QStringList>(); QTimer::singleShot(0,this,[labels,activate,capture] {
+                auto* popup=qobject_cast<QMenu*>(QApplication::activePopupWidget()); if(!popup) return;
+                const auto actions=popup->actions(); for(auto* action:actions) labels->push_back(action->text());
+                if(popup->width()<156 || popup->width()>300) labels->push_back("INVALID_SOURCE_MENU_WIDTH");
+                for(auto* action:actions) if(auto* widget=qobject_cast<QWidgetAction*>(action)) { auto* row=widget->defaultWidget(); if(row->height()!=row->fontMetrics().height()+16 || row->font().pixelSize()!=13) labels->push_back("INVALID_SOURCE_MENU_ROW"); }
+                if(activate<0) capture(popup,actions.size()>1 ? "calls-menu-populated" : "calls-menu-empty");
+                if(activate>=0 && activate<actions.size()) { auto* widget=qobject_cast<QWidgetAction*>(actions[activate]); if(auto* button=widget ? qobject_cast<QAbstractButton*>(widget->defaultWidget()) : nullptr) button->click(); }
+                popup->close();
+            });
+            page->findChild<QToolButton*>("callsMore")->click(); return *labels;
+        };
+        require(menu(dialog,-1)==QStringList({"Call Settings","Clear All"}),"Calls source menu actions missing");
+        menu(dialog,1); auto* clear=qobject_cast<QDialog*>(first_top_level("clearCallsModal")); require(clear && clear->width()==364,"Calls clear confirmation missing");
+        auto* everyone=clear->findChild<NativeCheckBox*>("callsDeleteForEveryone"); require(everyone && !everyone->isChecked(),"Calls revoke checkbox default changed"); everyone->setChecked(true); capture(clear,"calls-clear-confirmation"); button(clear,"Cancel")->click(); require(list->count()==3 && preview_calls_.size()==3,"Cancel cleared call history");
+        menu(dialog,1); clear=qobject_cast<QDialog*>(first_top_level("clearCallsModal")); require(clear && !clear->findChild<NativeCheckBox*>("callsDeleteForEveryone")->isChecked(),"Calls clear Cancel persisted revoke draft"); clear->findChild<QPushButton*>("callsClearConfirm")->click(); require(wait([list] { return list->count()==0; }),"Calls clear did not update isolated model");
+        require(list->findChild<QLabel*>("conversationListStatus")->text()=="You haven't made any Telegram calls yet.","Calls source empty copy missing"); require(menu(dialog,-1)==QStringList({"Call Settings"}),"empty Calls menu offers Clear All"); capture(dialog,"calls-history-empty");
+        dialog->reject(); QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete); show_calls_dialog(); dialog=qobject_cast<QDialog*>(first_top_level("callsModal")); list=dynamic_cast<NativeConversationList*>(dialog->findChild<QListWidget*>("callsHistoryList")); require(wait([list] { return list->findChild<QLabel*>("conversationListStatus")->text()!="Loading..."; }) && list->count()==0,"cleared preview history reseeded on reopen");
+        dialog->reject(); QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete); preview_calls_=fixtures; show_calls_dialog(); dialog=qobject_cast<QDialog*>(first_top_level("callsModal")); list=dynamic_cast<NativeConversationList*>(dialog->findChild<QListWidget*>("callsHistoryList")); require(wait([list] { return list->count()==3; }),"Calls fixture restore missing");
+        click(list->viewport(),QPoint(95,list->peerRowRect(list->item(0)).center().y())); require(store_.selected_conversation_id()=="ref_user_hello_blake" && !first_top_level("callsModal"),"Calls row did not open peer chat");
+        QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete); show_calls_dialog(); dialog=qobject_cast<QDialog*>(first_top_level("callsModal")); list=dynamic_cast<NativeConversationList*>(dialog->findChild<QListWidget*>("callsHistoryList")); require(wait([list] { return list->count()==3; }),"Calls redial fixture missing");
+        click(list->viewport(),QPoint(list->viewport()->width()-36,list->peerRowRect(list->item(1)).center().y()));
+        require(wait([this] { return native_call_window_ && native_call_window_->findChild<QLabel*>("callStateLabel")->text().contains("unavailable"); }),"video redial did not use unavailable preview provider");
+        require(button(native_call_window_,"Camera")==nullptr,"call icon controls unexpectedly became text buttons"); bool videoOn=false; for(auto* control:native_call_window_->findChildren<QPushButton*>()) if(control->accessibleName()=="Camera") videoOn=control->isChecked(); require(videoOn,"video redial did not initialize camera UI"); native_call_window_->close(); QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
+        show_calls_dialog(); dialog=qobject_cast<QDialog*>(first_top_level("callsModal")); dialog->findChild<QPushButton*>("callsStartNew")->click(); auto* picker=qobject_cast<QDialog*>(first_top_level("newCallModal")); require(picker && picker->width()==364,"New Call selector missing");
+        auto* peers=dynamic_cast<NativeConversationList*>(picker->findChild<QListWidget*>("newCallPeers")); require(peers && wait([peers] { return peers->count()>0; }),"New Call contacts not loaded");
+        auto* search=picker->findChild<QLineEdit*>("newCallSearch"); auto* submit=picker->findChild<QPushButton*>("newCallSubmit"); require(search && submit && submit->text()=="Create","New Call source initial action missing");
+        const QPoint video(peers->viewport()->width()-28,peers->visualItemRect(peers->item(0)).center().y()),audio(peers->viewport()->width()-68,video.y());
+        click(peers->viewport(),video); require(peers->item(0)->isSelected() && peers->item(0)->data(Qt::UserRole+11).toBool() && submit->text()=="Call","video icon did not select Call without starting it");
+        click(peers->viewport(),audio); require(peers->selectedItems().size()==1 && !peers->item(0)->data(Qt::UserRole+11).toBool(),"audio icon did not switch selection type");
+        peers->setCurrentItem(peers->item(0)); QKeyEvent keyboardVideo(QEvent::KeyPress,Qt::Key_V,Qt::AltModifier); QApplication::sendEvent(peers,&keyboardVideo); require(peers->item(0)->data(Qt::UserRole+11).toBool(),"New Call keyboard video selection failed");
+        click(peers->viewport(),video); mouse(peers->viewport(),audio,QEvent::MouseButtonPress,Qt::LeftButton); mouse(peers->viewport(),QPoint(peers->viewport()->width()-1,video.y()),QEvent::MouseButtonRelease,Qt::NoButton); require(peers->item(0)->data(Qt::UserRole+11).toBool(),"release outside audio action changed call type");
+        search->setText("no_such_call_contact"); require(peers->item(0)->isHidden() && peers->selectedItems().size()==1,"New Call search discarded selected participant"); search->clear();
+        QKeyEvent searchEnter(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier); QApplication::sendEvent(search,&searchEnter); require(peers->selectedItems().empty(),"New Call search Enter did not toggle first result"); QApplication::sendEvent(search,&searchEnter); require(peers->selectedItems().size()==1 && peers->item(0)->data(Qt::UserRole+11).toBool(),"New Call search Enter lost last video preference");
+        require(wait([picker,peers] { for(auto* animation:picker->findChildren<QAbstractAnimation*>()) if(animation->state()==QAbstractAnimation::Running) return false; for(auto* item:peers->selectedItems()) { const auto index=peers->model()->index(peers->row(item),0); if(std::abs(peers->peerSelectionLevel(index,true,true)-1.)>.0001 || std::abs(peers->peerSelectionLevel(index,true,false)-1.)>.0001) return false; } return true; }),"New Call selection animation did not settle");
+        QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete); qApp->processEvents();
+        int chips=0; for(auto* chip:picker->findChildren<QAbstractButton*>("groupMemberChip")) if(chip->isVisible()) ++chips; require(chips==1,"selected participant chip missing"); capture(picker,"new-call-selection");
+        picker->findChild<QPushButton*>("newCallCreateLink")->click(); require(picker->findChild<QLabel*>("newCallError")->isVisible() && peers->selectedItems().size()==1,"unsupported conference/link discarded selection or faked success"); capture(picker,"new-call-unavailable");
+        submit->click(); require(wait([this] { return native_call_window_ && native_call_window_->findChild<QLabel*>("callStateLabel")->text().contains("unavailable"); }),"New Call did not route through preview call API"); require(!first_top_level("newCallModal") && !first_top_level("callsModal"),"call start left parent selection boxes visible"); native_call_window_->close(); QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
+        show_new_call_dialog(); auto* closing=qobject_cast<QDialog*>(first_top_level("newCallModal")); closing->reject(); QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete); qApp->processEvents(); require(!first_top_level("newCallModal"),"late contact result reopened closed selector");
+        client_=backend::make_backend(); show_calls_dialog(); dialog=qobject_cast<QDialog*>(first_top_level("callsModal")); list=dynamic_cast<NativeConversationList*>(dialog->findChild<QListWidget*>("callsHistoryList")); require(wait([list] { return list->findChild<QLabel*>("conversationListStatus")->text().contains("not available"); }) && list->count()==0,"production provider showed fabricated empty history or preview rows"); require(menu(dialog,-1)==QStringList({"Call Settings"}),"production unavailable history offers fake Clear All"); capture(dialog,"calls-history-unavailable"); dialog->reject(); QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete); client_=oldProvider;
+        std::cout << "[ok ] native Calls364/37/56 geometry, drawer routing/menu/clear Cancel+empty persistence, peer jump/video redial, New Call audio/video/search/chips/Cancel and unavailable provider; no real calls/history/hardware\n";
+    }
+
     void run_preview_focused_frontend_smoke() {
         activate_smoke_window();
         try {
             QElapsedTimer timer; timer.start(); while((!logged_in_ || !client_) && timer.elapsed()<5000) { QEventLoop loop; QTimer::singleShot(20,&loop,&QEventLoop::quit); loop.exec(); }
             if(!client_ || !desktop_ui::is_preview_backend(*client_) || !active_cache_file_.empty()) throw std::runtime_error("focused checks require isolated preview backend");
-            if(args_.preview_colors) check_preview_peer_colors(); else if(args_.preview_proxy) check_preview_proxy(); else if(args_.preview_photo) check_preview_photo_editor(); else if(args_.preview_language) check_preview_language(); else if(args_.preview_channel) check_preview_channel_description(); else if(args_.preview_group) check_preview_group_options(); else if(args_.preview_birthday) check_preview_birthday(); else if(args_.preview_media) check_preview_media_preferences(); else if(args_.preview_power) check_preview_power_usage(); else check_preview_contact_note_limit(); modal_host_->dismissAll(); std::cout << (args_.preview_colors ? "desktop preview colors frontend smoke ok\n" : args_.preview_proxy ? "desktop preview proxy frontend smoke ok\n" : args_.preview_photo ? "desktop preview photo frontend smoke ok\n" : args_.preview_language ? "desktop preview language frontend smoke ok\n" : args_.preview_channel ? "desktop preview channel frontend smoke ok\n" : args_.preview_group ? "desktop preview group frontend smoke ok\n" : args_.preview_birthday ? "desktop preview birthday frontend smoke ok\n" : args_.preview_media ? "desktop preview media frontend smoke ok\n" : args_.preview_power ? "desktop preview power frontend smoke ok\n" : "desktop preview contacts frontend smoke ok\n"); qApp->exit(0);
+            if(args_.preview_calls) check_preview_calls(); else if(args_.preview_colors) check_preview_peer_colors(); else if(args_.preview_proxy) check_preview_proxy(); else if(args_.preview_photo) check_preview_photo_editor(); else if(args_.preview_language) check_preview_language(); else if(args_.preview_channel) check_preview_channel_description(); else if(args_.preview_group) check_preview_group_options(); else if(args_.preview_birthday) check_preview_birthday(); else if(args_.preview_media) check_preview_media_preferences(); else if(args_.preview_power) check_preview_power_usage(); else check_preview_contact_note_limit(); modal_host_->dismissAll(); std::cout << (args_.preview_calls ? "desktop preview calls frontend smoke ok\n" : args_.preview_colors ? "desktop preview colors frontend smoke ok\n" : args_.preview_proxy ? "desktop preview proxy frontend smoke ok\n" : args_.preview_photo ? "desktop preview photo frontend smoke ok\n" : args_.preview_language ? "desktop preview language frontend smoke ok\n" : args_.preview_channel ? "desktop preview channel frontend smoke ok\n" : args_.preview_group ? "desktop preview group frontend smoke ok\n" : args_.preview_birthday ? "desktop preview birthday frontend smoke ok\n" : args_.preview_media ? "desktop preview media frontend smoke ok\n" : args_.preview_power ? "desktop preview power frontend smoke ok\n" : "desktop preview contacts frontend smoke ok\n"); qApp->exit(0);
         } catch(const std::exception& error) { std::cerr << "desktop preview focused frontend smoke failed: " << error.what() << "\n"; qApp->exit(1); }
     }
 
@@ -12053,7 +12408,7 @@ protected:
                 capture_settings("profile-theme-"+dt::theme_name(variant).toLower());
             }
             check_preview_profile_name();
-            modal_host_->dismissAll(); check_preview_about(); check_preview_native_messages(); check_preview_contact_delete_confirmation(); check_preview_chat_send_settings(); std::cout << "[ok ] profile links/header icons and settings hints follow live native schemes\n"; std::cout << "[timing] cumulative_ms=" << smoke_elapsed.elapsed() << std::endl;
+            modal_host_->dismissAll(); check_preview_about(); check_preview_native_messages(); check_preview_contact_delete_confirmation(); check_preview_chat_send_settings(); check_preview_calls(); std::cout << "[ok ] profile links/header icons and settings hints follow live native schemes\n"; std::cout << "[timing] cumulative_ms=" << smoke_elapsed.elapsed() << std::endl;
 
 
             show_native_privacy_page(); auto* privacy=first_top_level("privacySettingsModal"); require(privacy && !privacy->findChild<QLineEdit*>("privacyTargetUser"),"native Privacy exposed a debug form"); capture_settings("privacy-runtime"); auto* phone_row=settings_row(privacy,"Phone Number"); require(phone_row,"privacy phone row missing"); phone_row->click(); auto* choice=first_top_level("settingsChoiceModal"); require(choice,"privacy choices missing"); for(auto* radio:choice->findChildren<QRadioButton*>()) if(radio->text()=="Nobody") radio->setChecked(true); button(choice,"Save")->click(); require(phone_row->value()=="Nobody","preview privacy choice did not update"); modal_host_->dismissAll();
@@ -14803,6 +15158,7 @@ protected:
         if(login_dialog_) if(auto* chrome=dynamic_cast<NativeIntroChrome*>(login_dialog_->findChild<QWidget*>("loginChrome"))) chrome->refreshNativePalette();
         for(auto* dialog:findChildren<QDialog*>()) if(auto* about=dynamic_cast<NativeAboutDialog*>(dialog)) about->refreshNativePalette();
         for(auto* dialog:findChildren<QDialog*>()) if(auto* message=dynamic_cast<NativeMessageDialog*>(dialog)) message->refreshNativePalette();
+        for(auto* dialog:findChildren<QDialog*>()) if(dialog->objectName()=="callsModal" || dialog->objectName()=="newCallModal" || dialog->objectName()=="clearCallsModal" || dialog->objectName()=="deleteCallModal") refresh_calls_dialog_palette(dialog);
         for(auto* row:findChildren<NativeSettingsRow*>()) { const auto animation=row->property("nativeContactAnimation").toString(); if(!animation.isEmpty()) row->setIcon(desktop_assets::native_contact_action_icon(animation,row->property("nativeContactFrame").toInt(),QColor(dt::native_settings_colors().active_text))); const auto key=row->property("nativeSettingsIcon").toString(); const auto tone=row->property("nativeSettingsIconTone").toString(); const int side=row->property("nativeSettingsIconSize").isValid() ? row->property("nativeSettingsIconSize").toInt() : 24; if(!key.isEmpty()) row->setIcon(line_icon(key,side,tone=="active" ? QColor(dt::native_settings_colors().active_text) : tone=="muted" ? native_settings_muted_ink() : native_settings_body_ink())); }
         for(auto* label:findChildren<QLabel*>()) if(label->property("nativeSettingsSection").toBool()) label->update();
         for(auto* label:findChildren<QLabel*>()) if(label->property("nativeSettingsHelp").toBool()) label->setStyleSheet(QString("color:%1;background:transparent;font-size:13px;padding:10px 22px 14px;").arg(t.text_muted));
@@ -17195,6 +17551,9 @@ protected:
     }
 
     QPointer<QMainWindow> native_call_window_;
+    std::vector<CallHistoryEntry> preview_calls_;
+    std::weak_ptr<backend::ChatBackend> preview_calls_owner_;
+    quint64 preview_calls_generation_=0;
     VoicePlayback* voice_playback_=nullptr;
     QString voice_playback_id_;
     std::string voice_playback_conversation_;

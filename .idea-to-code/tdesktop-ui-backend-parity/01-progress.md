@@ -3,8 +3,8 @@
 ## Current Phase
 
 - Status: in_progress
-- Current focus: TASK-5 REQ-5 continues; checkpoint does not accept full UI parity
-- Next gate: Original-reference parity, remaining frontend controls and deferred provider/hardware evidence stay explicit.
+- Current focus: TASK-5 REQ-5 ongoing; Calls history frontend checkpoint does not accept full call panel or global parity
+- Next gate: Keep original-reference parity failures and missing backend/history/conference/media/hardware evidence explicit.
 
 ## Local Records
 
@@ -13,9 +13,9 @@
 | Role | Latest Evidence | Covers |
 |------|-----------------|--------|
 | Planner | Requirements and Acceptance Matrix for REQ-5 TASK-5 cover feasible native UI pending/error states with backend validation deferred. Plan revision36 registers desktop_chat_store.h/cpp and store_test.cpp for F524, a backward-compatible optional pending reply target after timestamp. Preserve production backend interfaces/wire/cache schema and pre-existing dirty model changes. Planned verification: compiled app_desktop_store_test pending/failure/cache checks and actual Qt pre-response quote plus acknowledged-result separation. Implementation Quality Contract keeps one native Qt/controller/store path and forbids private state mutation or fake sent delivery. Implementation plan-check passed, backlog synchronized, Exploration and READY brief shown in main chat and bound to tdesktop-ui-backend-parity-r36-20261116041133. | REQ-5 |
-| Implementer | Implemented REQ-5 TASK-5 Pass248 final trace/audit. READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133 PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118034846. Recorded F706-C1/I1/S1 source/control/state trace, final Releasea53d3ddf, successful82.561s complete preview and35+35/TCP7, retained248 wrong-routing failure and248b fixture-isolation failure history. Favorite chooser/corner controls and emoji/sticker settings remain incomplete; strict26fail9unverified retained. No resource/mobile/backend source changes. | REQ-5 |
-| Validator | Ran REQ-5 TASK-5 Pass248c. Final Releasea53d3ddfffa216a06799175af931df435f5bf2fddcc01156b57e173bb88e0c99 mock-only actual Qt/in-memory provider full darkDPR2 PASS82.5607788s/original360/source_coherent; WindowsDPR2 and offscreenDPR1 GUI35 each PASS; real-product-path local custom TCP UI7/7 on this same final binary PASS. Source-only22/22 in working and exact staged export PASS; all541 source/resource input hashes match capture/working/index. Feature diff whitespace0 and native assets unchanged from verified baseline. Manual-inspection chat-send-modes-runtime.png: added labels/radios fully visible; no original Chat Settings pixel acceptance. New runtime cases confirm source14font/32rows/12gap/Reply default, independent send groups, persisted reopen, Reply focus, account-favorite React add/remove with stale legacy peer, composer/action draft preservation and subsequent navigation/typing. Initial248 routing failure fixed;248b later typing failure was leaked fixture selection, fixed full draft restoration without production focus edits; those full runs remain FAIL. Fresh strict248c26failed9unverified, layout PASS only; official provider/hardware remain unverified. | REQ-5 |
-| Reviewer | Reviewed REQ-5 TASK-5 F706 final patch; same-agent review by root only; no separate agent ran checks. Implementation Quality Contract: source-derived radio group spacing/fonts/default/persistence, canonical selected-peer/nondeleted-message guard, session/provider/window callback identity, isolated account favorite preference, preserved composer/reaction drafts, no protocol or asset/baseline edits. Obvious better alternative check: reuse existing reaction API with explicit target/token and authoritative model instead of manipulating hidden diagnostic fields; restore fixture draft maps instead of changing healthy focus code or weakening assertions. Final source/index541 hashes and22 checks, full82.561s/GUI35+35/TCP7 confirm packaged implementation. Menu regression retained, mobile hashes preserved; user no-flicker manual acceptance remains valid unchanged menu paths. Original pixel parity26fail9unverified, favorite chooser/corner/emoji/sticker gaps and real services remain unaccepted. Save this bounded follow-up separately from completed baseline commits, no push/full-UI completion. | REQ-5 |
+| Implementer | Implemented REQ-5 TASK-5 Pass249 final Calls audit/trace F707-C1/I1/I2/S1. READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133 PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118042211. Recorded final765aeaf7 Release, all frontend runs/source22/assets8, actual Windows Calls before/after and source-derived acceptance boundaries. Native Qt menu PNG alpha diagnostics show no black corner pixels; WGC composite is not widget acceptance. Source Calls scope covers entry/history/menus/NewCall and existing API routing, not full independent call panel; F708 order/labels/device/state/geometry remain next. Parent UI strict26fail9unverified, official history/conference/media/hardware deferred; mobile preserved, no blanket parity claim. | REQ-5 |
+| Validator | Ran REQ-5 TASK-5 Pass249c final Release765aeaf706fe3bf7ac117b47eb79d92e3cdc379541c883c14cfd0e4e75febfb6. Mock-only actual Qt Calls darkDPR2/lightDPR1 and native WindowsDPR1 PASS; full darkDPR2 PASS88.6857164s/original360/source_coherent. WindowsDPR2 GUI35, offscreenDPR1 GUI35 and real-product-path local custom TCP UI7/7 on same final binary PASS. Source-only exact staged export22+assets8=30/30 PASS;553 compiled/captured source+resource input hashes equal index and working tree. Actual Computer Use on persistent Release PID40664 opened drawer/Calls/menu and closed popup; before/after show diagnostic panel replaced. Manual screenshot inspection settled selector chips/checkmarks and normal/attention source menu156x78 atDPR1; native Windows Qt PNG alpha corners verified no opaque black corner pixels, WGC-composite edges not accepted as widget evidence. Strict249c26failed9unverified remains FAIL; no original Calls PNG supplied, source geometry and real control paths only. No real history, conference/link service, call media/hardware or official provider acceptance. Native asset pipeline501/13, original image/font/license bytes retained; mobile hashes unchanged. | REQ-5 |
+| Reviewer | Reviewed REQ-5 TASK-5 F707; same-agent review by root only; no separate agent ran checks. Implementation Quality Contract: original source UI metrics/masks/fonts and menu attention colors, model-based row targets, distinct redial hit areas, independent audio/video selection, restored fixture drafts, account/provider/epoch/window ownership and explicit production unavailable history preserved; no raw device/FSM controls exposed by drawer Calls. Obvious better alternative check: reuse native modal/list/chip/API paths with isolated preview state; keep missing real history/conference capabilities explicit without extending backend/server contracts. Clear/cancel/reopen, first-result Enter, menu widget activation, outside release and closed contacts callback exercise actual Qt handlers. Exact staged source/assets30 and553 capture inputs verified, full and Windows/UI/TCP checks pass. Source review confirms separate call-panel order/labels/device/state/geometry still incomplete and other reachable legacy settings/favorite/emoji remain; advance F708 after bounded checkpoint. User menu-flicker acceptance retained alongside automatic regression; no pixel/global completion, no push, mobile excluded. | REQ-5 |
 | Closer | Pre-close verify passed; prior role evidence is current. TASK-5 REQ-5 identified transient top-level menu-window source is closed by a partial milestone, while full native pixel acceptance remains incomplete. Final decision Progress with gate alignment partial26failed9unverified; final preview restarted and available. No commit,push,publish or baseline promotion. Continue static Settings/chat/info alignment with both Show-event and animation regressions retained; no blanket all-display no-flicker claim. | REQ-5 |
 
 ## Milestone History
@@ -4243,5 +4243,69 @@ Validation types: real-product-path, mock-only, fixture-only, source-only, dom-o
 ### 2026-11-18T04:10:02+00:00 - checkpoint
 
 - Detail: Pass248 native double-click settings after baseline commits: TASK-5 REQ-5 local commits4fc2db4 and de9eeea completed. Source-aligned Reply/React radios, persistent independent preference, account-favorite reaction through existing API, model-based routing and session guard implemented; full draft isolation restored in fixture. Follow-up reviewed/staged for its own local commit; mobile preserved, no push.; verified: mock-only final Releasea53d3ddf full82.561s and WindowsDPR2/offscreenDPR1 GUI35 each PASS; real-product-path custom local TCP UI7/7 PASS; source-only exact index22 and541 coherent input hashes PASS; manual-inspection added radio rows readable; strict26failed9unverified remains FAIL, layout PASS only.; gate: partial
+- Covers: REQ-5
+
+### 2026-11-18T04:18:01+00:00 - session-audit
+
+- Detail: tdesktop-ui-backend-parity-session-r36-20261118041801: same-scope User requests sustained UI alignment to completion and specifically checks Calls menu. Calls drawer currently routes legacy diagnostic panel, confirmed incomplete; prioritize Calls before previously queued favorite chooser.
+
+### 2026-11-18T04:20:42+00:00 - scope-override
+
+- Detail: tdesktop-ui-backend-parity-override-r36-20261118042042: same-ledger-repair continue-current-ledger Calls drawer legacy diagnostic page and missing native history UI
+
+### 2026-11-18T04:22:11+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r36-20261118042211: agent owns TASK-5
+
+### 2026-11-18T04:22:11+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r36-20261118042211 for TASK-5
+
+### 2026-11-18T04:26:22+00:00 - implementation-enter-task
+
+- Detail: Entered TASK-5; ready_output=tdesktop-ui-backend-parity-r36-20261116041133
+
+### 2026-11-18T04:55:26+00:00 - role-implementer
+
+- Detail: Implemented REQ-5 TASK-5 Pass249 Calls repair prioritized by user. READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133 PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118042211. Actual Windows screenshot desktop-page-pass249-calls-before.jpg confirms drawer Calls exposed legacy device/call_id/FSM settings. Replaced entry with364px native Calls modal,48px header,37px start row,56px history rows, native source arrows/redial/video, grouped timestamps, Close/menu/clear-confirmation, isolated preview history, production unavailable status without fake records. New Call contact selector reuses native chips/list, audio/video targets, search preservation, generation/window/provider guards, real single-peer API with kind propagation; conference/link service outcomes stay unavailable. Imported12 exact source PNG masks,501assets/13support with licenses; seven global count contracts updated. Emoji regeneration now replaces its owned segment without moving later independent modules. Focused Calls runner plus shared full-suite checks cover entry/menu/Cancel/empty persistence/navigation/video/audio/search and no production fake data. First compile found non-Q_OBJECT findChild use in new test, corrected via Qt base query/dynamic_cast; old sidebar source route requirement updated; screenshot alias literal replaced with actual display-name cache. Source/assets and Release rebuild in progress, no runtime acceptance yet; shared menu styling and further native call-panel fidelity remain review work, no all-UI completion or hardware claim.
+- Covers: REQ-5
+
+### 2026-11-18T05:08:02+00:00 - role-implementer
+
+- Detail: Implemented REQ-5 TASK-5 Calls source-detail refinement after249b focused Qt PASS5.7476s Releasec4478dd5 (earlier build). READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133 PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118042211. Inspected actual populated/clear/NewCall PNGs; selection snapshot captured before source150/160ms chip/avatar animations settled, not static acceptance. Added completion/cleanup checks and separate normal/error images. Native Calls menu now uses source lib_ui widgets.style menuWithIcons15/5 icon and54/8 text,13font+16 row height,156..300 width,5px vertical scroll padding,8radius; QWidgetAction rows support real attention red Clear All, keyboard/menu activation and canonical existing menu/show_in_chat mask. Added original ConfInviteController noSearchSubmit first-result toggle/last video preference, display-name cache routing, safe heap-owned menu test observation. No production history metadata or conference/link/hardware success fabricated; build/testing underway, source/resources30/30 from prior249b with501assets/13support retained. No source/reference/tolerance changes during builds or captures.
+- Covers: REQ-5
+
+### 2026-11-18T05:27:21+00:00 - role-implementer
+
+- Detail: Implemented REQ-5 TASK-5 Pass249 final Calls audit/trace F707-C1/I1/I2/S1. READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133 PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118042211. Recorded final765aeaf7 Release, all frontend runs/source22/assets8, actual Windows Calls before/after and source-derived acceptance boundaries. Native Qt menu PNG alpha diagnostics show no black corner pixels; WGC composite is not widget acceptance. Source Calls scope covers entry/history/menus/NewCall and existing API routing, not full independent call panel; F708 order/labels/device/state/geometry remain next. Parent UI strict26fail9unverified, official history/conference/media/hardware deferred; mobile preserved, no blanket parity claim.
+- Covers: REQ-5
+
+### 2026-11-18T05:29:08+00:00 - role-validator
+
+- Detail: Ran REQ-5 TASK-5 Pass249c final Release765aeaf706fe3bf7ac117b47eb79d92e3cdc379541c883c14cfd0e4e75febfb6. Mock-only actual Qt Calls darkDPR2/lightDPR1 and native WindowsDPR1 PASS; full darkDPR2 PASS88.6857164s/original360/source_coherent. WindowsDPR2 GUI35, offscreenDPR1 GUI35 and real-product-path local custom TCP UI7/7 on same final binary PASS. Source-only exact staged export22+assets8=30/30 PASS;553 compiled/captured source+resource input hashes equal index and working tree. Actual Computer Use on persistent Release PID40664 opened drawer/Calls/menu and closed popup; before/after show diagnostic panel replaced. Manual screenshot inspection settled selector chips/checkmarks and normal/attention source menu156x78 atDPR1; native Windows Qt PNG alpha corners verified no opaque black corner pixels, WGC-composite edges not accepted as widget evidence. Strict249c26failed9unverified remains FAIL; no original Calls PNG supplied, source geometry and real control paths only. No real history, conference/link service, call media/hardware or official provider acceptance. Native asset pipeline501/13, original image/font/license bytes retained; mobile hashes unchanged.
+- Covers: REQ-5
+
+### 2026-11-18T05:29:09+00:00 - role-reviewer
+
+- Detail: Reviewed REQ-5 TASK-5 F707; same-agent review by root only; no separate agent ran checks. Implementation Quality Contract: original source UI metrics/masks/fonts and menu attention colors, model-based row targets, distinct redial hit areas, independent audio/video selection, restored fixture drafts, account/provider/epoch/window ownership and explicit production unavailable history preserved; no raw device/FSM controls exposed by drawer Calls. Obvious better alternative check: reuse native modal/list/chip/API paths with isolated preview state; keep missing real history/conference capabilities explicit without extending backend/server contracts. Clear/cancel/reopen, first-result Enter, menu widget activation, outside release and closed contacts callback exercise actual Qt handlers. Exact staged source/assets30 and553 capture inputs verified, full and Windows/UI/TCP checks pass. Source review confirms separate call-panel order/labels/device/state/geometry still incomplete and other reachable legacy settings/favorite/emoji remain; advance F708 after bounded checkpoint. User menu-flicker acceptance retained alongside automatic regression; no pixel/global completion, no push, mobile excluded.
+- Covers: REQ-5
+
+## Pass249 Calls native history and New Call frontend (gate: partial)
+
+- Timestamp: 2026-11-18T05:29:09+00:00
+- Delivered: TASK-5 REQ-5 drawer Calls now opens native history modal with source metrics/masks/menu/attention/clear/Cancel and New Call audio-video search/chips, explicit production unavailable history;501assets/13support and reproducible modular imports. Reviewed final tree staged for local checkpoint; continue UI, no push/mobile changes.
+- Verified: mock-only final Release765aeaf7 full88.686s, Calls dark2x/light1x/Windows1x and GUI35 Windows2x/offscreen1x PASS; real-product-path TCP UI7/7 PASS; source-only exact index22+assets8 PASS with553 coherent inputs; manual-inspection Computer Use and settled PNGs PASS source details only; strict26failed9unverified FAIL retained.
+- Next: Save verified Calls checkpoint locally, then F708 align independent call-panel button order/dynamic labels/body geometry/device controls/lifecycle; continue favorite chooser, emoji/sticker and reachable legacy-entry audit without waiting for user prompts.
+- Covers: REQ-5
+
+### Verification - Pass249 Calls native history and New Call frontend (gate: partial)
+
+- Timestamp: 2026-11-18T05:29:09+00:00
+- Verified: mock-only final Release765aeaf7 full88.686s, Calls dark2x/light1x/Windows1x and GUI35 Windows2x/offscreen1x PASS; real-product-path TCP UI7/7 PASS; source-only exact index22+assets8 PASS with553 coherent inputs; manual-inspection Computer Use and settled PNGs PASS source details only; strict26failed9unverified FAIL retained.
+- Covers: REQ-5
+
+### 2026-11-18T05:29:09+00:00 - checkpoint
+
+- Detail: Pass249 Calls native history and New Call frontend: TASK-5 REQ-5 drawer Calls now opens native history modal with source metrics/masks/menu/attention/clear/Cancel and New Call audio-video search/chips, explicit production unavailable history;501assets/13support and reproducible modular imports. Reviewed final tree staged for local checkpoint; continue UI, no push/mobile changes.; verified: mock-only final Release765aeaf7 full88.686s, Calls dark2x/light1x/Windows1x and GUI35 Windows2x/offscreen1x PASS; real-product-path TCP UI7/7 PASS; source-only exact index22+assets8 PASS with553 coherent inputs; manual-inspection Computer Use and settled PNGs PASS source details only; strict26failed9unverified FAIL retained.; gate: partial
 - Covers: REQ-5
 

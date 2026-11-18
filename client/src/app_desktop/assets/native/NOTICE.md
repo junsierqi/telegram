@@ -303,3 +303,9 @@ are preserved byte-for-byte at1x/2x/3x on24px logical canvas, matching menuBlueI
 
 Original lib_ui 2485c73fa0d5bd387a218461467d048ba7203f6a box_button_back PNGs at1x/2x/3x are copied byte-for-byte.
 introBackButton uses the16px mask centered in a56px control with a40px ripple area.
+
+## Call history and picker masks
+
+Original call arrows, group_manage_links and info_media_video PNG masks from Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f
+are preserved byte-for-byte at1x/2x/3x, retaining16px/24px/32px logical canvases.
+No redraw, resampling or license changes. Run scripts/import_desktop_native_calls.py with the pinned checkout.

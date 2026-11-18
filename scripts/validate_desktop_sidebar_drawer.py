@@ -62,7 +62,7 @@ def main() -> int:
         "show_account_export_summary",
         'prefs.setValue(QStringLiteral("appearance/interface_scale"), 100)',
         'setObjectName("drawerResetScaleButton")',
-        'open_settings_page_by_name(QStringLiteral("Calls"))',
+        'show_calls_dialog()',
         'open_settings_page_by_name(QStringLiteral("Account"))',
         "open_saved_messages_peer",
         'setObjectName("drawerPremiumRow")',

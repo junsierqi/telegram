@@ -3,7 +3,7 @@
   "resource_prefix": ":/native/",
   "tdesktop_commit": "690d9209eebef6b2d4efc1778b2a100b9fa6d55f",
   "lib_ui_commit": "2485c73fa0d5bd387a218461467d048ba7203f6a",
-  "asset_count": 489,
+  "asset_count": 501,
   "assets": [
     {
       "path": "fonts/OpenSans-Italic.ttf",
@@ -8878,6 +8878,270 @@
       "handling_decision": "Exact original generator export; no handwritten index parser.",
       "status": "derived",
       "implementation_target": "client/src/app_desktop/assets/native/emoji/catalog.json"
+    },
+    {
+      "path": "icons/calls/call_arrow_in.png",
+      "sha256": "124889f0c47c345438efb5d6cd3632ca7c6dd0cc334c361a416272d59c06a2f9",
+      "bytes": 361,
+      "source": "Telegram/Resources/icons/calls/call_arrow_in.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/calls/call_arrow_in.png",
+      "source_sha256": "124889f0c47c345438efb5d6cd3632ca7c6dd0cc334c361a416272d59c06a2f9",
+      "pixel_size": [
+        16,
+        16
+      ],
+      "scale": 1,
+      "rgba_sha256": "8b27e8dbab0afb6dc6cc568a1b068cf2367d862387f0ac8320476260aded5d0d",
+      "id": "A-native-calls-call_arrow_in-1x",
+      "type": "icon-mask",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md and upstream LEGAL",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f calls.style / boxes.style",
+      "status": "reused",
+      "handling_decision": "Original PNG bytes and 16px canvas unchanged.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/calls/call_arrow_in.png"
+    },
+    {
+      "path": "icons/calls/call_arrow_in@2x.png",
+      "sha256": "e7c5f349b0f8f019167bd205116bca76461bcf27f7a8f4aa485f9c61db1d54a9",
+      "bytes": 627,
+      "source": "Telegram/Resources/icons/calls/call_arrow_in@2x.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/calls/call_arrow_in@2x.png",
+      "source_sha256": "e7c5f349b0f8f019167bd205116bca76461bcf27f7a8f4aa485f9c61db1d54a9",
+      "pixel_size": [
+        32,
+        32
+      ],
+      "scale": 2,
+      "rgba_sha256": "8369387199ee661f910ff1cd30655b8764a9314e486230935690634998769800",
+      "id": "A-native-calls-call_arrow_in-2x",
+      "type": "icon-mask",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md and upstream LEGAL",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f calls.style / boxes.style",
+      "status": "reused",
+      "handling_decision": "Original PNG bytes and 16px canvas unchanged.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/calls/call_arrow_in@2x.png"
+    },
+    {
+      "path": "icons/calls/call_arrow_in@3x.png",
+      "sha256": "efeae6d5c134de3ee2d250969da74ac78b1017d2ee15ed201771ded06db87841",
+      "bytes": 809,
+      "source": "Telegram/Resources/icons/calls/call_arrow_in@3x.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/calls/call_arrow_in@3x.png",
+      "source_sha256": "efeae6d5c134de3ee2d250969da74ac78b1017d2ee15ed201771ded06db87841",
+      "pixel_size": [
+        48,
+        48
+      ],
+      "scale": 3,
+      "rgba_sha256": "bbe10427ee56339e7531ae3c3ac6d363651f0708950272a4bf66d3a9cf5fe5b1",
+      "id": "A-native-calls-call_arrow_in-3x",
+      "type": "icon-mask",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md and upstream LEGAL",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f calls.style / boxes.style",
+      "status": "reused",
+      "handling_decision": "Original PNG bytes and 16px canvas unchanged.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/calls/call_arrow_in@3x.png"
+    },
+    {
+      "path": "icons/calls/call_arrow_out.png",
+      "sha256": "dd2aecf9848ca3074281ec12383ebf6e297c26065880092a7974f1505c0afdf0",
+      "bytes": 366,
+      "source": "Telegram/Resources/icons/calls/call_arrow_out.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/calls/call_arrow_out.png",
+      "source_sha256": "dd2aecf9848ca3074281ec12383ebf6e297c26065880092a7974f1505c0afdf0",
+      "pixel_size": [
+        16,
+        16
+      ],
+      "scale": 1,
+      "rgba_sha256": "dd66aea2e139c83e39263e126462739792e9cb978a4d33e8a5e422ba97256781",
+      "id": "A-native-calls-call_arrow_out-1x",
+      "type": "icon-mask",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md and upstream LEGAL",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f calls.style / boxes.style",
+      "status": "reused",
+      "handling_decision": "Original PNG bytes and 16px canvas unchanged.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/calls/call_arrow_out.png"
+    },
+    {
+      "path": "icons/calls/call_arrow_out@2x.png",
+      "sha256": "9288e5dca6c7e736d61e4be26ec3bf6fe5f72fb2be458eae1ca3a236af9260ae",
+      "bytes": 626,
+      "source": "Telegram/Resources/icons/calls/call_arrow_out@2x.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/calls/call_arrow_out@2x.png",
+      "source_sha256": "9288e5dca6c7e736d61e4be26ec3bf6fe5f72fb2be458eae1ca3a236af9260ae",
+      "pixel_size": [
+        32,
+        32
+      ],
+      "scale": 2,
+      "rgba_sha256": "32d650798ebd51108ec268ae48ec5710194fe6f8daa507678dd6dd09a3b30ab8",
+      "id": "A-native-calls-call_arrow_out-2x",
+      "type": "icon-mask",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md and upstream LEGAL",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f calls.style / boxes.style",
+      "status": "reused",
+      "handling_decision": "Original PNG bytes and 16px canvas unchanged.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/calls/call_arrow_out@2x.png"
+    },
+    {
+      "path": "icons/calls/call_arrow_out@3x.png",
+      "sha256": "178e2bcaaa02dbd96063926f552d83c1cfe3739cdcbbdc5db7cdfc6fd94ec676",
+      "bytes": 839,
+      "source": "Telegram/Resources/icons/calls/call_arrow_out@3x.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/calls/call_arrow_out@3x.png",
+      "source_sha256": "178e2bcaaa02dbd96063926f552d83c1cfe3739cdcbbdc5db7cdfc6fd94ec676",
+      "pixel_size": [
+        48,
+        48
+      ],
+      "scale": 3,
+      "rgba_sha256": "329ed0c7e5662a28decbe78bfed15e15def8fec5d9cdac84f332c5007abd3dee",
+      "id": "A-native-calls-call_arrow_out-3x",
+      "type": "icon-mask",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md and upstream LEGAL",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f calls.style / boxes.style",
+      "status": "reused",
+      "handling_decision": "Original PNG bytes and 16px canvas unchanged.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/calls/call_arrow_out@3x.png"
+    },
+    {
+      "path": "icons/info/edit/group_manage_links.png",
+      "sha256": "4caaf811fa06a4fac5a4f4add875563970e68197adbcc063d9f0ca3ac00bb9cd",
+      "bytes": 583,
+      "source": "Telegram/Resources/icons/info/edit/group_manage_links.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/info/edit/group_manage_links.png",
+      "source_sha256": "4caaf811fa06a4fac5a4f4add875563970e68197adbcc063d9f0ca3ac00bb9cd",
+      "pixel_size": [
+        24,
+        24
+      ],
+      "scale": 1,
+      "rgba_sha256": "6292c258ac9fe90dd8aeb331a37a12505f875855ac216414b7644a7508ab71d7",
+      "id": "A-native-info-edit-group_manage_links-1x",
+      "type": "icon-mask",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md and upstream LEGAL",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f calls.style / boxes.style",
+      "status": "reused",
+      "handling_decision": "Original PNG bytes and 24px canvas unchanged.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/info/edit/group_manage_links.png"
+    },
+    {
+      "path": "icons/info/edit/group_manage_links@2x.png",
+      "sha256": "2bfdc5ff009aa2838e41f36c05a224c0ce0706f68d343f8072f7d4a62149f6aa",
+      "bytes": 1023,
+      "source": "Telegram/Resources/icons/info/edit/group_manage_links@2x.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/info/edit/group_manage_links@2x.png",
+      "source_sha256": "2bfdc5ff009aa2838e41f36c05a224c0ce0706f68d343f8072f7d4a62149f6aa",
+      "pixel_size": [
+        48,
+        48
+      ],
+      "scale": 2,
+      "rgba_sha256": "1f9d44d91e1f50272e10e2dc55ab975fb9215dbbc0ccb0d5507685ffe3d64fe3",
+      "id": "A-native-info-edit-group_manage_links-2x",
+      "type": "icon-mask",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md and upstream LEGAL",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f calls.style / boxes.style",
+      "status": "reused",
+      "handling_decision": "Original PNG bytes and 24px canvas unchanged.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/info/edit/group_manage_links@2x.png"
+    },
+    {
+      "path": "icons/info/edit/group_manage_links@3x.png",
+      "sha256": "4f237f64d02bd8941d34a6ea3787dbaf1af3ed5a1f72c665d196164cf99f2a06",
+      "bytes": 1516,
+      "source": "Telegram/Resources/icons/info/edit/group_manage_links@3x.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/info/edit/group_manage_links@3x.png",
+      "source_sha256": "4f237f64d02bd8941d34a6ea3787dbaf1af3ed5a1f72c665d196164cf99f2a06",
+      "pixel_size": [
+        72,
+        72
+      ],
+      "scale": 3,
+      "rgba_sha256": "8b6de87e1f5ca0db28b8e9c5291ead366580458d7e884fa0ea52169eeabe2c70",
+      "id": "A-native-info-edit-group_manage_links-3x",
+      "type": "icon-mask",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md and upstream LEGAL",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f calls.style / boxes.style",
+      "status": "reused",
+      "handling_decision": "Original PNG bytes and 24px canvas unchanged.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/info/edit/group_manage_links@3x.png"
+    },
+    {
+      "path": "icons/info/info_media_video.png",
+      "sha256": "bac990bcd6194324bc60f31ed91d7ace465b0457f13789a156c92a4dc453abab",
+      "bytes": 487,
+      "source": "Telegram/Resources/icons/info/info_media_video.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/info/info_media_video.png",
+      "source_sha256": "bac990bcd6194324bc60f31ed91d7ace465b0457f13789a156c92a4dc453abab",
+      "pixel_size": [
+        32,
+        32
+      ],
+      "scale": 1,
+      "rgba_sha256": "626c004561adbb27ed38e9cb7fb372299e91eea75ab114c3e3c05220f8213d64",
+      "id": "A-native-info-info_media_video-1x",
+      "type": "icon-mask",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md and upstream LEGAL",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f calls.style / boxes.style",
+      "status": "reused",
+      "handling_decision": "Original PNG bytes and 32px canvas unchanged.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/info/info_media_video.png"
+    },
+    {
+      "path": "icons/info/info_media_video@2x.png",
+      "sha256": "0bb752c38692af56478e4bca1617c88085c5471221d8433d29b0548281dbe4d2",
+      "bytes": 804,
+      "source": "Telegram/Resources/icons/info/info_media_video@2x.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/info/info_media_video@2x.png",
+      "source_sha256": "0bb752c38692af56478e4bca1617c88085c5471221d8433d29b0548281dbe4d2",
+      "pixel_size": [
+        64,
+        64
+      ],
+      "scale": 2,
+      "rgba_sha256": "3bd3da20a69013e050ac4ca85ba0754d407417850800bc8a6163f64974295014",
+      "id": "A-native-info-info_media_video-2x",
+      "type": "icon-mask",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md and upstream LEGAL",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f calls.style / boxes.style",
+      "status": "reused",
+      "handling_decision": "Original PNG bytes and 32px canvas unchanged.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/info/info_media_video@2x.png"
+    },
+    {
+      "path": "icons/info/info_media_video@3x.png",
+      "sha256": "1bf075ea85b99bd9c1e08af6a20e43766c383216e188049dae24c846483f2f07",
+      "bytes": 1079,
+      "source": "Telegram/Resources/icons/info/info_media_video@3x.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/info/info_media_video@3x.png",
+      "source_sha256": "1bf075ea85b99bd9c1e08af6a20e43766c383216e188049dae24c846483f2f07",
+      "pixel_size": [
+        96,
+        96
+      ],
+      "scale": 3,
+      "rgba_sha256": "fd869be8db4dc4f1ebea48ae0230410faf18e77d116e04658fe3da73252d4159",
+      "id": "A-native-info-info_media_video-3x",
+      "type": "icon-mask",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md and upstream LEGAL",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f calls.style / boxes.style",
+      "status": "reused",
+      "handling_decision": "Original PNG bytes and 32px canvas unchanged.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/info/info_media_video@3x.png"
     }
   ],
   "missing_variants": [],
@@ -8898,11 +9162,11 @@
     },
     {
       "path": "NOTICE.md",
-      "sha256": "54c233d083f25ac4408783046eb33275d9324385a81ce5f3a53b9c7031e4bb31"
+      "sha256": "3558fd63966587ebc329a242393af921c9d00184ada79551ffc12846fa31b880"
     },
     {
       "path": "icon-map.json",
-      "sha256": "6bb6458edc3b54fc0577803d7373fce864aa86ce7725a97f887d2c1200b7cc8c"
+      "sha256": "da854434db6652f493427c0af3ed65e4c84a66247519a4ae4c6e75c48966b5d0"
     },
     {
       "path": "qrcodegen/LICENSE-MIT.txt",
