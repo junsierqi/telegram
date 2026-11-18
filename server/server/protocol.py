@@ -803,6 +803,9 @@ class ConversationDescriptor:
     # or gate UI affordances.
     roles: dict[str, str] = field(default_factory=dict)
 
+    peer_kind: str = ""
+    full_snapshot: bool = True
+
 
 @dataclass(slots=True)
 class TypingPulsePayload:
@@ -946,6 +949,8 @@ class ConversationSyncRequestPayload:
 @dataclass(slots=True)
 class ConversationSyncResponsePayload:
     conversations: list[ConversationDescriptor]
+    sync_mode: str = "snapshot"
+    removed_conversation_ids: list[str] = field(default_factory=list)
 
 
 @dataclass(slots=True)

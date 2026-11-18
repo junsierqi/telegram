@@ -897,7 +897,15 @@ class ServerApplication:
                 correlation_id=correlation_id,
                 session_id=session_id,
                 actor_user_id=session.user_id,
-                payload=ConversationSyncResponsePayload(conversations=conversations),
+                payload=ConversationSyncResponsePayload(
+                    conversations=conversations,
+                    sync_mode="delta" if (payload.cursors or payload.versions or payload.history_limits or payload.before_message_ids) else "snapshot",
+                    removed_conversation_ids=sorted(
+                        cid for cid in set(payload.cursors) | set(payload.versions)
+                        if cid not in self.state.conversations
+                        or session.user_id not in self.state.conversations[cid].participant_user_ids
+                    ),
+                ),
             ).to_dict()
 
         if message_type == MessageType.MESSAGE_SEND:

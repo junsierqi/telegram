@@ -1035,6 +1035,8 @@ class ChatService:
             has_more=has_more,
             avatar_attachment_id=conversation.avatar_attachment_id,
             roles=dict(conversation.roles),
+            peer_kind="group" if conversation.roles or len(conversation.participant_user_ids) > 2 else "user",
+            full_snapshot=messages is None,
         )
 
     def _message_history_page(

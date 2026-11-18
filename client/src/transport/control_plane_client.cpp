@@ -241,6 +241,8 @@ std::optional<JsonObject> parse_payload(const std::string& line) {
 SyncedConversation parse_conversation_descriptor(const JsonObject& object) {
     SyncedConversation c;
     c.conversation_id = extract_string(object, "conversation_id");
+    c.peer_kind = extract_string(object, "peer_kind");
+    c.full_snapshot = extract_bool(object, "full_snapshot");
     c.title = extract_string(object, "title");
     c.version = static_cast<int>(extract_number(object, "version"));
     c.next_before_message_id = extract_string(object, "next_before_message_id");
@@ -353,8 +355,12 @@ bool ControlPlaneClient::connect_tls(const std::string& host,
 }
 
 void ControlPlaneClient::disconnect() {
-    running_.store(false);
-    heartbeat_interval_ms_.store(0);
+    {
+        std::lock_guard lock(heartbeat_mutex_);
+        running_.store(false);
+        heartbeat_interval_ms_.store(0);
+    }
+    heartbeat_wakeup_.notify_all();
     tcp_.disconnect();
     if (dispatcher_.joinable()) dispatcher_.join();
     if (heartbeat_.joinable()) heartbeat_.join();
@@ -370,8 +376,16 @@ void ControlPlaneClient::set_push_handler(PushHandler handler) {
 }
 
 void ControlPlaneClient::start_heartbeat(unsigned interval_ms) {
-    heartbeat_interval_ms_.store(interval_ms);
-    if (interval_ms == 0 || heartbeat_.joinable()) return;
+    {
+        std::lock_guard lock(heartbeat_mutex_);
+        heartbeat_interval_ms_.store(interval_ms);
+    }
+    heartbeat_wakeup_.notify_all();
+    if (interval_ms == 0) {
+        if (heartbeat_.joinable()) heartbeat_.join();
+        return;
+    }
+    if (heartbeat_.joinable()) return;
     heartbeat_ = std::thread(&ControlPlaneClient::heartbeat_loop, this);
 }
 
@@ -526,6 +540,12 @@ SyncResult ControlPlaneClient::conversation_sync_since(
         result.error_code = extract_string(*payload_obj, "code");
         result.error_message = extract_string(*payload_obj, "message");
         return result;
+    }
+    result.full_snapshot = extract_string(*payload_obj, "sync_mode") == "snapshot";
+    if (const auto* removed = find_member(*payload_obj, "removed_conversation_ids"); removed && removed->is_array()) {
+        for (const auto& id : *removed->as_array()) {
+            if (id.is_string()) result.removed_conversation_ids.push_back(*id.as_string());
+        }
     }
     const auto* convs = find_member(*payload_obj, "conversations");
     if (!convs || !convs->is_array()) {
@@ -1652,6 +1672,11 @@ LoginResult ControlPlaneClient::phone_otp_verify(const std::string& phone_number
                                                  const std::string& device_id,
                                                  const std::string& display_name) {
     LoginResult result;
+    if (!session_id_.empty()) {
+        result.error_code = "auth_flow_required";
+        result.error_message = "Phone sign-in requires a separate unauthenticated backend session.";
+        return result;
+    }
     const std::string payload = "{\"phone_number\":" + quote(phone_number)
         + ",\"code\":" + quote(code)
         + ",\"device_id\":" + quote(device_id)
@@ -1896,7 +1921,13 @@ void ControlPlaneClient::heartbeat_loop() {
     while (running_.load()) {
         const unsigned interval = heartbeat_interval_ms_.load();
         if (interval == 0) break;
-        std::this_thread::sleep_for(std::chrono::milliseconds(interval));
+        std::unique_lock lock(heartbeat_mutex_);
+        if (heartbeat_wakeup_.wait_for(lock, std::chrono::milliseconds(interval), [this, interval] {
+                return !running_.load() || heartbeat_interval_ms_.load() != interval;
+            })) {
+            continue;
+        }
+        lock.unlock();
         if (!running_.load() || heartbeat_interval_ms_.load() == 0) break;
         (void)heartbeat_ping();
     }
@@ -2130,3 +2161,10 @@ RemoteInputAckResult ControlPlaneClient::remote_input_event(
 }
 
 }  // namespace telegram_like::client::transport
+
+namespace telegram_like::client::backend {
+std::shared_ptr<ChatBackend> make_backend(std::string_view provider) {
+    if (provider != "project") return {};
+    return std::make_shared<transport::ControlPlaneClient>();
+}
+}

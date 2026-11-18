@@ -1,0 +1,465 @@
+#pragma once
+
+#include <string>
+#include <vector>
+
+namespace telegram_like::client::backend {
+
+struct LoginResult {
+    bool ok {false};
+    std::string session_id;
+    std::string user_id;
+    std::string display_name;
+    std::string device_id;
+    std::string error_code;
+    std::string error_message;
+};
+
+using RegisterResult = LoginResult;
+
+struct ProfileResult {
+    bool ok {false};
+    std::string user_id;
+    std::string username;
+    std::string display_name;
+    std::string error_code;
+    std::string error_message;
+};
+
+struct UserSearchEntry {
+    std::string user_id;
+    std::string username;
+    std::string display_name;
+    bool online {false};
+    bool is_contact {false};
+};
+
+struct UserSearchResult {
+    bool ok {false};
+    std::vector<UserSearchEntry> results;
+    std::string error_code;
+    std::string error_message;
+};
+
+struct MessageSearchEntry {
+    std::string conversation_id;
+    std::string conversation_title;
+    std::string message_id;
+    std::string sender_user_id;
+    std::string text;
+    long long created_at_ms {0};
+    std::string attachment_id;
+    std::string filename;
+    std::string snippet;
+};
+
+struct MessageSearchResult {
+    bool ok {false};
+    std::vector<MessageSearchEntry> results;
+    int next_offset {0};
+    bool has_more {false};
+    std::string error_code;
+    std::string error_message;
+};
+
+struct MessageResult {
+    bool ok {false};
+    std::string message_id;
+    std::string text;
+    std::string sender_user_id;
+    long long created_at_ms {0};
+    std::string attachment_id;
+    std::string filename;
+    std::string mime_type;
+    long long size_bytes {0};
+    std::string preview_text;
+    std::string reply_to_message_id;
+    std::string forwarded_from_conversation_id;
+    std::string forwarded_from_message_id;
+    std::string forwarded_from_sender_user_id;
+    std::string reaction_summary;
+    bool pinned {false};
+    bool silent {false};
+    long long scheduled_at_ms {0};
+    bool scheduled {false};
+    std::string error_code;
+    std::string error_message;
+};
+
+struct MessageReactionResult {
+    bool ok {false};
+    std::string conversation_id;
+    std::string message_id;
+    std::string actor_user_id;
+    std::string emoji;
+    std::string reaction_summary;
+    std::string error_code;
+    std::string error_message;
+};
+
+struct MessagePinResult {
+    bool ok {false};
+    std::string conversation_id;
+    std::string message_id;
+    std::string actor_user_id;
+    bool pinned {false};
+    std::string error_code;
+    std::string error_message;
+};
+
+struct AttachmentFetchResult {
+    bool ok {false};
+    std::string attachment_id;
+    std::string conversation_id;
+    std::string uploader_user_id;
+    std::string filename;
+    std::string mime_type;
+    long long size_bytes {0};
+    std::string content;
+    std::string error_code;
+    std::string error_message;
+};
+
+struct DeviceEntry {
+    std::string device_id;
+    std::string label;
+    std::string platform;
+    bool trusted {false};
+    bool active {false};
+};
+
+struct DeviceListResult {
+    bool ok {false};
+    std::vector<DeviceEntry> devices;
+    std::string error_code;
+    std::string error_message;
+};
+
+struct SyncedMessage {
+    std::string message_id;
+    std::string sender_user_id;
+    std::string text;
+    long long created_at_ms {0};
+    bool edited {false};
+    bool deleted {false};
+    std::string attachment_id;
+    std::string filename;
+    std::string mime_type;
+    long long size_bytes {0};
+    std::string reply_to_message_id;
+    std::string forwarded_from_conversation_id;
+    std::string forwarded_from_message_id;
+    std::string forwarded_from_sender_user_id;
+    std::string reaction_summary;
+    bool pinned {false};
+    bool silent {false};
+    long long scheduled_at_ms {0};
+    bool scheduled {false};
+};
+
+struct ReadMarker {
+    std::string user_id;
+    std::string last_read_message_id;
+};
+
+struct SyncedChange {
+    int version {0};
+    std::string kind;
+    std::string message_id;
+    std::string sender_user_id;
+    std::string text;
+    std::string reader_user_id;
+    std::string last_read_message_id;
+    std::string reply_to_message_id;
+    std::string forwarded_from_conversation_id;
+    std::string forwarded_from_message_id;
+    std::string forwarded_from_sender_user_id;
+    std::string reaction_summary;
+    bool pinned {false};
+    bool silent {false};
+    long long scheduled_at_ms {0};
+    bool scheduled {false};
+};
+
+struct SyncedConversation {
+    std::string conversation_id;
+    std::string title;
+    std::vector<std::string> participant_user_ids;
+    std::vector<SyncedMessage> messages;
+    std::vector<ReadMarker> read_markers;
+    int version {0};
+    std::vector<SyncedChange> changes;
+    std::string next_before_message_id;
+    bool has_more {false};
+    bool pinned {false};
+    bool archived {false};
+    long long muted_until_ms {0};
+    std::string peer_kind;
+    bool full_snapshot {false};
+};
+
+struct SyncResult {
+    bool ok {false};
+    std::vector<SyncedConversation> conversations;
+    std::string error_code;
+    std::string error_message;
+    bool full_snapshot {false};
+    std::vector<std::string> removed_conversation_ids;
+};
+
+struct ConversationActionResult {
+    bool ok {false};
+    SyncedConversation conversation;
+    std::string error_code;
+    std::string error_message;
+};
+
+struct SyncCursor {
+    std::string conversation_id;
+    std::string last_message_id;
+    int version {0};
+};
+
+struct ContactEntry {
+    std::string user_id;
+    std::string display_name;
+    bool online {false};
+};
+
+struct ContactListResult {
+    bool ok {false};
+    std::vector<ContactEntry> contacts;
+    std::string error_code;
+    std::string error_message;
+};
+
+struct ContactShareResult {
+    bool ok {false};
+    std::string user_id;
+    std::string display_name;
+    std::string username;
+    std::string share_text;
+    std::string error_code;
+    std::string error_message;
+};
+
+struct SharedMediaEntry {
+    std::string conversation_id;
+    std::string message_id;
+    std::string sender_user_id;
+    std::string text;
+    long long created_at_ms {0};
+    std::string attachment_id;
+    std::string filename;
+    std::string mime_type;
+    long long size_bytes {0};
+    std::string link;
+};
+
+struct SharedMediaPageResult {
+    bool ok {false};
+    std::string conversation_id;
+    std::string kind;
+    std::vector<SharedMediaEntry> entries;
+    int next_offset {0};
+    bool has_more {false};
+    std::string error_code;
+    std::string error_message;
+};
+
+struct AccountSettingsResult {
+    bool ok {false};
+    std::string user_id;
+    bool notifications_enabled {true};
+    bool message_preview_enabled {true};
+    std::string who_can_add_to_groups {"everybody"};
+    std::string phone_number_visibility {"contacts"};
+    bool two_step_verification_enabled {false};
+    bool passcode_lock_enabled {false};
+    std::string proxy_mode {"system"};
+    std::string proxy_host;
+    int proxy_port {0};
+    std::string proxy_secret;
+    std::string error_code;
+    std::string error_message;
+};
+
+struct AccountFeaturesResult {
+    bool ok {false};
+    std::string user_id;
+    bool premium {false};
+    int stars_balance {0};
+    int wallet_balance {0};
+    int gifts_available {0};
+    int stories_count {0};
+    std::string emoji_status;
+    std::string last_story_title;
+    std::string last_gift_title;
+    std::string error_code;
+    std::string error_message;
+};
+
+struct PresenceUser {
+    std::string user_id;
+    bool online {false};
+    long long last_seen_at_ms {0};
+};
+
+struct PresenceResult {
+    bool ok {false};
+    std::vector<PresenceUser> users;
+    std::string error_code;
+    std::string error_message;
+};
+
+struct AckResult {
+    bool ok {false};
+    std::string error_code;
+    std::string error_message;
+};
+
+struct TwoFaSetupResult {
+    bool ok {false};
+    std::string secret;
+    std::string provisioning_uri;
+    std::string error_code;
+    std::string error_message;
+};
+
+struct AccountExportResult {
+    bool ok {false};
+    std::string user_id;
+    long long exported_at_ms {0};
+    int devices {0};
+    int sessions {0};
+    int contacts {0};
+    int push_tokens {0};
+    int authored_messages {0};
+    std::string error_code;
+    std::string error_message;
+};
+
+struct PollActionResult {
+    bool ok {false};
+    std::string conversation_id;
+    std::string message_id;
+    bool closed {false};
+    std::string error_code;
+    std::string error_message;
+};
+
+struct RemoteSessionStateResult {
+    bool ok {false};
+    std::string remote_session_id;
+    std::string state;
+    std::string target_user_id;
+    std::string target_device_id;
+    std::string error_code;
+    std::string error_message;
+};
+
+struct RemoteRelayAssignmentResult {
+    bool ok {false};
+    std::string remote_session_id;
+    std::string state;
+    std::string relay_region;
+    std::string relay_endpoint;
+    std::string error_code;
+    std::string error_message;
+};
+
+struct RemoteSessionTerminatedResult {
+    bool ok {false};
+    std::string remote_session_id;
+    std::string state;
+    std::string detail;
+    std::string error_code;
+    std::string error_message;
+};
+
+struct RemoteRendezvousCandidate {
+    std::string kind;
+    std::string address;
+    int port {0};
+    int priority {0};
+};
+
+// M122: voice/video call state result returned from CALL_INVITE/ACCEPT/
+// DECLINE/END dispatch arms (server replies with CALL_STATE either way).
+struct CallStateResult {
+    bool ok {false};
+    std::string call_id;
+    std::string state;        // ringing | accepted | declined | ended | canceled
+    std::string kind;         // audio | video (only set on the invite reply)
+    std::string detail;
+    std::string error_code;
+    std::string error_message;
+};
+
+struct RemoteRendezvousResult {
+    bool ok {false};
+    std::string remote_session_id;
+    std::string state;
+    std::vector<RemoteRendezvousCandidate> candidates;
+    std::string relay_region;
+    std::string relay_endpoint;
+    // M106 / D9: per-session AES-256-GCM key (base64). Empty when the server
+    // is on a pre-M106 build or the session was created without a key.
+    std::string relay_key_b64;
+    std::string error_code;
+    std::string error_message;
+};
+
+struct RemoteInputAckResult {
+    bool ok {false};
+    std::string remote_session_id;
+    int sequence {0};
+    std::string kind;
+    std::string error_code;
+    std::string error_message;
+};
+
+}
+
+namespace telegram_like::client::transport {
+using backend::LoginResult;
+using backend::ProfileResult;
+using backend::UserSearchEntry;
+using backend::UserSearchResult;
+using backend::MessageSearchEntry;
+using backend::MessageSearchResult;
+using backend::MessageResult;
+using backend::MessageReactionResult;
+using backend::MessagePinResult;
+using backend::AttachmentFetchResult;
+using backend::DeviceEntry;
+using backend::DeviceListResult;
+using backend::SyncedMessage;
+using backend::ReadMarker;
+using backend::SyncedChange;
+using backend::SyncedConversation;
+using backend::SyncResult;
+using backend::ConversationActionResult;
+using backend::SyncCursor;
+using backend::ContactEntry;
+using backend::ContactListResult;
+using backend::ContactShareResult;
+using backend::SharedMediaEntry;
+using backend::SharedMediaPageResult;
+using backend::AccountSettingsResult;
+using backend::AccountFeaturesResult;
+using backend::PresenceUser;
+using backend::PresenceResult;
+using backend::AckResult;
+using backend::TwoFaSetupResult;
+using backend::AccountExportResult;
+using backend::PollActionResult;
+using backend::RemoteSessionStateResult;
+using backend::RemoteRelayAssignmentResult;
+using backend::RemoteSessionTerminatedResult;
+using backend::RemoteRendezvousCandidate;
+using backend::CallStateResult;
+using backend::RemoteRendezvousResult;
+using backend::RemoteInputAckResult;
+using backend::RegisterResult;
+}

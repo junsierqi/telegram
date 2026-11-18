@@ -1,6 +1,6 @@
 #pragma once
 
-#include "transport/control_plane_client.h"
+#include "backend/backend_models.h"
 
 #include <cstddef>
 #include <string>
@@ -38,7 +38,7 @@ struct DesktopConversation {
     std::string conversation_id;
     std::string title;
     std::vector<std::string> participant_user_ids;
-    std::vector<transport::ReadMarker> read_markers;
+    std::vector<backend::ReadMarker> read_markers;
     std::vector<DesktopMessage> messages;
     std::size_t unread_count {0};
     std::string last_message_id;
@@ -48,6 +48,7 @@ struct DesktopConversation {
     bool pinned {false};
     bool archived {false};
     long long muted_until_ms {0};
+    std::string peer_kind;
 };
 
 struct DesktopMessageSearchResult {
@@ -74,11 +75,16 @@ struct DesktopBubblePalette {
     const char* tick_sent        = "#a8c8ec";
     const char* tick_read        = "#3390ec";
     const char* failed_bubble    = "#ffd7cf";
+    const char* own_bubble_top   = "#5eb5f7";
+    const char* own_meta_text    = "#e6f1ff";
+    const char* own_accent_text  = "#cee9ff";
 };
 
 class DesktopChatStore {
 public:
     void clear();
+    void set_account_scope(std::string scope);
+    [[nodiscard]] const std::string& account_scope() const noexcept { return account_scope_; }
     void set_current_user(std::string user_id);
     [[nodiscard]] const std::string& current_user_id() const { return current_user_id_; }
     void set_selected_conversation(std::string conversation_id);
@@ -86,14 +92,15 @@ public:
                                    std::string title,
                                    std::vector<std::string> participants);
 
-    void apply_sync(const transport::SyncResult& sync);
-    void apply_incremental_sync(const transport::SyncResult& sync);
-    void apply_history_page(const transport::SyncResult& sync);
+    void apply_sync(const backend::SyncResult& sync);
+    void apply_incremental_sync(const backend::SyncResult& sync);
+    void apply_history_page(const backend::SyncResult& sync);
     void apply_sent_message(const std::string& conversation_id,
-                            const transport::MessageResult& message);
+                            const backend::MessageResult& message);
     [[nodiscard]] std::string add_pending_message(const std::string& conversation_id,
                                                   const std::string& text,
-                                                  long long created_at_ms = 0);
+                                                  long long created_at_ms = 0,
+                                                  const std::string& reply_to_message_id = {});
     [[nodiscard]] std::string add_pending_attachment_message(const std::string& conversation_id,
                                                              const std::string& caption,
                                                              const std::string& filename,
@@ -102,7 +109,7 @@ public:
                                                              long long created_at_ms = 0);
     void resolve_pending_message(const std::string& conversation_id,
                                  const std::string& local_message_id,
-                                 const transport::MessageResult& message);
+                                 const backend::MessageResult& message);
     void fail_pending_message(const std::string& conversation_id,
                               const std::string& local_message_id,
                               const std::string& error);
@@ -148,7 +155,7 @@ public:
     [[nodiscard]] std::string latest_attachment_filename(const std::string& conversation_id) const;
     [[nodiscard]] std::string attachment_filename(const std::string& conversation_id,
                                                   const std::string& attachment_id) const;
-    [[nodiscard]] std::vector<transport::SyncCursor> sync_cursors() const;
+    [[nodiscard]] std::vector<backend::SyncCursor> sync_cursors() const;
     [[nodiscard]] bool save_to_file(const std::string& path, std::string* error = nullptr) const;
     [[nodiscard]] bool load_from_file(const std::string& path, std::string* error = nullptr);
 
@@ -159,6 +166,7 @@ private:
                            const std::string& reader_user_id,
                            const std::string& last_read_message_id);
 
+    std::string account_scope_;
     std::string current_user_id_;
     std::string selected_conversation_id_;
     int local_message_counter_ {0};

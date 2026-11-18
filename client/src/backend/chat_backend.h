@@ -1,0 +1,111 @@
+#pragma once
+
+#include "backend/backend_models.h"
+#include <cstddef>
+#include <functional>
+#include <memory>
+#include <string_view>
+
+namespace telegram_like::client::backend {
+
+struct BackendCapabilities {
+    bool account_password {false};
+    bool phone_login {false};
+    bool qr_login {false};
+    bool broadcast_channels {false};
+    bool remote_control {false};
+};
+
+class ChatBackend {
+public:
+    using PushHandler = std::function<void(const std::string&, const std::string&)>;
+    using ChunkedUploadProgressCallback = std::function<void(std::size_t, std::size_t)>;
+    virtual ~ChatBackend() = default;
+    [[nodiscard]] virtual BackendCapabilities capabilities() const noexcept = 0;
+    virtual bool connect(const std::string& host, unsigned short port) = 0;
+    virtual bool connect_tls(const std::string& host, unsigned short port, bool insecure_skip_verify = false, const std::string& server_name = {}) = 0;
+    virtual void disconnect() = 0;
+    virtual bool is_connected() const noexcept = 0;
+    virtual void set_push_handler(PushHandler handler) = 0;
+    virtual void start_heartbeat(unsigned interval_ms) = 0;
+    virtual void set_timeout_ms(unsigned ms) = 0;
+    virtual LoginResult login(const std::string& username, const std::string& password, const std::string& device_id) = 0;
+    virtual RegisterResult register_user(const std::string& username, const std::string& password, const std::string& display_name, const std::string& device_id) = 0;
+    virtual ProfileResult profile_get() = 0;
+    virtual ProfileResult profile_update(const std::string& display_name) = 0;
+    virtual UserSearchResult search_users(const std::string& query, int limit = 20) = 0;
+    virtual MessageSearchResult search_messages(const std::string& query, const std::string& conversation_id = {}, int limit = 50, int offset = 0) = 0;
+    virtual SyncResult conversation_sync() = 0;
+    virtual SyncResult conversation_sync_since(const std::vector<SyncCursor>& cursors) = 0;
+    virtual SyncResult conversation_history_page(const std::string& conversation_id, const std::string& before_message_id = {}, int limit = 50) = 0;
+    virtual MessageResult send_message(const std::string& conversation_id, const std::string& text, bool silent = false, long long scheduled_at_ms = 0) = 0;
+    virtual MessageResult service_command(const std::string& conversation_id, const std::string& command) = 0;
+    virtual MessageResult reply_message(const std::string& conversation_id, const std::string& reply_to_message_id, const std::string& text, bool silent = false, long long scheduled_at_ms = 0) = 0;
+    virtual MessageResult forward_message(const std::string& source_conversation_id, const std::string& source_message_id, const std::string& target_conversation_id) = 0;
+    virtual MessageReactionResult toggle_reaction(const std::string& conversation_id, const std::string& message_id, const std::string& emoji) = 0;
+    virtual MessagePinResult set_message_pin(const std::string& conversation_id, const std::string& message_id, bool pinned) = 0;
+    virtual MessageResult send_attachment(const std::string& conversation_id, const std::string& caption, const std::string& filename, const std::string& mime_type, const std::string& content) = 0;
+    virtual MessageResult send_attachment_chunked(const std::string& conversation_id, const std::string& caption, const std::string& filename, const std::string& mime_type, const std::string& content, ChunkedUploadProgressCallback progress = {}, std::size_t chunk_size = 256 * 1024) = 0;
+    virtual AttachmentFetchResult fetch_attachment(const std::string& attachment_id) = 0;
+    virtual AckResult mark_read(const std::string& conversation_id, const std::string& message_id) = 0;
+    virtual AckResult send_typing_pulse(const std::string& conversation_id, bool is_typing) = 0;
+    virtual MessageResult edit_message(const std::string& conversation_id, const std::string& message_id, const std::string& new_text) = 0;
+    virtual AckResult delete_message(const std::string& conversation_id, const std::string& message_id) = 0;
+    virtual ContactListResult list_contacts() = 0;
+    virtual ContactListResult add_contact(const std::string& target_user_id) = 0;
+    virtual ContactListResult remove_contact(const std::string& target_user_id) = 0;
+    virtual ContactListResult edit_contact(const std::string& target_user_id, const std::string& display_name) = 0;
+    virtual ContactShareResult share_contact(const std::string& target_user_id) = 0;
+    virtual AccountSettingsResult account_settings_get() = 0;
+    virtual AccountSettingsResult account_settings_update(bool notifications_enabled, bool message_preview_enabled, const std::string& who_can_add_to_groups, const std::string& phone_number_visibility, bool two_step_verification_enabled, bool passcode_lock_enabled, const std::string& proxy_mode, const std::string& proxy_host, int proxy_port, const std::string& proxy_secret) = 0;
+    virtual AccountFeaturesResult account_features_get() = 0;
+    virtual AccountFeaturesResult account_features_update(const std::string& emoji_status, const std::string& story_title, const std::string& story_text, const std::string& gift_title, const std::string& gift_recipient_user_id) = 0;
+    virtual ConversationActionResult create_conversation(const std::vector<std::string>& participant_user_ids, const std::string& title) = 0;
+    virtual ConversationActionResult add_conversation_participant(const std::string& conversation_id, const std::string& user_id) = 0;
+    virtual ConversationActionResult remove_conversation_participant(const std::string& conversation_id, const std::string& user_id) = 0;
+    virtual ConversationActionResult leave_conversation(const std::string& conversation_id, bool confirmed) = 0;
+    virtual AckResult report_conversation(const std::string& conversation_id, const std::string& reason, const std::string& comment = {}) = 0;
+    virtual SharedMediaPageResult shared_media_page(const std::string& conversation_id, const std::string& kind, int offset = 0, int limit = 30) = 0;
+    virtual DeviceListResult list_devices() = 0;
+    virtual DeviceListResult revoke_device(const std::string& device_id) = 0;
+    virtual DeviceListResult update_device_trust(const std::string& device_id, bool trusted) = 0;
+    virtual PresenceResult presence_query(const std::vector<std::string>& user_ids) = 0;
+    virtual AckResult heartbeat_ping() = 0;
+    virtual AckResult phone_otp_request(const std::string& phone_number) = 0;
+    virtual LoginResult phone_otp_verify(const std::string& phone_number, const std::string& code, const std::string& device_id, const std::string& display_name = {}) = 0;
+    virtual TwoFaSetupResult two_fa_begin_enable() = 0;
+    virtual AckResult two_fa_confirm_enable(const std::string& code) = 0;
+    virtual AckResult two_fa_disable(const std::string& code) = 0;
+    virtual AccountExportResult account_export() = 0;
+    virtual AckResult account_delete(const std::string& password, const std::string& two_fa_code = {}) = 0;
+    virtual AckResult block_user(const std::string& target_user_id) = 0;
+    virtual AckResult unblock_user(const std::string& target_user_id) = 0;
+    virtual AckResult set_conversation_mute(const std::string& conversation_id, long long muted_until_ms) = 0;
+    virtual AckResult save_draft(const std::string& conversation_id, const std::string& text, const std::string& reply_to_message_id = {}) = 0;
+    virtual AckResult clear_draft(const std::string& conversation_id) = 0;
+    virtual AckResult set_conversation_pinned(const std::string& conversation_id, bool pinned) = 0;
+    virtual AckResult set_conversation_archived(const std::string& conversation_id, bool archived) = 0;
+    virtual AckResult update_profile_avatar(const std::string& attachment_id) = 0;
+    virtual AckResult update_conversation_avatar(const std::string& conversation_id, const std::string& attachment_id) = 0;
+    virtual PollActionResult create_poll(const std::string& conversation_id, const std::string& question, const std::vector<std::string>& options, bool multiple_choice = false) = 0;
+    virtual PollActionResult vote_poll(const std::string& conversation_id, const std::string& message_id, const std::vector<int>& option_indices) = 0;
+    virtual PollActionResult close_poll(const std::string& conversation_id, const std::string& message_id) = 0;
+    virtual RemoteSessionStateResult remote_invite(const std::string& requester_device_id, const std::string& target_device_id) = 0;
+    virtual RemoteRelayAssignmentResult remote_approve(const std::string& remote_session_id) = 0;
+    virtual RemoteSessionTerminatedResult remote_reject(const std::string& remote_session_id) = 0;
+    virtual RemoteSessionTerminatedResult remote_cancel(const std::string& remote_session_id) = 0;
+    virtual RemoteSessionTerminatedResult remote_terminate(const std::string& remote_session_id) = 0;
+    virtual RemoteSessionTerminatedResult remote_disconnect(const std::string& remote_session_id, const std::string& reason = "peer_disconnected") = 0;
+    virtual RemoteRendezvousResult remote_rendezvous_request(const std::string& remote_session_id) = 0;
+    virtual CallStateResult call_invite(const std::string& callee_user_id, const std::string& callee_device_id, const std::string& kind) = 0;
+    virtual CallStateResult call_accept(const std::string& call_id) = 0;
+    virtual CallStateResult call_decline(const std::string& call_id) = 0;
+    virtual CallStateResult call_end(const std::string& call_id) = 0;
+    virtual RemoteInputAckResult remote_input_event(const std::string& remote_session_id, const std::string& kind, const std::string& data_json) = 0;
+    virtual const std::string& session_id() const noexcept = 0;
+    virtual const std::string& user_id() const noexcept = 0;
+};
+
+[[nodiscard]] std::shared_ptr<ChatBackend> make_backend(std::string_view provider = "project");
+
+}

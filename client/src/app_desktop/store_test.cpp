@@ -1,4 +1,7 @@
 #include "app_desktop/desktop_chat_store.h"
+#include "backend/chat_backend.h"
+#include "transport/control_plane_client.h"
+#include <type_traits>
 
 #include <iostream>
 #include <cstdio>
@@ -227,8 +230,11 @@ int main() {
                 && highlighted_seed.find("focused") != std::string::npos,
             "rich timeline html missing search match/focused markers");
 
-    const auto local_id = store.add_pending_message("conv_alice_bob", "pending text", 1710000005000);
+    const auto local_id = store.add_pending_message("conv_alice_bob", "pending text", 1710000005000, "msg_1");
     require(local_id.rfind("local_", 0) == 0, "pending message id should be local");
+    require(store.selected_conversation()->messages.back().reply_to_message_id == "msg_1"
+                && store.selected_conversation()->messages.back().delivery_state == "pending",
+            "reply quote metadata must exist before delivery acknowledgement");
     require(store.render_selected_transcript().find("pending | " + local_id) != std::string::npos,
             "pending message state not rendered");
     require(store.last_message_id("conv_alice_bob") == "msg_1",
@@ -284,8 +290,10 @@ int main() {
     require(store.render_selected_timeline_html().find("class='tick read'") != std::string::npos,
             "read tick did not promote in rich timeline html after message_read_update");
 
-    const auto failed_id = store.add_pending_message("conv_alice_bob", "will fail", 1710000006000);
+    const auto failed_id = store.add_pending_message("conv_alice_bob", "will fail", 1710000006000, "msg_1");
     store.fail_pending_message("conv_alice_bob", failed_id, "transport_error");
+    require(store.selected_conversation()->messages.back().reply_to_message_id == "msg_1",
+            "failed local reply lost its quote target");
     require(store.render_selected_transcript().find("failed: transport_error | " + failed_id) != std::string::npos,
             "failed pending message state not rendered");
     require(store.render_selected_timeline_html().find("failed") != std::string::npos,
@@ -344,6 +352,11 @@ int main() {
     DesktopChatStore loaded;
     require(loaded.load_from_file(cache_path, &error), "store load_from_file failed");
     loaded.set_selected_conversation("conv_alice_bob");
+    bool cached_failed_reply = false;
+    for (const auto& message : loaded.selected_conversation()->messages) {
+        if (message.message_id == failed_id) cached_failed_reply = message.reply_to_message_id == "msg_1" && message.delivery_state == "failed";
+    }
+    require(cached_failed_reply, "cached failed reply lost its quote metadata");
     require(loaded.render_selected_transcript().find("u_alice | read | msg_2") != std::string::npos
                 && loaded.render_selected_transcript().find("   local send") != std::string::npos,
             "loaded cache missing sent message");
@@ -481,6 +494,74 @@ int main() {
     std::cout << "[ok ] message actions render replies, reactions and pins\n";
     std::cout << "[ok ] rich timeline exposes clickable message action targets\n";
     std::cout << "[ok ] older history pages merge into the local cache\n";
-    std::cout << "passed 20/20\n";
+    {
+        using namespace telegram_like::client;
+        static_assert(std::is_same_v<backend::SyncResult, transport::SyncResult>);
+        static_assert(std::is_base_of_v<backend::ChatBackend, transport::ControlPlaneClient>);
+        auto adapter = backend::make_backend();
+        require(adapter && adapter->capabilities().account_password, "project adapter is unavailable");
+        require(!adapter->capabilities().qr_login && !adapter->capabilities().broadcast_channels,
+                "project adapter claims unsupported capabilities");
+        require(!backend::make_backend("telegram"), "uninstalled Telegram connector must not fall back to custom TCP");
+        std::cout << "[ok ] backend interface, legacy aliases and unsupported provider boundary\n";
+
+        DesktopChatStore owner;
+        owner.set_account_scope("project|server-a|alice");
+        owner.set_current_user("u_alice");
+        backend::SyncResult snapshot;
+        snapshot.ok = true;
+        backend::SyncedConversation peer;
+        peer.conversation_id = "same_id";
+        peer.title = "Proxy Chat Official Bot";
+        peer.peer_kind = "user";
+        peer.participant_user_ids = {"u_alice", "u_bob"};
+        backend::SyncedMessage message;
+        message.message_id = "9223372036854775807";
+        message.sender_user_id = "u_alice";
+        message.text = "private account state";
+        peer.messages.push_back(message);
+        snapshot.conversations.push_back(peer);
+        owner.apply_sync(snapshot);
+        const auto owner_cache = cache_path + ".owner";
+        require(owner.save_to_file(owner_cache), "account-owned cache save failed");
+        DesktopChatStore other;
+        other.set_account_scope("project|server-b|alice");
+        std::string owner_error;
+        require(!other.load_from_file(owner_cache, &owner_error) && owner_error == "cache_scope_mismatch",
+                "same username on another server accepted cache owner");
+        require(other.conversations().empty() && other.sync_cursors().empty(), "wrong-owner cache leaked cursors");
+        other.set_account_scope("project|server-a|alice");
+        require(other.load_from_file(owner_cache), "same-owner cache cannot reload");
+        require(other.selected_conversation()->peer_kind == "user", "peer kind did not persist");
+        require(other.last_message_id("same_id") == "9223372036854775807", "opaque 64-bit message ID was changed");
+        other.set_current_user("u_bob");
+        require(other.conversations().empty() && other.sync_cursors().empty(), "changing authenticated user retained former account");
+        other.set_account_scope("telegram|server-a|alice");
+        require(!other.load_from_file(owner_cache), "different provider accepted custom cache");
+        std::remove(owner_cache.c_str());
+        std::cout << "[ok ] account/server/provider cache isolation, peer metadata and opaque IDs\n";
+
+        owner.set_selected_conversation("same_id");
+        backend::SyncResult delta;
+        delta.ok = true;
+        delta.removed_conversation_ids.push_back("same_id");
+        owner.apply_incremental_sync(delta);
+        require(owner.conversations().empty() && owner.selected_conversation_id().empty(), "removed membership resurrected selected peer");
+        owner.apply_sync(snapshot);
+        auto full_peer = peer;
+        full_peer.messages.clear();
+        full_peer.full_snapshot = true;
+        delta.removed_conversation_ids.clear();
+        delta.conversations = {full_peer};
+        owner.apply_incremental_sync(delta);
+        require(owner.selected_conversation() && owner.selected_conversation()->messages.empty(), "full peer fallback merged obsolete messages");
+        backend::SyncResult empty_snapshot;
+        empty_snapshot.ok = true;
+        empty_snapshot.full_snapshot = true;
+        owner.apply_incremental_sync(empty_snapshot);
+        require(owner.conversations().empty() && owner.selected_conversation_id().empty(), "full snapshot resurrected absent conversation");
+        std::cout << "[ok ] snapshot/delta/removal authority reconciles obsolete state\n";
+    }
+    std::cout << "passed 23/23\n";
     return 0;
 }

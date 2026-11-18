@@ -265,7 +265,7 @@ std::string status_label(const DesktopConversation& conversation,
 }
 
 DesktopMessage message_from_synced(const std::string& conversation_id,
-                                   const transport::SyncedMessage& source) {
+                                   const backend::SyncedMessage& source) {
     DesktopMessage message;
     message.conversation_id = conversation_id;
     message.message_id = source.message_id;
@@ -292,7 +292,7 @@ DesktopMessage message_from_synced(const std::string& conversation_id,
 }
 
 DesktopMessage message_from_result(const std::string& conversation_id,
-                                   const transport::MessageResult& source) {
+                                   const backend::MessageResult& source) {
     DesktopMessage message;
     message.conversation_id = conversation_id;
     message.message_id = source.message_id;
@@ -320,19 +320,32 @@ DesktopMessage message_from_result(const std::string& conversation_id,
 }  // namespace
 
 void DesktopChatStore::clear() {
+    current_user_id_.clear();
     conversations_.clear();
     selected_conversation_id_.clear();
     local_message_counter_ = 0;
 }
 
+void DesktopChatStore::set_account_scope(std::string scope) {
+    if (account_scope_ != scope) {
+        clear();
+        account_scope_ = std::move(scope);
+    }
+}
+
 void DesktopChatStore::set_current_user(std::string user_id) {
+    if (!current_user_id_.empty() && current_user_id_ != user_id) clear();
     current_user_id_ = std::move(user_id);
 }
 
 void DesktopChatStore::set_selected_conversation(std::string conversation_id) {
     selected_conversation_id_ = std::move(conversation_id);
     if (!selected_conversation_id_.empty()) {
-        ensure_conversation(selected_conversation_id_).unread_count = 0;
+        auto selected = std::find_if(conversations_.begin(), conversations_.end(), [&](const auto& conversation) {
+            return conversation.conversation_id == selected_conversation_id_;
+        });
+        if (selected != conversations_.end()) selected->unread_count = 0;
+        else selected_conversation_id_.clear();
     }
 }
 
@@ -345,12 +358,13 @@ void DesktopChatStore::ensure_local_conversation(
     if (!participants.empty()) conversation.participant_user_ids = std::move(participants);
 }
 
-void DesktopChatStore::apply_sync(const transport::SyncResult& sync) {
+void DesktopChatStore::apply_sync(const backend::SyncResult& sync) {
     conversations_.clear();
     for (const auto& source : sync.conversations) {
         DesktopConversation conversation;
         conversation.conversation_id = source.conversation_id;
         conversation.title = source.title;
+        conversation.peer_kind = source.peer_kind;
         conversation.participant_user_ids = source.participant_user_ids;
         conversation.read_markers = source.read_markers;
         conversation.sync_version = source.version;
@@ -371,14 +385,31 @@ void DesktopChatStore::apply_sync(const transport::SyncResult& sync) {
         selected_conversation_id_ = conversations_.front().conversation_id;
     }
     if (!selected_conversation_id_.empty()) {
-        ensure_conversation(selected_conversation_id_).unread_count = 0;
+        auto selected = std::find_if(conversations_.begin(), conversations_.end(), [&](const auto& conversation) {
+            return conversation.conversation_id == selected_conversation_id_;
+        });
+        if (selected != conversations_.end()) selected->unread_count = 0;
+        else selected_conversation_id_.clear();
     }
 }
 
-void DesktopChatStore::apply_incremental_sync(const transport::SyncResult& sync) {
+void DesktopChatStore::apply_incremental_sync(const backend::SyncResult& sync) {
+    if (sync.full_snapshot) {
+        apply_sync(sync);
+        return;
+    }
+    for (const auto& id : sync.removed_conversation_ids) {
+        std::erase_if(conversations_, [&](const auto& conversation) { return conversation.conversation_id == id; });
+        if (selected_conversation_id_ == id) selected_conversation_id_.clear();
+    }
     for (const auto& source : sync.conversations) {
         auto& conversation = ensure_conversation(source.conversation_id);
+        if (source.full_snapshot) {
+            conversation = DesktopConversation{};
+            conversation.conversation_id = source.conversation_id;
+        }
         conversation.title = source.title;
+        conversation.peer_kind = source.peer_kind;
         conversation.participant_user_ids = source.participant_user_ids;
         if (!source.read_markers.empty()) {
             conversation.read_markers = source.read_markers;
@@ -423,14 +454,19 @@ void DesktopChatStore::apply_incremental_sync(const transport::SyncResult& sync)
         selected_conversation_id_ = conversations_.front().conversation_id;
     }
     if (!selected_conversation_id_.empty()) {
-        ensure_conversation(selected_conversation_id_).unread_count = 0;
+        auto selected = std::find_if(conversations_.begin(), conversations_.end(), [&](const auto& conversation) {
+            return conversation.conversation_id == selected_conversation_id_;
+        });
+        if (selected != conversations_.end()) selected->unread_count = 0;
+        else selected_conversation_id_.clear();
     }
 }
 
-void DesktopChatStore::apply_history_page(const transport::SyncResult& sync) {
+void DesktopChatStore::apply_history_page(const backend::SyncResult& sync) {
     for (const auto& source : sync.conversations) {
         auto& conversation = ensure_conversation(source.conversation_id);
         conversation.title = source.title;
+        conversation.peer_kind = source.peer_kind;
         conversation.participant_user_ids = source.participant_user_ids;
         if (!source.read_markers.empty()) {
             conversation.read_markers = source.read_markers;
@@ -459,19 +495,21 @@ void DesktopChatStore::apply_history_page(const transport::SyncResult& sync) {
 }
 
 void DesktopChatStore::apply_sent_message(const std::string& conversation_id,
-                                          const transport::MessageResult& message) {
+                                          const backend::MessageResult& message) {
     if (!message.ok) return;
     upsert_message(message_from_result(conversation_id, message), false);
 }
 
 std::string DesktopChatStore::add_pending_message(const std::string& conversation_id,
                                                   const std::string& text,
-                                                  long long created_at_ms) {
+                                                  long long created_at_ms,
+                                                  const std::string& reply_to_message_id) {
     DesktopMessage message;
     message.conversation_id = conversation_id;
     message.message_id = "local_" + std::to_string(++local_message_counter_);
     message.sender_user_id = current_user_id_;
     message.text = text;
+    message.reply_to_message_id = reply_to_message_id;
     message.created_at_ms = created_at_ms > 0 ? created_at_ms : now_ms();
     message.delivery_state = "pending";
     upsert_message(message, false);
@@ -501,7 +539,7 @@ std::string DesktopChatStore::add_pending_attachment_message(const std::string& 
 
 void DesktopChatStore::resolve_pending_message(const std::string& conversation_id,
                                                const std::string& local_message_id,
-                                               const transport::MessageResult& message) {
+                                               const backend::MessageResult& message) {
     if (!message.ok) return;
     auto& conversation = ensure_conversation(conversation_id);
     auto it = std::find_if(conversation.messages.begin(), conversation.messages.end(), [&](const auto& m) {
@@ -610,6 +648,8 @@ void DesktopChatStore::apply_push(const std::string& type, const std::string& en
         const auto* payload = find_member(*root.as_object(), "payload");
         if (payload == nullptr || !payload->is_object()) return;
         auto& conversation = ensure_conversation(conversation_id);
+        const std::string peer_kind = string_or_empty(*payload->as_object(), "peer_kind");
+        if (!peer_kind.empty()) conversation.peer_kind = peer_kind;
         const std::string title = string_or_empty(*payload->as_object(), "title");
         if (!title.empty()) conversation.title = title;
         if (const auto* participants = find_member(*payload->as_object(), "participant_user_ids");
@@ -932,11 +972,11 @@ std::string DesktopChatStore::attachment_filename(const std::string& conversatio
     return {};
 }
 
-std::vector<transport::SyncCursor> DesktopChatStore::sync_cursors() const {
-    std::vector<transport::SyncCursor> cursors;
+std::vector<backend::SyncCursor> DesktopChatStore::sync_cursors() const {
+    std::vector<backend::SyncCursor> cursors;
     for (const auto& conversation : conversations_) {
         if (!conversation.conversation_id.empty()) {
-            cursors.push_back(transport::SyncCursor {
+            cursors.push_back(backend::SyncCursor {
                 .conversation_id = conversation.conversation_id,
                 .last_message_id = conversation.last_message_id,
                 .version = conversation.sync_version,
@@ -954,7 +994,10 @@ bool DesktopChatStore::save_to_file(const std::string& path, std::string* error)
     }
 
     out << "{";
-    out << "\"version\":1,";
+    out << "\"version\":2,";
+    out << "\"account_scope\":";
+    write_string(out, account_scope_);
+    out << ",";
     out << "\"current_user_id\":";
     write_string(out, current_user_id_);
     out << ",\"selected_conversation_id\":";
@@ -966,6 +1009,8 @@ bool DesktopChatStore::save_to_file(const std::string& path, std::string* error)
         out << "{";
         out << "\"conversation_id\":";
         write_string(out, conversation.conversation_id);
+        out << ",\"peer_kind\":";
+        write_string(out, conversation.peer_kind);
         out << ",\"title\":";
         write_string(out, conversation.title);
         out << ",\"unread_count\":" << conversation.unread_count;
@@ -1064,6 +1109,11 @@ bool DesktopChatStore::load_from_file(const std::string& path, std::string* erro
     }
 
     const auto& object = *root.as_object();
+    const auto saved_scope = string_or_empty(object, "account_scope");
+    if (!account_scope_.empty() && saved_scope != account_scope_) {
+        if (error) *error = "cache_scope_mismatch";
+        return false;
+    }
     std::vector<DesktopConversation> loaded;
     const auto* conversations = find_member(object, "conversations");
     if (conversations && conversations->is_array()) {
@@ -1074,6 +1124,7 @@ bool DesktopChatStore::load_from_file(const std::string& path, std::string* erro
             conversation.conversation_id = string_or_empty(conv_object, "conversation_id");
             if (conversation.conversation_id.empty()) continue;
             conversation.title = string_or_empty(conv_object, "title");
+            conversation.peer_kind = string_or_empty(conv_object, "peer_kind");
             conversation.unread_count = extract_size(conv_object, "unread_count");
             conversation.last_message_id = string_or_empty(conv_object, "last_message_id");
             conversation.sync_version = static_cast<int>(extract_size(conv_object, "sync_version"));
@@ -1086,7 +1137,7 @@ bool DesktopChatStore::load_from_file(const std::string& path, std::string* erro
             if (markers && markers->is_object()) {
                 for (const auto& [user_id, marker_value] : *markers->as_object()) {
                     if (marker_value.is_string()) {
-                        conversation.read_markers.push_back(transport::ReadMarker {
+                        conversation.read_markers.push_back(backend::ReadMarker {
                             .user_id = user_id,
                             .last_read_message_id = *marker_value.as_string(),
                         });
@@ -1143,6 +1194,7 @@ bool DesktopChatStore::load_from_file(const std::string& path, std::string* erro
     }
 
     conversations_ = std::move(loaded);
+    account_scope_ = saved_scope;
     current_user_id_ = string_or_empty(object, "current_user_id");
     selected_conversation_id_ = string_or_empty(object, "selected_conversation_id");
     if (selected_conversation_id_.empty() && !conversations_.empty()) {
@@ -1226,7 +1278,7 @@ void DesktopChatStore::apply_read_marker(const std::string& conversation_id,
     auto it = std::find_if(conversation.read_markers.begin(), conversation.read_markers.end(),
                            [&](const auto& marker) { return marker.user_id == reader_user_id; });
     if (it == conversation.read_markers.end()) {
-        conversation.read_markers.push_back(transport::ReadMarker {
+        conversation.read_markers.push_back(backend::ReadMarker {
             .user_id = reader_user_id,
             .last_read_message_id = last_read_message_id,
         });
