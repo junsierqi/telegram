@@ -3,7 +3,7 @@
   "title": "Telegram Desktop UI and backend parity improvement",
   "slug": "tdesktop-ui-backend-parity",
   "created_at_utc": "2026-11-14T08:44:20+00:00",
-  "updated_at_utc": "2026-11-18T17:47:41+00:00",
+  "updated_at_utc": "2026-11-18T18:28:14+00:00",
   "state": "in_progress",
   "phase": "ready_to_implement",
   "implementation_ready": true,
@@ -15,8 +15,8 @@
   "ready_task_output_id": "tdesktop-ui-backend-parity-r36-20261116041133",
   "ready_task_output_plan_revision": 36,
   "ready_task_output_at_utc": "2026-11-16T04:11:33+00:00",
-  "current_focus": "Peer menu dependent native UI",
-  "next_gate": "Remaining source/native-pixel and action-dialog acceptance",
+  "current_focus": "Remaining peer action UI and navigation",
+  "next_gate": "Native UI completeness and original pixel acceptance",
   "finalized_at_utc": null,
   "milestones": [
     {
@@ -342,6 +342,18 @@
       "covers": [
         "REQ-5"
       ]
+    },
+    {
+      "name": "Pass265-F726-global-history-TTL",
+      "timestamp_utc": "2026-11-18T18:28:14+00:00",
+      "event_sequence": 992,
+      "delivered": "REQ-5 TASK-5 source global TTL page and internal link, original animation/masks, preview default/new-group/atomic bulk model, shared guarded profile leave and settled history PNG.",
+      "verified": "source-only35/35;641inputs/7manifests; fixture-only full/focused/light/dark/DPR2/35states/menu/nativeWindows PASS; real-product-path TCP7/7 and raw PNG manual-inspection. Strict26failed9unverified.",
+      "next": "Fix settings Back/Close hierarchy, focused timer Enter and Self bulk exclusion, then implement remaining peer action windows including Poll and send/date-time.",
+      "gate_status": "partial",
+      "covers": [
+        "REQ-5"
+      ]
     }
   ],
   "blocks": [],
@@ -383,7 +395,7 @@
     }
   ],
   "plan_revision": 36,
-  "event_sequence": 986,
+  "event_sequence": 992,
   "last_verified_event_sequence": 249,
   "last_verify_ok": false,
   "last_verified_plan_revision": null,
@@ -2272,6 +2284,16 @@
           "REQ-5"
         ],
         "plan_revision": 36
+      },
+      {
+        "timestamp_utc": "2026-11-18T18:16:12+00:00",
+        "event_sequence": 989,
+        "role": "implementer",
+        "evidence": "Implemented REQ-5 TASK-5 Pass265 F726 global history TTL settings/internal peer-link/privacy entry, source100px original180-frame60fps artwork with limitFps-like33ms presentation and1x/2x/3x provenance, source presets/custom/first Enable confirmation and loaded-peer bulk selector. Explicit preview-owned default/new-group inheritance and atomic rights prevalidation, no formal RPC or expiry claim. Shared guarded profile leave path and settled history error checkbox PNG. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118174915 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133. Diagnostic focused light1x/dark2x PASS after correcting a test DTO field and waiting drum animation; manual raw PNG found/fixed unintended opaque illustration widget background and added DPR-aware corner assertion. Final Release build/QA pending.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 36
       }
     ],
     "validator": [
@@ -3620,6 +3642,16 @@
         "event_sequence": 984,
         "role": "validator",
         "evidence": "Pass264 REQ-5 TASK-5: source-only34/34 fresh staged-export checks and628inputs/6manifests working/index/export exact; fixture-only final Release focused light/dark5.800/6.171s,35-state offscreen1x21.849/Windows2x36.848s/menu regressions/full light76.556/dark74.638/nativeWindows Calls14.650/notifications12.623 PASS; real-product-path disposable TCP7/7 5.835s. Manual-inspection raw clear user/group/Saved/TTL light/dark passed layout; duplicate ampersand corrected; error PNG is pre-animation checked state and not static checked-state acceptance, next batch settles capture. Binary0c8f5d9f36a06951977d2761ae08ffc1bd5f832a5386571e696535990147459a; strict26failed9unverified and dimension-only PASS. Formal history/revocation/global TTL navigation/live all-scheme/original pixels remain unverified.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 36
+      },
+      {
+        "timestamp_utc": "2026-11-18T18:28:13+00:00",
+        "event_sequence": 990,
+        "role": "validator",
+        "evidence": "REQ-5 TASK-5 Pass265 source-only35/35 fresh staged-export checks;586assets/16support and641inputs/7manifests index/export/working exact. Fixture-only final Release focused light9.451/dark10.269 and extra dark2x11.638,35states offscreen1x22.426/Windows2x38.779/menu, full light78.980/dark78.157, nativeWindows Calls18.969/notifications12.506 PASS. Real-product-path disposable custom TCP7/7 in5.840s. Manual-inspection final raw TTL page/confirmation/selector light+dark and settled checked-error PNG; fixed original-alpha widget rectangle and added DPR-aware assertion. Binary7d9110ba803c77f24e1f056717473d4ac56816cbe64d2119c85a76cdb253de4f. Strict original26failed9unverified; dimension-only PASS. Deep-link parent Back/shared Close/timer-row Enter/Self bulk exclusion remain next refinements; formal expiry/private creation/full rights/remote directory/all-scheme/live/original pixels unverified.",
         "covers": [
           "REQ-5"
         ],
@@ -5006,6 +5038,16 @@
           "REQ-5"
         ],
         "plan_revision": 36
+      },
+      {
+        "timestamp_utc": "2026-11-18T18:28:13+00:00",
+        "event_sequence": 991,
+        "role": "reviewer",
+        "evidence": "Reviewed REQ-5 TASK-5 Pass265 implementation and verification: same-agent review by root only; no separate agent ran checks. Implementation Quality Contract: source page/presets/custom first-enable confirmation, original100px animation and status masks/provenance, isolated preview default/new-group semantics and atomic batch rights check, provider/user/generation guards; formal providers never execute preview helpers. Obvious better alternative check: extend existing settings sheets/native drums/footer/peer selection instead of generic inputs or inventing official endpoints. Source35/35/641inputs/7manifests plus Release focused/full/nativeWindows/menu/TCP evidence and final raw PNGs reviewed. Inspection fixed widget opacity/layout and animated-state capture. Direct-link Back/shared Close/Enter and robust Self bulk exclusion still need follow-up; private creation/expiry/remote rights/original pixels remain unverified; strict26failed9unverified. Mobile2 hashes unchanged; no push/reference/threshold changes; parent incomplete.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 36
       }
     ],
     "closer": [
@@ -5242,15 +5284,18 @@
     }
   ],
   "pre_edit_guard_required": true,
-  "pre_edit_ok_id": "tdesktop-ui-backend-parity-preedit-r36-20261118165010",
+  "pre_edit_ok_id": "tdesktop-ui-backend-parity-preedit-r36-20261118174915",
   "pre_edit_plan_revision": 36,
-  "pre_edit_at_utc": "2026-11-18T16:50:10+00:00",
-  "pre_edit_event_sequence": 982,
+  "pre_edit_at_utc": "2026-11-18T17:49:15+00:00",
+  "pre_edit_event_sequence": 988,
   "pre_edit_task_id": "TASK-5",
   "pre_edit_files": [
     "client/src/app_desktop/main.cpp",
     "client/src/app_desktop/preview_backend.cpp",
     "client/src/app_desktop/preview_backend.h",
+    "client/src/app_desktop/desktop_assets.cpp",
+    "client/src/app_desktop/desktop_assets.h",
+    "client/src/app_desktop/assets/native/",
     "scripts/",
     "docs/architecture/desktop-ui-trace.md",
     "docs/architecture/tdesktop-parity-audit.md"
@@ -10432,6 +10477,28 @@
       "plan_revision": 36,
       "event_sequence": 982,
       "at_utc": "2026-11-18T16:50:10+00:00"
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-preedit-r36-20261118174915",
+      "task_id": "TASK-5",
+      "owner": "agent",
+      "files": [
+        "client/src/app_desktop/main.cpp",
+        "client/src/app_desktop/preview_backend.cpp",
+        "client/src/app_desktop/preview_backend.h",
+        "client/src/app_desktop/desktop_assets.cpp",
+        "client/src/app_desktop/desktop_assets.h",
+        "client/src/app_desktop/assets/native/",
+        "scripts/",
+        "docs/architecture/desktop-ui-trace.md",
+        "docs/architecture/tdesktop-parity-audit.md"
+      ],
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r36-20261116041133",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r36-20261116041131",
+      "visible_output_id": "tdesktop-ui-backend-parity-visible-r36-20261116041307",
+      "plan_revision": 36,
+      "event_sequence": 988,
+      "at_utc": "2026-11-18T17:49:15+00:00"
     }
   ],
   "pre_edit_noncompliance": [
@@ -11518,6 +11585,27 @@
       "exploration_output_id": "tdesktop-ui-backend-parity-explore-r36-20261116041131",
       "event_sequence": 981,
       "acquired_at_utc": "2026-11-18T16:50:09+00:00"
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-lease-r36-20261118174914",
+      "owner": "agent",
+      "task_id": "TASK-5",
+      "files": [
+        "client/src/app_desktop/main.cpp",
+        "client/src/app_desktop/preview_backend.cpp",
+        "client/src/app_desktop/preview_backend.h",
+        "client/src/app_desktop/desktop_assets.cpp",
+        "client/src/app_desktop/desktop_assets.h",
+        "client/src/app_desktop/assets/native/",
+        "scripts/",
+        "docs/architecture/desktop-ui-trace.md",
+        "docs/architecture/tdesktop-parity-audit.md"
+      ],
+      "plan_revision": 36,
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r36-20261116041133",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r36-20261116041131",
+      "event_sequence": 987,
+      "acquired_at_utc": "2026-11-18T17:49:14+00:00"
     }
   ],
   "delegation_records": [
@@ -11987,7 +12075,8 @@
         "Pass261-F720-shared-preview-calls-authorization",
         "Pass262-F723-header-peer-menu-base",
         "Pass263-F724-menu-creation-conditions",
-        "Pass264-F725-history-confirmations"
+        "Pass264-F725-history-confirmations",
+        "Pass265-F726-global-history-TTL"
       ],
       "covered_requirements": [
         "REQ-5"

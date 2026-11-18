@@ -760,6 +760,23 @@ public:
         return result;
     }
 
+    int default_history_ttl() const { std::lock_guard lock(mutex_); return default_history_ttl_; }
+    AckResult set_default_history_ttl(int seconds) {
+        std::lock_guard lock(mutex_);
+        if(seconds<0 || seconds>365*86400) return preview_error<AckResult>("invalid_auto_delete_period","Choose a period from zero through365days.");
+        default_history_ttl_=seconds; return accepted();
+    }
+    AckResult apply_default_history_ttl(const std::vector<std::string>& ids) {
+        std::lock_guard lock(mutex_);
+        if(ids.empty()) return preview_error<AckResult>("peers_required","Choose at least one chat.");
+        for(const auto& id:ids) {
+            const auto* peer=find_conversation(id);
+            if(!peer || id==user_id_ || std::find(peer->participant_user_ids.begin(),peer->participant_user_ids.end(),user_id_)==peer->participant_user_ids.end() || !details(id).can_manage_ttl.value_or(false)) return preview_error<AckResult>("ttl_not_allowed","Sorry, you can't set a self-destruct timer in this chat.");
+        }
+        for(const auto& id:std::set<std::string>(ids.begin(),ids.end())) (void)set_auto_delete(id,default_history_ttl_);
+        return accepted();
+    }
+
     AckResult remove_history(const std::string& id,bool delete_chat,bool revoke_for_other) {
         std::lock_guard lock(mutex_);
         if(revoke_for_other) return preview_error<AckResult>("preview_revoke_unavailable","Deleting for both participants isn't available yet.");
@@ -900,6 +917,8 @@ public:
         std::string peer = own ? user_id_ : id;
         if (conversation) {
             result.can_send=conversation->peer_kind=="channel" ? descriptions_.contains(id) : true;
+            const bool member=std::find(conversation->participant_user_ids.begin(),conversation->participant_user_ids.end(),user_id_)!=conversation->participant_user_ids.end();
+            result.can_manage_ttl=member && id!=user_id_ && (conversation->peer_kind=="user" || ((conversation->peer_kind=="group" || conversation->peer_kind=="supergroup") && descriptions_.contains(id)));
             for (const auto& participant : conversation->participant_user_ids) {
                 if (participant != user_id_) { peer = participant; break; }
             }
@@ -977,6 +996,7 @@ private:
         conversation.full_snapshot = true;
         descriptions_[conversation.conversation_id] = description.empty() ? "Created in the local UI preview." : description;
         conversations_.push_back(conversation);
+        if(kind=="group" && default_history_ttl_) auto_delete_[conversation.conversation_id]=default_history_ttl_;
         return conversation_result(conversation);
     }
 
@@ -1025,6 +1045,7 @@ private:
     std::map<std::string, std::string> drafts_;
     std::map<std::string, std::string> descriptions_;
     std::map<std::string, int> auto_delete_;
+    int default_history_ttl_=0;
     std::set<std::string> blocked_;
     std::set<std::string> reports_;
     int message_counter_ {0};
@@ -1062,6 +1083,19 @@ backend::ConversationActionResult preview_set_auto_delete(backend::ChatBackend& 
 PreviewPeerDetails preview_peer_details(const backend::ChatBackend& backend, const std::string& id) {
     if (const auto* preview = dynamic_cast<const PreviewBackend*>(&backend)) return preview->details(id);
     return {};
+}
+
+int preview_default_history_ttl(const backend::ChatBackend& backend) {
+    if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend)) return preview->default_history_ttl();
+    return 0;
+}
+backend::AckResult preview_set_default_history_ttl(backend::ChatBackend& backend,int seconds) {
+    if(auto* preview=dynamic_cast<PreviewBackend*>(&backend)) return preview->set_default_history_ttl(seconds);
+    return preview_error<backend::AckResult>("preview_required","Default history timers are only available in the local UI preview.");
+}
+backend::AckResult preview_apply_default_history_ttl(backend::ChatBackend& backend,const std::vector<std::string>& ids) {
+    if(auto* preview=dynamic_cast<PreviewBackend*>(&backend)) return preview->apply_default_history_ttl(ids);
+    return preview_error<backend::AckResult>("preview_required","Default history timers are only available in the local UI preview.");
 }
 
 backend::AckResult preview_remove_history(backend::ChatBackend& backend,const std::string& id,bool delete_chat,bool revoke_for_other) {

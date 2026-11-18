@@ -3,7 +3,7 @@
   "resource_prefix": ":/native/",
   "tdesktop_commit": "690d9209eebef6b2d4efc1778b2a100b9fa6d55f",
   "lib_ui_commit": "2485c73fa0d5bd387a218461467d048ba7203f6a",
-  "asset_count": 576,
+  "asset_count": 586,
   "assets": [
     {
       "path": "fonts/OpenSans-Italic.ttf",
@@ -10798,6 +10798,136 @@
       ],
       "rgba_sha256": "a986ae9e21296d0c1b43ad6297ed930b79f0fc42da009a65a977c41f6b4aab1c",
       "handling_decision": "Original Window::LogoNoMargin image bytes; render at source36px/62px size."
+    },
+    {
+      "path": "ttl/ttl.tgs",
+      "sha256": "3fa40c9e7daf9f509b9264436cd3890ee2bad0f2046037eca94cb1e2e4ef4b1c",
+      "bytes": 11887,
+      "id": "A-native-global-ttl.tgs",
+      "type": "animation",
+      "required": true,
+      "source": "Telegram/Resources/animations/ttl.tgs",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f settings_global_ttl.cpp/ttl.tgs; rlottie 8c69fc20cf2e150db304311f1233a4b55a8892d7",
+      "status": "reused",
+      "handling_decision": "Preserve original compressed animation; render all180frames at100px/1x/2x/3x without tint or cropping.",
+      "implementation_target": "client/src/app_desktop/assets/native/ttl/ttl.tgs"
+    },
+    {
+      "path": "ttl/ttl@1x.png",
+      "sha256": "0decd74d20c771a605c074ce95a118c9e195239b4e67185b868c5dc1bfbe93da",
+      "bytes": 735851,
+      "id": "A-native-global-ttl@1x.png",
+      "type": "animation-atlas",
+      "required": true,
+      "source": "Telegram/Resources/animations/ttl.tgs",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f settings_global_ttl.cpp/ttl.tgs; rlottie 8c69fc20cf2e150db304311f1233a4b55a8892d7",
+      "status": "reused",
+      "handling_decision": "Preserve original compressed animation; render all180frames at100px/1x/2x/3x without tint or cropping.",
+      "implementation_target": "client/src/app_desktop/assets/native/ttl/ttl@1x.png"
+    },
+    {
+      "path": "ttl/ttl@2x.png",
+      "sha256": "79ade827cdea2294bb8e3f62b054cc524f3a701bcbd67eb62750416ad7e52b6e",
+      "bytes": 1731656,
+      "id": "A-native-global-ttl@2x.png",
+      "type": "animation-atlas",
+      "required": true,
+      "source": "Telegram/Resources/animations/ttl.tgs",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f settings_global_ttl.cpp/ttl.tgs; rlottie 8c69fc20cf2e150db304311f1233a4b55a8892d7",
+      "status": "reused",
+      "handling_decision": "Preserve original compressed animation; render all180frames at100px/1x/2x/3x without tint or cropping.",
+      "implementation_target": "client/src/app_desktop/assets/native/ttl/ttl@2x.png"
+    },
+    {
+      "path": "ttl/ttl@3x.png",
+      "sha256": "2901ea3cadb173481fcb06b680a7965a488eaec2ee0b0e77d5f946b540ae0331",
+      "bytes": 2838377,
+      "id": "A-native-global-ttl@3x.png",
+      "type": "animation-atlas",
+      "required": true,
+      "source": "Telegram/Resources/animations/ttl.tgs",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f settings_global_ttl.cpp/ttl.tgs; rlottie 8c69fc20cf2e150db304311f1233a4b55a8892d7",
+      "status": "reused",
+      "handling_decision": "Preserve original compressed animation; render all180frames at100px/1x/2x/3x without tint or cropping.",
+      "implementation_target": "client/src/app_desktop/assets/native/ttl/ttl@3x.png"
+    },
+    {
+      "path": "icons/settings/ttl/autodelete_on.png",
+      "sha256": "46c0d29e7e37ed34a42759b7620190ba289c1067df092f32f113ba94807d618c",
+      "bytes": 414,
+      "id": "A-native-ttl-status-on-1x",
+      "type": "icon-mask",
+      "required": true,
+      "source": "Telegram/Resources/icons/settings/ttl/autodelete_on.png",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f settingsTTLChatson",
+      "status": "reused",
+      "handling_decision": "Copy original16px icon mask unchanged.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/settings/ttl/autodelete_on.png"
+    },
+    {
+      "path": "icons/settings/ttl/autodelete_on@2x.png",
+      "sha256": "416544ec4e544333adaa2514db35343b79fef367fb372c4c41695fef730be44f",
+      "bytes": 670,
+      "id": "A-native-ttl-status-on-2x",
+      "type": "icon-mask",
+      "required": true,
+      "source": "Telegram/Resources/icons/settings/ttl/autodelete_on@2x.png",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f settingsTTLChatson",
+      "status": "reused",
+      "handling_decision": "Copy original16px icon mask unchanged.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/settings/ttl/autodelete_on@2x.png"
+    },
+    {
+      "path": "icons/settings/ttl/autodelete_on@3x.png",
+      "sha256": "432578f07ffb055061d68fedc9ead554a595bae974416ff6a8588a14287fd5bb",
+      "bytes": 966,
+      "id": "A-native-ttl-status-on-3x",
+      "type": "icon-mask",
+      "required": true,
+      "source": "Telegram/Resources/icons/settings/ttl/autodelete_on@3x.png",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f settingsTTLChatson",
+      "status": "reused",
+      "handling_decision": "Copy original16px icon mask unchanged.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/settings/ttl/autodelete_on@3x.png"
+    },
+    {
+      "path": "icons/settings/ttl/autodelete_off.png",
+      "sha256": "3001a9697b8b27f5fa3a1569e2708fd6b8b0deed75e8c6983f309bca0a4a0ca8",
+      "bytes": 454,
+      "id": "A-native-ttl-status-off-1x",
+      "type": "icon-mask",
+      "required": true,
+      "source": "Telegram/Resources/icons/settings/ttl/autodelete_off.png",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f settingsTTLChatsoff",
+      "status": "reused",
+      "handling_decision": "Copy original16px icon mask unchanged.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/settings/ttl/autodelete_off.png"
+    },
+    {
+      "path": "icons/settings/ttl/autodelete_off@2x.png",
+      "sha256": "e321bc96c5c74b8cb21ec0103385ce75122da0feccc6d016665083b793d1ef36",
+      "bytes": 757,
+      "id": "A-native-ttl-status-off-2x",
+      "type": "icon-mask",
+      "required": true,
+      "source": "Telegram/Resources/icons/settings/ttl/autodelete_off@2x.png",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f settingsTTLChatsoff",
+      "status": "reused",
+      "handling_decision": "Copy original16px icon mask unchanged.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/settings/ttl/autodelete_off@2x.png"
+    },
+    {
+      "path": "icons/settings/ttl/autodelete_off@3x.png",
+      "sha256": "50f1cfe03b1a20471eca99a702344121a9c5e2ec8e969a1cb2316a76beb5e719",
+      "bytes": 1070,
+      "id": "A-native-ttl-status-off-3x",
+      "type": "icon-mask",
+      "required": true,
+      "source": "Telegram/Resources/icons/settings/ttl/autodelete_off@3x.png",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f settingsTTLChatsoff",
+      "status": "reused",
+      "handling_decision": "Copy original16px icon mask unchanged.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/settings/ttl/autodelete_off@3x.png"
     }
   ],
   "missing_variants": [],
@@ -10818,11 +10948,11 @@
     },
     {
       "path": "NOTICE.md",
-      "sha256": "ac66c20f81b5e58605b9b5c4c16438451b00a792ea7cfb921be26ce388928364"
+      "sha256": "11cfcc00a0cc82b9dac6eb40782b61619f609956cb872ee8ad7af62c6af06c14"
     },
     {
       "path": "icon-map.json",
-      "sha256": "31b81677887b7f91b65576338f17c92267986f7cabdbe0739bbab9b5432b1025"
+      "sha256": "20bcc6419e696d549b2009f7e71284a546e05e59cbc2cee90e7528f3fa2c06e1"
     },
     {
       "path": "qrcodegen/LICENSE-MIT.txt",
@@ -10859,6 +10989,18 @@
     {
       "path": "photo-editor/tools/CMakeLists.txt",
       "sha256": "055d3d4e7a16cc64c421047cd4ed1c35898c08d179018eb37cd79d3bf54bfd7f"
+    },
+    {
+      "path": "ttl/provenance.json",
+      "sha256": "fcc03e9eea222b302b5439a519d45ac634f3e81b0de4f287248d9f1f38c0a5ec"
+    },
+    {
+      "path": "ttl/tools/export.cpp",
+      "sha256": "160184bc6190057d1a753fe4d29ec1b6f1a44c50e986779c89b67e62c2dacdbb"
+    },
+    {
+      "path": "ttl/tools/CMakeLists.txt",
+      "sha256": "ae86da707c9c4484e43a6d6a509e90b7451ee2de896cf182f3bed9a2191fb568"
     }
   ],
   "source_algorithms": [

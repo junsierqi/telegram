@@ -3,8 +3,8 @@
 ## Current Phase
 
 - Status: in_progress
-- Current focus: Peer menu dependent native UI
-- Next gate: Remaining source/native-pixel and action-dialog acceptance
+- Current focus: Remaining peer action UI and navigation
+- Next gate: Native UI completeness and original pixel acceptance
 
 ## Local Records
 
@@ -13,9 +13,9 @@
 | Role | Latest Evidence | Covers |
 |------|-----------------|--------|
 | Planner | Requirements and Acceptance Matrix for REQ-5 TASK-5 cover feasible native UI pending/error states with backend validation deferred. Plan revision36 registers desktop_chat_store.h/cpp and store_test.cpp for F524, a backward-compatible optional pending reply target after timestamp. Preserve production backend interfaces/wire/cache schema and pre-existing dirty model changes. Planned verification: compiled app_desktop_store_test pending/failure/cache checks and actual Qt pre-response quote plus acknowledged-result separation. Implementation Quality Contract keeps one native Qt/controller/store path and forbids private state mutation or fake sent delivery. Implementation plan-check passed, backlog synchronized, Exploration and READY brief shown in main chat and bound to tdesktop-ui-backend-parity-r36-20261116041133. | REQ-5 |
-| Implementer | Implemented REQ-5 TASK-5 Pass264 F725 native history clear/delete confirmations and dependent peer TTL frontend, scoped preview-only account-view mutations and stale/provider/ownership guards. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118165010 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133. Main and PreviewBackend syntax passed; diagnostic actual Qt checks passed; manual PNG inspection exposed literal ampersand duplication and corrected source-positioned native checkbox text plus shortcut suppression. Final Release build/QA pending; formal history removal/revocation/global TTL navigation and remaining action dialogs unverified. | REQ-5 |
-| Validator | Pass264 REQ-5 TASK-5: source-only34/34 fresh staged-export checks and628inputs/6manifests working/index/export exact; fixture-only final Release focused light/dark5.800/6.171s,35-state offscreen1x21.849/Windows2x36.848s/menu regressions/full light76.556/dark74.638/nativeWindows Calls14.650/notifications12.623 PASS; real-product-path disposable TCP7/7 5.835s. Manual-inspection raw clear user/group/Saved/TTL light/dark passed layout; duplicate ampersand corrected; error PNG is pre-animation checked state and not static checked-state acceptance, next batch settles capture. Binary0c8f5d9f36a06951977d2761ae08ffc1bd5f832a5386571e696535990147459a; strict26failed9unverified and dimension-only PASS. Formal history/revocation/global TTL navigation/live all-scheme/original pixels remain unverified. | REQ-5 |
-| Reviewer | Reviewed REQ-5 TASK-5 Pass264 implementation and verification: same-agent review by root only; no separate agent ran checks. Implementation Quality Contract: native320px confirmation/options/text and shared footer, preview-only owner guards; Cancel/draft/other-peer isolation and stale/formal rejection checked. Obvious better alternative check: reuse NativeMessageDialog and native TTL drum instead of generic forms or invented RPCs. Source34/34,628inputs/6manifests, final Release full/focused/menu/nativeWindows/TCP7/7 evidence reviewed. Ampersands fixed after raw PNG inspection. Error checkbox PNG is pre-animation and not static acceptance; next capture must settle. Global TTL/action dialogs/old profile leave path/permissions/original pixels remain incomplete; strict26failed9unverified. Original mobile2 hashes unchanged; no push or baseline/threshold change. | REQ-5 |
+| Implementer | Implemented REQ-5 TASK-5 Pass265 F726 global history TTL settings/internal peer-link/privacy entry, source100px original180-frame60fps artwork with limitFps-like33ms presentation and1x/2x/3x provenance, source presets/custom/first Enable confirmation and loaded-peer bulk selector. Explicit preview-owned default/new-group inheritance and atomic rights prevalidation, no formal RPC or expiry claim. Shared guarded profile leave path and settled history error checkbox PNG. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118174915 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133. Diagnostic focused light1x/dark2x PASS after correcting a test DTO field and waiting drum animation; manual raw PNG found/fixed unintended opaque illustration widget background and added DPR-aware corner assertion. Final Release build/QA pending. | REQ-5 |
+| Validator | REQ-5 TASK-5 Pass265 source-only35/35 fresh staged-export checks;586assets/16support and641inputs/7manifests index/export/working exact. Fixture-only final Release focused light9.451/dark10.269 and extra dark2x11.638,35states offscreen1x22.426/Windows2x38.779/menu, full light78.980/dark78.157, nativeWindows Calls18.969/notifications12.506 PASS. Real-product-path disposable custom TCP7/7 in5.840s. Manual-inspection final raw TTL page/confirmation/selector light+dark and settled checked-error PNG; fixed original-alpha widget rectangle and added DPR-aware assertion. Binary7d9110ba803c77f24e1f056717473d4ac56816cbe64d2119c85a76cdb253de4f. Strict original26failed9unverified; dimension-only PASS. Deep-link parent Back/shared Close/timer-row Enter/Self bulk exclusion remain next refinements; formal expiry/private creation/full rights/remote directory/all-scheme/live/original pixels unverified. | REQ-5 |
+| Reviewer | Reviewed REQ-5 TASK-5 Pass265 implementation and verification: same-agent review by root only; no separate agent ran checks. Implementation Quality Contract: source page/presets/custom first-enable confirmation, original100px animation and status masks/provenance, isolated preview default/new-group semantics and atomic batch rights check, provider/user/generation guards; formal providers never execute preview helpers. Obvious better alternative check: extend existing settings sheets/native drums/footer/peer selection instead of generic inputs or inventing official endpoints. Source35/35/641inputs/7manifests plus Release focused/full/nativeWindows/menu/TCP evidence and final raw PNGs reviewed. Inspection fixed widget opacity/layout and animated-state capture. Direct-link Back/shared Close/Enter and robust Self bulk exclusion still need follow-up; private creation/expiry/remote rights/original pixels remain unverified; strict26failed9unverified. Mobile2 hashes unchanged; no push/reference/threshold changes; parent incomplete. | REQ-5 |
 | Closer | Pre-close verify passed; prior role evidence is current. TASK-5 REQ-5 identified transient top-level menu-window source is closed by a partial milestone, while full native pixel acceptance remains incomplete. Final decision Progress with gate alignment partial26failed9unverified; final preview restarted and available. No commit,push,publish or baseline promotion. Continue static Settings/chat/info alignment with both Show-event and animation regressions retained; no blanket all-display no-flicker claim. | REQ-5 |
 
 ## Milestone History
@@ -4978,5 +4978,47 @@ Validation types: real-product-path, mock-only, fixture-only, source-only, dom-o
 ### 2026-11-18T17:47:41+00:00 - role-reviewer
 
 - Detail: Reviewed REQ-5 TASK-5 Pass264 implementation and verification: same-agent review by root only; no separate agent ran checks. Implementation Quality Contract: native320px confirmation/options/text and shared footer, preview-only owner guards; Cancel/draft/other-peer isolation and stale/formal rejection checked. Obvious better alternative check: reuse NativeMessageDialog and native TTL drum instead of generic forms or invented RPCs. Source34/34,628inputs/6manifests, final Release full/focused/menu/nativeWindows/TCP7/7 evidence reviewed. Ampersands fixed after raw PNG inspection. Error checkbox PNG is pre-animation and not static acceptance; next capture must settle. Global TTL/action dialogs/old profile leave path/permissions/original pixels remain incomplete; strict26failed9unverified. Original mobile2 hashes unchanged; no push or baseline/threshold change.
+- Covers: REQ-5
+
+### 2026-11-18T17:49:14+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r36-20261118174914: agent owns TASK-5
+
+### 2026-11-18T17:49:15+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r36-20261118174915 for TASK-5
+
+### 2026-11-18T18:16:12+00:00 - role-implementer
+
+- Detail: Implemented REQ-5 TASK-5 Pass265 F726 global history TTL settings/internal peer-link/privacy entry, source100px original180-frame60fps artwork with limitFps-like33ms presentation and1x/2x/3x provenance, source presets/custom/first Enable confirmation and loaded-peer bulk selector. Explicit preview-owned default/new-group inheritance and atomic rights prevalidation, no formal RPC or expiry claim. Shared guarded profile leave path and settled history error checkbox PNG. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118174915 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133. Diagnostic focused light1x/dark2x PASS after correcting a test DTO field and waiting drum animation; manual raw PNG found/fixed unintended opaque illustration widget background and added DPR-aware corner assertion. Final Release build/QA pending.
+- Covers: REQ-5
+
+### 2026-11-18T18:28:13+00:00 - role-validator
+
+- Detail: REQ-5 TASK-5 Pass265 source-only35/35 fresh staged-export checks;586assets/16support and641inputs/7manifests index/export/working exact. Fixture-only final Release focused light9.451/dark10.269 and extra dark2x11.638,35states offscreen1x22.426/Windows2x38.779/menu, full light78.980/dark78.157, nativeWindows Calls18.969/notifications12.506 PASS. Real-product-path disposable custom TCP7/7 in5.840s. Manual-inspection final raw TTL page/confirmation/selector light+dark and settled checked-error PNG; fixed original-alpha widget rectangle and added DPR-aware assertion. Binary7d9110ba803c77f24e1f056717473d4ac56816cbe64d2119c85a76cdb253de4f. Strict original26failed9unverified; dimension-only PASS. Deep-link parent Back/shared Close/timer-row Enter/Self bulk exclusion remain next refinements; formal expiry/private creation/full rights/remote directory/all-scheme/live/original pixels unverified.
+- Covers: REQ-5
+
+### 2026-11-18T18:28:13+00:00 - role-reviewer
+
+- Detail: Reviewed REQ-5 TASK-5 Pass265 implementation and verification: same-agent review by root only; no separate agent ran checks. Implementation Quality Contract: source page/presets/custom first-enable confirmation, original100px animation and status masks/provenance, isolated preview default/new-group semantics and atomic batch rights check, provider/user/generation guards; formal providers never execute preview helpers. Obvious better alternative check: extend existing settings sheets/native drums/footer/peer selection instead of generic inputs or inventing official endpoints. Source35/35/641inputs/7manifests plus Release focused/full/nativeWindows/menu/TCP evidence and final raw PNGs reviewed. Inspection fixed widget opacity/layout and animated-state capture. Direct-link Back/shared Close/Enter and robust Self bulk exclusion still need follow-up; private creation/expiry/remote rights/original pixels remain unverified; strict26failed9unverified. Mobile2 hashes unchanged; no push/reference/threshold changes; parent incomplete.
+- Covers: REQ-5
+
+## Pass265-F726-global-history-TTL (gate: partial)
+
+- Timestamp: 2026-11-18T18:28:14+00:00
+- Delivered: REQ-5 TASK-5 source global TTL page and internal link, original animation/masks, preview default/new-group/atomic bulk model, shared guarded profile leave and settled history PNG.
+- Verified: source-only35/35;641inputs/7manifests; fixture-only full/focused/light/dark/DPR2/35states/menu/nativeWindows PASS; real-product-path TCP7/7 and raw PNG manual-inspection. Strict26failed9unverified.
+- Next: Fix settings Back/Close hierarchy, focused timer Enter and Self bulk exclusion, then implement remaining peer action windows including Poll and send/date-time.
+- Covers: REQ-5
+
+### Verification - Pass265-F726-global-history-TTL (gate: partial)
+
+- Timestamp: 2026-11-18T18:28:14+00:00
+- Verified: source-only35/35;641inputs/7manifests; fixture-only full/focused/light/dark/DPR2/35states/menu/nativeWindows PASS; real-product-path TCP7/7 and raw PNG manual-inspection. Strict26failed9unverified.
+- Covers: REQ-5
+
+### 2026-11-18T18:28:14+00:00 - checkpoint
+
+- Detail: Pass265-F726-global-history-TTL: REQ-5 TASK-5 source global TTL page and internal link, original animation/masks, preview default/new-group/atomic bulk model, shared guarded profile leave and settled history PNG.; verified: source-only35/35;641inputs/7manifests; fixture-only full/focused/light/dark/DPR2/35states/menu/nativeWindows PASS; real-product-path TCP7/7 and raw PNG manual-inspection. Strict26failed9unverified.; gate: partial
 - Covers: REQ-5
 

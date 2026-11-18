@@ -725,6 +725,15 @@ QIcon native_photo_tool_icon(const QString& name, int frame) {
     return result;
 }
 
+QPixmap native_ttl_frame(int frame,qreal ratio) {
+    if(frame<0 || frame>=180) return {};
+    const int scale=std::clamp(int(std::ceil(ratio)),1,3);
+    static QCache<int,QImage> atlases(3);
+    auto* atlas=atlases.object(scale);
+    if(!atlas) { QImage image(QString(":/native/ttl/ttl@%1x.png").arg(scale)); if(image.size()!=QSize(3000*scale,600*scale)) return {}; atlas=new QImage(std::move(image)); atlases.insert(scale,atlas); }
+    auto image=atlas->copy((frame%30)*100*scale,(frame/30)*100*scale,100*scale,100*scale); image.setDevicePixelRatio(scale); return QPixmap::fromImage(image);
+}
+
 void paint_native_wallpaper(QPainter& painter, const QRect& full_viewport,
                             const QRect& dirty_rect, bool dark, const QColor& base_bg,int phase) {
     const auto clip = full_viewport.intersected(dirty_rect);

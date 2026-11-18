@@ -92,7 +92,7 @@ def main():
     index = next(i for i, entry in enumerate(original) if entry['path'].startswith(('emoji/', 'icons/emoji/')))
     manifest['assets'] = original[:index] + records + original[index:]
     manifest['asset_count'] = len(manifest['assets'])
-    assert len({entry['path'] for entry in manifest['assets']}) == manifest['asset_count'] == 576
+    assert len({entry['path'] for entry in manifest['assets']}) == manifest['asset_count'] == 586
     notice = (target / 'NOTICE.md').read_text(encoding='utf-8')
     if '## Contact action animation atlases' not in notice:
         notice += ('\n## Contact action animation atlases\n\n'
@@ -113,14 +113,14 @@ def main():
         for path, data in prepared.items():
             assert (target / path).read_bytes() == data, path
         assert (target / 'manifest.json').read_text(encoding='utf-8') == json.dumps(manifest, indent=2) + '\n'
-        print('Verified576assets/13support files; original22-frame contact icons at1x/2x/3x; no files changed')
+        print('Verified586assets/16support files; original22-frame contact icons at1x/2x/3x; no files changed')
         return 0
     for path, data in prepared.items():
         destination = target / path
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_bytes(data)
     (target / 'manifest.json').write_bytes((json.dumps(manifest, indent=2) + '\n').encode())
-    print('Imported2original TGS and6native frame atlases;576assets/13support files')
+    print('Imported2original TGS and6native frame atlases;586assets/16support files')
     return 0
 
 if __name__ == '__main__':

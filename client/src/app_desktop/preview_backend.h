@@ -18,6 +18,7 @@ struct PreviewPeerDetails {
     bool contact {false};
     // UI-preview capability; absent for production providers until mapped.
     std::optional<bool> can_send;
+    std::optional<bool> can_manage_ttl;
     int auto_delete_seconds {0};
 };
 
@@ -48,6 +49,12 @@ struct PreviewPeerDetails {
     const std::string& conversation_id,
     bool delete_chat,
     bool revoke_for_other);
+
+// Scoped local default for future preview groups; never changes a formal
+// provider or pretends that a server expires messages.
+[[nodiscard]] int preview_default_history_ttl(const backend::ChatBackend& backend);
+[[nodiscard]] backend::AckResult preview_set_default_history_ttl(backend::ChatBackend& backend,int seconds);
+[[nodiscard]] backend::AckResult preview_apply_default_history_ttl(backend::ChatBackend& backend,const std::vector<std::string>& conversations);
 
 [[nodiscard]] PreviewPeerDetails preview_peer_details(
     const backend::ChatBackend& backend,
