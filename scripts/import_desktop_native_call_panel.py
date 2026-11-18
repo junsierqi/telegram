@@ -50,7 +50,7 @@ def main():
     retained = [entry for entry in manifest['assets'] if entry['path'] not in prepared]
     manifest['assets'] = retained[:insertion] + records + retained[insertion:]
     manifest['asset_count'] = len(manifest['assets'])
-    assert len({entry['path'] for entry in manifest['assets']}) == manifest['asset_count'] == 586
+    assert len({entry['path'] for entry in manifest['assets']}) == manifest['asset_count'] == 598
     icons = json.loads((TARGET / 'icon-map.json').read_text(encoding='utf-8'))
     icons.update(call_screencast='calls/calls_present', call_device_arrow='calls/mini_calls_arrow')
     prepared['icon-map.json'] = (json.dumps(icons, indent=2) + '\n').encode()
@@ -74,7 +74,7 @@ def main():
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(data)
         (TARGET / 'manifest.json').write_bytes(encoded)
-    print(('Verified' if args.verify_only else 'Imported') + '586assets/16support;6original call-panel masks')
+    print(('Verified' if args.verify_only else 'Imported') + '598assets/16support;6original call-panel masks')
     return 0
 
 

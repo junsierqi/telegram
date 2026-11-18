@@ -16,6 +16,8 @@
 #include <QColor>
 #include <QPixmap>
 #include <QImage>
+#include <QDate>
+#include <QTime>
 #include <memory>
 #include <functional>
 
@@ -25,6 +27,7 @@ class QMainWindow;
 class QInputMethodEvent;
 class QTabBar;
 class QScrollArea;
+class QScrollBar;
 class QGridLayout;
 class QLineEdit;
 class QLabel;
@@ -251,6 +254,61 @@ protected:
 private:
     void normalizeText();
     void updateMargins();
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+// Source palette values use #rrggbbaa, including transparent ripple colors.
+QColor native_theme_color(const QString& key,QColor fallback);
+
+// CalendarBox's single-date view: original364px/48x40cells/34px highlight,
+// continuous weeks, source month navigation and bounded month/year jump.
+class NativeCalendarView final : public QWidget {
+    Q_OBJECT
+public:
+    NativeCalendarView(QDate month,QDate highlighted,QDate minimum,QDate maximum,QWidget* parent=nullptr);
+    ~NativeCalendarView() override;
+    QDate month() const;
+    QDate minimum() const;
+    QDate maximum() const;
+    void showMonth(QDate month);
+    QScrollBar* scrollBar() const;
+    QWidget* daysWidget() const;
+signals:
+    void dateChosen(QDate date);
+    void monthYearRequested(QDate month);
+protected:
+    void resizeEvent(QResizeEvent* event) override;
+    void keyPressEvent(QKeyEvent* event) override;
+    void changeEvent(QEvent* event) override;
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+// Source TimeInput: bounded linked hour/minute fields, shared underline,
+// hour Enter advances, minute Enter submits, minute wheel step10.
+class NativeClockInput final : public QWidget {
+    Q_OBJECT
+public:
+    explicit NativeClockInput(QTime initial,QWidget* parent=nullptr);
+    ~NativeClockInput() override;
+    QTime value() const;
+    NativeTimePartInput* hours() const;
+    NativeTimePartInput* minutes() const;
+    void focusFast();
+    void showError();
+    bool errorShown() const;
+    void refreshNativePalette();
+signals:
+    void valueChanged(QTime time);
+    void submitted();
+protected:
+    void paintEvent(QPaintEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
+    bool eventFilter(QObject* watched,QEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
+private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

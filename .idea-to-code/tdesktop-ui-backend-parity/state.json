@@ -3,7 +3,7 @@
   "title": "Telegram Desktop UI and backend parity improvement",
   "slug": "tdesktop-ui-backend-parity",
   "created_at_utc": "2026-11-14T08:44:20+00:00",
-  "updated_at_utc": "2026-11-18T18:54:57+00:00",
+  "updated_at_utc": "2026-11-18T20:52:18+00:00",
   "state": "in_progress",
   "phase": "ready_to_implement",
   "implementation_ready": true,
@@ -15,8 +15,8 @@
   "ready_task_output_id": "tdesktop-ui-backend-parity-r36-20261116041133",
   "ready_task_output_plan_revision": 36,
   "ready_task_output_at_utc": "2026-11-16T04:11:33+00:00",
-  "current_focus": "Native date-time dependency and peer action UI",
-  "next_gate": "Remaining native action UI and original pixel acceptance",
+  "current_focus": "Continue user/group/channel UI alignment; preserve menu regression and mobile2 changes",
+  "next_gate": "REQ-5 TASK-5 original-pixel and backend-dependent acceptance remain open",
   "finalized_at_utc": null,
   "milestones": [
     {
@@ -366,6 +366,18 @@
       "covers": [
         "REQ-5"
       ]
+    },
+    {
+      "name": "Pass267 F728 native date/time/calendar and scheduling",
+      "timestamp_utc": "2026-11-18T20:52:17+00:00",
+      "event_sequence": 1008,
+      "delivered": "REQ-5 TASK-5 source-derived schedule/reminder/repeat frontend, calendar/month drums, original12 masks, shared RGBA and stale-send guards",
+      "verified": "fixture-only final Release full light/dark,35GUI states1x/Windows2x,focused Windows menus/notifications,dark2,TCP7/7; source-only36 staged-export groups,653 inputs/7 manifests; manual-inspection target PNGs; strict26failed9unverified",
+      "next": "F729 native New poll editor, then scheduled-message pane/state and remaining header action dialogs",
+      "gate_status": "partial",
+      "covers": [
+        "REQ-5"
+      ]
     }
   ],
   "blocks": [],
@@ -407,7 +419,7 @@
     }
   ],
   "plan_revision": 36,
-  "event_sequence": 1000,
+  "event_sequence": 1008,
   "last_verified_event_sequence": 249,
   "last_verify_ok": false,
   "last_verified_plan_revision": null,
@@ -2316,6 +2328,16 @@
           "REQ-5"
         ],
         "plan_revision": 36
+      },
+      {
+        "timestamp_utc": "2026-11-18T20:33:10+00:00",
+        "event_sequence": 1005,
+        "role": "implementer",
+        "evidence": "REQ-5 TASK-5 Pass267 F728: implemented native date/time/calendar/month drums and send/reminder/repeat UI, 12 original masks and shared RGBA palette parsing, stale session guards and silent-state reset. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118192547 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133. Same root implemented; no subagent. Diagnostic light1/dark2 fixtures pass; Release validation pending; repeat/online RPC and scheduled pane remain open.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 36
       }
     ],
     "validator": [
@@ -3684,6 +3706,16 @@
         "event_sequence": 998,
         "role": "validator",
         "evidence": "REQ-5 TASK-5 Pass266 source-only35/35 fresh staged-export checks;641inputs/7manifests working/index/export exact and586assets/16support unchanged. Fixture-only final Release light10.043/dark10.443/dark2x12.313 focused,35states offscreen1x22.727/Windows2x39.527/menu, full light83.645/dark82.626, nativeWindows Calls19.800/notifications12.829 PASS. Real-product-path disposable custom TCP7/7 in5.915s. Manual-inspection final raw direct/nested settings page PNGs confirms real-stack Back and title inset; actual Qt checks Close/Escape/shared submit keys and cancellation/atomic Saved alias exclusion. Binary5afe7e4a527ac7a81a100e33daa2095570b27de13f0d820a14cb59aa42575e01. Strict26failed9unverified and dimension-only PASS retained. Formal rights/expiry/directory/original pixels/action dialogs remain unverified; preview relaunched PID46880 Responding.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 36
+      },
+      {
+        "timestamp_utc": "2026-11-18T20:51:38+00:00",
+        "event_sequence": 1006,
+        "role": "validator",
+        "evidence": "REQ-5 TASK-5 Pass267 F728 fixture-only: final Release 1eab5c559a97f41826d7599c6a5db86e11e4e39ffbb559ae99a7d9aff8a35835; full light/dark PASS86.104/83.907s; focused light/dark and dark2 PASS;35GUI states offscreen1x/Windows2x;Windows Calls22.026s and notifications12.603s;TCP7/7;source-only36/36 staged-export groups. 653 compiled/resource inputs coherent across7 manifests, working/index/export match. Target PNG manual-inspection only, no original component pixel acceptance. Initial notification assertion failed queued-focus timing; corrected event-loop expectation, final rerun passed. Strict26failed9unverified, dimensions-only pass. Real repeat/online/delivery/rights unverified. Evidence artifacts/desktop-page-pass267-source-proof.json and qa-results.json.",
         "covers": [
           "REQ-5"
         ],
@@ -5090,6 +5122,16 @@
           "REQ-5"
         ],
         "plan_revision": 36
+      },
+      {
+        "timestamp_utc": "2026-11-18T20:51:38+00:00",
+        "event_sequence": 1007,
+        "role": "reviewer",
+        "evidence": "REQ-5 TASK-5 Pass267 F728: same-agent review by root only; no separate agent ran checks. Implementation Quality Contract: source-derived shared date/time/calendar controls, original masks, modal ownership and provider/user/peer/generation guards, no fake unsupported repeat/online success, canceled forms preserve draft. Obvious better alternative check: reuse native source geometry and existing modal/drum/menu controls; QCalendarWidget cannot supply pinned CalendarBox geometry/interaction. Checked calendar bounds/leap day/focus, reminder no-silent branch, async send lifetime and silent flag reset after rejected validation. Counterexamples: Premium repeat RPC and until-online metadata absent, scheduled pane/filter still pending; original pixel comparison26failed9unverified so overall UI not accepted. Mobile2 unchanged, no push, preview48584 left open.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 36
       }
     ],
     "closer": [
@@ -5326,16 +5368,18 @@
     }
   ],
   "pre_edit_guard_required": true,
-  "pre_edit_ok_id": "tdesktop-ui-backend-parity-preedit-r36-20261118183821",
+  "pre_edit_ok_id": "tdesktop-ui-backend-parity-preedit-r36-20261118192547",
   "pre_edit_plan_revision": 36,
-  "pre_edit_at_utc": "2026-11-18T18:38:21+00:00",
-  "pre_edit_event_sequence": 996,
+  "pre_edit_at_utc": "2026-11-18T19:25:47+00:00",
+  "pre_edit_event_sequence": 1004,
   "pre_edit_task_id": "TASK-5",
   "pre_edit_files": [
     "client/src/app_desktop/main.cpp",
-    "client/src/app_desktop/preview_backend.cpp",
-    "client/src/app_desktop/desktop_widgets.h",
     "client/src/app_desktop/desktop_widgets.cpp",
+    "client/src/app_desktop/desktop_widgets.h",
+    "client/src/app_desktop/preview_backend.cpp",
+    "client/src/app_desktop/preview_backend.h",
+    "client/src/app_desktop/assets/native/",
     "scripts/",
     "docs/architecture/desktop-ui-trace.md",
     "docs/architecture/tdesktop-parity-audit.md"
@@ -10577,6 +10621,49 @@
       "plan_revision": 36,
       "event_sequence": 996,
       "at_utc": "2026-11-18T18:38:21+00:00"
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-preedit-r36-20261118191020",
+      "task_id": "TASK-5",
+      "owner": "agent",
+      "files": [
+        "client/src/app_desktop/main.cpp",
+        "client/src/app_desktop/desktop_widgets.cpp",
+        "client/src/app_desktop/preview_backend.cpp",
+        "client/src/app_desktop/preview_backend.h",
+        "client/src/app_desktop/assets/native/",
+        "scripts/",
+        "docs/architecture/desktop-ui-trace.md",
+        "docs/architecture/tdesktop-parity-audit.md"
+      ],
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r36-20261116041133",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r36-20261116041131",
+      "visible_output_id": "tdesktop-ui-backend-parity-visible-r36-20261116041307",
+      "plan_revision": 36,
+      "event_sequence": 1002,
+      "at_utc": "2026-11-18T19:10:20+00:00"
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-preedit-r36-20261118192547",
+      "task_id": "TASK-5",
+      "owner": "agent",
+      "files": [
+        "client/src/app_desktop/main.cpp",
+        "client/src/app_desktop/desktop_widgets.cpp",
+        "client/src/app_desktop/desktop_widgets.h",
+        "client/src/app_desktop/preview_backend.cpp",
+        "client/src/app_desktop/preview_backend.h",
+        "client/src/app_desktop/assets/native/",
+        "scripts/",
+        "docs/architecture/desktop-ui-trace.md",
+        "docs/architecture/tdesktop-parity-audit.md"
+      ],
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r36-20261116041133",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r36-20261116041131",
+      "visible_output_id": "tdesktop-ui-backend-parity-visible-r36-20261116041307",
+      "plan_revision": 36,
+      "event_sequence": 1004,
+      "at_utc": "2026-11-18T19:25:47+00:00"
     }
   ],
   "pre_edit_noncompliance": [
@@ -11720,6 +11807,47 @@
       "exploration_output_id": "tdesktop-ui-backend-parity-explore-r36-20261116041131",
       "event_sequence": 995,
       "acquired_at_utc": "2026-11-18T18:38:20+00:00"
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-lease-r36-20261118191019",
+      "owner": "agent",
+      "task_id": "TASK-5",
+      "files": [
+        "client/src/app_desktop/main.cpp",
+        "client/src/app_desktop/desktop_widgets.cpp",
+        "client/src/app_desktop/preview_backend.cpp",
+        "client/src/app_desktop/preview_backend.h",
+        "client/src/app_desktop/assets/native/",
+        "scripts/",
+        "docs/architecture/desktop-ui-trace.md",
+        "docs/architecture/tdesktop-parity-audit.md"
+      ],
+      "plan_revision": 36,
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r36-20261116041133",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r36-20261116041131",
+      "event_sequence": 1001,
+      "acquired_at_utc": "2026-11-18T19:10:19+00:00"
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-lease-r36-20261118192547",
+      "owner": "agent",
+      "task_id": "TASK-5",
+      "files": [
+        "client/src/app_desktop/main.cpp",
+        "client/src/app_desktop/desktop_widgets.cpp",
+        "client/src/app_desktop/desktop_widgets.h",
+        "client/src/app_desktop/preview_backend.cpp",
+        "client/src/app_desktop/preview_backend.h",
+        "client/src/app_desktop/assets/native/",
+        "scripts/",
+        "docs/architecture/desktop-ui-trace.md",
+        "docs/architecture/tdesktop-parity-audit.md"
+      ],
+      "plan_revision": 36,
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r36-20261116041133",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r36-20261116041131",
+      "event_sequence": 1003,
+      "acquired_at_utc": "2026-11-18T19:25:47+00:00"
     }
   ],
   "delegation_records": [
@@ -12191,7 +12319,8 @@
         "Pass263-F724-menu-creation-conditions",
         "Pass264-F725-history-confirmations",
         "Pass265-F726-global-history-TTL",
-        "Pass266-F727-native-settings-navigation-input"
+        "Pass266-F727-native-settings-navigation-input",
+        "Pass267 F728 native date/time/calendar and scheduling"
       ],
       "covered_requirements": [
         "REQ-5"

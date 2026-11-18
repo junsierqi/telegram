@@ -223,11 +223,7 @@ QColor native_attention_ink() { return QColor(native_attention_name()); }
 QColor native_settings_muted_ink() { return QColor(desktop_ui::design::native_settings_colors().muted_icon); }
 QColor native_drawer_icon_ink() { return desktop_ui::design::is_dark_theme() ? native_settings_muted_ink() : QColor("#202124"); }
 
-QColor native_resolved_color(const QString& key,QColor fallback) {
-    static const QJsonArray themes=[] { QFile file(":/native/themes/theme-map.json"); file.open(QIODevice::ReadOnly); return QJsonDocument::fromJson(file.readAll()).object().value("themes").toArray(); }();
-    const auto variant=desktop_ui::design::active_theme_variant(); const auto value=themes.at(static_cast<int>(variant)).toObject().value("resolved_colors").toObject().value(key).toString();
-    const QColor color(value); return desktop_ui::design::colorize_theme_color(color.isValid() ? color : fallback,variant);
-}
+QColor native_resolved_color(const QString& key,QColor fallback) { return desktop_ui::native_theme_color(key,fallback); }
 QPixmap native_verified_badge(bool dialog,bool selected=false,bool hovered=false,qreal dpr=1.) {
     const QString suffix=selected ? "Active" : hovered ? "Over" : "";
     const QColor background=native_resolved_color(dialog ? "dialogsVerifiedIconBg"+suffix : "profileVerifiedCheckBg",QColor(desktop_ui::design::active_theme().primary));
@@ -3620,6 +3616,117 @@ private:
     QVBoxLayout* content_=nullptr; QLabel* error_=nullptr; std::function<void()> confirm_; int heading_height_=0; QMessageBox::StandardButton selected_=QMessageBox::NoButton,escape_=QMessageBox::NoButton;
 };
 
+class NativeScheduleDateField final : public QLineEdit {
+public:
+    explicit NativeScheduleDateField(QWidget* parent=nullptr):QLineEdit(parent),focus_(this),spread_(this) {
+        setObjectName("scheduleDate"); setReadOnly(true); setFrame(false); setFixedSize(136,30); setTextMargins(2,0,2,0); setAccessibleName("Date"); QFont font("Open Sans"); font.setPixelSize(14); setFont(font);
+        for(auto* animation:{&focus_,&spread_}) animation->setDuration(150);
+        QObject::connect(&focus_,&QVariantAnimation::valueChanged,this,[this](const QVariant& v) { level_=v.toReal(); update(); }); QObject::connect(&spread_,&QVariantAnimation::valueChanged,this,[this](const QVariant& v) { widthLevel_=v.toReal(); update(); }); refreshNativePalette();
+    }
+    std::function<void()> calendarRequested; std::function<void(int)> stepDay;
+    void refreshNativePalette() { setStyleSheet(QString("QLineEdit {background:transparent;border:none;border-radius:0;padding:0;font-size:14px;color:%1;}").arg(native_resolved_color("windowFg",native_settings_body_ink()).name())); update(); }
+protected:
+    void paintEvent(QPaintEvent* event) override { { QPainter p(this); p.fillRect(0,29,width(),1,native_resolved_color("inputBorderFg",QColor("#e0e0e0"))); if(level_>0) { p.setOpacity(level_); const int left=qRound(start_*(1.-widthLevel_)),right=start_+qRound((width()-start_)*widthLevel_); p.fillRect(left,28,right-left,2,native_resolved_color("activeLineFg",QColor("#37a1de"))); } } QLineEdit::paintEvent(event); }
+    void focusInEvent(QFocusEvent* event) override { QLineEdit::focusInEvent(event); start_=event->reason()==Qt::MouseFocusReason ? std::clamp(mapFromGlobal(QCursor::pos()).x(),0,width()) : width()/2; focus_.stop(); focus_.setStartValue(level_); focus_.setEndValue(1.); focus_.start(); spread_.stop(); spread_.setStartValue(0.); spread_.setEndValue(1.); spread_.start(); const auto guard=QPointer<NativeScheduleDateField>(this); QTimer::singleShot(0,this,[guard] { if(guard && guard->isVisible() && guard->hasFocus() && guard->calendarRequested) guard->calendarRequested(); }); }
+    void focusOutEvent(QFocusEvent* event) override { QLineEdit::focusOutEvent(event); focus_.stop(); focus_.setStartValue(level_); focus_.setEndValue(0.); focus_.start(); }
+    void wheelEvent(QWheelEvent* event) override { const auto delta=event->angleDelta().isNull() ? event->pixelDelta().y() : event->angleDelta().y(); if(delta && stepDay) { stepDay(delta>0 ? 1 : -1); event->accept(); } else event->ignore(); }
+private:
+    QVariantAnimation focus_,spread_; qreal level_=0.,widthLevel_=1.; int start_=0;
+};
+
+class NativeDateTimeBody final : public QWidget {
+public:
+    NativeDateTimeBody(QTime time,QWidget* parent):QWidget(parent) {
+        setObjectName("dateTimeBody"); setFixedHeight(95); setStyleSheet("background:transparent;"); day=new NativeScheduleDateField(this); clock=new desktop_ui::NativeClockInput(time,this); clock->setFixedWidth(72); clock->setObjectName("scheduleClock"); at=new QLabel("at",this); QFont font("Open Sans"); font.setPixelSize(13); at->setFont(font); at->setFixedSize(QFontMetrics(font).horizontalAdvance("at"),QFontMetrics(font).height()); refreshNativePalette();
+    }
+    int inputWidth() const { return 136+24+at->width()+24+72; }
+    void refreshNativePalette() { day->refreshNativePalette(); clock->refreshNativePalette(); at->setStyleSheet(QString("background:transparent;font-size:13px;color:%1;").arg(native_settings_body_ink().name())); }
+    NativeScheduleDateField* day=nullptr; desktop_ui::NativeClockInput* clock=nullptr; QLabel* at=nullptr;
+protected:
+    void resizeEvent(QResizeEvent* event) override { QWidget::resizeEvent(event); const int left=(width()-inputWidth())/2; const auto bounds=rect(); day->setGeometry(QStyle::visualRect(layoutDirection(),bounds,QRect(left,38,136,30))); at->setGeometry(QStyle::visualRect(layoutDirection(),bounds,QRect(left+136+24,42,at->width(),at->height()))); clock->setGeometry(QStyle::visualRect(layoutDirection(),bounds,QRect(width()-left-72,38,72,30))); }
+};
+
+class NativeDateTimeDialog final : public QDialog {
+public:
+    NativeDateTimeDialog(const QString& title,const QString& submit,QDateTime initial,std::function<qint64()> minimum,std::function<qint64()> maximum,QWidget* parent):QDialog(parent),date_(initial.date()),minimum_(std::move(minimum)),maximum_(std::move(maximum)) {
+        setObjectName("nativeDateTimeModal"); setAttribute(Qt::WA_DeleteOnClose); setWindowTitle(title); root_=new QVBoxLayout(this); root_->setContentsMargins(0,0,0,0); root_->setSpacing(0);
+        auto* heading=new NativeSettingsTitle(title); heading->setObjectName("dateTimeTitle"); heading->setContentsMargins(24,0,24,0); heading->setFixedHeight(48); root_->addWidget(heading);
+        body_=new NativeDateTimeBody(initial.time(),this); root_->addWidget(body_); setDate(date_);
+        body_->day->calendarRequested=[this] { if(calendarRequested) calendarRequested(); }; body_->day->stepDay=[this](int direction) { const auto lo=QDateTime::fromMSecsSinceEpoch(minimum_()).date(),hi=QDateTime::fromMSecsSinceEpoch(maximum_()).date(); setDate(std::clamp(date_.addDays(direction),lo,hi)); body_->clock->focusFast(); };
+        auto* actions=new QHBoxLayout(); actions->setContentsMargins(6,10,10,10); actions->setSpacing(0); actions->addStretch(); cancel_=new NativeBoxButton("Cancel"); submit_=new NativeBoxButton(submit); cancel_->setObjectName("dateTimeCancel"); submit_->setObjectName("dateTimeSubmit"); for(auto* button:{cancel_,submit_}) { button->setProperty("nativeCallFooter",true); style_native_box_button(button); button->setFixedHeight(34); button->setAutoDefault(false); actions->addWidget(button); } root_->addLayout(actions);
+        submit_->installEventFilter(this); body_->clock->minutes()->installEventFilter(this);
+        QObject::connect(cancel_,&QPushButton::clicked,this,&QDialog::reject); QObject::connect(submit_,&QPushButton::clicked,this,[this] { save(); }); QObject::connect(body_->clock,&desktop_ui::NativeClockInput::submitted,this,[this] { save(); }); resize(364,root_->sizeHint().height()); refreshNativePalette();
+    }
+    QDate date() const { return date_; }
+    void setDate(QDate date) { date_=date; const QLocale english(QLocale::English,QLocale::UnitedStates); auto text=english.monthName(date.month())+" "+QString::number(date.day()); if(date.year()!=QDate::currentDate().year()) text+=", "+QString::number(date.year()); body_->day->setText(text); }
+    qint64 collect() const { const QDateTime value(date_,body_->clock->value()); if(!value.isValid()) return 0; const auto result=value.toMSecsSinceEpoch(); return result>=minimum_() && result<=maximum_() ? result : 0; }
+    qint64 minimum() const { return minimum_(); }
+    qint64 maximum() const { return maximum_(); }
+    NativeDateTimeBody* body() const { return body_; }
+    NativeBoxButton* submitButton() const { return submit_; }
+    Qt::KeyboardModifiers submitModifiers() const { return submitModifiers_; }
+    void addExtra(QWidget* widget) { root_->insertWidget(root_->count()-1,widget,0,Qt::AlignHCenter); resize(364,root_->sizeHint().height()); }
+    void refreshNativePalette() { setStyleSheet(QString("QDialog#%1 {background:%2;border-radius:0;}").arg(objectName(),native_resolved_color("boxBg",QColor(desktop_ui::design::active_theme().surface)).name())); body_->refreshNativePalette(); for(auto* button:{cancel_,submit_}) style_native_box_button(button); update(); }
+    std::function<bool(qint64)> commit; std::function<void()> calendarRequested; std::function<bool()> contextValid;
+protected:
+    void showEvent(QShowEvent* event) override { QDialog::showEvent(event); body_->clock->focusFast(); }
+    bool eventFilter(QObject* watched,QEvent* event) override {
+        if(watched==submit_ && event->type()==QEvent::MouseButtonRelease) submitModifiers_=static_cast<QMouseEvent*>(event)->modifiers();
+        else if(event->type()==QEvent::KeyPress && (watched==submit_ || watched==body_->clock->minutes())) { auto* key=static_cast<QKeyEvent*>(event); if(key->key()==Qt::Key_Return || key->key()==Qt::Key_Enter || key->key()==Qt::Key_Space) submitModifiers_=key->modifiers(); }
+        return QDialog::eventFilter(watched,event);
+    }
+private:
+    void save() { if(contextValid && !contextValid()) { reject(); return; } const auto time=collect(); if(!time) { body_->clock->showError(); submitModifiers_=Qt::NoModifier; return; } const auto callback=commit; const auto guard=QPointer<NativeDateTimeDialog>(this); const bool accepted=callback && callback(time); if(guard) { guard->submitModifiers_=Qt::NoModifier; if(accepted && guard->isVisible()) guard->accept(); } }
+    QDate date_; std::function<qint64()> minimum_,maximum_; QVBoxLayout* root_=nullptr; NativeDateTimeBody* body_=nullptr; NativeBoxButton* cancel_=nullptr; NativeBoxButton* submit_=nullptr; Qt::KeyboardModifiers submitModifiers_=Qt::NoModifier;
+};
+
+class NativeCalendarDialog final : public QDialog {
+public:
+    NativeCalendarDialog(QDate shown,QDate highlighted,QDate minimum,QDate maximum,QWidget* parent):QDialog(parent) {
+        setObjectName("dateTimeCalendarModal"); setAttribute(Qt::WA_DeleteOnClose); auto* root=new QVBoxLayout(this); root->setContentsMargins(0,8,0,0); root->setSpacing(0); view=new desktop_ui::NativeCalendarView(shown,highlighted,minimum,maximum,this); root->addWidget(view);
+        auto* footer=new QHBoxLayout(); footer->setContentsMargins(6,10,10,10); footer->setSpacing(0); footer->addStretch(); close_=new NativeBoxButton("Close"); close_->setObjectName("calendarClose"); close_->setProperty("nativeCallFooter",true); close_->setAutoDefault(false); close_->setFixedHeight(34); footer->addWidget(close_); root->addLayout(footer); QObject::connect(close_,&QPushButton::clicked,this,&QDialog::reject); resize(364,root->sizeHint().height()); refreshNativePalette();
+    }
+    desktop_ui::NativeCalendarView* view=nullptr;
+    void refreshNativePalette() { setStyleSheet(QString("QDialog#dateTimeCalendarModal {background:%1;border-radius:0;}").arg(native_resolved_color("boxBg",QColor(desktop_ui::design::active_theme().surface)).name())); style_native_box_button(close_); for(auto* widget:view->findChildren<QWidget*>()) widget->update(); update(); }
+protected:
+    void showEvent(QShowEvent* event) override { QDialog::showEvent(event); view->setFocus(); }
+    void keyPressEvent(QKeyEvent* event) override { if(event->key()==Qt::Key_Home || event->key()==Qt::Key_End || event->key()==Qt::Key_Left || event->key()==Qt::Key_Right || event->key()==Qt::Key_Up || event->key()==Qt::Key_Down || event->key()==Qt::Key_PageUp || event->key()==Qt::Key_PageDown) { QApplication::sendEvent(view,event); return; } QDialog::keyPressEvent(event); }
+private:
+    NativeBoxButton* close_=nullptr;
+};
+
+class NativeCalendarMonthDialog final : public QDialog {
+public:
+    NativeCalendarMonthDialog(QDate current,QDate minimum,QDate maximum,QWidget* parent):QDialog(parent),minimum_(minimum),maximum_(maximum) {
+        setObjectName("calendarMonthYearModal"); setAttribute(Qt::WA_DeleteOnClose); auto* root=new QVBoxLayout(this); root->setContentsMargins(0,8,0,0); root->setSpacing(0); auto* content=new QWidget(); content->setFixedHeight(200); auto* row=new QHBoxLayout(content); row->setContentsMargins(0,0,0,0); row->setSpacing(0);
+        months=new NativeBirthdayDrum(); months->setObjectName("calendarMonthDrum"); months->setAccessibleName("Month"); years=new NativeBirthdayDrum(); years->setObjectName("calendarYearDrum"); years->setAccessibleName("Year"); row->addWidget(months,1); row->addWidget(years,1); root->addWidget(content);
+        QStringList labels; for(int year=minimum_.year();year<=maximum_.year();++year) labels.push_back(QString::number(year)); years->setItems(labels,std::clamp(current.year()-minimum_.year(),0,int(labels.size())-1)); rebuildMonths(current.month()); years->changed=[this](int) { const int selected=firstMonth_+months->index(); rebuildMonths(selected); };
+        auto* actions=new QHBoxLayout(); actions->setContentsMargins(6,10,10,10); actions->setSpacing(0); actions->addStretch(); cancel_=new NativeBoxButton("Cancel"); show_=new NativeBoxButton("Show"); show_->setObjectName("calendarMonthShow"); for(auto* button:{cancel_,show_}) { button->setProperty("nativeCallFooter",true); button->setFixedHeight(34); button->setAutoDefault(false); actions->addWidget(button); } show_->setDefault(true); root->addLayout(actions); QObject::connect(cancel_,&QPushButton::clicked,this,&QDialog::reject); QObject::connect(show_,&QPushButton::clicked,this,[this] { const QDate date(minimum_.year()+years->index(),firstMonth_+months->index(),1); const auto callback=chosen; const auto guard=QPointer<NativeCalendarMonthDialog>(this); if(callback) callback(date); if(guard && guard->isVisible()) guard->accept(); }); resize(364,root->sizeHint().height()); refreshNativePalette();
+    }
+    NativeBirthdayDrum* months=nullptr; NativeBirthdayDrum* years=nullptr; std::function<void(QDate)> chosen;
+    void refreshNativePalette() { setStyleSheet(QString("QDialog#calendarMonthYearModal {background:%1;border-radius:0;}").arg(native_resolved_color("boxBg",QColor(desktop_ui::design::active_theme().surface)).name())); style_native_box_button(cancel_); style_native_box_button(show_); months->update(); years->update(); }
+protected:
+    void showEvent(QShowEvent* event) override { QDialog::showEvent(event); years->setFocus(); }
+private:
+    void rebuildMonths(int selected) { const int year=minimum_.year()+years->index(); firstMonth_=year==minimum_.year() ? minimum_.month() : 1; const int last=year==maximum_.year() ? maximum_.month() : 12; QStringList labels; const QLocale english(QLocale::English,QLocale::UnitedStates); for(int month=firstMonth_;month<=last;++month) labels.push_back(english.monthName(month)); months->setItems(labels,std::clamp(selected-firstMonth_,0,int(labels.size())-1)); }
+    QDate minimum_,maximum_; int firstMonth_=1; NativeBoxButton* cancel_=nullptr; NativeBoxButton* show_=nullptr;
+};
+
+class NativeScheduleRepeatRow final : public NativeSettingsRow {
+public:
+    explicit NativeScheduleRepeatRow(bool premium,QWidget* parent):NativeSettingsRow({}, {}, {},parent),premium_(premium) { setObjectName("scheduleRepeat"); setFixedHeight(20); setMouseTracking(true); setValue(0); }
+    static QVector<QPair<int,QString>> periods() { return {{0,"Never"},{86400,"Daily"},{604800,"Weekly"},{1209600,"Biweekly"},{2592000,"Monthly"},{7862400,"Every 3 month"},{15724800,"Every 6 month"},{31536000,"Yearly"}}; }
+    int value() const { return seconds_; }
+    bool premium() const { return premium_; }
+    void setValue(int seconds) { seconds_=seconds; label_="Never"; for(const auto& period:periods()) if(period.first>=seconds) { label_=period.second; break; } setAccessibleName("Repeat: "+label_); update(); }
+protected:
+    bool hitButton(const QPoint& point) const override { QFont font("Open Sans"); font.setPixelSize(13); const int left=QFontMetrics(font).horizontalAdvance("Repeat: "); font.setWeight(QFont::DemiBold); return QRect(left,0,QFontMetrics(font).horizontalAdvance(label_)+22,height()).contains(point); }
+    void mouseMoveEvent(QMouseEvent* event) override { setCursor(hitButton(event->position().toPoint()) ? Qt::PointingHandCursor : Qt::ArrowCursor); NativeSettingsRow::mouseMoveEvent(event); }
+    void paintEvent(QPaintEvent*) override { QPainter p(this); QFont font("Open Sans"); font.setPixelSize(13); p.setFont(font); p.setPen(native_settings_body_ink()); const int baseline=qRound(QFontMetricsF(font).ascent()); p.drawText(QPointF(0,baseline),"Repeat: "); const int left=QFontMetrics(font).horizontalAdvance("Repeat: "); font.setWeight(QFont::DemiBold); p.setFont(font); const auto ink=native_resolved_color("windowActiveTextFg",QColor(desktop_ui::design::active_theme().primary)); p.setPen(ink); p.drawText(QPointF(left,baseline),label_); const int textRight=left+QFontMetrics(font).horizontalAdvance(label_); const int scale=std::clamp(int(std::ceil(devicePixelRatioF())),1,3); auto image=desktop_assets::native_mask_image(premium_ ? "schedule_repeat_arrow" : "schedule_repeat_lock",scale,ink); image.setDevicePixelRatio(scale); p.drawImage(QPointF(textRight+(premium_ ? 3 : -2),premium_ ? 6 : 1),image); }
+private:
+    bool premium_; int seconds_=0; QString label_;
+};
+
 class NativeIntroWelcomePage final : public QWidget {
 public:
     void setTitleSkip(QSpacerItem* skip) { title_skip_=skip; updateTitleSkip(); }
@@ -6065,6 +6172,16 @@ private:
         native_toast_->setText(text.left(600)); native_toast_->setAccessibleName(text); native_toast_->ensurePolished(); layout_native_toast();
         native_toast_opacity_->setOpacity(0); native_toast_->show(); native_toast_->raise();
         native_toast_fade_->setDuration(200); native_toast_fade_->setStartValue(0.); native_toast_fade_->setEndValue(1.); native_toast_fade_->start(); native_toast_timer_->start(1500);
+    }
+
+    void show_native_rich_toast(const QString& html,QWidget* context,std::function<void(const QString&)> link) {
+        if(!context || shutting_down_) return; if(native_rich_toast_) { native_rich_toast_->hide(); native_rich_toast_->deleteLater(); }
+        auto* toast=new QLabel(context); native_rich_toast_=toast; toast->setObjectName("nativeRichToast"); toast->setTextFormat(Qt::RichText); toast->setTextInteractionFlags(Qt::LinksAccessibleByMouse|Qt::LinksAccessibleByKeyboard); toast->setOpenExternalLinks(false); toast->setWordWrap(true); toast->setContentsMargins(19,13,19,12); toast->setAlignment(Qt::AlignLeft|Qt::AlignVCenter); QFont font("Open Sans"); font.setPixelSize(13); toast->setFont(font);
+        toast->setStyleSheet(QString("QLabel#nativeRichToast {background:%1;color:white;border:none;border-radius:6px;padding:0;font-size:13px;}").arg(desktop_ui::design::is_dark_theme() ? "rgba(0,0,0,178)" : "rgba(44,48,51,229)")); toast->setText(html);
+        QTextDocument document; document.setDefaultFont(font); document.setDocumentMargin(0); document.setHtml(html); toast->setAccessibleName(document.toPlainText()); const int width=std::min(std::max(80,context->width()-40),qCeil(document.idealWidth())+38); toast->setFixedWidth(width); toast->setFixedHeight(std::max(QFontMetrics(font).height()+25,toast->heightForWidth(width))); toast->move((context->width()-width)/2,(context->height()-toast->height())/2);
+        auto* opacity=new QGraphicsOpacityEffect(toast); toast->setGraphicsEffect(opacity); auto* animation=new QPropertyAnimation(opacity,"opacity",toast); animation->setDuration(200); animation->setStartValue(0.); animation->setEndValue(1.); toast->show(); toast->raise(); animation->start();
+        QObject::connect(toast,&QLabel::linkActivated,toast,[guard=QPointer<QLabel>(toast),link=std::move(link)](const QString& target) { if(guard) guard->hide(); if(link) link(target); });
+        QTimer::singleShot(1500,toast,[toast,animation] { animation->stop(); animation->setDuration(1000); animation->setStartValue(1.); animation->setEndValue(0.); QObject::connect(animation,&QPropertyAnimation::finished,toast,&QObject::deleteLater); animation->start(); });
     }
 
     void append_line(const QString& line) {
@@ -12303,7 +12420,7 @@ protected:
         menu=popup(); require(menu->actions().back()->text()=="Unmute","muted menu must end with Unmute"); bool shortcut=false; for(auto* action:menu->actions()) if(action->text()=="Mute for 30 minutes") { shortcut=action->property("nativeMenuIconText").toString()=="30m"; } require(shortcut,"chosen mute duration/tiny icon label not remembered"); choose(menu,"Unmute"); require(notification_category_enabled("Groups"),"native Unmute failed");
         menu=popup(); choose(menu,"Mute forever"); require(!notification_category_enabled("Groups") && prefs.value("notifications/muted_until/Groups").toLongLong()==-1,"forever mute not persisted"); enable->click(); require(notification_category_enabled("Groups") && !QApplication::activePopupWidget(),"muted category click must unmute directly");
         menu=popup(); choose(menu,"Mute for..."); picker=qobject_cast<QDialog*>(first_top_level("notificationMutePickerModal")); auto* more=picker ? picker->findChild<QToolButton*>("notificationMuteMore") : nullptr; require(more,"mute custom-duration entry missing"); more->click(); require(wait([] { return qobject_cast<QMenu*>(QApplication::activePopupWidget())!=nullptr; }),"mute picker More popup missing"); choose(qobject_cast<QMenu*>(QApplication::activePopupWidget()),"Custom"); auto* custom=qobject_cast<QDialog*>(first_top_level("notificationMuteCustomModal")); require(custom && custom->size()==QSize(320,197),"custom mute box320x197 missing"); auto* day=custom->findChild<NativeTimePartInput*>("muteDays"); auto* hour=custom->findChild<NativeTimePartInput*>("muteHours"); auto* minute=custom->findChild<NativeTimePartInput*>("muteMinutes"); require(day && hour && minute && hour->value()==8,"source custom fields/default8hours missing"); QCoreApplication::sendPostedEvents(nullptr,QEvent::LayoutRequest); qApp->processEvents(); require(day->width()==80 && hour->width()==80 && minute->width()==80 && day->mapTo(custom,QPoint())==QPoint(29,80) && hour->mapTo(custom,QPoint())==QPoint(119,80) && minute->mapTo(custom,QPoint())==QPoint(209,80),"source integer-third custom time geometry drifted");
-        hour->clear(); minute->clear(); day->setText("3"); day->setFocus(); day->setCursorPosition(1); QKeyEvent digit(QEvent::KeyPress,Qt::Key_2,Qt::NoModifier,"2"); QApplication::sendEvent(day,&digit); require(day->value()==3 && hour->value()==2 && hour->hasFocus(),"time-field overflow did not forward digit"); hour->setCursorPosition(0); QKeyEvent erase(QEvent::KeyPress,Qt::Key_Backspace,Qt::NoModifier); QApplication::sendEvent(hour,&erase); require(day->text().isEmpty() && day->hasFocus(),"time-field boundary Backspace did not erase previous part"); minute->setText("59"); QWheelEvent wheel(QPointF(10,10),QPointF(minute->mapToGlobal(QPoint(10,10))),QPoint(),QPoint(0,120),Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false); QApplication::sendEvent(minute,&wheel); require(minute->value()==9,"minute wheel must wrap by10");
+        hour->clear(); minute->clear(); day->setText("3"); day->setFocus(); day->setCursorPosition(1); QKeyEvent digit(QEvent::KeyPress,Qt::Key_2,Qt::NoModifier,"2"); QApplication::sendEvent(day,&digit); qApp->processEvents(); require(day->value()==3 && hour->value()==2 && hour->hasFocus(),"time-field overflow did not forward digit"); hour->setCursorPosition(0); QKeyEvent erase(QEvent::KeyPress,Qt::Key_Backspace,Qt::NoModifier); QApplication::sendEvent(hour,&erase); require(day->text().isEmpty() && day->hasFocus(),"time-field boundary Backspace did not erase previous part"); minute->setText("59"); QWheelEvent wheel(QPointF(10,10),QPointF(minute->mapToGlobal(QPoint(10,10))),QPoint(),QPoint(0,120),Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false); QApplication::sendEvent(minute,&wheel); require(minute->value()==9,"minute wheel must wrap by10");
         day->setText("1"); hour->setText("2"); minute->setText("30"); settle(); capture(custom,"notifications-mute-custom"); button(custom,"Cancel")->click(); require(notification_category_enabled("Groups") && picker->isVisible(),"custom Cancel applied draft or lost parent picker"); button(picker,"Cancel")->click();
         set_notification_category_mute("Groups",900); prefs.setValue("notifications/muted_until/Groups",QDateTime::currentMSecsSinceEpoch()-1); require(notification_category_enabled("Groups") && prefs.value("notifications/Groups").toBool() && !prefs.contains("notifications/muted_until/Groups"),"expired local category mute did not restore delivery");
         menu=popup(); choose(menu,"Select tone"); tone=qobject_cast<QDialog*>(first_top_level("notificationToneModal")); require(tone,"stale-account tone fixture missing"); tone->findChild<QRadioButton*>("notificationToneNone")->click(); { const auto generation=session_generation_; const auto restore=qScopeGuard([this,generation] { session_generation_=generation; }); ++session_generation_; button(tone,"Save")->click(); require(prefs.value("notifications/sound/Groups",true).toBool(),"former-session tone draft persisted"); }
@@ -12560,6 +12677,7 @@ protected:
         require(wait([&] { const auto* selected=store_.selected_conversation(); return selected && selected->muted_until_ms==0; }) && backendMute()==0,"peer Unmute action did not restore provider/store");
         check_preview_history_removal();
         check_preview_global_ttl();
+        check_preview_date_time();
         std::cout << "[ok ] actual peer header menus: user/group/supergroup/channel/self/order/icons/geometry/anchor/button/submenu/Cancel/mute/provider+selection guards; remaining action dialogs and permissions unverified\n";
     }
 
@@ -12608,6 +12726,32 @@ protected:
         require(wait([&] { return !first_top_level("peerAutoDeleteModal") && !first_top_level("peerClearHistoryModal") && desktop_ui::preview_peer_details(*client_,userId).auto_delete_seconds==86400; }) && count(client_,userId)>=before,"TTL Save did not close source layers or cleared history");
         dialog=page(false); link=dialog->findChild<QPushButton*>("peerHistoryAutoDeleteLink"); require(link->text()=="Edit Auto-Delete Settings","existing timer did not update source link"); link->click(); ttl=qobject_cast<QDialog*>(first_top_level("peerAutoDeleteModal")); require(footer(ttl,"Disable"),"existing TTL lost Disable"); footer(ttl,"Disable")->click(); qApp->processEvents(); require(desktop_ui::preview_peer_details(*client_,userId).auto_delete_seconds==0,"TTL Disable did not update preview model");
         std::cout << "[ok ] native history confirmations: user/group/Saved text+options+20px gaps, escaped names, Cancel/revoke-error/clear/draft/delete/other-peer draft/stale/formal/owner guards and dependent TTL Cancel-Save-Disable; real removal/revocation/global TTL navigation unverified\n";
+    }
+
+
+    void check_preview_date_time() {
+        const auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
+        const auto settle=[] { QEventLoop loop; QTimer::singleShot(220,&loop,&QEventLoop::quit); loop.exec(); };
+        const auto capture=[this,settle](QWidget* widget,const QString& name) { settle(); if(!args_.smoke_save_dir.empty()) widget->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(name+"-runtime.png")); };
+        const auto key=[](QWidget* widget,int code) { QKeyEvent press(QEvent::KeyPress,code,Qt::NoModifier),release(QEvent::KeyRelease,code,Qt::NoModifier); QApplication::sendEvent(widget,&press); QApplication::sendEvent(widget,&release); qApp->processEvents(); };
+        const auto click=[](QWidget* widget,QPoint point) { QMouseEvent press(QEvent::MouseButtonPress,QPointF(point),QPointF(widget->mapToGlobal(point)),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier),release(QEvent::MouseButtonRelease,QPointF(point),QPointF(widget->mapToGlobal(point)),Qt::LeftButton,Qt::NoButton,Qt::NoModifier); QApplication::sendEvent(widget,&press); QApplication::sendEvent(widget,&release); qApp->processEvents(); };
+        modal_host_->dismissAll(); client_=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),"alice"); ++session_generation_; store_.clear(); store_.set_current_user("alice"); store_.apply_sync(client_->conversation_sync()); store_.set_selected_conversation("ref_user_hello_blake"); conversation_->setText("ref_user_hello_blake"); render_store();
+        const QString draft="Schedule fixture draft"; composer_->setText(draft); show_send_options_menu(); auto* menu=send_options_menu_.data(); require(menu && menu->actions().size()==2 && menu->actions()[0]->text()=="Send without sound" && menu->actions()[1]->text()=="Schedule message","native send options missing"); require(menu->actions()[1]->property("nativeMenuIconKey").toString()=="send_schedule","schedule original icon missing"); capture(menu,"send-options"); auto* action=menu->actions()[1]; menu->close(); action->trigger(); qApp->processEvents();
+        auto* page=dynamic_cast<NativeDateTimeDialog*>(first_top_level("scheduleMessageModal")); require(page && page->width()==364,"native schedule box missing/width drifted"); auto* body=page->body(); require(body->height()==95 && body->day->size()==QSize(136,30) && body->clock->size()==QSize(72,30) && body->day->y()==38 && body->clock->y()==38 && body->at->y()==42,"native date/time geometry drifted");
+        require(body->clock->minutes()->hasFocus() && !first_top_level("dateTimeCalendarModal"),"schedule initial minute focus opened calendar"); require(page->collect()>QDateTime::currentMSecsSinceEpoch()+480000 && page->collect()<QDateTime::currentMSecsSinceEpoch()+610000,"default ten-minute schedule drifted"); capture(page,"schedule-message");
+        const auto originalDate=page->date(); body->day->setFocus(Qt::MouseFocusReason); click(body->day,QPoint(20,15)); settle(); auto* calendar=dynamic_cast<NativeCalendarDialog*>(first_top_level("dateTimeCalendarModal")); require(calendar && calendar->size()==QSize(364,390),"native calendar geometry missing"); capture(calendar,"schedule-calendar");
+        key(calendar->view,Qt::Key_End); require(calendar->view->month().year()==calendar->view->maximum().year() && calendar->view->month().month()==calendar->view->maximum().month(),"calendar End missed maximum month"); key(calendar->view,Qt::Key_Home); require(calendar->view->month().month()==calendar->view->minimum().month(),"calendar Home missed minimum month");
+        QMetaObject::invokeMethod(calendar->view,"monthYearRequested",Qt::DirectConnection,Q_ARG(QDate,calendar->view->month())); qApp->processEvents(); auto* month=dynamic_cast<NativeCalendarMonthDialog*>(first_top_level("calendarMonthYearModal")); require(month && month->size()==QSize(364,262) && month->years->hasFocus(),"native month/year drums missing geometry/focus"); capture(month,"schedule-month-year"); month->findChild<QPushButton*>("calendarMonthShow")->click(); qApp->processEvents(); require(page->date()==originalDate,"month browsing changed selected date");
+        const auto chosen=originalDate.addDays(1); calendar->view->showMonth(chosen); { auto* days=calendar->view->daysWidget(); const auto first=days->property("calendarFirstDate").toDate(); const int offset=int(first.daysTo(chosen)); click(days,QPoint(14+(offset%7)*48+24,(offset/7)*40+20)); } settle(); require(page->date()==chosen && body->clock->minutes()->hasFocus(),"calendar chosen day failed return/focus");
+        auto* repeat=dynamic_cast<NativeScheduleRepeatRow*>(page->findChild<QPushButton*>("scheduleRepeat")); require(repeat && repeat->premium() && repeat->height()==20,"Premium Repeat row missing"); repeat->click(); auto* repeats=page->findChild<QMenu*>("scheduleRepeatMenu"); require(repeats && repeats->actions().size()==8,"source repeat periods missing"); capture(repeats,"schedule-repeat-menu"); repeats->close(); repeats->actions()[2]->trigger(); page->submitButton()->click(); qApp->processEvents(); require(page->isVisible() && composer_->text()==draft,"unsupported repeat lost form/draft"); repeat->setValue(0);
+        page->setDate(QDate::currentDate().addDays(-1)); page->submitButton()->click(); require(page->isVisible() && body->clock->errorShown() && composer_->text()==draft,"invalid past schedule did not retain draft/error"); capture(page,"schedule-invalid"); page->findChild<QPushButton*>("dateTimeCancel")->click(); qApp->processEvents(); require(composer_->text()==draft,"schedule Cancel lost draft");
+        const auto initial=QDateTime(QDate(2028,2,29),QTime(12,30)); auto* fixed=make_native_date_time_dialog("scheduleLeapFixture","Send this message on...","Schedule",initial.toMSecsSinceEpoch(),[initial] { return initial.addSecs(-60).toMSecsSinceEpoch(); },[initial] { return initial.addDays(1).toMSecsSinceEpoch(); }); present_dialog(fixed); fixed->body()->clock->focusFast(); require(fixed->collect()==initial.toMSecsSinceEpoch() && fixed->body()->day->text()=="February 29, 2028","leap-date collection/label failed"); fixed->body()->clock->hours()->setText("23"); fixed->body()->clock->minutes()->setText("59"); require(fixed->collect()==QDateTime(QDate(2028,2,29),QTime(23,59)).toMSecsSinceEpoch(),"native clock lost hour/minute values"); fixed->reject(); qApp->processEvents();
+        request_header_account_features(); header_premium_=false; show_schedule_message_dialog(); page=dynamic_cast<NativeDateTimeDialog*>(first_top_level("scheduleMessageModal")); repeat=dynamic_cast<NativeScheduleRepeatRow*>(page->findChild<QPushButton*>("scheduleRepeat")); require(repeat && !repeat->premium(),"non-Premium repeat was not locked"); repeat->click(); require(native_rich_toast_ && native_rich_toast_->isVisible() && native_rich_toast_->parentWidget()==page && native_rich_toast_->text().contains("local:premium-schedule-repeat"),"locked repeat lost actionable modal-owned toast"); capture(page,"schedule-repeat-locked"); page->reject(); qApp->processEvents(); header_premium_=true;
+        open_saved_messages_peer(); composer_->setText(draft); show_send_options_menu(); menu=send_options_menu_.data(); require(menu && menu->actions().size()==1 && menu->actions()[0]->text()=="Set a reminder","Saved Messages exposed silent send"); menu->close(); show_schedule_message_dialog(); page=dynamic_cast<NativeDateTimeDialog*>(first_top_level("scheduleMessageModal")); require(page && page->windowTitle()=="Remind me on..." && page->submitButton()->contextMenuPolicy()!=Qt::CustomContextMenu,"reminder title/silent submenu drifted"); capture(page,"schedule-reminder"); page->reject(); qApp->processEvents(); store_.set_selected_conversation("ref_user_hello_blake"); conversation_->setText("ref_user_hello_blake"); render_store(); composer_->setText(draft);
+        const auto provider=client_; show_schedule_message_dialog(); page=dynamic_cast<NativeDateTimeDialog*>(first_top_level("scheduleMessageModal")); const auto scheduled=page->collect(); QMetaObject::invokeMethod(page->submitButton(),"customContextMenuRequested",Qt::DirectConnection,Q_ARG(QPoint,QPoint())); auto* silent=page->findChild<QMenu*>("scheduleSilentMenu"); require(silent && silent->actions().size()==1 && silent->actions()[0]->property("nativeMenuIconKey").toString()=="mute","schedule silent menu missing source mask"); silent->close(); silent->actions()[0]->trigger();
+        bool sent=false; QElapsedTimer waited; waited.start(); while(waited.elapsed()<3000 && !sent) { for(const auto& peer:provider->conversation_sync().conversations) for(const auto& message:peer.messages) if(message.text==str(draft) && message.scheduled_at_ms==scheduled && message.scheduled && message.silent) sent=true; if(!sent) settle(); } require(sent && composer_->text().isEmpty(),"actual preview schedule/silent payload failed"); settle(); composer_->setText(draft);
+        show_schedule_message_dialog(); page=dynamic_cast<NativeDateTimeDialog*>(first_top_level("scheduleMessageModal")); require(page,"schedule reopen failed"); ++session_generation_; page->submitButton()->click(); qApp->processEvents(); require(composer_->text()==draft,"stale schedule changed draft"); modal_host_->dismissAll();
+        std::cout << "[ok ] native send menu, date/time/calendar/month drums, focus/navigation/leap-date, repeat refusal/locked toast, reminder, preview scheduled+silent payload, validation, Cancel and stale session; real schedule/repeat/online delivery unverified\n";
     }
 
     void check_preview_global_ttl() {
@@ -16747,6 +16891,7 @@ protected:
         if(login_dialog_) if(auto* chrome=dynamic_cast<NativeIntroChrome*>(login_dialog_->findChild<QWidget*>("loginChrome"))) chrome->refreshNativePalette();
         for(auto* dialog:findChildren<QDialog*>()) if(auto* about=dynamic_cast<NativeAboutDialog*>(dialog)) about->refreshNativePalette();
         for(auto* dialog:findChildren<QDialog*>()) if(auto* message=dynamic_cast<NativeMessageDialog*>(dialog)) message->refreshNativePalette();
+        for(auto* dialog:findChildren<QDialog*>()) { if(auto* dateTime=dynamic_cast<NativeDateTimeDialog*>(dialog)) dateTime->refreshNativePalette(); else if(auto* calendar=dynamic_cast<NativeCalendarDialog*>(dialog)) calendar->refreshNativePalette(); else if(auto* month=dynamic_cast<NativeCalendarMonthDialog*>(dialog)) month->refreshNativePalette(); }
         for(auto* dialog:findChildren<QDialog*>()) if(dialog->objectName()=="callsModal" || dialog->objectName()=="newCallModal" || dialog->objectName()=="clearCallsModal" || dialog->objectName()=="deleteCallModal" || dialog->objectName()=="favoriteReactionModal") refresh_calls_dialog_palette(dialog);
         for(auto* row:findChildren<NativeSettingsRow*>()) { const auto animation=row->property("nativeContactAnimation").toString(); if(!animation.isEmpty()) row->setIcon(desktop_assets::native_contact_action_icon(animation,row->property("nativeContactFrame").toInt(),QColor(dt::native_settings_colors().active_text))); const auto key=row->property("nativeSettingsIcon").toString(); const auto tone=row->property("nativeSettingsIconTone").toString(); const int side=row->property("nativeSettingsIconSize").isValid() ? row->property("nativeSettingsIconSize").toInt() : 24; if(!key.isEmpty()) row->setIcon(line_icon(key,side,tone=="attention" ? native_attention_ink() : tone=="active" ? QColor(dt::native_settings_colors().active_text) : tone=="muted" ? native_settings_muted_ink() : native_settings_body_ink())); }
         for(auto* label:findChildren<QLabel*>()) if(label->property("nativeSettingsSection").toBool()) label->update();
@@ -17593,23 +17738,72 @@ protected:
         refresh_composer_status();
     }
 
-    void show_send_options_menu() {
-        if (send_ == nullptr) return;
-        QMenu menu(this);
-        menu.setObjectName("sendOptionsMenu");
-        configure_telegram_menu(&menu);
-        menu.addAction(line_icon("saved", 22, QColor("#7d8790")), "Send without sound",
-                       [this] { send_message(true); });
-        menu.addAction(line_icon("timer", 22, QColor("#7d8790")), "Schedule message", [this] {
-            bool ok = false;
-            const int seconds = get_int(
-                this, "Schedule message", "Send in seconds:", 60, 1, 86400, 1, &ok);
-            if (!ok) return;
-            const auto scheduled_at_ms =
-                QDateTime::currentMSecsSinceEpoch() + static_cast<qint64>(seconds) * 1000;
-            send_message(false, scheduled_at_ms);
+    NativeDateTimeDialog* make_native_date_time_dialog(const QString& name,const QString& title,const QString& submit,qint64 initial,std::function<qint64()> minimum={},std::function<qint64()> maximum={}) {
+        if(!minimum) minimum=[] { return QDateTime::currentMSecsSinceEpoch()+10000; };
+        if(!maximum) maximum=[] { return QDateTime::currentDateTime().addYears(1).toMSecsSinceEpoch()-1000; };
+        auto* dialog=new NativeDateTimeDialog(title,submit,QDateTime::fromMSecsSinceEpoch(initial),std::move(minimum),std::move(maximum),this); dialog->setObjectName(name);
+        const auto provider=client_; const auto generation=session_generation_; const auto user=store_.current_user_id(),peer=store_.selected_conversation_id();
+        dialog->contextValid=[guard=QPointer<DesktopWindow>(this),provider,generation,user,peer] { return guard && !guard->shutting_down_ && guard->client_==provider && guard->session_generation_==generation && guard->store_.current_user_id()==user && guard->store_.selected_conversation_id()==peer; };
+        dialog->calendarRequested=[this,page=QPointer<NativeDateTimeDialog>(dialog)] { show_date_time_calendar(page); }; dialog->refreshNativePalette(); return dialog;
+    }
+
+    void show_date_time_calendar(QPointer<NativeDateTimeDialog> owner) {
+        if(!owner || !modal_host_ || modal_host_->activeDialog()!=owner) return;
+        if(owner->contextValid && !owner->contextValid()) { owner->reject(); return; }
+        auto* dialog=new NativeCalendarDialog(owner->date(),owner->date(),QDateTime::fromMSecsSinceEpoch(owner->minimum()).date(),QDateTime::fromMSecsSinceEpoch(owner->maximum()).date(),this);
+        const auto valid=[this,owner,calendar=QPointer<NativeCalendarDialog>(dialog)] { return owner && calendar && !shutting_down_ && modal_host_ && modal_host_->containsDialog(owner) && modal_host_->containsDialog(calendar) && (!owner->contextValid || owner->contextValid()); };
+        QObject::connect(dialog->view,&desktop_ui::NativeCalendarView::dateChosen,dialog,[owner,calendar=QPointer<NativeCalendarDialog>(dialog),valid](QDate chosen) { if(!valid()) { if(owner) owner->reject(); return; } owner->setDate(chosen); if(calendar) calendar->accept(); });
+        QObject::connect(dialog->view,&desktop_ui::NativeCalendarView::monthYearRequested,dialog,[this,owner,calendar=QPointer<NativeCalendarDialog>(dialog),valid](QDate month) {
+            if(!valid()) { if(owner) owner->reject(); return; }
+            auto* picker=new NativeCalendarMonthDialog(month,calendar->view->minimum(),calendar->view->maximum(),this);
+            picker->chosen=[owner,calendar,picker=QPointer<NativeCalendarMonthDialog>(picker),valid](QDate chosen) { if(!valid()) { if(owner) owner->reject(); if(picker) picker->reject(); return; } calendar->view->showMonth(chosen); };
+            QObject::connect(calendar,&QDialog::finished,picker,[this,picker=QPointer<NativeCalendarMonthDialog>(picker)] { if(picker && modal_host_ && modal_host_->containsDialog(picker)) picker->reject(); }); present_dialog(picker); picker->years->setFocus();
         });
-        menu.exec(send_->mapToGlobal(QPoint(0, -menu.sizeHint().height())));
+        QObject::connect(owner,&QDialog::finished,dialog,[this,calendar=QPointer<NativeCalendarDialog>(dialog)] { if(calendar && modal_host_ && modal_host_->containsDialog(calendar)) calendar->reject(); });
+        QObject::connect(dialog,&QDialog::finished,owner,[this,owner] { QTimer::singleShot(0,owner,[this,owner] { if(owner && modal_host_ && modal_host_->activeDialog()==owner && (!owner->contextValid || owner->contextValid())) owner->body()->clock->focusFast(); }); }); present_dialog(dialog); dialog->view->setFocus();
+    }
+
+    void show_schedule_message_dialog() {
+        const auto* peer=store_.selected_conversation(); if(!peer || !client_ || composer_->text().trimmed().isEmpty() || selected_peer_read_only()) return;
+        if(auto* existing=first_top_level("scheduleMessageModal")) { existing->raise(); return; }
+        request_header_account_features(); const bool reminder=is_saved_messages_peer(*peer),premium=header_premium_.value_or(false);
+        auto* dialog=make_native_date_time_dialog("scheduleMessageModal",reminder ? "Remind me on..." : "Send this message on...","Schedule",QDateTime::currentMSecsSinceEpoch()+600000);
+        auto* repeat=new NativeScheduleRepeatRow(premium,dialog); repeat->setFixedWidth(dialog->body()->inputWidth()); dialog->addExtra(repeat);
+        const auto forcedSilent=std::make_shared<bool>(false);
+        dialog->commit=[this,page=QPointer<NativeDateTimeDialog>(dialog),repeat=QPointer<NativeScheduleRepeatRow>(repeat),forcedSilent](qint64 time) {
+            if(!page || !repeat || (page->contextValid && !page->contextValid())) return false;
+            if(repeat->value()) { show_native_toast("Repeating scheduled messages isn't available for this account yet.",page); return false; }
+            const bool silent=std::exchange(*forcedSilent,false) || bool(page->submitModifiers() & Qt::ControlModifier) || bool(QApplication::keyboardModifiers() & Qt::ControlModifier); send_message(silent,time); return true;
+        };
+        QObject::connect(repeat,&QPushButton::clicked,dialog,[this,page=QPointer<NativeDateTimeDialog>(dialog),repeat=QPointer<NativeScheduleRepeatRow>(repeat)] {
+            if(!page || !repeat || (page->contextValid && !page->contextValid())) { if(page) page->reject(); return; }
+            if(!repeat->premium()) {
+                const auto ink=native_resolved_color("toastLinkFg",Qt::white).name();
+                show_native_rich_toast(QString("Subscribe to <a href=\"local:premium-schedule-repeat\" style=\"color:%1;text-decoration:none\"><b>Telegram Premium</b></a> to schedule repeating messages.").arg(ink),page,[this,page](const QString& link) { if(link=="local:premium-schedule-repeat" && page && (!page->contextValid || page->contextValid())) show_information(this,"Telegram Premium","Premium subscriptions aren't available for this account yet."); }); return;
+            }
+            auto* menu=new QMenu(page); menu->setObjectName("scheduleRepeatMenu"); menu->setAttribute(Qt::WA_DeleteOnClose); menu->setAttribute(Qt::WA_NoMouseReplay); configure_telegram_menu(menu);
+            for(const auto& period:NativeScheduleRepeatRow::periods()) menu->addAction(period.second,[page,repeat,seconds=period.first] { if(page && repeat && (!page->contextValid || page->contextValid())) repeat->setValue(seconds); }); menu->popup(QCursor::pos());
+        });
+        auto* submit=dialog->submitButton(); if(!reminder) { submit->setContextMenuPolicy(Qt::CustomContextMenu);
+        QObject::connect(submit,&QWidget::customContextMenuRequested,dialog,[this,page=QPointer<NativeDateTimeDialog>(dialog),forcedSilent](QPoint) {
+            if(!page || (page->contextValid && !page->contextValid())) { if(page) page->reject(); return; }
+            auto* menu=new QMenu(page); menu->setObjectName("scheduleSilentMenu"); menu->setAttribute(Qt::WA_DeleteOnClose); menu->setAttribute(Qt::WA_NoMouseReplay); configure_telegram_menu(menu); add_peer_menu_action(menu,"Send without sound","mute",[page,forcedSilent] { if(page && (!page->contextValid || page->contextValid())) { *forcedSilent=true; page->submitButton()->click(); *forcedSilent=false; } }); menu->popup(page->submitButton()->mapToGlobal(QPoint(page->submitButton()->width()-menu->sizeHint().width(),-menu->sizeHint().height())));
+        });
+        }
+        dialog->refreshNativePalette(); present_dialog(dialog); dialog->body()->clock->focusFast();
+    }
+
+    void show_send_options_menu() {
+        const auto* peer=store_.selected_conversation();
+        if(!send_ || !peer || !client_ || composer_->text().trimmed().isEmpty() || selected_peer_read_only() || peer->peer_kind=="service" || (composer_reply_bar_->isVisible() && composer_reply_mode_=="Edit")) return;
+        if(send_options_menu_ && send_options_menu_->isVisible()) { send_options_menu_->close(); return; }
+        auto* menu=new QMenu(this); send_options_menu_=menu; menu->setObjectName("sendOptionsMenu"); menu->setAttribute(Qt::WA_DeleteOnClose); menu->setAttribute(Qt::WA_NoMouseReplay); configure_telegram_menu(menu);
+        const auto provider=client_; const auto generation=session_generation_; const auto user=store_.current_user_id(),id=peer->conversation_id;
+        const auto valid=[this,provider,generation,user,id] { return provider==client_ && generation==session_generation_ && user==store_.current_user_id() && id==store_.selected_conversation_id(); };
+        const bool reminder=is_saved_messages_peer(*peer);
+        if(!reminder) add_peer_menu_action(menu,"Send without sound","mute",[this,valid] { if(valid()) send_message(true); });
+        add_peer_menu_action(menu,reminder ? "Set a reminder" : "Schedule message","send_schedule",[this,valid] { if(valid()) show_schedule_message_dialog(); });
+        menu->ensurePolished(); menu->popup(send_->mapToGlobal(QPoint(send_->width()-menu->sizeHint().width(),-menu->sizeHint().height())));
     }
 
     void show_send_as_menu() {
@@ -17762,11 +17956,11 @@ protected:
         render_store();
         send_->setEnabled(false);
 
-        auto client = client_;
-        std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, conversation, text, local_message_id, silent, scheduled_at_ms] {
+        auto client = client_; const auto generation=session_generation_; const auto user=store_.current_user_id();
+        std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, generation, user, conversation, text, local_message_id, silent, scheduled_at_ms] {
             const auto sent = client->send_message(conversation, text, silent, scheduled_at_ms);
-            QMetaObject::invokeMethod(qApp, [this, conversation, local_message_id, sent, window_guard, client] {
-                if (!window_guard || client_ != client) return;
+            QMetaObject::invokeMethod(qApp, [this, conversation, local_message_id, sent, window_guard, client, generation, user] {
+                if (!window_guard || client_ != client || generation!=session_generation_ || user!=store_.current_user_id()) return;
                 if (shutting_down_) return;
                 send_->setEnabled(true);
                 if (!sent.ok) {
@@ -17780,7 +17974,7 @@ protected:
                     if (!local_message_id.empty()) {
                         store_.resolve_pending_message(conversation, local_message_id, sent);
                     }
-                    if (!sent.attachment_id.empty()) {
+                    if (!sent.attachment_id.empty() && store_.selected_conversation_id()==conversation) {
                         attachment_id_->setText(qstr(sent.attachment_id));
                     }
                     save_cache();
@@ -19162,6 +19356,7 @@ protected:
     qint64 notification_started_at_=QDateTime::currentMSecsSinceEpoch();
     QLabel* native_toast_=nullptr;
     QPointer<QWidget> native_toast_context_;
+    QPointer<QLabel> native_rich_toast_;
     QMetaObject::Connection native_toast_context_destroyed_;
     QTimer* native_toast_timer_=nullptr;
     QGraphicsOpacityEffect* native_toast_opacity_=nullptr;
@@ -19259,6 +19454,7 @@ protected:
     // store snapshot.
     QToolButton* chat_info_btn_ {nullptr};
     QPointer<QMenu> header_peer_menu_;
+    QPointer<QMenu> send_options_menu_;
     std::weak_ptr<backend::ChatBackend> header_features_owner_;
     std::string header_features_user_;
     std::uint64_t header_features_generation_=0;

@@ -190,5 +190,9 @@
   "header_no_share": "menu/share_off.svg",
   "header_checklist": "menu/select",
   "ttl_history_on": "settings/ttl/autodelete_on",
-  "ttl_history_off": "settings/ttl/autodelete_off"
+  "ttl_history_off": "settings/ttl/autodelete_off",
+  "calendar_down": "calendar_down",
+  "send_schedule": "menu/calendar",
+  "schedule_repeat_lock": "emoji/premium_lock",
+  "schedule_repeat_arrow": "intro_country_dropdown"
 }

@@ -33,6 +33,12 @@
 #include <QTextLayout>
 #include <QTimer>
 #include <QToolButton>
+#include <QToolTip>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QFile>
+#include <QLocale>
 #include <QWindow>
 #include <QTabBar>
 #include <QScrollArea>
@@ -75,6 +81,15 @@
 #include <cmath>
 
 namespace telegram_like::client::app_desktop {
+
+QColor native_theme_color(const QString& key,QColor fallback) {
+    static const auto themes=[] { QFile file(":/native/themes/theme-map.json"); if(!file.open(QIODevice::ReadOnly)) return QJsonArray(); return QJsonDocument::fromJson(file.readAll()).object().value("themes").toArray(); }();
+    const auto variant=design::active_theme_variant(); const int index=int(variant);
+    const auto value=index>=0 && index<themes.size() ? themes.at(index).toObject().value("resolved_colors").toObject().value(key).toString() : QString();
+    QColor color(value.size()==9 && value.startsWith('#') ? value.left(7) : value);
+    if(color.isValid() && value.size()==9 && value.startsWith('#')) color.setAlpha(value.mid(7,2).toInt(nullptr,16));
+    return design::colorize_theme_color(color.isValid() ? color : fallback,variant);
+}
 
 // One motion owner per Qt checkbox/radio; no allocation inside painting.
 class NativeIndicatorMotion final : public QObject {
@@ -1123,12 +1138,12 @@ NativeTimePartInput::NativeTimePartInput(QString singular,QString plural,int max
 NativeTimePartInput::~NativeTimePartInput()=default;
 int NativeTimePartInput::value() const { return text().toInt(); }
 void NativeTimePartInput::setAdjacentParts(NativeTimePartInput* previous,NativeTimePartInput* next) { impl_->previous=previous; impl_->next=next; }
-void NativeTimePartInput::updateMargins() { const auto suffix=" "+(value()==1 ? impl_->singular : impl_->plural); const auto digits=text().isEmpty() ? QStringLiteral("0") : text(); const int left=std::max(0,(width()-fontMetrics().horizontalAdvance(digits+suffix))/2); setContentsMargins(left-2,-1,-2,-1); update(); }
+void NativeTimePartInput::updateMargins() { if(property("nativeClockPart").toBool()) { setContentsMargins(0,-1,0,-1); update(); return; } const auto suffix=" "+(value()==1 ? impl_->singular : impl_->plural); const auto digits=text().isEmpty() ? QStringLiteral("0") : text(); const int left=std::max(0,(width()-fontMetrics().horizontalAdvance(digits+suffix))/2); setContentsMargins(left-2,-1,-2,-1); update(); }
 void NativeTimePartInput::normalizeText() {
     if(impl_->correcting) return; const QScopedValueRollback<bool> guard(impl_->correcting,true); const auto raw=text(); const int oldCursor=cursorPosition(),maximumDigits=QString::number(impl_->maximum).size(); QString clean; int accumulated=0,limit=0; bool overflow=false; QChar forwarded;
     for(;limit<raw.size();++limit) if(raw[limit].isDigit()) { accumulated=accumulated*10+raw[limit].digitValue(); if(accumulated>impl_->maximum || clean.size()>=maximumDigits) { overflow=true; forwarded=QChar('0'+accumulated%10); break; } clean+=QChar('0'+raw[limit].digitValue()); }
     if(clean!=raw) { const QSignalBlocker block(this); setText(clean); setCursorPosition(std::min(oldCursor,int(clean.size()))); } updateMargins(); emit valueChanged(value());
-    if(overflow && impl_->next && hasFocus()) { auto* next=impl_->next.data(); next->setFocus(); next->setCursorPosition(0); if(oldCursor>limit) { next->setText(forwarded+next->text()); next->setCursorPosition(std::min(1,int(next->text().size()))); } }
+    if(overflow && impl_->next && hasFocus()) { const auto next=impl_->next; next->setCursorPosition(0); if(oldCursor>limit) { next->setText(forwarded+next->text()); next->setCursorPosition(std::min(1,int(next->text().size()))); } QTimer::singleShot(0,next,[next] { if(next && next->isVisible()) next->setFocus(); }); }
 }
 void NativeTimePartInput::keyPressEvent(QKeyEvent* event) {
     if(!hasSelectedText() && cursorPosition()==0 && impl_->previous && (event->key()==Qt::Key_Backspace || event->key()==Qt::Key_Left)) { auto* previous=impl_->previous.data(); const int length=previous->text().size(); if(event->key()==Qt::Key_Backspace && length) previous->setText(previous->text().left(length-1)); previous->setCursorPosition(previous->text().size()); previous->setFocus(); event->accept(); return; }
@@ -1136,6 +1151,7 @@ void NativeTimePartInput::keyPressEvent(QKeyEvent* event) {
 }
 void NativeTimePartInput::wheelEvent(QWheelEvent* event) { if(text().isEmpty()) { event->ignore(); return; } const int delta=!event->angleDelta().isNull() ? event->angleDelta().y() : event->pixelDelta().y(); if(!delta) { event->ignore(); return; } const int total=impl_->maximum+1; setText(QString::number((value()+(delta>0 ? impl_->step : -impl_->step)+total)%total)); event->accept(); }
 void NativeTimePartInput::paintEvent(QPaintEvent* event) {
+    if(property("nativeClockPart").toBool()) { QLineEdit::paintEvent(event); return; }
     { QPainter p(this); const auto variant=design::active_theme_variant(); p.fillRect(rect(),QColor(design::active_theme().surface)); const char* borders[]={"#e0e0e0","#e0e0e0","#313c49","#6f6f6f"}; p.fillRect(QRect(0,height()-1,width(),1),design::colorize_theme_color(QColor(borders[int(variant)]),variant));
       if(impl_->level>0) { const char* colors[]={"#37a1de","#37a1de","#6396cb","#3ee2cc"}; p.save(); p.setOpacity(impl_->level); const int borderLeft=qRound(impl_->borderStart*(1.-impl_->widthLevel)),borderRight=impl_->borderStart+qRound((width()-impl_->borderStart)*impl_->widthLevel); p.fillRect(QRect(borderLeft,height()-2,std::max(0,borderRight-borderLeft),2),design::colorize_theme_color(QColor(colors[int(variant)]),variant)); p.restore(); }
       p.setFont(font()); const char* placeholder[]={"#999999","#999999","#6d7883","#818991"}; p.setPen(design::colorize_theme_color(QColor(placeholder[int(variant)]),variant)); const auto phrase=(text().isEmpty() ? QStringLiteral("0") : text())+" "+(value()==1 ? impl_->singular : impl_->plural); const int phraseWidth=fontMetrics().horizontalAdvance(phrase),left=std::max(0,(width()-phraseWidth)/2),top=(height()-fontMetrics().height())/2; if(phraseWidth<width()-left) p.drawText(QPoint(left,top+fontMetrics().ascent()),phrase);
@@ -1146,6 +1162,181 @@ void NativeTimePartInput::paintEvent(QPaintEvent* event) {
 void NativeTimePartInput::resizeEvent(QResizeEvent* event) { QLineEdit::resizeEvent(event); updateMargins(); }
 void NativeTimePartInput::focusInEvent(QFocusEvent* event) { QLineEdit::focusInEvent(event); impl_->borderStart=event->reason()==Qt::MouseFocusReason ? std::clamp(mapFromGlobal(QCursor::pos()).x(),0,width()) : width()/2; impl_->focus.stop(); impl_->focus.setStartValue(impl_->level); impl_->focus.setEndValue(1.); impl_->focus.start(); impl_->spread.stop(); impl_->spread.setStartValue(0.); impl_->spread.setEndValue(1.); impl_->spread.start(); }
 void NativeTimePartInput::focusOutEvent(QFocusEvent* event) { QLineEdit::focusOutEvent(event); impl_->focus.stop(); impl_->focus.setStartValue(impl_->level); impl_->focus.setEndValue(0.); impl_->focus.start(); }
+
+struct NativeClockInput::Impl {
+    explicit Impl(NativeClockInput* owner):owner(owner),focus(owner),spread(owner),errorMotion(owner) {
+        hour=new NativeTimePartInput({}, {},23,1,owner); minute=new NativeTimePartInput({}, {},59,10,owner);
+        for(auto* field:{hour,minute}) { field->setProperty("nativeClockPart",true); field->setFixedHeight(28); field->setTextMargins(2,0,2,0); }
+        hour->setObjectName("scheduleHour"); minute->setObjectName("scheduleMinute"); hour->setAccessibleName("Hour"); minute->setAccessibleName("Minute"); hour->setAdjacentParts(nullptr,minute); minute->setAdjacentParts(hour,nullptr);
+        colon=new QLabel(":",owner); colon->setFont(notification_font(14)); colon->setAlignment(Qt::AlignHCenter|Qt::AlignVCenter); colon->setAttribute(Qt::WA_TransparentForMouseEvents);
+        for(auto* animation:{&focus,&spread,&errorMotion}) animation->setDuration(150);
+        QObject::connect(&focus,&QVariantAnimation::valueChanged,owner,[this](const QVariant& v) { level=v.toReal(); this->owner->update(); });
+        QObject::connect(&spread,&QVariantAnimation::valueChanged,owner,[this](const QVariant& v) { widthLevel=v.toReal(); this->owner->update(); });
+        QObject::connect(&errorMotion,&QVariantAnimation::valueChanged,owner,[this](const QVariant& v) { errorLevel=v.toReal(); this->owner->update(); });
+        const auto changed=[this] { const auto next=this->owner->value(); if(next==previous) return; previous=next; if(error) { error=false; errorMotion.stop(); errorMotion.setStartValue(errorLevel); errorMotion.setEndValue(0.); errorMotion.start(); } emit this->owner->valueChanged(next); };
+        QObject::connect(hour,&NativeTimePartInput::valueChanged,owner,changed); QObject::connect(minute,&NativeTimePartInput::valueChanged,owner,changed);
+        QObject::connect(hour,&QLineEdit::returnPressed,owner,[this] { if(!hour->text().isEmpty()) QTimer::singleShot(0,minute,[field=QPointer<NativeTimePartInput>(minute)] { if(field && field->isVisible()) field->setFocus(); }); });
+        QObject::connect(minute,&QLineEdit::returnPressed,owner,[this] { if(minute->text().isEmpty()) return; if(hour->text().isEmpty()) hour->setFocus(); else emit this->owner->submitted(); });
+    }
+    void focused(bool value,QWidget* field,QFocusEvent* event) {
+        if(value) { borderStart=event->reason()==Qt::MouseFocusReason ? std::clamp(owner->mapFromGlobal(QCursor::pos()).x(),0,owner->width()) : field->x()+field->width()/2; spread.stop(); spread.setStartValue(0.); spread.setEndValue(1.); spread.start(); }
+        focus.stop(); focus.setStartValue(level); focus.setEndValue(value ? 1. : 0.); focus.start();
+    }
+    NativeClockInput* owner; NativeTimePartInput* hour=nullptr; NativeTimePartInput* minute=nullptr; QLabel* colon=nullptr;
+    QVariantAnimation focus,spread,errorMotion; qreal level=0.,widthLevel=1.,errorLevel=0.; bool error=false; int borderStart=0; QTime previous;
+};
+NativeClockInput::NativeClockInput(QTime initial,QWidget* parent):QWidget(parent),impl_(std::make_unique<Impl>(this)) {
+    setFixedHeight(30); setMinimumWidth(72); setStyleSheet("background:transparent;"); setMouseTracking(true); setAccessibleName("Time");
+    impl_->hour->setText(initial.isValid() ? QString::number(initial.hour()) : QString()); impl_->minute->setText(initial.isValid() ? QString("%1").arg(initial.minute(),2,10,QChar('0')) : QString()); impl_->previous=value(); impl_->hour->installEventFilter(this); impl_->minute->installEventFilter(this); refreshNativePalette();
+}
+NativeClockInput::~NativeClockInput()=default;
+QTime NativeClockInput::value() const { return QTime(impl_->hour->value(),impl_->minute->value()); }
+NativeTimePartInput* NativeClockInput::hours() const { return impl_->hour; }
+NativeTimePartInput* NativeClockInput::minutes() const { return impl_->minute; }
+bool NativeClockInput::errorShown() const { return impl_->error; }
+void NativeClockInput::focusFast() { auto* field=impl_->hour->text().isEmpty() ? impl_->hour : impl_->minute; field->setFocus(); impl_->focus.stop(); impl_->spread.stop(); impl_->level=impl_->widthLevel=1.; update(); }
+void NativeClockInput::showError() { if(!impl_->error) { impl_->error=true; impl_->errorMotion.stop(); impl_->errorMotion.setStartValue(impl_->errorLevel); impl_->errorMotion.setEndValue(1.); impl_->errorMotion.start(); } focusFast(); }
+void NativeClockInput::refreshNativePalette() {
+    const auto ink=native_theme_color("windowFg",QColor(design::active_theme().text_primary)).name();
+    const auto style=QString("QLineEdit {background:transparent;border:none;border-radius:0;padding:0;font-size:14px;color:%1;}").arg(ink);
+    impl_->hour->setStyleSheet(style); impl_->minute->setStyleSheet(style); impl_->colon->setStyleSheet(QString("background:transparent;color:%1;font-size:14px;").arg(ink)); update();
+}
+void NativeClockInput::paintEvent(QPaintEvent*) {
+    QPainter p(this); p.fillRect(QRect(0,29,width(),1),native_theme_color("inputBorderFg",QColor("#e0e0e0")));
+    if(impl_->level<=0. && impl_->errorLevel<=0.) return;
+    const auto normal=native_theme_color("activeLineFg",QColor("#37a1de")),error=native_theme_color("activeLineFgError",QColor("#e48383")); const auto amount=impl_->errorLevel;
+    const auto ink=QColor::fromRgbF(normal.redF()+(error.redF()-normal.redF())*amount,normal.greenF()+(error.greenF()-normal.greenF())*amount,normal.blueF()+(error.blueF()-normal.blueF())*amount);
+    const int left=qRound(impl_->borderStart*(1.-impl_->widthLevel)),right=impl_->borderStart+qRound((width()-impl_->borderStart)*impl_->widthLevel); p.setOpacity(std::max(impl_->level,impl_->errorLevel)); p.fillRect(QRect(left,28,std::max(0,right-left),2),ink);
+}
+void NativeClockInput::resizeEvent(QResizeEvent* event) {
+    QWidget::resizeEvent(event); const QFontMetrics font(notification_font(14)); const int part=font.horizontalAdvance("23")+6,separator=font.horizontalAdvance(':')+4,full=2*(part-2)+separator,left=(width()-full)/2;
+    impl_->hour->setGeometry(left,0,part,28); impl_->colon->setGeometry(left+part-2,0,separator,28); impl_->minute->setGeometry(left+part-2+separator,0,part,28);
+}
+bool NativeClockInput::eventFilter(QObject* watched,QEvent* event) {
+    if(!impl_) return QWidget::eventFilter(watched,event);
+    if((watched==impl_->hour || watched==impl_->minute) && (event->type()==QEvent::FocusIn || event->type()==QEvent::FocusOut)) impl_->focused(event->type()==QEvent::FocusIn,static_cast<QWidget*>(watched),static_cast<QFocusEvent*>(event));
+    return QWidget::eventFilter(watched,event);
+}
+void NativeClockInput::mousePressEvent(QMouseEvent* event) { if(impl_->colon->geometry().contains(event->position().toPoint())) { (impl_->hour->text().size()>1 ? impl_->minute : impl_->hour)->setFocus(); event->accept(); } else QWidget::mousePressEvent(event); }
+
+namespace {
+QRect calendar_rtl_rect(const QWidget* widget,QRect rect) { if(widget->layoutDirection()==Qt::RightToLeft) rect.moveLeft(widget->width()-rect.right()-1); return rect; }
+class CalendarArrow final : public QAbstractButton {
+public:
+    CalendarArrow(bool previous,QWidget* parent):QAbstractButton(parent),previous_(previous),ripple_(this) {
+        setFixedSize(48,48); setFocusPolicy(Qt::NoFocus); setStyleSheet("background:transparent;"); setAccessibleName(previous ? "Previous month" : "Next month");
+        hold_.setSingleShot(true); hold_.setInterval(2000); tip_.setSingleShot(true); tip_.setInterval(1000);
+        QObject::connect(&hold_,&QTimer::timeout,this,[this] { if(allowed_ && isDown() && jump) jump(); });
+        QObject::connect(&tip_,&QTimer::timeout,this,[this] { if(allowed_ && underMouse()) QToolTip::showText(QCursor::pos(),previous_ ? "Press and hold to jump to the start." : "Press and hold to jump to the end.",this); });
+    }
+    void setAllowed(bool allowed) { allowed_=allowed; setCursor(allowed ? Qt::PointingHandCursor : Qt::ArrowCursor); setProperty("calendarAllowed",allowed); if(!allowed) { setDown(false); hold_.stop(); tip_.stop(); ripple_.clear(); } update(); }
+    std::function<void()> jump;
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this); p.setRenderHint(QPainter::Antialiasing); p.save(); QPainterPath clip; clip.addEllipse(QRectF(2,2,44,44)); p.setClipPath(clip); ripple_.paint(p,native_theme_color(allowed_ ? "windowBgRipple" : "boxBg",QColor(design::active_theme().surface))); p.restore();
+        const int scale=std::clamp(int(std::ceil(devicePixelRatioF())),1,3); auto image=desktop_assets::native_mask_image("calendar_down",scale,native_theme_color(allowed_ ? "boxTitleFg" : "menuIconFg",QColor(design::active_theme().text_primary))); if(previous_) image=image.flipped(Qt::Vertical); image.setDevicePixelRatio(scale); p.drawImage(QPointF(16,16),image);
+    }
+    void mousePressEvent(QMouseEvent* event) override { if(!allowed_) { event->accept(); return; } if(event->button()==Qt::LeftButton) { tip_.stop(); QToolTip::hideText(); ripple_.start(event->position(),QRectF(2,2,44,44)); hold_.start(); } QAbstractButton::mousePressEvent(event); }
+    void mouseReleaseEvent(QMouseEvent* event) override { hold_.stop(); ripple_.stop(); if(!allowed_) { setDown(false); event->accept(); return; } QAbstractButton::mouseReleaseEvent(event); }
+    void enterEvent(QEnterEvent* event) override { QAbstractButton::enterEvent(event); if(allowed_) tip_.start(); }
+    void leaveEvent(QEvent* event) override { tip_.stop(); QToolTip::hideText(); QAbstractButton::leaveEvent(event); }
+    void hideEvent(QHideEvent* event) override { hold_.stop(); tip_.stop(); setDown(false); ripple_.clear(); QAbstractButton::hideEvent(event); }
+private:
+    bool previous_,allowed_=true; NativeRippleAnimation ripple_; QTimer hold_,tip_;
+};
+class CalendarHeading final : public QAbstractButton {
+public:
+    explicit CalendarHeading(QWidget* parent):QAbstractButton(parent) { setFixedHeight(88); setFocusPolicy(Qt::NoFocus); setCursor(Qt::PointingHandCursor); setStyleSheet("background:transparent;"); setAccessibleName("Choose month and year"); }
+    QDate month; int firstDay=1;
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this); p.fillRect(rect(),native_theme_color("boxBg",QColor(design::active_theme().surface))); const QLocale english(QLocale::English,QLocale::UnitedStates); const auto days=notification_font(13),title=notification_font(16,true); const int textLeft=14+(48-QFontMetrics(days).horizontalAdvance(english.dayName(1,QLocale::ShortFormat)))/2;
+        p.setRenderHint(QPainter::Antialiasing); const auto triangle=calendar_rtl_rect(this,QRect(textLeft,21,6,6)); QPainterPath path; if(layoutDirection()==Qt::RightToLeft) { path.moveTo(triangle.right(),triangle.top()); path.lineTo(triangle.left(),triangle.center().y()); path.lineTo(triangle.right(),triangle.bottom()); } else { path.moveTo(triangle.left(),triangle.top()); path.lineTo(triangle.right(),triangle.center().y()); path.lineTo(triangle.left(),triangle.bottom()); } path.closeSubpath(); p.fillPath(path,native_theme_color("windowSubTextFg",QColor(design::active_theme().text_muted)));
+        p.setFont(title); p.setPen(native_theme_color("boxTitleFg",QColor(design::active_theme().text_primary))); const auto text=english.monthName(month.month())+" "+QString::number(month.year()); const auto textRect=calendar_rtl_rect(this,QRect(textLeft+12,0,QFontMetrics(title).horizontalAdvance(text),48)); p.drawText(textRect,Qt::AlignVCenter|Qt::AlignLeft,text);
+        p.setFont(days); p.setPen(native_theme_color("boxTitleAdditionalFg",QColor(design::active_theme().text_muted))); for(int column=0;column<7;++column) p.drawText(calendar_rtl_rect(this,QRect(14+48*column,48,48,40)),Qt::AlignCenter,english.dayName((firstDay+column-1)%7+1,QLocale::ShortFormat));
+    }
+};
+class CalendarDays final : public QWidget {
+public:
+    explicit CalendarDays(QWidget* parent=nullptr):QWidget(parent),ripple_(this) { setMouseTracking(true); setFocusPolicy(Qt::NoFocus); setStyleSheet("background:transparent;"); setObjectName("calendarDays"); }
+    QDate first,minimum,maximum,month,highlighted; int rows=6; std::function<void(QDate)> chosen;
+    QDate dateAt(QPoint point) const { const int x=layoutDirection()==Qt::RightToLeft ? width()-1-point.x() : point.x(); if(x<14 || x>=350 || point.y()<0 || point.y()>=rows*40) return {}; return first.addDays((point.y()/40)*7+(x-14)/48); }
+    bool allowed(QDate date) const { return date.isValid() && date>=minimum && date<=maximum; }
+    QRect cell(QDate date) const { const int offset=int(first.daysTo(date)); if(offset<0 || offset>=rows*7) return {}; return calendar_rtl_rect(this,QRect(14+(offset%7)*48,(offset/7)*40,48,40)); }
+protected:
+    void paintEvent(QPaintEvent* event) override {
+        QPainter p(this); p.fillRect(event->rect(),native_theme_color("boxBg",QColor(design::active_theme().surface))); p.setFont(notification_font(13)); p.setRenderHint(QPainter::Antialiasing);
+        const int from=std::max(0,event->rect().top()/40),to=std::min(rows,event->rect().bottom()/40+1);
+        for(int row=from;row<to;++row) for(int column=0;column<7;++column) {
+            const auto date=first.addDays(row*7+column); const auto rect=cell(date); const QRect circle(rect.x()+7,rect.y()+3,34,34); const bool muted=date.month()!=month.month() || date.year()!=month.year(),selected=date==highlighted;
+            if(selected) { p.setPen(Qt::NoPen); p.setBrush(native_theme_color(muted ? "windowBgOver" : "dialogsBgActive",QColor(design::active_theme().primary))); p.drawEllipse(circle); p.setBrush(Qt::NoBrush); }
+            if(date==rippleDate_) { p.save(); QPainterPath clip; clip.addEllipse(circle); p.setClipPath(clip); ripple_.paint(p,native_theme_color(selected && !muted ? "dialogsRippleBgActive" : "windowBgOver",QColor(design::active_theme().surface_muted))); p.restore(); }
+            p.setPen(native_theme_color(selected && !muted ? "dialogsNameFgActive" : muted || !allowed(date) ? "windowSubTextFg" : "boxTextFg",selected && !muted ? QColor(Qt::white) : QColor(design::active_theme().text_primary))); p.drawText(rect,Qt::AlignCenter,QString::number(date.day()));
+        }
+    }
+    void mouseMoveEvent(QMouseEvent* event) override { setCursor(allowed(dateAt(event->position().toPoint())) ? Qt::PointingHandCursor : Qt::ArrowCursor); QWidget::mouseMoveEvent(event); }
+    void mousePressEvent(QMouseEvent* event) override { if(event->button()!=Qt::LeftButton) { event->ignore(); return; } pressed_=dateAt(event->position().toPoint()); if(!allowed(pressed_)) { pressed_={}; event->accept(); return; } rippleDate_=pressed_; const auto rect=cell(pressed_); ripple_.start(event->position(),QRectF(rect.x()+7,rect.y()+3,34,34)); event->accept(); }
+    void mouseReleaseEvent(QMouseEvent* event) override { const auto date=dateAt(event->position().toPoint()); const bool activate=event->button()==Qt::LeftButton && date==pressed_ && allowed(date); pressed_={}; ripple_.stop(); event->accept(); const auto callback=chosen; if(activate && callback) callback(date); }
+private:
+    QDate pressed_,rippleDate_; NativeRippleAnimation ripple_;
+};
+class CalendarScroll final : public QScrollArea {
+public:
+    explicit CalendarScroll(QWidget* parent):QScrollArea(parent) {
+        overlay_=new QScrollBar(Qt::Vertical,this);
+        setObjectName("calendarScroll"); setFrameShape(QFrame::NoFrame); setWidgetResizable(true); setFocusPolicy(Qt::NoFocus); viewport()->setFocusPolicy(Qt::NoFocus); setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff); setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff); verticalScrollBar()->setSingleStep(40); overlay_->setObjectName("calendarScrollOverlay"); overlay_->setFocusPolicy(Qt::NoFocus); overlay_->hide(); timer_.setSingleShot(true); timer_.setInterval(1000);
+        QObject::connect(&timer_,&QTimer::timeout,this,[this] { if(!underMouse() && !overlay_->isSliderDown()) overlay_->hide(); });
+        QObject::connect(verticalScrollBar(),&QScrollBar::rangeChanged,this,[this] { sync(); }); QObject::connect(verticalScrollBar(),&QScrollBar::valueChanged,this,[this] { sync(); timer_.start(); if(overlay_->maximum()>0) overlay_->show(); }); QObject::connect(overlay_,&QScrollBar::valueChanged,verticalScrollBar(),&QScrollBar::setValue);
+    }
+protected:
+    void resizeEvent(QResizeEvent* event) override { QScrollArea::resizeEvent(event); sync(); }
+    void changeEvent(QEvent* event) override { QScrollArea::changeEvent(event); if(overlay_ && (event->type()==QEvent::StyleChange || event->type()==QEvent::PaletteChange)) sync(); }
+    void enterEvent(QEnterEvent* event) override { QScrollArea::enterEvent(event); sync(); if(overlay_->maximum()>0) overlay_->show(); }
+    void leaveEvent(QEvent* event) override { QScrollArea::leaveEvent(event); timer_.start(); }
+private:
+    void sync() {
+        { const QSignalBlocker block(overlay_); overlay_->setRange(verticalScrollBar()->minimum(),verticalScrollBar()->maximum()); overlay_->setPageStep(verticalScrollBar()->pageStep()); overlay_->setSingleStep(40); overlay_->setValue(verticalScrollBar()->value()); }
+        const auto rgb=design::is_dark_theme() ? QString("255,255,255") : QString("0,0,0"); const auto style=QString("QScrollBar:vertical {background:rgba(%1,20);border:none;width:8px;margin:0 3px;} QScrollBar::handle:vertical {background:rgba(%1,83);border-radius:1px;min-height:28px;} QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical {height:0;} QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical {background:transparent;}").arg(rgb); if(overlay_->styleSheet()!=style) overlay_->setStyleSheet(style); overlay_->setGeometry(width()-8,0,8,height()); overlay_->raise(); if(!overlay_->maximum()) overlay_->hide();
+    }
+    QScrollBar* overlay_=nullptr; QTimer timer_;
+};
+} // namespace
+
+struct NativeCalendarView::Impl {
+    Impl(NativeCalendarView* owner,QDate highlighted,QDate minimum,QDate maximum):owner(owner),minimum(minimum),maximum(maximum),firstDay(int(QLocale().firstDayOfWeek())) {
+        heading=new CalendarHeading(owner); heading->firstDay=firstDay; heading->setObjectName("calendarMonthTitle"); previous=new CalendarArrow(true,owner); previous->setObjectName("calendarPrevious"); next=new CalendarArrow(false,owner); next->setObjectName("calendarNext"); scroll=new CalendarScroll(owner); days=new CalendarDays(); days->minimum=minimum; days->maximum=maximum; days->highlighted=highlighted; scroll->setWidget(days);
+        QObject::connect(heading,&QAbstractButton::clicked,owner,[this] { emit this->owner->monthYearRequested(month); }); QObject::connect(previous,&QAbstractButton::clicked,owner,[this] { if(this->minimum<month) this->owner->showMonth(month.addMonths(-1)); }); QObject::connect(next,&QAbstractButton::clicked,owner,[this] { if(this->maximum>=month.addMonths(1)) this->owner->showMonth(month.addMonths(1)); }); previous->jump=[this] { this->owner->showMonth(this->minimum); }; next->jump=[this] { this->owner->showMonth(this->maximum); }; days->chosen=[this](QDate date) { emit this->owner->dateChosen(date); };
+        QObject::connect(scroll->verticalScrollBar(),&QScrollBar::valueChanged,owner,[this] { if(!watch) return; const auto point=scroll->viewport()->rect().center(); const auto date=days->first.addDays(((point.y()+scroll->verticalScrollBar()->value())/40)*7+3); const QDate shown(date.year(),date.month(),1); if(shown==month) return; const auto wasFirst=days->first; const int wasTop=scroll->verticalScrollBar()->value(); watch=false; applyMonth(shown); scroll->verticalScrollBar()->setValue(wasTop+int(days->first.daysTo(wasFirst)/7)*40); watch=true; });
+    }
+    QDate week(QDate date) const { return date.addDays(-(date.dayOfWeek()-firstDay+7)%7); }
+    void applyMonth(QDate value) {
+        month=QDate(value.year(),value.month(),1); heading->month=month; heading->update(); days->month=month;
+        const auto firstMonth=minimum<month ? QDate(minimum.year(),minimum.month(),1) : month; days->first=week(firstMonth); const int shift=int(days->first.daysTo(month));
+        days->rows=maximum<month.addMonths(1) ? (shift+month.daysInMonth()+6)/7 : int(days->first.daysTo(week(QDate(maximum.year(),maximum.month(),1).addMonths(1)))/7);
+        days->rows=std::max(1,days->rows); days->setProperty("calendarFirstDate",days->first); days->setFixedSize(364,days->rows*40); days->update(); previous->setAllowed(minimum<month); next->setAllowed(maximum>=month.addMonths(1));
+    }
+    void layout() {
+        heading->setGeometry(0,0,owner->width(),88); scroll->setGeometry(0,88,owner->width(),240); const auto english=QLocale(QLocale::English,QLocale::UnitedStates); const int dayWidth=QFontMetrics(notification_font(13)).horizontalAdvance(english.dayName(7,QLocale::ShortFormat)); const int right=owner->width()-(14+48*6+(48-dayWidth)/2+dayWidth),shift=16;
+        next->setGeometry(calendar_rtl_rect(owner,QRect(owner->width()-(right-shift)-48,0,48,48))); previous->setGeometry(calendar_rtl_rect(owner,QRect(owner->width()-(right-shift)-96,0,48,48))); heading->lower(); previous->raise(); next->raise();
+    }
+    NativeCalendarView* owner; QDate minimum,maximum,month; int firstDay; bool watch=false; CalendarHeading* heading; CalendarArrow* previous; CalendarArrow* next; CalendarScroll* scroll; CalendarDays* days;
+};
+NativeCalendarView::NativeCalendarView(QDate month,QDate highlighted,QDate minimum,QDate maximum,QWidget* parent):QWidget(parent) {
+    if(!minimum.isValid()) minimum=QDate(2013,1,1); if(!maximum.isValid()) maximum=QDate::currentDate().addDays(365); if(maximum<minimum) maximum=minimum; if(!month.isValid()) month=minimum;
+    setObjectName("nativeCalendarView"); setFixedSize(364,328); setFocusPolicy(Qt::StrongFocus); setStyleSheet("background:transparent;"); impl_=std::make_unique<Impl>(this,highlighted,minimum,maximum); showMonth(month);
+}
+NativeCalendarView::~NativeCalendarView()=default;
+QDate NativeCalendarView::month() const { return impl_->month; }
+QDate NativeCalendarView::minimum() const { return impl_->minimum; }
+QDate NativeCalendarView::maximum() const { return impl_->maximum; }
+QScrollBar* NativeCalendarView::scrollBar() const { return impl_->scroll->verticalScrollBar(); }
+QWidget* NativeCalendarView::daysWidget() const { return impl_->days; }
+void NativeCalendarView::showMonth(QDate month) { if(!month.isValid()) return; impl_->watch=false; impl_->applyMonth(month); impl_->layout(); impl_->scroll->verticalScrollBar()->setValue(int(impl_->days->first.daysTo(impl_->week(impl_->month))/7)*40); impl_->watch=true; }
+void NativeCalendarView::resizeEvent(QResizeEvent* event) { QWidget::resizeEvent(event); if(impl_) impl_->layout(); }
+void NativeCalendarView::changeEvent(QEvent* event) { QWidget::changeEvent(event); if(impl_ && event->type()==QEvent::LayoutDirectionChange) { impl_->layout(); impl_->days->update(); impl_->heading->update(); } }
+void NativeCalendarView::keyPressEvent(QKeyEvent* event) {
+    if(event->key()==Qt::Key_Home) showMonth(minimum()); else if(event->key()==Qt::Key_End) showMonth(maximum()); else if(event->key()==Qt::Key_Left || event->key()==Qt::Key_Up || event->key()==Qt::Key_PageUp) { if(minimum()<month()) showMonth(month().addMonths(-1)); } else if(event->key()==Qt::Key_Right || event->key()==Qt::Key_Down || event->key()==Qt::Key_PageDown) { if(maximum()>=month().addMonths(1)) showMonth(month().addMonths(1)); } else { QWidget::keyPressEvent(event); return; } event->accept();
+}
 
 // Pinned chat_style.cpp ColorIndexToPaletteIndex and four original palettes.
 QVector<NativePeerColorChoice> native_peer_name_colors() {

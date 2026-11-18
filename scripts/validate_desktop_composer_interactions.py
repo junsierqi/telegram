@@ -71,7 +71,9 @@ def main() -> int:
         '"Send without sound"',
         '"Schedule message"',
         "send_message(true)",
-        "send_message(false, scheduled_at_ms)",
+        "send_message(silent,time)",
+        "show_schedule_message_dialog()",
+        "page->contextValid",
         "client->send_message(conversation, text, silent, scheduled_at_ms)",
     ):
         require(token in main_cpp, f"missing send option token: {token}")

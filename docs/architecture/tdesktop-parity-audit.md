@@ -218,3 +218,7 @@
 前四轮的后端隔离/生命周期修复仍保留；历史25状态证据位于artifacts/desktop-parity-current和desktop-parity-dark，本轮35状态证据优先。用户的整体“一比一”目标保持进行中，不能用上述功能通过替代视觉验收。
 
 最终构建SHA256：0030dc84dc0ad4f6d95e128204b4b90785125b15b02146132390b9191cd789c0，6个截图/交互manifest均与之匹配。最新严格报告：26个状态比较且26失败，9个UNVERIFIED；见[reference-parity-report.json](../../artifacts/desktop-ui5-light/reference-parity-report.json)。TASK-5记录partial checkpoint，整体目标未finalize。最终预览窗口已在Windows窗口列表出现，标题UI Preview — local sample data；前台截图工具错误仍未恢复。
+
+Pass267/F728 in progress: native date/time/calendar/schedule controls replace generic scheduling inputs. Runtime validation pending. Source trace in desktop-ui-trace.md; no overall alignment or real delivery acceptance claimed.
+
+Pass267 validated partial checkpoint: native scheduling/reminder/date/time/calendar/month-year controls and original12 masks; final Release 1eab5c559a97f41826d7599c6a5db86e11e4e39ffbb559ae99a7d9aff8a35835. Full light/dark,35-state1x/Windows2x captures,focused Windows menus/notifications,TCP7/7 and36 staged-export groups pass;653 source/resource hashes coherent across7 manifests. First full attempt caught notification focus-timing assertion; test now waits queued focus and final rerun passes. Strict26failed/9unverified remains. Next native New poll editor and scheduled-message view/state; repeat/online/real-delivery/backend authorization unverified. Preview PID48584 left open.

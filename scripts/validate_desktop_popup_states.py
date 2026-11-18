@@ -39,7 +39,7 @@ def main() -> int:
     print("[ok ] top overflow menu is wired")
 
     print("[scenario] send options menu")
-    require('menu.setObjectName("sendOptionsMenu")' in m, "send options menu objectName missing")
+    require('menu->setObjectName("sendOptionsMenu")' in m, "send options menu objectName missing")
     require('"Send without sound"' in m and '"Schedule message"' in m,
             "send options menu must expose tdesktop-style send choices")
     require("customContextMenuRequested" in m, "send button must expose its options from right click")

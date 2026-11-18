@@ -3,8 +3,8 @@
 ## Current Phase
 
 - Status: in_progress
-- Current focus: Native date-time dependency and peer action UI
-- Next gate: Remaining native action UI and original pixel acceptance
+- Current focus: Continue user/group/channel UI alignment; preserve menu regression and mobile2 changes
+- Next gate: REQ-5 TASK-5 original-pixel and backend-dependent acceptance remain open
 
 ## Local Records
 
@@ -13,9 +13,9 @@
 | Role | Latest Evidence | Covers |
 |------|-----------------|--------|
 | Planner | Requirements and Acceptance Matrix for REQ-5 TASK-5 cover feasible native UI pending/error states with backend validation deferred. Plan revision36 registers desktop_chat_store.h/cpp and store_test.cpp for F524, a backward-compatible optional pending reply target after timestamp. Preserve production backend interfaces/wire/cache schema and pre-existing dirty model changes. Planned verification: compiled app_desktop_store_test pending/failure/cache checks and actual Qt pre-response quote plus acknowledged-result separation. Implementation Quality Contract keeps one native Qt/controller/store path and forbids private state mutation or fake sent delivery. Implementation plan-check passed, backlog synchronized, Exploration and READY brief shown in main chat and bound to tdesktop-ui-backend-parity-r36-20261116041133. | REQ-5 |
-| Implementer | Implemented REQ-5 TASK-5 Pass266 F727 source Info::WrapWidget real-history Back and whole-layer Close; parent buttons before visibility to avoid unparented top-level flash. Shared NativeSettingsRow Space/Return/Enter release semantics, repeat suppression and canceled pending input on hide/focus/disable, instead of a one-off timer-row override. Preview default-TTL Saved alias exclusion retains atomic prevalidation. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118183821 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133. Corrected earlier deep-link Privacy-parent assumption: parentId is search metadata, no artificial ancestor added. Source35/35 and diagnostic light1x/dark2x actual navigation/keyboard/Self/calls PASS; final Release build/QA pending. | REQ-5 |
-| Validator | REQ-5 TASK-5 Pass266 source-only35/35 fresh staged-export checks;641inputs/7manifests working/index/export exact and586assets/16support unchanged. Fixture-only final Release light10.043/dark10.443/dark2x12.313 focused,35states offscreen1x22.727/Windows2x39.527/menu, full light83.645/dark82.626, nativeWindows Calls19.800/notifications12.829 PASS. Real-product-path disposable custom TCP7/7 in5.915s. Manual-inspection final raw direct/nested settings page PNGs confirms real-stack Back and title inset; actual Qt checks Close/Escape/shared submit keys and cancellation/atomic Saved alias exclusion. Binary5afe7e4a527ac7a81a100e33daa2095570b27de13f0d820a14cb59aa42575e01. Strict26failed9unverified and dimension-only PASS retained. Formal rights/expiry/directory/original pixels/action dialogs remain unverified; preview relaunched PID46880 Responding. | REQ-5 |
-| Reviewer | Reviewed REQ-5 TASK-5 Pass266 implementation and verification: same-agent review by root only; no separate agent ran checks. Implementation Quality Contract: source real-history Back/layer Close and shared AbstractButton-style release/nonrepeat input, no fabricated search-parent hierarchy; parent controls before visibility, stale hidden-close guard and atomic Saved-alias exclusion. Obvious better alternative check: put submit semantics in shared NativeSettingsRow instead of duplicating timer-only overrides; existing modal host provides layer dismissal without OS windows. Source35/35,641inputs/7manifests, final Release focused/full/nativeWindows/menu/TCP7/7 and direct/nested raw PNG evidence reviewed. Earlier direct-link parent assumption corrected from deeper pinned source, a workflow execution miss, no installed skill changes. Mobile2 hashes unchanged; no push/reference/threshold changes. Strict26failed9unverified and remaining native action UI/authority/date-time/Poll gaps remain; parent incomplete. | REQ-5 |
+| Implementer | REQ-5 TASK-5 Pass267 F728: implemented native date/time/calendar/month drums and send/reminder/repeat UI, 12 original masks and shared RGBA palette parsing, stale session guards and silent-state reset. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118192547 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133. Same root implemented; no subagent. Diagnostic light1/dark2 fixtures pass; Release validation pending; repeat/online RPC and scheduled pane remain open. | REQ-5 |
+| Validator | REQ-5 TASK-5 Pass267 F728 fixture-only: final Release 1eab5c559a97f41826d7599c6a5db86e11e4e39ffbb559ae99a7d9aff8a35835; full light/dark PASS86.104/83.907s; focused light/dark and dark2 PASS;35GUI states offscreen1x/Windows2x;Windows Calls22.026s and notifications12.603s;TCP7/7;source-only36/36 staged-export groups. 653 compiled/resource inputs coherent across7 manifests, working/index/export match. Target PNG manual-inspection only, no original component pixel acceptance. Initial notification assertion failed queued-focus timing; corrected event-loop expectation, final rerun passed. Strict26failed9unverified, dimensions-only pass. Real repeat/online/delivery/rights unverified. Evidence artifacts/desktop-page-pass267-source-proof.json and qa-results.json. | REQ-5 |
+| Reviewer | REQ-5 TASK-5 Pass267 F728: same-agent review by root only; no separate agent ran checks. Implementation Quality Contract: source-derived shared date/time/calendar controls, original masks, modal ownership and provider/user/peer/generation guards, no fake unsupported repeat/online success, canceled forms preserve draft. Obvious better alternative check: reuse native source geometry and existing modal/drum/menu controls; QCalendarWidget cannot supply pinned CalendarBox geometry/interaction. Checked calendar bounds/leap day/focus, reminder no-silent branch, async send lifetime and silent flag reset after rejected validation. Counterexamples: Premium repeat RPC and until-online metadata absent, scheduled pane/filter still pending; original pixel comparison26failed9unverified so overall UI not accepted. Mobile2 unchanged, no push, preview48584 left open. | REQ-5 |
 | Closer | Pre-close verify passed; prior role evidence is current. TASK-5 REQ-5 identified transient top-level menu-window source is closed by a partial milestone, while full native pixel acceptance remains incomplete. Final decision Progress with gate alignment partial26failed9unverified; final preview restarted and available. No commit,push,publish or baseline promotion. Continue static Settings/chat/info alignment with both Show-event and animation regressions retained; no blanket all-display no-flicker claim. | REQ-5 |
 
 ## Milestone History
@@ -5070,5 +5070,55 @@ Validation types: real-product-path, mock-only, fixture-only, source-only, dom-o
 ### 2026-11-18T18:54:57+00:00 - checkpoint
 
 - Detail: Pass266-F727-native-settings-navigation-input: REQ-5 TASK-5 actual-stack settings Back/layer Close and title inset, shared native submit keys with cancellation, parent-before-visible ordering and atomic Saved alias TTL exclusion.; verified: source-only35/35 and641inputs/7manifests; fixture-only full/focused/light/dark/DPR2/35states/menu/nativeWindows PASS; real-product-path TCP7/7; manual raw direct/nested settings PNGs. Strict26failed9unverified.; gate: partial
+- Covers: REQ-5
+
+### 2026-11-18T19:10:19+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r36-20261118191019: agent owns TASK-5
+
+### 2026-11-18T19:10:20+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r36-20261118191020 for TASK-5
+
+### 2026-11-18T19:25:47+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r36-20261118192547: agent owns TASK-5
+
+### 2026-11-18T19:25:47+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r36-20261118192547 for TASK-5
+
+### 2026-11-18T20:33:11+00:00 - role-implementer
+
+- Detail: REQ-5 TASK-5 Pass267 F728: implemented native date/time/calendar/month drums and send/reminder/repeat UI, 12 original masks and shared RGBA palette parsing, stale session guards and silent-state reset. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118192547 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133. Same root implemented; no subagent. Diagnostic light1/dark2 fixtures pass; Release validation pending; repeat/online RPC and scheduled pane remain open.
+- Covers: REQ-5
+
+### 2026-11-18T20:51:38+00:00 - role-validator
+
+- Detail: REQ-5 TASK-5 Pass267 F728 fixture-only: final Release 1eab5c559a97f41826d7599c6a5db86e11e4e39ffbb559ae99a7d9aff8a35835; full light/dark PASS86.104/83.907s; focused light/dark and dark2 PASS;35GUI states offscreen1x/Windows2x;Windows Calls22.026s and notifications12.603s;TCP7/7;source-only36/36 staged-export groups. 653 compiled/resource inputs coherent across7 manifests, working/index/export match. Target PNG manual-inspection only, no original component pixel acceptance. Initial notification assertion failed queued-focus timing; corrected event-loop expectation, final rerun passed. Strict26failed9unverified, dimensions-only pass. Real repeat/online/delivery/rights unverified. Evidence artifacts/desktop-page-pass267-source-proof.json and qa-results.json.
+- Covers: REQ-5
+
+### 2026-11-18T20:51:38+00:00 - role-reviewer
+
+- Detail: REQ-5 TASK-5 Pass267 F728: same-agent review by root only; no separate agent ran checks. Implementation Quality Contract: source-derived shared date/time/calendar controls, original masks, modal ownership and provider/user/peer/generation guards, no fake unsupported repeat/online success, canceled forms preserve draft. Obvious better alternative check: reuse native source geometry and existing modal/drum/menu controls; QCalendarWidget cannot supply pinned CalendarBox geometry/interaction. Checked calendar bounds/leap day/focus, reminder no-silent branch, async send lifetime and silent flag reset after rejected validation. Counterexamples: Premium repeat RPC and until-online metadata absent, scheduled pane/filter still pending; original pixel comparison26failed9unverified so overall UI not accepted. Mobile2 unchanged, no push, preview48584 left open.
+- Covers: REQ-5
+
+## Pass267 F728 native date/time/calendar and scheduling (gate: partial)
+
+- Timestamp: 2026-11-18T20:52:17+00:00
+- Delivered: REQ-5 TASK-5 source-derived schedule/reminder/repeat frontend, calendar/month drums, original12 masks, shared RGBA and stale-send guards
+- Verified: fixture-only final Release full light/dark,35GUI states1x/Windows2x,focused Windows menus/notifications,dark2,TCP7/7; source-only36 staged-export groups,653 inputs/7 manifests; manual-inspection target PNGs; strict26failed9unverified
+- Next: F729 native New poll editor, then scheduled-message pane/state and remaining header action dialogs
+- Covers: REQ-5
+
+### Verification - Pass267 F728 native date/time/calendar and scheduling (gate: partial)
+
+- Timestamp: 2026-11-18T20:52:17+00:00
+- Verified: fixture-only final Release full light/dark,35GUI states1x/Windows2x,focused Windows menus/notifications,dark2,TCP7/7; source-only36 staged-export groups,653 inputs/7 manifests; manual-inspection target PNGs; strict26failed9unverified
+- Covers: REQ-5
+
+### 2026-11-18T20:52:18+00:00 - checkpoint
+
+- Detail: Pass267 F728 native date/time/calendar and scheduling: REQ-5 TASK-5 source-derived schedule/reminder/repeat frontend, calendar/month drums, original12 masks, shared RGBA and stale-send guards; verified: fixture-only final Release full light/dark,35GUI states1x/Windows2x,focused Windows menus/notifications,dark2,TCP7/7; source-only36 staged-export groups,653 inputs/7 manifests; manual-inspection target PNGs; strict26failed9unverified; gate: partial
 - Covers: REQ-5
 
