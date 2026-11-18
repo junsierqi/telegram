@@ -92,7 +92,7 @@ def main():
     index = next(i for i, entry in enumerate(original) if entry['path'].startswith(('emoji/', 'icons/emoji/')))
     manifest['assets'] = original[:index] + records + original[index:]
     manifest['asset_count'] = len(manifest['assets'])
-    assert len({entry['path'] for entry in manifest['assets']}) == manifest['asset_count'] == 598
+    assert len({entry['path'] for entry in manifest['assets']}) == manifest['asset_count'] == 612
     notice = (target / 'NOTICE.md').read_text(encoding='utf-8')
     if '## Contact action animation atlases' not in notice:
         notice += ('\n## Contact action animation atlases\n\n'

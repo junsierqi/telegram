@@ -194,5 +194,18 @@
   "calendar_down": "calendar_down",
   "send_schedule": "menu/calendar",
   "schedule_repeat_lock": "emoji/premium_lock",
-  "schedule_repeat_arrow": "intro_country_dropdown"
+  "schedule_repeat_arrow": "intro_country_dropdown",
+  "poll_setting_add": "poll/filled/filled_poll_add.svg",
+  "poll_setting_correct": "poll/filled/filled_poll_correct.svg",
+  "poll_setting_deadline": "poll/filled/filled_poll_deadline.svg",
+  "poll_setting_multiple": "poll/filled/filled_poll_multiple.svg",
+  "poll_setting_revote": "poll/filled/filled_poll_revote.svg",
+  "poll_setting_shuffle": "poll/filled/filled_poll_shuffle.svg",
+  "poll_setting_view": "poll/filled/filled_poll_view.svg",
+  "poll_menu_poll_order": "poll/general/menu_poll_order.svg",
+  "poll_outline_poll_add": "poll/general/outline_poll_add.svg",
+  "poll_outline_poll_attach": "poll/general/outline_poll_attach.svg",
+  "poll_outline_poll_emoji": "poll/general/outline_poll_emoji.svg",
+  "poll_setting_lock": "info/info_rights_lock",
+  "poll_option_add": "settings/add"
 }

@@ -86,7 +86,7 @@ def main():
     index = next(i for i, item in enumerate(old) if item['path'].startswith('icons/photo_editor/'))
     manifest['assets'] = old[:index] + records + old[index:]
     manifest['asset_count'] = len(manifest['assets'])
-    assert len({item['path'] for item in manifest['assets']}) == manifest['asset_count'] == 598
+    assert len({item['path'] for item in manifest['assets']}) == manifest['asset_count'] == 612
     notice = (TARGET / 'NOTICE.md').read_text(encoding='utf-8')
     if '## Photo drawing tool animations' not in notice:
         notice += ('\n## Photo drawing tool animations\n\n'

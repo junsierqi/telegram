@@ -45,7 +45,7 @@ def main():
     index = next(i for i, entry in enumerate(original) if entry['path'].startswith('contact/'))
     manifest['assets'] = original[:index] + records + original[index:]
     manifest['asset_count'] = len(manifest['assets'])
-    assert len({entry['path'] for entry in manifest['assets']}) == manifest['asset_count'] == 598
+    assert len({entry['path'] for entry in manifest['assets']}) == manifest['asset_count'] == 612
     icons = json.loads((TARGET / 'icon-map.json').read_text(encoding='utf-8'))
     icons['auto_delete'] = 'menu/auto_delete'
     prepared['icon-map.json'] = (json.dumps(icons, indent=2) + '\n').encode()

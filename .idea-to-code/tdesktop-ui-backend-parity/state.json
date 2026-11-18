@@ -3,7 +3,7 @@
   "title": "Telegram Desktop UI and backend parity improvement",
   "slug": "tdesktop-ui-backend-parity",
   "created_at_utc": "2026-11-14T08:44:20+00:00",
-  "updated_at_utc": "2026-11-18T20:52:18+00:00",
+  "updated_at_utc": "2026-11-18T22:22:16+00:00",
   "state": "in_progress",
   "phase": "ready_to_implement",
   "implementation_ready": true,
@@ -15,8 +15,8 @@
   "ready_task_output_id": "tdesktop-ui-backend-parity-r36-20261116041133",
   "ready_task_output_plan_revision": 36,
   "ready_task_output_at_utc": "2026-11-16T04:11:33+00:00",
-  "current_focus": "Continue user/group/channel UI alignment; preserve menu regression and mobile2 changes",
-  "next_gate": "REQ-5 TASK-5 original-pixel and backend-dependent acceptance remain open",
+  "current_focus": "Continue native UI details and menu regression;keep preview59012 open for user testing",
+  "next_gate": "REQ-5 TASK-5 original pixels and backend-dependent coverage remain open",
   "finalized_at_utc": null,
   "milestones": [
     {
@@ -378,6 +378,18 @@
       "covers": [
         "REQ-5"
       ]
+    },
+    {
+      "name": "Pass268 F729 native New poll editor",
+      "timestamp_utc": "2026-11-18T22:22:16+00:00",
+      "event_sequence": 1016,
+      "delivered": "REQ-5 TASK-5 actual header poll entry,source fields/settings/locks/media menu/focus fade/options/drag/keyboard/quiz/deadline/solid scrollbar/timer frontend",
+      "verified": "fixture-only Release full light/dark,35GUI1x/Windows2x,Windows menus/notifications,dark2,TCP7/7;source-only37 export groups,667 inputs7 manifests;manual-inspection target PNGs;strict26failed9unverified",
+      "next": "F730 feasible local poll media/preview and solution details,then scheduled-message pane/state and remaining header actions/typed permissions",
+      "gate_status": "partial",
+      "covers": [
+        "REQ-5"
+      ]
     }
   ],
   "blocks": [],
@@ -419,7 +431,7 @@
     }
   ],
   "plan_revision": 36,
-  "event_sequence": 1008,
+  "event_sequence": 1016,
   "last_verified_event_sequence": 249,
   "last_verify_ok": false,
   "last_verified_plan_revision": null,
@@ -2338,6 +2350,16 @@
           "REQ-5"
         ],
         "plan_revision": 36
+      },
+      {
+        "timestamp_utc": "2026-11-18T22:12:41+00:00",
+        "event_sequence": 1013,
+        "role": "implementer",
+        "evidence": "REQ-5 TASK-5 Pass268 F729: implemented native New poll editor in main.cpp, updated desktop_widgets.cpp opt-in directional Tab and draft-dismiss guard, desktop_assets.cpp poll SVG DPR sizing, import_desktop_native_poll.py original14resources612assets16support with existing3add masks reused. Implemented header entry, source detailed switches/lock, fields/focus-faded smile/media menus, dynamic option limits/drag/empty-tail, keyboard navigation, quiz dependencies, bounded deadline picker, solid Box scrollbar and timer menu. Corrected obsolete cross-style assumption using current createAttach flow. No incomplete poll settings are silently dispatched; valid form retains unavailable feedback. Media preview/delivery and full typed payload remain open. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118205459 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133. Same root only. Diagnostic light/dark/Windows21.835s/full78.443s and37 staged-export groups pass; Release matrix pending.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 36
       }
     ],
     "validator": [
@@ -3716,6 +3738,16 @@
         "event_sequence": 1006,
         "role": "validator",
         "evidence": "REQ-5 TASK-5 Pass267 F728 fixture-only: final Release 1eab5c559a97f41826d7599c6a5db86e11e4e39ffbb559ae99a7d9aff8a35835; full light/dark PASS86.104/83.907s; focused light/dark and dark2 PASS;35GUI states offscreen1x/Windows2x;Windows Calls22.026s and notifications12.603s;TCP7/7;source-only36/36 staged-export groups. 653 compiled/resource inputs coherent across7 manifests, working/index/export match. Target PNG manual-inspection only, no original component pixel acceptance. Initial notification assertion failed queued-focus timing; corrected event-loop expectation, final rerun passed. Strict26failed9unverified, dimensions-only pass. Real repeat/online/delivery/rights unverified. Evidence artifacts/desktop-page-pass267-source-proof.json and qa-results.json.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 36
+      },
+      {
+        "timestamp_utc": "2026-11-18T22:22:14+00:00",
+        "event_sequence": 1014,
+        "role": "validator",
+        "evidence": "REQ-5 TASK-5 Pass268 F729 fixture-only: Release ee3dd18163b9318f13392f73c80cce5032ba50e9fe3dc53f7622b6ae09f8f95e; full light85.048s/dark86.085s PASS, focused light/dark/dark2 PASS,GUI35 offscreen1x21.845s/Windows2x37.161s,Windows Calls25.425s/notifications13.171s,TCP7/7 5.858s. source-only37 staged-export groups and667 compiled/resource inputs across7 manifests match working/index/export. Target PNG manual-inspection only, no original pixel acceptance. Natural initial focus asserted on Windows; offscreen simulated WM focus and explicit DeferredDelete handling documented. Strict26failed9unverified and dimensions-only pass. Evidence artifacts/desktop-page-pass268-source-proof.json and qa-results.json; real poll/media/payload/rights/source originals unverified.",
         "covers": [
           "REQ-5"
         ],
@@ -5132,6 +5164,16 @@
           "REQ-5"
         ],
         "plan_revision": 36
+      },
+      {
+        "timestamp_utc": "2026-11-18T22:22:15+00:00",
+        "event_sequence": 1015,
+        "role": "reviewer",
+        "evidence": "REQ-5 TASK-5 Pass268 F729: same-agent review by root only; no separate agent ran checks. Implementation Quality Contract: actual menu route to source-derived editor, original vectors/masks and source constructors, bounded fields/options/quiz/deadline, source solid scrollbar and directional Tab scope, owner/provider/user/peer/generation guards, cancel preserves composer, no unsupported flags silently dispatched. Obvious better alternative check: reuse existing menu/modal/emoji/date-time/checkbox controls and native source geometry; generic QInputDialog or ordinary settings rows cannot represent the detailed source UI. Checked destruction/queued timer ownership, weak recursive append, actual drag ordering,12-limit/trailing empty collapse,locked rules,DeleteLater fixture boundaries and natural Windows focus. Source deprecated cross style was corrected to current media-button construction;37 export groups and7 coherent manifests pass. Counterexamples remain media preview/delivery,solution warning/media/formatting,typed provider options and strict26failed9unverified; overall UI remains in progress. Preview identical copy59012 stays open and mobile2 excluded; no push.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 36
       }
     ],
     "closer": [
@@ -5368,17 +5410,16 @@
     }
   ],
   "pre_edit_guard_required": true,
-  "pre_edit_ok_id": "tdesktop-ui-backend-parity-preedit-r36-20261118192547",
+  "pre_edit_ok_id": "tdesktop-ui-backend-parity-preedit-r36-20261118205459",
   "pre_edit_plan_revision": 36,
-  "pre_edit_at_utc": "2026-11-18T19:25:47+00:00",
-  "pre_edit_event_sequence": 1004,
+  "pre_edit_at_utc": "2026-11-18T20:54:59+00:00",
+  "pre_edit_event_sequence": 1012,
   "pre_edit_task_id": "TASK-5",
   "pre_edit_files": [
     "client/src/app_desktop/main.cpp",
+    "client/src/app_desktop/desktop_assets.cpp",
     "client/src/app_desktop/desktop_widgets.cpp",
     "client/src/app_desktop/desktop_widgets.h",
-    "client/src/app_desktop/preview_backend.cpp",
-    "client/src/app_desktop/preview_backend.h",
     "client/src/app_desktop/assets/native/",
     "scripts/",
     "docs/architecture/desktop-ui-trace.md",
@@ -10664,6 +10705,47 @@
       "plan_revision": 36,
       "event_sequence": 1004,
       "at_utc": "2026-11-18T19:25:47+00:00"
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-preedit-r36-20261118205237",
+      "task_id": "TASK-5",
+      "owner": "agent",
+      "files": [
+        "client/src/app_desktop/main.cpp",
+        "client/src/app_desktop/desktop_widgets.cpp",
+        "client/src/app_desktop/desktop_widgets.h",
+        "client/src/app_desktop/assets/native/",
+        "scripts/",
+        "docs/architecture/desktop-ui-trace.md",
+        "docs/architecture/tdesktop-parity-audit.md"
+      ],
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r36-20261116041133",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r36-20261116041131",
+      "visible_output_id": "tdesktop-ui-backend-parity-visible-r36-20261116041307",
+      "plan_revision": 36,
+      "event_sequence": 1010,
+      "at_utc": "2026-11-18T20:52:37+00:00"
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-preedit-r36-20261118205459",
+      "task_id": "TASK-5",
+      "owner": "agent",
+      "files": [
+        "client/src/app_desktop/main.cpp",
+        "client/src/app_desktop/desktop_assets.cpp",
+        "client/src/app_desktop/desktop_widgets.cpp",
+        "client/src/app_desktop/desktop_widgets.h",
+        "client/src/app_desktop/assets/native/",
+        "scripts/",
+        "docs/architecture/desktop-ui-trace.md",
+        "docs/architecture/tdesktop-parity-audit.md"
+      ],
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r36-20261116041133",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r36-20261116041131",
+      "visible_output_id": "tdesktop-ui-backend-parity-visible-r36-20261116041307",
+      "plan_revision": 36,
+      "event_sequence": 1012,
+      "at_utc": "2026-11-18T20:54:59+00:00"
     }
   ],
   "pre_edit_noncompliance": [
@@ -11848,6 +11930,45 @@
       "exploration_output_id": "tdesktop-ui-backend-parity-explore-r36-20261116041131",
       "event_sequence": 1003,
       "acquired_at_utc": "2026-11-18T19:25:47+00:00"
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-lease-r36-20261118205237",
+      "owner": "agent",
+      "task_id": "TASK-5",
+      "files": [
+        "client/src/app_desktop/main.cpp",
+        "client/src/app_desktop/desktop_widgets.cpp",
+        "client/src/app_desktop/desktop_widgets.h",
+        "client/src/app_desktop/assets/native/",
+        "scripts/",
+        "docs/architecture/desktop-ui-trace.md",
+        "docs/architecture/tdesktop-parity-audit.md"
+      ],
+      "plan_revision": 36,
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r36-20261116041133",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r36-20261116041131",
+      "event_sequence": 1009,
+      "acquired_at_utc": "2026-11-18T20:52:37+00:00"
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-lease-r36-20261118205459",
+      "owner": "agent",
+      "task_id": "TASK-5",
+      "files": [
+        "client/src/app_desktop/main.cpp",
+        "client/src/app_desktop/desktop_assets.cpp",
+        "client/src/app_desktop/desktop_widgets.cpp",
+        "client/src/app_desktop/desktop_widgets.h",
+        "client/src/app_desktop/assets/native/",
+        "scripts/",
+        "docs/architecture/desktop-ui-trace.md",
+        "docs/architecture/tdesktop-parity-audit.md"
+      ],
+      "plan_revision": 36,
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r36-20261116041133",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r36-20261116041131",
+      "event_sequence": 1011,
+      "acquired_at_utc": "2026-11-18T20:54:59+00:00"
     }
   ],
   "delegation_records": [
@@ -12320,7 +12441,8 @@
         "Pass264-F725-history-confirmations",
         "Pass265-F726-global-history-TTL",
         "Pass266-F727-native-settings-navigation-input",
-        "Pass267 F728 native date/time/calendar and scheduling"
+        "Pass267 F728 native date/time/calendar and scheduling",
+        "Pass268 F729 native New poll editor"
       ],
       "covered_requirements": [
         "REQ-5"

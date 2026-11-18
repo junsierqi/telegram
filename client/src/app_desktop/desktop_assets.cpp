@@ -588,7 +588,7 @@ QIcon native_icon(const QString& key, int side, const QColor& color) {
     // AddPremiumStar uses settingsButtonNoIcon's boxTextStyle (14px),
     // rather than the13px default settings font.
     star_font.setPixelSize(14);
-    const int svg_side = key.startsWith(QLatin1String("header_")) ? 24 : settings_star ? QFontMetrics(star_font).ascent() : key==QLatin1String("contact_birthday") || key.startsWith(QLatin1String("photo_text_")) ? 22 : 23;
+    const int svg_side = key==QLatin1String("poll_outline_poll_attach") ? 26 : key.startsWith(QLatin1String("poll_")) || key.startsWith(QLatin1String("header_")) ? 24 : settings_star ? QFontMetrics(star_font).ascent() : key==QLatin1String("contact_birthday") || key.startsWith(QLatin1String("photo_text_")) ? 22 : 23;
     QIcon result;
     for (int scale = 1; scale <= 3; ++scale) {
         const auto suffix = scale == 1 ? QString() : QStringLiteral("@%1x").arg(scale);

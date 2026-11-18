@@ -96,7 +96,7 @@ def main():
     index = next(i for i, entry in enumerate(original) if entry['path'].startswith('photo-editor/'))
     manifest['assets'] = original[:index] + records + original[index:]
     manifest['asset_count'] = len(manifest['assets'])
-    assert len({entry['path'] for entry in manifest['assets']}) == manifest['asset_count'] == 598
+    assert len({entry['path'] for entry in manifest['assets']}) == manifest['asset_count'] == 612
     icons = json.loads((TARGET / 'icon-map.json').read_text(encoding='utf-8'))
     icons['checkbox_check'] = 'controls/default_checkbox_check'
     icons['intro_back'] = 'box_button_back'

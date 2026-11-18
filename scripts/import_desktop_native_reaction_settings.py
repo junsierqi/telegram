@@ -50,7 +50,7 @@ def main():
     retained = [entry for entry in manifest['assets'] if entry['path'] not in prepared]
     manifest['assets'] = retained[:insertion] + records + retained[insertion:]
     manifest['asset_count'] = len(manifest['assets'])
-    assert len({entry['path'] for entry in manifest['assets']}) == manifest['asset_count'] == 598
+    assert len({entry['path'] for entry in manifest['assets']}) == manifest['asset_count'] == 612
     icons = json.loads((TARGET / 'icon-map.json').read_text(encoding='utf-8'))
     icons.update(favorite_reaction_check='player/player_check')
     prepared['icon-map.json'] = (json.dumps(icons, indent=2) + '\n').encode()

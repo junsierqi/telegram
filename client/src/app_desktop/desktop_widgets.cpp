@@ -3303,9 +3303,12 @@ bool DesktopModalHost::eventFilter(QObject* watched, QEvent* event) {
             // Source EditNameBox explicitly cycles its two fields. Resolve an
             // opt-in name only inside the active sheet, never through raw pointers.
             if(widget && belongsToActive(widget)) {
-                const auto targetName=widget->property("nativeTabCycleTarget").toString();
+                auto targetName=widget->property(backwards ? "nativeTabPreviousTarget" : "nativeTabNextTarget").toString();
+                if(targetName.isEmpty()) targetName=widget->property("nativeTabCycleTarget").toString();
                 if(!targetName.isEmpty()) if(auto* active=activeDialog()) {
-                    if(auto* target=active->findChild<QWidget*>(targetName); target && target->isVisible() && target->isEnabled() && belongsToActive(target)) {
+                    auto* target=active->findChild<QWidget*>(targetName);
+                    if(!target) for(auto* candidate:active->findChildren<QWidget*>()) if(candidate->property("nativeTabFocusKey").toString()==targetName) { target=candidate; break; }
+                    if(target && target->isVisible() && target->isEnabled() && belongsToActive(target)) {
                         target->setFocus(backwards ? Qt::BacktabFocusReason : Qt::TabFocusReason); return true;
                     }
                 }
@@ -3343,6 +3346,7 @@ void DesktopModalHost::mousePressEvent(QMouseEvent* event) {
     event->accept();
     // An unhandled press on a label can propagate here from inside the sheet.
     if (event->button() == Qt::LeftButton && activeDialog()
+        && !activeDialog()->property("nativeBlockImplicitDismiss").toBool()
         && !activeDialog()->geometry().contains(event->position().toPoint())) dismissTop();
 }
 

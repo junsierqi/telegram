@@ -3,8 +3,8 @@
 ## Current Phase
 
 - Status: in_progress
-- Current focus: Continue user/group/channel UI alignment; preserve menu regression and mobile2 changes
-- Next gate: REQ-5 TASK-5 original-pixel and backend-dependent acceptance remain open
+- Current focus: Continue native UI details and menu regression;keep preview59012 open for user testing
+- Next gate: REQ-5 TASK-5 original pixels and backend-dependent coverage remain open
 
 ## Local Records
 
@@ -13,9 +13,9 @@
 | Role | Latest Evidence | Covers |
 |------|-----------------|--------|
 | Planner | Requirements and Acceptance Matrix for REQ-5 TASK-5 cover feasible native UI pending/error states with backend validation deferred. Plan revision36 registers desktop_chat_store.h/cpp and store_test.cpp for F524, a backward-compatible optional pending reply target after timestamp. Preserve production backend interfaces/wire/cache schema and pre-existing dirty model changes. Planned verification: compiled app_desktop_store_test pending/failure/cache checks and actual Qt pre-response quote plus acknowledged-result separation. Implementation Quality Contract keeps one native Qt/controller/store path and forbids private state mutation or fake sent delivery. Implementation plan-check passed, backlog synchronized, Exploration and READY brief shown in main chat and bound to tdesktop-ui-backend-parity-r36-20261116041133. | REQ-5 |
-| Implementer | REQ-5 TASK-5 Pass267 F728: implemented native date/time/calendar/month drums and send/reminder/repeat UI, 12 original masks and shared RGBA palette parsing, stale session guards and silent-state reset. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118192547 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133. Same root implemented; no subagent. Diagnostic light1/dark2 fixtures pass; Release validation pending; repeat/online RPC and scheduled pane remain open. | REQ-5 |
-| Validator | REQ-5 TASK-5 Pass267 F728 fixture-only: final Release 1eab5c559a97f41826d7599c6a5db86e11e4e39ffbb559ae99a7d9aff8a35835; full light/dark PASS86.104/83.907s; focused light/dark and dark2 PASS;35GUI states offscreen1x/Windows2x;Windows Calls22.026s and notifications12.603s;TCP7/7;source-only36/36 staged-export groups. 653 compiled/resource inputs coherent across7 manifests, working/index/export match. Target PNG manual-inspection only, no original component pixel acceptance. Initial notification assertion failed queued-focus timing; corrected event-loop expectation, final rerun passed. Strict26failed9unverified, dimensions-only pass. Real repeat/online/delivery/rights unverified. Evidence artifacts/desktop-page-pass267-source-proof.json and qa-results.json. | REQ-5 |
-| Reviewer | REQ-5 TASK-5 Pass267 F728: same-agent review by root only; no separate agent ran checks. Implementation Quality Contract: source-derived shared date/time/calendar controls, original masks, modal ownership and provider/user/peer/generation guards, no fake unsupported repeat/online success, canceled forms preserve draft. Obvious better alternative check: reuse native source geometry and existing modal/drum/menu controls; QCalendarWidget cannot supply pinned CalendarBox geometry/interaction. Checked calendar bounds/leap day/focus, reminder no-silent branch, async send lifetime and silent flag reset after rejected validation. Counterexamples: Premium repeat RPC and until-online metadata absent, scheduled pane/filter still pending; original pixel comparison26failed9unverified so overall UI not accepted. Mobile2 unchanged, no push, preview48584 left open. | REQ-5 |
+| Implementer | REQ-5 TASK-5 Pass268 F729: implemented native New poll editor in main.cpp, updated desktop_widgets.cpp opt-in directional Tab and draft-dismiss guard, desktop_assets.cpp poll SVG DPR sizing, import_desktop_native_poll.py original14resources612assets16support with existing3add masks reused. Implemented header entry, source detailed switches/lock, fields/focus-faded smile/media menus, dynamic option limits/drag/empty-tail, keyboard navigation, quiz dependencies, bounded deadline picker, solid Box scrollbar and timer menu. Corrected obsolete cross-style assumption using current createAttach flow. No incomplete poll settings are silently dispatched; valid form retains unavailable feedback. Media preview/delivery and full typed payload remain open. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118205459 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133. Same root only. Diagnostic light/dark/Windows21.835s/full78.443s and37 staged-export groups pass; Release matrix pending. | REQ-5 |
+| Validator | REQ-5 TASK-5 Pass268 F729 fixture-only: Release ee3dd18163b9318f13392f73c80cce5032ba50e9fe3dc53f7622b6ae09f8f95e; full light85.048s/dark86.085s PASS, focused light/dark/dark2 PASS,GUI35 offscreen1x21.845s/Windows2x37.161s,Windows Calls25.425s/notifications13.171s,TCP7/7 5.858s. source-only37 staged-export groups and667 compiled/resource inputs across7 manifests match working/index/export. Target PNG manual-inspection only, no original pixel acceptance. Natural initial focus asserted on Windows; offscreen simulated WM focus and explicit DeferredDelete handling documented. Strict26failed9unverified and dimensions-only pass. Evidence artifacts/desktop-page-pass268-source-proof.json and qa-results.json; real poll/media/payload/rights/source originals unverified. | REQ-5 |
+| Reviewer | REQ-5 TASK-5 Pass268 F729: same-agent review by root only; no separate agent ran checks. Implementation Quality Contract: actual menu route to source-derived editor, original vectors/masks and source constructors, bounded fields/options/quiz/deadline, source solid scrollbar and directional Tab scope, owner/provider/user/peer/generation guards, cancel preserves composer, no unsupported flags silently dispatched. Obvious better alternative check: reuse existing menu/modal/emoji/date-time/checkbox controls and native source geometry; generic QInputDialog or ordinary settings rows cannot represent the detailed source UI. Checked destruction/queued timer ownership, weak recursive append, actual drag ordering,12-limit/trailing empty collapse,locked rules,DeleteLater fixture boundaries and natural Windows focus. Source deprecated cross style was corrected to current media-button construction;37 export groups and7 coherent manifests pass. Counterexamples remain media preview/delivery,solution warning/media/formatting,typed provider options and strict26failed9unverified; overall UI remains in progress. Preview identical copy59012 stays open and mobile2 excluded; no push. | REQ-5 |
 | Closer | Pre-close verify passed; prior role evidence is current. TASK-5 REQ-5 identified transient top-level menu-window source is closed by a partial milestone, while full native pixel acceptance remains incomplete. Final decision Progress with gate alignment partial26failed9unverified; final preview restarted and available. No commit,push,publish or baseline promotion. Continue static Settings/chat/info alignment with both Show-event and animation regressions retained; no blanket all-display no-flicker claim. | REQ-5 |
 
 ## Milestone History
@@ -5120,5 +5120,55 @@ Validation types: real-product-path, mock-only, fixture-only, source-only, dom-o
 ### 2026-11-18T20:52:18+00:00 - checkpoint
 
 - Detail: Pass267 F728 native date/time/calendar and scheduling: REQ-5 TASK-5 source-derived schedule/reminder/repeat frontend, calendar/month drums, original12 masks, shared RGBA and stale-send guards; verified: fixture-only final Release full light/dark,35GUI states1x/Windows2x,focused Windows menus/notifications,dark2,TCP7/7; source-only36 staged-export groups,653 inputs/7 manifests; manual-inspection target PNGs; strict26failed9unverified; gate: partial
+- Covers: REQ-5
+
+### 2026-11-18T20:52:37+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r36-20261118205237: agent owns TASK-5
+
+### 2026-11-18T20:52:37+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r36-20261118205237 for TASK-5
+
+### 2026-11-18T20:54:59+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r36-20261118205459: agent owns TASK-5
+
+### 2026-11-18T20:54:59+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r36-20261118205459 for TASK-5
+
+### 2026-11-18T22:12:41+00:00 - role-implementer
+
+- Detail: REQ-5 TASK-5 Pass268 F729: implemented native New poll editor in main.cpp, updated desktop_widgets.cpp opt-in directional Tab and draft-dismiss guard, desktop_assets.cpp poll SVG DPR sizing, import_desktop_native_poll.py original14resources612assets16support with existing3add masks reused. Implemented header entry, source detailed switches/lock, fields/focus-faded smile/media menus, dynamic option limits/drag/empty-tail, keyboard navigation, quiz dependencies, bounded deadline picker, solid Box scrollbar and timer menu. Corrected obsolete cross-style assumption using current createAttach flow. No incomplete poll settings are silently dispatched; valid form retains unavailable feedback. Media preview/delivery and full typed payload remain open. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118205459 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133. Same root only. Diagnostic light/dark/Windows21.835s/full78.443s and37 staged-export groups pass; Release matrix pending.
+- Covers: REQ-5
+
+### 2026-11-18T22:22:15+00:00 - role-validator
+
+- Detail: REQ-5 TASK-5 Pass268 F729 fixture-only: Release ee3dd18163b9318f13392f73c80cce5032ba50e9fe3dc53f7622b6ae09f8f95e; full light85.048s/dark86.085s PASS, focused light/dark/dark2 PASS,GUI35 offscreen1x21.845s/Windows2x37.161s,Windows Calls25.425s/notifications13.171s,TCP7/7 5.858s. source-only37 staged-export groups and667 compiled/resource inputs across7 manifests match working/index/export. Target PNG manual-inspection only, no original pixel acceptance. Natural initial focus asserted on Windows; offscreen simulated WM focus and explicit DeferredDelete handling documented. Strict26failed9unverified and dimensions-only pass. Evidence artifacts/desktop-page-pass268-source-proof.json and qa-results.json; real poll/media/payload/rights/source originals unverified.
+- Covers: REQ-5
+
+### 2026-11-18T22:22:15+00:00 - role-reviewer
+
+- Detail: REQ-5 TASK-5 Pass268 F729: same-agent review by root only; no separate agent ran checks. Implementation Quality Contract: actual menu route to source-derived editor, original vectors/masks and source constructors, bounded fields/options/quiz/deadline, source solid scrollbar and directional Tab scope, owner/provider/user/peer/generation guards, cancel preserves composer, no unsupported flags silently dispatched. Obvious better alternative check: reuse existing menu/modal/emoji/date-time/checkbox controls and native source geometry; generic QInputDialog or ordinary settings rows cannot represent the detailed source UI. Checked destruction/queued timer ownership, weak recursive append, actual drag ordering,12-limit/trailing empty collapse,locked rules,DeleteLater fixture boundaries and natural Windows focus. Source deprecated cross style was corrected to current media-button construction;37 export groups and7 coherent manifests pass. Counterexamples remain media preview/delivery,solution warning/media/formatting,typed provider options and strict26failed9unverified; overall UI remains in progress. Preview identical copy59012 stays open and mobile2 excluded; no push.
+- Covers: REQ-5
+
+## Pass268 F729 native New poll editor (gate: partial)
+
+- Timestamp: 2026-11-18T22:22:16+00:00
+- Delivered: REQ-5 TASK-5 actual header poll entry,source fields/settings/locks/media menu/focus fade/options/drag/keyboard/quiz/deadline/solid scrollbar/timer frontend
+- Verified: fixture-only Release full light/dark,35GUI1x/Windows2x,Windows menus/notifications,dark2,TCP7/7;source-only37 export groups,667 inputs7 manifests;manual-inspection target PNGs;strict26failed9unverified
+- Next: F730 feasible local poll media/preview and solution details,then scheduled-message pane/state and remaining header actions/typed permissions
+- Covers: REQ-5
+
+### Verification - Pass268 F729 native New poll editor (gate: partial)
+
+- Timestamp: 2026-11-18T22:22:16+00:00
+- Verified: fixture-only Release full light/dark,35GUI1x/Windows2x,Windows menus/notifications,dark2,TCP7/7;source-only37 export groups,667 inputs7 manifests;manual-inspection target PNGs;strict26failed9unverified
+- Covers: REQ-5
+
+### 2026-11-18T22:22:16+00:00 - checkpoint
+
+- Detail: Pass268 F729 native New poll editor: REQ-5 TASK-5 actual header poll entry,source fields/settings/locks/media menu/focus fade/options/drag/keyboard/quiz/deadline/solid scrollbar/timer frontend; verified: fixture-only Release full light/dark,35GUI1x/Windows2x,Windows menus/notifications,dark2,TCP7/7;source-only37 export groups,667 inputs7 manifests;manual-inspection target PNGs;strict26failed9unverified; gate: partial
 - Covers: REQ-5
 

@@ -85,7 +85,7 @@ def main():
     for algorithm in manifest.get('source_algorithms',[]):
         if 'GenerateSmallComplexGradient' in algorithm.get('scope',''):
             algorithm['scope']='GenerateSmallComplexGradient16native phase/half-step endpoints,64to512smoothscale,DitherGeneric3 fixedseed adaptation; phase0 unchanged'
-    assert len({x['path'] for x in manifest['assets']})==manifest['asset_count']==598
+    assert len({x['path'] for x in manifest['assets']})==manifest['asset_count']==612
     if args.verify_only:
         for path,content in prepared.items(): assert (target/path).read_bytes()==content,path
         assert (target/'manifest.json').read_text(encoding='utf-8')==json.dumps(manifest,indent=2)+'\n','Manifest regeneration differs'

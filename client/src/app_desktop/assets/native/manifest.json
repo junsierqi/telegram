@@ -3,7 +3,7 @@
   "resource_prefix": ":/native/",
   "tdesktop_commit": "690d9209eebef6b2d4efc1778b2a100b9fa6d55f",
   "lib_ui_commit": "2485c73fa0d5bd387a218461467d048ba7203f6a",
-  "asset_count": 598,
+  "asset_count": 612,
   "assets": [
     {
       "path": "fonts/OpenSans-Italic.ttf",
@@ -11108,6 +11108,272 @@
       "source_evidence": "CalendarBox/ChooseDateTimeBox/ScheduleBox/boxes.style and SendMenu: Telegram/Resources/icons/intro_country_dropdown@3x.png",
       "handling_decision": "Copy original PNG dimensions and alpha unchanged; calendar previous uses the source vertical-flip transform at paint time.",
       "implementation_target": "client/src/app_desktop/assets/native/icons/intro_country_dropdown@3x.png"
+    },
+    {
+      "path": "icons/poll/filled/filled_poll_add.svg",
+      "sha256": "9f9ae540a779303b6bbaaaed9f788a80f82d1a239e7ef08bec42589a74d4b675",
+      "bytes": 1137,
+      "source": "Telegram/Resources/icons/poll/filled/filled_poll_add.svg",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/poll/filled/filled_poll_add.svg",
+      "id": "A-native-icons-poll-filled-filled_poll_add-svg",
+      "type": "icon",
+      "required": true,
+      "status": "reused",
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
+      "source_evidence": "CreatePollBox/polls.style/DetailedSettingsButton/settings.style at 690d9209eebef6b2d4efc1778b2a100b9fa6d55f",
+      "handling_decision": "Copy original vector/mask bytes; render DPR variants from the original SVG and tint alpha only.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/poll/filled/filled_poll_add.svg",
+      "render_logical_size": [
+        24,
+        24
+      ]
+    },
+    {
+      "path": "icons/poll/filled/filled_poll_correct.svg",
+      "sha256": "8b3036a712df1d2837e56749ee5f9c78dee2760c017e7b85acaf46df0c065333",
+      "bytes": 1032,
+      "source": "Telegram/Resources/icons/poll/filled/filled_poll_correct.svg",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/poll/filled/filled_poll_correct.svg",
+      "id": "A-native-icons-poll-filled-filled_poll_correct-svg",
+      "type": "icon",
+      "required": true,
+      "status": "reused",
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
+      "source_evidence": "CreatePollBox/polls.style/DetailedSettingsButton/settings.style at 690d9209eebef6b2d4efc1778b2a100b9fa6d55f",
+      "handling_decision": "Copy original vector/mask bytes; render DPR variants from the original SVG and tint alpha only.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/poll/filled/filled_poll_correct.svg",
+      "render_logical_size": [
+        24,
+        24
+      ]
+    },
+    {
+      "path": "icons/poll/filled/filled_poll_deadline.svg",
+      "sha256": "784cd164edb594f8df6cfb58c0acaf64ed44885b90076c8448687db34ee56c96",
+      "bytes": 2468,
+      "source": "Telegram/Resources/icons/poll/filled/filled_poll_deadline.svg",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/poll/filled/filled_poll_deadline.svg",
+      "id": "A-native-icons-poll-filled-filled_poll_deadline-svg",
+      "type": "icon",
+      "required": true,
+      "status": "reused",
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
+      "source_evidence": "CreatePollBox/polls.style/DetailedSettingsButton/settings.style at 690d9209eebef6b2d4efc1778b2a100b9fa6d55f",
+      "handling_decision": "Copy original vector/mask bytes; render DPR variants from the original SVG and tint alpha only.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/poll/filled/filled_poll_deadline.svg",
+      "render_logical_size": [
+        24,
+        24
+      ]
+    },
+    {
+      "path": "icons/poll/filled/filled_poll_multiple.svg",
+      "sha256": "959e8acca526f4126e577be38d7338fd0ed7115cef389660cf4397ae2fc41ea0",
+      "bytes": 2323,
+      "source": "Telegram/Resources/icons/poll/filled/filled_poll_multiple.svg",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/poll/filled/filled_poll_multiple.svg",
+      "id": "A-native-icons-poll-filled-filled_poll_multiple-svg",
+      "type": "icon",
+      "required": true,
+      "status": "reused",
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
+      "source_evidence": "CreatePollBox/polls.style/DetailedSettingsButton/settings.style at 690d9209eebef6b2d4efc1778b2a100b9fa6d55f",
+      "handling_decision": "Copy original vector/mask bytes; render DPR variants from the original SVG and tint alpha only.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/poll/filled/filled_poll_multiple.svg",
+      "render_logical_size": [
+        24,
+        24
+      ]
+    },
+    {
+      "path": "icons/poll/filled/filled_poll_revote.svg",
+      "sha256": "442631042154cc024f9606af839f0e5d8211122fb315e168840061f199944532",
+      "bytes": 2147,
+      "source": "Telegram/Resources/icons/poll/filled/filled_poll_revote.svg",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/poll/filled/filled_poll_revote.svg",
+      "id": "A-native-icons-poll-filled-filled_poll_revote-svg",
+      "type": "icon",
+      "required": true,
+      "status": "reused",
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
+      "source_evidence": "CreatePollBox/polls.style/DetailedSettingsButton/settings.style at 690d9209eebef6b2d4efc1778b2a100b9fa6d55f",
+      "handling_decision": "Copy original vector/mask bytes; render DPR variants from the original SVG and tint alpha only.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/poll/filled/filled_poll_revote.svg",
+      "render_logical_size": [
+        24,
+        24
+      ]
+    },
+    {
+      "path": "icons/poll/filled/filled_poll_shuffle.svg",
+      "sha256": "8f52639d52d10659ffca803ce5b6e2dc2fc2bc5949bd687f6e8e4539eb3b156e",
+      "bytes": 2463,
+      "source": "Telegram/Resources/icons/poll/filled/filled_poll_shuffle.svg",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/poll/filled/filled_poll_shuffle.svg",
+      "id": "A-native-icons-poll-filled-filled_poll_shuffle-svg",
+      "type": "icon",
+      "required": true,
+      "status": "reused",
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
+      "source_evidence": "CreatePollBox/polls.style/DetailedSettingsButton/settings.style at 690d9209eebef6b2d4efc1778b2a100b9fa6d55f",
+      "handling_decision": "Copy original vector/mask bytes; render DPR variants from the original SVG and tint alpha only.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/poll/filled/filled_poll_shuffle.svg",
+      "render_logical_size": [
+        24,
+        24
+      ]
+    },
+    {
+      "path": "icons/poll/filled/filled_poll_view.svg",
+      "sha256": "b709e529fd51f026e8262c01e73879bc147b7a53cd22b125c1b449f45db46147",
+      "bytes": 941,
+      "source": "Telegram/Resources/icons/poll/filled/filled_poll_view.svg",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/poll/filled/filled_poll_view.svg",
+      "id": "A-native-icons-poll-filled-filled_poll_view-svg",
+      "type": "icon",
+      "required": true,
+      "status": "reused",
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
+      "source_evidence": "CreatePollBox/polls.style/DetailedSettingsButton/settings.style at 690d9209eebef6b2d4efc1778b2a100b9fa6d55f",
+      "handling_decision": "Copy original vector/mask bytes; render DPR variants from the original SVG and tint alpha only.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/poll/filled/filled_poll_view.svg",
+      "render_logical_size": [
+        24,
+        24
+      ]
+    },
+    {
+      "path": "icons/poll/general/menu_poll_order.svg",
+      "sha256": "6938c50a8dc7a0526a5e3e6d841550c3078474d4d7433d25becc201beaeef01a",
+      "bytes": 1067,
+      "source": "Telegram/Resources/icons/poll/general/menu_poll_order.svg",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/poll/general/menu_poll_order.svg",
+      "id": "A-native-icons-poll-general-menu_poll_order-svg",
+      "type": "icon",
+      "required": true,
+      "status": "reused",
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
+      "source_evidence": "CreatePollBox/polls.style/DetailedSettingsButton/settings.style at 690d9209eebef6b2d4efc1778b2a100b9fa6d55f",
+      "handling_decision": "Copy original vector/mask bytes; render DPR variants from the original SVG and tint alpha only.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/poll/general/menu_poll_order.svg",
+      "render_logical_size": [
+        24,
+        24
+      ]
+    },
+    {
+      "path": "icons/poll/general/outline_poll_add.svg",
+      "sha256": "356212dda1619ce1cefcc2452d8e36e463a1108584a539b329c155354b8e7e23",
+      "bytes": 809,
+      "source": "Telegram/Resources/icons/poll/general/outline_poll_add.svg",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/poll/general/outline_poll_add.svg",
+      "id": "A-native-icons-poll-general-outline_poll_add-svg",
+      "type": "icon",
+      "required": true,
+      "status": "reused",
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
+      "source_evidence": "CreatePollBox/polls.style/DetailedSettingsButton/settings.style at 690d9209eebef6b2d4efc1778b2a100b9fa6d55f",
+      "handling_decision": "Copy original vector/mask bytes; render DPR variants from the original SVG and tint alpha only.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/poll/general/outline_poll_add.svg",
+      "render_logical_size": [
+        24,
+        24
+      ]
+    },
+    {
+      "path": "icons/poll/general/outline_poll_attach.svg",
+      "sha256": "0f677c32964d26fb81e600e42d5991d9912b8692b85f7aea36b3c27907e08d35",
+      "bytes": 1081,
+      "source": "Telegram/Resources/icons/poll/general/outline_poll_attach.svg",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/poll/general/outline_poll_attach.svg",
+      "id": "A-native-icons-poll-general-outline_poll_attach-svg",
+      "type": "icon",
+      "required": true,
+      "status": "reused",
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
+      "source_evidence": "CreatePollBox/polls.style/DetailedSettingsButton/settings.style at 690d9209eebef6b2d4efc1778b2a100b9fa6d55f",
+      "handling_decision": "Copy original vector/mask bytes; render DPR variants from the original SVG and tint alpha only.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/poll/general/outline_poll_attach.svg",
+      "render_logical_size": [
+        26,
+        26
+      ]
+    },
+    {
+      "path": "icons/poll/general/outline_poll_emoji.svg",
+      "sha256": "b3700face2bda5c0c8deb8f9eb0928df3324949bc9d167f996902e0f68a141d9",
+      "bytes": 1811,
+      "source": "Telegram/Resources/icons/poll/general/outline_poll_emoji.svg",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/poll/general/outline_poll_emoji.svg",
+      "id": "A-native-icons-poll-general-outline_poll_emoji-svg",
+      "type": "icon",
+      "required": true,
+      "status": "reused",
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
+      "source_evidence": "CreatePollBox/polls.style/DetailedSettingsButton/settings.style at 690d9209eebef6b2d4efc1778b2a100b9fa6d55f",
+      "handling_decision": "Copy original vector/mask bytes; render DPR variants from the original SVG and tint alpha only.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/poll/general/outline_poll_emoji.svg",
+      "render_logical_size": [
+        24,
+        24
+      ]
+    },
+    {
+      "path": "icons/info/info_rights_lock.png",
+      "sha256": "806a5b29c0be62e633bb7e092182d8c66adf63f6ab7e7bbf5a5a02f3cbb98a85",
+      "bytes": 280,
+      "source": "Telegram/Resources/icons/info/info_rights_lock.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/info/info_rights_lock.png",
+      "id": "A-native-icons-info-info_rights_lock-png",
+      "type": "icon",
+      "required": true,
+      "status": "reused",
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
+      "source_evidence": "CreatePollBox/polls.style/DetailedSettingsButton/settings.style at 690d9209eebef6b2d4efc1778b2a100b9fa6d55f",
+      "handling_decision": "Copy original vector/mask bytes; render DPR variants from the original SVG and tint alpha only.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/info/info_rights_lock.png",
+      "render_logical_size": [
+        16,
+        16
+      ]
+    },
+    {
+      "path": "icons/info/info_rights_lock@2x.png",
+      "sha256": "1a5bd770321d729b363f50cc68f9781f03ce8634660004e7d9019c2ec1b9a377",
+      "bytes": 519,
+      "source": "Telegram/Resources/icons/info/info_rights_lock@2x.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/info/info_rights_lock@2x.png",
+      "id": "A-native-icons-info-info_rights_lock@2x-png",
+      "type": "icon",
+      "required": true,
+      "status": "reused",
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
+      "source_evidence": "CreatePollBox/polls.style/DetailedSettingsButton/settings.style at 690d9209eebef6b2d4efc1778b2a100b9fa6d55f",
+      "handling_decision": "Copy original vector/mask bytes; render DPR variants from the original SVG and tint alpha only.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/info/info_rights_lock@2x.png",
+      "render_logical_size": [
+        16,
+        16
+      ]
+    },
+    {
+      "path": "icons/info/info_rights_lock@3x.png",
+      "sha256": "16adea9b9a117290b9d4965eee41a66855aeaeb5ba748e95503e906bc5978ad7",
+      "bytes": 721,
+      "source": "Telegram/Resources/icons/info/info_rights_lock@3x.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/info/info_rights_lock@3x.png",
+      "id": "A-native-icons-info-info_rights_lock@3x-png",
+      "type": "icon",
+      "required": true,
+      "status": "reused",
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
+      "source_evidence": "CreatePollBox/polls.style/DetailedSettingsButton/settings.style at 690d9209eebef6b2d4efc1778b2a100b9fa6d55f",
+      "handling_decision": "Copy original vector/mask bytes; render DPR variants from the original SVG and tint alpha only.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/info/info_rights_lock@3x.png",
+      "render_logical_size": [
+        16,
+        16
+      ]
     }
   ],
   "missing_variants": [],
@@ -11132,7 +11398,7 @@
     },
     {
       "path": "icon-map.json",
-      "sha256": "612425506b0b091492ca37a79fc8ba57eeb98a217ca3a14d29adb22125e9dc35"
+      "sha256": "e50388740395c6c7bfc3ad86943266222a4a2b36c8eab6dd76b28d0622a275b2"
     },
     {
       "path": "qrcodegen/LICENSE-MIT.txt",
