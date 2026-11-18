@@ -9549,6 +9549,35 @@ protected:
         auto* timer=new QTimer(owner); timer->setInterval(1000); QObject::connect(timer,&QTimer::timeout,owner,[this,valid,list,category] { if(!valid()) return; for(int row=0;row<list->count();++row) { auto* item=list->item(row); const auto text=item->text().section('\n',0,0)+"\n"+(notification_category_enabled(notification_exception_peer_key(category,item->data(Qt::UserRole).toString())) ? "Unmuted" : "Muted"); if(item->text()!=text) item->setText(text); } }); timer->start(); refresh();
     }
 
+    QString preview_accept_calls_key() const {
+        return "preview/notifications/acceptCalls/"+QString::fromLatin1(QUrl::toPercentEncoding(qstr(store_.current_user_id())));
+    }
+
+    NativeSettingsToggleRow* add_native_accept_calls_row(QVBoxLayout* body,bool withIcon) {
+        const bool preview=client_ && desktop_ui::is_preview_backend(*client_);
+        const auto key=preview_accept_calls_key(); const auto user=store_.current_user_id();
+        auto* row=new NativeSettingsToggleRow("Accept calls on this device");
+        row->setObjectName(withIcon ? "notificationRow_Accept calls on this device" : "mediaAcceptCalls");
+        row->setProperty("nativeAcceptCallsKey",key); row->setProperty("nativeAcceptCallsPreview",preview);
+        row->setProperty("nativeAcceptCallsGeneration",QVariant::fromValue<qulonglong>(session_generation_));
+        if(withIcon) { row->setIcon(line_icon("notify_receive_calls",24,native_settings_muted_ink())); row->setFixedHeight(40); row->setProperty("nativeSettingsIcon","notify_receive_calls"); row->setProperty("nativeSettingsIconTone","muted"); }
+        row->toggleButton()->setChecked(preview ? QSettings().value(key,true).toBool() : true); row->setEnabled(preview);
+        if(!preview) row->setToolTip("Call authorization settings are not connected to this account service.");
+        QObject::connect(row->toggleButton(),&QPushButton::toggled,row,[this,row,key,user,preview,provider=client_,generation=session_generation_](bool checked) {
+            if(!preview || client_!=provider || session_generation_!=generation || store_.current_user_id()!=user) {
+                const QSignalBlocker block(row->toggleButton()); const bool current=preview ? QSettings().value(key,true).toBool() : true;
+                row->toggleButton()->setChecked(current); row->setAccessibleDescription(current ? "On" : "Off"); return;
+            }
+            QSettings().setValue(key,checked);
+            for(auto* button:findChildren<QPushButton*>()) {
+                auto* other=dynamic_cast<NativeSettingsToggleRow*>(button);
+                if(!other || !other->property("nativeAcceptCallsPreview").toBool() || other->property("nativeAcceptCallsKey").toString()!=key || other->property("nativeAcceptCallsGeneration").toULongLong()!=generation) continue;
+                const QSignalBlocker block(other->toggleButton()); other->toggleButton()->setChecked(checked); other->setAccessibleDescription(checked ? "On" : "Off");
+            }
+        });
+        body->addWidget(row); return row;
+    }
+
     void show_native_notifications_page() {
         using desktop_ui::NativeNotificationPreview; using desktop_ui::NativeNotificationTypeRow;
         using desktop_ui::NativeNotificationPosition; using desktop_ui::NativeNotificationCountSlider; using desktop_ui::NativeSlideWrap;
@@ -9645,7 +9674,7 @@ protected:
             });
         }
         section(sheet.body,"Events"); toggle(sheet.body,"Contact joined Telegram","notifications/Contact joined Telegram","notify_invite",fixture); toggle(sheet.body,"Pinned messages","notifications/Pinned messages","pin",fixture);
-        section(sheet.body,"Calls"); toggle(sheet.body,"Accept calls on this device","notifications/Accept calls on this device","notify_receive_calls",fixture);
+        section(sheet.body,"Calls"); add_native_accept_calls_row(sheet.body,true);
         section(sheet.body,"Badge counter"); toggle(sheet.body,"Include muted chats in unread count","notifications/Include muted chats in unread count",{},fixture); toggle(sheet.body,"Count unread messages","notifications/Count unread messages",{},fixture);
         section(sheet.body,"System integration"); auto* native=toggle(sheet.body,"Use Windows notifications","preview/notifications/native",{},fixture); native->setChecked(fixture && QSettings().value("preview/notifications/native",false).toBool());
         auto* advanced=new QWidget(); auto* advancedBody=new QVBoxLayout(advanced); advancedBody->setContentsMargins(0,0,0,0); advancedBody->setSpacing(0);
@@ -9890,7 +9919,7 @@ protected:
         });
         if(fixture) { section("Camera",true); device_row(sheet.body,"Input device",Kind::Camera,"media/camera_device",true)->setObjectName("mediaCameraDevice"); }
         section("Other settings",true);
-        auto* accept=new NativeSettingsRow("Accept calls on this device"); accept->setObjectName("mediaAcceptCalls"); accept->setEnabled(false); accept->setToolTip("Call authorization settings are not connected to this account service."); auto* acceptLayout=new QHBoxLayout(accept); acceptLayout->setContentsMargins(0,0,22,0); acceptLayout->addStretch(); auto* acceptToggle=new NightModeToggle(); acceptToggle->setChecked(true); acceptToggle->setEnabled(false); auto* disabledOpacity=new QGraphicsOpacityEffect(acceptToggle); disabledOpacity->setOpacity(.5); acceptToggle->setGraphicsEffect(disabledOpacity); acceptLayout->addWidget(acceptToggle); sheet.body->addWidget(accept);
+        add_native_accept_calls_row(sheet.body,false);
         auto* system=new NativeSettingsRow("Open system sound preferences"); system->setObjectName("mediaSystemSoundPreferences"); sheet.body->addWidget(system);
         QObject::connect(system,&QPushButton::clicked,sheet.dialog,[this] {
             if(args_.preview_smoke || args_.gui_smoke || args_.ui_workflow_smoke) return;
@@ -11739,6 +11768,41 @@ protected:
         std::cout << "[ok ] source birthday drums/leap/date bounds/key/wheel/drag/Cancel/contact drafts; own preview list/search/folder/resize/Save/Reset/dismiss; production birthday backend and account-switch runtime unverified\n";
     }
 
+    void check_preview_calls_authorization() {
+        const auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
+        modal_host_->dismissAll();
+        const auto key=preview_accept_calls_key(); const auto provider=client_; const auto generation=session_generation_;
+        QSettings settings; const bool existed=settings.contains(key); const auto previous=settings.value(key);
+        const auto restore=qScopeGuard([this,key,existed,previous,provider,generation] { modal_host_->dismissAll(); client_=provider; session_generation_=generation; QSettings settings; if(existed) settings.setValue(key,previous); else settings.remove(key); });
+        settings.remove(key); show_media_preferences_dialog();
+        auto* media=first_top_level("mediaPreferencesModal");
+        require(media,"media authorization page missing");
+        QPointer<QPushButton> mediaButton=media->findChild<QPushButton*>("mediaAcceptCalls");
+        auto* mediaRow=dynamic_cast<NativeSettingsToggleRow*>(mediaButton.data());
+        require(mediaRow && mediaRow->isEnabled() && mediaRow->toggleButton()->isChecked() && mediaRow->height()==38,"preview media authorization did not use native enabled toggle row");
+        require(mediaRow->toggleButton()->pos()==QPoint(mediaRow->width()-54,9),"media authorization lost source20px toggleSkip/centered34x20 control");
+        if(!args_.smoke_save_dir.empty()) mediaRow->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("media-accept-calls-row-runtime.png"));
+        mediaRow->click(); require(!settings.value(key,true).toBool(),"media authorization preference not saved");
+        show_native_notifications_page(); auto* notifications=first_top_level("notificationSettingsModal");
+        require(notifications,"notification authorization page missing");
+        auto* notificationRow=dynamic_cast<NativeSettingsToggleRow*>(notifications->findChild<QPushButton*>("notificationRow_Accept calls on this device"));
+        require(notificationRow && notificationRow->isEnabled() && !notificationRow->toggleButton()->isChecked(),"notification page did not consume media authorization");
+        notificationRow->click(); require(settings.value(key,false).toBool(),"notification authorization preference not saved");
+        if(mediaButton) { auto* live=dynamic_cast<NativeSettingsToggleRow*>(mediaButton.data()); require(live->toggleButton()->isChecked() && live->accessibleDescription()=="On","existing media authorization row did not update live"); }
+        ++session_generation_; notificationRow->click();
+        require(settings.value(key,false).toBool() && notificationRow->toggleButton()->isChecked(),"old-session call authorization mutated current preference"); session_generation_=generation;
+        modal_host_->dismissAll(); show_media_preferences_dialog(); media=first_top_level("mediaPreferencesModal");
+        mediaRow=dynamic_cast<NativeSettingsToggleRow*>(media->findChild<QPushButton*>("mediaAcceptCalls"));
+        require(mediaRow && mediaRow->toggleButton()->isChecked(),"call authorization failed to persist across pages/reopen");
+        if(!args_.smoke_save_dir.empty()) media->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("media-calls-authorization-runtime.png"));
+        modal_host_->dismissAll(); client_=backend::make_backend();
+        show_media_preferences_dialog(); media=first_top_level("mediaPreferencesModal");
+        auto* formal=media->findChild<QPushButton*>("mediaAcceptCalls"); require(formal && !formal->isEnabled(),"production media authorization exposed preview capability"); formal->click(); require(settings.value(key,false).toBool(),"disabled production authorization changed preview model");
+        modal_host_->dismissAll(); show_native_notifications_page(); notifications=first_top_level("notificationSettingsModal");
+        formal=notifications->findChild<QPushButton*>("notificationRow_Accept calls on this device"); require(formal && !formal->isEnabled(),"production notification authorization exposed preview capability");
+        std::cout << "[ok ] shared preview Calls authorization: media/notification/live/reopen/stale-session guards; production disabled, server integration unverified\n";
+    }
+
     void check_preview_media_preferences() {
         auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
         auto wait=[](const std::function<bool()>& predicate,int timeout=5000) { QElapsedTimer timer; timer.start(); while(!predicate() && timer.elapsed()<timeout) { QEventLoop loop; QTimer::singleShot(20,&loop,&QEventLoop::quit); loop.exec(); } return predicate(); };
@@ -11786,7 +11850,7 @@ protected:
         same->click(); require(callPlayback->value()=="USB Headphones","call device label flashes Default during inheritance collapse"); require(wait([overrides] { return overrides->height()==0; }) && settings.value("media/call_playback_device").toByteArray().isEmpty() && settings.value("media/call_capture_device").toByteArray().isEmpty(),"re-enabling shared devices did not clear explicit call overrides");
         choose(camera,"preview-usb-camera"); require(camera->value()=="USB Camera" && settings.value("media/camera_device").toByteArray()=="preview-usb-camera","camera preview-model choice lost its device ID");
         auto* meter=static_cast<NativeSettingsLevelMeter*>(form->findChild<QWidget*>("mediaMicrophoneLevel")); require(meter && meter->height()==18 && meter->width()>=347 && meter->level()==0,"native microphone meter dimensions/quiet state changed"); meter->setLevel(.5); qApp->processEvents(); const auto image=meter->grab().toImage(); const auto dpr=image.devicePixelRatio(); require(image.pixelColor(qRound(1*dpr),qRound(9*dpr)).rgb()!=image.pixelColor(qRound(177*dpr),qRound(9*dpr)).rgb(),"native microphone meter does not separate active/inactive bars"); capture(form,"media-level-fixture-runtime"); meter->setLevel(0);
-        require(!form->findChild<NativeSettingsRow*>("mediaAcceptCalls")->isEnabled(),"unmapped call authorization is editable");
+        require(form->findChild<QPushButton*>("mediaAcceptCalls")->isEnabled(),"preview call authorization UI remained disabled");
         {
             const auto original=geometry(); const auto restoreGeometry=qScopeGuard([this,original] { setGeometry(original); qApp->processEvents(); }); resize(width(),480); qApp->processEvents();
             auto* scroll=form->findChild<QScrollArea*>(); require(scroll && scroll->verticalScrollBar()->maximum()>0,"short media page lost scrolling"); scroll->verticalScrollBar()->setValue(scroll->verticalScrollBar()->maximum()); qApp->processEvents(); auto* system=form->findChild<NativeSettingsRow*>("mediaSystemSoundPreferences"); require(system && system->visibleRegion().contains(system->rect()),"media page bottom action clipped in short window"); capture(form,"media-preferences-small-window-runtime");
@@ -11800,6 +11864,7 @@ protected:
         choose(form->findChild<NativeSettingsRow*>("mediaCaptureDevice"),"preview-microphone"); require(fallbackCapture->value()=="Built-in Microphone" && settings.value("media/call_capture_device").toByteArray().isEmpty(),"inherited call device did not follow base device change");
         fallbackCapture->click(); picker=first_top_level("mediaDevicePickerModal"); NativeRadioButton* inheritedChoice=nullptr; for(auto* option:picker->findChildren<NativeRadioButton*>()) if(option->property("mediaDeviceId").toByteArray()=="preview-microphone") inheritedChoice=option;
         require(inheritedChoice && inheritedChoice->isChecked(),"partial call fallback was not selected in device picker"); button(picker,"OK")->click(); qApp->processEvents(); require(settings.value("media/call_capture_device").toByteArray().isEmpty(),"unchanged fallback picker created an explicit override"); modal_host_->dismissAll();
+        check_preview_calls_authorization();
         std::cout << "[ok ] native media sections/device choices/default/inheritance/meter/short-window; hardware and call/camera engine unverified\n";
     }
 

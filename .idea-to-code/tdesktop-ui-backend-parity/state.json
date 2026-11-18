@@ -3,7 +3,7 @@
   "title": "Telegram Desktop UI and backend parity improvement",
   "slug": "tdesktop-ui-backend-parity",
   "created_at_utc": "2026-11-14T08:44:20+00:00",
-  "updated_at_utc": "2026-11-18T14:41:24+00:00",
+  "updated_at_utc": "2026-11-18T15:09:37+00:00",
   "state": "in_progress",
   "phase": "ready_to_implement",
   "implementation_ready": true,
@@ -15,8 +15,8 @@
   "ready_task_output_id": "tdesktop-ui-backend-parity-r36-20261116041133",
   "ready_task_output_plan_revision": 36,
   "ready_task_output_at_utc": "2026-11-16T04:11:33+00:00",
-  "current_focus": "REQ-5 TASK-5 ongoing; preview53232 remains open except necessary rebuild.",
-  "next_gate": "Whole original pixel parity and remaining frontend incomplete; backend/hardware unverified.",
+  "current_focus": "REQ-5 TASK-5 ongoing; leave preview open except necessary rebuild.",
+  "next_gate": "Whole original pixel parity/remaining frontend incomplete; authority/hardware unverified.",
   "finalized_at_utc": null,
   "milestones": [
     {
@@ -294,6 +294,18 @@
       "covers": [
         "REQ-5"
       ]
+    },
+    {
+      "name": "Pass261-F720-shared-preview-calls-authorization",
+      "timestamp_utc": "2026-11-18T15:09:37+00:00",
+      "event_sequence": 964,
+      "delivered": "REQ-5 TASK-5 shared native Accept Calls row/model across preview media and notifications, live/reopen/stale guards; production disabled.",
+      "verified": "source-only34/34 and612inputs/6manifests; fixture-only focused/full/both35/menu/native Windows PASS; real-product-path TCP7/7; raw row inspection. Strict26failed9unverified; backend auth/hardware unverified.",
+      "next": "Commit261; F721 native SendMenu icons and Reminder visibility/label, then F722 original date/time UI; continue static parity.",
+      "gate_status": "partial",
+      "covers": [
+        "REQ-5"
+      ]
     }
   ],
   "blocks": [],
@@ -335,7 +347,7 @@
     }
   ],
   "plan_revision": 36,
-  "event_sequence": 958,
+  "event_sequence": 964,
   "last_verified_event_sequence": 249,
   "last_verify_ok": false,
   "last_verified_plan_revision": null,
@@ -2184,6 +2196,16 @@
           "REQ-5"
         ],
         "plan_revision": 36
+      },
+      {
+        "timestamp_utc": "2026-11-18T14:58:28+00:00",
+        "event_sequence": 961,
+        "role": "implementer",
+        "evidence": "Implemented REQ-5 TASK-5 Pass261 F720 shared NativeSettingsToggleRow for media/notification Accept Calls, per-preview-user preference, live sibling/accessibility refresh, provider/session/user callback guards; production remains disabled, no RPC invented. Added actual cross-page/live/reopen/old-session/formal-disabled and source38px/20px toggleSkip checks/raw row capture. Syntax passed before final assertion additions; Release/runtime validation pending. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118144251 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 36
       }
     ],
     "validator": [
@@ -3492,6 +3514,16 @@
         "event_sequence": 956,
         "role": "validator",
         "evidence": "Ran REQ-5 TASK-5 Pass260 final2. source-only staged export34/34,560assets/13support,612inputs/4manifests match working/index/export and binary5cb94a582ef96e3d2a15f875fb3afd0692c75cc7709cedb1c02f4ce5ce465a45. fixture-only 1x22.42s/Windows2x38.80s35states each, actual33/34px rows/8/5px outer/11px separator/right-toggle pixels/shortcut width/keyboard/check/submenu/editor/Calls opt-out PASS; full light75.35/dark76.78s, nativeWindows Calls11.99/notifications14.00 PASS. real-product-path disposableTCP7/7 PASS. manual-inspection raw normal/icon/editor menu PNGs. Strict26failed9unverified, dimension only PASS; provider/hardware/menu animation/full original pixels remain unverified. Mobile hashes preserved; preview reopened after QA.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 36
+      },
+      {
+        "timestamp_utc": "2026-11-18T15:09:35+00:00",
+        "event_sequence": 962,
+        "role": "validator",
+        "evidence": "Ran REQ-5 TASK-5 Pass261 source-only staged34/34,612inputs/6capture manifests working/index/export coherent. fixture-only media light3.50/dark3.36s actual38px/20px skip/cross-page/live/accessibility/reopen/stale generation/formal disabled PASS; GUI1x22.81/Windows2x42.73s35states/menu; full light73.67/dark77.43; native Windows Calls12.01/notifications14.75 PASS. real-product-path disposable custom TCP7/7 PASS. manual-inspection raw light/dark rows. Strict26failed9unverified, dimensions only PASS. Binary0f0cd5d7da307c945ee18e198e0a22b755e3e98d7b5f81f3ee00ac7fc010dbe9; full account switch/provider auth/hardware/original pixels unverified; mobile unchanged and preview reopened.",
         "covers": [
           "REQ-5"
         ],
@@ -4838,6 +4870,16 @@
           "REQ-5"
         ],
         "plan_revision": 36
+      },
+      {
+        "timestamp_utc": "2026-11-18T15:09:36+00:00",
+        "event_sequence": 963,
+        "role": "reviewer",
+        "evidence": "Reviewed REQ-5 TASK-5 Pass261; same-agent review by root only; no separate agent ran checks. Implementation Quality Contract: shared native row and account-scoped preview model, sibling state/accessibility, session/provider/user guards, formal capability remains disabled, no invented RPC; reuse source20px toggleSkip. Obvious better alternative check: one shared preview authorization row over two independent settings or hard-disabled preview; authority remains explicit. Actual cross-page/live/reopen/stale/formal and geometry assertions, raw rows and full/native/TCP/export evidence reviewed. Strict26failed9unverified retained; source account isolation is not actual account-switch/provider/hardware acceptance. Corrected F721 icon hypothesis by actual SendMenu icon bundle before import, execution learning not installed-skill rule change. Next send menu/reminder/date-time incomplete.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 36
       }
     ],
     "closer": [
@@ -5074,14 +5116,13 @@
     }
   ],
   "pre_edit_guard_required": true,
-  "pre_edit_ok_id": "tdesktop-ui-backend-parity-preedit-r36-20261118134530",
+  "pre_edit_ok_id": "tdesktop-ui-backend-parity-preedit-r36-20261118144251",
   "pre_edit_plan_revision": 36,
-  "pre_edit_at_utc": "2026-11-18T13:45:30+00:00",
-  "pre_edit_event_sequence": 953,
+  "pre_edit_at_utc": "2026-11-18T14:42:51+00:00",
+  "pre_edit_event_sequence": 960,
   "pre_edit_task_id": "TASK-5",
   "pre_edit_files": [
     "client/src/app_desktop/main.cpp",
-    "client/src/app_desktop/assets/native/",
     "scripts/",
     "docs/architecture/desktop-ui-trace.md",
     "docs/architecture/tdesktop-parity-audit.md"
@@ -10154,6 +10195,23 @@
       "plan_revision": 36,
       "event_sequence": 953,
       "at_utc": "2026-11-18T13:45:30+00:00"
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-preedit-r36-20261118144251",
+      "task_id": "TASK-5",
+      "owner": "agent",
+      "files": [
+        "client/src/app_desktop/main.cpp",
+        "scripts/",
+        "docs/architecture/desktop-ui-trace.md",
+        "docs/architecture/tdesktop-parity-audit.md"
+      ],
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r36-20261116041133",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r36-20261116041131",
+      "visible_output_id": "tdesktop-ui-backend-parity-visible-r36-20261116041307",
+      "plan_revision": 36,
+      "event_sequence": 960,
+      "at_utc": "2026-11-18T14:42:51+00:00"
     }
   ],
   "pre_edit_noncompliance": [
@@ -11137,6 +11195,22 @@
       "exploration_output_id": "tdesktop-ui-backend-parity-explore-r36-20261116041131",
       "event_sequence": 952,
       "acquired_at_utc": "2026-11-18T13:45:29+00:00"
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-lease-r36-20261118144250",
+      "owner": "agent",
+      "task_id": "TASK-5",
+      "files": [
+        "client/src/app_desktop/main.cpp",
+        "scripts/",
+        "docs/architecture/desktop-ui-trace.md",
+        "docs/architecture/tdesktop-parity-audit.md"
+      ],
+      "plan_revision": 36,
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r36-20261116041133",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r36-20261116041131",
+      "event_sequence": 959,
+      "acquired_at_utc": "2026-11-18T14:42:50+00:00"
     }
   ],
   "delegation_records": [
@@ -11602,7 +11676,8 @@
         "Pass257b-F715-F716-notification-exceptions",
         "Pass258-F717-live-notification-display",
         "Pass259-F718-native-inline-send",
-        "Pass260-F719-native-standard-menus"
+        "Pass260-F719-native-standard-menus",
+        "Pass261-F720-shared-preview-calls-authorization"
       ],
       "covered_requirements": [
         "REQ-5"

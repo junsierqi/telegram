@@ -1,5 +1,17 @@
 # Desktop UI trace — TASK-5 / REQ-5
 
+### Pass261: F720 shared preview Calls authorization row (partial checkpoint)
+
+- Pinned settings_calls.cpp BuildOtherSection and settings_notifications.cpp BuildCallsSection both use the same account authorizations callsDisabledHereValue/toggleCallsDisabledHere; settingsButtonNoIcon/Toggle uses38px row and20px toggleSkip. Existing media page hard-disabled its own always-on22px-inset toggle while the notification preview independently edited an unscoped setting.
+- Reuse NativeSettingsToggleRow and one guarded per-preview-user model for both pages, update existing sibling rows/accessibility, persist across reopen, and reject old provider/session/user callbacks. Production capability remains disabled with its existing explanation; no authorization RPC or call-engine support is invented. Existing unscoped preview-only key is no longer authoritative.
+
+| ID | Type | Source Evidence | Expected UI / Behavior | Implementation | Verification | Status |
+|---|---|---|---|---|---|---|
+| F720-C1 | component | settings_calls/settings_notifications; infoProfileToggle toggleSkip20 | same native on/off row in both pages | shared NativeSettingsToggleRow factory | actual38px/20px skip, media/notification/live/reopen, raw light/dark row PNGs | fixture-only/manual-inspection PASS; original full pixels unverified |
+| F720-I1 | interaction | shared native Authorizations model | per-preview-user state and stale session guards | one isolated key and owner/provider/generation checks | actual cross-page/live/reopen/stale generation/formal capability regression | fixture-only PASS; real authorization/server/hardware unverified |
+
+- Final261: source-only staged34/34 and612inputs/six capture manifests coherent; media light3.50/dark3.36s, GUI1x22.81/Windows2x42.73s each35states and menu checks; full light73.67/dark77.43s; Windows Calls12.01/notification14.75s; real-product-path disposable custom TCP7/7 PASS. Binary `0f0cd5d7da307c945ee18e198e0a22b755e3e98d7b5f81f3ee00ac7fc010dbe9`; artifacts `artifacts/desktop-page-pass261-*`. Source defines per-user key and guards provider/user; actual stale generation covered, full account switch/provider authorization integration remains unverified. Raw rows inspected; dimensions only PASS, strict26failed9unverified retained. Same-agent review only; mobile edits preserved.
+
 ### Pass260: F719 shared native standard popup geometry (partial checkpoint)
 
 - Confirmed legacy configure_telegram_menu uses28px minimum contents plus14px vertical padding,7px outer padding and rounded item cells. Pinned lib_ui defaultMenu/menuWithIcons use Open Sans13,33/34px rows,17/54px text-left,17px right,8/5px outer vertical padding,11px separators and156..300px natural widths. Menu arrows use original24px menu/submenu_arrow, right6/top-centered. Checkable actions use the source34x20 toggle.
@@ -14,7 +26,7 @@
 - Qt stylesheet can retain old item geometry and bypass proxy painting separately. Removed both old rule sets, moved font declarations off universal QWidget, enabled the QMenu background-color style feature, and verified actual native toggle pixels rather than accepting geometry alone. Qt adds the shortcut column after CT_MenuItem; compensate once. Pinned lib_ui QMenu-wrapping PopupMenu passes no style icons for standard editor actions, so identify Qt editor menus by object/action identity and ignore their platform icons. Share the existing toggle painter; preserve QAction instances and event handling.
 - Final artifacts: `artifacts/desktop-page-pass260-final2-*`; staged export34/34,560resources/13support,612inputs/four capture manifests coherent, Release SHA256 `5cb94a582ef96e3d2a15f875fb3afd0692c75cc7709cedb1c02f4ce5ce465a45`. GUI1x22.42s/Windows2x38.80s; full light75.35/dark76.78s; Windows Calls11.99/notifications14.00s; disposable custom TCP7/7 PASS. Raw menus inspected, dimensions only PASS; strict26failed9unverified unchanged. Preview53232 reopened; original mobile edits preserved. Same-agent review only.
 - Workflow learning: missed global QSS/painter interception were execution omissions under existing runtime/visual verification requirements, not an installed-skill rule gap. The independent diagnostic harness was not substituted for actual product tests. No installed skills changed.
-- Next confirmed frontend gaps: F720 preview media Accept Calls remains disabled and separate from the same notification authorization setting; F721 send options uses Saved Messages/Timer icons instead of menu/silent/calendar and a generic seconds prompt instead of source date/time UI. Continue source inspection and scoped implementation; whole UI remains incomplete.
+- Follow-up: F720 repaired in261. F721 send options uses Saved Messages/Timer icons instead of the normal chat_helpers.style menuMute=menuIconMute and menuSchedule=menuIconSchedule (menu/mute and menu/calendar); Reminder should omit silent action and say Set a reminder. Earlier menuIconSilent hypothesis was corrected by tracing the actual SendMenu icon bundle before asset import. The generic seconds prompt still needs the source date/time UI (F722). Continue scoped implementation; whole UI remains incomplete.
 
 ### Pass259: F718 native inline send role and empty/press behavior (partial checkpoint)
 
