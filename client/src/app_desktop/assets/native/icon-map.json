@@ -157,5 +157,7 @@
   "call_arrow_in": "calls/call_arrow_in",
   "call_arrow_out": "calls/call_arrow_out",
   "call_create_link": "info/edit/group_manage_links",
-  "call_picker_video": "info/info_media_video"
+  "call_picker_video": "info/info_media_video",
+  "call_screencast": "calls/calls_present",
+  "call_device_arrow": "calls/mini_calls_arrow"
 }

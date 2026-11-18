@@ -1513,6 +1513,79 @@ private:
     NativeRippleAnimation ripple_; bool keyboard_focus_=false;
 };
 
+// calls.style callButton:68x79,44px circle at12/12,36px icon at16/16.
+class NativeCallDeviceButton final : public QPushButton {
+public:
+    explicit NativeCallDeviceButton(QWidget* parent):QPushButton(parent) {
+        setGeometry(40,4,20,20); setAutoDefault(false); setCursor(Qt::PointingHandCursor);
+        setStyleSheet("background:transparent;border:none;padding:0;min-height:0;");
+    }
+    bool light=false;
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this); p.setRenderHint(QPainter::Antialiasing); p.setPen(Qt::NoPen); p.setBrush(QColor(255,255,255,light ? 229 : 31)); p.drawEllipse(rect());
+        if(isDown() || underMouse()) { p.setBrush(QColor(255,255,255,35)); p.drawEllipse(rect()); }
+        desktop_assets::native_icon("call_device_arrow",16,light ? QColor("#222222") : QColor(Qt::white)).paint(&p,QRect(2,2,16,16));
+        if(hasFocus()) { p.setBrush(Qt::NoBrush); p.setPen(QPen(Qt::white,1,Qt::DotLine)); p.drawEllipse(rect().adjusted(1,1,-2,-2)); }
+    }
+};
+
+class NativeCallControl final : public QPushButton {
+public:
+    explicit NativeCallControl(QWidget* parent=nullptr):QPushButton(parent),ripple_(this) {
+        setFixedSize(68,79); setAutoDefault(false); setCursor(Qt::PointingHandCursor);
+        setStyleSheet("background:transparent;border:none;padding:0;min-height:0;");
+        QFont f("Open Sans"); f.setPixelSize(11); setFont(f);
+        connect(this,&QPushButton::released,this,[this] { ripple_.stop(); });
+    }
+    void setAppearance(const QString& key,const QString& label,QColor background,QColor foreground=Qt::white) {
+        key_=key; background_=background; foreground_=foreground;
+        if(corner_) { corner_->light=foreground.lightness()<128; corner_->update(); }
+        setText(label); setAccessibleName(label); setToolTip(label); update();
+    }
+    QPushButton* addDeviceButton(const QString& label) {
+        corner_=new NativeCallDeviceButton(this); corner_->light=foreground_.lightness()<128; corner_->setAccessibleName(label); corner_->setToolTip(label); corner_->show(); return corner_;
+    }
+protected:
+    void mousePressEvent(QMouseEvent* event) override {
+        if(event->button()==Qt::LeftButton && rect().contains(event->position().toPoint())) ripple_.start(event->position(),QRect(12,12,44,44));
+        keyboard_focus_=false; QPushButton::mousePressEvent(event);
+    }
+    void focusInEvent(QFocusEvent* event) override { keyboard_focus_=event->reason()==Qt::TabFocusReason || event->reason()==Qt::BacktabFocusReason || event->reason()==Qt::ShortcutFocusReason; QPushButton::focusInEvent(event); }
+    void hideEvent(QHideEvent* event) override { ripple_.clear(); QPushButton::hideEvent(event); }
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this); p.setRenderHint(QPainter::Antialiasing); p.setPen(Qt::NoPen); p.setBrush(background_); p.drawEllipse(QRectF(12,12,44,44));
+        p.save(); QPainterPath circle; circle.addEllipse(QRectF(12,12,44,44)); p.setClipPath(circle);
+        ripple_.paint(p,foreground_.lightness()<128 ? QColor(0,0,0,25) : QColor(255,255,255,35)); p.restore();
+        if(corner_) { p.setPen(Qt::NoPen); p.setBrush(QColor("#1b1f23")); p.drawEllipse(QRectF(38,2,24,24)); }
+        const int side=key_=="call_screencast" ? 24 : 36;
+        desktop_assets::native_icon(key_,side,foreground_).paint(&p,QRect((68-side)/2,side==24 ? 22 : 16,side,side));
+        p.setFont(font()); p.setPen(Qt::white); const auto fm=fontMetrics();
+        p.drawText(QRect(0,height()-fm.height(),width(),fm.height()),Qt::AlignHCenter|Qt::AlignTop,fm.elidedText(text(),Qt::ElideRight,width()));
+        if(hasFocus() && keyboard_focus_) { p.setBrush(Qt::NoBrush); p.setPen(QPen(Qt::white,1,Qt::DotLine)); p.drawEllipse(QRectF(10,10,48,48)); }
+    }
+private:
+    QString key_; QColor background_,foreground_; NativeRippleAnimation ripple_; NativeCallDeviceButton* corner_=nullptr; bool keyboard_focus_=false;
+};
+
+// calls_panel.cpp updateControlsGeometry: no fingerprint/preview, body284,
+// availableTop=-8; children use callBodyLayout absolute source offsets.
+class NativeCallBody final : public QWidget {
+public:
+    QLabel* photo=nullptr; QLabel* title=nullptr; QLabel* status=nullptr; QWidget* controls=nullptr;
+    void syncGeometry() {
+        if(!photo || !title || !status || !controls) return;
+        const int top=-8+(height()-87+8-284)/2;
+        photo->setGeometry((width()-160)/2,top+21,160,160);
+        title->setGeometry(12,top+221,std::max(1,width()-24),30);
+        title->setText(title->fontMetrics().elidedText(title->property("callPeerTitle").toString(),Qt::ElideRight,std::max(1,width()-24)));
+        status->setGeometry(12,top+254,std::max(1,width()-24),60);
+        controls->setGeometry(0,height()-87,width(),87);
+    }
+protected:
+    void resizeEvent(QResizeEvent* event) override { QWidget::resizeEvent(event); syncGeometry(); }
+};
+
 // calls.style/boxes.style:37px invite row,14px semibold at74/8,24px icon23/8.
 class NativeCallStartButton final : public QPushButton {
 public:
@@ -2528,11 +2601,11 @@ public:
         if(history || picker) {
             const int scheme=static_cast<int>(desktop_ui::design::active_theme_variant()); const char* menus[]={"#999999","#999999","#6c7883","#808080"};
             const auto muted=desktop_ui::design::colorize_theme_color(QColor(menus[scheme]),desktop_ui::design::active_theme_variant());
-            if(history) desktop_assets::native_icon(index.data(Qt::UserRole+11).toBool() ? "call_camera_active" : "call_answer",36,muted).paint(painter,QRect(row.right()-54,row.top()+9,36,36));
+            if(history) desktop_assets::native_icon(index.data(Qt::UserRole+11).toBool() ? "call_camera_active" : "call_answer",36,muted).paint(painter,QRect(row.x()+row.width()-54,row.top()+10,36,36));
             else {
                 const bool video=index.data(Qt::UserRole+11).toBool(); const auto active=QColor(desktop_ui::design::native_settings_colors().active_text);
-                desktop_assets::native_icon("drawer_call",24,checked && !video ? active : muted).paint(painter,QRect(row.right()-80,row.top()+13,24,24));
-                desktop_assets::native_icon("call_picker_video",32,checked && video ? active : muted).paint(painter,QRect(row.right()-44,row.top()+9,32,32));
+                desktop_assets::native_icon("drawer_call",24,checked && !video ? active : muted).paint(painter,QRect(row.x()+row.width()-80,row.top()+14,24,24));
+                desktop_assets::native_icon("call_picker_video",32,checked && video ? active : muted).paint(painter,QRect(row.x()+row.width()-44,row.top()+10,32,32));
             }
         }
         if(checkLevel>0.) {
@@ -5883,6 +5956,69 @@ private:
         QTimer::singleShot(0,dialog,render);
     }
 
+    void show_call_device_menu(QPointer<QMainWindow> window,QPointer<QPushButton> anchor,bool camera) {
+        if(!window || !anchor) return;
+        if(auto* open=window->findChild<QMenu*>("callDeviceMenu")) { open->close(); return; }
+        using Kind=desktop_ui::NativeMediaDeviceKind;
+        auto* menu=new QMenu(window); menu->setObjectName("callDeviceMenu"); menu->setAttribute(Qt::WA_TranslucentBackground);
+        menu->setWindowFlag(Qt::NoDropShadowWindowHint,false); menu->setMinimumWidth(240);
+        menu->setStyleSheet("QMenu {background:#2c333d;color:white;border:none;border-radius:8px;padding:3px 0 8px 0;} QMenu::separator {height:1px;background:#323a45;margin:4px 0;}");
+        const auto owner=client_; const auto generation=session_generation_;
+        auto section=[&](Kind kind,const QString& key,const QString& heading) {
+            auto* action=new QWidgetAction(menu); auto* section=new QWidget(); section->setFixedWidth(240); section->setStyleSheet("background:transparent;");
+            auto* layout=new QVBoxLayout(section); layout->setContentsMargins(0,0,0,0); layout->setSpacing(0);
+            auto* label=new QLabel(heading); label->setTextFormat(Qt::PlainText); label->setContentsMargins(17,8,17,7); label->setStyleSheet("font-size:13px;font-weight:600;color:#4db8ff;background:transparent;"); layout->addWidget(label);
+            auto* scroll=new QScrollArea(); scroll->setFrameShape(QFrame::NoFrame); scroll->setWidgetResizable(true); scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff); scroll->setStyleSheet("QScrollArea,QScrollArea QWidget {background:transparent;border:none;} QScrollBar:vertical {width:6px;background:transparent;} QScrollBar::handle:vertical {background:#64717e;border-radius:3px;min-height:20px;} QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical {height:0;}");
+            auto* body=new QWidget(); auto* options=new QVBoxLayout(body); options->setContentsMargins(17,0,17,0); options->setSpacing(0); scroll->setWidget(body); layout->addWidget(scroll);
+            auto* group=new QButtonGroup(body); group->setExclusive(true);
+            auto render=[this,menu,scroll,body,options,group,kind,key,owner,generation] {
+                while(auto* item=options->takeAt(0)) { if(auto* widget=item->widget()) { widget->hide(); delete widget; } delete item; }
+                const auto selected=media_device_id(key); const auto devices=media_device_model()->devices(kind); int count=0;
+                auto add=[&](const QString& name,const QByteArray& id) {
+                    auto* radio=new NativeRadioButton(name); radio->setProperty("nativeCallDeviceRadio",true); radio->setProperty("nativeIndicatorTop",0); radio->setProperty("nativeIndicatorTextTop",1); radio->setProperty("nativeIndicatorTextSkip",12); radio->setContentsMargins(0,8,0,7); radio->setObjectName("callDeviceOption"); radio->setProperty("callDeviceKey",key); radio->setProperty("callDeviceId",id); radio->setFixedHeight(37);
+                    radio->setStyleSheet("font-size:14px;color:white;padding:0;margin:0;background:transparent;border:none;min-height:0;");
+                    group->addButton(radio); radio->setChecked(id.isEmpty() ? selected.isEmpty() || selected=="default" : selected==id); options->addWidget(radio); ++count;
+                    QObject::connect(radio,&QRadioButton::clicked,menu,[this,key,id,owner,generation] { if(owner!=client_ || generation!=session_generation_) return; QSettings().setValue(key,id.isEmpty() && key.startsWith("media/call_") ? QByteArray("default") : id); });
+                };
+                add("Default",{}); for(const auto& device:devices) if(!device.inactive) add(device.name,device.id);
+                scroll->setFixedHeight(count<=3 ? count*37 : 77); body->setMinimumHeight(count*37); options->activate();
+            };
+            QObject::connect(media_device_model(),&desktop_ui::NativeMediaDevices::devicesChanged,menu,render); render(); action->setDefaultWidget(section); menu->addAction(action);
+        };
+        if(camera) section(Kind::Camera,"media/camera_device","Camera");
+        else { section(Kind::Playback,"media/call_playback_device","Speakers and headphones"); menu->addSeparator(); section(Kind::Capture,"media/call_capture_device","Microphone"); }
+        QObject::connect(menu,&QMenu::aboutToHide,menu,&QObject::deleteLater);
+        menu->ensurePolished(); const auto size=menu->sizeHint(); auto point=anchor->mapToGlobal(QPoint())-QPoint(120,size.height());
+        if(auto* screen=anchor->screen()) { const auto available=screen->availableGeometry(); point.setX(std::clamp(point.x(),available.left(),std::max(available.left(),available.right()+1-size.width()))); point.setY(std::max(available.top(),point.y())); }
+        menu->popup(point);
+    }
+
+    void show_call_share_picker(QPointer<QMainWindow> call) {
+        if(!call) return;
+        if(auto* open=call->findChild<QDialog*>("callSharePicker")) { open->showNormal(); open->raise(); return; }
+        auto* dialog=new QDialog(call,Qt::Window); dialog->setObjectName("callSharePicker"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->setWindowTitle("Share Screen"); dialog->setWindowIcon(native_application_icon());
+        dialog->setFixedSize(733,502); dialog->setStyleSheet("QDialog#callSharePicker {background:#2c333d;} QLabel {color:white;background:transparent;} QPushButton {font-size:14px;font-weight:600;border:none;border-radius:4px;background:transparent;color:#4db8ff;padding:0 15px;} QPushButton:hover {background:#323a45;} QPushButton:disabled {color:#708499;}");
+        auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0);
+        auto* area=new QScrollArea(); area->setObjectName("callShareSources"); area->setWidgetResizable(true); area->setFrameShape(QFrame::NoFrame); area->setStyleSheet("QScrollArea,QScrollArea QWidget {background:transparent;border:none;}");
+        auto* body=new QWidget(); auto* grid=new QGridLayout(body); grid->setContentsMargins(12,8,12,6); grid->setHorizontalSpacing(2); grid->setVerticalSpacing(10); grid->setAlignment(Qt::AlignTop|Qt::AlignLeft); area->setWidget(body); root->addWidget(area,1);
+        auto* error=new QLabel(dialog); error->setObjectName("callShareError"); error->setTextFormat(Qt::PlainText); error->setWordWrap(true); error->setContentsMargins(19,0,19,0); error->hide(); root->addWidget(error);
+        auto* footer=new QWidget(); footer->setStyleSheet("background:transparent;"); footer->setFixedHeight(72); auto* actions=new QHBoxLayout(footer); actions->setContentsMargins(19,19,19,19); actions->setSpacing(0); actions->addStretch();
+        auto* cancel=new QPushButton("CANCEL"); cancel->setFixedHeight(34); auto* share=new QPushButton("SHARE SCREEN"); share->setObjectName("callShareSubmit"); share->setFixedHeight(34); share->setStyleSheet("QPushButton {background:#0992ef;color:white;border:none;border-radius:4px;padding:0 15px;font-size:14px;font-weight:600;} QPushButton:hover {background:#168fe7;} QPushButton:disabled {background:#323a45;color:#708499;}"); share->setEnabled(false); actions->addWidget(cancel); actions->addSpacing(12); actions->addWidget(share); root->addWidget(footer);
+        QObject::connect(cancel,&QPushButton::clicked,dialog,&QDialog::reject);
+        const bool preview=client_ && desktop_ui::is_preview_backend(*client_); auto* selection=new QButtonGroup(dialog); selection->setExclusive(true);
+        if(preview) {
+            const QStringList names={"Screen 1","Telegram"};
+            for(int i=0;i<names.size();++i) {
+                auto* source=new QPushButton(); source->setObjectName("callShareSource"); source->setAccessibleName(names[i]); source->setAccessibleDescription("Local preview source fixture; no screen capture is active."); source->setCheckable(true); source->setFixedSize(235,165); selection->addButton(source,i);
+                source->setStyleSheet("QPushButton {background:transparent;border:none;border-radius:8px;padding:0;} QPushButton:hover {background:#323a45;} QPushButton:checked {background:#0992ef;}");
+                auto* label=new QLabel(names[i],source); label->setAlignment(Qt::AlignHCenter|Qt::AlignBottom); label->setGeometry(7,138,221,20); label->setAttribute(Qt::WA_TransparentForMouseEvents); label->setStyleSheet("font-size:13px;font-weight:600;color:white;background:transparent;");
+                grid->addWidget(source,0,i); if(i==0) { source->setChecked(true); share->setEnabled(true); } QObject::connect(source,&QPushButton::clicked,dialog,[share,error] { share->setEnabled(true); error->hide(); });
+            }
+        } else { auto* unavailable=new QLabel("Screen sharing is not available for this call."); unavailable->setWordWrap(true); unavailable->setContentsMargins(7,7,7,7); grid->addWidget(unavailable,0,0,1,3); }
+        QObject::connect(share,&QPushButton::clicked,dialog,[error] { error->setText("Screen sharing is not available for this call."); error->show(); });
+        dialog->move(call->geometry().center()-QPoint(dialog->width()/2,dialog->height()/2)); dialog->show();
+    }
+
     void show_call_window(bool incoming=false,const QString& incoming_id={},const QString& explicit_peer={},bool video=false) {
         if(native_call_window_) { native_call_window_->showNormal(); native_call_window_->raise(); native_call_window_->activateWindow(); return; }
         const auto* selected=store_.selected_conversation();
@@ -5897,34 +6033,64 @@ private:
         if(QApplication::platformName()!="offscreen" && !QSettings().value("appearance/system_window_frame",false).toBool()) { window->setWindowFlag(Qt::FramelessWindowHint); window->setMenuWidget(new DesktopCaption(window)); caption_height=24; }
 #endif
         window->resize(720,540+caption_height); window->setMinimumSize(380,520+caption_height);
-        auto* body=new QWidget(); window->setCentralWidget(body); body->setObjectName("callBody");
-        body->setStyleSheet("QWidget#callBody, QWidget#callBody QWidget { background:#1b1f23;color:#ffffff; } QLabel { background:transparent;color:#ffffff; }");
-        auto* layout=new QVBoxLayout(body); layout->setContentsMargins(0,0,0,0); layout->setSpacing(0); layout->addStretch();
-        auto* center=new QWidget(); center->setFixedHeight(284); auto* center_layout=new QVBoxLayout(center); center_layout->setContentsMargins(0,21,0,0); center_layout->setSpacing(0);
-        auto* photo=new QLabel(); photo->setFixedSize(160,160); photo->setPixmap(avatar_pixmap_for(str(peer),name,160)); center_layout->addWidget(photo,0,Qt::AlignHCenter); center_layout->addSpacing(36);
-        auto* title=new QLabel(name); title->setAlignment(Qt::AlignCenter); title->setFixedHeight(32); title->setStyleSheet("font-size:21px;font-weight:600;background:transparent;color:white;"); center_layout->addWidget(title);
-        auto* status=new QLabel(incoming ? "Incoming call" : "Calling…"); status->setObjectName("callStateLabel"); status->setWordWrap(true); status->setAlignment(Qt::AlignCenter); status->setStyleSheet("font-size:14px;background:transparent;color:#aaabac;"); center_layout->addWidget(status); center_layout->addStretch(); layout->addWidget(center); layout->addStretch();
-        auto* controls=new QWidget(); controls->setFixedHeight(87); auto* row=new QHBoxLayout(controls); row->setContentsMargins(0,0,0,0); row->setSpacing(20); row->addStretch();
+        auto* body=new NativeCallBody(); window->setCentralWidget(body); body->setObjectName("callBody");
+        body->setStyleSheet("QWidget#callBody { background:#1b1f23;color:#ffffff; }");
+        auto* photo=new QLabel(body); photo->setObjectName("callPhoto"); photo->setPixmap(avatar_pixmap_for(str(peer),name,160));
+        auto* title=new QLabel(name,body); title->setObjectName("callPeerName"); title->setProperty("callPeerTitle",name); title->setTextFormat(Qt::PlainText); title->setAlignment(Qt::AlignHCenter|Qt::AlignTop); title->setStyleSheet("font-size:21px;font-weight:600;background:transparent;color:white;");
+        auto* status=new QLabel(incoming ? "Incoming call" : "Calling\u2026",body); status->setObjectName("callStateLabel"); status->setTextFormat(Qt::PlainText); status->setWordWrap(true); status->setAlignment(Qt::AlignHCenter|Qt::AlignTop); status->setStyleSheet("font-size:14px;background:transparent;color:#aaabac;");
+        auto* controls=new QWidget(body); controls->setObjectName("callControls"); controls->setStyleSheet("QWidget#callControls {background:transparent;}"); auto* row=new QHBoxLayout(controls); row->setContentsMargins(0,0,0,8); row->setSpacing(0); row->addStretch();
+        body->photo=photo; body->title=title; body->status=status; body->controls=controls;
         auto control=[&](const QString& key,const QString& text,const QColor& background) {
-            auto* cell=new QWidget(); cell->setFixedSize(68,79); auto* column=new QVBoxLayout(cell); column->setContentsMargins(12,12,12,0); column->setSpacing(4);
-            auto* button=new QPushButton(); button->setFixedSize(44,44); button->setAccessibleName(text); button->setToolTip(text); button->setIcon(desktop_assets::native_icon(key,36,Qt::white)); button->setIconSize(QSize(36,36)); button->setStyleSheet(QString("background:%1;border:none;border-radius:22px;padding:0;").arg(background.name(QColor::HexArgb))); column->addWidget(button);
-            auto* label=new QLabel(text); label->setAlignment(Qt::AlignCenter); label->setStyleSheet("font-size:11px;background:transparent;color:white;"); column->addWidget(label); row->addWidget(cell); return button;
+            auto* button=new NativeCallControl(controls); button->setAppearance(key,text,background); return button;
         };
-        auto* microphone=control("call_record_active","Microphone",QColor(255,255,255,31)); microphone->setCheckable(true);
-        QObject::connect(microphone,&QPushButton::toggled,window,[microphone](bool checked) { microphone->setIcon(desktop_assets::native_icon(checked ? "call_record_muted" : "call_record_active",36,checked ? QColor("#222222") : Qt::white)); microphone->setStyleSheet(checked ? "background:#e5e5e5;border:none;border-radius:22px;padding:0;" : "background:rgba(255,255,255,31);border:none;border-radius:22px;padding:0;"); });
-        auto* camera=control("call_camera_muted","Camera",QColor(255,255,255,31)); camera->setCheckable(true); QObject::connect(camera,&QPushButton::toggled,window,[camera](bool checked) { camera->setIcon(desktop_assets::native_icon(checked ? "call_camera_active" : "call_camera_muted",36,Qt::white)); });
+        auto* microphone=control("call_record_active","Mute",QColor(255,255,255,31)); microphone->setObjectName("callMicrophone"); microphone->setCheckable(true);
+        QObject::connect(microphone,&QPushButton::toggled,window,[microphone](bool muted) {
+            microphone->setAppearance(muted ? "call_record_muted" : "call_record_active",muted ? "Unmute" : "Mute",QColor(255,255,255,muted ? 229 : 31),muted ? QColor("#222222") : Qt::white);
+        });
+        auto* camera=control("call_camera_muted","Start Video",QColor(255,255,255,229)); camera->setObjectName("callCamera"); camera->setCheckable(true);
+        camera->setAppearance("call_camera_muted","Start Video",QColor(255,255,255,229),QColor("#222222"));
+        QObject::connect(camera,&QPushButton::toggled,window,[camera](bool enabled) {
+            camera->setAppearance(enabled ? "call_camera_active" : "call_camera_muted",enabled ? "Stop Video" : "Start Video",QColor(255,255,255,enabled ? 31 : 229),enabled ? QColor(Qt::white) : QColor("#222222"));
+        });
         camera->setChecked(video);
+        if(!incoming) { auto* screen=control("call_screencast","Screencast",QColor(255,255,255,229)); screen->setAppearance("call_screencast","Screencast",QColor(255,255,255,229),QColor("#222222")); screen->setObjectName("callScreencast"); row->addWidget(screen); QObject::connect(screen,&QPushButton::clicked,window,[this,window=QPointer<QMainWindow>(window)] { show_call_share_picker(window); }); }
+        row->addWidget(camera);
+        auto* cameraDevice=camera->addDeviceButton("Camera devices"); cameraDevice->setObjectName("callCameraDevices");
+        auto* audioDevice=microphone->addDeviceButton("Audio devices"); audioDevice->setObjectName("callAudioDevices");
+        QObject::connect(cameraDevice,&QPushButton::clicked,window,[this,window=QPointer<QMainWindow>(window),anchor=QPointer<QPushButton>(cameraDevice)] { show_call_device_menu(window,anchor,true); });
+        QObject::connect(audioDevice,&QPushButton::clicked,window,[this,window=QPointer<QMainWindow>(window),anchor=QPointer<QPushButton>(audioDevice)] { show_call_device_menu(window,anchor,false); });
         auto accepted=std::make_shared<std::atomic<bool>>(false);
         auto client=client_; auto id=std::make_shared<std::string>(str(incoming_id)); auto cancelled=std::make_shared<std::atomic<bool>>(false);
-        if(incoming) { auto* answer=control("call_answer","Answer",QColor("#66c95b")); QObject::connect(answer,&QPushButton::clicked,window,[this,client,id,accepted,status=QPointer<QLabel>(status)] { if(!client) return; std::thread([client,id,accepted,status] { const auto result=client->call_accept(*id); if(result.ok) accepted->store(true); QMetaObject::invokeMethod(qApp,[status,result] { if(status) status->setText(result.ok ? "Connecting…" : "The call could not be accepted."); },Qt::QueuedConnection); }).detach(); }); }
-        auto* end=control("call_discard",incoming ? "Decline" : "End Call",QColor("#d75a5a")); QObject::connect(end,&QPushButton::clicked,window,&QWidget::close); row->addStretch(); layout->addWidget(controls);
-        QObject::connect(window,&QObject::destroyed,this,[client,id,cancelled,incoming,accepted] { cancelled->store(true); if(client && !id->empty()) std::thread([client,id,incoming,accepted] { if(incoming && !accepted->load()) client->call_decline(*id); else client->call_end(*id); }).detach(); });
+        auto* end=control("call_discard",incoming ? "Decline" : "End Call",QColor("#d75a5a")); end->setObjectName("callHangup"); row->addWidget(end);
+        QObject::connect(end,&QPushButton::clicked,window,&QWidget::close);
+        if(incoming) {
+            auto* answer=control("call_answer","Answer",QColor("#66c95b")); answer->setObjectName("callAnswer"); row->addWidget(answer);
+            QObject::connect(answer,&QPushButton::clicked,window,[this,client,id,accepted,cancelled,answer,end,status=QPointer<QLabel>(status)] {
+                if(!client || answer->property("callAcceptPending").toBool() || accepted->load()) return;
+                answer->setProperty("callAcceptPending",true); answer->setEnabled(false);
+                const auto callId=*id; const auto generation=session_generation_; const QPointer<DesktopWindow> guard(this);
+                std::thread([this,guard,client,callId,accepted,cancelled,generation,answer=QPointer<QPushButton>(answer),end=QPointer<QPushButton>(end),status] {
+                    const auto result=client->call_accept(callId); if(result.ok) { accepted->store(true); if(cancelled->load()) { client->call_end(callId); return; } }
+                    QMetaObject::invokeMethod(qApp,[this,guard,client,callId,generation,answer,end,status,result] {
+                        if(!guard || client_!=client || session_generation_!=generation || !status || !answer) { if(result.ok) std::thread([client,callId] { client->call_end(callId); }).detach(); return; }
+                        answer->setProperty("callAcceptPending",false); answer->setEnabled(!result.ok);
+                        if(result.ok) { answer->hide(); if(end) if(auto* button=dynamic_cast<NativeCallControl*>(end.data())) button->setAppearance("call_discard","End Call",QColor("#d75a5a")); }
+                        status->setText(result.ok ? "Connecting\u2026" : "The call could not be accepted.");
+                    },Qt::QueuedConnection);
+                }).detach();
+            });
+        }
+        row->addWidget(microphone); row->addStretch(); body->syncGeometry();
+        QObject::connect(window,&QObject::destroyed,this,[client,id,cancelled,incoming,accepted] {
+            cancelled->store(true); const auto callId=*id;
+            if(client && !callId.empty()) std::thread([client,callId,incoming,accepted] { if(incoming && !accepted->load()) client->call_decline(callId); else client->call_end(callId); }).detach();
+        });
         window->show();
-        if(!incoming && client && !group) std::thread([this,guard=QPointer<DesktopWindow>(this),client,peer,id,cancelled,status=QPointer<QLabel>(status),video] {
+        if(!incoming && client && !group) std::thread([this,guard=QPointer<DesktopWindow>(this),client,peer,id,cancelled,status=QPointer<QLabel>(status),video,generation=session_generation_] {
             const auto result=client->call_invite(str(peer),"desktop",video ? "video" : "audio");
             if(cancelled->load() && result.ok) { client->call_end(result.call_id); return; }
-            QMetaObject::invokeMethod(qApp,[this,guard,client,result,id,status] {
-                if(!guard || client_!=client || !status) { if(result.ok) std::thread([client,result] { client->call_end(result.call_id); }).detach(); return; }
+            QMetaObject::invokeMethod(qApp,[this,guard,client,result,id,status,generation] {
+                if(!guard || client_!=client || session_generation_!=generation || !status) { if(result.ok) std::thread([client,result] { client->call_end(result.call_id); }).detach(); return; }
                 *id=result.call_id; status->setText(result.ok ? "Calling…" : result.error_code=="preview_unavailable" ? "Calls are unavailable in the local preview." : "The call could not be started. Please try again.");
             },Qt::QueuedConnection);
         }).detach();
@@ -11304,7 +11470,55 @@ protected:
         QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete); show_calls_dialog(); dialog=qobject_cast<QDialog*>(first_top_level("callsModal")); list=dynamic_cast<NativeConversationList*>(dialog->findChild<QListWidget*>("callsHistoryList")); require(wait([list] { return list->count()==3; }),"Calls redial fixture missing");
         click(list->viewport(),QPoint(list->viewport()->width()-36,list->peerRowRect(list->item(1)).center().y()));
         require(wait([this] { return native_call_window_ && native_call_window_->findChild<QLabel*>("callStateLabel")->text().contains("unavailable"); }),"video redial did not use unavailable preview provider");
-        require(button(native_call_window_,"Camera")==nullptr,"call icon controls unexpectedly became text buttons"); bool videoOn=false; for(auto* control:native_call_window_->findChildren<QPushButton*>()) if(control->accessibleName()=="Camera") videoOn=control->isChecked(); require(videoOn,"video redial did not initialize camera UI"); native_call_window_->close(); QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
+        auto checkCallPanel=[&](bool video,bool incoming) {
+            auto* window=native_call_window_.data(); require(window,"call window missing");
+            auto* body=dynamic_cast<NativeCallBody*>(window->centralWidget()); require(body,"native call layout missing");
+            auto* camera=window->findChild<QPushButton*>("callCamera"); auto* microphone=window->findChild<QPushButton*>("callMicrophone"); auto* hangup=window->findChild<QPushButton*>("callHangup");
+            require(camera && microphone && hangup && camera->isChecked()==video,"initial video state incorrect");
+            auto geometry=[&] {
+                qApp->processEvents(); const int top=-8+(body->height()-87+8-284)/2;
+                require(body->photo->geometry()==QRect((body->width()-160)/2,top+21,160,160),"call source photo geometry drifted");
+                require(body->title->y()==top+221 && body->status->y()==top+254 && body->controls->y()==body->height()-87,"call source name/status/control offsets drifted");
+                require(camera->size()==QSize(68,79) && camera->y()==0 && microphone->y()==0,"call source68x79 hit areas missing");
+                require(hangup->x()==camera->x()+68,"call source adjacent camera/hangup spacing drifted");
+                auto* answer=window->findChild<QPushButton*>("callAnswer");
+                require(microphone->x()==hangup->x()+(incoming ? 136 : 68),"call source microphone order drifted");
+                require(!incoming || (answer && answer->x()==hangup->x()+68 && answer->text()=="Answer"),"incoming Answer/Decline order drifted");
+            };
+            geometry(); require(camera->text()==(video ? "Stop Video" : "Start Video") && microphone->text()=="Mute","call source action labels missing");
+            click(microphone,QPoint(34,70)); require(microphone->isChecked() && microphone->text()=="Unmute" && microphone->accessibleName()=="Unmute","mute label-area click did not update action/accessibility");
+            click(camera,QPoint(34,70)); require(camera->isChecked()!=video && camera->text()==(video ? "Start Video" : "Stop Video"),"camera label-area click did not toggle source action");
+            capture(body,video ? "call-panel-video-controls" : incoming ? "call-panel-incoming-controls" : "call-panel-audio-controls");
+            mouse(microphone,QPoint(34,34),QEvent::MouseButtonPress,Qt::LeftButton); mouse(microphone,QPoint(-1,-1),QEvent::MouseButtonRelease,Qt::NoButton); require(microphone->isChecked(),"call release outside button toggled mute");
+            click(camera,QPoint(34,70)); click(microphone,QPoint(34,70));
+            QMap<QString,QVariant> deviceSettings; QSet<QString> deviceKeys;
+            for(const auto& key:{QString("media/camera_device"),QString("media/call_playback_device"),QString("media/call_capture_device")}) { if(QSettings().contains(key)) deviceKeys.insert(key); deviceSettings[key]=QSettings().value(key); }
+            const auto restoreDevices=qScopeGuard([&] { QSettings settings; for(auto i=deviceSettings.cbegin();i!=deviceSettings.cend();++i) { if(deviceKeys.contains(i.key())) settings.setValue(i.key(),i.value()); else settings.remove(i.key()); } });
+            for(bool cameraMenu:{true,false}) {
+                auto* anchor=window->findChild<QPushButton*>(cameraMenu ? "callCameraDevices" : "callAudioDevices"); require(anchor && anchor->geometry()==QRect(40,4,20,20),"call source device corner geometry missing");
+                const bool before=(cameraMenu ? camera : microphone)->isChecked(); click(anchor,anchor->rect().center());
+                auto* menu=window->findChild<QMenu*>("callDeviceMenu"); require(menu && menu->isVisible() && menu->width()>=240,"call source device menu missing");
+                require((cameraMenu ? camera : microphone)->isChecked()==before,"device corner toggled parent media action");
+                auto options=menu->findChildren<QRadioButton*>("callDeviceOption"); require(options.size()>=(cameraMenu ? 3 : 6),"call device sections/options missing");
+                QRadioButton* chosen=nullptr; for(auto* option:options) if(!option->property("callDeviceId").toByteArray().isEmpty()) { chosen=option; break; }
+                require(chosen && chosen->height()==37,"call source device radio dimensions missing"); click(chosen,chosen->rect().center());
+                const auto key=chosen->property("callDeviceKey").toString(); const auto value=chosen->property("callDeviceId").toByteArray(); require(QSettings().value(key).toByteArray()==value && menu->isVisible(),"call device choice not persisted or menu closed early");
+                QElapsedTimer settle; settle.start(); while(settle.elapsed()<140) qApp->processEvents(QEventLoop::AllEvents,10);
+                capture(menu,cameraMenu ? "call-camera-devices" : "call-audio-devices"); menu->close(); QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
+                click(anchor,anchor->rect().center()); menu=window->findChild<QMenu*>("callDeviceMenu"); bool restored=false; for(auto* option:menu->findChildren<QRadioButton*>("callDeviceOption")) if(option->property("callDeviceKey").toString()==key && option->property("callDeviceId").toByteArray()==value) restored=option->isChecked(); require(restored,"reopened call device menu lost selected ID"); menu->close(); QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
+            }
+            auto* screencast=window->findChild<QPushButton*>("callScreencast"); require(incoming ? !screencast : screencast && screencast->x()+68==camera->x(),"call source Screencast visibility/order missing");
+            if(screencast) {
+                click(screencast,QPoint(34,70)); auto* picker=window->findChild<QDialog*>("callSharePicker"); require(picker && picker->size()==QSize(733,502),"call screen picker source geometry missing");
+                auto sources=picker->findChildren<QPushButton*>("callShareSource"); auto* share=picker->findChild<QPushButton*>("callShareSubmit"); require(sources.size()==2 && sources[0]->size()==QSize(235,165) && sources[0]->isChecked() && share->isEnabled(),"preview source cards/default screen selection missing");
+                click(sources[1],sources[1]->rect().center()); require(sources[1]->isChecked() && !sources[0]->isChecked(),"call screen source selection not exclusive");
+                click(share,share->rect().center()); require(picker->isVisible() && picker->findChild<QLabel*>("callShareError")->isVisible() && sources[1]->isChecked(),"unavailable screen capture faked success or discarded selection"); capture(picker,"call-share-unavailable");
+                button(picker,"CANCEL")->click(); QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete); require(!window->findChild<QDialog*>("callSharePicker"),"screen picker Cancel left dialog alive");
+                const auto provider=client_; client_=backend::make_backend(); show_call_share_picker(window); picker=window->findChild<QDialog*>("callSharePicker"); require(picker && picker->findChildren<QPushButton*>("callShareSource").isEmpty() && !picker->findChild<QPushButton*>("callShareSubmit")->isEnabled(),"production screen picker exposed preview fixtures or fake capture"); picker->reject(); QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete); client_=provider;
+            }
+            const auto size=window->size(); window->resize(window->minimumSize()); geometry(); capture(body,"call-panel-minimum"); const auto name=body->title->property("callPeerTitle"); body->title->setProperty("callPeerTitle",QString(100,QLatin1Char('W'))); body->syncGeometry(); require(body->title->text().endsWith(QChar(0x2026)) && body->title->fontMetrics().horizontalAdvance(body->title->text())<=body->width()-24,"long call peer name was clipped instead of elided"); capture(body,"call-panel-long-name"); body->title->setProperty("callPeerTitle",name); window->resize(size); geometry();
+        };
+        checkCallPanel(true,false); native_call_window_->close(); QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
         show_calls_dialog(); dialog=qobject_cast<QDialog*>(first_top_level("callsModal")); dialog->findChild<QPushButton*>("callsStartNew")->click(); auto* picker=qobject_cast<QDialog*>(first_top_level("newCallModal")); require(picker && picker->width()==364,"New Call selector missing");
         auto* peers=dynamic_cast<NativeConversationList*>(picker->findChild<QListWidget*>("newCallPeers")); require(peers && wait([peers] { return peers->count()>0; }),"New Call contacts not loaded");
         auto* search=picker->findChild<QLineEdit*>("newCallSearch"); auto* submit=picker->findChild<QPushButton*>("newCallSubmit"); require(search && submit && submit->text()=="Create","New Call source initial action missing");
@@ -11319,7 +11533,8 @@ protected:
         QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete); qApp->processEvents();
         int chips=0; for(auto* chip:picker->findChildren<QAbstractButton*>("groupMemberChip")) if(chip->isVisible()) ++chips; require(chips==1,"selected participant chip missing"); capture(picker,"new-call-selection");
         picker->findChild<QPushButton*>("newCallCreateLink")->click(); require(picker->findChild<QLabel*>("newCallError")->isVisible() && peers->selectedItems().size()==1,"unsupported conference/link discarded selection or faked success"); capture(picker,"new-call-unavailable");
-        submit->click(); require(wait([this] { return native_call_window_ && native_call_window_->findChild<QLabel*>("callStateLabel")->text().contains("unavailable"); }),"New Call did not route through preview call API"); require(!first_top_level("newCallModal") && !first_top_level("callsModal"),"call start left parent selection boxes visible"); native_call_window_->close(); QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
+        submit->click(); require(wait([this] { return native_call_window_ && native_call_window_->findChild<QLabel*>("callStateLabel")->text().contains("unavailable"); }),"New Call did not route through preview call API"); require(!first_top_level("newCallModal") && !first_top_level("callsModal"),"call start left parent selection boxes visible"); checkCallPanel(true,false); native_call_window_->close(); QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
+        show_call_window(true,"preview-unavailable-incoming","blake"); checkCallPanel(false,true); capture(native_call_window_->centralWidget(),"call-panel-incoming"); native_call_window_->close(); QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
         show_new_call_dialog(); auto* closing=qobject_cast<QDialog*>(first_top_level("newCallModal")); closing->reject(); QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete); qApp->processEvents(); require(!first_top_level("newCallModal"),"late contact result reopened closed selector");
         client_=backend::make_backend(); show_calls_dialog(); dialog=qobject_cast<QDialog*>(first_top_level("callsModal")); list=dynamic_cast<NativeConversationList*>(dialog->findChild<QListWidget*>("callsHistoryList")); require(wait([list] { return list->findChild<QLabel*>("conversationListStatus")->text().contains("not available"); }) && list->count()==0,"production provider showed fabricated empty history or preview rows"); require(menu(dialog,-1)==QStringList({"Call Settings"}),"production unavailable history offers fake Clear All"); capture(dialog,"calls-history-unavailable"); dialog->reject(); QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete); client_=oldProvider;
         std::cout << "[ok ] native Calls364/37/56 geometry, drawer routing/menu/clear Cancel+empty persistence, peer jump/video redial, New Call audio/video/search/chips/Cancel and unavailable provider; no real calls/history/hardware\n";

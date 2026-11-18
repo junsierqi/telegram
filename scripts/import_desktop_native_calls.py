@@ -46,9 +46,12 @@ def main():
                                 source_evidence=f'Telegram Desktop {TD} calls.style / boxes.style', status='reused',
                                 handling_decision=f'Original PNG bytes and {side}px canvas unchanged.',
                                 implementation_target='client/src/app_desktop/assets/native/' + path))
-    manifest['assets'] = [entry for entry in manifest['assets'] if entry['path'] not in prepared] + records
+    positions = [i for i, entry in enumerate(manifest['assets']) if entry['path'] in prepared]
+    insertion = min(positions, default=len(manifest['assets']))
+    retained = [entry for entry in manifest['assets'] if entry['path'] not in prepared]
+    manifest['assets'] = retained[:insertion] + records + retained[insertion:]
     manifest['asset_count'] = len(manifest['assets'])
-    assert len({entry['path'] for entry in manifest['assets']}) == manifest['asset_count'] == 501
+    assert len({entry['path'] for entry in manifest['assets']}) == manifest['asset_count'] == 507
     icons = json.loads((TARGET / 'icon-map.json').read_text(encoding='utf-8'))
     icons.update(call_arrow_in='calls/call_arrow_in', call_arrow_out='calls/call_arrow_out',
                  call_create_link='info/edit/group_manage_links', call_picker_video='info/info_media_video')
@@ -73,7 +76,7 @@ def main():
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(data)
         (TARGET / 'manifest.json').write_bytes(encoded)
-    print(('Verified' if args.verify_only else 'Imported') + '501assets/13support;12original call-history/picker masks')
+    print(('Verified' if args.verify_only else 'Imported') + '507assets/13support;12original call-history/picker masks')
     return 0
 
 

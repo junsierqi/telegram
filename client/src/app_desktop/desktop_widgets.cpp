@@ -385,6 +385,7 @@ void paintNativeButton(QAbstractButton* button, int indicator, bool radio,
     const bool languageRadio=radio && button->property("nativeLanguageRadio").toBool();
     QColor primary(design::native_settings_colors().checkbox_active);
     QColor border(design::native_settings_colors().checkbox_border);
+    if(button->property("nativeCallDeviceRadio").toBool()) { primary=QColor("#4db8ff"); border=QColor("#91979e"); }
     const auto mix=[](const QColor& from,const QColor& to,qreal ratio) { return QColor(qRound(from.red()+(to.red()-from.red())*ratio),qRound(from.green()+(to.green()-from.green())*ratio),qRound(from.blue()+(to.blue()-from.blue())*ratio),qRound(from.alpha()+(to.alpha()-from.alpha())*ratio)); };
     const auto ink=mix(border,primary,level);
     const qreal inset=radio ? 2. : 1.;
@@ -421,7 +422,7 @@ void paintNativeButton(QAbstractButton* button, int indicator, bool radio,
         }
     }
     painter.setFont(button->font());
-    painter.setPen(button->palette().color(group, QPalette::WindowText));
+    painter.setPen(button->property("nativeCallDeviceRadio").toBool() ? QColor(Qt::white) : button->palette().color(group, QPalette::WindowText));
     const auto mnemonic = button->style()->styleHint(QStyle::SH_UnderlineShortcut, &option, button)
         ? Qt::TextShowMnemonic : Qt::TextHideMnemonic;
     const auto textTop=button->property("nativeIndicatorTextTop");
@@ -1637,7 +1638,7 @@ void NativeIndicatorMotion::paintRipple(QPainter& painter,const QRect& indicator
     const auto variant=design::active_theme_variant(); const int scheme=static_cast<int>(variant);
     const char* over[]={"#f1f1f1","#f1f1f1","#232e3c","#313b43"}; const char* active[]={"#e3f1fa","#e3f1fa","#1d2a39","#313b43"};
     const auto from=design::colorize_theme_color(QColor(over[scheme]),variant),to=design::colorize_theme_color(QColor(active[scheme]),variant);
-    const QColor ink(qRound(from.red()+(to.red()-from.red())*level),qRound(from.green()+(to.green()-from.green())*level),qRound(from.blue()+(to.blue()-from.blue())*level));
+    const QColor ink=button_->property("nativeCallDeviceRadio").toBool() ? QColor("#39424f") : QColor(qRound(from.red()+(to.red()-from.red())*level),qRound(from.green()+(to.green()-from.green())*level),qRound(from.blue()+(to.blue()-from.blue())*level));
     painter.save(); painter.translate(indicator.topLeft()-QPoint(8,8)); QPainterPath clip; clip.addEllipse(QRectF(0,0,38,38)); painter.setClipPath(clip,Qt::IntersectClip); ripple_.paint(painter,ink); painter.restore();
 }
 

@@ -309,3 +309,9 @@ introBackButton uses the16px mask centered in a56px control with a40px ripple ar
 Original call arrows, group_manage_links and info_media_video PNG masks from Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f
 are preserved byte-for-byte at1x/2x/3x, retaining16px/24px/32px logical canvases.
 No redraw, resampling or license changes. Run scripts/import_desktop_native_calls.py with the pinned checkout.
+
+## Call panel control masks
+
+Original calls_present and mini_calls_arrow PNG masks from Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f
+are preserved byte-for-byte at1x/2x/3x with24px/16px canvases. No redraw or resampling.
+Run scripts/import_desktop_native_call_panel.py with the pinned checkout.
