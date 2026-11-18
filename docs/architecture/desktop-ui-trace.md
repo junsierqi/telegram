@@ -1,5 +1,20 @@
 # Desktop UI trace — TASK-5 / REQ-5
 
+### Pass258: F717 live notification privacy and palette (partial checkpoint)
+
+- Confirmed current factory reads Name/Text/colors once; settings preview viewChanged persists flags only, and the central theme refresh does not restyle existing desktopNotification windows. Pinned notifications_manager_default.cpp updateNotifyDisplay and PaletteChanged update an existing window instead.
+- Keep one actual notification renderer, add a small owner-bound display refresh callback, connect existing Name/Text and theme paths, and retain the inline field/window identity, draft, selection and expiry pause. Reuse current masks, actions, fonts and typed reply/session guards; no new backend or window-flag changes. Fix the test-only visibility/mode restore order while editing the same slice.
+- Source follow-up F718: historySendIconFg/Over resolve to windowBgActive (classic/day40a7e3, tinted5288c1, night3fc1b0); inline send still uses generic active_theme.primary, whose dark defaults differ. Carry a precise send-role repair forward after this live-refresh slice; background/draft tests do not accept original send pixels. Media accept-call fixture rows and other native UI remain ongoing.
+
+| ID | Type | Source Evidence | Expected UI / Behavior | Implementation | Verification | Status |
+|---|---|---|---|---|---|---|
+| F717-I1 | interaction | updateNotifyDisplay / settings Name/Text | Existing notification hides/restores content and title prefixes immediately | single renderer and existing preview viewChanged path |258 actual settings clicks on the same open window, initially hidden prefix restoration and accessible names | fixture-only PASS |
+| F717-C1 | component | PaletteChanged / notifyFadeRight | Existing frame/text/actions/inline field refresh in all schemes | existing central theme refresh |258 four-scheme pixel/background and raw captures | fixture-only/manual-inspection PASS; exact send role F718 pending |
+| F717-S1 | state | reply field and session ownership | Same window/field/draft survive palette/privacy changes, stale window closes | owner callback and existing guards |258 native window ID, editor pointer, draft/selection/paused expiry and stale dismissal | fixture-only PASS; real notifications/hardware unverified |
+
+- Final258: focused light/dark, full light/dark PASS (full82.46/111.47s outer orchestration); WindowsDPR2/offscreenDPR1 each35 states/menu/document glyph PASS; native Windows notifications16.15s/Calls10.72s PASS (requestedscale1, bannerDPR1.75, CallsDPR unverified); disposable custom TCP UI7/7 PASS.609 inputs and6 manifests agree with working/index/export, staged34/34 source/resource checks; mobile hashes preserved. SHA9000b288b0405cf752b63f6bb4657bdecb9fbbc25bd6dfcdae8fcf560d7333c7. Raw private/content/inline/four-scheme/restored PNGs inspected; no window replacement or flag changes.
+- Strict remains26failed/9unverified, dimension contracts only PASS. F718 exact send-role/empty-button/press behavior and other page/static comparisons remain next. The gap was an implementation omission under existing live state/palette requirements, not evidence for changing installed skills. Preview relaunched after QA and left open.
+
 ### Pass257: F715 banner prefixes / F716 notification exception UI (partial checkpoint)
 
 - Follow-up pinned notifications_manager_default.cpp, dialogs.style, lib_ui18px emojiSize: original group16x10 at1/4 and channel12x11 at3/4, then3px skip; optional18px scheduled calendar and Reminder title. Notification close accepts both mouse buttons, including drag-out cancellation. Existing backend DTO lacks bot/forum/topic metadata; do not infer those states from display text.

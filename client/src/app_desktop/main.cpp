@@ -3154,13 +3154,13 @@ public:
     explicit NativeNotificationActions(QWidget* parent):QWidget(parent),motion_(this) {
         setObjectName("notificationActions");
         reply=new NativeBoxButton("REPLY",this); reply->setObjectName("notificationReply"); reply->setAutoDefault(false); reply->setFocusPolicy(Qt::NoFocus);
-        style_native_box_button(reply); const int buttonWidth=reply->width();
-        setGeometry(319-buttonWidth-48,25,buttonWidth+48,54); reply->setGeometry(40,12,buttonWidth,34);
+        refreshNativePalette();
         opacity_=new QGraphicsOpacityEffect(this); setGraphicsEffect(opacity_); opacity_->setOpacity(0); motion_.setDuration(200);
         connect(&motion_,&QVariantAnimation::valueChanged,this,[this](const QVariant& value) { opacity_->setOpacity(value.toReal()); });
         connect(&motion_,&QVariantAnimation::finished,this,[this] { if(!shown_) hide(); }); hide();
     }
     void setShown(bool on) { if(shown_==on) return; shown_=on; motion_.stop(); if(on) show(); motion_.setStartValue(opacity_->opacity()); motion_.setEndValue(on ? 1. : 0.); motion_.start(); }
+    void refreshNativePalette() { style_native_box_button(reply); const int buttonWidth=reply->width(); setGeometry(319-buttonWidth-48,25,buttonWidth+48,54); reply->setGeometry(40,12,buttonWidth,34); update(); }
     NativeBoxButton* reply;
 protected:
     void paintEvent(QPaintEvent*) override {
@@ -3171,6 +3171,19 @@ protected:
 private:
     QVariantAnimation motion_; QGraphicsOpacityEffect* opacity_=nullptr; bool shown_=false;
 };
+
+class NativeMessageNotification final : public QPushButton {
+public:
+    using QPushButton::QPushButton;
+    std::function<void()> refreshDisplay;
+};
+
+void style_native_notification_reply(desktop_ui::ComposerField* field,QToolButton* send) {
+    const auto& theme=desktop_ui::design::active_theme();
+    const auto apply=[](QWidget* widget,const QString& css) { if(widget->styleSheet()!=css) widget->setStyleSheet(css); };
+    if(field) { QFont font("Open Sans"); font.setPixelSize(13); if(field->font()!=font) field->setFont(font); apply(field,QString("QPlainTextEdit {background:%1;color:%2;border:0;padding:8px 8px 6px 8px;}").arg(theme.surface,theme.text_primary)); }
+    if(send) { send->setIcon(desktop_assets::native_icon("send",24,QColor(theme.primary))); send->setIconSize(QSize(24,24)); apply(send,QString("QToolButton {border:0;background:%1;padding:0;}").arg(theme.surface)); }
+}
 
 // Intro controls are overlays in the source Widget; keep the existing body
 // slot while placing their complete hit/ripple rectangles on the dialog.
@@ -5775,39 +5788,51 @@ public:
     }
 
 private:
-    QPushButton* make_native_message_notification(const desktop_ui::DesktopConversation& conversation,const desktop_ui::DesktopMessage& message) {
-        auto* notice=new QPushButton(this); notice->setObjectName("desktopNotification"); notice->setWindowFlags(Qt::Tool|Qt::FramelessWindowHint|Qt::WindowStaysOnTopHint|Qt::NoDropShadowWindowHint); notice->setAttribute(Qt::WA_ShowWithoutActivating); notice->setAttribute(Qt::WA_DeleteOnClose); notice->setAttribute(Qt::WA_QuitOnClose,false); notice->setFocusPolicy(Qt::NoFocus); notice->setFixedSize(320,80); notice->setCursor(Qt::PointingHandCursor);
+    void refresh_native_notification_appearance(NativeMessageNotification* notice,const desktop_ui::DesktopConversation& conversation,const desktop_ui::DesktopMessage& message) {
         const auto& theme=desktop_ui::design::active_theme(); const auto variant=desktop_ui::design::active_theme_variant(); const int scheme=int(variant);
         const char* borders[]={"#f1f1f1","#f1f1f1","#17212b","#282e33"},*service[]={"#168acd","#168acd","#73b9f5","#ebebeb"};
         const auto border=desktop_ui::design::colorize_theme_color(QColor(borders[scheme]),variant); const auto hiddenInk=desktop_ui::design::colorize_theme_color(QColor(service[scheme]),variant);
         notice->setStyleSheet(QString("QPushButton#desktopNotification {background:%1;border:1px solid %2;border-radius:0;padding:0;}").arg(QString::fromUtf8(theme.surface),border.name()));
         const bool names=QSettings().value("notifications/Show sender names",true).toBool(); const bool previews=names && QSettings().value("notifications/Show message previews",true).toBool();
         const bool reminder=message.scheduled && is_saved_messages_peer(conversation);
-        auto* photo=new QLabel(notice); photo->setObjectName("notificationPhoto"); photo->setGeometry(9,9,62,62); photo->setAttribute(Qt::WA_TransparentForMouseEvents); photo->setPixmap(names ? reminder ? native_saved_messages_avatar(62,notice->devicePixelRatioF()) : avatar_pixmap_for(peer_avatar_seed(conversation),peer_display_title(conversation),62) : QIcon(":/native/art/logo_256_no_margin.png").pixmap(QSize(62,62),notice->devicePixelRatioF()));
+        auto* photo=notice->findChild<QLabel*>("notificationPhoto"); if(!photo) { photo=new QLabel(notice); photo->setObjectName("notificationPhoto"); } photo->setGeometry(9,9,62,62); photo->setAttribute(Qt::WA_TransparentForMouseEvents); photo->setPixmap(names ? reminder ? native_saved_messages_avatar(62,notice->devicePixelRatioF()) : avatar_pixmap_for(peer_avatar_seed(conversation),peer_display_title(conversation),62) : QIcon(":/native/art/logo_256_no_margin.png").pixmap(QSize(62,62),notice->devicePixelRatioF()));
+        if(auto* calendar=notice->findChild<QLabel*>("notificationScheduledIcon")) calendar->hide(); if(auto* type=notice->findChild<QLabel*>("notificationChatType")) type->hide();
         QFont titleFont("Open Sans"); titleFont.setPixelSize(13); titleFont.setWeight(QFont::DemiBold); int titleLeft=83;
-        if(names && message.scheduled) { auto* calendar=new QLabel(notice); calendar->setObjectName("notificationScheduledIcon"); calendar->setGeometry(titleLeft,7,18,18); calendar->setAttribute(Qt::WA_TransparentForMouseEvents); calendar->setPixmap(desktop_assets::native_emoji_pixmap(QString::fromUcs4(U"\U0001F4C5"),18,notice->devicePixelRatioF())); titleLeft+=18+QFontMetrics(titleFont).horizontalAdvance(QLatin1Char(' ')); }
+        if(names && message.scheduled) { auto* calendar=notice->findChild<QLabel*>("notificationScheduledIcon"); if(!calendar) { calendar=new QLabel(notice); calendar->setObjectName("notificationScheduledIcon"); } calendar->show(); calendar->setGeometry(titleLeft,7,18,18); calendar->setAttribute(Qt::WA_TransparentForMouseEvents); calendar->setPixmap(desktop_assets::native_emoji_pixmap(QString::fromUcs4(U"\U0001F4C5"),18,notice->devicePixelRatioF())); titleLeft+=18+QFontMetrics(titleFont).horizontalAdvance(QLatin1Char(' ')); }
         if(names && (conversation.peer_kind=="group" || conversation.peer_kind=="supergroup" || conversation.peer_kind=="channel")) {
-            const bool channel=conversation.peer_kind=="channel"; auto* type=new QLabel(notice); type->setObjectName("notificationChatType"); type->setGeometry(titleLeft+(channel ? 3 : 1),11,channel ? 12 : 16,channel ? 11 : 10); type->setAttribute(Qt::WA_TransparentForMouseEvents); type->setPixmap(QPixmap::fromImage(desktop_assets::native_mask_image(channel ? "notify_channel_type" : "notify_group_type",std::clamp(qCeil(notice->devicePixelRatioF()),1,3),QColor(theme.text_primary)))); titleLeft+=(channel ? 15 : 17)+3;
+            const bool channel=conversation.peer_kind=="channel"; auto* type=notice->findChild<QLabel*>("notificationChatType"); if(!type) { type=new QLabel(notice); type->setObjectName("notificationChatType"); } type->show(); type->setGeometry(titleLeft+(channel ? 3 : 1),11,channel ? 12 : 16,channel ? 11 : 10); type->setAttribute(Qt::WA_TransparentForMouseEvents); type->setPixmap(QPixmap::fromImage(desktop_assets::native_mask_image(channel ? "notify_channel_type" : "notify_group_type",std::clamp(qCeil(notice->devicePixelRatioF()),1,3),QColor(theme.text_primary)))); titleLeft+=(channel ? 15 : 17)+3;
         }
-        auto* title=new QLabel(notice); title->setObjectName("notificationTitle"); title->setGeometry(titleLeft,7,289-titleLeft,18); title->setAlignment(Qt::AlignLeft|Qt::AlignTop); title->setTextFormat(Qt::PlainText); title->setAttribute(Qt::WA_TransparentForMouseEvents); title->setFont(titleFont); title->setText(title->fontMetrics().elidedText(names ? reminder ? QStringLiteral("Reminder") : peer_display_title(conversation) : QStringLiteral("Telegram Desktop"),Qt::ElideRight,title->width())); title->setStyleSheet(QString("background:transparent;color:%1;").arg(theme.text_primary));
+        auto* title=notice->findChild<QLabel*>("notificationTitle"); if(!title) { title=new QLabel(notice); title->setObjectName("notificationTitle"); } title->setGeometry(titleLeft,7,289-titleLeft,18); title->setAlignment(Qt::AlignLeft|Qt::AlignTop); title->setTextFormat(Qt::PlainText); title->setAttribute(Qt::WA_TransparentForMouseEvents); title->setFont(titleFont); title->setText(title->fontMetrics().elidedText(names ? reminder ? QStringLiteral("Reminder") : peer_display_title(conversation) : QStringLiteral("Telegram Desktop"),Qt::ElideRight,title->width())); title->setStyleSheet(QString("background:transparent;color:%1;").arg(theme.text_primary));
         QString text=previews ? qstr(message.text) : QStringLiteral("You have a new message"); if(text.startsWith("[system]")) text=text.mid(8).trimmed(); if(text.isEmpty()) text=message.mime_type.rfind("image/",0)==0 ? "Photo" : message.mime_type.rfind("video/",0)==0 ? "Video" : message.mime_type.rfind("audio/",0)==0 ? "Voice message" : !message.filename.empty() ? qstr(message.filename) : "New message";
         if(previews && (conversation.peer_kind=="group" || conversation.peer_kind=="supergroup")) text=sender_names_.value(qstr(message.sender_user_id),"Member")+": "+text;
-        auto* body=new QLabel(notice); body->setObjectName("notificationBody"); body->setGeometry(83,30,206,36); body->setTextFormat(Qt::PlainText); body->setWordWrap(true); body->setAlignment(Qt::AlignLeft|Qt::AlignTop); body->setAttribute(Qt::WA_TransparentForMouseEvents); QFont bodyFont("Open Sans"); bodyFont.setPixelSize(13); body->setFont(bodyFont); body->setText(body->fontMetrics().elidedText(text,Qt::ElideRight,400)); body->setStyleSheet(QString("background:transparent;color:%1;").arg(previews ? QString::fromUtf8(theme.text_muted) : hiddenInk.name()));
+        auto* body=notice->findChild<QLabel*>("notificationBody"); if(!body) { body=new QLabel(notice); body->setObjectName("notificationBody"); } body->setGeometry(83,30,206,36); body->setTextFormat(Qt::PlainText); body->setWordWrap(true); body->setAlignment(Qt::AlignLeft|Qt::AlignTop); body->setAttribute(Qt::WA_TransparentForMouseEvents); QFont bodyFont("Open Sans"); bodyFont.setPixelSize(13); body->setFont(bodyFont); body->setText(body->fontMetrics().elidedText(text,Qt::ElideRight,400)); body->setStyleSheet(QString("background:transparent;color:%1;").arg(previews ? QString::fromUtf8(theme.text_muted) : hiddenInk.name()));
+        const auto details=client_ ? desktop_ui::preview_peer_details(*client_,conversation.conversation_id) : desktop_ui::PreviewPeerDetails{};
+        auto* actions=dynamic_cast<NativeNotificationActions*>(notice->findChild<QWidget*>("notificationActions"));
+        if(actions) { const bool allowed=previews && client_ && !message.message_id.empty() && conversation.peer_kind!="service" && (!details.can_send.has_value() || *details.can_send); actions->setProperty("notificationCanReply",allowed); actions->refreshNativePalette(); actions->setShown(allowed && notice->underMouse() && !notice->property("notificationReplyOpen").toBool()); }
+        style_native_notification_reply(notice->findChild<desktop_ui::ComposerField*>("notificationReplyField"),notice->findChild<QToolButton*>("notificationReplySend"));
+        if(actions) actions->raise(); if(auto* close=notice->findChild<QToolButton*>("notificationClose")) close->raise();
+        notice->setAccessibleName(title->text()); notice->setAccessibleDescription(body->text()); notice->update();
+    }
+    void refresh_native_notification_displays() {
+        for(auto* button:findChildren<QPushButton*>("desktopNotification")) if(auto* notice=dynamic_cast<NativeMessageNotification*>(button); notice && notice->refreshDisplay) notice->refreshDisplay();
+    }
+
+    QPushButton* make_native_message_notification(const desktop_ui::DesktopConversation& conversation,const desktop_ui::DesktopMessage& message) {
+        auto* notice=new NativeMessageNotification(this); notice->setObjectName("desktopNotification"); notice->setWindowFlags(Qt::Tool|Qt::FramelessWindowHint|Qt::WindowStaysOnTopHint|Qt::NoDropShadowWindowHint); notice->setAttribute(Qt::WA_ShowWithoutActivating); notice->setAttribute(Qt::WA_DeleteOnClose); notice->setAttribute(Qt::WA_QuitOnClose,false); notice->setFocusPolicy(Qt::NoFocus); notice->setFixedSize(320,80); notice->setCursor(Qt::PointingHandCursor);
         auto* close=new NativeTopBarButton("notification_close",notice); close->setObjectName("notificationClose"); close->setGeometry(289,2,30,30); close->setFocusPolicy(Qt::NoFocus); close->setAccessibleName("Dismiss notification"); QObject::connect(close,&QToolButton::clicked,notice,&QWidget::close);
         auto* hideTimer=new QTimer(notice); hideTimer->setObjectName("notificationHideTimer"); hideTimer->setSingleShot(true); hideTimer->setInterval(7000); QObject::connect(hideTimer,&QTimer::timeout,notice,&QWidget::close);
         const auto id=conversation.conversation_id; const auto mid=message.message_id; const auto client=client_; const auto generation=session_generation_;
         const auto current=[this,client,generation] { return !shutting_down_ && client_==client && generation==session_generation_; };
-        const auto details=client ? desktop_ui::preview_peer_details(*client,id) : desktop_ui::PreviewPeerDetails{};
-        const bool canReply=previews && client && !mid.empty() && conversation.peer_kind!="service" && (!details.can_send.has_value() || *details.can_send);
-        auto* actions=new NativeNotificationActions(notice); actions->setProperty("notificationCanReply",canReply); notice->installEventFilter(this);
+        auto* actions=new NativeNotificationActions(notice); notice->installEventFilter(this);
+        notice->refreshDisplay=[this,notice,conversation,message,current] { if(!current()) { notice->close(); return; } refresh_native_notification_appearance(notice,conversation,message); }; notice->refreshDisplay();
         QObject::connect(notice,&QPushButton::clicked,this,[this,current,id,notice=QPointer<QPushButton>(notice)] { if(current()) { narrow_show_list_=false; store_.set_selected_conversation(id); conversation_->setText(qstr(id)); render_store(); showNormal(); raise(); activateWindow(); composer_->setFocus(); } if(notice) notice->close(); });
         QObject::connect(actions->reply,&QPushButton::clicked,this,[this,current,id,mid,notice,actions,hideTimer] {
             if(!current()) { notice->close(); return; }
             if(!actions->property("notificationCanReply").toBool()) return;
             if(auto* existing=notice->findChild<desktop_ui::ComposerField*>("notificationReplyField")) { existing->setFocus(); return; }
             hideTimer->stop(); notice->setProperty("notificationReplyOpen",true); actions->setShown(false); notice->setCursor(Qt::ArrowCursor);
-            auto* field=new desktop_ui::ComposerField(notice); field->setObjectName("notificationReplyField"); field->setPlaceholderText("Write a message..."); field->setSubmitBoth(true); field->setHeightRange(36,72); QFont font("Open Sans"); font.setPixelSize(13); field->setFont(font); field->setStyleSheet(QString("QPlainTextEdit {background:%1;color:%2;border:0;padding:8px 8px 6px 8px;}").arg(desktop_ui::design::active_theme().surface,desktop_ui::design::active_theme().text_primary)); field->setFixedWidth(282); field->move(1,80);
-            auto* send=new QToolButton(notice); send->setObjectName("notificationReplySend"); send->setAccessibleName("Send reply"); send->setGeometry(283,80,36,36); send->setIcon(desktop_assets::native_icon("send",24,QColor(desktop_ui::design::active_theme().primary))); send->setIconSize(QSize(24,24)); send->setEnabled(false); send->setCursor(Qt::PointingHandCursor); send->setStyleSheet(QString("QToolButton {border:0;background:%1;padding:0;}").arg(desktop_ui::design::active_theme().surface));
+            auto* field=new desktop_ui::ComposerField(notice); field->setObjectName("notificationReplyField"); field->setPlaceholderText("Write a message..."); field->setSubmitBoth(true); field->setHeightRange(36,72); field->setFixedWidth(282); field->move(1,80);
+            auto* send=new QToolButton(notice); send->setObjectName("notificationReplySend"); send->setAccessibleName("Send reply"); send->setGeometry(283,80,36,36); send->setEnabled(false); send->setCursor(Qt::PointingHandCursor); style_native_notification_reply(field,send);
             const auto resizeReply=[this,notice,field] { notice->setFixedHeight(81+field->height()); position_native_notifications(); };
             QObject::connect(field,&desktop_ui::ComposerField::heightChanged,notice,[resizeReply](int) { resizeReply(); });
             QObject::connect(field,&desktop_ui::ComposerField::textChanged,notice,[field,send](const QString& value) { const auto points=value.toUcs4(); if(points.size()>4096) { field->setText(QString::fromStdU32String(std::u32string(points.cbegin(),points.cbegin()+4096))); return; } send->setEnabled(!field->text().trimmed().isEmpty()); });
@@ -9433,7 +9458,7 @@ protected:
         const auto& theme=desktop_ui::design::active_theme(); preview->setPreviewColors(QColor(theme.peer_bubble),QColor(theme.peer_bubble_text),QColor(theme.chat_area),desktop_ui::design::is_dark_theme());
         auto* previewWrap=new NativeSlideWrap(preview); auto* dividerWrap=new NativeSlideWrap(new NativeSettingsDivider()); previewWrap->setShown(desktop->isChecked(),false); dividerWrap->setShown(!desktop->isChecked(),false); sheet.body->addWidget(previewWrap); sheet.body->addWidget(dividerWrap); sheet.body->addSpacing(9);
         QObject::connect(desktop,&QPushButton::toggled,sheet.dialog,[this,previewWrap,dividerWrap](bool enabled) { previewWrap->setShown(enabled); dividerWrap->setShown(!enabled); if(!enabled) { const auto windows=desktop_notices_; desktop_notices_.clear(); for(const auto& window:windows) if(window) window->close(); } });
-        QObject::connect(preview,&NativeNotificationPreview::viewChanged,sheet.dialog,[](bool name,bool text) { QSettings().setValue("notifications/Show sender names",name); QSettings().setValue("notifications/Show message previews",text); });
+        QObject::connect(preview,&NativeNotificationPreview::viewChanged,sheet.dialog,[this](bool name,bool text) { QSettings().setValue("notifications/Show sender names",name); QSettings().setValue("notifications/Show message previews",text); refresh_native_notification_displays(); });
         title(sheet.body,"Notifications for chats");
         for(const auto& spec:QList<QStringList>{{"Private Chats","Private chats","profile"},{"Groups","Groups","group"},{"Channels","Channels","channel"},{"Reactions","Reactions","notify_reactions"}}) {
             const QString key=spec[1]=="Reactions" ? QStringLiteral("preview/notifications/Reactions") : "notifications/"+spec[1];
@@ -11878,7 +11903,7 @@ protected:
     void check_preview_notification_exceptions(QDialog* owner) {
         const auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
         const auto wait=[](auto ready) { QElapsedTimer timer; timer.start(); while(!ready() && timer.elapsed()<5000) { QEventLoop loop; QTimer::singleShot(10,&loop,&QEventLoop::quit); loop.exec(); } return ready(); };
-        const auto original=store_; const auto originalInfo=right_info_mode_; const bool originalDetails=!details_panel_->isHidden(); const auto restore=qScopeGuard([this,original,originalInfo,originalDetails] { store_=original; render_store(); set_right_info_mode(originalInfo); set_details_panel_visible(originalDetails); });
+        const auto original=store_; const auto originalInfo=right_info_mode_; const bool originalDetails=!details_panel_->isHidden(); const auto restore=qScopeGuard([this,original,originalInfo,originalDetails] { store_=original; render_store(); set_details_panel_visible(originalDetails); set_right_info_mode(originalInfo); });
         transport::SyncResult extra; extra.ok=true; auto peer=gui_smoke_conversation("ref_group_exception_fixture","Another group",{"alice","charlie"},{},1); extra.conversations.push_back(peer); store_.apply_incremental_sync(extra);
         const auto listKey=notification_exception_list_key("Groups"); auto* add=owner->findChild<QPushButton*>("notificationExceptionAdd"); auto* list=dynamic_cast<NativeConversationList*>(owner->findChild<QListWidget*>("notificationExceptionsList")); auto* clear=owner->findChild<QPushButton*>("notificationExceptionsClear"); require(add && add->isEnabled() && list && list->count()==0 && clear,"preview exception controls missing");
         const auto capture=[this](QWidget* widget,const QString& name) { if(!args_.smoke_save_dir.empty()) widget->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(name+"-runtime.png")); };
@@ -11899,6 +11924,32 @@ protected:
         picker=open(); peers=dynamic_cast<NativeConversationList*>(picker->findChild<QListWidget*>("notificationExceptionPeers")); qApp->processEvents(); click(peers->viewport(),peers->peerRowRect(peers->item(0)).center()); auto* stale=popup(); const auto generation=session_generation_; ++session_generation_; choose(stale,"Mute forever"); session_generation_=generation; require(list->count()==0 && QSettings().value(listKey).toStringList().isEmpty(),"former-session exception menu wrote preferences"); picker->reject(); QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
         show_notification_exception_menu(owner,"Groups","ref_group_three",{},true); choose(popup(),"View Group"); require(store_.selected_conversation_id()=="ref_group_three" && right_info_mode_==RightInfoMode::Profile && !details_panel_->isHidden() && !first_top_level("notificationTypeModal"),"exception View Group did not open the shared profile surface");
         std::cout<<"[ok ] native notification exceptions category/search/Cancel/menu/tone Cancel/Remove/Clear Cancel+confirm and stale-session preview persistence; no production RPC\n";
+    }
+
+    void check_preview_notification_live_display() {
+        const auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
+        const auto wait=[](auto ready) { QElapsedTimer timer; timer.start(); while(!ready() && timer.elapsed()<5000) { QEventLoop loop; QTimer::singleShot(10,&loop,&QEventLoop::quit); loop.exec(); } return ready(); };
+        const auto originalVariant=desktop_ui::design::active_theme_variant();
+        const auto restore=qScopeGuard([this,originalVariant] { modal_host_->dismissAll(); for(auto* notice:findChildren<QPushButton*>("desktopNotification")) notice->close(); schedule_theme_scheme(originalVariant); QElapsedTimer timer; timer.start(); while(stylesheet_variant_!=originalVariant && timer.elapsed()<5000) { QEventLoop loop; QTimer::singleShot(10,&loop,&QEventLoop::quit); loop.exec(); } });
+        desktop_ui::DesktopConversation peer; bool found=false; for(const auto& item:store_.conversations()) if(item.peer_kind=="group" && !item.messages.empty()) { peer=item; found=true; break; } require(found,"live notification group fixture missing"); auto message=peer.messages.front(); message.scheduled=true;
+        QSettings prefs; prefs.setValue("notifications/Show sender names",false); prefs.setValue("notifications/Show message previews",false);
+        auto* notice=make_native_message_notification(peer,message); notice->show(); qApp->processEvents(); const auto window=notice->winId(); QPointer<QPushButton> identity=notice;
+        auto* title=notice->findChild<QLabel*>("notificationTitle"); auto* body=notice->findChild<QLabel*>("notificationBody"); auto* actions=dynamic_cast<NativeNotificationActions*>(notice->findChild<QWidget*>("notificationActions")); require(title->text()=="Telegram Desktop" && !actions->property("notificationCanReply").toBool(),"live notice did not start private");
+        const auto capture=[this](QWidget* widget,const QString& name) { if(!args_.smoke_save_dir.empty()) widget->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(name+"-runtime.png")); };
+        show_native_notifications_page(); auto* page=qobject_cast<QDialog*>(first_top_level("notificationSettingsModal")); auto* preview=page ? page->findChild<desktop_ui::NativeNotificationPreview*>("notificationPreview") : nullptr; require(preview,"live notification settings preview missing");
+        preview->textButton()->click(); require(identity && identity.data()==notice && notice->winId()==window && title->text()!="Telegram Desktop" && body->text()!="You have a new message" && actions->property("notificationCanReply").toBool(),"existing notification did not restore content without replacing window");
+        auto* calendar=notice->findChild<QLabel*>("notificationScheduledIcon"); auto* type=notice->findChild<QLabel*>("notificationChatType"); require(calendar && type && !calendar->isHidden() && !type->isHidden(),"initially private notification did not lazily restore title prefixes"); capture(notice,"notification-live-content");
+        preview->nameButton()->click(); require(title->text()=="Telegram Desktop" && body->text()=="You have a new message" && calendar->isHidden() && type->isHidden() && !actions->property("notificationCanReply").toBool() && notice->accessibleName()=="Telegram Desktop","privacy change leaked existing notification content/prefix/actions/accessibility"); capture(notice,"notification-live-private");
+        preview->textButton()->click(); page->reject(); QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
+        QEnterEvent over(QPointF(10,10),QPointF(10,10),QPointF(notice->mapToGlobal(QPoint(10,10)))); QApplication::sendEvent(notice,&over); actions->reply->click(); auto* field=notice->findChild<desktop_ui::ComposerField*>("notificationReplyField"); require(field,"live notice inline editor missing"); field->setText("Keep the inline draft and selection"); auto cursor=field->textCursor(); cursor.setPosition(2); cursor.setPosition(8,QTextCursor::KeepAnchor); field->setTextCursor(cursor); const auto draft=field->text(); const auto anchor=field->textCursor().anchor(),position=field->textCursor().position(); QPointer<desktop_ui::ComposerField> editor=field;
+        show_native_notifications_page(); page=qobject_cast<QDialog*>(first_top_level("notificationSettingsModal")); preview=page->findChild<desktop_ui::NativeNotificationPreview*>("notificationPreview"); preview->nameButton()->click(); require(title->text()=="Telegram Desktop" && editor && editor.data()==field && field->text()==draft && field->textCursor().anchor()==anchor && field->textCursor().position()==position && !notice->findChild<QTimer*>("notificationHideTimer")->isActive(),"privacy change destroyed or changed inline reply draft/selection/expiry");
+        for(const auto variant:{desktop_ui::design::ThemeVariant::Classic,desktop_ui::design::ThemeVariant::Day,desktop_ui::design::ThemeVariant::Tinted,desktop_ui::design::ThemeVariant::Night}) {
+            schedule_theme_scheme(variant); require(wait([this,variant] { return stylesheet_variant_==variant; }),"notification live scheme did not apply"); const auto image=notice->grab().toImage(); const auto scale=image.devicePixelRatio(); const auto expected=QColor(desktop_ui::design::active_theme().surface); require(image.pixelColor(qRound(3*scale),qRound(40*scale))==expected,"existing notification frame retained old theme");
+            require(identity && identity.data()==notice && notice->winId()==window && editor && editor.data()==field && field->text()==draft && field->textCursor().anchor()==anchor && field->textCursor().position()==position && !notice->findChild<QTimer*>("notificationHideTimer")->isActive(),"theme change replaced notification/editor or changed inline draft/selection/expiry"); require(field->styleSheet().contains(QString::fromUtf8(desktop_ui::design::active_theme().surface)) && actions->reply->font().pixelSize()==14,"live inline/action palette or typography stale"); capture(notice,QString("notification-live-scheme-%1").arg(int(variant)));
+        }
+        preview->textButton()->click(); require(title->text()!="Telegram Desktop" && !calendar->isHidden() && !type->isHidden() && field->text()==draft,"restoring notification privacy settings lost content or draft"); capture(notice,"notification-live-restored");
+        const auto generation=session_generation_; ++session_generation_; refresh_native_notification_displays(); session_generation_=generation; require(!notice->isVisible(),"stale notification remained visible after display refresh");
+        std::cout<<"[ok ] actual open notification Name/Text/privacy/prefix/accessibility and four-scheme palette refresh retain window/editor/draft/selection/expiry; stale session dismissed\n";
     }
 
     void check_preview_notification_banner() {
@@ -11995,7 +12046,7 @@ protected:
         scroll->verticalScrollBar()->setValue(scroll->verticalScrollBar()->maximum()); wait([position] { return position->count()==5; }); { QEventLoop settle; QTimer::singleShot(240,&settle,&QEventLoop::quit); settle.exec(); } capture(page,"notifications-position");
         page->reject(); qApp->processEvents(); show_native_notifications_page(); page=qobject_cast<QDialog*>(first_top_level("notificationSettingsModal")); require(page && page->findChild<NativeNotificationPosition*>()->corner()=="Bottom Left" && page->findChild<NativeNotificationCountSlider*>()->value()==5,"notification position/count did not survive reopen");
         require(!store_.selected_conversation() || store_.selected_conversation()->muted_until_ms==muteBefore,"opening notification Settings changed conversation mute state");
-        modal_host_->dismissAll(); check_preview_notification_banner();
+        modal_host_->dismissAll(); check_preview_notification_banner(); check_preview_notification_live_display();
         { const auto provider=client_; const auto reset=qScopeGuard([this,provider] { modal_host_->dismissAll(); client_=provider; }); client_=backend::make_backend(); show_native_notifications_page(); auto* formal=qobject_cast<QDialog*>(first_top_level("notificationSettingsModal")); require(formal && !formal->findChild<QPushButton*>("notificationRow_Contact joined Telegram")->isEnabled(),"production account exposed preview event capability"); auto* group=formal->findChild<NativeNotificationTypeRow*>("notificationType_Groups"); group->detailsButton()->click(); auto* details=qobject_cast<QDialog*>(first_top_level("notificationTypeModal")); auto* add=details ? details->findChild<QPushButton*>("notificationExceptionAdd") : nullptr; require(add && !add->isEnabled() && details->findChild<QListWidget*>("notificationExceptionsList")->count()==0,"production account exposed preview exceptions"); add->click(); require(!first_top_level("notificationExceptionsModal"),"disabled production exception action opened fixture picker"); }
         std::cout << "[ok ] native notification sections, Name/Text coupling, split rows, monitor/count inputs and persistence\n";
     }
@@ -15967,6 +16018,7 @@ protected:
     }
 
     void update_lightweight_theme_surfaces() {
+        refresh_native_notification_displays();
         namespace dt = telegram_like::client::app_desktop::design;
         const auto& t = dt::active_theme();
         for(auto* button:findChildren<QPushButton*>()) {

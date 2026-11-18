@@ -3,8 +3,8 @@
 ## Current Phase
 
 - Status: in_progress
-- Current focus: REQ-5 TASK-5 still ongoing. Preview19204 left open; stop only for necessary rebuild.
-- Next gate: Original pixels/remaining frontend incomplete; no production exceptions/provider/scheduled-delivery/hardware acceptance.
+- Current focus: REQ-5 TASK-5 remains ongoing; preview47536 retained except necessary rebuild.
+- Next gate: Original pixels and remaining frontend incomplete; no real provider/hardware acceptance.
 
 ## Local Records
 
@@ -13,9 +13,9 @@
 | Role | Latest Evidence | Covers |
 |------|-----------------|--------|
 | Planner | Requirements and Acceptance Matrix for REQ-5 TASK-5 cover feasible native UI pending/error states with backend validation deferred. Plan revision36 registers desktop_chat_store.h/cpp and store_test.cpp for F524, a backward-compatible optional pending reply target after timestamp. Preserve production backend interfaces/wire/cache schema and pre-existing dirty model changes. Planned verification: compiled app_desktop_store_test pending/failure/cache checks and actual Qt pre-response quote plus acknowledged-result separation. Implementation Quality Contract keeps one native Qt/controller/store path and forbids private state mutation or fake sent delivery. Implementation plan-check passed, backlog synchronized, Exploration and READY brief shown in main chat and bound to tdesktop-ui-backend-parity-r36-20261116041133. | REQ-5 |
-| Implementer | Implemented REQ-5 TASK-5 Pass257 F715/F716. Native group/channel title masks with source offsets/skip and18px original calendar/Reminder/Saved Messages image; shared native close AcceptBoth with drag-out cancellation. Preview account/category-scoped exception selector/search/keyboard/firstEscape, native muted/unmuted56px list/Remove link/DeleteAll above1/negative-default titled confirmation, tone/mute menus and existing-exception View Profile/Group/Channel through shared info route. Reused NativeConversationList/ContactsDelegate/menus and extended generic confirmation optional title; no new production RPC or delivery-engine change. Preview event/call/badge/Focus rows active, production capabilities remain unavailable. Added actual UI add/cancel/remove/clear/stale/view/keyboard, cross-peer reply and late-generation completion checks. READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133 PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118112204. Staged export34 groups and609-input coherence pass; final full regressions running. Live cached notification privacy/palette F717 and test-only info-restoration ordering remain confirmed next work, no all-UI completion claim. | REQ-5 |
-| Validator | Ran REQ-5 TASK-5 Pass257b source-only staged export34/34 and609 inputs/six manifests coherent; fixture-only actual title/calendar/Reminder/right close/cross-peer and late reply, exceptions category/search/Down/Enter/Escape/Cancel/tone/Remove/clear Cancel+confirm/stale/production guards and actual View Group route PASS. Full light83.60s/dark110.74s, WindowsDPR2/offscreenDPR1 each35states/menu/document glyph PASS; native Windows notifications15.03s/Calls10.46s PASS, requestedscale1 with bannerDPR1.75 and CallsDPR unverified. real-product-path disposable TCP UI7/7 PASS; manual-inspection final raw light/dark PNGs. Strict26failed9unverified and dimension only PASS. Binarye5ea5514eff0596cf06aa6a638eed3b8c4ad83b6178018d1d8843be9bfc4c0b7; mobile preserved; preview19204 relaunched. F717 live privacy/palette and test cleanup ordering still pending. | REQ-5 |
-| Reviewer | Reviewed REQ-5 TASK-5 Pass257b; same-agent review by root only; no separate agent ran checks. Implementation Quality Contract checked: pinned original non-square masks/emoji, actual native widgets, shared peer list/link geometry and mute/tone/info paths, title-only confirmation preserving no-title/avatar variants, preview account/category keys and provider/generation/owner guards. Obvious better alternative check: reuse existing menus/list/delegate/info/confirmation instead of duplicate screens or invented RPCs. Actual cross-peer/late completion, view navigation, source/export and raw PNG evidence reviewed. Partial only: strict26failed9unverified; bot/forum/topic and scheduled delivery/real exceptions/hardware unavailable; F717 confirmed cached live privacy/palette and test-only mode-restore ordering must be fixed next. Full source context menu and typography requirements already existed; omissions were execution gaps, no installed-skill change justified. Mobile unchanged; preview retained, no push. | REQ-5 |
+| Implementer | Implemented REQ-5 TASK-5 Pass258 F717: one owner-bound NativeMessageNotification display callback, extracted existing renderer, live Name/Text viewChanged and central lightweight theme refresh, lazy type/calendar restoration and privacy-safe accessible labels. Shared inline reply palette helper and native action restyle retain same window/field/draft/cursor/expiry; explicit action/close z-order restored. Fixed test-only visibility/mode cleanup order. Actual live four-scheme/privacy/stale identity checks added and focused light/dark PASS; final full regression ongoing. READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133 PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118121626. No new assets/backend/window flags. Source follow-up F718 precise send role is confirmed, not covered by current background/draft acceptance. | REQ-5 |
+| Validator | Ran REQ-5 TASK-5 Pass258: source-only34/34 staged export;609 compiled/capture inputs and6 manifests agree. fixture-only actual open Name/Text privacy/prefix/accessibility and4-scheme pixel/background, stable WId/editor/draft/cursor/paused expiry/stale dismissal PASS; full light82.46/dark111.47s,2x35state GUI/menu/document glyph PASS; native Windows notifications16.15/Calls10.72s PASS with requestedscale1/bannerDPR1.75, CallsDPR unverified. real-product-path disposable custom TCP UI7/7 PASS; manual-inspection raw final PNGs. Strict26failed9unverified; dimensions only PASS. Binary9000b288b0405cf752b63f6bb4657bdecb9fbbc25bd6dfcdae8fcf560d7333c7; mobile preserved; preview47536 reopened. Exact send role/empty/press F718 still pending, no all-pixel/provider/hardware acceptance. | REQ-5 |
+| Reviewer | Reviewed REQ-5 TASK-5 Pass258; same-agent review by root only; no separate agent ran checks. Implementation Quality Contract checked: owner-bound callback and existing renderer extracted once, shared action/reply palette helpers, Name/Text and central theme hooks, source z-order, no window flags/replacement/backend change. Obvious better alternative check: refresh the actual owned window instead of recreate/poll/duplicate renderer; preserve existing inline draft and current guards. Reviewed four-scheme raw images, identity/cursor/privacy assertions, staged export/source hashes, full/native/TCP7 evidence and mobile preservation. Partial: exact original pixels and F718 send role/empty/press remain; strict26failed9unverified and other pages ongoing. Existing live-state contract covered the omission; no installed-skill rule change justified. | REQ-5 |
 | Closer | Pre-close verify passed; prior role evidence is current. TASK-5 REQ-5 identified transient top-level menu-window source is closed by a partial milestone, while full native pixel acceptance remains incomplete. Final decision Progress with gate alignment partial26failed9unverified; final preview restarted and available. No commit,push,publish or baseline promotion. Continue static Settings/chat/info alignment with both Show-event and animation regressions retained; no blanket all-display no-flicker claim. | REQ-5 |
 
 ## Milestone History
@@ -4663,5 +4663,47 @@ Validation types: real-product-path, mock-only, fixture-only, source-only, dom-o
 ### 2026-11-18T12:13:24+00:00 - checkpoint
 
 - Detail: Pass257b-F715-F716-notification-exceptions: REQ-5 TASK-5 native title/scheduled/reminder/right-close and preview exception selector/list/menus/Remove/Clear/info navigation; stronger cross-peer/session checks.; verified: source-only staged34/34,609 inputs/six manifests coherent; fixture-only focused/full/themes/35statesx2/menu/native Windows PASS; real-product-path TCP7/7; manual-inspection raw PNG. Strict26failed9unverified, dimension only PASS.; gate: partial
+- Covers: REQ-5
+
+### 2026-11-18T12:16:25+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r36-20261118121625: agent owns TASK-5
+
+### 2026-11-18T12:16:26+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r36-20261118121626 for TASK-5
+
+### 2026-11-18T13:09:23+00:00 - role-implementer
+
+- Detail: Implemented REQ-5 TASK-5 Pass258 F717: one owner-bound NativeMessageNotification display callback, extracted existing renderer, live Name/Text viewChanged and central lightweight theme refresh, lazy type/calendar restoration and privacy-safe accessible labels. Shared inline reply palette helper and native action restyle retain same window/field/draft/cursor/expiry; explicit action/close z-order restored. Fixed test-only visibility/mode cleanup order. Actual live four-scheme/privacy/stale identity checks added and focused light/dark PASS; final full regression ongoing. READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133 PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118121626. No new assets/backend/window flags. Source follow-up F718 precise send role is confirmed, not covered by current background/draft acceptance.
+- Covers: REQ-5
+
+### 2026-11-18T13:19:01+00:00 - role-validator
+
+- Detail: Ran REQ-5 TASK-5 Pass258: source-only34/34 staged export;609 compiled/capture inputs and6 manifests agree. fixture-only actual open Name/Text privacy/prefix/accessibility and4-scheme pixel/background, stable WId/editor/draft/cursor/paused expiry/stale dismissal PASS; full light82.46/dark111.47s,2x35state GUI/menu/document glyph PASS; native Windows notifications16.15/Calls10.72s PASS with requestedscale1/bannerDPR1.75, CallsDPR unverified. real-product-path disposable custom TCP UI7/7 PASS; manual-inspection raw final PNGs. Strict26failed9unverified; dimensions only PASS. Binary9000b288b0405cf752b63f6bb4657bdecb9fbbc25bd6dfcdae8fcf560d7333c7; mobile preserved; preview47536 reopened. Exact send role/empty/press F718 still pending, no all-pixel/provider/hardware acceptance.
+- Covers: REQ-5
+
+### 2026-11-18T13:19:02+00:00 - role-reviewer
+
+- Detail: Reviewed REQ-5 TASK-5 Pass258; same-agent review by root only; no separate agent ran checks. Implementation Quality Contract checked: owner-bound callback and existing renderer extracted once, shared action/reply palette helpers, Name/Text and central theme hooks, source z-order, no window flags/replacement/backend change. Obvious better alternative check: refresh the actual owned window instead of recreate/poll/duplicate renderer; preserve existing inline draft and current guards. Reviewed four-scheme raw images, identity/cursor/privacy assertions, staged export/source hashes, full/native/TCP7 evidence and mobile preservation. Partial: exact original pixels and F718 send role/empty/press remain; strict26failed9unverified and other pages ongoing. Existing live-state contract covered the omission; no installed-skill rule change justified.
+- Covers: REQ-5
+
+## Pass258-F717-live-notification-display (gate: partial)
+
+- Timestamp: 2026-11-18T13:19:03+00:00
+- Delivered: REQ-5 TASK-5 existing notification live privacy/palette refresh without window/editor recreation, preserving draft/selection/expiry and stale guard; fixed test mode restoration order.
+- Verified: source-only staged34/34 and609inputs/6manifests coherent; fixture-only focused/full/2x35/nativeWindows/menu PASS; real-product-path disposableTCP7/7; manual-inspection raw PNG. Strict26failed9unverified, dimension-only PASS.
+- Next: Commit verified258, align F718 inline send native palette/empty/press behavior, then continue broader static settings/chat/profile comparisons with menu regression.
+- Covers: REQ-5
+
+### Verification - Pass258-F717-live-notification-display (gate: partial)
+
+- Timestamp: 2026-11-18T13:19:03+00:00
+- Verified: source-only staged34/34 and609inputs/6manifests coherent; fixture-only focused/full/2x35/nativeWindows/menu PASS; real-product-path disposableTCP7/7; manual-inspection raw PNG. Strict26failed9unverified, dimension-only PASS.
+- Covers: REQ-5
+
+### 2026-11-18T13:19:04+00:00 - checkpoint
+
+- Detail: Pass258-F717-live-notification-display: REQ-5 TASK-5 existing notification live privacy/palette refresh without window/editor recreation, preserving draft/selection/expiry and stale guard; fixed test mode restoration order.; verified: source-only staged34/34 and609inputs/6manifests coherent; fixture-only focused/full/2x35/nativeWindows/menu PASS; real-product-path disposableTCP7/7; manual-inspection raw PNG. Strict26failed9unverified, dimension-only PASS.; gate: partial
 - Covers: REQ-5
 
