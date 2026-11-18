@@ -3,7 +3,7 @@
   "title": "Telegram Desktop UI and backend parity improvement",
   "slug": "tdesktop-ui-backend-parity",
   "created_at_utc": "2026-11-14T08:44:20+00:00",
-  "updated_at_utc": "2026-11-18T11:20:58+00:00",
+  "updated_at_utc": "2026-11-18T12:13:24+00:00",
   "state": "in_progress",
   "phase": "ready_to_implement",
   "implementation_ready": true,
@@ -15,8 +15,8 @@
   "ready_task_output_id": "tdesktop-ui-backend-parity-r36-20261116041133",
   "ready_task_output_plan_revision": 36,
   "ready_task_output_at_utc": "2026-11-16T04:11:33+00:00",
-  "current_focus": "REQ-5 TASK-5 all feasible UI remains ongoing; preview4244 responsive/visible, leave open except necessary rebuild.",
-  "next_gate": "Overall original-pixel parity incomplete; backend/hardware and unsupported official provider deferred. Remaining feasible frontend work continues with menu regression.",
+  "current_focus": "REQ-5 TASK-5 still ongoing. Preview19204 left open; stop only for necessary rebuild.",
+  "next_gate": "Original pixels/remaining frontend incomplete; no production exceptions/provider/scheduled-delivery/hardware acceptance.",
   "finalized_at_utc": null,
   "milestones": [
     {
@@ -246,6 +246,18 @@
       "covers": [
         "REQ-5"
       ]
+    },
+    {
+      "name": "Pass257b-F715-F716-notification-exceptions",
+      "timestamp_utc": "2026-11-18T12:13:24+00:00",
+      "event_sequence": 939,
+      "delivered": "REQ-5 TASK-5 native title/scheduled/reminder/right-close and preview exception selector/list/menus/Remove/Clear/info navigation; stronger cross-peer/session checks.",
+      "verified": "source-only staged34/34,609 inputs/six manifests coherent; fixture-only focused/full/themes/35statesx2/menu/native Windows PASS; real-product-path TCP7/7; manual-inspection raw PNG. Strict26failed9unverified, dimension only PASS.",
+      "next": "Commit verified257b, then fix F717 existing notification live privacy and palette refresh, test-only info restore order, continue other feasible UI and menu regression; no routine approval pause.",
+      "gate_status": "partial",
+      "covers": [
+        "REQ-5"
+      ]
     }
   ],
   "blocks": [],
@@ -287,7 +299,7 @@
     }
   ],
   "plan_revision": 36,
-  "event_sequence": 933,
+  "event_sequence": 939,
   "last_verified_event_sequence": 249,
   "last_verify_ok": false,
   "last_verified_plan_revision": null,
@@ -2086,6 +2098,16 @@
           "REQ-5"
         ],
         "plan_revision": 36
+      },
+      {
+        "timestamp_utc": "2026-11-18T11:57:22+00:00",
+        "event_sequence": 936,
+        "role": "implementer",
+        "evidence": "Implemented REQ-5 TASK-5 Pass257 F715/F716. Native group/channel title masks with source offsets/skip and18px original calendar/Reminder/Saved Messages image; shared native close AcceptBoth with drag-out cancellation. Preview account/category-scoped exception selector/search/keyboard/firstEscape, native muted/unmuted56px list/Remove link/DeleteAll above1/negative-default titled confirmation, tone/mute menus and existing-exception View Profile/Group/Channel through shared info route. Reused NativeConversationList/ContactsDelegate/menus and extended generic confirmation optional title; no new production RPC or delivery-engine change. Preview event/call/badge/Focus rows active, production capabilities remain unavailable. Added actual UI add/cancel/remove/clear/stale/view/keyboard, cross-peer reply and late-generation completion checks. READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133 PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118112204. Staged export34 groups and609-input coherence pass; final full regressions running. Live cached notification privacy/palette F717 and test-only info-restoration ordering remain confirmed next work, no all-UI completion claim.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 36
       }
     ],
     "validator": [
@@ -3354,6 +3376,16 @@
         "event_sequence": 931,
         "role": "validator",
         "evidence": "Ran REQ-5 TASK-5 Pass256b: source-only34/34 from staged export;603 compiled/capture inputs agree working/index/export and6 manifests. fixture-only focused light/dark, full light78.17s/dark103.32s, WindowsDPR2/offscreenDPR1 GUI35each including actual document glyph and menu regression PASS. Native Windows notifications12.74s/Calls12.56s PASS; QT_SCALE_FACTOR requested1, notification bitmap effectiveDPR1.75, not claimedDPR1. real-product-path disposable custom TCP UI7/7 PASS; no real account/media/hardware. manual-inspection final raw notification and document PNGs. Strict26failed9unverified, dimensions only PASS. Exact original pixels/rich notification emoji/cross-peer late completion remain unverified. Binary8184327fd19fd7be4648719dee22d410014b77a23da01b3eafc63d688ba7c5b6; preview4244 left open.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 36
+      },
+      {
+        "timestamp_utc": "2026-11-18T12:13:22+00:00",
+        "event_sequence": 937,
+        "role": "validator",
+        "evidence": "Ran REQ-5 TASK-5 Pass257b source-only staged export34/34 and609 inputs/six manifests coherent; fixture-only actual title/calendar/Reminder/right close/cross-peer and late reply, exceptions category/search/Down/Enter/Escape/Cancel/tone/Remove/clear Cancel+confirm/stale/production guards and actual View Group route PASS. Full light83.60s/dark110.74s, WindowsDPR2/offscreenDPR1 each35states/menu/document glyph PASS; native Windows notifications15.03s/Calls10.46s PASS, requestedscale1 with bannerDPR1.75 and CallsDPR unverified. real-product-path disposable TCP UI7/7 PASS; manual-inspection final raw light/dark PNGs. Strict26failed9unverified and dimension only PASS. Binarye5ea5514eff0596cf06aa6a638eed3b8c4ad83b6178018d1d8843be9bfc4c0b7; mobile preserved; preview19204 relaunched. F717 live privacy/palette and test cleanup ordering still pending.",
         "covers": [
           "REQ-5"
         ],
@@ -4660,6 +4692,16 @@
           "REQ-5"
         ],
         "plan_revision": 36
+      },
+      {
+        "timestamp_utc": "2026-11-18T12:13:23+00:00",
+        "event_sequence": 938,
+        "role": "reviewer",
+        "evidence": "Reviewed REQ-5 TASK-5 Pass257b; same-agent review by root only; no separate agent ran checks. Implementation Quality Contract checked: pinned original non-square masks/emoji, actual native widgets, shared peer list/link geometry and mute/tone/info paths, title-only confirmation preserving no-title/avatar variants, preview account/category keys and provider/generation/owner guards. Obvious better alternative check: reuse existing menus/list/delegate/info/confirmation instead of duplicate screens or invented RPCs. Actual cross-peer/late completion, view navigation, source/export and raw PNG evidence reviewed. Partial only: strict26failed9unverified; bot/forum/topic and scheduled delivery/real exceptions/hardware unavailable; F717 confirmed cached live privacy/palette and test-only mode-restore ordering must be fixed next. Full source context menu and typography requirements already existed; omissions were execution gaps, no installed-skill change justified. Mobile unchanged; preview retained, no push.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 36
       }
     ],
     "closer": [
@@ -4896,15 +4938,13 @@
     }
   ],
   "pre_edit_guard_required": true,
-  "pre_edit_ok_id": "tdesktop-ui-backend-parity-preedit-r36-20261118105340",
+  "pre_edit_ok_id": "tdesktop-ui-backend-parity-preedit-r36-20261118112204",
   "pre_edit_plan_revision": 36,
-  "pre_edit_at_utc": "2026-11-18T10:53:40+00:00",
-  "pre_edit_event_sequence": 929,
+  "pre_edit_at_utc": "2026-11-18T11:22:04+00:00",
+  "pre_edit_event_sequence": 935,
   "pre_edit_task_id": "TASK-5",
   "pre_edit_files": [
     "client/src/app_desktop/main.cpp",
-    "client/src/app_desktop/desktop_widgets.cpp",
-    "client/src/app_desktop/desktop_widgets.h",
     "scripts/",
     "client/src/app_desktop/assets/native/",
     "docs/architecture/desktop-ui-trace.md",
@@ -9908,6 +9948,24 @@
       "plan_revision": 36,
       "event_sequence": 929,
       "at_utc": "2026-11-18T10:53:40+00:00"
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-preedit-r36-20261118112204",
+      "task_id": "TASK-5",
+      "owner": "agent",
+      "files": [
+        "client/src/app_desktop/main.cpp",
+        "scripts/",
+        "client/src/app_desktop/assets/native/",
+        "docs/architecture/desktop-ui-trace.md",
+        "docs/architecture/tdesktop-parity-audit.md"
+      ],
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r36-20261116041133",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r36-20261116041131",
+      "visible_output_id": "tdesktop-ui-backend-parity-visible-r36-20261116041307",
+      "plan_revision": 36,
+      "event_sequence": 935,
+      "at_utc": "2026-11-18T11:22:04+00:00"
     }
   ],
   "pre_edit_noncompliance": [
@@ -10825,6 +10883,23 @@
       "exploration_output_id": "tdesktop-ui-backend-parity-explore-r36-20261116041131",
       "event_sequence": 928,
       "acquired_at_utc": "2026-11-18T10:53:30+00:00"
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-lease-r36-20261118112203",
+      "owner": "agent",
+      "task_id": "TASK-5",
+      "files": [
+        "client/src/app_desktop/main.cpp",
+        "scripts/",
+        "client/src/app_desktop/assets/native/",
+        "docs/architecture/desktop-ui-trace.md",
+        "docs/architecture/tdesktop-parity-audit.md"
+      ],
+      "plan_revision": 36,
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r36-20261116041133",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r36-20261116041131",
+      "event_sequence": 934,
+      "acquired_at_utc": "2026-11-18T11:22:03+00:00"
     }
   ],
   "delegation_records": [
@@ -11286,7 +11361,8 @@
         "F711 native notification settings first slice",
         "F712 native notification menus and session ownership",
         "Pass255-F713-document-download",
-        "Pass256b-F714-notification-inline-reply"
+        "Pass256b-F714-notification-inline-reply",
+        "Pass257b-F715-F716-notification-exceptions"
       ],
       "covered_requirements": [
         "REQ-5"

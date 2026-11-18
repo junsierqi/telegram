@@ -178,5 +178,7 @@
   "call_show_in_chat": "menu/show_in_chat",
   "notify_upload_add": "settings/add",
   "download": "history_file_download",
-  "notification_fade": "fade_horizontal"
+  "notification_fade": "fade_horizontal",
+  "notify_group_type": "dialogs/dialogs_chat",
+  "notify_channel_type": "dialogs/dialogs_channel"
 }

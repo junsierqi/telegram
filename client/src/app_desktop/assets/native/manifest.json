@@ -3,7 +3,7 @@
   "resource_prefix": ":/native/",
   "tdesktop_commit": "690d9209eebef6b2d4efc1778b2a100b9fa6d55f",
   "lib_ui_commit": "2485c73fa0d5bd387a218461467d048ba7203f6a",
-  "asset_count": 551,
+  "asset_count": 557,
   "assets": [
     {
       "path": "fonts/OpenSans-Italic.ttf",
@@ -10002,6 +10002,138 @@
       "handling_decision": "Original PNG bytes and 20x20 logical canvas unchanged."
     },
     {
+      "path": "icons/dialogs/dialogs_chat.png",
+      "sha256": "5cf311279a4cf81b506ba5f64250c88400501c5719505ea186c4e8c91c8d2d11",
+      "bytes": 400,
+      "source": "Telegram/Resources/icons/dialogs/dialogs_chat.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/dialogs/dialogs_chat.png",
+      "source_sha256": "5cf311279a4cf81b506ba5f64250c88400501c5719505ea186c4e8c91c8d2d11",
+      "id": "A-native-icons-dialogs-dialogs_chat-png",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md and upstream LEGAL",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f dialogs.style / window/notifications_manager_default.cpp",
+      "status": "reused",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/dialogs/dialogs_chat.png",
+      "type": "icon-mask",
+      "pixel_size": [
+        16,
+        10
+      ],
+      "scale": 1,
+      "rgba_sha256": "4e28ddb49505571b594f52703180e67bb158974a6d14f9a72d4d95465991e50d",
+      "handling_decision": "Original PNG bytes and 16x10 logical canvas unchanged."
+    },
+    {
+      "path": "icons/dialogs/dialogs_chat@2x.png",
+      "sha256": "067f46b9f6dce6bd3e9f531898f4a6a557365c41e9b8f1d047fd6f4517577c3a",
+      "bytes": 688,
+      "source": "Telegram/Resources/icons/dialogs/dialogs_chat@2x.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/dialogs/dialogs_chat@2x.png",
+      "source_sha256": "067f46b9f6dce6bd3e9f531898f4a6a557365c41e9b8f1d047fd6f4517577c3a",
+      "id": "A-native-icons-dialogs-dialogs_chat@2x-png",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md and upstream LEGAL",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f dialogs.style / window/notifications_manager_default.cpp",
+      "status": "reused",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/dialogs/dialogs_chat@2x.png",
+      "type": "icon-mask",
+      "pixel_size": [
+        32,
+        20
+      ],
+      "scale": 2,
+      "rgba_sha256": "e0b0b371d336f1bed8816a0017512b8f27190e4d45cec096e265a922559a0fb0",
+      "handling_decision": "Original PNG bytes and 16x10 logical canvas unchanged."
+    },
+    {
+      "path": "icons/dialogs/dialogs_chat@3x.png",
+      "sha256": "0b1c19bdf442f7558e03116c32b63f5d09cf29daebc685f9f8dc938b5d447bb5",
+      "bytes": 987,
+      "source": "Telegram/Resources/icons/dialogs/dialogs_chat@3x.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/dialogs/dialogs_chat@3x.png",
+      "source_sha256": "0b1c19bdf442f7558e03116c32b63f5d09cf29daebc685f9f8dc938b5d447bb5",
+      "id": "A-native-icons-dialogs-dialogs_chat@3x-png",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md and upstream LEGAL",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f dialogs.style / window/notifications_manager_default.cpp",
+      "status": "reused",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/dialogs/dialogs_chat@3x.png",
+      "type": "icon-mask",
+      "pixel_size": [
+        48,
+        30
+      ],
+      "scale": 3,
+      "rgba_sha256": "aebcfa6559fa200c64d515b4561f12f2ccb59e18738f3c33dbe0d1ddc7197268",
+      "handling_decision": "Original PNG bytes and 16x10 logical canvas unchanged."
+    },
+    {
+      "path": "icons/dialogs/dialogs_channel.png",
+      "sha256": "02d963deb252f6e12e7b8d0c6c5df484db1e8900d81b0492b2ab59a8cd211734",
+      "bytes": 353,
+      "source": "Telegram/Resources/icons/dialogs/dialogs_channel.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/dialogs/dialogs_channel.png",
+      "source_sha256": "02d963deb252f6e12e7b8d0c6c5df484db1e8900d81b0492b2ab59a8cd211734",
+      "id": "A-native-icons-dialogs-dialogs_channel-png",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md and upstream LEGAL",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f dialogs.style / window/notifications_manager_default.cpp",
+      "status": "reused",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/dialogs/dialogs_channel.png",
+      "type": "icon-mask",
+      "pixel_size": [
+        12,
+        11
+      ],
+      "scale": 1,
+      "rgba_sha256": "9218ecf6c0afd08e677ebfad9da20a016751f0a1f62b854460bea5289ab453a2",
+      "handling_decision": "Original PNG bytes and 12x11 logical canvas unchanged."
+    },
+    {
+      "path": "icons/dialogs/dialogs_channel@2x.png",
+      "sha256": "46ad5a7e5e7189a9f095e175a4887a66c63285ed8a8a61eab564860a0826a718",
+      "bytes": 564,
+      "source": "Telegram/Resources/icons/dialogs/dialogs_channel@2x.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/dialogs/dialogs_channel@2x.png",
+      "source_sha256": "46ad5a7e5e7189a9f095e175a4887a66c63285ed8a8a61eab564860a0826a718",
+      "id": "A-native-icons-dialogs-dialogs_channel@2x-png",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md and upstream LEGAL",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f dialogs.style / window/notifications_manager_default.cpp",
+      "status": "reused",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/dialogs/dialogs_channel@2x.png",
+      "type": "icon-mask",
+      "pixel_size": [
+        24,
+        22
+      ],
+      "scale": 2,
+      "rgba_sha256": "bcb000645e2f6ad0a4c573da425b32c2327d6c2f63407dfe8430104c11c6906b",
+      "handling_decision": "Original PNG bytes and 12x11 logical canvas unchanged."
+    },
+    {
+      "path": "icons/dialogs/dialogs_channel@3x.png",
+      "sha256": "29b6c5ad6ff3c98b14718332642902360147ae4aa27f8be7f5b10bc040a78aab",
+      "bytes": 754,
+      "source": "Telegram/Resources/icons/dialogs/dialogs_channel@3x.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/dialogs/dialogs_channel@3x.png",
+      "source_sha256": "29b6c5ad6ff3c98b14718332642902360147ae4aa27f8be7f5b10bc040a78aab",
+      "id": "A-native-icons-dialogs-dialogs_channel@3x-png",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md and upstream LEGAL",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f dialogs.style / window/notifications_manager_default.cpp",
+      "status": "reused",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/dialogs/dialogs_channel@3x.png",
+      "type": "icon-mask",
+      "pixel_size": [
+        36,
+        33
+      ],
+      "scale": 3,
+      "rgba_sha256": "fa8090bf60ad541354bd419db993271c1fa2c9d438f1c8d54acabc1f4d999498",
+      "handling_decision": "Original PNG bytes and 12x11 logical canvas unchanged."
+    },
+    {
       "path": "icons/menu/group_reactions.png",
       "sha256": "d50e79f5f48146ecd0cb419bcd451e158506b665fb058b63e0c07fbd352cc0c2",
       "bytes": 629,
@@ -10265,11 +10397,11 @@
     },
     {
       "path": "NOTICE.md",
-      "sha256": "e83f045680701df64a91b2180a4e460dbb21d2ef66c6ac7cc7574835a259a235"
+      "sha256": "983b0132d21bb97e65763ea29e66ae64f85166275b3030878e4e1eafe3985366"
     },
     {
       "path": "icon-map.json",
-      "sha256": "77dea47478bff09de87d9c17bead7728dde45eac5ac0177ac4d6ff7f7f59c115"
+      "sha256": "f5194c21b437ebfc89a99cb78f4bbb6700cebb80d97d76d38d9853b08c465020"
     },
     {
       "path": "qrcodegen/LICENSE-MIT.txt",

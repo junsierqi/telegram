@@ -353,3 +353,7 @@ ui/chat/chat.style historyFileInDownload and historyFileOutDownload use this mas
 ## Notification action fade
 
 Original lib_ui 2485c73fa0d5bd387a218461467d048ba7203f6a fade_horizontal PNGs retain their40x1 canvas at1x/2x/3x and original bytes. Used by window.style notifyFadeRight with the existing mask decoder and vertical fill.
+
+## Notification title type masks
+
+Original Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f dialogs/dialogs_chat (16x10) and dialogs/dialogs_channel (12x11) retain their non-square canvases and original bytes at1x/2x/3x. dialogs.style applies1,4 /3,4 offsets and3px skip in notification titles.

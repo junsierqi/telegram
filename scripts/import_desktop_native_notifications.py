@@ -44,7 +44,8 @@ def main():
     for name, size in (('menu/dock_bounce', (24, 24)), ('menu/calls_receive', (24, 24)),
                        ('menu/mute_for', (24, 24)), ('menu/mute_for_plain', (24, 24)),
                        ('menu/sound_select', (24, 24)), ('menu/sound_disable', (24, 24)),
-                       ('settings/add', (20, 20)),
+                       ('settings/add', (20, 20)), ('dialogs/dialogs_chat', (16, 10)),
+                       ('dialogs/dialogs_channel', (12, 11)),
                        ('menu/group_reactions', (24, 24)), ('menu/unread', (24, 24)), ('monitor', (300, 229))):
         for scale in (1, 2, 3):
             suffix = '' if scale == 1 else f'@{scale}x'
@@ -55,6 +56,8 @@ def main():
             entry.update(type='icon-mask', pixel_size=list(image.size), scale=scale,
                          rgba_sha256=digest(image.convert('RGBA').tobytes()),
                          handling_decision=f'Original PNG bytes and {size[0]}x{size[1]} logical canvas unchanged.')
+            if name.startswith('dialogs/'):
+                entry['source_evidence'] = f'Telegram Desktop {TD} dialogs.style / window/notifications_manager_default.cpp'
     data, entry = original('Telegram/Resources/icons/settings/dino.svg', 'icons/settings/dino.svg')
     svg = ET.fromstring(data)
     assert svg.attrib['viewBox'] == '0 0 126 126'
@@ -70,14 +73,15 @@ def main():
     retained = [entry for entry in manifest['assets'] if entry['path'] not in prepared]
     manifest['assets'] = retained[:insertion] + records + retained[insertion:]
     manifest['asset_count'] = len(manifest['assets'])
-    assert len({entry['path'] for entry in manifest['assets']}) == manifest['asset_count'] == 551
+    assert len({entry['path'] for entry in manifest['assets']}) == manifest['asset_count'] == 557
     icons = json.loads((TARGET / 'icon-map.json').read_text(encoding='utf-8'))
     icons.update(notify_flash='menu/dock_bounce', notify_receive_calls='menu/calls_receive',
                  notify_reactions='menu/group_reactions', notify_monitor='monitor', notify_message_reactions='menu/unread',
                  notify_poll_votes='menu/create_poll', notify_tone='menu/sound_enable', notify_invite='menu/invite',
                  notify_mute_for='menu/mute_for', notify_mute_plain='menu/mute_for_plain',
                  notify_sound_select='menu/sound_select', notify_sound_disable='menu/sound_disable',
-                 notify_customize='menu/customize', notify_upload_add='settings/add')
+                 notify_customize='menu/customize', notify_upload_add='settings/add',
+                 notify_group_type='dialogs/dialogs_chat', notify_channel_type='dialogs/dialogs_channel')
     prepared['icon-map.json'] = (json.dumps(icons, indent=2) + '\n').encode()
     notice = (TARGET / 'NOTICE.md').read_text(encoding='utf-8')
     if '## Notification controls and preview artwork' not in notice:
@@ -91,6 +95,8 @@ def main():
         notice += f'\n## Notification mute menu masks\n\nOriginal Telegram Desktop {TD} menu/mute_for, mute_for_plain, sound_select and sound_disable PNGs retain their24px canvas at1x/2x/3x and original bytes.\n'
     if '## Ringtone upload add masks' not in notice:
         notice += f'\n## Ringtone upload add masks\n\nOriginal Telegram Desktop {TD} settings/add PNGs retain their20px canvas at1x/2x/3x and original bytes. settings_common.cpp paints them on a20px round windowBgActive background.\n'
+    if '## Notification title type masks' not in notice:
+        notice += f'\n## Notification title type masks\n\nOriginal Telegram Desktop {TD} dialogs/dialogs_chat (16x10) and dialogs/dialogs_channel (12x11) retain their non-square canvases and original bytes at1x/2x/3x. dialogs.style applies1,4 /3,4 offsets and3px skip in notification titles.\n'
     prepared['NOTICE.md'] = notice.encode()
     for entry in manifest['support_files']:
         if entry['path'] in prepared:
@@ -106,7 +112,7 @@ def main():
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(data)
         (TARGET / 'manifest.json').write_bytes(encoded)
-    print(('Verified' if args.verify_only else 'Imported') + '551assets/13support;32original notification settings resources')
+    print(('Verified' if args.verify_only else 'Imported') + '557assets/13support;38original notification settings/title resources')
     return 0
 
 
