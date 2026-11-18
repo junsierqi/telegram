@@ -5296,15 +5296,20 @@ public:
         QObject::connect(delete_, &QPushButton::clicked, [this] { delete_message_action(); });
         QObject::connect(use_match_, &QPushButton::clicked, [this] { use_focused_message_as_action_target(); });
         QObject::connect(use_latest_, &QPushButton::clicked, [this] { use_latest_message_as_action_target(); });
-        // M138: double-click a bubble to focus it as the current message
-        // action target (used by the bottom-bar Reply/Forward/etc. fallback
-        // controls, while the right-click context menu is the primary UX).
+        // The native quick action defaults to Reply; React must not replace
+        // the composer draft or the separate context-menu action fields.
         QObject::connect(messages_,
             &telegram_like::client::app_desktop::BubbleListView::messageActivated,
             [this](const QString& message_id) {
                 if (message_id.isEmpty()) return;
                 const auto* conversation=store_.selected_conversation();
                 if(!conversation || std::none_of(conversation->messages.begin(),conversation->messages.end(),[&](const auto& message) { return qstr(message.message_id)==message_id && !message.deleted; })) return;
+                const auto action=QSettings().value("chat/double_click_action","reply").toString();
+                if(action=="none") return;
+                if(action=="react") {
+                    react_to_message(message_id,QSettings().value(chat_favorite_reaction_key(),"+1").toString());
+                    return;
+                }
                 message_action_id_->setText(message_id);
                 show_composer_reply_bar(message_id, QStringLiteral("Reply"));
                 composer_->setFocus();
@@ -9158,8 +9163,24 @@ protected:
             radio->setStyleSheet("background:transparent;font-size:14px;"); radio->setContentsMargins(22,0,10,0); modes->addButton(radio); radio->setChecked(composer_->sendOnEnter()==enter); sheet.body->addWidget(radio);
             QObject::connect(radio,&QRadioButton::toggled,sheet.dialog,[this,enter](bool checked) { if(checked) { QSettings().setValue("chat/send_on_enter",enter); composer_->setSendOnEnter(enter); } });
         }
-        sheet.body->addSpacing(12); // settingsCheckboxesSkip before the remaining message actions.
+        sheet.body->addSpacing(12); // settingsCheckboxesSkip before the quick-action group.
+        auto* quickModes=new QButtonGroup(sheet.dialog);
+        for(bool reply:{true,false}) {
+            auto* radio=new NativeRadioButton(reply ? "Reply with double click" : "Send reaction with double click");
+            radio->setObjectName(reply ? "doubleClickReply" : "doubleClickReact");
+            radio->setFixedHeight(32); radio->setProperty("nativeIndicatorTop",5); radio->setProperty("nativeIndicatorTextSkip",15); radio->setProperty("nativeIndicatorTextTop",1);
+            radio->setStyleSheet("background:transparent;font-size:14px;"); radio->setContentsMargins(22,0,10,0); quickModes->addButton(radio);
+            const auto action=prefs.value("chat/double_click_action","reply").toString();
+            radio->setChecked(reply ? action!="react" && action!="none" : action=="react"); sheet.body->addWidget(radio);
+            QObject::connect(radio,&QRadioButton::toggled,sheet.dialog,[reply](bool checked) { if(checked) QSettings().setValue("chat/double_click_action",reply ? "reply" : "react"); });
+        }
+        sheet.body->addSpacing(5); // settingsSendTypeSkip after both radio groups.
         sheet.body->addStretch(); present_dialog(sheet.dialog); refresh_chat_background_controls();
+    }
+
+    QString chat_favorite_reaction_key() const {
+        const auto scope=QCryptographicHash::hash(qstr(store_.account_scope()).toUtf8(),QCryptographicHash::Sha256).toHex();
+        return "chat/accounts/"+QString::fromLatin1(scope)+"/favorite_reaction";
     }
 
     void refresh_native_general_palette(QDialog* dialog) {
@@ -11048,13 +11069,20 @@ protected:
         const auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
         const auto original=QSettings().value("chat/send_on_enter",true); const auto originalMode=composer_->sendOnEnter();
         const auto restore=qScopeGuard([this,original,originalMode] { QSettings().setValue("chat/send_on_enter",original); composer_->setSendOnEnter(originalMode); });
+        const auto quickOriginal=QSettings().value("chat/double_click_action"); const auto favoriteKey=chat_favorite_reaction_key(); const auto favoriteOriginal=QSettings().value(favoriteKey);
+        const auto restoreQuick=qScopeGuard([quickOriginal,favoriteKey,favoriteOriginal] { QSettings prefs; if(quickOriginal.isValid()) prefs.setValue("chat/double_click_action",quickOriginal); else prefs.remove("chat/double_click_action"); if(favoriteOriginal.isValid()) prefs.setValue(favoriteKey,favoriteOriginal); else prefs.remove(favoriteKey); });
+        QSettings().remove("chat/double_click_action");
         show_chat_settings_dialog(); auto* dialog=qobject_cast<QDialog*>(first_top_level("chatSettingsModal")); require(dialog,"Chat Settings did not open");
         QCoreApplication::sendPostedEvents(nullptr,QEvent::LayoutRequest); qApp->processEvents(QEventLoop::ExcludeUserInputEvents,20);
         auto* enter=dialog->findChild<NativeRadioButton*>("sendWithEnter"); auto* ctrl=dialog->findChild<NativeRadioButton*>("sendWithCtrlEnter");
+        require(enter && ctrl,"send-mode controls missing");
+        auto* reply=dialog->findChild<NativeRadioButton*>("doubleClickReply"); auto* react=dialog->findChild<NativeRadioButton*>("doubleClickReact");
+        require(reply && react && reply->text()=="Reply with double click" && react->text()=="Send reaction with double click" && reply->isChecked() && !react->isChecked(),"source quick-action labels/default Reply missing");
+        require(reply->height()==32 && react->height()==32 && reply->mapTo(dialog,QPoint()).y()-ctrl->mapTo(dialog,QPoint()).y()==44 && react->mapTo(dialog,QPoint()).y()-reply->mapTo(dialog,QPoint()).y()==32,"quick-action source12px gap/32px rows missing");
         require(enter && ctrl && enter->text()=="Send with Enter" && ctrl->text()=="Send with Ctrl+Enter","source send-mode labels missing");
         require(enter->height()==32 && ctrl->height()==32 && ctrl->mapTo(dialog,QPoint()).y()-enter->mapTo(dialog,QPoint()).y()==32,"send-mode source32px row spacing missing");
         bool messagesTitle=false; for(auto* label:dialog->findChildren<QLabel*>()) if(label->property("nativeSettingsSection").toBool() && label->text()=="Messages") messagesTitle=true; require(messagesTitle,"source Messages heading missing");
-        for(auto* option:{enter,ctrl}) require(option->font().pixelSize()==14 && option->property("nativeIndicatorTop").toInt()==5 && option->property("nativeIndicatorTextSkip").toInt()==15 && option->property("nativeIndicatorTextTop").toInt()==1,"source send-mode font/check/text geometry missing");
+        for(auto* option:{enter,ctrl,reply,react}) require(option->font().pixelSize()==14 && option->property("nativeIndicatorTop").toInt()==5 && option->property("nativeIndicatorTextSkip").toInt()==15 && option->property("nativeIndicatorTextTop").toInt()==1,"source message-mode font/check/text geometry missing");
         const auto originalVariant=desktop_ui::design::active_theme_variant();
         const auto waitScheme=[this](desktop_ui::design::ThemeVariant variant) { QElapsedTimer timer; timer.start(); while(stylesheet_variant_!=variant && timer.elapsed()<5000) { QEventLoop loop; QTimer::singleShot(20,&loop,&QEventLoop::quit); loop.exec(); } return stylesheet_variant_==variant; };
         for(const auto variant:{desktop_ui::design::ThemeVariant::Classic,desktop_ui::design::ThemeVariant::Day,desktop_ui::design::ThemeVariant::Tinted,desktop_ui::design::ThemeVariant::Night}) {
@@ -11069,23 +11097,44 @@ protected:
             if(!args_.smoke_save_dir.empty()) dialog->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("chat-sections-"+desktop_ui::design::theme_name(variant).toLower()+"-runtime.png"));
         }
         schedule_theme_scheme(originalVariant); require(waitScheme(originalVariant),"section theme was not restored");
-        auto* scroll=dialog->findChild<QScrollArea*>("nativeSettingsScrollArea"); require(scroll,"Chat Settings scroll missing"); scroll->ensureWidgetVisible(ctrl); qApp->processEvents(); require(ctrl->visibleRegion().boundingRect().height()==32,"Chat Settings bottom radio clipped");
+        auto* scroll=dialog->findChild<QScrollArea*>("nativeSettingsScrollArea"); require(scroll,"Chat Settings scroll missing"); scroll->ensureWidgetVisible(react); qApp->processEvents(); require(react->visibleRegion().boundingRect().height()==32,"Chat Settings bottom radio clipped");
         if(!args_.smoke_save_dir.empty()) dialog->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("chat-send-modes-runtime.png"));
         ComposerField keyboard; int submissions=0; connect(&keyboard,&ComposerField::returnPressed,&keyboard,[&submissions] { ++submissions; });
         const auto key=[&](Qt::KeyboardModifiers modifiers) { QKeyEvent event(QEvent::KeyPress,Qt::Key_Return,modifiers); QApplication::sendEvent(&keyboard,&event); };
         ctrl->click(); require(!composer_->sendOnEnter() && !QSettings().value("chat/send_on_enter").toBool(),"Ctrl+Enter control not consumed"); keyboard.setSendOnEnter(composer_->sendOnEnter()); keyboard.setText("Draft"); key(Qt::NoModifier); require(submissions==0 && keyboard.text().contains('\n'),"Ctrl mode Enter submitted instead of newline"); key(Qt::ControlModifier); require(submissions==1,"Ctrl mode Ctrl+Enter did not submit");
         enter->click(); require(composer_->sendOnEnter() && QSettings().value("chat/send_on_enter").toBool(),"Enter control not consumed"); keyboard.setSendOnEnter(composer_->sendOnEnter()); keyboard.setText("Draft"); key(Qt::NoModifier); require(submissions==2,"Enter mode Enter did not submit"); key(Qt::ShiftModifier); require(submissions==2 && keyboard.text().contains('\n'),"Shift+Enter did not preserve newline"); key(Qt::ControlModifier|Qt::ShiftModifier); require(submissions==3,"Ctrl+Shift+Enter did not submit");
+        react->click(); require(!reply->isChecked() && react->isChecked() && QSettings().value("chat/double_click_action").toString()=="react" && composer_->sendOnEnter(),"quick-action group changed send mode or failed persistence");
         dialog->reject();
+        QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
+        show_chat_settings_dialog(); dialog=qobject_cast<QDialog*>(first_top_level("chatSettingsModal")); require(dialog && dialog->findChild<NativeRadioButton*>("doubleClickReact")->isChecked(),"quick-action selection did not survive reopening");
+        dialog->findChild<NativeRadioButton*>("doubleClickReply")->click(); require(QSettings().value("chat/double_click_action").toString()=="reply","Reply selection did not persist"); dialog->reject();
         {
             const auto originalConversation=store_.selected_conversation_id(); const auto originalDraft=composer_snapshot();
-            const auto restoreReply=qScopeGuard([this,originalConversation,originalDraft] { store_.set_selected_conversation(originalConversation); render_store(); apply_composer_snapshot(originalDraft); });
+            const auto originalDrafts=composer_drafts_; const auto originalBeforeEdit=composer_before_edit_; const auto originalDraftPeer=composer_draft_peer_;
+            const auto restoreReply=qScopeGuard([this,originalConversation,originalDraft,originalDrafts,originalBeforeEdit,originalDraftPeer] { store_.set_selected_conversation(originalConversation); render_store(); apply_composer_snapshot(originalDraft); composer_drafts_=originalDrafts; composer_before_edit_=originalBeforeEdit; composer_draft_peer_=originalDraftPeer; });
             store_.set_selected_conversation("ref_user_hello_blake"); render_store(); const auto* conversation=store_.selected_conversation();
             require(conversation && !conversation->messages.empty(),"double-click reply fixture missing"); const auto target=qstr(conversation->messages.front().message_id);
             activate_smoke_window(); messages_->setFocus(); messages_->messageActivated(target);
             require(composer_reply_target_id_==target && composer_reply_mode_=="Reply" && composer_->hasFocus(),"double-click reply did not focus composer");
             messages_->messageActivated("missing_reply_target"); require(composer_reply_target_id_==target,"unknown message replaced the reply target");
+            const auto actionOriginal=message_action_id_->text(); const auto emojiOriginal=reaction_emoji_->text(); const auto conversationOriginal=conversation_->text();
+            const auto restoreActions=qScopeGuard([this,actionOriginal,emojiOriginal,conversationOriginal] { message_action_id_->setText(actionOriginal); reaction_emoji_->setText(emojiOriginal); conversation_->setText(conversationOriginal); });
+            composer_->setText("Keep this reply draft"); auto cursor=composer_->textCursor(); cursor.setPosition(3); cursor.setPosition(10,QTextCursor::KeepAnchor); composer_->setTextCursor(cursor);
+            const auto draft=composer_snapshot(); message_action_id_->setText("preserve_context_target"); reaction_emoji_->setText("preserve_custom_reaction");
+            const auto originalSummary=store_.selected_conversation()->messages.front().reaction_summary;
+            require(originalSummary.find("heart:1")==std::string::npos,"quick-action reaction fixture already has heart");
+            require(react_->isEnabled(),"preview reaction controls unexpectedly disabled"); conversation_->setText("stale_diagnostic_peer");
+            QSettings().setValue(favoriteKey,"heart"); QSettings().setValue("chat/double_click_action","react");
+            const auto wait=[&](auto predicate) { QElapsedTimer timer; timer.start(); while(!predicate() && timer.elapsed()<5000) { QEventLoop loop; QTimer::singleShot(10,&loop,&QEventLoop::quit); loop.exec(); } return predicate(); };
+            const auto summary=[this,target] { const auto* peer=store_.selected_conversation(); if(peer) for(const auto& message:peer->messages) if(qstr(message.message_id)==target) return message.reaction_summary; return std::string(); };
+            messages_->setFocus(); messages_->messageActivated(target);
+            require(wait([&] { return react_->isEnabled() && summary().find("heart:1")!=std::string::npos; }),"double-click React did not use account favorite through provider");
+            const auto unchanged=[&] { const auto now=composer_snapshot(); return now.text==draft.text && now.target==draft.target && now.mode==draft.mode && now.position==draft.position && now.anchor==draft.anchor && message_action_id_->text()=="preserve_context_target" && reaction_emoji_->text()=="preserve_custom_reaction"; };
+            require(unchanged() && messages_->hasFocus(),"React overwrote composer/context draft or focus");
+            messages_->messageActivated(target); require(wait([&] { return react_->isEnabled() && summary()==originalSummary; }),"second double-click did not remove the reaction"); require(unchanged(),"removing quick reaction changed drafts");
+            QSettings().setValue("chat/double_click_action","none"); messages_->messageActivated(target); messages_->messageActivated("missing_reply_target"); require(unchanged() && react_->isEnabled() && summary()==originalSummary,"disabled/invalid quick action changed state");
         }
-        std::cout << "[ok ] Chat Settings source14font/42px section titles/four live inks, Messages/send labels/32rows; actual preference binding and isolated composer keys, no provider sends\n";
+        std::cout << "[ok ] Chat Settings source14font/42px section titles/four live inks, Messages/send/quick-action labels/32rows+12gap; Reply default/persistence/focus, account-favorite React toggle preserves drafts; isolated preview provider only\n";
     }
 
     void check_preview_about() {
@@ -15865,17 +15914,26 @@ protected:
     }
 
     void react_to_message() {
-        if (!client_ || message_action_id_->text().trimmed().isEmpty()
-            || reaction_emoji_->text().trimmed().isEmpty()) return;
-        const auto conversation = str(conversation_->text());
-        const auto message_id = str(message_action_id_->text().trimmed());
-        const auto emoji = str(reaction_emoji_->text().trimmed());
+        react_to_message(message_action_id_->text(),reaction_emoji_->text());
+    }
+
+    void react_to_message(const QString& target, const QString& token) {
+        if (!client_ || !react_->isEnabled() || target.trimmed().isEmpty()
+            || token.trimmed().isEmpty()) return;
+        const auto* selected=store_.selected_conversation();
+        if(!selected || std::none_of(selected->messages.begin(),selected->messages.end(),[&](const auto& message) { return qstr(message.message_id)==target.trimmed() && !message.deleted; })) return;
+        // Visible selection is authoritative; diagnostic inputs can lag behind
+        // navigation and must never route a reaction to a different peer.
+        const auto conversation = selected->conversation_id;
+        const auto message_id = str(target.trimmed());
+        const auto emoji = str(token.trimmed());
         set_message_action_enabled(false);
         auto client = client_;
-        std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, conversation, message_id, emoji] {
+        const auto generation=session_generation_;
+        std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, generation, conversation, message_id, emoji] {
             const auto result = client->toggle_reaction(conversation, message_id, emoji);
-            QMetaObject::invokeMethod(qApp, [this, result, window_guard, client] {
-                if (!window_guard || client_ != client) return;
+            QMetaObject::invokeMethod(qApp, [this, result, window_guard, client, generation] {
+                if (!window_guard || client_ != client || generation!=session_generation_) return;
                 if (shutting_down_) return;
                 set_message_action_enabled(true);
                 if (!result.ok) {

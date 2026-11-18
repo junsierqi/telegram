@@ -3,7 +3,7 @@
   "title": "Telegram Desktop UI and backend parity improvement",
   "slug": "tdesktop-ui-backend-parity",
   "created_at_utc": "2026-11-14T08:44:20+00:00",
-  "updated_at_utc": "2026-11-18T03:45:08+00:00",
+  "updated_at_utc": "2026-11-18T04:10:02+00:00",
   "state": "in_progress",
   "phase": "ready_to_implement",
   "implementation_ready": true,
@@ -15,8 +15,8 @@
   "ready_task_output_id": "tdesktop-ui-backend-parity-r36-20261116041133",
   "ready_task_output_plan_revision": 36,
   "ready_task_output_at_utc": "2026-11-16T04:11:33+00:00",
-  "current_focus": "TASK-5 REQ-5 checkpoint is not accepted full UI parity",
-  "next_gate": "Strict original-reference parity and remaining UI items must pass before TASK-5 acceptance; official backend/hardware deferred.",
+  "current_focus": "TASK-5 REQ-5 continues; checkpoint does not accept full UI parity",
+  "next_gate": "Original-reference parity, remaining frontend controls and deferred provider/hardware evidence stay explicit.",
   "finalized_at_utc": null,
   "milestones": [
     {
@@ -150,6 +150,18 @@
       "covers": [
         "REQ-5"
       ]
+    },
+    {
+      "name": "Pass248 native double-click settings after baseline commits",
+      "timestamp_utc": "2026-11-18T04:10:02+00:00",
+      "event_sequence": 869,
+      "delivered": "TASK-5 REQ-5 local commits4fc2db4 and de9eeea completed. Source-aligned Reply/React radios, persistent independent preference, account-favorite reaction through existing API, model-based routing and session guard implemented; full draft isolation restored in fixture. Follow-up reviewed/staged for its own local commit; mobile preserved, no push.",
+      "verified": "mock-only final Releasea53d3ddf full82.561s and WindowsDPR2/offscreenDPR1 GUI35 each PASS; real-product-path custom local TCP UI7/7 PASS; source-only exact index22 and541 coherent input hashes PASS; manual-inspection added radio rows readable; strict26failed9unverified remains FAIL, layout PASS only.",
+      "next": "Save verified quick-action follow-up local commit; then implement source favorite-reaction chooser and remaining chat emoji/sticker controls, preserve menu regression and keep latest preview open.",
+      "gate_status": "partial",
+      "covers": [
+        "REQ-5"
+      ]
     }
   ],
   "blocks": [],
@@ -191,7 +203,7 @@
     }
   ],
   "plan_revision": 36,
-  "event_sequence": 859,
+  "event_sequence": 870,
   "last_verified_event_sequence": 249,
   "last_verify_ok": false,
   "last_verified_plan_revision": null,
@@ -1840,6 +1852,46 @@
           "REQ-5"
         ],
         "plan_revision": 36
+      },
+      {
+        "timestamp_utc": "2026-11-18T03:52:13+00:00",
+        "event_sequence": 863,
+        "role": "implementer",
+        "evidence": "Implemented REQ-5 TASK-5 Pass248 native double-click quick-action radios and behavior after local baseline commits4fc2db4/de9eeea. READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133 PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118034846. Source settings/sections/settings_chat.cpp SetupMessages and lang.strings698-699 define12px group gap,32px14font rows and Reply default. Separate QButtonGroup and global local preference preserve send mode. React uses account-scope favorite token with existing +1 backend default via explicit target/token overload; preserves composer/context drafts, captures session generation and honors existing busy controls. Added actual Qt preview checks for labels/geometry/default/group independence/reopen persistence, Reply focus, provider reaction add/remove, composer selection and action-field preservation. Favorite chooser and further emoji/sticker options remain next scope; no real backend acceptance or new asset/baseline changes. Source22 passed, Release building; no finished behavior claim before runtime checks.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 36
+      },
+      {
+        "timestamp_utc": "2026-11-18T03:57:20+00:00",
+        "event_sequence": 864,
+        "role": "implementer",
+        "evidence": "Implemented REQ-5 TASK-5 controlled Pass248 repair after full Qt check failed reaction completion at82.87s; this failed capture is not accepted evidence. READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133 PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118034846. Code inspection found reaction helper routed via legacy conversation text field while quick action selected actual store peer; now model selection and loaded nondeleted target membership are authoritative. Regression explicitly poisons hidden diagnostic conversation field and restores it; asserts legacy enabled state separately to distinguish routing from control-state failure. Improved test null checks before geometry dereference. Current Release rebuild underway; retain failure history, no threshold/capture timeout changes and no premature PASS.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 36
+      },
+      {
+        "timestamp_utc": "2026-11-18T04:02:53+00:00",
+        "event_sequence": 865,
+        "role": "implementer",
+        "evidence": "Implemented REQ-5 TASK-5 Pass248c fixture isolation correction. READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133 PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118034846.248b runtime confirms new quick-action default/geometry/persistence/Reply/favorite-React add-remove/draft-selection and focus PASS; later existing typing assertion failed because new fixture left a selected per-peer draft. Focus itself had passed; selected text correctly replaces rather than appends. Fixed only fixture restoration to preserve entire per-peer draft map, active before-edit draft and peer identity as well as visible composer snapshot. No production focus/navigation edits, no assertion weakening, no threshold or timeout change. Current final Release rebuilding; prior248b full result remains FAIL, not acceptance.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 36
+      },
+      {
+        "timestamp_utc": "2026-11-18T04:09:39+00:00",
+        "event_sequence": 866,
+        "role": "implementer",
+        "evidence": "Implemented REQ-5 TASK-5 Pass248 final trace/audit. READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133 PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118034846. Recorded F706-C1/I1/S1 source/control/state trace, final Releasea53d3ddf, successful82.561s complete preview and35+35/TCP7, retained248 wrong-routing failure and248b fixture-isolation failure history. Favorite chooser/corner controls and emoji/sticker settings remain incomplete; strict26fail9unverified retained. No resource/mobile/backend source changes.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 36
       }
     ],
     "validator": [
@@ -3028,6 +3080,16 @@
         "event_sequence": 857,
         "role": "validator",
         "evidence": "Ran REQ-5 TASK-5 Pass247 final source-only checks22/22 in actual staged-tree export and assets7/7 at alternate checkout path after metadata fix; every resource byte except eight manifest paths retained. Foundation4fc2db4 exact index separately built no-Qt MSVC Store23/23 and backend fixture-only3/3. Backend source-only contracts5/5. Final mock-only Qt in-memory preview Release0d50c5a401fd7a1d36081cecaeffcd2dc0353d76e440d219f6fa3dd4a28a24d2 full darkDPR2 PASS85.0690504s/original360/source_coherent; WindowsDPR2 and offscreenDPR1 GUI35 each PASS. Real-product-path custom TCP UI7/7 ran before metadata-only resource edit, production controller unchanged. Strict source-reference visual check26failed9unverified remains FAIL; layout contracts PASS does not imply pixel acceptance. Native whitespace and benign EOF blank retained. Evidence artifacts/desktop-page-pass247b-full/run-result.json, desktop-page-pass247-index-source-final.json, desktop-page-pass247-index-assets-final.json, desktop-page-pass247b-strict-dpr1.json. No official provider/hardware/browser validation; no independent agent.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 36
+      },
+      {
+        "timestamp_utc": "2026-11-18T04:09:39+00:00",
+        "event_sequence": 867,
+        "role": "validator",
+        "evidence": "Ran REQ-5 TASK-5 Pass248c. Final Releasea53d3ddfffa216a06799175af931df435f5bf2fddcc01156b57e173bb88e0c99 mock-only actual Qt/in-memory provider full darkDPR2 PASS82.5607788s/original360/source_coherent; WindowsDPR2 and offscreenDPR1 GUI35 each PASS; real-product-path local custom TCP UI7/7 on this same final binary PASS. Source-only22/22 in working and exact staged export PASS; all541 source/resource input hashes match capture/working/index. Feature diff whitespace0 and native assets unchanged from verified baseline. Manual-inspection chat-send-modes-runtime.png: added labels/radios fully visible; no original Chat Settings pixel acceptance. New runtime cases confirm source14font/32rows/12gap/Reply default, independent send groups, persisted reopen, Reply focus, account-favorite React add/remove with stale legacy peer, composer/action draft preservation and subsequent navigation/typing. Initial248 routing failure fixed;248b later typing failure was leaked fixture selection, fixed full draft restoration without production focus edits; those full runs remain FAIL. Fresh strict248c26failed9unverified, layout PASS only; official provider/hardware remain unverified.",
         "covers": [
           "REQ-5"
         ],
@@ -4254,6 +4316,16 @@
           "REQ-5"
         ],
         "plan_revision": 36
+      },
+      {
+        "timestamp_utc": "2026-11-18T04:09:40+00:00",
+        "event_sequence": 868,
+        "role": "reviewer",
+        "evidence": "Reviewed REQ-5 TASK-5 F706 final patch; same-agent review by root only; no separate agent ran checks. Implementation Quality Contract: source-derived radio group spacing/fonts/default/persistence, canonical selected-peer/nondeleted-message guard, session/provider/window callback identity, isolated account favorite preference, preserved composer/reaction drafts, no protocol or asset/baseline edits. Obvious better alternative check: reuse existing reaction API with explicit target/token and authoritative model instead of manipulating hidden diagnostic fields; restore fixture draft maps instead of changing healthy focus code or weakening assertions. Final source/index541 hashes and22 checks, full82.561s/GUI35+35/TCP7 confirm packaged implementation. Menu regression retained, mobile hashes preserved; user no-flicker manual acceptance remains valid unchanged menu paths. Original pixel parity26fail9unverified, favorite chooser/corner/emoji/sticker gaps and real services remain unaccepted. Save this bounded follow-up separately from completed baseline commits, no push/full-UI completion.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 36
       }
     ],
     "closer": [
@@ -4401,12 +4473,12 @@
     }
   ],
   "current_task_id": "TASK-5",
-  "current_task_entered_at_utc": "2026-11-16T04:11:42+00:00",
-  "current_task_event_sequence": 331,
+  "current_task_entered_at_utc": "2026-11-18T03:48:24+00:00",
+  "current_task_event_sequence": 860,
   "current_task_ready_output_id": "tdesktop-ui-backend-parity-r36-20261116041133",
   "current_task_status": "partial",
-  "current_task_closed_at_utc": "2026-11-18T02:41:19+00:00",
-  "current_task_closure_event_sequence": 846,
+  "current_task_closed_at_utc": "2026-11-18T04:10:02+00:00",
+  "current_task_closure_event_sequence": 870,
   "task_closure_records": [
     {
       "task_id": "TASK-1",
@@ -4467,15 +4539,26 @@
       "event_sequence": 846,
       "entry_event_sequence": 331,
       "ready_task_output_id": "tdesktop-ui-backend-parity-r36-20261116041133"
+    },
+    {
+      "task_id": "TASK-5",
+      "status": "partial",
+      "reason": "checkpoint Pass248 native double-click settings after baseline commits: TASK-5 REQ-5 local commits4fc2db4 and de9eeea completed. Source-aligned Reply/React radios, persistent independent preference, account-favorite reaction through existing API, model-based routing and session guard implemented; full draft isolation restored in fixture. Follow-up reviewed/staged for its own local commit; mobile preserved, no push.",
+      "next": "Save verified quick-action follow-up local commit; then implement source favorite-reaction chooser and remaining chat emoji/sticker controls, preserve menu regression and keep latest preview open.",
+      "timestamp_utc": "2026-11-18T04:10:02+00:00",
+      "event_sequence": 870,
+      "entry_event_sequence": 860,
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r36-20261116041133"
     }
   ],
   "pre_edit_guard_required": true,
-  "pre_edit_ok_id": "tdesktop-ui-backend-parity-preedit-r36-20261118034315",
+  "pre_edit_ok_id": "tdesktop-ui-backend-parity-preedit-r36-20261118034846",
   "pre_edit_plan_revision": 36,
-  "pre_edit_at_utc": "2026-11-18T03:43:15+00:00",
-  "pre_edit_event_sequence": 855,
+  "pre_edit_at_utc": "2026-11-18T03:48:46+00:00",
+  "pre_edit_event_sequence": 862,
   "pre_edit_task_id": "TASK-5",
   "pre_edit_files": [
+    "client/src/app_desktop/main.cpp",
     "docs/architecture/desktop-ui-trace.md",
     "docs/architecture/tdesktop-parity-audit.md"
   ],
@@ -9200,6 +9283,22 @@
       "plan_revision": 36,
       "event_sequence": 855,
       "at_utc": "2026-11-18T03:43:15+00:00"
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-preedit-r36-20261118034846",
+      "task_id": "TASK-5",
+      "owner": "agent",
+      "files": [
+        "client/src/app_desktop/main.cpp",
+        "docs/architecture/desktop-ui-trace.md",
+        "docs/architecture/tdesktop-parity-audit.md"
+      ],
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r36-20261116041133",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r36-20261116041131",
+      "visible_output_id": "tdesktop-ui-backend-parity-visible-r36-20261116041307",
+      "plan_revision": 36,
+      "event_sequence": 862,
+      "at_utc": "2026-11-18T03:48:46+00:00"
     }
   ],
   "pre_edit_noncompliance": [
@@ -9870,6 +9969,21 @@
       "exploration_output_id": "tdesktop-ui-backend-parity-explore-r36-20261116041131",
       "event_sequence": 854,
       "acquired_at_utc": "2026-11-18T03:43:14+00:00"
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-lease-r36-20261118034846",
+      "owner": "agent",
+      "task_id": "TASK-5",
+      "files": [
+        "client/src/app_desktop/main.cpp",
+        "docs/architecture/desktop-ui-trace.md",
+        "docs/architecture/tdesktop-parity-audit.md"
+      ],
+      "plan_revision": 36,
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r36-20261116041133",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r36-20261116041131",
+      "event_sequence": 861,
+      "acquired_at_utc": "2026-11-18T03:48:46+00:00"
     }
   ],
   "delegation_records": [
@@ -10274,7 +10388,8 @@
         "TASK-5 Chat Settings and native text/quit repairs verified",
         "TASK-5 transient menu top-level window repaired",
         "TASK-5 Pass246 local-change review and reply entry fixes",
-        "Pass247 authorized local baseline commits"
+        "Pass247 authorized local baseline commits",
+        "Pass248 native double-click settings after baseline commits"
       ],
       "covered_requirements": [
         "REQ-5"
