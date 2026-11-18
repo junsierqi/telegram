@@ -3,8 +3,8 @@
 ## Current Phase
 
 - Status: in_progress
-- Current focus: Continue native UI details and menu regression;keep preview59012 open for user testing
-- Next gate: REQ-5 TASK-5 original pixels and backend-dependent coverage remain open
+- Current focus: REQ-5 TASK-5 native UI alignment remains active
+- Next gate: original-reference visual alignment and frontend state verification
 
 ## Local Records
 
@@ -13,9 +13,9 @@
 | Role | Latest Evidence | Covers |
 |------|-----------------|--------|
 | Planner | Requirements and Acceptance Matrix for REQ-5 TASK-5 cover feasible native UI pending/error states with backend validation deferred. Plan revision36 registers desktop_chat_store.h/cpp and store_test.cpp for F524, a backward-compatible optional pending reply target after timestamp. Preserve production backend interfaces/wire/cache schema and pre-existing dirty model changes. Planned verification: compiled app_desktop_store_test pending/failure/cache checks and actual Qt pre-response quote plus acknowledged-result separation. Implementation Quality Contract keeps one native Qt/controller/store path and forbids private state mutation or fake sent delivery. Implementation plan-check passed, backlog synchronized, Exploration and READY brief shown in main chat and bound to tdesktop-ui-backend-parity-r36-20261116041133. | REQ-5 |
-| Implementer | REQ-5 TASK-5 Pass268 F729: implemented native New poll editor in main.cpp, updated desktop_widgets.cpp opt-in directional Tab and draft-dismiss guard, desktop_assets.cpp poll SVG DPR sizing, import_desktop_native_poll.py original14resources612assets16support with existing3add masks reused. Implemented header entry, source detailed switches/lock, fields/focus-faded smile/media menus, dynamic option limits/drag/empty-tail, keyboard navigation, quiz dependencies, bounded deadline picker, solid Box scrollbar and timer menu. Corrected obsolete cross-style assumption using current createAttach flow. No incomplete poll settings are silently dispatched; valid form retains unavailable feedback. Media preview/delivery and full typed payload remain open. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118205459 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133. Same root only. Diagnostic light/dark/Windows21.835s/full78.443s and37 staged-export groups pass; Release matrix pending. | REQ-5 |
-| Validator | REQ-5 TASK-5 Pass268 F729 fixture-only: Release ee3dd18163b9318f13392f73c80cce5032ba50e9fe3dc53f7622b6ae09f8f95e; full light85.048s/dark86.085s PASS, focused light/dark/dark2 PASS,GUI35 offscreen1x21.845s/Windows2x37.161s,Windows Calls25.425s/notifications13.171s,TCP7/7 5.858s. source-only37 staged-export groups and667 compiled/resource inputs across7 manifests match working/index/export. Target PNG manual-inspection only, no original pixel acceptance. Natural initial focus asserted on Windows; offscreen simulated WM focus and explicit DeferredDelete handling documented. Strict26failed9unverified and dimensions-only pass. Evidence artifacts/desktop-page-pass268-source-proof.json and qa-results.json; real poll/media/payload/rights/source originals unverified. | REQ-5 |
-| Reviewer | REQ-5 TASK-5 Pass268 F729: same-agent review by root only; no separate agent ran checks. Implementation Quality Contract: actual menu route to source-derived editor, original vectors/masks and source constructors, bounded fields/options/quiz/deadline, source solid scrollbar and directional Tab scope, owner/provider/user/peer/generation guards, cancel preserves composer, no unsupported flags silently dispatched. Obvious better alternative check: reuse existing menu/modal/emoji/date-time/checkbox controls and native source geometry; generic QInputDialog or ordinary settings rows cannot represent the detailed source UI. Checked destruction/queued timer ownership, weak recursive append, actual drag ordering,12-limit/trailing empty collapse,locked rules,DeleteLater fixture boundaries and natural Windows focus. Source deprecated cross style was corrected to current media-button construction;37 export groups and7 coherent manifests pass. Counterexamples remain media preview/delivery,solution warning/media/formatting,typed provider options and strict26failed9unverified; overall UI remains in progress. Preview identical copy59012 stays open and mobile2 excluded; no push. | REQ-5 |
+| Implementer | Pass269 F730 implemented local poll photo/file selection,thumbnail/preview/embedded menu/replace/edit/remove and explanation warning in client/src/app_desktop/main.cpp; rectangular crop opt-in in desktop_widgets.cpp and desktop_widgets.h; native PNG aliases and edit offsets in desktop_assets.cpp,assets/native and scripts/import_desktop_native_poll_media.py. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118222310 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133. Same TASK-5 scope. Source constructor/style traced at TD690d9209 and lib_ui2485c73. Native edit fallback used for multiline source transformations and binary asset import; pre-edit scope covered,guarded-apply wrapper compliance remains unverified. No real uploads/video/sticker/poll RPC or original pixel acceptance claimed. Preview59012 kept open separately; mobile2 untouched. | REQ-5 |
+| Validator | REQ-5 TASK-5 Pass269 fixture-only Release777bc15e full light/dark,35GUI1x/Windows2x,Calls light/dark/dark2,photo light/dark2,Windows Calls/notifications,TCP7/7 pass. Source-only38/38 staged-export groups679 inputs9 manifests coherent. Manual-inspection raw poll media/card/menus/explanation/editor PNGs. Dimensions pass;strict26failed9unverified. Actual OS picker,uploads,video/stickers/typed poll submission and original component pixels unverified. Source/runners frozen;preview26859012 kept open;mobile2 preserved. | REQ-5 |
+| Reviewer | REQ-5 TASK-5 Pass269 implementation and verification reviewed; same-agent review by root only; no separate agent ran checks. Implementation Quality Contract: source geometry/assets/palette,owned embedded menu,queued resize dismissal,rectangular opt-in preserves avatar crop;invalid replacement and account/provider/owner guards covered. Obvious better alternative check: reuse shared photo editor rather than duplicate tools;no upload or typed poll submission fabricated. Counterexamples: replace/cancel/remove,invalid/stale/resize/aspect/draft retention. File decimals and shadow/padding corrections are execution learning under existing source inspection rules,not skill-rule gaps. Native edit fallback remains wrapper-compliance residual;strict26failed9unverified and original pixels remain. Overall UI open. | REQ-5 |
 | Closer | Pre-close verify passed; prior role evidence is current. TASK-5 REQ-5 identified transient top-level menu-window source is closed by a partial milestone, while full native pixel acceptance remains incomplete. Final decision Progress with gate alignment partial26failed9unverified; final preview restarted and available. No commit,push,publish or baseline promotion. Continue static Settings/chat/info alignment with both Show-event and animation regressions retained; no blanket all-display no-flicker claim. | REQ-5 |
 
 ## Milestone History
@@ -5170,5 +5170,47 @@ Validation types: real-product-path, mock-only, fixture-only, source-only, dom-o
 ### 2026-11-18T22:22:16+00:00 - checkpoint
 
 - Detail: Pass268 F729 native New poll editor: REQ-5 TASK-5 actual header poll entry,source fields/settings/locks/media menu/focus fade/options/drag/keyboard/quiz/deadline/solid scrollbar/timer frontend; verified: fixture-only Release full light/dark,35GUI1x/Windows2x,Windows menus/notifications,dark2,TCP7/7;source-only37 export groups,667 inputs7 manifests;manual-inspection target PNGs;strict26failed9unverified; gate: partial
+- Covers: REQ-5
+
+### 2026-11-18T22:23:09+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r36-20261118222309: agent owns TASK-5
+
+### 2026-11-18T22:23:10+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r36-20261118222310 for TASK-5
+
+### 2026-11-18T23:33:35+00:00 - role-implementer
+
+- Detail: Pass269 F730 implemented local poll photo/file selection,thumbnail/preview/embedded menu/replace/edit/remove and explanation warning in client/src/app_desktop/main.cpp; rectangular crop opt-in in desktop_widgets.cpp and desktop_widgets.h; native PNG aliases and edit offsets in desktop_assets.cpp,assets/native and scripts/import_desktop_native_poll_media.py. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118222310 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133. Same TASK-5 scope. Source constructor/style traced at TD690d9209 and lib_ui2485c73. Native edit fallback used for multiline source transformations and binary asset import; pre-edit scope covered,guarded-apply wrapper compliance remains unverified. No real uploads/video/sticker/poll RPC or original pixel acceptance claimed. Preview59012 kept open separately; mobile2 untouched.
+- Covers: REQ-5
+
+## Pass269 F730 local poll media and explanation (gate: partial)
+
+- Timestamp: 2026-11-18T23:38:50+00:00
+- Delivered: REQ-5 TASK-5 local photo/file/option/explanation attachments,source preview/card/menus,rectangular editor reuse and warning
+- Verified: fixture-only Release full light/dark,GUI35 1x/Windows2x,Windows Calls/notifications,photo light/dark2,TCP7/7;source-only38 export groups679 inputs9 manifests;manual-inspection raw PNGs;strict26failed9unverified
+- Next: F731 scheduled-message view/filter and failed scheduled draft recovery,then remaining header action dialogs/typed permissions
+- Covers: REQ-5
+
+### Verification - Pass269 F730 local poll media and explanation (gate: partial)
+
+- Timestamp: 2026-11-18T23:38:50+00:00
+- Verified: fixture-only Release full light/dark,GUI35 1x/Windows2x,Windows Calls/notifications,photo light/dark2,TCP7/7;source-only38 export groups679 inputs9 manifests;manual-inspection raw PNGs;strict26failed9unverified
+- Covers: REQ-5
+
+### 2026-11-18T23:38:50+00:00 - checkpoint
+
+- Detail: Pass269 F730 local poll media and explanation: REQ-5 TASK-5 local photo/file/option/explanation attachments,source preview/card/menus,rectangular editor reuse and warning; verified: fixture-only Release full light/dark,GUI35 1x/Windows2x,Windows Calls/notifications,photo light/dark2,TCP7/7;source-only38 export groups679 inputs9 manifests;manual-inspection raw PNGs;strict26failed9unverified; gate: partial
+- Covers: REQ-5
+
+### 2026-11-18T23:39:08+00:00 - role-validator
+
+- Detail: REQ-5 TASK-5 Pass269 fixture-only Release777bc15e full light/dark,35GUI1x/Windows2x,Calls light/dark/dark2,photo light/dark2,Windows Calls/notifications,TCP7/7 pass. Source-only38/38 staged-export groups679 inputs9 manifests coherent. Manual-inspection raw poll media/card/menus/explanation/editor PNGs. Dimensions pass;strict26failed9unverified. Actual OS picker,uploads,video/stickers/typed poll submission and original component pixels unverified. Source/runners frozen;preview26859012 kept open;mobile2 preserved.
+- Covers: REQ-5
+
+### 2026-11-18T23:39:09+00:00 - role-reviewer
+
+- Detail: REQ-5 TASK-5 Pass269 implementation and verification reviewed; same-agent review by root only; no separate agent ran checks. Implementation Quality Contract: source geometry/assets/palette,owned embedded menu,queued resize dismissal,rectangular opt-in preserves avatar crop;invalid replacement and account/provider/owner guards covered. Obvious better alternative check: reuse shared photo editor rather than duplicate tools;no upload or typed poll submission fabricated. Counterexamples: replace/cancel/remove,invalid/stale/resize/aspect/draft retention. File decimals and shadow/padding corrections are execution learning under existing source inspection rules,not skill-rule gaps. Native edit fallback remains wrapper-compliance residual;strict26failed9unverified and original pixels remain. Overall UI open.
 - Covers: REQ-5
 

@@ -607,6 +607,7 @@ QIcon native_icon(const QString& key, int side, const QColor& color) {
             if (!mask.isNull()) mask = icon_alpha_mask(mask);
         }
         if (mask.isNull()) continue;
+        if(key==QLatin1String("poll_media_edit")) { QImage offset(24*scale,24*scale,QImage::Format_ARGB32_Premultiplied); offset.fill(Qt::transparent); { QPainter painter(&offset); painter.drawImage(QPoint(2*scale,3*scale),mask); } mask=std::move(offset); }
         auto ink = ink_bounds(mask);
         if (ink.isEmpty()) continue;
         const auto emoji_face = key == QLatin1String("smile");

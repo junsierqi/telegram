@@ -52,6 +52,7 @@
 #include <QDialog>
 #include <QDir>
 #include <QFileDialog>
+#include <QMimeDatabase>
 #include <QFileInfo>
 #include <QFont>
 #include <QFrame>
@@ -75,6 +76,7 @@
 #include <QTextCursor>
 #include <QAbstractTextDocumentLayout>
 #include <QTextDocument>
+#include <QTemporaryDir>
 #include <QTextBlock>
 #include <QTextLayout>
 #include <QAbstractTextDocumentLayout>
@@ -539,7 +541,7 @@ public:
         setObjectName("nativeModalShadow"); setAttribute(Qt::WA_TransparentForMouseEvents); setAttribute(Qt::WA_NoSystemBackground); setFocusPolicy(Qt::NoFocus); hide(); host->installEventFilter(this);
     }
     ~NativeModalShadow() override { if(target_) target_->removeEventFilter(this); if(host_) host_->removeEventFilter(this); }
-    void setTarget(QDialog* target) {
+    void setTarget(QWidget* target) {
         if(target_!=target) { if(target_) target_->removeEventFilter(this); target_=target; if(target_) target_->installEventFilter(this); }
         sync();
     }
@@ -579,7 +581,7 @@ private:
         setGeometry(target_->geometry().adjusted(-10,-10,10,10)); show(); stackUnder(target_); update();
     }
     QPointer<QWidget> host_;
-    QPointer<QDialog> target_;
+    QPointer<QWidget> target_;
 };
 
 // Native settingsScale paint: MediaSlider's always-visible 15px marker and
@@ -2296,7 +2298,7 @@ public:
     int pixelMetric(PixelMetric metric,const QStyleOption* option=nullptr,const QWidget* widget=nullptr) const override {
         if(applies(widget)) switch(metric) {
         case PM_MenuHMargin: case PM_MenuPanelWidth: return 0;
-        case PM_MenuVMargin: return withIcons(widget) ? 5 : 8;
+        case PM_MenuVMargin: return widget && widget->property("nativeInnerDropdown").toBool() ? 6 : withIcons(widget) ? 5 : 8;
         case PM_SmallIconSize: return 24;
         default: break;
         }
@@ -3624,6 +3626,93 @@ private:
 
 
 // CreatePollBox fields retain over-limit text for the native inline warning.
+
+struct NativePollMediaData {
+    enum class Kind { None,Photo,Video,Document };
+    Kind kind=Kind::None; QString path,name,mime; qint64 bytes=0; QImage image; bool edited=false;
+    bool present() const { return kind!=Kind::None; }
+};
+
+int native_poll_document_color(const NativePollMediaData& media) {
+    const auto name=media.name.toLower(),mime=media.mime.toLower(); const auto suffix=QFileInfo(name).suffix();
+    if(QStringList{"doc","docx","txt","psd"}.contains(suffix) || mime.startsWith("text/")) return 0;
+    if(QStringList{"xls","xlsx","csv"}.contains(suffix)) return 1;
+    if(QStringList{"pdf","ppt","pptx","key"}.contains(suffix)) return 2;
+    if(QStringList{"zip","rar","ai","mp3","mov","avi"}.contains(suffix)) return 3;
+    const auto character=!suffix.isEmpty() ? suffix.front() : !name.isEmpty() ? name.front() : !mime.isEmpty() ? mime.front() : QChar('0'); return (character.unicode()%4)&3;
+}
+
+void paint_native_poll_document(QPainter& p,QRectF target,const NativePollMediaData& media,qreal dpr) {
+    p.save(); p.translate(target.topLeft()); p.scale(target.width()/80.,target.height()/80.); const int index=native_poll_document_color(media); const QStringList names={"Blue","Green","Red","Yellow"}; const auto color=native_resolved_color(QString("msgFile%1Bg").arg(index+1),QColor("#6fb9e5"));
+    p.fillRect(QRectF(0,0,80,80),color); p.fillRect(QRectF(55,0,25,25),native_resolved_color("mediaviewFileBg",Qt::white)); const int scale=std::clamp(int(std::ceil(dpr)),1,3); auto corner=desktop_assets::native_mask_image("poll_file_corner",scale,native_resolved_color("mediaviewFile"+names[index]+"CornerFg",color.darker(120))); corner.setDevicePixelRatio(scale); p.drawImage(QPointF(55,0),corner);
+    QFont font("Open Sans"); font.setPixelSize(18); font.setWeight(QFont::DemiBold); p.setFont(font); p.setPen(native_resolved_color("activeButtonFg",Qt::white)); auto ext=QFileInfo(media.name.toLower()).suffix(); if(ext.isEmpty()) ext=media.name.toLower(); ext=QFontMetrics(font).elidedText(ext,Qt::ElideMiddle,60); p.drawText(QPointF((80-QFontMetricsF(font).horizontalAdvance(ext))/2.,35+QFontMetricsF(font).ascent()),ext); p.restore();
+}
+
+QString native_poll_file_size(qint64 bytes) {
+    if(bytes<1024) return QString::number(bytes)+" B";
+    const bool mega=bytes>=1024*1024; const qint64 unit=mega ? 1048576 : 1024;
+    return QString::number(bytes/unit)+"."+QString::number((bytes%unit)*10/unit)+(mega ? " MB" : " KB");
+}
+
+class NativePollMediaButton final : public QAbstractButton {
+public:
+    explicit NativePollMediaButton(QWidget* parent=nullptr):QAbstractButton(parent),hover_(this),ripple_(this) { setFixedSize(28,28); setCursor(Qt::PointingHandCursor); setFocusPolicy(Qt::NoFocus); setAccessibleName("Add poll attachment"); hover_.setDuration(150); QObject::connect(&hover_,&QVariantAnimation::valueChanged,this,[this](const QVariant& value) { hoverLevel_=value.toReal(); update(); }); }
+    const NativePollMediaData& media() const { return media_; }
+    bool loadLocalFile(const QString& path,bool document=false) {
+        if(contextValid && !contextValid()) return false; const QFileInfo info(path); if(!info.exists() || !info.isFile() || !info.isReadable()) return false; NativePollMediaData next; next.path=info.absoluteFilePath(); next.name=info.fileName(); next.bytes=info.size(); next.mime=QMimeDatabase().mimeTypeForFile(info).name();
+        if(document) next.kind=NativePollMediaData::Kind::Document;
+        else { QImageReader reader(next.path); reader.setAutoTransform(true); if(reader.canRead()) { const auto size=reader.size(); if(size.width()>4096 || size.height()>4096) reader.setScaledSize(size.scaled(4096,4096,Qt::KeepAspectRatio)); next.image=reader.read(); if(next.image.isNull()) return false; next.kind=NativePollMediaData::Kind::Photo; } else if(next.mime.startsWith("video/")) next.kind=NativePollMediaData::Kind::Video; else return false; }
+        media_=std::move(next); updateName(); update(); if(changed) changed(); return true;
+    }
+    void setEditedImage(QImage image) { if((contextValid && !contextValid()) || image.isNull() || media_.kind!=NativePollMediaData::Kind::Photo) return; media_.image=std::move(image); media_.edited=true; update(); if(changed) changed(); }
+    void clearMedia() { if(contextValid && !contextValid()) return; media_={}; updateName(); update(); if(changed) changed(); }
+    std::function<void()> changed; std::function<bool()> contextValid;
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this); p.setRenderHint(QPainter::Antialiasing); p.setRenderHint(QPainter::SmoothPixmapTransform); const auto box=QRectF(rect()); QPainterPath clip; clip.addRoundedRect(box,4,4);
+        if(!media_.present()) { desktop_assets::native_icon("poll_outline_poll_attach",26,native_resolved_color(underMouse() ? "historyComposeIconFgOver" : "historyComposeIconFg",Qt::gray)).paint(&p,QRect(1,1,26,26)); }
+        else { p.save(); p.setClipPath(clip); if(!media_.image.isNull()) { const auto size=media_.image.size().scaled(sizeHint(),Qt::KeepAspectRatioByExpanding); p.drawImage(QRectF((28-size.width())/2.,(28-size.height())/2.,size.width(),size.height()),media_.image); } else paint_native_poll_document(p,box,media_,devicePixelRatioF()); p.restore(); if(hoverLevel_>0.) { p.save(); p.setClipPath(clip); p.setOpacity(hoverLevel_); p.fillRect(rect(),native_resolved_color("songCoverOverlayFg",QColor(0,0,0,100))); desktop_assets::native_icon("poll_media_view",24,native_resolved_color("historyFileThumbIconFg",Qt::white)).paint(&p,QRect(2,2,24,24)); p.restore(); } }
+        p.save(); p.setClipPath(clip); ripple_.paint(p,native_resolved_color("windowBgRipple",QColor(0,0,0,20))); p.restore();
+    }
+    QSize sizeHint() const override { return QSize(28,28); }
+    void enterEvent(QEnterEvent* event) override { QAbstractButton::enterEvent(event); animateHover(true); }
+    void leaveEvent(QEvent* event) override { QAbstractButton::leaveEvent(event); animateHover(false); }
+    void mousePressEvent(QMouseEvent* event) override { if(event->button()==Qt::LeftButton) ripple_.start(event->position(),rect()); QAbstractButton::mousePressEvent(event); }
+    void mouseReleaseEvent(QMouseEvent* event) override { const QPointer<NativePollMediaButton> guard(this); QAbstractButton::mouseReleaseEvent(event); if(guard) ripple_.stop(); }
+private:
+    void animateHover(bool on) { hover_.stop(); hover_.setStartValue(hoverLevel_); hover_.setEndValue(on ? 1. : 0.); hover_.start(); update(); }
+    void updateName() { setAccessibleName(media_.present() ? "Preview "+media_.name : "Add poll attachment"); setToolTip(media_.present() ? media_.name : "Add attachment"); }
+    NativePollMediaData media_; QVariantAnimation hover_; qreal hoverLevel_=0.; NativeRippleAnimation ripple_;
+};
+
+class NativePollDocumentCard final : public QDialog {
+public:
+    NativePollDocumentCard(NativePollMediaData media,QWidget* parent):QDialog(parent),media_(std::move(media)) { setObjectName("pollMediaDocumentCard"); setWindowFlags(Qt::Widget); setFixedSize(340,116); setAttribute(Qt::WA_TransparentForMouseEvents); setFocusPolicy(Qt::NoFocus); setStyleSheet("QDialog#pollMediaDocumentCard {background:transparent;border:none;}"); }
+protected:
+    void paintEvent(QPaintEvent*) override { QPainter p(this); p.setRenderHint(QPainter::Antialiasing); p.setPen(Qt::NoPen); p.setBrush(native_resolved_color("windowBg",Qt::white)); p.drawRoundedRect(rect(),8,8); paint_native_poll_document(p,QRectF(18,18,80,80),media_,devicePixelRatioF()); QFont name("Open Sans"); name.setPixelSize(14); name.setWeight(QFont::DemiBold); p.setFont(name); p.setPen(native_resolved_color("windowFg",Qt::black)); p.drawText(QPointF(116,22+QFontMetricsF(name).ascent()),QFontMetrics(name).elidedText(media_.name,Qt::ElideMiddle,206)); QFont size("Open Sans"); size.setPixelSize(13); p.setFont(size); p.setPen(native_resolved_color("windowSubTextFg",Qt::gray)); p.drawText(QPointF(116,47+QFontMetricsF(size).ascent()),native_poll_file_size(media_.bytes)); }
+private:
+    NativePollMediaData media_;
+};
+
+class NativePollMediaPreview final : public QDialog {
+public:
+    NativePollMediaPreview(NativePollMediaData media,QWidget* parent):QDialog(parent),media_(std::move(media)) { setObjectName("pollMediaPreviewModal"); setProperty("layerBackdrop",true); setAttribute(Qt::WA_DeleteOnClose); setStyleSheet("QDialog#pollMediaPreviewModal {background:transparent;border:none;}"); menu=new QMenu(this); menu->setObjectName("pollMediaPreviewMenu"); menu->setProperty("nativeInnerDropdown",true); menu->setWindowFlags(Qt::Widget); menu->setAttribute(Qt::WA_NoMouseReplay); QObject::connect(menu,&QMenu::aboutToHide,this,[this] { if(isVisible()) reject(); }); menuShadow_=new NativeModalShadow(this); menuShadow_->setTarget(menu); if(media_.kind!=NativePollMediaData::Kind::Photo) { card_=new NativePollDocumentCard(media_,this); shadow_=new NativeModalShadow(this); shadow_->setTarget(card_); } }
+    QMenu* menu=nullptr;
+    QRect contentRect() const { return imageRect_; }
+    void layoutPreview() { if(!menu) return; menu->ensurePolished(); menu->adjustSize(); const int menuHeight=menu->sizeHint().height(),outerMenuHeight=menuHeight+20,gap=8;
+        if(media_.kind==NativePollMediaData::Kind::Photo) { const auto size=media_.image.size().scaled(QSize(std::max(1,width()-96),std::max(1,height()-96-gap-outerMenuHeight)),Qt::KeepAspectRatio); const int shift=-(gap+outerMenuHeight)/2; imageRect_=QRect((width()-size.width())/2,(height()-size.height())/2+shift,size.width(),size.height()); menu->setGeometry((width()-menu->sizeHint().width())/2,(height()+size.height())/2+shift+gap+10,menu->sizeHint().width(),menuHeight); }
+        else { const int top=(height()-(136+gap+outerMenuHeight))/2; imageRect_=QRect((width()-340)/2,top+10,340,116); card_->setGeometry(imageRect_); card_->show(); shadow_->setTarget(card_); menu->setGeometry((width()-menu->sizeHint().width())/2,top+136+gap+10,menu->sizeHint().width(),menuHeight); card_->raise(); }
+        menu->show(); menuShadow_->setTarget(menu); menu->raise(); menu->setFocus(); update(); }
+
+protected:
+    void showEvent(QShowEvent* event) override { QDialog::showEvent(event); layoutPreview(); ready_=true; }
+    void resizeEvent(QResizeEvent* event) override { QDialog::resizeEvent(event); if(ready_ && event->size()!=event->oldSize()) { QTimer::singleShot(0,this,[this] { if(isVisible()) reject(); }); return; } layoutPreview(); }
+    void paintEvent(QPaintEvent*) override { QPainter p(this); p.fillRect(rect(),native_resolved_color("stickerPreviewBg",QColor(255,255,255,176))); if(!media_.image.isNull()) { p.setRenderHint(QPainter::SmoothPixmapTransform); p.drawImage(imageRect_,media_.image); } }
+    void mousePressEvent(QMouseEvent* event) override { if(event->button()==Qt::LeftButton) { reject(); event->accept(); return; } QDialog::mousePressEvent(event); }
+private:
+    NativePollMediaData media_; NativePollDocumentCard* card_=nullptr; NativeModalShadow* shadow_=nullptr; NativeModalShadow* menuShadow_=nullptr; QRect imageRect_; bool ready_=false;
+};
+
 class NativePollInput final : public QPlainTextEdit {
 public:
     NativePollInput(const QString& placeholder,int limit,int minimum=36,int maximum=86,QWidget* parent=nullptr):QPlainTextEdit(parent),limit_(limit),minimum_(minimum),maximum_(maximum),emojiMotion_(this) {
@@ -3709,7 +3798,7 @@ private:
 
 class NativePollDialog final : public QDialog {
 public:
-    explicit NativePollDialog(QWidget* parent):QDialog(parent) { setObjectName("createPollModal"); setAttribute(Qt::WA_DeleteOnClose); setWindowTitle("New poll"); }
+    explicit NativePollDialog(QWidget* parent):QDialog(parent) { setObjectName("createPollModal"); setAttribute(Qt::WA_DeleteOnClose); setWindowTitle("New poll"); QObject::connect(this,&QDialog::finished,this,[this] { setProperty("nativePollFinished",true); }); }
     std::function<bool()> contextValid;
     std::function<void()> paletteChanged;
     void refreshNativePalette() { setStyleSheet(QString("QDialog#createPollModal {background:%1;border-radius:0;}").arg(native_resolved_color("boxBg",Qt::white).name())); for(auto* field:findChildren<QPlainTextEdit*>()) if(auto* input=dynamic_cast<NativePollInput*>(field)) input->refreshNativePalette(); for(auto* button:findChildren<QPushButton*>()) if(auto* footer=dynamic_cast<NativeBoxButton*>(button)) style_native_box_button(footer); if(paletteChanged) paletteChanged(); for(auto* widget:findChildren<QWidget*>()) widget->update(); }
@@ -8762,30 +8851,11 @@ protected:
         }
     }
 
-    void show_photo_selection(QWidget* owner,const QString& about,const QString& confirm,bool canApply,std::function<void(QImage)> done,bool richAbout=false) {
-        const QPointer<QWidget> ownerGuard(owner); const auto provider=client_; const auto generation=session_generation_;
-        enum class Choice { None,File,Clipboard }; auto choice=Choice::None;
-        QImage clipboard; if(const auto* mime=QApplication::clipboard()->mimeData(); mime && mime->hasImage()) clipboard=QApplication::clipboard()->image();
-        QMenu menu(owner); menu.setObjectName("photoSourceMenu"); configure_telegram_menu(&menu);
-        auto photoIcon=line_icon("photo",24,native_resolved_color("menuIconFg",native_settings_muted_ink()));
-        const auto photoOver=line_icon("photo",24,native_resolved_color("menuIconFgOver",native_settings_muted_ink()));
-        for(int scale=1;scale<=3;++scale) for(const auto mode:{QIcon::Active,QIcon::Selected}) photoIcon.addPixmap(photoOver.pixmap(QSize(24,24),scale),mode);
-        menu.addAction(photoIcon,"Choose Photo",&menu,[&choice] { choice=Choice::File; });
-        if(!clipboard.isNull()) menu.addAction(photoIcon,"Paste from Clipboard",&menu,[&choice] { choice=Choice::Clipboard; });
-        menu.exec(QCursor::pos());
-        if(choice==Choice::None || !ownerGuard || provider!=client_ || generation!=session_generation_) return;
-        QImage image;
-        if(choice==Choice::Clipboard) image=std::move(clipboard);
-        else {
-            const auto path=QFileDialog::getOpenFileName(owner,"Choose Photo",{},"Images (*.png *.jpg *.jpeg *.webp *.bmp *.gif *.tif *.tiff)");
-            if(path.isEmpty() || !ownerGuard || provider!=client_ || generation!=session_generation_) return;
-            QImageReader reader(path); reader.setAutoTransform(true); image=reader.read();
-        }
-        image=NativePhotoEditor::prepareImage(std::move(image));
-        if(image.isNull()) { show_warning(this,"Photo","Sorry, Telegram can't process that type of image."); return; }
+    void open_native_photo_editor(QWidget* owner,QImage image,const QString& about,const QString& confirm,bool canApply,std::function<void(QImage)> done,bool richAbout=false,bool rectangular=false) {
+        const QPointer<QWidget> ownerGuard(owner); const auto provider=client_; const auto generation=session_generation_; image=NativePhotoEditor::prepareImage(std::move(image)); if(!ownerGuard || image.isNull()) return;
         auto* dialog=new QDialog(this); dialog->setObjectName("photoEditorModal"); dialog->setProperty("layerBackdrop",true); dialog->setAttribute(Qt::WA_DeleteOnClose);
         auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0);
-        auto* editor=new NativePhotoEditor(std::move(image),modal_host_->grab().toImage(),about,confirm,canApply,dialog); root->addWidget(editor);
+        auto* editor=new NativePhotoEditor(std::move(image),modal_host_->grab().toImage(),about,confirm,canApply,dialog); if(rectangular) editor->setRectangularPhotoMode(); root->addWidget(editor);
         if(richAbout) if(auto* label=editor->findChild<QLabel*>("photoEditorAbout")) label->setTextFormat(Qt::RichText);
         QObject::connect(editor,&NativePhotoEditor::cancelRequested,dialog,&QDialog::reject);
         QObject::connect(editor,&NativePhotoEditor::textMenuRequested,dialog,[this,photo=QPointer<NativePhotoEditor>(editor)](QPoint point) {
@@ -8822,6 +8892,30 @@ protected:
         });
         if(auto* ownerDialog=qobject_cast<QDialog*>(owner)) QObject::connect(ownerDialog,&QDialog::finished,dialog,&QDialog::reject);
         present_dialog(dialog); editor->setFocus(Qt::OtherFocusReason);
+    }
+
+    void show_photo_selection(QWidget* owner,const QString& about,const QString& confirm,bool canApply,std::function<void(QImage)> done,bool richAbout=false) {
+        const QPointer<QWidget> ownerGuard(owner); const auto provider=client_; const auto generation=session_generation_;
+        enum class Choice { None,File,Clipboard }; auto choice=Choice::None;
+        QImage clipboard; if(const auto* mime=QApplication::clipboard()->mimeData(); mime && mime->hasImage()) clipboard=QApplication::clipboard()->image();
+        QMenu menu(owner); menu.setObjectName("photoSourceMenu"); configure_telegram_menu(&menu);
+        auto photoIcon=line_icon("photo",24,native_resolved_color("menuIconFg",native_settings_muted_ink()));
+        const auto photoOver=line_icon("photo",24,native_resolved_color("menuIconFgOver",native_settings_muted_ink()));
+        for(int scale=1;scale<=3;++scale) for(const auto mode:{QIcon::Active,QIcon::Selected}) photoIcon.addPixmap(photoOver.pixmap(QSize(24,24),scale),mode);
+        menu.addAction(photoIcon,"Choose Photo",&menu,[&choice] { choice=Choice::File; });
+        if(!clipboard.isNull()) menu.addAction(photoIcon,"Paste from Clipboard",&menu,[&choice] { choice=Choice::Clipboard; });
+        menu.exec(QCursor::pos());
+        if(choice==Choice::None || !ownerGuard || provider!=client_ || generation!=session_generation_) return;
+        QImage image;
+        if(choice==Choice::Clipboard) image=std::move(clipboard);
+        else {
+            const auto path=QFileDialog::getOpenFileName(owner,"Choose Photo",{},"Images (*.png *.jpg *.jpeg *.webp *.bmp *.gif *.tif *.tiff)");
+            if(path.isEmpty() || !ownerGuard || provider!=client_ || generation!=session_generation_) return;
+            QImageReader reader(path); reader.setAutoTransform(true); image=reader.read();
+        }
+        image=NativePhotoEditor::prepareImage(std::move(image));
+        if(image.isNull()) { show_warning(this,"Photo","Sorry, Telegram can't process that type of image."); return; }
+        open_native_photo_editor(owner,std::move(image),about,confirm,canApply,std::move(done),richAbout);
     }
 
     void attach_photo_picker(QLabel* avatar) {
@@ -12780,6 +12874,7 @@ protected:
         check_preview_global_ttl();
         check_preview_date_time();
         check_preview_poll();
+        check_preview_poll_media();
         std::cout << "[ok ] actual peer header menus: user/group/supergroup/channel/self/order/icons/geometry/anchor/button/submenu/Cancel/mute/provider+selection guards; remaining action dialogs and permissions unverified\n";
     }
 
@@ -12831,6 +12926,20 @@ protected:
     }
 
 
+
+
+    void check_preview_poll_media() {
+        const auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); }; const auto settle=[] { QEventLoop loop; QTimer::singleShot(220,&loop,&QEventLoop::quit); loop.exec(); }; const auto capture=[this,settle](QWidget* widget,const QString& name) { settle(); if(!args_.smoke_save_dir.empty()) widget->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(name+"-runtime.png")); };
+        modal_host_->dismissAll(); client_=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),"alice"); ++session_generation_; store_.clear(); store_.set_current_user("alice"); store_.apply_sync(client_->conversation_sync()); store_.set_selected_conversation("ref_group_three"); conversation_->setText("ref_group_three"); render_store(); const QString draft="Keep poll media composer draft"; composer_->setText(draft); show_native_poll_dialog(); qApp->processEvents(); auto* page=dynamic_cast<NativePollDialog*>(first_top_level("createPollModal")); require(page,"poll media owner missing"); page->findChild<QPlainTextEdit*>("pollQuestion")->setPlainText("Local media poll"); auto* description=page->findChild<QPlainTextEdit*>("pollDescription"); description->setPlainText("Keep caption"); auto options=page->findChildren<QPlainTextEdit*>("pollOption"); options[0]->setPlainText("First"); qApp->processEvents(); options=page->findChildren<QPlainTextEdit*>("pollOption"); options[1]->setPlainText("Second"); qApp->processEvents();
+        require(native_poll_file_size(1024)=="1.0 KB" && native_poll_file_size(1280)=="1.2 KB" && native_poll_file_size(1048576)=="1.0 MB" && native_poll_file_size(16383)=="15.9 KB", "native file size decimal/truncation mismatch");
+        QTemporaryDir files; require(files.isValid(),"poll media temp directory missing"); QImage image(640,400,QImage::Format_RGB32); image.fill(QColor("#72a6c4")); { QPainter p(&image); p.fillRect(0,0,200,400,QColor("#dfb17b")); p.fillRect(440,0,200,400,QColor("#798b69")); } const auto path=files.filePath("poll-photo.png"); require(image.save(path),"poll fixture PNG save failed"); const auto textPath=files.filePath("poll-notes.txt"); { QFile file(textPath); require(file.open(QIODevice::WriteOnly),"poll fixture file open failed"); file.write("Local poll media\n"); }
+        auto* photo=dynamic_cast<NativePollMediaButton*>(page->findChild<QAbstractButton*>("pollDescriptionAttach")); require(photo && photo->size()==QSize(28,28) && photo->loadLocalFile(path) && photo->media().kind==NativePollMediaData::Kind::Photo && photo->media().image.size()==QSize(640,400),"local photo selection/thumbnail model failed"); { const auto alternate=files.filePath("alternate.png"); require(image.scaled(320,200).save(alternate) && photo->loadLocalFile(alternate) && photo->media().name=="alternate.png" && photo->media().image.size()==QSize(320,200),"valid local replacement retained old photo metadata"); require(photo->loadLocalFile(path),"original photo restore failed"); } require(!photo->loadLocalFile(files.filePath("missing.png")) && !photo->loadLocalFile(textPath) && photo->media().path==path,"invalid media replaced previous photo"); capture(page,"poll-local-photo"); photo->click(); qApp->processEvents(); auto* preview=dynamic_cast<NativePollMediaPreview*>(first_top_level("pollMediaPreviewModal")); require(preview && preview->size()==modal_host_->size() && preview->property("layerBackdrop").toBool() && !preview->menu->isWindow() && preview->menu->actions().size()==3,"poll photo preview created wrong layer/menu"); require(preview->contentRect().width()<=preview->width()-96 && preview->contentRect().height()<=preview->height()-96,"poll photo preview lost48px source skips"); require(preview->menu->actions().back()->property("nativeMenuAttention").toBool(),"poll Remove lost attention color"); capture(modal_host_,"poll-photo-preview");
+        QKeyEvent escape(QEvent::KeyPress,Qt::Key_Escape,Qt::NoModifier); QApplication::sendEvent(preview->menu,&escape); qApp->processEvents(); require(modal_host_->activeDialog()==page && photo->media().present() && description->toPlainText()=="Keep caption","photo Escape lost owner/media/caption"); photo->click(); qApp->processEvents(); preview=dynamic_cast<NativePollMediaPreview*>(first_top_level("pollMediaPreviewModal")); preview->menu->actions()[1]->trigger(); qApp->processEvents(); auto* editorPage=qobject_cast<QDialog*>(first_top_level("photoEditorModal")); auto* editor=editorPage ? editorPage->findChild<NativePhotoEditor*>() : nullptr; require(editor && editor->property("rectangularPhotoMode").toBool() && std::abs(editor->sourceCrop().width()/editor->sourceCrop().height()-1.6)<.001,"poll Edit Image forced avatar square/circle"); editor->rotateCounterclockwise(); require(std::abs(editor->sourceCrop().width()/editor->sourceCrop().height()-.625)<.001,"rectangular photo rotation lost full crop"); capture(modal_host_,"poll-photo-editor"); { const auto before=editor->sourceCrop(); const QPointF from=editor->visualCrop().bottomRight(),to=from-QPointF(40,16); const auto global=editor->mapToGlobal(from.toPoint()); QMouseEvent press(QEvent::MouseButtonPress,from,QPointF(global),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier),move(QEvent::MouseMove,to,QPointF(editor->mapToGlobal(to.toPoint())),Qt::NoButton,Qt::LeftButton,Qt::NoModifier),release(QEvent::MouseButtonRelease,to,QPointF(editor->mapToGlobal(to.toPoint())),Qt::LeftButton,Qt::NoButton,Qt::NoModifier); QApplication::sendEvent(editor,&press); QApplication::sendEvent(editor,&move); QApplication::sendEvent(editor,&release); const auto after=editor->sourceCrop(); require(after.width()<before.width() && after.height()<before.height() && std::abs(after.width()/after.height()-1.)>.01 && std::abs(after.width()/after.height()-before.width()/before.height())>.01,"rectangular crop drag remained square/locked aspect"); } const auto edited=editor->editedImage().size(); editor->findChild<QPushButton*>("photoEditorApply")->click(); qApp->processEvents(); require(photo->media().edited && photo->media().image.size()==edited && description->toPlainText()=="Keep caption" && composer_->text()==draft,"photo editor Apply lost local result/caption/composer");
+        photo->click(); qApp->processEvents(); preview=dynamic_cast<NativePollMediaPreview*>(first_top_level("pollMediaPreviewModal")); preview->menu->actions().back()->trigger(); qApp->processEvents(); require(!photo->media().present() && description->toPlainText()=="Keep caption","photo Remove cleared caption or retained media");
+        auto* optionMedia=dynamic_cast<NativePollMediaButton*>(page->findChild<QAbstractButton*>("pollOptionAttach")); require(optionMedia && optionMedia->loadLocalFile(path),"poll option local photo failed"); auto* quiz=page->findChild<QPushButton*>("pollQuiz"); quiz->click(); qApp->processEvents(); auto* solution=page->findChild<QPlainTextEdit*>("pollSolution"); auto* solutionMedia=dynamic_cast<NativePollMediaButton*>(page->findChild<QAbstractButton*>("pollSolutionAttach")); require(solutionMedia && solutionMedia->isVisible() && solutionMedia->loadLocalFile(textPath,true),"explanation attachment missing"); solution->setPlainText(QString(220,'e')); qApp->processEvents(); auto* counter=page->findChild<QLabel*>("pollSolutionRemaining"); require(counter && counter->isVisible() && counter->text()==QString(QChar(0x2212))+"20","explanation over-limit warning missing"); capture(page,"poll-explanation-media-warning"); solutionMedia->click(); qApp->processEvents(); preview=dynamic_cast<NativePollMediaPreview*>(first_top_level("pollMediaPreviewModal")); auto* card=preview ? preview->findChild<QDialog*>("pollMediaDocumentCard") : nullptr; require(preview && card && card->size()==QSize(340,116) && !card->isWindow() && preview->menu->actions().size()==2,"native file card/Replace-Remove menu missing"); require([preview,card] { for(auto* shadow:preview->findChildren<QWidget*>("nativeModalShadow")) if(shadow->geometry()==card->geometry().adjusted(-10,-10,10,10)) return true; return false; }(),"file card source shadow geometry drifted"); capture(modal_host_,"poll-document-preview"); { const auto original=size(); resize(original+QSize(40,20)); settle(); require(!first_top_level("pollMediaPreviewModal") && modal_host_->activeDialog()==page,"media resize did not safely dismiss only preview"); resize(original); qApp->processEvents(); } require(solutionMedia->media().name=="poll-notes.txt","file preview Close lost selection");
+        ++session_generation_; require(!photo->loadLocalFile(path) && !solutionMedia->loadLocalFile(path) && solutionMedia->media().name=="poll-notes.txt","stale media component accepted former-account mutation"); solutionMedia->click(); qApp->processEvents(); require(!first_top_level("createPollModal") && composer_->text()==draft,"stale media entry did not close old owner/preserve composer"); modal_host_->dismissAll();
+        std::cout << "[ok ] local poll photo/file/option/explanation media,source preview layers/embedded menus/Replace-Remove/attention/Escape,rectangular editor+rotation+Apply,caption/draft/invalid/stale guards and explanation warning; OS chooser,uploads,video decode,stickers and original pixels unverified\n";
+    }
 
     void check_preview_poll() {
         const auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); }; const auto settle=[] { QEventLoop loop; QTimer::singleShot(220,&loop,&QEventLoop::quit); loop.exec(); }; const auto capture=[this,settle](QWidget* widget,const QString& name) { settle(); if(!args_.smoke_save_dir.empty()) widget->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(name+"-runtime.png")); };
@@ -17860,22 +17969,50 @@ protected:
     }
 
 
+
+    void choose_native_poll_media(QPointer<NativePollMediaButton> button,QPointer<NativePollDialog> owner,bool document) {
+        if(!button || !owner || (owner->contextValid && !owner->contextValid())) { if(owner) owner->reject(); return; }
+        const auto path=QFileDialog::getOpenFileName(owner,document ? "Choose File" : "Choose Photo or Video",{},document ? "All Files (*)" : "Photos and Videos (*.jpg *.jpeg *.png *.webp *.bmp *.gif *.tif *.tiff *.mp4 *.mov *.mkv *.webm *.avi *.mpeg *.mpg)");
+        if(path.isEmpty() || !button || !owner) return; if(owner->contextValid && !owner->contextValid()) { owner->reject(); return; }
+        if(!button->loadLocalFile(path,document)) show_native_toast("Sorry, Telegram can't process that type of file.",owner);
+    }
+
+    void show_native_poll_media(QPointer<NativePollMediaButton> button,QPointer<NativePollDialog> owner,bool documents) {
+        if(!button || !owner || !modal_host_ || modal_host_->activeDialog()!=owner) return;
+        if(owner->contextValid && !owner->contextValid()) { owner->reject(); return; }
+        const auto valid=[this,button,owner] { return button && owner && !shutting_down_ && modal_host_ && modal_host_->containsDialog(owner) && (!owner->contextValid || owner->contextValid()); };
+        if(!button->media().present()) {
+            auto* menu=new QMenu(owner); menu->setObjectName(documents ? "pollMediaMenu" : "pollOptionMediaMenu"); menu->setAttribute(Qt::WA_DeleteOnClose); menu->setAttribute(Qt::WA_NoMouseReplay); configure_telegram_menu(menu);
+            add_peer_menu_action(menu,"Photo or Video","photo",[this,button,owner,valid] { if(valid()) choose_native_poll_media(button,owner,false); });
+            if(documents) add_peer_menu_action(menu,"File","files",[this,button,owner,valid] { if(valid()) choose_native_poll_media(button,owner,true); });
+            else add_peer_menu_action(menu,"Choose Sticker","power_stickers",[this,owner,valid] { if(valid()) show_native_toast("Stickers aren't available for this account yet.",owner); });
+            menu->popup(button->mapToGlobal(QPoint(button->width()-menu->sizeHint().width(),button->height()))); return;
+        }
+        auto* preview=new NativePollMediaPreview(button->media(),this); configure_telegram_menu(preview->menu);
+        const auto close=QPointer<NativePollMediaPreview>(preview); const bool document=button->media().kind==NativePollMediaData::Kind::Document;
+        add_peer_menu_action(preview->menu,"Replace attachment","poll_media_replace",[this,button,owner,valid,close,document] { if(close) close->reject(); if(valid()) choose_native_poll_media(button,owner,document); });
+        if(button->media().kind==NativePollMediaData::Kind::Photo) add_peer_menu_action(preview->menu,"Edit Image","poll_media_edit",[this,button,owner,valid,close] { if(close) close->reject(); if(!valid()) return; const auto image=button->media().image; open_native_photo_editor(owner,image,{},"Done",true,[button,valid](QImage result) { if(button && valid()) button->setEditedImage(std::move(result)); },false,true); });
+        add_peer_menu_action(preview->menu,"Remove","delete",[button,valid,close] { if(valid()) button->clearMedia(); if(close) close->reject(); },true);
+        QObject::connect(owner,&QDialog::finished,preview,[this,close] { if(close && modal_host_ && modal_host_->containsDialog(close)) close->reject(); });
+        present_dialog(preview); preview->layoutPreview();
+    }
+
     void show_native_poll_dialog() {
         const auto* peer=store_.selected_conversation(); if(!peer || !client_ || selected_peer_read_only()) return;
         if(auto* existing=first_top_level("createPollModal")) { existing->raise(); return; }
         auto* dialog=new NativePollDialog(this); const auto provider=client_; const auto generation=session_generation_; const auto user=store_.current_user_id(),id=peer->conversation_id;
         const auto valid=[guard=QPointer<DesktopWindow>(this),provider,generation,user,id] { return guard && !guard->shutting_down_ && provider==guard->client_ && generation==guard->session_generation_ && user==guard->store_.current_user_id() && id==guard->store_.selected_conversation_id(); }; dialog->contextValid=valid;
-        struct Answer { QPointer<QWidget> row; QPointer<NativePollInput> field; QPointer<QToolButton> attach; QPointer<NativeCheckBox> correct; QPointer<QToolButton> emoji; };
-        struct State { QVector<Answer> answers; QPointer<NativePollInput> question,description,solution; QPointer<NativePollSettingRow> publicVotes,multiple,addOptions,revoting,shuffle,quiz,duration; QPointer<NativeSettingsToggleRow> hideResults; QPointer<NativeSettingsRow> deadline; QPointer<QWidget> durationWrap,solutionWrap; QPointer<NativeSettingsHelpDivider> limit; qint64 closeDate=0; int closePeriod=0,nextOptionKey=1; bool updating=false; };
-        const auto state=std::make_shared<State>(); auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0); auto* title=new NativeSettingsTitle("New poll"); title->setContentsMargins(24,0,24,0); title->setFixedHeight(48); root->addWidget(title);
+        struct Answer { QPointer<QWidget> row; QPointer<NativePollInput> field; QPointer<NativePollMediaButton> attach; QPointer<NativeCheckBox> correct; QPointer<QToolButton> emoji; };
+        struct State { QVector<Answer> answers; QPointer<NativePollInput> question,description,solution; QPointer<NativePollMediaButton> descriptionMedia,solutionMedia; QPointer<NativePollSettingRow> publicVotes,multiple,addOptions,revoting,shuffle,quiz,duration; QPointer<NativeSettingsToggleRow> hideResults; QPointer<NativeSettingsRow> deadline; QPointer<QWidget> durationWrap,solutionWrap; QPointer<NativeSettingsHelpDivider> limit; qint64 closeDate=0; int closePeriod=0,nextOptionKey=1; bool updating=false; };
+        const auto state=std::make_shared<State>(); const auto mediaValid=[owner=QPointer<NativePollDialog>(dialog),valid] { return owner && !owner->property("nativePollFinished").toBool() && valid(); }; auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0); auto* title=new NativeSettingsTitle("New poll"); title->setContentsMargins(24,0,24,0); title->setFixedHeight(48); root->addWidget(title);
         auto* scroll=new NativeSettingsScrollArea(dialog); scroll->setObjectName("pollScroll"); scroll->setSolidBoxScroll(); scroll->setWidgetResizable(true); scroll->setFrameShape(QFrame::NoFrame); scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff); root->addWidget(scroll,1); auto* content=new QWidget(); content->setObjectName("pollContent"); auto* body=new QVBoxLayout(content); body->setContentsMargins(0,0,0,0); body->setSpacing(0); scroll->setWidget(content);
         const auto section=[body](const QString& text,int bottom=9) { auto* wrap=new QWidget(); auto* row=new QHBoxLayout(wrap); row->setContentsMargins(22,7,10,bottom); row->setSpacing(0); auto* label=new QLabel(text); QFont font("Open Sans"); font.setPixelSize(14); font.setWeight(QFont::DemiBold); label->setFont(font); label->setStyleSheet(QString("background:transparent;color:%1;").arg(native_resolved_color("windowActiveTextFg",QColor("#168acd")).name())); row->addWidget(label); body->addWidget(wrap); return wrap; };
         auto* questionTitle=section("Question"); auto* questionCount=new QLabel(questionTitle); questionCount->setObjectName("pollQuestionRemaining"); questionCount->hide();
         const auto emojiPopup=[this,dialog,valid](NativePollInput* field,QToolButton* anchor) { if(!valid()) { dialog->reject(); return; } auto* panel=new NativeEmojiPanel(dialog,NativeEmojiPanel::Mode::EmojiOnly); QStringList recent; for(const auto& token:recent_composer_tokens_) if(!token.startsWith('[')) recent.push_back(token); panel->setRecentTokens(recent); QObject::connect(dialog,&QDialog::finished,panel,&QWidget::close); QObject::connect(panel,&NativeEmojiPanel::tokenSelected,dialog,[this,valid,field=QPointer<NativePollInput>(field)](const QString& token) { if(!valid() || !field) return; remember_recent_composer_token(token); field->insertPlainText(token); field->setFocus(); }); panel->showAt(QRect(anchor->mapToGlobal(QPoint()),anchor->size())); };
-        const auto fieldRow=[this,body,dialog,emojiPopup,valid](const QString& placeholder,int limit,const QString& name,bool media) {
+        const auto fieldRow=[this,body,dialog,state,emojiPopup,valid,mediaValid](const QString& placeholder,int limit,const QString& name,bool media) {
             auto* wrap=new NativePollFieldRow(); auto* row=new QHBoxLayout(wrap); row->setContentsMargins(22,5,media ? 11 : 52,5); row->setSpacing(0); auto* field=new NativePollInput(placeholder,limit); field->setObjectName(name); if(media) field->setFieldMargins(0,4,57,4); row->addWidget(field);
             auto* emoji=new QToolButton(wrap); emoji->setObjectName(name+"Emoji"); emoji->setFixedSize(30,30); emoji->setIconSize(QSize(24,24)); emoji->setAccessibleName("Add emoji"); emoji->setStyleSheet("QToolButton {background:transparent;border:none;padding:0;}"); field->setEmojiButton(emoji); QObject::connect(emoji,&QToolButton::clicked,dialog,[emojiPopup,field,emoji] { emojiPopup(field,emoji); });
-            QToolButton* attach=nullptr; if(media) { attach=new QToolButton(wrap); attach->setObjectName("pollDescriptionAttach"); attach->setFixedSize(28,28); attach->setIconSize(QSize(26,26)); attach->setIcon(desktop_assets::native_icon("poll_outline_poll_attach",26,native_resolved_color("historyComposeIconFg",Qt::gray))); attach->setAccessibleName("Add poll attachment"); attach->setStyleSheet("QToolButton {background:transparent;border:none;padding:0;}"); QObject::connect(attach,&QToolButton::clicked,dialog,[this,dialog,valid] { if(!valid()) { dialog->reject(); return; } auto* menu=new QMenu(dialog); menu->setObjectName("pollMediaMenu"); menu->setAttribute(Qt::WA_DeleteOnClose); configure_telegram_menu(menu); for(const auto& item:{QPair<QString,QString>{"Photo or Video","photo"},{"File","files"}}) add_peer_menu_action(menu,item.first,item.second,[this,dialog,valid] { if(valid()) show_native_toast("Poll attachments aren't available for this account yet.",dialog); }); menu->popup(QCursor::pos()); }); }
+            NativePollMediaButton* attach=nullptr; if(media) { attach=new NativePollMediaButton(wrap); attach->setObjectName("pollDescriptionAttach"); state->descriptionMedia=attach; attach->contextValid=mediaValid; QObject::connect(attach,&QAbstractButton::clicked,dialog,[this,owner=QPointer<NativePollDialog>(dialog),button=QPointer<NativePollMediaButton>(attach)] { show_native_poll_media(button,owner,true); }); }
             wrap->resized=[field,emoji,attach,media] { const auto rect=field->geometry(); emoji->move(rect.x()+rect.width()+(media ? -57 : 13),rect.y()-1); emoji->raise(); if(attach) { attach->move(rect.x()+rect.width()-28,rect.y()); attach->raise(); } }; body->addWidget(wrap); return field;
         };
         state->question=fieldRow("Ask a question",255,"pollQuestion",false); state->description=fieldRow("Add Description (optional)",0,"pollDescription",true); body->addWidget(new NativeSettingsDivider()); body->addSpacing(8); section("Poll options",6);
@@ -17887,7 +18024,12 @@ protected:
         if(peer->peer_kind!="channel") state->addOptions=setting("pollAddOptions","Allow Adding Options","Participants can suggest new options.","add",4);
         state->revoting=setting("pollRevoting","Allow Revoting","Voters can change their vote.","revote",6,true); state->shuffle=setting("pollShuffle","Shuffle Options","Answers appear in random order for each voter.","shuffle",8); state->quiz=setting("pollQuiz","Set Correct Answer","Mark one option as the right answer.","correct",2); state->duration=setting("pollDuration","Limit Duration","Automatically close the poll at a set time.","deadline",1);
         state->durationWrap=new QWidget(); auto* durationLayout=new QVBoxLayout(state->durationWrap); durationLayout->setContentsMargins(0,0,0,0); durationLayout->setSpacing(0); state->deadline=new NativeSettingsRow("Poll ends"); state->deadline->setObjectName("pollDeadline"); durationLayout->addWidget(state->deadline); state->hideResults=new NativeSettingsToggleRow("Hide results"); state->hideResults->setObjectName("pollHideResults"); durationLayout->addWidget(state->hideResults); durationLayout->addSpacing(8); auto* hideHelp=new NativeSettingsHelpDivider("If you switch this on, results will appear only after the poll closes."); durationLayout->addWidget(hideHelp); body->addWidget(state->durationWrap); state->durationWrap->hide();
-        state->solutionWrap=new QWidget(); auto* solutionLayout=new QVBoxLayout(state->solutionWrap); solutionLayout->setContentsMargins(22,15,22,10); solutionLayout->setSpacing(6); auto* solutionTitle=new QLabel("Explanation"); solutionTitle->setStyleSheet(QString("font-size:14px;font-weight:600;color:%1;").arg(native_resolved_color("windowActiveTextFg",Qt::blue).name())); solutionLayout->addWidget(solutionTitle); state->solution=new NativePollInput("Add a Comment (Optional)",200); state->solution->setObjectName("pollSolution"); solutionLayout->addWidget(state->solution); auto* solutionHelp=new NativeSettingsHelpDivider("Users will see this comment after choosing a wrong answer, good for educational purposes."); solutionLayout->addWidget(solutionHelp); body->addWidget(state->solutionWrap); state->solutionWrap->hide(); body->addStretch();
+        state->solutionWrap=new QWidget(); auto* solutionLayout=new QVBoxLayout(state->solutionWrap); solutionLayout->setContentsMargins(0,0,0,0); solutionLayout->setSpacing(0); solutionLayout->addSpacing(8);
+        auto* solutionHeading=new NativePollFieldRow(); solutionHeading->setFixedHeight(36); auto* solutionHeadingLayout=new QHBoxLayout(solutionHeading); solutionHeadingLayout->setContentsMargins(22,7,10,9); auto* solutionTitle=new QLabel("Explanation"); solutionTitle->setStyleSheet(QString("font-family:'Open Sans';font-size:14px;font-weight:600;color:%1;background:transparent;").arg(native_resolved_color("windowActiveTextFg",Qt::blue).name())); solutionHeadingLayout->addWidget(solutionTitle); auto* solutionCount=new QLabel(solutionHeading); solutionCount->setObjectName("pollSolutionRemaining"); solutionCount->hide(); solutionLayout->addWidget(solutionHeading);
+        auto* solutionRow=new NativePollFieldRow(); auto* solutionFields=new QHBoxLayout(solutionRow); solutionFields->setContentsMargins(22,5,22,5); solutionFields->setSpacing(0); state->solution=new NativePollInput("Add a Comment (Optional)",200); state->solution->setObjectName("pollSolution"); state->solution->setFieldMargins(0,4,28,4); solutionFields->addWidget(state->solution);
+        state->solutionMedia=new NativePollMediaButton(solutionRow); state->solutionMedia->setObjectName("pollSolutionAttach"); state->solutionMedia->contextValid=mediaValid; QObject::connect(state->solutionMedia,&QAbstractButton::clicked,dialog,[this,owner=QPointer<NativePollDialog>(dialog),button=state->solutionMedia] { show_native_poll_media(button,owner,true); }); solutionRow->resized=[input=state->solution,attach=state->solutionMedia] { if(input && attach) { const auto rect=input->geometry(); attach->move(rect.x()+rect.width()-28,rect.y()); attach->raise(); } }; solutionLayout->addWidget(solutionRow);
+        const auto updateSolutionCount=[state,solutionCount,solutionHeading] { if(!state->solution) return; const int remaining=200-state->solution->toPlainText().size(); solutionCount->setText((remaining<0 ? QString(QChar(0x2212)) : QString())+QString::number(std::abs(remaining))); solutionCount->setStyleSheet(QString("font-family:'Open Sans';font-size:13px;color:%1;background:transparent;").arg(native_resolved_color(remaining<0 ? "boxTextFgError" : "windowSubTextFg",Qt::gray).name())); solutionCount->adjustSize(); solutionCount->move(solutionHeading->width()-16-solutionCount->width(),8); solutionCount->setVisible(remaining<60 && state->solution->height()>36); }; state->solution->changed=updateSolutionCount; solutionHeading->resized=updateSolutionCount;
+        auto* solutionHelp=new NativeSettingsHelpDivider("Users will see this comment after choosing a wrong answer, good for educational purposes."); solutionLayout->addWidget(solutionHelp); body->addWidget(state->solutionWrap); state->solutionWrap->hide(); body->addStretch();
         const auto refresh=std::make_shared<std::function<void()>>(); const auto addAnswer=std::make_shared<std::function<void()>>();
         *refresh=[state,dialog,answersLayout] { if(state->updating) return; const QScopedValueRollback<bool> guard(state->updating,true);
             while(state->answers.size()>1 && state->answers.back().field->toPlainText().trimmed().isEmpty() && state->answers[state->answers.size()-2].field->toPlainText().trimmed().isEmpty()) { auto removed=state->answers.takeLast(); if(removed.field->hasFocus()) state->answers.back().field->setFocus(); answersLayout->removeWidget(removed.row); removed.row->hide(); removed.row->deleteLater(); }
@@ -17899,13 +18041,13 @@ protected:
             dialog->setProperty("nativeBlockImplicitDismiss",used>0); const int occupied=state->answers.size()-(!state->answers.isEmpty() && state->answers.back().field->toPlainText().trimmed().isEmpty() ? 1 : 0); const int remaining=12-occupied; state->limit->setText(remaining>0 ? QString("You can add %1 more option%2.").arg(remaining).arg(remaining==1 ? "" : "s") : "You have added the maximum number of options.");
             if(state->duration->isChecked()) { if(!state->closeDate && !state->closePeriod) state->closePeriod=86400; state->deadline->setValue(QLocale(QLocale::English,QLocale::UnitedStates).toString(QDateTime::fromMSecsSinceEpoch(state->closeDate ? state->closeDate : QDateTime::currentMSecsSinceEpoch()+qint64(state->closePeriod)*1000),"MMM d, yyyy hh:mm")); }
         };
-        *addAnswer=[this,state,dialog,answersLayout,answersWrap,refresh,weakAdd=std::weak_ptr<std::function<void()>>(addAnswer),emojiPopup,valid] {
-            if(state->answers.size()>=12) return; auto* row=new NativePollAnswerRow(answersWrap); row->setObjectName("pollOptionRow"); auto* field=new NativePollInput("Add an option...",100,40,68,row); field->setObjectName("pollOption"); field->setProperty("nativeTabFocusKey",QString("pollOption%1").arg(state->nextOptionKey++)); field->setProperty("nativePollNoNewlines",true); field->setFieldMargins(22,11,72,11); auto* attach=new QToolButton(row); attach->setObjectName("pollOptionAttach"); attach->setFixedSize(28,28); attach->setIconSize(QSize(26,26)); attach->setIcon(desktop_assets::native_icon("poll_outline_poll_attach",26,native_resolved_color("historyComposeIconFg",Qt::gray))); attach->setAccessibleName("Add option media"); attach->setStyleSheet("QToolButton {background:transparent;border:none;padding:0;}"); auto* correct=new NativeCheckBox({},row); correct->setObjectName("pollCorrectOption"); correct->setFixedSize(22,22); correct->setAccessibleName("Correct answer"); correct->hide(); auto* emoji=new QToolButton(row); emoji->setObjectName("pollOptionEmoji"); emoji->setFixedSize(30,30); emoji->setIconSize(QSize(24,24)); emoji->setAccessibleName("Add emoji"); emoji->setStyleSheet("QToolButton {background:transparent;border:none;padding:0;}"); field->setEmojiButton(emoji); auto* warning=new QLabel(row); warning->setObjectName("pollOptionRemaining"); warning->setAttribute(Qt::WA_TransparentForMouseEvents); warning->hide(); auto* layout=new QVBoxLayout(row); layout->setContentsMargins(30,0,0,0); layout->setSpacing(0); layout->addWidget(field); answersLayout->addWidget(row); state->answers.push_back({row,field,attach,correct,emoji});
+        *addAnswer=[this,state,dialog,answersLayout,answersWrap,refresh,weakAdd=std::weak_ptr<std::function<void()>>(addAnswer),emojiPopup,valid,mediaValid] {
+            if(state->answers.size()>=12) return; auto* row=new NativePollAnswerRow(answersWrap); row->setObjectName("pollOptionRow"); auto* field=new NativePollInput("Add an option...",100,40,68,row); field->setObjectName("pollOption"); field->setProperty("nativeTabFocusKey",QString("pollOption%1").arg(state->nextOptionKey++)); field->setProperty("nativePollNoNewlines",true); field->setFieldMargins(22,11,72,11); auto* attach=new NativePollMediaButton(row); attach->setObjectName("pollOptionAttach"); attach->contextValid=mediaValid; auto* correct=new NativeCheckBox({},row); correct->setObjectName("pollCorrectOption"); correct->setFixedSize(22,22); correct->setAccessibleName("Correct answer"); correct->hide(); auto* emoji=new QToolButton(row); emoji->setObjectName("pollOptionEmoji"); emoji->setFixedSize(30,30); emoji->setIconSize(QSize(24,24)); emoji->setAccessibleName("Add emoji"); emoji->setStyleSheet("QToolButton {background:transparent;border:none;padding:0;}"); field->setEmojiButton(emoji); auto* warning=new QLabel(row); warning->setObjectName("pollOptionRemaining"); warning->setAttribute(Qt::WA_TransparentForMouseEvents); warning->hide(); auto* layout=new QVBoxLayout(row); layout->setContentsMargins(30,0,0,0); layout->setSpacing(0); layout->addWidget(field); answersLayout->addWidget(row); state->answers.push_back({row,field,attach,correct,emoji});
             const auto arrange=[row,field,attach,correct,emoji,warning] { row->setFixedHeight(field->height()); attach->move(row->width()-39,7); emoji->move(row->width()-66,6); correct->move(22,(row->height()-22)/2); attach->raise(); correct->raise(); emoji->raise(); const int remaining=100-field->toPlainText().size(); warning->setText((remaining<0 ? QString(QChar(0x2212)) : QString())+QString::number(std::abs(remaining))); warning->setStyleSheet(QString("font-size:13px;color:%1;background:transparent;").arg(native_resolved_color(remaining<0 ? "boxTextFgError" : "windowSubTextFg",Qt::gray).name())); warning->adjustSize(); warning->move(row->width()-16-warning->width(),row->height()-warning->height()-6); warning->setVisible(remaining<30 && field->height()>36); warning->raise(); }; row->resized=arrange; row->focusField=[field] { field->setFocus(); }; row->reorderStep=[state,row,answersLayout,refresh](int step) { for(int i=0;i<state->answers.size();++i) if(state->answers[i].row==row) { const int target=i+step; if(target<0 || target>=state->answers.size() || state->answers[target].field->toPlainText().trimmed().isEmpty()) return; state->answers.swapItemsAt(i,target); answersLayout->removeWidget(row); answersLayout->insertWidget(target,row); (*refresh)(); return; } }; QObject::connect(field->document(),&QTextDocument::contentsChanged,row,[arrange,row] { QTimer::singleShot(0,row,arrange); });
             field->changed=[state,field,refresh,weakAdd,arrange] { arrange(); (*refresh)(); if(auto add=weakAdd.lock(); add && !state->answers.isEmpty() && state->answers.back().field==field && !field->toPlainText().trimmed().isEmpty()) (*add)(); };
             field->backspaceInFront=[state,field] { for(int i=0;i<state->answers.size();++i) if(state->answers[i].field==field) { auto* previous=i ? state->answers[i-1].field.data() : state->description.data(); previous->setFocus(); previous->moveCursor(QTextCursor::End); return; } };
             field->submitted=[state,field] { for(int i=0;i<state->answers.size();++i) if(state->answers[i].field==field) { if(i+1<state->answers.size()) state->answers[i+1].field->setFocus(); else state->question->setFocus(); break; } };
-            QObject::connect(attach,&QToolButton::clicked,dialog,[this,dialog,valid] { if(!valid()) { dialog->reject(); return; } auto* menu=new QMenu(dialog); menu->setObjectName("pollOptionMediaMenu"); menu->setAttribute(Qt::WA_DeleteOnClose); configure_telegram_menu(menu); for(const auto& item:{QPair<QString,QString>{"Photo or Video","photo"},{"Choose Sticker","power_stickers"}}) add_peer_menu_action(menu,item.first,item.second,[this,dialog,valid] { if(valid()) show_native_toast("Poll attachments aren't available for this account yet.",dialog); }); menu->popup(QCursor::pos()); });
+            QObject::connect(attach,&QAbstractButton::clicked,dialog,[this,owner=QPointer<NativePollDialog>(dialog),button=QPointer<NativePollMediaButton>(attach)] { show_native_poll_media(button,owner,false); });
             QObject::connect(correct,&QCheckBox::toggled,dialog,[state,correct,refresh](bool checked) { if(checked && !state->multiple->isChecked()) for(auto& answer:state->answers) if(answer.correct!=correct) answer.correct->setChecked(false); (*refresh)(); }); QObject::connect(emoji,&QToolButton::clicked,dialog,[emojiPopup,field,emoji] { emojiPopup(field,emoji); }); QTimer::singleShot(0,row,arrange); (*refresh)();
         };
         // The dialog owns closures; weak recursion avoids retaining destroyed fields.

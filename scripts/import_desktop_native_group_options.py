@@ -45,7 +45,7 @@ def main():
     index = next(i for i, entry in enumerate(original) if entry['path'].startswith('contact/'))
     manifest['assets'] = original[:index] + records + original[index:]
     manifest['asset_count'] = len(manifest['assets'])
-    assert len({entry['path'] for entry in manifest['assets']}) == manifest['asset_count'] == 612
+    assert len({entry['path'] for entry in manifest['assets']}) == manifest['asset_count'] == 624
     icons = json.loads((TARGET / 'icon-map.json').read_text(encoding='utf-8'))
     icons['auto_delete'] = 'menu/auto_delete'
     prepared['icon-map.json'] = (json.dumps(icons, indent=2) + '\n').encode()
@@ -56,13 +56,13 @@ def main():
     if args.verify_only:
         for path, data in prepared.items():
             assert (TARGET / path).read_bytes() == data, path
-        print('Verified598assets/16support; original GroupInfoBox auto-delete masks at1x/2x/3x; no files changed')
+        print('Verified624 assets/16support; original GroupInfoBox auto-delete masks at1x/2x/3x; no files changed')
     else:
         for path, data in prepared.items():
             destination = TARGET / path
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(data)
-        print('Imported3original GroupInfoBox auto-delete masks;598assets/16support')
+        print('Imported3original GroupInfoBox auto-delete masks;624 assets/16support')
     return 0
 
 if __name__ == '__main__':

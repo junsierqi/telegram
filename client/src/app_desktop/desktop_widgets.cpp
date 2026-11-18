@@ -2438,6 +2438,7 @@ struct NativePhotoEditor::Impl {
     NativePhotoEditor* q;
     QImage image,background;
     QRectF crop,paint;
+    bool circularCrop=true;
     qreal scale=1;
     QWidget* bar=nullptr;
     QLabel* about=nullptr;
@@ -2645,6 +2646,7 @@ struct NativePhotoEditor::Impl {
     QRectF visual() const { return QRectF(paint.topLeft()+crop.topLeft()*scale,crop.size()*scale); }
     void bounded(QRectF value) {
         const qreal minimum=std::min<qreal>(20/std::max<qreal>(.001,scale),std::min(image.width(),image.height()));
+        if(!circularCrop) { const qreal width=std::clamp(value.width(),minimum,qreal(image.width())),height=std::clamp(value.height(),minimum,qreal(image.height())); crop=QRectF(std::clamp(value.x(),0.,image.width()-width),std::clamp(value.y(),0.,image.height()-height),width,height); q->update(); return; }
         const qreal side=std::clamp(value.width(),minimum,qreal(std::min(image.width(),image.height())));
         crop=QRectF(std::clamp(value.x(),0.,image.width()-side),std::clamp(value.y(),0.,image.height()-side),side,side);
         q->update();
@@ -2743,6 +2745,7 @@ NativePhotoEditor::NativePhotoEditor(QImage image,QImage background,QString abou
 }
 NativePhotoEditor::~NativePhotoEditor() { disconnect(impl_->text->document(),nullptr,this,nullptr); impl_->text->cancel={}; impl_->text->finish={}; impl_->textView->outsideClick={}; }
 QRectF NativePhotoEditor::visualCrop() const { return impl_->visual(); }
+void NativePhotoEditor::setRectangularPhotoMode() { impl_->finishStroke(); impl_->finishText(); impl_->circularCrop=false; impl_->crop=QRectF(impl_->image.rect()); setProperty("rectangularPhotoMode",true); update(); }
 QRectF NativePhotoEditor::sourceCrop() const { return impl_->crop; }
 QRectF NativePhotoEditor::selectedTextBounds() const { const auto& state=*impl_; if(state.selectedText<0 || state.selectedText>=state.position) return {}; const auto rect=state.strokes[state.selectedText].transform.mapRect(state.textRect(state.selectedText)); return QRectF(state.paint.topLeft()+rect.topLeft()*state.scale,rect.size()*state.scale); }
 QColor NativePhotoEditor::brushColor() const { return impl_->text->isVisible() ? impl_->textColor : impl_->selectedText>=0 ? impl_->strokes[impl_->selectedText].color : impl_->colors[impl_->tool]; }
@@ -2782,10 +2785,10 @@ void NativePhotoEditor::paintEvent(QPaintEvent*) {
         p.drawEllipse(QPointF(rect.left(),rect.center().y()),radius,radius); p.drawEllipse(QPointF(rect.right(),rect.center().y()),radius,radius); p.restore();
     }
     p.restore();
-    const auto crop=state.visual(); QPainterPath outer,ellipse; outer.addRect(state.paint); ellipse.addEllipse(crop); p.fillPath(outer.subtracted(ellipse),QColor(0,0,0,127));
+    const auto crop=state.visual(); QPainterPath outer,ellipse; outer.addRect(state.paint); if(state.circularCrop) ellipse.addEllipse(crop); else ellipse.addRect(crop); p.fillPath(outer.subtracted(ellipse),QColor(0,0,0,127));
     if(state.painting) return;
-    p.setBrush(Qt::NoBrush); p.setPen(QPen(QColor(255,255,255,127),2)); p.drawEllipse(crop);
-    p.setPen(QPen(Qt::white,4,Qt::SolidLine,Qt::SquareCap,Qt::MiterJoin)); const qreal length=std::min<qreal>(20,crop.width()/2);
+    p.setBrush(Qt::NoBrush); p.setPen(QPen(QColor(255,255,255,127),2)); if(state.circularCrop) p.drawEllipse(crop); else p.drawRect(crop);
+    p.setPen(QPen(Qt::white,4,Qt::SolidLine,Qt::SquareCap,Qt::MiterJoin)); const qreal length=std::min({20.,crop.width()/2,crop.height()/2});
     for(int x=0;x<2;++x) for(int y=0;y<2;++y) { const QPointF point(x ? crop.right() : crop.left(),y ? crop.bottom() : crop.top()); p.drawLine(point,point+QPointF(x ? -length : length,0)); p.drawLine(point,point+QPointF(0,y ? -length : length)); }
     if(state.drag) { p.save(); p.setClipPath(ellipse); p.setPen(QPen(QColor(255,255,255,127),1)); for(int i=1;i<3;++i) { const qreal part=i/3.; p.drawLine(QPointF(crop.left()+crop.width()*part,crop.top()),QPointF(crop.left()+crop.width()*part,crop.bottom())); p.drawLine(QPointF(crop.left(),crop.top()+crop.height()*part),QPointF(crop.right(),crop.top()+crop.height()*part)); } p.restore(); }
 }
@@ -2832,6 +2835,7 @@ void NativePhotoEditor::mouseMoveEvent(QMouseEvent* event) {
         if(state.stroking && state.paint.contains(event->position())) { state.strokes[state.position-1].points.push_back((event->position()-state.paint.topLeft())/state.scale); state.rasterize(state.strokes[state.position-1]); state.renderStrokes(); } event->accept(); return; } if(!state.drag) { const auto crop=state.visual(); bool corner=false; for(const auto point:{crop.topLeft(),crop.topRight(),crop.bottomLeft(),crop.bottomRight()}) corner|=QRectF(point-QPointF(10,10),QSizeF(20,20)).contains(event->position()); setCursor(corner ? Qt::SizeFDiagCursor : crop.contains(event->position()) ? Qt::SizeAllCursor : Qt::ArrowCursor); return; }
     const auto delta=(event->position()-state.paint.topLeft())/state.scale-state.origin;
     if(state.drag==5) state.bounded(state.startCrop.translated(delta));
+    else if(!state.circularCrop) { const bool right=state.drag==2 || state.drag==4,bottom=state.drag>=3; const QPointF anchor(right ? state.startCrop.left() : state.startCrop.right(),bottom ? state.startCrop.top() : state.startCrop.bottom()); const qreal maxWidth=right ? state.image.width()-anchor.x() : anchor.x(),maxHeight=bottom ? state.image.height()-anchor.y() : anchor.y(); const qreal width=std::clamp(state.startCrop.width()+(right ? delta.x() : -delta.x()),std::min(20/state.scale,maxWidth),maxWidth),height=std::clamp(state.startCrop.height()+(bottom ? delta.y() : -delta.y()),std::min(20/state.scale,maxHeight),maxHeight); state.bounded(QRectF(right ? anchor.x() : anchor.x()-width,bottom ? anchor.y() : anchor.y()-height,width,height)); }
     else { const bool right=state.drag==2 || state.drag==4,bottom=state.drag>=3; const QPointF anchor(right ? state.startCrop.left() : state.startCrop.right(),bottom ? state.startCrop.top() : state.startCrop.bottom()); const qreal change=(right ? delta.x() : -delta.x())+(bottom ? delta.y() : -delta.y()); const qreal maximum=std::min(right ? state.image.width()-anchor.x() : anchor.x(),bottom ? state.image.height()-anchor.y() : anchor.y()); const qreal side=std::clamp(state.startCrop.width()+change/2,std::min(20/state.scale,maximum),maximum); state.bounded(QRectF(right ? anchor.x() : anchor.x()-side,bottom ? anchor.y() : anchor.y()-side,side,side)); }
     event->accept();
 }

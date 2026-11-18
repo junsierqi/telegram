@@ -514,6 +514,7 @@ public:
         QString confirmText={},bool canApply=true,QWidget* parent=nullptr);
     ~NativePhotoEditor() override;
     [[nodiscard]] static QImage prepareImage(QImage image);
+    void setRectangularPhotoMode();
     [[nodiscard]] QImage editedImage() const;
     [[nodiscard]] QRectF visualCrop() const;
     [[nodiscard]] QRectF sourceCrop() const;

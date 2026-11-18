@@ -207,5 +207,9 @@
   "poll_outline_poll_attach": "poll/general/outline_poll_attach.svg",
   "poll_outline_poll_emoji": "poll/general/outline_poll_emoji.svg",
   "poll_setting_lock": "info/info_rights_lock",
-  "poll_option_add": "settings/add"
+  "poll_option_add": "settings/add",
+  "poll_media_view": "mediaview/views",
+  "poll_media_replace": "chat/input_replace",
+  "poll_media_edit": "mediaview/draw",
+  "poll_file_corner": "mediaview/file_corner"
 }
