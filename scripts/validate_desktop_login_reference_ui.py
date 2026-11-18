@@ -28,10 +28,10 @@ def main() -> int:
 
     print("[scenario] login welcome reference shell")
     for token in (
-        'dlg->resize(980, 760)',
+        'dlg->resize(702, 524)',
         'setObjectName("loginChrome")',
         'setObjectName("loginHeroBanner")',
-        'login_welcome_hero_pixmap(980, 324)',
+        'login_welcome_hero_pixmap(width(), 208, devicePixelRatioF())',
         'chrome->setVisible(login_modes->currentIndex() != 0)',
         '"Telegram Desktop"',
         '"Welcome to the official Telegram Desktop app.\\nIt\'s fast and secure."',
@@ -45,7 +45,7 @@ def main() -> int:
         'setObjectName("loginBackButton")',
         'setObjectName("loginSettingsButton")',
         'setObjectName("loginQrPlaceholder")',
-        'login_qr_pixmap(250)',
+        'login_qr_pixmap(180)',
         '"Scan From Mobile Telegram"',
         'Go to Settings > Devices > Link Desktop Device',
         '"Log in using phone number"',
@@ -58,15 +58,24 @@ def main() -> int:
     for token in (
         '"Your Phone Number"',
         '"Please confirm your country code\\nand enter your phone number."',
-        'new QLineEdit("USA")',
+        'new NativeCountryButton()',
+        'desktop_assets::native_countries()',
+        '"countryPickerModal"',
         'new QLineEdit("+1")',
-        '"--- --- ----"',
-        'new QPushButton("Next")',
+        'new NativePhonePartInput(native_phone)',
+        'QChar(0x2212)',
+        'desktop_assets::native_phone_groups(code_,digits)',
+        'QKeySequence::Undo',
+        'QKeySequence::Redo',
+        'new NativeIntroNextButton("Next")',
         '"Quick log in using QR code"',
         'login_modes->setCurrentIndex(2)',
     ):
         require(token in main_cpp, f"missing phone reference token: {token}")
-    print("[ok ] phone login state has country/phone fields and QR fallback")
+    intro_button = main_cpp.split("class NativeRoundButton :",1)[1].split("class NativeIntroCoverLabel final",1)[0]
+    for token in ('QStyle::CE_PushButton', 'qCeil(line.naturalTextWidth())', 'text_top_+qRound(metrics.ascent())-line.ascent()', 'NativeRoundButton(text,11,6,true,parent)', 'QPalette::ButtonText'):
+        require(token in intro_button, f"missing source intro button painting: {token}")
+    print("[ok ] phone login state has country/phone fields, source button text origin and QR fallback")
 
     print("[scenario] local advanced connection fields are preserved")
     for token in (

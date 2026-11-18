@@ -1,0 +1,22 @@
+{
+  "upstream": "https://github.com/nayuki/QR-Code-generator",
+  "release": "v1.8.0",
+  "tag_object": "7ad95cedd8464a87f82221283612732ae4f3f305",
+  "commit": "720f62bddb7226106071d4728c292cb1df519ceb",
+  "license": "MIT",
+  "local_search": "No local qrcodegen sources. Official Telegram/lib_qr gitlink6fdf60461444ba150e13ac36009c0ffce72c4c83 is uninitialized and was not changed.",
+  "files": [
+    {
+      "path": "qrcodegen.hpp",
+      "sha256": "b779c3b156cf7a57ce789d6fee4fc991ccc2913774d26c909d22bb8f26b2a793",
+      "bytes": 20431,
+      "source_url": "https://raw.githubusercontent.com/nayuki/QR-Code-generator/720f62bddb7226106071d4728c292cb1df519ceb/cpp/qrcodegen.hpp"
+    },
+    {
+      "path": "qrcodegen.cpp",
+      "sha256": "1f3b3fcdac6954c32cf583ccd02ec9b5901f756a38c461acedc70be4a77d3757",
+      "bytes": 27322,
+      "source_url": "https://raw.githubusercontent.com/nayuki/QR-Code-generator/720f62bddb7226106071d4728c292cb1df519ceb/cpp/qrcodegen.cpp"
+    }
+  ]
+}

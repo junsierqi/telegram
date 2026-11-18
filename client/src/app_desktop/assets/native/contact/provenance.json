@@ -1,0 +1,90 @@
+{
+  "schema": "native-contact-action-atlases/v1",
+  "tdesktop_commit": "690d9209eebef6b2d4efc1778b2a100b9fa6d55f",
+  "rlottie_commit": "8c69fc20cf2e150db304311f1233a4b55a8892d7",
+  "renderer_source_sha256": "e1c32a58b85cd6ddcb676bdae9f69365ab3fc62e5b89dbaae4430b563e550225",
+  "build_recipe_sha256": "994bc46b31fa639814f16064c11dae1f232077697424f2d6be0e828c39ef7900",
+  "logical_canvas": [
+    44,
+    44
+  ],
+  "frame_start": 0,
+  "frame_end": 21,
+  "source_geometry": "restoreUserpicIcon.size22*2; settingsButtonLight.iconLeft20-44/4=9",
+  "sources": [
+    {
+      "source": "Telegram/Resources/animations/photo_suggest_icon.tgs",
+      "source_sha256": "d5761230976da6bcf3056ce8c348cc7298a9d6599b1815ab31a181ffad9ba708",
+      "json_sha256": "a3571cb7c7d87db7b1af709637820cee930d30c5b467c6aedabe931b52dbcaf9",
+      "source_total_frames": 85,
+      "frame_rate": 60,
+      "renderer_result": "frames=85 fps=60",
+      "atlases": [
+        {
+          "path": "contact/photo_suggest_icon@1x.png",
+          "scale": 1,
+          "pixel_size": [
+            968,
+            44
+          ],
+          "rgba_sha256": "8ff69e09ac975820145d5d7945f86797e2309f8d5fe6653e4e11b349c0219af0"
+        },
+        {
+          "path": "contact/photo_suggest_icon@2x.png",
+          "scale": 2,
+          "pixel_size": [
+            1936,
+            88
+          ],
+          "rgba_sha256": "8131b8e8f3adc5e1ddec25c778e0ead0f11788162130ad8135475c06dc3d5098"
+        },
+        {
+          "path": "contact/photo_suggest_icon@3x.png",
+          "scale": 3,
+          "pixel_size": [
+            2904,
+            132
+          ],
+          "rgba_sha256": "cc1ecf3c074d426b98097e34987a9e3b93b5f78307232b0acd32aaba45bdb011"
+        }
+      ]
+    },
+    {
+      "source": "Telegram/Resources/animations/camera_outline.tgs",
+      "source_sha256": "da86306a1cfe8b78d6885c8066afe031057c8b28246ff1e9b8e455d8372d8ac7",
+      "json_sha256": "f063a3ba057781f9e53a3f3569cb7b7414a88dd6095c720d9a5053e2adc32370",
+      "source_total_frames": 86,
+      "frame_rate": 60,
+      "renderer_result": "frames=86 fps=60",
+      "atlases": [
+        {
+          "path": "contact/camera_outline@1x.png",
+          "scale": 1,
+          "pixel_size": [
+            968,
+            44
+          ],
+          "rgba_sha256": "e524b4b3809544e60b8a9b7fe5961c0eb8d6d1fa6740d247fe9f427ddb2be4e3"
+        },
+        {
+          "path": "contact/camera_outline@2x.png",
+          "scale": 2,
+          "pixel_size": [
+            1936,
+            88
+          ],
+          "rgba_sha256": "ffb030b1eb65e660dd459a75f33708d5d4bebe551a6ae7176015cc621f0311d6"
+        },
+        {
+          "path": "contact/camera_outline@3x.png",
+          "scale": 3,
+          "pixel_size": [
+            2904,
+            132
+          ],
+          "rgba_sha256": "bbfd8683d2f0304a8309652e55a018728cccda5ca45cac5b5be8077527d091b7"
+        }
+      ]
+    }
+  ]
+}

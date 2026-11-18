@@ -65,12 +65,20 @@ def main() -> int:
         'composer_reply_mode_ == QLatin1String("Edit")',
         "edit_message_action(composer_->text())",
         "message_full_text_for(message_id)",
-        'statusBar()->showMessage("Editing " + message_id',
     ):
         require(token in main_cpp, f"inline edit mode missing {token}")
     edit_body = re.search(r"void edit_message_action\(.*?\n    \}", main_cpp, re.DOTALL)
-    require(edit_body is not None and "hide_composer_reply_bar()" in edit_body.group(0),
-            "edit submit must clear the composer reply/edit bar")
+    require(edit_body is not None, "edit action missing")
+    edit_source = edit_body.group(0)
+    request_prefix = edit_source.split("client->edit_message", 1)[0]
+    require("composer_->clear()" not in request_prefix and "hide_composer_reply_bar()" not in request_prefix,
+            "edit submit must retain input while its asynchronous request is pending")
+    require("finish_submitted_composer_edit(conversation,submitted)" in edit_source
+            and "generation!=session_generation_" in edit_source,
+            "edit success must use guarded completion for its originating session and peer")
+    require("rejected edit lost text, target or cursor selection" in main_cpp
+            and "late edit response erased newer input" in main_cpp,
+            "actual rejected-edit and late-completion regressions are missing")
     print("[ok ] edit action now uses composer edit state instead of immediate modal-only flow")
 
     print("\nAll 4/4 desktop message interaction scenarios passed.")

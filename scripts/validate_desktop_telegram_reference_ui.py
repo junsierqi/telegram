@@ -40,9 +40,13 @@ def main() -> int:
         require(role in main_cpp, f"{role} must be defined and populated")
     require("setItemDelegate(new ChatListDelegate" in main_cpp, "chat list must use ChatListDelegate")
     require("drawEllipse(avatar)" in main_cpp, "delegate must paint circular avatars")
-    require("drawRoundedRect(badgeRect" in main_cpp, "delegate must paint unread badges")
-    require("drawLine(QPoint(statusX" in main_cpp and "QStringLiteral(\"P\")" in main_cpp,
-            "delegate must paint tdesktop-style list status markers")
+    delegate = main_cpp.split("class ChatListDelegate final", 1)[1].split("std::string guess_mime_type", 1)[0]
+    for token in ('drawRoundedRect(rect,9.5,9.5)', 'QString::number(unread)', 'count.setPixelSize(12)',
+                  'UnreadMutedActiveBackground', 'UnreadActiveForeground', 'native_icon("dialog_pin"',
+                  'native_icon("dialog_mute"', 'ChatDeliveryRole', 'dialog_delivery_read'):
+        require(token in delegate, f"native dialog state rendering missing: {token}")
+    require('QRect quick(' not in delegate and 'QStringLiteral("P")' not in delegate,
+            "non-native hover-plus and inferred poll badges must stay absent")
     print("[ok ] avatar/title/snippet/time/unread delegate is wired")
 
     print("[scenario] reference sidebar shell")
@@ -68,7 +72,7 @@ def main() -> int:
     require('setObjectName("attachmentDropOverlay")' in main_cpp,
             "composer must expose drag-to-send attachment overlay")
     require("qlineargradient(x1:0,y1:0,x2:1,y2:1" in main_cpp, "chat surface gradient missing")
-    require('"#d9e7bd"' in tokens, "light chat_area token should use Telegram-like green wash")
+    require('"#dbddbb"' in tokens, "Classic fallback should use the first native gradient color")
     print("[ok ] chat area and composer match the screenshot direction")
 
     print("[scenario] right-side details panel is available like the reference")
@@ -106,16 +110,18 @@ def main() -> int:
                   "kDialogsRowHeight = 62", "kDialogsPhotoSize = 46"):
         require(token in main_cpp, f"tdesktop source layout token missing: {token}")
     for label in ("My Profile", "Wallet", "New Group", "New Channel", "Contacts",
-                  "Calls", "Saved Messages", "Archived Chats", "Cloud Storage",
-                  "Reset Scale", "Settings", "Night Mode"):
+                  "Calls", "Saved Messages", "Settings", "Night Mode"):
         require(label in main_cpp, f"drawer row missing: {label}")
+    require("class NativeDrawerRow" in main_cpp and "setFixedHeight(40)" in main_cpp,
+            "native drawer rows must use the original40px height")
     require("QIcon line_icon" in main_cpp, "single-color drawn line icon helper missing")
     require('add_row("profile", "My Profile")' in main_cpp,
             "drawer rows must use drawn line icons instead of emoji text prefixes")
     require("AccountDrawerLayer" in main_cpp and "accountDrawerLayer" in main_cpp,
             "drawer must be an in-window layer, matching tdesktop MainMenu behavior")
-    require("QPropertyAnimation(drawer, \"geometry\", drawer)" in main_cpp,
-            "drawer must slide with geometry animation")
+    require("drawerSlideAnimation" in main_cpp and "syncDrawerGeometry" in main_cpp
+            and "(progress_ - 1.0) * drawer->width()" in main_cpp,
+            "drawer position and geometry refresh must share continuous animation progress")
     require("[this] { show_account_drawer(); }" in main_cpp, "hamburger must open the account drawer")
     require("closeRequested" in main_cpp and "mousePressEvent(QMouseEvent* event) override" in main_cpp,
             "drawer layer must close from outside clicks")
@@ -127,7 +133,7 @@ def main() -> int:
     print("[scenario] screenshot #5 centered settings modal")
     require("void show_settings_dialog()" in main_cpp, "settings modal function missing")
     require('setObjectName("settingsModal")' in main_cpp, "settings modal object name missing")
-    for label in ("Language", "Connection type", "Default (TCP)", "Show tray icon",
+    for label in ("Language", "Connection type", "Default (TCP used)", "Show tray icon",
                   "Use monochrome icon", "Show taskbar icon", "Use system window frame",
                   "Default interface scale", "Classic", "Day", "Tinted", "Night",
                   "Telegram FAQ"):
@@ -184,7 +190,7 @@ def main() -> int:
             "first-run startup must show a Telegram-style login prompt")
     require("QTimer::singleShot(180, this, [this] { show_login_dialog(); })" in main_cpp,
             "first-run login prompt should open automatically")
-    require("Use the login prompt to connect" in main_cpp and "Log in to start messaging" in main_cpp,
+    require('conversations_->setStatus(QStringLiteral("Log in to Telegram-like"))' in main_cpp and "Log in to start messaging" in main_cpp,
             "logged-out startup must visibly explain how to log in")
     require("login_dialog_->accept();" in main_cpp and "login_status_->setText(qstr(\"Connection failed: \" + message))" in main_cpp,
             "login modal must wait for real server auth result instead of closing immediately")
@@ -217,7 +223,16 @@ def main() -> int:
             "BubbleListView must paint Telegram doodle wallpaper")
     require("--gui-smoke" in main_cpp, "app_desktop must expose --gui-smoke")
     require("run_gui_interaction_smoke" in main_cpp, "GUI interaction smoke method missing")
-    require("hamburger_button_->click()" in main_cpp, "GUI smoke must actually click the hamburger button")
+    require("smoke_click_hamburger();" in main_cpp,
+            "GUI smoke must invoke the hamburger pointer driver")
+    pointer_start = main_cpp.index("void smoke_click_hamburger()")
+    pointer_end = main_cpp.index("bool verify_native_frontend_components()", pointer_start)
+    pointer_driver = main_cpp[pointer_start:pointer_end]
+    require(all(token in pointer_driver for token in (
+        "QEvent::MouseButtonPress", "QEvent::MouseButtonRelease",
+        "QApplication::sendEvent(hamburger_button_,&press)",
+        "QApplication::sendEvent(hamburger_button_,&release)")),
+        "hamburger regression must send both real Qt mouse-handler events")
     require("details_toggle_btn_->click()" in main_cpp, "GUI smoke must exercise right info panel toggle")
     require("drawerSettingsButton" in main_cpp and "settings->click()" in main_cpp,
             "GUI smoke must actually click drawer Settings")

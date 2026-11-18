@@ -1,0 +1,77 @@
+#pragma once
+
+#include <QColor>
+#include <QIcon>
+#include <QPixmap>
+#include <QRect>
+#include <QString>
+#include <QStringList>
+#include <QVector>
+
+class QPainter;
+
+// GUI-thread helpers. Resources are embedded with prefix /native and BASE
+// assets/native; see assets/native/manifest.json for pinned upstream sources.
+namespace desktop_assets {
+
+struct CountryChoice {
+    QString name;
+    QString iso2;
+    QString calling_code; // Digits only, without a leading plus.
+};
+
+// All 231 entries from the pinned official offline fallback, in source order.
+// Uses each entry's first CallingCodeInfo; no network, localization or inference.
+const QVector<CountryChoice>& native_countries();
+// Pinned offline tail groups; shared-code prefixes use entered tail digits.
+QVector<int> native_phone_groups(const QString& calling_code,const QString& tail_digits={});
+
+struct FontRegistration {
+    bool regular = false;
+    bool italic = false;
+    bool semibold = false;
+    bool semibold_italic = false;
+    QString family;
+    bool complete() const { return regular && italic && semibold && semibold_italic; }
+};
+
+// Call after QApplication construction, before constructing application widgets.
+FontRegistration register_native_fonts();
+
+// 'side' is the logical canvas size. Source masks retain their native logical
+// dimensions, centered in that canvas, and only shrink when the canvas is smaller.
+// Normal/Active/Selected use the supplied tint; Disabled uses the same tint at 45%.
+// settings_premium/settings_stars preserve the official gradient and use normal13
+// font ascent as their ink canvas; caller tint does not override these two keys.
+// Unknown keys return a null icon, so integration can explicitly choose a fallback.
+QIcon native_icon(const QString& key, int side = 24, const QColor& color = QColor("#707579"));
+QStringList native_icon_keys();
+
+// Original contact action frames0..21. Preserve the full44px canvas at each
+// DPR (including transparent padding); invalid names/frames return null.
+QIcon native_contact_action_icon(const QString& name, int frame, const QColor& color);
+// Original30-frame photo tool artwork,20px at1x/2x/3x; RGBA is not tinted.
+QIcon native_photo_tool_icon(const QString& name, int frame);
+
+// Pinned original generator catalogue and72px atlas cells; GUI thread only.
+int native_emoji_count();
+QStringList native_emoji_category(int category);
+QStringList native_emoji_variants(const QString& token);
+QPixmap native_emoji_pixmap(const QString& token,int side=24,qreal device_pixel_ratio=0.);
+
+// Real QR Model 2 encoding of the exact UTF-8 text (including Unicode via ECI).
+// Four-module quiet zone; integer physical pixels per module, no smoothing.
+// DPR=0 selects the primary screen's DPR; pass a widget's DPR for its screen.
+// Returns a null pixmap for empty/oversized input or insufficient render size.
+QPixmap qr_pixmap(const QString& text, int side = 240,
+                 const QColor& foreground = Qt::black, const QColor& background = Qt::white,
+                 qreal device_pixel_ratio = 0.);
+
+// Full viewport anchors the pattern and gradient; dirty_rect only restricts paint.
+// Light: official four-color gradient, source pattern layout and SoftLight blend.
+// Dark: caller's palette background with the native pattern at subtle contrast;
+// this does not claim reproduction of a particular imported Telegram night theme.
+void paint_native_wallpaper(QPainter& painter, const QRect& full_viewport,
+                            const QRect& dirty_rect, bool dark, const QColor& base_bg, int phase=0);
+
+} // namespace desktop_assets

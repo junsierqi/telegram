@@ -1,0 +1,114 @@
+"""Exercise supported desktop controls against a disposable real TCP backend.
+
+The fixture delays responses to exercise dialog destruction and peer switches;
+auth, contacts, group creation and media pagination still use production RPCs.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO))
+
+from server.server.app import ServerApplication
+from server.server.control_plane import ThreadedControlPlaneServer
+from server.server.state import ConversationRecord
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--binary", type=Path)
+    args = parser.parse_args()
+    candidates = [REPO / build / "client/src" / config / ("app_desktop" + extension)
+                  for build in ("build-codex-verify", "build-ui-verify", "build-verify", "build", "build-linux", "build-wsl")
+                  for config in ("Debug", "", "Release")
+                  for extension in ((".exe",) if sys.platform == "win32" else ("",))]
+    binary = args.binary or next((p for p in candidates if p.exists()), None)
+    if binary is None or not binary.is_file():
+        if args.binary:
+            print("[FAIL] explicitly selected app_desktop binary is missing")
+            return 1
+        print("[skip] desktop UI workflows require a built app_desktop binary")
+        return 0
+
+    app = ServerApplication()
+    app.contacts_service.add(owner_user_id="u_alice", target_user_id="u_bob")
+    for index in range(65):
+        app.chat_service.send_message(
+            conversation_id="conv_alice_bob", sender_user_id="u_alice",
+            text=f"Link {index}: https://example.test/media/{index}",
+        )
+    app.state.conversations["conv_slow"] = ConversationRecord(
+        conversation_id="conv_slow", title="Delayed peer",
+        participant_user_ids=["u_alice", "u_bob"],
+        messages=[{"message_id": "slow_link", "sender_user_id": "u_bob",
+                   "text": "https://example.test/old-peer", "created_at_ms": 1}],
+    )
+    offsets: list[int] = []
+    contact_calls: list[str] = []
+    shared_media = app.chat_service.shared_media_page
+    list_contacts = app.contacts_service.list
+
+    def delayed_media(**kwargs):
+        if kwargs["conversation_id"] == "conv_slow":
+            time.sleep(0.4)
+        if kwargs["conversation_id"] == "conv_alice_bob":
+            offsets.append(kwargs["offset"])
+        return shared_media(**kwargs)
+
+    def delayed_contacts(owner_user_id):
+        contact_calls.append(owner_user_id)
+        time.sleep(0.3)
+        return list_contacts(owner_user_id)
+
+    app.chat_service.shared_media_page = delayed_media
+    app.contacts_service.list = delayed_contacts
+    server = ThreadedControlPlaneServer(("127.0.0.1", 0), app)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with tempfile.TemporaryDirectory(prefix="telegram-ui-workflows-") as tmp:
+            env = os.environ.copy()
+            env.setdefault("QT_QPA_PLATFORM", "offscreen")
+            qt_bin = Path("C:/Qt/6.11.0/msvc2022_64/bin")
+            if qt_bin.is_dir():
+                env["PATH"] = str(qt_bin) + os.pathsep + env.get("PATH", "")
+                env["QT_QPA_PLATFORM_PLUGIN_PATH"] = str(qt_bin.parent / "plugins/platforms")
+            command = [str(binary.resolve()), "--ui-workflow-smoke",
+                       "--host", "127.0.0.1", "--port", str(server.server_address[1]),
+                       "--user", "alice", "--password", "alice_pw",
+                       "--device", "ui_workflow_smoke", "--cache-file", "",
+                       "--smoke-save-dir", tmp]
+            result = subprocess.run(command, cwd=REPO, env=env, text=True,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    timeout=60)
+            print(result.stdout, end="")
+            if result.returncode or "desktop ui workflow smoke ok" not in result.stdout:
+                print(f"[FAIL] UI workflow process exited {result.returncode}")
+                return 1
+        assert offsets == [0, 30, 60], offsets
+        created = [c for c in app.state.conversations.values()
+                   if c.title == "Workflow Smoke Group"]
+        assert len(created) == 1, created
+        assert set(created[0].participant_user_ids) == {"u_alice", "u_bob"}
+        # One guarded contact-status warmup plus the three explicit list requests.
+        # Closing the dialog must still leave this exact count unchanged.
+        assert len(contact_calls) == 4, f"Close issued unexpected contact RPC: {contact_calls}"
+        print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
+        print("passed 7/7 desktop UI workflow scenarios")
+        return 0
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=3)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

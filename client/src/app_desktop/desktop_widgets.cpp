@@ -1,0 +1,2911 @@
+#include "app_desktop/desktop_widgets.h"
+#include "app_desktop/design_tokens.h"
+#include "app_desktop/desktop_assets.h"
+
+#include <QAbstractTextDocumentLayout>
+#include <QApplication>
+#include <QAction>
+#include <QDialog>
+#include <QDebug>
+#include <QEventLoop>
+#include <QInputMethodEvent>
+#include <QKeyEvent>
+#include <QLayout>
+#include <QLineF>
+#include <QHideEvent>
+#include <vector>
+#include <QMainWindow>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QPainterPath>
+#include <QRegion>
+#include <QResizeEvent>
+#include <QScopedValueRollback>
+#include <QScrollBar>
+#include <QStyle>
+#include <QStyleOption>
+#include <QTextBlock>
+#include <QTextCursor>
+#include <QTextDocument>
+#include <QTextLayout>
+#include <QTimer>
+#include <QToolButton>
+#include <QWindow>
+#include <QTabBar>
+#include <QScrollArea>
+#include <QGridLayout>
+#include <QVBoxLayout>
+#include <QHBoxLayout>
+#include <QPushButton>
+#include <QLineEdit>
+#include <QLabel>
+#include <QScreen>
+#include <QGuiApplication>
+#include <QIODevice>
+#include <QMutex>
+#include <QMutexLocker>
+#include <QElapsedTimer>
+#include <QSettings>
+#include <QContextMenuEvent>
+#include <QVariantAnimation>
+#include <functional>
+#include <QFontMetricsF>
+#include <QGraphicsEffect>
+#include <QGraphicsView>
+#include <QGraphicsScene>
+#include <QGraphicsTextItem>
+#include <QGraphicsSceneContextMenuEvent>
+#include <QBuffer>
+#include <QtEndian>
+#ifdef DESKTOP_HAVE_AUDIO_CAPTURE
+#include <QtMultimedia/QAudioSource>
+#include <QtMultimedia/QAudioDevice>
+#include <QtMultimedia/QAudioFormat>
+#include <QtMultimedia/QMediaDevices>
+#include <QtMultimedia/QMediaPlayer>
+#include <QtMultimedia/QAudioOutput>
+#include <QtMultimedia/QCameraDevice>
+#endif
+#include <atomic>
+#include <cstring>
+#include <algorithm>
+#include <cmath>
+
+namespace telegram_like::client::app_desktop {
+
+// One motion owner per Qt checkbox/radio; no allocation inside painting.
+class NativeIndicatorMotion final : public QObject {
+public:
+    explicit NativeIndicatorMotion(QAbstractButton* button);
+    qreal progress();
+    void paintRipple(QPainter& painter,const QRect& indicator,qreal level);
+protected:
+    bool eventFilter(QObject* watched,QEvent* event) override;
+private:
+    void settle();
+    void toggled(bool checked);
+    QAbstractButton* button_;
+    QVariantAnimation animation_;
+    NativeRippleAnimation ripple_;
+    bool target_=false;
+};
+
+namespace {
+
+qint64 previewWaveDuration(const QByteArray& bytes) {
+    // Read only bounded RIFF chunks; never trust declared offsets/byte rates.
+    if (bytes.size() < 12 || bytes.first(4) != "RIFF" || bytes.mid(8, 4) != "WAVE") return 2000;
+    const quint64 declared = quint64(qFromLittleEndian<quint32>(bytes.constData() + 4)) + 8;
+    if (declared < 12 || declared > quint64(bytes.size())) return 2000;
+    quint32 rate = 0;
+    quint16 channels = 0, bits = 0, alignment = 0, encoding = 0;
+    quint64 payload = 0;
+    bool haveFormat = false, haveData = false;
+    for (quint64 offset = 12; offset + 8 <= declared;) {
+        const char* chunk = bytes.constData() + qsizetype(offset);
+        const quint64 size = qFromLittleEndian<quint32>(chunk + 4);
+        if (size > declared - offset - 8) return 2000;
+        if (std::memcmp(chunk, "fmt ", 4) == 0 && size >= 16) {
+            encoding = qFromLittleEndian<quint16>(chunk + 8);
+            channels = qFromLittleEndian<quint16>(chunk + 10);
+            rate = qFromLittleEndian<quint32>(chunk + 12);
+            alignment = qFromLittleEndian<quint16>(chunk + 20);
+            bits = qFromLittleEndian<quint16>(chunk + 22);
+            haveFormat = true;
+        } else if (std::memcmp(chunk, "data", 4) == 0) {
+            payload = size;
+            haveData = true;
+        }
+        const quint64 next = offset + 8 + size + (size & 1);
+        if (next <= offset || next > declared) return 2000;
+        offset = next;
+    }
+    if (!haveFormat || !haveData || (encoding != 1 && encoding != 3)
+        || !channels || channels > 8 || !rate || rate > 384000
+        || (bits != 8 && bits != 16 && bits != 24 && bits != 32)
+        || (encoding == 3 && bits != 32) || alignment != channels * (bits / 8)
+        || payload % alignment) return 2000;
+    const auto milliseconds = qint64((payload / alignment) * 1000 / rate);
+    return milliseconds > 0 ? milliseconds : 2000;
+}
+
+class CaptureBuffer final : public QIODevice {
+public:
+    CaptureBuffer(VoiceCapture* owner, int rate, int channels, int bytes, bool floating)
+        : owner_(owner), sample_bytes_(bytes), floating_(floating), frame_bytes_(channels * bytes),
+          limit_(std::min<qint64>(24 * 1024 * 1024, qint64(rate) * channels * bytes * 300)) {
+        limit_ -= limit_ % frame_bytes_;
+        // Avoid geometric QByteArray growth exceeding the memory budget.
+        // Capture plus finalized WAV coexist only while encoding (<48 MiB).
+        data_.reserve(qsizetype(limit_));
+        open(QIODevice::WriteOnly);
+    }
+    bool isSequential() const override { return true; }
+    QByteArray take() {
+        const QMutexLocker guard(&mutex_);
+        data_.truncate(data_.size() - data_.size() % frame_bytes_);
+        return std::move(data_);
+    }
+    float takeLevel() { return peak_.exchange(0.f, std::memory_order_relaxed); }
+protected:
+    qint64 readData(char*, qint64) override { return -1; }
+    qint64 writeData(const char* data, qint64 length) override {
+        bool limitReached = false;
+        {
+            const QMutexLocker guard(&mutex_);
+            const qint64 accepted = std::min(length, limit_ - data_.size());
+            if (accepted > 0) data_.append(data, qsizetype(accepted));
+            limitReached = data_.size() >= limit_;
+        }
+        float peak = 0.f;
+        for (qint64 offset = 0; offset + sample_bytes_ <= length; offset += sample_bytes_) {
+            float sample = 0.f;
+            if (floating_) std::memcpy(&sample, data + offset, sizeof(float));
+            else if (sample_bytes_ == 1) sample = (quint8(data[offset]) - 128.f) / 128.f;
+            else if (sample_bytes_ == 2) sample = qFromLittleEndian<qint16>(data + offset) / 32768.f;
+            else if (sample_bytes_ == 4) sample = float(qFromLittleEndian<qint32>(data + offset) / 2147483648.);
+            if (std::isfinite(sample)) peak = std::max(peak, std::min(1.f, std::abs(sample)));
+        }
+        auto previous = peak_.load(std::memory_order_relaxed);
+        while (previous < peak && !peak_.compare_exchange_weak(previous, peak, std::memory_order_relaxed)) {}
+        if (limitReached && !limit_announced_.exchange(true)) {
+            const auto owner = owner_;
+            if (owner) QMetaObject::invokeMethod(owner, [owner] {
+                if (owner && owner->active()) owner->stop(false);
+            }, Qt::QueuedConnection);
+        }
+        return length;
+    }
+private:
+    QPointer<VoiceCapture> owner_;
+    QMutex mutex_;
+    QByteArray data_;
+    std::atomic<float> peak_ {0.f};
+    std::atomic<bool> limit_announced_ {false};
+    int sample_bytes_;
+    bool floating_;
+    int frame_bytes_;
+    qint64 limit_;
+};
+
+QByteArray waveBytes(QByteArray pcm, int rate, int channels, int sampleBytes, bool floating) {
+    QByteArray result;
+    result.reserve(58 + pcm.size() + 1);
+    const auto little16 = [&result](quint16 value) {
+        char bytes[2]; qToLittleEndian(value, bytes); result.append(bytes, 2);
+    };
+    const auto little32 = [&result](quint32 value) {
+        char bytes[4]; qToLittleEndian(value, bytes); result.append(bytes, 4);
+    };
+    const bool pad = pcm.size() % 2;
+    result.append("RIFF", 4); little32(36 + (floating ? 14 : 0) + quint32(pcm.size()) + (pad ? 1 : 0));
+    result.append("WAVEfmt ", 8); little32(floating ? 18 : 16); little16(floating ? 3 : 1);
+    little16(quint16(channels)); little32(quint32(rate));
+    little32(quint32(rate * channels * sampleBytes));
+    little16(quint16(channels * sampleBytes)); little16(quint16(sampleBytes * 8));
+    if (floating) {
+        little16(0); // WAVEFORMATEX cbSize.
+        result.append("fact", 4); little32(4);
+        little32(quint32(pcm.size() / (channels * sampleBytes)));
+    }
+    result.append("data", 4); little32(quint32(pcm.size())); result.append(pcm);
+    if (pad) result.append('\0');
+    return result;
+}
+
+QRect clientBodyRect(const QMainWindow* window) {
+    return window && window->centralWidget() ? window->centralWidget()->geometry()
+        : window ? window->rect() : QRect();
+}
+
+class CaptionButton final : public QToolButton {
+public:
+    enum Kind { Minimize, Maximize, Close };
+    CaptionButton(Kind kind, QMainWindow* window, QWidget* parent)
+        : QToolButton(parent), kind_(kind), window_(window) {
+        setFixedSize(36, 24);
+        setAutoRaise(true);
+        setFocusPolicy(Qt::NoFocus);
+        setMouseTracking(true);
+    }
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter painter(this);
+        const bool callDark = window_ && window_->property("callPanelDark").toBool();
+        const bool dark = callDark || palette().color(QPalette::Window).lightness() < 100;
+        if (underMouse() || isDown())
+            painter.fillRect(rect(), kind_ == Close ? QColor(isDown() ? "#c42b1c" : "#e81123")
+                : dark ? QColor(isDown() ? "#51575c" : "#42484d")
+                       : QColor(isDown() ? "#cccccc" : "#dddddd"));
+        const QColor ink = kind_ == Close && (underMouse() || isDown()) ? Qt::white
+            : callDark ? QColor("#f0f1f2") : dark ? QColor("#e2e5e8") : QColor("#666666");
+        painter.setPen(QPen(ink, 1.));
+        const int x = width() / 2 - 5, y = height() / 2 - 5;
+        if (kind_ == Minimize) painter.drawLine(x, y + 7, x + 9, y + 7);
+        else if (kind_ == Close) {
+            painter.drawLine(x + 1, y + 1, x + 9, y + 9);
+            painter.drawLine(x + 9, y + 1, x + 1, y + 9);
+        } else if (window_ && window_->isMaximized()) {
+            painter.drawRect(x + 2, y, 7, 7);
+            painter.fillRect(QRect(x, y + 2, 8, 8), underMouse()
+                ? dark ? QColor("#42484d") : QColor("#dddddd")
+                : callDark ? QColor("#1b1f23") : dark ? QColor("#292e33") : QColor("#f0f0f0"));
+            painter.drawRect(x, y + 2, 7, 7);
+        } else painter.drawRect(x, y + 1, 9, 8);
+    }
+private:
+    Kind kind_;
+    QPointer<QMainWindow> window_;
+};
+
+// QWidget masks are binary even at high DPR. Composite the complete sheet
+// through an antialiased alpha mask so child backgrounds share the native8px
+// corners. This stays inside the existing client-area layer/backing store.
+QPainterPath nativeSheetOutline(const QRectF& rect,bool flushBottom) {
+    QPainterPath path; path.setFillRule(Qt::WindingFill); path.addRoundedRect(rect,8.,8.);
+    if(flushBottom) {
+        const qreal radius=std::min({8.,rect.width()/2,rect.height()/2});
+        path.addRect(QRectF(rect.left(),rect.bottom()-radius,rect.width(),radius));
+    }
+    return path;
+}
+
+QString flatSheetStyle(const QDialog* dialog) {
+    auto style=dialog->styleSheet();
+    const auto selector=dialog->objectName().isEmpty() ? QStringLiteral("QDialog") : QStringLiteral("QDialog#")+dialog->objectName();
+    const auto suffix=QLatin1Char('\n')+selector+QStringLiteral(" {border-radius:0;}");
+    if(style.endsWith(suffix)) return style;
+    if(!style.isEmpty() && !style.contains(QLatin1Char('{'))) style=QStringLiteral("* {")+style+QStringLiteral("}");
+    return style+suffix;
+}
+
+class RoundedSheetEffect final : public QGraphicsEffect {
+public:
+    explicit RoundedSheetEffect(QDialog* dialog) : QGraphicsEffect(dialog), dialog_(dialog) { dialog->installEventFilter(this); }
+protected:
+    bool eventFilter(QObject* watched,QEvent* event) override {
+        if(watched==dialog_ && event->type()==QEvent::DynamicPropertyChange) update();
+        if(watched==dialog_ && event->type()==QEvent::StyleChange && dialog_
+            && !style_pending_ && flatSheetStyle(dialog_)!=dialog_->styleSheet()) {
+            style_pending_=true;
+            // Reapply after Qt finishes stylesheet repolish, before its posted
+            // paint. Never mutate a style while its own polish stack is active.
+            QTimer::singleShot(0,this,[this] {
+                style_pending_=false; if(!dialog_) return;
+                const auto style=flatSheetStyle(dialog_); if(style!=dialog_->styleSheet()) dialog_->setStyleSheet(style);
+            });
+        }
+        return QGraphicsEffect::eventFilter(watched,event);
+    }
+    void draw(QPainter* painter) override {
+        if(!dialog_) return;
+        const bool profile=qEnvironmentVariableIsSet("TELEGRAM_LIKE_UI_PROFILE_PAINT"); QElapsedTimer paintClock; if(profile) paintClock.start();
+        QPoint offset; const auto pixmap=sourcePixmap(Qt::LogicalCoordinates,&offset,QGraphicsEffect::NoPad);
+        if(pixmap.isNull()) return;
+        const auto sourceMs=profile ? paintClock.elapsed() : 0;
+        auto image=pixmap.toImage().convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        const auto imageMs=profile ? paintClock.elapsed() : 0;
+        QImage mask(image.size(),QImage::Format_ARGB32_Premultiplied); mask.setDevicePixelRatio(pixmap.devicePixelRatio()); mask.fill(Qt::transparent);
+        {
+            QPainter alpha(&mask); alpha.setRenderHint(QPainter::Antialiasing); alpha.setPen(Qt::NoPen); alpha.setBrush(Qt::white);
+            const auto rect=QRectF(dialog_->rect()).translated(-offset);
+            alpha.drawRoundedRect(rect,8.,8.);
+            if(dialog_->property("nativeSheetFlushBottom").toBool()) {
+                const qreal radius=std::min({8.,rect.width()/2,rect.height()/2});
+                alpha.fillRect(QRectF(rect.left(),rect.bottom()-radius,rect.width(),radius),Qt::white);
+            }
+        }
+        {
+            QPainter composite(&image); composite.setCompositionMode(QPainter::CompositionMode_DestinationIn); composite.drawImage(QPoint(),mask);
+        }
+        const auto maskMs=profile ? paintClock.elapsed() : 0;
+        painter->drawImage(offset,image);
+        static int samples=0; if(profile && samples<60 && paintClock.elapsed()>=20) { ++samples; qInfo()<<"[sheet-paint]"<<dialog_->objectName()<<"total_ms"<<paintClock.elapsed()<<"source_ms"<<sourceMs<<"image_ms"<<imageMs-sourceMs<<"mask_ms"<<maskMs-imageMs; }
+    }
+private:
+    QPointer<QDialog> dialog_;
+    bool style_pending_=false;
+};
+
+class LayerDimmer final : public QWidget {
+public:
+    explicit LayerDimmer(QWidget* parent) : QWidget(parent) {
+        setObjectName("desktopModalDimmer");
+        setAttribute(Qt::WA_NoSystemBackground);
+        setFocusPolicy(Qt::NoFocus);
+    }
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter painter(this);
+        painter.fillRect(rect(), QColor(0, 0, 0, 127));
+    }
+};
+
+bool isLayerBackdrop(const QDialog* dialog) {
+    return dialog && dialog->property("layerBackdrop").toBool();
+}
+
+int nativeButtonTextSkip(const QAbstractButton* button) {
+    const auto skip=button->property("nativeIndicatorTextSkip");
+    return skip.isValid() ? std::max(0,skip.toInt()) : 12;
+}
+
+QSize nativeButtonSize(const QAbstractButton* button, int indicator) {
+    const auto margins = button->contentsMargins();
+    const auto text = button->fontMetrics().size(Qt::TextShowMnemonic, button->text());
+    return QSize(indicator + (button->text().isEmpty() ? 0 : nativeButtonTextSkip(button) + text.width())
+                     + margins.left() + margins.right(),
+                 std::max(indicator, text.height()) + 4 + margins.top() + margins.bottom());
+}
+
+QRect nativeIndicatorRect(const QAbstractButton* button,int indicator) {
+    const auto content=button->contentsRect();
+    const auto sourceTop=button->property("nativeIndicatorTop");
+    const int y=sourceTop.isValid() ? content.top()+sourceTop.toInt() : content.center().y()-indicator/2;
+    return QStyle::visualRect(button->layoutDirection(),content,QRect(content.left(),y,indicator,indicator));
+}
+
+void paintNativeButton(QAbstractButton* button, int indicator, bool radio,
+                       Qt::CheckState state,NativeIndicatorMotion* motion) {
+    QPainter painter(button);
+    QStyleOption option;
+    option.initFrom(button);
+    button->style()->drawPrimitive(QStyle::PE_Widget, &option, &painter, button);
+    painter.setRenderHint(QPainter::Antialiasing);
+    const auto content = button->contentsRect();
+    const QRect indicatorRect=nativeIndicatorRect(button,indicator);
+    const int textSkip=nativeButtonTextSkip(button);
+    const QRect logicalText(content.left() + indicator + textSkip, content.top(),
+                            std::max(0, content.width() - indicator - textSkip), content.height());
+    const auto textRect = QStyle::visualRect(button->layoutDirection(), content, logicalText);
+    const auto group = button->isActiveWindow() ? QPalette::Active : QPalette::Inactive;
+    const qreal level=motion->progress();
+    if(button->isEnabled()) motion->paintRipple(painter,indicatorRect,level);
+    else painter.setOpacity(.5);
+    const bool languageRadio=radio && button->property("nativeLanguageRadio").toBool();
+    QColor primary(design::native_settings_colors().checkbox_active);
+    QColor border(design::native_settings_colors().checkbox_border);
+    const auto mix=[](const QColor& from,const QColor& to,qreal ratio) { return QColor(qRound(from.red()+(to.red()-from.red())*ratio),qRound(from.green()+(to.green()-from.green())*ratio),qRound(from.blue()+(to.blue()-from.blue())*ratio),qRound(from.alpha()+(to.alpha()-from.alpha())*ratio)); };
+    const auto ink=mix(border,primary,level);
+    const qreal inset=radio ? 2. : 1.;
+    const auto shape = QRectF(indicatorRect).adjusted(inset,inset,-inset,-inset);
+    const bool checked = level>0.;
+    painter.setPen(QPen(ink,2.));
+    auto fill=ink; fill.setAlphaF(fill.alphaF()*level);
+    painter.setBrush(!radio ? QBrush(fill) : Qt::NoBrush);
+    if (radio) {
+        if(languageRadio) painter.setBrush(QColor(design::active_theme().surface));
+        painter.drawEllipse(shape);
+        if (checked) {
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(ink);
+            const qreal skip=11.-5.*level;
+            painter.drawEllipse(QRectF(indicatorRect).adjusted(skip,skip,-skip,-skip));
+        }
+    } else {
+        painter.drawRoundedRect(shape, 2., 2.);
+        if (checked) {
+            const auto origin = indicatorRect.topLeft();
+            painter.setPen(QPen(QColor(Qt::white), 2.2, Qt::SolidLine,
+                                Qt::RoundCap, Qt::RoundJoin));
+            if (state == Qt::PartiallyChecked) {
+                painter.drawLine(QPointF(origin.x() + 6., origin.y() + 11.),
+                                 QPointF(origin.x() + 16., origin.y() + 11.));
+            } else {
+                // defaultCheckboxIcon: original14x10 mask at4,7. The22px
+                // native_icon canvas centres it at4,6, hence the1px offset.
+                desktop_assets::native_icon("checkbox_check",22,Qt::white).paint(
+                    &painter,indicatorRect.translated(0,1),Qt::AlignCenter,
+                    QIcon::Normal);
+            }
+        }
+    }
+    painter.setFont(button->font());
+    painter.setPen(button->palette().color(group, QPalette::WindowText));
+    const auto mnemonic = button->style()->styleHint(QStyle::SH_UnderlineShortcut, &option, button)
+        ? Qt::TextShowMnemonic : Qt::TextHideMnemonic;
+    const auto textTop=button->property("nativeIndicatorTextTop");
+    if(textTop.isValid()) {
+        // settingsCheckbox uses textPosition(15,1), relative to the check
+        // canvas, then Ui::Text::Renderer adds the rounded font ascent.
+        const auto label=button->fontMetrics().elidedText(button->text(),Qt::ElideRight,textRect.width());
+        const int x=button->layoutDirection()==Qt::RightToLeft
+            ? textRect.right()+1-qRound(QFontMetricsF(button->font()).horizontalAdvance(label)) : textRect.left();
+        painter.drawText(QPointF(x,indicatorRect.top()+textTop.toInt()+qRound(QFontMetricsF(button->font()).ascent())),label);
+    } else {
+        painter.drawText(textRect, Qt::AlignVCenter
+            | (button->layoutDirection() == Qt::RightToLeft ? Qt::AlignRight : Qt::AlignLeft)
+            | mnemonic, button->text());
+    }
+    // Upstream Checkbox::paintEvent has no additional focus-frame painter.
+    // Keep Qt keyboard focus and activation, without a non-native dashed box.
+}
+
+} // namespace
+
+QVector<NativeMediaDevice> native_media_devices(NativeMediaDeviceKind kind, bool preview) {
+    // Keep this branch before every QMediaDevices call: UI fixtures never
+    // enumerate microphones/cameras or construct media capture objects.
+    if(preview) {
+        if(kind==NativeMediaDeviceKind::Playback) return {{"preview-speakers","Built-in Speakers"},{"preview-headphones","USB Headphones"}};
+        if(kind==NativeMediaDeviceKind::Capture) return {{"preview-microphone","Built-in Microphone"},{"preview-usb-microphone","USB Microphone"}};
+        return {{"preview-camera","Integrated Camera"},{"preview-usb-camera","USB Camera"}};
+    }
+    QVector<NativeMediaDevice> result;
+#ifdef DESKTOP_HAVE_AUDIO_CAPTURE
+    if(kind==NativeMediaDeviceKind::Camera) {
+        for(const auto& device:QMediaDevices::videoInputs()) result.push_back({device.id(),device.description()});
+    } else {
+        const auto devices=kind==NativeMediaDeviceKind::Capture ? QMediaDevices::audioInputs() : QMediaDevices::audioOutputs();
+        for(const auto& device:devices) result.push_back({device.id(),device.description()});
+    }
+#endif
+    return result;
+}
+
+bool native_audio_devices_supported() {
+#ifdef DESKTOP_HAVE_AUDIO_CAPTURE
+    return true;
+#else
+    return false;
+#endif
+}
+
+NativeMediaDevices::NativeMediaDevices(bool preview, QObject* parent)
+    : QObject(parent), preview_(preview) {
+    setObjectName("nativeMediaDevices");
+    for(const auto kind:{NativeMediaDeviceKind::Playback,NativeMediaDeviceKind::Capture,NativeMediaDeviceKind::Camera})
+        updateDevices(kind,native_media_devices(kind,preview_));
+#ifdef DESKTOP_HAVE_AUDIO_CAPTURE
+    if(!preview_) {
+        auto* monitor=new QMediaDevices(this);
+        connect(monitor,&QMediaDevices::audioOutputsChanged,this,&NativeMediaDevices::refresh);
+        connect(monitor,&QMediaDevices::audioInputsChanged,this,&NativeMediaDevices::refresh);
+        connect(monitor,&QMediaDevices::videoInputsChanged,this,&NativeMediaDevices::refresh);
+    }
+#endif
+}
+
+QVector<NativeMediaDevice> NativeMediaDevices::devices(NativeMediaDeviceKind kind) const {
+    return devices_.value(static_cast<int>(kind));
+}
+
+void NativeMediaDevices::updateDevices(NativeMediaDeviceKind kind, QVector<NativeMediaDevice> devices) {
+    const auto previous=devices_.value(static_cast<int>(kind));
+    for(const auto& old:previous) {
+        const bool found=std::any_of(devices.cbegin(),devices.cend(),[&](const auto& current) { return current.id==old.id; });
+        if(!found) { auto missing=old; missing.inactive=true; devices.push_back(std::move(missing)); }
+    }
+    devices_[static_cast<int>(kind)]=std::move(devices);
+}
+
+void NativeMediaDevices::refresh() {
+    if(preview_) return;
+    for(const auto kind:{NativeMediaDeviceKind::Playback,NativeMediaDeviceKind::Capture,NativeMediaDeviceKind::Camera})
+        updateDevices(kind,native_media_devices(kind,false));
+    emit devicesChanged();
+}
+
+bool NativeMediaDevices::setPreviewDevices(NativeMediaDeviceKind kind, QVector<NativeMediaDevice> devices) {
+    if(!preview_) return false;
+    updateDevices(kind,std::move(devices));
+    emit devicesChanged();
+    return true;
+}
+
+#ifdef DESKTOP_HAVE_AUDIO_CAPTURE
+static QAudioDevice selected_audio_device(bool capture) {
+    const auto id=QSettings().value(capture ? "media/capture_device" : "media/playback_device").toByteArray();
+    if(id.isEmpty() || id=="default") return capture ? QMediaDevices::defaultAudioInput() : QMediaDevices::defaultAudioOutput();
+    const auto devices=capture ? QMediaDevices::audioInputs() : QMediaDevices::audioOutputs();
+    for(const auto& device:devices) if(device.id()==id) return device;
+    return capture ? QMediaDevices::defaultAudioInput() : QMediaDevices::defaultAudioOutput();
+}
+#endif
+
+struct VoicePlayback::Impl {
+    bool preview = false;
+    bool playing = false;
+    bool loaded = false;
+    qint64 position = 0;
+    qint64 duration = 0;
+    QString error;
+    QTimer* timer = nullptr;
+    QElapsedTimer tick;
+    std::unique_ptr<QBuffer> buffer;
+#ifdef DESKTOP_HAVE_AUDIO_CAPTURE
+    QMediaPlayer* player = nullptr;
+    QAudioOutput* output = nullptr;
+#endif
+};
+
+VoicePlayback::VoicePlayback(QObject* parent) : QObject(parent), impl_(std::make_unique<Impl>()) {
+    impl_->timer = new QTimer(this);
+    impl_->timer->setInterval(50);
+    connect(impl_->timer, &QTimer::timeout, this, [this] {
+        if (!impl_->preview || !impl_->playing) return;
+        impl_->position = std::min(impl_->duration, impl_->position + impl_->tick.restart());
+        const bool ended = impl_->position >= impl_->duration;
+        if (ended) { impl_->playing = false; impl_->timer->stop(); }
+        const auto position = impl_->position, duration = impl_->duration;
+        const QPointer<VoicePlayback> guard(this);
+        emit progressChanged(position, duration);
+        if (guard && ended) emit guard->stateChanged(false);
+    });
+}
+
+VoicePlayback::~VoicePlayback() {
+    blockSignals(true);
+    stop();
+}
+
+bool VoicePlayback::start(QByteArray data, bool preview) {
+    const QPointer<VoicePlayback> guard(this);
+    stop();
+    if (!guard) return false;
+    auto& state = *impl_;
+    state.error.clear();
+    state.preview = preview;
+    // Isolated preview never constructs media players/audio outputs and never
+    // enumerates devices. RIFF parsing is a pure byte operation.
+    if (preview) {
+        state.duration = previewWaveDuration(data);
+        state.position = 0;
+        state.loaded = true;
+        state.playing = true;
+        state.tick.start();
+        state.timer->start();
+        const auto duration = state.duration;
+        emit progressChanged(0, duration);
+        if (guard) emit guard->stateChanged(true);
+        return true;
+    }
+    if (data.isEmpty()) state.error = tr("The voice message is empty.");
+    else if (data.size() > 64 * 1024 * 1024) state.error = tr("The voice message is too large to play.");
+#ifdef DESKTOP_HAVE_AUDIO_CAPTURE
+    else {
+        state.buffer = std::make_unique<QBuffer>();
+        state.buffer->setData(std::move(data));
+        state.buffer->open(QIODevice::ReadOnly);
+        state.player = new QMediaPlayer(this);
+        state.output = new QAudioOutput(this);
+        state.output->setDevice(selected_audio_device(false));
+        state.output->setVolume(1.f);
+        state.player->setAudioOutput(state.output);
+        connect(state.player, &QMediaPlayer::positionChanged, this, [this](qint64 value) {
+            impl_->position = std::max<qint64>(0, value);
+            emit progressChanged(impl_->position, impl_->duration);
+        });
+        connect(state.player, &QMediaPlayer::durationChanged, this, [this](qint64 value) {
+            impl_->duration = std::max<qint64>(0, value);
+            emit progressChanged(impl_->position, impl_->duration);
+        });
+        connect(state.player, &QMediaPlayer::playbackStateChanged, this,
+                [this](QMediaPlayer::PlaybackState value) {
+            const bool playing = value == QMediaPlayer::PlayingState;
+            if (impl_->playing == playing) return;
+            impl_->playing = playing;
+            emit stateChanged(playing);
+        });
+        connect(state.player, &QMediaPlayer::errorOccurred, this,
+                [this](QMediaPlayer::Error code, const QString& message) {
+            if (code == QMediaPlayer::NoError) return;
+            impl_->error = message.isEmpty() ? tr("This voice message could not be played.") : message;
+            const auto error = impl_->error;
+            const bool wasPlaying = impl_->playing;
+            impl_->playing = false;
+            const QPointer<VoicePlayback> guard(this);
+            if (wasPlaying) emit stateChanged(false);
+            if (guard) emit guard->failed(error);
+        });
+        state.loaded = true;
+        state.player->setSourceDevice(state.buffer.get());
+        if (!guard) return false;
+        if (!state.player || !state.error.isEmpty()) return false;
+        state.player->play();
+        return guard && guard->error().isEmpty();
+    }
+#else
+    else state.error = tr("Audio playback is unavailable in this build.");
+#endif
+    emit failed(state.error);
+    return false;
+}
+
+void VoicePlayback::togglePause() {
+    auto& state = *impl_;
+    if (!state.loaded) return;
+    if (state.preview) {
+        state.playing = !state.playing;
+        if (state.playing) {
+            if (state.position >= state.duration) state.position = 0;
+            state.tick.restart();
+            state.timer->start();
+        } else state.timer->stop();
+        emit stateChanged(state.playing);
+        return;
+    }
+#ifdef DESKTOP_HAVE_AUDIO_CAPTURE
+    if (state.player) {
+        if (state.player->playbackState() == QMediaPlayer::PlayingState) state.player->pause();
+        else {
+            if (state.position >= state.duration && state.duration > 0) state.player->setPosition(0);
+            state.player->play();
+        }
+    }
+#endif
+}
+
+void VoicePlayback::seek(qint64 milliseconds) {
+    auto& state = *impl_;
+    if (!state.loaded) return;
+    const auto target = std::clamp<qint64>(milliseconds, 0, state.duration);
+    if (state.preview) {
+        state.position = target;
+        state.tick.restart();
+        emit progressChanged(state.position, state.duration);
+    }
+#ifdef DESKTOP_HAVE_AUDIO_CAPTURE
+    else if (state.player) state.player->setPosition(target);
+#endif
+}
+
+void VoicePlayback::stop() {
+    auto& state = *impl_;
+    state.timer->stop();
+    const bool wasPlaying = state.playing;
+    state.playing = false;
+    state.loaded = false;
+#ifdef DESKTOP_HAVE_AUDIO_CAPTURE
+    if (state.player) {
+        disconnect(state.player, nullptr, this, nullptr);
+        state.player->stop();
+        state.player->setSourceDevice(nullptr);
+        delete state.player;
+        state.player = nullptr;
+    }
+    delete state.output;
+    state.output = nullptr;
+#endif
+    // The media backend is gone before its QIODevice/backing bytes are freed.
+    state.buffer.reset();
+    state.position = 0;
+    state.duration = 0;
+    const QPointer<VoicePlayback> guard(this);
+    if (wasPlaying) emit stateChanged(false);
+    if (guard) emit guard->progressChanged(0, 0);
+}
+
+bool VoicePlayback::playing() const { return impl_->playing; }
+qint64 VoicePlayback::position() const { return impl_->position; }
+qint64 VoicePlayback::duration() const { return impl_->duration; }
+QString VoicePlayback::error() const { return impl_->error; }
+
+struct NativeSlideWrap::Impl {
+    explicit Impl(NativeSlideWrap* owner,QWidget* content):owner(owner),content(content),animation(owner) {
+        content->setParent(owner); content->show(); animation.setObjectName("nativeSlideWrapAnimation"); animation.setDuration(150); animation.setEasingCurve(QEasingCurve::Linear); animation.setStartValue(1.); animation.setEndValue(1.);
+        QObject::connect(&animation,&QVariantAnimation::valueChanged,owner,[this](const QVariant& value) { progress=value.toReal(); apply(); });
+        QObject::connect(&animation,&QVariantAnimation::finished,owner,[this] { progress=shown ? 1. : 0.; apply(); if(!shown) this->owner->hide(); });
+    }
+    void apply() {
+        if(updating) return; updating=true;
+        const QRect childRect(0,0,owner->width(),naturalHeight); if(content->geometry()!=childRect) content->setGeometry(childRect);
+        naturalHeight=content->minimumHeight()==content->maximumHeight() ? content->minimumHeight() : std::max(content->minimumHeight(),content->sizeHint().height());
+        const int next=qRound(naturalHeight*progress); const bool changed=owner->height()!=next || owner->minimumHeight()!=next;
+        if(changed) { owner->setFixedHeight(next); owner->updateGeometry(); if(auto* parent=owner->parentWidget(); parent && parent->layout()) parent->layout()->activate(); }
+        updating=false; if(changed && owner->heightChanged) owner->heightChanged();
+    }
+    NativeSlideWrap* owner; QWidget* content; QVariantAnimation animation; int naturalHeight=0; qreal progress=1.; bool shown=true,updating=false;
+};
+NativeSlideWrap::NativeSlideWrap(QWidget* content,QWidget* parent):QWidget(parent),impl_(std::make_unique<Impl>(this,content)) { setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed); refreshContentHeight(); }
+NativeSlideWrap::~NativeSlideWrap()=default;
+void NativeSlideWrap::refreshContentHeight() { if(!impl_) return; const auto* child=impl_->content; impl_->naturalHeight=child->minimumHeight()==child->maximumHeight() ? child->minimumHeight() : std::max(child->minimumHeight(),child->sizeHint().height()); impl_->apply(); }
+QSize NativeSlideWrap::sizeHint() const { return impl_ ? QSize(impl_->content->sizeHint().width(),qRound(impl_->naturalHeight*impl_->progress)) : QSize(); }
+void NativeSlideWrap::resizeEvent(QResizeEvent* event) { QWidget::resizeEvent(event); if(impl_) { impl_->content->resize(width(),impl_->naturalHeight); refreshContentHeight(); } }
+void NativeSlideWrap::setShown(bool shown,bool animated) {
+    if(impl_->shown==shown) return; impl_->shown=shown; impl_->animation.stop();
+    const bool visibleParent=parentWidget() ? parentWidget()->isVisible() : isVisible();
+    if(!animated || !visibleParent) { impl_->progress=shown ? 1. : 0.; impl_->apply(); setVisible(shown); return; }
+    if(shown) show(); impl_->animation.setStartValue(impl_->progress); impl_->animation.setEndValue(shown ? 1. : 0.); impl_->animation.start();
+}
+
+struct NativeRippleAnimation::Impl final {
+public:
+    explicit Impl(QWidget* owner):owner_(owner) {}
+    void start(QPointF origin,const QRectF& mask) {
+        stop(); pulses_.erase(std::remove_if(pulses_.begin(),pulses_.end(),[](const auto& pulse) { return pulse->fading && pulse->opacity<=0.; }),pulses_.end());
+        auto pulse=std::make_shared<Pulse>(owner_); pulse->origin=origin; qreal distance=0.;
+        for(const auto& corner:{mask.topLeft(),mask.topRight(),mask.bottomLeft(),mask.bottomRight()}) distance=std::max(distance,QLineF(origin,corner).length()); pulse->radius=qRound(distance);
+        pulse->grow.setObjectName("nativeRippleGrowAnimation"); pulse->fade.setObjectName("nativeRippleFadeAnimation");
+        pulse->grow.setDuration(650); pulse->grow.setEasingCurve(QEasingCurve::OutQuint); pulse->grow.setStartValue(0.); pulse->grow.setEndValue(1.);
+        pulse->fade.setDuration(200); pulse->fade.setStartValue(1.); pulse->fade.setEndValue(0.);
+        const auto weak=std::weak_ptr<Pulse>(pulse);
+        QObject::connect(&pulse->grow,&QVariantAnimation::valueChanged,owner_,[owner=owner_,weak](const QVariant& value) { if(auto pulse=weak.lock()) { pulse->progress=value.toReal(); owner->update(); } });
+        QObject::connect(&pulse->fade,&QVariantAnimation::valueChanged,owner_,[owner=owner_,weak](const QVariant& value) { if(auto pulse=weak.lock()) { pulse->opacity=value.toReal(); owner->update(); } });
+        QObject::connect(&pulse->fade,&QVariantAnimation::finished,owner_,[weak] { if(auto pulse=weak.lock()) { pulse->opacity=0.; pulse->grow.stop(); } });
+        pulses_.push_back(pulse); pulse->grow.start(); owner_->update();
+    }
+    void stop() { if(!pulses_.empty()) { auto& pulse=pulses_.back(); if(!pulse->fading) { pulse->fading=true; pulse->fade.start(); } } }
+    void clear() { pulses_.clear(); }
+    void paint(QPainter& painter,const QColor& ink) const {
+        for(const auto& pulse:pulses_) if(pulse->opacity>0.) {
+            painter.save(); painter.setRenderHint(QPainter::Antialiasing); painter.setPen(Qt::NoPen); painter.setBrush(ink); painter.setOpacity(painter.opacity()*pulse->opacity);
+            const qreal radius=qRound(pulse->radius*pulse->progress); painter.drawEllipse(pulse->origin,radius,radius); painter.restore();
+        }
+    }
+private:
+    struct Pulse { explicit Pulse(QWidget* owner):grow(owner),fade(owner) {} QVariantAnimation grow,fade; QPointF origin; int radius=0; qreal progress=0.,opacity=1.; bool fading=false; };
+    QWidget* owner_; std::vector<std::shared_ptr<Pulse>> pulses_;
+};
+
+NativeRippleAnimation::NativeRippleAnimation(QWidget* owner):impl_(std::make_unique<Impl>(owner)) {}
+NativeRippleAnimation::~NativeRippleAnimation()=default;
+void NativeRippleAnimation::start(QPointF origin,const QRectF& mask) { impl_->start(origin,mask); }
+void NativeRippleAnimation::stop() { impl_->stop(); }
+void NativeRippleAnimation::clear() { impl_->clear(); }
+void NativeRippleAnimation::paint(QPainter& painter,const QColor& ink) const { impl_->paint(painter,ink); }
+
+NativeSettingsRow::NativeSettingsRow(QString label, QString value, QIcon icon, QWidget* parent)
+    : QPushButton(std::move(label), parent), value_(std::move(value)), ripple_(this) {
+    connect(this,&QAbstractButton::released,this,[this] { ripple_.stop(); });
+    setObjectName("nativeSettingsRow");
+    setIcon(std::move(icon));
+    setIconSize(QSize(24, 24));
+    setAccessibleName(text());
+    setAccessibleDescription(value_);
+    // settings_builder.cpp defaults to settingsButton: text height20 plus
+    // 10px top/bottom padding. settingsButtonNoIcon uses bottom padding8.
+    setFixedHeight(this->icon().isNull() ? 38 : 40);
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    setCursor(Qt::PointingHandCursor);
+    setAutoDefault(false);
+    setMouseTracking(true);
+}
+
+void NativeSettingsRow::mousePressEvent(QMouseEvent* event) {
+    if(event->button()==Qt::LeftButton && isEnabled()) ripple_.start(event->position(),rect());
+    QPushButton::mousePressEvent(event);
+}
+void NativeSettingsRow::mouseReleaseEvent(QMouseEvent* event) {
+    const QPointer<NativeSettingsRow> guard(this); QPushButton::mouseReleaseEvent(event);
+    if(guard && event->button()==Qt::LeftButton) guard->ripple_.stop();
+}
+void NativeSettingsRow::hideEvent(QHideEvent* event) { ripple_.clear(); QPushButton::hideEvent(event); }
+void NativeSettingsRow::changeEvent(QEvent* event) { QPushButton::changeEvent(event); if(event->type()==QEvent::EnabledChange && !isEnabled()) ripple_.clear(); }
+
+void NativeSettingsRow::setValue(QString value) {
+    if (value_ == value) return;
+    value_ = std::move(value);
+    setAccessibleDescription(value_);
+    update();
+}
+
+void NativeSettingsRow::setTrailingChevron(bool enabled) {
+    if (trailing_chevron_ == enabled) return;
+    trailing_chevron_ = enabled;
+    update();
+}
+
+QSize NativeSettingsRow::sizeHint() const { return QSize(364, icon().isNull() ? 38 : 40); }
+QSize NativeSettingsRow::minimumSizeHint() const { return QSize(120, icon().isNull() ? 38 : 40); }
+
+void NativeSettingsRow::paintEvent(QPaintEvent*) {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing);
+    const auto group = isEnabled() ? QPalette::Active : QPalette::Disabled;
+    const bool over=isEnabled() && (underMouse() || isDown());
+    const auto variant=design::active_theme_variant(); const int scheme=static_cast<int>(variant);
+    const char* backgrounds[]={"#ffffff","#ffffff","#17212b","#282e33"};
+    const char* backgroundsOver[]={"#f1f1f1","#f1f1f1","#232e3c","#313b43"};
+    painter.fillRect(rect(),design::colorize_theme_color(QColor((over ? backgroundsOver : backgrounds)[scheme]),variant));
+    const char* rippleInk[]={"#e5e5e5","#e5e5e5","#24303d","#3f4850"};
+    ripple_.paint(painter,design::colorize_theme_color(QColor(rippleInk[scheme]),variant));
+    QFont rowFont(font());
+    // Pinned lib_ui basic.style boxFontSize14 -> widgets.style boxTextStyle,
+    // used by both settingsButton text and defaultSettingsRightLabel.
+    rowFont.setPixelSize(14);
+    rowFont.setWeight(QFont::Normal);
+    painter.setFont(rowFont);
+    const QFontMetrics metrics(rowFont);
+    // Ui::Text::Renderer uses top + styleFont.ascent with the font's rounded
+    // QFontMetricsF ascent; it does not center text within SettingsButton's
+    // nominal 20px content area. Keep that exact baseline for both labels.
+    const int textTop = property("nativePowerRow").toBool() ? 8 : 10;
+    const int baseline = textTop + qRound(QFontMetricsF(rowFont).ascent());
+    const bool rtl = layoutDirection() == Qt::RightToLeft;
+    const auto visual = [this](const QRect& rect) {
+        return QStyle::visualRect(layoutDirection(), this->rect(), rect);
+    };
+    // settings/settings.style: settingsButton padding (60,10,22,10),
+    // iconLeft20; settingsButtonNoIcon paddingLeft22.
+    const int nameLeft = icon().isNull() ? 22 : property("nativePowerRow").toBool() ? 57 : 60;
+    int right = width() - (property("nativeSettingsRightPadding").isValid() ? property("nativeSettingsRightPadding").toInt() : 22);
+    if (trailing_chevron_) {
+        const auto arrow = visual(QRect(right - 7, (height() - 12) / 2, 7, 12));
+        painter.setPen(QPen(isEnabled() ? QColor("#a0aab2")
+                                      : palette().color(group, QPalette::Mid),
+                            1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        QPainterPath path;
+        path.moveTo(rtl ? arrow.right() : arrow.left(), arrow.top());
+        path.lineTo(rtl ? arrow.left() : arrow.right(), arrow.center().y());
+        path.lineTo(rtl ? arrow.right() : arrow.left(), arrow.bottom());
+        painter.drawPath(path);
+        right -= 20;
+    }
+    const int available = std::max(0, right - nameLeft);
+    // settings_common.cpp CreateRightLabel reserves the full title width
+    // and settingsButtonRightSkip23; it has no percentage width cap.
+    const int valueAvailable=std::max(0,available-qCeil(QFontMetricsF(rowFont).horizontalAdvance(text()))-23);
+    auto valueFont=rowFont;
+    if(property("nativeSettingsValueFontSize").isValid()) valueFont.setPixelSize(property("nativeSettingsValueFontSize").toInt());
+    const QFontMetricsF valueMetrics(valueFont);
+    // Elide against the available budget, never a separately rounded natural
+    // width: DirectWrite's fractional advance can otherwise turn English into
+    // Engli... despite hundreds of spare pixels.
+    const auto valueText=valueMetrics.elidedText(value_,Qt::ElideRight,valueAvailable);
+    const int valueWidth=qCeil(valueMetrics.horizontalAdvance(valueText));
+    const QRect nameRect = visual(QRect(nameLeft, 10,
+        available, 20));
+    // Follow the active native scheme rather than reducing all schemes to
+    // a binary light/dark pair; disabled text keeps Qt's accessible palette.
+    const auto& settingsColors = design::native_settings_colors();
+    const char* attention[]={"#d14e4e","#d14e4e","#ec3942","#f57474"};
+    const char* attentionOver[]={"#d14e4e","#d14e4e","#ec3942","#e76060"};
+    const char* textOver[]={"#222222","#222222","#e9e9e9","#e9e9e9"};
+    const QColor labelInk=property("nativeSettingsAttention").toBool() ? design::colorize_theme_color(QColor((over ? attentionOver : attention)[scheme]),variant) : property("nativeSettingsLight").toBool() ? QColor(settingsColors.active_text) : over ? design::colorize_theme_color(QColor(textOver[scheme]),variant) : QColor(settingsColors.body);
+    painter.setPen(isEnabled() ? labelInk
+                               : palette().color(group, QPalette::WindowText));
+    const auto nameText = metrics.elidedText(text(), Qt::ElideRight, nameRect.width());
+    const int nameX = rtl ? nameRect.right() + 1 - metrics.horizontalAdvance(nameText) : nameRect.left();
+    if(!property("nativePowerGroupLabel").toBool()) painter.drawText(QPointF(nameX, baseline), nameText);
+    if (valueWidth) {
+        painter.setPen(isEnabled() ? QColor(settingsColors.active_text)
+                                   : palette().color(group, QPalette::Text));
+        painter.setFont(valueFont);
+        const int valueRight=property("nativeSettingsValueRightPadding").isValid() ? width()-property("nativeSettingsValueRightPadding").toInt() : right-1;
+        const auto valueRect = visual(QRect(valueRight-valueWidth, 10, valueWidth, 20));
+        // FlatLabel paints at the left origin of its ceil-width widget.
+        const int valueX = valueRect.left();
+        const int valueBaseline=property("nativeSettingsValueCentered").toBool() ? (height()-qRound(QFontMetricsF(valueFont).height()))/2+qRound(QFontMetricsF(valueFont).ascent()) : baseline;
+        painter.drawText(QPointF(valueX, valueBaseline), valueText);
+    }
+    const int iconSide=property("nativeSettingsIconSize").isValid() ? property("nativeSettingsIconSize").toInt() : 24;
+    const int iconLeft=property("nativeSettingsIconLeft").isValid() ? property("nativeSettingsIconLeft").toInt() : 20;
+    if (!icon().isNull()) icon().paint(&painter, visual(QRect(iconLeft, (height() - iconSide) / 2, iconSide, iconSide)), Qt::AlignCenter,
+                                      isEnabled() ? QIcon::Normal : QIcon::Disabled);
+}
+
+// Pinned chat_style.cpp ColorIndexToPaletteIndex and four original palettes.
+QVector<NativePeerColorChoice> native_peer_name_colors() {
+    static const char* colors[4][8]={
+        {"#c03d33","#4fad2d","#d09306","#168acd","#8544d6","#cd4073","#2996ad","#ce671b"},
+        {"#c03d33","#4fad2d","#d09306","#168acd","#8544d6","#cd4073","#2996ad","#ce671b"},
+        {"#fb6169","#85de85","#f3bc5c","#65bdf3","#b48bf2","#ff5694","#62d4e3","#faa357"},
+        {"#ec7577","#86d67f","#e4c054","#68c7f3","#b383f3","#e16794","#57c9e0","#efb05d"}
+    };
+    constexpr int mapping[]={0,7,4,1,6,3,5};
+    const auto variant=design::active_theme_variant(); QVector<NativePeerColorChoice> result; const char* names[]={"Red","Orange","Violet","Green","Cyan","Blue","Pink"};
+    for(int i=0;i<7;++i) { const QColor ink=design::colorize_theme_color(QColor(colors[int(variant)][mapping[i]]),variant); auto bg=ink; bg.setAlpha(30); result.push_back({QString::number(i),{ink},ink,bg,{},QString::fromLatin1(names[i])}); }
+    return result;
+}
+
+namespace {
+QFont peer_color_font(int size,bool semibold=false) { QFont result("Open Sans"); result.setPixelSize(size); result.setWeight(semibold ? QFont::DemiBold : QFont::Normal); return result; }
+int peer_color_ascent(const QFont& shaped) { auto normal=shaped; normal.setStyleName({}); normal.setWeight(QFont::Normal); return qRound(QFontMetricsF(normal).ascent()); }
+void paint_peer_color_circle(QPainter& painter,QRectF rect,const QVector<QColor>& palette) {
+    if(palette.isEmpty()) return;
+    const auto originalCenter=rect.center(); const auto originalWidth=rect.width();
+    painter.save(); painter.setPen(Qt::NoPen);
+    if(palette.size()>=2) { const QPointF center=rect.center(); painter.translate(center); painter.rotate(-45); rect.translate(-center); painter.setClipRect(QRectF(-rect.width(),0,3*rect.width(),rect.height())); painter.setBrush(palette[1]); painter.drawEllipse(rect); painter.setClipRect(QRectF(-rect.width(),-rect.height(),3*rect.width(),rect.height())); }
+    painter.setBrush(palette[0]); painter.drawEllipse(rect); painter.restore();
+    if(palette.size()>=3) { painter.save(); painter.setPen(Qt::NoPen); painter.setBrush(palette[2]); const qreal side=originalWidth*.3; const QPointF center=originalCenter; painter.drawRoundedRect(QRectF(center.x()-side/2,center.y()-side/2,side,side),originalWidth*.1,originalWidth*.1); painter.restore(); }
+}
+class PeerColorHitButton final : public QAbstractButton {
+public:
+    PeerColorHitButton(QString label,QWidget* parent):QAbstractButton(parent) { setText(label); setAccessibleName(label); setCursor(Qt::PointingHandCursor); setFocusPolicy(Qt::StrongFocus); }
+protected:
+    void paintEvent(QPaintEvent*) override {}
+};
+class PeerColorSwatch final : public QAbstractButton {
+public:
+    PeerColorSwatch(NativePeerColorChoice choice,QWidget* parent):QAbstractButton(parent),choice_(std::move(choice)),motion_(this) {
+        setObjectName("peerColorSwatch"); setProperty("peerColorId",choice_.id); setAccessibleName(choice_.label.isEmpty() ? "Color" : choice_.label); setCursor(Qt::PointingHandCursor); setFocusPolicy(Qt::StrongFocus);
+        motion_.setObjectName("nativePeerColorSelection"); motion_.setDuration(150); motion_.setEasingCurve(QEasingCurve::Linear);
+        connect(&motion_,&QVariantAnimation::valueChanged,this,[this](const QVariant& value) { level_=value.toReal(); update(); });
+    }
+    void select(bool selected,bool instant=false) { if(selected_==selected && !instant) return; selected_=selected; motion_.stop(); if(instant || !isVisible()) { level_=selected ? 1. : 0.; update(); } else { motion_.setStartValue(level_); motion_.setEndValue(selected ? 1. : 0.); motion_.start(); } }
+protected:
+    void paintEvent(QPaintEvent*) override { QPainter painter(this); painter.setRenderHint(QPainter::Antialiasing); if(!isEnabled()) painter.setOpacity(.5); paint_peer_color_circle(painter,QRectF(rect()),choice_.palette); if(level_>0.) { painter.setPen(QPen(QColor(design::active_theme().surface),2*level_)); painter.setBrush(Qt::NoBrush); painter.drawEllipse(QRectF(rect()).adjusted(3,3,-3,-3)); } }
+    void hideEvent(QHideEvent* event) override { motion_.stop(); level_=selected_ ? 1. : 0.; QAbstractButton::hideEvent(event); }
+private:
+    NativePeerColorChoice choice_; QVariantAnimation motion_; qreal level_=0.; bool selected_=false;
+};
+}
+
+NativePeerColorRow::NativePeerColorRow(QIcon icon,QWidget* parent):NativeSettingsRow("Your name color",{},std::move(icon),parent) { setProperty("nativeSettingsRightPadding",48); setObjectName("accountInformationColor"); }
+void NativePeerColorRow::setSample(QString name,NativePeerColorChoice nameColor,NativePeerColorChoice profileColor) { peer_name_=std::move(name); name_color_=std::move(nameColor); profile_color_=std::move(profileColor); update(); }
+void NativePeerColorRow::paintEvent(QPaintEvent* event) {
+    NativeSettingsRow::paintEvent(event); QPainter painter(this); painter.setRenderHint(QPainter::Antialiasing);
+    const auto labelFont=peer_color_font(14); const auto badgeFont=peer_color_font(10,true); const int badgeWidth=qCeil(QFontMetricsF(badgeFont).horizontalAdvance("NEW"))+8;
+    auto badgeNormal=badgeFont; badgeNormal.setWeight(QFont::Normal); const int badgeHeight=qRound(QFontMetricsF(badgeNormal).height())+2;
+    const int badgeLeft=60+qRound(QFontMetricsF(labelFont).horizontalAdvance(text()))+qRound(QFontMetricsF(labelFont).horizontalAdvance(QStringLiteral(" ")));
+    const int badgeTop=10+peer_color_ascent(labelFont)-peer_color_ascent(badgeFont)-1;
+    if(width()-badgeLeft-48>=badgeWidth) { const QRect badge(badgeLeft,badgeTop,badgeWidth,badgeHeight); painter.setPen(Qt::NoPen); painter.setBrush(QColor(design::native_settings_colors().checkbox_active)); painter.drawRoundedRect(badge,4,4); painter.setFont(badgeFont); painter.setPen(Qt::white); painter.drawText(QPointF(badgeLeft+4,badgeTop+1+peer_color_ascent(badgeFont)),"NEW"); }
+    const auto sampleFont=peer_color_font(13,true); auto normal=sampleFont; normal.setWeight(QFont::Normal);
+    const bool profile=!profile_color_.palette.isEmpty(); const bool hasColor=!name_color_.id.isEmpty() && name_color_.id!="0";
+    if(profile) {
+        const int right=14; const QRectF nameCircle(width()-right-20,(height()-20)/2.,20,20); const QRectF profileCircle=nameCircle.translated(hasColor ? -16 : 0,0); paint_peer_color_circle(painter,profileCircle,profile_color_.palette);
+        if(hasColor) { painter.save(); QPainterPath clip; clip.addEllipse(nameCircle); QPainterPath cut; cut.addEllipse(nameCircle.translated(-13,0)); painter.setClipPath(clip.subtracted(cut)); paint_peer_color_circle(painter,nameCircle,name_color_.palette); painter.restore(); }
+    } else if(name_color_.name.isValid()) {
+        const int available=std::max(0,width()-60-48+20-qRound(QFontMetricsF(labelFont).horizontalAdvance(text()))-23);
+        const int pillHeight=qRound(QFontMetricsF(normal).height())+4; const int pillWidth=std::min(qCeil(QFontMetricsF(sampleFont).horizontalAdvance(peer_name_))+16,available);
+        if(pillWidth>16) { const QRect pill(width()-14-pillWidth,(height()-pillHeight)/2,pillWidth,pillHeight); painter.setPen(Qt::NoPen); painter.setBrush(name_color_.background); painter.drawRoundedRect(pill,pillHeight/2.,pillHeight/2.); painter.setFont(sampleFont); painter.setPen(name_color_.name); painter.drawText(QPointF(pill.left()+8,pill.top()+2+peer_color_ascent(sampleFont)),QFontMetrics(sampleFont).elidedText(peer_name_,Qt::ElideRight,pillWidth-16)); }
+    }
+}
+
+namespace {
+void paint_peer_profile_background(QPainter& painter,const QRect& rect,const NativePeerColorChoice& color,const QColor& fallback) {
+    if(color.profileBackground.isEmpty()) painter.fillRect(rect,fallback);
+    else if(color.profileBackground.size()==1) painter.fillRect(rect,color.profileBackground.front());
+    else { QRadialGradient gradient(QPointF(rect.width()/2,rect.height()/2-30),rect.height()/2); gradient.setColorAt(0.,color.profileBackground[1]); gradient.setColorAt(1.,color.profileBackground[0]); painter.fillRect(rect,gradient); }
+}
+}
+NativePeerColorBackground::NativePeerColorBackground(QWidget* parent):QWidget(parent) {}
+void NativePeerColorBackground::setProfileColor(NativePeerColorChoice color) { color_=std::move(color); update(); }
+void NativePeerColorBackground::paintEvent(QPaintEvent*) { QPainter painter(this); paint_peer_profile_background(painter,rect(),color_,QColor(design::native_settings_colors().divider)); }
+
+NativePeerColorCover::NativePeerColorCover(QWidget* parent):QWidget(parent) { setFixedHeight(184); setAttribute(Qt::WA_TransparentForMouseEvents); }
+void NativePeerColorCover::setIdentity(QPixmap avatar,QString name,QString status) { avatar_=std::move(avatar); name_=std::move(name); status_=std::move(status); update(); }
+void NativePeerColorCover::setProfileColor(NativePeerColorChoice color) { color_=std::move(color); update(); }
+void NativePeerColorCover::paintEvent(QPaintEvent*) {
+    QPainter painter(this); painter.setRenderHint(QPainter::Antialiasing); const auto variant=design::active_theme_variant(); const int scheme=int(variant);
+    paint_peer_profile_background(painter,rect(),color_,QColor(design::active_theme().surface));
+    const QRect avatar((width()-80)/2,24,80,80); if(!avatar_.isNull()) { painter.save(); QPainterPath clip; clip.addEllipse(avatar); painter.setClipPath(clip); painter.drawPixmap(avatar,avatar_,avatar_.rect()); painter.restore(); }
+    const char* foreground[]={"#222222","#222222","#e9e8e8","#e9e8e8"};
+    const QColor titleInk=color_.profileBackground.isEmpty() ? design::colorize_theme_color(QColor(foreground[scheme]),variant) : color_.name;
+    const auto titleFont=peer_color_font(14,true); painter.setFont(titleFont); painter.setPen(titleInk); const auto name=QFontMetrics(titleFont).elidedText(name_,Qt::ElideRight,std::max(0,width()-44));
+    const int x=(width()-qCeil(QFontMetricsF(titleFont).horizontalAdvance(name)))/2; painter.drawText(QPointF(x,113+peer_color_ascent(titleFont)),name);
+    const auto statusFont=peer_color_font(13); painter.setFont(statusFont); painter.setPen(color_.profileBackground.isEmpty() ? QColor(design::native_settings_colors().active_text) : titleInk); const int statusX=(width()-qCeil(QFontMetricsF(statusFont).horizontalAdvance(status_)))/2; painter.drawText(QPointF(statusX,134+peer_color_ascent(statusFont)),status_);
+}
+
+struct NativePeerColorTabs::Impl {
+    explicit Impl(NativePeerColorTabs* owner):owner(owner),motion(owner) { motion.setObjectName("nativePeerColorTabAnimation"); motion.setDuration(300); motion.setEasingCurve(QEasingCurve::OutQuint); QObject::connect(&motion,&QVariantAnimation::valueChanged,owner,[this](const QVariant& value) { position=value.toReal(); this->owner->update(); }); for(int i=0;i<2;++i) { auto* button=new PeerColorHitButton(i ? "Name" : "Profile",owner); button->setObjectName(i ? "peerColorNameTab" : "peerColorProfileTab"); buttons.push_back(button); QObject::connect(button,&QAbstractButton::clicked,owner,[owner,i] { owner->setCurrentIndex(i); }); } }
+    NativePeerColorTabs* owner; QVariantAnimation motion; QVector<PeerColorHitButton*> buttons; int current=0; qreal position=0.;
+};
+NativePeerColorTabs::NativePeerColorTabs(QWidget* parent):QWidget(parent),impl_(std::make_unique<Impl>(this)) { setFixedHeight(36); }
+NativePeerColorTabs::~NativePeerColorTabs()=default;
+int NativePeerColorTabs::currentIndex() const { return impl_->current; }
+void NativePeerColorTabs::setCurrentIndex(int index,bool animated) { if(index<0 || index>1 || impl_->current==index) return; impl_->current=index; impl_->motion.stop(); if(animated && isVisible()) { impl_->motion.setStartValue(impl_->position); impl_->motion.setEndValue(qreal(index)); impl_->motion.start(); } else { impl_->position=index; update(); } emit currentChanged(index); }
+void NativePeerColorTabs::resizeEvent(QResizeEvent* event) { QWidget::resizeEvent(event); impl_->buttons[0]->setGeometry(0,0,width()/2,36); impl_->buttons[1]->setGeometry(width()/2,0,width()-width()/2,36); }
+void NativePeerColorTabs::paintEvent(QPaintEvent*) {
+    QPainter painter(this); painter.setRenderHint(QPainter::Antialiasing); const auto variant=design::active_theme_variant(); const int scheme=int(variant); const char* frame[]={"#f1f1f1","#f1f1f1","#232e3c","#313b43"}; const char* active[]={"#e5e5e5","#e5e5e5","#24303d","#3f4850"}; const char* muted[]={"#999999","#999999","#708499","#82868a"}; const char* bold[]={"#222222","#222222","#e9e8e8","#e9e8e8"};
+    painter.setPen(Qt::NoPen); painter.setBrush(design::colorize_theme_color(QColor(frame[scheme]),variant)); painter.drawRoundedRect(QRectF(rect()),18,18);
+    const qreal tabWidth=(width()-12)/2.; const qreal left=std::max(6.,6+impl_->position*tabWidth-6); const qreal right=std::min(width()-6.,6+impl_->position*tabWidth+tabWidth+6);
+    painter.setBrush(design::colorize_theme_color(QColor(active[scheme]),variant)); painter.drawRoundedRect(QRectF(left,6,std::max(0.,right-left),24),12,12);
+    painter.setFont(peer_color_font(13,true)); for(int i=0;i<2;++i) { painter.setPen(design::colorize_theme_color(QColor((impl_->current==i ? bold : muted)[scheme]),variant)); painter.drawText(QRect(i*width()/2,0,width()/2,36),Qt::AlignCenter,i ? "Name" : "Profile"); }
+}
+
+struct NativePeerColorSwatches::Impl { explicit Impl(bool profile):profile(profile) {} bool profile; QString current; QVector<NativePeerColorChoice> choices; QVector<PeerColorSwatch*> buttons; };
+NativePeerColorSwatches::NativePeerColorSwatches(bool profile,QWidget* parent):QWidget(parent),impl_(std::make_unique<Impl>(profile)) { setFixedHeight(0); }
+NativePeerColorSwatches::~NativePeerColorSwatches()=default;
+void NativePeerColorSwatches::setChoices(QVector<NativePeerColorChoice> choices) {
+    for(auto* button:impl_->buttons) delete button; impl_->buttons.clear(); impl_->choices=std::move(choices);
+    for(const auto& choice:impl_->choices) { auto* button=new PeerColorSwatch(choice,this); button->select(choice.id==impl_->current,true); impl_->buttons.push_back(button); connect(button,&QAbstractButton::clicked,this,[this,id=choice.id] { if(impl_->current==id) return; setCurrentId(id); emit chosen(id); }); button->show(); } relayout();
+}
+void NativePeerColorSwatches::setCurrentId(QString id) { impl_->current=std::move(id); for(int i=0;i<impl_->buttons.size();++i) impl_->buttons[i]->select(impl_->choices[i].id==impl_->current); }
+QString NativePeerColorSwatches::currentId() const { return impl_->current; }
+void NativePeerColorSwatches::resizeEvent(QResizeEvent* event) { QWidget::resizeEvent(event); relayout(); }
+void NativePeerColorSwatches::relayout() {
+    if(width()<=0 || impl_->buttons.isEmpty()) { if(height()!=0) setFixedHeight(0); return; }
+    const int columns=impl_->profile ? 8 : 7; const qreal side=std::max(1.,(width()-13.*(columns-1))/columns); const int size=qRound(side); int top=0; qreal left=0;
+    for(int i=0;i<impl_->buttons.size();++i) { impl_->buttons[i]->setGeometry(qRound(left),top,size,size); left+=side+13; if((i+1)%columns==0) { top+=size+13; left=0; } }
+    const int fullHeight=std::max(0,top-13+(impl_->buttons.size()%columns ? size+13 : 0)); if(height()!=fullHeight) setFixedHeight(fullHeight);
+}
+
+struct VoiceCapture::Impl {
+    bool active = false;
+    bool announced = false;
+    bool preview = false;
+    QString error;
+    QElapsedTimer elapsed;
+    int seconds = 0;
+    int rate = 16000;
+    int channels = 1;
+    int sample_bytes = 2;
+    bool floating = false;
+    QByteArray completed;
+    std::unique_ptr<CaptureBuffer> buffer;
+    QTimer* timer = nullptr;
+#ifdef DESKTOP_HAVE_AUDIO_CAPTURE
+    QAudioSource* source = nullptr;
+#endif
+};
+
+VoiceCapture::VoiceCapture(QObject* parent) : QObject(parent), impl_(std::make_unique<Impl>()) {
+    impl_->timer = new QTimer(this);
+    impl_->timer->setSingleShot(true);
+    connect(impl_->timer, &QTimer::timeout, this, [this] { stop(false); });
+}
+
+VoiceCapture::~VoiceCapture() {
+    // Destruction must not send UI state/error callbacks into partially torn
+    // down owners. QAudioSource is stopped before its output buffer dies.
+    blockSignals(true);
+    stop(true);
+}
+
+bool VoiceCapture::start(bool preview) {
+    auto& state = *impl_;
+    if (state.active) return true;
+    state.error.clear(); state.completed.clear(); state.seconds = 0;
+    state.preview = preview;
+    state.rate = 16000; state.channels = 1; state.sample_bytes = 2; state.floating = false;
+    // This branch precedes all QMediaDevices/QAudioSource construction. UI
+    // preview never enumerates hardware or requests microphone permission.
+    if (preview) {
+        state.active = true;
+        state.announced = true;
+        state.elapsed.start();
+        state.timer->start(300000);
+        emit activeChanged(true);
+        return true;
+    }
+#ifdef DESKTOP_HAVE_AUDIO_CAPTURE
+    const auto device = selected_audio_device(true);
+    if (device.isNull()) state.error = tr("No microphone is available.");
+    else {
+        QAudioFormat format;
+        format.setSampleRate(16000); format.setChannelCount(1);
+        format.setSampleFormat(QAudioFormat::Int16);
+        if (!device.isFormatSupported(format)) format = device.preferredFormat();
+        if (!format.isValid() || format.bytesPerSample() <= 0 || format.channelCount() > 8
+            || format.sampleRate() > 384000) state.error = tr("The microphone format is unsupported.");
+        else {
+            state.rate = format.sampleRate(); state.channels = format.channelCount();
+            state.sample_bytes = format.bytesPerSample();
+            state.floating = format.sampleFormat() == QAudioFormat::Float;
+            state.buffer = std::make_unique<CaptureBuffer>(this, state.rate, state.channels,
+                                                         state.sample_bytes, state.floating);
+            state.source = new QAudioSource(device, format, this);
+            connect(state.source, &QAudioSource::stateChanged, this, [this](QtAudio::State) {
+                if (!impl_->active || !impl_->source || impl_->source->error() == QtAudio::NoError) return;
+                QTimer::singleShot(0, this, [this] {
+                    if (!impl_->active || !impl_->source || impl_->source->error() == QtAudio::NoError) return;
+                    impl_->error = tr("Microphone capture failed. Check microphone access and device availability.");
+                    const auto message = impl_->error;
+                    const QPointer<VoiceCapture> guard(this);
+                    stop(true);
+                    if (guard) emit guard->errorOccurred(message);
+                });
+            });
+            state.active = true;
+            state.elapsed.start();
+            state.source->start(state.buffer.get());
+            if (state.source->error() != QtAudio::NoError) {
+                state.error = tr("Microphone capture could not start. Check microphone access.");
+                stop(true);
+            } else {
+                state.timer->start(300000);
+                state.announced = true;
+                emit activeChanged(true);
+                return true;
+            }
+        }
+    }
+#else
+    state.error = tr("Audio capture is unavailable in this build.");
+#endif
+    emit errorOccurred(state.error);
+    return false;
+}
+
+bool VoiceCapture::active() const { return impl_->active; }
+QString VoiceCapture::error() const { return impl_->error; }
+float VoiceCapture::takeLevel() { return impl_->buffer ? impl_->buffer->takeLevel() : 0.f; }
+int VoiceCapture::elapsedSeconds() const {
+    return impl_->active ? std::min(300, int(impl_->elapsed.elapsed() / 1000)) : impl_->seconds;
+}
+
+QByteArray VoiceCapture::stop(bool discard) {
+    auto& state = *impl_;
+    state.timer->stop();
+    if (!state.active) {
+        if (discard) state.completed.clear();
+        return state.completed;
+    }
+    state.seconds = elapsedSeconds();
+    state.active = false;
+    const bool announced = state.announced;
+    state.announced = false;
+#ifdef DESKTOP_HAVE_AUDIO_CAPTURE
+    if (state.source) {
+        disconnect(state.source, nullptr, this, nullptr);
+        state.source->stop();
+        delete state.source;
+        state.source = nullptr;
+    }
+#endif
+    QByteArray pcm;
+    if (!discard) {
+        if (state.preview) pcm = QByteArray(std::max(1, state.seconds) * 16000 * 2, '\0');
+        else if (state.buffer) pcm = state.buffer->take();
+    }
+    state.buffer.reset();
+    state.completed = discard ? QByteArray()
+        : waveBytes(std::move(pcm), state.rate, state.channels, state.sample_bytes, state.floating);
+    const auto result = state.completed;
+    if (announced) emit activeChanged(false);
+    return result;
+}
+
+// Source EmojiColorPicker geometry/picking:10px shadow margins,8px padding,
+// 1px separator,34x32 hover,24px atlas glyphs and200ms opacity transitions.
+class NativeEmojiVariantPicker final : public QWidget {
+public:
+    explicit NativeEmojiVariantPicker(QWidget* parent):QWidget(parent),fade_(this) {
+        setObjectName("emojiVariantsPopup"); setAttribute(Qt::WA_NoSystemBackground); setAttribute(Qt::WA_TranslucentBackground); setMouseTracking(true); setFocusPolicy(Qt::StrongFocus); setAccessibleName(tr("Choose emoji skin tone")); hide();
+        fade_.setObjectName("emojiSkinFade"); fade_.setDuration(200); fade_.setStartValue(0.); fade_.setEndValue(1.); fade_.setEasingCurve(QEasingCurve::Linear);
+        connect(&fade_,&QVariantAnimation::valueChanged,this,[this](const QVariant& value) { opacity_=value.toReal(); update(); });
+        connect(&fade_,&QVariantAnimation::finished,this,[this] { if(hiding_) { hide(); if(return_focus_ && return_focus_->isVisible()) return_focus_->setFocus(Qt::OtherFocusReason); } });
+    }
+    bool active() const { return isVisible() && !hiding_; }
+    void hideFast() { fade_.stop(); hiding_=false; opacity_=0; hide(); }
+    void dismiss() { if(!isVisible() || hiding_) return; hiding_=true; fade_.stop(); fade_.setStartValue(opacity_); fade_.setEndValue(0.); fade_.start(); }
+    void showFor(QStringList variants,QWidget* cell,QRect usable,int column,std::function<void(QString)> chosen) {
+        variants_=std::move(variants); chosen_=std::move(chosen); return_focus_=cell; single_=cell->size(); selected_=pressed_=-1; hiding_=false;
+        resize(20+single_.width()*variants_.size()+(variants_.size()-2)*8+1,36+single_.height());
+        const auto cell_top=cell->mapTo(parentWidget(),QPoint()); qreal coefficient=column/7.; if(layoutDirection()==Qt::RightToLeft) coefficient=1-coefficient;
+        int y=cell_top.y()-height()+8; if(y<usable.top()) y=cell_top.y()+single_.height()-8;
+        move(usable.x()+qRound(std::max(0,usable.width()-width())*coefficient),std::clamp(y,usable.top(),std::max(usable.top(),usable.bottom()-height()+1)));
+        fade_.stop(); opacity_=0; show(); raise(); setFocus(Qt::PopupFocusReason); fade_.setStartValue(0.); fade_.setEndValue(1.); fade_.start();
+    }
+    void hoverGlobal(QPoint global) { setSelected(hit(mapFromGlobal(global))); }
+    void releaseGlobal(QPoint global) { setSelected(hit(mapFromGlobal(global))); if(selected_>=0 && (pressed_<0 || pressed_==selected_)) finish(selected_); else dismiss(); }
+protected:
+    void mouseMoveEvent(QMouseEvent* event) override { hoverGlobal(event->globalPosition().toPoint()); event->accept(); }
+    void mousePressEvent(QMouseEvent* event) override { if(event->button()==Qt::LeftButton) { setSelected(hit(event->position().toPoint())); pressed_=selected_; event->accept(); } }
+    void mouseReleaseEvent(QMouseEvent* event) override { if(event->button()==Qt::LeftButton) { releaseGlobal(event->globalPosition().toPoint()); event->accept(); } }
+    void leaveEvent(QEvent* event) override { setSelected(-1); QWidget::leaveEvent(event); }
+    void keyPressEvent(QKeyEvent* event) override {
+        if(event->key()==Qt::Key_Escape) dismiss();
+        else if(event->key()==Qt::Key_Home) setSelected(0);
+        else if(event->key()==Qt::Key_End) setSelected(variants_.size()-1);
+        else if(event->key()==Qt::Key_Left || event->key()==Qt::Key_Right) { int step=event->key()==Qt::Key_Right ? 1 : -1; if(layoutDirection()==Qt::RightToLeft) step=-step; setSelected(selected_<0 ? 0 : (selected_+step+variants_.size())%variants_.size()); }
+        else if(event->key()==Qt::Key_Return || event->key()==Qt::Key_Enter || event->key()==Qt::Key_Space) finish(selected_<0 ? 0 : selected_);
+        else { QWidget::keyPressEvent(event); return; } event->accept();
+    }
+    void paintEvent(QPaintEvent*) override {
+        QPainter painter(this); painter.setRenderHint(QPainter::Antialiasing); painter.setOpacity(opacity_); paintShadow(painter);
+        const auto& theme=design::active_theme(); painter.setPen(Qt::NoPen); painter.setBrush(QColor(theme.surface)); painter.drawRoundedRect(rect().adjusted(10,10,-10,-10),8,8);
+        const int scheme=static_cast<int>(design::active_theme_variant()); const QColor separators[]={QColor(0,0,0,24),QColor(0,0,0,24),QColor(4,8,14,86),QColor(0,0,0,24)};
+        int separator=10+16+single_.width(); if(layoutDirection()==Qt::RightToLeft) separator=width()-separator-1;
+        painter.fillRect(separator,18,1,single_.height(),separators[scheme]);
+        for(int i=0;i<variants_.size();++i) { int x=18+i*single_.width()+(i ? 17 : 0); if(layoutDirection()==Qt::RightToLeft) x=width()-x-single_.width(); const int y=18;
+            if(selected_==i) { painter.setBrush(QColor(theme.hover)); painter.drawRoundedRect(QRectF(x+(single_.width()-34)/2.,y+(single_.height()-32)/2.,34,32),8,8); }
+            painter.drawPixmap(QPoint(x+(single_.width()-24)/2,y+(single_.height()-24)/2),desktop_assets::native_emoji_pixmap(variants_[i],24,devicePixelRatioF()));
+        }
+    }
+private:
+    int hit(QPoint point) const {
+        if(point.y()<18 || point.y()>=18+single_.height()) return -1;
+        int x=(layoutDirection()==Qt::RightToLeft ? width()-point.x() : point.x())-18;
+        if(x>=0 && x<single_.width()) return 0; x-=single_.width()+17;
+        return x>=0 && x<single_.width()*(variants_.size()-1) ? x/single_.width()+1 : -1;
+    }
+    void setSelected(int index) { if(index==selected_) return; selected_=index; setAccessibleDescription(index<0 ? QString() : tr("Skin tone %1 of %2").arg(index+1).arg(variants_.size())); setCursor(index<0 ? Qt::ArrowCursor : Qt::PointingHandCursor); update(); }
+    void finish(int index) { if(index<0 || index>=variants_.size()) return; const auto token=variants_[index]; const auto callback=chosen_; hideFast(); if(callback) callback(token); }
+    void paintShadow(QPainter& painter) {
+        const int scale=std::clamp(qCeil(devicePixelRatioF()),1,3); struct Parts { QPixmap left,top,bottom,tl,bl,right,tr,br; }; static std::array<Parts,3> cached; auto& p=cached[scale-1];
+        if(p.left.isNull()) { const auto load=[scale](const QString& name) { const auto suffix=scale==1 ? QString() : QString("@%1x").arg(scale); const QImage source(":/native/icons/round_shadow_box_"+name+suffix+".png"); QImage coverage(source.size(),QImage::Format_ARGB32_Premultiplied); coverage.fill(Qt::transparent); for(int y=0;y<source.height();++y) for(int x=0;x<source.width();++x) { const auto pixel=source.pixel(x,y); coverage.setPixel(x,y,qRgba(0,0,0,qGray(pixel)*qAlpha(pixel)/255)); } auto image=QPixmap::fromImage(coverage); image.setDevicePixelRatio(scale); return image; };
+            p.left=load("left"); p.top=load("top"); p.bottom=load("bottom"); p.tl=load("top_left"); p.bl=load("bottom_left"); const auto mirror=[](const QPixmap& image) { auto result=QPixmap::fromImage(image.toImage().flipped(Qt::Horizontal)); result.setDevicePixelRatio(image.devicePixelRatio()); return result; }; p.right=mirror(p.left); p.tr=mirror(p.tl); p.br=mirror(p.bl);
+        }
+        painter.drawPixmap(0,0,p.tl); painter.drawPixmap(width()-23,0,p.tr); painter.drawPixmap(0,height()-23,p.bl); painter.drawPixmap(width()-23,height()-23,p.br);
+        if(height()>46) { painter.drawPixmap(QRect(0,23,10,height()-46),p.left); painter.drawPixmap(QRect(width()-10,23,10,height()-46),p.right); }
+        if(width()>46) { painter.drawPixmap(QRect(23,0,width()-46,10),p.top); painter.drawPixmap(QRect(23,height()-10,width()-46,10),p.bottom); }
+    }
+    QVariantAnimation fade_; qreal opacity_=0; bool hiding_=false; QStringList variants_; QSize single_{40,40}; int selected_=-1,pressed_=-1; QPointer<QWidget> return_focus_; std::function<void(QString)> chosen_;
+};
+
+class NativeEmojiCell final : public QPushButton {
+public:
+    NativeEmojiCell(QString text,QWidget* parent,NativeEmojiVariantPicker* picker,bool preferred):QPushButton(text,parent),picker_(picker),preferred_(preferred),hold_(this) { hold_.setSingleShot(true); hold_.setInterval(500); connect(&hold_,&QTimer::timeout,this,[this] { openVariants(); }); }
+    void setVariantCallback(std::function<void()> callback) { open_=std::move(callback); }
+protected:
+    void mousePressEvent(QMouseEvent* event) override {
+        if(event->button()!=Qt::LeftButton) { QPushButton::mousePressEvent(event); return; }
+        suppressed_=false; if(picker_ && picker_->active()) { suppressed_=true; picker_->dismiss(); setDown(false); event->accept(); return; }
+        QPushButton::mousePressEvent(event); if(open_) { if(preferred_) hold_.start(); else openVariants(); }
+    }
+    void mouseMoveEvent(QMouseEvent* event) override { if(suppressed_ && picker_ && picker_->active()) { picker_->hoverGlobal(event->globalPosition().toPoint()); event->accept(); } else QPushButton::mouseMoveEvent(event); }
+    void mouseReleaseEvent(QMouseEvent* event) override {
+        hold_.stop(); if(event->button()==Qt::LeftButton && suppressed_) { suppressed_=false; setDown(false); if(picker_ && picker_->active()) { const auto global=event->globalPosition().toPoint(); if(picker_->rect().contains(picker_->mapFromGlobal(global))) picker_->releaseGlobal(global); else if(preferred_) picker_->dismiss(); } event->accept(); return; } QPushButton::mouseReleaseEvent(event);
+    }
+    void leaveEvent(QEvent* event) override { hold_.stop(); QPushButton::leaveEvent(event); }
+    void contextMenuEvent(QContextMenuEvent* event) override { if(open_) { openVariants(); event->accept(); } else QPushButton::contextMenuEvent(event); }
+    void keyPressEvent(QKeyEvent* event) override { if(open_ && (event->key()==Qt::Key_Menu || (event->key()==Qt::Key_F10 && event->modifiers().testFlag(Qt::ShiftModifier)) || (!preferred_ && (event->key()==Qt::Key_Space || event->key()==Qt::Key_Return || event->key()==Qt::Key_Enter)))) { openVariants(); event->accept(); } else QPushButton::keyPressEvent(event); }
+private:
+    void openVariants() { if(!open_) return; hold_.stop(); suppressed_=true; setDown(false); open_(); }
+    QPointer<NativeEmojiVariantPicker> picker_; bool preferred_=false,suppressed_=false; QTimer hold_; std::function<void()> open_;
+};
+
+static void updateEmojiCategoryIcons(QWidget* categories) {
+    static const char* keys[]={"emoji_recent","emoji_smile","emoji_nature","emoji_food","emoji_activities","emoji_travel","emoji_objects","emoji_love"};
+    const auto variant=design::active_theme_variant(); const int scheme=static_cast<int>(variant);
+    const char* muted[]={"#999999","#999999","#6c7883","#6c7278"};
+    const auto active=scheme==2 ? QColor("#51a0e5") : scheme==3 ? QColor("#36cdb9") : QColor(design::native_settings_colors().active_text);
+    for(auto* button:categories->findChildren<QPushButton*>("emojiCategory")) { const int category=button->property("category").toInt(); if(category>=0 && category<8) button->setIcon(desktop_assets::native_icon(keys[category],24,design::colorize_theme_color(button->isChecked() ? active : QColor(muted[scheme]),variant))); }
+}
+
+NativeEmojiPanel::NativeEmojiPanel(QWidget* parent,Mode mode)
+    : QFrame(parent, Qt::Popup | Qt::FramelessWindowHint),mode_(mode) {
+    setObjectName("emojiPanelPopup");
+    setAttribute(Qt::WA_DeleteOnClose);
+    setAttribute(Qt::WA_TranslucentBackground);
+    setAccessibleName(mode_==Mode::EmojiOnly ? tr("Emoji") : tr("Emoji, stickers and GIFs"));
+    setFocusPolicy(Qt::StrongFocus);
+    variant_picker_=new NativeEmojiVariantPicker(this);
+    resize(360, 420);
+    auto* root = new QVBoxLayout(this);
+    root->setContentsMargins(8, 5, 8, 5);
+    root->setSpacing(4);
+    tabs_ = new QTabBar(this);
+    tabs_->setObjectName("emojiPanelTabs");
+    tabs_->setExpanding(true);
+    tabs_->setDrawBase(false);
+    tabs_->addTab(tr("Emoji"));
+    if(mode_==Mode::Full) { tabs_->addTab(tr("Stickers")); tabs_->addTab(tr("GIFs")); }
+    tabs_->setVisible(mode_==Mode::Full);
+    tabs_->setFixedHeight(43);
+    root->addWidget(tabs_);
+    search_ = new QLineEdit(this);
+    search_->setObjectName("emojiPanelSearch");
+    search_->setClearButtonEnabled(true);
+    search_->setAccessibleName(tr("Search"));
+    root->addWidget(search_);
+    scroll_ = new QScrollArea(this);
+    scroll_->setObjectName("emojiPanelScroll");
+    scroll_->setFrameShape(QFrame::NoFrame);
+    scroll_->setWidgetResizable(true);
+    scroll_->viewport()->installEventFilter(this);
+    scroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    auto* body = new QWidget(scroll_);
+    body->setObjectName("emojiPanelGrid");
+    grid_ = new QGridLayout(body);
+    grid_->setContentsMargins(0, 4, 0, 4);
+    grid_->setSpacing(0);
+    grid_->setAlignment(Qt::AlignTop | Qt::AlignHCenter);
+    scroll_->setWidget(body);
+    body->setAutoFillBackground(false);
+    scroll_->viewport()->setAutoFillBackground(false);
+    root->addWidget(scroll_, 1);
+    empty_ = new QLabel(this);
+    empty_->setObjectName("emojiPanelEmpty");
+    empty_->setAlignment(Qt::AlignCenter);
+    empty_->setWordWrap(true);
+    empty_->setMargin(20);
+    root->addWidget(empty_, 1);
+    categories_ = new QWidget(this);
+    categories_->setObjectName("emojiPanelCategories");
+    auto* footer = new QHBoxLayout(categories_);
+    footer->setContentsMargins(0, 0, 0, 0);
+    footer->setSpacing(0);
+    const QStringList labels {tr("Recent"),tr("Smileys and People"),tr("Animals and Nature"),tr("Food and Drink"),tr("Activity"),tr("Travel and Places"),tr("Objects"),tr("Symbols and Flags")};
+    for (int index = 0; index < labels.size(); ++index) {
+        auto* button = new QPushButton(categories_); button->setToolTip(labels[index]); button->setIconSize(QSize(24,24));
+        button->setObjectName("emojiCategory");
+        button->setProperty("category", index);
+        button->setAccessibleName(labels[index]);
+        button->setCheckable(true);
+        button->setAutoExclusive(true);
+        button->setChecked(index == category_);
+        button->setFixedHeight(36);
+        footer->addWidget(button, 1);
+        connect(button, &QPushButton::clicked, this, [this, index] {
+            category_ = index;
+            rebuildGrid();
+        });
+    }
+    root->addWidget(categories_);
+    connect(tabs_, &QTabBar::currentChanged, this, [this] { updateTab(); });
+    connect(search_, &QLineEdit::textChanged, this, [this] {
+        empty_->setText(tabs_->currentIndex() == 1
+            ? tr("Sticker search is unavailable. No sticker provider is connected.")
+            : tr("GIF search is unavailable. No GIF provider is connected."));
+    });
+    rebuildGrid();
+    updateTab();
+}
+
+void NativeEmojiPanel::setRecentTokens(QStringList tokens) {
+    tokens.removeAll(QString());
+    tokens.removeDuplicates();
+    recent_ = tokens.mid(0, 64);
+    if (category_ == 0) rebuildGrid();
+}
+
+void NativeEmojiPanel::rebuildGrid() {
+    if(variant_picker_) variant_picker_->hideFast();
+    const auto preferences=QSettings().value("emoji/variants").toMap();
+    while (auto* item = grid_->takeAt(0)) {
+        delete item->widget();
+        delete item;
+    }
+    QStringList tokens;
+    if (category_ == 0) tokens = recent_;
+    else tokens=desktop_assets::native_emoji_category(category_-1);
+    QFont emojiFont(QStringLiteral("Segoe UI Emoji"));
+    emojiFont.setPixelSize(24);
+    for (int index = 0; index < tokens.size(); ++index) {
+        const auto token = tokens[index];
+        const auto variants=desktop_assets::native_emoji_variants(token); const auto base=variants.isEmpty() ? token : variants.front(); const auto preferred=preferences.value(base).toString();
+        const bool has_preferred=variants.contains(preferred); const auto selection=category_==0 || !has_preferred ? token : preferred;
+        auto* cell = new NativeEmojiCell(selection,scroll_->widget(),variant_picker_,has_preferred); cell->setProperty("baseToken",base);
+        if(variants.size()>1) cell->setVariantCallback([this,cell,base,variants,index] {
+            const auto usable=QRect(scroll_->viewport()->mapTo(this,QPoint()),scroll_->viewport()->size());
+            variant_picker_->showFor(variants,cell,usable,index%8,[guard=QPointer<NativeEmojiPanel>(this),base](const QString& selected) {
+                if(!guard) return; QSettings settings; auto choices=settings.value("emoji/variants").toMap(); choices[base]=selected; settings.setValue("emoji/variants",choices); emit guard->tokenSelected(selected); if(guard) guard->close();
+            });
+        });
+        cell->setObjectName("emojiToken");
+        cell->setProperty("token", selection);
+        cell->setAccessibleName(selection);
+        cell->setToolTip(selection);
+        cell->setFont(emojiFont);
+        const auto glyph=desktop_assets::native_emoji_pixmap(selection,24,devicePixelRatioF()); if(!glyph.isNull()) { cell->setText({}); cell->setIcon(QIcon(glyph)); cell->setIconSize(QSize(24,24)); }
+        cell->setFixedSize(40, 40);
+        cell->setCursor(Qt::PointingHandCursor);
+        grid_->addWidget(cell, index / 8, index % 8);
+        connect(cell, &QPushButton::clicked, this, [this, selection] {
+            const QPointer<NativeEmojiPanel> guard(this);
+            emit tokenSelected(selection);
+            if (guard) guard->close();
+        });
+    }
+    // QScrollArea does not reliably propagate a rebuilt grid minimum; never
+    // compress fixed40px cells into the old viewport height.
+    scroll_->widget()->setMinimumSize(320,((tokens.size()+7)/8)*40+8);
+    updateEmojiCategoryIcons(categories_);
+    scroll_->verticalScrollBar()->setValue(0);
+    if (tokens.isEmpty()) empty_->setText(tr("No recent emoji yet."));
+    updateTab();
+}
+
+void NativeEmojiPanel::updateTab() {
+    const bool emoji = tabs_->currentIndex() == 0;
+    search_->setVisible(!emoji);
+    categories_->setVisible(emoji);
+    const bool noRecent = emoji && category_ == 0 && recent_.isEmpty();
+    scroll_->setVisible(emoji && !noRecent);
+    empty_->setVisible(!emoji || noRecent);
+    if (!emoji) {
+        search_->setPlaceholderText(tabs_->currentIndex() == 1 ? tr("Search stickers") : tr("Search GIFs"));
+        empty_->setText(tabs_->currentIndex() == 1
+            ? tr("No sticker provider is connected. Sticker search is unavailable.")
+            : tr("No GIF provider is connected. GIF search is unavailable."));
+    } else if (noRecent) empty_->setText(tr("No recent emoji yet."));
+}
+
+void NativeEmojiPanel::showAt(const QRect& globalAnchor) {
+    const auto variant=design::active_theme_variant(); const auto index=static_cast<int>(variant);
+    const auto native=[variant](const char* value) { return design::colorize_theme_color(QColor(value),variant).name(); };
+    const QString text=QString::fromLatin1(design::active_theme().text_primary),hover=QString::fromLatin1(design::active_theme().hover);
+    const char* mutedColors[]={"#999999","#999999","#6c7883","#6c7278"};
+    const char* categoryColors[]={"#f7f7f7","#f7f7f7","#17212b","#20262b"};
+    const QString muted=native(mutedColors[index]),categories=native(categoryColors[index]);
+    const QString active=index==2 ? native("#51a0e5") : index==3 ? native("#36cdb9") : QString::fromLatin1(design::native_settings_colors().active_text);
+    setStyleSheet(QStringLiteral(
+        "QFrame#emojiPanelPopup { border:none; }"
+        "QWidget#emojiPanelGrid, QScrollArea#emojiPanelScroll, QWidget#emojiPanelCategories { background:transparent; border:none; }"
+        "QWidget#emojiPanelCategories { background:%5; }"
+        "QTabBar#emojiPanelTabs::tab { background:transparent; color:%1; border:none; padding:8px 12px; font-size:13px; }"
+        "QTabBar#emojiPanelTabs::tab:selected { color:%4; border-bottom:2px solid %4; }"
+        "QPushButton#emojiToken { background:transparent; border:none; border-radius:8px; padding:0; font-family:'Segoe UI Emoji'; font-size:24px; }"
+        "QPushButton#emojiToken:hover, QPushButton#emojiToken:focus { background:%2; }"
+        "QPushButton#emojiCategory { background:transparent; border:none; color:%3; padding:0; font-size:10px; }"
+        "QPushButton#emojiCategory:checked { color:%4; }"
+        "QPushButton#emojiCategory:hover, QPushButton#emojiCategory:focus { background:%2; border-radius:4px; }"
+        "QLineEdit#emojiPanelSearch { background:%2; color:%1; border:none; border-radius:14px; padding:7px 12px; }"
+        "QLabel#emojiPanelEmpty { background:transparent; color:%3; font-size:13px; }")
+        .arg(text, hover, muted, active, categories));
+    updateEmojiCategoryIcons(categories_);
+    auto* screen = QGuiApplication::screenAt(globalAnchor.center());
+    if (!screen) screen = QGuiApplication::primaryScreen();
+    const auto available = screen ? screen->availableGeometry() : QRect(globalAnchor.topLeft(), QSize(1000, 800));
+    // TabbedPanel::updateContentHeight:43px tabs minus the shared1px line,
+    //36px footer,20px outer shadow padding and source0.75/278/640 bounds.
+    // This widget paints the selector surface; external shadow padding is excluded.
+    const auto ownerTop=parentWidget() ? parentWidget()->mapToGlobal(QPoint()).y() : available.top();
+    const int bottom=std::max(0,globalAnchor.top()-std::max(ownerTop,available.top()));
+    const int selectorMargins=42+36;
+    const int desired=mode_==Mode::EmojiOnly ? 278 : selectorMargins+std::clamp(qRound(.75*(bottom-selectorMargins))-20,278,640);
+    resize(std::min(345, available.width()),std::min(desired,available.height()));
+    int x = globalAnchor.right() - width() + 1;
+    int y = globalAnchor.top() - height() - 8;
+    if (y < available.top()) y = globalAnchor.bottom() + 8;
+    x = std::clamp(x, available.left(), std::max(available.left(), available.right() - width() + 1));
+    y = std::clamp(y, available.top(), std::max(available.top(), available.bottom() - height() + 1));
+    move(x, y);
+    show();
+    raise();
+    activateWindow();
+    setFocus(Qt::PopupFocusReason);
+}
+
+void NativeEmojiPanel::paintEvent(QPaintEvent*) {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(QPen(QColor(design::active_theme().border_subtle),1.));
+    painter.setBrush(QColor(design::active_theme().surface));
+    painter.drawRoundedRect(QRectF(rect()).adjusted(.5, .5, -.5, -.5), 8., 8.);
+}
+
+bool NativeEmojiPanel::eventFilter(QObject* watched,QEvent* event) { if(variant_picker_ && variant_picker_->active() && watched==scroll_->viewport() && event->type()==QEvent::Wheel) return true; return QFrame::eventFilter(watched,event); }
+
+void NativeEmojiPanel::keyPressEvent(QKeyEvent* event) {
+    if (event->key() == Qt::Key_Escape) { if(variant_picker_ && variant_picker_->active()) variant_picker_->dismiss(); else close(); event->accept(); }
+    else QFrame::keyPressEvent(event);
+}
+
+void NativeEmojiPanel::resizeEvent(QResizeEvent* event) {
+    QFrame::resizeEvent(event);
+    QPainterPath outline;
+    outline.addRoundedRect(QRectF(rect()), 8., 8.);
+    setMask(QRegion(outline.toFillPolygon().toPolygon()));
+}
+
+DesktopCaption::DesktopCaption(QMainWindow* window, QWidget* parent)
+    : QWidget(parent ? parent : window), window_(window) {
+    setObjectName("desktopCaption");
+    setFixedHeight(24);
+    setMouseTracking(true);
+    auto* minimum = new CaptionButton(CaptionButton::Minimize, window, this);
+    auto* maximum = new CaptionButton(CaptionButton::Maximize, window, this);
+    auto* close = new CaptionButton(CaptionButton::Close, window, this);
+    minimize_ = minimum; maximize_ = maximum; close_ = close;
+    minimum->setAccessibleName(tr("Minimize")); minimum->setToolTip(tr("Minimize"));
+    maximum->setAccessibleName(tr("Maximize or restore")); maximum->setToolTip(tr("Maximize or restore"));
+    close->setAccessibleName(tr("Close")); close->setToolTip(tr("Close"));
+    connect(minimum, &QToolButton::clicked, this, [this] { if (window_) window_->showMinimized(); });
+    connect(maximum, &QToolButton::clicked, this, &DesktopCaption::toggleMaximized);
+    connect(close, &QToolButton::clicked, this, [this] { if (window_) window_->close(); });
+    if (window) connect(window, &QWidget::windowTitleChanged, this, [this] { update(); });
+    if (window_) window_->setMouseTracking(true);
+    qApp->installEventFilter(this);
+}
+
+DesktopCaption::~DesktopCaption() {
+    qApp->removeEventFilter(this);
+    if (resize_cursor_ && window_) window_->unsetCursor();
+}
+
+QSize DesktopCaption::sizeHint() const { return QSize(240, 24); }
+
+void DesktopCaption::paintEvent(QPaintEvent*) {
+    QPainter painter(this);
+    const bool callDark = window_ && window_->property("callPanelDark").toBool();
+    const bool dark = callDark || palette().color(QPalette::Window).lightness() < 100;
+    painter.fillRect(rect(), callDark ? QColor("#1b1f23")
+        : dark ? QColor("#292e33") : QColor("#f0f0f0"));
+    if (window_ && window_->property("uiPreview").toBool()) {
+        QFont titleFont(font());
+        titleFont.setPixelSize(11);
+        titleFont.setWeight(QFont::Normal);
+        painter.setFont(titleFont);
+        painter.setPen(dark ? QColor("#aeb8c1") : QColor("#767e85"));
+        const QRect label(8, 0, std::max(0, width() - 124), height());
+        painter.drawText(label, Qt::AlignLeft | Qt::AlignVCenter,
+                         QFontMetrics(titleFont).elidedText(window_->windowTitle(), Qt::ElideRight, label.width()));
+    }
+}
+
+void DesktopCaption::resizeEvent(QResizeEvent* event) {
+    QWidget::resizeEvent(event);
+    minimize_->setGeometry(width() - 108, 0, 36, 24);
+    maximize_->setGeometry(width() - 72, 0, 36, 24);
+    close_->setGeometry(width() - 36, 0, 36, 24);
+}
+
+void DesktopCaption::toggleMaximized() {
+    if (!window_) return;
+    if (window_->isMaximized()) window_->showNormal();
+    else window_->showMaximized();
+}
+
+void DesktopCaption::mousePressEvent(QMouseEvent* event) {
+    if (event->button() == Qt::LeftButton) {
+        dragging_ = true;
+        drag_origin_ = event->globalPosition().toPoint();
+        event->accept();
+    } else QWidget::mousePressEvent(event);
+}
+
+void DesktopCaption::mouseMoveEvent(QMouseEvent* event) {
+    if (dragging_ && window_ && (event->buttons() & Qt::LeftButton)
+        && (event->globalPosition().toPoint() - drag_origin_).manhattanLength() >= QApplication::startDragDistance()) {
+        dragging_ = false;
+        if (auto* handle = window_->windowHandle()) handle->startSystemMove();
+        event->accept();
+    } else QWidget::mouseMoveEvent(event);
+}
+
+void DesktopCaption::mouseReleaseEvent(QMouseEvent* event) {
+    dragging_ = false;
+    QWidget::mouseReleaseEvent(event);
+}
+
+void DesktopCaption::mouseDoubleClickEvent(QMouseEvent* event) {
+    if (event->button() == Qt::LeftButton) {
+        dragging_ = false;
+        toggleMaximized();
+        event->accept();
+    } else QWidget::mouseDoubleClickEvent(event);
+}
+
+bool DesktopCaption::eventFilter(QObject* watched, QEvent* event) {
+    if (watched == window_ && (event->type() == QEvent::WindowStateChange
+        || event->type() == QEvent::PaletteChange || event->type() == QEvent::DynamicPropertyChange)) {
+        if (resize_cursor_ && window_ && (window_->isMaximized() || window_->isFullScreen())) {
+            window_->unsetCursor();
+            resize_cursor_ = false;
+        }
+        update();
+        maximize_->update();
+        minimize_->update();
+        close_->update();
+    }
+    auto* widget = qobject_cast<QWidget*>(watched);
+    if (!window_ || !isVisible() || !(window_->windowFlags() & Qt::FramelessWindowHint)
+        || window_->isMaximized() || window_->isFullScreen() || !widget
+        || (widget != window_ && !window_->isAncestorOf(widget)))
+        return QWidget::eventFilter(watched, event);
+    if (event->type() == QEvent::MouseMove || event->type() == QEvent::MouseButtonPress) {
+        const auto* mouse = static_cast<QMouseEvent*>(event);
+        const auto point = window_->mapFromGlobal(mouse->globalPosition().toPoint());
+        Qt::Edges edges;
+        if (point.x() >= 0 && point.x() < 4) edges |= Qt::LeftEdge;
+        if (point.x() < window_->width() && point.x() >= window_->width() - 4) edges |= Qt::RightEdge;
+        if (point.y() >= 0 && point.y() < 4) edges |= Qt::TopEdge;
+        if (point.y() < window_->height() && point.y() >= window_->height() - 4) edges |= Qt::BottomEdge;
+        if (edges) {
+            const bool horizontal = edges.testFlag(Qt::LeftEdge) || edges.testFlag(Qt::RightEdge);
+            const bool vertical = edges.testFlag(Qt::TopEdge) || edges.testFlag(Qt::BottomEdge);
+            const auto cursor = horizontal && vertical
+                ? ((edges.testFlag(Qt::LeftEdge) == edges.testFlag(Qt::TopEdge))
+                    ? Qt::SizeFDiagCursor : Qt::SizeBDiagCursor)
+                : horizontal ? Qt::SizeHorCursor : Qt::SizeVerCursor;
+            window_->setCursor(cursor);
+            resize_cursor_ = true;
+            if (event->type() == QEvent::MouseButtonPress && mouse->button() == Qt::LeftButton
+                && window_->windowHandle() && window_->windowHandle()->startSystemResize(edges)) return true;
+        } else if (resize_cursor_) {
+            window_->unsetCursor();
+            resize_cursor_ = false;
+        }
+    }
+    return QWidget::eventFilter(watched, event);
+}
+
+NativeIndicatorMotion::NativeIndicatorMotion(QAbstractButton* button)
+    :button_(button),animation_(button),ripple_(button),target_(button->isChecked()) {
+    animation_.setObjectName("nativeIndicatorToggleAnimation"); animation_.setDuration(120); animation_.setEasingCurve(QEasingCurve::Linear); settle();
+    connect(&animation_,&QVariantAnimation::valueChanged,this,[this] { button_->update(); });
+    connect(button_,&QAbstractButton::toggled,this,[this](bool checked) { toggled(checked); });
+    connect(button_,&QAbstractButton::released,this,[this] { ripple_.stop(); }); button_->installEventFilter(this);
+}
+void NativeIndicatorMotion::settle() { target_=button_->isChecked(); animation_.stop(); animation_.setStartValue(target_ ? 1. : 0.); animation_.setEndValue(target_ ? 1. : 0.); }
+void NativeIndicatorMotion::toggled(bool checked) {
+    target_=checked; animation_.stop();
+    if(!button_->isVisible()) { settle(); return; }
+    animation_.setStartValue(checked ? 0. : 1.); animation_.setEndValue(checked ? 1. : 0.); animation_.start();
+}
+qreal NativeIndicatorMotion::progress() {
+    // Signal-blocked model synchronization still paints its real Qt state.
+    if(target_!=button_->isChecked()) settle();
+    return std::clamp(animation_.currentValue().toReal(),0.,1.);
+}
+bool NativeIndicatorMotion::eventFilter(QObject* watched,QEvent* event) {
+    if(watched==button_) {
+        if(event->type()==QEvent::MouseButtonPress && button_->isEnabled()) {
+            const auto* mouse=static_cast<QMouseEvent*>(event); const auto mask=nativeIndicatorRect(button_,22).adjusted(-8,-8,8,8);
+            if(mouse->button()==Qt::LeftButton && mask.contains(mouse->position().toPoint())) ripple_.start(mouse->position()-mask.topLeft(),QRectF(0,0,38,38));
+        } else if(event->type()==QEvent::MouseButtonRelease) ripple_.stop();
+        else if(event->type()==QEvent::Hide || (event->type()==QEvent::EnabledChange && !button_->isEnabled())) { ripple_.clear(); settle(); }
+    }
+    return QObject::eventFilter(watched,event);
+}
+void NativeIndicatorMotion::paintRipple(QPainter& painter,const QRect& indicator,qreal level) {
+    const auto variant=design::active_theme_variant(); const int scheme=static_cast<int>(variant);
+    const char* over[]={"#f1f1f1","#f1f1f1","#232e3c","#313b43"}; const char* active[]={"#e3f1fa","#e3f1fa","#1d2a39","#313b43"};
+    const auto from=design::colorize_theme_color(QColor(over[scheme]),variant),to=design::colorize_theme_color(QColor(active[scheme]),variant);
+    const QColor ink(qRound(from.red()+(to.red()-from.red())*level),qRound(from.green()+(to.green()-from.green())*level),qRound(from.blue()+(to.blue()-from.blue())*level));
+    painter.save(); painter.translate(indicator.topLeft()-QPoint(8,8)); QPainterPath clip; clip.addEllipse(QRectF(0,0,38,38)); painter.setClipPath(clip,Qt::IntersectClip); ripple_.paint(painter,ink); painter.restore();
+}
+
+NativeCheckBox::NativeCheckBox(QWidget* parent):NativeCheckBox(QString(),parent) {}
+NativeCheckBox::NativeCheckBox(const QString& text,QWidget* parent):QCheckBox(text,parent),motion_(std::make_unique<NativeIndicatorMotion>(this)) {}
+NativeCheckBox::~NativeCheckBox()=default;
+NativeRadioButton::NativeRadioButton(QWidget* parent):NativeRadioButton(QString(),parent) {}
+NativeRadioButton::NativeRadioButton(const QString& text,QWidget* parent):QRadioButton(text,parent),motion_(std::make_unique<NativeIndicatorMotion>(this)) {}
+NativeRadioButton::~NativeRadioButton()=default;
+
+QSize NativeCheckBox::sizeHint() const { return nativeButtonSize(this, 22); }
+QSize NativeCheckBox::minimumSizeHint() const { return sizeHint(); }
+bool NativeCheckBox::hitButton(const QPoint& position) const { return rect().contains(position); }
+void NativeCheckBox::paintEvent(QPaintEvent*) { paintNativeButton(this, 22, false, checkState(),motion_.get()); }
+
+QSize NativeRadioButton::sizeHint() const { return nativeButtonSize(this, 22); }
+QSize NativeRadioButton::minimumSizeHint() const { return sizeHint(); }
+bool NativeRadioButton::hitButton(const QPoint& position) const { return rect().contains(position); }
+void NativeRadioButton::paintEvent(QPaintEvent*) {
+    paintNativeButton(this, 22, true, isChecked() ? Qt::Checked : Qt::Unchecked,motion_.get());
+}
+
+namespace {
+// Same separable triangular weights and integer division as pinned
+// lib_ui image_prepare.cpp BlurLargeImage. Background is reduced4x first.
+QImage photoBlur(QImage image,int radius) {
+    if(image.width()<=radius || image.height()<=radius) return image;
+    image=image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+    const int w=image.width(),h=image.height(),div=(radius+1)*(radius+1);
+    QImage horizontal(image.size(),image.format()),result(image.size(),image.format());
+    const auto pass=[&](const QImage& input,QImage& output,bool across) {
+        const auto* source=reinterpret_cast<const QRgb*>(input.constBits()); auto* target=reinterpret_cast<QRgb*>(output.bits());
+        const int sourceStride=input.bytesPerLine()/4,targetStride=output.bytesPerLine()/4,len=across ? w : h,lines=across ? h : w;
+        for(int line=0;line<lines;++line) {
+            const auto sample=[&](int index) { index=std::clamp(index,0,len-1); return source[across ? line*sourceStride+index : index*sourceStride+line]; };
+            int sum[3]={},incoming[3]={},outgoing[3]={};
+            const auto channels=[](QRgb pixel,int* values) { values[0]=qRed(pixel); values[1]=qGreen(pixel); values[2]=qBlue(pixel); };
+            for(int d=-radius;d<=radius;++d) { int values[3]; channels(sample(d),values); const int weight=radius+1-std::abs(d); for(int c=0;c<3;++c) { sum[c]+=values[c]*weight; (d>0 ? incoming[c] : outgoing[c])+=values[c]; } }
+            for(int pos=0;pos<len;++pos) {
+                target[across ? line*targetStride+pos : pos*targetStride+line]=qRgba(sum[0]/div,sum[1]/div,sum[2]/div,qAlpha(sample(pos)));
+                int entering[3],leaving[3],center[3]; channels(sample(pos+radius+1),entering); channels(sample(pos-radius),leaving); channels(sample(pos+1),center);
+                for(int c=0;c<3;++c) { sum[c]-=outgoing[c]; incoming[c]+=entering[c]; sum[c]+=incoming[c]; outgoing[c]+=center[c]-leaving[c]; incoming[c]-=center[c]; }
+            }
+        }
+    };
+    pass(image,horizontal,true); pass(horizontal,result,false);
+    result.setDevicePixelRatio(image.devicePixelRatio()); return result;
+}
+// Connected text background adapted from Telegram Desktop690d9209 editor/scene/scene_item_text.cpp.
+// Copyright Telegram Desktop contributors; GPL-3.0 (assets/native/LICENSE-GPL-3.0.txt).
+struct PhotoTextLineRect {
+	qreal left = 0;
+	qreal top = 0;
+	qreal right = 0;
+	qreal bottom = 0;
+	[[nodiscard]] qreal width() const { return right - left; }
+};
+
+QPainterPath photoTextBackground(
+		const QTextLayout &layout,
+		int contentWidth,
+		int padding,
+		qreal fontSize) {
+	const auto linePadH = fontSize * (1. / 3.);
+	const auto linePadV = fontSize * (1. / 8.);
+	const auto cornerRadius = fontSize * (1. / 3.);
+	const auto mergeRadius = cornerRadius * 1.5;
+	const auto centerX = padding + contentWidth / 2.;
+
+	auto rects = std::vector<PhotoTextLineRect>();
+	for (auto i = 0; i < layout.lineCount(); ++i) {
+		const auto line = layout.lineAt(i);
+		const auto hw = qreal(line.naturalTextWidth()) / 2. + linePadH;
+		rects.push_back({
+			.left = centerX - hw,
+			.top = padding + qreal(line.y()) - linePadV,
+			.right = centerX + hw,
+			.bottom = padding + qreal(line.y() + line.height()) + linePadV,
+		});
+	}
+
+	if (rects.empty()) {
+		return {};
+	}
+	if (rects.size() == 1) {
+		auto path = QPainterPath();
+		const auto &r = rects[0];
+		path.addRoundedRect(
+			QRectF(r.left, r.top, r.width(), r.bottom - r.top),
+			cornerRadius,
+			cornerRadius);
+		return path;
+	}
+
+	for (auto i = 1; i < int(rects.size()); ++i) {
+		rects[i - 1].bottom = rects[i].top;
+	}
+
+	for (auto i = 1; i < int(rects.size()); ++i) {
+		auto traceback = false;
+		if (std::abs(rects[i - 1].left - rects[i].left) < mergeRadius) {
+			const auto v = std::min(rects[i - 1].left, rects[i].left);
+			rects[i - 1].left = rects[i].left = v;
+			traceback = true;
+		}
+		if (std::abs(rects[i - 1].right - rects[i].right) < mergeRadius) {
+			const auto v = std::max(rects[i - 1].right, rects[i].right);
+			rects[i - 1].right = rects[i].right = v;
+			traceback = true;
+		}
+		if (traceback) {
+			for (auto j = i; j >= 1; --j) {
+				if (std::abs(rects[j - 1].left - rects[j].left)
+					< mergeRadius) {
+					const auto v = std::min(
+						rects[j - 1].left,
+						rects[j].left);
+					rects[j - 1].left = rects[j].left = v;
+				}
+				if (std::abs(rects[j - 1].right - rects[j].right)
+					< mergeRadius) {
+					const auto v = std::max(
+						rects[j - 1].right,
+						rects[j].right);
+					rects[j - 1].right = rects[j].right = v;
+				}
+			}
+		}
+	}
+
+	struct V { qreal x, y; };
+	auto verts = std::vector<V>();
+
+	verts.push_back({ rects[0].left, rects[0].top });
+	verts.push_back({ rects[0].right, rects[0].top });
+
+	for (auto i = 1; i < int(rects.size()); ++i) {
+		if (std::abs(rects[i].right - rects[i - 1].right) > 0.5) {
+			verts.push_back({ rects[i - 1].right, rects[i].top });
+			verts.push_back({ rects[i].right, rects[i].top });
+		}
+	}
+
+	const auto last = int(rects.size()) - 1;
+	verts.push_back({ rects[last].right, rects[last].bottom });
+	verts.push_back({ rects[last].left, rects[last].bottom });
+
+	for (auto i = last - 1; i >= 0; --i) {
+		if (std::abs(rects[i].left - rects[i + 1].left) > 0.5) {
+			verts.push_back({ rects[i + 1].left, rects[i + 1].top });
+			verts.push_back({ rects[i].left, rects[i + 1].top });
+		}
+	}
+
+	auto path = QPainterPath();
+	const auto n = int(verts.size());
+	for (auto i = 0; i < n; ++i) {
+		const auto &prev = verts[(i + n - 1) % n];
+		const auto &curr = verts[i];
+		const auto &next = verts[(i + 1) % n];
+
+		const auto dx1 = curr.x - prev.x;
+		const auto dy1 = curr.y - prev.y;
+		const auto len1 = std::sqrt(dx1 * dx1 + dy1 * dy1);
+
+		const auto dx2 = next.x - curr.x;
+		const auto dy2 = next.y - curr.y;
+		const auto len2 = std::sqrt(dx2 * dx2 + dy2 * dy2);
+
+		if (len1 < 0.1 || len2 < 0.1) {
+			if (i == 0) {
+				path.moveTo(curr.x, curr.y);
+			} else {
+				path.lineTo(curr.x, curr.y);
+			}
+			continue;
+		}
+
+		const auto r = std::min({
+			cornerRadius,
+			len1 / 2.,
+			len2 / 2.,
+		});
+		const auto bx = curr.x - dx1 / len1 * r;
+		const auto by = curr.y - dy1 / len1 * r;
+		const auto ax = curr.x + dx2 / len2 * r;
+		const auto ay = curr.y + dy2 / len2 * r;
+
+		if (i == 0) {
+			path.moveTo(bx, by);
+		} else {
+			path.lineTo(bx, by);
+		}
+		path.quadTo(curr.x, curr.y, ax, ay);
+	}
+	path.closeSubpath();
+	return path;
+}
+
+class PhotoControl final : public QToolButton {
+public:
+    explicit PhotoControl(QString key,QWidget* parent):QToolButton(parent),key_(std::move(key)) {
+        setFixedSize(48,48); setIconSize(QSize(32,32)); setCursor(Qt::PointingHandCursor); setFocusPolicy(Qt::TabFocus);
+        setStyleSheet("QToolButton {background:transparent;border:none;padding:0;min-width:48px;max-width:48px;min-height:48px;max-height:48px;}");
+    }
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this); p.setRenderHint(QPainter::Antialiasing);
+        if(isDown()) { p.setPen(Qt::NoPen); p.setBrush(QColor(255,255,255,24)); p.drawEllipse(QRectF(4,4,40,40)); }
+        const QColor ink=property("photoActive").toBool()
+            ? design::colorize_theme_color(QColor(design::is_dark_theme() ? design::active_theme_variant()==design::ThemeVariant::Night ? "#79e8da" : "#6ab2f2" : "#168acd"),design::active_theme_variant())
+            : QColor(255,255,255,!isEnabled() ? 38 : underMouse() ? 255 : 217);
+        desktop_assets::native_icon(key_,32,ink).paint(&p,QRect(8,8,32,32));
+        if(hasFocus()) { p.setBrush(Qt::NoBrush); p.setPen(QPen(QColor(255,255,255,150),1,Qt::DotLine)); p.drawEllipse(QRectF(5,5,38,38)); }
+    }
+private:
+    QString key_;
+};
+class PhotoEdgeControl final : public QPushButton {
+public:
+    PhotoEdgeControl(QString text,bool confirm,QWidget* parent):QPushButton(text,parent),confirm_(confirm) {
+        QFont font("Open Sans"); font.setPixelSize(14); font.setWeight(QFont::DemiBold); setFont(font);
+        const int width=QFontMetrics(font).horizontalAdvance(text)+52;
+        setStyleSheet(QString("QPushButton {background:transparent;border:none;padding:0;font-size:14px;font-weight:600;min-width:%1px;max-width:%1px;min-height:48px;max-height:48px;}").arg(width));
+        setFixedSize(width,48); setCursor(Qt::PointingHandCursor); setFocusPolicy(Qt::TabFocus);
+    }
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this); p.setRenderHint(QPainter::Antialiasing); const QRectF inner(4,4,width()-8,40);
+        if(isEnabled() && (underMouse() || isDown())) { p.setPen(Qt::NoPen); p.setBrush(QColor(0,0,0,24)); p.drawRoundedRect(inner,20,20); }
+        const char* colors[]={"#4db8ff","#4db8ff","#70baf5","#66f7e4"};
+        const auto ink=!isEnabled() ? QColor(255,255,255,60) : confirm_ ? design::colorize_theme_color(QColor(colors[int(design::active_theme_variant())]),design::active_theme_variant()) : QColor(Qt::white);
+        QFont font("Open Sans"); font.setPixelSize(14); font.setWeight(QFont::DemiBold); p.setFont(font); p.setPen(ink); p.drawText(inner,Qt::AlignCenter,text());
+        if(hasFocus()) { p.setBrush(Qt::NoBrush); p.setPen(QPen(QColor(255,255,255,150),1,Qt::DotLine)); p.drawRoundedRect(inner.adjusted(1,1,-1,-1),19,19); }
+    }
+private:
+    bool confirm_;
+};
+class PhotoTextControl final : public QPushButton {
+public:
+    explicit PhotoTextControl(QWidget* parent):QPushButton("A",parent) {
+        setFixedSize(42,42); setCursor(Qt::PointingHandCursor); setFocusPolicy(Qt::TabFocus); setAutoDefault(false);
+        setStyleSheet("QPushButton {background:transparent;border:none;padding:0;min-width:42px;max-width:42px;min-height:42px;max-height:42px;}");
+    }
+protected:
+    void paintEvent(QPaintEvent*) override { QPainter p(this); QFont font("Open Sans"); font.setPixelSize(21); font.setWeight(QFont::DemiBold); p.setFont(font); p.setPen(QColor(255,255,255,underMouse() ? 255 : 217)); p.translate(0,3); p.drawText(rect(),Qt::AlignCenter,"A"); }
+};
+class PhotoBrushControl final : public QToolButton {
+public:
+    PhotoBrushControl(QString name,QWidget* parent):QToolButton(parent),name_(std::move(name)) {
+        setFixedSize(28,28); setCheckable(true); setCursor(Qt::PointingHandCursor); setFocusPolicy(Qt::TabFocus);
+        setStyleSheet("QToolButton {background:transparent;border:none;padding:0;min-width:28px;max-width:28px;min-height:28px;max-height:28px;}");
+        animation_.setDuration(350); animation_.setStartValue(0.); animation_.setEndValue(29.);
+        QObject::connect(&animation_,&QVariantAnimation::valueChanged,this,[this](const QVariant& value) { frame_=qRound(value.toReal()); update(); });
+        QObject::connect(&animation_,&QVariantAnimation::finished,this,[this] { if(!underMouse()) { frame_=0; update(); } });
+        selection_.setDuration(120); selection_.setEasingCurve(QEasingCurve::OutCirc);
+        QObject::connect(this,&QToolButton::toggled,this,[this](bool value) { selection_.stop(); selection_.setStartValue(selected_); selection_.setEndValue(value ? 1. : 0.); selection_.start(); });
+        QObject::connect(&selection_,&QVariantAnimation::valueChanged,this,[this](const QVariant& value) { selected_=value.toReal(); update(); });
+    }
+protected:
+    void enterEvent(QEnterEvent* event) override { QToolButton::enterEvent(event); animation_.stop(); animation_.start(); }
+    void leaveEvent(QEvent* event) override { QToolButton::leaveEvent(event); if(animation_.state()!=QAbstractAnimation::Running) { frame_=0; update(); } }
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this); p.setRenderHint(QPainter::Antialiasing);
+        if(selected_>0) { p.setPen(QPen(QColor(255,255,255,qRound(89*selected_)),2)); p.setBrush(Qt::NoBrush); p.drawEllipse(QRectF(3,3,22,22)); }
+        desktop_assets::native_photo_tool_icon(name_,frame_).paint(&p,QRect(4,4,20,20));
+    }
+private:
+    void nextCheckState() override { if(!isChecked()) QToolButton::nextCheckState(); }
+    QString name_; int frame_=0; qreal selected_=0; QVariantAnimation animation_,selection_;
+};
+class PhotoColorControl final : public QToolButton {
+public:
+    QColor color=QColor(234,39,57);
+    bool spectrum=false;
+    explicit PhotoColorControl(QWidget* parent,bool sample=false):QToolButton(parent) { const int side=sample ? 20 : 24; setFixedSize(side,side); setCursor(Qt::PointingHandCursor); setFocusPolicy(Qt::TabFocus); setStyleSheet(QString("QToolButton {background:transparent;border:none;padding:0;min-width:%1px;max-width:%1px;min-height:%1px;max-height:%1px;}").arg(side)); }
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this); p.setRenderHint(QPainter::Antialiasing);
+        if(spectrum) {
+            QConicalGradient gradient(QPointF(12,12),15);
+            const QColor colors[]={QColor(235,75,75),QColor(255,165,0),QColor(255,255,0),QColor(143,206,0),QColor(0,255,255),QColor(96,128,228),QColor(238,130,238),QColor(235,75,75)};
+            for(int i=0;i<8;++i) gradient.setColorAt(i/7.,colors[i]);
+            p.setPen(QPen(QBrush(gradient),2)); p.setBrush(Qt::NoBrush); p.drawEllipse(QRectF(1,1,22,22));
+            p.setPen(Qt::NoPen); p.setBrush(color); p.drawEllipse(QRectF(5,5,14,14));
+        } else {
+            const qreal half=isChecked() ? 1 : .5; p.setPen(QPen(Qt::white,half*2)); p.setBrush(color); p.drawEllipse(QRectF(rect()).adjusted(half,half,-half,-half));
+        }
+    }
+};
+class PhotoBrushSize final : public QWidget {
+public:
+    qreal ratio=.9;
+    std::function<void(qreal)> changed;
+    explicit PhotoBrushSize(QWidget* parent):QWidget(parent) {
+        setStyleSheet("background:transparent;"); setFixedSize(87,280); setMouseTracking(true); setCursor(Qt::PointingHandCursor); setFocusPolicy(Qt::TabFocus); setAccessibleName("Brush size"); setFocusPolicy(Qt::StrongFocus);
+        expansion_.setEasingCurve(QEasingCurve::OutCirc);
+        QObject::connect(&expansion_,&QVariantAnimation::valueChanged,this,[this](const QVariant& value) { progress_=value.toReal(); update(); });
+    }
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this); p.setRenderHint(QPainter::Antialiasing);
+        const qreal center=27+23.5*progress_,topWidth=6+19*progress_-2,bottomWidth=6-2*progress_;
+        const qreal topRadius=topWidth/2,bottomRadius=bottomWidth/2;
+        const QRectF top(center-topRadius,25,topWidth,topWidth),bottom(center-bottomRadius,256-bottomWidth,bottomWidth,bottomWidth);
+        QPainterPath shape; shape.moveTo(center-topRadius,25+topRadius); shape.arcTo(top,180,-180); shape.lineTo(center+bottomRadius,256-bottomRadius); shape.arcTo(bottom,0,-180); shape.lineTo(center-topRadius,25+topRadius); shape.closeSubpath();
+        p.fillPath(shape,QColor(255,255,255,qRound(96+80*progress_)));
+        const qreal y=254-std::clamp((ratio-.1)/.9,0.,1.)*218;
+        const qreal radius=std::clamp(1+24*ratio,4.,25.)/2;
+        p.setPen(Qt::NoPen); p.setBrush(QColor(244,244,244)); p.drawEllipse(QPointF(center,y),radius,radius);
+    }
+    void enterEvent(QEnterEvent*) override { expand(true); }
+    void leaveEvent(QEvent*) override { if(!pressed_) expand(false); }
+    void focusInEvent(QFocusEvent* event) override { QWidget::focusInEvent(event); expand(true); }
+    void focusOutEvent(QFocusEvent* event) override { QWidget::focusOutEvent(event); if(!underMouse() && !pressed_) expand(false); }
+    void mousePressEvent(QMouseEvent* event) override { if(event->button()==Qt::LeftButton) { pressed_=true; setFocus(); expand(true); change(event->position().y()); } }
+    void mouseMoveEvent(QMouseEvent* event) override { if(pressed_) change(event->position().y()); }
+    void mouseReleaseEvent(QMouseEvent*) override { pressed_=false; if(!underMouse() && !hasFocus()) expand(false); update(); }
+    void keyPressEvent(QKeyEvent* event) override { if(event->key()==Qt::Key_Up || event->key()==Qt::Key_Down) { ratio=std::clamp(ratio+(event->key()==Qt::Key_Up ? .05 : -.05),.1,1.); if(changed) changed(ratio); update(); } else QWidget::keyPressEvent(event); }
+private:
+    bool pressed_=false;
+    qreal progress_=0;
+    QVariantAnimation expansion_;
+    void expand(bool value) { expansion_.stop(); expansion_.setStartValue(progress_); expansion_.setEndValue(value ? 1. : 0.); expansion_.setDuration(qRound(200*std::abs((value ? 1. : 0.)-progress_))); expansion_.start(); }
+    void change(qreal y) { ratio=std::clamp(1-(std::clamp(y,36.,254.)-36)/218,.1,1.); if(changed) changed(ratio); update(); }
+};
+class PhotoPalettePlus final : public QToolButton {
+public:
+    explicit PhotoPalettePlus(QWidget* parent):QToolButton(parent) { setFixedSize(20,20); setAccessibleName("Custom brush color"); setCursor(Qt::PointingHandCursor); setFocusPolicy(Qt::TabFocus); setStyleSheet("QToolButton {background:transparent;border:none;padding:0;min-width:20px;max-width:20px;min-height:20px;max-height:20px;}"); }
+protected:
+    void paintEvent(QPaintEvent*) override { QPainter p(this); p.setRenderHint(QPainter::Antialiasing); p.setPen(QPen(Qt::white,2,Qt::SolidLine,Qt::RoundCap)); p.drawLine(QPointF(3.5,10),QPointF(16.5,10)); p.drawLine(QPointF(10,3.5),QPointF(10,16.5)); }
+};
+class PhotoTextInput final : public QGraphicsTextItem {
+public:
+    std::function<void()> cancel,finish;
+    PhotoTextInput() { setTextInteractionFlags(Qt::TextEditorInteraction); document()->setDocumentMargin(0); }
+protected:
+    void keyPressEvent(QKeyEvent* event) override { if(event->key()==Qt::Key_Escape && cancel) { cancel(); event->accept(); return; } QGraphicsTextItem::keyPressEvent(event); }
+    void focusOutEvent(QFocusEvent* event) override { QGraphicsTextItem::focusOutEvent(event); if(finish && isVisible()) finish(); }
+    void contextMenuEvent(QGraphicsSceneContextMenuEvent* event) override { event->accept(); }
+};
+class PhotoTextView final : public QGraphicsView {
+public:
+    std::function<void(QPointF)> outsideClick;
+    explicit PhotoTextView(QWidget* parent):QGraphicsView(parent) {
+        setFrameShape(QFrame::NoFrame); setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff); setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff); setAlignment(Qt::AlignLeft|Qt::AlignTop);
+        setStyleSheet("QGraphicsView {background:transparent;border:none;padding:0;}"); setBackgroundBrush(Qt::NoBrush); viewport()->setAutoFillBackground(false); viewport()->setAttribute(Qt::WA_TranslucentBackground); setRenderHints(QPainter::Antialiasing|QPainter::SmoothPixmapTransform);
+    }
+protected:
+    void mousePressEvent(QMouseEvent* event) override { if(event->button()==Qt::LeftButton && !itemAt(event->position().toPoint()) && outsideClick) { outsideClick(event->position()); event->accept(); return; } QGraphicsView::mousePressEvent(event); }
+};
+}
+
+struct NativePhotoEditor::Impl {
+    NativePhotoEditor* q;
+    QImage image,background;
+    QRectF crop,paint;
+    qreal scale=1;
+    QWidget* bar=nullptr;
+    QLabel* about=nullptr;
+    QPushButton* cancel=nullptr;
+    QPushButton* apply=nullptr;
+    PhotoControl* flip=nullptr;
+    PhotoControl* rotate=nullptr;
+    PhotoControl* drawing=nullptr;
+    QWidget* paintTop=nullptr;
+    QWidget* paintBottom=nullptr;
+    QWidget* tools=nullptr;
+    QWidget* palette=nullptr;
+    PhotoControl* undo=nullptr;
+    PhotoControl* redo=nullptr;
+    PhotoColorControl* color=nullptr;
+    PhotoBrushSize* brushSize=nullptr;
+    PhotoTextInput* text=nullptr;
+    PhotoTextView* textView=nullptr;
+    QPointF textAnchor;
+    QPointF textOrigin;
+    QSizeF textExportSize;
+    QColor textColor;
+    int editingText=-1;
+    int textGeneration=0;
+    bool layingOutText=false;
+    QVector<PhotoBrushControl*> brushButtons;
+    QVector<PhotoColorControl*> paletteButtons;
+    QVector<QWidget*> paintControls;
+    struct Stroke { int tool=0; QColor color; qreal width=1; QVector<QPointF> points; QString text; QSizeF textSize; QSize canvas; QImage texture,raster; QRect rasterRect; QTransform transform; int z=0; bool removed=false; int textStyle=0; };
+    QVector<Stroke> strokes,savedStrokes;
+    int position=0,savedPosition=0,tool=0;
+    bool painting=false,stroking=false;
+    QColor colors[5]={QColor(234,39,57),QColor(252,150,77),QColor(252,222,101),Qt::black,Qt::black};
+    qreal sizes[5]={.9,.9,.9,.9,.9};
+    QImage layer,strokeBefore;
+    QVector<QImage> displayRasters;
+    QVector<int> paintOrder;
+    int selectedText=-1,textDrag=0,lastZ=0;
+    QPointF textDragOrigin;
+    QTransform textDragTransform;
+    QVector<Stroke> strokeHistoryBefore;
+    int drag=0;
+    QPointF origin;
+    QRectF startCrop;
+    QRectF textRect(int index) const { const auto& item=strokes[index]; return QRectF(item.points.front(),item.textSize); }
+    void selectText(int index) {
+        selectedText=index;
+        color->color=index>=0 ? strokes[index].color : colors[tool]; color->setEnabled(index>=0 || tool<3); color->update();
+        for(auto* button:brushButtons) button->setVisible(index<0 && !text->isVisible());
+        brushSize->setVisible(painting && index<0 && !text->isVisible()); q->update();
+    }
+    int textHandle(QPointF point) const {
+        if(selectedText<0 || selectedText>=position) return 0;
+        const auto rect=textRect(selectedText); const auto& transform=strokes[selectedText].transform;
+        for(int side=0;side<2;++side) { const auto center=transform.map(QPointF(side ? rect.right() : rect.left(),rect.center().y())); const qreal half=5/scale; if(QRectF(center-QPointF(half,half),QSizeF(half*2,half*2)).contains(point)) return side+2; }
+        return 0;
+    }
+    int textAt(QPointF point) const {
+        for(auto it=paintOrder.crbegin();it!=paintOrder.crend();++it) { const auto& item=strokes[*it]; if(!item.text.isEmpty() && textRect(*it).contains(item.transform.inverted().map(point))) return *it; }
+        return -1;
+    }
+    static QPainterPath strokePath(const Stroke& stroke) {
+        QPainterPath path; if(stroke.points.isEmpty()) return path;
+        path.moveTo(stroke.points.front()); for(int i=1;i<stroke.points.size();++i) path.lineTo(stroke.points[i]);
+        if(stroke.tool==1 && stroke.points.size()>1) {
+            const auto end=stroke.points.back(); QPointF before=stroke.points.front();
+            for(int i=stroke.points.size()-2;i>=0;--i) if(QLineF(stroke.points[i],end).length()>=stroke.width*1.5) { before=stroke.points[i]; break; }
+            const qreal angle=std::atan2(end.y()-before.y(),end.x()-before.x());
+            for(qreal offset:{-.4537856055,.4537856055}) { path.moveTo(end); path.lineTo(end-QPointF(std::cos(angle+offset),std::sin(angle+offset))*stroke.width*2.5); }
+        }
+        return path;
+    }
+    static QPainterPath strokeArea(const Stroke& stroke) {
+        QPainterPathStroker stroker; stroker.setWidth(stroke.width); stroker.setCapStyle(Qt::RoundCap); stroker.setJoinStyle(Qt::RoundJoin);
+        auto area=stroker.createStroke(strokePath(stroke));
+        if(stroke.points.size()==1) area.addEllipse(stroke.points.front(),stroke.width/2,stroke.width/2);
+        return area;
+    }
+    static qreal brightness(QColor color) { return (color.red()*.2126+color.green()*.7152+color.blue()*.0722)/255.; }
+    static QColor textInk(QColor color,int style) { return style==1 ? QColor(brightness(color)>=.721 ? Qt::black : Qt::white) : color; }
+    static QSizeF textMetrics(const Stroke& stroke,QTextLayout& layout,int& padding,int& contentWidth) {
+        padding=stroke.textStyle ? int(stroke.width*.4) : 0;
+        auto option=layout.textOption(); option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere); layout.setTextOption(option);
+        const int maximum=std::max(20,int(std::min(stroke.canvas.width(),stroke.canvas.height())*.8)-padding*2);
+        layout.beginLayout(); qreal y=0,maxWidth=0;
+        while(true) { auto line=layout.createLine(); if(!line.isValid()) break; line.setLineWidth(maximum); line.setPosition(QPointF(0,y)); y+=line.height(); maxWidth=std::max(maxWidth,line.naturalTextWidth()); }
+        layout.endLayout(); contentWidth=std::max(20,int(std::ceil(maxWidth))); return QSizeF(contentWidth+padding*2,std::ceil(y)+padding*2);
+    }
+    static void updateTextGeometry(Stroke& stroke,bool preserveWidth,qreal targetWidth=0) {
+        const QRectF previous(stroke.points.front(),stroke.textSize); const auto center=previous.center();
+        QFont font("Open Sans"); font.setPixelSize(std::max(1,int(stroke.width))); font.setWeight(QFont::DemiBold); QString processed=stroke.text; processed.replace(QChar('\n'),QChar::LineSeparator); QTextLayout layout(processed,font); int padding=0,contentWidth=0;
+        const auto size=textMetrics(stroke,layout,padding,contentWidth); stroke.points={center-QPointF(size.width()/2,size.height()/2)}; stroke.textSize=size;
+        if(preserveWidth && size.width()>0 && previous.width()>0) { const qreal ratio=(targetWidth>0 ? targetWidth : previous.width())/size.width(); stroke.transform=QTransform::fromTranslate(-center.x(),-center.y())*QTransform::fromScale(ratio,ratio)*QTransform::fromTranslate(center.x(),center.y())*stroke.transform; }
+        stroke.raster={};
+    }
+    void rasterize(Stroke& stroke) {
+        if(stroke.points.isEmpty() || stroke.tool==4) return;
+        const auto area=strokeArea(stroke);
+        const auto bounds=stroke.text.isEmpty() ? area.boundingRect() : QRectF(stroke.points.front(),stroke.textSize);
+        stroke.rasterRect=bounds.adjusted(-2,-2,2,2).toAlignedRect().intersected(QRect(QPoint(),stroke.canvas));
+        if(stroke.rasterRect.isEmpty()) return;
+        const int dpr=std::max(1,qCeil(q->devicePixelRatioF()));
+        stroke.raster=QImage(stroke.rasterRect.size()*dpr,QImage::Format_ARGB32_Premultiplied); stroke.raster.setDevicePixelRatio(dpr); stroke.raster.fill(Qt::transparent);
+        QPainter p(&stroke.raster); p.setRenderHint(QPainter::Antialiasing); p.translate(-stroke.rasterRect.topLeft());
+        p.setPen(QPen(stroke.color,stroke.width,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
+        if(!stroke.text.isEmpty()) {
+            QFont font("Open Sans"); font.setPixelSize(std::max(1,int(stroke.width))); font.setWeight(QFont::DemiBold);
+            QString processed=stroke.text; processed.replace(QChar('\n'),QChar::LineSeparator); QTextLayout layout(processed,font); int padding=0,contentWidth=0; textMetrics(stroke,layout,padding,contentWidth);
+            p.translate(stroke.points.front());
+            if(stroke.textStyle) { const QColor textBackground=stroke.textStyle==1 ? stroke.color : QColor(brightness(stroke.color)>=.25 ? 0 : 255,brightness(stroke.color)>=.25 ? 0 : 255,brightness(stroke.color)>=.25 ? 0 : 255,153); p.setPen(Qt::NoPen); p.setBrush(textBackground); p.drawPath(photoTextBackground(layout,contentWidth,padding,stroke.width)); }
+            p.setPen(textInk(stroke.color,stroke.textStyle));
+            for(int i=0;i<layout.lineCount();++i) { const auto line=layout.lineAt(i); line.draw(&p,QPointF(padding+(contentWidth-line.naturalTextWidth())/2.,padding+(i<layout.lineCount()-1 ? -stroke.width/7 : 0))); }
+        } else if(stroke.tool==3) {
+            const auto capture=stroke.rasterRect.adjusted(-20,-20,20,20).intersected(stroke.texture.rect());
+            p.setClipPath(area); p.drawImage(capture.topLeft(),photoBlur(stroke.texture.copy(capture),20));
+        } else {
+            if(stroke.tool==2) p.setOpacity(.35);
+            if(stroke.points.size()==1) { p.setPen(Qt::NoPen); p.setBrush(stroke.color); p.drawEllipse(stroke.points.front(),stroke.width/2,stroke.width/2); }
+            else p.drawPath(strokePath(stroke));
+        }
+    }
+    void renderStrokes() {
+        QVector<QImage> rasters(position);
+        for(int i=0;i<position;++i) {
+            auto& stroke=strokes[i]; if(stroke.points.isEmpty() || stroke.removed) continue;
+            if(stroke.tool!=4 || !stroke.text.isEmpty()) {
+                if(stroke.raster.isNull()) rasterize(stroke);
+                rasters[i]=stroke.raster;
+                continue;
+            }
+            const auto area=strokeArea(stroke); const auto bounds=stroke.transform.mapRect(area.boundingRect());
+            for(int j=0;j<i;++j) {
+                const auto& target=strokes[j];
+                if(rasters[j].isNull() || !target.text.isEmpty() || !bounds.intersects(target.transform.mapRect(QRectF(target.rasterRect)))) continue;
+                QPainter p(&rasters[j]); p.setRenderHint(QPainter::Antialiasing); p.setCompositionMode(QPainter::CompositionMode_DestinationOut);
+                p.setWorldTransform(stroke.transform*target.transform.inverted()*QTransform::fromTranslate(-target.rasterRect.x(),-target.rasterRect.y()));
+                p.setPen(Qt::NoPen); p.setBrush(Qt::black); p.drawPath(area);
+            }
+        }
+        paintOrder.clear(); for(int i=0;i<position;++i) if(!rasters[i].isNull()) paintOrder.push_back(i);
+        std::stable_sort(paintOrder.begin(),paintOrder.end(),[&](int a,int b) { return strokes[a].z<strokes[b].z; });
+        layer=QImage(image.size(),QImage::Format_ARGB32_Premultiplied); layer.fill(Qt::transparent);
+        { QPainter p(&layer); p.setRenderHints(QPainter::Antialiasing|QPainter::SmoothPixmapTransform);
+          for(int i:paintOrder) { p.save(); p.setWorldTransform(strokes[i].transform,true); p.drawImage(strokes[i].rasterRect.topLeft(),rasters[i]); p.restore(); } }
+        displayRasters=std::move(rasters);
+        if(selectedText>=position || (selectedText>=0 && strokes[selectedText].removed)) selectText(-1);
+        if(undo) { undo->setEnabled(std::any_of(strokes.cbegin(),strokes.cbegin()+position,[](const Stroke& stroke) { return !stroke.removed; })); redo->setEnabled(std::any_of(strokes.cbegin()+position,strokes.cend(),[](const Stroke& stroke) { return !stroke.removed; })); }
+        q->update();
+    }
+    void finishStroke() {
+        if(!stroking) return;
+        if(strokes[position-1].tool==4 && layer==strokeBefore) { strokes=strokeHistoryBefore; --position; renderStrokes(); }
+        else if(strokes[position-1].tool==3) strokes[position-1].texture={};
+        stroking=false; strokeBefore={}; strokeHistoryBefore.clear();
+    }
+    qreal textFontSize() const { return editingText>=0 ? strokes[editingText].width : std::min(image.width(),image.height())/15.; }
+    void layoutText() {
+        if(!text || !text->isVisible() || layingOutText) return;
+        const QScopedValueRollback guard(layingOutText,true);
+        const qreal shortSide=std::min(image.width(),image.height()); const int padding=int(textFontSize()*.4);
+        const int maximum=std::max(1,int(shortSide*.8)-2*padding),minimum=std::clamp(int(shortSide*.16)-2*padding,1,maximum);
+        QFont font("Open Sans"); font.setPixelSize(std::max(1,int(textFontSize()))); font.setWeight(QFont::DemiBold);
+        text->setFont(font); text->setDefaultTextColor(editingText>=0 && strokes[editingText].textStyle==1 ? textInk(textColor,1) : textColor); text->document()->setDocumentMargin(0);
+        auto option=text->document()->defaultTextOption(); option.setAlignment(Qt::AlignHCenter); option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere); text->document()->setDefaultTextOption(option);
+        text->setTextWidth(maximum); const int width=std::clamp(int(std::ceil(text->document()->idealWidth()))+2,minimum,maximum); text->setTextWidth(width);
+        textExportSize=QSizeF(width,std::max<qreal>(QFontMetrics(font).height(),std::ceil(text->document()->size().height())));
+        textOrigin=textAnchor-QPointF(width/2.,editingText>=0 ? textExportSize.height()/2 : 0);
+        text->setTransform(QTransform::fromTranslate(textOrigin.x(),textOrigin.y())*(editingText>=0 ? strokes[editingText].transform : QTransform()));
+        textView->setGeometry(paint.toAlignedRect()); textView->setSceneRect(QRectF(QPointF(),QSizeF(image.size()))); textView->setTransform(QTransform::fromScale(scale,scale));
+    }
+    void beginText(int index=-1) {
+        finishStroke(); finishText(); editingText=index; ++textGeneration;
+        textColor=index>=0 ? strokes[index].color : colors[tool]; textAnchor=index>=0 ? textRect(index).center() : QPointF(image.width()/2.,image.height()/2.);
+        text->setPlainText(index>=0 ? strokes[index].text : QString()); selectText(-1); text->show(); textView->show(); layoutText(); textView->raise(); textView->setFocus(); text->setFocus();
+        if(index>=0) { auto cursor=text->textCursor(); cursor.select(QTextCursor::Document); text->setTextCursor(cursor); }
+        color->color=textColor; color->setEnabled(true); color->update(); for(auto* button:brushButtons) button->hide(); brushSize->hide(); q->update();
+    }
+    void cancelText() {
+        if(!text || !text->isVisible()) return;
+        const int previous=editingText; ++textGeneration; text->hide(); textView->hide(); text->setPlainText({}); editingText=-1; selectText(previous); q->setFocus(); q->update();
+    }
+    void finishText() {
+        if(!text || !text->isVisible()) return;
+        const auto value=text->toPlainText().trimmed(); const qreal fontSize=textFontSize(); const int index=editingText;
+        ++textGeneration; text->hide(); textView->hide(); text->setPlainText({}); editingText=-1;
+        if(index>=0) {
+            if(!value.isEmpty()) { auto& item=strokes[index]; const qreal originalWidth=item.textSize.width(); item.text=value; item.color=textColor; item.points={textOrigin}; item.textSize=textExportSize; updateTextGeometry(item,true,originalWidth); }
+            else strokes[index].removed=true;
+            renderStrokes(); selectText(strokes[index].removed ? -1 : index);
+        } else if(!value.isEmpty()) {
+            strokes.resize(position); Stroke stroke; stroke.color=textColor; stroke.width=fontSize; stroke.points={textOrigin}; stroke.text=value; stroke.textSize=textExportSize; stroke.canvas=image.size(); stroke.z=++lastZ; updateTextGeometry(stroke,false); strokes.push_back(stroke); ++position; renderStrokes(); selectText(-1);
+        } else selectText(-1);
+    }
+    void setPainting(bool value,bool keep=false) {
+        finishStroke(); finishText();
+        if(value && layer.isNull()) renderStrokes();
+        if(value) { savedStrokes=strokes; savedPosition=position; }
+        else if(!keep) { strokes=savedStrokes; position=savedPosition; renderStrokes(); }
+        painting=value; stroking=false; drag=0;
+        textDrag=0; selectText(-1);
+        bar->setVisible(!value); paintTop->setVisible(value); paintBottom->setVisible(value); brushSize->setVisible(value); palette->hide(); tools->show();
+        if(about) about->setVisible(!value);
+        q->setProperty("painting",value); q->setCursor(value ? Qt::CrossCursor : Qt::ArrowCursor); q->setFocus(); layout();
+    }
+    QRectF visual() const { return QRectF(paint.topLeft()+crop.topLeft()*scale,crop.size()*scale); }
+    void bounded(QRectF value) {
+        const qreal minimum=std::min<qreal>(20/std::max<qreal>(.001,scale),std::min(image.width(),image.height()));
+        const qreal side=std::clamp(value.width(),minimum,qreal(std::min(image.width(),image.height())));
+        crop=QRectF(std::clamp(value.x(),0.,image.width()-side),std::clamp(value.y(),0.,image.height()-side),side,side);
+        q->update();
+    }
+    void layout() {
+        if(image.isNull()) return;
+        const QSizeF available(std::max(1,q->width()-50),std::max(1,q->height()-176));
+        scale=std::min({1.,available.width()/image.width(),available.height()/image.height()});
+        const QSizeF imageSize(image.width()*scale,image.height()*scale);
+        paint=QRectF(QPointF((q->width()-imageSize.width())/2,20+(q->height()-166-imageSize.height())/2),imageSize);
+        const int width=std::max(1,std::min(422,q->width())-4); bar->setGeometry((q->width()-width)/2,q->height()-68,width,48);
+        QVector<QWidget*> controls{cancel,flip,rotate,drawing,apply};
+        QVector<int> widths; for(auto* control:controls) widths.push_back(control->width());
+        const int edge=std::max(widths.front(),widths.back());
+        if(2*edge+144<=width) { widths.front()=edge; widths.back()=edge; }
+        int total=0; for(int value:widths) total+=value;
+        const qreal step=qreal(width-total)/4; qreal left=0;
+        for(int i=0;i<controls.size();++i) { controls[i]->move(int(left+(i>=2 ? widths[i]-controls[i]->width() : 0)),0); left+=widths[i]+step; }
+        if(paintTop) {
+            paintTop->setGeometry(bar->x(),bar->y()-54,width,48); paintBottom->setGeometry(bar->geometry());
+            undo->move(0,0); redo->move(width-48,0); tools->move((width-tools->width())/2,10); palette->move((width-palette->width())/2,14);
+            QVector<int> slotWidths; for(auto* control:paintControls) slotWidths.push_back(control->width());
+            for(int i=0;i<slotWidths.size()/2;++i) slotWidths[i]=slotWidths[slotWidths.size()-1-i]=std::max(slotWidths[i],slotWidths[slotWidths.size()-1-i]);
+            int sum=0; for(int slot:slotWidths) sum+=slot;
+            if(sum>width) { sum=0; for(int i=0;i<slotWidths.size();++i) { slotWidths[i]=paintControls[i]->width(); sum+=slotWidths[i]; } }
+            qreal x=0; const qreal gap=qreal(width-sum)/std::max<qsizetype>(1,paintControls.size()-1);
+            for(int i=0;i<paintControls.size();++i) { paintControls[i]->move(int(x+(i>=slotWidths.size()/2 ? slotWidths[i]-paintControls[i]->width() : 0)),0); x+=slotWidths[i]+gap; }
+            brushSize->move(-27,std::clamp(int(paint.center().y()-140),0,std::max(0,q->height()-280)));
+        }
+        if(about) { const int w=std::max(1,q->width()-20); about->setGeometry(10,qRound(paint.bottom())+22,w,about->heightForWidth(w)); }
+        layoutText();
+        q->update();
+    }
+};
+
+QImage NativePhotoEditor::prepareImage(QImage image) {
+    if(image.isNull() || qint64(image.width())>qint64(image.height())*10 || qint64(image.height())>qint64(image.width())*10) return {};
+    image.setDevicePixelRatio(1);
+    if(image.width()<640 || image.height()<640) image=image.scaled(640,640,Qt::KeepAspectRatioByExpanding,Qt::SmoothTransformation);
+    return image;
+}
+
+NativePhotoEditor::NativePhotoEditor(QImage image,QImage background,QString about,QString confirmText,bool canApply,QWidget* parent)
+    :QWidget(parent),impl_(std::make_unique<Impl>()) {
+    auto& state=*impl_; state.q=this; state.image=prepareImage(std::move(image)); setObjectName("nativePhotoEditor"); setFocusPolicy(Qt::StrongFocus); setMouseTracking(true);
+    if(!background.isNull()) {
+        const auto size=background.size(); const qreal ratio=background.devicePixelRatio();
+        { QPainter p(&background); p.fillRect(QRectF(QPointF(),QSizeF(size)/ratio),QColor(16,16,16,design::is_dark_theme() ? 128 : 192)); }
+        state.background=photoBlur(background.scaled(std::max(1,size.width()/4),std::max(1,size.height()/4),Qt::IgnoreAspectRatio,Qt::SmoothTransformation),24).scaled(size,Qt::IgnoreAspectRatio,Qt::SmoothTransformation);
+    }
+    const int side=std::min(state.image.width(),state.image.height()); state.crop=QRectF((state.image.width()-side)/2.,(state.image.height()-side)/2.,side,side);
+    state.bar=new QWidget(this); state.bar->setObjectName("photoEditorBar"); state.bar->setStyleSheet("QWidget#photoEditorBar {background:rgba(0,0,0,86);border-radius:24px;}");
+    const auto edge=[&](QString text,QString name,bool confirm) { auto* button=new PhotoEdgeControl(text,confirm,state.bar); button->setObjectName(name); return button; };
+    state.cancel=edge("Cancel","photoEditorCancel",false); state.apply=edge(confirmText.isEmpty() ? "Done" : confirmText,"photoEditorApply",true);
+    state.apply->setEnabled(canApply && !state.image.isNull()); if(!canApply) state.apply->setToolTip("Saving contact photos is not supported by this account service.");
+    const auto icon=[&](QString key,QString name,QString label) { auto* button=new PhotoControl(key,state.bar); button->setObjectName(name); button->setAccessibleName(label); button->setToolTip(label); return button; };
+    state.flip=icon("photo_flip","photoEditorFlip","Flip horizontally"); state.rotate=icon("photo_rotate","photoEditorRotate","Rotate counterclockwise"); state.drawing=icon("photo_paint","photoEditorPaint","Paint");
+    const auto makeBar=[&](const char* name) { auto* bar=new QWidget(this); bar->setObjectName(name); bar->setStyleSheet(QString("QWidget#%1 {background:rgba(0,0,0,86);border-radius:24px;}").arg(name)); bar->hide(); return bar; };
+    state.paintTop=makeBar("photoEditorPaintTop"); state.paintBottom=makeBar("photoEditorPaintBottom");
+    state.undo=new PhotoControl("photo_undo",state.paintTop); state.undo->setObjectName("photoEditorUndo"); state.undo->setAccessibleName("Undo"); state.undo->setToolTip("Undo"); state.undo->setEnabled(false);
+    state.redo=new PhotoControl("photo_redo",state.paintTop); state.redo->setObjectName("photoEditorRedo"); state.redo->setAccessibleName("Redo"); state.redo->setToolTip("Redo"); state.redo->setEnabled(false);
+    state.tools=new QWidget(state.paintTop); state.tools->setObjectName("photoEditorTools"); state.tools->setStyleSheet("background:transparent;"); state.tools->setFixedSize(222,28);
+    state.color=new PhotoColorControl(state.tools); state.color->spectrum=true; state.color->setObjectName("photoEditorColor"); state.color->setAccessibleName("Brush color"); state.color->move(4,2);
+    const QStringList names={"pen","arrow","marker","blur","eraser"},labels={"Pen","Arrow","Marker","Blur","Eraser"};
+    for(int i=0;i<5;++i) {
+        auto* tool=new PhotoBrushControl(names[i],state.tools); tool->setObjectName("photoEditorTool_"+names[i]); tool->setAccessibleName(labels[i]); tool->setToolTip(labels[i]); tool->move(42+i*38,0); tool->setChecked(i==0); state.brushButtons.push_back(tool);
+        connect(tool,&QToolButton::clicked,this,[this,i] { auto& state=*impl_; state.finishText(); state.selectText(-1); state.tool=i; for(int j=0;j<state.brushButtons.size();++j) state.brushButtons[j]->setChecked(j==i); state.color->color=state.colors[i]; state.color->setEnabled(i<3); state.color->update(); state.brushSize->ratio=state.sizes[i]; state.brushSize->update(); });
+    }
+    state.palette=new QWidget(state.paintTop); state.palette->setObjectName("photoEditorPalette"); state.palette->setStyleSheet("background:transparent;"); state.palette->setFixedSize(280,20); state.palette->hide();
+    const QColor colors[]={Qt::black,Qt::white,QColor(234,39,57),QColor(252,150,77),QColor(252,222,101),QColor(128,200,100),QColor(73,197,237),QColor(48,81,227),QColor(219,58,210),QColor(255,114,169)};
+    for(int i=0;i<11;++i) { auto* swatch=new PhotoColorControl(state.palette,true); swatch->color=colors[std::min(i,9)]; swatch->setCheckable(true); swatch->move(i*26,0); swatch->setObjectName(QString("photoEditorColor_%1").arg(i)); swatch->setAccessibleName(swatch->color.name()); if(i==10) swatch->hide(); state.paletteButtons.push_back(swatch); connect(swatch,&QToolButton::clicked,this,[this,swatch] { setBrushColor(swatch->color); }); }
+    auto* plus=new PhotoPalettePlus(state.palette); plus->setObjectName("photoEditorPalettePlus"); plus->move(260,0);
+    connect(plus,&QToolButton::clicked,this,[this] { emit colorEditorRequested(brushColor()); });
+    connect(state.color,&QToolButton::clicked,this,[this,plus] { auto& state=*impl_; bool standard=false; for(int i=0;i<10;++i) { auto* swatch=state.paletteButtons[i]; swatch->setChecked(swatch->color==brushColor()); standard|=swatch->isChecked(); } auto* custom=state.paletteButtons.back(); custom->color=brushColor(); custom->setAccessibleName(brushColor().name()); custom->setChecked(true); custom->setVisible(!standard); const int count=standard ? 10 : 11; plus->move(count*26,0); state.palette->setFixedWidth(count*26+20); state.layout(); state.tools->hide(); state.palette->show(); });
+    state.brushSize=new PhotoBrushSize(this); state.brushSize->setObjectName("photoEditorBrushSize"); state.brushSize->hide(); state.brushSize->changed=[this](qreal value) { impl_->sizes[impl_->tool]=value; };
+    auto* paintCancel=new PhotoEdgeControl("Cancel",false,state.paintBottom); paintCancel->setObjectName("photoEditorPaintCancel");
+    auto* paintActive=new PhotoControl("photo_paint",state.paintBottom); paintActive->setProperty("photoActive",true); paintActive->setAttribute(Qt::WA_TransparentForMouseEvents); paintActive->setFocusPolicy(Qt::NoFocus);
+    auto* textButton=new PhotoTextControl(state.paintBottom); textButton->setObjectName("photoEditorText"); textButton->setAccessibleName("Add text");
+    auto* paintDone=new PhotoEdgeControl("Done",true,state.paintBottom); paintDone->setObjectName("photoEditorPaintDone"); state.paintControls={paintCancel,paintActive,textButton,paintDone};
+    state.textView=new PhotoTextView(this); state.textView->setObjectName("photoEditorTextView"); state.textView->hide();
+    auto* scene=new QGraphicsScene(state.textView); state.textView->setScene(scene); state.text=new PhotoTextInput(); state.text->setObjectName("photoEditorTextInput"); state.text->QObject::setParent(scene); scene->addItem(state.text); state.text->hide();
+    state.text->cancel=[this] { impl_->cancelText(); };
+    state.text->finish=[this] { const int generation=impl_->textGeneration; QTimer::singleShot(0,this,[this,generation] { if(impl_->textGeneration==generation) impl_->finishText(); }); };
+    state.textView->outsideClick=[this](QPointF point) { const auto position=point+impl_->textView->pos(); impl_->finishText(); QMouseEvent press(QEvent::MouseButtonPress,position,QPointF(mapToGlobal(position.toPoint())),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier); QApplication::sendEvent(this,&press); };
+    connect(state.text->document(),&QTextDocument::contentsChanged,this,[this] { impl_->layoutText(); });
+    connect(textButton,&QPushButton::clicked,this,[this] { impl_->beginText(); });
+    connect(paintCancel,&QPushButton::clicked,this,[this] { impl_->setPainting(false,false); });
+    connect(paintDone,&QPushButton::clicked,this,[this] { impl_->setPainting(false,true); });
+    connect(state.drawing,&QToolButton::clicked,this,[this] { impl_->setPainting(true); });
+    connect(state.undo,&QToolButton::clicked,this,[this] { auto& state=*impl_; state.finishStroke(); state.finishText(); while(state.position>0 && state.strokes[state.position-1].removed) --state.position; if(state.position>0) --state.position; state.renderStrokes(); });
+    connect(state.redo,&QToolButton::clicked,this,[this] { auto& state=*impl_; state.finishStroke(); state.finishText(); while(state.position<state.strokes.size() && state.strokes[state.position].removed) ++state.position; if(state.position<state.strokes.size()) ++state.position; state.renderStrokes(); });
+    if(!about.isEmpty()) { state.about=new QLabel(about,this); state.about->setObjectName("photoEditorAbout"); state.about->setTextFormat(Qt::PlainText); state.about->setWordWrap(true); state.about->setAlignment(Qt::AlignHCenter|Qt::AlignTop); state.about->setStyleSheet("background:transparent;color:#ffffff;font-size:13px;"); }
+    connect(state.cancel,&QPushButton::clicked,this,&NativePhotoEditor::cancelRequested);
+    connect(state.apply,&QPushButton::clicked,this,[this] { if(impl_->apply->isEnabled()) emit applyRequested(editedImage()); });
+    connect(state.flip,&QToolButton::clicked,this,&NativePhotoEditor::flipHorizontal); connect(state.rotate,&QToolButton::clicked,this,&NativePhotoEditor::rotateCounterclockwise);
+}
+NativePhotoEditor::~NativePhotoEditor() { disconnect(impl_->text->document(),nullptr,this,nullptr); impl_->text->cancel={}; impl_->text->finish={}; impl_->textView->outsideClick={}; }
+QRectF NativePhotoEditor::visualCrop() const { return impl_->visual(); }
+QRectF NativePhotoEditor::sourceCrop() const { return impl_->crop; }
+QRectF NativePhotoEditor::selectedTextBounds() const { const auto& state=*impl_; if(state.selectedText<0 || state.selectedText>=state.position) return {}; const auto rect=state.strokes[state.selectedText].transform.mapRect(state.textRect(state.selectedText)); return QRectF(state.paint.topLeft()+rect.topLeft()*state.scale,rect.size()*state.scale); }
+QColor NativePhotoEditor::brushColor() const { return impl_->text->isVisible() ? impl_->textColor : impl_->selectedText>=0 ? impl_->strokes[impl_->selectedText].color : impl_->colors[impl_->tool]; }
+void NativePhotoEditor::setBrushColor(QColor color) { auto& state=*impl_; if(!color.isValid() || !state.painting || (state.selectedText<0 && !state.text->isVisible() && state.tool>=3)) return; if(state.text->isVisible()) state.textColor=color; else if(state.selectedText>=0) { auto& item=state.strokes[state.selectedText]; item.color=color; item.raster={}; state.renderStrokes(); } else state.colors[state.tool]=color; state.color->color=color; state.color->update(); state.layoutText(); state.palette->hide(); state.tools->show(); }
+
+int NativePhotoEditor::selectedTextStyle() const { return impl_->selectedText>=0 ? impl_->strokes[impl_->selectedText].textStyle : -1; }
+void NativePhotoEditor::setSelectedTextStyle(int style) { auto& state=*impl_; if(state.selectedText<0 || style<0 || style>2) return; auto& item=state.strokes[state.selectedText]; if(item.textStyle==style) return; item.textStyle=style; state.updateTextGeometry(item,true); state.renderStrokes(); }
+void NativePhotoEditor::duplicateSelectedText() { auto& state=*impl_; if(state.selectedText<0) return; auto item=state.strokes[state.selectedText]; const qreal scale=std::hypot(item.transform.m11(),item.transform.m12()); item.transform=item.transform*QTransform::fromTranslate(item.textSize.width()*scale/3,item.textSize.height()*scale/3); item.z=++state.lastZ; state.strokes.resize(state.position); state.strokes.push_back(item); ++state.position; state.renderStrokes(); state.selectText(state.position-1); }
+void NativePhotoEditor::deleteSelectedText() { auto& state=*impl_; if(state.selectedText<0) return; state.strokes[state.selectedText].removed=true; state.selectText(-1); state.renderStrokes(); }
+QImage NativePhotoEditor::editedImage() const {
+    const auto& state=*impl_; auto image=state.image;
+    if(!state.layer.isNull()) { QPainter p(&image); p.drawImage(0,0,state.layer); }
+    auto result=image.copy(state.crop.toRect().intersected(image.rect()));
+    if(!result.isNull() && (result.width()<640 || result.height()<640)) result=result.scaled(640,640,Qt::KeepAspectRatio,Qt::SmoothTransformation);
+    return result;
+}
+void NativePhotoEditor::rotateCounterclockwise() {
+    auto& state=*impl_; const auto matrix=QImage::trueMatrix(QTransform().rotate(-90),state.image.width(),state.image.height());
+    for(auto& stroke:state.strokes) stroke.transform=stroke.transform*matrix;
+    state.crop=matrix.mapRect(state.crop); state.image=state.image.transformed(QTransform().rotate(-90)); state.renderStrokes(); state.layout();
+}
+void NativePhotoEditor::flipHorizontal() { auto& state=*impl_; const auto matrix=QImage::trueMatrix(QTransform::fromScale(-1,1),state.image.width(),state.image.height()); for(auto& stroke:state.strokes) stroke.transform=stroke.transform*matrix; state.crop.moveLeft(state.image.width()-state.crop.right()); state.image=state.image.flipped(Qt::Horizontal); state.renderStrokes(); state.layout(); }
+void NativePhotoEditor::resizeEvent(QResizeEvent* event) { QWidget::resizeEvent(event); impl_->layout(); }
+void NativePhotoEditor::paintEvent(QPaintEvent*) {
+    auto& state=*impl_; QPainter p(this); p.setRenderHint(QPainter::Antialiasing); p.setRenderHint(QPainter::SmoothPixmapTransform);
+    if(state.background.isNull()) p.fillRect(rect(),QColor(16,16,16)); else p.drawImage(rect(),state.background);
+    if(state.image.isNull()) return; p.drawImage(state.paint,state.image);
+    // Keep source-DPR item rasters through the final viewport transform.
+    // The1x composite is reserved for export/blur, never enlarged for display.
+    p.save(); p.setClipRect(state.paint); p.translate(state.paint.topLeft()); p.scale(state.scale,state.scale);
+    for(int i:state.paintOrder) if(i!=state.editingText || !state.text->isVisible()) { p.save(); p.setWorldTransform(state.strokes[i].transform,true); p.drawImage(state.strokes[i].rasterRect.topLeft(),state.displayRasters[i]); p.restore(); }
+    if(state.painting && state.selectedText>=0 && state.selectedText<state.position) {
+        p.save(); p.setWorldTransform(state.strokes[state.selectedText].transform,true);
+        const auto rect=state.textRect(state.selectedText); const qreal zoom=state.scale*std::hypot(state.strokes[state.selectedText].transform.m11(),state.strokes[state.selectedText].transform.m12());
+        p.setPen(QPen(hasFocus() ? Qt::white : Qt::gray,1/std::max(.001,zoom),Qt::DashLine)); p.setBrush(Qt::NoBrush); p.drawRect(rect);
+        p.setPen(QPen(hasFocus() ? Qt::white : Qt::gray,1/std::max(.001,zoom))); p.setBrush(QColor("#3ccaef")); const qreal radius=5/std::max(.001,zoom);
+        p.drawEllipse(QPointF(rect.left(),rect.center().y()),radius,radius); p.drawEllipse(QPointF(rect.right(),rect.center().y()),radius,radius); p.restore();
+    }
+    p.restore();
+    const auto crop=state.visual(); QPainterPath outer,ellipse; outer.addRect(state.paint); ellipse.addEllipse(crop); p.fillPath(outer.subtracted(ellipse),QColor(0,0,0,127));
+    if(state.painting) return;
+    p.setBrush(Qt::NoBrush); p.setPen(QPen(QColor(255,255,255,127),2)); p.drawEllipse(crop);
+    p.setPen(QPen(Qt::white,4,Qt::SolidLine,Qt::SquareCap,Qt::MiterJoin)); const qreal length=std::min<qreal>(20,crop.width()/2);
+    for(int x=0;x<2;++x) for(int y=0;y<2;++y) { const QPointF point(x ? crop.right() : crop.left(),y ? crop.bottom() : crop.top()); p.drawLine(point,point+QPointF(x ? -length : length,0)); p.drawLine(point,point+QPointF(0,y ? -length : length)); }
+    if(state.drag) { p.save(); p.setClipPath(ellipse); p.setPen(QPen(QColor(255,255,255,127),1)); for(int i=1;i<3;++i) { const qreal part=i/3.; p.drawLine(QPointF(crop.left()+crop.width()*part,crop.top()),QPointF(crop.left()+crop.width()*part,crop.bottom())); p.drawLine(QPointF(crop.left(),crop.top()+crop.height()*part),QPointF(crop.right(),crop.top()+crop.height()*part)); } p.restore(); }
+}
+void NativePhotoEditor::mousePressEvent(QMouseEvent* event) {
+    if(event->button()!=Qt::LeftButton || impl_->image.isNull()) return; auto& state=*impl_; const auto crop=state.visual(); const auto pos=event->position(); state.drag=0;
+    if(state.painting) {
+        state.finishStroke(); state.finishText(); if(!state.paint.contains(pos)) return;
+        const auto point=(pos-state.paint.topLeft())/state.scale;
+        state.textDrag=state.textHandle(point);
+        if(!state.textDrag) { const int hit=state.textAt(point); state.selectText(hit); if(hit>=0) state.textDrag=1; }
+        if(state.textDrag) { state.textDragOrigin=point; state.textDragTransform=state.strokes[state.selectedText].transform; state.strokes[state.selectedText].z=++state.lastZ; setFocus(Qt::MouseFocusReason); state.renderStrokes(); event->accept(); return; }
+
+        state.strokeBefore=state.layer; if(state.tool==4) state.strokeHistoryBefore=state.strokes;
+        state.strokes.resize(state.position); Impl::Stroke stroke; stroke.canvas=state.image.size(); stroke.z=++state.lastZ; stroke.tool=state.tool; stroke.color=state.colors[state.tool];
+        stroke.width=(1+24*state.sizes[state.tool])*(state.tool==2 ? 2.5 : state.tool==3 ? 3. : 1.)/state.scale;
+        if(state.tool==3) { auto source=state.image; { QPainter p(&source); if(!state.layer.isNull()) p.drawImage(0,0,state.layer); } stroke.texture=std::move(source); }
+        stroke.points.push_back((pos-state.paint.topLeft())/state.scale); state.strokes.push_back(stroke); ++state.position; state.stroking=true; state.renderStrokes(); setFocus(); event->accept(); return;
+    }
+    const QPointF corners[]={crop.topLeft(),crop.topRight(),crop.bottomLeft(),crop.bottomRight()};
+    for(int i=0;i<4;++i) if(QRectF(corners[i]-QPointF(10,10),QSizeF(20,20)).contains(pos)) { state.drag=i+1; break; }
+    if(!state.drag && crop.contains(pos)) state.drag=5;
+    if(state.drag) { state.origin=(pos-state.paint.topLeft())/state.scale; state.startCrop=state.crop; setFocus(Qt::MouseFocusReason); event->accept(); update(); }
+}
+void NativePhotoEditor::contextMenuEvent(QContextMenuEvent* event) { if(impl_->painting && !impl_->text->isVisible()) { const int hit=impl_->textAt((event->pos()-impl_->paint.topLeft())/impl_->scale); if(hit>=0) { impl_->selectText(hit); impl_->strokes[hit].z=++impl_->lastZ; impl_->renderStrokes(); emit textMenuRequested(event->globalPos()); event->accept(); return; } } QWidget::contextMenuEvent(event); }
+void NativePhotoEditor::mouseDoubleClickEvent(QMouseEvent* event) { if(event->button()==Qt::LeftButton && impl_->painting) { const int hit=impl_->textAt((event->position()-impl_->paint.topLeft())/impl_->scale); if(hit>=0) { impl_->textDrag=0; impl_->beginText(hit); event->accept(); return; } } QWidget::mouseDoubleClickEvent(event); }
+void NativePhotoEditor::mouseMoveEvent(QMouseEvent* event) {
+    auto& state=*impl_; if(state.painting) {
+        const auto point=(event->position()-state.paint.topLeft())/state.scale;
+        if(state.textDrag && state.selectedText>=0) {
+            auto& item=state.strokes[state.selectedText];
+            if(state.textDrag==1) item.transform=state.textDragTransform*QTransform::fromTranslate(point.x()-state.textDragOrigin.x(),point.y()-state.textDragOrigin.y());
+            else {
+                const auto center=state.textDragTransform.map(state.textRect(state.selectedText).center()); const auto before=state.textDragOrigin-center,after=point-center;
+                const qreal previous=std::hypot(before.x(),before.y()),current=std::hypot(after.x(),after.y());
+                const qreal width=state.textRect(state.selectedText).width()*std::hypot(state.textDragTransform.m11(),state.textDragTransform.m12()); const qreal maxSide=std::max(state.image.width(),state.image.height());
+                qreal ratio=previous>.001 ? current/previous : 1.; ratio=std::clamp(ratio,maxSide*.05/std::max(.001,width),maxSide/std::max(.001,width));
+                qreal angle=(std::atan2(after.y(),after.x())-std::atan2(before.y(),before.x()))*180/3.141592653589793;
+                if(event->modifiers().testFlag(Qt::ShiftModifier)) { const qreal start=std::atan2(state.textDragTransform.m12(),state.textDragTransform.m11())*180/3.141592653589793; angle=std::round((start+angle)/45)*45-start; ratio=1; }
+                item.transform=state.textDragTransform*QTransform::fromTranslate(-center.x(),-center.y())*QTransform().rotate(angle).scale(ratio,ratio)*QTransform::fromTranslate(center.x(),center.y());
+            }
+            state.renderStrokes(); event->accept(); return;
+        }
+        if(!state.stroking) setCursor(state.textHandle(point) ? Qt::OpenHandCursor : Qt::ArrowCursor);
+        if(state.stroking && state.paint.contains(event->position())) { state.strokes[state.position-1].points.push_back((event->position()-state.paint.topLeft())/state.scale); state.rasterize(state.strokes[state.position-1]); state.renderStrokes(); } event->accept(); return; } if(!state.drag) { const auto crop=state.visual(); bool corner=false; for(const auto point:{crop.topLeft(),crop.topRight(),crop.bottomLeft(),crop.bottomRight()}) corner|=QRectF(point-QPointF(10,10),QSizeF(20,20)).contains(event->position()); setCursor(corner ? Qt::SizeFDiagCursor : crop.contains(event->position()) ? Qt::SizeAllCursor : Qt::ArrowCursor); return; }
+    const auto delta=(event->position()-state.paint.topLeft())/state.scale-state.origin;
+    if(state.drag==5) state.bounded(state.startCrop.translated(delta));
+    else { const bool right=state.drag==2 || state.drag==4,bottom=state.drag>=3; const QPointF anchor(right ? state.startCrop.left() : state.startCrop.right(),bottom ? state.startCrop.top() : state.startCrop.bottom()); const qreal change=(right ? delta.x() : -delta.x())+(bottom ? delta.y() : -delta.y()); const qreal maximum=std::min(right ? state.image.width()-anchor.x() : anchor.x(),bottom ? state.image.height()-anchor.y() : anchor.y()); const qreal side=std::clamp(state.startCrop.width()+change/2,std::min(20/state.scale,maximum),maximum); state.bounded(QRectF(right ? anchor.x() : anchor.x()-side,bottom ? anchor.y() : anchor.y()-side,side,side)); }
+    event->accept();
+}
+void NativePhotoEditor::mouseReleaseEvent(QMouseEvent* event) { if(event->button()==Qt::LeftButton) { impl_->drag=0; impl_->textDrag=0; impl_->finishStroke(); update(); event->accept(); } }
+void NativePhotoEditor::keyPressEvent(QKeyEvent* event) {
+    auto& state=*impl_;
+    if(state.painting) {
+        if(state.selectedText>=0 && event->key()==Qt::Key_Delete) deleteSelectedText();
+        else if(state.selectedText>=0 && event->key()==Qt::Key_D && event->modifiers()==Qt::ControlModifier) duplicateSelectedText();
+        else if(state.selectedText>=0 && event->key()==Qt::Key_S && event->modifiers()==Qt::ControlModifier) { auto& item=state.strokes[state.selectedText]; const auto center=state.textRect(state.selectedText).center(); item.transform=QTransform::fromTranslate(-center.x(),-center.y())*QTransform::fromScale(-1,1)*QTransform::fromTranslate(center.x(),center.y())*item.transform; state.renderStrokes(); }
+        else if(event->matches(QKeySequence::Undo)) state.undo->click();
+        else if(event->matches(QKeySequence::Redo)) state.redo->click();
+        else if(event->key()==Qt::Key_Escape) { if(state.selectedText>=0) state.selectText(-1); else state.setPainting(false,false); }
+        else if(event->key()==Qt::Key_Return || event->key()==Qt::Key_Enter) state.setPainting(false,true);
+        else { QWidget::keyPressEvent(event); return; }
+        event->accept(); return;
+    }
+    if(event->key()==Qt::Key_Escape) { emit cancelRequested(); event->accept(); } else if(event->key()==Qt::Key_Return || event->key()==Qt::Key_Enter) { if(impl_->apply->isEnabled()) emit applyRequested(editedImage()); event->accept(); } else QWidget::keyPressEvent(event); }
+
+ComposerField::ComposerField(QWidget* parent) : QPlainTextEdit(parent) {
+    setAcceptDrops(true);
+    setFrameShape(QFrame::NoFrame);
+    setTabChangesFocus(true);
+    setLineWrapMode(QPlainTextEdit::WidgetWidth);
+    setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    setAccessibleName(tr("Message"));
+    document()->setDocumentMargin(0.);
+    connect(this, &QPlainTextEdit::textChanged, this, [this] {
+        updateHeight();
+        const auto value = toPlainText();
+        emit textChanged(value);
+        if (!programmatic_depth_) emit textEdited(value);
+    });
+    connect(document()->documentLayout(),
+            &QAbstractTextDocumentLayout::documentSizeChanged,
+            this, [this] { updateHeight(); });
+    updateHeight();
+}
+
+QString ComposerField::text() const { return toPlainText(); }
+
+void ComposerField::setSendOnEnter(bool enabled) { send_on_enter_ = enabled; }
+
+void ComposerField::setText(const QString& value) {
+    const QScopedValueRollback guard(programmatic_depth_, programmatic_depth_ + 1);
+    preedit_active_ = false;
+    setPlainText(value);
+    moveCursor(QTextCursor::End);
+    updateHeight();
+}
+
+void ComposerField::insert(const QString& value) { insertPlainText(value); }
+void ComposerField::clear() { setText(QString()); }
+
+void ComposerField::setHeightRange(int minimum, int maximum) {
+    minimum_height_ = std::max(1, minimum);
+    maximum_height_ = std::max(minimum_height_, maximum);
+    updateHeight();
+}
+
+QSize ComposerField::sizeHint() const { return QSize(240, height()); }
+QSize ComposerField::minimumSizeHint() const { return QSize(40, minimum_height_); }
+
+void ComposerField::updateHeight() {
+    if (sizing_) return;
+    const QScopedValueRollback guard(sizing_, true);
+    qreal textHeight = 0.;
+    for (auto block = document()->begin(); block.isValid(); block = block.next()) {
+        const auto* layout = block.layout();
+        const auto blockHeight = layout ? layout->boundingRect().height() : 0.;
+        textHeight += std::max(qreal(fontMetrics().lineSpacing()), blockHeight);
+    }
+    // QStyleSheetStyle includes its border/padding in QFrame's reported
+    // frameWidth and contentsMargins. Adding both double-counts that space
+    // (and frameWidth may reflect the larger horizontal padding). The actual
+    // viewport inset measures the vertical chrome once for every Qt style.
+    const int chrome = std::max(0, height() - viewport()->height())
+        + int(std::ceil(document()->documentMargin() * 2.));
+    const int next = std::clamp(int(std::ceil(textHeight)) + chrome,
+                                minimum_height_, maximum_height_);
+    if (minimumHeight() != next || maximumHeight() != next) {
+        setFixedHeight(next);
+        updateGeometry();
+        emit heightChanged(next);
+    }
+}
+
+void ComposerField::keyPressEvent(QKeyEvent* event) {
+    if (!preedit_active_) {
+        const auto key = event->key();
+        const auto modifiers = event->modifiers();
+        if (key == Qt::Key_Return || key == Qt::Key_Enter) {
+            // Pinned InputField::ShouldSubmit: Control and Meta both count
+            // as ctrl, Ctrl+Shift always submits, and Alt is not a veto.
+            const bool shift = modifiers.testFlag(Qt::ShiftModifier);
+            const bool ctrl = modifiers.testFlag(Qt::ControlModifier)
+                || modifiers.testFlag(Qt::MetaModifier);
+            const bool submit = (ctrl && shift) || (ctrl && !send_on_enter_)
+                || (!ctrl && !shift && send_on_enter_);
+            if (submit) {
+                event->accept();
+                emit returnPressed();
+                return;
+            }
+            // Match InputField::keyPressEventInner's non-submit delegation:
+            // strip Control for ctrl+Enter, otherwise Shift for Shift+Enter,
+            // let the native editor insert its paragraph, then restore flags.
+            auto delegated = modifiers;
+            if (ctrl) delegated &= ~Qt::ControlModifier;
+            else if (shift) delegated &= ~Qt::ShiftModifier;
+            event->setModifiers(delegated);
+            QPlainTextEdit::keyPressEvent(event);
+            event->setModifiers(modifiers);
+            return;
+        }
+        if (key == Qt::Key_Escape) {
+            event->accept();
+            emit escapePressed();
+            return;
+        }
+        if (key == Qt::Key_Up && modifiers == Qt::NoModifier && toPlainText().isEmpty()) {
+            event->accept();
+            emit editLastRequested();
+            return;
+        }
+    }
+    QPlainTextEdit::keyPressEvent(event);
+}
+
+void ComposerField::resizeEvent(QResizeEvent* event) {
+    QPlainTextEdit::resizeEvent(event);
+    updateHeight();
+}
+
+void ComposerField::changeEvent(QEvent* event) {
+    QPlainTextEdit::changeEvent(event);
+    if (event->type() == QEvent::FontChange || event->type() == QEvent::StyleChange) {
+        updateHeight();
+        // Stylesheets can finish laying out the scroll-area viewport after
+        // delivering the style change. Reconcile against those final insets.
+        QTimer::singleShot(0, this, [this] { updateHeight(); });
+    }
+}
+
+void ComposerField::inputMethodEvent(QInputMethodEvent* event) {
+    preedit_active_ = !event->preeditString().isEmpty();
+    QPlainTextEdit::inputMethodEvent(event);
+}
+
+DesktopModalHost::DesktopModalHost(QMainWindow* window)
+    : QWidget(window), window_(window) {
+    if (window) body_ = window->centralWidget();
+    setObjectName("desktopModalHost");
+    setAttribute(Qt::WA_NoSystemBackground);
+    setFocusPolicy(Qt::StrongFocus);
+    dimmer_ = new LayerDimmer(this);
+    dimmer_->hide();
+    hide();
+    if (window) setGeometry(clientBodyRect(window));
+    qApp->installEventFilter(this);
+}
+
+DesktopModalHost::~DesktopModalHost() {
+    shutdown();
+}
+
+void DesktopModalHost::shutdown() {
+    if (shutting_down_) return;
+    shutting_down_ = true;
+    qApp->removeEventFilter(this);
+    // QWidget destroys its children after our members have been destroyed.
+    // Detach callbacks now so child destruction cannot inspect a dead stack.
+    // A finished dialog may still be waiting for DeferredDelete and no
+    // longer belongs to sheets_. Cover all children, not just active sheets.
+    const auto dialogs = findChildren<QDialog*>(QString(), Qt::FindDirectChildrenOnly);
+    for (auto* dialog : dialogs) disconnect(dialog, nullptr, this, nullptr);
+    sheets_.clear();
+    original_focus_.clear();
+    body_.clear();
+    window_.clear();
+}
+
+QDialog* DesktopModalHost::activeDialog() const {
+    return sheets_.isEmpty() ? nullptr : sheets_.back().dialog.data();
+}
+
+bool DesktopModalHost::containsDialog(const QDialog* dialog) const {
+    return std::any_of(sheets_.cbegin(), sheets_.cend(), [dialog](const Sheet& sheet) {
+        return sheet.identity == dialog;
+    });
+}
+
+int DesktopModalHost::depth() const { return int(sheets_.size()); }
+
+void DesktopModalHost::syncGeometry() {
+    if (!window_ || syncing_geometry_ || shutting_down_) return;
+    const QScopedValueRollback guard(syncing_geometry_, true);
+    // Let QLayout apply its own menu-widget/caption reservation. Calling its
+    // setGeometry(contentsRect()) directly bypasses that reservation and can
+    // move the central body underneath a 24px custom caption.
+    if (auto* layout = window_->layout()) layout->activate();
+    body_ = window_->centralWidget();
+    setGeometry(body_ ? body_->geometry() : window_->rect());
+    layoutActive();
+}
+
+void DesktopModalHost::present(QDialog* dialog, int topMargin, bool allowOverflow) {
+    if (!dialog) return;
+    dialog->ensurePolished();
+    const auto preferred = dialog->testAttribute(Qt::WA_Resized)
+        ? dialog->size() : dialog->sizeHint().expandedTo(dialog->minimumSize());
+    present(dialog, preferred, topMargin, allowOverflow);
+}
+
+void DesktopModalHost::present(QDialog* dialog, QSize preferredSize,
+                               int topMargin, bool allowOverflow) {
+    if (!dialog || shutting_down_) return;
+    if (dialog == activeDialog()) {
+        auto& sheet = sheets_.back();
+        sheet.preferred = preferredSize.expandedTo(QSize(1, 1));
+        sheet.top_margin = topMargin;
+        sheet.allow_overflow = allowOverflow;
+        layoutActive();
+        return;
+    }
+    // A sheet already below another sheet retains its original stack position.
+    if (containsDialog(dialog)) return;
+    const bool deleteOnClose = dialog->testAttribute(Qt::WA_DeleteOnClose);
+    const QScopedValueRollback guard(changing_, true);
+    if (sheets_.isEmpty()) original_focus_ = QApplication::focusWidget();
+    else {
+        sheets_.back().focus = QApplication::focusWidget();
+        // Keep the previous sheet visible below the dimmer, as native layered boxes do.
+    }
+    dialog->hide();
+    dialog->setModal(false);
+    dialog->setWindowModality(Qt::NonModal);
+    dialog->setParent(this, Qt::Widget);
+    dialog->setAttribute(Qt::WA_DeleteOnClose, deleteOnClose);
+    dialog->setAttribute(Qt::WA_StyledBackground);
+    if(!isLayerBackdrop(dialog) && !dialog->graphicsEffect()) {
+        // The effect applies rounding once to the full subtree. An already
+        // rounded QSS surface would multiply edge alpha a second time.
+        dialog->setStyleSheet(flatSheetStyle(dialog));
+        dialog->setGraphicsEffect(new RoundedSheetEffect(dialog));
+        dialog->setProperty("nativeSheetAlphaCorners",true);
+    }
+    // Fixed reference dimensions become a preference; small windows can still
+    // shrink the sheet unless the caller explicitly requests clipped overflow.
+    dialog->setMinimumSize(0, 0);
+    dialog->setMaximumSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX);
+    if (dialog->layout()) dialog->layout()->setSizeConstraint(QLayout::SetNoConstraint);
+    sheets_.push_back({dialog, dialog, {}, preferredSize.expandedTo(QSize(1, 1)),
+                       topMargin, allowOverflow, deleteOnClose});
+    connect(dialog, &QDialog::finished, this, [this, dialog] { removeDialog(dialog); });
+    connect(dialog, &QObject::destroyed, this, [this, dialog] { removeDialog(dialog); });
+    syncGeometry();
+    show();
+    raise();
+    layoutActive();
+    dialog->show();
+    dialog->raise();
+    focusActive();
+    emit depthChanged(depth());
+}
+
+int DesktopModalHost::exec(QDialog* dialog, int topMargin, bool allowOverflow) {
+    if (!dialog) return QDialog::Rejected;
+    QEventLoop loop;
+    int result = QDialog::Rejected;
+    const auto done = connect(dialog, &QDialog::finished, &loop, [&](int code) {
+        result = code;
+        loop.quit();
+    });
+    const auto destroyed = connect(dialog, &QObject::destroyed, &loop, [&] { loop.quit(); });
+    present(dialog, topMargin, allowOverflow);
+    if (containsDialog(dialog)) loop.exec(QEventLoop::DialogExec);
+    disconnect(done);
+    disconnect(destroyed);
+    return result;
+}
+
+void DesktopModalHost::dismissTop() {
+    if (auto* dialog = activeDialog()) dialog->reject();
+}
+
+void DesktopModalHost::dismissAll() {
+    while (!sheets_.isEmpty()) {
+        const auto count = sheets_.size();
+        dismissTop();
+        if (sheets_.size() == count) break;
+    }
+}
+
+void DesktopModalHost::removeDialog(QDialog* dialog) {
+    const auto found = std::find_if(sheets_.begin(), sheets_.end(),
+        [dialog](const Sheet& sheet) { return sheet.identity == dialog; });
+    if (found == sheets_.end()) return;
+    const bool wasTop = found == sheets_.end() - 1;
+    const QPointer<QDialog> liveDialog = found->dialog;
+    const bool deleteOnClose = found->delete_on_close;
+    const QScopedValueRollback guard(changing_, true);
+    sheets_.erase(found);
+    if (liveDialog) {
+        // Disconnect even when DeferredDelete has not run yet. Otherwise
+        // QWidget's child teardown can call back after sheets_ is destroyed.
+        disconnect(liveDialog, nullptr, this, nullptr);
+        liveDialog->hide();
+        // Child QDialog::accept()/done() is not a reliable QWidget::close()
+        // path. Preserve the caller's explicit ownership choice ourselves.
+        // Stack-local exec dialogs never opt into WA_DeleteOnClose.
+        if (deleteOnClose) liveDialog->deleteLater();
+    }
+    if (sheets_.isEmpty()) {
+        hide();
+        if (original_focus_ && original_focus_->isVisible() && original_focus_->isEnabled())
+            original_focus_->setFocus(Qt::OtherFocusReason);
+        original_focus_.clear();
+    } else if (wasTop) {
+        layoutActive();
+        if (auto* next = activeDialog()) {
+            next->show();
+            next->raise();
+            focusActive();
+        }
+    }
+    emit depthChanged(depth());
+}
+
+void DesktopModalHost::layoutActive() {
+    if (sheets_.isEmpty() || !activeDialog()) return;
+    const QScopedValueRollback guard(laying_out_, true);
+    dimmer_->setGeometry(rect());
+    for (const auto& item : sheets_) {
+        if (isLayerBackdrop(item.dialog)) {
+            item.dialog->setGeometry(rect());
+            item.dialog->clearMask();
+            item.dialog->show();
+        }
+    }
+    if (isLayerBackdrop(activeDialog())) {
+        dimmer_->hide();
+        activeDialog()->raise();
+        return;
+    }
+    dimmer_->show();
+    dimmer_->raise();
+    // Resize both visible underlays and the active sheet on host resize.
+    for (const auto& sheet : sheets_) {
+        auto* dialog=sheet.dialog.data();
+        if(!dialog || isLayerBackdrop(dialog)) continue;
+        // Pinned lib_ui layers.style defaultBox margin:10px vertically.
+        const int margin=10;
+        QSize size=sheet.preferred;
+        if(!sheet.allow_overflow) {
+            const int available=sheet.top_margin>=0 ? height()-sheet.top_margin-margin : height()-2*margin;
+            size=size.boundedTo(QSize(std::max(1,width()-2*margin),std::max(1,available)));
+        }
+        const int x=(width()-size.width())/2;
+        const int y=sheet.top_margin>=0 ? sheet.top_margin : (height()-size.height())/2;
+        dialog->setGeometry(x,y,size.width(),size.height());
+        if(dialog->objectName()==QLatin1String("loginModal") || dialog->property("nativeSheetAlphaCorners").toBool()) dialog->clearMask();
+        else {
+            const auto outline=nativeSheetOutline(QRectF(dialog->rect()),dialog->property("nativeSheetFlushBottom").toBool());
+            dialog->setMask(QRegion(outline.toFillPolygon().toPolygon()));
+        }
+    }
+    activeDialog()->raise();
+}
+
+bool DesktopModalHost::belongsToActive(const QWidget* widget) const {
+    const auto* dialog = activeDialog();
+    // Existing sheet actions create QMenu(thisMainWindow). The parent is not
+    // the sheet, but Qt's active popup owns its temporary input grab. Root
+    // menus are closed by the controller before a sheet is presented.
+    const auto* popup = QApplication::activePopupWidget();
+    if (widget && popup && (widget == popup || popup->isAncestorOf(widget))) return true;
+    for (auto* item = widget; item; item = item->parentWidget())
+        if (item == dialog) return true;
+    return false;
+}
+
+void DesktopModalHost::focusActive(bool backward) {
+    if (!activeDialog()) return;
+    const auto previous = sheets_.back().focus;
+    if (previous && belongsToActive(previous) && previous->isVisible()
+        && previous->isEnabled()) {
+        previous->setFocus(Qt::OtherFocusReason);
+        return;
+    }
+    advanceFocus(backward);
+}
+
+void DesktopModalHost::advanceFocus(bool backward) {
+    auto* dialog = activeDialog();
+    if (!dialog) return;
+    QWidget* start = QApplication::focusWidget();
+    if (!start || !belongsToActive(start)) start = dialog;
+    QWidget* candidate = start;
+    do {
+        candidate = backward ? candidate->previousInFocusChain() : candidate->nextInFocusChain();
+        if (belongsToActive(candidate) && candidate->isVisibleTo(dialog)
+            && candidate->isEnabled() && (candidate->focusPolicy() & Qt::TabFocus)) {
+            candidate->setFocus(backward ? Qt::BacktabFocusReason : Qt::TabFocusReason);
+            return;
+        }
+    } while (candidate && candidate != start);
+    dialog->setFocus(Qt::OtherFocusReason);
+}
+
+bool DesktopModalHost::eventFilter(QObject* watched, QEvent* event) {
+    if (shutting_down_) return false;
+    if (watched == window_ && event->type() == QEvent::Destroy) {
+        shutdown();
+        return false;
+    }
+    if ((event->type() == QEvent::Resize || event->type() == QEvent::Move
+            || event->type() == QEvent::LayoutRequest)
+        && window_ && (watched == window_ || watched == body_)) {
+        syncGeometry();
+    }
+    if (sheets_.isEmpty() || changing_) return QWidget::eventFilter(watched, event);
+    if (!laying_out_ && event->type() == QEvent::Resize) {
+        // Multi-step forms can resize themselves after presentation. Retain
+        // that new preference, while host-driven shrink/reflow never replaces
+        // the original size needed when the main window grows again.
+        for (auto& sheet : sheets_) {
+            if (watched == sheet.dialog) {
+                sheet.preferred = static_cast<QResizeEvent*>(event)->size();
+                if (sheet.dialog == activeDialog()) layoutActive();
+                break;
+            }
+        }
+    }
+    auto* widget = qobject_cast<QWidget*>(watched);
+    const bool ourWindow = widget && window_
+        && widget->window() == window_;
+    if (event->type() == QEvent::ShortcutOverride && ourWindow) {
+        const auto* key = static_cast<QKeyEvent*>(event);
+        if (key->key() == Qt::Key_Q && key->modifiers() == Qt::ControlModifier) {
+            const QKeySequence quitKey(QKeyCombination(Qt::ControlModifier, Qt::Key_Q));
+            for (auto* action : window_->actions()) {
+                if (action->isEnabled() && action->property("allowedDuringClientModal").toBool()
+                    && action->shortcuts().contains(quitKey))
+                    return QWidget::eventFilter(watched, event);
+            }
+        }
+        // Accepting keeps QShortcut matching in the main window from running;
+        // the subsequent key press still reaches the focused native control.
+        event->accept();
+        return true;
+    }
+    if (event->type() == QEvent::KeyPress && ourWindow) {
+        auto* key = static_cast<QKeyEvent*>(event);
+        if (key->key() == Qt::Key_Escape && !QApplication::activePopupWidget()) {
+            // Active controls own their local Escape action first. An ignored
+            // key then reaches QDialog::keyPressEvent and rejects that sheet;
+            // login backdrops keep their existing page-back handler.
+            if (belongsToActive(widget)) return false;
+            dismissTop();
+            return true;
+        }
+        if ((key->key() == Qt::Key_Tab || key->key() == Qt::Key_Backtab)
+            && !(key->modifiers() & (Qt::ControlModifier | Qt::AltModifier))
+            && !QApplication::activePopupWidget()) {
+            const bool backwards=key->key()==Qt::Key_Backtab || (key->modifiers()&Qt::ShiftModifier);
+            // Source EditNameBox explicitly cycles its two fields. Resolve an
+            // opt-in name only inside the active sheet, never through raw pointers.
+            if(widget && belongsToActive(widget)) {
+                const auto targetName=widget->property("nativeTabCycleTarget").toString();
+                if(!targetName.isEmpty()) if(auto* active=activeDialog()) {
+                    if(auto* target=active->findChild<QWidget*>(targetName); target && target->isVisible() && target->isEnabled() && belongsToActive(target)) {
+                        target->setFocus(backwards ? Qt::BacktabFocusReason : Qt::TabFocusReason); return true;
+                    }
+                }
+            }
+            advanceFocus(backwards);
+            return true;
+        }
+        if (!belongsToActive(widget)) return true;
+    }
+    if (event->type() == QEvent::FocusIn && ourWindow && !belongsToActive(widget)) {
+        QTimer::singleShot(0, this, [this] {
+            if (!sheets_.isEmpty() && !changing_
+                && !belongsToActive(QApplication::focusWidget())) focusActive();
+        });
+    }
+    // Also prevent a click delivered to an underlying widget programmatically
+    // through native routing from bypassing the full-client overlay.
+    const auto* body = body_.data();
+    const bool inBody = widget && (widget == this || isAncestorOf(widget)
+        || (body && (widget == body || body->isAncestorOf(widget))));
+    if (ourWindow && inBody && widget != this && widget != dimmer_ && !belongsToActive(widget)
+        && (event->type() == QEvent::MouseButtonPress
+            || event->type() == QEvent::MouseButtonRelease
+            || event->type() == QEvent::MouseButtonDblClick
+            || event->type() == QEvent::Wheel)) return true;
+    return QWidget::eventFilter(watched, event);
+}
+
+void DesktopModalHost::paintEvent(QPaintEvent*) {
+    // Dim in a child stacked above any full-client backdrop and below the
+    // active sheet; painting here would darken only the backdrop's parent.
+}
+
+void DesktopModalHost::mousePressEvent(QMouseEvent* event) {
+    event->accept();
+    // An unhandled press on a label can propagate here from inside the sheet.
+    if (event->button() == Qt::LeftButton && activeDialog()
+        && !activeDialog()->geometry().contains(event->position().toPoint())) dismissTop();
+}
+
+void DesktopModalHost::resizeEvent(QResizeEvent* event) {
+    QWidget::resizeEvent(event);
+    layoutActive();
+}
+
+} // namespace telegram_like::client::app_desktop

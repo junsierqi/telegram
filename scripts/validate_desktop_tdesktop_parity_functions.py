@@ -19,10 +19,10 @@ def scenario_profile_modal_box_shape() -> None:
     text = MAIN.read_text(encoding="utf-8")
     for token in (
         'setObjectName("profileModal")',
-        'resize(560, 690)',
-        '"profileModalField"',
-        '"profileModalTopButton"',
-        "open_settings_page_by_name(QStringLiteral(\"Profile\"))",
+        'resize(392, 401)',
+        '"profileEditFirstName"',
+        '"profileQrImage"',
+        "show_edit_profile_dialog(name)",
     ):
         require(token in text, f"missing Profile modal token: {token}")
     print("[ok ] Profile modal uses compact box, top buttons and form-like fields")
@@ -33,15 +33,15 @@ def scenario_contacts_peer_list_actions() -> None:
     text = MAIN.read_text(encoding="utf-8")
     for token in (
         "QAbstractItemView::SingleSelection",
-        'new QPushButton("Edit")',
-        'new QPushButton("Share")',
-        'new QPushButton("Delete")',
+        'new QPushButton("Edit", dlg)',
+        'new QPushButton("Share", dlg)',
+        'new QPushButton("Delete", dlg)',
         "client->edit_contact",
         "client->share_contact",
         "client->remove_contact",
     ):
         require(token in text, f"missing Contacts action token: {token}")
-    print("[ok ] Contacts dialog can add/edit/share/delete selected peers")
+    print("[ok ] Contacts dialog owns retained edit/share/delete actions and routes selected peers")
 
 
 def scenario_right_panel_backend_actions() -> None:

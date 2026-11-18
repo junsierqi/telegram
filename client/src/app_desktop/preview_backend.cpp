@@ -1,0 +1,1056 @@
+#include "app_desktop/preview_backend.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cctype>
+#include <map>
+#include <mutex>
+#include <set>
+#include <utility>
+#include <thread>
+
+namespace telegram_like::client::app_desktop {
+namespace {
+
+using namespace backend;
+
+template <typename Result>
+Result preview_error(const std::string& code = "preview_unavailable",
+                     const std::string& message = "This operation is not modeled in the local UI preview.") {
+    Result result;
+    result.error_code = code;
+    result.error_message = message;
+    return result;
+}
+
+AckResult accepted() {
+    AckResult result;
+    result.ok = true;
+    return result;
+}
+
+std::string lower(std::string text) {
+    std::transform(text.begin(), text.end(), text.begin(), [](unsigned char ch) {
+        return static_cast<char>(std::tolower(ch));
+    });
+    return text;
+}
+
+std::string phone_digits(const std::string& text) {
+    std::string result;
+    for (unsigned char character : text) {
+        if (std::isdigit(character)) result.push_back(static_cast<char>(character));
+    }
+    return result;
+}
+
+std::string canonical_preview_user(const std::string& id) {
+    auto value = lower(id);
+    if (value.starts_with("@")) value.erase(0, 1);
+    if (value.starts_with("user_")) value.erase(0, 5);
+    else if (value.starts_with("u_")) value.erase(0, 2);
+    if (value == "heyblake" || value == "hello blake" || value == "blake") return "blake";
+    if (value == "michael_jordan" || value == "michael jordan") return "michael jordan";
+    if (value == "charlie" || value == "dana" || value == "m_team") return value;
+    return id;
+}
+
+std::string preview_phone(const std::string& id) {
+    const auto user = canonical_preview_user(id);
+    if (user == "blake") return "+44 7700 900123";
+    if (user == "michael jordan") return "+1 202 555 0116";
+    if (user == "charlie") return "+1 202 555 0117";
+    if (user == "dana") return "+1 202 555 0118";
+    return {};
+}
+
+long long preview_now() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+std::string preview_link(const std::string& text) {
+    auto start = text.find("https://");
+    const auto http = text.find("http://");
+    if (start == std::string::npos || (http != std::string::npos && http < start)) start = http;
+    if (start == std::string::npos) return {};
+    const auto end = text.find_first_of(" \t\r\n", start);
+    return text.substr(start, end == std::string::npos ? end : end - start);
+}
+
+std::string preview_image() {
+    static constexpr unsigned char bytes[] = {
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 192,
+        0, 0, 0, 108, 8, 2, 0, 0, 0, 179, 96, 42, 197, 0, 0, 1, 24, 73, 68, 65,
+        84, 120, 218, 237, 215, 177, 9, 128, 64, 12, 64, 209, 219, 205, 133, 92, 194, 21, 172, 28,
+        193, 121, 68, 55, 176, 178, 16, 17, 59, 29, 65, 56, 174, 56, 205, 11, 127, 130, 240, 138,
+        36, 77, 235, 41, 101, 151, 172, 64, 0, 9, 32, 1, 36, 128, 36, 128, 4, 144, 0, 18,
+        64, 18, 64, 2, 72, 0, 9, 160, 102, 88, 20, 36, 128, 4, 144, 0, 18, 64, 0, 1,
+        4, 144, 0, 18, 64, 2, 72, 0, 1, 36, 128, 4, 144, 0, 18, 64, 133, 1, 221, 225,
+        7, 32, 128, 0, 2, 8, 32, 128, 0, 2, 8, 32, 128, 0, 2, 200, 27, 47, 128, 4,
+        144, 0, 18, 64, 0, 9, 32, 1, 36, 128, 4, 16, 64, 2, 72, 255, 1, 52, 206, 187,
+        234, 9, 32, 1, 36, 128, 0, 2, 200, 17, 45, 128, 4, 144, 0, 18, 64, 0, 9, 32,
+        1, 36, 128, 4, 16, 64, 2, 72, 0, 9, 32, 1, 4, 144, 0, 18, 64, 2, 72, 0,
+        1, 4, 16, 64, 170, 2, 144, 4, 144, 0, 18, 64, 2, 72, 2, 72, 0, 9, 32, 1,
+        36, 128, 36, 128, 4, 144, 190, 5, 104, 59, 46, 41, 59, 128, 4, 144, 0, 18, 64, 2,
+        72, 2, 72, 0, 9, 32, 1, 36, 149, 4, 212, 118, 189, 94, 3, 8, 32, 128, 0, 2,
+        8, 32, 128, 28, 209, 2, 72, 2, 72, 0, 9, 32, 1, 36, 1, 36, 128, 4, 144, 0,
+        146, 0, 18, 64, 2, 72, 0, 9, 32, 9, 32, 1, 36, 128, 20, 164, 7, 246, 238, 126,
+        229, 254, 155, 16, 219, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130
+    };
+    return std::string(reinterpret_cast<const char*>(bytes), sizeof(bytes));
+}
+
+MessageResult message_result(const SyncedMessage& message) {
+    MessageResult result;
+    result.ok = true;
+    result.message_id = message.message_id;
+    result.sender_user_id = message.sender_user_id;
+    result.text = message.text;
+    result.created_at_ms = message.created_at_ms;
+    result.attachment_id = message.attachment_id;
+    result.filename = message.filename;
+    result.mime_type = message.mime_type;
+    result.size_bytes = message.size_bytes;
+    result.reply_to_message_id = message.reply_to_message_id;
+    result.forwarded_from_conversation_id = message.forwarded_from_conversation_id;
+    result.forwarded_from_message_id = message.forwarded_from_message_id;
+    result.forwarded_from_sender_user_id = message.forwarded_from_sender_user_id;
+    result.reaction_summary = message.reaction_summary;
+    result.pinned = message.pinned;
+    result.silent = message.silent;
+    result.scheduled_at_ms = message.scheduled_at_ms;
+    result.scheduled = message.scheduled;
+    return result;
+}
+
+class PreviewDefaults : public ChatBackend {
+public:
+    BackendCapabilities capabilities() const noexcept override { return {}; }
+    bool connect(const std::string&,  unsigned short) override { return false; }
+    bool connect_tls(const std::string&,  unsigned short,  bool = false,  const std::string& = {}) override { return false; }
+    void disconnect() override {}
+    bool is_connected() const noexcept override { return false; }
+    void set_push_handler(PushHandler) override {}
+    void start_heartbeat(unsigned) override {}
+    void set_timeout_ms(unsigned) override {}
+    LoginResult login(const std::string&,  const std::string&,  const std::string&) override { return preview_error<LoginResult>(); }
+    RegisterResult register_user(const std::string&,  const std::string&,  const std::string&,  const std::string&) override { return preview_error<RegisterResult>(); }
+    ProfileResult profile_get() override { return preview_error<ProfileResult>(); }
+    ProfileResult profile_update(const std::string&) override { return preview_error<ProfileResult>(); }
+    UserSearchResult search_users(const std::string&,  int = 20) override { return preview_error<UserSearchResult>(); }
+    MessageSearchResult search_messages(const std::string&,  const std::string& = {},  int = 50,  int = 0) override { return preview_error<MessageSearchResult>(); }
+    SyncResult conversation_sync() override { return preview_error<SyncResult>(); }
+    SyncResult conversation_sync_since(const std::vector<SyncCursor>&) override { return preview_error<SyncResult>(); }
+    SyncResult conversation_history_page(const std::string&,  const std::string& = {},  int = 50) override { return preview_error<SyncResult>(); }
+    MessageResult send_message(const std::string&,  const std::string&,  bool = false,  long long = 0) override { return preview_error<MessageResult>(); }
+    MessageResult service_command(const std::string&,  const std::string&) override { return preview_error<MessageResult>(); }
+    MessageResult reply_message(const std::string&,  const std::string&,  const std::string&,  bool = false,  long long = 0) override { return preview_error<MessageResult>(); }
+    MessageResult forward_message(const std::string&,  const std::string&,  const std::string&) override { return preview_error<MessageResult>(); }
+    MessageReactionResult toggle_reaction(const std::string&,  const std::string&,  const std::string&) override { return preview_error<MessageReactionResult>(); }
+    MessagePinResult set_message_pin(const std::string&,  const std::string&,  bool) override { return preview_error<MessagePinResult>(); }
+    MessageResult send_attachment(const std::string&,  const std::string&,  const std::string&,  const std::string&,  const std::string&) override { return preview_error<MessageResult>(); }
+    MessageResult send_attachment_chunked(const std::string&,  const std::string&,  const std::string&,  const std::string&,  const std::string&,  ChunkedUploadProgressCallback = {},  std::size_t = 256 * 1024) override { return preview_error<MessageResult>(); }
+    AttachmentFetchResult fetch_attachment(const std::string&) override { return preview_error<AttachmentFetchResult>(); }
+    AckResult mark_read(const std::string&,  const std::string&) override { return preview_error<AckResult>(); }
+    AckResult send_typing_pulse(const std::string&,  bool) override { return preview_error<AckResult>(); }
+    MessageResult edit_message(const std::string&,  const std::string&,  const std::string&) override { return preview_error<MessageResult>(); }
+    AckResult delete_message(const std::string&,  const std::string&) override { return preview_error<AckResult>(); }
+    ContactListResult list_contacts() override { return preview_error<ContactListResult>(); }
+    ContactListResult add_contact(const std::string&) override { return preview_error<ContactListResult>(); }
+    ContactListResult remove_contact(const std::string&) override { return preview_error<ContactListResult>(); }
+    ContactListResult edit_contact(const std::string&,  const std::string&) override { return preview_error<ContactListResult>(); }
+    ContactShareResult share_contact(const std::string&) override { return preview_error<ContactShareResult>(); }
+    AccountSettingsResult account_settings_get() override { return preview_error<AccountSettingsResult>(); }
+    AccountSettingsResult account_settings_update(bool,  bool,  const std::string&,  const std::string&,  bool,  bool,  const std::string&,  const std::string&,  int,  const std::string&) override { return preview_error<AccountSettingsResult>(); }
+    AccountFeaturesResult account_features_get() override { return preview_error<AccountFeaturesResult>(); }
+    AccountFeaturesResult account_features_update(const std::string&,  const std::string&,  const std::string&,  const std::string&,  const std::string&) override { return preview_error<AccountFeaturesResult>(); }
+    ConversationActionResult create_conversation(const std::vector<std::string>&,  const std::string&) override { return preview_error<ConversationActionResult>(); }
+    ConversationActionResult add_conversation_participant(const std::string&,  const std::string&) override { return preview_error<ConversationActionResult>(); }
+    ConversationActionResult remove_conversation_participant(const std::string&,  const std::string&) override { return preview_error<ConversationActionResult>(); }
+    ConversationActionResult leave_conversation(const std::string&,  bool) override { return preview_error<ConversationActionResult>(); }
+    AckResult report_conversation(const std::string&,  const std::string&,  const std::string& = {}) override { return preview_error<AckResult>(); }
+    SharedMediaPageResult shared_media_page(const std::string&,  const std::string&,  int = 0,  int = 30) override { return preview_error<SharedMediaPageResult>(); }
+    DeviceListResult list_devices() override { return preview_error<DeviceListResult>(); }
+    DeviceListResult revoke_device(const std::string&) override { return preview_error<DeviceListResult>(); }
+    DeviceListResult update_device_trust(const std::string&,  bool) override { return preview_error<DeviceListResult>(); }
+    PresenceResult presence_query(const std::vector<std::string>&) override { return preview_error<PresenceResult>(); }
+    AckResult heartbeat_ping() override { return preview_error<AckResult>(); }
+    AckResult phone_otp_request(const std::string&) override { return preview_error<AckResult>(); }
+    LoginResult phone_otp_verify(const std::string&,  const std::string&,  const std::string&,  const std::string& = {}) override { return preview_error<LoginResult>(); }
+    TwoFaSetupResult two_fa_begin_enable() override { return preview_error<TwoFaSetupResult>(); }
+    AckResult two_fa_confirm_enable(const std::string&) override { return preview_error<AckResult>(); }
+    AckResult two_fa_disable(const std::string&) override { return preview_error<AckResult>(); }
+    AccountExportResult account_export() override { return preview_error<AccountExportResult>(); }
+    AckResult account_delete(const std::string&,  const std::string& = {}) override { return preview_error<AckResult>(); }
+    AckResult block_user(const std::string&) override { return preview_error<AckResult>(); }
+    AckResult unblock_user(const std::string&) override { return preview_error<AckResult>(); }
+    AckResult set_conversation_mute(const std::string&,  long long) override { return preview_error<AckResult>(); }
+    AckResult save_draft(const std::string&,  const std::string&,  const std::string& = {}) override { return preview_error<AckResult>(); }
+    AckResult clear_draft(const std::string&) override { return preview_error<AckResult>(); }
+    AckResult set_conversation_pinned(const std::string&,  bool) override { return preview_error<AckResult>(); }
+    AckResult set_conversation_archived(const std::string&,  bool) override { return preview_error<AckResult>(); }
+    AckResult update_profile_avatar(const std::string&) override { return preview_error<AckResult>(); }
+    AckResult update_conversation_avatar(const std::string&,  const std::string&) override { return preview_error<AckResult>(); }
+    PollActionResult create_poll(const std::string&,  const std::string&,  const std::vector<std::string>&,  bool = false) override { return preview_error<PollActionResult>(); }
+    PollActionResult vote_poll(const std::string&,  const std::string&,  const std::vector<int>&) override { return preview_error<PollActionResult>(); }
+    PollActionResult close_poll(const std::string&,  const std::string&) override { return preview_error<PollActionResult>(); }
+    RemoteSessionStateResult remote_invite(const std::string&,  const std::string&) override { return preview_error<RemoteSessionStateResult>(); }
+    RemoteRelayAssignmentResult remote_approve(const std::string&) override { return preview_error<RemoteRelayAssignmentResult>(); }
+    RemoteSessionTerminatedResult remote_reject(const std::string&) override { return preview_error<RemoteSessionTerminatedResult>(); }
+    RemoteSessionTerminatedResult remote_cancel(const std::string&) override { return preview_error<RemoteSessionTerminatedResult>(); }
+    RemoteSessionTerminatedResult remote_terminate(const std::string&) override { return preview_error<RemoteSessionTerminatedResult>(); }
+    RemoteSessionTerminatedResult remote_disconnect(const std::string&,  const std::string& = "peer_disconnected") override { return preview_error<RemoteSessionTerminatedResult>(); }
+    RemoteRendezvousResult remote_rendezvous_request(const std::string&) override { return preview_error<RemoteRendezvousResult>(); }
+    CallStateResult call_invite(const std::string&,  const std::string&,  const std::string&) override { return preview_error<CallStateResult>(); }
+    CallStateResult call_accept(const std::string&) override { return preview_error<CallStateResult>(); }
+    CallStateResult call_decline(const std::string&) override { return preview_error<CallStateResult>(); }
+    CallStateResult call_end(const std::string&) override { return preview_error<CallStateResult>(); }
+    RemoteInputAckResult remote_input_event(const std::string&,  const std::string&,  const std::string&) override { return preview_error<RemoteInputAckResult>(); }
+    const std::string& session_id() const noexcept override { static const std::string empty; return empty; }
+    const std::string& user_id() const noexcept override { static const std::string empty; return empty; }
+};
+
+class PreviewBackend final : public PreviewDefaults {
+public:
+    PreviewBackend(SyncResult initial, std::string current_user)
+        : user_id_(current_user.empty() ? "alice" : std::move(current_user)),
+          conversations_(std::move(initial.conversations)) {
+        profile_.ok = true;
+        profile_.user_id = user_id_;
+        profile_.username = "xirmir";
+        profile_.display_name = "XZMQ";
+        settings_.ok = true;
+        settings_.user_id = user_id_;
+        features_.ok = true;
+        features_.user_id = user_id_;
+        features_.premium = true;
+        features_.stars_balance = 125;
+        features_.wallet_balance = 240;
+        features_.gifts_available = 3;
+        contacts_ = {{"blake", "Hello Blake", true}, {"michael jordan", "michael jordan", false},
+                     {"charlie", "Charlie", true}};
+        devices_ = {{"preview_desktop", "This device", "Windows", true, true},
+                    {"preview_phone", "Sample phone", "Android", true, false}};
+        for (auto& conversation : conversations_) {
+            for (auto& participant : conversation.participant_user_ids) {
+                if (participant == "XZMQ" || participant == "alice") participant = user_id_;
+            }
+            for (auto& message : conversation.messages) {
+                if (message.sender_user_id == "XZMQ" || message.sender_user_id == "alice") {
+                    message.sender_user_id = user_id_;
+                }
+                if (message.forwarded_from_sender_user_id == "XZMQ") message.forwarded_from_sender_user_id = user_id_;
+                if (!message.attachment_id.empty() && message.mime_type.starts_with("image/")) {
+                    AttachmentFetchResult attachment;
+                    attachment.ok = true;
+                    attachment.attachment_id = message.attachment_id;
+                    attachment.conversation_id = conversation.conversation_id;
+                    attachment.uploader_user_id = message.sender_user_id;
+                    attachment.filename = message.filename;
+                    attachment.mime_type = "image/png";
+                    attachment.content = preview_image();
+                    attachment.size_bytes = static_cast<long long>(attachment.content.size());
+                    message.size_bytes = attachment.size_bytes;
+                    message.mime_type = attachment.mime_type;
+                    attachments_[attachment.attachment_id] = std::move(attachment);
+                }
+            }
+            for (auto& marker : conversation.read_markers) {
+                if (marker.user_id == "XZMQ" || marker.user_id == "alice") marker.user_id = user_id_;
+            }
+            conversation.full_snapshot = true;
+            if (conversation.peer_kind == "group") auto_delete_[conversation.conversation_id] = 604800;
+        }
+        if (conversations_.empty()) seed_conversations();
+    }
+
+    BackendCapabilities capabilities() const noexcept override {
+        BackendCapabilities result;
+        result.account_password = true;
+        result.broadcast_channels = true;
+        return result;
+    }
+
+    bool connect(const std::string&, unsigned short) override {
+        std::lock_guard lock(mutex_);
+        connected_ = true;
+        return true;
+    }
+
+    bool connect_tls(const std::string& host, unsigned short port, bool, const std::string&) override {
+        return connect(host, port);
+    }
+
+    void disconnect() override { std::lock_guard lock(mutex_); connected_ = false; }
+    bool is_connected() const noexcept override { std::lock_guard lock(mutex_); return connected_; }
+    void set_push_handler(PushHandler handler) override { std::lock_guard lock(mutex_); push_handler_ = std::move(handler); }
+    void start_heartbeat(unsigned) override {}
+    void set_timeout_ms(unsigned) override {}
+    const std::string& session_id() const noexcept override { return session_id_; }
+    const std::string& user_id() const noexcept override { return user_id_; }
+
+    LoginResult login(const std::string& username, const std::string&, const std::string& device) override {
+        std::lock_guard lock(mutex_);
+        if (username.empty()) return preview_error<LoginResult>("username_required", "Enter a sample account name.");
+        if (device.empty()) return preview_error<LoginResult>("device_required", "Enter a sample device name.");
+        if (!connected_) return preview_error<LoginResult>("preview_disconnected", "The local preview session is closed.");
+        current_device_id_ = device;
+        if (!devices_.empty()) {
+            devices_.front().device_id = device;
+            devices_.erase(std::remove_if(devices_.begin() + 1, devices_.end(),
+                [&](const auto& entry) { return entry.device_id == device; }), devices_.end());
+        }
+        LoginResult result;
+        result.ok = true;
+        result.session_id = session_id_;
+        result.user_id = user_id_;
+        result.display_name = profile_.display_name;
+        result.device_id = current_device_id_;
+        return result;
+    }
+
+    RegisterResult register_user(const std::string& username, const std::string& password,
+                                 const std::string& display_name, const std::string& device) override {
+        std::lock_guard lock(mutex_);
+        if (!display_name.empty()) profile_.display_name = display_name;
+        return login(username, password, device);
+    }
+
+    ProfileResult profile_get() override { std::lock_guard lock(mutex_); return profile_; }
+
+    void plan_profile_update(std::string code,std::string message,int delay_ms) {
+        std::lock_guard lock(mutex_); next_profile_error_=std::move(code); next_profile_message_=std::move(message); next_profile_delay_ms_=std::clamp(delay_ms,0,2000);
+    }
+    ProfileResult profile_update(const std::string& display_name) override {
+        std::unique_lock lock(mutex_);
+        const auto code=std::exchange(next_profile_error_,std::string{}),message=std::exchange(next_profile_message_,std::string{});
+        const int delay=std::exchange(next_profile_delay_ms_,0);
+        lock.unlock(); if(delay) std::this_thread::sleep_for(std::chrono::milliseconds(delay)); lock.lock();
+        if(!code.empty()) return preview_error<ProfileResult>(code,message);
+        if (display_name.empty()) return preview_error<ProfileResult>("display_name_required", "Enter a display name.");
+        profile_.display_name = display_name;
+        return profile_;
+    }
+
+    UserSearchResult search_users(const std::string& query, int limit) override {
+        std::lock_guard lock(mutex_);
+        UserSearchResult result;
+        result.ok = true;
+        const auto wanted = lower(query);
+        const auto canonical_wanted = lower(canonical_preview_user(query));
+        const auto wanted_digits = phone_digits(query);
+        std::vector<ContactEntry> users = contacts_;
+        for (const auto& known : known_users()) {
+            if (std::none_of(users.begin(), users.end(), [&](const auto& user) { return user.user_id == known.user_id; })) users.push_back(known);
+        }
+        for (const auto& user : users) {
+            if (user.user_id == user_id_) continue;
+            const auto username = user.user_id == "blake" ? "heyblake" : user.user_id;
+            const auto searchable = lower(user.user_id + " " + user.display_name + " " + username);
+            const bool text_match = wanted.empty() || searchable.find(wanted) != std::string::npos
+                || lower(user.user_id) == canonical_wanted;
+            const bool phone_match = wanted_digits.size() >= 5
+                && phone_digits(preview_phone(user.user_id)).find(wanted_digits) != std::string::npos;
+            if (!text_match && !phone_match) continue;
+            if (result.results.size() >= static_cast<std::size_t>(std::max(0, limit))) break;
+            UserSearchEntry entry;
+            entry.user_id = user.user_id;
+            entry.username = username;
+            entry.display_name = user.display_name;
+            entry.online = user.online;
+            entry.is_contact = contact_exists(user.user_id);
+            result.results.push_back(std::move(entry));
+        }
+        return result;
+    }
+
+    MessageSearchResult search_messages(const std::string& query, const std::string& conversation_id,
+                                        int limit, int offset) override {
+        std::lock_guard lock(mutex_);
+        MessageSearchResult result;
+        result.ok = true;
+        std::vector<MessageSearchEntry> matches;
+        for (const auto& conversation : conversations_) {
+            if (!conversation_id.empty() && conversation_id != conversation.conversation_id) continue;
+            for (const auto& message : conversation.messages) {
+                if (message.deleted || lower(message.text + " " + message.filename).find(lower(query)) == std::string::npos) continue;
+                matches.push_back({conversation.conversation_id, conversation.title, message.message_id,
+                    message.sender_user_id, message.text, message.created_at_ms, message.attachment_id,
+                    message.filename, message.text.substr(0, 160)});
+            }
+        }
+        const auto start = std::min(matches.size(), static_cast<std::size_t>(std::max(0, offset)));
+        const auto end = std::min(matches.size(), start + static_cast<std::size_t>(std::clamp(limit, 1, 100)));
+        result.results.assign(matches.begin() + start, matches.begin() + end);
+        result.next_offset = static_cast<int>(end);
+        result.has_more = end < matches.size();
+        return result;
+    }
+
+    SyncResult conversation_sync() override {
+        std::lock_guard lock(mutex_);
+        SyncResult result;
+        result.ok = true;
+        result.full_snapshot = true;
+        result.conversations = conversations_;
+        for (auto& conversation : result.conversations) conversation.full_snapshot = true;
+        return result;
+    }
+
+    SyncResult conversation_sync_since(const std::vector<SyncCursor>&) override { return conversation_sync(); }
+
+    SyncResult conversation_history_page(const std::string& id, const std::string&, int) override {
+        std::lock_guard lock(mutex_);
+        const auto* conversation = find_conversation(id);
+        if (!conversation) return preview_error<SyncResult>("unknown_conversation", "This preview chat does not exist.");
+        SyncResult result;
+        result.ok = true;
+        result.conversations = {*conversation};
+        result.conversations.front().full_snapshot = false;
+        result.conversations.front().has_more = false;
+        result.conversations.front().next_before_message_id.clear();
+        return result;
+    }
+
+    MessageResult send_message(const std::string& id, const std::string& text,
+                               bool silent = false, long long scheduled_at_ms = 0) override {
+        std::lock_guard lock(mutex_);
+        auto* conversation = find_conversation(id);
+        if (!conversation) return preview_error<MessageResult>("unknown_conversation", "Choose a preview chat first.");
+        if (text.empty()) return preview_error<MessageResult>("empty_message", "Enter a message.");
+        SyncedMessage message;
+        message.message_id = "preview_message_" + std::to_string(++message_counter_);
+        message.sender_user_id = user_id_;
+        message.text = text;
+        message.created_at_ms = preview_now();
+        message.silent = silent;
+        message.scheduled_at_ms = std::max(0LL, scheduled_at_ms);
+        message.scheduled = message.scheduled_at_ms > message.created_at_ms;
+        conversation->messages.push_back(message);
+        ++conversation->version;
+        return message_result(message);
+    }
+
+    MessageResult reply_message(const std::string& id, const std::string& reply_to,
+                                const std::string& text, bool silent, long long scheduled_at_ms) override {
+        std::lock_guard lock(mutex_);
+        if (!find_message(id, reply_to)) return preview_error<MessageResult>("unknown_message", "The replied message is not in this preview chat.");
+        auto result = send_message(id, text, silent, scheduled_at_ms);
+        if (result.ok) {
+            auto* message = find_message(id, result.message_id);
+            message->reply_to_message_id = reply_to;
+            result.reply_to_message_id = reply_to;
+        }
+        return result;
+    }
+
+    MessageResult forward_message(const std::string& source_id, const std::string& message_id,
+                                  const std::string& target_id) override {
+        std::lock_guard lock(mutex_);
+        const auto* source = find_message(source_id, message_id);
+        if (!source || source->deleted) return preview_error<MessageResult>("unknown_message", "Choose an existing preview message.");
+        const auto original = *source;
+        auto result = send_message(target_id, original.text.empty() ? "Forwarded attachment" : original.text);
+        if (result.ok) {
+            auto* message = find_message(target_id, result.message_id);
+            message->forwarded_from_conversation_id = source_id;
+            message->forwarded_from_message_id = message_id;
+            message->forwarded_from_sender_user_id = original.sender_user_id;
+            message->attachment_id = original.attachment_id;
+            message->filename = original.filename;
+            message->mime_type = original.mime_type;
+            message->size_bytes = original.size_bytes;
+            result = message_result(*message);
+        }
+        return result;
+    }
+
+    MessageResult service_command(const std::string& id, const std::string& command) override {
+        std::lock_guard lock(mutex_);
+        auto result = send_message(id, "Local preview: " + command);
+        if (result.ok) {
+            auto* message = find_message(id, result.message_id);
+            const auto* conversation = find_conversation(id);
+            if (conversation && (conversation->peer_kind == "service" || conversation->peer_kind == "bot")) {
+                message->sender_user_id = "telegram";
+            }
+            result = message_result(*message);
+        }
+        return result;
+    }
+
+    MessageResult send_attachment(const std::string& id, const std::string& caption,
+        const std::string& filename, const std::string& mime, const std::string& content) override {
+        std::lock_guard lock(mutex_);
+        if (filename.empty() || content.empty()) return preview_error<MessageResult>("attachment_required", "Choose a nonempty local preview file.");
+        if (content.size() > 25u * 1024u * 1024u) return preview_error<MessageResult>("attachment_too_large", "The local preview keeps files up to 25 MB in memory.");
+        auto result = send_message(id, caption.empty() ? filename : caption);
+        if (!result.ok) return result;
+        auto* message = find_message(id, result.message_id);
+        message->text = caption;
+        message->attachment_id = "preview_attachment_" + std::to_string(++attachment_counter_);
+        message->filename = filename;
+        message->mime_type = mime.empty() ? "application/octet-stream" : mime;
+        message->size_bytes = static_cast<long long>(content.size());
+        AttachmentFetchResult attachment;
+        attachment.ok = true;
+        attachment.attachment_id = message->attachment_id;
+        attachment.conversation_id = id;
+        attachment.uploader_user_id = user_id_;
+        attachment.filename = filename;
+        attachment.mime_type = message->mime_type;
+        attachment.size_bytes = message->size_bytes;
+        attachment.content = content;
+        attachments_[attachment.attachment_id] = std::move(attachment);
+        return message_result(*message);
+    }
+
+    MessageResult send_attachment_chunked(const std::string& id, const std::string& caption,
+        const std::string& filename, const std::string& mime, const std::string& content,
+        ChunkedUploadProgressCallback progress, std::size_t) override {
+        if (progress) progress(0, content.size());
+        auto result = send_attachment(id, caption, filename, mime, content);
+        if (result.ok && progress) progress(content.size(), content.size());
+        return result;
+    }
+
+    AttachmentFetchResult fetch_attachment(const std::string& id) override {
+        std::lock_guard lock(mutex_);
+        const auto attachment = attachments_.find(id);
+        if (attachment == attachments_.end()) return preview_error<AttachmentFetchResult>("preview_asset_unavailable", "No local content is loaded for this sample attachment.");
+        return attachment->second;
+    }
+
+    SharedMediaPageResult shared_media_page(const std::string& id, const std::string& kind,
+                                           int offset, int limit) override {
+        std::lock_guard lock(mutex_);
+        const auto* conversation = find_conversation(id);
+        if (!conversation) return preview_error<SharedMediaPageResult>("unknown_conversation", "This preview chat does not exist.");
+        auto normalized = lower(kind);
+        if (normalized == "file") normalized = "files";
+        if (normalized == "link") normalized = "links";
+        if (normalized == "audio") normalized = "voice";
+        if (normalized != "media" && normalized != "files" && normalized != "links" && normalized != "voice") {
+            return preview_error<SharedMediaPageResult>("invalid_media_kind", "Choose media, files, links or voice.");
+        }
+        std::vector<SharedMediaEntry> matches;
+        for (auto it = conversation->messages.rbegin(); it != conversation->messages.rend(); ++it) {
+            const auto& message = *it;
+            if (message.deleted) continue;
+            const auto link = preview_link(message.text);
+            const bool visual = message.mime_type.starts_with("image/") || message.mime_type.starts_with("video/");
+            const bool audio = message.mime_type.starts_with("audio/");
+            const bool attachment = !message.attachment_id.empty();
+            const bool match = normalized == "links" ? !link.empty() : normalized == "media" ? attachment && visual
+                : normalized == "voice" ? attachment && audio : attachment && !visual && !audio;
+            if (!match) continue;
+            matches.push_back({id, message.message_id, message.sender_user_id, message.text,
+                message.created_at_ms, message.attachment_id, message.filename, message.mime_type,
+                message.size_bytes, link});
+        }
+        const auto start = std::min(matches.size(), static_cast<std::size_t>(std::max(0, offset)));
+        const auto end = std::min(matches.size(), start + static_cast<std::size_t>(std::clamp(limit, 1, 100)));
+        SharedMediaPageResult result;
+        result.ok = true;
+        result.conversation_id = id;
+        result.kind = normalized;
+        result.entries.assign(matches.begin() + start, matches.begin() + end);
+        result.next_offset = static_cast<int>(end);
+        result.has_more = end < matches.size();
+        return result;
+    }
+
+    MessageResult edit_message(const std::string& id, const std::string& message_id, const std::string& text) override {
+        std::lock_guard lock(mutex_);
+        auto* message = find_message(id, message_id);
+        if (!message || message->deleted) return preview_error<MessageResult>("unknown_message", "The message is not available.");
+        if (message->sender_user_id != user_id_) return preview_error<MessageResult>("message_edit_denied", "Only your own preview messages can be edited.");
+        if (text.empty()) return preview_error<MessageResult>("empty_message", "Enter a message.");
+        message->text = text;
+        message->edited = true;
+        ++find_conversation(id)->version;
+        return message_result(*message);
+    }
+
+    AckResult delete_message(const std::string& id, const std::string& message_id) override {
+        std::lock_guard lock(mutex_);
+        auto* message = find_message(id, message_id);
+        if (!message) return preview_error<AckResult>("unknown_message", "The message is not available.");
+        message->deleted = true;
+        message->text.clear();
+        ++find_conversation(id)->version;
+        return accepted();
+    }
+
+    MessageReactionResult toggle_reaction(const std::string& id, const std::string& message_id, const std::string& emoji) override {
+        std::lock_guard lock(mutex_);
+        auto* message = find_message(id, message_id);
+        if (!message || message->deleted) return preview_error<MessageReactionResult>("unknown_message", "The message is not available.");
+        if (emoji.empty()) return preview_error<MessageReactionResult>("reaction_required", "Choose a reaction.");
+        auto& choices = reactions_[id + "/" + message_id];
+        if (!choices.erase(emoji)) choices.insert(emoji);
+        message->reaction_summary.clear();
+        for (const auto& choice : choices) {
+            if (!message->reaction_summary.empty()) message->reaction_summary += ",";
+            message->reaction_summary += choice + ":1";
+        }
+        ++find_conversation(id)->version;
+        MessageReactionResult result;
+        result.ok = true;
+        result.conversation_id = id;
+        result.message_id = message_id;
+        result.actor_user_id = user_id_;
+        result.emoji = emoji;
+        result.reaction_summary = message->reaction_summary;
+        return result;
+    }
+
+    MessagePinResult set_message_pin(const std::string& id, const std::string& message_id, bool pinned) override {
+        std::lock_guard lock(mutex_);
+        auto* message = find_message(id, message_id);
+        if (!message) return preview_error<MessagePinResult>("unknown_message", "The message is not available.");
+        message->pinned = pinned;
+        ++find_conversation(id)->version;
+        MessagePinResult result;
+        result.ok = true;
+        result.conversation_id = id;
+        result.message_id = message_id;
+        result.actor_user_id = user_id_;
+        result.pinned = pinned;
+        return result;
+    }
+
+    AckResult mark_read(const std::string& id, const std::string& message_id) override {
+        std::lock_guard lock(mutex_);
+        auto* conversation = find_conversation(id);
+        if (!conversation || !find_message(id, message_id)) return preview_error<AckResult>("unknown_message", "The message is not available.");
+        auto marker = std::find_if(conversation->read_markers.begin(), conversation->read_markers.end(),
+            [&](const auto& entry) { return entry.user_id == user_id_; });
+        if (marker == conversation->read_markers.end()) conversation->read_markers.push_back({user_id_, message_id});
+        else marker->last_read_message_id = message_id;
+        return accepted();
+    }
+
+    AckResult send_typing_pulse(const std::string& id, bool) override {
+        std::lock_guard lock(mutex_);
+        return find_conversation(id) ? accepted() : preview_error<AckResult>("unknown_conversation", "Choose a preview chat first.");
+    }
+
+    ContactListResult list_contacts() override {
+        std::lock_guard lock(mutex_);
+        ContactListResult result;
+        result.ok = true;
+        result.contacts = contacts_;
+        return result;
+    }
+
+    ContactListResult add_contact(const std::string& id) override {
+        std::lock_guard lock(mutex_);
+        if (id == user_id_) return preview_error<ContactListResult>("contact_self_not_allowed", "Choose another preview user.");
+        const auto users = known_users();
+        const auto found = std::find_if(users.begin(), users.end(), [&](const auto& user) { return user.user_id == id; });
+        if (found == users.end()) return preview_error<ContactListResult>("unknown_user", "Search for an existing sample user.");
+        if (contact_exists(id)) return preview_error<ContactListResult>("contact_already_added", "This user is already in preview contacts.");
+        contacts_.push_back(*found);
+        return list_contacts();
+    }
+
+    ContactListResult remove_contact(const std::string& id) override {
+        std::lock_guard lock(mutex_);
+        std::erase_if(contacts_, [&](const auto& contact) { return contact.user_id == id; });
+        return list_contacts();
+    }
+
+    ContactListResult edit_contact(const std::string& id, const std::string& display) override {
+        std::lock_guard lock(mutex_);
+        auto contact = std::find_if(contacts_.begin(), contacts_.end(), [&](const auto& entry) { return entry.user_id == id; });
+        if (contact == contacts_.end()) return preview_error<ContactListResult>("contact_not_present", "Add this preview user first.");
+        if (display.empty()) return preview_error<ContactListResult>("display_name_required", "Enter a contact name.");
+        contact->display_name = display;
+        return list_contacts();
+    }
+
+    ContactShareResult share_contact(const std::string& id) override {
+        std::lock_guard lock(mutex_);
+        auto contact = std::find_if(contacts_.begin(), contacts_.end(), [&](const auto& entry) { return entry.user_id == id; });
+        if (contact == contacts_.end()) return preview_error<ContactShareResult>("contact_not_present", "Add this preview user first.");
+        ContactShareResult result;
+        result.ok = true;
+        result.user_id = id;
+        result.display_name = contact->display_name;
+        result.username = id == "blake" ? "heyblake" : id;
+        result.share_text = contact->display_name + " (@" + result.username + ") [local preview]";
+        return result;
+    }
+
+    ConversationActionResult create_conversation(const std::vector<std::string>& members, const std::string& title) override {
+        std::lock_guard lock(mutex_);
+        if (members.empty()) return preview_error<ConversationActionResult>("members_required", "Select at least one sample contact.");
+        return create_peer(members, title, "group", {});
+    }
+
+    ConversationActionResult create_channel(const std::string& title, const std::string& description) {
+        std::lock_guard lock(mutex_);
+        return create_peer({}, title, "channel", description);
+    }
+
+    ConversationActionResult set_auto_delete(const std::string& id, int seconds) {
+        std::lock_guard lock(mutex_);
+        if (seconds < 0 || seconds > 365 * 24 * 60 * 60) {
+            return preview_error<ConversationActionResult>("invalid_auto_delete_period", "Choose a period from zero through 365 days.");
+        }
+        auto* conversation = find_conversation(id);
+        if (!conversation) return preview_error<ConversationActionResult>("unknown_conversation", "Choose a preview chat first.");
+        const auto current = auto_delete_.find(id);
+        const int previous = current == auto_delete_.end() ? 0 : current->second;
+        if (previous == seconds) return conversation_result(*conversation);
+        auto_delete_[id] = seconds;
+        SyncedMessage message;
+        message.message_id = "preview_auto_delete_" + std::to_string(++message_counter_);
+        message.sender_user_id = user_id_;
+        message.created_at_ms = preview_now();
+        if (seconds == 0) {
+            message.text = "[system] You disabled auto-delete";
+        } else {
+            int count = seconds;
+            std::string unit = "second";
+            for (const auto& [size, name] : std::vector<std::pair<int, std::string>> {
+                    {604800, "week"}, {86400, "day"}, {3600, "hour"}, {60, "minute"}}) {
+                if (seconds % size == 0) { count = seconds / size; unit = name; break; }
+            }
+            message.text = "[system] You set messages to auto-delete in " + std::to_string(count)
+                + " " + unit + (count == 1 ? "" : "s");
+        }
+        conversation->messages.push_back(std::move(message));
+        ++conversation->version;
+        return conversation_result(*conversation);
+    }
+
+    ConversationActionResult add_conversation_participant(const std::string& id, const std::string& user) override {
+        std::lock_guard lock(mutex_);
+        auto* conversation = find_conversation(id);
+        if (!conversation) return preview_error<ConversationActionResult>("unknown_conversation", "Choose a preview chat first.");
+        if (user.empty()) return preview_error<ConversationActionResult>("unknown_user", "Choose a sample member.");
+        if (std::find(conversation->participant_user_ids.begin(), conversation->participant_user_ids.end(), user) == conversation->participant_user_ids.end()) {
+            conversation->participant_user_ids.push_back(user);
+            ++conversation->version;
+        }
+        return conversation_result(*conversation);
+    }
+
+    ConversationActionResult remove_conversation_participant(const std::string& id, const std::string& user) override {
+        std::lock_guard lock(mutex_);
+        auto* conversation = find_conversation(id);
+        if (!conversation) return preview_error<ConversationActionResult>("unknown_conversation", "Choose a preview chat first.");
+        std::erase(conversation->participant_user_ids, user);
+        ++conversation->version;
+        return conversation_result(*conversation);
+    }
+
+    ConversationActionResult leave_conversation(const std::string& id, bool confirmed) override {
+        std::lock_guard lock(mutex_);
+        if (!confirmed) return preview_error<ConversationActionResult>("leave_confirmation_required", "Confirm leaving this sample chat.");
+        const auto* conversation = find_conversation(id);
+        if (!conversation) return preview_error<ConversationActionResult>("unknown_conversation", "This preview chat does not exist.");
+        auto result = conversation_result(*conversation);
+        std::erase(result.conversation.participant_user_ids, user_id_);
+        std::erase_if(conversations_, [&](const auto& entry) { return entry.conversation_id == id; });
+        return result;
+    }
+
+    AckResult report_conversation(const std::string& id, const std::string& reason, const std::string&) override {
+        std::lock_guard lock(mutex_);
+        if (!find_conversation(id)) return preview_error<AckResult>("unknown_conversation", "This preview chat does not exist.");
+        if (reason.empty()) return preview_error<AckResult>("report_reason_required", "Select a report reason.");
+        reports_.insert(id);
+        return accepted();
+    }
+
+    AccountSettingsResult account_settings_get() override { std::lock_guard lock(mutex_); return settings_; }
+
+    AccountSettingsResult account_settings_update(bool notifications, bool preview, const std::string& groups,
+        const std::string& phone, bool two_step, bool passcode, const std::string& proxy,
+        const std::string& host, int port, const std::string& secret) override {
+        std::lock_guard lock(mutex_);
+        settings_.notifications_enabled = notifications;
+        settings_.message_preview_enabled = preview;
+        settings_.who_can_add_to_groups = groups;
+        settings_.phone_number_visibility = phone;
+        settings_.two_step_verification_enabled = two_step;
+        settings_.passcode_lock_enabled = passcode;
+        settings_.proxy_mode = proxy;
+        settings_.proxy_host = host;
+        settings_.proxy_port = port;
+        settings_.proxy_secret = secret;
+        return settings_;
+    }
+
+    AccountFeaturesResult account_features_get() override { std::lock_guard lock(mutex_); return features_; }
+
+    AccountFeaturesResult account_features_update(const std::string& emoji, const std::string& story_title,
+        const std::string&, const std::string& gift_title, const std::string& recipient) override {
+        std::lock_guard lock(mutex_);
+        if (!gift_title.empty() && (recipient.empty() || features_.gifts_available == 0)) {
+            return preview_error<AccountFeaturesResult>("gift_unavailable", "Choose a sample recipient with a preview gift available.");
+        }
+        if (!emoji.empty()) features_.emoji_status = emoji;
+        if (!story_title.empty()) { features_.last_story_title = story_title; ++features_.stories_count; }
+        if (!gift_title.empty()) { features_.last_gift_title = gift_title; --features_.gifts_available; }
+        return features_;
+    }
+
+    DeviceListResult list_devices() override { std::lock_guard lock(mutex_); DeviceListResult result; result.ok = true; result.devices = devices_; return result; }
+
+    DeviceListResult revoke_device(const std::string& id) override {
+        std::lock_guard lock(mutex_);
+        if (id == current_device_id_) return preview_error<DeviceListResult>("current_device_revoke_denied", "The current preview device cannot be revoked.");
+        std::erase_if(devices_, [&](const auto& device) { return device.device_id == id; });
+        return list_devices();
+    }
+
+    DeviceListResult update_device_trust(const std::string& id, bool trusted) override {
+        std::lock_guard lock(mutex_);
+        for (auto& device : devices_) if (device.device_id == id) device.trusted = trusted;
+        return list_devices();
+    }
+
+    PresenceResult presence_query(const std::vector<std::string>& users) override {
+        std::lock_guard lock(mutex_);
+        PresenceResult result;
+        result.ok = true;
+        for (const auto& id : users) result.users.push_back({id, id == user_id_ || id == "blake" || id == "charlie", preview_now() - 180000});
+        return result;
+    }
+
+    AckResult heartbeat_ping() override { return accepted(); }
+    AccountExportResult account_export() override {
+        std::lock_guard lock(mutex_);
+        AccountExportResult result;
+        result.ok = true;
+        result.user_id = user_id_;
+        result.exported_at_ms = preview_now();
+        result.devices = static_cast<int>(devices_.size());
+        result.sessions = connected_ ? 1 : 0;
+        result.contacts = static_cast<int>(contacts_.size());
+        for (const auto& conversation : conversations_) {
+            result.authored_messages += static_cast<int>(std::count_if(conversation.messages.begin(), conversation.messages.end(),
+                [&](const auto& message) { return message.sender_user_id == user_id_; }));
+        }
+        return result;
+    }
+    AckResult block_user(const std::string& id) override { std::lock_guard lock(mutex_); blocked_.insert(id); return accepted(); }
+    AckResult unblock_user(const std::string& id) override { std::lock_guard lock(mutex_); blocked_.erase(id); return accepted(); }
+
+    std::vector<ContactEntry> blocked_users() const {
+        std::lock_guard lock(mutex_);
+        std::vector<ContactEntry> result;
+        const auto known = known_users();
+        for (const auto& id : blocked_) {
+            const auto contact = std::find_if(contacts_.begin(), contacts_.end(), [&](const auto& entry) { return entry.user_id == id; });
+            if (contact != contacts_.end()) { result.push_back(*contact); continue; }
+            const auto user = std::find_if(known.begin(), known.end(), [&](const auto& entry) { return entry.user_id == id; });
+            result.push_back(user != known.end() ? *user : ContactEntry{id, id, false});
+        }
+        return result;
+    }
+    AckResult save_draft(const std::string& id, const std::string& text, const std::string&) override {
+        std::lock_guard lock(mutex_); drafts_[id] = text; return accepted();
+    }
+    AckResult clear_draft(const std::string& id) override { std::lock_guard lock(mutex_); drafts_.erase(id); return accepted(); }
+
+    AckResult set_conversation_pinned(const std::string& id, bool pinned) override {
+        std::lock_guard lock(mutex_); auto* conversation = find_conversation(id);
+        if (!conversation) return preview_error<AckResult>("unknown_conversation", "Choose a preview chat first.");
+        conversation->pinned = pinned; ++conversation->version; return accepted();
+    }
+    AckResult set_conversation_archived(const std::string& id, bool archived) override {
+        std::lock_guard lock(mutex_); auto* conversation = find_conversation(id);
+        if (!conversation) return preview_error<AckResult>("unknown_conversation", "Choose a preview chat first.");
+        conversation->archived = archived; ++conversation->version; return accepted();
+    }
+    AckResult set_conversation_mute(const std::string& id, long long muted_until) override {
+        std::lock_guard lock(mutex_); auto* conversation = find_conversation(id);
+        if (!conversation) return preview_error<AckResult>("unknown_conversation", "Choose a preview chat first.");
+        conversation->muted_until_ms = muted_until; ++conversation->version; return accepted();
+    }
+
+    PreviewPeerDetails details(const std::string& id) const {
+        std::lock_guard lock(mutex_);
+        PreviewPeerDetails result;
+        const auto* conversation = find_conversation(id);
+        const bool own = id.empty() || id == user_id_;
+        std::string peer = own ? user_id_ : id;
+        if (conversation) {
+            result.can_send=conversation->peer_kind=="channel" ? descriptions_.contains(id) : true;
+            for (const auto& participant : conversation->participant_user_ids) {
+                if (participant != user_id_) { peer = participant; break; }
+            }
+            const auto timer = auto_delete_.find(id);
+            if (timer != auto_delete_.end()) result.auto_delete_seconds = timer->second;
+            if (conversation->peer_kind == "channel" || conversation->peer_kind == "group") {
+                const auto description = descriptions_.find(id);
+                result.bio = description == descriptions_.end()
+                    ? "A local sample chat for exploring the desktop interface." : description->second;
+                result.username = conversation->peer_kind == "channel" ? "m_team_preview" : "";
+                result.last_seen = "sample members";
+                return result;
+            }
+        }
+        peer = canonical_preview_user(peer);
+        result.username = own ? profile_.username : peer == "blake" || peer == "Hello Blake" ? "heyblake" : lower(peer);
+        result.phone = own ? "+44 7700 900100" : preview_phone(peer);
+        result.bio = own ? "Exploring the desktop preview." : "Available for a quick chat. Local preview contact.";
+        result.online = own || peer == "blake" || peer == "Hello Blake" || peer == "charlie";
+        result.last_seen = result.online ? "online" : "last seen recently";
+        result.contact = contact_exists(peer) || (peer == "Hello Blake" && contact_exists("blake"));
+        return result;
+    }
+
+private:
+    static std::vector<ContactEntry> known_users() {
+        return {{"blake", "Hello Blake", true}, {"michael jordan", "michael jordan", false},
+                {"charlie", "Charlie", true}, {"dana", "Dana Parker", false}, {"m_team", "M-Team", false}};
+    }
+
+    bool contact_exists(const std::string& id) const {
+        return std::any_of(contacts_.begin(), contacts_.end(), [&](const auto& contact) { return contact.user_id == id; });
+    }
+
+    SyncedConversation* find_conversation(const std::string& id) {
+        const auto it = std::find_if(conversations_.begin(), conversations_.end(), [&](const auto& conversation) { return conversation.conversation_id == id; });
+        return it == conversations_.end() ? nullptr : &*it;
+    }
+    const SyncedConversation* find_conversation(const std::string& id) const {
+        const auto it = std::find_if(conversations_.begin(), conversations_.end(), [&](const auto& conversation) { return conversation.conversation_id == id; });
+        return it == conversations_.end() ? nullptr : &*it;
+    }
+    SyncedMessage* find_message(const std::string& id, const std::string& message_id) {
+        auto* conversation = find_conversation(id);
+        if (!conversation) return nullptr;
+        const auto it = std::find_if(conversation->messages.begin(), conversation->messages.end(), [&](const auto& message) { return message.message_id == message_id; });
+        return it == conversation->messages.end() ? nullptr : &*it;
+    }
+
+    static ConversationActionResult conversation_result(const SyncedConversation& conversation) {
+        ConversationActionResult result;
+        result.ok = true;
+        result.conversation = conversation;
+        result.conversation.full_snapshot = true;
+        return result;
+    }
+
+    ConversationActionResult create_peer(const std::vector<std::string>& members, const std::string& title,
+                                          const std::string& kind, const std::string& description) {
+        if (title.empty()) return preview_error<ConversationActionResult>("title_required", "Enter a sample chat title.");
+        SyncedConversation conversation;
+        conversation.conversation_id = "conv_preview_" + std::to_string(++conversation_counter_);
+        conversation.title = title;
+        conversation.peer_kind = kind;
+        conversation.participant_user_ids = {user_id_};
+        for (const auto& member : members) {
+            if (!member.empty() && std::find(conversation.participant_user_ids.begin(), conversation.participant_user_ids.end(), member) == conversation.participant_user_ids.end()) {
+                conversation.participant_user_ids.push_back(member);
+            }
+        }
+        if (kind == "group" && conversation.participant_user_ids.size() < 2) {
+            return preview_error<ConversationActionResult>("members_required", "Select another sample member.");
+        }
+        conversation.version = 1;
+        conversation.full_snapshot = true;
+        descriptions_[conversation.conversation_id] = description.empty() ? "Created in the local UI preview." : description;
+        conversations_.push_back(conversation);
+        return conversation_result(conversation);
+    }
+
+    void seed_conversations() {
+        auto add = [&](const std::string& id, const std::string& title, const std::string& kind,
+                       std::vector<std::string> members, const std::string& sender, const std::string& text) {
+            SyncedConversation conversation;
+            conversation.conversation_id = id;
+            conversation.title = title;
+            conversation.peer_kind = kind;
+            conversation.participant_user_ids = std::move(members);
+            conversation.version = 1;
+            conversation.full_snapshot = true;
+            SyncedMessage message;
+            message.message_id = "preview_seed_" + std::to_string(++message_counter_);
+            message.sender_user_id = sender;
+            message.text = text;
+            message.created_at_ms = preview_now() - 120000;
+            conversation.messages.push_back(message);
+            conversations_.push_back(std::move(conversation));
+        };
+        add("conv_preview_blake", "Hello Blake", "user", {user_id_, "blake"}, "blake", "Hey, are the Desktop screens ready?");
+        (void)send_message("conv_preview_blake", "Yes, I am checking the interactions now.");
+        add("conv_preview_group", "Design team", "group", {user_id_, "blake", "michael jordan"}, user_id_, "[system] You created this preview group");
+        auto_delete_["conv_preview_group"] = 604800;
+        add("conv_preview_channel", "M-Team", "channel", {user_id_, "m_team"}, "m_team", "Release notes and shared links: https://example.com/preview");
+        add("conv_preview_service", "Telegram", "service", {user_id_, "telegram"}, "telegram", "Local preview notifications. No official account is connected.");
+    }
+
+    mutable std::recursive_mutex mutex_;
+    bool connected_ {true};
+    const std::string session_id_ {"local-ui-preview-session"};
+    const std::string user_id_;
+    std::string current_device_id_ {"preview_desktop"};
+    PushHandler push_handler_;
+    ProfileResult profile_;
+    std::string next_profile_error_,next_profile_message_;
+    int next_profile_delay_ms_=0;
+    AccountSettingsResult settings_;
+    AccountFeaturesResult features_;
+    std::vector<ContactEntry> contacts_;
+    std::vector<DeviceEntry> devices_;
+    std::vector<SyncedConversation> conversations_;
+    std::map<std::string, std::set<std::string>> reactions_;
+    std::map<std::string, AttachmentFetchResult> attachments_;
+    std::map<std::string, std::string> drafts_;
+    std::map<std::string, std::string> descriptions_;
+    std::map<std::string, int> auto_delete_;
+    std::set<std::string> blocked_;
+    std::set<std::string> reports_;
+    int message_counter_ {0};
+    int conversation_counter_ {0};
+    int attachment_counter_ {0};
+};
+
+}
+
+std::shared_ptr<backend::ChatBackend> make_preview_backend(backend::SyncResult initial_state, std::string current_user) {
+    return std::make_shared<PreviewBackend>(std::move(initial_state), std::move(current_user));
+}
+
+bool is_preview_backend(const backend::ChatBackend& backend) {
+    return dynamic_cast<const PreviewBackend*>(&backend) != nullptr;
+}
+
+bool preview_plan_profile_update(backend::ChatBackend& backend,std::string code,std::string message,int delay_ms) {
+    if(auto* preview=dynamic_cast<PreviewBackend*>(&backend)) { preview->plan_profile_update(std::move(code),std::move(message),delay_ms); return true; }
+    return false;
+}
+
+backend::ConversationActionResult preview_create_channel(backend::ChatBackend& backend,
+    const std::string& title, const std::string& description) {
+    if (auto* preview = dynamic_cast<PreviewBackend*>(&backend)) return preview->create_channel(title, description);
+    return preview_error<backend::ConversationActionResult>("preview_required", "Channel simulation is only available in the local UI preview.");
+}
+
+backend::ConversationActionResult preview_set_auto_delete(backend::ChatBackend& backend,
+    const std::string& id, int seconds) {
+    if (auto* preview = dynamic_cast<PreviewBackend*>(&backend)) return preview->set_auto_delete(id, seconds);
+    return preview_error<backend::ConversationActionResult>("preview_required", "Auto-delete simulation is only available in the local UI preview.");
+}
+
+PreviewPeerDetails preview_peer_details(const backend::ChatBackend& backend, const std::string& id) {
+    if (const auto* preview = dynamic_cast<const PreviewBackend*>(&backend)) return preview->details(id);
+    return {};
+}
+
+std::vector<backend::ContactEntry> preview_blocked_users(const backend::ChatBackend& backend) {
+    if (const auto* preview = dynamic_cast<const PreviewBackend*>(&backend)) return preview->blocked_users();
+    return {};
+}
+
+}
+

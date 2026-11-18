@@ -72,7 +72,7 @@ if(Qt6_FOUND)
     if(COMMAND qt_add_executable)
         qt_add_executable(app_desktop
             app_desktop/main.cpp
-            # M138: BubbleListView replaces the QTextBrowser-based message
+                # M138: BubbleListView replaces the QTextBrowser-based message
             # area so layout (float/max-width/border-radius/gradient) works
             # via QPainter instead of Qt's limited rich-text engine.
             app_desktop/bubble_list_view.cpp
@@ -90,6 +90,25 @@ if(Qt6_FOUND)
             app_desktop/typing_indicator.h
         )
     endif()
+    if(WIN32)
+        add_executable(app_desktop_preview WIN32 "${PROJECT_SOURCE_DIR}/scripts/desktop_preview_launcher.cpp")
+    endif()
+    find_package(Qt6 REQUIRED COMPONENTS Svg)
+    target_sources(app_desktop PRIVATE
+        app_desktop/desktop_assets.cpp app_desktop/desktop_assets.h
+        app_desktop/desktop_widgets.cpp app_desktop/desktop_widgets.h
+        app_desktop/preview_backend.cpp app_desktop/preview_backend.h)
+    target_link_libraries(app_desktop PRIVATE Qt6::Svg)
+    find_package(Qt6 QUIET COMPONENTS Multimedia)
+    if(TARGET Qt6::Multimedia)
+        target_link_libraries(app_desktop PRIVATE Qt6::Multimedia)
+        target_compile_definitions(app_desktop PRIVATE DESKTOP_HAVE_AUDIO_CAPTURE=1)
+    endif()
+    file(GLOB_RECURSE TELEGRAM_NATIVE_ASSETS CONFIGURE_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/native/*")
+    qt_add_resources(app_desktop desktop_native_assets PREFIX "/native"
+        BASE "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/native"
+        FILES ${TELEGRAM_NATIVE_ASSETS})
     # M138: BubbleListView / BubbleMessageModel / BubbleDelegate are
     # Q_OBJECT types — AUTOMOC must be on so the build generates the
     # moc_*.cpp glue. qt_add_executable does not flip this on by itself
@@ -102,6 +121,16 @@ if(Qt6_FOUND)
         PRIVATE
             chat_client_core
             Qt6::Widgets
+    )
+
+    file(GLOB TELEGRAM_INTRO_MASKS CONFIGURE_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/intro/*.png")
+    qt_add_resources(app_desktop desktop_intro_assets
+        PREFIX "/intro"
+        BASE "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/intro"
+        FILES ${TELEGRAM_INTRO_MASKS}
+            "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/intro/LICENSE"
+            "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/intro/NOTICE.md"
     )
 
     # Android-specific packaging: point at deploy/android/ so the
@@ -134,7 +163,9 @@ if(Qt6_FOUND)
     endif()
 
     if(MSVC)
-        target_compile_options(app_desktop PRIVATE /W4 /permissive-)
+        # Qt signal/lambda-heavy desktop UI exceeds the standard COFF section
+        # limit in Debug (C1128); retain diagnostics and use big object files.
+        target_compile_options(app_desktop PRIVATE /W4 /permissive- /utf-8 /bigobj)
     else()
         target_compile_options(app_desktop PRIVATE -Wall -Wextra -Wpedantic)
     endif()

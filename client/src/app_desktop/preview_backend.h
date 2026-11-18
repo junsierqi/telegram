@@ -1,0 +1,51 @@
+#pragma once
+
+#include "backend/chat_backend.h"
+
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace telegram_like::client::app_desktop {
+
+struct PreviewPeerDetails {
+    std::string username;
+    std::string phone;
+    std::string bio;
+    std::string last_seen;
+    bool online {false};
+    bool contact {false};
+    // UI-preview capability; absent for production providers until mapped.
+    std::optional<bool> can_send;
+    int auto_delete_seconds {0};
+};
+
+[[nodiscard]] std::shared_ptr<backend::ChatBackend> make_preview_backend(
+    backend::SyncResult initial_state = {},
+    std::string current_user = "alice");
+
+[[nodiscard]] bool is_preview_backend(const backend::ChatBackend& backend);
+
+// One-shot local UI-test outcome; returns false for every production provider.
+[[nodiscard]] bool preview_plan_profile_update(backend::ChatBackend& backend,
+    std::string error_code={},std::string error_message={},int delay_ms=0);
+
+[[nodiscard]] backend::ConversationActionResult preview_create_channel(
+    backend::ChatBackend& backend,
+    const std::string& title,
+    const std::string& description = {});
+
+[[nodiscard]] backend::ConversationActionResult preview_set_auto_delete(
+    backend::ChatBackend& backend,
+    const std::string& conversation_id,
+    int seconds);
+
+[[nodiscard]] PreviewPeerDetails preview_peer_details(
+    const backend::ChatBackend& backend,
+    const std::string& conversation_id);
+
+[[nodiscard]] std::vector<backend::ContactEntry> preview_blocked_users(
+    const backend::ChatBackend& backend);
+
+}

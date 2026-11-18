@@ -6,8 +6,34 @@ product direction and may still describe placeholder scaffolds), this file
 walks the directory tree and annotates every real module with its current
 responsibilities and its runtime contract.
 
-Last synced: after milestone **M66 — PostgreSQL TLS proxy coverage**.
-Bundle status: PostgreSQL repository validator 3/3, PostgreSQL backup/restore validator 1/1, session hardening 3/3, TLS config 3/3, TLS handshake 1/1, TLS deployment config 4/4, TLS dev cert 2/2, live SQLite TLS proxy smoke passed, PostgreSQL TLS proxy live smoke pending approval, C++ TLS transport compiles but runtime smoke is blocked by Schannel `SEC_E_NO_CREDENTIALS`, Windows package validation passed with zip + SHA256.
+Last audited for desktop backend/identity and supported UI workflows:
+2026-11-14. The detailed legacy module notes below include older milestones;
+the current contract in this section supersedes their old direct-client,
+shared-cache and inferred-peer assumptions.
+
+## Desktop parity audit: current verified changes
+
+- Live desktop code uses `backend::ChatBackend` and its provider factory. Shared
+  DTOs live in `backend/backend_models.h`; the project TCP adapter keeps legacy
+  `transport::*` aliases. Official Telegram provider is not installed.
+- Cache scope includes provider, endpoint/transport/TLS name and account. Owner
+  markers reject mismatched/legacy files. Existing legacy cache files remain
+  untouched. Account changes and stale async results cannot merge former state.
+- Plaintext remembered passwords are removed; account/endpoint metadata stays.
+  Password re-entry after restart is the current behavior, pending protected
+  session restoration.
+- Explicit peer kind and full/delta/removal authority flow through custom
+  descriptors, typed parsing, desktop cache and rendering. Names do not grant
+  channel, group, bot or service behavior.
+- Supported account login, retry, group member selection, media continuation,
+  stale peer/view results and closing Contacts during a request have dedicated
+  Qt runtime workflow coverage. Synthetic QR/phone reference screens are fixtures.
+- Full original-screenshot 1:1 parity remains unproven. Functional GUI capture
+  and static token checks are supporting evidence, not pixel acceptance.
+
+See `telegram-compatibility.md` for implemented seams and remaining official
+connector/auth/event work. Native store tests include owner/provider/server
+isolation, large opaque IDs and authoritative state reconciliation.
 
 ---
 
@@ -362,7 +388,7 @@ Run `python "$HOME/.claude/skills/idea-to-code/scripts/manage_delivery_bundle.py
 | C++ client parity with E-series | `app_chat` covers send / read / edit / delete / contacts / presence. `app_desktop` covers registration, profile update, user discovery, contacts, group creation/member management, attachments + image preview, byte-level chunked upload progress, **Remote control + Call settings pages** (M108/M128). |
 | AuthService / ChatService callsite refactor for transactional PG writes | Per-entity `upsert_user` / `upsert_session` / `delete_session` / `upsert_remote_session` methods exist on PostgresStateRepository (M129) but the legacy snapshot `save()` is still called by the dispatch path. Wiring AuthService and ChatService to call the per-entity methods on every write is a focused future milestone. |
 | UI layer breadth (Android / iOS / Web) | Android (Qt Quick QML, M85) + Web (HTML/JS browser client, M110/M123/M124) shipped. iOS scaffold (Info.plist + CMake guard) ready for a real macOS host (PA-010). Mobile QML now covers Settings hub + Profile / Contacts / Devices / Search / Attachments / RemoteControl / Call (M120-M122) plus the same account settings/features RPC bridge used by desktop for notifications, privacy, security, proxy, Premium/Wallet/Gifts/Stories and Emoji Status. The browser client now keeps its 3-pane shape but adds a right info/settings panel, shared-media pagination and message-row reaction/pin/edit/delete actions over the same WebSocket control-plane envelopes. |
-| Desktop visual reference gates | `validate_desktop_gui_smoke.py` remains a functional GUI smoke and screenshot collector. Pixel/reference-map drift is reported by `validate_desktop_image_diff.py` and `validate_desktop_reference_map.py`, but broad sweeps keep those visual comparisons non-blocking unless `TELEGRAM_LIKE_STRICT_IMAGE_DIFF=1` or `TELEGRAM_LIKE_STRICT_REFERENCE_MAP=1` is set for deliberate 1:1 baseline calibration. |
+| Desktop visual reference gates | Tracked `desktop-reference-map.json`; strict original `--parity` reports dimension/pixel/coverage failures; missing captures never pass. GUI smoke is functional evidence only. Intro source masks and logical PNG window coordinates restored; main header icons/text surfaces and classic light bubble contrast repaired. Eight modal alignments and JPEG scale remain unverified; full UI parity remains incomplete. See `tdesktop-parity-audit.md`. |
 | Real audio / video codecs + capture / playback | Signaling FSM + AEAD-sealed audio frame transport ship today (M109/M127/M128); `PassThroughCodec` is the default and `OpusCodec` is a stub gated on PA-012 (libopus / opuslib). Real platform capture / playback (CoreAudio / WASAPI / ALSA / AAudio) is the next deliverable when PA-012 lands. |
 | Designer-supplied PWA icon assets | The browser client (M110/M124) ships an installable PWA manifest + service worker, but `/icons/*` paths are intentionally not yet served — a designer asset bundle is the next deliverable. |
 | Product-grade desktop UI polish | Telegram-style 3-pane shell + side menu + 8-page Settings + Remote + Call panels + right info reference states + `BubbleListView` painted message timeline + composer send-as/options/drop-zone controls + design-token palette + real image preview (M125) + byte-level upload progress (M126) ship. Remaining polish: deeper reaction selector/sticker panel behavior, advanced conflict recovery metadata, bot/service-specific right-column variants and CSS-style design system coverage for every QSS literal. |
@@ -381,3 +407,14 @@ Run `python "$HOME/.claude/skills/idea-to-code/scripts/manage_delivery_bundle.py
 - `implementation-roadmap.md` — multi-phase plan
 - `document-maintenance.md` — rule: docs are part of the implementation, update in the same change set
 - `../flows/*.md` and `../diagrams/*.mmd` — user/system flow documents + Mermaid diagrams
+
+
+## Desktop UI parity expansion (TASK-5 / REQ-5)
+
+The actual Qt Widgets frontend now shares pinned Telegram Desktop artwork/fonts, a native-height multiline composer, an emoji popup, local-preview recording states, a dedicated call surface, client-layer sheets, and Windows caption/tray preferences. Contact/profile/group/channel forms and settings entry points use the same application controllers. Modern centered info covers and legacy horizontal JPEG-family covers are separate, declared capture variants. Media/contact rows follow source38px geometry; member rows use58px. Internal peer IDs are not substituted for missing phone/bio/public-link metadata.
+
+`preview-ui.cmd` and `app_desktop_preview.exe` select the in-memory desktop-only provider explicitly. Production startup, provider selection, account/cache ownership and typed RPCs remain separate. Preview microphone paths generate sample WAV without device access. Provider authorization, call media, real audio devices, payment, server-side notification/folder/TTL settings and contact phone privacy are unverified. Local controls do not claim remote effects.
+
+The reference map inventories34 supplied originals and35 actual capture states.26 PNG-family capture geometries are declared verified; nine JPEG-family alignments remain unverified. Source geometry, screenshot reachability and pixel acceptance are distinct. No original reference is promoted to a trusted baseline. See [UI trace](desktop-ui-trace.md), [preview guide](desktop-ui-preview.md) and [parity audit](tdesktop-parity-audit.md) for evidence and remaining differences.
+
+TASK-5 frontend update (2026-11-14): native Settings hub now follows the96px source cover and40px icon/38px plain row styles, with search, profile QR, scroll, interface scale and native subpages. Country picker contains231 official fallback countries; folders filter actual chats and are scoped by provider/server/account. Notification geometry/privacy and preview voice capture/playback controls have isolated actualQt tests. Real media hardware, official auth/provider and enforced privacy remain unverified/unavailable. Reference coverage is35 captured states for34 originals,26 established PNG layout contracts plus9 inferredJPEG contracts. Strict pixel parity remains FAIL; see desktop-ui-trace.md and tdesktop-parity-audit.md for evidence and boundaries.

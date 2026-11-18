@@ -71,7 +71,7 @@ def main() -> int:
 
     print("[scenario] composer_->textEdited fires the debounced TYPING_PULSE(true)")
     block = re.search(
-        r"QObject::connect\s*\(\s*composer_\s*,\s*&QLineEdit::textEdited",
+        r"QObject::connect\s*\(\s*composer_\s*,\s*&ComposerField::textEdited",
         m,
     )
     assert block, "composer textEdited handler missing"
@@ -84,12 +84,18 @@ def main() -> int:
     print("[ok ] composer drives debounced pulses")
 
     print("[scenario] push handler intercepts typing_pulse before store apply_push")
-    push_block = re.search(
-        r'set_push_handler\([^}]+typing_pulse[^}]+handle_typing_pulse_push',
-        m, re.DOTALL,
-    )
-    assert push_block, "push handler must intercept type=='typing_pulse' "\
-        "before store_.apply_push"
+    push_start = m.find("next_client->set_push_handler(")
+    assert push_start >= 0, "push handler installation missing"
+    push_end = m.find("next_client->start_heartbeat(", push_start)
+    assert push_end > push_start, "push handler boundary missing"
+    push_block = m[push_start:push_end]
+    typing_check = push_block.find('if (type == "typing_pulse")')
+    typing_dispatch = push_block.find("handle_typing_pulse_push(envelope)")
+    store_dispatch = push_block.find("store_.apply_push(type, envelope)")
+    assert 0 <= typing_check < typing_dispatch < store_dispatch, \
+        "push handler must intercept typing_pulse before store_.apply_push"
+    assert "return;" in push_block[typing_dispatch:store_dispatch], \
+        "typing updates must return before mutating the chat store"
     print("[ok ] push handler routes typing_pulse to handle_typing_pulse_push")
 
     print("[scenario] handle_typing_pulse_push parses + activates the indicator")

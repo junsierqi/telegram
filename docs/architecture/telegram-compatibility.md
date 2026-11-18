@@ -1,176 +1,105 @@
-# Telegram Compatibility Notes
-
-## Purpose
-
-Clarify how this project relates to Telegram technologies today and what it would mean to support Telegram connectivity later.
-
-This repository currently builds:
-
-- a first-party chat product
-- a first-party remote desktop extension
-- a project-owned control-plane protocol
-
-It does not currently implement Telegram network compatibility.
-
-## Current position
-
-The project is `Telegram-like` in product direction, not Telegram-compatible in protocol terms.
-
-That means:
-
-- chat, multi-device state, updates and remote-session flows are inspired by mature messaging products
-- client and server contracts in this repository are custom to this project
-- the current `Python` server is not a Telegram server implementation
-- the current `C++20` client is not a Telegram client implementation
-
-## What to reference from Telegram
-
-### TDLib
-
-`TDLib` is the most useful Telegram reference for client architecture and state management.
-
-Reference:
-
-- https://core.telegram.org/tdlib
-- https://core.telegram.org/tdlib/docs/
-- https://core.telegram.org/tdlib/getting-started
-
-Useful ideas to borrow:
-
-- asynchronous request and response handling
-- ordered update delivery
-- strong local state synchronization
-- clear client-side object model
-- session management that survives unstable connections
-
-### MTProto 2.0
-
-`MTProto 2.0` is useful as a reference for session, connection and update-delivery thinking, not as a protocol to partially copy into the current stack.
-
-Reference:
-
-- https://core.telegram.org/mtproto
-- https://core.telegram.org/mtproto/description
-- https://core.telegram.org/api/updates
-
-Useful ideas to borrow:
-
-- session and connection are different concepts
-- encrypted connections and authenticated sessions are separate steps
-- updates should be pushed and ordered
-- reconnect logic must preserve consistency
-
-## What not to do right now
-
-To keep this project moving, do not do the following in the current phase:
-
-- do not try to make the custom `Python` server behave like Telegram servers
-- do not try to gradually mix custom control-plane messages with Telegram protocol messages
-- do not assume Telegram clients can talk to this server
-- do not assume this client can talk to Telegram servers
-
-Trying to make the current codebase simultaneously be:
-
-- a self-owned chat and remote-desktop product
-- a Telegram-compatible network client
-
-would create conflicting architectural goals too early.
-
-## Compatibility answer today
-
-### Can this client talk to Telegram clients today?
-
-No.
-
-Reasons:
-
-- protocol is different
-- auth model is different
-- transport and message schema are different
-- Telegram clients expect Telegram servers and Telegram protocol behavior
-
-### Can this server act as a Telegram server today?
-
-No.
-
-Reasons:
-
-- no Telegram protocol compatibility
-- no Telegram auth flow
-- no Telegram update semantics
-- no Telegram storage and API surface
-
-## Recommended strategy
-
-### Phase A: keep building the project-owned product
-
-Continue current work on:
-
-- client state model
-- control-plane protocol
-- chat synchronization
-- multi-device handling
-- remote-session negotiation
-- later media, relay and remote-control runtime
-
-### Phase B: isolate a future compatibility layer
-
-If Telegram connectivity becomes important later, add a dedicated adapter layer instead of rewriting the whole project around compatibility.
-
-Suggested direction:
-
-- keep the current product protocol for your own server
-- add a separate Telegram connector or adapter module
-- keep Telegram-specific code out of the core domain model where possible
-- treat Telegram as another backend integration, not the definition of the whole system
-
-## Possible future integration shapes
-
-### Option 1: TDLib-backed Telegram connector
-
-Add a client-side integration that uses `TDLib` only for Telegram account access.
-
-This would likely mean:
-
-- one adapter for Telegram login and updates
-- one mapping layer from Telegram objects into local app models
-- separate boundaries for local chats versus Telegram-backed chats
-
-This is the most realistic compatibility direction.
-
-### Option 2: Telegram bridge service
-
-Add a separate service that talks to Telegram APIs and translates updates into the local product model.
-
-This keeps the desktop client simpler, but introduces a backend bridge with more operational complexity.
-
-### Option 3: Full Telegram protocol compatibility
-
-Rebuild major parts of the current stack around Telegram protocol assumptions.
-
-This is the least attractive option for the current project because it would compete directly with the self-owned server and product protocol.
-
-## Design rules for future compatibility
-
-To keep the option open later, current code should preserve:
-
-- stable domain models for users, devices, conversations, messages and sessions
-- transport abstraction between app logic and network implementation
-- a clean update/event pipeline
-- a clear difference between product state and transport-specific state
-
-These rules help both:
-
-- the current project-owned server
-- a future Telegram adapter
-
-## Immediate implication for current development
-
-Use Telegram as a design reference, not as an implementation target.
-
-In practical terms:
-
-- borrow client-state and update ideas from `TDLib`
-- borrow session and update-delivery concepts from Telegram docs
-- keep the current project protocol independent
-- keep remote control entirely project-owned
+# Telegram UI fidelity and backend compatibility
+
+## Product target
+
+The desktop UI and supported interaction state transitions target faithful
+Telegram Desktop behavior. The reference source is the sibling
+`D:/code/tdesktop` checkout, including `intro/`, `info/`, `boxes/`, `history/`
+and `.style` definitions. Screenshot resemblance and functional smoke are
+separate acceptance dimensions; neither proves complete 1:1 parity.
+
+The server and current wire protocol remain project-owned. Future access to
+Telegram accounts must use a separate official-protocol connector. The custom
+Python server is not a Telegram server, and custom RPC success is not evidence
+of Telegram network compatibility.
+
+## Implemented boundary
+
+- `client/src/backend/backend_models.h` owns shared typed results and sync models.
+  `transport::*` aliases preserve existing client source compatibility.
+- `client/src/backend/chat_backend.h` defines the typed `ChatBackend` API,
+  declared capabilities and provider factory. The live desktop stores this
+  interface, not a concrete TCP client.
+- `ControlPlaneClient` is the current project adapter. It translates project
+  JSON requests/responses into shared models. Only `make_backend("project")`
+  is installed; unknown providers, including `"telegram"`, return unavailable.
+- The shared store header no longer imports TCP/network client implementation.
+  Its legacy push consumer still accepts normalized JSON envelopes. This is
+  a transitional event boundary, not a typed official-update integration.
+
+The API currently includes project-specific account and remote-control tools.
+An official connector must explicitly return unsupported results and declare
+capabilities for domains it cannot provide; it must not silently route these
+operations through the project backend. Auth challenge/QR states and true
+broadcast-channel creation still need dedicated provider contracts.
+
+## Identity and persistence
+
+A desktop cache belongs to provider, transport/endpoint (including TLS server
+name) and account. These identity values form an unambiguous JSON scope, hashed
+into the cache filename and embedded in the file for ownership validation.
+Wrong-owner and unscoped legacy files are never imported into a scoped session.
+Legacy files remain untouched; the current backend repopulates a new cache.
+Changing the authenticated user clears prior messages and cursors.
+
+Delayed auth, push and operation results are checked against the active
+session generation or client instance. Events received during initial sync
+are buffered on the UI thread and replayed after the authenticated snapshot.
+Shared-media consumers additionally guard peer, request and view context.
+Heartbeat waiting is interruptible so disconnect does not stall the GUI for a
+full heartbeat interval. Phone sign-in refuses to replace an authenticated
+client in place; it requires a fresh dedicated authorization flow.
+
+Remembered login stores endpoint/account metadata only. Legacy plaintext
+`auth/password` is removed, and new passwords remain in memory. Restart requires
+password re-entry until OS-protected session restoration is implemented.
+A future connector owns its protected authorization/session store independently.
+
+## Peer and synchronization semantics
+
+Peer kind is explicit metadata (`user`, `group`, `supergroup`, `channel`, `bot`,
+`service`) and is preserved through descriptors and caches. The current custom
+server identifies created groups from durable roles and membership; names such
+as `Proxy Chat` or `Official Bot` cannot change a peer's UI type or permissions.
+Old descriptors without kind use only a limited participant-count fallback.
+Screenshot reference peers declare their type in the fixture.
+
+Custom sync reports `sync_mode` as snapshot or delta, per-peer `full_snapshot`
+for authoritative cursor fallback, and removed conversation IDs for requested
+peers that no longer exist or are no longer accessible. The store replaces
+full snapshots and removes tombstoned peers without recreating the selected
+conversation. Omitted unchanged delta peers are not treated as deletions.
+
+Custom change-version integers are not Telegram `pts`, `qts` or `seq`. Official
+update recovery state must stay opaque and provider-owned. Telegram peers use
+typed identities and can require access hashes; adapters must preserve their
+64-bit IDs as opaque strings and namespace them by provider/account rather than
+coercing them through floating-point JSON or sharing local-server identifiers.
+
+## Remaining official connector work
+
+A TDLib-backed client-side adapter is the intended candidate because it can own
+authorization challenges, update recovery, files and Telegram session storage.
+No TDLib dependency or official connector is currently installed or validated.
+Required follow-up includes normalized typed update events, auth state-machine
+interfaces, capability gating throughout advanced tools, provider-owned recovery
+and file handles, and mapping official peers/messages without identity loss.
+
+Reference evidence is local: official `mtproto/scheme/api.tl` separates peer and
+input-peer constructors and declares authorization/update APIs;
+`data/data_peer_id.h` models typed peer IDs; `intro/intro_phone.cpp` validates
+phones and advances to a code step; `intro/intro_qr.cpp` exports real expiring
+login tokens. Decorative screenshot QR fixtures are never production login.
+
+## Verification and limitations
+
+`app_desktop_store_test` covers the adapter factory, legacy aliases, ownership
+isolation, opaque large IDs, explicit peer persistence and authoritative sync.
+`validate_backend_contracts.py` exercises the real custom server descriptors,
+full/delta fallback and access-removal semantics. `validate_desktop_ui_workflows.py`
+operates actual Qt controls against a disposable TCP server.
+
+These checks do not establish complete pixel equality, real SMS/QR sign-in,
+production provider integrations, or official Telegram connectivity. Those
+items retain separate acceptance requirements and cannot be inferred from a
+green functional smoke or a broad screenshot tolerance.

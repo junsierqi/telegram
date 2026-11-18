@@ -86,7 +86,9 @@ def main() -> int:
         'bottom_info_text(formatTime(createdMs)',
         'overlayTime',
         'QStringLiteral("+")',
-        'drawRoundedRect(card',
+        'drawEllipse(circle)',
+        'VoicePlayingRole',
+        'attachmentCardRect',
         'drawRoundedRect(poll',
         'QStringLiteral("Attachment")',
     ):
@@ -109,7 +111,7 @@ def main() -> int:
         'Queued %1 dropped file%2',
         'send_voice_attachment()',
         'client->send_message(conversation, text, silent, scheduled_at_ms)',
-        'QInputDialog::getInt(',
+        'get_int(',
     ):
         require(token in main_cpp, f"missing composer/drop token: {token}")
     print("[ok ] composer reply strip, send menu and drag overlay are wired")

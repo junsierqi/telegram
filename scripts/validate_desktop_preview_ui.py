@@ -1,0 +1,116 @@
+"""Exercise the actual Qt frontend with its isolated in-memory provider."""
+from __future__ import annotations
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import time
+from desktop_capture_diagnostics import preserve_failed_capture
+
+REPO = Path(__file__).resolve().parent.parent
+
+def digest(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--binary', type=Path, default=REPO / 'build-codex-verify/client/src/Debug/app_desktop.exe')
+    parser.add_argument('--output-dir', type=Path)
+    modes=parser.add_mutually_exclusive_group()
+    modes.add_argument('--login', action='store_true', help='exercise welcome, countries, code, password and Back without a real account')
+    modes.add_argument('--profile', action='store_true', help='exercise the same Edit Name checks as the full suite, using isolated preview only')
+    modes.add_argument('--contacts', action='store_true', help='exercise shared contact-note limits with isolated preview only')
+    modes.add_argument('--power', action='store_true', help='exercise shared native Power Usage frontend with isolated preview only')
+    modes.add_argument('--media', action='store_true', help='exercise shared native media settings with isolated device fixtures and no hardware')
+    modes.add_argument('--birthday', action='store_true', help='exercise shared contact birthday drums with isolated preview only')
+    modes.add_argument('--group', action='store_true', help='exercise source group options/auto-delete picker and preview creation without production mutations')
+    modes.add_argument('--colors', action='store_true', help='exercise account Profile/Name color previews and isolated local style drafts')
+    modes.add_argument('--proxy', action='store_true', help='exercise native proxy keyboard, type editors and sponsored content with isolated preview only')
+    modes.add_argument('--photo', action='store_true', help='exercise native photo crop/transform/local preview and capability-disabled contact saving')
+    modes.add_argument('--language', action='store_true', help='exercise native language search/selection and short-window scrolling without cloud packs')
+    modes.add_argument('--channel', action='store_true', help='exercise source multiline channel description, limits and preview creation')
+    parser.add_argument('--theme', choices=('light', 'dark'), default='light')
+    parser.add_argument('--scale-factor', type=float, default=1, help='offscreen Qt scale for actual high-DPR controls and screenshots')
+    # The expanded photo/language suite completed in301.7s in pass176.
+    # Keep a bounded margin without dropping checks or changing pixel limits.
+    parser.add_argument('--timeout', type=int, default=360, help='bounded time for the complete multi-page Qt interaction suite')
+    args = parser.parse_args()
+    if args.timeout <= 0:
+        parser.error('--timeout must be positive')
+    if not .5 <= args.scale_factor <= 4:
+        parser.error('--scale-factor must be between 0.5 and 4')
+    if not args.binary.is_file():
+        raise SystemExit('Build app_desktop first.')
+    suffix = ('-colors' if args.colors else '-proxy' if args.proxy else '-login' if args.login else '-profile' if args.profile else '-contacts' if args.contacts else '-power' if args.power else '-media' if args.media else '-birthday' if args.birthday else '-group' if args.group else '-photo' if args.photo else '-language' if args.language else '-channel' if args.channel else '') + ('-dark' if args.theme == 'dark' else '')
+    args.output_dir = args.output_dir or REPO / ('artifacts/desktop-ui5-preview' + suffix)
+    inputs = [REPO / 'client/src/CMakeLists.txt',
+              *sorted((REPO / 'client/src/app_desktop').glob('*.cpp')),
+              *sorted((REPO / 'client/src/app_desktop').glob('*.h')),
+              *sorted((REPO / 'client/src/backend').glob('*.h')),
+              *sorted((REPO / 'client/src/app_desktop/assets').rglob('*'))]
+    inputs = [path for path in inputs if path.is_file()]
+    stale = [str(path.relative_to(REPO)) for path in inputs if path.stat().st_mtime_ns > args.binary.stat().st_mtime_ns]
+    if stale:
+        print('[FAIL] preview binary predates source inputs: ' + ', '.join(stale))
+        return 1
+    source_before = {str(path.relative_to(REPO)): digest(path) for path in inputs}
+    binary_before = digest(args.binary)
+    runner_before = digest(Path(__file__))
+    args.output_dir.mkdir(parents=True, exist_ok=True)
+    env = os.environ.copy()
+    env.update(QT_QPA_PLATFORM='offscreen', QT_QPA_FONTDIR='C:/Windows/Fonts', QT_SCALE_FACTOR=format(args.scale_factor, '.6g'), TELEGRAM_LIKE_THEME=args.theme)
+    qt_bin = Path('C:/Qt/6.11.0/msvc2022_64/bin')
+    if qt_bin.is_dir():
+        env['PATH'] = str(qt_bin) + os.pathsep + env.get('PATH', '')
+        env['QT_QPA_PLATFORM_PLUGIN_PATH'] = str(qt_bin.parent / 'plugins/platforms')
+    with tempfile.TemporaryDirectory(prefix='desktop-preview-ui-') as temporary:
+        mode = '--ui-preview-colors-smoke' if args.colors else '--ui-preview-proxy-smoke' if args.proxy else '--ui-preview-login-smoke' if args.login else '--ui-preview-profile-smoke' if args.profile else '--ui-preview-contacts-smoke' if args.contacts else '--ui-preview-power-smoke' if args.power else '--ui-preview-media-smoke' if args.media else '--ui-preview-birthday-smoke' if args.birthday else '--ui-preview-group-smoke' if args.group else '--ui-preview-photo-smoke' if args.photo else '--ui-preview-language-smoke' if args.language else '--ui-preview-channel-smoke' if args.channel else '--ui-preview-smoke'
+        marker = 'desktop preview colors frontend smoke ok' if args.colors else 'desktop preview proxy frontend smoke ok' if args.proxy else 'desktop preview login frontend smoke ok' if args.login else 'desktop preview profile frontend smoke ok' if args.profile else 'desktop preview contacts frontend smoke ok' if args.contacts else 'desktop preview power frontend smoke ok' if args.power else 'desktop preview media frontend smoke ok' if args.media else 'desktop preview birthday frontend smoke ok' if args.birthday else 'desktop preview group frontend smoke ok' if args.group else 'desktop preview photo frontend smoke ok' if args.photo else 'desktop preview language frontend smoke ok' if args.language else 'desktop preview channel frontend smoke ok' if args.channel else 'desktop preview frontend smoke ok'
+        command = [str(args.binary.resolve()), mode, '--cache-file', '', '--smoke-save-dir', temporary]
+        started = time.monotonic()
+        try:
+            result = subprocess.run(command, cwd=REPO, env=env, text=True, encoding='utf-8', errors='replace',
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=args.timeout)
+        except subprocess.TimeoutExpired as error:
+            output = error.stdout or b''
+            output = output.decode('utf-8', errors='replace') if isinstance(output, bytes) else output
+            (args.output_dir / 'interaction.log').write_text(output, encoding='utf-8', newline='\n')
+            (args.output_dir / 'run-result.json').write_text(json.dumps({'result': 'TIMEOUT', 'seconds': time.monotonic()-started, 'timeout_seconds': args.timeout, 'binary_sha256': binary_before, 'runner_sha256': runner_before, 'pixel_parity_accepted': False}, indent=2)+'\n', encoding='utf-8')
+            print(output)
+            print('[FAIL] native preview interaction timed out; no UI acceptance')
+            preserve_failed_capture(temporary, args.output_dir, 'TIMEOUT')
+            return 1
+        print(result.stdout, end='')
+        args.output_dir.mkdir(parents=True, exist_ok=True)
+        (args.output_dir / 'interaction.log').write_text(result.stdout, encoding='utf-8', newline='\n')
+        coherent = digest(args.binary)==binary_before and digest(Path(__file__))==runner_before and all(digest(REPO / name)==value for name,value in source_before.items())
+        passed = not result.returncode and marker in result.stdout and coherent
+        elapsed = time.monotonic()-started
+        (args.output_dir / 'run-result.json').write_text(json.dumps({'result': 'PASS' if passed else 'FAIL', 'seconds': elapsed, 'timeout_seconds': args.timeout, 'returncode': result.returncode, 'source_coherent': coherent, 'binary_sha256': binary_before, 'runner_sha256': runner_before, 'pixel_parity_accepted': False}, indent=2)+'\n', encoding='utf-8')
+        if not passed:
+            preserve_failed_capture(temporary, args.output_dir, 'FAIL')
+            if not coherent:
+                print('[FAIL] source, binary or runner changed during capture')
+            return 1
+        images = {}
+        for picture in Path(temporary).glob('*.png'):
+            shutil.copy2(picture, args.output_dir / picture.name)
+            pixels = picture.read_bytes()
+            images[picture.name] = {'sha256': digest(picture), 'bytes': len(pixels),
+                                    'pixel_size': [int.from_bytes(pixels[16:20], 'big'), int.from_bytes(pixels[20:24], 'big')]}
+        manifest = {'validation_type': 'mock-only; actual Qt product controllers, in-memory provider',
+                    'binary': str(args.binary.resolve()), 'binary_sha256': binary_before,
+                    'source_sha256': source_before, 'runner_sha256': runner_before, 'duration_seconds': elapsed,
+                    'settings_isolated': True, 'production_provider_used': False, 'hardware_used': False,
+                    'qt_platform': 'offscreen', 'scale_factor': args.scale_factor, 'theme': args.theme, 'mode': mode,
+                    'pixel_parity_accepted': False, 'screenshots': images}
+        (args.output_dir / 'interaction-manifest.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
+    print('[ok ] isolated native preview frontend; no production provider or account data used')
+    return 0
+
+if __name__ == '__main__':
+    raise SystemExit(main())

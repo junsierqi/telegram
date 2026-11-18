@@ -27,7 +27,7 @@ def main() -> int:
         '"side-menu-empty-full.png"',
         "set_selected_conversation({})",
         "sidebar_panel_",
-        "sidebar_panel_->width()",
+        "tdstyle::kMainMenuWidth",
         "accountDrawerLayer",
         "account_drawer_geometry",
         "sync_account_drawer_geometry",
@@ -41,7 +41,7 @@ def main() -> int:
     drawer_end = main_cpp.find("void show_login_dialog()", drawer_start)
     drawer_body = main_cpp[drawer_start:drawer_end] if drawer_start >= 0 and drawer_end > drawer_start else main_cpp
     require("const int panelW = 360" not in drawer_body,
-            "account drawer must follow the sidebar width, not a hard-coded 360px width")
+            "account drawer must use the official 274px width")
     require("mainGeo.top() + 32" not in drawer_body,
             "account drawer must not offset itself below the main window client area")
     require("Qt::Tool | Qt::FramelessWindowHint" not in drawer_body,

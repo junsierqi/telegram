@@ -1,12 +1,13 @@
 """Static validator for desktop composer interaction parity.
 
 Locks P1 composer behavior that is not fully covered by backend smokes:
-send-as state, compact composer status, emoji/sticker preview and recent
+send-as state, native reply/edit strip without diagnostic rows, emoji/sticker preview and recent
 tokens, and preservation of the existing silent/scheduled send paths.
 """
 from __future__ import annotations
 
 import sys
+import re
 from pathlib import Path
 
 
@@ -36,17 +37,20 @@ def main() -> int:
         require(token in main_cpp, f"missing send-as state token: {token}")
     print("[ok ] send-as selection is retained in desktop UI state")
 
-    print("[scenario] composer status label reflects active mode")
+    print("[scenario] native compose preview owns reply/edit state without diagnostic rows")
     for token in (
-        'setObjectName("composerStatusLabel")',
-        "composer_status_label_",
-        "refresh_composer_status",
-        "composer_reply_mode_",
-        '"Send as "',
-        "composer_status_label_->setVisible(!parts.isEmpty())",
+        "class NativeComposePreview", 'setObjectName("composerReplyBar")', "setFixedHeight(49)",
+        '"compose_reply"', '"compose_edit"', '"compose_close"', 'QStringLiteral("Edit message")',
+        "refresh_composer_reply_preview", "composer_reply_preview_->setPreview",
+        "composer_status_label_->hide()", "sync_composer_conversation", "composer_before_edit_",
     ):
-        require(token in main_cpp, f"missing composer status token: {token}")
-    print("[ok ] composer status line is wired")
+        require(token in main_cpp, f"missing native composer behavior: {token}")
+    status = re.search(r"void refresh_composer_status\(\).*?\n    \}", main_cpp, re.DOTALL)
+    require(status is not None and "composer_reply_target_id_" not in status.group(0),
+            "message IDs must not become a visible composer status")
+    require("composer_status_label_->setVisible(!parts.isEmpty())" not in main_cpp,
+            "non-native duplicate composer status row returned")
+    print("[ok ] native preview and per-peer state replace the former diagnostic line")
 
     print("[scenario] emoji/sticker panel has preview and recent tokens")
     for token in (

@@ -1,0 +1,475 @@
+#pragma once
+
+#include <QPlainTextEdit>
+#include <QCheckBox>
+#include <QRadioButton>
+#include <QFrame>
+#include <QStringList>
+#include <QPointer>
+#include <QVector>
+#include <QHash>
+#include <QByteArray>
+#include <QPushButton>
+#include <QIcon>
+#include <QColor>
+#include <QPixmap>
+#include <QImage>
+#include <memory>
+#include <functional>
+
+class QPainter;
+class QDialog;
+class QMainWindow;
+class QInputMethodEvent;
+class QTabBar;
+class QScrollArea;
+class QGridLayout;
+class QLineEdit;
+class QLabel;
+
+namespace telegram_like::client::app_desktop {
+
+enum class NativeMediaDeviceKind { Playback, Capture, Camera };
+struct NativeMediaDevice {
+    QByteArray id;
+    QString name;
+    bool inactive = false;
+};
+[[nodiscard]] QVector<NativeMediaDevice> native_media_devices(NativeMediaDeviceKind kind, bool preview);
+[[nodiscard]] bool native_audio_devices_supported();
+
+// Keeps recently disconnected devices for the source-style Unavailable group.
+// Preview models never create QMediaDevices or enumerate physical hardware.
+class NativeMediaDevices final : public QObject {
+    Q_OBJECT
+public:
+    explicit NativeMediaDevices(bool preview, QObject* parent = nullptr);
+    [[nodiscard]] QVector<NativeMediaDevice> devices(NativeMediaDeviceKind kind) const;
+    bool setPreviewDevices(NativeMediaDeviceKind kind, QVector<NativeMediaDevice> devices);
+signals:
+    void devicesChanged();
+private:
+    void refresh();
+    void updateDevices(NativeMediaDeviceKind kind, QVector<NativeMediaDevice> devices);
+    bool preview_ = false;
+    QHash<int, QVector<NativeMediaDevice>> devices_;
+};
+
+class VoicePlayback final : public QObject {
+    Q_OBJECT
+public:
+    explicit VoicePlayback(QObject* parent = nullptr);
+    ~VoicePlayback() override;
+    bool start(QByteArray data, bool preview = false);
+    void togglePause();
+    void seek(qint64 milliseconds);
+    void stop();
+    [[nodiscard]] bool playing() const;
+    [[nodiscard]] qint64 position() const;
+    [[nodiscard]] qint64 duration() const;
+    [[nodiscard]] QString error() const;
+signals:
+    void progressChanged(qint64 position, qint64 duration);
+    void stateChanged(bool playing);
+    void failed(QString error);
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+// Source SlideWrap: full-size child clipped by a150ms linear height.
+class NativeSlideWrap final : public QWidget {
+    Q_OBJECT
+public:
+    explicit NativeSlideWrap(QWidget* content,QWidget* parent=nullptr);
+    ~NativeSlideWrap() override;
+    void setShown(bool shown,bool animated=true);
+    void refreshContentHeight();
+    QSize sizeHint() const override;
+    std::function<void()> heightChanged;
+protected:
+    void resizeEvent(QResizeEvent* event) override;
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+// Shared source650ms grow/200ms fade, preserving overlapping presses.
+class NativeRippleAnimation final {
+public:
+    explicit NativeRippleAnimation(QWidget* owner);
+    ~NativeRippleAnimation();
+    void start(QPointF origin,const QRectF& mask);
+    void stop();
+    void clear();
+    void paint(QPainter& painter,const QColor& ink) const;
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+class NativeSettingsRow : public QPushButton {
+    Q_OBJECT
+    Q_PROPERTY(QString value READ value WRITE setValue)
+    Q_PROPERTY(QString label READ label)
+    Q_PROPERTY(bool trailingChevron READ trailingChevron WRITE setTrailingChevron)
+public:
+    explicit NativeSettingsRow(QString label, QString value = {}, QIcon icon = {},
+                               QWidget* parent = nullptr);
+    [[nodiscard]] QString label() const { return text(); }
+    [[nodiscard]] QString value() const { return value_; }
+    void setValue(QString value);
+    [[nodiscard]] bool trailingChevron() const { return trailing_chevron_; }
+    void setTrailingChevron(bool enabled);
+    QSize sizeHint() const override;
+    QSize minimumSizeHint() const override;
+protected:
+    void paintEvent(QPaintEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
+    void hideEvent(QHideEvent* event) override;
+    void changeEvent(QEvent* event) override;
+private:
+    QString value_;
+    bool trailing_chevron_ = false;
+    NativeRippleAnimation ripple_;
+};
+
+// Source color ids and rendering stay independent of backend transport.
+struct NativePeerColorChoice {
+    QString id;
+    QVector<QColor> palette;
+    QColor name;
+    QColor background;
+    QVector<QColor> profileBackground;
+    QString label;
+};
+[[nodiscard]] QVector<NativePeerColorChoice> native_peer_name_colors();
+
+class NativePeerColorRow final : public NativeSettingsRow {
+    Q_OBJECT
+public:
+    explicit NativePeerColorRow(QIcon icon,QWidget* parent=nullptr);
+    void setSample(QString name,NativePeerColorChoice nameColor,NativePeerColorChoice profileColor={});
+protected:
+    void paintEvent(QPaintEvent* event) override;
+private:
+    QString peer_name_;
+    NativePeerColorChoice name_color_,profile_color_;
+};
+
+// Interactive profile hero: shared gradient, host-owned avatar/actions/labels.
+class NativePeerColorBackground final : public QWidget {
+    Q_OBJECT
+public:
+    explicit NativePeerColorBackground(QWidget* parent=nullptr);
+    void setProfileColor(NativePeerColorChoice color);
+protected:
+    void paintEvent(QPaintEvent* event) override;
+private:
+    NativePeerColorChoice color_;
+};
+
+class NativePeerColorCover final : public QWidget {
+    Q_OBJECT
+public:
+    explicit NativePeerColorCover(QWidget* parent=nullptr);
+    void setIdentity(QPixmap avatar,QString name,QString status);
+    void setProfileColor(NativePeerColorChoice color);
+protected:
+    void paintEvent(QPaintEvent* event) override;
+private:
+    QPixmap avatar_;
+    QString name_,status_;
+    NativePeerColorChoice color_;
+};
+
+class NativePeerColorTabs final : public QWidget {
+    Q_OBJECT
+public:
+    explicit NativePeerColorTabs(QWidget* parent=nullptr);
+    ~NativePeerColorTabs() override;
+    [[nodiscard]] int currentIndex() const;
+    void setCurrentIndex(int index,bool animated=true);
+signals:
+    void currentChanged(int index);
+protected:
+    void paintEvent(QPaintEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+class NativePeerColorSwatches final : public QWidget {
+    Q_OBJECT
+public:
+    explicit NativePeerColorSwatches(bool profile=false,QWidget* parent=nullptr);
+    ~NativePeerColorSwatches() override;
+    void setChoices(QVector<NativePeerColorChoice> choices);
+    void setCurrentId(QString id);
+    [[nodiscard]] QString currentId() const;
+signals:
+    void chosen(QString id);
+protected:
+    void resizeEvent(QResizeEvent* event) override;
+private:
+    void relayout();
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+class VoiceCapture final : public QObject {
+    Q_OBJECT
+public:
+    explicit VoiceCapture(QObject* parent = nullptr);
+    ~VoiceCapture() override;
+    bool start(bool preview = false);
+    [[nodiscard]] bool active() const;
+    [[nodiscard]] QString error() const;
+    float takeLevel();
+    [[nodiscard]] int elapsedSeconds() const;
+    QByteArray stop(bool discard = false);
+signals:
+    void errorOccurred(QString error);
+    void activeChanged(bool active);
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+class NativeEmojiVariantPicker;
+
+class NativeEmojiPanel final : public QFrame {
+    Q_OBJECT
+public:
+    enum class Mode { Full, EmojiOnly };
+    explicit NativeEmojiPanel(QWidget* parent = nullptr,Mode mode=Mode::Full);
+    void setRecentTokens(QStringList tokens);
+    void showAt(const QRect& globalAnchor);
+signals:
+    void tokenSelected(QString token);
+protected:
+    bool eventFilter(QObject* watched,QEvent* event) override;
+    void paintEvent(QPaintEvent* event) override;
+    void keyPressEvent(QKeyEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
+private:
+    void rebuildGrid();
+    void updateTab();
+    const Mode mode_;
+    NativeEmojiVariantPicker* variant_picker_=nullptr;
+    QStringList recent_;
+    int category_ = 1;
+    QTabBar* tabs_ = nullptr;
+    QScrollArea* scroll_ = nullptr;
+    QGridLayout* grid_ = nullptr;
+    QLineEdit* search_ = nullptr;
+    QLabel* empty_ = nullptr;
+    QWidget* categories_ = nullptr;
+};
+
+class DesktopCaption final : public QWidget {
+    Q_OBJECT
+public:
+    explicit DesktopCaption(QMainWindow* window, QWidget* parent = nullptr);
+    ~DesktopCaption() override;
+    QSize sizeHint() const override;
+protected:
+    void paintEvent(QPaintEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
+    void mouseDoubleClickEvent(QMouseEvent* event) override;
+    bool eventFilter(QObject* watched, QEvent* event) override;
+private:
+    void toggleMaximized();
+    QPointer<QMainWindow> window_;
+    QWidget* minimize_ = nullptr;
+    QWidget* maximize_ = nullptr;
+    QWidget* close_ = nullptr;
+    QPoint drag_origin_;
+    bool dragging_ = false;
+    bool resize_cursor_ = false;
+};
+
+class NativeIndicatorMotion;
+
+// Rendering specializations retain Qt's native button state, keyboard,
+// accessibility, tristate and radio-group behavior.
+class NativeCheckBox final : public QCheckBox {
+    Q_OBJECT
+public:
+    explicit NativeCheckBox(QWidget* parent=nullptr);
+    explicit NativeCheckBox(const QString& text,QWidget* parent=nullptr);
+    ~NativeCheckBox() override;
+    QSize sizeHint() const override;
+    QSize minimumSizeHint() const override;
+protected:
+    void paintEvent(QPaintEvent* event) override;
+    bool hitButton(const QPoint& position) const override;
+private:
+    std::unique_ptr<NativeIndicatorMotion> motion_;
+};
+
+class NativeRadioButton final : public QRadioButton {
+    Q_OBJECT
+public:
+    explicit NativeRadioButton(QWidget* parent=nullptr);
+    explicit NativeRadioButton(const QString& text,QWidget* parent=nullptr);
+    ~NativeRadioButton() override;
+    QSize sizeHint() const override;
+    QSize minimumSizeHint() const override;
+protected:
+    void paintEvent(QPaintEvent* event) override;
+    bool hitButton(const QPoint& position) const override;
+private:
+    std::unique_ptr<NativeIndicatorMotion> motion_;
+};
+
+// Source profile-photo preparation and ellipse crop, independent of upload API.
+class NativePhotoEditor final : public QWidget {
+    Q_OBJECT
+public:
+    explicit NativePhotoEditor(QImage image,QImage background,QString about={},
+        QString confirmText={},bool canApply=true,QWidget* parent=nullptr);
+    ~NativePhotoEditor() override;
+    [[nodiscard]] static QImage prepareImage(QImage image);
+    [[nodiscard]] QImage editedImage() const;
+    [[nodiscard]] QRectF visualCrop() const;
+    [[nodiscard]] QRectF sourceCrop() const;
+    [[nodiscard]] QRectF selectedTextBounds() const;
+    [[nodiscard]] QColor brushColor() const;
+    [[nodiscard]] int selectedTextStyle() const;
+public slots:
+    void rotateCounterclockwise();
+    void flipHorizontal();
+    void setBrushColor(QColor color);
+    void setSelectedTextStyle(int style);
+    void duplicateSelectedText();
+    void deleteSelectedText();
+signals:
+    void applyRequested(QImage image);
+    void cancelRequested();
+    void colorEditorRequested(QColor color);
+    void textMenuRequested(QPoint globalPosition);
+protected:
+    void paintEvent(QPaintEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
+    void mouseDoubleClickEvent(QMouseEvent* event) override;
+    void contextMenuEvent(QContextMenuEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
+    void keyPressEvent(QKeyEvent* event) override;
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+// Plain-text message input with the small compatibility surface used by the
+// desktop controller. Programmatic updates do not announce typing activity.
+class ComposerField final : public QPlainTextEdit {
+    Q_OBJECT
+    Q_PROPERTY(bool sendOnEnter READ sendOnEnter WRITE setSendOnEnter)
+public:
+    explicit ComposerField(QWidget* parent = nullptr);
+    [[nodiscard]] QString text() const;
+    void setHeightRange(int minimum, int maximum);
+    [[nodiscard]] bool sendOnEnter() const { return send_on_enter_; }
+    void setSendOnEnter(bool enabled);
+    QSize sizeHint() const override;
+    QSize minimumSizeHint() const override;
+
+public slots:
+    void setText(const QString& text);
+    void insert(const QString& text);
+    void clear();
+
+signals:
+    void textChanged(const QString& text);
+    void textEdited(const QString& text);
+    void returnPressed();
+    void escapePressed();
+    void editLastRequested();
+    void heightChanged(int height);
+
+protected:
+    void keyPressEvent(QKeyEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
+    void changeEvent(QEvent* event) override;
+    void inputMethodEvent(QInputMethodEvent* event) override;
+
+private:
+    void updateHeight();
+    int minimum_height_ = 36;
+    int maximum_height_ = 224;
+    int programmatic_depth_ = 0;
+    bool preedit_active_ = false;
+    bool sizing_ = false;
+    bool send_on_enter_ = true;
+};
+
+// A real client-area layer: dialogs remain children, never native modal
+// windows. Keeping the central widget enabled preserves controller .click()
+// paths while the overlay and focus guard isolate user interaction.
+// A dialog with property "layerBackdrop" = true fills the client, stays
+// visible behind pushed sheets, and is undimmed when it is the active layer.
+class DesktopModalHost final : public QWidget {
+    Q_OBJECT
+public:
+    explicit DesktopModalHost(QMainWindow* window);
+    ~DesktopModalHost() override;
+    void present(QDialog* dialog, int topMargin = -1, bool allowOverflow = false);
+    void present(QDialog* dialog, QSize preferredSize, int topMargin = -1,
+                 bool allowOverflow = false);
+    int exec(QDialog* dialog, int topMargin = -1, bool allowOverflow = false);
+    void syncGeometry();
+    // Call before the owning main window enters base-class destruction.
+    // Idempotently removes global hooks without deleting caller-owned sheets.
+    void shutdown();
+    [[nodiscard]] QDialog* activeDialog() const;
+    [[nodiscard]] bool containsDialog(const QDialog* dialog) const;
+    [[nodiscard]] int depth() const;
+
+public slots:
+    void dismissTop();
+    void dismissAll();
+
+signals:
+    void depthChanged(int depth);
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
+    void paintEvent(QPaintEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
+
+private:
+    struct Sheet {
+        QDialog* identity = nullptr;
+        QPointer<QDialog> dialog;
+        QPointer<QWidget> focus;
+        QSize preferred;
+        int top_margin = -1;
+        bool allow_overflow = false;
+        bool delete_on_close = false;
+    };
+    void removeDialog(QDialog* dialog);
+    void layoutActive();
+    void focusActive(bool backward = false);
+    void advanceFocus(bool backward);
+    bool belongsToActive(const QWidget* widget) const;
+    QPointer<QMainWindow> window_;
+    QPointer<QWidget> body_;
+    QWidget* dimmer_ = nullptr;
+    QPointer<QWidget> original_focus_;
+    QVector<Sheet> sheets_;
+    bool changing_ = false;
+    bool laying_out_ = false;
+    bool syncing_geometry_ = false;
+    bool shutting_down_ = false;
+};
+
+} // namespace telegram_like::client::app_desktop

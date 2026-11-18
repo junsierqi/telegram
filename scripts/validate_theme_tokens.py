@@ -9,8 +9,7 @@ plus the stylesheet builder in `app_desktop/main.cpp` to ensure:
   3. The light theme's app_background is bright (luma >= 0.6) and the dark
      theme's app_background is dark (luma <= 0.25). Same direction for
      text_primary (light theme dark text, dark theme light text).
-  4. The brand `primary` color is identical across themes (Telegram keeps
-     its accent constant when toggling themes).
+  4. All four embedded themes use their pinned native palette roles.
   5. The stylesheet builder no longer has stray hardcoded `#xxxxxx` hex
      literals — every color must come through `{name}` substitution, so
      a dark-mode toggle can't leak the light palette through.
@@ -22,6 +21,7 @@ deterministic, and CI-safe.
 from __future__ import annotations
 
 import re
+import json
 import sys
 from pathlib import Path
 
@@ -109,11 +109,16 @@ def main() -> int:
     assert tx_d >= 0.6, f"dark text_primary luma {tx_d:.2f} should be >= 0.6"
     print(f"[ok ] light bg/tx = {bg_l:.2f}/{tx_l:.2f}, dark bg/tx = {bg_d:.2f}/{tx_d:.2f}")
 
-    print("[scenario] brand primary stable across themes (Telegram keeps accent constant)")
-    assert light["primary"] == dark["primary"], (
-        f"primary differs: light={light['primary']} dark={dark['primary']}"
-    )
-    print(f"[ok ] primary = {light['primary']} in both themes")
+    print("[scenario] four embedded native palettes use their source accent/bubbles/surfaces")
+    source = json.loads((HEADER.parent / "assets/native/themes/theme-map.json").read_text(encoding="utf-8"))["themes"]
+    for name, native in zip(("kLightTheme", "kDayTheme", "kDarkTheme", "kNightTheme"), source):
+        palette = parse_theme_block(header_text, name)
+        assert set(palette) == set(fields), name + " fields incomplete"
+        for field, role in (("primary", "activeButtonBg"), ("surface", "windowBg"), ("own_bubble_bottom", "msgOutBg"), ("peer_bubble", "msgInBg")):
+            assert palette[field] == native["resolved_colors"][role], name + ": " + field
+    assert parse_theme_block(header_text,"kDayTheme")["chat_area"] == "#74b4e0"
+    assert parse_theme_block(header_text,"kNightTheme")["chat_area"] == "#18191d"
+    print("[ok ] four native scheme accents, surfaces, bubbles and solid backgrounds")
 
     print("[scenario] active_theme() reads TELEGRAM_LIKE_THEME env var")
     assert "TELEGRAM_LIKE_THEME" in header_text, \
@@ -136,9 +141,10 @@ def main() -> int:
     # Token-substitution dict legitimately mentions hex via `t.<field>`, so
     # we only flag hex literals that appear INSIDE the QSS template (which
     # we identify as the R"(...)" raw string).
-    qss_match = re.search(r'R"\((?P<qss>.*?)\)"', body, re.DOTALL)
-    assert qss_match, "telegram_stylesheet() must hold the QSS in a R\"(...)\" raw string"
-    qss = qss_match.group("qss")
+    qss_parts = re.findall(r'R"\((.*?)\)"', body, re.DOTALL)
+    assert qss_parts, "telegram_stylesheet() must hold QSS in raw strings"
+    # MSVC limits each literal; inspect every runtime-concatenated segment.
+    qss = "\n".join(qss_parts)
     # Allow bare #ffffff for selection-color (white text on accent fill is
     # theme-independent, used in a few places). Anything else flagged.
     stray = [
@@ -166,12 +172,9 @@ def main() -> int:
     )
     for key in bubble_keys:
         assert key in light and key in dark, f"missing bubble token `{key}` in one of the themes"
-    # own gradient must keep some hue identity (top != bottom) so it's a
-    # gradient, not a flat fill.
-    for theme_name, theme in (("light", light), ("dark", dark)):
-        assert theme["own_bubble_top"] != theme["own_bubble_bottom"], \
-            f"{theme_name} theme own_bubble_top == own_bubble_bottom — that's a flat fill, not a gradient"
-    print(f"[ok ] {len(bubble_keys)} bubble tokens present + own gradient is non-flat")
+    assert light["own_bubble_top"] == light["own_bubble_bottom"], "classic Desktop light uses a flat fill"
+    assert luma(light["own_bubble_text"]) < 0.2, "classic light outgoing body uses dark text"
+    print(f"[ok ] {len(bubble_keys)} bubble tokens present; classic light flat fill and dark-text contrast")
 
     print("\nAll 6/6 scenarios passed.")
     return 0

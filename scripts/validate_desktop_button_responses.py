@@ -20,8 +20,8 @@ def main() -> int:
 
     print("[scenario] drawer rows have explicit actions")
     for token in (
-        '"drawerWalletAction"',
-        'child->setProperty("drawerWalletAction", true)',
+        'wallet_row = new NativeDrawerRow({},content)',
+        'QObject::connect(wallet_row,&QPushButton::clicked',
         'open_settings_page_by_name(QStringLiteral("Account"))',
         "open_account_features_surface(QStringLiteral(\"Wallet\"))",
         "open_account_features_surface(QStringLiteral(\"Premium\"))",
@@ -56,19 +56,19 @@ def main() -> int:
         "desktop_tool_contains_mouse",
         '"desktopToolHover"',
         '"desktopToolPressed"',
-        'QWidget#drawerWalletRow[desktopToolHover="true"]',
         'QWidget#settingsGeneralRow[desktopToolPressed="true"]',
         "settingsThemeCardAction",
         "settingsAccentColorAction",
-        "click->installEventFilter(this)",
+        "new NativeSettingsRow(text,trailing,line_icon(iconKey,24,native_settings_body_ink()))",
+        "if(action) QObject::connect(row,&QPushButton::clicked,row,std::move(action));",
     ):
         require(token in main_cpp, f"missing shared mouse response token: {token}")
     print("[ok ] drawer/settings tool rows clear state on leave and activate on release inside")
 
     print("[scenario] modal tool buttons have explicit actions")
     for token in (
-        'edit, &QToolButton::clicked',
-        'open_settings_page_by_name(QStringLiteral("Profile"))',
+        'edit,&QToolButton::clicked',
+        "show_edit_profile_dialog(name)",
         'sort, &QToolButton::clicked',
         "list->sortItems",
         'more, &QToolButton::clicked',
@@ -84,11 +84,15 @@ def main() -> int:
         'open_settings_page_by_name(QStringLiteral("Connection"))',
         "Proxy link copied",
         "QApplication::clipboard()->setText(link)",
-        "Telegram FAQ link copied",
-        'QApplication::clipboard()->setText(QStringLiteral("https://telegram.org/faq"))',
     ):
         require(token in main_cpp, f"missing proxy/help response token: {token}")
-    print("[ok ] proxy menu/share and FAQ copy produce observable actions")
+    faq = main_cpp.split('auto* faq = new NativeSettingsRow("Telegram FAQ");', 1)[1].split('layout->addWidget(faq)', 1)[0]
+    require('QObject::connect(faq, &QPushButton::clicked' in faq
+            and 'QDesktopServices::openUrl' in faq
+            and 'https://telegram.org/faq#general-questions' in faq,
+            "General FAQ must open the source FAQ target on activation")
+    require('clipboard()' not in faq, "General FAQ must not silently replace the clipboard")
+    print("[ok ] proxy menu/share and native FAQ URL action are wired")
 
     print("[scenario] settings general controls are not display-only")
     for token in (
@@ -100,7 +104,10 @@ def main() -> int:
         '"settingsThemeCardAction"',
         '"appearance/theme_name"',
         '"settingsAccentColorAction"',
-        '"appearance/accent_color"',
+        '"appearance/accent/"',
+        'dt::set_theme_accent(variant,color)',
+        'schedule_theme_scheme(variant)',
+        'void show_custom_accent_dialog()',
     ):
         require(token in main_cpp, f"missing settings control response token: {token}")
     print("[ok ] settings checkboxes, scale toggle, theme cards and color swatches respond")

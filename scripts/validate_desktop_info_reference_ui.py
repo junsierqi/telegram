@@ -65,7 +65,7 @@ def main() -> int:
         '"info-user"',
         '"info-user.png"',
         "peer_user_id_for(*conv)",
-        "user_profile_link_text(*conv, title, target_user_id)",
+        'field("@"+username,"Username",true)',
         "set_detail_media_rows(*conv, is_channel, is_group)",
         "detail_files_list_",
         "detail_voice_list_",

@@ -1,0 +1,1301 @@
+{
+  "states": [
+    {
+      "state": "main-window",
+      "generated": "../../artifacts/desktop-gui-smoke/main-window.png",
+      "reference": "../../artifacts/desktop-reference-originals/reference-19-chat-user-conversation.png",
+      "crop": {
+        "x": 2,
+        "y": 48,
+        "width": 1488,
+        "height": 960
+      },
+      "thresholds": {
+        "max_changed_pct": 80.4,
+        "max_avg_delta": 141,
+        "max_pixel_delta": 770
+      },
+      "tolerance_status": "legacy drift allowance; not 1:1 acceptance",
+      "reference_scale": 0.5,
+      "alignment_status": "verified",
+      "reference_layout_scale": 2,
+      "native_frame_excluded": true,
+      "alignment_note": "Measured2x source landmarks and y48 native frame. Even-aligned ROI can omit at most one rightmost client pixel; it is not the exact complete odd client extent.",
+      "alignment_trim_right_px": 1,
+      "capture": {
+        "surface": "window",
+        "viewport": [
+          744,
+          480
+        ],
+        "sidebar_width": 266,
+        "third_width": 292,
+        "info_visible": false
+      },
+      "viewport": [
+        744,
+        480
+      ]
+    },
+    {
+      "state": "account-drawer",
+      "generated": "../../artifacts/desktop-gui-smoke/account-drawer.png",
+      "reference": "../../artifacts/desktop-reference-originals/reference-12-side-menu-over-group-info.png",
+      "crop": {
+        "x": 2,
+        "y": 48,
+        "width": 548,
+        "height": 1460
+      },
+      "thresholds": {
+        "max_changed_pct": 27.8,
+        "max_avg_delta": 43,
+        "max_pixel_delta": 730
+      },
+      "tolerance_status": "legacy drift allowance; not 1:1 acceptance",
+      "reference_scale": 0.5,
+      "alignment_status": "verified",
+      "reference_layout_scale": 2,
+      "native_frame_excluded": true,
+      "alignment_note": "Measured2x source landmarks and y48 native frame. Even-aligned ROI can omit at most one rightmost client pixel; it is not the exact complete odd client extent.",
+      "alignment_trim_right_px": 0,
+      "capture": {
+        "surface": "drawer",
+        "viewport": [
+          274,
+          730
+        ],
+        "window_viewport": [
+          1144,
+          730
+        ],
+        "sidebar_width": 409,
+        "third_width": 292,
+        "info_visible": true
+      },
+      "viewport": [
+        274,
+        730
+      ]
+    },
+    {
+      "state": "side-menu-overlay",
+      "generated": "../../artifacts/desktop-gui-smoke/side-menu-overlay.png",
+      "reference": "../../artifacts/desktop-reference-originals/reference-12-side-menu-over-group-info.png",
+      "crop": {
+        "x": 2,
+        "y": 48,
+        "width": 2288,
+        "height": 1460
+      },
+      "thresholds": {
+        "max_changed_pct": 81.4,
+        "max_avg_delta": 136,
+        "max_pixel_delta": 730
+      },
+      "tolerance_status": "legacy drift allowance; not 1:1 acceptance",
+      "reference_scale": 0.5,
+      "alignment_status": "verified",
+      "reference_layout_scale": 2,
+      "native_frame_excluded": true,
+      "alignment_note": "Measured2x source landmarks and y48 native frame. Even-aligned ROI can omit at most one rightmost client pixel; it is not the exact complete odd client extent.",
+      "alignment_trim_right_px": 1,
+      "capture": {
+        "surface": "window",
+        "viewport": [
+          1144,
+          730
+        ],
+        "sidebar_width": 409,
+        "third_width": 292,
+        "info_visible": true
+      },
+      "viewport": [
+        1144,
+        730
+      ]
+    },
+    {
+      "state": "side-menu-empty-scrolled",
+      "generated": "../../artifacts/desktop-gui-smoke/side-menu-empty-scrolled.png",
+      "reference": "../../artifacts/desktop-reference-originals/reference-14-side-menu-empty-chat-scrolled.png",
+      "crop": {
+        "x": 2,
+        "y": 48,
+        "width": 1386,
+        "height": 962
+      },
+      "thresholds": {
+        "max_changed_pct": 80,
+        "max_avg_delta": 138,
+        "max_pixel_delta": 730
+      },
+      "tolerance_status": "legacy drift allowance; not 1:1 acceptance",
+      "reference_scale": 0.5,
+      "alignment_status": "verified",
+      "reference_layout_scale": 2,
+      "native_frame_excluded": true,
+      "alignment_note": "Measured2x source landmarks and y48 native frame. Even-aligned ROI can omit at most one rightmost client pixel; it is not the exact complete odd client extent.",
+      "alignment_trim_right_px": 1,
+      "capture": {
+        "surface": "window",
+        "viewport": [
+          693,
+          481
+        ],
+        "sidebar_width": 260,
+        "third_width": 292,
+        "info_visible": false
+      },
+      "viewport": [
+        693,
+        481
+      ]
+    },
+    {
+      "state": "side-menu-empty-full",
+      "generated": "../../artifacts/desktop-gui-smoke/side-menu-empty-full.png",
+      "reference": "../../artifacts/desktop-reference-originals/reference-15-side-menu-empty-chat-full.png",
+      "crop": {
+        "x": 2,
+        "y": 48,
+        "width": 1486,
+        "height": 1210
+      },
+      "thresholds": {
+        "max_changed_pct": 81.4,
+        "max_avg_delta": 137,
+        "max_pixel_delta": 730
+      },
+      "tolerance_status": "legacy drift allowance; not 1:1 acceptance",
+      "reference_scale": 0.5,
+      "alignment_status": "verified",
+      "reference_layout_scale": 2,
+      "native_frame_excluded": true,
+      "alignment_note": "Measured2x source landmarks and y48 native frame. Even-aligned ROI can omit at most one rightmost client pixel; it is not the exact complete odd client extent.",
+      "alignment_trim_right_px": 1,
+      "capture": {
+        "surface": "window",
+        "viewport": [
+          743,
+          605
+        ],
+        "sidebar_width": 260,
+        "third_width": 292,
+        "info_visible": false
+      },
+      "viewport": [
+        743,
+        605
+      ]
+    },
+    {
+      "state": "settings-modal",
+      "generated": "../../artifacts/desktop-gui-smoke/settings-modal.png",
+      "reference": "../../artifacts/desktop-reference-originals/reference-13-settings-dialog-scale-200.png",
+      "crop": {
+        "x": 2,
+        "y": 48,
+        "width": 2288,
+        "height": 1460
+      },
+      "thresholds": {
+        "max_changed_pct": 12,
+        "max_avg_delta": 34,
+        "max_pixel_delta": 750
+      },
+      "tolerance_status": "legacy drift allowance; not 1:1 acceptance",
+      "reference_scale": 0.5,
+      "alignment_status": "verified",
+      "reference_layout_scale": 2,
+      "native_frame_excluded": true,
+      "alignment_note": "PNG13 modern Settings hub over authenticated group shell, client ROI at2x. General over login is the separate PNG04/05 state.",
+      "alignment_trim_right_px": 1,
+      "capture": {
+        "surface": "window",
+        "viewport": [
+          1144,
+          730
+        ],
+        "sidebar_width": 410,
+        "third_width": 292,
+        "info_visible": true
+      },
+      "viewport": [
+        1144,
+        730
+      ]
+    },
+    {
+      "state": "login-welcome",
+      "generated": "../../artifacts/desktop-gui-smoke/login-welcome.png",
+      "reference": "../../artifacts/desktop-reference-originals/reference-01-login-welcome.png",
+      "crop": {
+        "x": 2,
+        "y": 48,
+        "width": 1404,
+        "height": 1048
+      },
+      "thresholds": {
+        "max_changed_pct": 94.8,
+        "max_avg_delta": 178,
+        "max_pixel_delta": 650
+      },
+      "tolerance_status": "legacy drift allowance; not 1:1 acceptance",
+      "reference_scale": 0.5,
+      "viewport": [
+        702,
+        524
+      ],
+      "alignment_status": "verified",
+      "reference_layout_scale": 2,
+      "native_frame_excluded": true,
+      "alignment_note": "Measured2x source landmarks and y48 native frame. Even-aligned ROI can omit at most one rightmost client pixel; it is not the exact complete odd client extent.",
+      "alignment_trim_right_px": 0,
+      "capture": {
+        "surface": "widget",
+        "viewport": [
+          702,
+          524
+        ]
+      }
+    },
+    {
+      "state": "login-qr",
+      "generated": "../../artifacts/desktop-gui-smoke/login-qr.png",
+      "reference": "../../artifacts/desktop-reference-originals/reference-02-login-qr-code.png",
+      "crop": {
+        "x": 2,
+        "y": 48,
+        "width": 1404,
+        "height": 1048
+      },
+      "thresholds": {
+        "max_changed_pct": 90.2,
+        "max_avg_delta": 102,
+        "max_pixel_delta": 770
+      },
+      "tolerance_status": "legacy drift allowance; not 1:1 acceptance",
+      "reference_scale": 0.5,
+      "viewport": [
+        702,
+        524
+      ],
+      "alignment_status": "verified",
+      "reference_layout_scale": 2,
+      "native_frame_excluded": true,
+      "alignment_note": "Measured2x source landmarks and y48 native frame. Even-aligned ROI can omit at most one rightmost client pixel; it is not the exact complete odd client extent.",
+      "alignment_trim_right_px": 0,
+      "capture": {
+        "surface": "widget",
+        "viewport": [
+          702,
+          524
+        ]
+      }
+    },
+    {
+      "state": "login-phone",
+      "generated": "../../artifacts/desktop-gui-smoke/login-phone.png",
+      "reference": "../../artifacts/desktop-reference-originals/reference-03-login-phone-number.png",
+      "crop": {
+        "x": 2,
+        "y": 48,
+        "width": 1404,
+        "height": 1048
+      },
+      "thresholds": {
+        "max_changed_pct": 87.6,
+        "max_avg_delta": 52,
+        "max_pixel_delta": 735
+      },
+      "tolerance_status": "legacy drift allowance; not 1:1 acceptance",
+      "reference_scale": 0.5,
+      "viewport": [
+        702,
+        524
+      ],
+      "alignment_status": "verified",
+      "reference_layout_scale": 2,
+      "native_frame_excluded": true,
+      "alignment_note": "Measured2x source landmarks and y48 native frame. Even-aligned ROI can omit at most one rightmost client pixel; it is not the exact complete odd client extent.",
+      "alignment_trim_right_px": 0,
+      "capture": {
+        "surface": "widget",
+        "viewport": [
+          702,
+          524
+        ]
+      }
+    },
+    {
+      "state": "settings-general",
+      "generated": "../../artifacts/desktop-gui-smoke/settings-general.png",
+      "reference": "../../artifacts/desktop-reference-originals/reference-04-settings-general-cropped.png",
+      "crop": {
+        "x": 2,
+        "y": 48,
+        "width": 1396,
+        "height": 962
+      },
+      "thresholds": {
+        "max_changed_pct": 16,
+        "max_avg_delta": 35,
+        "max_pixel_delta": 780
+      },
+      "tolerance_status": "legacy drift allowance; not 1:1 acceptance",
+      "reference_scale": 0.5,
+      "alignment_status": "verified",
+      "reference_layout_scale": 2,
+      "native_frame_excluded": true,
+      "alignment_note": "Measured PNG04 client ROI at2x, actual General sheet over login backdrop. PNG13 uses the separate settings-modal state over the authenticated shell.",
+      "alignment_trim_right_px": 1,
+      "capture": {
+        "surface": "window",
+        "viewport": [
+          698,
+          481
+        ],
+        "sidebar_width": 260,
+        "third_width": 292,
+        "info_visible": false
+      },
+      "viewport": [
+        698,
+        481
+      ]
+    },
+    {
+      "state": "proxy-list",
+      "generated": "../../artifacts/desktop-gui-smoke/proxy-list.png",
+      "reference": "../../artifacts/desktop-reference-originals/reference-06-settings-proxy-list-empty.png",
+      "crop": {
+        "x": 2,
+        "y": 48,
+        "width": 1396,
+        "height": 962
+      },
+      "thresholds": {
+        "max_changed_pct": 42,
+        "max_avg_delta": 40,
+        "max_pixel_delta": 780
+      },
+      "tolerance_status": "legacy drift allowance; not 1:1 acceptance",
+      "reference_scale": 0.5,
+      "alignment_status": "verified",
+      "reference_layout_scale": 2,
+      "native_frame_excluded": true,
+      "alignment_note": "Measured PNG2x client area; capture is the actual QWidget client overlay, with source native logical sheet geometry.",
+      "alignment_trim_right_px": 1,
+      "capture": {
+        "surface": "window",
+        "viewport": [
+          698,
+          481
+        ],
+        "sidebar_width": 260,
+        "third_width": 292,
+        "info_visible": false
+      },
+      "viewport": [
+        698,
+        481
+      ]
+    },
+    {
+      "state": "proxy-edit",
+      "generated": "../../artifacts/desktop-gui-smoke/proxy-edit.png",
+      "reference": "../../artifacts/desktop-reference-originals/reference-07-settings-proxy-edit-socks5.png",
+      "crop": {
+        "x": 2,
+        "y": 48,
+        "width": 1388,
+        "height": 958
+      },
+      "thresholds": {
+        "max_changed_pct": 24,
+        "max_avg_delta": 30,
+        "max_pixel_delta": 780
+      },
+      "tolerance_status": "legacy drift allowance; not 1:1 acceptance",
+      "reference_scale": 0.5,
+      "alignment_status": "verified",
+      "reference_layout_scale": 2,
+      "native_frame_excluded": true,
+      "alignment_note": "Measured PNG2x client area; capture is the actual QWidget client overlay, with source native logical sheet geometry.",
+      "alignment_trim_right_px": 1,
+      "capture": {
+        "surface": "window",
+        "viewport": [
+          694,
+          479
+        ],
+        "sidebar_width": 260,
+        "third_width": 292,
+        "info_visible": false
+      },
+      "viewport": [
+        694,
+        479
+      ]
+    },
+    {
+      "state": "main-empty-chat-list",
+      "generated": "../../artifacts/desktop-gui-smoke/main-empty-chat-list.png",
+      "reference": "../../artifacts/desktop-reference-originals/reference-08-main-empty-chat-list.png",
+      "crop": {
+        "x": 2,
+        "y": 48,
+        "width": 1386,
+        "height": 962
+      },
+      "thresholds": {
+        "max_changed_pct": 81,
+        "max_avg_delta": 131,
+        "max_pixel_delta": 780
+      },
+      "tolerance_status": "legacy drift allowance; not 1:1 acceptance",
+      "reference_scale": 0.5,
+      "alignment_status": "verified",
+      "reference_layout_scale": 2,
+      "native_frame_excluded": true,
+      "alignment_note": "Measured2x source landmarks and y48 native frame. Even-aligned ROI can omit at most one rightmost client pixel; it is not the exact complete odd client extent.",
+      "alignment_trim_right_px": 1,
+      "capture": {
+        "surface": "window",
+        "viewport": [
+          693,
+          481
+        ],
+        "sidebar_width": 260,
+        "third_width": 292,
+        "info_visible": false
+      },
+      "viewport": [
+        693,
+        481
+      ]
+    },
+    {
+      "state": "info-channel",
+      "generated": "../../artifacts/desktop-gui-smoke/info-channel.png",
+      "reference": "../../artifacts/desktop-reference-originals/reference-09-chat-channel-info-panel.png",
+      "crop": {
+        "x": 2,
+        "y": 48,
+        "width": 2288,
+        "height": 1460
+      },
+      "thresholds": {
+        "max_changed_pct": 67.6,
+        "max_avg_delta": 108,
+        "max_pixel_delta": 770
+      },
+      "tolerance_status": "legacy drift allowance; not 1:1 acceptance",
+      "reference_scale": 0.5,
+      "alignment_status": "verified",
+      "reference_layout_scale": 2,
+      "native_frame_excluded": true,
+      "alignment_note": "Measured2x source landmarks and y48 native frame. Even-aligned ROI can omit at most one rightmost client pixel; it is not the exact complete odd client extent.",
+      "alignment_trim_right_px": 0,
+      "capture": {
+        "surface": "window",
+        "viewport": [
+          1144,
+          730
+        ],
+        "sidebar_width": 409,
+        "third_width": 292,
+        "info_visible": true
+      },
+      "viewport": [
+        1144,
+        730
+      ]
+    },
+    {
+      "state": "service-chat",
+      "generated": "../../artifacts/desktop-gui-smoke/service-chat.png",
+      "reference": "../../artifacts/desktop-reference-originals/reference-16-chat-telegram-service.png",
+      "crop": {
+        "x": 2,
+        "y": 48,
+        "width": 1488,
+        "height": 960
+      },
+      "thresholds": {
+        "max_changed_pct": 75,
+        "max_avg_delta": 137,
+        "max_pixel_delta": 780
+      },
+      "tolerance_status": "legacy drift allowance; not 1:1 acceptance",
+      "reference_scale": 0.5,
+      "alignment_status": "verified",
+      "reference_layout_scale": 2,
+      "native_frame_excluded": true,
+      "alignment_note": "Measured2x source landmarks and y48 native frame. Even-aligned ROI can omit at most one rightmost client pixel; it is not the exact complete odd client extent.",
+      "alignment_trim_right_px": 1,
+      "capture": {
+        "surface": "window",
+        "viewport": [
+          744,
+          480
+        ],
+        "sidebar_width": 266,
+        "third_width": 292,
+        "info_visible": false
+      },
+      "viewport": [
+        744,
+        480
+      ]
+    },
+    {
+      "state": "service-chat-info",
+      "generated": "../../artifacts/desktop-gui-smoke/service-chat-info.png",
+      "reference": "../../artifacts/desktop-reference-originals/reference-17-chat-telegram-service-info-panel.png",
+      "crop": {
+        "x": 2,
+        "y": 48,
+        "width": 2072,
+        "height": 960
+      },
+      "thresholds": {
+        "max_changed_pct": 66.2,
+        "max_avg_delta": 128,
+        "max_pixel_delta": 770
+      },
+      "tolerance_status": "legacy drift allowance; not 1:1 acceptance",
+      "reference_scale": 0.5,
+      "alignment_status": "verified",
+      "reference_layout_scale": 2,
+      "native_frame_excluded": true,
+      "alignment_note": "Measured2x source landmarks and y48 native frame. Even-aligned ROI can omit at most one rightmost client pixel; it is not the exact complete odd client extent.",
+      "alignment_trim_right_px": 0,
+      "capture": {
+        "surface": "window",
+        "viewport": [
+          1036,
+          480
+        ],
+        "sidebar_width": 266,
+        "third_width": 292,
+        "info_visible": true
+      },
+      "viewport": [
+        1036,
+        480
+      ]
+    },
+    {
+      "state": "channel-pinned-unread",
+      "generated": "../../artifacts/desktop-gui-smoke/channel-pinned-unread.png",
+      "reference": "../../artifacts/desktop-reference-originals/reference-18-chat-channel-pinned-unread.png",
+      "crop": {
+        "x": 2,
+        "y": 48,
+        "width": 1488,
+        "height": 960
+      },
+      "thresholds": {
+        "max_changed_pct": 80,
+        "max_avg_delta": 132,
+        "max_pixel_delta": 780
+      },
+      "tolerance_status": "legacy drift allowance; not 1:1 acceptance",
+      "reference_scale": 0.5,
+      "alignment_status": "verified",
+      "reference_layout_scale": 2,
+      "native_frame_excluded": true,
+      "alignment_note": "Measured2x source landmarks and y48 native frame. Even-aligned ROI can omit at most one rightmost client pixel; it is not the exact complete odd client extent.",
+      "alignment_trim_right_px": 1,
+      "capture": {
+        "surface": "window",
+        "viewport": [
+          744,
+          480
+        ],
+        "sidebar_width": 266,
+        "third_width": 292,
+        "info_visible": false
+      },
+      "viewport": [
+        744,
+        480
+      ]
+    },
+    {
+      "state": "info-user",
+      "generated": "../../artifacts/desktop-gui-smoke/info-user.png",
+      "reference": "../../artifacts/desktop-reference-originals/reference-10-chat-user-info-panel.png",
+      "crop": {
+        "x": 2,
+        "y": 48,
+        "width": 2288,
+        "height": 1460
+      },
+      "thresholds": {
+        "max_changed_pct": 83.3,
+        "max_avg_delta": 137,
+        "max_pixel_delta": 770
+      },
+      "tolerance_status": "legacy drift allowance; not 1:1 acceptance",
+      "reference_scale": 0.5,
+      "alignment_status": "verified",
+      "reference_layout_scale": 2,
+      "native_frame_excluded": true,
+      "alignment_note": "Measured2x source landmarks and y48 native frame. Even-aligned ROI can omit at most one rightmost client pixel; it is not the exact complete odd client extent.",
+      "alignment_trim_right_px": 1,
+      "capture": {
+        "surface": "window",
+        "viewport": [
+          1144,
+          730
+        ],
+        "sidebar_width": 409,
+        "third_width": 292,
+        "info_visible": true
+      },
+      "viewport": [
+        1144,
+        730
+      ]
+    },
+    {
+      "state": "info-group",
+      "generated": "../../artifacts/desktop-gui-smoke/info-group.png",
+      "reference": "../../artifacts/desktop-reference-originals/reference-11-chat-group-info-panel-empty.png",
+      "crop": {
+        "x": 2,
+        "y": 48,
+        "width": 2288,
+        "height": 1460
+      },
+      "thresholds": {
+        "max_changed_pct": 81.2,
+        "max_avg_delta": 150,
+        "max_pixel_delta": 770
+      },
+      "tolerance_status": "legacy drift allowance; not 1:1 acceptance",
+      "reference_scale": 0.5,
+      "alignment_status": "verified",
+      "reference_layout_scale": 2,
+      "native_frame_excluded": true,
+      "alignment_note": "Measured2x source landmarks and y48 native frame. Even-aligned ROI can omit at most one rightmost client pixel; it is not the exact complete odd client extent.",
+      "alignment_trim_right_px": 1,
+      "capture": {
+        "surface": "window",
+        "viewport": [
+          1144,
+          730
+        ],
+        "sidebar_width": 409,
+        "third_width": 292,
+        "info_visible": true
+      },
+      "viewport": [
+        1144,
+        730
+      ]
+    },
+    {
+      "state": "group-autodelete-empty",
+      "generated": "../../artifacts/desktop-gui-smoke/group-autodelete-empty.png",
+      "reference": "../../artifacts/desktop-reference-originals/reference-20-chat-group-empty-autodelete.png",
+      "crop": {
+        "x": 2,
+        "y": 48,
+        "width": 1488,
+        "height": 960
+      },
+      "thresholds": {
+        "max_changed_pct": 80,
+        "max_avg_delta": 129,
+        "max_pixel_delta": 730
+      },
+      "tolerance_status": "legacy drift allowance; not 1:1 acceptance",
+      "reference_scale": 0.5,
+      "alignment_status": "verified",
+      "reference_layout_scale": 2,
+      "native_frame_excluded": true,
+      "alignment_note": "Measured2x source landmarks and y48 native frame. Even-aligned ROI can omit at most one rightmost client pixel; it is not the exact complete odd client extent.",
+      "alignment_trim_right_px": 1,
+      "capture": {
+        "surface": "window",
+        "viewport": [
+          744,
+          480
+        ],
+        "sidebar_width": 266,
+        "third_width": 292,
+        "info_visible": false
+      },
+      "viewport": [
+        744,
+        480
+      ]
+    },
+    {
+      "state": "profile-modal",
+      "generated": "../../artifacts/desktop-gui-smoke/profile-modal.png",
+      "reference": "../../artifacts/desktop-reference-originals/reference-21-profile-modal.png",
+      "crop": {
+        "x": 2,
+        "y": 48,
+        "width": 1488,
+        "height": 960
+      },
+      "thresholds": {
+        "max_changed_pct": 89,
+        "max_avg_delta": 105,
+        "max_pixel_delta": 750
+      },
+      "tolerance_status": "legacy drift allowance; not 1:1 acceptance",
+      "reference_scale": 0.5,
+      "alignment_status": "verified",
+      "reference_layout_scale": 2,
+      "native_frame_excluded": true,
+      "alignment_note": "Measured PNG2x client area; capture is the actual QWidget client overlay, with source native logical sheet geometry.",
+      "alignment_trim_right_px": 1,
+      "capture": {
+        "surface": "window",
+        "viewport": [
+          744,
+          480
+        ],
+        "sidebar_width": 266,
+        "third_width": 292,
+        "info_visible": false
+      },
+      "viewport": [
+        744,
+        480
+      ]
+    },
+    {
+      "state": "new-group-dialog",
+      "generated": "../../artifacts/desktop-gui-smoke/new-group-dialog.png",
+      "reference": "../../artifacts/desktop-reference-originals/reference-22-new-group-dialog.png",
+      "crop": {
+        "x": 2,
+        "y": 48,
+        "width": 1488,
+        "height": 960
+      },
+      "thresholds": {
+        "max_changed_pct": 92,
+        "max_avg_delta": 154,
+        "max_pixel_delta": 770
+      },
+      "tolerance_status": "legacy drift allowance; not 1:1 acceptance",
+      "reference_scale": 0.5,
+      "alignment_status": "verified",
+      "reference_layout_scale": 2,
+      "native_frame_excluded": true,
+      "alignment_note": "Measured PNG2x client area; capture is the actual QWidget client overlay, with source native logical sheet geometry.",
+      "alignment_trim_right_px": 1,
+      "capture": {
+        "surface": "window",
+        "viewport": [
+          744,
+          480
+        ],
+        "sidebar_width": 266,
+        "third_width": 292,
+        "info_visible": false
+      },
+      "viewport": [
+        744,
+        480
+      ]
+    },
+    {
+      "state": "new-channel-dialog",
+      "generated": "../../artifacts/desktop-gui-smoke/new-channel-dialog.png",
+      "reference": "../../artifacts/desktop-reference-originals/reference-23-new-channel-dialog.png",
+      "crop": {
+        "x": 2,
+        "y": 48,
+        "width": 1488,
+        "height": 960
+      },
+      "thresholds": {
+        "max_changed_pct": 87.8,
+        "max_avg_delta": 135,
+        "max_pixel_delta": 770
+      },
+      "tolerance_status": "legacy drift allowance; not 1:1 acceptance",
+      "reference_scale": 0.5,
+      "alignment_status": "verified",
+      "reference_layout_scale": 2,
+      "native_frame_excluded": true,
+      "alignment_note": "Measured PNG2x client area; capture is the actual QWidget client overlay, with source native logical sheet geometry.",
+      "alignment_trim_right_px": 1,
+      "capture": {
+        "surface": "window",
+        "viewport": [
+          744,
+          480
+        ],
+        "sidebar_width": 266,
+        "third_width": 292,
+        "info_visible": false
+      },
+      "viewport": [
+        744,
+        480
+      ]
+    },
+    {
+      "state": "contacts-dialog",
+      "generated": "../../artifacts/desktop-gui-smoke/contacts-dialog.png",
+      "reference": "../../artifacts/desktop-reference-originals/reference-24-contacts-dialog.png",
+      "crop": {
+        "x": 2,
+        "y": 48,
+        "width": 1488,
+        "height": 960
+      },
+      "thresholds": {
+        "max_changed_pct": 80,
+        "max_avg_delta": 147,
+        "max_pixel_delta": 770
+      },
+      "tolerance_status": "legacy drift allowance; not 1:1 acceptance",
+      "reference_scale": 0.5,
+      "alignment_status": "verified",
+      "reference_layout_scale": 2,
+      "native_frame_excluded": true,
+      "alignment_note": "Measured PNG2x client area; capture is the actual QWidget client overlay, with source native logical sheet geometry.",
+      "alignment_trim_right_px": 1,
+      "capture": {
+        "surface": "window",
+        "viewport": [
+          744,
+          480
+        ],
+        "sidebar_width": 266,
+        "third_width": 292,
+        "info_visible": false
+      },
+      "viewport": [
+        744,
+        480
+      ]
+    },
+    {
+      "state": "logined-no-network",
+      "generated": "../../artifacts/desktop-gui-smoke/logined-no-network.png",
+      "reference": "../../artifacts/desktop-reference-originals/reference-25-logined-no-network.png",
+      "crop": {
+        "x": 2,
+        "y": 48,
+        "width": 1480,
+        "height": 958
+      },
+      "thresholds": {
+        "max_changed_pct": 77.5,
+        "max_avg_delta": 111,
+        "max_pixel_delta": 730
+      },
+      "tolerance_status": "legacy drift allowance; not 1:1 acceptance",
+      "reference_scale": 0.5,
+      "alignment_status": "verified",
+      "reference_layout_scale": 2,
+      "native_frame_excluded": true,
+      "alignment_note": "Measured2x source landmarks and y48 native frame. Even-aligned ROI can omit at most one rightmost client pixel; it is not the exact complete odd client extent.",
+      "alignment_trim_right_px": 0,
+      "capture": {
+        "surface": "window",
+        "viewport": [
+          740,
+          479
+        ],
+        "sidebar_width": 264,
+        "third_width": 292,
+        "info_visible": false
+      },
+      "viewport": [
+        740,
+        479
+      ]
+    },
+    {
+      "state": "settings-general-tall",
+      "generated": "../../artifacts/desktop-gui-smoke/settings-general-tall.png",
+      "reference": "../../artifacts/desktop-reference-originals/reference-05-settings-general-full.png",
+      "crop": {
+        "x": 2,
+        "y": 48,
+        "width": 1404,
+        "height": 1554
+      },
+      "thresholds": {
+        "max_changed_pct": 0,
+        "max_avg_delta": 0,
+        "max_pixel_delta": 0
+      },
+      "tolerance_status": "No accepted pixel tolerance; current native frontend capture only.",
+      "alignment_status": "verified",
+      "reference_scale": 0.5,
+      "reference_layout_scale": 2,
+      "native_frame_excluded": true,
+      "alignment_note": "Measured PNG2x source/client ROI; actual native General sheet at702x777.",
+      "capture": {
+        "surface": "window",
+        "viewport": [
+          702,
+          777
+        ],
+        "sidebar_width": 260,
+        "third_width": 292,
+        "info_visible": false
+      },
+      "viewport": [
+        702,
+        777
+      ]
+    },
+    {
+      "state": "chat-user-wide",
+      "generated": "../../artifacts/desktop-gui-smoke/chat-user-wide.png",
+      "reference": "../../artifacts/desktop-reference-originals/reference-26-chat-user-no-info-panel-wide.jpg",
+      "crop": {
+        "x": 2,
+        "y": 44,
+        "width": 2338,
+        "height": 1488
+      },
+      "thresholds": {
+        "max_changed_pct": 0,
+        "max_avg_delta": 0,
+        "max_pixel_delta": 0
+      },
+      "tolerance_status": "No accepted pixel tolerance; current native frontend capture only.",
+      "alignment_status": "unverified",
+      "reference_scale": 0.5555555555555556,
+      "reference_layout_scale": 1.8,
+      "native_frame_excluded": true,
+      "alignment_note": "Measured effective scale near9/5 from260px sidebar/62px rows/364px dialog; fractional raster edges and legacy horizontal profile differ from current source. Original pixel alignment remains UNVERIFIED. Historical horizontal cover is rendered explicitly by the same native widget tree in this capture; default application uses the current centered cover.",
+      "capture": {
+        "surface": "window",
+        "viewport": [
+          1299,
+          827
+        ],
+        "sidebar_width": 470,
+        "third_width": 296,
+        "info_visible": false,
+        "info_cover": "legacy-horizontal"
+      },
+      "viewport": [
+        1299,
+        827
+      ]
+    },
+    {
+      "state": "chat-user-mid",
+      "generated": "../../artifacts/desktop-gui-smoke/chat-user-mid.png",
+      "reference": "../../artifacts/desktop-reference-originals/reference-27-chat-user-no-info-panel-mid.jpg",
+      "crop": {
+        "x": 2,
+        "y": 44,
+        "width": 2338,
+        "height": 1488
+      },
+      "thresholds": {
+        "max_changed_pct": 0,
+        "max_avg_delta": 0,
+        "max_pixel_delta": 0
+      },
+      "tolerance_status": "No accepted pixel tolerance; current native frontend capture only.",
+      "alignment_status": "unverified",
+      "reference_scale": 0.5555555555555556,
+      "reference_layout_scale": 1.8,
+      "native_frame_excluded": true,
+      "alignment_note": "Measured effective scale near9/5 from260px sidebar/62px rows/364px dialog; fractional raster edges and legacy horizontal profile differ from current source. Original pixel alignment remains UNVERIFIED. Historical horizontal cover is rendered explicitly by the same native widget tree in this capture; default application uses the current centered cover.",
+      "capture": {
+        "surface": "window",
+        "viewport": [
+          1299,
+          827
+        ],
+        "sidebar_width": 336,
+        "third_width": 296,
+        "info_visible": false,
+        "info_cover": "legacy-horizontal"
+      },
+      "viewport": [
+        1299,
+        827
+      ]
+    },
+    {
+      "state": "chat-user-narrow",
+      "generated": "../../artifacts/desktop-gui-smoke/chat-user-narrow.png",
+      "reference": "../../artifacts/desktop-reference-originals/reference-28-chat-user-no-info-panel-narrow.jpg",
+      "crop": {
+        "x": 2,
+        "y": 44,
+        "width": 1980,
+        "height": 1488
+      },
+      "thresholds": {
+        "max_changed_pct": 0,
+        "max_avg_delta": 0,
+        "max_pixel_delta": 0
+      },
+      "tolerance_status": "No accepted pixel tolerance; current native frontend capture only.",
+      "alignment_status": "unverified",
+      "reference_scale": 0.5555555555555556,
+      "reference_layout_scale": 1.8,
+      "native_frame_excluded": true,
+      "alignment_note": "Measured effective scale near9/5 from260px sidebar/62px rows/364px dialog; fractional raster edges and legacy horizontal profile differ from current source. Original pixel alignment remains UNVERIFIED. Historical horizontal cover is rendered explicitly by the same native widget tree in this capture; default application uses the current centered cover.",
+      "capture": {
+        "surface": "window",
+        "viewport": [
+          1100,
+          827
+        ],
+        "sidebar_width": 290,
+        "third_width": 296,
+        "info_visible": false,
+        "info_cover": "legacy-horizontal"
+      },
+      "viewport": [
+        1100,
+        827
+      ]
+    },
+    {
+      "state": "info-user-add-contact",
+      "generated": "../../artifacts/desktop-gui-smoke/info-user-add-contact.png",
+      "reference": "../../artifacts/desktop-reference-originals/reference-29-chat-user-info-add-contact.jpg",
+      "crop": {
+        "x": 2,
+        "y": 44,
+        "width": 2580,
+        "height": 1488
+      },
+      "thresholds": {
+        "max_changed_pct": 0,
+        "max_avg_delta": 0,
+        "max_pixel_delta": 0
+      },
+      "tolerance_status": "No accepted pixel tolerance; current native frontend capture only.",
+      "alignment_status": "unverified",
+      "reference_scale": 0.5555555555555556,
+      "reference_layout_scale": 1.8,
+      "native_frame_excluded": true,
+      "alignment_note": "Measured effective scale near9/5 from260px sidebar/62px rows/364px dialog; fractional raster edges and legacy horizontal profile differ from current source. Original pixel alignment remains UNVERIFIED. Historical horizontal cover is rendered explicitly by the same native widget tree in this capture; default application uses the current centered cover.",
+      "capture": {
+        "surface": "window",
+        "viewport": [
+          1433,
+          827
+        ],
+        "sidebar_width": 290,
+        "third_width": 333,
+        "info_visible": true,
+        "info_cover": "legacy-horizontal"
+      },
+      "viewport": [
+        1433,
+        827
+      ]
+    },
+    {
+      "state": "add-contact-dialog",
+      "generated": "../../artifacts/desktop-gui-smoke/add-contact-dialog.png",
+      "reference": "../../artifacts/desktop-reference-originals/reference-30-add-contact-dialog.jpg",
+      "crop": {
+        "x": 2,
+        "y": 44,
+        "width": 2580,
+        "height": 1488
+      },
+      "thresholds": {
+        "max_changed_pct": 0,
+        "max_avg_delta": 0,
+        "max_pixel_delta": 0
+      },
+      "tolerance_status": "No accepted pixel tolerance; current native frontend capture only.",
+      "alignment_status": "unverified",
+      "reference_scale": 0.5555555555555556,
+      "reference_layout_scale": 1.8,
+      "native_frame_excluded": true,
+      "alignment_note": "Measured effective scale near9/5 from260px sidebar/62px rows/364px dialog; fractional raster edges and legacy horizontal profile differ from current source. Original pixel alignment remains UNVERIFIED. Historical horizontal cover is rendered explicitly by the same native widget tree in this capture; default application uses the current centered cover.",
+      "capture": {
+        "surface": "window",
+        "viewport": [
+          1433,
+          827
+        ],
+        "sidebar_width": 290,
+        "third_width": 333,
+        "info_visible": true,
+        "info_cover": "legacy-horizontal"
+      },
+      "viewport": [
+        1433,
+        827
+      ]
+    },
+    {
+      "state": "info-user-shared-links",
+      "generated": "../../artifacts/desktop-gui-smoke/info-user-shared-links.png",
+      "reference": "../../artifacts/desktop-reference-originals/reference-31-chat-user-info-shared-media.jpg",
+      "crop": {
+        "x": 2,
+        "y": 44,
+        "width": 2580,
+        "height": 1488
+      },
+      "thresholds": {
+        "max_changed_pct": 0,
+        "max_avg_delta": 0,
+        "max_pixel_delta": 0
+      },
+      "tolerance_status": "No accepted pixel tolerance; current native frontend capture only.",
+      "alignment_status": "unverified",
+      "reference_scale": 0.5555555555555556,
+      "reference_layout_scale": 1.8,
+      "native_frame_excluded": true,
+      "alignment_note": "Measured effective scale near9/5 from260px sidebar/62px rows/364px dialog; fractional raster edges and legacy horizontal profile differ from current source. Original pixel alignment remains UNVERIFIED. Historical horizontal cover is rendered explicitly by the same native widget tree in this capture; default application uses the current centered cover.",
+      "capture": {
+        "surface": "window",
+        "viewport": [
+          1433,
+          827
+        ],
+        "sidebar_width": 302,
+        "third_width": 333,
+        "info_visible": true,
+        "info_cover": "legacy-horizontal"
+      },
+      "viewport": [
+        1433,
+        827
+      ]
+    },
+    {
+      "state": "info-channel-current",
+      "generated": "../../artifacts/desktop-gui-smoke/info-channel-current.png",
+      "reference": "../../artifacts/desktop-reference-originals/reference-32-chat-channel-info-current.jpg",
+      "crop": {
+        "x": 2,
+        "y": 44,
+        "width": 2452,
+        "height": 1488
+      },
+      "thresholds": {
+        "max_changed_pct": 0,
+        "max_avg_delta": 0,
+        "max_pixel_delta": 0
+      },
+      "tolerance_status": "No accepted pixel tolerance; current native frontend capture only.",
+      "alignment_status": "unverified",
+      "reference_scale": 0.5555555555555556,
+      "reference_layout_scale": 1.8,
+      "native_frame_excluded": true,
+      "alignment_note": "Measured effective scale near9/5 from260px sidebar/62px rows/364px dialog; fractional raster edges and legacy horizontal profile differ from current source. Original pixel alignment remains UNVERIFIED. Historical horizontal cover is rendered explicitly by the same native widget tree in this capture; default application uses the current centered cover.",
+      "capture": {
+        "surface": "window",
+        "viewport": [
+          1362,
+          827
+        ],
+        "sidebar_width": 260,
+        "third_width": 296,
+        "info_visible": true,
+        "info_cover": "legacy-horizontal"
+      },
+      "viewport": [
+        1362,
+        827
+      ]
+    },
+    {
+      "state": "info-user-current",
+      "generated": "../../artifacts/desktop-gui-smoke/info-user-current.png",
+      "reference": "../../artifacts/desktop-reference-originals/reference-33-chat-user-info-current.jpg",
+      "crop": {
+        "x": 2,
+        "y": 44,
+        "width": 2452,
+        "height": 1488
+      },
+      "thresholds": {
+        "max_changed_pct": 0,
+        "max_avg_delta": 0,
+        "max_pixel_delta": 0
+      },
+      "tolerance_status": "No accepted pixel tolerance; current native frontend capture only.",
+      "alignment_status": "unverified",
+      "reference_scale": 0.5555555555555556,
+      "reference_layout_scale": 1.8,
+      "native_frame_excluded": true,
+      "alignment_note": "Measured effective scale near9/5 from260px sidebar/62px rows/364px dialog; fractional raster edges and legacy horizontal profile differ from current source. Original pixel alignment remains UNVERIFIED. Historical horizontal cover is rendered explicitly by the same native widget tree in this capture; default application uses the current centered cover.",
+      "capture": {
+        "surface": "window",
+        "viewport": [
+          1362,
+          827
+        ],
+        "sidebar_width": 260,
+        "third_width": 296,
+        "info_visible": true,
+        "info_cover": "legacy-horizontal"
+      },
+      "viewport": [
+        1362,
+        827
+      ]
+    },
+    {
+      "state": "info-group-current",
+      "generated": "../../artifacts/desktop-gui-smoke/info-group-current.png",
+      "reference": "../../artifacts/desktop-reference-originals/reference-34-chat-group-info-current.jpg",
+      "crop": {
+        "x": 2,
+        "y": 44,
+        "width": 2452,
+        "height": 1488
+      },
+      "thresholds": {
+        "max_changed_pct": 0,
+        "max_avg_delta": 0,
+        "max_pixel_delta": 0
+      },
+      "tolerance_status": "No accepted pixel tolerance; current native frontend capture only.",
+      "alignment_status": "unverified",
+      "reference_scale": 0.5555555555555556,
+      "reference_layout_scale": 1.8,
+      "native_frame_excluded": true,
+      "alignment_note": "Measured effective scale near9/5 from260px sidebar/62px rows/364px dialog; fractional raster edges and legacy horizontal profile differ from current source. Original pixel alignment remains UNVERIFIED. Historical horizontal cover is rendered explicitly by the same native widget tree in this capture; default application uses the current centered cover.",
+      "capture": {
+        "surface": "window",
+        "viewport": [
+          1362,
+          827
+        ],
+        "sidebar_width": 260,
+        "third_width": 296,
+        "info_visible": true,
+        "info_cover": "legacy-horizontal"
+      },
+      "viewport": [
+        1362,
+        827
+      ]
+    }
+  ],
+  "schema": "desktop-reference-map/v2",
+  "reference_directory": "../../artifacts/desktop-reference-originals",
+  "require_capture_manifest": true,
+  "source_reference_commit": "690d9209ee",
+  "notes": "Legacy map tolerances are reporting bounds. --parity clamps strict pixel limits; missing and uncovered evidence must remain visible. Reference layout scale is measured from source geometry, not inferred PNG physical DPI.",
+  "require_current_source": true,
+  "require_capture_map": true,
+  "coordinate_contract": "PNG2x client ROIs and actual native overlays. JPEG9/5 is a measured geometry inference, with rounded frontend viewports only; legacy source family and exact pixel alignment unverified."
+}

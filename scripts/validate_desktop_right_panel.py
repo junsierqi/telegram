@@ -144,7 +144,7 @@ def main() -> int:
         require(forbidden not in main_cpp, f"right panel still hardcodes screenshot value: {forbidden}")
     for token in (
         "peer_user_id_for(*conv)",
-        "detail_media_counts_for(conversation)",
+        "text_has_link(message.text)",
         "conversation.participant_user_ids",
         "client->share_contact(target)",
         "client->edit_contact(target, display)",

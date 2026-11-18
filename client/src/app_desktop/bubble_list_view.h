@@ -26,8 +26,10 @@
 #include <QHash>
 #include <QListView>
 #include <QPixmap>
+#include <QColor>
 #include <QPainterPath>
 #include <QStyledItemDelegate>
+#include <QVariantAnimation>
 #include <QString>
 
 #include <string>
@@ -40,6 +42,15 @@ class BubbleMessageModel : public QAbstractListModel {
 public:
     enum Roles {
         MessageIdRole = Qt::UserRole + 1,
+        UnreadBarRole,
+        DateChipRole,
+        SampleMetadataRole,
+        AttachedPreviousRole,
+        AttachedNextRole,
+        TailRole,
+        AvatarVisibleRole,
+        AvatarNameRole,
+        ColorSeedRole,
         OutgoingRole,
         SenderRole,
         TextRole,
@@ -48,7 +59,9 @@ public:
         EditedRole,
         DeletedRole,
         ReplyToRole,         // message_id this is a reply to (empty if none)
-        ReplyToTextRole,     // resolved snippet of the replied message
+        ReplyToTextRole,
+        ReplyToColorSeedRole,
+        ReplyToSenderRole,     // resolved snippet of the replied message
         ForwardedFromRole,   // "<conv>/<msg>" or "<sender>" string for header
         ReactionsRole,       // reaction_summary string ("+1:2,heart:1")
         PinnedRole,
@@ -64,6 +77,9 @@ public:
         BottomViewsRole,     // parsed [meta views=...] count for channel-style info
         BottomRepliesRole,   // parsed [meta replies=...] / comments count
         BottomForwardsRole,  // parsed [meta forwards=...] count
+        VoicePlayingRole,
+        VoicePositionRole,
+        VoiceDurationRole,
         ThumbnailRole,       // QPixmap from M148 cache (null when missing)
     };
 
@@ -71,6 +87,8 @@ public:
 
     // Pull a fresh snapshot from the store. Re-runs delivery_tick() on
     // every row so the ✓/✓✓ promotion lands without an external nudge.
+    // Configure before loading: synthetic sample tags never belong to real messages.
+    void setSampleMetadataEnabled(bool enabled) { sample_metadata_enabled_=enabled; }
     void setData(const DesktopChatStore* store,
                  const std::string& current_user_id);
     void setSearchHighlight(const QString& search_query,
@@ -78,6 +96,8 @@ public:
     // M148: cache of decoded image thumbnails keyed by attachment_id.
     // Replacing the cache emits dataChanged for every row whose attachment
     // appears in the new map so the delegate repaints with the new image.
+    void setVoicePlayback(const QString& id,bool playing,qint64 position,qint64 duration);
+    void setSenderNames(const QHash<QString,QString>& names);
     void setThumbnailCache(const QHash<QString, QPixmap>& thumbnails);
 
     int rowCount(const QModelIndex& parent = {}) const override;
@@ -87,9 +107,19 @@ public:
     QString messageIdAt(int row) const;
 
 private:
+    QString active_voice_id_;
+    bool voice_playing_=false;
+    qint64 voice_position_=0;
+    QHash<QString,qint64> voice_durations_;
+    std::string account_scope_;
+    QHash<QString,QString> sender_names_;
+    QHash<QString,int> message_rows_;
+    bool sample_metadata_enabled_=false;
     const DesktopChatStore* store_ {nullptr};
     std::string current_user_id_;
     std::string conversation_id_;
+    std::string unread_anchor_;
+    int unread_row_ {-1};
     std::vector<DesktopMessage> messages_;
     QString search_query_;
     QString focused_message_id_;
@@ -97,12 +127,25 @@ private:
 };
 
 
+struct BubbleLinkPreview {
+    QString siteName;
+    QString title;
+    QString description;
+};
+
 class BubbleDelegate : public QStyledItemDelegate {
     Q_OBJECT
 public:
     explicit BubbleDelegate(QObject* parent = nullptr);
     void setPalette(const DesktopBubblePalette& palette);
     void setInteractionRows(int hovered_row, int pressed_row);
+    void setPreviewPeerColor(QColor color);
+    void setPeerColors(QHash<QString,QColor> colors);
+    // UI metadata supplied by the host; no network fetch or message-text tags.
+    void setLinkPreviews(QHash<QString,BubbleLinkPreview> previews);
+    QRect linkPreviewRect(const QStyleOptionViewItem& option,const QModelIndex& index) const;
+    QRect replyRect(const QStyleOptionViewItem& option,const QModelIndex& index) const;
+    QRect attachmentCardRect(const QStyleOptionViewItem& option,const QModelIndex& index) const;
     QRect actionButtonRect(const QStyleOptionViewItem& option,
                            const QModelIndex& index) const;
 
@@ -125,14 +168,19 @@ private:
         int pollCardHeight = 0;
         int systemHeight = 0;
         int textHeight = 0;
+        int linkPreviewHeight = 0;
         int reactionsHeight = 0;
         int footerHeight = 14;
     };
     LayoutMetrics measure(const QModelIndex& index, int viewportWidth) const;
     int maxBubbleContentWidth(int viewportWidth) const;
+    int topPadding(const QStyleOptionViewItem& option,const QModelIndex& index) const;
     QString tickGlyph(const QString& tick) const;
     QString formatTime(qint64 ms) const;
 
+    QHash<QString,QColor> peer_colors_;
+    QHash<QString,BubbleLinkPreview> link_previews_;
+    QColor preview_peer_color_;
     DesktopBubblePalette palette_;
     int hovered_row_ {-1};
     int pressed_row_ {-1};
@@ -145,26 +193,37 @@ public:
     explicit BubbleListView(QWidget* parent = nullptr);
 
     void setStore(const DesktopChatStore* store, const std::string& current_user_id);
+    void setSampleMetadataEnabled(bool enabled) { model_->setSampleMetadataEnabled(enabled); }
     void setBubblePalette(const DesktopBubblePalette& palette);
+    void setCustomWallpaper(const QImage& image,bool tiled=false);
+    bool focusMessage(const QString& id);
     void setEmptyStateText(const QString& text);
     void refresh();
     void setSearchHighlight(const QString& query,
                             const QString& focused_message_id);
+    void setVoicePlayback(const QString& id,bool playing,qint64 position,qint64 duration);
+    void setSenderNames(const QHash<QString,QString>& names);
     void setThumbnailCache(const QHash<QString, QPixmap>& thumbnails);  // M148
     QString messageIdAtRow(int row) const;
 
 signals:
     void messageContextMenuRequested(const QString& message_id, const QPoint& globalPos);
     void messageActivated(const QString& message_id);
+    void voicePlaybackRequested(const QString& message_id,qreal progress);
+    void attachmentDownloadRequested(const QString& message_id);
+    void olderHistoryRequested();
+    void replyTargetUnavailable(const QString& message_id);
 
 protected:
     void paintEvent(QPaintEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
     void contextMenuEvent(QContextMenuEvent* event) override;
     void mouseDoubleClickEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
     void leaveEvent(QEvent* event) override;
+    void wheelEvent(QWheelEvent* event) override;
 
 private:
     void paintTelegramDoodleWallpaper(QPainter& painter, const QRect& rect) const;
@@ -172,9 +231,21 @@ private:
     BubbleMessageModel* model_ {nullptr};
     BubbleDelegate* delegate_ {nullptr};
     DesktopBubblePalette palette_;
+    QImage custom_wallpaper_;
+    bool wallpaper_tiled_=false;
+    QVariantAnimation* wallpaper_transition_=nullptr;
+    int wallpaper_phase_=0,previous_wallpaper_phase_=0;
+    std::string wallpaper_account_scope_;
     QString empty_state_text_ {QStringLiteral("Select a chat to start messaging")};
     int hovered_row_ {-1};
     int pressed_row_ {-1};
+    const DesktopChatStore* store_ {nullptr};
+    std::string current_user_id_,conversation_id_;
+    std::string previous_last_message_id_;
+    bool restoring_viewport_=false;
+    bool follow_bottom_=true;
+    QString highlight_query_,focused_message_id_;
+    quint64 focus_generation_=0;
 };
 
 }  // namespace telegram_like::client::app_desktop
