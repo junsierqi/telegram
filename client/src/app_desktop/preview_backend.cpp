@@ -918,7 +918,8 @@ public:
         if (conversation) {
             result.can_send=conversation->peer_kind=="channel" ? descriptions_.contains(id) : true;
             const bool member=std::find(conversation->participant_user_ids.begin(),conversation->participant_user_ids.end(),user_id_)!=conversation->participant_user_ids.end();
-            result.can_manage_ttl=member && id!=user_id_ && (conversation->peer_kind=="user" || ((conversation->peer_kind=="group" || conversation->peer_kind=="supergroup") && descriptions_.contains(id)));
+            const bool otherParticipant=std::any_of(conversation->participant_user_ids.begin(),conversation->participant_user_ids.end(),[&](const auto& participant) { return participant!=user_id_; });
+            result.can_manage_ttl=member && id!=user_id_ && ((conversation->peer_kind=="user" && otherParticipant) || ((conversation->peer_kind=="group" || conversation->peer_kind=="supergroup") && descriptions_.contains(id)));
             for (const auto& participant : conversation->participant_user_ids) {
                 if (participant != user_id_) { peer = participant; break; }
             }

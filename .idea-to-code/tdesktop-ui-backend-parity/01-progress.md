@@ -3,8 +3,8 @@
 ## Current Phase
 
 - Status: in_progress
-- Current focus: Remaining peer action UI and navigation
-- Next gate: Native UI completeness and original pixel acceptance
+- Current focus: Native date-time dependency and peer action UI
+- Next gate: Remaining native action UI and original pixel acceptance
 
 ## Local Records
 
@@ -13,9 +13,9 @@
 | Role | Latest Evidence | Covers |
 |------|-----------------|--------|
 | Planner | Requirements and Acceptance Matrix for REQ-5 TASK-5 cover feasible native UI pending/error states with backend validation deferred. Plan revision36 registers desktop_chat_store.h/cpp and store_test.cpp for F524, a backward-compatible optional pending reply target after timestamp. Preserve production backend interfaces/wire/cache schema and pre-existing dirty model changes. Planned verification: compiled app_desktop_store_test pending/failure/cache checks and actual Qt pre-response quote plus acknowledged-result separation. Implementation Quality Contract keeps one native Qt/controller/store path and forbids private state mutation or fake sent delivery. Implementation plan-check passed, backlog synchronized, Exploration and READY brief shown in main chat and bound to tdesktop-ui-backend-parity-r36-20261116041133. | REQ-5 |
-| Implementer | Implemented REQ-5 TASK-5 Pass265 F726 global history TTL settings/internal peer-link/privacy entry, source100px original180-frame60fps artwork with limitFps-like33ms presentation and1x/2x/3x provenance, source presets/custom/first Enable confirmation and loaded-peer bulk selector. Explicit preview-owned default/new-group inheritance and atomic rights prevalidation, no formal RPC or expiry claim. Shared guarded profile leave path and settled history error checkbox PNG. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118174915 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133. Diagnostic focused light1x/dark2x PASS after correcting a test DTO field and waiting drum animation; manual raw PNG found/fixed unintended opaque illustration widget background and added DPR-aware corner assertion. Final Release build/QA pending. | REQ-5 |
-| Validator | REQ-5 TASK-5 Pass265 source-only35/35 fresh staged-export checks;586assets/16support and641inputs/7manifests index/export/working exact. Fixture-only final Release focused light9.451/dark10.269 and extra dark2x11.638,35states offscreen1x22.426/Windows2x38.779/menu, full light78.980/dark78.157, nativeWindows Calls18.969/notifications12.506 PASS. Real-product-path disposable custom TCP7/7 in5.840s. Manual-inspection final raw TTL page/confirmation/selector light+dark and settled checked-error PNG; fixed original-alpha widget rectangle and added DPR-aware assertion. Binary7d9110ba803c77f24e1f056717473d4ac56816cbe64d2119c85a76cdb253de4f. Strict original26failed9unverified; dimension-only PASS. Deep-link parent Back/shared Close/timer-row Enter/Self bulk exclusion remain next refinements; formal expiry/private creation/full rights/remote directory/all-scheme/live/original pixels unverified. | REQ-5 |
-| Reviewer | Reviewed REQ-5 TASK-5 Pass265 implementation and verification: same-agent review by root only; no separate agent ran checks. Implementation Quality Contract: source page/presets/custom first-enable confirmation, original100px animation and status masks/provenance, isolated preview default/new-group semantics and atomic batch rights check, provider/user/generation guards; formal providers never execute preview helpers. Obvious better alternative check: extend existing settings sheets/native drums/footer/peer selection instead of generic inputs or inventing official endpoints. Source35/35/641inputs/7manifests plus Release focused/full/nativeWindows/menu/TCP evidence and final raw PNGs reviewed. Inspection fixed widget opacity/layout and animated-state capture. Direct-link Back/shared Close/Enter and robust Self bulk exclusion still need follow-up; private creation/expiry/remote rights/original pixels remain unverified; strict26failed9unverified. Mobile2 hashes unchanged; no push/reference/threshold changes; parent incomplete. | REQ-5 |
+| Implementer | Implemented REQ-5 TASK-5 Pass266 F727 source Info::WrapWidget real-history Back and whole-layer Close; parent buttons before visibility to avoid unparented top-level flash. Shared NativeSettingsRow Space/Return/Enter release semantics, repeat suppression and canceled pending input on hide/focus/disable, instead of a one-off timer-row override. Preview default-TTL Saved alias exclusion retains atomic prevalidation. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118183821 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133. Corrected earlier deep-link Privacy-parent assumption: parentId is search metadata, no artificial ancestor added. Source35/35 and diagnostic light1x/dark2x actual navigation/keyboard/Self/calls PASS; final Release build/QA pending. | REQ-5 |
+| Validator | REQ-5 TASK-5 Pass266 source-only35/35 fresh staged-export checks;641inputs/7manifests working/index/export exact and586assets/16support unchanged. Fixture-only final Release light10.043/dark10.443/dark2x12.313 focused,35states offscreen1x22.727/Windows2x39.527/menu, full light83.645/dark82.626, nativeWindows Calls19.800/notifications12.829 PASS. Real-product-path disposable custom TCP7/7 in5.915s. Manual-inspection final raw direct/nested settings page PNGs confirms real-stack Back and title inset; actual Qt checks Close/Escape/shared submit keys and cancellation/atomic Saved alias exclusion. Binary5afe7e4a527ac7a81a100e33daa2095570b27de13f0d820a14cb59aa42575e01. Strict26failed9unverified and dimension-only PASS retained. Formal rights/expiry/directory/original pixels/action dialogs remain unverified; preview relaunched PID46880 Responding. | REQ-5 |
+| Reviewer | Reviewed REQ-5 TASK-5 Pass266 implementation and verification: same-agent review by root only; no separate agent ran checks. Implementation Quality Contract: source real-history Back/layer Close and shared AbstractButton-style release/nonrepeat input, no fabricated search-parent hierarchy; parent controls before visibility, stale hidden-close guard and atomic Saved-alias exclusion. Obvious better alternative check: put submit semantics in shared NativeSettingsRow instead of duplicating timer-only overrides; existing modal host provides layer dismissal without OS windows. Source35/35,641inputs/7manifests, final Release focused/full/nativeWindows/menu/TCP7/7 and direct/nested raw PNG evidence reviewed. Earlier direct-link parent assumption corrected from deeper pinned source, a workflow execution miss, no installed skill changes. Mobile2 hashes unchanged; no push/reference/threshold changes. Strict26failed9unverified and remaining native action UI/authority/date-time/Poll gaps remain; parent incomplete. | REQ-5 |
 | Closer | Pre-close verify passed; prior role evidence is current. TASK-5 REQ-5 identified transient top-level menu-window source is closed by a partial milestone, while full native pixel acceptance remains incomplete. Final decision Progress with gate alignment partial26failed9unverified; final preview restarted and available. No commit,push,publish or baseline promotion. Continue static Settings/chat/info alignment with both Show-event and animation regressions retained; no blanket all-display no-flicker claim. | REQ-5 |
 
 ## Milestone History
@@ -5020,5 +5020,55 @@ Validation types: real-product-path, mock-only, fixture-only, source-only, dom-o
 ### 2026-11-18T18:28:14+00:00 - checkpoint
 
 - Detail: Pass265-F726-global-history-TTL: REQ-5 TASK-5 source global TTL page and internal link, original animation/masks, preview default/new-group/atomic bulk model, shared guarded profile leave and settled history PNG.; verified: source-only35/35;641inputs/7manifests; fixture-only full/focused/light/dark/DPR2/35states/menu/nativeWindows PASS; real-product-path TCP7/7 and raw PNG manual-inspection. Strict26failed9unverified.; gate: partial
+- Covers: REQ-5
+
+### 2026-11-18T18:28:51+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r36-20261118182851: agent owns TASK-5
+
+### 2026-11-18T18:28:52+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r36-20261118182852 for TASK-5
+
+### 2026-11-18T18:38:20+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r36-20261118183820: agent owns TASK-5
+
+### 2026-11-18T18:38:21+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r36-20261118183821 for TASK-5
+
+### 2026-11-18T18:44:49+00:00 - role-implementer
+
+- Detail: Implemented REQ-5 TASK-5 Pass266 F727 source Info::WrapWidget real-history Back and whole-layer Close; parent buttons before visibility to avoid unparented top-level flash. Shared NativeSettingsRow Space/Return/Enter release semantics, repeat suppression and canceled pending input on hide/focus/disable, instead of a one-off timer-row override. Preview default-TTL Saved alias exclusion retains atomic prevalidation. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118183821 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133. Corrected earlier deep-link Privacy-parent assumption: parentId is search metadata, no artificial ancestor added. Source35/35 and diagnostic light1x/dark2x actual navigation/keyboard/Self/calls PASS; final Release build/QA pending.
+- Covers: REQ-5
+
+### 2026-11-18T18:54:56+00:00 - role-validator
+
+- Detail: REQ-5 TASK-5 Pass266 source-only35/35 fresh staged-export checks;641inputs/7manifests working/index/export exact and586assets/16support unchanged. Fixture-only final Release light10.043/dark10.443/dark2x12.313 focused,35states offscreen1x22.727/Windows2x39.527/menu, full light83.645/dark82.626, nativeWindows Calls19.800/notifications12.829 PASS. Real-product-path disposable custom TCP7/7 in5.915s. Manual-inspection final raw direct/nested settings page PNGs confirms real-stack Back and title inset; actual Qt checks Close/Escape/shared submit keys and cancellation/atomic Saved alias exclusion. Binary5afe7e4a527ac7a81a100e33daa2095570b27de13f0d820a14cb59aa42575e01. Strict26failed9unverified and dimension-only PASS retained. Formal rights/expiry/directory/original pixels/action dialogs remain unverified; preview relaunched PID46880 Responding.
+- Covers: REQ-5
+
+### 2026-11-18T18:54:57+00:00 - role-reviewer
+
+- Detail: Reviewed REQ-5 TASK-5 Pass266 implementation and verification: same-agent review by root only; no separate agent ran checks. Implementation Quality Contract: source real-history Back/layer Close and shared AbstractButton-style release/nonrepeat input, no fabricated search-parent hierarchy; parent controls before visibility, stale hidden-close guard and atomic Saved-alias exclusion. Obvious better alternative check: put submit semantics in shared NativeSettingsRow instead of duplicating timer-only overrides; existing modal host provides layer dismissal without OS windows. Source35/35,641inputs/7manifests, final Release focused/full/nativeWindows/menu/TCP7/7 and direct/nested raw PNG evidence reviewed. Earlier direct-link parent assumption corrected from deeper pinned source, a workflow execution miss, no installed skill changes. Mobile2 hashes unchanged; no push/reference/threshold changes. Strict26failed9unverified and remaining native action UI/authority/date-time/Poll gaps remain; parent incomplete.
+- Covers: REQ-5
+
+## Pass266-F727-native-settings-navigation-input (gate: partial)
+
+- Timestamp: 2026-11-18T18:54:57+00:00
+- Delivered: REQ-5 TASK-5 actual-stack settings Back/layer Close and title inset, shared native submit keys with cancellation, parent-before-visible ordering and atomic Saved alias TTL exclusion.
+- Verified: source-only35/35 and641inputs/7manifests; fixture-only full/focused/light/dark/DPR2/35states/menu/nativeWindows PASS; real-product-path TCP7/7; manual raw direct/nested settings PNGs. Strict26failed9unverified.
+- Next: F728 reusable original date/time/calendar for scheduled send/reminders and Poll deadline, then native Poll and other action windows; retain menu regression and user preview.
+- Covers: REQ-5
+
+### Verification - Pass266-F727-native-settings-navigation-input (gate: partial)
+
+- Timestamp: 2026-11-18T18:54:57+00:00
+- Verified: source-only35/35 and641inputs/7manifests; fixture-only full/focused/light/dark/DPR2/35states/menu/nativeWindows PASS; real-product-path TCP7/7; manual raw direct/nested settings PNGs. Strict26failed9unverified.
+- Covers: REQ-5
+
+### 2026-11-18T18:54:57+00:00 - checkpoint
+
+- Detail: Pass266-F727-native-settings-navigation-input: REQ-5 TASK-5 actual-stack settings Back/layer Close and title inset, shared native submit keys with cancellation, parent-before-visible ordering and atomic Saved alias TTL exclusion.; verified: source-only35/35 and641inputs/7manifests; fixture-only full/focused/light/dark/DPR2/35states/menu/nativeWindows PASS; real-product-path TCP7/7; manual raw direct/nested settings PNGs. Strict26failed9unverified.; gate: partial
 - Covers: REQ-5
 

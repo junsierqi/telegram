@@ -794,8 +794,23 @@ void NativeSettingsRow::mouseReleaseEvent(QMouseEvent* event) {
     const QPointer<NativeSettingsRow> guard(this); QPushButton::mouseReleaseEvent(event);
     if(guard && event->button()==Qt::LeftButton) guard->ripple_.stop();
 }
-void NativeSettingsRow::hideEvent(QHideEvent* event) { ripple_.clear(); QPushButton::hideEvent(event); }
-void NativeSettingsRow::changeEvent(QEvent* event) { QPushButton::changeEvent(event); if(event->type()==QEvent::EnabledChange && !isEnabled()) ripple_.clear(); }
+void NativeSettingsRow::keyPressEvent(QKeyEvent* event) {
+    if(event->key()==Qt::Key_Space || event->key()==Qt::Key_Return || event->key()==Qt::Key_Enter) {
+        if(isEnabled() && !event->isAutoRepeat()) { setDown(true); ripple_.start(rect().center(),rect()); }
+        event->accept(); return;
+    }
+    QPushButton::keyPressEvent(event);
+}
+void NativeSettingsRow::keyReleaseEvent(QKeyEvent* event) {
+    if(event->key()==Qt::Key_Space || event->key()==Qt::Key_Return || event->key()==Qt::Key_Enter) {
+        const bool activate=isEnabled() && !event->isAutoRepeat() && isDown(); event->accept();
+        if(activate) { setDown(false); ripple_.stop(); click(); } return;
+    }
+    QPushButton::keyReleaseEvent(event);
+}
+void NativeSettingsRow::focusOutEvent(QFocusEvent* event) { setDown(false); ripple_.stop(); QPushButton::focusOutEvent(event); }
+void NativeSettingsRow::hideEvent(QHideEvent* event) { setDown(false); ripple_.clear(); QPushButton::hideEvent(event); }
+void NativeSettingsRow::changeEvent(QEvent* event) { QPushButton::changeEvent(event); if(event->type()==QEvent::EnabledChange && !isEnabled()) { setDown(false); ripple_.clear(); } }
 
 void NativeSettingsRow::setValue(QString value) {
     if (value_ == value) return;
