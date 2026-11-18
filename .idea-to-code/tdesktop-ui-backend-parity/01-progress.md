@@ -3,8 +3,8 @@
 ## Current Phase
 
 - Status: in_progress
-- Current focus: REQ-5 TASK-5 remains ongoing; preview47536 retained except necessary rebuild.
-- Next gate: Original pixels and remaining frontend incomplete; no real provider/hardware acceptance.
+- Current focus: REQ-5 TASK-5 ongoing; preview44136 left open except needed rebuild.
+- Next gate: Original pixel parity/remaining frontend incomplete; backend/hardware unverified.
 
 ## Local Records
 
@@ -13,9 +13,9 @@
 | Role | Latest Evidence | Covers |
 |------|-----------------|--------|
 | Planner | Requirements and Acceptance Matrix for REQ-5 TASK-5 cover feasible native UI pending/error states with backend validation deferred. Plan revision36 registers desktop_chat_store.h/cpp and store_test.cpp for F524, a backward-compatible optional pending reply target after timestamp. Preserve production backend interfaces/wire/cache schema and pre-existing dirty model changes. Planned verification: compiled app_desktop_store_test pending/failure/cache checks and actual Qt pre-response quote plus acknowledged-result separation. Implementation Quality Contract keeps one native Qt/controller/store path and forbids private state mutation or fake sent delivery. Implementation plan-check passed, backlog synchronized, Exploration and READY brief shown in main chat and bound to tdesktop-ui-backend-parity-r36-20261116041133. | REQ-5 |
-| Implementer | Implemented REQ-5 TASK-5 Pass258 F717: one owner-bound NativeMessageNotification display callback, extracted existing renderer, live Name/Text viewChanged and central lightweight theme refresh, lazy type/calendar restoration and privacy-safe accessible labels. Shared inline reply palette helper and native action restyle retain same window/field/draft/cursor/expiry; explicit action/close z-order restored. Fixed test-only visibility/mode cleanup order. Actual live four-scheme/privacy/stale identity checks added and focused light/dark PASS; final full regression ongoing. READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133 PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118121626. No new assets/backend/window flags. Source follow-up F718 precise send role is confirmed, not covered by current background/draft acceptance. | REQ-5 |
-| Validator | Ran REQ-5 TASK-5 Pass258: source-only34/34 staged export;609 compiled/capture inputs and6 manifests agree. fixture-only actual open Name/Text privacy/prefix/accessibility and4-scheme pixel/background, stable WId/editor/draft/cursor/paused expiry/stale dismissal PASS; full light82.46/dark111.47s,2x35state GUI/menu/document glyph PASS; native Windows notifications16.15/Calls10.72s PASS with requestedscale1/bannerDPR1.75, CallsDPR unverified. real-product-path disposable custom TCP UI7/7 PASS; manual-inspection raw final PNGs. Strict26failed9unverified; dimensions only PASS. Binary9000b288b0405cf752b63f6bb4657bdecb9fbbc25bd6dfcdae8fcf560d7333c7; mobile preserved; preview47536 reopened. Exact send role/empty/press F718 still pending, no all-pixel/provider/hardware acceptance. | REQ-5 |
-| Reviewer | Reviewed REQ-5 TASK-5 Pass258; same-agent review by root only; no separate agent ran checks. Implementation Quality Contract checked: owner-bound callback and existing renderer extracted once, shared action/reply palette helpers, Name/Text and central theme hooks, source z-order, no window flags/replacement/backend change. Obvious better alternative check: refresh the actual owned window instead of recreate/poll/duplicate renderer; preserve existing inline draft and current guards. Reviewed four-scheme raw images, identity/cursor/privacy assertions, staged export/source hashes, full/native/TCP7 evidence and mobile preservation. Partial: exact original pixels and F718 send role/empty/press remain; strict26failed9unverified and other pages ongoing. Existing live-state contract covered the omission; no installed-skill rule change justified. | REQ-5 |
+| Implementer | Implemented REQ-5 TASK-5 Pass259 F718: extracted existing main-composer native history-send role for reuse; exact36px notification send painter with original24px icon at6,6 and no generic Qt press displacement/unconfigured ripple. Empty/whitespace remains visually enabled/native-blue but guarded before pending/backend mutation; standard disabled pending submission protection retained. Actual button pressed/rest image equality, empty click/CtrlEnter/store/draft checks and4-scheme original-role pixel counts added; focused light PASS and final regressions ongoing. READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133 PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118131927. No new assets/backend/window flags. Broader static review confirms much main/profile data differs from supplied snapshots; strict gate remains untouched and future legacy context-menu spacing audit is confirmed next work. | REQ-5 |
+| Validator | Ran REQ-5 TASK-5 Pass259 source-only34/34 staged export and609inputs/6manifests coherent; fixture-only actual36/24/6 geometry, four-scheme source-role solid ink, pressed/rest image equality, empty/whitespace click/CtrlEnter/store/draft guards PASS. Full light74.53/dark109.33s,2x35state GUI/menu/document glyph, native Windows notifications13.54/Calls7.85 PASS; requestedscale1 banner observedDPR1.0, CallsDPR unverified. real-product-path disposableTCP UI7/7 PASS; manual-inspection raw send/theme PNGs. Strict26failed9unverified, dimensions only PASS. Binaryd565e9697b8b98d02cc25f20281063f6eae4304dd9dd4a785de3ab153281ce22; preview44136 reopened; mobile preserved. | REQ-5 |
+| Reviewer | Reviewed REQ-5 TASK-5 Pass259; same-agent review by root only; no separate agent ran checks. Implementation Quality Contract checked: source notifySendReply geometry/icon/role, direct icon painter without Qt displacement, enabled empty visual with existing pre-mutation guard, shared main-composer palette helper, unchanged backend/window flags. Obvious better alternative check: reuse verified native send role and retain QToolButton input semantics rather than duplicate RPC or generic theme-primary/disabled fallback. Reviewed source export/hash, actual pixels/press/empty assertions, full/native/TCP evidence, source/static image pairs and mobile preservation. Strict26failed9unverified retained; data/backdrop mismatches distinguished from demonstrated layout defects. Next confirmed legacy menu density/semantics work remains; no all-UI/hardware/provider acceptance and no installed-skill changes. | REQ-5 |
 | Closer | Pre-close verify passed; prior role evidence is current. TASK-5 REQ-5 identified transient top-level menu-window source is closed by a partial milestone, while full native pixel acceptance remains incomplete. Final decision Progress with gate alignment partial26failed9unverified; final preview restarted and available. No commit,push,publish or baseline promotion. Continue static Settings/chat/info alignment with both Show-event and animation regressions retained; no blanket all-display no-flicker claim. | REQ-5 |
 
 ## Milestone History
@@ -4705,5 +4705,47 @@ Validation types: real-product-path, mock-only, fixture-only, source-only, dom-o
 ### 2026-11-18T13:19:04+00:00 - checkpoint
 
 - Detail: Pass258-F717-live-notification-display: REQ-5 TASK-5 existing notification live privacy/palette refresh without window/editor recreation, preserving draft/selection/expiry and stale guard; fixed test mode restoration order.; verified: source-only staged34/34 and609inputs/6manifests coherent; fixture-only focused/full/2x35/nativeWindows/menu PASS; real-product-path disposableTCP7/7; manual-inspection raw PNG. Strict26failed9unverified, dimension-only PASS.; gate: partial
+- Covers: REQ-5
+
+### 2026-11-18T13:19:26+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r36-20261118131926: agent owns TASK-5
+
+### 2026-11-18T13:19:27+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r36-20261118131927 for TASK-5
+
+### 2026-11-18T13:34:47+00:00 - role-implementer
+
+- Detail: Implemented REQ-5 TASK-5 Pass259 F718: extracted existing main-composer native history-send role for reuse; exact36px notification send painter with original24px icon at6,6 and no generic Qt press displacement/unconfigured ripple. Empty/whitespace remains visually enabled/native-blue but guarded before pending/backend mutation; standard disabled pending submission protection retained. Actual button pressed/rest image equality, empty click/CtrlEnter/store/draft checks and4-scheme original-role pixel counts added; focused light PASS and final regressions ongoing. READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133 PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118131927. No new assets/backend/window flags. Broader static review confirms much main/profile data differs from supplied snapshots; strict gate remains untouched and future legacy context-menu spacing audit is confirmed next work.
+- Covers: REQ-5
+
+### 2026-11-18T13:44:49+00:00 - role-validator
+
+- Detail: Ran REQ-5 TASK-5 Pass259 source-only34/34 staged export and609inputs/6manifests coherent; fixture-only actual36/24/6 geometry, four-scheme source-role solid ink, pressed/rest image equality, empty/whitespace click/CtrlEnter/store/draft guards PASS. Full light74.53/dark109.33s,2x35state GUI/menu/document glyph, native Windows notifications13.54/Calls7.85 PASS; requestedscale1 banner observedDPR1.0, CallsDPR unverified. real-product-path disposableTCP UI7/7 PASS; manual-inspection raw send/theme PNGs. Strict26failed9unverified, dimensions only PASS. Binaryd565e9697b8b98d02cc25f20281063f6eae4304dd9dd4a785de3ab153281ce22; preview44136 reopened; mobile preserved.
+- Covers: REQ-5
+
+### 2026-11-18T13:44:50+00:00 - role-reviewer
+
+- Detail: Reviewed REQ-5 TASK-5 Pass259; same-agent review by root only; no separate agent ran checks. Implementation Quality Contract checked: source notifySendReply geometry/icon/role, direct icon painter without Qt displacement, enabled empty visual with existing pre-mutation guard, shared main-composer palette helper, unchanged backend/window flags. Obvious better alternative check: reuse verified native send role and retain QToolButton input semantics rather than duplicate RPC or generic theme-primary/disabled fallback. Reviewed source export/hash, actual pixels/press/empty assertions, full/native/TCP evidence, source/static image pairs and mobile preservation. Strict26failed9unverified retained; data/backdrop mismatches distinguished from demonstrated layout defects. Next confirmed legacy menu density/semantics work remains; no all-UI/hardware/provider acceptance and no installed-skill changes.
+- Covers: REQ-5
+
+## Pass259-F718-native-inline-send (gate: partial)
+
+- Timestamp: 2026-11-18T13:44:52+00:00
+- Delivered: REQ-5 TASK-5 exact native inline-send palette/geometry/empty visual/press and pre-mutation empty guards, shared composer role.
+- Verified: source-only staged34/34,609inputs/6manifests; fixture-only focused/full/2x35/nativeWindows/menu PASS; real-product-path disposableTCP7/7; manual-inspection raw PNG. Strict26failed9unverified, dimension only PASS.
+- Next: Commit259; repair F719 legacy configure_telegram_menu row/icon/text/outer padding with QAction/submenu/check/shortcut regression; continue broader static UI pages and capability fixtures.
+- Covers: REQ-5
+
+### Verification - Pass259-F718-native-inline-send (gate: partial)
+
+- Timestamp: 2026-11-18T13:44:52+00:00
+- Verified: source-only staged34/34,609inputs/6manifests; fixture-only focused/full/2x35/nativeWindows/menu PASS; real-product-path disposableTCP7/7; manual-inspection raw PNG. Strict26failed9unverified, dimension only PASS.
+- Covers: REQ-5
+
+### 2026-11-18T13:44:52+00:00 - checkpoint
+
+- Detail: Pass259-F718-native-inline-send: REQ-5 TASK-5 exact native inline-send palette/geometry/empty visual/press and pre-mutation empty guards, shared composer role.; verified: source-only staged34/34,609inputs/6manifests; fixture-only focused/full/2x35/nativeWindows/menu PASS; real-product-path disposableTCP7/7; manual-inspection raw PNG. Strict26failed9unverified, dimension only PASS.; gate: partial
 - Covers: REQ-5
 

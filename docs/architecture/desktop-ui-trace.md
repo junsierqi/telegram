@@ -1,5 +1,18 @@
 # Desktop UI trace — TASK-5 / REQ-5
 
+### Pass259: F718 native inline send role and empty/press behavior (partial checkpoint)
+
+- Pinned window.style notifySendReply36x36/iconPosition6,6, original chat/input_send24px; IconButton paints the icon directly and no ripple area is configured. Source creates the send button enabled even with empty text; the send path rejects empty input.
+- Reuse the existing main composer's source send palette through one helper (40a7e3/40a7e3/5288c1/3fc1b0 plus existing accent colorizer). Replace generic tool-button style painting with an exact native icon paint for this control, retain existing controller/session checks and reject empty/whitespace before any backend/pending mutation.
+
+| ID | Type | Source Evidence | Expected UI / Behavior | Implementation | Verification | Status |
+|---|---|---|---|---|---|---|
+| F718-C1 | component | notifySendReply / imported palettes |36px button,24px icon at6,6, source role in all schemes | shared send role and exact icon painter |259 actual four-scheme solid ink pixels and pressed/rest equality; raw PNGs | fixture-only/manual-inspection PASS; original whole-page pixels unverified |
+| F718-I1 | interaction | showReplyField / sendReply | Empty button remains blue; empty/whitespace sends do nothing | existing guarded submit callback |259 actual empty click/CtrlEnter/store/field/draft guards | fixture-only PASS; real provider unverified |
+
+- Final259: focused light/dark and full light/dark PASS (full74.53/109.33s); WindowsDPR2/offscreenDPR1 each35states/menu/document glyph PASS; native Windows notifications13.54s/Calls7.85s PASS (requestedscale1; banner observedDPR1.0 on this run, CallsDPR not asserted); disposable TCP UI7/7 PASS.609 inputs and6 manifests agree with working/index/export, staged34/34 source/resource groups PASS, mobile hashes preserved. SHAd565e9697b8b98d02cc25f20281063f6eae4304dd9dd4a785de3ab153281ce22. Raw send/pressed/four-scheme PNGs inspected; preview relaunched after QA.
+- Strict unchanged26failed/9unverified and dimensions only PASS. Source/static side-by-side main/general/profile review shows close native proportions while avatar/message/date/birthday/backdrop fixture content differs; those data differences do not prove a new UI defect, and the strict report is retained unchanged. Confirmed next F719: legacy configure_telegram_menu still has28px min-content+14px vertical padding and7px outer padding, unlike native34px icon rows/54px text-left/5px outer padding. Continue shared popup alignment with check/submenu/shortcut regressions and broader pages.
+
 ### Pass258: F717 live notification privacy and palette (partial checkpoint)
 
 - Confirmed current factory reads Name/Text/colors once; settings preview viewChanged persists flags only, and the central theme refresh does not restyle existing desktopNotification windows. Pinned notifications_manager_default.cpp updateNotifyDisplay and PaletteChanged update an existing window instead.

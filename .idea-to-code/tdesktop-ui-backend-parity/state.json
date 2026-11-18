@@ -3,7 +3,7 @@
   "title": "Telegram Desktop UI and backend parity improvement",
   "slug": "tdesktop-ui-backend-parity",
   "created_at_utc": "2026-11-14T08:44:20+00:00",
-  "updated_at_utc": "2026-11-18T13:19:04+00:00",
+  "updated_at_utc": "2026-11-18T13:44:52+00:00",
   "state": "in_progress",
   "phase": "ready_to_implement",
   "implementation_ready": true,
@@ -15,8 +15,8 @@
   "ready_task_output_id": "tdesktop-ui-backend-parity-r36-20261116041133",
   "ready_task_output_plan_revision": 36,
   "ready_task_output_at_utc": "2026-11-16T04:11:33+00:00",
-  "current_focus": "REQ-5 TASK-5 remains ongoing; preview47536 retained except necessary rebuild.",
-  "next_gate": "Original pixels and remaining frontend incomplete; no real provider/hardware acceptance.",
+  "current_focus": "REQ-5 TASK-5 ongoing; preview44136 left open except needed rebuild.",
+  "next_gate": "Original pixel parity/remaining frontend incomplete; backend/hardware unverified.",
   "finalized_at_utc": null,
   "milestones": [
     {
@@ -270,6 +270,18 @@
       "covers": [
         "REQ-5"
       ]
+    },
+    {
+      "name": "Pass259-F718-native-inline-send",
+      "timestamp_utc": "2026-11-18T13:44:52+00:00",
+      "event_sequence": 951,
+      "delivered": "REQ-5 TASK-5 exact native inline-send palette/geometry/empty visual/press and pre-mutation empty guards, shared composer role.",
+      "verified": "source-only staged34/34,609inputs/6manifests; fixture-only focused/full/2x35/nativeWindows/menu PASS; real-product-path disposableTCP7/7; manual-inspection raw PNG. Strict26failed9unverified, dimension only PASS.",
+      "next": "Commit259; repair F719 legacy configure_telegram_menu row/icon/text/outer padding with QAction/submenu/check/shortcut regression; continue broader static UI pages and capability fixtures.",
+      "gate_status": "partial",
+      "covers": [
+        "REQ-5"
+      ]
     }
   ],
   "blocks": [],
@@ -311,7 +323,7 @@
     }
   ],
   "plan_revision": 36,
-  "event_sequence": 945,
+  "event_sequence": 951,
   "last_verified_event_sequence": 249,
   "last_verify_ok": false,
   "last_verified_plan_revision": null,
@@ -2130,6 +2142,16 @@
           "REQ-5"
         ],
         "plan_revision": 36
+      },
+      {
+        "timestamp_utc": "2026-11-18T13:34:47+00:00",
+        "event_sequence": 948,
+        "role": "implementer",
+        "evidence": "Implemented REQ-5 TASK-5 Pass259 F718: extracted existing main-composer native history-send role for reuse; exact36px notification send painter with original24px icon at6,6 and no generic Qt press displacement/unconfigured ripple. Empty/whitespace remains visually enabled/native-blue but guarded before pending/backend mutation; standard disabled pending submission protection retained. Actual button pressed/rest image equality, empty click/CtrlEnter/store/draft checks and4-scheme original-role pixel counts added; focused light PASS and final regressions ongoing. READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133 PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118131927. No new assets/backend/window flags. Broader static review confirms much main/profile data differs from supplied snapshots; strict gate remains untouched and future legacy context-menu spacing audit is confirmed next work.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 36
       }
     ],
     "validator": [
@@ -3418,6 +3440,16 @@
         "event_sequence": 943,
         "role": "validator",
         "evidence": "Ran REQ-5 TASK-5 Pass258: source-only34/34 staged export;609 compiled/capture inputs and6 manifests agree. fixture-only actual open Name/Text privacy/prefix/accessibility and4-scheme pixel/background, stable WId/editor/draft/cursor/paused expiry/stale dismissal PASS; full light82.46/dark111.47s,2x35state GUI/menu/document glyph PASS; native Windows notifications16.15/Calls10.72s PASS with requestedscale1/bannerDPR1.75, CallsDPR unverified. real-product-path disposable custom TCP UI7/7 PASS; manual-inspection raw final PNGs. Strict26failed9unverified; dimensions only PASS. Binary9000b288b0405cf752b63f6bb4657bdecb9fbbc25bd6dfcdae8fcf560d7333c7; mobile preserved; preview47536 reopened. Exact send role/empty/press F718 still pending, no all-pixel/provider/hardware acceptance.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 36
+      },
+      {
+        "timestamp_utc": "2026-11-18T13:44:49+00:00",
+        "event_sequence": 949,
+        "role": "validator",
+        "evidence": "Ran REQ-5 TASK-5 Pass259 source-only34/34 staged export and609inputs/6manifests coherent; fixture-only actual36/24/6 geometry, four-scheme source-role solid ink, pressed/rest image equality, empty/whitespace click/CtrlEnter/store/draft guards PASS. Full light74.53/dark109.33s,2x35state GUI/menu/document glyph, native Windows notifications13.54/Calls7.85 PASS; requestedscale1 banner observedDPR1.0, CallsDPR unverified. real-product-path disposableTCP UI7/7 PASS; manual-inspection raw send/theme PNGs. Strict26failed9unverified, dimensions only PASS. Binaryd565e9697b8b98d02cc25f20281063f6eae4304dd9dd4a785de3ab153281ce22; preview44136 reopened; mobile preserved.",
         "covers": [
           "REQ-5"
         ],
@@ -4744,6 +4776,16 @@
           "REQ-5"
         ],
         "plan_revision": 36
+      },
+      {
+        "timestamp_utc": "2026-11-18T13:44:50+00:00",
+        "event_sequence": 950,
+        "role": "reviewer",
+        "evidence": "Reviewed REQ-5 TASK-5 Pass259; same-agent review by root only; no separate agent ran checks. Implementation Quality Contract checked: source notifySendReply geometry/icon/role, direct icon painter without Qt displacement, enabled empty visual with existing pre-mutation guard, shared main-composer palette helper, unchanged backend/window flags. Obvious better alternative check: reuse verified native send role and retain QToolButton input semantics rather than duplicate RPC or generic theme-primary/disabled fallback. Reviewed source export/hash, actual pixels/press/empty assertions, full/native/TCP evidence, source/static image pairs and mobile preservation. Strict26failed9unverified retained; data/backdrop mismatches distinguished from demonstrated layout defects. Next confirmed legacy menu density/semantics work remains; no all-UI/hardware/provider acceptance and no installed-skill changes.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 36
       }
     ],
     "closer": [
@@ -4980,10 +5022,10 @@
     }
   ],
   "pre_edit_guard_required": true,
-  "pre_edit_ok_id": "tdesktop-ui-backend-parity-preedit-r36-20261118121626",
+  "pre_edit_ok_id": "tdesktop-ui-backend-parity-preedit-r36-20261118131927",
   "pre_edit_plan_revision": 36,
-  "pre_edit_at_utc": "2026-11-18T12:16:26+00:00",
-  "pre_edit_event_sequence": 941,
+  "pre_edit_at_utc": "2026-11-18T13:19:27+00:00",
+  "pre_edit_event_sequence": 947,
   "pre_edit_task_id": "TASK-5",
   "pre_edit_files": [
     "client/src/app_desktop/main.cpp",
@@ -10024,6 +10066,23 @@
       "plan_revision": 36,
       "event_sequence": 941,
       "at_utc": "2026-11-18T12:16:26+00:00"
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-preedit-r36-20261118131927",
+      "task_id": "TASK-5",
+      "owner": "agent",
+      "files": [
+        "client/src/app_desktop/main.cpp",
+        "scripts/",
+        "docs/architecture/desktop-ui-trace.md",
+        "docs/architecture/tdesktop-parity-audit.md"
+      ],
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r36-20261116041133",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r36-20261116041131",
+      "visible_output_id": "tdesktop-ui-backend-parity-visible-r36-20261116041307",
+      "plan_revision": 36,
+      "event_sequence": 947,
+      "at_utc": "2026-11-18T13:19:27+00:00"
     }
   ],
   "pre_edit_noncompliance": [
@@ -10974,6 +11033,22 @@
       "exploration_output_id": "tdesktop-ui-backend-parity-explore-r36-20261116041131",
       "event_sequence": 940,
       "acquired_at_utc": "2026-11-18T12:16:25+00:00"
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-lease-r36-20261118131926",
+      "owner": "agent",
+      "task_id": "TASK-5",
+      "files": [
+        "client/src/app_desktop/main.cpp",
+        "scripts/",
+        "docs/architecture/desktop-ui-trace.md",
+        "docs/architecture/tdesktop-parity-audit.md"
+      ],
+      "plan_revision": 36,
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r36-20261116041133",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r36-20261116041131",
+      "event_sequence": 946,
+      "acquired_at_utc": "2026-11-18T13:19:26+00:00"
     }
   ],
   "delegation_records": [
@@ -11437,7 +11512,8 @@
         "Pass255-F713-document-download",
         "Pass256b-F714-notification-inline-reply",
         "Pass257b-F715-F716-notification-exceptions",
-        "Pass258-F717-live-notification-display"
+        "Pass258-F717-live-notification-display",
+        "Pass259-F718-native-inline-send"
       ],
       "covered_requirements": [
         "REQ-5"

@@ -1086,6 +1086,10 @@ private:
 
 // historyAttach/historySend:44x46,40px original canvases and circular
 // pressed ripple. Painting reads the active palette, including hover ink.
+QColor native_history_send_ink() {
+    const auto variant=desktop_ui::design::active_theme_variant(); const char* colors[]={"#40a7e3","#40a7e3","#5288c1","#3fc1b0"};
+    return desktop_ui::design::colorize_theme_color(QColor(colors[int(variant)]),variant);
+}
 class NativeComposerActionButton final : public QPushButton {
 public:
     explicit NativeComposerActionButton(QString key,QWidget* parent=nullptr):QPushButton(parent),key_(std::move(key)),ripple_(this) {
@@ -1108,10 +1112,9 @@ protected:
         const int scheme=static_cast<int>(dt::active_theme_variant());
         const char* normal[]={"#999999","#999999","#6c7883","#808080"};
         const char* hover[]={"#8a8a8a","#8a8a8a","#dcdcdc","#dcdcdc"};
-        const char* send[]={"#40a7e3","#40a7e3","#5288c1","#3fc1b0"};
         const char* ripple[]={"#f1f1f1","#f1f1f1","#232e3c","#313b43"};
         const bool sending=key_=="send";
-        const auto ink=dt::colorize_theme_color(QColor(sending && isEnabled() ? send[scheme] : (underMouse() || isDown()) && isEnabled() ? hover[scheme] : normal[scheme]),dt::active_theme_variant());
+        const auto ink=sending && isEnabled() ? native_history_send_ink() : dt::colorize_theme_color(QColor((underMouse() || isDown()) && isEnabled() ? hover[scheme] : normal[scheme]),dt::active_theme_variant());
         QPainter painter(this); painter.setRenderHint(QPainter::Antialiasing);
         QPainterPath clip; clip.addEllipse(QRectF(2,3,40,40)); painter.save(); painter.setClipPath(clip);
         ripple_.paint(painter,dt::colorize_theme_color(QColor(ripple[scheme]),dt::active_theme_variant())); painter.restore();
@@ -3178,11 +3181,18 @@ public:
     std::function<void()> refreshDisplay;
 };
 
+class NativeNotificationSendButton final : public QToolButton {
+public:
+    explicit NativeNotificationSendButton(QWidget* parent):QToolButton(parent) { setFixedSize(36,36); setFocusPolicy(Qt::NoFocus); setCursor(Qt::PointingHandCursor); }
+protected:
+    void paintEvent(QPaintEvent*) override { QPainter painter(this); icon().paint(&painter,QRect(6,6,24,24),Qt::AlignCenter,QIcon::Normal); }
+};
+
 void style_native_notification_reply(desktop_ui::ComposerField* field,QToolButton* send) {
     const auto& theme=desktop_ui::design::active_theme();
     const auto apply=[](QWidget* widget,const QString& css) { if(widget->styleSheet()!=css) widget->setStyleSheet(css); };
     if(field) { QFont font("Open Sans"); font.setPixelSize(13); if(field->font()!=font) field->setFont(font); apply(field,QString("QPlainTextEdit {background:%1;color:%2;border:0;padding:8px 8px 6px 8px;}").arg(theme.surface,theme.text_primary)); }
-    if(send) { send->setIcon(desktop_assets::native_icon("send",24,QColor(theme.primary))); send->setIconSize(QSize(24,24)); apply(send,QString("QToolButton {border:0;background:%1;padding:0;}").arg(theme.surface)); }
+    if(send) { send->setIcon(desktop_assets::native_icon("send",24,native_history_send_ink())); send->setIconSize(QSize(24,24)); apply(send,QString("QToolButton {border:0;background:%1;padding:0;}").arg(theme.surface)); }
 }
 
 // Intro controls are overlays in the source Widget; keep the existing body
@@ -5832,16 +5842,16 @@ private:
             if(auto* existing=notice->findChild<desktop_ui::ComposerField*>("notificationReplyField")) { existing->setFocus(); return; }
             hideTimer->stop(); notice->setProperty("notificationReplyOpen",true); actions->setShown(false); notice->setCursor(Qt::ArrowCursor);
             auto* field=new desktop_ui::ComposerField(notice); field->setObjectName("notificationReplyField"); field->setPlaceholderText("Write a message..."); field->setSubmitBoth(true); field->setHeightRange(36,72); field->setFixedWidth(282); field->move(1,80);
-            auto* send=new QToolButton(notice); send->setObjectName("notificationReplySend"); send->setAccessibleName("Send reply"); send->setGeometry(283,80,36,36); send->setEnabled(false); send->setCursor(Qt::PointingHandCursor); style_native_notification_reply(field,send);
+            auto* send=new NativeNotificationSendButton(notice); send->setObjectName("notificationReplySend"); send->setAccessibleName("Send reply"); send->setGeometry(283,80,36,36); send->setEnabled(true); send->setCursor(Qt::PointingHandCursor); style_native_notification_reply(field,send);
             const auto resizeReply=[this,notice,field] { notice->setFixedHeight(81+field->height()); position_native_notifications(); };
             QObject::connect(field,&desktop_ui::ComposerField::heightChanged,notice,[resizeReply](int) { resizeReply(); });
-            QObject::connect(field,&desktop_ui::ComposerField::textChanged,notice,[field,send](const QString& value) { const auto points=value.toUcs4(); if(points.size()>4096) { field->setText(QString::fromStdU32String(std::u32string(points.cbegin(),points.cbegin()+4096))); return; } send->setEnabled(!field->text().trimmed().isEmpty()); });
+            QObject::connect(field,&desktop_ui::ComposerField::textChanged,notice,[field,send](const QString& value) { const auto points=value.toUcs4(); if(points.size()>4096) { field->setText(QString::fromStdU32String(std::u32string(points.cbegin(),points.cbegin()+4096))); return; } send->setEnabled(field->isEnabled()); });
             QObject::connect(field,&desktop_ui::ComposerField::escapePressed,notice,&QWidget::close);
             const auto submit=[this,current,id,mid,notice=QPointer<QPushButton>(notice),field=QPointer<desktop_ui::ComposerField>(field),send=QPointer<QToolButton>(send)] {
                 if(!notice || !field || !send) return; if(!current()) { notice->close(); return; } if(!field->isEnabled() || field->text().trimmed().isEmpty()) return;
                 const auto permission=desktop_ui::preview_peer_details(*client_,id); if(permission.can_send.has_value() && !*permission.can_send) { field->setToolTip("You cannot send messages in this chat."); return; }
                 field->setEnabled(false); send->setEnabled(false);
-                submit_reply_request(id,mid,str(field->text()),false,0,[notice,field,send](const backend::MessageResult& result) { if(!notice) return; if(result.ok) { notice->close(); return; } if(field && send) { field->setEnabled(true); send->setEnabled(!field->text().trimmed().isEmpty()); field->setToolTip(qstr(result.error_message.empty() ? result.error_code : result.error_message)); field->setFocus(); } });
+                submit_reply_request(id,mid,str(field->text()),false,0,[notice,field,send](const backend::MessageResult& result) { if(!notice) return; if(result.ok) { notice->close(); return; } if(field && send) { field->setEnabled(true); send->setEnabled(field->isEnabled()); field->setToolTip(qstr(result.error_message.empty() ? result.error_code : result.error_message)); field->setFocus(); } });
             };
             QObject::connect(send,&QToolButton::clicked,notice,submit); QObject::connect(field,&desktop_ui::ComposerField::returnPressed,notice,submit);
             field->show(); send->show(); resizeReply(); notice->raise(); notice->activateWindow(); field->setFocus();
@@ -11945,7 +11955,8 @@ protected:
         show_native_notifications_page(); page=qobject_cast<QDialog*>(first_top_level("notificationSettingsModal")); preview=page->findChild<desktop_ui::NativeNotificationPreview*>("notificationPreview"); preview->nameButton()->click(); require(title->text()=="Telegram Desktop" && editor && editor.data()==field && field->text()==draft && field->textCursor().anchor()==anchor && field->textCursor().position()==position && !notice->findChild<QTimer*>("notificationHideTimer")->isActive(),"privacy change destroyed or changed inline reply draft/selection/expiry");
         for(const auto variant:{desktop_ui::design::ThemeVariant::Classic,desktop_ui::design::ThemeVariant::Day,desktop_ui::design::ThemeVariant::Tinted,desktop_ui::design::ThemeVariant::Night}) {
             schedule_theme_scheme(variant); require(wait([this,variant] { return stylesheet_variant_==variant; }),"notification live scheme did not apply"); const auto image=notice->grab().toImage(); const auto scale=image.devicePixelRatio(); const auto expected=QColor(desktop_ui::design::active_theme().surface); require(image.pixelColor(qRound(3*scale),qRound(40*scale))==expected,"existing notification frame retained old theme");
-            require(identity && identity.data()==notice && notice->winId()==window && editor && editor.data()==field && field->text()==draft && field->textCursor().anchor()==anchor && field->textCursor().position()==position && !notice->findChild<QTimer*>("notificationHideTimer")->isActive(),"theme change replaced notification/editor or changed inline draft/selection/expiry"); require(field->styleSheet().contains(QString::fromUtf8(desktop_ui::design::active_theme().surface)) && actions->reply->font().pixelSize()==14,"live inline/action palette or typography stale"); capture(notice,QString("notification-live-scheme-%1").arg(int(variant)));
+            require(identity && identity.data()==notice && notice->winId()==window && editor && editor.data()==field && field->text()==draft && field->textCursor().anchor()==anchor && field->textCursor().position()==position && !notice->findChild<QTimer*>("notificationHideTimer")->isActive(),"theme change replaced notification/editor or changed inline draft/selection/expiry"); require(field->styleSheet().contains(QString::fromUtf8(desktop_ui::design::active_theme().surface)) && actions->reply->font().pixelSize()==14,"live inline/action palette or typography stale");
+            const char* sourceSend[]={"#40a7e3","#40a7e3","#5288c1","#3fc1b0"}; const auto expectedSend=desktop_ui::design::colorize_theme_color(QColor(sourceSend[int(variant)]),variant); const auto sendImage=notice->findChild<QToolButton*>("notificationReplySend")->grab().toImage(); int solid=0; for(int y=0;y<sendImage.height();++y) for(int x=0;x<sendImage.width();++x) if(sendImage.pixelColor(x,y)==expectedSend) ++solid; require(solid>=8*sendImage.devicePixelRatio()*sendImage.devicePixelRatio(),"inline send glyph does not use original historySendIconFg role"); capture(notice,QString("notification-live-scheme-%1").arg(int(variant)));
         }
         preview->textButton()->click(); require(title->text()!="Telegram Desktop" && !calendar->isHidden() && !type->isHidden() && field->text()==draft,"restoring notification privacy settings lost content or draft"); capture(notice,"notification-live-restored");
         const auto generation=session_generation_; ++session_generation_; refresh_native_notification_displays(); session_generation_=generation; require(!notice->isVisible(),"stale notification remained visible after display refresh");
@@ -11985,7 +11996,11 @@ protected:
         require(wait([actions] { auto* effect=qobject_cast<QGraphicsOpacityEffect*>(actions->graphicsEffect()); return effect && effect->opacity()==1.; }),"notification actions did not finish200ms fade");
         require(actions->reply->text()=="REPLY" && actions->reply->height()==34 && actions->reply->font().pixelSize()==14 && actions->reply->font().weight()==QFont::DemiBold && actions->reply->width()==qCeil(QFontMetricsF(actions->reply->font()).horizontalAdvance("REPLY"))+30 && actions->mapTo(notice,actions->reply->pos()).y()==37 && actions->findChildren<QPushButton*>().size()==1,"notification source single REPLY action missing"); capture(notice,"notification-hover-banner");
         actions->reply->click(); auto* field=notice->findChild<desktop_ui::ComposerField*>("notificationReplyField"); auto* send=notice->findChild<QToolButton*>("notificationReplySend");
-        require(field && send && field->pos()==QPoint(1,80) && field->width()==282 && field->height()==36 && notice->height()==117 && send->geometry()==QRect(283,80,36,36) && !send->isEnabled(),"inline notification reply source geometry/empty guard changed");
+        require(field && send && field->pos()==QPoint(1,80) && field->width()==282 && field->height()==36 && notice->height()==117 && send->geometry()==QRect(283,80,36,36) && send->isEnabled(),"inline notification reply source geometry/empty guard changed");
+        const auto messageCount=[this] { std::size_t result=0; for(const auto& conversation:store_.conversations()) result+=conversation.messages.size(); return result; }; const auto emptyBefore=messageCount(); const auto rest=send->grab().toImage();
+        const auto pointer=[](QWidget* target,QPoint point,QEvent::Type type,Qt::MouseButtons held) { QMouseEvent event(type,QPointF(point),QPointF(target->mapToGlobal(point)),Qt::LeftButton,held,Qt::NoModifier); QApplication::sendEvent(target,&event); };
+        pointer(send,QPoint(18,18),QEvent::MouseButtonPress,Qt::LeftButton); const auto pressed=send->grab().toImage(); require(rest==pressed,"native inline send shifts or adds an unconfigured press effect"); capture(send,"notification-send-pressed"); pointer(send,QPoint(-3,-3),QEvent::MouseButtonRelease,Qt::NoButton); send->click();
+        field->setText("  \n "); send->click(); QKeyEvent emptyEnter(QEvent::KeyPress,Qt::Key_Return,Qt::ControlModifier); QApplication::sendEvent(field,&emptyEnter); require(messageCount()==emptyBefore && field->text()=="  \n " && field->isEnabled() && send->isEnabled(),"empty or whitespace inline send changed backend/store/draft"); field->clear(); capture(send,"notification-send-empty");
         hover(notice,false); require(!timer->isActive() && composer_->text()==mainDraft,"inline reply expired or changed main composer");
         field->setText(QString(4097,QLatin1Char('x'))); require(field->text().size()==4096,"inline reply maximum length was not enforced"); field->setText(QString("Line\n").repeated(8)); require(wait([field] { return field->height()==72; }) && notice->height()==153,"inline reply did not grow to bounded72px"); capture(notice,"notification-inline-expanded");
         field->setText("Inline preview reply"); capture(notice,"notification-inline-banner"); QPointer<QPushButton> sentNotice=notice;
