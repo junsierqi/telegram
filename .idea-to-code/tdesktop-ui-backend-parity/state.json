@@ -3,7 +3,7 @@
   "title": "Telegram Desktop UI and backend parity improvement",
   "slug": "tdesktop-ui-backend-parity",
   "created_at_utc": "2026-11-14T08:44:20+00:00",
-  "updated_at_utc": "2026-11-18T13:44:52+00:00",
+  "updated_at_utc": "2026-11-18T14:41:24+00:00",
   "state": "in_progress",
   "phase": "ready_to_implement",
   "implementation_ready": true,
@@ -15,8 +15,8 @@
   "ready_task_output_id": "tdesktop-ui-backend-parity-r36-20261116041133",
   "ready_task_output_plan_revision": 36,
   "ready_task_output_at_utc": "2026-11-16T04:11:33+00:00",
-  "current_focus": "REQ-5 TASK-5 ongoing; preview44136 left open except needed rebuild.",
-  "next_gate": "Original pixel parity/remaining frontend incomplete; backend/hardware unverified.",
+  "current_focus": "REQ-5 TASK-5 ongoing; preview53232 remains open except necessary rebuild.",
+  "next_gate": "Whole original pixel parity and remaining frontend incomplete; backend/hardware unverified.",
   "finalized_at_utc": null,
   "milestones": [
     {
@@ -282,6 +282,18 @@
       "covers": [
         "REQ-5"
       ]
+    },
+    {
+      "name": "Pass260-F719-native-standard-menus",
+      "timestamp_utc": "2026-11-18T14:41:24+00:00",
+      "event_sequence": 958,
+      "delivered": "REQ-5 TASK-5 source native standard/menu/editor geometry and painting, shared toggle, original arrow, QAction semantics retained.",
+      "verified": "source-only staged34/34 and612inputs/4manifests; fixture-only both35state/full light-dark/native Windows Calls-notification/actual menu pixels and keyboard PASS; real-product-path TCP7/7; manual-inspection raw menus. Strict26failed9unverified retained.",
+      "next": "Commit260; F720 preview media/notification Accept Calls shared authorization UI; F721 native send-options icons/date-time; continue remaining static UI.",
+      "gate_status": "partial",
+      "covers": [
+        "REQ-5"
+      ]
     }
   ],
   "blocks": [],
@@ -323,7 +335,7 @@
     }
   ],
   "plan_revision": 36,
-  "event_sequence": 951,
+  "event_sequence": 958,
   "last_verified_event_sequence": 249,
   "last_verify_ok": false,
   "last_verified_plan_revision": null,
@@ -2152,6 +2164,26 @@
           "REQ-5"
         ],
         "plan_revision": 36
+      },
+      {
+        "timestamp_utc": "2026-11-18T14:08:55+00:00",
+        "event_sequence": 954,
+        "role": "implementer",
+        "evidence": "Implemented REQ-5 TASK-5 Pass260 F719: menu-only QProxyStyle delegates non-menu metrics and Qt QAction events; native 33/34 row density, 8/5 outer spacing, 11 separator, 156..300 width, original24 submenu arrow and source toggle geometry; existing widget-action Calls/notification menus opt out. Added actual menu geometry/keyboard/check/submenu/editor fixture and raw captures; imported560 assets/13support. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118134530 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133. Build/runtime acceptance pending; parent REQ-5 incomplete.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 36
+      },
+      {
+        "timestamp_utc": "2026-11-18T14:37:10+00:00",
+        "event_sequence": 955,
+        "role": "implementer",
+        "evidence": "Implemented REQ-5 TASK-5 Pass260 final F719. Removed both legacy local and global menu-item QSS; isolated font declarations from universal QWidget selector and enabled QMenu background-color style features so Qt stylesheet delegates native item painting. Reused shared toggle painter, exact arrow/width incl Qt shortcut-column compensation, standard editor menus ignore platform edit icons matching lib_ui QMenu-wrapper defaultMenu. Actual 1x and Windows2x geometry/right-toggle pixels/keyboard/check/submenu/editor/Calls opt-out passed; broader QA ongoing. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118134530 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133. Same-agent execution omissions around QSS layers documented; no installed-skill rule gap or skill modifications.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 36
       }
     ],
     "validator": [
@@ -3450,6 +3482,16 @@
         "event_sequence": 949,
         "role": "validator",
         "evidence": "Ran REQ-5 TASK-5 Pass259 source-only34/34 staged export and609inputs/6manifests coherent; fixture-only actual36/24/6 geometry, four-scheme source-role solid ink, pressed/rest image equality, empty/whitespace click/CtrlEnter/store/draft guards PASS. Full light74.53/dark109.33s,2x35state GUI/menu/document glyph, native Windows notifications13.54/Calls7.85 PASS; requestedscale1 banner observedDPR1.0, CallsDPR unverified. real-product-path disposableTCP UI7/7 PASS; manual-inspection raw send/theme PNGs. Strict26failed9unverified, dimensions only PASS. Binaryd565e9697b8b98d02cc25f20281063f6eae4304dd9dd4a785de3ab153281ce22; preview44136 reopened; mobile preserved.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 36
+      },
+      {
+        "timestamp_utc": "2026-11-18T14:40:18+00:00",
+        "event_sequence": 956,
+        "role": "validator",
+        "evidence": "Ran REQ-5 TASK-5 Pass260 final2. source-only staged export34/34,560assets/13support,612inputs/4manifests match working/index/export and binary5cb94a582ef96e3d2a15f875fb3afd0692c75cc7709cedb1c02f4ce5ce465a45. fixture-only 1x22.42s/Windows2x38.80s35states each, actual33/34px rows/8/5px outer/11px separator/right-toggle pixels/shortcut width/keyboard/check/submenu/editor/Calls opt-out PASS; full light75.35/dark76.78s, nativeWindows Calls11.99/notifications14.00 PASS. real-product-path disposableTCP7/7 PASS. manual-inspection raw normal/icon/editor menu PNGs. Strict26failed9unverified, dimension only PASS; provider/hardware/menu animation/full original pixels remain unverified. Mobile hashes preserved; preview reopened after QA.",
         "covers": [
           "REQ-5"
         ],
@@ -4786,6 +4828,16 @@
           "REQ-5"
         ],
         "plan_revision": 36
+      },
+      {
+        "timestamp_utc": "2026-11-18T14:41:23+00:00",
+        "event_sequence": 957,
+        "role": "reviewer",
+        "evidence": "Reviewed REQ-5 TASK-5 Pass260; same-agent review by root only; no separate agent ran checks. Implementation Quality Contract: menu-only delegation retains QAction identities/events; source metrics/arrow, shared toggle painter, Qt stylesheet painting interception and shortcut column corrected; existing widget menus opted out; standard editor icons ignored by pinned wrapper semantics. Obvious better alternative check: keep Qt action/input machinery and scope style fixes rather than replace actions or broadly repaint arbitrary icons. Reviewed actual normal/icon/editor PNGs, keyboard/submenu/check/pixel assertions, source export and binary/input proofs, full/native/TCP regressions. Strict26failed9unverified retained; provider/hardware, menu animation and full original pixels unverified. No installed-skill changes; original mobile work preserved; F720/F721 remain next.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 36
       }
     ],
     "closer": [
@@ -5022,13 +5074,14 @@
     }
   ],
   "pre_edit_guard_required": true,
-  "pre_edit_ok_id": "tdesktop-ui-backend-parity-preedit-r36-20261118131927",
+  "pre_edit_ok_id": "tdesktop-ui-backend-parity-preedit-r36-20261118134530",
   "pre_edit_plan_revision": 36,
-  "pre_edit_at_utc": "2026-11-18T13:19:27+00:00",
-  "pre_edit_event_sequence": 947,
+  "pre_edit_at_utc": "2026-11-18T13:45:30+00:00",
+  "pre_edit_event_sequence": 953,
   "pre_edit_task_id": "TASK-5",
   "pre_edit_files": [
     "client/src/app_desktop/main.cpp",
+    "client/src/app_desktop/assets/native/",
     "scripts/",
     "docs/architecture/desktop-ui-trace.md",
     "docs/architecture/tdesktop-parity-audit.md"
@@ -10083,6 +10136,24 @@
       "plan_revision": 36,
       "event_sequence": 947,
       "at_utc": "2026-11-18T13:19:27+00:00"
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-preedit-r36-20261118134530",
+      "task_id": "TASK-5",
+      "owner": "agent",
+      "files": [
+        "client/src/app_desktop/main.cpp",
+        "client/src/app_desktop/assets/native/",
+        "scripts/",
+        "docs/architecture/desktop-ui-trace.md",
+        "docs/architecture/tdesktop-parity-audit.md"
+      ],
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r36-20261116041133",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r36-20261116041131",
+      "visible_output_id": "tdesktop-ui-backend-parity-visible-r36-20261116041307",
+      "plan_revision": 36,
+      "event_sequence": 953,
+      "at_utc": "2026-11-18T13:45:30+00:00"
     }
   ],
   "pre_edit_noncompliance": [
@@ -11049,6 +11120,23 @@
       "exploration_output_id": "tdesktop-ui-backend-parity-explore-r36-20261116041131",
       "event_sequence": 946,
       "acquired_at_utc": "2026-11-18T13:19:26+00:00"
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-lease-r36-20261118134529",
+      "owner": "agent",
+      "task_id": "TASK-5",
+      "files": [
+        "client/src/app_desktop/main.cpp",
+        "client/src/app_desktop/assets/native/",
+        "scripts/",
+        "docs/architecture/desktop-ui-trace.md",
+        "docs/architecture/tdesktop-parity-audit.md"
+      ],
+      "plan_revision": 36,
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r36-20261116041133",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r36-20261116041131",
+      "event_sequence": 952,
+      "acquired_at_utc": "2026-11-18T13:45:29+00:00"
     }
   ],
   "delegation_records": [
@@ -11513,7 +11601,8 @@
         "Pass256b-F714-notification-inline-reply",
         "Pass257b-F715-F716-notification-exceptions",
         "Pass258-F717-live-notification-display",
-        "Pass259-F718-native-inline-send"
+        "Pass259-F718-native-inline-send",
+        "Pass260-F719-native-standard-menus"
       ],
       "covered_requirements": [
         "REQ-5"

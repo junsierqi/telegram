@@ -28,7 +28,7 @@ def main():
     for entry in manifest['assets'] + manifest['support_files']:
         assert digest((TARGET / entry['path']).read_bytes()) == entry['sha256'], entry['path']
     prepared, records = {}, []
-    for name, side in (('menu/network',24), ('menu/colors',24), ('settings/premium/features/feature_color_names',24), ('dialogs/dialogs_cancel_search',18), ('info/info_back',32), ('menu/payment_email',24), ('settings/photo',24), ('info/edit/links_link',32), ('stickers_reorder',20), ('history_file_download',32)):
+    for name, side in (('menu/network',24), ('menu/colors',24), ('settings/premium/features/feature_color_names',24), ('dialogs/dialogs_cancel_search',18), ('info/info_back',32), ('menu/payment_email',24), ('settings/photo',24), ('info/edit/links_link',32), ('stickers_reorder',20), ('history_file_download',32), ('menu/submenu_arrow',24)):
         for scale in (1, 2, 3):
             suffix = '' if scale == 1 else f'@{scale}x'
             source = f'Telegram/Resources/icons/{name}{suffix}.png'
@@ -43,14 +43,14 @@ def main():
                                 rgba_sha256=digest(image.convert('RGBA').tobytes()),
                                 id=f'A-native-{name.replace("/","-")}-{scale}x', type='icon-mask', required=True,
                                 license='Upstream Telegram Desktop resource bundle; see NOTICE.md',
-                                source_evidence=f'Telegram Desktop {TD} menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style',
+                                source_evidence=(f'lib_ui2485c73fa0d5bd387a218461467d048ba7203f6a ui/widgets/widgets.style defaultMenuArrow; Telegram Desktop {TD}' if name=='menu/submenu_arrow' else f'Telegram Desktop {TD} menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style'),
                                 status='reused', handling_decision=f'Original PNG bytes and{side}px canvas unchanged.',
                                 implementation_target='client/src/app_desktop/assets/native/' + path))
     original = [entry for entry in manifest['assets'] if entry['path'] not in prepared]
     index = next(i for i, entry in enumerate(original) if entry['path'].startswith('icons/controls/'))
     manifest['assets'] = original[:index] + records + original[index:]
     manifest['asset_count'] = len(manifest['assets'])
-    assert len({entry['path'] for entry in manifest['assets']}) == manifest['asset_count'] == 557
+    assert len({entry['path'] for entry in manifest['assets']}) == manifest['asset_count'] == 560
     icons = json.loads((TARGET / 'icon-map.json').read_text(encoding='utf-8'))
     icons['settings_network'] = 'menu/network'
     icons['settings_account_colors'] = 'menu/colors'
@@ -63,6 +63,7 @@ def main():
     icons['username_link'] = 'info/edit/links_link'
     icons['username_reorder'] = 'stickers_reorder'
     icons['download'] = 'history_file_download'
+    icons['menu_submenu_arrow'] = 'menu/submenu_arrow'
     prepared['icon-map.json'] = (json.dumps(icons, indent=2) + '\n').encode()
     notice = (TARGET / 'NOTICE.md').read_text(encoding='utf-8')
     if '## Settings connection masks' not in notice:
@@ -98,6 +99,9 @@ def main():
         notice += (f'\n## Document download masks\n\nOriginal history_file_download PNGs from Telegram Desktop {TD} retain their32px canvas and original bytes at1x/2x/3x.\n'
                    'ui/chat/chat.style historyFileInDownload and historyFileOutDownload use this mask; the document control paints it centered in its44px circle.\n')
         prepared['NOTICE.md'] = notice.encode()
+    if '## Popup submenu arrow' not in notice:
+        notice += (f'\n## Popup submenu arrow\n\nOriginal Telegram Desktop {TD} menu/submenu_arrow PNGs retain their24px canvas and bytes at1x/2x/3x. lib_ui2485c73fa0d5bd387a218461467d048ba7203f6a widgets.style defaultMenuArrow paints this full canvas, right6px and vertically centered.\n')
+        prepared['NOTICE.md'] = notice.encode()
     for entry in manifest['support_files']:
         if entry['path'] in prepared:
             entry['sha256'] = digest(prepared[entry['path']])
@@ -109,7 +113,7 @@ def main():
         else:
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(data)
-    print(('Verified' if args.verify_only else 'Imported') + '557assets/13support;30original settings/sidebar/account/document masks')
+    print(('Verified' if args.verify_only else 'Imported') + '560assets/13support;33original settings/sidebar/account/document/menu masks')
     return 0
 
 

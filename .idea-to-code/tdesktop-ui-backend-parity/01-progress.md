@@ -3,8 +3,8 @@
 ## Current Phase
 
 - Status: in_progress
-- Current focus: REQ-5 TASK-5 ongoing; preview44136 left open except needed rebuild.
-- Next gate: Original pixel parity/remaining frontend incomplete; backend/hardware unverified.
+- Current focus: REQ-5 TASK-5 ongoing; preview53232 remains open except necessary rebuild.
+- Next gate: Whole original pixel parity and remaining frontend incomplete; backend/hardware unverified.
 
 ## Local Records
 
@@ -13,9 +13,9 @@
 | Role | Latest Evidence | Covers |
 |------|-----------------|--------|
 | Planner | Requirements and Acceptance Matrix for REQ-5 TASK-5 cover feasible native UI pending/error states with backend validation deferred. Plan revision36 registers desktop_chat_store.h/cpp and store_test.cpp for F524, a backward-compatible optional pending reply target after timestamp. Preserve production backend interfaces/wire/cache schema and pre-existing dirty model changes. Planned verification: compiled app_desktop_store_test pending/failure/cache checks and actual Qt pre-response quote plus acknowledged-result separation. Implementation Quality Contract keeps one native Qt/controller/store path and forbids private state mutation or fake sent delivery. Implementation plan-check passed, backlog synchronized, Exploration and READY brief shown in main chat and bound to tdesktop-ui-backend-parity-r36-20261116041133. | REQ-5 |
-| Implementer | Implemented REQ-5 TASK-5 Pass259 F718: extracted existing main-composer native history-send role for reuse; exact36px notification send painter with original24px icon at6,6 and no generic Qt press displacement/unconfigured ripple. Empty/whitespace remains visually enabled/native-blue but guarded before pending/backend mutation; standard disabled pending submission protection retained. Actual button pressed/rest image equality, empty click/CtrlEnter/store/draft checks and4-scheme original-role pixel counts added; focused light PASS and final regressions ongoing. READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133 PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118131927. No new assets/backend/window flags. Broader static review confirms much main/profile data differs from supplied snapshots; strict gate remains untouched and future legacy context-menu spacing audit is confirmed next work. | REQ-5 |
-| Validator | Ran REQ-5 TASK-5 Pass259 source-only34/34 staged export and609inputs/6manifests coherent; fixture-only actual36/24/6 geometry, four-scheme source-role solid ink, pressed/rest image equality, empty/whitespace click/CtrlEnter/store/draft guards PASS. Full light74.53/dark109.33s,2x35state GUI/menu/document glyph, native Windows notifications13.54/Calls7.85 PASS; requestedscale1 banner observedDPR1.0, CallsDPR unverified. real-product-path disposableTCP UI7/7 PASS; manual-inspection raw send/theme PNGs. Strict26failed9unverified, dimensions only PASS. Binaryd565e9697b8b98d02cc25f20281063f6eae4304dd9dd4a785de3ab153281ce22; preview44136 reopened; mobile preserved. | REQ-5 |
-| Reviewer | Reviewed REQ-5 TASK-5 Pass259; same-agent review by root only; no separate agent ran checks. Implementation Quality Contract checked: source notifySendReply geometry/icon/role, direct icon painter without Qt displacement, enabled empty visual with existing pre-mutation guard, shared main-composer palette helper, unchanged backend/window flags. Obvious better alternative check: reuse verified native send role and retain QToolButton input semantics rather than duplicate RPC or generic theme-primary/disabled fallback. Reviewed source export/hash, actual pixels/press/empty assertions, full/native/TCP evidence, source/static image pairs and mobile preservation. Strict26failed9unverified retained; data/backdrop mismatches distinguished from demonstrated layout defects. Next confirmed legacy menu density/semantics work remains; no all-UI/hardware/provider acceptance and no installed-skill changes. | REQ-5 |
+| Implementer | Implemented REQ-5 TASK-5 Pass260 final F719. Removed both legacy local and global menu-item QSS; isolated font declarations from universal QWidget selector and enabled QMenu background-color style features so Qt stylesheet delegates native item painting. Reused shared toggle painter, exact arrow/width incl Qt shortcut-column compensation, standard editor menus ignore platform edit icons matching lib_ui QMenu-wrapper defaultMenu. Actual 1x and Windows2x geometry/right-toggle pixels/keyboard/check/submenu/editor/Calls opt-out passed; broader QA ongoing. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118134530 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133. Same-agent execution omissions around QSS layers documented; no installed-skill rule gap or skill modifications. | REQ-5 |
+| Validator | Ran REQ-5 TASK-5 Pass260 final2. source-only staged export34/34,560assets/13support,612inputs/4manifests match working/index/export and binary5cb94a582ef96e3d2a15f875fb3afd0692c75cc7709cedb1c02f4ce5ce465a45. fixture-only 1x22.42s/Windows2x38.80s35states each, actual33/34px rows/8/5px outer/11px separator/right-toggle pixels/shortcut width/keyboard/check/submenu/editor/Calls opt-out PASS; full light75.35/dark76.78s, nativeWindows Calls11.99/notifications14.00 PASS. real-product-path disposableTCP7/7 PASS. manual-inspection raw normal/icon/editor menu PNGs. Strict26failed9unverified, dimension only PASS; provider/hardware/menu animation/full original pixels remain unverified. Mobile hashes preserved; preview reopened after QA. | REQ-5 |
+| Reviewer | Reviewed REQ-5 TASK-5 Pass260; same-agent review by root only; no separate agent ran checks. Implementation Quality Contract: menu-only delegation retains QAction identities/events; source metrics/arrow, shared toggle painter, Qt stylesheet painting interception and shortcut column corrected; existing widget menus opted out; standard editor icons ignored by pinned wrapper semantics. Obvious better alternative check: keep Qt action/input machinery and scope style fixes rather than replace actions or broadly repaint arbitrary icons. Reviewed actual normal/icon/editor PNGs, keyboard/submenu/check/pixel assertions, source export and binary/input proofs, full/native/TCP regressions. Strict26failed9unverified retained; provider/hardware, menu animation and full original pixels unverified. No installed-skill changes; original mobile work preserved; F720/F721 remain next. | REQ-5 |
 | Closer | Pre-close verify passed; prior role evidence is current. TASK-5 REQ-5 identified transient top-level menu-window source is closed by a partial milestone, while full native pixel acceptance remains incomplete. Final decision Progress with gate alignment partial26failed9unverified; final preview restarted and available. No commit,push,publish or baseline promotion. Continue static Settings/chat/info alignment with both Show-event and animation regressions retained; no blanket all-display no-flicker claim. | REQ-5 |
 
 ## Milestone History
@@ -4747,5 +4747,52 @@ Validation types: real-product-path, mock-only, fixture-only, source-only, dom-o
 ### 2026-11-18T13:44:52+00:00 - checkpoint
 
 - Detail: Pass259-F718-native-inline-send: REQ-5 TASK-5 exact native inline-send palette/geometry/empty visual/press and pre-mutation empty guards, shared composer role.; verified: source-only staged34/34,609inputs/6manifests; fixture-only focused/full/2x35/nativeWindows/menu PASS; real-product-path disposableTCP7/7; manual-inspection raw PNG. Strict26failed9unverified, dimension only PASS.; gate: partial
+- Covers: REQ-5
+
+### 2026-11-18T13:45:29+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r36-20261118134529: agent owns TASK-5
+
+### 2026-11-18T13:45:30+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r36-20261118134530 for TASK-5
+
+### 2026-11-18T14:08:55+00:00 - role-implementer
+
+- Detail: Implemented REQ-5 TASK-5 Pass260 F719: menu-only QProxyStyle delegates non-menu metrics and Qt QAction events; native 33/34 row density, 8/5 outer spacing, 11 separator, 156..300 width, original24 submenu arrow and source toggle geometry; existing widget-action Calls/notification menus opt out. Added actual menu geometry/keyboard/check/submenu/editor fixture and raw captures; imported560 assets/13support. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118134530 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133. Build/runtime acceptance pending; parent REQ-5 incomplete.
+- Covers: REQ-5
+
+### 2026-11-18T14:37:10+00:00 - role-implementer
+
+- Detail: Implemented REQ-5 TASK-5 Pass260 final F719. Removed both legacy local and global menu-item QSS; isolated font declarations from universal QWidget selector and enabled QMenu background-color style features so Qt stylesheet delegates native item painting. Reused shared toggle painter, exact arrow/width incl Qt shortcut-column compensation, standard editor menus ignore platform edit icons matching lib_ui QMenu-wrapper defaultMenu. Actual 1x and Windows2x geometry/right-toggle pixels/keyboard/check/submenu/editor/Calls opt-out passed; broader QA ongoing. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118134530 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133. Same-agent execution omissions around QSS layers documented; no installed-skill rule gap or skill modifications.
+- Covers: REQ-5
+
+### 2026-11-18T14:40:18+00:00 - role-validator
+
+- Detail: Ran REQ-5 TASK-5 Pass260 final2. source-only staged export34/34,560assets/13support,612inputs/4manifests match working/index/export and binary5cb94a582ef96e3d2a15f875fb3afd0692c75cc7709cedb1c02f4ce5ce465a45. fixture-only 1x22.42s/Windows2x38.80s35states each, actual33/34px rows/8/5px outer/11px separator/right-toggle pixels/shortcut width/keyboard/check/submenu/editor/Calls opt-out PASS; full light75.35/dark76.78s, nativeWindows Calls11.99/notifications14.00 PASS. real-product-path disposableTCP7/7 PASS. manual-inspection raw normal/icon/editor menu PNGs. Strict26failed9unverified, dimension only PASS; provider/hardware/menu animation/full original pixels remain unverified. Mobile hashes preserved; preview reopened after QA.
+- Covers: REQ-5
+
+### 2026-11-18T14:41:23+00:00 - role-reviewer
+
+- Detail: Reviewed REQ-5 TASK-5 Pass260; same-agent review by root only; no separate agent ran checks. Implementation Quality Contract: menu-only delegation retains QAction identities/events; source metrics/arrow, shared toggle painter, Qt stylesheet painting interception and shortcut column corrected; existing widget menus opted out; standard editor icons ignored by pinned wrapper semantics. Obvious better alternative check: keep Qt action/input machinery and scope style fixes rather than replace actions or broadly repaint arbitrary icons. Reviewed actual normal/icon/editor PNGs, keyboard/submenu/check/pixel assertions, source export and binary/input proofs, full/native/TCP regressions. Strict26failed9unverified retained; provider/hardware, menu animation and full original pixels unverified. No installed-skill changes; original mobile work preserved; F720/F721 remain next.
+- Covers: REQ-5
+
+## Pass260-F719-native-standard-menus (gate: partial)
+
+- Timestamp: 2026-11-18T14:41:24+00:00
+- Delivered: REQ-5 TASK-5 source native standard/menu/editor geometry and painting, shared toggle, original arrow, QAction semantics retained.
+- Verified: source-only staged34/34 and612inputs/4manifests; fixture-only both35state/full light-dark/native Windows Calls-notification/actual menu pixels and keyboard PASS; real-product-path TCP7/7; manual-inspection raw menus. Strict26failed9unverified retained.
+- Next: Commit260; F720 preview media/notification Accept Calls shared authorization UI; F721 native send-options icons/date-time; continue remaining static UI.
+- Covers: REQ-5
+
+### Verification - Pass260-F719-native-standard-menus (gate: partial)
+
+- Timestamp: 2026-11-18T14:41:24+00:00
+- Verified: source-only staged34/34 and612inputs/4manifests; fixture-only both35state/full light-dark/native Windows Calls-notification/actual menu pixels and keyboard PASS; real-product-path TCP7/7; manual-inspection raw menus. Strict26failed9unverified retained.
+- Covers: REQ-5
+
+### 2026-11-18T14:41:24+00:00 - checkpoint
+
+- Detail: Pass260-F719-native-standard-menus: REQ-5 TASK-5 source native standard/menu/editor geometry and painting, shared toggle, original arrow, QAction semantics retained.; verified: source-only staged34/34 and612inputs/4manifests; fixture-only both35state/full light-dark/native Windows Calls-notification/actual menu pixels and keyboard PASS; real-product-path TCP7/7; manual-inspection raw menus. Strict26failed9unverified retained.; gate: partial
 - Covers: REQ-5
 

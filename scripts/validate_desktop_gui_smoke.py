@@ -180,7 +180,7 @@ def main() -> int:
             print(f"[ok ] screenshot {name}: {shot.stat().st_size} bytes")
             shutil.copy2(shot, output_dir / name)
         fixture_shots = {}
-        for name in ('document-download-runtime.png','bubble-groups-runtime.png','bubble-pending-runtime.png','bubble-failed-runtime.png','literal-message-runtime.png','bubble-footer-runtime.png','channel-pending-runtime.png','channel-failed-runtime.png','settings-row-pressed-runtime.png','settings-row-rest-runtime.png','checkbox-transition-runtime.png','checkbox-disabled-runtime.png','radio-transition-runtime.png','checkbox-pressed-runtime.png','help-link-hover-runtime.png','help-link-idle-runtime.png','menu-tooltip-negative-control.png','intro-next-ripple-runtime.png'):
+        for name in ('native-editor-menu-runtime.png','native-standard-menu-runtime.png','native-icon-menu-runtime.png','document-download-runtime.png','bubble-groups-runtime.png','bubble-pending-runtime.png','bubble-failed-runtime.png','literal-message-runtime.png','bubble-footer-runtime.png','channel-pending-runtime.png','channel-failed-runtime.png','settings-row-pressed-runtime.png','settings-row-rest-runtime.png','checkbox-transition-runtime.png','checkbox-disabled-runtime.png','radio-transition-runtime.png','checkbox-pressed-runtime.png','help-link-hover-runtime.png','help-link-idle-runtime.png','menu-tooltip-negative-control.png','intro-next-ripple-runtime.png'):
             source = Path(tmp) / name
             if source.is_file():
                 folder = output_dir / 'fixtures'

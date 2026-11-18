@@ -180,5 +180,6 @@
   "download": "history_file_download",
   "notification_fade": "fade_horizontal",
   "notify_group_type": "dialogs/dialogs_chat",
-  "notify_channel_type": "dialogs/dialogs_channel"
+  "notify_channel_type": "dialogs/dialogs_channel",
+  "menu_submenu_arrow": "menu/submenu_arrow"
 }

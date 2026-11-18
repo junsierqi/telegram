@@ -1,5 +1,21 @@
 # Desktop UI trace — TASK-5 / REQ-5
 
+### Pass260: F719 shared native standard popup geometry (partial checkpoint)
+
+- Confirmed legacy configure_telegram_menu uses28px minimum contents plus14px vertical padding,7px outer padding and rounded item cells. Pinned lib_ui defaultMenu/menuWithIcons use Open Sans13,33/34px rows,17/54px text-left,17px right,8/5px outer vertical padding,11px separators and156..300px natural widths. Menu arrows use original24px menu/submenu_arrow, right6/top-centered. Checkable actions use the source34x20 toggle.
+- Keep QAction/QActionGroup/submenu/shortcut semantics and widget-action content; install a menu-only QProxyStyle around the existing platform style, opt current shared native widget menus out, and remove the legacy item QSS. Preserve supplied icon content and unrelated widget metrics. Validate actual standard/legacy/input menus, checks/submenus/shortcuts/disabled rows and menu regression; exact original whole-page pixels remain unverified.
+
+| ID | Type | Source Evidence | Expected UI / Behavior | Implementation | Verification | Status |
+|---|---|---|---|---|---|---|
+| F719-C1 | component | lib_ui defaultMenu/menuWithIcons | Native font/row/icon/text/outer/separator geometry | menu-only platform proxy and original arrow | actual33/34 rows,8/5 outer,11 separator, shared right-toggle pixels and raw PNGs | fixture-only/manual-inspection PASS; full original pixels unverified |
+| F719-I1 | interaction | menu Action/Toggle / Qt action contract | Existing checks/submenus/shortcuts/disabled behavior | preserve QAction model and base event handling | actual Down skips disabled/separator, Return toggles/dispatches, Right opens original submenu, child dispatch; shortcut width once | fixture-only PASS |
+| F719-S1 | state | owner/platform style contract | Shared widget menus and non-menu metrics retain behavior | explicit opt-out and platform delegation | standard editor1x/Windows2x, existing Calls widget menu, both35-state captures, full light/dark and Windows Calls/notification checks | fixture-only PASS; hardware/provider unverified |
+
+- Qt stylesheet can retain old item geometry and bypass proxy painting separately. Removed both old rule sets, moved font declarations off universal QWidget, enabled the QMenu background-color style feature, and verified actual native toggle pixels rather than accepting geometry alone. Qt adds the shortcut column after CT_MenuItem; compensate once. Pinned lib_ui QMenu-wrapping PopupMenu passes no style icons for standard editor actions, so identify Qt editor menus by object/action identity and ignore their platform icons. Share the existing toggle painter; preserve QAction instances and event handling.
+- Final artifacts: `artifacts/desktop-page-pass260-final2-*`; staged export34/34,560resources/13support,612inputs/four capture manifests coherent, Release SHA256 `5cb94a582ef96e3d2a15f875fb3afd0692c75cc7709cedb1c02f4ce5ce465a45`. GUI1x22.42s/Windows2x38.80s; full light75.35/dark76.78s; Windows Calls11.99/notifications14.00s; disposable custom TCP7/7 PASS. Raw menus inspected, dimensions only PASS; strict26failed9unverified unchanged. Preview53232 reopened; original mobile edits preserved. Same-agent review only.
+- Workflow learning: missed global QSS/painter interception were execution omissions under existing runtime/visual verification requirements, not an installed-skill rule gap. The independent diagnostic harness was not substituted for actual product tests. No installed skills changed.
+- Next confirmed frontend gaps: F720 preview media Accept Calls remains disabled and separate from the same notification authorization setting; F721 send options uses Saved Messages/Timer icons instead of menu/silent/calendar and a generic seconds prompt instead of source date/time UI. Continue source inspection and scoped implementation; whole UI remains incomplete.
+
 ### Pass259: F718 native inline send role and empty/press behavior (partial checkpoint)
 
 - Pinned window.style notifySendReply36x36/iconPosition6,6, original chat/input_send24px; IconButton paints the icon directly and no ripple area is configured. Source creates the send button enabled even with empty text; the send path rejects empty input.

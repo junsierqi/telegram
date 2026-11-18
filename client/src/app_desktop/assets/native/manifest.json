@@ -3,7 +3,7 @@
   "resource_prefix": ":/native/",
   "tdesktop_commit": "690d9209eebef6b2d4efc1778b2a100b9fa6d55f",
   "lib_ui_commit": "2485c73fa0d5bd387a218461467d048ba7203f6a",
-  "asset_count": 557,
+  "asset_count": 560,
   "assets": [
     {
       "path": "fonts/OpenSans-Italic.ttf",
@@ -7239,6 +7239,72 @@
       "implementation_target": "client/src/app_desktop/assets/native/icons/history_file_download@3x.png"
     },
     {
+      "path": "icons/menu/submenu_arrow.png",
+      "sha256": "f1d631f563ace3ab37fac60b87d513b31ec139aaa94092fa2eb71e708c548555",
+      "bytes": 227,
+      "source": "Telegram/Resources/icons/menu/submenu_arrow.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/menu/submenu_arrow.png",
+      "source_sha256": "f1d631f563ace3ab37fac60b87d513b31ec139aaa94092fa2eb71e708c548555",
+      "pixel_size": [
+        24,
+        24
+      ],
+      "scale": 1,
+      "rgba_sha256": "e448f26492cdf1f00028b7d1c48456bd5f0bdfcb25318e728c48e15c633302e2",
+      "id": "A-native-menu-submenu_arrow-1x",
+      "type": "icon-mask",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
+      "source_evidence": "lib_ui2485c73fa0d5bd387a218461467d048ba7203f6a ui/widgets/widgets.style defaultMenuArrow; Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f",
+      "status": "reused",
+      "handling_decision": "Original PNG bytes and24px canvas unchanged.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/menu/submenu_arrow.png"
+    },
+    {
+      "path": "icons/menu/submenu_arrow@2x.png",
+      "sha256": "42eac190e86908f92b7ecff65eec0e6926b45de55c09945598c7817849b8f1f0",
+      "bytes": 286,
+      "source": "Telegram/Resources/icons/menu/submenu_arrow@2x.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/menu/submenu_arrow@2x.png",
+      "source_sha256": "42eac190e86908f92b7ecff65eec0e6926b45de55c09945598c7817849b8f1f0",
+      "pixel_size": [
+        48,
+        48
+      ],
+      "scale": 2,
+      "rgba_sha256": "bf0f9cf6e754199ceae5869a4edfcd2c9e8a1d5bc074b4df5b32b857cb3ebea4",
+      "id": "A-native-menu-submenu_arrow-2x",
+      "type": "icon-mask",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
+      "source_evidence": "lib_ui2485c73fa0d5bd387a218461467d048ba7203f6a ui/widgets/widgets.style defaultMenuArrow; Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f",
+      "status": "reused",
+      "handling_decision": "Original PNG bytes and24px canvas unchanged.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/menu/submenu_arrow@2x.png"
+    },
+    {
+      "path": "icons/menu/submenu_arrow@3x.png",
+      "sha256": "994ceea256c4c66049fec2124322d8402de9f72ea187a44c888399c79e5f0ed0",
+      "bytes": 424,
+      "source": "Telegram/Resources/icons/menu/submenu_arrow@3x.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/menu/submenu_arrow@3x.png",
+      "source_sha256": "994ceea256c4c66049fec2124322d8402de9f72ea187a44c888399c79e5f0ed0",
+      "pixel_size": [
+        72,
+        72
+      ],
+      "scale": 3,
+      "rgba_sha256": "d99f4838e2ae690eac13efc42c14d0057d446170c8595693c4d524fa0d936a64",
+      "id": "A-native-menu-submenu_arrow-3x",
+      "type": "icon-mask",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
+      "source_evidence": "lib_ui2485c73fa0d5bd387a218461467d048ba7203f6a ui/widgets/widgets.style defaultMenuArrow; Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f",
+      "status": "reused",
+      "handling_decision": "Original PNG bytes and24px canvas unchanged.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/menu/submenu_arrow@3x.png"
+    },
+    {
       "path": "icons/controls/default_checkbox_check.png",
       "sha256": "b5b465857bcfe6a03212b7e183d679fa75550dd05d819b118becbf3e4638ee7f",
       "bytes": 279,
@@ -10397,11 +10463,11 @@
     },
     {
       "path": "NOTICE.md",
-      "sha256": "983b0132d21bb97e65763ea29e66ae64f85166275b3030878e4e1eafe3985366"
+      "sha256": "36e0d58767e5e6ff49f173ffe9f5d5864a613f21cd792da66ecaf6ae69d0cf42"
     },
     {
       "path": "icon-map.json",
-      "sha256": "f5194c21b437ebfc89a99cb78f4bbb6700cebb80d97d76d38d9853b08c465020"
+      "sha256": "eb4f7899ad643a1ff2c82e3312d12c48d745220ae53140b74df0941e1586993c"
     },
     {
       "path": "qrcodegen/LICENSE-MIT.txt",

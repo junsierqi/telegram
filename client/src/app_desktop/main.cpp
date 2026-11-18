@@ -109,6 +109,8 @@
 #include <QString>
 #include <QStringList>
 #include <QStyle>
+#include <QProxyStyle>
+#include <QStyleOptionMenuItem>
 #include <QTabBar>
 #include <QTabWidget>
 #include <QStyledItemDelegate>
@@ -265,6 +267,7 @@ private:
 class NativePhotoTextMenu final : public QMenu {
 public:
     explicit NativePhotoTextMenu(QWidget* parent):QMenu(parent) {
+        setProperty("nativeWidgetMenu",true);
         setObjectName("photoTextMenu"); setAttribute(Qt::WA_TranslucentBackground);
         QFont font("Open Sans"); font.setPixelSize(13); setFont(font);
         setStyleSheet("QMenu {background:transparent;border:none;padding:8px 0;font-size:13px;} QMenu::item {min-height:18px;padding:8px 17px 8px 34px;} QMenu::separator {height:1px;margin:4px 0;}");
@@ -2228,6 +2231,127 @@ private:
     QToolButton* close_=nullptr;
 };
 
+void paint_native_toggle(QPainter& painter,qreal progress,const QColor& off,const QColor& on,const QColor& background,bool rtl) {
+    painter.save(); painter.setRenderHint(QPainter::Antialiasing);
+    if(rtl) { painter.translate(34,0); painter.scale(-1,1); }
+    const int weight=progress<=0 ? 0 : progress>=1 ? 256 : qRound(255*progress)+1;
+    const auto mix=[weight](int a,int b) { return (a*(256-weight)+b*weight)>>8; };
+    const QColor foreground(mix(off.red(),on.red()),mix(off.green(),on.green()),mix(off.blue(),on.blue()));
+    painter.setPen(Qt::NoPen); painter.setBrush(foreground); painter.drawRoundedRect(QRectF(3,3,28,14),7,7);
+    painter.setPen(QPen(foreground,2)); painter.setBrush(background); painter.drawEllipse(QRectF(2+qRound(14*progress),2,16,16)); painter.restore();
+}
+
+// QMenu retains its QAction/keyboard/submenu model. Only its native menu
+// metrics and painting differ from the platform style; widget-action menus
+// already implement these metrics and explicitly opt out.
+class NativeMenuStyle final : public QProxyStyle {
+public:
+    explicit NativeMenuStyle(const QString& base) : QProxyStyle(base) {}
+    static bool applies(const QWidget* widget) {
+        return qobject_cast<const QMenu*>(widget) && !widget->property("nativeWidgetMenu").toBool();
+    }
+    static bool withIcons(const QWidget* widget) {
+        const auto* menu=qobject_cast<const QMenu*>(widget);
+        // lib_ui's QMenu-wrapping PopupMenu uses defaultMenu and passes no
+        // style::icon for standard editor actions. Ignore platform-supplied
+        // edit icons just as that wrapper does, using Qt identity, not labels.
+        if(menu) {
+            if(menu->objectName()=="qt_edit_menu") return false;
+            for(auto* action:menu->actions()) if(action->objectName().startsWith("edit-")) return false;
+            for(auto* action:menu->actions()) if(action->isIconVisibleInMenu() && !action->icon().isNull()) return true;
+        }
+        return false;
+    }
+    static QFont menuFont() { QFont font("Open Sans"); font.setPixelSize(13); return font; }
+    void polish(QWidget* widget) override {
+        QProxyStyle::polish(widget);
+        if(applies(widget)) { widget->setFont(menuFont()); widget->setAttribute(Qt::WA_TranslucentBackground); }
+    }
+    int pixelMetric(PixelMetric metric,const QStyleOption* option=nullptr,const QWidget* widget=nullptr) const override {
+        if(applies(widget)) switch(metric) {
+        case PM_MenuHMargin: case PM_MenuPanelWidth: return 0;
+        case PM_MenuVMargin: return withIcons(widget) ? 5 : 8;
+        case PM_SmallIconSize: return 24;
+        default: break;
+        }
+        return QProxyStyle::pixelMetric(metric,option,widget);
+    }
+    QSize sizeFromContents(ContentsType type,const QStyleOption* option,const QSize& size,const QWidget* widget) const override {
+        const auto* item=qstyleoption_cast<const QStyleOptionMenuItem*>(option);
+        if(type==CT_MenuItem && applies(widget) && item) {
+            // Qt adds a shared shortcut column after CT_MenuItem. Subtract it
+            // once here so it cannot enlarge the source156..300px menu width.
+            int tabWidth=item->reservedShortcutWidth;
+            for(auto* action:static_cast<const QMenu*>(widget)->actions()) {
+                if(!action->isVisible()) continue;
+                const QString text=action->text();
+                if(text.contains('\t')) tabWidth=std::max(tabWidth,widget->fontMetrics().horizontalAdvance(text.section('\t',1)));
+                else if(action->isShortcutVisibleInContextMenu()) tabWidth=std::max(tabWidth,widget->fontMetrics().horizontalAdvance(action->shortcut().toString(QKeySequence::NativeText)));
+            }
+            if(item->menuItemType==QStyleOptionMenuItem::Separator) return QSize(std::max(1,156-tabWidth),11);
+            if(item->menuItemType==QStyleOptionMenuItem::Normal || item->menuItemType==QStyleOptionMenuItem::SubMenu || item->menuItemType==QStyleOptionMenuItem::DefaultItem) {
+                const QFontMetrics metrics(menuFont());
+                int width=(withIcons(widget) ? 54 : 17)+metrics.size(Qt::TextHideMnemonic,item->text.section('\t',0,0)).width()+17;
+                if(item->menuItemType==QStyleOptionMenuItem::SubMenu) width+=30;
+                else if(item->checkType!=QStyleOptionMenuItem::NotCheckable) width+=40;
+                else if(item->text.contains('\t')) width+=6+metrics.horizontalAdvance(item->text.section('\t',1));
+                return QSize(std::max(1,std::clamp(width,156,300)-tabWidth),metrics.height()+(withIcons(widget) ? 16 : 15));
+            }
+        }
+        return QProxyStyle::sizeFromContents(type,option,size,widget);
+    }
+    void drawPrimitive(PrimitiveElement element,const QStyleOption* option,QPainter* painter,const QWidget* widget=nullptr) const override {
+        if(element==PE_PanelMenu && applies(widget)) {
+            painter->save(); painter->setRenderHint(QPainter::Antialiasing); painter->setPen(Qt::NoPen);
+            painter->setBrush(QColor(desktop_ui::design::active_theme().surface)); painter->drawRoundedRect(option->rect,8,8); painter->restore(); return;
+        }
+        QProxyStyle::drawPrimitive(element,option,painter,widget);
+    }
+    void drawControl(ControlElement element,const QStyleOption* option,QPainter* painter,const QWidget* widget=nullptr) const override {
+        const auto* item=qstyleoption_cast<const QStyleOptionMenuItem*>(option);
+        if(element!=CE_MenuItem || !applies(widget) || !item || item->menuItemType==QStyleOptionMenuItem::Scroller || item->menuItemType==QStyleOptionMenuItem::TearOff) {
+            QProxyStyle::drawControl(element,option,painter,widget); return;
+        }
+        const auto& theme=desktop_ui::design::active_theme();
+        const int variant=static_cast<int>(desktop_ui::design::active_theme_variant());
+        const bool enabled=item->state&State_Enabled, selected=enabled && (item->state&State_Selected);
+        static constexpr const char* disabled[]={"#cccccc","#cccccc","#3d4e5c","#737373"};
+        static constexpr const char* over[]={"#000000","#000000","#e9ecf0","#e9ecf0"};
+        const QColor ink(!enabled ? disabled[variant] : selected ? over[variant] : theme.text_primary);
+        painter->save(); QPainterPath clip; clip.addRoundedRect(QRectF(widget->rect()),8,8); painter->setClipPath(clip,Qt::IntersectClip);
+        painter->fillRect(item->rect,QColor(selected ? theme.hover : theme.surface));
+        if(item->menuItemType==QStyleOptionMenuItem::Separator) {
+            painter->fillRect(QRect(item->rect.left(),item->rect.top()+5,item->rect.width(),1),QColor(theme.border_subtle)); painter->restore(); return;
+        }
+        const auto visual=[&](const QRect& rect) { return QStyle::visualRect(item->direction,item->rect,rect); };
+        const int left=withIcons(widget) ? 54 : 17;
+        int reserve=17;
+        if(item->menuItemType==QStyleOptionMenuItem::SubMenu) reserve=47;
+        else if(item->checkType!=QStyleOptionMenuItem::NotCheckable) reserve=57;
+        else if(item->text.contains('\t')) reserve+=6+QFontMetrics(menuFont()).horizontalAdvance(item->text.section('\t',1));
+        painter->setFont(menuFont()); painter->setPen(ink);
+        const int available=std::max(0,item->rect.width()-left-reserve);
+        painter->drawText(visual(QRect(item->rect.left()+left,item->rect.top()+8,available,item->rect.height()-8)),Qt::AlignLeading|Qt::AlignTop|Qt::TextHideMnemonic,painter->fontMetrics().elidedText(item->text.section('\t',0,0),Qt::ElideRight,available,Qt::TextHideMnemonic));
+        if(withIcons(widget) && !item->icon.isNull()) item->icon.paint(painter,visual(QRect(item->rect.left()+15,item->rect.top()+5,24,24)),Qt::AlignCenter,enabled ? QIcon::Normal : QIcon::Disabled);
+        if(item->menuItemType==QStyleOptionMenuItem::SubMenu) {
+            painter->save(); const QRect arrow=visual(QRect(item->rect.right()+1-30,item->rect.top()+(item->rect.height()-24)/2,24,24));
+            if(item->direction==Qt::RightToLeft) { painter->translate(arrow.center().x()*2+1,0); painter->scale(-1,1); }
+            desktop_assets::native_icon("menu_submenu_arrow",24,ink).paint(painter,arrow); painter->restore();
+        } else if(item->checkType!=QStyleOptionMenuItem::NotCheckable) {
+            const QRect toggle=visual(QRect(item->rect.right()+1-51,item->rect.top()+(item->rect.height()-20)/2,34,20));
+            painter->save(); painter->translate(toggle.topLeft());
+            const auto& roles=desktop_ui::design::native_settings_colors();
+            const QColor foreground(!enabled ? disabled[variant] : item->checked ? roles.checkbox_active : roles.muted_icon);
+            paint_native_toggle(*painter,item->checked ? 1. : 0.,foreground,foreground,QColor(theme.surface),item->direction==Qt::RightToLeft); painter->restore();
+        } else if(item->text.contains('\t')) {
+            static constexpr const char* shortcutOver[]={"#919191","#919191","#7c90a4","#797b7f"};
+            painter->setPen(QColor(!enabled ? disabled[variant] : selected ? shortcutOver[variant] : theme.text_muted));
+            painter->drawText(visual(QRect(item->rect.left()+left,item->rect.top()+8,item->rect.width()-left-17,item->rect.height()-8)),Qt::AlignTrailing|Qt::AlignTop,item->text.section('\t',1));
+        }
+        painter->restore();
+    }
+};
+
 class NightModeToggle final : public QPushButton {
 public:
     explicit NightModeToggle(QWidget* parent=nullptr,const QSize& size=QSize(34,20)) : QPushButton(parent),animation_(this) {
@@ -2249,7 +2373,6 @@ protected:
     void paintEvent(QPaintEvent*) override {
         QPainter painter(this); painter.setRenderHint(QPainter::Antialiasing);
         painter.scale(width()/34.,height()/20.);
-        if(layoutDirection()==Qt::RightToLeft) { painter.translate(34,0); painter.scale(-1,1); }
         const auto& roles=desktop_ui::design::native_settings_colors();
         const QColor off(roles.muted_icon);
         QColor on(roles.checkbox_active);
@@ -2259,12 +2382,7 @@ protected:
             const auto variant=desktop_ui::design::active_theme_variant();
             on=desktop_ui::design::colorize_theme_color(QColor(cover[static_cast<int>(variant)]),variant);
         }
-        const int weight=progress_<=0 ? 0 : progress_>=1 ? 256 : qRound(255*progress_)+1;
-        const auto mix=[weight](int a,int b) { return (a*(256-weight)+b*weight)>>8; };
-        const QColor foreground(mix(off.red(),on.red()),mix(off.green(),on.green()),mix(off.blue(),on.blue()));
-        painter.setPen(Qt::NoPen); painter.setBrush(foreground); painter.drawRoundedRect(QRectF(3,3,28,14),7,7);
-        painter.setPen(QPen(foreground,2)); painter.setBrush(QColor(desktop_ui::design::active_theme().surface));
-        painter.drawEllipse(QRectF(2+qRound(14*progress_),2,16,16));
+        paint_native_toggle(painter,progress_,off,on,QColor(desktop_ui::design::active_theme().surface),layoutDirection()==Qt::RightToLeft);
     }
 private:
     void syncState() {
@@ -6014,6 +6132,7 @@ private:
     }
 
     void configure_native_icon_menu(QMenu* menu) const {
+        menu->setProperty("nativeWidgetMenu",true);
         menu->setAttribute(Qt::WA_TranslucentBackground); menu->setWindowFlag(Qt::NoDropShadowWindowHint,false);
         menu->setStyleSheet(QString("QMenu {background:%1;border:none;border-radius:8px;padding:5px 0;}").arg(desktop_ui::design::active_theme().surface));
     }
@@ -6157,7 +6276,7 @@ private:
         if(!window || !anchor) return;
         if(auto* open=window->findChild<QMenu*>("callDeviceMenu")) { open->close(); return; }
         using Kind=desktop_ui::NativeMediaDeviceKind;
-        auto* menu=new QMenu(window); menu->setObjectName("callDeviceMenu"); menu->setAttribute(Qt::WA_TranslucentBackground);
+        auto* menu=new QMenu(window); menu->setProperty("nativeWidgetMenu",true); menu->setObjectName("callDeviceMenu"); menu->setAttribute(Qt::WA_TranslucentBackground);
         menu->setWindowFlag(Qt::NoDropShadowWindowHint,false); menu->setMinimumWidth(240);
         menu->setStyleSheet("QMenu {background:#2c333d;color:white;border:none;border-radius:8px;padding:3px 0 8px 0;} QMenu::separator {height:1px;background:#323a45;margin:4px 0;}");
         const auto owner=client_; const auto generation=session_generation_;
@@ -6400,20 +6519,14 @@ private:
         menu->setAttribute(Qt::WA_TranslucentBackground, true);
         menu->setWindowFlag(Qt::NoDropShadowWindowHint, false);
         menu->setStyleSheet(QString::fromUtf8(R"(
-            QMenu { background:%1; color:%2; border:1px solid %3; border-radius:8px; padding:7px; }
-            QMenu::item { min-height:28px; padding:7px 32px 7px 34px; border-radius:6px; }
-            QMenu::item:selected { background:%4; }
-            QMenu::separator { height:1px; background:%5; margin:6px 8px; }
-            QLabel#emojiPanelTitle { color:%6; font-size:12px; font-weight:600; background:transparent; }
+            QLabel#emojiPanelTitle { color:%4; font-size:12px; font-weight:600; background:transparent; }
             QWidget#emojiGrid, QWidget#stickerGrid { background:%1; }
             QPushButton#emojiGridButton { border:none; border-radius:8px; background:transparent; color:%2; font-size:16px; padding:0; }
-            QPushButton#emojiGridButton:hover { background:%4; }
+            QPushButton#emojiGridButton:hover { background:%3; }
         )")
             .arg(QString::fromUtf8(t.surface),
                  QString::fromUtf8(t.text_primary),
-                 QString::fromUtf8(t.border),
                  QString::fromUtf8(t.hover),
-                 QString::fromUtf8(t.border_subtle),
                  QString::fromUtf8(t.text_muted)));
     }
 
@@ -6425,7 +6538,9 @@ private:
         namespace dt = telegram_like::client::app_desktop::design;
         const auto& t = dt::active_theme();
         QString css = QString::fromUtf8(R"(
-            QMainWindow, QWidget { background:{surface}; color:{text_primary}; font-family:{font_stack}; font-size:{font_px}px; }
+            QMainWindow { font-family:{font_stack}; font-size:{font_px}px; }
+            QMainWindow, QWidget { background:{surface}; color:{text_primary}; }
+            QMenu { background:{surface}; color:{text_primary}; border:none; border-radius:8px; -qt-style-features:background-color; }
             QLabel { background:transparent; }
             QSplitter#mainSplitter::handle { background:{splitter}; width:1px; }
             QWidget#sidebar { background:{surface}; border:none; }
@@ -6516,10 +6631,6 @@ private:
             QListWidget#searchResultsList { background:{surface}; border:none; outline:0; font-size:14px; }
             QListWidget#searchResultsList::item { padding:7px 12px; color:{text_primary}; border-bottom:1px solid {border_subtle}; }
             QListWidget#searchResultsList::item:hover { background:{hover}; }
-            QMenu { background:{surface}; color:{text_primary}; border:1px solid {border}; padding:6px; }
-            QMenu::item { padding:8px 28px 8px 24px; border-radius:6px; }
-            QMenu::item:selected { background:{hover}; }
-            QMenu::item:disabled { color:{text_disabled}; }
             QListWidget#settingsNav { background:{surface_muted}; border-right:1px solid {border_subtle}; padding:8px 4px; }
             QListWidget#settingsNav::item { padding:9px 12px; border-radius:8px; margin:1px 4px; color:{text_secondary}; }
             QListWidget#settingsNav::item:selected { background:{selection_tint}; color:{text_primary}; font-weight:600; }
@@ -13529,6 +13640,54 @@ protected:
         }
     }
 
+    bool run_gui_smoke_menu_regression() {
+        const auto require=[](bool ok,const char* message) { if(!ok) std::cerr << "native menu regression: " << message << '\n'; return ok; };
+        QMenu menu(this); configure_telegram_menu(&menu);
+        auto* copy=menu.addAction("Copy\tCtrl+C");
+        auto* disabled=menu.addAction("Unavailable"); disabled->setEnabled(false);
+        auto* separator=menu.addSeparator();
+        auto* checked=menu.addAction("Notifications"); checked->setCheckable(true); checked->setChecked(true);
+        auto* submenu=menu.addMenu("More"); configure_telegram_menu(submenu); auto* child=submenu->addAction("Details");
+        bool triggered=false, childTriggered=false;
+        QObject::connect(checked,&QAction::triggered,&menu,[&] { triggered=true; });
+        QObject::connect(child,&QAction::triggered,&menu,[&] { childTriggered=true; });
+        menu.popup(mapToGlobal(QPoint(80,80))); qApp->processEvents();
+        const int plainHeight=QFontMetrics(NativeMenuStyle::menuFont()).height()+15;
+        std::cout << "native menu geometry: row=" << menu.actionGeometry(copy).height() << " expected=" << plainHeight << " top=" << menu.actionGeometry(copy).top() << " separator=" << menu.actionGeometry(separator).height() << '\n';
+        if(!require(menu.actionGeometry(copy).height()==plainHeight,"plain row height") || !require(menu.actionGeometry(separator).height()==11,"separator height") || !require(menu.actionGeometry(copy).top()==8,"plain top padding") || !require(menu.width()>=156 && menu.width()<=300,"native width range")) return false;
+        const auto rendered=menu.grab().toImage(); const auto checkRect=menu.actionGeometry(checked); const auto dpr=rendered.devicePixelRatio();
+        const QColor toggleInk(desktop_ui::design::native_settings_colors().checkbox_active);
+        if(!require(rendered.pixelColor(qRound((checkRect.right()+1-51+6)*dpr),qRound(checkRect.center().y()*dpr)).rgb()==toggleInk.rgb(),"native right toggle pixels instead of platform checkmark")) return false;
+        const int expectedWidth=std::clamp(17+QFontMetrics(NativeMenuStyle::menuFont()).horizontalAdvance("Notifications")+17+40,156,300);
+        if(!require(menu.width()==expectedWidth,"shortcut width is counted once")) return false;
+        if(!args_.smoke_save_dir.empty()) menu.grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("native-standard-menu-runtime.png"));
+        menu.setActiveAction(copy); QKeyEvent down(QEvent::KeyPress,Qt::Key_Down,Qt::NoModifier); QApplication::sendEvent(&menu,&down);
+        if(!require(menu.activeAction()==checked,"keyboard skips disabled/separator")) return false;
+        QKeyEvent enter(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier); QApplication::sendEvent(&menu,&enter); qApp->processEvents();
+        if(!require(triggered && !checked->isChecked(),"checkable action toggles and triggers")) return false;
+        menu.popup(mapToGlobal(QPoint(80,80))); menu.setActiveAction(submenu->menuAction());
+        QKeyEvent right(QEvent::KeyPress,Qt::Key_Right,Qt::NoModifier); QApplication::sendEvent(&menu,&right); qApp->processEvents();
+        if(!require(submenu->isVisible(),"keyboard opens original submenu")) return false;
+        submenu->setActiveAction(child); QApplication::sendEvent(submenu,&enter); qApp->processEvents();
+        if(!require(childTriggered,"submenu child dispatch")) return false;
+        QMenu icons(this); configure_telegram_menu(&icons);
+        auto* iconAction=icons.addAction(desktop_assets::native_icon("download",24,Qt::black),"Save file"); icons.addAction("Copy link");
+        icons.popup(mapToGlobal(QPoint(80,80))); qApp->processEvents();
+        if(!require(icons.actionGeometry(iconAction).height()==plainHeight+1 && icons.actionGeometry(iconAction).top()==5,"icon row and outer padding")) return false;
+        if(!args_.smoke_save_dir.empty()) icons.grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("native-icon-menu-runtime.png")); icons.close();
+        QLineEdit field("Sample",this); field.selectAll(); std::unique_ptr<QMenu> standard(field.createStandardContextMenu());
+        standard->popup(mapToGlobal(QPoint(80,80))); qApp->processEvents();
+        if(!args_.smoke_save_dir.empty()) standard->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("native-editor-menu-runtime.png"));
+        if(!require(standard->actionGeometry(standard->actions().front()).height()==plainHeight,"standard editor context menu")) return false;
+        standard->close();
+        QMenu widgetMenu(this); configure_native_icon_menu(&widgetMenu);
+        auto* widgetAction=add_native_icon_menu_action(&widgetMenu,"Show in chat","call_show_in_chat",[] {});
+        widgetMenu.popup(mapToGlobal(QPoint(80,80))); qApp->processEvents();
+        if(!require(!NativeMenuStyle::applies(&widgetMenu) && widgetMenu.actionGeometry(widgetAction).height()==34,"Calls widget menu opt-out")) return false;
+        widgetMenu.close();
+        std::cout << "desktop native menu regression ok: geometry/keyboard/check/submenu/editor/Calls opt-out\n"; return true;
+    }
+
     bool run_gui_smoke_bubble_resize_regression() {
         telegram_like::client::app_desktop::DesktopChatStore sample;
         sample.set_current_user("alice");
@@ -13965,6 +14124,7 @@ protected:
 
     void run_gui_interaction_smoke() {
         if (!verify_native_frontend_components()) { finish_gui_smoke(false,"native frontend component checks failed"); return; }
+        if (!run_gui_smoke_menu_regression()) { finish_gui_smoke(false,"native menu regression failed"); return; }
 
         std::cout << "desktop gui smoke: start\n";
         if (!run_gui_smoke_bubble_resize_regression()) {
@@ -18798,6 +18958,7 @@ int main(int argc, char** argv) {
     QFont app_font(native_fonts.family);
     app_font.setPixelSize(13);
     QApplication::setFont(app_font);
+    app.setStyle(new NativeMenuStyle(app.style()->objectName()));
     if(args.gui_smoke || args.preview_smoke || args.ui_workflow_smoke) std::cout << "[startup] window begin\n";
     for(const auto variant:{desktop_ui::design::ThemeVariant::Classic,desktop_ui::design::ThemeVariant::Day,desktop_ui::design::ThemeVariant::Tinted,desktop_ui::design::ThemeVariant::Night}) {
         const QColor accent(QSettings().value("appearance/accent/"+desktop_ui::design::theme_name(variant)).toString());
