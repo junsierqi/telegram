@@ -41,6 +41,14 @@ struct PreviewPeerDetails {
     const std::string& conversation_id,
     int seconds);
 
+// Isolated account-view simulation only. Cross-participant revocation is not
+// modeled and returns an explicit error; production providers never execute it.
+[[nodiscard]] backend::AckResult preview_remove_history(
+    backend::ChatBackend& backend,
+    const std::string& conversation_id,
+    bool delete_chat,
+    bool revoke_for_other);
+
 [[nodiscard]] PreviewPeerDetails preview_peer_details(
     const backend::ChatBackend& backend,
     const std::string& conversation_id);

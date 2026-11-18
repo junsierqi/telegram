@@ -3536,6 +3536,10 @@ public:
     QSize sizeHint() const override { return QSize(320,content_ ? content_->sizeHint().height()+54+heading_height_ : 106); }
     QPushButton* standardButton(QMessageBox::StandardButton id) const { for(auto* button:findChildren<QPushButton*>()) if(button->property("nativeStandardButton").isValid() && button->property("nativeStandardButton").toInt()==int(id)) return button; return nullptr; }
     void setConfirmationHandler(std::function<void()> handler) { confirm_=std::move(handler); }
+    void appendContent(QWidget* widget,int topSpacing=20,int bottomSpacing=0) {
+        if(!widget || !content_) return;
+        content_->addSpacing(topSpacing); content_->addWidget(widget,0,Qt::AlignLeft); if(bottomSpacing) content_->addSpacing(bottomSpacing); content_->invalidate(); content_->activate(); resize(sizeHint());
+    }
     void setErrorMessage(const QString& message) {
         if(!error_ && !message.isEmpty()) { error_=new QLabel(); error_->setObjectName("nativeMessageError"); error_->setTextFormat(Qt::PlainText); error_->setWordWrap(true); error_->setFixedWidth(272); error_->setContentsMargins(0,8,0,0); content_->addWidget(error_); }
         if(!error_) return;
@@ -3550,6 +3554,7 @@ public:
         const auto background=QString::fromUtf8(desktop_ui::design::active_theme().surface);
         setStyleSheet(QString("QDialog#%1 {background:%2;border-radius:0;}").arg(objectName(),background));
         for(auto* button:findChildren<QPushButton*>()) {
+            if(button->property("nativeMessageLink").toBool()) { button->setStyleSheet(QString("QPushButton {background:transparent;border:none;border-radius:0;padding:0;text-align:left;font-size:14px;color:%1;} QPushButton:hover {text-decoration:underline;}").arg(desktop_ui::design::native_settings_colors().active_text)); continue; }
             if(!button->property("nativeStandardButton").isValid()) continue;
             auto ink=QColor(desktop_ui::design::native_settings_colors().active_text),overInk=ink;
             auto over=desktop_ui::design::colorize_theme_color(QColor(hover[int(variant)]),variant); QColor ripple;
@@ -6594,9 +6599,9 @@ private:
         if(group || channel) add("Report","header_report");
         // Admin-only channel operations are not inferred from a peer's name
         // or write permission. Permission metadata remains a provider gap.
-        if(!channel && !supergroup) add("Clear history","header_clear");
+        if(!channel && !supergroup) add("Clear history","header_clear",[this] { show_peer_history_removal(false); });
         if(group || channel) add(channel ? "Leave channel" : supergroup ? "Leave group" : "Delete and leave",group && !supergroup ? "delete" : "leave",[this] { confirm_and_leave_selected_conversation(); },true);
-        else add("Delete chat","delete",{},true);
+        else add("Delete chat","delete",[this] { show_peer_history_removal(true); },true);
     }
 
     void populate_header_peer_menu(QMenu* menu,const desktop_ui::DesktopConversation& peer,bool infoVisible,bool canManage=false) {
@@ -8753,22 +8758,23 @@ protected:
         return QString::number(qRound(double(seconds)/(86400*365)))+"y";
     }
 
-    void show_group_auto_delete_dialog(QPointer<QDialog> owner) {
+    void show_group_auto_delete_dialog(QPointer<QDialog> owner,const QString& aboutHtml={},std::function<bool(int)> committed={},const QString& objectName="groupAutoDeleteModal",bool closeOwnerOnCommit=false) {
         if(!owner) return;
-        auto* dialog=new QDialog(this); dialog->setObjectName("groupAutoDeleteModal"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->resize(320,302);
+        auto* dialog=new QDialog(this); dialog->setObjectName(objectName); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->resize(320,302);
         auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0);
         auto* title=new NativeSettingsTitle("Auto-delete messages"); title->setFixedHeight(48); title->setContentsMargins(24,0,24,0); root->addWidget(title);
+        if(!aboutHtml.isEmpty()) { auto* row=new QWidget(); auto* layout=new QVBoxLayout(row); layout->setContentsMargins(24,0,24,0); layout->setSpacing(0); auto* about=new NativeRichTextParagraph(aboutHtml,272,14,20); about->setObjectName("peerAutoDeleteAbout"); about->setOpenExternalLinks(false); about->setOpenLinks(false); layout->addWidget(about); root->addWidget(row); }
         const QVector<int> values={86400,172800,259200,345600,432000,518400,604800,1209600,1814400,2678400,5356800,8035200,10713600,13392000,16070400,31536000};
         QStringList phrases; for(int days=1;days<=6;++days) phrases.push_back(QString::number(days)+(days==1 ? " day" : " days")); for(int weeks=1;weeks<=3;++weeks) phrases.push_back(QString::number(weeks)+(weeks==1 ? " week" : " weeks")); for(int months=1;months<=6;++months) phrases.push_back(QString::number(months)+(months==1 ? " month" : " months")); phrases.push_back("1 year");
         const int initial=owner->property("groupDraftAutoDeleteSeconds").toInt(); int selected=0; for(int i=1;i<values.size();++i) if(std::abs(initial-values[i])<=std::abs(initial-values[selected])) selected=i;
         auto* region=new QWidget(); auto* row=new QHBoxLayout(region); row->setContentsMargins(24,0,24,0); row->setSpacing(0); auto* picker=new NativeBirthdayDrum(); picker->setObjectName("groupAutoDeletePicker"); picker->setItems(phrases,selected); picker->setAccessibleName("Auto-delete after"); row->addWidget(picker); region->setFixedHeight(200); root->addWidget(region);
         const bool supported=owner->property("groupAutoDeleteSupported").toBool() && client_ && desktop_ui::is_preview_backend(*client_);
         auto* actions=new QHBoxLayout(); actions->setContentsMargins(6,10,10,10); actions->setSpacing(0);
-        auto apply=[this,owner,dialog,client=client_,generation=session_generation_](int seconds) { if(!owner || client!=client_ || generation!=session_generation_) { dialog->reject(); return; } if(!client || !desktop_ui::is_preview_backend(*client) || !owner->property("groupAutoDeleteSupported").toBool()) return; owner->setProperty("groupDraftAutoDeleteSeconds",seconds); dialog->accept(); };
-        if(initial) { auto* disable=new QPushButton("Disable"); disable->setObjectName("ghost"); disable->setAutoDefault(false); disable->setFixedHeight(34); disable->setEnabled(supported); actions->addWidget(disable); QObject::connect(disable,&QPushButton::clicked,dialog,[apply] { apply(0); }); }
-        actions->addStretch(); auto* cancel=new QPushButton("Cancel"); auto* save=new QPushButton("Save"); for(auto* button:{cancel,save}) { button->setObjectName("ghost"); button->setAutoDefault(false); button->setFixedHeight(34); actions->addWidget(button); } save->setEnabled(supported); if(!supported) save->setToolTip("Auto-delete at group creation is not supported by this account service."); root->addLayout(actions);
-        QObject::connect(cancel,&QPushButton::clicked,dialog,&QDialog::reject); QObject::connect(save,&QPushButton::clicked,dialog,[apply,picker,values] { apply(values[picker->index()]); }); QObject::connect(owner,&QDialog::finished,dialog,&QDialog::reject);
-        present_dialog(dialog); picker->setFocus();
+        auto apply=[this,owner,dialog,closeOwnerOnCommit,committed=std::move(committed),client=client_,generation=session_generation_](int seconds) { if(!owner || client!=client_ || generation!=session_generation_) { dialog->reject(); return; } if(!client || !desktop_ui::is_preview_backend(*client) || !owner->property("groupAutoDeleteSupported").toBool()) return; if(committed && !committed(seconds)) return; owner->setProperty("groupDraftAutoDeleteSeconds",seconds); dialog->accept(); if(closeOwnerOnCommit && owner) owner->reject(); };
+        if(initial) { auto* disable=new NativeBoxButton("Disable"); disable->setObjectName("ghost"); disable->setProperty("nativeCallFooter",true); style_native_box_button(disable); disable->setAutoDefault(false); disable->setFixedHeight(34); disable->setEnabled(supported); actions->addWidget(disable); QObject::connect(disable,&QPushButton::clicked,dialog,[apply] { apply(0); }); }
+        actions->addStretch(); auto* cancel=new NativeBoxButton("Cancel"); auto* save=new NativeBoxButton("Save"); for(auto* button:{cancel,save}) { button->setObjectName("ghost"); button->setProperty("nativeCallFooter",true); style_native_box_button(button); button->setAutoDefault(false); button->setFixedHeight(34); actions->addWidget(button); } save->setEnabled(supported); if(!supported) save->setToolTip("Auto-delete at group creation is not supported by this account service."); root->addLayout(actions);
+        QObject::connect(cancel,&QPushButton::clicked,dialog,&QDialog::reject); QObject::connect(save,&QPushButton::clicked,dialog,[apply,picker,values] { apply(values[picker->index()]); }); QObject::connect(owner,&QDialog::finished,dialog,[dialog] { if(dialog->isVisible()) dialog->reject(); });
+        dialog->resize(320,root->sizeHint().height()); present_dialog(dialog); picker->setFocus();
     }
 
     void show_conversation_create_dialog(bool channel_mode) {
@@ -12441,7 +12447,55 @@ protected:
         require(wait([&] { const auto* peer=store_.selected_conversation(); return peer && peer->muted_until_ms==-1; }) && backendMute()==-1,"peer mute action did not update real preview provider/store");
         QMenu unmute(this); auto peer=*store_.selected_conversation(); populate_header_peer_menu(&unmute,peer,false); find(&unmute,"Unmute")->trigger();
         require(wait([&] { const auto* selected=store_.selected_conversation(); return selected && selected->muted_until_ms==0; }) && backendMute()==0,"peer Unmute action did not restore provider/store");
-        std::cout << "[ok ] actual peer header menus: user/group/supergroup/channel/self/order/icons/geometry/anchor/button/submenu/Cancel/mute/provider+selection guards; unsupported action dialogs and permissions remain unverified\n";
+        check_preview_history_removal();
+        std::cout << "[ok ] actual peer header menus: user/group/supergroup/channel/self/order/icons/geometry/anchor/button/submenu/Cancel/mute/provider+selection guards; remaining action dialogs and permissions unverified\n";
+    }
+
+    void check_preview_history_removal() {
+        const auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
+        const auto wait=[](auto ready) { QElapsedTimer timer; timer.start(); while(!ready() && timer.elapsed()<5000) { QEventLoop loop; QTimer::singleShot(10,&loop,&QEventLoop::quit); loop.exec(); } return ready(); };
+        const auto oldNames=sender_names_; const auto restoreNames=qScopeGuard([this,oldNames] { modal_host_->dismissAll(); sender_names_=oldNames; });
+        const std::string userId="ref_user_hello_blake",groupId="ref_group_three",channelId="ref_channel_m_team";
+        const auto reset=[&] {
+            modal_host_->dismissAll(); client_=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),"alice"); ++session_generation_;
+            const QScopedValueRollback<bool> restoring(composer_restoring_,true); hide_composer_reply_bar(); composer_->clear(); composer_drafts_.clear(); composer_draft_peer_.clear();
+            store_.clear(); store_.set_current_user("alice"); store_.apply_sync(client_->conversation_sync()); store_.set_selected_conversation(userId); conversation_->setText(qstr(userId)); render_store();
+        };
+        const auto count=[](const std::shared_ptr<backend::ChatBackend>& provider,const std::string& id)->long long { for(const auto& peer:provider->conversation_sync().conversations) if(peer.conversation_id==id) return static_cast<long long>(peer.messages.size()); return -1; };
+        const auto page=[&](bool deleting) { show_peer_history_removal(deleting); qApp->processEvents(); auto* dialog=dynamic_cast<NativeMessageDialog*>(first_top_level(deleting ? "peerDeleteChatModal" : "peerClearHistoryModal")); require(dialog && dialog->width()==320,"native history confirmation320px missing"); return dialog; };
+        const auto capture=[this](QWidget* widget,const QString& name) { if(!args_.smoke_save_dir.empty()) widget->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(name+"-runtime.png")); };
+        const auto footer=[](QWidget* widget,const QString& text)->QPushButton* { for(auto* button:widget->findChildren<QPushButton*>()) if(button->text()==text) return button; return nullptr; };
+        reset(); sender_names_["blake"]="Alex & <Team>"; composer_->setText("Draft survives history clear"); const auto before=count(client_,userId),other=count(client_,channelId);
+        auto* dialog=page(false); auto* checkbox=dialog->findChild<QCheckBox*>("peerHistoryRevoke"); auto* body=dialog->findChild<QTextBrowser*>(); auto* link=dialog->findChild<QPushButton*>("peerHistoryAutoDeleteLink");
+        require(checkbox && !checkbox->isChecked() && checkbox->text()=="Also delete for Alex & <Team>" && checkbox->shortcut().isEmpty() && body && body->toPlainText().contains("Alex & <Team>") && !body->toPlainText().contains("&lt;"),"history prompt escaped names incorrectly or lost unchecked revoke");
+        require(body->mapTo(dialog,QPoint())==QPoint(24,22) && body->width()==272 && checkbox->mapTo(dialog,QPoint()).x()==24 && checkbox->mapTo(dialog,QPoint()).y()==body->mapTo(dialog,QPoint()).y()+body->height()+20,"source history text/checkbox20px gap drifted");
+        require(link && link->text()=="Enable Auto-Delete" && link->mapTo(dialog,QPoint()).y()==checkbox->mapTo(dialog,QPoint()).y()+checkbox->height()+20,"source auto-delete link/gap missing");
+        capture(dialog,"peer-clear-user"); dialog->standardButton(QMessageBox::No)->click(); qApp->processEvents();
+        require(count(client_,userId)==before && composer_->text()=="Draft survives history clear","history Cancel changed data/draft");
+        dialog=page(false); checkbox=dialog->findChild<QCheckBox*>("peerHistoryRevoke"); checkbox->click(); dialog->standardButton(QMessageBox::Yes)->click(); qApp->processEvents();
+        require(dialog->isVisible() && checkbox->isChecked() && dialog->findChild<QLabel*>("nativeMessageError")->isVisible() && count(client_,userId)==before && composer_->text()=="Draft survives history clear","unmapped revoke falsely succeeded or discarded state"); capture(dialog,"peer-clear-revoke-error");
+        checkbox->click(); dialog->standardButton(QMessageBox::Yes)->click(); qApp->processEvents();
+        require(store_.selected_conversation_id()==userId && store_.selected_conversation()->messages.empty() && count(client_,userId)==0 && count(client_,channelId)==other && composer_->text()=="Draft survives history clear","clear failed to preserve chat/draft or changed another peer");
+        reset(); store_.set_selected_conversation(groupId); conversation_->setText(qstr(groupId)); render_store(); dialog=page(false);
+        require(!dialog->findChild<QCheckBox*>("peerHistoryRevoke") && dialog->findChild<QTextBrowser*>()->toPlainText().contains("just for you"),"group clear lost source local-view explanation"); capture(dialog,"peer-clear-group"); dialog->reject();
+        reset(); open_saved_messages_peer(); dialog=page(false);
+        require(!dialog->findChild<QCheckBox*>("peerHistoryRevoke") && !dialog->findChild<QPushButton*>("peerHistoryAutoDeleteLink") && dialog->findChild<QTextBrowser*>()->toPlainText().contains("all your saved messages"),"Saved Messages prompt used ordinary-user options"); capture(dialog,"peer-clear-saved"); dialog->standardButton(QMessageBox::Yes)->click(); qApp->processEvents();
+        require(store_.selected_conversation_id()=="alice" && count(client_,"alice")==0,"clearing empty local Saved Messages did not preserve its view");
+        dialog=page(true); capture(dialog,"peer-delete-saved"); dialog->standardButton(QMessageBox::Yes)->click(); qApp->processEvents(); require(count(client_,"alice")==-1 && client_->profile_get().user_id=="alice","deleting Saved Messages changed the account or kept its removed view");
+        reset(); store_.set_selected_conversation(channelId); conversation_->setText(qstr(channelId)); render_store(); composer_->setText("Other peer draft"); store_.set_selected_conversation(userId); conversation_->setText(qstr(userId)); render_store(); composer_->setText("Only this draft is deleted");
+        dialog=page(true); capture(dialog,"peer-delete-user"); dialog->standardButton(QMessageBox::Yes)->click(); qApp->processEvents(); require(store_.selected_conversation_id().empty() && count(client_,userId)==-1 && count(client_,channelId)==other && composer_->text().isEmpty(),"delete did not remove only its selected preview chat");
+        store_.set_selected_conversation(channelId); conversation_->setText(qstr(channelId)); render_store(); require(composer_->text()=="Other peer draft","delete discarded another peer's draft");
+        reset(); dialog=page(false); ++session_generation_; dialog->standardButton(QMessageBox::Yes)->click(); qApp->processEvents(); require(count(client_,userId)==before,"old-session history dialog mutated data");
+        reset(); dialog=page(true); store_.set_selected_conversation(channelId); dialog->standardButton(QMessageBox::Yes)->click(); qApp->processEvents(); require(count(client_,userId)==before && count(client_,channelId)==other,"old-peer history dialog mutated another chat");
+        reset(); dialog=page(false); const auto former=client_; client_=backend::make_backend(); dialog->standardButton(QMessageBox::Yes)->click(); qApp->processEvents(); require(count(former,userId)==before,"old-provider history dialog mutated data");
+        reset(); const auto preview=client_; client_=backend::make_backend(); dialog=page(false); require(!dialog->standardButton(QMessageBox::Yes)->isEnabled() && !desktop_ui::preview_remove_history(*client_,userId,true,false).ok,"formal provider exposed preview history removal"); dialog->reject(); client_=preview;
+        auto foreign=gui_smoke_reference_sync(); foreign.conversations.front().participant_user_ids={"bob","charlie"}; auto nonOwner=desktop_ui::make_preview_backend(foreign,"alice"); require(!desktop_ui::preview_remove_history(*nonOwner,foreign.conversations.front().conversation_id,false,false).ok,"preview clear accepted another account's chat view");
+        reset(); dialog=page(false); link=dialog->findChild<QPushButton*>("peerHistoryAutoDeleteLink"); link->click(); auto* ttl=qobject_cast<QDialog*>(first_top_level("peerAutoDeleteModal")); require(ttl && ttl->width()==320 && ttl->findChild<QTextBrowser*>("peerAutoDeleteAbout") && !ttl->findChild<QTextBrowser*>("peerAutoDeleteAbout")->openExternalLinks(),"dependent native TTL/about UI missing or launching external links"); capture(ttl,"peer-auto-delete");
+        footer(ttl,"Cancel")->click(); qApp->processEvents(); require(dialog->isVisible() && desktop_ui::preview_peer_details(*client_,userId).auto_delete_seconds==0 && count(client_,userId)==before,"TTL Cancel changed history or timer");
+        link->click(); ttl=qobject_cast<QDialog*>(first_top_level("peerAutoDeleteModal")); footer(ttl,"Save")->click(); qApp->processEvents();
+        require(wait([&] { return !first_top_level("peerAutoDeleteModal") && !first_top_level("peerClearHistoryModal") && desktop_ui::preview_peer_details(*client_,userId).auto_delete_seconds==86400; }) && count(client_,userId)>=before,"TTL Save did not close source layers or cleared history");
+        dialog=page(false); link=dialog->findChild<QPushButton*>("peerHistoryAutoDeleteLink"); require(link->text()=="Edit Auto-Delete Settings","existing timer did not update source link"); link->click(); ttl=qobject_cast<QDialog*>(first_top_level("peerAutoDeleteModal")); require(footer(ttl,"Disable"),"existing TTL lost Disable"); footer(ttl,"Disable")->click(); qApp->processEvents(); require(desktop_ui::preview_peer_details(*client_,userId).auto_delete_seconds==0,"TTL Disable did not update preview model");
+        std::cout << "[ok ] native history confirmations: user/group/Saved text+options+20px gaps, escaped names, Cancel/revoke-error/clear/draft/delete/other-peer draft/stale/formal/owner guards and dependent TTL Cancel-Save-Disable; real removal/revocation/global TTL navigation unverified\n";
     }
 
     void check_preview_calls() {
@@ -15343,6 +15397,63 @@ protected:
         statusBar()->showMessage(label + QStringLiteral(" is available from chat settings"), 2200);
     }
 
+    void show_peer_history_removal(bool deleteChat) {
+        const auto* selected=store_.selected_conversation(); if(!selected || !client_) return;
+        const auto peer=*selected; const auto id=peer.conversation_id; const auto provider=client_; const auto generation=session_generation_; const auto user=store_.current_user_id();
+        const bool self=is_saved_messages_peer(peer), group=peer.peer_kind=="group" || peer.peer_kind=="supergroup";
+        if(deleteChat && (group || peer.peer_kind=="channel")) { confirm_and_leave_selected_conversation(); return; }
+        const QString name=peer_display_title(peer);
+        QString text=self ? QStringLiteral("Are you sure you want to delete all your saved messages?\n\nThis action cannot be undone.")
+            : group ? QStringLiteral("Are you sure you want to delete all messages in \"%1\"?\n\nThis action cannot be undone.").arg(name)
+            : QStringLiteral("Are you sure you want to delete all message history with %1?\n\nThis action cannot be undone.").arg(name);
+        if(group && !deleteChat) text+="\n\nThis will clear history just for you, not for other participants of the chat.";
+        auto* dialog=new NativeMessageDialog(this,deleteChat ? "Delete chat" : "Clear history",text,QMessageBox::Yes|QMessageBox::No,QMessageBox::NoButton,"Delete","Cancel",true);
+        dialog->setObjectName(deleteChat ? "peerDeleteChatModal" : "peerClearHistoryModal"); dialog->setAttribute(Qt::WA_DeleteOnClose);
+        NativeCheckBox* revoke=nullptr;
+        if(!self && !group && peer.peer_kind!="bot" && peer.peer_kind!="service") {
+            const QString label="Also delete for "+name;
+            // This source-positioned native indicator paints plain text. Qt's
+            // mnemonic escaping would visibly duplicate ampersands here.
+            revoke=new NativeCheckBox(label); revoke->setShortcut(QKeySequence()); revoke->setObjectName("peerHistoryRevoke"); revoke->setAccessibleName(label); revoke->setFixedWidth(272); revoke->setFixedHeight(22); revoke->setProperty("nativeIndicatorTextSkip",12); revoke->setProperty("nativeIndicatorTextTop",1); revoke->setStyleSheet("font-size:14px;background:transparent;");
+            dialog->appendContent(revoke);
+        }
+        const bool preview=desktop_ui::is_preview_backend(*provider);
+        if(!deleteChat && !self && !group && peer.peer_kind!="service") {
+            const auto ttl=desktop_ui::preview_peer_details(*provider,id).auto_delete_seconds;
+            auto* link=new QPushButton(ttl ? "Edit Auto-Delete Settings" : "Enable Auto-Delete"); link->setObjectName("peerHistoryAutoDeleteLink"); link->setProperty("nativeMessageLink",true); link->setAutoDefault(false); link->setCursor(Qt::PointingHandCursor);
+            QFont font("Open Sans"); font.setPixelSize(14); link->setFont(font); link->setFixedSize(QFontMetrics(font).horizontalAdvance(link->text()),QFontMetrics(font).height()); dialog->appendContent(link,20,10);
+            QObject::connect(link,&QPushButton::clicked,dialog,[this,page=QPointer<NativeMessageDialog>(dialog),link=QPointer<QPushButton>(link),provider,generation,user,id,name] {
+                if(!page || !link) return;
+                if(client_!=provider || session_generation_!=generation || store_.current_user_id()!=user || store_.selected_conversation_id()!=id) { page->reject(); return; }
+                page->setProperty("groupDraftAutoDeleteSeconds",desktop_ui::preview_peer_details(*provider,id).auto_delete_seconds); page->setProperty("groupAutoDeleteSupported",desktop_ui::is_preview_backend(*provider));
+                const auto about=QString("Automatically delete new messages for you and %1 after a certain period of time.<br><br>You can also set a default <a href=\"local:auto-delete\">self-destruct timer</a> for all your chats in Settings.").arg(name.toHtmlEscaped());
+                show_group_auto_delete_dialog(page,about,[this,page,link,provider,generation,user,id](int seconds) {
+                    if(!page || !link) return false;
+                    if(client_!=provider || session_generation_!=generation || store_.current_user_id()!=user || store_.selected_conversation_id()!=id) { page->reject(); return false; }
+                    const auto result=desktop_ui::preview_set_auto_delete(*provider,id,seconds); if(!result.ok) { page->setErrorMessage(qstr(result.error_message)); return false; }
+                    link->setText(seconds ? "Edit Auto-Delete Settings" : "Enable Auto-Delete"); link->setFixedWidth(link->fontMetrics().horizontalAdvance(link->text())); sync_after_server_mutation(); return true;
+                },"peerAutoDeleteModal",true);
+            });
+        }
+        auto* submit=dialog->standardButton(QMessageBox::Yes); submit->setEnabled(preview);
+        if(!preview) submit->setToolTip("History removal isn't available for this account yet.");
+        dialog->setConfirmationHandler([this,page=QPointer<NativeMessageDialog>(dialog),revoke=QPointer<QCheckBox>(revoke),provider,generation,user,id,deleteChat] {
+            if(!page) return;
+            if(client_!=provider || session_generation_!=generation || store_.current_user_id()!=user || store_.selected_conversation_id()!=id) { page->reject(); return; }
+            if(!desktop_ui::is_preview_backend(*provider)) return;
+            const auto result=desktop_ui::preview_remove_history(*provider,id,deleteChat,revoke && revoke->isChecked());
+            if(!result.ok) { page->setErrorMessage(qstr(result.error_message)); return; }
+            if(!deleteChat) hide_composer_reply_bar();
+            const QScopedValueRollback<bool> restoring(composer_restoring_,true);
+            if(deleteChat) hide_composer_reply_bar();
+            store_.apply_sync(provider->conversation_sync());
+            if(deleteChat) { composer_->clear(); composer_drafts_.remove(qstr(id)); composer_draft_peer_.clear(); store_.set_selected_conversation({}); conversation_->clear(); message_action_id_->clear(); attachment_id_->clear(); }
+            else { store_.set_selected_conversation(id); conversation_->setText(qstr(id)); }
+            render_store(); save_cache(); page->accept();
+        });
+        dialog->refreshNativePalette(); present_dialog(dialog);
+    }
+
     void confirm_and_leave_selected_conversation() {
         const auto conversation = store_.selected_conversation_id();
         if (conversation.empty()) return;
@@ -15354,7 +15465,9 @@ protected:
         const bool channel = kind == DetailPeerKind::BroadcastChannel;
         const QString title = channel ? QStringLiteral("Leave Channel") : QStringLiteral("Leave Group");
         const QString body = channel
-            ? QStringLiteral("Are you sure you want to leave\nthis channel?")
+            ? QStringLiteral("Are you sure you want to leave this channel?")
+            : selected && selected->peer_kind=="group"
+            ? QStringLiteral("Are you sure you want to delete all message history and leave «%1»?\n\nThis action cannot be undone.").arg(peer_display_title(*selected))
             : QStringLiteral("Are you sure you want to leave this group?");
         if (ask_confirmation(this,title,body,"Leave",true) != QMessageBox::Yes) return;
         if(client_!=provider || session_generation_!=generation || store_.selected_conversation_id()!=conversation) return;

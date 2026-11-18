@@ -702,6 +702,7 @@ public:
         }
         auto* conversation = find_conversation(id);
         if (!conversation) return preview_error<ConversationActionResult>("unknown_conversation", "Choose a preview chat first.");
+        if(std::find(conversation->participant_user_ids.begin(),conversation->participant_user_ids.end(),user_id_)==conversation->participant_user_ids.end()) return preview_error<ConversationActionResult>("preview_owner_required","You cannot change this chat from this account.");
         const auto current = auto_delete_.find(id);
         const int previous = current == auto_delete_.end() ? 0 : current->second;
         if (previous == seconds) return conversation_result(*conversation);
@@ -757,6 +758,22 @@ public:
         std::erase(result.conversation.participant_user_ids, user_id_);
         std::erase_if(conversations_, [&](const auto& entry) { return entry.conversation_id == id; });
         return result;
+    }
+
+    AckResult remove_history(const std::string& id,bool delete_chat,bool revoke_for_other) {
+        std::lock_guard lock(mutex_);
+        if(revoke_for_other) return preview_error<AckResult>("preview_revoke_unavailable","Deleting for both participants isn't available yet.");
+        auto* conversation=find_conversation(id);
+        if(!conversation && id==user_id_) {
+            if(delete_chat) return accepted();
+            SyncedConversation saved; saved.conversation_id=id; saved.title="Saved Messages"; saved.peer_kind="user"; saved.participant_user_ids={user_id_}; saved.version=1; saved.full_snapshot=true;
+            conversations_.push_back(std::move(saved)); conversation=&conversations_.back();
+        }
+        if(!conversation) return preview_error<AckResult>("unknown_conversation","This preview chat does not exist.");
+        if(std::find(conversation->participant_user_ids.begin(),conversation->participant_user_ids.end(),user_id_)==conversation->participant_user_ids.end()) return preview_error<AckResult>("preview_owner_required","You cannot change this chat from this account.");
+        if(delete_chat) { std::erase_if(conversations_,[&](const auto& entry) { return entry.conversation_id==id; }); drafts_.erase(id); }
+        else { conversation->messages.clear(); conversation->read_markers.clear(); conversation->changes.clear(); conversation->next_before_message_id.clear(); conversation->has_more=false; conversation->full_snapshot=true; ++conversation->version; }
+        return accepted();
     }
 
     AckResult report_conversation(const std::string& id, const std::string& reason, const std::string&) override {
@@ -1045,6 +1062,11 @@ backend::ConversationActionResult preview_set_auto_delete(backend::ChatBackend& 
 PreviewPeerDetails preview_peer_details(const backend::ChatBackend& backend, const std::string& id) {
     if (const auto* preview = dynamic_cast<const PreviewBackend*>(&backend)) return preview->details(id);
     return {};
+}
+
+backend::AckResult preview_remove_history(backend::ChatBackend& backend,const std::string& id,bool delete_chat,bool revoke_for_other) {
+    if(auto* preview=dynamic_cast<PreviewBackend*>(&backend)) return preview->remove_history(id,delete_chat,revoke_for_other);
+    return preview_error<backend::AckResult>("preview_required","History removal simulation is only available in the local UI preview.");
 }
 
 std::vector<backend::ContactEntry> preview_blocked_users(const backend::ChatBackend& backend) {

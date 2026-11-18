@@ -1,5 +1,19 @@
 # Desktop UI trace — TASK-5 / REQ-5
 
+### Pass264: F725 native history removal confirmations (partial checkpoint)
+
+- Source DeleteMessagesBox uses320px no-title body, boxPadding + GenericBox top skip,20px medium gap, source destructive Delete/Cancel footer, ordinary-user Also delete for name checkbox, group clear-for-me text and ordinary-user Auto-Delete link. Add the native confirmation frontends to Clear history/Delete chat rather than leave these menu rows gray. Preserve peer/provider/user/generation across the dialog.
+- Preview clear/delete operations affect only the isolated provider's account view and validate ownership. Formal backend contracts and cross-participant revocation remain unsupported/unverified; no new server RPC is invented. Reuse the existing native auto-delete drum path for the dependent link, with exact source about/presets/Save/Cancel/Disable; global auto-delete navigation remains a separate follow-up if unavailable.
+
+| ID | Type | Source Evidence | Expected UI / Behavior | Implementation | Verification | Status |
+|---|---|---|---|---|---|---|
+| F725-C1 | component | DeleteMessagesBox/layers.style/lang strings | original clear/delete prompt, checkbox, source footer and links | shared NativeMessageDialog content additions and scoped controller | actual320px/24,22/20px-gap/options/Cancel/error checks; light/dark raw PNG inspection | source/fixture/manual PASS; original pixels and all-scheme live switching unverified |
+| F725-I1 | interaction | provider/session/peer ownership; preview isolation | clear preserves peer/draft, delete removes only selected preview chat; stale/formal blocked | explicit preview-only helpers and guarded controller | actual preview clear/delete/Saved/other draft/Cancel/revoke error/stale/formal/owner and TTL Cancel-Save-Disable | fixture-only PASS; formal history/revocation unverified |
+
+- Final Release SHA256 `0c8f5d9f36a06951977d2761ae08ffc1bd5f832a5386571e696535990147459a`: focused light/dark5.800/6.171s,35-state offscreen1x/Windows2x21.849/36.848s, full light/dark76.556/74.638s, Windows Calls14.650s/notifications12.623s; TCP7/7 in5.835s.628inputs in6manifests agree with working/index/fresh staged export;34source/asset groups checked. Strict original comparison remains26failed9unverified; layout check proves dimensions only. No reference/crop/threshold changes.
+- PNG review found duplicate ampersands from mnemonic escaping in source-positioned plain checkbox text; fixed text and suppressed accidental shortcuts, with explicit name/shortcut checks. The error PNG is captured before the checkbox animation settles: logical checked-state/error retention passes, but that PNG is not accepted as its final checked-state appearance. Settle this capture in the next batch. Global TTL link navigation and other action dialogs remain next work. No new installed-skill rule gap; these inspection/capture omissions are execution misses under the existing workflow.
+- Next: F726 global Auto-Delete Messages settings entry from the peer timer/about link, with explicit preview account ownership and source presets/custom/confirmation. Also remove the independently discovered obsolete profile leave handler by reusing the guarded controller; preserve hamburger regression. Parent TASK-5 remains incomplete; no official-provider, live permission, revocation or pixel acceptance claimed.
+
 ### Pass263: F724 peer menu creation/account/finite-mute conditions (partial checkpoint)
 
 - Source PeerData::canCreatePolls permits Self and ordinary bots; skipCreateActions suppresses blocked, not-started bots and unavailable creation contexts. canCreateTodoLists requires Premium, excludes broadcasts and requires user or permitted group. Source label is Create Checklist, menuIconCreateTodoList uses original menu/select24px. F723 omitted these conditions; its base snapshots were not complete content acceptance.

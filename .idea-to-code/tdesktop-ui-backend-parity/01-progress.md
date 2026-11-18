@@ -3,8 +3,8 @@
 ## Current Phase
 
 - Status: in_progress
-- Current focus: REQ-5 TASK-5 ongoing; user prioritizes peer header menus; leave preview open except necessary rebuild.
-- Next gate: Full peer menu/action UI, original pixels and server authority/hardware remain incomplete.
+- Current focus: Peer menu dependent native UI
+- Next gate: Remaining source/native-pixel and action-dialog acceptance
 
 ## Local Records
 
@@ -13,9 +13,9 @@
 | Role | Latest Evidence | Covers |
 |------|-----------------|--------|
 | Planner | Requirements and Acceptance Matrix for REQ-5 TASK-5 cover feasible native UI pending/error states with backend validation deferred. Plan revision36 registers desktop_chat_store.h/cpp and store_test.cpp for F524, a backward-compatible optional pending reply target after timestamp. Preserve production backend interfaces/wire/cache schema and pre-existing dirty model changes. Planned verification: compiled app_desktop_store_test pending/failure/cache checks and actual Qt pre-response quote plus acknowledged-result separation. Implementation Quality Contract keeps one native Qt/controller/store path and forbids private state mutation or fake sent delivery. Implementation plan-check passed, backlog synchronized, Exploration and READY brief shown in main chat and bound to tdesktop-ui-backend-parity-r36-20261116041133. | REQ-5 |
-| Implementer | Implemented REQ-5 TASK-5 Pass263 F724: explicit HeaderPeerMenuOptions; Self/ordinaryBot polls; Premium Create Checklist ordering with original menu/select24; bot-start and source skip-creation conditions; preview blocked data; source FormatMuteForTiny right caption including <=60s/year/forever boundaries. Preview Premium cache is provider/user/session-bound and account ID checked; formal feature lookup is once-per-context asynchronous warmed after auth without rebuilding an open popup. Added13 actual scene captures/nonpremium-premium/user-group-self-bot-start-channel/finite conditions, restricted creation, cache owner/mismatched user and actual header Premium checks. Source syntax and focused Release light passed; full validation pending. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118161750 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133.576assets/13support; unresolved permission/service/forum and action-dialog UI remain. | REQ-5 |
-| Validator | Ran REQ-5 TASK-5 Pass263 source-only staged34/34,576assets/13support,628inputs/6manifests coherent binary4fa34f2e10760ac42dd5fe519e265c3f6dfc9e5db7067c35b5aa67fb0a67a2e9. fixture-only actual13 source condition scenes/nonpremium-premium Self/Bot-start/group/broadcast/restricted creation/mismatched account recovery/actual Premium popup/finite caption boundaries; calls light5.14/dark4.88; GUI1x21.37/Windows2x38.66s35states/menu; full light74.24/dark75.73; nativeWindows Calls14.17/notification16.65 PASS. real-product-path disposableTCP7/7 including auth warm path PASS; formal Premium cache/push/late feature response unverified. manual-inspection raw Premium/finite/dark scenes. Strict26failed9unverified dimensions only PASS; mobile preserved and preview reopened; remaining action dialogs/authority variants not accepted. | REQ-5 |
-| Reviewer | Reviewed REQ-5 TASK-5 Pass263; same-agent review by root only; no separate agent ran checks. Implementation Quality Contract: explicit options distinguish premium/authority/creation conditions, actual Self/Bot rules, original24px checklist mask, FormatMuteForTiny exact bounds, user-provider-generation checked cache, async formal warmup avoids menu rebuild/blocking. Obvious better alternative check: consume existing typed account feature API and scope its results rather than assume premium or issue synchronous formal menu RPC; retain unknown permission/action gaps instead of fabricated success. Reviewed13 actual source-derived scenes, independent caption boundary cases, user mismatch recovery, actual popup, full/native/TCP/source hash and raw images. Strict26failed9unverified retained; action dialogs and admin/service/forum/live-authority incomplete. No installed-skill changes and mobile intact. | REQ-5 |
+| Implementer | Implemented REQ-5 TASK-5 Pass264 F725 native history clear/delete confirmations and dependent peer TTL frontend, scoped preview-only account-view mutations and stale/provider/ownership guards. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118165010 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133. Main and PreviewBackend syntax passed; diagnostic actual Qt checks passed; manual PNG inspection exposed literal ampersand duplication and corrected source-positioned native checkbox text plus shortcut suppression. Final Release build/QA pending; formal history removal/revocation/global TTL navigation and remaining action dialogs unverified. | REQ-5 |
+| Validator | Pass264 REQ-5 TASK-5: source-only34/34 fresh staged-export checks and628inputs/6manifests working/index/export exact; fixture-only final Release focused light/dark5.800/6.171s,35-state offscreen1x21.849/Windows2x36.848s/menu regressions/full light76.556/dark74.638/nativeWindows Calls14.650/notifications12.623 PASS; real-product-path disposable TCP7/7 5.835s. Manual-inspection raw clear user/group/Saved/TTL light/dark passed layout; duplicate ampersand corrected; error PNG is pre-animation checked state and not static checked-state acceptance, next batch settles capture. Binary0c8f5d9f36a06951977d2761ae08ffc1bd5f832a5386571e696535990147459a; strict26failed9unverified and dimension-only PASS. Formal history/revocation/global TTL navigation/live all-scheme/original pixels remain unverified. | REQ-5 |
+| Reviewer | Reviewed REQ-5 TASK-5 Pass264 implementation and verification: same-agent review by root only; no separate agent ran checks. Implementation Quality Contract: native320px confirmation/options/text and shared footer, preview-only owner guards; Cancel/draft/other-peer isolation and stale/formal rejection checked. Obvious better alternative check: reuse NativeMessageDialog and native TTL drum instead of generic forms or invented RPCs. Source34/34,628inputs/6manifests, final Release full/focused/menu/nativeWindows/TCP7/7 evidence reviewed. Ampersands fixed after raw PNG inspection. Error checkbox PNG is pre-animation and not static acceptance; next capture must settle. Global TTL/action dialogs/old profile leave path/permissions/original pixels remain incomplete; strict26failed9unverified. Original mobile2 hashes unchanged; no push or baseline/threshold change. | REQ-5 |
 | Closer | Pre-close verify passed; prior role evidence is current. TASK-5 REQ-5 identified transient top-level menu-window source is closed by a partial milestone, while full native pixel acceptance remains incomplete. Final decision Progress with gate alignment partial26failed9unverified; final preview restarted and available. No commit,push,publish or baseline promotion. Continue static Settings/chat/info alignment with both Show-event and animation regressions retained; no blanket all-display no-flicker claim. | REQ-5 |
 
 ## Milestone History
@@ -4936,5 +4936,47 @@ Validation types: real-product-path, mock-only, fixture-only, source-only, dom-o
 ### 2026-11-18T16:47:01+00:00 - checkpoint
 
 - Detail: Pass263-F724-menu-creation-conditions: REQ-5 TASK-5 Self/Bot/Premium/restricted creation menu conditions, original Checklist mask, scoped async Premium cache and native finite-mute right caption.; verified: source-only34/34 and628inputs/6manifests; fixture-only13scenes/focused/full/both35/menu/nativeWindows PASS; real-product-path TCP7/7; raw Premium/finite menus inspected. Strict26failed9unverified; authority/action UI incomplete.; gate: partial
+- Covers: REQ-5
+
+### 2026-11-18T16:50:09+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r36-20261118165009: agent owns TASK-5
+
+### 2026-11-18T16:50:10+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r36-20261118165010 for TASK-5
+
+### 2026-11-18T17:40:01+00:00 - role-implementer
+
+- Detail: Implemented REQ-5 TASK-5 Pass264 F725 native history clear/delete confirmations and dependent peer TTL frontend, scoped preview-only account-view mutations and stale/provider/ownership guards. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118165010 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133. Main and PreviewBackend syntax passed; diagnostic actual Qt checks passed; manual PNG inspection exposed literal ampersand duplication and corrected source-positioned native checkbox text plus shortcut suppression. Final Release build/QA pending; formal history removal/revocation/global TTL navigation and remaining action dialogs unverified.
+- Covers: REQ-5
+
+### 2026-11-18T17:47:27+00:00 - role-validator
+
+- Detail: Pass264 REQ-5 TASK-5: source-only34/34 fresh staged-export checks and628inputs/6manifests working/index/export exact; fixture-only final Release focused light/dark5.800/6.171s,35-state offscreen1x21.849/Windows2x36.848s/menu regressions/full light76.556/dark74.638/nativeWindows Calls14.650/notifications12.623 PASS; real-product-path disposable TCP7/7 5.835s. Manual-inspection raw clear user/group/Saved/TTL light/dark passed layout; duplicate ampersand corrected; error PNG is pre-animation checked state and not static checked-state acceptance, next batch settles capture. Binary0c8f5d9f36a06951977d2761ae08ffc1bd5f832a5386571e696535990147459a; strict26failed9unverified and dimension-only PASS. Formal history/revocation/global TTL navigation/live all-scheme/original pixels remain unverified.
+- Covers: REQ-5
+
+## Pass264-F725-history-confirmations (gate: partial)
+
+- Timestamp: 2026-11-18T17:47:28+00:00
+- Delivered: REQ-5 TASK-5 native Clear history/Delete chat frontends, scoped preview removal and dependent TTL Save/Cancel/Disable.
+- Verified: source-only34/34 plus628inputs/6manifests; fixture-only focused/full light/dark,35states at two scales/menu/nativeWindows PASS; real-product-path TCP7/7; manual light/dark prompt PNGs. Strict26failed9unverified, error-checkbox animation capture not accepted.
+- Next: F726 global TTL navigation/settings and guarded profile leave reuse; settle error checkbox capture, then remaining action dialogs and send/date-time.
+- Covers: REQ-5
+
+### Verification - Pass264-F725-history-confirmations (gate: partial)
+
+- Timestamp: 2026-11-18T17:47:28+00:00
+- Verified: source-only34/34 plus628inputs/6manifests; fixture-only focused/full light/dark,35states at two scales/menu/nativeWindows PASS; real-product-path TCP7/7; manual light/dark prompt PNGs. Strict26failed9unverified, error-checkbox animation capture not accepted.
+- Covers: REQ-5
+
+### 2026-11-18T17:47:28+00:00 - checkpoint
+
+- Detail: Pass264-F725-history-confirmations: REQ-5 TASK-5 native Clear history/Delete chat frontends, scoped preview removal and dependent TTL Save/Cancel/Disable.; verified: source-only34/34 plus628inputs/6manifests; fixture-only focused/full light/dark,35states at two scales/menu/nativeWindows PASS; real-product-path TCP7/7; manual light/dark prompt PNGs. Strict26failed9unverified, error-checkbox animation capture not accepted.; gate: partial
+- Covers: REQ-5
+
+### 2026-11-18T17:47:41+00:00 - role-reviewer
+
+- Detail: Reviewed REQ-5 TASK-5 Pass264 implementation and verification: same-agent review by root only; no separate agent ran checks. Implementation Quality Contract: native320px confirmation/options/text and shared footer, preview-only owner guards; Cancel/draft/other-peer isolation and stale/formal rejection checked. Obvious better alternative check: reuse NativeMessageDialog and native TTL drum instead of generic forms or invented RPCs. Source34/34,628inputs/6manifests, final Release full/focused/menu/nativeWindows/TCP7/7 evidence reviewed. Ampersands fixed after raw PNG inspection. Error checkbox PNG is pre-animation and not static acceptance; next capture must settle. Global TTL/action dialogs/old profile leave path/permissions/original pixels remain incomplete; strict26failed9unverified. Original mobile2 hashes unchanged; no push or baseline/threshold change.
 - Covers: REQ-5
 
