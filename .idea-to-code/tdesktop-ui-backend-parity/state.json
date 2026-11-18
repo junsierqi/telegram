@@ -3,7 +3,7 @@
   "title": "Telegram Desktop UI and backend parity improvement",
   "slug": "tdesktop-ui-backend-parity",
   "created_at_utc": "2026-11-14T08:44:20+00:00",
-  "updated_at_utc": "2026-11-18T09:03:16+00:00",
+  "updated_at_utc": "2026-11-18T10:33:58+00:00",
   "state": "in_progress",
   "phase": "ready_to_implement",
   "implementation_ready": true,
@@ -15,7 +15,7 @@
   "ready_task_output_id": "tdesktop-ui-backend-parity-r36-20261116041133",
   "ready_task_output_plan_revision": 36,
   "ready_task_output_at_utc": "2026-11-16T04:11:33+00:00",
-  "current_focus": "TASK-5 REQ-5 native UI details and F711 remaining notification paths",
+  "current_focus": "TASK-5 REQ-5 native UI details; file controls and actual notification surface next",
   "next_gate": "Overall pixel parity and feasible remaining native UI",
   "finalized_at_utc": null,
   "milestones": [
@@ -210,6 +210,18 @@
       "covers": [
         "REQ-5"
       ]
+    },
+    {
+      "name": "F712 native notification menus and session ownership",
+      "timestamp_utc": "2026-11-18T10:33:57+00:00",
+      "event_sequence": 921,
+      "delivered": "Native category mute/tone/duration/custom controls, local expiry, source-correct input geometry, Calls Show in Chat glyph and former-session action guards",
+      "verified": "mock-only:254c focused/full lightDPR1 and darkDPR2, native Windows notifications/Calls and35GUIstates x2; real-product-path:TCP UI7/7; source-only:independent index33/33 and597fingerprints; manual-inspection:final raw menu/tone/input PNGs; strict pixel26failed9unverified, overall parity incomplete",
+      "next": "Commit validated254c locally, fix confirmed unmapped file download glyph, then align actual notification title/close/hover/inline reply and continue exception/capability and other native UI gaps with menu regression",
+      "gate_status": "partial",
+      "covers": [
+        "REQ-5"
+      ]
     }
   ],
   "blocks": [],
@@ -251,7 +263,7 @@
     }
   ],
   "plan_revision": 36,
-  "event_sequence": 915,
+  "event_sequence": 921,
   "last_verified_event_sequence": 249,
   "last_verify_ok": false,
   "last_verified_plan_revision": null,
@@ -2020,6 +2032,16 @@
           "REQ-5"
         ],
         "plan_revision": 36
+      },
+      {
+        "timestamp_utc": "2026-11-18T10:08:02+00:00",
+        "event_sequence": 918,
+        "role": "implementer",
+        "evidence": "Implemented REQ-5 TASK-5 F712 native category mute/tone/duration flow and source15PNG masks,545resources. Shared NativeIconMenuAction now serves Calls and notification menus with tiny duration labels,live ink/icon; fixed missing Calls Show in Chat alias. Added local category expiry, remembered picker durations,320x302 drum and320x197 linked day/hour/minute inputs with source80px fields at integer-third positions and source -2/-1 Qt margin cancellation, input/border painting order and150ms focus. Tone364px Default/No sound/draft volume preserves Cancel; unavailable uploads/audio remain honest. Existing real-notification actions now capture session generation. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118090752 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133. MSVC syntax preflight caught Qt forever macro collision before full build; corrected, main/widgets passed. Shared-field shadow warnings corrected. Final254c Release and focused light/dark plus full light passed; full dark/current comprehensive evidence pending. Parent native parity still incomplete.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 36
       }
     ],
     "validator": [
@@ -3258,6 +3280,16 @@
         "event_sequence": 913,
         "role": "validator",
         "evidence": "Ran REQ-5 TASK-5 final253f: mock-only full actual Qt lightDPR1 PASS74.084s/darkDPR2 PASS95.098s within original360s; focused notifications PASS3.616s/4.256s; native WindowsDPR1 notifications5.606s and Calls11.127s; WindowsDPR2/offscreenDPR1 GUI35states each. real-product-path disposable custom-backend TCP UI7/7. source-only independent staged export33/33 (22source/11resource);582 build/capture inputs match working/index/export; six manifests match source fingerprints and SHAa7eb8a9366c08a6ff3c806a656b0c1c66c78b084c8eea80a1d9391bc209c185b. manual-inspection final global/category/reaction-source/monitor/demo PNGs. Kept initial rejected monitor PNG and source-check count failure diagnostics. Strict pixel26failed9unverified; geometry PASS only. Mobile hashes unchanged,unstaged. Visible responsive preview52552 left open. No hardware/official-provider/original-new-page pixel acceptance.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 36
+      },
+      {
+        "timestamp_utc": "2026-11-18T10:33:31+00:00",
+        "event_sequence": 919,
+        "role": "validator",
+        "evidence": "Ran REQ-5 TASK-5 F712 final254c: mock-only focused lightDPR1/darkDPR2 PASS5.178s/6.857s; full PASS70.883s/97.225s within original360; native WindowsDPR1 notifications8.332s/Calls9.563s; WindowsDPR2/offscreenDPR1 GUI35states each. real-product-path disposable custom TCP UI7/7. source-only independent staged export33/33 and597 input hashes match working/index/export; six manifests coherent with SHA5fd2c778b575ecc3daa4261d6cbce632c08038d334021a92c8b0b3c83513139f. manual-inspection final light/dark mute/tone/custom PNGs. Actual menu glyph pixels, durations,80px field coordinates,Cancel/Save/expiry and same-client changed-generation guards passed. Strict26failed9unverified; geometry PASS only. No real tone upload/playback/category-default RPC or original-new-page pixel acceptance. Preview56188 visible/responding; mobile original hashes unchanged,unstaged.",
         "covers": [
           "REQ-5"
         ],
@@ -4534,6 +4566,16 @@
           "REQ-5"
         ],
         "plan_revision": 36
+      },
+      {
+        "timestamp_utc": "2026-11-18T10:33:32+00:00",
+        "event_sequence": 920,
+        "role": "reviewer",
+        "evidence": "Reviewed REQ-5 TASK-5 F712 implementation and254c verification. same-agent review by root only; no separate agent ran checks. Implementation Quality Contract: one shared native menu renderer and existing local preference/notification delivery path, source original masks and bounded Qt inputs; no invented backend default-notification/ringtone RPC or audio success. Obvious better alternative check: reused existing drum,settings controls,slide wrapper and footer, shared the Calls menu action and fixed its unmapped glyph; Source MaskedInputField margins/paint order and integer-third fields avoid CSS approximations. Full/focused/Windows/TCP/index checks are coherent, raw PNGs reviewed, no source/reference/threshold edits during capture and original mobile edits preserved. Remaining native UI is explicit: confirmed blank document download key, actual banner title/close/hover/inline reply, exception forms and capability examples; strict26failed9unverified. Source-byte-only confidence missed literal mapping, but existing runtime/trace rules already required integration review; execution omission, not demonstrated skill-rule gap. Save coherent local slice then continue; no push or overall completion claim.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 36
       }
     ],
     "closer": [
@@ -4770,17 +4812,15 @@
     }
   ],
   "pre_edit_guard_required": true,
-  "pre_edit_ok_id": "tdesktop-ui-backend-parity-preedit-r36-20261118081831",
+  "pre_edit_ok_id": "tdesktop-ui-backend-parity-preedit-r36-20261118090752",
   "pre_edit_plan_revision": 36,
-  "pre_edit_at_utc": "2026-11-18T08:18:31+00:00",
-  "pre_edit_event_sequence": 911,
+  "pre_edit_at_utc": "2026-11-18T09:07:52+00:00",
+  "pre_edit_event_sequence": 917,
   "pre_edit_task_id": "TASK-5",
   "pre_edit_files": [
     "client/src/app_desktop/main.cpp",
     "client/src/app_desktop/desktop_widgets.cpp",
     "client/src/app_desktop/desktop_widgets.h",
-    "client/src/app_desktop/desktop_assets.cpp",
-    "client/src/app_desktop/desktop_assets.h",
     "scripts/",
     "client/src/app_desktop/assets/native/",
     "docs/architecture/desktop-ui-trace.md",
@@ -9727,6 +9767,26 @@
       "plan_revision": 36,
       "event_sequence": 911,
       "at_utc": "2026-11-18T08:18:31+00:00"
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-preedit-r36-20261118090752",
+      "task_id": "TASK-5",
+      "owner": "agent",
+      "files": [
+        "client/src/app_desktop/main.cpp",
+        "client/src/app_desktop/desktop_widgets.cpp",
+        "client/src/app_desktop/desktop_widgets.h",
+        "scripts/",
+        "client/src/app_desktop/assets/native/",
+        "docs/architecture/desktop-ui-trace.md",
+        "docs/architecture/tdesktop-parity-audit.md"
+      ],
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r36-20261116041133",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r36-20261116041131",
+      "visible_output_id": "tdesktop-ui-backend-parity-visible-r36-20261116041307",
+      "plan_revision": 36,
+      "event_sequence": 917,
+      "at_utc": "2026-11-18T09:07:52+00:00"
     }
   ],
   "pre_edit_noncompliance": [
@@ -10590,6 +10650,25 @@
       "exploration_output_id": "tdesktop-ui-backend-parity-explore-r36-20261116041131",
       "event_sequence": 910,
       "acquired_at_utc": "2026-11-18T08:18:22+00:00"
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-lease-r36-20261118090752",
+      "owner": "agent",
+      "task_id": "TASK-5",
+      "files": [
+        "client/src/app_desktop/main.cpp",
+        "client/src/app_desktop/desktop_widgets.cpp",
+        "client/src/app_desktop/desktop_widgets.h",
+        "scripts/",
+        "client/src/app_desktop/assets/native/",
+        "docs/architecture/desktop-ui-trace.md",
+        "docs/architecture/tdesktop-parity-audit.md"
+      ],
+      "plan_revision": 36,
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r36-20261116041133",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r36-20261116041131",
+      "event_sequence": 916,
+      "acquired_at_utc": "2026-11-18T09:07:52+00:00"
     }
   ],
   "delegation_records": [
@@ -11048,7 +11127,8 @@
         "Pass249 Calls native history and New Call frontend",
         "Pass251c F708 call-panel controls/device/source frontend",
         "Pass252e F709 call chrome and F710 favorite reaction",
-        "F711 native notification settings first slice"
+        "F711 native notification settings first slice",
+        "F712 native notification menus and session ownership"
       ],
       "covered_requirements": [
         "REQ-5"

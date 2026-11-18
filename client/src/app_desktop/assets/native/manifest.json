@@ -3,7 +3,7 @@
   "resource_prefix": ":/native/",
   "tdesktop_commit": "690d9209eebef6b2d4efc1778b2a100b9fa6d55f",
   "lib_ui_commit": "2485c73fa0d5bd387a218461467d048ba7203f6a",
-  "asset_count": 530,
+  "asset_count": 545,
   "assets": [
     {
       "path": "fonts/OpenSans-Italic.ttf",
@@ -9540,6 +9540,336 @@
       "handling_decision": "Original PNG bytes and 24x24 logical canvas unchanged."
     },
     {
+      "path": "icons/menu/mute_for.png",
+      "sha256": "75aed07e36847bca60a78974d563e1dbcb431bb0c2b7162da5c1249276a2aab2",
+      "bytes": 728,
+      "source": "Telegram/Resources/icons/menu/mute_for.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/menu/mute_for.png",
+      "source_sha256": "75aed07e36847bca60a78974d563e1dbcb431bb0c2b7162da5c1249276a2aab2",
+      "id": "A-native-icons-menu-mute_for-png",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md and upstream LEGAL",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f settings_notifications.cpp / settings.style / boxes.style / menu_icons.style",
+      "status": "reused",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/menu/mute_for.png",
+      "type": "icon-mask",
+      "pixel_size": [
+        24,
+        24
+      ],
+      "scale": 1,
+      "rgba_sha256": "984ff9a2167b8081be306ff6b23ae875677a3aa55bee3b0b9a3c644840544c91",
+      "handling_decision": "Original PNG bytes and 24x24 logical canvas unchanged."
+    },
+    {
+      "path": "icons/menu/mute_for@2x.png",
+      "sha256": "8d7c83ddfe4881a95c0270859b4d8390f13f633b6cba9667c591c4627845c32d",
+      "bytes": 1302,
+      "source": "Telegram/Resources/icons/menu/mute_for@2x.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/menu/mute_for@2x.png",
+      "source_sha256": "8d7c83ddfe4881a95c0270859b4d8390f13f633b6cba9667c591c4627845c32d",
+      "id": "A-native-icons-menu-mute_for@2x-png",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md and upstream LEGAL",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f settings_notifications.cpp / settings.style / boxes.style / menu_icons.style",
+      "status": "reused",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/menu/mute_for@2x.png",
+      "type": "icon-mask",
+      "pixel_size": [
+        48,
+        48
+      ],
+      "scale": 2,
+      "rgba_sha256": "4c0c4f12d0d5b50ef8e3757803a9fe53ed5622cb9ea7d6be970fecafd762cd23",
+      "handling_decision": "Original PNG bytes and 24x24 logical canvas unchanged."
+    },
+    {
+      "path": "icons/menu/mute_for@3x.png",
+      "sha256": "d67ac392db19a1c8752439aa7eecb90f95a97acb984a40325e49e0feabf11095",
+      "bytes": 1900,
+      "source": "Telegram/Resources/icons/menu/mute_for@3x.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/menu/mute_for@3x.png",
+      "source_sha256": "d67ac392db19a1c8752439aa7eecb90f95a97acb984a40325e49e0feabf11095",
+      "id": "A-native-icons-menu-mute_for@3x-png",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md and upstream LEGAL",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f settings_notifications.cpp / settings.style / boxes.style / menu_icons.style",
+      "status": "reused",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/menu/mute_for@3x.png",
+      "type": "icon-mask",
+      "pixel_size": [
+        72,
+        72
+      ],
+      "scale": 3,
+      "rgba_sha256": "d6a88c705703cd8a0f8d3dbc57ec6ed4cdcf9a1de8da605edf76170a66335161",
+      "handling_decision": "Original PNG bytes and 24x24 logical canvas unchanged."
+    },
+    {
+      "path": "icons/menu/mute_for_plain.png",
+      "sha256": "c9016135d7af92668c57646f881e1a451c4a8547999d6b5f87ebf3d4979ad0f1",
+      "bytes": 472,
+      "source": "Telegram/Resources/icons/menu/mute_for_plain.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/menu/mute_for_plain.png",
+      "source_sha256": "c9016135d7af92668c57646f881e1a451c4a8547999d6b5f87ebf3d4979ad0f1",
+      "id": "A-native-icons-menu-mute_for_plain-png",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md and upstream LEGAL",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f settings_notifications.cpp / settings.style / boxes.style / menu_icons.style",
+      "status": "reused",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/menu/mute_for_plain.png",
+      "type": "icon-mask",
+      "pixel_size": [
+        24,
+        24
+      ],
+      "scale": 1,
+      "rgba_sha256": "1dfc0fd886a6a008c687b57084f4de493dc398cc1483e99b97954ddcad7203f3",
+      "handling_decision": "Original PNG bytes and 24x24 logical canvas unchanged."
+    },
+    {
+      "path": "icons/menu/mute_for_plain@2x.png",
+      "sha256": "624194ed2c5c121cf1349832c46b76ea9f12a35e8d3c9c06b420c5441256dcba",
+      "bytes": 795,
+      "source": "Telegram/Resources/icons/menu/mute_for_plain@2x.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/menu/mute_for_plain@2x.png",
+      "source_sha256": "624194ed2c5c121cf1349832c46b76ea9f12a35e8d3c9c06b420c5441256dcba",
+      "id": "A-native-icons-menu-mute_for_plain@2x-png",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md and upstream LEGAL",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f settings_notifications.cpp / settings.style / boxes.style / menu_icons.style",
+      "status": "reused",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/menu/mute_for_plain@2x.png",
+      "type": "icon-mask",
+      "pixel_size": [
+        48,
+        48
+      ],
+      "scale": 2,
+      "rgba_sha256": "9da4e03edfbe0172c44a4ddf54ec0f1bdcba9e811ba050127d3b67e107e43a51",
+      "handling_decision": "Original PNG bytes and 24x24 logical canvas unchanged."
+    },
+    {
+      "path": "icons/menu/mute_for_plain@3x.png",
+      "sha256": "6ebeecb07bab76bcd60179813b4b09e8d98cb29fa16019c2b4176c41f3fe47a2",
+      "bytes": 1139,
+      "source": "Telegram/Resources/icons/menu/mute_for_plain@3x.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/menu/mute_for_plain@3x.png",
+      "source_sha256": "6ebeecb07bab76bcd60179813b4b09e8d98cb29fa16019c2b4176c41f3fe47a2",
+      "id": "A-native-icons-menu-mute_for_plain@3x-png",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md and upstream LEGAL",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f settings_notifications.cpp / settings.style / boxes.style / menu_icons.style",
+      "status": "reused",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/menu/mute_for_plain@3x.png",
+      "type": "icon-mask",
+      "pixel_size": [
+        72,
+        72
+      ],
+      "scale": 3,
+      "rgba_sha256": "0854337eec13088414c29cb7a911de5ae53b086e46c48b414eb5d56fbfd50a32",
+      "handling_decision": "Original PNG bytes and 24x24 logical canvas unchanged."
+    },
+    {
+      "path": "icons/menu/sound_select.png",
+      "sha256": "628fcb71cf492df372ac8eafa6da022da6ff806821a8ed7f8fc530e52c9ff7c0",
+      "bytes": 503,
+      "source": "Telegram/Resources/icons/menu/sound_select.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/menu/sound_select.png",
+      "source_sha256": "628fcb71cf492df372ac8eafa6da022da6ff806821a8ed7f8fc530e52c9ff7c0",
+      "id": "A-native-icons-menu-sound_select-png",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md and upstream LEGAL",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f settings_notifications.cpp / settings.style / boxes.style / menu_icons.style",
+      "status": "reused",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/menu/sound_select.png",
+      "type": "icon-mask",
+      "pixel_size": [
+        24,
+        24
+      ],
+      "scale": 1,
+      "rgba_sha256": "3623271d1e19adb096b6e605c3acd4069a0cd948ae70fbb27c37b25fabd29e92",
+      "handling_decision": "Original PNG bytes and 24x24 logical canvas unchanged."
+    },
+    {
+      "path": "icons/menu/sound_select@2x.png",
+      "sha256": "c89b9273dc3d7bbd0381df1a7b35da8d98a54f3673e12204b158f349ec961bda",
+      "bytes": 892,
+      "source": "Telegram/Resources/icons/menu/sound_select@2x.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/menu/sound_select@2x.png",
+      "source_sha256": "c89b9273dc3d7bbd0381df1a7b35da8d98a54f3673e12204b158f349ec961bda",
+      "id": "A-native-icons-menu-sound_select@2x-png",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md and upstream LEGAL",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f settings_notifications.cpp / settings.style / boxes.style / menu_icons.style",
+      "status": "reused",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/menu/sound_select@2x.png",
+      "type": "icon-mask",
+      "pixel_size": [
+        48,
+        48
+      ],
+      "scale": 2,
+      "rgba_sha256": "84a10542ba2333992574b51e26463105853bae72284aaa7d0d556c7a9a39ef84",
+      "handling_decision": "Original PNG bytes and 24x24 logical canvas unchanged."
+    },
+    {
+      "path": "icons/menu/sound_select@3x.png",
+      "sha256": "7ca7289a0548f00c41215b0dedbd467e3fbcc3ee29a59ba83f49d5b14f3bd07b",
+      "bytes": 1187,
+      "source": "Telegram/Resources/icons/menu/sound_select@3x.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/menu/sound_select@3x.png",
+      "source_sha256": "7ca7289a0548f00c41215b0dedbd467e3fbcc3ee29a59ba83f49d5b14f3bd07b",
+      "id": "A-native-icons-menu-sound_select@3x-png",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md and upstream LEGAL",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f settings_notifications.cpp / settings.style / boxes.style / menu_icons.style",
+      "status": "reused",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/menu/sound_select@3x.png",
+      "type": "icon-mask",
+      "pixel_size": [
+        72,
+        72
+      ],
+      "scale": 3,
+      "rgba_sha256": "7266bd64e9c8c500e467d50068e0cbd468afc3d0e78dfca0fce1a31ebd62bbfe",
+      "handling_decision": "Original PNG bytes and 24x24 logical canvas unchanged."
+    },
+    {
+      "path": "icons/menu/sound_disable.png",
+      "sha256": "786674b0d9cb07b16f4c4e3c304458fb44a96fa99c842c3dafcffb295045cbd5",
+      "bytes": 748,
+      "source": "Telegram/Resources/icons/menu/sound_disable.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/menu/sound_disable.png",
+      "source_sha256": "786674b0d9cb07b16f4c4e3c304458fb44a96fa99c842c3dafcffb295045cbd5",
+      "id": "A-native-icons-menu-sound_disable-png",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md and upstream LEGAL",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f settings_notifications.cpp / settings.style / boxes.style / menu_icons.style",
+      "status": "reused",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/menu/sound_disable.png",
+      "type": "icon-mask",
+      "pixel_size": [
+        24,
+        24
+      ],
+      "scale": 1,
+      "rgba_sha256": "6bcfddce7fc45ca64466f14cccd9ab3335274dc9a9c48c8cb8e156e507320525",
+      "handling_decision": "Original PNG bytes and 24x24 logical canvas unchanged."
+    },
+    {
+      "path": "icons/menu/sound_disable@2x.png",
+      "sha256": "15aae613d7c9247f8cc452e6e4e026d7b51a29cd307691110f06f13bbf7c8f84",
+      "bytes": 1365,
+      "source": "Telegram/Resources/icons/menu/sound_disable@2x.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/menu/sound_disable@2x.png",
+      "source_sha256": "15aae613d7c9247f8cc452e6e4e026d7b51a29cd307691110f06f13bbf7c8f84",
+      "id": "A-native-icons-menu-sound_disable@2x-png",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md and upstream LEGAL",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f settings_notifications.cpp / settings.style / boxes.style / menu_icons.style",
+      "status": "reused",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/menu/sound_disable@2x.png",
+      "type": "icon-mask",
+      "pixel_size": [
+        48,
+        48
+      ],
+      "scale": 2,
+      "rgba_sha256": "f2b3751f1ae2e271f11f1f7deab8d63a097cbe15aa09229011ed197abc3340d7",
+      "handling_decision": "Original PNG bytes and 24x24 logical canvas unchanged."
+    },
+    {
+      "path": "icons/menu/sound_disable@3x.png",
+      "sha256": "af315c67c06d83d3b9e77b993a67e60a8acd927c105e5fb562f3f7086aa2a364",
+      "bytes": 2084,
+      "source": "Telegram/Resources/icons/menu/sound_disable@3x.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/menu/sound_disable@3x.png",
+      "source_sha256": "af315c67c06d83d3b9e77b993a67e60a8acd927c105e5fb562f3f7086aa2a364",
+      "id": "A-native-icons-menu-sound_disable@3x-png",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md and upstream LEGAL",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f settings_notifications.cpp / settings.style / boxes.style / menu_icons.style",
+      "status": "reused",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/menu/sound_disable@3x.png",
+      "type": "icon-mask",
+      "pixel_size": [
+        72,
+        72
+      ],
+      "scale": 3,
+      "rgba_sha256": "905ffa40722264c6aff06c852c9c8e76d3e47c729866c80b1ed12087abfeebd7",
+      "handling_decision": "Original PNG bytes and 24x24 logical canvas unchanged."
+    },
+    {
+      "path": "icons/settings/add.png",
+      "sha256": "ff6bc6f148cd3b4bcaa64f3ed4e9da90fc19126138459ff07c51e60da9ef6d90",
+      "bytes": 236,
+      "source": "Telegram/Resources/icons/settings/add.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/settings/add.png",
+      "source_sha256": "ff6bc6f148cd3b4bcaa64f3ed4e9da90fc19126138459ff07c51e60da9ef6d90",
+      "id": "A-native-icons-settings-add-png",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md and upstream LEGAL",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f settings_notifications.cpp / settings.style / boxes.style / menu_icons.style",
+      "status": "reused",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/settings/add.png",
+      "type": "icon-mask",
+      "pixel_size": [
+        20,
+        20
+      ],
+      "scale": 1,
+      "rgba_sha256": "ce1ee6706850dfde582e1effad98dd0ba4b7bf9bcaca65e6662b84e95ca4b1d8",
+      "handling_decision": "Original PNG bytes and 20x20 logical canvas unchanged."
+    },
+    {
+      "path": "icons/settings/add@2x.png",
+      "sha256": "1eba0552a3ee84af5fdba6bb82cb55b6f3b9c5e67072c24fb5f0c26ae049e008",
+      "bytes": 310,
+      "source": "Telegram/Resources/icons/settings/add@2x.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/settings/add@2x.png",
+      "source_sha256": "1eba0552a3ee84af5fdba6bb82cb55b6f3b9c5e67072c24fb5f0c26ae049e008",
+      "id": "A-native-icons-settings-add@2x-png",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md and upstream LEGAL",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f settings_notifications.cpp / settings.style / boxes.style / menu_icons.style",
+      "status": "reused",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/settings/add@2x.png",
+      "type": "icon-mask",
+      "pixel_size": [
+        40,
+        40
+      ],
+      "scale": 2,
+      "rgba_sha256": "f1c6368b27081a31aacba8d843035bc8a27ea0208d6b26643a7bbe95c8acfb0b",
+      "handling_decision": "Original PNG bytes and 20x20 logical canvas unchanged."
+    },
+    {
+      "path": "icons/settings/add@3x.png",
+      "sha256": "6bdc29662fcf0ff6b1a291ed7c529da0c61193a0055f5d0be98478b6e3d83347",
+      "bytes": 400,
+      "source": "Telegram/Resources/icons/settings/add@3x.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/settings/add@3x.png",
+      "source_sha256": "6bdc29662fcf0ff6b1a291ed7c529da0c61193a0055f5d0be98478b6e3d83347",
+      "id": "A-native-icons-settings-add@3x-png",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md and upstream LEGAL",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f settings_notifications.cpp / settings.style / boxes.style / menu_icons.style",
+      "status": "reused",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/settings/add@3x.png",
+      "type": "icon-mask",
+      "pixel_size": [
+        60,
+        60
+      ],
+      "scale": 3,
+      "rgba_sha256": "73691c7c93bc93d4ab693f06c499a8017f1b26c3f1bcf1f40293f7e0f60ea6f2",
+      "handling_decision": "Original PNG bytes and 20x20 logical canvas unchanged."
+    },
+    {
       "path": "icons/menu/group_reactions.png",
       "sha256": "d50e79f5f48146ecd0cb419bcd451e158506b665fb058b63e0c07fbd352cc0c2",
       "bytes": 629,
@@ -9803,11 +10133,11 @@
     },
     {
       "path": "NOTICE.md",
-      "sha256": "30871b28f0cfe0923d3b8dd92bc08231d2c73c1efb8c0e34ef6a255325f9130f"
+      "sha256": "33ed62a2eaa6680b252e2f7297f62ce4bebc9c3c41ef62adf1fcd4573306dfa6"
     },
     {
       "path": "icon-map.json",
-      "sha256": "c9062b68c90336b5c8cf514e3e39addae8ddb641a5a157efb2eacc1f45a197b0"
+      "sha256": "9772a750b6549a010c3ef0589c0b9bc234c0195132868a2e3afff482dccc4b8b"
     },
     {
       "path": "qrcodegen/LICENSE-MIT.txt",

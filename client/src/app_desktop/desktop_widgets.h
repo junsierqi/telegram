@@ -4,6 +4,7 @@
 #include <QCheckBox>
 #include <QRadioButton>
 #include <QSlider>
+#include <QLineEdit>
 #include <QFrame>
 #include <QStringList>
 #include <QPointer>
@@ -225,6 +226,30 @@ protected:
 private:
     class Motion;
     std::unique_ptr<Motion> motion_;
+};
+
+// ChooseTimeWidget's bounded days/hours/minutes field, including linked edits.
+class NativeTimePartInput final : public QLineEdit {
+    Q_OBJECT
+public:
+    NativeTimePartInput(QString singular,QString plural,int maximum,int wheelStep,QWidget* parent=nullptr);
+    ~NativeTimePartInput() override;
+    int value() const;
+    void setAdjacentParts(NativeTimePartInput* previous,NativeTimePartInput* next);
+signals:
+    void valueChanged(int value);
+protected:
+    void keyPressEvent(QKeyEvent* event) override;
+    void wheelEvent(QWheelEvent* event) override;
+    void paintEvent(QPaintEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
+    void focusInEvent(QFocusEvent* event) override;
+    void focusOutEvent(QFocusEvent* event) override;
+private:
+    void normalizeText();
+    void updateMargins();
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
 };
 
 // Source color ids and rendering stay independent of backend transport.

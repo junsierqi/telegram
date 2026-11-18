@@ -51,10 +51,11 @@ def main():
     retained = [entry for entry in manifest['assets'] if entry['path'] not in prepared]
     manifest['assets'] = retained[:insertion] + records + retained[insertion:]
     manifest['asset_count'] = len(manifest['assets'])
-    assert len({entry['path'] for entry in manifest['assets']}) == manifest['asset_count'] == 530
+    assert len({entry['path'] for entry in manifest['assets']}) == manifest['asset_count'] == 545
     icons = json.loads((TARGET / 'icon-map.json').read_text(encoding='utf-8'))
     icons.update(call_arrow_in='calls/call_arrow_in', call_arrow_out='calls/call_arrow_out',
-                 call_create_link='info/edit/group_manage_links', call_picker_video='info/info_media_video')
+                 call_create_link='info/edit/group_manage_links', call_picker_video='info/info_media_video',
+                 call_show_in_chat='menu/show_in_chat')
     prepared['icon-map.json'] = (json.dumps(icons, indent=2) + '\n').encode()
     notice = (TARGET / 'NOTICE.md').read_text(encoding='utf-8')
     if '## Call history and picker masks' not in notice:
@@ -76,7 +77,7 @@ def main():
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(data)
         (TARGET / 'manifest.json').write_bytes(encoded)
-    print(('Verified' if args.verify_only else 'Imported') + '530assets/13support;12original call-history/picker masks')
+    print(('Verified' if args.verify_only else 'Imported') + '545assets/13support;12original call-history/picker masks')
     return 0
 
 

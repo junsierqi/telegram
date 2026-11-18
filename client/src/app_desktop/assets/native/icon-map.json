@@ -169,5 +169,12 @@
   "notify_message_reactions": "menu/unread",
   "notify_poll_votes": "menu/create_poll",
   "notify_tone": "menu/sound_enable",
-  "notify_invite": "menu/invite"
+  "notify_invite": "menu/invite",
+  "notify_mute_for": "menu/mute_for",
+  "notify_mute_plain": "menu/mute_for_plain",
+  "notify_sound_select": "menu/sound_select",
+  "notify_sound_disable": "menu/sound_disable",
+  "notify_customize": "menu/customize",
+  "call_show_in_chat": "menu/show_in_chat",
+  "notify_upload_add": "settings/add"
 }

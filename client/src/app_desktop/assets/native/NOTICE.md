@@ -336,3 +336,11 @@ Original lib_ui 2485c73fa0d5bd387a218461467d048ba7203f6a simple_close PNGs at1x/
 ## Notification sample logo
 
 Original Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f art/logo_256_no_margin.png (256x256) is preserved byte-for-byte for the notification sample and anonymous preview avatar.
+
+## Notification mute menu masks
+
+Original Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f menu/mute_for, mute_for_plain, sound_select and sound_disable PNGs retain their24px canvas at1x/2x/3x and original bytes.
+
+## Ringtone upload add masks
+
+Original Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f settings/add PNGs retain their20px canvas at1x/2x/3x and original bytes. settings_common.cpp paints them on a20px round windowBgActive background.

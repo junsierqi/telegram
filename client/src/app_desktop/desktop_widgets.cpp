@@ -842,7 +842,7 @@ void NativeSettingsRow::paintEvent(QPaintEvent*) {
     };
     // settings/settings.style: settingsButton padding (60,10,22,10),
     // iconLeft20; settingsButtonNoIcon paddingLeft22.
-    const int nameLeft = icon().isNull() ? 22 : property("nativePowerRow").toBool() ? 57 : 60;
+    const int nameLeft = property("nativeSettingsTextLeft").isValid() ? property("nativeSettingsTextLeft").toInt() : icon().isNull() ? 22 : property("nativePowerRow").toBool() ? 57 : 60;
     int right = width() - (property("nativeSettingsRightPadding").isValid() ? property("nativeSettingsRightPadding").toInt() : 22);
     if (trailing_chevron_) {
         const auto arrow = visual(QRect(right - 7, (height() - 12) / 2, 7, 12));
@@ -1093,6 +1093,44 @@ void NativeNotificationCountSlider::paintEvent(QPaintEvent*) {
     p.setBrush(design::colorize_theme_color(QColor(bg[scheme]),variant)); QPainterPath clip; for(int i=0;i<5;++i) { const auto rect=bar(i); p.drawRoundedRect(rect,1,1); clip.addRoundedRect(rect,1,1); } p.save(); p.setClipPath(clip); p.fillRect(range,design::colorize_theme_color(QColor(active[scheme]),variant)); p.restore();
     const auto font=notification_font(13); const QColor normal(design::active_theme().text_muted),selected(design::native_settings_colors().active_text); p.setFont(font); for(int i=0;i<5;++i) { const auto rect=bar(i); const qreal level=1.-std::clamp(std::abs(range.x()-rect.x())/std::max(1.,std::min(range.width(),rect.width())),0.,1.); p.setPen(QColor(qRound(normal.red()+(selected.red()-normal.red())*level),qRound(normal.green()+(selected.green()-normal.green())*level),qRound(normal.blue()+(selected.blue()-normal.blue())*level))); const QString label=QString::number(i+1); p.drawText(QPointF(rect.x()+int((rect.width()-qCeil(QFontMetricsF(font).horizontalAdvance(label)))/2),17+qRound(QFontMetricsF(font).ascent())),label); }
 }
+
+struct NativeTimePartInput::Impl {
+    Impl(QString singular,QString plural,int maximum,int step,NativeTimePartInput* owner):singular(std::move(singular)),plural(std::move(plural)),maximum(maximum),step(step),focus(owner),spread(owner) {
+        focus.setDuration(150); spread.setDuration(150); QObject::connect(&focus,&QVariantAnimation::valueChanged,owner,[this,owner](const QVariant& value) { level=value.toReal(); owner->update(); }); QObject::connect(&spread,&QVariantAnimation::valueChanged,owner,[this,owner](const QVariant& value) { widthLevel=value.toReal(); owner->update(); });
+    }
+    QString singular,plural; int maximum,step; bool correcting=false; qreal level=0.,widthLevel=0.; int borderStart=0; QVariantAnimation focus,spread; QPointer<NativeTimePartInput> previous,next;
+};
+NativeTimePartInput::NativeTimePartInput(QString singular,QString plural,int maximum,int wheelStep,QWidget* parent):QLineEdit(parent),impl_(std::make_unique<Impl>(std::move(singular),std::move(plural),maximum,wheelStep,this)) {
+    setFixedHeight(30); setFrame(false); setFont(notification_font(14)); setInputMethodHints(Qt::ImhDigitsOnly|Qt::ImhNoPredictiveText); setAccessibleName(impl_->plural);
+    setStyleSheet(QString("QLineEdit {background:transparent;border:none;border-radius:0;padding:0;font-size:14px;color:%1;}").arg(design::active_theme().peer_bubble_text));
+    connect(this,&QLineEdit::textChanged,this,[this] { normalizeText(); }); setText("0");
+}
+NativeTimePartInput::~NativeTimePartInput()=default;
+int NativeTimePartInput::value() const { return text().toInt(); }
+void NativeTimePartInput::setAdjacentParts(NativeTimePartInput* previous,NativeTimePartInput* next) { impl_->previous=previous; impl_->next=next; }
+void NativeTimePartInput::updateMargins() { const auto suffix=" "+(value()==1 ? impl_->singular : impl_->plural); const auto digits=text().isEmpty() ? QStringLiteral("0") : text(); const int left=std::max(0,(width()-fontMetrics().horizontalAdvance(digits+suffix))/2); setContentsMargins(left-2,-1,-2,-1); update(); }
+void NativeTimePartInput::normalizeText() {
+    if(impl_->correcting) return; const QScopedValueRollback<bool> guard(impl_->correcting,true); const auto raw=text(); const int oldCursor=cursorPosition(),maximumDigits=QString::number(impl_->maximum).size(); QString clean; int accumulated=0,limit=0; bool overflow=false; QChar forwarded;
+    for(;limit<raw.size();++limit) if(raw[limit].isDigit()) { accumulated=accumulated*10+raw[limit].digitValue(); if(accumulated>impl_->maximum || clean.size()>=maximumDigits) { overflow=true; forwarded=QChar('0'+accumulated%10); break; } clean+=QChar('0'+raw[limit].digitValue()); }
+    if(clean!=raw) { const QSignalBlocker block(this); setText(clean); setCursorPosition(std::min(oldCursor,int(clean.size()))); } updateMargins(); emit valueChanged(value());
+    if(overflow && impl_->next && hasFocus()) { auto* next=impl_->next.data(); next->setFocus(); next->setCursorPosition(0); if(oldCursor>limit) { next->setText(forwarded+next->text()); next->setCursorPosition(std::min(1,int(next->text().size()))); } }
+}
+void NativeTimePartInput::keyPressEvent(QKeyEvent* event) {
+    if(!hasSelectedText() && cursorPosition()==0 && impl_->previous && (event->key()==Qt::Key_Backspace || event->key()==Qt::Key_Left)) { auto* previous=impl_->previous.data(); const int length=previous->text().size(); if(event->key()==Qt::Key_Backspace && length) previous->setText(previous->text().left(length-1)); previous->setCursorPosition(previous->text().size()); previous->setFocus(); event->accept(); return; }
+    if(!hasSelectedText() && cursorPosition()==text().size() && impl_->next && event->key()==Qt::Key_Right) { impl_->next->setFocus(); impl_->next->setCursorPosition(0); event->accept(); return; } QLineEdit::keyPressEvent(event);
+}
+void NativeTimePartInput::wheelEvent(QWheelEvent* event) { if(text().isEmpty()) { event->ignore(); return; } const int delta=!event->angleDelta().isNull() ? event->angleDelta().y() : event->pixelDelta().y(); if(!delta) { event->ignore(); return; } const int total=impl_->maximum+1; setText(QString::number((value()+(delta>0 ? impl_->step : -impl_->step)+total)%total)); event->accept(); }
+void NativeTimePartInput::paintEvent(QPaintEvent* event) {
+    { QPainter p(this); const auto variant=design::active_theme_variant(); p.fillRect(rect(),QColor(design::active_theme().surface)); const char* borders[]={"#e0e0e0","#e0e0e0","#313c49","#6f6f6f"}; p.fillRect(QRect(0,height()-1,width(),1),design::colorize_theme_color(QColor(borders[int(variant)]),variant));
+      if(impl_->level>0) { const char* colors[]={"#37a1de","#37a1de","#6396cb","#3ee2cc"}; p.save(); p.setOpacity(impl_->level); const int borderLeft=qRound(impl_->borderStart*(1.-impl_->widthLevel)),borderRight=impl_->borderStart+qRound((width()-impl_->borderStart)*impl_->widthLevel); p.fillRect(QRect(borderLeft,height()-2,std::max(0,borderRight-borderLeft),2),design::colorize_theme_color(QColor(colors[int(variant)]),variant)); p.restore(); }
+      p.setFont(font()); const char* placeholder[]={"#999999","#999999","#6d7883","#818991"}; p.setPen(design::colorize_theme_color(QColor(placeholder[int(variant)]),variant)); const auto phrase=(text().isEmpty() ? QStringLiteral("0") : text())+" "+(value()==1 ? impl_->singular : impl_->plural); const int phraseWidth=fontMetrics().horizontalAdvance(phrase),left=std::max(0,(width()-phraseWidth)/2),top=(height()-fontMetrics().height())/2; if(phraseWidth<width()-left) p.drawText(QPoint(left,top+fontMetrics().ascent()),phrase);
+    }
+    // Source MaskedInputField draws its additional phrase before Qt's text.
+    QLineEdit::paintEvent(event);
+}
+void NativeTimePartInput::resizeEvent(QResizeEvent* event) { QLineEdit::resizeEvent(event); updateMargins(); }
+void NativeTimePartInput::focusInEvent(QFocusEvent* event) { QLineEdit::focusInEvent(event); impl_->borderStart=event->reason()==Qt::MouseFocusReason ? std::clamp(mapFromGlobal(QCursor::pos()).x(),0,width()) : width()/2; impl_->focus.stop(); impl_->focus.setStartValue(impl_->level); impl_->focus.setEndValue(1.); impl_->focus.start(); impl_->spread.stop(); impl_->spread.setStartValue(0.); impl_->spread.setEndValue(1.); impl_->spread.start(); }
+void NativeTimePartInput::focusOutEvent(QFocusEvent* event) { QLineEdit::focusOutEvent(event); impl_->focus.stop(); impl_->focus.setStartValue(impl_->level); impl_->focus.setEndValue(0.); impl_->focus.start(); }
 
 // Pinned chat_style.cpp ColorIndexToPaletteIndex and four original palettes.
 QVector<NativePeerColorChoice> native_peer_name_colors() {

@@ -42,6 +42,9 @@ def main():
         return data, entry
 
     for name, size in (('menu/dock_bounce', (24, 24)), ('menu/calls_receive', (24, 24)),
+                       ('menu/mute_for', (24, 24)), ('menu/mute_for_plain', (24, 24)),
+                       ('menu/sound_select', (24, 24)), ('menu/sound_disable', (24, 24)),
+                       ('settings/add', (20, 20)),
                        ('menu/group_reactions', (24, 24)), ('menu/unread', (24, 24)), ('monitor', (300, 229))):
         for scale in (1, 2, 3):
             suffix = '' if scale == 1 else f'@{scale}x'
@@ -67,11 +70,14 @@ def main():
     retained = [entry for entry in manifest['assets'] if entry['path'] not in prepared]
     manifest['assets'] = retained[:insertion] + records + retained[insertion:]
     manifest['asset_count'] = len(manifest['assets'])
-    assert len({entry['path'] for entry in manifest['assets']}) == manifest['asset_count'] == 530
+    assert len({entry['path'] for entry in manifest['assets']}) == manifest['asset_count'] == 545
     icons = json.loads((TARGET / 'icon-map.json').read_text(encoding='utf-8'))
     icons.update(notify_flash='menu/dock_bounce', notify_receive_calls='menu/calls_receive',
                  notify_reactions='menu/group_reactions', notify_monitor='monitor', notify_message_reactions='menu/unread',
-                 notify_poll_votes='menu/create_poll', notify_tone='menu/sound_enable', notify_invite='menu/invite')
+                 notify_poll_votes='menu/create_poll', notify_tone='menu/sound_enable', notify_invite='menu/invite',
+                 notify_mute_for='menu/mute_for', notify_mute_plain='menu/mute_for_plain',
+                 notify_sound_select='menu/sound_select', notify_sound_disable='menu/sound_disable',
+                 notify_customize='menu/customize', notify_upload_add='settings/add')
     prepared['icon-map.json'] = (json.dumps(icons, indent=2) + '\n').encode()
     notice = (TARGET / 'NOTICE.md').read_text(encoding='utf-8')
     if '## Notification controls and preview artwork' not in notice:
@@ -81,6 +87,10 @@ def main():
                    'Run scripts/import_desktop_native_notifications.py with the pinned checkout.\n')
     if '## Notification sample logo' not in notice:
         notice += f'\n## Notification sample logo\n\nOriginal Telegram Desktop {TD} art/logo_256_no_margin.png (256x256) is preserved byte-for-byte for the notification sample and anonymous preview avatar.\n'
+    if '## Notification mute menu masks' not in notice:
+        notice += f'\n## Notification mute menu masks\n\nOriginal Telegram Desktop {TD} menu/mute_for, mute_for_plain, sound_select and sound_disable PNGs retain their24px canvas at1x/2x/3x and original bytes.\n'
+    if '## Ringtone upload add masks' not in notice:
+        notice += f'\n## Ringtone upload add masks\n\nOriginal Telegram Desktop {TD} settings/add PNGs retain their20px canvas at1x/2x/3x and original bytes. settings_common.cpp paints them on a20px round windowBgActive background.\n'
     prepared['NOTICE.md'] = notice.encode()
     for entry in manifest['support_files']:
         if entry['path'] in prepared:
@@ -96,7 +106,7 @@ def main():
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(data)
         (TARGET / 'manifest.json').write_bytes(encoded)
-    print(('Verified' if args.verify_only else 'Imported') + '530assets/13support;17original notification settings resources')
+    print(('Verified' if args.verify_only else 'Imported') + '545assets/13support;32original notification settings resources')
     return 0
 
 
