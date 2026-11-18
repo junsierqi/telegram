@@ -361,3 +361,7 @@ Original Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f dialogs/dialo
 ## Popup submenu arrow
 
 Original Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f menu/submenu_arrow PNGs retain their24px canvas and bytes at1x/2x/3x. lib_ui2485c73fa0d5bd387a218461467d048ba7203f6a widgets.style defaultMenuArrow paints this full canvas, right6px and vertically centered.
+
+## Peer header menu masks
+
+Original export/clear/manage/report/boosts PNGs and original share_off.svg from Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f are preserved at1x/2x/3x; window_peer_menu.cpp fillHistoryActions and menu_icons.style.

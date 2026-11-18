@@ -2288,7 +2288,7 @@ public:
                 if(text.contains('\t')) tabWidth=std::max(tabWidth,widget->fontMetrics().horizontalAdvance(text.section('\t',1)));
                 else if(action->isShortcutVisibleInContextMenu()) tabWidth=std::max(tabWidth,widget->fontMetrics().horizontalAdvance(action->shortcut().toString(QKeySequence::NativeText)));
             }
-            if(item->menuItemType==QStyleOptionMenuItem::Separator) return QSize(std::max(1,156-tabWidth),11);
+            if(item->menuItemType==QStyleOptionMenuItem::Separator) return QSize(std::max(1,156-tabWidth),widget->property("nativeExpandedSeparator").toBool() ? 14 : 11);
             if(item->menuItemType==QStyleOptionMenuItem::Normal || item->menuItemType==QStyleOptionMenuItem::SubMenu || item->menuItemType==QStyleOptionMenuItem::DefaultItem) {
                 const QFontMetrics metrics(menuFont());
                 int width=(withIcons(widget) ? 54 : 17)+metrics.size(Qt::TextHideMnemonic,item->text.section('\t',0,0)).width()+17;
@@ -2317,11 +2317,15 @@ public:
         const bool enabled=item->state&State_Enabled, selected=enabled && (item->state&State_Selected);
         static constexpr const char* disabled[]={"#cccccc","#cccccc","#3d4e5c","#737373"};
         static constexpr const char* over[]={"#000000","#000000","#e9ecf0","#e9ecf0"};
-        const QColor ink(!enabled ? disabled[variant] : selected ? over[variant] : theme.text_primary);
+        const auto* menu=static_cast<const QMenu*>(widget); const auto* action=menu->actionAt(item->rect.center());
+        const bool attention=action && action->property("nativeMenuAttention").toBool();
+        const QColor ink(!enabled ? QColor(disabled[variant]) : attention ? native_attention_ink() : QColor(selected ? over[variant] : theme.text_primary));
         painter->save(); QPainterPath clip; clip.addRoundedRect(QRectF(widget->rect()),8,8); painter->setClipPath(clip,Qt::IntersectClip);
         painter->fillRect(item->rect,QColor(selected ? theme.hover : theme.surface));
         if(item->menuItemType==QStyleOptionMenuItem::Separator) {
-            painter->fillRect(QRect(item->rect.left(),item->rect.top()+5,item->rect.width(),1),QColor(theme.border_subtle)); painter->restore(); return;
+            const bool expanded=widget->property("nativeExpandedSeparator").toBool();
+            static constexpr const char* separator[]={"#f1f1f1","#f1f1f1","#232f39","#42484d"};
+            painter->fillRect(QRect(item->rect.left(),item->rect.top()+(expanded ? 4 : 5),item->rect.width(),expanded ? 6 : 1),desktop_ui::design::colorize_theme_color(QColor(separator[variant]),desktop_ui::design::active_theme_variant())); painter->restore(); return;
         }
         const auto visual=[&](const QRect& rect) { return QStyle::visualRect(item->direction,item->rect,rect); };
         const int left=withIcons(widget) ? 54 : 17;
@@ -2332,7 +2336,12 @@ public:
         painter->setFont(menuFont()); painter->setPen(ink);
         const int available=std::max(0,item->rect.width()-left-reserve);
         painter->drawText(visual(QRect(item->rect.left()+left,item->rect.top()+8,available,item->rect.height()-8)),Qt::AlignLeading|Qt::AlignTop|Qt::TextHideMnemonic,painter->fontMetrics().elidedText(item->text.section('\t',0,0),Qt::ElideRight,available,Qt::TextHideMnemonic));
-        if(withIcons(widget) && !item->icon.isNull()) item->icon.paint(painter,visual(QRect(item->rect.left()+15,item->rect.top()+5,24,24)),Qt::AlignCenter,enabled ? QIcon::Normal : QIcon::Disabled);
+        if(withIcons(widget) && !item->icon.isNull()) {
+            const auto nativeKey=action ? action->property("nativeMenuIconKey").toString() : QString();
+            const QRect iconRect=visual(QRect(item->rect.left()+15,item->rect.top()+5,24,24));
+            if(!nativeKey.isEmpty()) desktop_assets::native_icon(nativeKey,24,!enabled || attention ? ink : native_settings_muted_ink()).paint(painter,iconRect);
+            else item->icon.paint(painter,iconRect,Qt::AlignCenter,enabled ? QIcon::Normal : QIcon::Disabled);
+        }
         if(item->menuItemType==QStyleOptionMenuItem::SubMenu) {
             painter->save(); const QRect arrow=visual(QRect(item->rect.right()+1-30,item->rect.top()+(item->rect.height()-24)/2,24,24));
             if(item->direction==Qt::RightToLeft) { painter->translate(arrow.center().x()*2+1,0); painter->scale(-1,1); }
@@ -5675,21 +5684,8 @@ public:
         // Header overflow stays lightweight; the always-visible split-panel
         // button next to it owns the right sidebar toggle, matching the
         // Telegram Desktop reference screenshots.
-        QObject::connect(chat_info_btn_, &QToolButton::clicked, [this] {
-            QMenu menu(this);
-            menu.setObjectName("topOverflowMenu");
-            configure_telegram_menu(&menu);
-            menu.addAction(line_icon("search", 22, QColor("#7d8790")), "Search", [this] {
-                show_search_results_dialog(message_search_->text().trimmed());
-            });
-            menu.addAction(line_icon("info", 22, QColor("#7d8790")),
-                details_panel_ != nullptr && details_panel_->isVisible()
-                ? "Hide Info" : "Show Info", [this] { toggle_details_panel(); });
-            menu.addSeparator();
-            menu.addAction(line_icon("profile", 22, QColor("#7d8790")), "Chat info",
-                           [this] { show_chat_info_dialog(); });
-            menu.exec(chat_info_btn_->mapToGlobal(QPoint(0, chat_info_btn_->height())));
-        });
+        static_cast<NativeTopBarButton*>(chat_info_btn_)->setActiveProvider([this] { return header_peer_menu_ && header_peer_menu_->isVisible(); });
+        QObject::connect(chat_info_btn_, &QToolButton::clicked, this, [this] { show_header_peer_menu(); });
 
         QObject::connect(connect_, &QPushButton::clicked, [this] { connect_and_sync(); });
         QObject::connect(register_, &QPushButton::clicked, [this] { register_and_sync(); });
@@ -6511,6 +6507,71 @@ private:
         remember_recent_composer_token(token);
         composer_->insert(token);
         composer_->setFocus();
+    }
+
+    QAction* add_peer_menu_action(QMenu* menu,const QString& text,const QString& icon,std::function<void()> callback={},bool attention=false) {
+        auto* action=menu->addAction(desktop_assets::native_icon(icon,24,attention ? native_attention_ink() : native_settings_muted_ink()),text);
+        action->setProperty("nativeMenuIconKey",icon); action->setProperty("nativeMenuAttention",attention);
+        action->setEnabled(bool(callback));
+        if(callback) QObject::connect(action,&QAction::triggered,menu,[callback=std::move(callback)] { callback(); });
+        else action->setToolTip("This action isn't available for this account.");
+        return action;
+    }
+
+    void populate_header_peer_menu(QMenu* menu,const desktop_ui::DesktopConversation& peer,bool infoVisible,bool canManage=false) {
+        configure_telegram_menu(menu); menu->setProperty("nativeExpandedSeparator",true);
+        const auto id=peer.conversation_id; const auto provider=client_; const auto generation=session_generation_;
+        const auto valid=[this,id,provider,generation] { return provider && client_==provider && session_generation_==generation && store_.selected_conversation_id()==id; };
+        const bool channel=peer.peer_kind=="channel", supergroup=peer.peer_kind=="supergroup";
+        const bool group=peer.peer_kind=="group" || supergroup;
+        const bool self=is_saved_messages_peer(peer);
+        const auto add=[this,menu,valid](const QString& text,const QString& icon,std::function<void()> callback={},bool attention=false) {
+            return add_peer_menu_action(menu,text,icon,callback ? std::function<void()>([valid,callback=std::move(callback)] { if(valid()) callback(); }) : std::function<void()>{},attention);
+        };
+        if(!self) {
+            const bool muted=peer.muted_until_ms==-1 || peer.muted_until_ms>QDateTime::currentMSecsSinceEpoch();
+            const auto apply=[this,valid,id](int seconds) { if(!valid()) return; bool pinned=false,archived=false; long long oldMute=0; conversation_flag_snapshot(id,pinned,archived,oldMute); run_conversation_flag_action(id,ConversationFlagOp::Mute,pinned,archived,seconds<0 ? -1 : seconds==0 ? 0 : QDateTime::currentMSecsSinceEpoch()+qint64(seconds)*1000); };
+            if(muted) add("Unmute","unmute",[apply] { apply(0); });
+            else {
+                auto* action=add("Mute notifications","mute"); action->setEnabled(true); action->setToolTip({});
+                auto* submenu=new QMenu(menu); submenu->setObjectName("peerMuteSubmenu"); configure_telegram_menu(submenu); action->setMenu(submenu);
+                add_peer_menu_action(submenu,"Select tone","notify_sound_select");
+                add_peer_menu_action(submenu,"Disable sound","notify_sound_disable");
+                for(const auto& period:QSettings().value("notifications/mute_periods").toList()) { const int seconds=period.toInt(); if(seconds>0 && seconds<=366*86400) add_peer_menu_action(submenu,"Mute for "+native_mute_duration_label(seconds),"notify_mute_plain",[apply,seconds] { apply(seconds); }); }
+                add_peer_menu_action(submenu,"Mute for...","notify_mute_for",[this,valid,apply] { if(valid()) show_notification_mute_picker(this,apply); });
+                add_peer_menu_action(submenu,"Mute forever","mute",[apply] { apply(-1); });
+            }
+            menu->addSeparator();
+        }
+        if(!self && !infoVisible) add(channel ? "View channel info" : group ? "View group info" : "View profile",group || channel ? "info" : "account",[this] { show_chat_info_dialog(); });
+        if(canManage && (group || channel)) add(channel ? "Manage Channel" : "Manage Group","header_manage");
+        if(channel || supergroup) add(channel ? "Boost Channel" : "Boost Group","header_boost");
+        const auto details=provider && desktop_ui::is_preview_backend(*provider) ? desktop_ui::preview_peer_details(*provider,id) : desktop_ui::PreviewPeerDetails{};
+        if(group || (channel && details.can_send.value_or(false))) add("Create poll","poll");
+        if(!group && !channel) {
+            add("Set Wallpaper","settings_account_colors");
+            if(!self && peer.peer_kind!="bot" && peer.peer_kind!="service") add("Disable Sharing","header_no_share");
+        }
+        add("Export chat history","header_export");
+        if(group || channel) add("Report","header_report");
+        // Admin-only channel operations are not inferred from a peer's name
+        // or write permission. Permission metadata remains a provider gap.
+        if(!channel && !supergroup) add("Clear history","header_clear");
+        if(group || channel) add(channel ? "Leave channel" : supergroup ? "Leave group" : "Delete and leave",group && !supergroup ? "delete" : "leave",[this] { confirm_and_leave_selected_conversation(); },true);
+        else add("Delete chat","delete",{},true);
+    }
+
+    void show_header_peer_menu() {
+        if(header_peer_menu_ && header_peer_menu_->isVisible()) { header_peer_menu_->close(); return; }
+        const auto* peer=store_.selected_conversation(); if(!peer || !chat_info_btn_) return;
+        auto* menu=new QMenu(this); menu->setObjectName("topOverflowMenu"); menu->setAttribute(Qt::WA_DeleteOnClose); menu->setAttribute(Qt::WA_NoMouseReplay);
+        populate_header_peer_menu(menu,*peer,details_panel_ && details_panel_->isVisible());
+        header_peer_menu_=menu;
+        QObject::connect(menu,&QMenu::aboutToHide,chat_info_btn_,[button=QPointer<QToolButton>(chat_info_btn_)] { if(button) button->update(); });
+        menu->ensurePolished(); menu->adjustSize();
+        auto* header=findChild<QWidget*>("chatHeader");
+        const auto point=header ? header->mapToGlobal(QPoint(header->width()-6-menu->sizeHint().width(),45)) : chat_info_btn_->mapToGlobal(QPoint(chat_info_btn_->width()-menu->sizeHint().width(),45));
+        menu->popup(point); chat_info_btn_->update();
     }
 
     void configure_telegram_menu(QMenu* menu) const {
@@ -9468,7 +9529,7 @@ protected:
         QObject::connect(save,&QPushButton::clicked,dialog,[this,dialog,owner=QPointer<QDialog>(owner),client=client_,generation=session_generation_,group,volume,volumeKey,fixture,applySound] { if(!owner || client!=client_ || generation!=session_generation_) { dialog->reject(); return; } if(fixture) QSettings().setValue(volumeKey,volume->value()); applySound(group->checkedId()==0); dialog->accept(); });
         const auto resize=[dialog,root] { root->invalidate(); root->activate(); dialog->resize(364,root->sizeHint().height()); }; volumeWrap->heightChanged=resize; about->setHeightChangedCallback(resize); root->activate(); dialog->resize(364,root->sizeHint().height()); refresh_calls_dialog_palette(dialog); present_dialog(dialog); refresh_calls_dialog_palette(dialog); dialog->setAccessibleDescription("Default and No sound use local device preferences; custom sound upload and audio preview are unavailable.");
     }
-    void show_notification_mute_picker(QDialog* owner,std::function<void(int)> apply,bool custom=false,QPointer<QDialog> picker={}) {
+    void show_notification_mute_picker(QWidget* owner,std::function<void(int)> apply,bool custom=false,QPointer<QDialog> picker={}) {
         auto* dialog=new QDialog(this); dialog->setObjectName(custom ? "notificationMuteCustomModal" : "notificationMutePickerModal"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->resize(320,custom ? 197 : 302); auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0);
         auto* heading=new NativeSettingsTitle("Mute notifications for..."); heading->setFixedHeight(48); heading->setContentsMargins(24,0,custom ? 24 : 54,0); root->addWidget(heading);
         auto* content=new QWidget(); content->setFixedHeight(custom ? 95 : 200); auto* row=new QHBoxLayout(content); row->setContentsMargins(24,0,24,0); row->setSpacing(0); root->addWidget(content);
@@ -9479,9 +9540,9 @@ protected:
             seconds=[day,hour,minute] { return day->value()*86400+hour->value()*3600+minute->value()*60; }; onChange=[dialog,day,hour,minute](std::function<void()> changed) { for(auto* input:{day,hour,minute}) QObject::connect(input,&NativeTimePartInput::valueChanged,dialog,[changed] { changed(); }); };
         } else { auto* drum=new NativeBirthdayDrum(); drum->setObjectName("notificationMuteDrum"); drum->setAccessibleName("Mute notifications for"); drum->setItems(phrases,0); row->addWidget(drum); seconds=[drum,values] { return values[drum->index()]; }; }
         auto* actions=new QHBoxLayout(); actions->setContentsMargins(6,10,10,10); actions->setSpacing(0); actions->addStretch(); auto* cancel=new NativeBoxButton("Cancel"); auto* mute=new NativeBoxButton("Mute"); mute->setObjectName("notificationMuteSave"); for(auto* button:{cancel,mute}) { button->setProperty("nativeCallFooter",true); button->setAutoDefault(false); button->setFixedHeight(34); actions->addWidget(button); } mute->setDefault(true); root->addLayout(actions); if(onChange) onChange([this,dialog,mute,seconds] { mute->setText(seconds()==0 ? "Unmute" : "Mute"); refresh_calls_dialog_palette(dialog); });
-        QObject::connect(cancel,&QPushButton::clicked,dialog,&QDialog::reject); QObject::connect(owner,&QDialog::finished,dialog,&QDialog::reject);
-        QObject::connect(mute,&QPushButton::clicked,dialog,[this,dialog,owner=QPointer<QDialog>(owner),client=client_,generation=session_generation_,apply,seconds,picker,custom] { if(!owner || client!=client_ || generation!=session_generation_) { dialog->reject(); return; } if(!custom) remember_notification_mute_period(seconds()); apply(seconds()); dialog->accept(); if(picker) picker->accept(); });
-        if(!custom) { auto* more=new NativeTopBarButton("more",heading); more->setProperty("nativeBoxTopMenu",true); more->setFixedSize(44,40); more->move(276,4); more->setObjectName("notificationMuteMore"); more->setAccessibleName("More options"); QObject::connect(more,&QToolButton::clicked,dialog,[this,dialog,owner=QPointer<QDialog>(owner),apply,more] { if(!owner) return; auto* menu=new QMenu(dialog); menu->setObjectName("notificationMuteMoreMenu"); menu->setAttribute(Qt::WA_DeleteOnClose); configure_native_icon_menu(menu); add_native_icon_menu_action(menu,"Custom","notify_customize",[this,owner,apply,picker=QPointer<QDialog>(dialog)] { if(owner && picker) show_notification_mute_picker(owner,apply,true,picker); }); menu->popup(QCursor::pos()); }); }
+        QObject::connect(cancel,&QPushButton::clicked,dialog,&QDialog::reject); if(auto* ownerDialog=qobject_cast<QDialog*>(owner)) QObject::connect(ownerDialog,&QDialog::finished,dialog,&QDialog::reject);
+        QObject::connect(mute,&QPushButton::clicked,dialog,[this,dialog,owner=QPointer<QWidget>(owner),client=client_,generation=session_generation_,apply,seconds,picker,custom] { if(!owner || client!=client_ || generation!=session_generation_) { dialog->reject(); return; } if(!custom) remember_notification_mute_period(seconds()); apply(seconds()); dialog->accept(); if(picker) picker->accept(); });
+        if(!custom) { auto* more=new NativeTopBarButton("more",heading); more->setProperty("nativeBoxTopMenu",true); more->setFixedSize(44,40); more->move(276,4); more->setObjectName("notificationMuteMore"); more->setAccessibleName("More options"); QObject::connect(more,&QToolButton::clicked,dialog,[this,dialog,owner=QPointer<QWidget>(owner),apply,more] { if(!owner) return; auto* menu=new QMenu(dialog); menu->setObjectName("notificationMuteMoreMenu"); menu->setAttribute(Qt::WA_DeleteOnClose); configure_native_icon_menu(menu); add_native_icon_menu_action(menu,"Custom","notify_customize",[this,owner,apply,picker=QPointer<QDialog>(dialog)] { if(owner && picker) show_notification_mute_picker(owner,apply,true,picker); }); menu->popup(QCursor::pos()); }); }
         refresh_calls_dialog_palette(dialog); present_dialog(dialog); refresh_calls_dialog_palette(dialog);
     }
     void show_notification_mute_menu(QDialog* owner,const QString& category,std::function<void(int)> apply,std::function<void(bool)> applySound,std::function<void(QMenu*)> prepend={}) {
@@ -12242,7 +12303,86 @@ protected:
         std::cout << "[ok ] native notification sections, Name/Text coupling, split rows, monitor/count inputs and persistence\n";
     }
 
+    void check_preview_header_peer_menus() {
+        ensure_modal_host();
+        const auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
+        const auto wait=[](auto ready) { QElapsedTimer timer; timer.start(); while(!ready() && timer.elapsed()<5000) { QEventLoop loop; QTimer::singleShot(10,&loop,&QEventLoop::quit); loop.exec(); } return ready(); };
+        const auto oldStore=store_; const auto oldProvider=client_; const auto oldGeneration=session_generation_; const auto oldConversation=conversation_->text(); const auto oldDraft=composer_snapshot(); const auto oldDrafts=composer_drafts_; const auto oldBefore=composer_before_edit_; const auto oldDraftPeer=composer_draft_peer_;
+        const auto restore=qScopeGuard([this,oldStore,oldProvider,oldGeneration,oldConversation,oldDraft,oldDrafts,oldBefore,oldDraftPeer] { if(header_peer_menu_) header_peer_menu_->close(); modal_host_->dismissAll(); client_=oldProvider; session_generation_=oldGeneration; store_=oldStore; conversation_->setText(oldConversation); render_store(); apply_composer_snapshot(oldDraft); composer_drafts_=oldDrafts; composer_before_edit_=oldBefore; composer_draft_peer_=oldDraftPeer; });
+        client_=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),"alice"); ++session_generation_; store_.clear(); store_.set_current_user("alice"); store_.apply_sync(gui_smoke_reference_sync());
+        desktop_ui::DesktopConversation user,group,channel;
+        for(const auto& peer:store_.conversations()) { if(peer.peer_kind=="user" && user.conversation_id.empty()) user=peer; if(peer.peer_kind=="group") group=peer; if(peer.peer_kind=="channel") channel=peer; }
+        require(!user.conversation_id.empty() && !group.conversation_id.empty() && !channel.conversation_id.empty(),"peer menu scenarios missing typed peers");
+        auto supergroup=group; supergroup.peer_kind="supergroup"; auto self=user; self.participant_user_ids={"alice"};
+        const auto capture=[this](QWidget* widget,const QString& name) { if(!args_.smoke_save_dir.empty()) widget->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(name+"-runtime.png")); };
+        const auto labels=[](QMenu* menu) { QStringList list; for(auto* action:menu->actions()) list.push_back(action->isSeparator() ? "|" : action->text()); return list; };
+        const auto find=[](QMenu* menu,const QString& text)->QAction* { for(auto* action:menu->actions()) if(action->text()==text) return action; return nullptr; };
+        const auto scene=[&](const desktop_ui::DesktopConversation& peer,const QString& name,const QStringList& expected) {
+            QMenu menu(this); populate_header_peer_menu(&menu,peer,false); menu.popup(mapToGlobal(QPoint(80,80))); qApp->processEvents();
+            std::cout << "[peer menu] " << name.toStdString() << ": " << labels(&menu).join(" / ").toStdString() << '\n';
+            require(labels(&menu)==expected,"peer menu content/order diverged from source history branch");
+            for(auto* action:menu.actions()) {
+                require(menu.actionGeometry(action).height()==(action->isSeparator() ? 14 : 34),"peer menu lost source34px rows/14px expanded separator");
+                if(!action->isSeparator()) require(!desktop_assets::native_icon(action->property("nativeMenuIconKey").toString(),24,Qt::black).isNull(),"peer menu original mask missing");
+            }
+            const auto image=menu.grab().toImage(); const auto dpr=image.devicePixelRatio();
+            static constexpr const char* separatorColors[]={"#f1f1f1","#f1f1f1","#232f39","#42484d"};
+            const auto variant=desktop_ui::design::active_theme_variant(); const auto separatorColor=desktop_ui::design::colorize_theme_color(QColor(separatorColors[int(variant)]),variant);
+            for(auto* action:menu.actions()) if(action->isSeparator()) require(image.pixelColor(qRound(4*dpr),qRound((menu.actionGeometry(action).top()+5)*dpr)).rgb()==separatorColor.rgb(),"expanded separator pixels do not use native menuSeparatorFg");
+            capture(&menu,"peer-menu-"+name); menu.close();
+        };
+        scene(user,"user",{"Mute notifications","|","View profile","Set Wallpaper","Disable Sharing","Export chat history","Clear history","Delete chat"});
+        scene(group,"group",{"Mute notifications","|","View group info","Create poll","Export chat history","Report","Clear history","Delete and leave"});
+        scene(supergroup,"supergroup",{"Mute notifications","|","View group info","Boost Group","Create poll","Export chat history","Report","Leave group"});
+        require(channel.muted_until_ms==-1,"reference channel mute context changed");
+        scene(channel,"channel",{"Unmute","|","View channel info","Boost Channel","Export chat history","Report","Leave channel"});
+        auto unmutedChannel=channel; unmutedChannel.muted_until_ms=0;
+        scene(unmutedChannel,"channel-unmuted",{"Mute notifications","|","View channel info","Boost Channel","Export chat history","Report","Leave channel"});
+        scene(self,"saved",{"Set Wallpaper","Export chat history","Clear history","Delete chat"});
+        { QMenu menu(this); populate_header_peer_menu(&menu,group,true,true); require(!find(&menu,"View group info") && find(&menu,"Manage Group"),"info-visible/admin-capability variant missing"); }
+        auto muted=user; muted.muted_until_ms=-1; { QMenu menu(this); populate_header_peer_menu(&menu,muted,false); require(menu.actions().front()->text()=="Unmute" && !menu.actions().front()->menu(),"muted peer did not expose direct Unmute"); }
+        store_.set_selected_conversation(group.conversation_id); conversation_->setText(qstr(group.conversation_id)); render_store();
+        QMenu leaveMenu(this); populate_header_peer_menu(&leaveMenu,group,false); bool answered=false;
+        QTimer answer; answer.setInterval(10); QObject::connect(&answer,&QTimer::timeout,this,[&] {
+            auto* box=qobject_cast<QDialog*>(first_top_level("nativeMessageModal")); if(!box) return;
+            answer.stop(); store_.set_selected_conversation(user.conversation_id);
+            for(auto* button:box->findChildren<QPushButton*>()) if(button->text()=="Leave") { answered=true; button->click(); return; } box->reject();
+        });
+        QTimer watchdog; watchdog.setSingleShot(true); QObject::connect(&watchdog,&QTimer::timeout,this,[this] { modal_host_->dismissAll(); }); watchdog.start(3000); answer.start();
+        find(&leaveMenu,"Delete and leave")->trigger(); answer.stop(); watchdog.stop();
+        require(answered,"leave confirmation fixture did not reach native action");
+        const auto afterLeave=client_->conversation_sync(); bool groupRetained=false,userRetained=false; for(const auto& peer:afterLeave.conversations) { groupRetained|=peer.conversation_id==group.conversation_id; userRetained|=peer.conversation_id==user.conversation_id; }
+        require(groupRetained && userRetained,"confirmation changed peer after selection switched");
+        store_.set_selected_conversation(user.conversation_id); conversation_->setText(qstr(user.conversation_id)); render_store();
+        const auto click=[&] { for(const auto type:{QEvent::MouseButtonPress,QEvent::MouseButtonRelease}) { QMouseEvent event(type,QPointF(chat_info_btn_->rect().center()),QPointF(chat_info_btn_->mapToGlobal(chat_info_btn_->rect().center())),Qt::LeftButton,type==QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton,Qt::NoModifier); QApplication::sendEvent(chat_info_btn_,&event); } qApp->processEvents(); };
+        click(); require(header_peer_menu_ && header_peer_menu_->isVisible(),"actual header button failed to open peer popup");
+        auto* actual=header_peer_menu_.data(); auto* header=findChild<QWidget*>("chatHeader"); const auto point=header->mapToGlobal(QPoint(header->width()-6-actual->width(),45));
+        if(screen()->availableGeometry().contains(QRect(point,actual->size()))) require(actual->pos()==point,"header peer popup anchor differs from source(-6,45)");
+        capture(header,"peer-header-open");
+        auto* mute=find(actual,"Mute notifications"); require(mute && mute->menu(),"actual header mute submenu missing");
+        actual->setActiveAction(mute); QKeyEvent right(QEvent::KeyPress,Qt::Key_Right,Qt::NoModifier); QApplication::sendEvent(actual,&right); qApp->processEvents();
+        require(mute->menu()->isVisible(),"keyboard did not open actual mute submenu"); capture(mute->menu(),"peer-menu-mute-submenu");
+        auto* custom=find(mute->menu(),"Mute for..."); require(custom && custom->isEnabled(),"custom mute duration UI missing");
+        actual->close(); custom->trigger(); qApp->processEvents(); auto* picker=first_top_level("notificationMutePickerModal"); require(picker,"header mute action failed to reuse native duration picker");
+        bool cancelled=false; for(auto* button:picker->findChildren<QPushButton*>()) if(button->text()=="Cancel") { button->click(); cancelled=true; break; } require(cancelled,"header mute picker Cancel missing"); qApp->processEvents();
+        QMenu guarded(this); populate_header_peer_menu(&guarded,user,false); auto* muteForever=find(find(&guarded,"Mute notifications")->menu(),"Mute forever"); require(muteForever,"mute forever action missing");
+        const auto backendMute=[&] { for(const auto& peer:client_->conversation_sync().conversations) if(peer.conversation_id==user.conversation_id) return peer.muted_until_ms; return -999LL; };
+        const auto before=backendMute(); ++session_generation_; muteForever->trigger(); qApp->processEvents(); require(backendMute()==before,"old-session peer menu changed backend state"); --session_generation_;
+        const auto fixtureProvider=client_; client_=backend::make_backend(); muteForever->trigger(); qApp->processEvents(); client_=fixtureProvider; require(backendMute()==before,"old-provider peer menu changed backend state");
+        store_.set_selected_conversation(group.conversation_id); muteForever->trigger(); qApp->processEvents(); require(backendMute()==before,"old-peer menu changed backend state");
+        store_.set_selected_conversation(user.conversation_id); muteForever->trigger(); ++session_generation_;
+        require(wait([&] { return backendMute()==-1; }),"late peer flag fixture did not finish backend request");
+        { QEventLoop settle; QTimer::singleShot(250,&settle,&QEventLoop::quit); settle.exec(); }
+        require(store_.selected_conversation()->muted_until_ms==before,"late old-session flag result reached new UI/store"); --session_generation_; require(client_->set_conversation_mute(user.conversation_id,before).ok,"peer flag fixture restore failed");
+        muteForever->trigger();
+        require(wait([&] { const auto* peer=store_.selected_conversation(); return peer && peer->muted_until_ms==-1; }) && backendMute()==-1,"peer mute action did not update real preview provider/store");
+        QMenu unmute(this); auto peer=*store_.selected_conversation(); populate_header_peer_menu(&unmute,peer,false); find(&unmute,"Unmute")->trigger();
+        require(wait([&] { const auto* selected=store_.selected_conversation(); return selected && selected->muted_until_ms==0; }) && backendMute()==0,"peer Unmute action did not restore provider/store");
+        std::cout << "[ok ] actual peer header menus: user/group/supergroup/channel/self/order/icons/geometry/anchor/button/submenu/Cancel/mute/provider+selection guards; unsupported action dialogs and permissions remain unverified\n";
+    }
+
     void check_preview_calls() {
+        check_preview_header_peer_menus();
         const auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
         const auto wait=[](auto ready) { QElapsedTimer timer; timer.start(); while(!ready() && timer.elapsed()<5000) { QEventLoop loop; QTimer::singleShot(10,&loop,&QEventLoop::quit); loop.exec(); } return ready(); };
         const auto oldProvider=client_; const auto oldPeer=store_.selected_conversation_id(); const auto oldField=conversation_->text(); const auto oldDraft=composer_snapshot(); const auto oldDrafts=composer_drafts_; const auto oldBefore=composer_before_edit_; const auto oldDraftPeer=composer_draft_peer_;
@@ -15143,6 +15283,7 @@ protected:
     void confirm_and_leave_selected_conversation() {
         const auto conversation = store_.selected_conversation_id();
         if (conversation.empty()) return;
+        const auto provider=client_; const auto generation=session_generation_;
         const auto* selected = store_.selected_conversation();
         const auto kind = selected == nullptr
             ? DetailPeerKind::User
@@ -15153,6 +15294,7 @@ protected:
             ? QStringLiteral("Are you sure you want to leave\nthis channel?")
             : QStringLiteral("Are you sure you want to leave this group?");
         if (ask_confirmation(this,title,body,"Leave",true) != QMessageBox::Yes) return;
+        if(client_!=provider || session_generation_!=generation || store_.selected_conversation_id()!=conversation) return;
         perform_leave_selected_conversation();
     }
 
@@ -15163,11 +15305,11 @@ protected:
             statusBar()->showMessage("Connect before leaving a chat", 2400);
             return;
         }
-        auto client = client_;
-        std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, conversation] {
+        auto client = client_; const auto generation=session_generation_;
+        std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, generation, conversation] {
             const auto result = client->leave_conversation(conversation, true);
-            QMetaObject::invokeMethod(qApp, [this, result, window_guard, client] {
-                if (!window_guard || client_ != client) return;
+            QMetaObject::invokeMethod(qApp, [this, result, window_guard, client, generation] {
+                if (!window_guard || client_ != client || session_generation_!=generation) return;
                 if (!result.ok) {
                     statusBar()->showMessage(
                         "Leave failed: " + qstr(result.error_code + " " + result.error_message), 3200);
@@ -18284,9 +18426,9 @@ protected:
             statusBar()->showMessage("Connect before updating chat state", 2400);
             return;
         }
-        auto client = client_;
+        auto client = client_; const auto generation=session_generation_;
         statusBar()->showMessage("Updating chat state...");
-        std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, conversation_id, op,
+        std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, generation, conversation_id, op,
                      next_pinned, next_archived, next_muted_until_ms] {
             telegram_like::client::transport::AckResult result;
             switch (op) {
@@ -18301,8 +18443,8 @@ protected:
                 break;
             }
             QMetaObject::invokeMethod(qApp, [this, conversation_id, result,
-                                             next_pinned, next_archived, next_muted_until_ms, window_guard, client] {
-                if (!window_guard || client_ != client) return;
+                                             next_pinned, next_archived, next_muted_until_ms, window_guard, client, generation] {
+                if (!window_guard || client_ != client || session_generation_!=generation) return;
                 if (shutting_down_) return;
                 if (!result.ok) {
                     statusBar()->showMessage("Chat state update failed");
@@ -18784,6 +18926,7 @@ protected:
     // on-demand so the QListWidget contents stay in sync with the latest
     // store snapshot.
     QToolButton* chat_info_btn_ {nullptr};
+    QPointer<QMenu> header_peer_menu_;
     NativeTopBarButton* header_call_ {nullptr};
     NativeHeaderActions* header_actions_ {nullptr};
     QToolButton* details_toggle_btn_ {nullptr};

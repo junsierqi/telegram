@@ -3,7 +3,7 @@
   "resource_prefix": ":/native/",
   "tdesktop_commit": "690d9209eebef6b2d4efc1778b2a100b9fa6d55f",
   "lib_ui_commit": "2485c73fa0d5bd387a218461467d048ba7203f6a",
-  "asset_count": 560,
+  "asset_count": 573,
   "assets": [
     {
       "path": "fonts/OpenSans-Italic.ttf",
@@ -4365,63 +4365,6 @@
       "implementation_target": "client/src/app_desktop/assets/native/countries.inc"
     },
     {
-      "id": "A-native-icons-menu-manage-png",
-      "path": "icons/menu/manage.png",
-      "sha256": "62e21ac47126101238163de60210ec0553bf9e39d09687810e71fb096afef554",
-      "bytes": 376,
-      "source": "Telegram/Resources/icons/menu/manage.png",
-      "type": "icon",
-      "required": true,
-      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f Telegram/Resources/icons/menu/manage.png",
-      "handling_decision": "Reuse byte-exact official Settings main menu mask at each native DPR; tint through existing native_icon coverage decoder.",
-      "status": "reused",
-      "implementation_target": "client/src/app_desktop/assets/native/icons/menu/manage.png",
-      "license": "GPL-3.0-or-later",
-      "scale": 1,
-      "pixel_size": [
-        24,
-        24
-      ]
-    },
-    {
-      "id": "A-native-icons-menu-manage-2x-png",
-      "path": "icons/menu/manage@2x.png",
-      "sha256": "50a89bb08765f6fe5a1bc38764b7aca79b3c857fd5fadef19b69ca2108c80886",
-      "bytes": 604,
-      "source": "Telegram/Resources/icons/menu/manage@2x.png",
-      "type": "icon",
-      "required": true,
-      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f Telegram/Resources/icons/menu/manage@2x.png",
-      "handling_decision": "Reuse byte-exact official Settings main menu mask at each native DPR; tint through existing native_icon coverage decoder.",
-      "status": "reused",
-      "implementation_target": "client/src/app_desktop/assets/native/icons/menu/manage@2x.png",
-      "license": "GPL-3.0-or-later",
-      "scale": 2,
-      "pixel_size": [
-        48,
-        48
-      ]
-    },
-    {
-      "id": "A-native-icons-menu-manage-3x-png",
-      "path": "icons/menu/manage@3x.png",
-      "sha256": "95a359116b47d06001a9ccc8f5cea52531c3e9e4bcc3a299d42ed4438a08c19d",
-      "bytes": 805,
-      "source": "Telegram/Resources/icons/menu/manage@3x.png",
-      "type": "icon",
-      "required": true,
-      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f Telegram/Resources/icons/menu/manage@3x.png",
-      "handling_decision": "Reuse byte-exact official Settings main menu mask at each native DPR; tint through existing native_icon coverage decoder.",
-      "status": "reused",
-      "implementation_target": "client/src/app_desktop/assets/native/icons/menu/manage@3x.png",
-      "license": "GPL-3.0-or-later",
-      "scale": 3,
-      "pixel_size": [
-        72,
-        72
-      ]
-    },
-    {
       "id": "A-native-icons-menu-show_in_chat-png",
       "path": "icons/menu/show_in_chat.png",
       "sha256": "5f5f1a65ce3b1df09cc47620af54b39c6aa06ce47e223bf424485d4297d035b6",
@@ -6595,7 +6538,7 @@
       "type": "icon-mask",
       "required": true,
       "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
-      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp fillHistoryActions / menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
       "status": "reused",
       "handling_decision": "Original PNG bytes and24px canvas unchanged.",
       "implementation_target": "client/src/app_desktop/assets/native/icons/menu/network.png"
@@ -6617,7 +6560,7 @@
       "type": "icon-mask",
       "required": true,
       "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
-      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp fillHistoryActions / menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
       "status": "reused",
       "handling_decision": "Original PNG bytes and24px canvas unchanged.",
       "implementation_target": "client/src/app_desktop/assets/native/icons/menu/network@2x.png"
@@ -6639,7 +6582,7 @@
       "type": "icon-mask",
       "required": true,
       "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
-      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp fillHistoryActions / menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
       "status": "reused",
       "handling_decision": "Original PNG bytes and24px canvas unchanged.",
       "implementation_target": "client/src/app_desktop/assets/native/icons/menu/network@3x.png"
@@ -6661,7 +6604,7 @@
       "type": "icon-mask",
       "required": true,
       "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
-      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp fillHistoryActions / menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
       "status": "reused",
       "handling_decision": "Original PNG bytes and24px canvas unchanged.",
       "implementation_target": "client/src/app_desktop/assets/native/icons/menu/colors.png"
@@ -6683,7 +6626,7 @@
       "type": "icon-mask",
       "required": true,
       "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
-      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp fillHistoryActions / menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
       "status": "reused",
       "handling_decision": "Original PNG bytes and24px canvas unchanged.",
       "implementation_target": "client/src/app_desktop/assets/native/icons/menu/colors@2x.png"
@@ -6705,7 +6648,7 @@
       "type": "icon-mask",
       "required": true,
       "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
-      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp fillHistoryActions / menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
       "status": "reused",
       "handling_decision": "Original PNG bytes and24px canvas unchanged.",
       "implementation_target": "client/src/app_desktop/assets/native/icons/menu/colors@3x.png"
@@ -6727,7 +6670,7 @@
       "type": "icon-mask",
       "required": true,
       "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
-      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp fillHistoryActions / menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
       "status": "reused",
       "handling_decision": "Original PNG bytes and24px canvas unchanged.",
       "implementation_target": "client/src/app_desktop/assets/native/icons/settings/premium/features/feature_color_names.png"
@@ -6749,7 +6692,7 @@
       "type": "icon-mask",
       "required": true,
       "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
-      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp fillHistoryActions / menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
       "status": "reused",
       "handling_decision": "Original PNG bytes and24px canvas unchanged.",
       "implementation_target": "client/src/app_desktop/assets/native/icons/settings/premium/features/feature_color_names@2x.png"
@@ -6771,7 +6714,7 @@
       "type": "icon-mask",
       "required": true,
       "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
-      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp fillHistoryActions / menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
       "status": "reused",
       "handling_decision": "Original PNG bytes and24px canvas unchanged.",
       "implementation_target": "client/src/app_desktop/assets/native/icons/settings/premium/features/feature_color_names@3x.png"
@@ -6793,7 +6736,7 @@
       "type": "icon-mask",
       "required": true,
       "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
-      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp fillHistoryActions / menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
       "status": "reused",
       "handling_decision": "Original PNG bytes and18px canvas unchanged.",
       "implementation_target": "client/src/app_desktop/assets/native/icons/dialogs/dialogs_cancel_search.png"
@@ -6815,7 +6758,7 @@
       "type": "icon-mask",
       "required": true,
       "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
-      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp fillHistoryActions / menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
       "status": "reused",
       "handling_decision": "Original PNG bytes and18px canvas unchanged.",
       "implementation_target": "client/src/app_desktop/assets/native/icons/dialogs/dialogs_cancel_search@2x.png"
@@ -6837,7 +6780,7 @@
       "type": "icon-mask",
       "required": true,
       "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
-      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp fillHistoryActions / menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
       "status": "reused",
       "handling_decision": "Original PNG bytes and18px canvas unchanged.",
       "implementation_target": "client/src/app_desktop/assets/native/icons/dialogs/dialogs_cancel_search@3x.png"
@@ -6859,7 +6802,7 @@
       "type": "icon-mask",
       "required": true,
       "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
-      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp fillHistoryActions / menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
       "status": "reused",
       "handling_decision": "Original PNG bytes and32px canvas unchanged.",
       "implementation_target": "client/src/app_desktop/assets/native/icons/info/info_back.png"
@@ -6881,7 +6824,7 @@
       "type": "icon-mask",
       "required": true,
       "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
-      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp fillHistoryActions / menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
       "status": "reused",
       "handling_decision": "Original PNG bytes and32px canvas unchanged.",
       "implementation_target": "client/src/app_desktop/assets/native/icons/info/info_back@2x.png"
@@ -6903,7 +6846,7 @@
       "type": "icon-mask",
       "required": true,
       "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
-      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp fillHistoryActions / menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
       "status": "reused",
       "handling_decision": "Original PNG bytes and32px canvas unchanged.",
       "implementation_target": "client/src/app_desktop/assets/native/icons/info/info_back@3x.png"
@@ -6925,7 +6868,7 @@
       "type": "icon-mask",
       "required": true,
       "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
-      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp fillHistoryActions / menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
       "status": "reused",
       "handling_decision": "Original PNG bytes and24px canvas unchanged.",
       "implementation_target": "client/src/app_desktop/assets/native/icons/menu/payment_email.png"
@@ -6947,7 +6890,7 @@
       "type": "icon-mask",
       "required": true,
       "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
-      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp fillHistoryActions / menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
       "status": "reused",
       "handling_decision": "Original PNG bytes and24px canvas unchanged.",
       "implementation_target": "client/src/app_desktop/assets/native/icons/menu/payment_email@2x.png"
@@ -6969,7 +6912,7 @@
       "type": "icon-mask",
       "required": true,
       "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
-      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp fillHistoryActions / menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
       "status": "reused",
       "handling_decision": "Original PNG bytes and24px canvas unchanged.",
       "implementation_target": "client/src/app_desktop/assets/native/icons/menu/payment_email@3x.png"
@@ -6991,7 +6934,7 @@
       "type": "icon-mask",
       "required": true,
       "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
-      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp fillHistoryActions / menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
       "status": "reused",
       "handling_decision": "Original PNG bytes and24px canvas unchanged.",
       "implementation_target": "client/src/app_desktop/assets/native/icons/settings/photo.png"
@@ -7013,7 +6956,7 @@
       "type": "icon-mask",
       "required": true,
       "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
-      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp fillHistoryActions / menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
       "status": "reused",
       "handling_decision": "Original PNG bytes and24px canvas unchanged.",
       "implementation_target": "client/src/app_desktop/assets/native/icons/settings/photo@2x.png"
@@ -7035,7 +6978,7 @@
       "type": "icon-mask",
       "required": true,
       "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
-      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp fillHistoryActions / menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
       "status": "reused",
       "handling_decision": "Original PNG bytes and24px canvas unchanged.",
       "implementation_target": "client/src/app_desktop/assets/native/icons/settings/photo@3x.png"
@@ -7057,7 +7000,7 @@
       "type": "icon-mask",
       "required": true,
       "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
-      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp fillHistoryActions / menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
       "status": "reused",
       "handling_decision": "Original PNG bytes and32px canvas unchanged.",
       "implementation_target": "client/src/app_desktop/assets/native/icons/info/edit/links_link.png"
@@ -7079,7 +7022,7 @@
       "type": "icon-mask",
       "required": true,
       "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
-      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp fillHistoryActions / menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
       "status": "reused",
       "handling_decision": "Original PNG bytes and32px canvas unchanged.",
       "implementation_target": "client/src/app_desktop/assets/native/icons/info/edit/links_link@2x.png"
@@ -7101,7 +7044,7 @@
       "type": "icon-mask",
       "required": true,
       "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
-      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp fillHistoryActions / menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
       "status": "reused",
       "handling_decision": "Original PNG bytes and32px canvas unchanged.",
       "implementation_target": "client/src/app_desktop/assets/native/icons/info/edit/links_link@3x.png"
@@ -7123,7 +7066,7 @@
       "type": "icon-mask",
       "required": true,
       "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
-      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp fillHistoryActions / menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
       "status": "reused",
       "handling_decision": "Original PNG bytes and20px canvas unchanged.",
       "implementation_target": "client/src/app_desktop/assets/native/icons/stickers_reorder.png"
@@ -7145,7 +7088,7 @@
       "type": "icon-mask",
       "required": true,
       "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
-      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp fillHistoryActions / menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
       "status": "reused",
       "handling_decision": "Original PNG bytes and20px canvas unchanged.",
       "implementation_target": "client/src/app_desktop/assets/native/icons/stickers_reorder@2x.png"
@@ -7167,7 +7110,7 @@
       "type": "icon-mask",
       "required": true,
       "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
-      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp fillHistoryActions / menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
       "status": "reused",
       "handling_decision": "Original PNG bytes and20px canvas unchanged.",
       "implementation_target": "client/src/app_desktop/assets/native/icons/stickers_reorder@3x.png"
@@ -7189,7 +7132,7 @@
       "type": "icon-mask",
       "required": true,
       "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
-      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp fillHistoryActions / menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
       "status": "reused",
       "handling_decision": "Original PNG bytes and32px canvas unchanged.",
       "implementation_target": "client/src/app_desktop/assets/native/icons/history_file_download.png"
@@ -7211,7 +7154,7 @@
       "type": "icon-mask",
       "required": true,
       "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
-      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp fillHistoryActions / menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
       "status": "reused",
       "handling_decision": "Original PNG bytes and32px canvas unchanged.",
       "implementation_target": "client/src/app_desktop/assets/native/icons/history_file_download@2x.png"
@@ -7233,7 +7176,7 @@
       "type": "icon-mask",
       "required": true,
       "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
-      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp fillHistoryActions / menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
       "status": "reused",
       "handling_decision": "Original PNG bytes and32px canvas unchanged.",
       "implementation_target": "client/src/app_desktop/assets/native/icons/history_file_download@3x.png"
@@ -7303,6 +7246,352 @@
       "status": "reused",
       "handling_decision": "Original PNG bytes and24px canvas unchanged.",
       "implementation_target": "client/src/app_desktop/assets/native/icons/menu/submenu_arrow@3x.png"
+    },
+    {
+      "path": "icons/menu/export.png",
+      "sha256": "a5a864f792f883e248d04f7fdd30a3b0afb87209b34d8f205200fae97a772a56",
+      "bytes": 448,
+      "source": "Telegram/Resources/icons/menu/export.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/menu/export.png",
+      "source_sha256": "a5a864f792f883e248d04f7fdd30a3b0afb87209b34d8f205200fae97a772a56",
+      "pixel_size": [
+        24,
+        24
+      ],
+      "scale": 1,
+      "rgba_sha256": "fc3e067bfe3a717ddaaf86a4016561c37c67d46a7460bfd51ce6fa32689f1731",
+      "id": "A-native-menu-export-1x",
+      "type": "icon-mask",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp fillHistoryActions / menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
+      "status": "reused",
+      "handling_decision": "Original PNG bytes and24px canvas unchanged.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/menu/export.png"
+    },
+    {
+      "path": "icons/menu/export@2x.png",
+      "sha256": "2651afd54dc5cd48de9ce15203ff6997ec62f786c60e083f78340256d480e391",
+      "bytes": 679,
+      "source": "Telegram/Resources/icons/menu/export@2x.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/menu/export@2x.png",
+      "source_sha256": "2651afd54dc5cd48de9ce15203ff6997ec62f786c60e083f78340256d480e391",
+      "pixel_size": [
+        48,
+        48
+      ],
+      "scale": 2,
+      "rgba_sha256": "cf031ae73856232c66ed1c0689b5daabd26a5da00c3b44cc87f7a9badb012f6c",
+      "id": "A-native-menu-export-2x",
+      "type": "icon-mask",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp fillHistoryActions / menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
+      "status": "reused",
+      "handling_decision": "Original PNG bytes and24px canvas unchanged.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/menu/export@2x.png"
+    },
+    {
+      "path": "icons/menu/export@3x.png",
+      "sha256": "0e940033ce4072100e6a86087223786300fa8aa452e1261013a527459beb71e2",
+      "bytes": 1036,
+      "source": "Telegram/Resources/icons/menu/export@3x.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/menu/export@3x.png",
+      "source_sha256": "0e940033ce4072100e6a86087223786300fa8aa452e1261013a527459beb71e2",
+      "pixel_size": [
+        72,
+        72
+      ],
+      "scale": 3,
+      "rgba_sha256": "562ca49c849c9293da6f3763d8d252ad2d35998153f4f744cada946325e2c483",
+      "id": "A-native-menu-export-3x",
+      "type": "icon-mask",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp fillHistoryActions / menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
+      "status": "reused",
+      "handling_decision": "Original PNG bytes and24px canvas unchanged.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/menu/export@3x.png"
+    },
+    {
+      "path": "icons/menu/clear.png",
+      "sha256": "3d44c1b2ba26d944e3086899152b022bd53fc8c3453556d01b490ca9d734f654",
+      "bytes": 549,
+      "source": "Telegram/Resources/icons/menu/clear.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/menu/clear.png",
+      "source_sha256": "3d44c1b2ba26d944e3086899152b022bd53fc8c3453556d01b490ca9d734f654",
+      "pixel_size": [
+        24,
+        24
+      ],
+      "scale": 1,
+      "rgba_sha256": "85eb7d759e85d022817330a7b2d7954ba0f75ab0d10c12ae646e9d23682c2fe8",
+      "id": "A-native-menu-clear-1x",
+      "type": "icon-mask",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp fillHistoryActions / menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
+      "status": "reused",
+      "handling_decision": "Original PNG bytes and24px canvas unchanged.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/menu/clear.png"
+    },
+    {
+      "path": "icons/menu/clear@2x.png",
+      "sha256": "a5d3d161d58551247e69663ca4d98cb603667fcc45e13156963001b1827d8b48",
+      "bytes": 1050,
+      "source": "Telegram/Resources/icons/menu/clear@2x.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/menu/clear@2x.png",
+      "source_sha256": "a5d3d161d58551247e69663ca4d98cb603667fcc45e13156963001b1827d8b48",
+      "pixel_size": [
+        48,
+        48
+      ],
+      "scale": 2,
+      "rgba_sha256": "85e19476d2b63c020534d44df79eb7f4f969f4efdfe660e31d7c1ca762b8255c",
+      "id": "A-native-menu-clear-2x",
+      "type": "icon-mask",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp fillHistoryActions / menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
+      "status": "reused",
+      "handling_decision": "Original PNG bytes and24px canvas unchanged.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/menu/clear@2x.png"
+    },
+    {
+      "path": "icons/menu/clear@3x.png",
+      "sha256": "d7fe57f4c1e4221741b114b82082d0def572e1c3875add227e1c0ac3be3694c9",
+      "bytes": 1526,
+      "source": "Telegram/Resources/icons/menu/clear@3x.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/menu/clear@3x.png",
+      "source_sha256": "d7fe57f4c1e4221741b114b82082d0def572e1c3875add227e1c0ac3be3694c9",
+      "pixel_size": [
+        72,
+        72
+      ],
+      "scale": 3,
+      "rgba_sha256": "228b1e2dc686dd1e7507048e8e8b4a2f1d5487e143361a45c15b062437fc34ba",
+      "id": "A-native-menu-clear-3x",
+      "type": "icon-mask",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp fillHistoryActions / menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
+      "status": "reused",
+      "handling_decision": "Original PNG bytes and24px canvas unchanged.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/menu/clear@3x.png"
+    },
+    {
+      "path": "icons/menu/manage.png",
+      "sha256": "62e21ac47126101238163de60210ec0553bf9e39d09687810e71fb096afef554",
+      "bytes": 376,
+      "source": "Telegram/Resources/icons/menu/manage.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/menu/manage.png",
+      "source_sha256": "62e21ac47126101238163de60210ec0553bf9e39d09687810e71fb096afef554",
+      "pixel_size": [
+        24,
+        24
+      ],
+      "scale": 1,
+      "rgba_sha256": "92d6e297209ef5da9280c198a90fb7e6fba3089a2ae0d58225a904ce6d63671a",
+      "id": "A-native-menu-manage-1x",
+      "type": "icon-mask",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp fillHistoryActions / menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
+      "status": "reused",
+      "handling_decision": "Original PNG bytes and24px canvas unchanged.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/menu/manage.png"
+    },
+    {
+      "path": "icons/menu/manage@2x.png",
+      "sha256": "50a89bb08765f6fe5a1bc38764b7aca79b3c857fd5fadef19b69ca2108c80886",
+      "bytes": 604,
+      "source": "Telegram/Resources/icons/menu/manage@2x.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/menu/manage@2x.png",
+      "source_sha256": "50a89bb08765f6fe5a1bc38764b7aca79b3c857fd5fadef19b69ca2108c80886",
+      "pixel_size": [
+        48,
+        48
+      ],
+      "scale": 2,
+      "rgba_sha256": "ad5a18a0de201dc10fcfa90ec2604fc739ac65c192d77f6873bec8d273dc9360",
+      "id": "A-native-menu-manage-2x",
+      "type": "icon-mask",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp fillHistoryActions / menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
+      "status": "reused",
+      "handling_decision": "Original PNG bytes and24px canvas unchanged.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/menu/manage@2x.png"
+    },
+    {
+      "path": "icons/menu/manage@3x.png",
+      "sha256": "95a359116b47d06001a9ccc8f5cea52531c3e9e4bcc3a299d42ed4438a08c19d",
+      "bytes": 805,
+      "source": "Telegram/Resources/icons/menu/manage@3x.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/menu/manage@3x.png",
+      "source_sha256": "95a359116b47d06001a9ccc8f5cea52531c3e9e4bcc3a299d42ed4438a08c19d",
+      "pixel_size": [
+        72,
+        72
+      ],
+      "scale": 3,
+      "rgba_sha256": "0ace9f1305f44e57df7ce4f28197a1d222a2ed357606c11b36e69d26d6eaf6d8",
+      "id": "A-native-menu-manage-3x",
+      "type": "icon-mask",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp fillHistoryActions / menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
+      "status": "reused",
+      "handling_decision": "Original PNG bytes and24px canvas unchanged.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/menu/manage@3x.png"
+    },
+    {
+      "path": "icons/menu/report.png",
+      "sha256": "5bd1d3f9ba68e49a6937c0169cff4f078ef2d832bb205a94d5504a3f4874a141",
+      "bytes": 518,
+      "source": "Telegram/Resources/icons/menu/report.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/menu/report.png",
+      "source_sha256": "5bd1d3f9ba68e49a6937c0169cff4f078ef2d832bb205a94d5504a3f4874a141",
+      "pixel_size": [
+        24,
+        24
+      ],
+      "scale": 1,
+      "rgba_sha256": "0c1c848c716c52ade1f7433a3a7bf383fedaade555d65795accc5fe383aa175f",
+      "id": "A-native-menu-report-1x",
+      "type": "icon-mask",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp fillHistoryActions / menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
+      "status": "reused",
+      "handling_decision": "Original PNG bytes and24px canvas unchanged.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/menu/report.png"
+    },
+    {
+      "path": "icons/menu/report@2x.png",
+      "sha256": "c19e18063c026baf5bbb9d1dc13bb883acc2f28b92904674cbebd853961b456c",
+      "bytes": 913,
+      "source": "Telegram/Resources/icons/menu/report@2x.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/menu/report@2x.png",
+      "source_sha256": "c19e18063c026baf5bbb9d1dc13bb883acc2f28b92904674cbebd853961b456c",
+      "pixel_size": [
+        48,
+        48
+      ],
+      "scale": 2,
+      "rgba_sha256": "82665815361ba7e37b76b65fe1cf58ec9e65dd4aea3d53ccfaba23870a242f5c",
+      "id": "A-native-menu-report-2x",
+      "type": "icon-mask",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp fillHistoryActions / menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
+      "status": "reused",
+      "handling_decision": "Original PNG bytes and24px canvas unchanged.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/menu/report@2x.png"
+    },
+    {
+      "path": "icons/menu/report@3x.png",
+      "sha256": "bc2e063055113f2887902ff046dcc16f481f46896f3bb4bdcb0c96f9a9530906",
+      "bytes": 1444,
+      "source": "Telegram/Resources/icons/menu/report@3x.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/menu/report@3x.png",
+      "source_sha256": "bc2e063055113f2887902ff046dcc16f481f46896f3bb4bdcb0c96f9a9530906",
+      "pixel_size": [
+        72,
+        72
+      ],
+      "scale": 3,
+      "rgba_sha256": "ceaeab9751c46546cb3bee5275c2787124e0962af216fbb9df3485e4f07a46e3",
+      "id": "A-native-menu-report-3x",
+      "type": "icon-mask",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp fillHistoryActions / menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
+      "status": "reused",
+      "handling_decision": "Original PNG bytes and24px canvas unchanged.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/menu/report@3x.png"
+    },
+    {
+      "path": "icons/menu/boosts.png",
+      "sha256": "c6f5bca2c031033d73f21ba396c98b01d40a5e5d340262fc2ef0c0978553c1fd",
+      "bytes": 589,
+      "source": "Telegram/Resources/icons/menu/boosts.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/menu/boosts.png",
+      "source_sha256": "c6f5bca2c031033d73f21ba396c98b01d40a5e5d340262fc2ef0c0978553c1fd",
+      "pixel_size": [
+        24,
+        24
+      ],
+      "scale": 1,
+      "rgba_sha256": "8e1d006935306243cc8c551eedff0a05d4138e88c8c3040b119d97f6f2c629f4",
+      "id": "A-native-menu-boosts-1x",
+      "type": "icon-mask",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp fillHistoryActions / menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
+      "status": "reused",
+      "handling_decision": "Original PNG bytes and24px canvas unchanged.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/menu/boosts.png"
+    },
+    {
+      "path": "icons/menu/boosts@2x.png",
+      "sha256": "ecd215cfe75a5b431bd31890b7cb186aca094b0b1e7aec28aaa52b85bd4136e7",
+      "bytes": 1126,
+      "source": "Telegram/Resources/icons/menu/boosts@2x.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/menu/boosts@2x.png",
+      "source_sha256": "ecd215cfe75a5b431bd31890b7cb186aca094b0b1e7aec28aaa52b85bd4136e7",
+      "pixel_size": [
+        48,
+        48
+      ],
+      "scale": 2,
+      "rgba_sha256": "2056e2e101b37355d73ed6ff832acbf92a6922b5224b253cf00f7f1a05e70eff",
+      "id": "A-native-menu-boosts-2x",
+      "type": "icon-mask",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp fillHistoryActions / menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
+      "status": "reused",
+      "handling_decision": "Original PNG bytes and24px canvas unchanged.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/menu/boosts@2x.png"
+    },
+    {
+      "path": "icons/menu/boosts@3x.png",
+      "sha256": "a9f431cfbf68c5c49362dd62be118150b634f35b13b201d55bdbeadcefbaad9c",
+      "bytes": 1703,
+      "source": "Telegram/Resources/icons/menu/boosts@3x.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/menu/boosts@3x.png",
+      "source_sha256": "a9f431cfbf68c5c49362dd62be118150b634f35b13b201d55bdbeadcefbaad9c",
+      "pixel_size": [
+        72,
+        72
+      ],
+      "scale": 3,
+      "rgba_sha256": "417e9ad359891c78e8d893dd2ae28d9a713efd259b68b220e875804ae79830ee",
+      "id": "A-native-menu-boosts-3x",
+      "type": "icon-mask",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp fillHistoryActions / menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
+      "status": "reused",
+      "handling_decision": "Original PNG bytes and24px canvas unchanged.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/menu/boosts@3x.png"
+    },
+    {
+      "path": "icons/menu/share_off.svg",
+      "sha256": "30c500efeb311f654f4325e2bec45e2c07efc9abb28a43ecb2746178c5b00ee1",
+      "bytes": 2825,
+      "source": "Telegram/Resources/icons/menu/share_off.svg",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/menu/share_off.svg",
+      "source_sha256": "30c500efeb311f654f4325e2bec45e2c07efc9abb28a43ecb2746178c5b00ee1",
+      "id": "A-native-header-share-off-vector",
+      "type": "icon-svg",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
+      "source_evidence": "menu_icons.style menuIconShareOff requests original SVG at24x24; window_peer_menu.cpp addToggleNoForwards",
+      "status": "reused",
+      "handling_decision": "Original vector bytes unchanged; Qt renders24px canvas separately at each DPR.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/menu/share_off.svg"
     },
     {
       "path": "icons/controls/default_checkbox_check.png",
@@ -10463,11 +10752,11 @@
     },
     {
       "path": "NOTICE.md",
-      "sha256": "36e0d58767e5e6ff49f173ffe9f5d5864a613f21cd792da66ecaf6ae69d0cf42"
+      "sha256": "38e9115d893b2ab726b4302794728017c4bd5db1a536731f0aeedb24a5f42fa3"
     },
     {
       "path": "icon-map.json",
-      "sha256": "eb4f7899ad643a1ff2c82e3312d12c48d745220ae53140b74df0941e1586993c"
+      "sha256": "316f855513afc2991d3ad12f443d9cf0cf0e85fd4e22e55efbee3e84d4eac6d3"
     },
     {
       "path": "qrcodegen/LICENSE-MIT.txt",

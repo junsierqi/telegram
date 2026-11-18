@@ -3,8 +3,8 @@
 ## Current Phase
 
 - Status: in_progress
-- Current focus: REQ-5 TASK-5 ongoing; leave preview open except necessary rebuild.
-- Next gate: Whole original pixel parity/remaining frontend incomplete; authority/hardware unverified.
+- Current focus: REQ-5 TASK-5 ongoing; user prioritizes right header user/group/channel/etc menus; preview53680 left open except rebuild.
+- Next gate: Full native menu content/action UI and overall pixel parity incomplete; backend authority/hardware unverified.
 
 ## Local Records
 
@@ -13,9 +13,9 @@
 | Role | Latest Evidence | Covers |
 |------|-----------------|--------|
 | Planner | Requirements and Acceptance Matrix for REQ-5 TASK-5 cover feasible native UI pending/error states with backend validation deferred. Plan revision36 registers desktop_chat_store.h/cpp and store_test.cpp for F524, a backward-compatible optional pending reply target after timestamp. Preserve production backend interfaces/wire/cache schema and pre-existing dirty model changes. Planned verification: compiled app_desktop_store_test pending/failure/cache checks and actual Qt pre-response quote plus acknowledged-result separation. Implementation Quality Contract keeps one native Qt/controller/store path and forbids private state mutation or fake sent delivery. Implementation plan-check passed, backlog synchronized, Exploration and READY brief shown in main chat and bound to tdesktop-ui-backend-parity-r36-20261116041133. | REQ-5 |
-| Implementer | Implemented REQ-5 TASK-5 Pass261 F720 shared NativeSettingsToggleRow for media/notification Accept Calls, per-preview-user preference, live sibling/accessibility refresh, provider/session/user callback guards; production remains disabled, no RPC invented. Added actual cross-page/live/reopen/old-session/formal-disabled and source38px/20px toggleSkip checks/raw row capture. Syntax passed before final assertion additions; Release/runtime validation pending. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118144251 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133. | REQ-5 |
-| Validator | Ran REQ-5 TASK-5 Pass261 source-only staged34/34,612inputs/6capture manifests working/index/export coherent. fixture-only media light3.50/dark3.36s actual38px/20px skip/cross-page/live/accessibility/reopen/stale generation/formal disabled PASS; GUI1x22.81/Windows2x42.73s35states/menu; full light73.67/dark77.43; native Windows Calls12.01/notifications14.75 PASS. real-product-path disposable custom TCP7/7 PASS. manual-inspection raw light/dark rows. Strict26failed9unverified, dimensions only PASS. Binary0f0cd5d7da307c945ee18e198e0a22b755e3e98d7b5f81f3ee00ac7fc010dbe9; full account switch/provider auth/hardware/original pixels unverified; mobile unchanged and preview reopened. | REQ-5 |
-| Reviewer | Reviewed REQ-5 TASK-5 Pass261; same-agent review by root only; no separate agent ran checks. Implementation Quality Contract: shared native row and account-scoped preview model, sibling state/accessibility, session/provider/user guards, formal capability remains disabled, no invented RPC; reuse source20px toggleSkip. Obvious better alternative check: one shared preview authorization row over two independent settings or hard-disabled preview; authority remains explicit. Actual cross-page/live/reopen/stale/formal and geometry assertions, raw rows and full/native/TCP/export evidence reviewed. Strict26failed9unverified retained; source account isolation is not actual account-switch/provider/hardware acceptance. Corrected F721 icon hypothesis by actual SendMenu icon bundle before import, execution learning not installed-skill rule change. Next send menu/reminder/date-time incomplete. | REQ-5 |
+| Implementer | Implemented REQ-5 TASK-5 Pass262 F723 prioritized by user over queued F721/F722. Replaced generic header3rows with typed history-menu factory, exact native icons incl original24px SVG,14px expanded separator/native palette, anchor(-6,45), button-active and no mouse replay, mute submenu/native picker/profile/leave routes, peer/provider/session guards and old flag/leave result guards. Kept unknown permissions and unmapped actions explicit; action-dialog UI remains next. Actual diagnostic/Od controller/Qt tests passed light/dark/Windows2:6 typed/mute scenes, row/icon/separator pixels, actual button/anchor/submenu/Cancel, preview mute/unmute, stale provider/selection/session and late-result, switched-peer leave confirmation. Formal Release build/acceptance pending.573assets/13support. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118152332 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133. Null test-host cleanup and preset-muted channel expectation were execution/fixture omissions, corrected without changing product scenario or acceptance thresholds; no installed-skill modifications. | REQ-5 |
+| Validator | Ran REQ-5 TASK-5 Pass262 base Release. source-only staged34/34,573assets/13support,625inputs/6manifests match working/index/export binary677a122fe85fa1697188dfd1b029cd133e1dd67abf8cd86e4b0eea8915ba1daf. fixture-only calls light5.02/dark5.43s actual6base scenes/34row14separator/native separator pixels/actual button-anchor-key submenu/Cancel/mute-Unmute/stale provider-peer-session/late flag result/switched-peer leave checks; GUI1x22.43/Windows2x37.93s35states/menu; full light78.47/dark74.54; nativeWindows Calls14.86/notifications13.63 PASS. real-product-path disposableTCP7/7 PASS; manual-inspection raw menus. Strict26failed9unverified dimensions only PASS. Complete content coverage incomplete: Self/Bot poll/Premium Todo missing, permission variants/unmapped action dialogs/finite mute label pending; base snapshot passes are not complete native header parity. Preview53680 reopened, mobile preserved. | REQ-5 |
+| Reviewer | Reviewed REQ-5 TASK-5 Pass262 base; same-agent review by root only; no separate agent ran checks. Implementation Quality Contract: typed history menu replaces generic3rows, original24px masks/vector and native metrics/palette, QAction semantics, source anchor/active provider, explicit unsupported actions; peer/provider/session guards including post-confirm and late result. Obvious better alternative check: reuse source-native menu/picker and existing operations over wrong generic commands or fabricated authority; do not route per-chat export/wallpaper to unrelated global actions. Actual Release/export/hash/keyboard/pixel/backend fixture and raw screenshots reviewed. Continued source review found missing Self/Bot polls and known Premium Todo; these and role/service/forum variants plus gray action frontends remain incomplete F724/followups. Only base geometry/routes accepted, full content parity not accepted. Strict26failed9unverified retained. Diagnostic host/fixture errors corrected, no threshold widening or installed-skill changes; mobile untouched. | REQ-5 |
 | Closer | Pre-close verify passed; prior role evidence is current. TASK-5 REQ-5 identified transient top-level menu-window source is closed by a partial milestone, while full native pixel acceptance remains incomplete. Final decision Progress with gate alignment partial26failed9unverified; final preview restarted and available. No commit,push,publish or baseline promotion. Continue static Settings/chat/info alignment with both Show-event and animation regressions retained; no blanket all-display no-flicker claim. | REQ-5 |
 
 ## Milestone History
@@ -4836,5 +4836,63 @@ Validation types: real-product-path, mock-only, fixture-only, source-only, dom-o
 ### 2026-11-18T15:09:37+00:00 - checkpoint
 
 - Detail: Pass261-F720-shared-preview-calls-authorization: REQ-5 TASK-5 shared native Accept Calls row/model across preview media and notifications, live/reopen/stale guards; production disabled.; verified: source-only34/34 and612inputs/6manifests; fixture-only focused/full/both35/menu/native Windows PASS; real-product-path TCP7/7; raw row inspection. Strict26failed9unverified; backend auth/hardware unverified.; gate: partial
+- Covers: REQ-5
+
+### 2026-11-18T15:10:10+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r36-20261118151010: agent owns TASK-5
+
+### 2026-11-18T15:10:10+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r36-20261118151010 for TASK-5
+
+### 2026-11-18T15:19:29+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r36-20261118151929: agent owns TASK-5
+
+### 2026-11-18T15:19:30+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r36-20261118151930 for TASK-5
+
+### 2026-11-18T15:23:31+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r36-20261118152331: agent owns TASK-5
+
+### 2026-11-18T15:23:32+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r36-20261118152332 for TASK-5
+
+### 2026-11-18T16:06:24+00:00 - role-implementer
+
+- Detail: Implemented REQ-5 TASK-5 Pass262 F723 prioritized by user over queued F721/F722. Replaced generic header3rows with typed history-menu factory, exact native icons incl original24px SVG,14px expanded separator/native palette, anchor(-6,45), button-active and no mouse replay, mute submenu/native picker/profile/leave routes, peer/provider/session guards and old flag/leave result guards. Kept unknown permissions and unmapped actions explicit; action-dialog UI remains next. Actual diagnostic/Od controller/Qt tests passed light/dark/Windows2:6 typed/mute scenes, row/icon/separator pixels, actual button/anchor/submenu/Cancel, preview mute/unmute, stale provider/selection/session and late-result, switched-peer leave confirmation. Formal Release build/acceptance pending.573assets/13support. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118152332 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133. Null test-host cleanup and preset-muted channel expectation were execution/fixture omissions, corrected without changing product scenario or acceptance thresholds; no installed-skill modifications.
+- Covers: REQ-5
+
+### 2026-11-18T16:14:40+00:00 - role-validator
+
+- Detail: Ran REQ-5 TASK-5 Pass262 base Release. source-only staged34/34,573assets/13support,625inputs/6manifests match working/index/export binary677a122fe85fa1697188dfd1b029cd133e1dd67abf8cd86e4b0eea8915ba1daf. fixture-only calls light5.02/dark5.43s actual6base scenes/34row14separator/native separator pixels/actual button-anchor-key submenu/Cancel/mute-Unmute/stale provider-peer-session/late flag result/switched-peer leave checks; GUI1x22.43/Windows2x37.93s35states/menu; full light78.47/dark74.54; nativeWindows Calls14.86/notifications13.63 PASS. real-product-path disposableTCP7/7 PASS; manual-inspection raw menus. Strict26failed9unverified dimensions only PASS. Complete content coverage incomplete: Self/Bot poll/Premium Todo missing, permission variants/unmapped action dialogs/finite mute label pending; base snapshot passes are not complete native header parity. Preview53680 reopened, mobile preserved.
+- Covers: REQ-5
+
+### 2026-11-18T16:14:41+00:00 - role-reviewer
+
+- Detail: Reviewed REQ-5 TASK-5 Pass262 base; same-agent review by root only; no separate agent ran checks. Implementation Quality Contract: typed history menu replaces generic3rows, original24px masks/vector and native metrics/palette, QAction semantics, source anchor/active provider, explicit unsupported actions; peer/provider/session guards including post-confirm and late result. Obvious better alternative check: reuse source-native menu/picker and existing operations over wrong generic commands or fabricated authority; do not route per-chat export/wallpaper to unrelated global actions. Actual Release/export/hash/keyboard/pixel/backend fixture and raw screenshots reviewed. Continued source review found missing Self/Bot polls and known Premium Todo; these and role/service/forum variants plus gray action frontends remain incomplete F724/followups. Only base geometry/routes accepted, full content parity not accepted. Strict26failed9unverified retained. Diagnostic host/fixture errors corrected, no threshold widening or installed-skill changes; mobile untouched.
+- Covers: REQ-5
+
+## Pass262-F723-header-peer-menu-base (gate: partial)
+
+- Timestamp: 2026-11-18T16:14:41+00:00
+- Delivered: REQ-5 TASK-5 distinct header menu base, native icon/vector/geometry/palette/anchor/active state and guarded mute/profile/leave routes; complete contents remain incomplete.
+- Verified: source-only34/34,625inputs/6manifests; fixture-only focused/full/both35/nativeWindows/menu/guard checks PASS; real-product-path TCP7/7; raw menu inspection. Strict26failed9unverified. Self/Bot poll/Premium Todo and unmapped action dialogs not accepted.
+- Next: Commit262 base; immediately F724 missing source menu capabilities(Self/Bot poll/Premium Todo/finite mute/role metadata), then gray action-dialog UI. F721/F722 send/date-time remain queued; continue original parity.
+- Covers: REQ-5
+
+### Verification - Pass262-F723-header-peer-menu-base (gate: partial)
+
+- Timestamp: 2026-11-18T16:14:41+00:00
+- Verified: source-only34/34,625inputs/6manifests; fixture-only focused/full/both35/nativeWindows/menu/guard checks PASS; real-product-path TCP7/7; raw menu inspection. Strict26failed9unverified. Self/Bot poll/Premium Todo and unmapped action dialogs not accepted.
+- Covers: REQ-5
+
+### 2026-11-18T16:14:41+00:00 - checkpoint
+
+- Detail: Pass262-F723-header-peer-menu-base: REQ-5 TASK-5 distinct header menu base, native icon/vector/geometry/palette/anchor/active state and guarded mute/profile/leave routes; complete contents remain incomplete.; verified: source-only34/34,625inputs/6manifests; fixture-only focused/full/both35/nativeWindows/menu/guard checks PASS; real-product-path TCP7/7; raw menu inspection. Strict26failed9unverified. Self/Bot poll/Premium Todo and unmapped action dialogs not accepted.; gate: partial
 - Covers: REQ-5
 

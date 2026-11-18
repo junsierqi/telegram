@@ -73,7 +73,7 @@ def main():
     retained = [entry for entry in manifest['assets'] if entry['path'] not in prepared]
     manifest['assets'] = retained[:insertion] + records + retained[insertion:]
     manifest['asset_count'] = len(manifest['assets'])
-    assert len({entry['path'] for entry in manifest['assets']}) == manifest['asset_count'] == 560
+    assert len({entry['path'] for entry in manifest['assets']}) == manifest['asset_count'] == 573
     icons = json.loads((TARGET / 'icon-map.json').read_text(encoding='utf-8'))
     icons.update(notify_flash='menu/dock_bounce', notify_receive_calls='menu/calls_receive',
                  notify_reactions='menu/group_reactions', notify_monitor='monitor', notify_message_reactions='menu/unread',
@@ -112,7 +112,7 @@ def main():
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(data)
         (TARGET / 'manifest.json').write_bytes(encoded)
-    print(('Verified' if args.verify_only else 'Imported') + '560assets/13support;38original notification settings/title resources')
+    print(('Verified' if args.verify_only else 'Imported') + '573assets/13support;38original notification settings/title resources')
     return 0
 
 

@@ -29,12 +29,13 @@ def main() -> int:
     print("[scenario] top overflow menu")
     require("chat_info_btn_" in m and 'setObjectName("chatInfoBtn")' in m,
             "chat overflow button missing")
-    require('menu.setObjectName("topOverflowMenu")' in m, "top overflow menu objectName missing")
-    require('menu.addAction(line_icon("search"' in m, "overflow menu must expose Search")
-    require('menu.addAction(line_icon("profile"' in m and '"Chat info"' in m,
-            "overflow menu must expose Chat info")
-    require("configure_telegram_menu(&menu)" in m, "popup menus must use Telegram-like menu styling")
-    require('"Hide Info" : "Show Info"' in m, "overflow menu must toggle info panel state")
+    require('menu->setObjectName("topOverflowMenu")' in m, "top overflow menu objectName missing")
+    require('populate_header_peer_menu' in m and 'show_header_peer_menu' in m, "header must use the peer-specific native factory")
+    for label in ('View profile','View group info','View channel info','Mute notifications','Export chat history','Clear history','Leave channel','Delete chat'):
+        require('"'+label+'"' in m, "missing native peer menu branch: "+label)
+    require('nativeExpandedSeparator' in m and 'header->width()-6' in m, "header popup lost expanded separator or native anchor")
+    require('setActiveProvider([this] { return header_peer_menu_' in m, "header button must remain active while its popup is open")
+    require('session_generation_==generation && store_.selected_conversation_id()==id' in m, "peer menu must reject stale session/selection")
     print("[ok ] top overflow menu is wired")
 
     print("[scenario] send options menu")

@@ -181,5 +181,11 @@
   "notification_fade": "fade_horizontal",
   "notify_group_type": "dialogs/dialogs_chat",
   "notify_channel_type": "dialogs/dialogs_channel",
-  "menu_submenu_arrow": "menu/submenu_arrow"
+  "menu_submenu_arrow": "menu/submenu_arrow",
+  "header_export": "menu/export",
+  "header_clear": "menu/clear",
+  "header_manage": "menu/manage",
+  "header_report": "menu/report",
+  "header_boost": "menu/boosts",
+  "header_no_share": "menu/share_off.svg"
 }
