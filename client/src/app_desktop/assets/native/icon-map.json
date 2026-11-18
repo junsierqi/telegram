@@ -177,5 +177,6 @@
   "notify_customize": "menu/customize",
   "call_show_in_chat": "menu/show_in_chat",
   "notify_upload_add": "settings/add",
-  "download": "history_file_download"
+  "download": "history_file_download",
+  "notification_fade": "fade_horizontal"
 }

@@ -2725,7 +2725,7 @@ void ComposerField::keyPressEvent(QKeyEvent* event) {
             const bool shift = modifiers.testFlag(Qt::ShiftModifier);
             const bool ctrl = modifiers.testFlag(Qt::ControlModifier)
                 || modifiers.testFlag(Qt::MetaModifier);
-            const bool submit = (ctrl && shift) || (ctrl && !send_on_enter_)
+            const bool submit = (ctrl && shift) || (ctrl && (!send_on_enter_ || submit_both_))
                 || (!ctrl && !shift && send_on_enter_);
             if (submit) {
                 event->accept();

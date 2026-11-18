@@ -3,8 +3,8 @@
 ## Current Phase
 
 - Status: in_progress
-- Current focus: REQ-5 TASK-5 remains ongoing; actual notification popup and notification exceptions/capability UI next.
-- Next gate: Overall strict pixel report still26failed9unverified; backend/hardware deferred; all feasible UI goal incomplete.
+- Current focus: REQ-5 TASK-5 all feasible UI remains ongoing; preview4244 responsive/visible, leave open except necessary rebuild.
+- Next gate: Overall original-pixel parity incomplete; backend/hardware and unsupported official provider deferred. Remaining feasible frontend work continues with menu regression.
 
 ## Local Records
 
@@ -13,9 +13,9 @@
 | Role | Latest Evidence | Covers |
 |------|-----------------|--------|
 | Planner | Requirements and Acceptance Matrix for REQ-5 TASK-5 cover feasible native UI pending/error states with backend validation deferred. Plan revision36 registers desktop_chat_store.h/cpp and store_test.cpp for F524, a backward-compatible optional pending reply target after timestamp. Preserve production backend interfaces/wire/cache schema and pre-existing dirty model changes. Planned verification: compiled app_desktop_store_test pending/failure/cache checks and actual Qt pre-response quote plus acknowledged-result separation. Implementation Quality Contract keeps one native Qt/controller/store path and forbids private state mutation or fake sent delivery. Implementation plan-check passed, backlog synchronized, Exploration and READY brief shown in main chat and bound to tdesktop-ui-backend-parity-r36-20261116041133. | REQ-5 |
-| Implementer | Implemented REQ-5 TASK-5 Pass255 F713: original32px history_file_download masks at1/2/3x, existing download alias and literal native-icon wiring guard. READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133 PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118103940. Scope scripts/native assets/trace; no renderer/backend/mobile changes. Source guard baseline46sites37keys with one missing; repaired zero. Runtime capture ongoing, no document pixel acceptance claimed. | REQ-5 |
-| Validator | Ran REQ-5 TASK-5 Pass255: source-only34/34 including11 pinned resource importers and literal icon wiring; baseline artifact one missing download, repaired zero. fixture-only actual Qt full lightDPR1 PASS74.248s, WindowsDPR2 GUI35states plus drawer/menu regression PASS. Original360s bound retained. No document-card pixel, dynamic-key, hardware or backend-provider acceptance claimed. | REQ-5 |
-| Reviewer | Reviewed REQ-5 TASK-5 Pass255; same-agent review by root only; no separate agent ran checks. Implementation Quality Contract checked against actual importer/map/caller/source pin and regression boundary. Obvious better alternative check: three original masks and one existing-key alias are smaller than renderer replacement or hand-drawn fallback; no duplicate decoder/test-only product path.34 source/resource groups and two Qt regressions pass; staged capture source fingerprints checked. Dynamic keys and document original pixels remain unverified; overall26failed9unverified unchanged. Mobile files preserved, no backend changes. Wiring omission was covered by existing integration requirements, not a demonstrated skill rule gap. | REQ-5 |
+| Implementer | Implemented REQ-5 TASK-5 Pass256 F714: actual320x80 native banner/private labels/logo/10px close/206px body, original lib_ui40x1 fade at1/2/3x and200ms single REPLY action; shared source14px semibold/+30px box-button styling; ComposerField opt-in Both submit and inline282x36..72,36px send, bounded Unicode text/Escape/expiry pause. Existing composer and inline reply share typed backend/pending-resolve-fail helper with owner/client/generation guards; inline drafts remain separate. Added actual Qt banner success/failure/privacy/read-only/stale/main-draft checks and document-renderer glyph check with preserved raw GUI fixture. READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133 PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118105340. First focused fixture Qt PASS, final typography/DPR corrections now rebuilding; no final pixel/provider acceptance yet. | REQ-5 |
+| Validator | Ran REQ-5 TASK-5 Pass256b: source-only34/34 from staged export;603 compiled/capture inputs agree working/index/export and6 manifests. fixture-only focused light/dark, full light78.17s/dark103.32s, WindowsDPR2/offscreenDPR1 GUI35each including actual document glyph and menu regression PASS. Native Windows notifications12.74s/Calls12.56s PASS; QT_SCALE_FACTOR requested1, notification bitmap effectiveDPR1.75, not claimedDPR1. real-product-path disposable custom TCP UI7/7 PASS; no real account/media/hardware. manual-inspection final raw notification and document PNGs. Strict26failed9unverified, dimensions only PASS. Exact original pixels/rich notification emoji/cross-peer late completion remain unverified. Binary8184327fd19fd7be4648719dee22d410014b77a23da01b3eafc63d688ba7c5b6; preview4244 left open. | REQ-5 |
+| Reviewer | Reviewed REQ-5 TASK-5 Pass256b; same-agent review by root only; no separate agent ran checks. Implementation Quality Contract checked: actual Qt controller/renderer, pinned original assets, client/generation/QPointer lifetime, shared typed reply request and unchanged default composer submit behavior. Obvious better alternative check: reuse existing ComposerField/native buttons/mask decoder/backend pending path instead of a second RPC or changing main selected peer; shared box-button style removes duplicated typography.34 staged-export checks,6 matching capture manifests/603 inputs, GUI/focused/full/native Windows/TCP7/7 evidence reviewed. Raw document/notification PNGs inspected. Partial only: original pixels/rich entities/emoji, native close right-click and title type/scheduled prefix, cross-peer late completion, notification exceptions/capability fixtures and remaining UI still open; strict26failed9unverified. Requested Windows scale distinguished from actualDPR. Mobile preserved, no provider replacement, no installed skill changes. | REQ-5 |
 | Closer | Pre-close verify passed; prior role evidence is current. TASK-5 REQ-5 identified transient top-level menu-window source is closed by a partial milestone, while full native pixel acceptance remains incomplete. Final decision Progress with gate alignment partial26failed9unverified; final preview restarted and available. No commit,push,publish or baseline promotion. Continue static Settings/chat/info alignment with both Show-event and animation regressions retained; no blanket all-display no-flicker claim. | REQ-5 |
 
 ## Milestone History
@@ -4579,5 +4579,47 @@ Validation types: real-product-path, mock-only, fixture-only, source-only, dom-o
 ### 2026-11-18T10:52:21+00:00 - checkpoint
 
 - Detail: Pass255-F713-document-download: REQ-5 TASK-5: original download glyph resources and explicit alias; literal native icon source guard;548assets13support.; verified: source-only34/34; fixture-only full light74.248s and WindowsDPR2 GUI35states/menu regression PASS; no document original-pixel acceptance.; gate: partial
+- Covers: REQ-5
+
+### 2026-11-18T10:53:30+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r36-20261118105330: agent owns TASK-5
+
+### 2026-11-18T10:53:40+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r36-20261118105340 for TASK-5
+
+### 2026-11-18T11:08:51+00:00 - role-implementer
+
+- Detail: Implemented REQ-5 TASK-5 Pass256 F714: actual320x80 native banner/private labels/logo/10px close/206px body, original lib_ui40x1 fade at1/2/3x and200ms single REPLY action; shared source14px semibold/+30px box-button styling; ComposerField opt-in Both submit and inline282x36..72,36px send, bounded Unicode text/Escape/expiry pause. Existing composer and inline reply share typed backend/pending-resolve-fail helper with owner/client/generation guards; inline drafts remain separate. Added actual Qt banner success/failure/privacy/read-only/stale/main-draft checks and document-renderer glyph check with preserved raw GUI fixture. READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133 PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118105340. First focused fixture Qt PASS, final typography/DPR corrections now rebuilding; no final pixel/provider acceptance yet.
+- Covers: REQ-5
+
+### 2026-11-18T11:19:24+00:00 - role-validator
+
+- Detail: Ran REQ-5 TASK-5 Pass256b: source-only34/34 from staged export;603 compiled/capture inputs agree working/index/export and6 manifests. fixture-only focused light/dark, full light78.17s/dark103.32s, WindowsDPR2/offscreenDPR1 GUI35each including actual document glyph and menu regression PASS. Native Windows notifications12.74s/Calls12.56s PASS; QT_SCALE_FACTOR requested1, notification bitmap effectiveDPR1.75, not claimedDPR1. real-product-path disposable custom TCP UI7/7 PASS; no real account/media/hardware. manual-inspection final raw notification and document PNGs. Strict26failed9unverified, dimensions only PASS. Exact original pixels/rich notification emoji/cross-peer late completion remain unverified. Binary8184327fd19fd7be4648719dee22d410014b77a23da01b3eafc63d688ba7c5b6; preview4244 left open.
+- Covers: REQ-5
+
+### 2026-11-18T11:20:43+00:00 - role-reviewer
+
+- Detail: Reviewed REQ-5 TASK-5 Pass256b; same-agent review by root only; no separate agent ran checks. Implementation Quality Contract checked: actual Qt controller/renderer, pinned original assets, client/generation/QPointer lifetime, shared typed reply request and unchanged default composer submit behavior. Obvious better alternative check: reuse existing ComposerField/native buttons/mask decoder/backend pending path instead of a second RPC or changing main selected peer; shared box-button style removes duplicated typography.34 staged-export checks,6 matching capture manifests/603 inputs, GUI/focused/full/native Windows/TCP7/7 evidence reviewed. Raw document/notification PNGs inspected. Partial only: original pixels/rich entities/emoji, native close right-click and title type/scheduled prefix, cross-peer late completion, notification exceptions/capability fixtures and remaining UI still open; strict26failed9unverified. Requested Windows scale distinguished from actualDPR. Mobile preserved, no provider replacement, no installed skill changes.
+- Covers: REQ-5
+
+## Pass256b-F714-notification-inline-reply (gate: partial)
+
+- Timestamp: 2026-11-18T11:20:58+00:00
+- Delivered: REQ-5 TASK-5 native actual notification banner/close/fade/inline reply, shared box-button and typed reply path, original fade assets, actual document glyph regression.
+- Verified: source-only staged export34/34,603 inputs and6 manifests coherent; fixture-only focused/full light/dark, two35-state GUI runs, native Windows notification/Calls PASS; real-product-path disposable TCP UI7/7; manual-inspection raw PNG. Strict26failed9unverified; native Windows requestedscale1 distinguished from effective1.75 banner DPR.
+- Next: Commit verified Pass256b; continue notification title type/scheduled prefix and close AcceptBoth behavior, notification exceptions/capability fixtures, cross-peer reply completion and remaining UI without pausing for routine decisions.
+- Covers: REQ-5
+
+### Verification - Pass256b-F714-notification-inline-reply (gate: partial)
+
+- Timestamp: 2026-11-18T11:20:58+00:00
+- Verified: source-only staged export34/34,603 inputs and6 manifests coherent; fixture-only focused/full light/dark, two35-state GUI runs, native Windows notification/Calls PASS; real-product-path disposable TCP UI7/7; manual-inspection raw PNG. Strict26failed9unverified; native Windows requestedscale1 distinguished from effective1.75 banner DPR.
+- Covers: REQ-5
+
+### 2026-11-18T11:20:58+00:00 - checkpoint
+
+- Detail: Pass256b-F714-notification-inline-reply: REQ-5 TASK-5 native actual notification banner/close/fade/inline reply, shared box-button and typed reply path, original fade assets, actual document glyph regression.; verified: source-only staged export34/34,603 inputs and6 manifests coherent; fixture-only focused/full light/dark, two35-state GUI runs, native Windows notification/Calls PASS; real-product-path disposable TCP UI7/7; manual-inspection raw PNG. Strict26failed9unverified; native Windows requestedscale1 distinguished from effective1.75 banner DPR.; gate: partial
 - Covers: REQ-5
 

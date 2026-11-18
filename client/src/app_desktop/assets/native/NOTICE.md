@@ -349,3 +349,7 @@ Original Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f settings/add 
 
 Original history_file_download PNGs from Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f retain their32px canvas and original bytes at1x/2x/3x.
 ui/chat/chat.style historyFileInDownload and historyFileOutDownload use this mask; the document control paints it centered in its44px circle.
+
+## Notification action fade
+
+Original lib_ui 2485c73fa0d5bd387a218461467d048ba7203f6a fade_horizontal PNGs retain their40x1 canvas at1x/2x/3x and original bytes. Used by window.style notifyFadeRight with the existing mask decoder and vertical fill.

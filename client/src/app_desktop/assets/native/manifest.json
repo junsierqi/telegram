@@ -3,7 +3,7 @@
   "resource_prefix": ":/native/",
   "tdesktop_commit": "690d9209eebef6b2d4efc1778b2a100b9fa6d55f",
   "lib_ui_commit": "2485c73fa0d5bd387a218461467d048ba7203f6a",
-  "asset_count": 548,
+  "asset_count": 551,
   "assets": [
     {
       "path": "fonts/OpenSans-Italic.ttf",
@@ -7485,6 +7485,72 @@
       "implementation_target": "client/src/app_desktop/assets/native/icons/simple_close@3x.png"
     },
     {
+      "path": "icons/fade_horizontal.png",
+      "sha256": "9d461b0520ca82222cd7cbecea2ee5ce656274625de86c83a8e61735232433b9",
+      "bytes": 142,
+      "source": "icons/fade_horizontal.png",
+      "source_commit": "2485c73fa0d5bd387a218461467d048ba7203f6a",
+      "source_url": "https://raw.githubusercontent.com/desktop-app/lib_ui/2485c73fa0d5bd387a218461467d048ba7203f6a/icons/fade_horizontal.png",
+      "pixel_size": [
+        40,
+        1
+      ],
+      "scale": 1,
+      "rgba_sha256": "5f18522a5413fb4d962498420f45e1d95218a220c3e65795ec1e1bdbcddbf6a6",
+      "id": "A-native-notification-fade-1x",
+      "type": "icon-mask",
+      "required": true,
+      "license": "GPL-3.0-or-later; see NOTICE.md and LICENSE-GPL-3.0.txt",
+      "source_evidence": "lib_ui 2485c73fa0d5bd387a218461467d048ba7203f6a fade_horizontal; window.style notifyFadeRight",
+      "status": "reused",
+      "handling_decision": "Original40x1 mask bytes; stretch vertically as source Icon::fill.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/fade_horizontal.png"
+    },
+    {
+      "path": "icons/fade_horizontal@2x.png",
+      "sha256": "ff9810dcd9309b24fd2f9be8ea4673d2240179b3cd1f08a2844b1d3e527a06d4",
+      "bytes": 190,
+      "source": "icons/fade_horizontal@2x.png",
+      "source_commit": "2485c73fa0d5bd387a218461467d048ba7203f6a",
+      "source_url": "https://raw.githubusercontent.com/desktop-app/lib_ui/2485c73fa0d5bd387a218461467d048ba7203f6a/icons/fade_horizontal@2x.png",
+      "pixel_size": [
+        80,
+        2
+      ],
+      "scale": 2,
+      "rgba_sha256": "eed9b9b2a016d13be8f3963196440e96c999c90304df66fdf198c51958799f96",
+      "id": "A-native-notification-fade-2x",
+      "type": "icon-mask",
+      "required": true,
+      "license": "GPL-3.0-or-later; see NOTICE.md and LICENSE-GPL-3.0.txt",
+      "source_evidence": "lib_ui 2485c73fa0d5bd387a218461467d048ba7203f6a fade_horizontal; window.style notifyFadeRight",
+      "status": "reused",
+      "handling_decision": "Original40x1 mask bytes; stretch vertically as source Icon::fill.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/fade_horizontal@2x.png"
+    },
+    {
+      "path": "icons/fade_horizontal@3x.png",
+      "sha256": "864858d5add61c85978ebab3fa126b5b7d98c56fcee36f3f256c9333ec37b7ee",
+      "bytes": 165,
+      "source": "icons/fade_horizontal@3x.png",
+      "source_commit": "2485c73fa0d5bd387a218461467d048ba7203f6a",
+      "source_url": "https://raw.githubusercontent.com/desktop-app/lib_ui/2485c73fa0d5bd387a218461467d048ba7203f6a/icons/fade_horizontal@3x.png",
+      "pixel_size": [
+        120,
+        3
+      ],
+      "scale": 3,
+      "rgba_sha256": "6c88d4235bead6cfc8b02d11c8d09eef47a25d053b08cf5e989bda75b62729fd",
+      "id": "A-native-notification-fade-3x",
+      "type": "icon-mask",
+      "required": true,
+      "license": "GPL-3.0-or-later; see NOTICE.md and LICENSE-GPL-3.0.txt",
+      "source_evidence": "lib_ui 2485c73fa0d5bd387a218461467d048ba7203f6a fade_horizontal; window.style notifyFadeRight",
+      "status": "reused",
+      "handling_decision": "Original40x1 mask bytes; stretch vertically as source Icon::fill.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/fade_horizontal@3x.png"
+    },
+    {
       "source": "Telegram/Resources/animations/photo_editor/pen.tgs",
       "source_sha256": "c50a9e598e5f962e912a947ceec6c50f388671f8fd6468126999e49588889b55",
       "required": true,
@@ -10199,11 +10265,11 @@
     },
     {
       "path": "NOTICE.md",
-      "sha256": "f046ae0594da4735fd235be709803735a8fd6296035d888515bf98f9a588c072"
+      "sha256": "e83f045680701df64a91b2180a4e460dbb21d2ef66c6ac7cc7574835a259a235"
     },
     {
       "path": "icon-map.json",
-      "sha256": "efc49b49c22804d52d13dc40429e758affdbd7b3387e305e77d589f16ed428c5"
+      "sha256": "77dea47478bff09de87d9c17bead7728dde45eac5ac0177ac4d6ff7f7f59c115"
     },
     {
       "path": "qrcodegen/LICENSE-MIT.txt",

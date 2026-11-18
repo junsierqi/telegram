@@ -77,15 +77,31 @@ def main():
                             source_evidence=f'lib_ui {UI} basic.style smallCloseIcon; window.style notifyClose',
                             status='reused', handling_decision='Original10px mask bytes; no resampling.',
                             implementation_target='client/src/app_desktop/assets/native/' + source))
+    for scale in (1, 2, 3):
+        suffix = '' if scale == 1 else f'@{scale}x'
+        source = f'icons/fade_horizontal{suffix}.png'
+        data = subprocess.check_output(['git', '-C', str(args.lib_ui_root), 'show', UI + ':' + source])
+        image = Image.open(io.BytesIO(data))
+        assert image.size == (40 * scale, scale)
+        prepared[source] = data
+        records.append(dict(path=source, sha256=digest(data), bytes=len(data), source=source, source_commit=UI,
+                            source_url=f'https://raw.githubusercontent.com/desktop-app/lib_ui/{UI}/{source}',
+                            pixel_size=list(image.size), scale=scale, rgba_sha256=digest(image.convert('RGBA').tobytes()),
+                            id=f'A-native-notification-fade-{scale}x', type='icon-mask', required=True,
+                            license='GPL-3.0-or-later; see NOTICE.md and LICENSE-GPL-3.0.txt',
+                            source_evidence=f'lib_ui {UI} fade_horizontal; window.style notifyFadeRight',
+                            status='reused', handling_decision='Original40x1 mask bytes; stretch vertically as source Icon::fill.',
+                            implementation_target='client/src/app_desktop/assets/native/' + source))
     original = [entry for entry in manifest['assets'] if entry['path'] not in prepared]
     index = next(i for i, entry in enumerate(original) if entry['path'].startswith('photo-editor/'))
     manifest['assets'] = original[:index] + records + original[index:]
     manifest['asset_count'] = len(manifest['assets'])
-    assert len({entry['path'] for entry in manifest['assets']}) == manifest['asset_count'] == 548
+    assert len({entry['path'] for entry in manifest['assets']}) == manifest['asset_count'] == 551
     icons = json.loads((TARGET / 'icon-map.json').read_text(encoding='utf-8'))
     icons['checkbox_check'] = 'controls/default_checkbox_check'
     icons['intro_back'] = 'box_button_back'
     icons['notification_close'] = 'simple_close'
+    icons['notification_fade'] = 'fade_horizontal'
     prepared['icon-map.json'] = (json.dumps(icons, indent=2) + '\n').encode()
     notice = (TARGET / 'NOTICE.md').read_text(encoding='utf-8')
     if '## Checkbox control masks' not in notice:
@@ -98,6 +114,8 @@ def main():
                    'introBackButton uses the16px mask centered in a56px control with a40px ripple area.\n')
     if '## Small close masks' not in notice:
         notice += f'\n## Small close masks\n\nOriginal lib_ui {UI} simple_close PNGs at1x/2x/3x retain their10px canvas and original bytes. Used by the native notification sample close glyph.\n'
+    if '## Notification action fade' not in notice:
+        notice += f'\n## Notification action fade\n\nOriginal lib_ui {UI} fade_horizontal PNGs retain their40x1 canvas at1x/2x/3x and original bytes. Used by window.style notifyFadeRight with the existing mask decoder and vertical fill.\n'
     prepared['NOTICE.md'] = notice.encode()
     for entry in manifest['support_files']:
         if entry['path'] in prepared:
@@ -110,7 +128,7 @@ def main():
         else:
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(data)
-    print(('Verified' if args.verify_only else 'Imported') + '548assets/13support;9original lib_ui checkbox/intro/close masks')
+    print(('Verified' if args.verify_only else 'Imported') + '551assets/13support;12original lib_ui checkbox/intro/close/fade masks')
     return 0
 
 

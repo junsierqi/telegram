@@ -496,6 +496,7 @@ public:
     void setHeightRange(int minimum, int maximum);
     [[nodiscard]] bool sendOnEnter() const { return send_on_enter_; }
     void setSendOnEnter(bool enabled);
+    void setSubmitBoth(bool enabled) { submit_both_ = enabled; }
     QSize sizeHint() const override;
     QSize minimumSizeHint() const override;
 
@@ -526,6 +527,7 @@ private:
     bool preedit_active_ = false;
     bool sizing_ = false;
     bool send_on_enter_ = true;
+    bool submit_both_ = false;
 };
 
 // A real client-area layer: dialogs remain children, never native modal
