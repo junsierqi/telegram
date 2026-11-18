@@ -81,7 +81,7 @@ def main():
     index = next(i for i, entry in enumerate(original) if entry['path'].startswith('photo-editor/'))
     manifest['assets'] = original[:index] + records + original[index:]
     manifest['asset_count'] = len(manifest['assets'])
-    assert len({entry['path'] for entry in manifest['assets']}) == manifest['asset_count'] == 545
+    assert len({entry['path'] for entry in manifest['assets']}) == manifest['asset_count'] == 548
     icons = json.loads((TARGET / 'icon-map.json').read_text(encoding='utf-8'))
     icons['checkbox_check'] = 'controls/default_checkbox_check'
     icons['intro_back'] = 'box_button_back'
@@ -110,7 +110,7 @@ def main():
         else:
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(data)
-    print(('Verified' if args.verify_only else 'Imported') + '545assets/13support;9original lib_ui checkbox/intro/close masks')
+    print(('Verified' if args.verify_only else 'Imported') + '548assets/13support;9original lib_ui checkbox/intro/close masks')
     return 0
 
 

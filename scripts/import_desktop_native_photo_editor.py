@@ -73,7 +73,7 @@ def main():
     index = next(i for i, entry in enumerate(original_records) if entry['path'].startswith('icons/menu/auto_delete'))
     manifest['assets'] = original_records[:index] + records + original_records[index:]
     manifest['asset_count'] = len(manifest['assets'])
-    assert len({entry['path'] for entry in manifest['assets']}) == manifest['asset_count'] == 545
+    assert len({entry['path'] for entry in manifest['assets']}) == manifest['asset_count'] == 548
     icons = json.loads((TARGET / 'icon-map.json').read_text(encoding='utf-8'))
     icons.update(photo_rotate='photo_editor/rotate-flip_horizontal', photo_flip='photo_editor/flip',
                  photo_paint='photo_editor/paint', photo_undo='photo_editor/undo',
@@ -100,13 +100,13 @@ def main():
     if args.verify_only:
         for path, data in prepared.items():
             assert (TARGET / path).read_bytes() == data, path
-        print('Verified545assets/13support;18photo-editor masks and3original text-style SVGs including exact horizontal variants; no files changed')
+        print('Verified548assets/13support;18photo-editor masks and3original text-style SVGs including exact horizontal variants; no files changed')
     else:
         for path, data in prepared.items():
             destination = TARGET / path
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(data)
-        print('Imported18photo-editor masks and3original text-style SVGs;545assets/13support')
+        print('Imported18photo-editor masks and3original text-style SVGs;548assets/13support')
     return 0
 
 if __name__ == '__main__':

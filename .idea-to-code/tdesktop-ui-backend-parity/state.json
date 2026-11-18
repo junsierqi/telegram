@@ -3,7 +3,7 @@
   "title": "Telegram Desktop UI and backend parity improvement",
   "slug": "tdesktop-ui-backend-parity",
   "created_at_utc": "2026-11-14T08:44:20+00:00",
-  "updated_at_utc": "2026-11-18T10:33:58+00:00",
+  "updated_at_utc": "2026-11-18T10:52:21+00:00",
   "state": "in_progress",
   "phase": "ready_to_implement",
   "implementation_ready": true,
@@ -15,8 +15,8 @@
   "ready_task_output_id": "tdesktop-ui-backend-parity-r36-20261116041133",
   "ready_task_output_plan_revision": 36,
   "ready_task_output_at_utc": "2026-11-16T04:11:33+00:00",
-  "current_focus": "TASK-5 REQ-5 native UI details; file controls and actual notification surface next",
-  "next_gate": "Overall pixel parity and feasible remaining native UI",
+  "current_focus": "REQ-5 TASK-5 remains ongoing; actual notification popup and notification exceptions/capability UI next.",
+  "next_gate": "Overall strict pixel report still26failed9unverified; backend/hardware deferred; all feasible UI goal incomplete.",
   "finalized_at_utc": null,
   "milestones": [
     {
@@ -222,6 +222,18 @@
       "covers": [
         "REQ-5"
       ]
+    },
+    {
+      "name": "Pass255-F713-document-download",
+      "timestamp_utc": "2026-11-18T10:52:21+00:00",
+      "event_sequence": 927,
+      "delivered": "REQ-5 TASK-5: original download glyph resources and explicit alias; literal native icon source guard;548assets13support.",
+      "verified": "source-only34/34; fixture-only full light74.248s and WindowsDPR2 GUI35states/menu regression PASS; no document original-pixel acceptance.",
+      "next": "Commit the scoped resource fix after index coherence, then continue actual notification title/close/hover/inline reply and remaining feasible UI with menu regression.",
+      "gate_status": "partial",
+      "covers": [
+        "REQ-5"
+      ]
     }
   ],
   "blocks": [],
@@ -263,7 +275,7 @@
     }
   ],
   "plan_revision": 36,
-  "event_sequence": 921,
+  "event_sequence": 927,
   "last_verified_event_sequence": 249,
   "last_verify_ok": false,
   "last_verified_plan_revision": null,
@@ -2042,6 +2054,16 @@
           "REQ-5"
         ],
         "plan_revision": 36
+      },
+      {
+        "timestamp_utc": "2026-11-18T10:50:23+00:00",
+        "event_sequence": 924,
+        "role": "implementer",
+        "evidence": "Implemented REQ-5 TASK-5 Pass255 F713: original32px history_file_download masks at1/2/3x, existing download alias and literal native-icon wiring guard. READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133 PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118103940. Scope scripts/native assets/trace; no renderer/backend/mobile changes. Source guard baseline46sites37keys with one missing; repaired zero. Runtime capture ongoing, no document pixel acceptance claimed.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 36
       }
     ],
     "validator": [
@@ -3290,6 +3312,16 @@
         "event_sequence": 919,
         "role": "validator",
         "evidence": "Ran REQ-5 TASK-5 F712 final254c: mock-only focused lightDPR1/darkDPR2 PASS5.178s/6.857s; full PASS70.883s/97.225s within original360; native WindowsDPR1 notifications8.332s/Calls9.563s; WindowsDPR2/offscreenDPR1 GUI35states each. real-product-path disposable custom TCP UI7/7. source-only independent staged export33/33 and597 input hashes match working/index/export; six manifests coherent with SHA5fd2c778b575ecc3daa4261d6cbce632c08038d334021a92c8b0b3c83513139f. manual-inspection final light/dark mute/tone/custom PNGs. Actual menu glyph pixels, durations,80px field coordinates,Cancel/Save/expiry and same-client changed-generation guards passed. Strict26failed9unverified; geometry PASS only. No real tone upload/playback/category-default RPC or original-new-page pixel acceptance. Preview56188 visible/responding; mobile original hashes unchanged,unstaged.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 36
+      },
+      {
+        "timestamp_utc": "2026-11-18T10:51:23+00:00",
+        "event_sequence": 925,
+        "role": "validator",
+        "evidence": "Ran REQ-5 TASK-5 Pass255: source-only34/34 including11 pinned resource importers and literal icon wiring; baseline artifact one missing download, repaired zero. fixture-only actual Qt full lightDPR1 PASS74.248s, WindowsDPR2 GUI35states plus drawer/menu regression PASS. Original360s bound retained. No document-card pixel, dynamic-key, hardware or backend-provider acceptance claimed.",
         "covers": [
           "REQ-5"
         ],
@@ -4576,6 +4608,16 @@
           "REQ-5"
         ],
         "plan_revision": 36
+      },
+      {
+        "timestamp_utc": "2026-11-18T10:52:08+00:00",
+        "event_sequence": 926,
+        "role": "reviewer",
+        "evidence": "Reviewed REQ-5 TASK-5 Pass255; same-agent review by root only; no separate agent ran checks. Implementation Quality Contract checked against actual importer/map/caller/source pin and regression boundary. Obvious better alternative check: three original masks and one existing-key alias are smaller than renderer replacement or hand-drawn fallback; no duplicate decoder/test-only product path.34 source/resource groups and two Qt regressions pass; staged capture source fingerprints checked. Dynamic keys and document original pixels remain unverified; overall26failed9unverified unchanged. Mobile files preserved, no backend changes. Wiring omission was covered by existing integration requirements, not a demonstrated skill rule gap.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 36
       }
     ],
     "closer": [
@@ -4812,15 +4854,12 @@
     }
   ],
   "pre_edit_guard_required": true,
-  "pre_edit_ok_id": "tdesktop-ui-backend-parity-preedit-r36-20261118090752",
+  "pre_edit_ok_id": "tdesktop-ui-backend-parity-preedit-r36-20261118103940",
   "pre_edit_plan_revision": 36,
-  "pre_edit_at_utc": "2026-11-18T09:07:52+00:00",
-  "pre_edit_event_sequence": 917,
+  "pre_edit_at_utc": "2026-11-18T10:39:40+00:00",
+  "pre_edit_event_sequence": 923,
   "pre_edit_task_id": "TASK-5",
   "pre_edit_files": [
-    "client/src/app_desktop/main.cpp",
-    "client/src/app_desktop/desktop_widgets.cpp",
-    "client/src/app_desktop/desktop_widgets.h",
     "scripts/",
     "client/src/app_desktop/assets/native/",
     "docs/architecture/desktop-ui-trace.md",
@@ -9787,6 +9826,23 @@
       "plan_revision": 36,
       "event_sequence": 917,
       "at_utc": "2026-11-18T09:07:52+00:00"
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-preedit-r36-20261118103940",
+      "task_id": "TASK-5",
+      "owner": "agent",
+      "files": [
+        "scripts/",
+        "client/src/app_desktop/assets/native/",
+        "docs/architecture/desktop-ui-trace.md",
+        "docs/architecture/tdesktop-parity-audit.md"
+      ],
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r36-20261116041133",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r36-20261116041131",
+      "visible_output_id": "tdesktop-ui-backend-parity-visible-r36-20261116041307",
+      "plan_revision": 36,
+      "event_sequence": 923,
+      "at_utc": "2026-11-18T10:39:40+00:00"
     }
   ],
   "pre_edit_noncompliance": [
@@ -10669,6 +10725,22 @@
       "exploration_output_id": "tdesktop-ui-backend-parity-explore-r36-20261116041131",
       "event_sequence": 916,
       "acquired_at_utc": "2026-11-18T09:07:52+00:00"
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-lease-r36-20261118103940",
+      "owner": "agent",
+      "task_id": "TASK-5",
+      "files": [
+        "scripts/",
+        "client/src/app_desktop/assets/native/",
+        "docs/architecture/desktop-ui-trace.md",
+        "docs/architecture/tdesktop-parity-audit.md"
+      ],
+      "plan_revision": 36,
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r36-20261116041133",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r36-20261116041131",
+      "event_sequence": 922,
+      "acquired_at_utc": "2026-11-18T10:39:40+00:00"
     }
   ],
   "delegation_records": [
@@ -11128,7 +11200,8 @@
         "Pass251c F708 call-panel controls/device/source frontend",
         "Pass252e F709 call chrome and F710 favorite reaction",
         "F711 native notification settings first slice",
-        "F712 native notification menus and session ownership"
+        "F712 native notification menus and session ownership",
+        "Pass255-F713-document-download"
       ],
       "covered_requirements": [
         "REQ-5"

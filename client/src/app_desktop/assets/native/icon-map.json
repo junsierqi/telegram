@@ -176,5 +176,6 @@
   "notify_sound_disable": "menu/sound_disable",
   "notify_customize": "menu/customize",
   "call_show_in_chat": "menu/show_in_chat",
-  "notify_upload_add": "settings/add"
+  "notify_upload_add": "settings/add",
+  "download": "history_file_download"
 }

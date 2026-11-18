@@ -1,5 +1,17 @@
 # Desktop UI trace — TASK-5 / REQ-5
 
+### Pass255: F713 missing document download glyph (partial checkpoint)
+
+- Confirmed direct native_icon("download",32,white) in BubbleDelegate has no map entry and no fallback. Pinned chat.style historyFileIn/OutDownload uses the original32px history_file_download PNG; the original resource is not yet shipped. This is UI wiring and needs no backend changes.
+- Scope: import the three untouched DPR masks, map the existing key, and add a project source guard for literal native-icon call sites. The guard must state that dynamic keys and visual parity are separate; no broad line_icon fallback removal or backend rewrite.
+
+| ID | Type | Source Evidence | Expected UI / Behavior | Implementation | Verification | Status |
+|---|---|---|---|---|---|---|
+| F713-C1 | component | chat.style historyFileIn/OutDownload | Existing32px document-control slot resolves original download glyph | native asset importer/map | untouched1/2/3x source bytes verified; Release build and full frontend regression PASS | source-only PASS; document pixel acceptance unverified |
+| F713-S1 | state | native_icon unknown-key contract | Direct literal native calls must resolve to embedded resources | new source wiring validator | before46sites/37keys/one missing; after zero missing | source-only PASS; dynamic keys unverified |
+
+- Imported three original masks, now548 assets/13 support files. All34 source/resource groups pass; full isolated light frontend regression PASS74.248s with the original360s bound. Resource-only repair reuses the existing renderer and coverage/tint implementation; no duplicate decoder or new backend path. Menu regression remains included. No claim that this capture contains a document card or accepts its original pixels.
+
 ### Pass254: F712 native notification menus and session ownership (partial checkpoint)
 
 - Pinned source menu/menu_mute.cpp, ui/boxes/time_picker_box.cpp, ui/boxes/choose_time.cpp, lib_ui TimePart and time_part_input_with_placeholder, ringtones_box.cpp and their styles. Enabled category left-click opens its native mute menu; disabled category click unmutes; context menu remains available. Source list begins Select tone, sound toggle, saved duration shortcuts, Mute for..., then attention Mute forever / positive Unmute.

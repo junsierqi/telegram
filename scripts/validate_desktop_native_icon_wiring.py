@@ -1,0 +1,52 @@
+"""Check direct literal native-icon bindings; dynamic keys need runtime checks."""
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import re
+
+ROOT = Path(__file__).resolve().parents[1]
+PATTERNS = {
+    'native_icon': r'desktop_assets::native_icon\(\s*"([^"\\]+)"',
+    'top_bar': r'new NativeTopBarButton\(\s*"([^"\\]+)"',
+    'menu': r'add_native_icon_menu_action\([^,\n]+,\s*"[^"]*",\s*"([^"\\]+)"',
+    'top_bar_update': r'\bsetNativeIconKey\(\s*"([^"\\]+)"',
+}
+
+
+def inspect(root: Path) -> dict:
+    icons = json.loads((root / 'client/src/app_desktop/assets/native/icon-map.json').read_text(encoding='utf-8'))
+    sites = []
+    for source in sorted((root / 'client/src/app_desktop').rglob('*.cpp')):
+        code = source.read_text(encoding='utf-8')
+        for kind, pattern in PATTERNS.items():
+            for match in re.finditer(pattern, code):
+                sites.append(dict(file=source.relative_to(root).as_posix(),
+                                  line=code.count('\n', 0, match.start()) + 1,
+                                  kind=kind, key=match.group(1)))
+    assert sites, 'No native icon call sites found; check project root/parser.'
+    missing = [site for site in sites if site['key'] not in icons]
+    return dict(validation_type='source-only', literal_sites=len(sites),
+                unique_keys=len({site['key'] for site in sites}), unmapped=missing,
+                dynamic_keys_verified=False, pixel_parity_accepted=False)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--root', type=Path, default=ROOT)
+    parser.add_argument('--report-json', type=Path)
+    args = parser.parse_args()
+    report = inspect(args.root.resolve())
+    if args.report_json:
+        args.report_json.parent.mkdir(parents=True, exist_ok=True)
+        args.report_json.write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
+    for site in report['unmapped']:
+        print(f"[FAIL] {site['file']}:{site['line']}: unmapped native key {site['key']}")
+    print(f"{report['literal_sites']} literal native bindings / {report['unique_keys']} keys; "
+          f"{len(report['unmapped'])} unmapped; dynamic calls and pixel parity unverified")
+    return 1 if report['unmapped'] else 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

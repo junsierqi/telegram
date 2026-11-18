@@ -3,8 +3,8 @@
 ## Current Phase
 
 - Status: in_progress
-- Current focus: TASK-5 REQ-5 native UI details; file controls and actual notification surface next
-- Next gate: Overall pixel parity and feasible remaining native UI
+- Current focus: REQ-5 TASK-5 remains ongoing; actual notification popup and notification exceptions/capability UI next.
+- Next gate: Overall strict pixel report still26failed9unverified; backend/hardware deferred; all feasible UI goal incomplete.
 
 ## Local Records
 
@@ -13,9 +13,9 @@
 | Role | Latest Evidence | Covers |
 |------|-----------------|--------|
 | Planner | Requirements and Acceptance Matrix for REQ-5 TASK-5 cover feasible native UI pending/error states with backend validation deferred. Plan revision36 registers desktop_chat_store.h/cpp and store_test.cpp for F524, a backward-compatible optional pending reply target after timestamp. Preserve production backend interfaces/wire/cache schema and pre-existing dirty model changes. Planned verification: compiled app_desktop_store_test pending/failure/cache checks and actual Qt pre-response quote plus acknowledged-result separation. Implementation Quality Contract keeps one native Qt/controller/store path and forbids private state mutation or fake sent delivery. Implementation plan-check passed, backlog synchronized, Exploration and READY brief shown in main chat and bound to tdesktop-ui-backend-parity-r36-20261116041133. | REQ-5 |
-| Implementer | Implemented REQ-5 TASK-5 F712 native category mute/tone/duration flow and source15PNG masks,545resources. Shared NativeIconMenuAction now serves Calls and notification menus with tiny duration labels,live ink/icon; fixed missing Calls Show in Chat alias. Added local category expiry, remembered picker durations,320x302 drum and320x197 linked day/hour/minute inputs with source80px fields at integer-third positions and source -2/-1 Qt margin cancellation, input/border painting order and150ms focus. Tone364px Default/No sound/draft volume preserves Cancel; unavailable uploads/audio remain honest. Existing real-notification actions now capture session generation. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118090752 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133. MSVC syntax preflight caught Qt forever macro collision before full build; corrected, main/widgets passed. Shared-field shadow warnings corrected. Final254c Release and focused light/dark plus full light passed; full dark/current comprehensive evidence pending. Parent native parity still incomplete. | REQ-5 |
-| Validator | Ran REQ-5 TASK-5 F712 final254c: mock-only focused lightDPR1/darkDPR2 PASS5.178s/6.857s; full PASS70.883s/97.225s within original360; native WindowsDPR1 notifications8.332s/Calls9.563s; WindowsDPR2/offscreenDPR1 GUI35states each. real-product-path disposable custom TCP UI7/7. source-only independent staged export33/33 and597 input hashes match working/index/export; six manifests coherent with SHA5fd2c778b575ecc3daa4261d6cbce632c08038d334021a92c8b0b3c83513139f. manual-inspection final light/dark mute/tone/custom PNGs. Actual menu glyph pixels, durations,80px field coordinates,Cancel/Save/expiry and same-client changed-generation guards passed. Strict26failed9unverified; geometry PASS only. No real tone upload/playback/category-default RPC or original-new-page pixel acceptance. Preview56188 visible/responding; mobile original hashes unchanged,unstaged. | REQ-5 |
-| Reviewer | Reviewed REQ-5 TASK-5 F712 implementation and254c verification. same-agent review by root only; no separate agent ran checks. Implementation Quality Contract: one shared native menu renderer and existing local preference/notification delivery path, source original masks and bounded Qt inputs; no invented backend default-notification/ringtone RPC or audio success. Obvious better alternative check: reused existing drum,settings controls,slide wrapper and footer, shared the Calls menu action and fixed its unmapped glyph; Source MaskedInputField margins/paint order and integer-third fields avoid CSS approximations. Full/focused/Windows/TCP/index checks are coherent, raw PNGs reviewed, no source/reference/threshold edits during capture and original mobile edits preserved. Remaining native UI is explicit: confirmed blank document download key, actual banner title/close/hover/inline reply, exception forms and capability examples; strict26failed9unverified. Source-byte-only confidence missed literal mapping, but existing runtime/trace rules already required integration review; execution omission, not demonstrated skill-rule gap. Save coherent local slice then continue; no push or overall completion claim. | REQ-5 |
+| Implementer | Implemented REQ-5 TASK-5 Pass255 F713: original32px history_file_download masks at1/2/3x, existing download alias and literal native-icon wiring guard. READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133 PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118103940. Scope scripts/native assets/trace; no renderer/backend/mobile changes. Source guard baseline46sites37keys with one missing; repaired zero. Runtime capture ongoing, no document pixel acceptance claimed. | REQ-5 |
+| Validator | Ran REQ-5 TASK-5 Pass255: source-only34/34 including11 pinned resource importers and literal icon wiring; baseline artifact one missing download, repaired zero. fixture-only actual Qt full lightDPR1 PASS74.248s, WindowsDPR2 GUI35states plus drawer/menu regression PASS. Original360s bound retained. No document-card pixel, dynamic-key, hardware or backend-provider acceptance claimed. | REQ-5 |
+| Reviewer | Reviewed REQ-5 TASK-5 Pass255; same-agent review by root only; no separate agent ran checks. Implementation Quality Contract checked against actual importer/map/caller/source pin and regression boundary. Obvious better alternative check: three original masks and one existing-key alias are smaller than renderer replacement or hand-drawn fallback; no duplicate decoder/test-only product path.34 source/resource groups and two Qt regressions pass; staged capture source fingerprints checked. Dynamic keys and document original pixels remain unverified; overall26failed9unverified unchanged. Mobile files preserved, no backend changes. Wiring omission was covered by existing integration requirements, not a demonstrated skill rule gap. | REQ-5 |
 | Closer | Pre-close verify passed; prior role evidence is current. TASK-5 REQ-5 identified transient top-level menu-window source is closed by a partial milestone, while full native pixel acceptance remains incomplete. Final decision Progress with gate alignment partial26failed9unverified; final preview restarted and available. No commit,push,publish or baseline promotion. Continue static Settings/chat/info alignment with both Show-event and animation regressions retained; no blanket all-display no-flicker claim. | REQ-5 |
 
 ## Milestone History
@@ -4537,5 +4537,47 @@ Validation types: real-product-path, mock-only, fixture-only, source-only, dom-o
 ### 2026-11-18T10:33:58+00:00 - checkpoint
 
 - Detail: F712 native notification menus and session ownership: Native category mute/tone/duration/custom controls, local expiry, source-correct input geometry, Calls Show in Chat glyph and former-session action guards; verified: mock-only:254c focused/full lightDPR1 and darkDPR2, native Windows notifications/Calls and35GUIstates x2; real-product-path:TCP UI7/7; source-only:independent index33/33 and597fingerprints; manual-inspection:final raw menu/tone/input PNGs; strict pixel26failed9unverified, overall parity incomplete; gate: partial
+- Covers: REQ-5
+
+### 2026-11-18T10:39:40+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r36-20261118103940: agent owns TASK-5
+
+### 2026-11-18T10:39:40+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r36-20261118103940 for TASK-5
+
+### 2026-11-18T10:50:23+00:00 - role-implementer
+
+- Detail: Implemented REQ-5 TASK-5 Pass255 F713: original32px history_file_download masks at1/2/3x, existing download alias and literal native-icon wiring guard. READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r36-20261116041133 PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r36-20261118103940. Scope scripts/native assets/trace; no renderer/backend/mobile changes. Source guard baseline46sites37keys with one missing; repaired zero. Runtime capture ongoing, no document pixel acceptance claimed.
+- Covers: REQ-5
+
+### 2026-11-18T10:51:23+00:00 - role-validator
+
+- Detail: Ran REQ-5 TASK-5 Pass255: source-only34/34 including11 pinned resource importers and literal icon wiring; baseline artifact one missing download, repaired zero. fixture-only actual Qt full lightDPR1 PASS74.248s, WindowsDPR2 GUI35states plus drawer/menu regression PASS. Original360s bound retained. No document-card pixel, dynamic-key, hardware or backend-provider acceptance claimed.
+- Covers: REQ-5
+
+### 2026-11-18T10:52:08+00:00 - role-reviewer
+
+- Detail: Reviewed REQ-5 TASK-5 Pass255; same-agent review by root only; no separate agent ran checks. Implementation Quality Contract checked against actual importer/map/caller/source pin and regression boundary. Obvious better alternative check: three original masks and one existing-key alias are smaller than renderer replacement or hand-drawn fallback; no duplicate decoder/test-only product path.34 source/resource groups and two Qt regressions pass; staged capture source fingerprints checked. Dynamic keys and document original pixels remain unverified; overall26failed9unverified unchanged. Mobile files preserved, no backend changes. Wiring omission was covered by existing integration requirements, not a demonstrated skill rule gap.
+- Covers: REQ-5
+
+## Pass255-F713-document-download (gate: partial)
+
+- Timestamp: 2026-11-18T10:52:21+00:00
+- Delivered: REQ-5 TASK-5: original download glyph resources and explicit alias; literal native icon source guard;548assets13support.
+- Verified: source-only34/34; fixture-only full light74.248s and WindowsDPR2 GUI35states/menu regression PASS; no document original-pixel acceptance.
+- Next: Commit the scoped resource fix after index coherence, then continue actual notification title/close/hover/inline reply and remaining feasible UI with menu regression.
+- Covers: REQ-5
+
+### Verification - Pass255-F713-document-download (gate: partial)
+
+- Timestamp: 2026-11-18T10:52:21+00:00
+- Verified: source-only34/34; fixture-only full light74.248s and WindowsDPR2 GUI35states/menu regression PASS; no document original-pixel acceptance.
+- Covers: REQ-5
+
+### 2026-11-18T10:52:21+00:00 - checkpoint
+
+- Detail: Pass255-F713-document-download: REQ-5 TASK-5: original download glyph resources and explicit alias; literal native icon source guard;548assets13support.; verified: source-only34/34; fixture-only full light74.248s and WindowsDPR2 GUI35states/menu regression PASS; no document original-pixel acceptance.; gate: partial
 - Covers: REQ-5
 

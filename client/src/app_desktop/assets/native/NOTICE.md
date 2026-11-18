@@ -344,3 +344,8 @@ Original Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f menu/mute_for
 ## Ringtone upload add masks
 
 Original Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f settings/add PNGs retain their20px canvas at1x/2x/3x and original bytes. settings_common.cpp paints them on a20px round windowBgActive background.
+
+## Document download masks
+
+Original history_file_download PNGs from Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f retain their32px canvas and original bytes at1x/2x/3x.
+ui/chat/chat.style historyFileInDownload and historyFileOutDownload use this mask; the document control paints it centered in its44px circle.
