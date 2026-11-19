@@ -18,6 +18,14 @@ struct PreviewGroupPermissions {
     int slowmode_seconds=0;
 };
 
+struct PreviewInviteLink {
+    std::string id,url,title;
+    long long created_at_ms=0,expires_at_ms=0;
+    int usage_limit=0,usage=0,requests=0;
+    bool request_approval=false,permanent=false,revoked=false;
+};
+struct PreviewInviteLinkResult : backend::AckResult { PreviewInviteLink link; };
+
 struct PreviewPeerDetails {
     std::string username;
     std::string phone;
@@ -30,6 +38,7 @@ struct PreviewPeerDetails {
     std::optional<bool> can_manage_ttl;
     std::optional<bool> can_manage;
     std::optional<PreviewGroupPermissions> group_permissions;
+    std::optional<std::vector<PreviewInviteLink>> invite_links;
     int auto_delete_seconds {0};
     std::optional<bool> sharing_disabled;
     bool sharing_disabled_by_peer=false,sharing_request_pending=false;
@@ -49,6 +58,12 @@ struct PreviewPeerDetails {
     backend::ChatBackend& backend,
     const std::string& title,
     const std::string& description = {});
+
+[[nodiscard]] PreviewInviteLinkResult preview_save_invite_link(backend::ChatBackend& backend,
+    const std::string& conversation_id,const std::string& link_id,const std::string& title,
+    long long expires_at_ms,int usage_limit,bool request_approval);
+[[nodiscard]] backend::AckResult preview_revoke_invite_link(backend::ChatBackend& backend,const std::string& conversation_id,const std::string& link_id);
+[[nodiscard]] backend::AckResult preview_delete_invite_link(backend::ChatBackend& backend,const std::string& conversation_id,const std::string& link_id);
 
 [[nodiscard]] backend::ConversationActionResult preview_set_group_permissions(backend::ChatBackend& backend,
     const std::string& conversation_id,PreviewGroupPermissions permissions);

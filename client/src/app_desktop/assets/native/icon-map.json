@@ -228,5 +228,11 @@
   "message_reactions_bubble_shadow": "chat/reactions_bubble_shadow",
   "wallpaper_check": "overview_photo_check",
   "header_share_on": "menu/share_on.svg",
-  "sharing_no_save": "menu/download_off.svg"
+  "sharing_no_save": "menu/download_off.svg",
+  "invite_copy": "info/edit/links_copy",
+  "invite_share": "info/edit/links_share",
+  "invite_reactivate": "info/edit/links_reactivate",
+  "invite_delete": "info/edit/links_delete",
+  "invite_more": "info/edit/dotsmini",
+  "invite_create": "info/edit/roundbtn_plus"
 }

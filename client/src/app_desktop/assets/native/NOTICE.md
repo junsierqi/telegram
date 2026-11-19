@@ -381,3 +381,8 @@ Original blocked_peers_empty.tgs and settings/premium/arrow masks from the pinne
 ## Sharing controls artwork
 
 Original stop.tgs and menu/share_on.svg/menu/download_off.svg masks from the pinned Telegram Desktop resource bundle. All90 animation frames rendered at120px and1x/2x/3x with the pinned desktop-app/rlottie renderer; original RGBA and alpha preserved. Source animation, renderer/recipe hashes and pixel hashes are recorded in sharing/provenance.json. Renderer tools are build-only; original Telegram resource licensing remains unchanged.
+
+## Invite link button masks
+
+Original32px info/edit/links_copy,links_share,links_reactivate,links_delete,dotsmini,roundbtn_plus PNGs from Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f
+are preserved byte-for-byte at1x/2x/3x,including original transparent canvas.

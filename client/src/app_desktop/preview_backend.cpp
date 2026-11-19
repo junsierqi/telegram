@@ -709,6 +709,35 @@ public:
         return create_peer({}, title, "channel", description);
     }
 
+    bool owns_managed_peer(const SyncedConversation* peer) const {
+        return peer && (peer->peer_kind=="group" || peer->peer_kind=="supergroup" || peer->peer_kind=="channel") && creators_.contains(peer->conversation_id) && creators_.at(peer->conversation_id)==user_id_ && std::find(peer->participant_user_ids.begin(),peer->participant_user_ids.end(),user_id_)!=peer->participant_user_ids.end();
+    }
+    PreviewInviteLink new_invite_link(bool permanent=false) {
+        PreviewInviteLink link; link.id="invite_"+instance_id_+"_"+std::to_string(++invite_counter_); link.url="https://preview.invalid/+"+instance_id_+"_"+std::to_string(invite_counter_); link.created_at_ms=preview_now(); link.permanent=permanent; return link;
+    }
+    PreviewInviteLinkResult save_invite_link(const std::string& id,const std::string& linkId,const std::string& title,long long expires,int limit,bool approval) {
+        std::lock_guard lock(mutex_); auto* peer=find_conversation(id);
+        if(!owns_managed_peer(peer)) return preview_error<PreviewInviteLinkResult>("admin_required","Only this preview chat's creator can manage invite links.");
+        const auto label=QString::fromUtf8(title.data(),static_cast<int>(title.size())).trimmed();
+        if(label.size()>32 || limit<0 || limit>200000 || expires<0 || (expires && expires<=preview_now())) return preview_error<PreviewInviteLinkResult>("invalid_invite_link","Choose a future expiry, a name up to 32 characters and a user limit up to 200000.");
+        auto& links=invite_links_[id]; PreviewInviteLink* link=nullptr;
+        if(!linkId.empty()) { for(auto& value:links) if(value.id==linkId) link=&value; if(!link || link->permanent || link->revoked) return preview_error<PreviewInviteLinkResult>("invalid_invite_link","This link can no longer be edited."); }
+        const auto normalized=label.toUtf8().toStdString(); if(approval) limit=0;
+        bool changed=false; if(!link) { links.push_back(new_invite_link()); link=&links.back(); changed=true; }
+        if(changed || link->title!=normalized || link->expires_at_ms!=expires || link->usage_limit!=limit || link->request_approval!=approval) { link->title=normalized; link->expires_at_ms=expires; link->usage_limit=limit; link->request_approval=approval; ++peer->version; }
+        PreviewInviteLinkResult result; result.ok=true; result.link=*link; return result;
+    }
+    AckResult revoke_invite_link(const std::string& id,const std::string& linkId) {
+        std::lock_guard lock(mutex_); auto* peer=find_conversation(id); if(!owns_managed_peer(peer)) return preview_error<AckResult>("admin_required","Only this preview chat's creator can revoke invite links.");
+        auto& links=invite_links_[id]; for(auto& link:links) if(link.id==linkId) { if(link.revoked) return accepted(); const bool permanent=link.permanent; link.revoked=true; if(permanent) links.push_back(new_invite_link(true)); ++peer->version; return accepted(); }
+        return preview_error<AckResult>("unknown_invite_link","This invite link is unavailable.");
+    }
+    AckResult delete_invite_link(const std::string& id,const std::string& linkId) {
+        std::lock_guard lock(mutex_); auto* peer=find_conversation(id); if(!owns_managed_peer(peer)) return preview_error<AckResult>("admin_required","Only this preview chat's creator can remove revoked links.");
+        auto& links=invite_links_[id]; const auto it=std::find_if(links.begin(),links.end(),[&](const auto& link) { return link.id==linkId; });
+        if(it==links.end() || !it->revoked) return preview_error<AckResult>("revoked_link_required","Only revoked links can be removed."); links.erase(it); ++peer->version; return accepted();
+    }
+
     ConversationActionResult set_group_permissions(const std::string& id,PreviewGroupPermissions value) {
         std::lock_guard lock(mutex_); auto* peer=find_conversation(id);
         if(!peer) return preview_error<ConversationActionResult>("unknown_conversation","Choose a preview group first.");
@@ -970,6 +999,7 @@ public:
             result.can_send=conversation->peer_kind=="channel" ? creators_.contains(id) && creators_.at(id)==user_id_ : true;
             const bool member=std::find(conversation->participant_user_ids.begin(),conversation->participant_user_ids.end(),user_id_)!=conversation->participant_user_ids.end();
             result.can_manage=member && creators_.contains(id) && creators_.at(id)==user_id_ && (conversation->peer_kind=="group" || conversation->peer_kind=="supergroup" || conversation->peer_kind=="channel");
+            if(result.can_manage.value_or(false)) { const auto links=invite_links_.find(id); result.invite_links=links==invite_links_.end() ? std::vector<PreviewInviteLink>{} : links->second; }
             if(result.can_manage.value_or(false) && conversation->peer_kind!="channel") { const auto permissions=group_permissions_.find(id); result.group_permissions=permissions==group_permissions_.end() ? PreviewGroupPermissions{} : permissions->second; }
             const bool otherParticipant=std::any_of(conversation->participant_user_ids.begin(),conversation->participant_user_ids.end(),[&](const auto& participant) { return participant!=user_id_; });
             result.can_manage_ttl=member && id!=user_id_ && ((conversation->peer_kind=="user" && otherParticipant) || ((conversation->peer_kind=="group" || conversation->peer_kind=="supergroup") && result.can_manage.value_or(false)));
@@ -1054,6 +1084,7 @@ private:
         conversation.full_snapshot = true;
         descriptions_[conversation.conversation_id] = description.empty() ? "Created in the local UI preview." : description;
         creators_[conversation.conversation_id]=user_id_;
+        invite_links_[conversation.conversation_id]={new_invite_link(true)};
         conversations_.push_back(conversation);
         if(kind=="group" && default_history_ttl_) auto_delete_[conversation.conversation_id]=default_history_ttl_;
         return conversation_result(conversation);
@@ -1105,6 +1136,8 @@ private:
     std::map<std::string, std::string> descriptions_;
     std::map<std::string, std::string> creators_;
     std::map<std::string, PreviewGroupPermissions> group_permissions_;
+    std::map<std::string,std::vector<PreviewInviteLink>> invite_links_;
+    unsigned long long invite_counter_=0;
     std::map<std::string, int> auto_delete_;
     std::map<std::string,bool> sharing_disabled_;
     std::set<std::string> sharing_disabled_by_peer_,sharing_requests_;
@@ -1137,6 +1170,19 @@ backend::ConversationActionResult preview_create_channel(backend::ChatBackend& b
     const std::string& title, const std::string& description) {
     if (auto* preview = dynamic_cast<PreviewBackend*>(&backend)) return preview->create_channel(title, description);
     return preview_error<backend::ConversationActionResult>("preview_required", "Channel simulation is only available in the local UI preview.");
+}
+
+PreviewInviteLinkResult preview_save_invite_link(backend::ChatBackend& backend,const std::string& id,const std::string& link,const std::string& title,long long expires,int limit,bool approval) {
+    if(auto* preview=dynamic_cast<PreviewBackend*>(&backend)) return preview->save_invite_link(id,link,title,expires,limit,approval);
+    return preview_error<PreviewInviteLinkResult>("preview_required","Invite-link editing is unavailable for this account service.");
+}
+backend::AckResult preview_revoke_invite_link(backend::ChatBackend& backend,const std::string& id,const std::string& link) {
+    if(auto* preview=dynamic_cast<PreviewBackend*>(&backend)) return preview->revoke_invite_link(id,link);
+    return preview_error<backend::AckResult>("preview_required","Invite-link editing is unavailable for this account service.");
+}
+backend::AckResult preview_delete_invite_link(backend::ChatBackend& backend,const std::string& id,const std::string& link) {
+    if(auto* preview=dynamic_cast<PreviewBackend*>(&backend)) return preview->delete_invite_link(id,link);
+    return preview_error<backend::AckResult>("preview_required","Invite-link editing is unavailable for this account service.");
 }
 
 backend::ConversationActionResult preview_set_group_permissions(backend::ChatBackend& backend,const std::string& id,PreviewGroupPermissions permissions) {

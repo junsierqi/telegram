@@ -92,7 +92,7 @@ def main():
     index = next(i for i, entry in enumerate(original) if entry['path'].startswith(('emoji/', 'icons/emoji/')))
     manifest['assets'] = original[:index] + records + original[index:]
     manifest['asset_count'] = len(manifest['assets'])
-    assert len({entry['path'] for entry in manifest['assets']}) == manifest['asset_count'] == 676
+    assert len({entry['path'] for entry in manifest['assets']}) == manifest['asset_count'] == 694
     notice = (target / 'NOTICE.md').read_text(encoding='utf-8')
     if '## Contact action animation atlases' not in notice:
         notice += ('\n## Contact action animation atlases\n\n'
@@ -120,7 +120,7 @@ def main():
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_bytes(data)
     (target / 'manifest.json').write_bytes((json.dumps(manifest, indent=2) + '\n').encode())
-    print('Imported2original TGS and6native frame atlases;676 assets/22support files')
+    print('Imported2original TGS and6native frame atlases;694 assets/22support files')
     return 0
 
 if __name__ == '__main__':
