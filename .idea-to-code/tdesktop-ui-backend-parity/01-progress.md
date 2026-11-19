@@ -3,8 +3,8 @@
 ## Current Phase
 
 - Status: in_progress
-- Current focus: F736 ordinary message context menus
-- Next gate: Native message menu source alignment and actor-bound actions
+- Current focus: F737 photo metadata correction and remaining native message flows
+- Next gate: Source-based image metadata and actual Qt menu/message regression
 
 ## Local Records
 
@@ -12,10 +12,10 @@
 
 | Role | Latest Evidence | Covers |
 |------|-----------------|--------|
-| Planner | REQ-5 TASK-5 requirements and acceptance matrix retained;revision40 adds two existing Report source-check paths explicitly for the current UI controller. Controlled Exploration remains option-comparison/native Qt reuse. F735 source inspection confirms AddReportOptionButton,120px180-frame blocked_peers_empty,512 UTF16 limit,default Enter submit independent of chat setting,24px field and22/8/22/16 divider margins. Current custom API retains six legacy reasons/comment;opaque official server pages/message IDs remain unsupported rather than silently discarded. Root solo execution;no separate supervisor assigned. Existing Report source checks still assert old modal handler variable/whitespace shapes;refresh them around actual UI/provider/actor paths and existing fixture-only request trace. Preserve preview26859012 and mobile2 edits;local commits authorized,no push. Forward multi-recipient/options and ordinary menus/header pages remain open. | REQ-5 |
-| Implementer | TASK-5 implemented Pass275 in main.cpp: corrected Report default320px width and shared ConfirmBox14px/zero titled padding,font-metric line height and boxTextFg;updated source geometry fixtures and audit/trace docs. READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r40-20261119041111;latest PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r40-20261119060326;main guard tdesktop-ui-backend-parity-preedit-r40-20261119055049.646assets unchanged;preserved mobile2 and preview26859012. Overall partial. | REQ-5 |
-| Validator | REQ-5 TASK-5 Pass275 fixture-only final Release6c6979ce full light131.067s/dark120.197s,GUI35 offscreen1x28.159s/Windows2x41.322s,Calls light38.344s/dark2 50.713s/directWindows65.210s,notificationsWindows19.256s PASS. real-product-path localhostTCP7/7 6.444s. source-only fresh export41/41 and41 script hashes;704inputs6manifests working/index/export exact in pass275-source-proof.json. manual-inspection light/dark Report and ordinary/titled confirmation captures. LayoutPASS;strict26failed9unverified. Preserved first interrupted obsolete-fixture run;final frozen inputs rerun. Store24/24 prior270 only;remote/official/hardware/original pixels unverified. | REQ-5 |
-| Reviewer | REQ-5 TASK-5 Pass275 same-agent review by root only; no separate agent ran checks. Implementation Quality Contract checked source defaults and constructor call sites,not inherited wide-box assumptions. Obvious better alternative check: width-only patch is smaller but leaves confirmed shared padding/font/foreground errors;opt-in font metrics preserves unrelated rich paragraphs. Counterexamples:poll/date/recipient explicit364 remain;ordinary14 top,titled48 and avatar76,negative Enter/Escape,long-scroll/error confirmations covered. Historical274 width claim explicitly superseded;strict26failed9unverified and official/backend gaps retained. No original fixture/crop/threshold relaxations.704input proof current;mobile2 hashes intact,user preview59012 kept. No installed skill changes;ordinary menus/selection and header pages remain active. | REQ-5 |
+| Planner | REQ-5 TASK-5 requirements and acceptance matrix retain partial native UI alignment,source-derived dimensions and explicit backend gaps. Current F736 extracted message-menu controller uses existing native24px masks and backend attachment paths;existing popup source check must follow conditional pin/edit and real Save As/Copy Image instead of internal IDs. Explicit popup script added to scope. Root executor,same-agent role mode,no separate supervisor assigned;no delegated work. Preserve preview59012,mobile2 and original strict26failed9unverified. Implementation Quality Contract remains source defaults first,immutable actor/peer targets and unsupported contract honesty. | REQ-5 |
+| Implementer | REQ-5 TASK-5 implemented Pass276 main.cpp shared context controller,source ordering/native24px masks,conditional pin/owned edit-delete,Copy Text/Copy Image/Save As and immutable actor-peer-message actions. Added6 original menu masks through pinned importer,updated18 native importers652/19support,existing popup/message checks and audit/trace docs. Fixed real Windows clipboard race with native sequence/latest request/listener and atomic QSaveFile,no automatic preview. READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r41-20261119060816;latest PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r41-20261119064032;main guard r41-20261119062559;full scope r41-20261119061032;pre41 native generator r40-20261119060458. Preserve mobile2 and preview59012. Partial only. | REQ-5 |
+| Validator | REQ-5 TASK-5 Pass276 fixture-only final4cdf4b5d full light120.640s/dark124.270s,GUI35 1x24.126s/Windows2x48.659s,Calls light40.147s/dark2 46.386s/directWindows62.915s,notificationsWindows19.400s PASS. Real Windows late image/new-text overwrite exposed and repaired,failed run preserved. Native menu action/actor/deleted/CopyImage/full atomic SaveAs cases PASS. real-product-path localhostTCP7/7 6.610s. source-only41/41 fresh export groups/script hashes,710inputs6manifests working/index/export exact;652assets19support. manual-inspection final actual menu grabs light/dark2/Windows,not host-only initial captures. LayoutPASS strict26failed9unverified. Store24/24 prior270;OS chooser/official/remote/hardware/native pixels unverified. | REQ-5 |
+| Reviewer | REQ-5 TASK-5 Pass276 same-agent review by root only; no separate agent ran checks. Implementation Quality Contract checked native controller/source masks,source-only checks against actual Qt cases,actor/peer/deleted targets,latest clipboard/native Windows sequence and atomic file writes. Obvious better alternative check: reuse existing menu/attachment provider paths instead of separate product menu or copying preview thumbnail;native revision fixes actual Windows failure rather than longer sleeps. Counterexamples:mutable diagnostic target,old session/provider/peer,deleted message,new clipboard text,late actor download covered. Pin/Delete dialogs,ordinary Select/multi-forward,full reaction strip,official rights/copy restrictions,remaining header pages and discovered duplicate photo timestamp remain open. Initial build/include and failed Windows evidence retained;final sources frozen710proof. No thresholds/crops/reference or skill changes;mobile2 and user preview59012 preserved. | REQ-5 |
 | Closer | Pre-close verify passed; prior role evidence is current. TASK-5 REQ-5 identified transient top-level menu-window source is closed by a partial milestone, while full native pixel acceptance remains incomplete. Final decision Progress with gate alignment partial26failed9unverified; final preview restarted and available. No commit,push,publish or baseline promotion. Continue static Settings/chat/info alignment with both Show-event and animation regressions retained; no blanket all-display no-flicker claim. | REQ-5 |
 
 ## Milestone History
@@ -5908,5 +5908,108 @@ Validation types: real-product-path, mock-only, fixture-only, source-only, dom-o
 ### 2026-11-19T06:04:25+00:00 - checkpoint
 
 - Detail: Pass275 source default Report and confirmation geometry: REQ-5 TASK-5 Report320px and source confirmation padding/font height/foreground;superseded274 width claim; verified: fixture-only full light/dark,GUI35 1x/Windows2x,Calls light/dark2/Windows,notificationsWindows;real-product-path TCP7/7;source-only41/41 export groups704inputs6manifests exact;manual-inspection targets;strict26failed9unverified; gate: partial
+- Covers: REQ-5
+
+### 2026-11-19T06:04:57+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r40-20261119060457 for TASK-5
+
+### 2026-11-19T06:04:57+00:00 - implementation-guarded-apply
+
+- Detail: Applied guarded patch for TASK-5: client/src/app_desktop/main.cpp, scripts/import_desktop_native_call_panel.py, scripts/import_desktop_native_calls.py, scripts/import_desktop_native_check_controls.py, scripts/import_desktop_native_contact_icons.py, scripts/import_desktop_native_emoji.py, scripts/import_desktop_native_forward.py, scripts/import_desktop_native_global_ttl.py, scripts/import_desktop_native_group_options.py, scripts/import_desktop_native_notifications.py, scripts/import_desktop_native_photo_editor.py, scripts/import_desktop_native_photo_tools.py, scripts/import_desktop_native_poll.py, scripts/import_desktop_native_poll_media.py, scripts/import_desktop_native_reaction_settings.py, scripts/import_desktop_native_report.py, scripts/import_desktop_native_schedule.py, scripts/import_desktop_native_scheduled_pane.py, scripts/import_desktop_native_settings_icons.py, scripts/validate_desktop_message_interactions.py
+
+### 2026-11-19T06:04:58+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r40-20261119060458 for TASK-5
+
+### 2026-11-19T06:07:37+00:00 - backlog-sync
+
+- Detail: Synced master backlog: MB-1, MB-2, MB-3, MB-4, MB-5
+
+### 2026-11-19T06:08:15+00:00 - role-planner
+
+- Detail: REQ-5 TASK-5 requirements and acceptance matrix retain partial native UI alignment,source-derived dimensions and explicit backend gaps. Current F736 extracted message-menu controller uses existing native24px masks and backend attachment paths;existing popup source check must follow conditional pin/edit and real Save As/Copy Image instead of internal IDs. Explicit popup script added to scope. Root executor,same-agent role mode,no separate supervisor assigned;no delegated work. Preserve preview59012,mobile2 and original strict26failed9unverified. Implementation Quality Contract remains source defaults first,immutable actor/peer targets and unsupported contract honesty.
+- Covers: REQ-5
+
+### 2026-11-19T06:08:16+00:00 - exploration-render
+
+- Detail: Exploration output generated/refreshed: tdesktop-ui-backend-parity-explore-r41-20261119060816
+
+### 2026-11-19T06:08:16+00:00 - implementation-ready
+
+- Detail: Implementation gate marked READY; ready_output=tdesktop-ui-backend-parity-r41-20261119060816
+
+### 2026-11-19T06:08:18+00:00 - implementation-enter-task
+
+- Detail: Entered TASK-5; ready_output=tdesktop-ui-backend-parity-r41-20261119060816
+
+### 2026-11-19T06:10:31+00:00 - implementation-visible-output
+
+- Detail: Visible output recorded: tdesktop-ui-backend-parity-visible-r41-20261119061031 for TASK-5
+
+### 2026-11-19T06:10:32+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r41-20261119061032: agent owns TASK-5
+
+### 2026-11-19T06:10:32+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r41-20261119061032 for TASK-5
+
+### 2026-11-19T06:11:06+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r41-20261119061106 for TASK-5
+
+### 2026-11-19T06:11:06+00:00 - implementation-guarded-apply
+
+- Detail: Applied guarded patch for TASK-5: client/src/app_desktop/main.cpp, scripts/validate_desktop_popup_states.py
+
+### 2026-11-19T06:25:59+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r41-20261119062559 for TASK-5
+
+### 2026-11-19T06:25:59+00:00 - implementation-guarded-apply
+
+- Detail: Applied guarded patch for TASK-5: client/src/app_desktop/main.cpp
+
+### 2026-11-19T06:40:32+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r41-20261119064032 for TASK-5
+
+### 2026-11-19T06:40:32+00:00 - implementation-guarded-apply
+
+- Detail: Applied guarded patch for TASK-5: docs/architecture/desktop-ui-trace.md, docs/architecture/tdesktop-parity-audit.md
+
+### 2026-11-19T06:41:09+00:00 - role-implementer
+
+- Detail: REQ-5 TASK-5 implemented Pass276 main.cpp shared context controller,source ordering/native24px masks,conditional pin/owned edit-delete,Copy Text/Copy Image/Save As and immutable actor-peer-message actions. Added6 original menu masks through pinned importer,updated18 native importers652/19support,existing popup/message checks and audit/trace docs. Fixed real Windows clipboard race with native sequence/latest request/listener and atomic QSaveFile,no automatic preview. READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r41-20261119060816;latest PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r41-20261119064032;main guard r41-20261119062559;full scope r41-20261119061032;pre41 native generator r40-20261119060458. Preserve mobile2 and preview59012. Partial only.
+- Covers: REQ-5
+
+### 2026-11-19T06:41:10+00:00 - role-validator
+
+- Detail: REQ-5 TASK-5 Pass276 fixture-only final4cdf4b5d full light120.640s/dark124.270s,GUI35 1x24.126s/Windows2x48.659s,Calls light40.147s/dark2 46.386s/directWindows62.915s,notificationsWindows19.400s PASS. Real Windows late image/new-text overwrite exposed and repaired,failed run preserved. Native menu action/actor/deleted/CopyImage/full atomic SaveAs cases PASS. real-product-path localhostTCP7/7 6.610s. source-only41/41 fresh export groups/script hashes,710inputs6manifests working/index/export exact;652assets19support. manual-inspection final actual menu grabs light/dark2/Windows,not host-only initial captures. LayoutPASS strict26failed9unverified. Store24/24 prior270;OS chooser/official/remote/hardware/native pixels unverified.
+- Covers: REQ-5
+
+### 2026-11-19T06:41:10+00:00 - role-reviewer
+
+- Detail: REQ-5 TASK-5 Pass276 same-agent review by root only; no separate agent ran checks. Implementation Quality Contract checked native controller/source masks,source-only checks against actual Qt cases,actor/peer/deleted targets,latest clipboard/native Windows sequence and atomic file writes. Obvious better alternative check: reuse existing menu/attachment provider paths instead of separate product menu or copying preview thumbnail;native revision fixes actual Windows failure rather than longer sleeps. Counterexamples:mutable diagnostic target,old session/provider/peer,deleted message,new clipboard text,late actor download covered. Pin/Delete dialogs,ordinary Select/multi-forward,full reaction strip,official rights/copy restrictions,remaining header pages and discovered duplicate photo timestamp remain open. Initial build/include and failed Windows evidence retained;final sources frozen710proof. No thresholds/crops/reference or skill changes;mobile2 and user preview59012 preserved.
+- Covers: REQ-5
+
+## Pass276 F736 native message context actions (gate: partial)
+
+- Timestamp: 2026-11-19T06:42:14+00:00
+- Delivered: REQ-5 TASK-5 native context ordering/masks/conditional Pin-Unpin,immutable actions,Copy Text/full Copy Image/atomic Save As,Windows clipboard race repair
+- Verified: fixture-only full light/dark,GUI35 1x/Windows2x,Calls light/dark2/Windows,notificationsWindows;real-product-path TCP7/7;source-only41 export groups710inputs6manifests exact;manual-inspection actual menu grabs;strict26failed9unverified
+- Next: Correct discovered photo duplicate metadata,then native pin/delete dialogs and ordinary selection/bulk flow;remaining header pages/Forward options;preserve preview59012/mobile2
+- Covers: REQ-5
+
+### Verification - Pass276 F736 native message context actions (gate: partial)
+
+- Timestamp: 2026-11-19T06:42:14+00:00
+- Verified: fixture-only full light/dark,GUI35 1x/Windows2x,Calls light/dark2/Windows,notificationsWindows;real-product-path TCP7/7;source-only41 export groups710inputs6manifests exact;manual-inspection actual menu grabs;strict26failed9unverified
+- Covers: REQ-5
+
+### 2026-11-19T06:42:14+00:00 - checkpoint
+
+- Detail: Pass276 F736 native message context actions: REQ-5 TASK-5 native context ordering/masks/conditional Pin-Unpin,immutable actions,Copy Text/full Copy Image/atomic Save As,Windows clipboard race repair; verified: fixture-only full light/dark,GUI35 1x/Windows2x,Calls light/dark2/Windows,notificationsWindows;real-product-path TCP7/7;source-only41 export groups710inputs6manifests exact;manual-inspection actual menu grabs;strict26failed9unverified; gate: partial
 - Covers: REQ-5
 

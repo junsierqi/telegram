@@ -26,6 +26,10 @@
 #include <QImageReader>
 #include <QInputMethodEvent>
 #include <QSaveFile>
+#include <QBuffer>
+#ifdef Q_OS_WIN
+#include <QtCore/qt_windows.h>
+#endif
 #include <QStandardPaths>
 #include <QButtonGroup>
 #include <QJsonArray>
@@ -6128,52 +6132,7 @@ public:
                 message_action_id_->setText(message_id);
                 if(scheduled_history_active()) { show_scheduled_message_menu(message_id,globalPos); return; }
                 QMenu menu(this);
-                menu.setObjectName("messageContextMenu");
-                configure_telegram_menu(&menu);
-                menu.addAction(line_icon("reply", 22, QColor("#7d8790")), "Reply",
-                               [this, message_id] {
-                                   show_composer_reply_bar(message_id, QStringLiteral("Reply"));
-                                   composer_->setFocus();
-                               });
-                menu.addAction(line_icon("forward", 22, QColor("#7d8790")), "Forward",
-                               [this,message_id,owner=client_,generation=session_generation_,user=store_.current_user_id(),peer=conversation->conversation_id] {
-                                   if(client_!=owner || session_generation_!=generation || store_.current_user_id()!=user || store_.selected_conversation_id()!=peer) return;
-                                   forward_message(message_id);
-                               });
-                menu.addAction(line_icon("smile", 22, QColor("#7d8790")), "React",
-                               [this] { react_to_message(); });
-                add_quick_reaction_selector(&menu, message_id);
-                const QString attachment_id = attachment_id_for_message(message_id);
-                if (!attachment_id.isEmpty()) {
-                    menu.addSeparator();
-                    menu.addAction(line_icon("files", 22, QColor("#7d8790")), "Save Attachment",
-                                   [this, attachment_id] {
-                                       attachment_id_->setText(attachment_id);
-                                       save_attachment();
-                                   });
-                    menu.addAction(line_icon("copy", 22, QColor("#7d8790")), "Copy Attachment ID",
-                                   [attachment_id] {
-                                       QApplication::clipboard()->setText(attachment_id);
-                                   });
-                }
-                menu.addSeparator();
-                menu.addAction(line_icon("pin", 22, QColor("#7d8790")), "Pin",
-                               [this] { pin_message(true);  });
-                menu.addAction(line_icon("pin", 22, QColor("#7d8790")), "Unpin",
-                               [this] { pin_message(false); });
-                menu.addSeparator();
-                auto* edit_action = menu.addAction(line_icon("edit", 22, QColor("#7d8790")), "Edit",
-                                                   [this, message_id] {
-                                                       show_composer_reply_bar(message_id, QStringLiteral("Edit"));
-                                                       composer_->setText(message_full_text_for(message_id));
-                                                       composer_->setFocus();
-
-                                                   });
-                auto* delete_action = menu.addAction(line_icon("delete", 22, QColor("#d44d4d")), "Delete",
-                                                     [this] { delete_message_action(); });
-                const bool can_modify = can_modify_message(str(message_id));
-                edit_action->setEnabled(can_modify);
-                delete_action->setEnabled(can_modify);
+                populate_message_context_menu(&menu,message_id);
                 menu.exec(globalPos);
             });
         QObject::connect(save_attachment_, &QPushButton::clicked, [this] { save_attachment(); });
@@ -6898,6 +6857,37 @@ private:
         remember_recent_composer_token(token);
         composer_->insert(token);
         composer_->setFocus();
+    }
+
+    void populate_message_context_menu(QMenu* menu,const QString& messageId) {
+        menu->setObjectName("messageContextMenu"); configure_telegram_menu(menu);
+        const auto* peer=store_.selected_conversation(); if(!peer || !client_) return;
+        const auto message=std::find_if(peer->messages.begin(),peer->messages.end(),[&](const auto& m) { return qstr(m.message_id)==messageId && !m.deleted; });
+        if(message==peer->messages.end()) return;
+        const auto owner=client_; const auto generation=session_generation_; const auto user=store_.current_user_id(); const auto peerId=peer->conversation_id;
+        const auto valid=[this,owner,generation,user,peerId,messageId] {
+            if(shutting_down_ || client_!=owner || session_generation_!=generation || store_.current_user_id()!=user || store_.selected_conversation_id()!=peerId || scheduled_history_active()) return false;
+            const auto* current=store_.selected_conversation();
+            return current && std::any_of(current->messages.begin(),current->messages.end(),[&](const auto& m) { return qstr(m.message_id)==messageId && !m.deleted; });
+        };
+        const auto add=[&](const QString& text,const QString& icon,std::function<void()> action) {
+            return add_peer_menu_action(menu,text,icon,[valid,action=std::move(action)] { if(valid()) action(); });
+        };
+        add("Reply","reply",[this,messageId] { show_composer_reply_bar(messageId,"Reply"); composer_->setFocus(); });
+        const bool own=can_modify_message(str(messageId));
+        if(own) add("Edit","edit",[this,messageId] { show_composer_reply_bar(messageId,"Edit"); composer_->setText(message_full_text_for(messageId)); composer_->setFocus(); });
+        const bool pinned=message->pinned;
+        add(pinned ? "Unpin" : "Pin",pinned ? "unpin" : "pin",[this,messageId,pinned] { pin_message(!pinned,messageId); });
+        const auto attachment=attachment_id_for_message(messageId);
+        if(!attachment.isEmpty()) {
+            add("Save As...",message->mime_type.rfind("image/",0)==0 ? "menu_save_image" : "menu_download",[this,attachment] { save_attachment(attachment); });
+            if(message->mime_type.rfind("image/",0)==0) add("Copy Image","copy",[this,attachment] { copy_attachment_image(attachment); });
+        }
+        if(!message->text.empty()) add("Copy Text","copy",[this,messageId] { ++clipboard_image_request_; QApplication::clipboard()->setText(message_full_text_for(messageId)); });
+        add("Forward","forward",[this,messageId] { forward_message(messageId); });
+        if(own) add("Delete","delete",[this,messageId] { delete_message_action(messageId); });
+        // The native reaction strip and selection header are tracked separately.
+        add_quick_reaction_selector(menu,messageId);
     }
 
     QAction* add_peer_menu_action(QMenu* menu,const QString& text,const QString& icon,std::function<void()> callback={},bool attention=false) {
@@ -13003,7 +12993,45 @@ protected:
         check_preview_scheduled_selection();
         check_preview_forwarding();
         check_preview_reporting();
+        check_preview_message_menus();
         std::cout << "[ok ] actual peer header menus: user/group/supergroup/channel/self/order/icons/geometry/anchor/button/submenu/Cancel/mute/provider+selection guards; remaining action dialogs and permissions unverified\n";
+    }
+
+    void check_preview_message_menus() {
+        const auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
+        const auto settle=[] { QEventLoop loop; QTimer::singleShot(80,&loop,&QEventLoop::quit); loop.exec(); };
+        const auto wait=[&](auto done) { QElapsedTimer timer; timer.start(); while(!done() && timer.elapsed()<5000) settle(); return done(); };
+        auto clipboard=std::make_unique<QMimeData>(); if(const auto* old=QApplication::clipboard()->mimeData()) for(const auto& format:old->formats()) clipboard->setData(format,old->data(format));
+        const auto restoreClipboard=qScopeGuard([saved=std::move(clipboard)]() mutable { QApplication::clipboard()->setMimeData(saved.release()); });
+        modal_host_->dismissAll(); client_=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),"alice"); ++session_generation_; const auto provider=client_; const std::string peer="ref_user_hello_blake";
+        const auto first=provider->send_message(peer,"First immutable menu target",false,0),second=provider->send_message(peer,"Second diagnostic target",false,0); require(first.ok && second.ok,"message-menu fixture send failed");
+        QImage image(8,8,QImage::Format_RGB32); image.fill(Qt::red); QByteArray bytes; QBuffer buffer(&bytes); buffer.open(QIODevice::WriteOnly); require(image.save(&buffer,"PNG"),"menu PNG fixture failed");
+        const auto photo=provider->send_attachment(peer,"Photo caption","menu.png","image/png",std::string(bytes.constData(),bytes.size())); require(photo.ok,"menu photo fixture send failed");
+        store_.clear(); store_.set_current_user("alice"); store_.apply_sync(provider->conversation_sync()); store_.set_selected_conversation(peer); conversation_->setText(qstr(peer)); render_store(); composer_->setText("Keep menu draft");
+        const auto find=[](QMenu& menu,const QString& label)->QAction* { for(auto* action:menu.actions()) if(action->text()==label) return action; return nullptr; };
+        QMenu menu(this); populate_message_context_menu(&menu,qstr(first.message_id)); QStringList labels; for(auto* action:menu.actions()) labels.push_back(action->text());
+        require(labels==QStringList({"Reply","Edit","Pin","Copy Text","Forward","Delete","Quick reactions"}),"ordinary menu ordering/conditional items drifted");
+        for(auto* action:menu.actions()) if(!action->menu()) require(!action->icon().isNull() && !action->property("nativeMenuIconKey").toString().isEmpty(),"message action lost original menu mask");
+        menu.popup(messages_->viewport()->mapToGlobal(QPoint(100,80))); settle(); if(!args_.smoke_save_dir.empty()) menu.grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("message-menu-own-runtime.png")); menu.close();
+        message_action_id_->setText(qstr(second.message_id)); find(menu,"Reply")->trigger(); require(composer_reply_target_id_==qstr(first.message_id) && composer_->text()=="Keep menu draft","Reply read mutable diagnostic target or erased draft"); hide_composer_reply_bar();
+        find(menu,"Copy Text")->trigger(); require(QApplication::clipboard()->text()=="First immutable menu target","Copy Text copied another message");
+        find(menu,"Edit")->trigger(); require(composer_reply_target_id_==qstr(first.message_id) && composer_->text()=="First immutable menu target","Edit targeted mutable diagnostic field"); hide_composer_reply_bar();
+        store_.apply_pin_state(peer,first.message_id,true); QMenu pinned(this); populate_message_context_menu(&pinned,qstr(first.message_id)); require(find(pinned,"Unpin") && !find(pinned,"Pin") && find(pinned,"Unpin")->property("nativeMenuIconKey")=="unpin","pinned message still shows both actions or wrong mask");
+        const auto* selected=store_.selected_conversation(); QString incoming; for(const auto& message:selected->messages) if(message.sender_user_id!="alice" && !message.deleted) { incoming=qstr(message.message_id); break; } require(!incoming.isEmpty(),"incoming menu fixture missing");
+        QMenu received(this); populate_message_context_menu(&received,incoming); require(!find(received,"Edit") && !find(received,"Delete") && find(received,"Reply"),"incoming message exposed unsupported own-message mutation");
+        QMenu media(this); populate_message_context_menu(&media,qstr(photo.message_id)); require(find(media,"Save As...") && !find(media,"Copy Attachment ID"),"media menu retained internal attachment ID action");
+        media.popup(messages_->viewport()->mapToGlobal(QPoint(100,80))); settle(); if(!args_.smoke_save_dir.empty()) media.grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("message-menu-media-runtime.png")); media.close();
+        QApplication::clipboard()->setText("Keep stale clipboard"); ++session_generation_; find(menu,"Copy Text")->trigger(); find(menu,"Reply")->trigger(); require(QApplication::clipboard()->text()=="Keep stale clipboard" && composer_reply_target_id_.isEmpty(),"stale session menu changed new UI"); --session_generation_;
+        store_.set_selected_conversation("ref_group_three"); find(menu,"Copy Text")->trigger(); require(QApplication::clipboard()->text()=="Keep stale clipboard","old-peer menu copied its message after navigation"); store_.set_selected_conversation(peer);
+        const auto owner=client_; client_=backend::make_backend(); find(menu,"Copy Text")->trigger(); client_=owner; require(QApplication::clipboard()->text()=="Keep stale clipboard","old-provider menu changed clipboard");
+        store_.apply_message_deleted(peer,first.message_id); find(menu,"Copy Text")->trigger(); require(QApplication::clipboard()->text()=="Keep stale clipboard","deleted message remained actionable in open menu");
+        require(find(media,"Copy Image"),"photo menu lacks Copy Image"); find(media,"Copy Image")->trigger(); require(wait([&] { return QApplication::clipboard()->image().convertToFormat(QImage::Format_RGB32)==image; }),"Copy Image did not copy decoded full attachment");
+        find(media,"Copy Image")->trigger(); QApplication::clipboard()->setText("Newer clipboard wins"); require(wait([&] { return findChildren<QObject*>("attachmentCopyRequest").isEmpty(); }),"image copy request did not finish"); require(QApplication::clipboard()->text()=="Newer clipboard wins","late image fetch overwrote newer clipboard operation");
+        QTemporaryDir destination; require(destination.isValid(),"save fixture temporary directory failed"); const auto path=destination.filePath("saved.png");
+        attachment_id_->setText("wrong-diagnostic-id"); save_attachment(qstr(photo.attachment_id),path); require(wait([&] { return QFileInfo::exists(path); }),"Save As did not fetch explicit attachment"); QFile saved(path); require(saved.open(QIODevice::ReadOnly) && saved.readAll()==bytes,"Save As corrupted full attachment");
+        for(auto* widget:QApplication::topLevelWidgets()) require(!widget->isVisible() || !widget->windowTitle().startsWith("Preview — "),"saving unexpectedly opened a preview window");
+        const auto latePath=destination.filePath("stale.png"); save_attachment(qstr(photo.attachment_id),latePath); ++session_generation_; settle(); settle(); require(!QFileInfo::exists(latePath),"old-account download wrote a file after session change"); save_attachment_->setEnabled(true);
+        std::cout << "[ok ] message menu original ordering/masks/conditional pin and edit/copy immutable target/actor+peer+deleted guards/full attachment Save As/no automatic popup;native reaction strip/selection/rights still open\n";
     }
 
     void check_preview_reporting() {
@@ -18141,6 +18169,8 @@ protected:
     }
 
     void add_quick_reaction_selector(QMenu* menu, const QString& message_id) {
+        const auto owner=client_; const auto generation=session_generation_; const auto user=store_.current_user_id(); const auto peer=store_.selected_conversation_id();
+        const auto valid=[this,owner,generation,user,peer] { return client_==owner && session_generation_==generation && store_.current_user_id()==user && store_.selected_conversation_id()==peer; };
         auto* reaction_menu = menu->addMenu(line_icon("smile", 22, QColor("#7d8790")),
                                            "Quick reactions");
         reaction_menu->setObjectName("reactionSelectorMenu");
@@ -18153,16 +18183,13 @@ protected:
             QStringLiteral("sad"),
         };
         for (const QString& token : quick_reactions) {
-            reaction_menu->addAction(token, [this, message_id, token] {
-                message_action_id_->setText(message_id);
-                reaction_emoji_->setText(token);
-                react_to_message();
+            reaction_menu->addAction(token, [this, message_id, token,valid] {
+                if(valid()) react_to_message(message_id,token);
             });
         }
         reaction_menu->addSeparator();
-        reaction_menu->addAction("Custom reaction...", [this, message_id] {
-            message_action_id_->setText(message_id);
-            reaction_emoji_->setFocus();
+        reaction_menu->addAction("Custom reaction...", [this, message_id,valid] {
+            if(valid()) show_native_toast("Custom reactions aren't available for this account yet.");
         });
     }
 
@@ -18876,16 +18903,17 @@ protected:
         }).detach();
     }
 
-    void pin_message(bool pinned) {
-        if (!client_ || message_action_id_->text().trimmed().isEmpty()) return;
-        const auto conversation = str(conversation_->text());
-        const auto message_id = str(message_action_id_->text().trimmed());
+    void pin_message(bool pinned,const QString& explicitId={}) {
+        const auto target=explicitId.isEmpty() ? message_action_id_->text().trimmed() : explicitId;
+        if(!client_ || target.isEmpty()) return;
+        const auto conversation=store_.selected_conversation_id(); const auto message_id=str(target);
+        const auto generation=session_generation_; const auto user=store_.current_user_id();
         set_message_action_enabled(false);
         auto client = client_;
-        std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, conversation, message_id, pinned] {
+        std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, conversation, message_id, pinned,generation,user] {
             const auto result = client->set_message_pin(conversation, message_id, pinned);
-            QMetaObject::invokeMethod(qApp, [this, result, window_guard, client] {
-                if (!window_guard || client_ != client) return;
+            QMetaObject::invokeMethod(qApp, [this, result, window_guard, client,generation,user] {
+                if (!window_guard || client_ != client || session_generation_!=generation || store_.current_user_id()!=user) return;
                 if (shutting_down_) return;
                 set_message_action_enabled(true);
                 if (!result.ok) {
@@ -18942,10 +18970,11 @@ protected:
         }).detach();
     }
 
-    void delete_message_action() {
-        if (!client_ || message_action_id_->text().trimmed().isEmpty()) return;
-        const auto conversation = str(conversation_->text());
-        const auto message_id = str(message_action_id_->text().trimmed());
+    void delete_message_action(const QString& explicitId={}) {
+        const auto target=explicitId.isEmpty() ? message_action_id_->text().trimmed() : explicitId;
+        if(!client_ || target.isEmpty()) return;
+        const auto conversation=store_.selected_conversation_id();
+        const auto message_id=str(target);
         const auto provider=client_; const auto generation=session_generation_; const auto user=store_.current_user_id();
         const auto answer = ask_confirmation(this,"Delete message","Delete this message? This cannot be undone.","Delete",true,QMessageBox::No);
         if (answer != QMessageBox::Yes || client_!=provider || session_generation_!=generation || store_.current_user_id()!=user || store_.selected_conversation_id()!=conversation) return;
@@ -19071,27 +19100,57 @@ protected:
         send_attachment(path);
     }
 
-    void save_attachment() {
+    static quint64 native_clipboard_sequence() {
+#ifdef Q_OS_WIN
+        if(QGuiApplication::platformName()=="windows") return GetClipboardSequenceNumber();
+#endif
+        return 0;
+    }
+    quint64 clipboard_image_request_=0;
+    void copy_attachment_image(const QString& attachmentId) {
+        if(!client_ || attachmentId.isEmpty()) return;
+        const auto owner=client_; const auto generation=session_generation_; const auto user=store_.current_user_id();
+        // Do not overwrite a newer clipboard operation while the full image loads.
+        const auto request=++clipboard_image_request_,nativeSequence=native_clipboard_sequence();
+        auto* lifetime=new QObject(this); lifetime->setObjectName("attachmentCopyRequest"); QPointer<QObject> clipboardGuard=lifetime;
+        connect(QApplication::clipboard(),&QClipboard::dataChanged,lifetime,[lifetime] { lifetime->setProperty("changed",true); });
+        std::thread([this,guard=QPointer<DesktopWindow>(this),owner,generation,user,attachmentId,clipboardGuard,request,nativeSequence] {
+            const auto result=owner->fetch_attachment(str(attachmentId));
+            QMetaObject::invokeMethod(qApp,[this,guard,owner,generation,user,result,clipboardGuard,request,nativeSequence] {
+                if(!guard || !clipboardGuard) return;
+                const bool changed=clipboardGuard->property("changed").toBool(); delete clipboardGuard.data();
+                // Native clipboard ownership may change before Qt emits dataChanged.
+                if(changed || request!=clipboard_image_request_ || nativeSequence!=native_clipboard_sequence() || shutting_down_ || client_!=owner || session_generation_!=generation || store_.current_user_id()!=user) return;
+                if(!result.ok) { show_native_toast("Couldn't copy the image."); return; }
+                const auto image=QImage::fromData(reinterpret_cast<const uchar*>(result.content.data()),int(result.content.size()));
+                if(image.isNull()) { show_native_toast("Couldn't copy the image."); return; }
+                QApplication::clipboard()->setImage(image);
+            },Qt::QueuedConnection);
+        }).detach();
+    }
+
+    void save_attachment(const QString& explicitId={},const QString& forcedPath={}) {
         if (!client_) return;
-        const auto attachment_id = str(attachment_id_->text().trimmed());
+        const auto owner=client_; const auto generation=session_generation_; const auto user=store_.current_user_id();
+        const auto attachment_id = str(explicitId.isEmpty() ? attachment_id_->text().trimmed() : explicitId);
         if (attachment_id.empty()) return;
-        const auto conversation_id = str(conversation_->text());
+        const auto conversation_id = store_.selected_conversation_id();
         const auto known_filename = store_.attachment_filename(conversation_id, attachment_id);
-        const QString path = QFileDialog::getSaveFileName(
+        const QString path = forcedPath.isEmpty() ? QFileDialog::getSaveFileName(
             this,
             "Save attachment",
             qstr(known_filename.empty() ? attachment_id + ".bin" : known_filename)
-        );
-        if (path.isEmpty()) return;
+        ) : forcedPath;
+        if(path.isEmpty() || client_!=owner || session_generation_!=generation || store_.current_user_id()!=user) return;
         save_attachment_->setEnabled(false);
         set_transfer_progress("Downloading " + attachment_id, 35);
 
-        auto client = client_;
+        auto client = owner;
         const auto save_path = str(path);
-        std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, attachment_id, save_path] {
+        std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, attachment_id, save_path,generation,user] {
             const auto fetched = client->fetch_attachment(attachment_id);
-            QMetaObject::invokeMethod(qApp, [this, fetched, save_path, window_guard, client] {
-                if (!window_guard || client_ != client) return;
+            QMetaObject::invokeMethod(qApp, [this, fetched, save_path, window_guard, client,generation,user] {
+                if (!window_guard || client_ != client || session_generation_!=generation || store_.current_user_id()!=user) return;
                 if (shutting_down_) return;
                 save_attachment_->setEnabled(true);
                 if (!fetched.ok) {
@@ -19100,7 +19159,7 @@ protected:
                     return;
                 }
                 set_transfer_progress("Saving " + fetched.filename, 75);
-                QFile file(qstr(save_path));
+                QSaveFile file(qstr(save_path));
                 if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
                     set_transfer_progress("Save failed", 0);
                     append_line("[error] attachment save failed");
@@ -19112,32 +19171,9 @@ protected:
                     append_line("[error] attachment write incomplete");
                     return;
                 }
-                file.close();
+                if(!file.commit()) { set_transfer_progress("Save failed",0); append_line("[error] attachment commit failed"); return; }
                 set_transfer_progress("Saved " + fetched.filename, 100);
                 statusBar()->showMessage("Attachment saved");
-                // M125: real thumbnail preview for image attachments. Decode
-                // the bytes into a QPixmap and pop a non-modal dialog so the
-                // user immediately sees the image they just downloaded.
-                if (fetched.mime_type.rfind("image/", 0) == 0) {
-                    QPixmap pixmap;
-                    const QByteArray image_bytes(fetched.content.data(), static_cast<int>(fetched.content.size()));
-                    if (pixmap.loadFromData(image_bytes)) {
-                        auto* preview = new QDialog(this);
-                        preview->setAttribute(Qt::WA_DeleteOnClose);
-                        preview->setWindowTitle(qstr("Preview — " + fetched.filename));
-                        auto* layout = new QVBoxLayout(preview);
-                        auto* label = new QLabel();
-                        label->setPixmap(pixmap.scaled(560, 560, Qt::KeepAspectRatio, Qt::SmoothTransformation));
-                        label->setAlignment(Qt::AlignCenter);
-                        layout->addWidget(label);
-                        auto* meta = new QLabel(qstr(fetched.filename + "  ·  "
-                            + std::to_string(fetched.size_bytes) + " B  ·  " + fetched.mime_type));
-                        meta->setObjectName("pageSubtitle");
-                        layout->addWidget(meta);
-                        preview->resize(600, 640);
-                        preview->show();
-                    }
-                }
             }, Qt::QueuedConnection);
         }).detach();
     }

@@ -86,7 +86,7 @@ def main():
     index = next(i for i, item in enumerate(old) if item['path'].startswith('icons/photo_editor/'))
     manifest['assets'] = old[:index] + records + old[index:]
     manifest['asset_count'] = len(manifest['assets'])
-    assert len({item['path'] for item in manifest['assets']}) == manifest['asset_count'] == 646
+    assert len({item['path'] for item in manifest['assets']}) == manifest['asset_count'] == 652
     notice = (TARGET / 'NOTICE.md').read_text(encoding='utf-8')
     if '## Photo drawing tool animations' not in notice:
         notice += ('\n## Photo drawing tool animations\n\n'
@@ -111,7 +111,7 @@ def main():
         else:
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(data)
-    print(('Verified' if args.verify_only else 'Imported') + '646 assets/19support;5original TGS,15full30-frame atlases')
+    print(('Verified' if args.verify_only else 'Imported') + '652 assets/19support;5original TGS,15full30-frame atlases')
     return 0
 
 if __name__ == '__main__':

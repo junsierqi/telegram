@@ -565,6 +565,7 @@ User requests audit and improvement against D:/code/tdesktop official source: fa
 
 
 
+
 Gate Status: READY
 
 ### TASK-1: Repair confirmed desktop workflow gaps
@@ -782,6 +783,7 @@ Files:
 - client/src/app_mobile/qml/Theme.qml
 - client/src/CMakeLists.txt
 - scripts/
+- scripts/validate_desktop_popup_states.py
 - scripts/validate_desktop_message_interactions.py
 - scripts/validate_desktop_button_responses.py
 - scripts/validate_desktop_tdesktop_parity_functions.py
@@ -814,7 +816,7 @@ Files:
 
 Execution Details:
 - Continue source-derived Qt desktop UI alignment across supplied references and reachable user/group/channel/settings/message surfaces. Preserve completed native menus,dialogs,assets,selection and ordinary/scheduled draft behavior.
-- Root owns execution and checking sequentially;no subagents or separate supervisor assigned. Current focus F735: native Report reason/comment pages,original illustration and option masks,512-character/default-Enter fields and existing custom report RPC with actor/form guards. Refresh the two existing Report source checks to follow the new controller rather than obsolete dialog/variable/whitespace shapes. Continue ordinary message menus/selection and remaining header pages;retain Forward multi-recipient/options followups.
+- Root owns execution and checking sequentially;no subagents or separate supervisor assigned. Current focus F736: native ordinary message context menu ordering/masks/conditional pin and own-message actions,Copy Text/full-image Copy Image/Save As and immutable actor-peer-message callbacks. Refresh existing popup/message source checks to follow the extracted menu controller and actual handlers rather than obsolete debug-ID,simultaneous pin/unpin and line_icon shapes. Preserve Report320px/confirmation defaults and continue selection/pin-delete dialogs,remaining header pages and Forward options.
 - Native asset importers and desktop preview launcher are explicit file paths for guarded edits. Import original pinned masks and retain provenance;source/backend-dependent capability results remain unavailable or unverified until supported.
 - Preserve the two user-owned mobile QML modifications. Existing authorization permits coherent local commits and local preview packaging;no push,remote deployment,production factory/protocol rewrite or real-account migration.
 

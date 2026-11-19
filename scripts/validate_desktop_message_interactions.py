@@ -44,7 +44,7 @@ def main() -> int:
             "reaction selector menu objectName missing")
     for token in ('"+1"', '"heart"', '"fire"', '"laugh"', '"sad"', '"Custom reaction..."'):
         require(token in main_cpp, f"reaction selector missing {token}")
-    require("reaction_emoji_->setText(token)" in main_cpp and "react_to_message()" in main_cpp,
+    require("if(valid()) react_to_message(message_id,token)" in main_cpp,
             "reaction selector must route chosen token to toggle_reaction")
     print("[ok ] quick reaction selector is wired to the existing reaction RPC")
 
@@ -52,12 +52,18 @@ def main() -> int:
     for token in (
         "attachment_id_for_message",
         '"Save Attachment"',
-        '"Copy Attachment ID"',
+        '"Copy Image"',
+        '"Save As..."',
+        'populate_message_context_menu',
+        'check_preview_message_menus',
         "QApplication::clipboard()->setText",
         "save_attachment()",
     ):
         require(token in main_cpp, f"attachment context action missing {token}")
-    print("[ok ] attachment messages expose save/copy actions from the message menu")
+    context=main_cpp.split('    void populate_message_context_menu(',1)[1].split('    QAction* add_peer_menu_action',1)[0]
+    require('Copy Attachment ID' not in context, 'internal attachment ID leaked into product menu')
+    require('session_generation_!=generation' in context and 'store_.selected_conversation_id()!=peerId' in context, 'menu actor/peer guard missing')
+    print("[ok ] attachment messages expose Save As/Copy Image actions and no internal ID product action")
 
     print("[scenario] inline composer edit mode")
     for token in (

@@ -73,17 +73,23 @@ def main() -> int:
     print("[scenario] message context menu")
     body = re.search(r"messageContextMenuRequested(?P<body>.*?)menu\.exec\(globalPos\);", m, re.DOTALL)
     require(body is not None, "message context menu body missing")
-    require('menu.setObjectName("messageContextMenu")' in body.group("body"),
-            "message context menu objectName missing")
-    require("can_modify_message" in body.group("body") and "setEnabled(can_modify)" in body.group("body"),
-            "message context menu must disable edit/delete for non-owned/deleted messages")
-    for label in ("Reply", "Forward", "React", "Pin", "Unpin", "Edit", "Delete"):
-        require(f'"{label}"' in body.group("body") and "line_icon(" in body.group("body"),
-                f"message context menu missing {label}")
-    require("add_quick_reaction_selector(&menu, message_id)" in body.group("body"),
-            "message context menu must expose quick reaction selector")
-    require('"Save Attachment"' in body.group("body") and '"Copy Attachment ID"' in body.group("body"),
-            "message context menu must expose attachment actions when available")
+    require('populate_message_context_menu(&menu,message_id)' in body.group("body"),
+            "message context event must use shared controller")
+    context=m.split('    void populate_message_context_menu(',1)[1].split('    QAction* add_peer_menu_action',1)[0]
+    require('menu->setObjectName("messageContextMenu")' in context,
+            "message context controller objectName missing")
+    require('if(own) add("Edit"' in context and 'if(own) add("Delete"' in context,
+            "current provider own-message mutation boundary missing")
+    for label in ("Reply", "Forward", "Pin", "Unpin", "Edit", "Delete", "Copy Text", "Save As...", "Copy Image"):
+        require(f'"{label}"' in context, f"message context controller missing {label}")
+    require('pinned ? "unpin" : "pin"' in context and 'add_peer_menu_action(menu,text,icon' in context,
+            "message menu lost conditional original pin/unpin masks")
+    require('add_quick_reaction_selector(menu,messageId)' in context,
+            "message controller lost current reaction selector")
+    require('Copy Attachment ID' not in context and 'copy_attachment_image(attachment)' in context,
+            "media action must copy image data instead of internal identifier")
+    require('session_generation_!=generation' in context and 'store_.selected_conversation_id()!=peerId' in context,
+            "open menu actions must retain their actor/peer")
     print("[ok ] message context menu covers all message actions")
 
     print("\nAll 6/6 desktop popup-state scenarios passed.")
