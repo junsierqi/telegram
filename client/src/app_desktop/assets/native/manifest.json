@@ -3,7 +3,7 @@
   "resource_prefix": ":/native/",
   "tdesktop_commit": "690d9209eebef6b2d4efc1778b2a100b9fa6d55f",
   "lib_ui_commit": "2485c73fa0d5bd387a218461467d048ba7203f6a",
-  "asset_count": 667,
+  "asset_count": 670,
   "assets": [
     {
       "path": "fonts/OpenSans-Italic.ttf",
@@ -7776,6 +7776,90 @@
       "implementation_target": "client/src/app_desktop/assets/native/icons/menu/download@3x.png"
     },
     {
+      "path": "icons/overview_photo_check.png",
+      "sha256": "0750fdb53fa446344bb7a914efb9acb90257fb3df6dfacdf74a6bceadcbf7e8f",
+      "bytes": 309,
+      "source": "Telegram/Resources/icons/overview_photo_check.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/overview_photo_check.png",
+      "pixel_size": [
+        20,
+        14
+      ],
+      "scale": 1,
+      "logical_offset": [
+        4,
+        8
+      ],
+      "logical_canvas": [
+        29,
+        29
+      ],
+      "id": "A-native-wallpaper-check-1x",
+      "type": "icon-mask",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
+      "source_evidence": "BackgroundBox / overview.style overviewCheck",
+      "status": "reused",
+      "handling_decision": "Original20x14 PNG bytes unchanged at1x/2x/3x.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/overview_photo_check.png"
+    },
+    {
+      "path": "icons/overview_photo_check@2x.png",
+      "sha256": "091628b0802f74e32f5c354d466906ac99038bef1ed9a4ab409ea177cdc015e8",
+      "bytes": 623,
+      "source": "Telegram/Resources/icons/overview_photo_check@2x.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/overview_photo_check@2x.png",
+      "pixel_size": [
+        40,
+        28
+      ],
+      "scale": 2,
+      "logical_offset": [
+        4,
+        8
+      ],
+      "logical_canvas": [
+        29,
+        29
+      ],
+      "id": "A-native-wallpaper-check-2x",
+      "type": "icon-mask",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
+      "source_evidence": "BackgroundBox / overview.style overviewCheck",
+      "status": "reused",
+      "handling_decision": "Original20x14 PNG bytes unchanged at1x/2x/3x.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/overview_photo_check@2x.png"
+    },
+    {
+      "path": "icons/overview_photo_check@3x.png",
+      "sha256": "1971f12ccd58acbae2f5b2f3237c0bb1f6005c442991253ed943d2876e798b3e",
+      "bytes": 789,
+      "source": "Telegram/Resources/icons/overview_photo_check@3x.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/overview_photo_check@3x.png",
+      "pixel_size": [
+        60,
+        42
+      ],
+      "scale": 3,
+      "logical_offset": [
+        4,
+        8
+      ],
+      "logical_canvas": [
+        29,
+        29
+      ],
+      "id": "A-native-wallpaper-check-3x",
+      "type": "icon-mask",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
+      "source_evidence": "BackgroundBox / overview.style overviewCheck",
+      "status": "reused",
+      "handling_decision": "Original20x14 PNG bytes unchanged at1x/2x/3x.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/overview_photo_check@3x.png"
+    },
+    {
       "path": "icons/menu/share_off.svg",
       "sha256": "30c500efeb311f654f4325e2bec45e2c07efc9abb28a43ecb2746178c5b00ee1",
       "bytes": 2825,
@@ -12293,7 +12377,7 @@
     },
     {
       "path": "icon-map.json",
-      "sha256": "6dda1bc4fa6d634aa5c286e3cfad008629a71aee4e82aca9f44af138252bf3e6"
+      "sha256": "5cf96efbd2357760f451692b7facd8e0c74177783c3b55d81df775f5c28ca38b"
     },
     {
       "path": "qrcodegen/LICENSE-MIT.txt",

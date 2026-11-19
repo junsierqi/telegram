@@ -112,6 +112,7 @@
 #include <QGraphicsOpacityEffect>
 #include <QGraphicsView>
 #include <QGraphicsScene>
+#include <QGraphicsPixmapItem>
 #include <QGraphicsTextItem>
 #include <QStatusBar>
 #include <QString>
@@ -3623,7 +3624,7 @@ class NativePeerColorMessagePreview final : public desktop_ui::BubbleListView {
 public:
     explicit NativePeerColorMessagePreview(QWidget* parent=nullptr):BubbleListView(parent) { setObjectName("peerColorMessagePreview"); setFrameShape(QFrame::NoFrame); setStyleSheet("QListView {border:none;} QListView::item:selected {background:transparent;}"); setAttribute(Qt::WA_TransparentForMouseEvents); setFocusPolicy(Qt::NoFocus); setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff); setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff); resize(364,160); }
     ~NativePeerColorMessagePreview() override { setStore(nullptr,{}); }
-    void setPreviewStore(std::shared_ptr<desktop_ui::DesktopChatStore> previewData,const QHash<QString,QString>& names) { data_=std::move(previewData); setStore(data_.get(),"color_preview_reader"); if(auto* messages=qobject_cast<desktop_ui::BubbleMessageModel*>(model())) messages->setSenderNames(names); layoutPreview(); }
+    void setPreviewStore(std::shared_ptr<desktop_ui::DesktopChatStore> previewData,const QHash<QString,QString>& names) { data_=std::move(previewData); if(auto* messages=qobject_cast<desktop_ui::BubbleMessageModel*>(model())) messages->setDateSeparatorsEnabled(!property("nativeWallpaperSquare").toBool() && !property("nativeForwardAllMessages").toBool()); setStore(data_.get(),"color_preview_reader"); if(auto* messages=qobject_cast<desktop_ui::BubbleMessageModel*>(model())) messages->setSenderNames(names); layoutPreview(); }
     void setReactionPreview(const QString& token,QColor background) { reaction_=token; reaction_background_=background; viewport()->update(); }
     void setPeerColor(const QColor& color) { if(auto* delegate=dynamic_cast<desktop_ui::BubbleDelegate*>(itemDelegate())) delegate->setPreviewPeerColor(color); }
 protected:
@@ -3639,8 +3640,58 @@ protected:
     }
     void resizeEvent(QResizeEvent* event) override { BubbleListView::resizeEvent(event); layoutPreview(); }
 private:
-    void layoutPreview() { if(measuring_ || !data_ || !model() || !model()->rowCount()) return; QScopedValueRollback<bool> guard(measuring_,true); const auto last=model()->index(model()->rowCount()-1,0); QStyleOptionViewItem option; option.widget=this; option.rect=QRect(0,0,std::max(1,viewport()->width()),1); int wanted=itemDelegate()->sizeHint(option,last).height(); if(property("nativeForwardAllMessages").toBool()) { wanted=0; for(int i=0;i<model()->rowCount();++i) { const auto index=model()->index(i,0); const bool date=index.data(desktop_ui::BubbleMessageModel::DateChipRole).toBool(); setRowHidden(i,date); if(!date) wanted+=itemDelegate()->sizeHint(option,index).height(); } wanted=std::min(320,wanted); } if(height()!=wanted) setFixedHeight(wanted); doItemsLayout(); if(property("nativeForwardAllMessages").toBool()) scrollToTop(); else scrollTo(last,QAbstractItemView::PositionAtBottom); }
+    void layoutPreview() { if(measuring_ || !data_ || !model() || !model()->rowCount()) return; QScopedValueRollback<bool> guard(measuring_,true); const auto last=model()->index(model()->rowCount()-1,0); QStyleOptionViewItem option; option.widget=this; option.rect=QRect(0,0,std::max(1,viewport()->width()),1); int wanted=itemDelegate()->sizeHint(option,last).height(); if(property("nativeForwardAllMessages").toBool()) { wanted=0; for(int i=0;i<model()->rowCount();++i) { const auto index=model()->index(i,0); const bool date=index.data(desktop_ui::BubbleMessageModel::DateChipRole).toBool(); setRowHidden(i,date); if(!date) wanted+=itemDelegate()->sizeHint(option,index).height(); } wanted=std::min(320,wanted); } if(property("nativeWallpaperSquare").toBool()) wanted=364; if(height()!=wanted) setFixedHeight(wanted); doItemsLayout(); if(property("nativeForwardAllMessages").toBool()) scrollToTop(); else scrollTo(last,QAbstractItemView::PositionAtBottom); }
     std::shared_ptr<desktop_ui::DesktopChatStore> data_; bool measuring_=false; QString reaction_; QColor reaction_background_;
+};
+
+class NativeWallpaperBlurCheck final : public QCheckBox {
+public:
+    explicit NativeWallpaperBlurCheck(bool checked,QWidget* parent):QCheckBox("Blur",parent) {
+        auto f=font(); f.setWeight(QFont::DemiBold); setFont(f); setChecked(checked); progress_=checked ? 1. : 0.;
+        setFixedSize(fontMetrics().horizontalAdvance(text())+46,30); setCursor(Qt::PointingHandCursor);
+        motion_=new QVariantAnimation(this); motion_->setDuration(200);
+        connect(motion_,&QVariantAnimation::valueChanged,this,[this](const QVariant& value) { progress_=value.toReal(); update(); });
+        connect(this,&QCheckBox::toggled,this,[this](bool on) { motion_->stop(); motion_->setStartValue(progress_); motion_->setEndValue(on ? 1. : 0.); motion_->start(); });
+    }
+protected:
+    bool hitButton(const QPoint& point) const override { return rect().contains(point); }
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this); p.setRenderHint(QPainter::Antialiasing); const auto fg=native_resolved_color("msgServiceFg",Qt::white);
+        p.setPen(Qt::NoPen); p.setBrush(native_resolved_color("msgServiceBg",QColor(80,100,80,140))); p.drawRoundedRect(QRectF(rect()),15,15);
+        const qreal dpr=devicePixelRatioF(); QPixmap mark(qCeil(18*dpr),qCeil(18*dpr)); mark.setDevicePixelRatio(dpr); mark.fill(Qt::transparent);
+        { QPainter c(&mark); c.setRenderHint(QPainter::Antialiasing); c.setPen(Qt::NoPen); c.setBrush(fg); const qreal shift=2*std::sin(progress_*3.141592653589793); c.drawEllipse(QRectF(shift,shift,18-2*shift,18-2*shift));
+          c.setCompositionMode(QPainter::CompositionMode_Clear); const qreal hole=7*(1-progress_); if(hole>0) c.drawEllipse(QRectF(9-hole,9-hole,2*hole,2*hole));
+          if(progress_>0) { c.setPen(QPen(Qt::transparent,2,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin)); QPainterPath tick; tick.moveTo(7-3*progress_,13-3*progress_); tick.lineTo(7,13); tick.lineTo(7+6*progress_,13-6*progress_); c.drawPath(tick); }
+        }
+        const auto check=QStyle::visualRect(layoutDirection(),rect(),QRect(10,6,18,18)); p.drawPixmap(check.topLeft(),mark);
+        p.setPen(fg); p.setFont(font()); p.drawText(QStyle::visualRect(layoutDirection(),rect(),QRect(36,0,width()-46,30)),Qt::AlignVCenter|Qt::AlignLeading,text());
+        if(hasFocus()) { p.setPen(QPen(fg,1)); p.setBrush(Qt::NoBrush); p.drawRoundedRect(QRectF(rect()).adjusted(1,1,-1,-1),14,14); }
+    }
+private:
+    QVariantAnimation* motion_=nullptr; qreal progress_=0.;
+};
+
+class NativeWallpaperCard final : public QAbstractButton {
+public:
+    NativeWallpaperCard(QImage image,bool current,QWidget* parent=nullptr):QAbstractButton(parent),image_(std::move(image)),current_(current) {
+        setFixedSize(108,193); setCursor(Qt::PointingHandCursor); setFocusPolicy(Qt::StrongFocus); setStyleSheet("background:transparent;");
+    }
+protected:
+    void keyPressEvent(QKeyEvent* event) override { if(event->key()==Qt::Key_Return || event->key()==Qt::Key_Enter) { if(!event->isAutoRepeat()) setDown(true); event->accept(); return; } QAbstractButton::keyPressEvent(event); }
+    void keyReleaseEvent(QKeyEvent* event) override { if(event->key()==Qt::Key_Return || event->key()==Qt::Key_Enter) { const bool activate=isDown() && !event->isAutoRepeat(); setDown(false); if(activate) click(); event->accept(); return; } QAbstractButton::keyReleaseEvent(event); }
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this); p.setRenderHint(QPainter::Antialiasing); p.setRenderHint(QPainter::SmoothPixmapTransform);
+        QPainterPath clip; clip.addRoundedRect(QRectF(rect()),4,4); p.setClipPath(clip);
+        if(image_.isNull()) desktop_assets::paint_native_wallpaper(p,rect(),rect(),desktop_ui::design::is_dark_theme(),QColor(desktop_ui::design::active_theme().chat_area));
+        else { const auto scaled=image_.scaled(size(),Qt::KeepAspectRatioByExpanding,Qt::SmoothTransformation); p.drawImage(QPoint((width()-scaled.width())/2,(height()-scaled.height())/2),scaled); }
+        if(current_) {
+            const QRect circle=QStyle::visualRect(layoutDirection(),rect(),QRect(width()-34,height()-34,29,29)); p.setPen(QPen(native_resolved_color("overviewCheckBorder",Qt::white),2)); p.setBrush(native_resolved_color("overviewCheckBgActive",QColor(desktop_ui::design::active_theme().primary))); p.drawEllipse(circle.adjusted(1,1,-1,-1));
+            const int scale=std::clamp(qCeil(devicePixelRatioF()),1,3); const auto check=desktop_assets::native_mask_image("wallpaper_check",scale,native_resolved_color("overviewCheckFgActive",Qt::white)); p.drawImage(QRect(circle.x()+4,circle.y()+8,20,14),check);
+        }
+        if(hasFocus()) { p.setPen(QPen(QColor(desktop_ui::design::active_theme().primary),2)); p.setBrush(Qt::NoBrush); p.drawRoundedRect(QRectF(rect()).adjusted(1,1,-1,-1),4,4); }
+    }
+private:
+    QImage image_; bool current_=false;
 };
 
 class NativeIntroCoverLabel final : public QLabel {
@@ -7164,7 +7215,7 @@ private:
         if(!skipCreation && (self || bot || (group && details.can_send.value_or(true)) || (channel && details.can_send.value_or(false)))) add("Create poll","poll",[this] { show_native_poll_dialog(); });
         if(!skipCreation && options.premium && !channel && (!group || details.can_send.value_or(true))) add("Create Checklist","header_checklist");
         if(!group && !channel) {
-            add("Set Wallpaper","settings_account_colors");
+            add("Set Wallpaper","settings_account_colors",[this] { show_peer_wallpaper_picker(); });
             if(!self && peer.peer_kind!="bot" && peer.peer_kind!="service") add("Disable Sharing","header_no_share");
         }
         add("Export chat history","header_export",[this] { show_chat_export_settings(); });
@@ -11022,6 +11073,105 @@ protected:
         for(auto* tile:findChildren<NativeCheckBox*>("tileChatBackground")) { const QSignalBlocker block(tile); tile->setEnabled(!image.isNull()); tile->setChecked(!image.isNull() && prefs.value("chat/background_tile",false).toBool()); }
     }
 
+    QString peer_wallpaper_key(const std::string& peer) const { return "chat/wallpaper_override/"+peer_notification_sound_category(peer); }
+
+    static QImage blur_peer_wallpaper(QImage source) {
+        if(source.isNull()) return {};
+        if(source.width()>900 || source.height()>900) source=source.scaled(QSize(900,900),Qt::KeepAspectRatio,Qt::SmoothTransformation);
+        const int edge=32; QImage padded(source.size()+QSize(2*edge,2*edge),QImage::Format_RGB32);
+        { QPainter p(&padded); p.drawImage(QRect(0,0,padded.width(),padded.height()),source);
+          p.drawImage(QPoint(edge,edge),source);
+          p.drawImage(QRect(0,edge,edge,source.height()),source,QRect(0,0,1,source.height()));
+          p.drawImage(QRect(edge+source.width(),edge,edge,source.height()),source,QRect(source.width()-1,0,1,source.height()));
+          p.drawImage(QRect(edge,0,source.width(),edge),source,QRect(0,0,source.width(),1));
+          p.drawImage(QRect(edge,edge+source.height(),source.width(),edge),source,QRect(0,source.height()-1,source.width(),1)); }
+        QGraphicsScene scene; auto* item=scene.addPixmap(QPixmap::fromImage(padded)); auto* effect=new QGraphicsBlurEffect(); effect->setBlurRadius(16); effect->setBlurHints(QGraphicsBlurEffect::QualityHint); item->setGraphicsEffect(effect);
+        scene.setSceneRect(QRectF(padded.rect())); QImage result(padded.size(),QImage::Format_RGB32); result.fill(Qt::black);
+        { QPainter p(&result); scene.render(&p,QRectF(result.rect()),scene.sceneRect()); }
+        return result.copy(QRect(QPoint(edge,edge),source.size()));
+    }
+
+    void apply_selected_chat_wallpaper(bool force=false) {
+        if(!messages_) return;
+        QSettings prefs; const auto peer=store_.selected_conversation_id(); const auto key=peer.empty() ? QString() : peer_wallpaper_key(peer);
+        const auto override=key.isEmpty() ? QVariantMap() : prefs.value(key).toMap(); const auto mode=override.value("mode").toString();
+        const bool custom=mode=="image"; const auto file=custom ? override.value("file").toString() : mode=="theme" ? QString() : prefs.value("chat/background_file").toString();
+        const bool blur=custom && override.value("blur").toBool(),tile=mode.isEmpty() && prefs.value("chat/background_tile",false).toBool();
+        const QFileInfo info(file);
+        const auto signature=key+"|"+mode+"|"+file+"|"+QString::number(info.lastModified().toMSecsSinceEpoch())+"|"+QString::number(info.size())+"|"+QString::number(blur)+"|"+QString::number(tile)+"|"+QString::number(int(desktop_ui::design::active_theme_variant()));
+        if(!force && signature==chat_wallpaper_signature_) return;
+        QImage image(file); if(blur && !image.isNull()) image=blur_peer_wallpaper(image);
+        messages_->setCustomWallpaper(image,tile); chat_wallpaper_signature_=signature;
+    }
+
+    bool save_peer_wallpaper(const std::string& peer,const QImage& image,bool theme,bool blur) {
+        if(peer.empty() || (!theme && image.isNull())) return false;
+        const auto key=peer_wallpaper_key(peer); QVariantMap state{{"mode",QString::fromLatin1(theme ? "theme" : "image")},{"blur",!theme && blur}};
+        if(!theme) {
+            const auto base=args_.smoke_save_dir.empty() ? QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) : qstr(args_.smoke_save_dir);
+            const auto folder=QDir(base).filePath("wallpapers"); if(!QDir().mkpath(folder)) return false;
+            const auto name=QString::fromLatin1(QCryptographicHash::hash(key.toUtf8(),QCryptographicHash::Sha256).toHex())+".png";
+            const auto path=QDir(folder).filePath(name); QSaveFile output(path);
+            if(!output.open(QIODevice::WriteOnly) || !opaque_chat_background(image).save(&output,"PNG") || !output.commit()) return false;
+            state.insert("file",path);
+        }
+        QSettings().setValue(key,state); if(store_.selected_conversation_id()==peer) apply_selected_chat_wallpaper(true); return true;
+    }
+
+    void show_peer_wallpaper_preview(QImage image,bool theme,QPointer<QDialog> picker,const std::function<bool()>& valid,bool initialBlur=false) {
+        if(!picker || !valid() || (!theme && image.isNull())) return;
+        const auto peer=store_.selected_conversation_id(); const auto name=peer_display_title(*store_.selected_conversation());
+        auto* dialog=new QDialog(this); dialog->setObjectName("peerWallpaperPreviewModal"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->setFixedWidth(364);
+        auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0);
+        auto* title=new NativeSettingsTitle("Wallpaper preview"); title->setFixedHeight(48); title->setContentsMargins(24,0,24,0); root->addWidget(title);
+        auto* preview=new NativePeerColorMessagePreview(); preview->setObjectName("peerWallpaperConversation"); preview->setProperty("nativeWallpaperSquare",true); preview->setProperty("nativeWallpaperBottomSpace",theme ? 0 : 38); preview->setProperty("nativeSettingsPreviewPadding",10); preview->viewport()->setProperty("nativeSettingsPreviewPadding",10); preview->setBubblePalette(bubble_palette_from_theme());
+        auto sample=std::make_shared<desktop_ui::DesktopChatStore>(); sample->set_current_user("color_preview_reader"); const auto now=QDateTime::currentMSecsSinceEpoch();
+        auto first=gui_smoke_message("wallpaper_first","wallpaper_peer","Apply the wallpaper in this chat.",now-60000),second=gui_smoke_message("wallpaper_second","color_preview_reader","Looks good.",now);
+        transport::SyncResult sync; sync.ok=true; auto conversation=gui_smoke_conversation("wallpaper_preview",str(name),{"color_preview_reader","wallpaper_peer"},{first,second},1);
+        conversation.read_markers={{"color_preview_reader","wallpaper_second"},{"wallpaper_peer","wallpaper_second"}}; sync.conversations.push_back(conversation); sample->apply_sync(sync); sample->set_selected_conversation("wallpaper_preview"); preview->setPreviewStore(sample,{{"wallpaper_peer",name}}); preview->setCustomWallpaper(theme ? QImage() : initialBlur ? blur_peer_wallpaper(opaque_chat_background(image)) : opaque_chat_background(image)); root->addWidget(preview);
+        auto* blur=new NativeWallpaperBlurCheck(initialBlur,dialog); blur->setObjectName("peerWallpaperBlur"); blur->move((364-blur->width())/2,48+364-8-blur->height()); blur->setVisible(!theme); blur->raise();
+        QObject::connect(blur,&QCheckBox::toggled,dialog,[preview,image,valid,page=QPointer<QDialog>(dialog)](bool checked) { if(!valid()) { if(page) page->reject(); return; } preview->setCustomWallpaper(checked ? blur_peer_wallpaper(opaque_chat_background(image)) : opaque_chat_background(image)); });
+        auto* actions=new QHBoxLayout(); actions->setContentsMargins(6,10,10,10); actions->setSpacing(0); actions->addStretch();
+        auto* cancel=new NativeBoxButton("Cancel"); cancel->setObjectName("peerWallpaperCancel"); auto* apply=new NativeBoxButton("Apply For This Chat"); apply->setObjectName("peerWallpaperApply");
+        for(auto* button:{cancel,apply}) { button->setProperty("nativeCallFooter",true); button->setAutoDefault(false); button->setFixedHeight(34); actions->addWidget(button); } root->addLayout(actions);
+        connect(cancel,&QPushButton::clicked,dialog,&QDialog::reject);
+        connect(apply,&QPushButton::clicked,dialog,[this,page=QPointer<QDialog>(dialog),picker,valid,peer,image,theme,blur] {
+            if(!page || !picker) return;
+            if(!valid() || modal_host_->activeDialog()!=page) { page->reject(); return; }
+            if(!save_peer_wallpaper(peer,image,theme,blur->isChecked())) { show_native_toast("Couldn't save this wallpaper. Your preview has been kept.",page); return; }
+            page->accept(); picker->accept(); show_native_toast("Wallpaper applied on this device.");
+        });
+        dialog->setAccessibleDescription("Wallpaper for "+name+"; changes apply on this device."); present_dialog(dialog); refresh_calls_dialog_palette(dialog);
+    }
+
+    void show_peer_wallpaper_picker() {
+        if(!client_ || !store_.selected_conversation() || scheduled_history_active()) return;
+        if(auto* existing=first_top_level("peerWallpaperModal")) { existing->raise(); return; }
+        const auto owner=client_; const auto generation=session_generation_; const auto user=store_.current_user_id(),peer=store_.selected_conversation_id();
+        auto* dialog=new QDialog(this); dialog->setObjectName("peerWallpaperModal"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->setFixedWidth(364);
+        const auto wallpaperKey=peer_wallpaper_key(peer);
+        const auto valid=[this,owner,generation,user,peer,wallpaperKey,picker=QPointer<QDialog>(dialog)] { return peer_wallpaper_key(peer)==wallpaperKey && picker && !shutting_down_ && client_==owner && session_generation_==generation && store_.current_user_id()==user && store_.selected_conversation_id()==peer && !scheduled_history_active() && modal_host_ && modal_host_->containsDialog(picker); };
+        auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0);
+        auto* title=new NativeSettingsTitle("Choose a Wallpaper"); title->setFixedHeight(48); title->setContentsMargins(24,0,24,0); root->addWidget(title);
+        auto* fromFile=new NativeSettingsRow("Choose from file",{},line_icon("photo",24,native_settings_muted_ink())); fromFile->setObjectName("peerWallpaperFromFile"); fromFile->setTrailingChevron(false); fromFile->setFixedHeight(40); root->addWidget(fromFile);
+        auto* scroll=new NativeSettingsScrollArea(); scroll->setObjectName("peerWallpaperScroll"); scroll->setWidgetResizable(true); scroll->setFrameShape(QFrame::NoFrame); scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        auto* grid=new QWidget(); auto* cells=new QGridLayout(grid); cells->setContentsMargins(10,10,10,10); cells->setSpacing(10);
+        const auto current=QSettings().value(peer_wallpaper_key(peer)).toMap();
+        auto* builtin=new NativeWallpaperCard({},current.value("mode").toString()=="theme" || (current.isEmpty() && QSettings().value("chat/background_file").toString().isEmpty())); builtin->setObjectName("peerWallpaperDefault"); builtin->setAccessibleName("Default wallpaper"); cells->addWidget(builtin,0,0,Qt::AlignTop);
+        const auto path=current.value("mode").toString()=="image" ? current.value("file").toString() : QSettings().value("chat/background_file").toString(); const QImage currentImage(path);
+        if(!currentImage.isNull()) { auto* card=new NativeWallpaperCard(currentImage,current.value("mode").toString()!="theme"); card->setObjectName("peerWallpaperCurrent"); card->setAccessibleName("Current wallpaper"); cells->addWidget(card,0,1,Qt::AlignTop); connect(card,&QAbstractButton::clicked,dialog,[this,currentImage,initialBlur=current.value("blur").toBool(),picker=QPointer<QDialog>(dialog),valid] { if(valid()) show_peer_wallpaper_preview(currentImage,false,picker,valid,initialBlur); }); }
+        cells->setColumnMinimumWidth(1,108); cells->setColumnMinimumWidth(2,108); cells->setAlignment(Qt::AlignTop); scroll->setWidget(grid); scroll->setFixedHeight(213); root->addWidget(scroll);
+        auto* help=new QLabel("More wallpapers aren't available right now."); help->setWordWrap(true); help->setContentsMargins(22,6,22,6); help->setStyleSheet(QString("background:transparent;color:%1;font-size:13px;").arg(desktop_ui::design::active_theme().text_muted)); root->addWidget(help);
+        auto* actions=new QHBoxLayout(); actions->setContentsMargins(6,10,10,10); actions->addStretch(); auto* close=new NativeBoxButton("Close"); close->setProperty("nativeCallFooter",true); close->setAutoDefault(false); close->setFixedHeight(34); actions->addWidget(close); root->addLayout(actions); connect(close,&QPushButton::clicked,dialog,&QDialog::reject);
+        connect(builtin,&QAbstractButton::clicked,dialog,[this,picker=QPointer<QDialog>(dialog),valid] { if(valid()) show_peer_wallpaper_preview({},true,picker,valid); });
+        connect(fromFile,&QPushButton::clicked,dialog,[this,picker=QPointer<QDialog>(dialog),valid] {
+            if(!valid()) return; const auto path=QFileDialog::getOpenFileName(picker,"Choose chat background",{},"Images (*.png *.jpg *.jpeg *.webp *.bmp)"); if(path.isEmpty() || !valid()) return;
+            QImageReader reader(path); reader.setAutoTransform(true); const auto size=reader.size(); if(size.isValid() && (size.width()>4096 || size.height()>4096)) reader.setScaledSize(size.scaled(4096,4096,Qt::KeepAspectRatio)); const auto image=reader.read();
+            if(image.isNull()) { show_native_toast("This image could not be decoded.",picker); return; } if(valid()) show_peer_wallpaper_preview(image,false,picker,valid);
+        });
+        present_dialog(dialog); refresh_calls_dialog_palette(dialog);
+    }
+
     static QImage opaque_chat_background(const QImage& source) {
         if(source.isNull()) return {};
         QImage opaque(source.size(),QImage::Format_RGB32); opaque.fill(QColor(desktop_ui::design::active_theme().chat_area));
@@ -11036,7 +11186,7 @@ protected:
         const auto path=QDir(directory).filePath("custom.png"); QSaveFile output(path);
         if(!output.open(QIODevice::WriteOnly) || !image.save(&output,"PNG") || !output.commit()) return false;
         QSettings prefs; prefs.setValue("chat/background_file",path); prefs.setValue("chat/background_tile",false);
-        messages_->setCustomWallpaper(image,false);
+        messages_->setCustomWallpaper(image,false); apply_selected_chat_wallpaper(true);
         refresh_chat_background_controls();
         return true;
     }
@@ -11079,10 +11229,10 @@ protected:
             preview_chat_background(reader.read());
         });
         auto* reset=native_settings_row(sheet.body,"Use Theme Background"); reset->setObjectName("resetChatBackground");
-        QObject::connect(reset,&QPushButton::clicked,sheet.dialog,[this] { QSettings prefs; prefs.remove("chat/background_file"); prefs.remove("chat/background_tile"); messages_->setCustomWallpaper({}); refresh_chat_background_controls(); });
+        QObject::connect(reset,&QPushButton::clicked,sheet.dialog,[this] { QSettings prefs; prefs.remove("chat/background_file"); prefs.remove("chat/background_tile"); messages_->setCustomWallpaper({}); apply_selected_chat_wallpaper(true); refresh_chat_background_controls(); });
         auto* tile=new NativeCheckBox("Tile background"); tile->setObjectName("tileChatBackground"); tile->setFixedHeight(38); tile->setStyleSheet("padding:0 22px;background:transparent;");tile->setContentsMargins(22,0,10,0);
         QSettings prefs; tile->setChecked(prefs.value("chat/background_tile",false).toBool()); tile->setEnabled(!prefs.value("chat/background_file").toString().isEmpty()); sheet.body->addWidget(tile);
-        QObject::connect(tile,&QCheckBox::toggled,sheet.dialog,[this](bool checked) { QSettings prefs; const QImage image(prefs.value("chat/background_file").toString()); if(!image.isNull()) { prefs.setValue("chat/background_tile",checked); messages_->setCustomWallpaper(image,checked); } });
+        QObject::connect(tile,&QCheckBox::toggled,sheet.dialog,[this](bool checked) { QSettings prefs; const QImage image(prefs.value("chat/background_file").toString()); if(!image.isNull()) { prefs.setValue("chat/background_tile",checked); messages_->setCustomWallpaper(image,checked); apply_selected_chat_wallpaper(true); } });
         QObject::connect(reset,&QPushButton::clicked,tile,[tile] { const QSignalBlocker block(tile); tile->setChecked(false); tile->setEnabled(false); });
         QObject::connect(sheet.dialog,&QDialog::finished,this,[tile=QPointer<NativeCheckBox>(tile)] { if(tile) tile->setEnabled(!QSettings().value("chat/background_file").toString().isEmpty()); });
         native_settings_section(sheet.body,"Stickers and Emoji");
@@ -13270,6 +13420,7 @@ protected:
         QMenu unmute(this); auto peer=*store_.selected_conversation(); populate_header_peer_menu(&unmute,peer,false); find(&unmute,"Unmute")->trigger();
         require(wait([&] { const auto* selected=store_.selected_conversation(); return selected && selected->muted_until_ms==0; }) && backendMute()==0,"peer Unmute action did not restore provider/store");
         check_preview_chat_export();
+        check_preview_peer_wallpaper();
         check_preview_history_removal();
         check_preview_global_ttl();
         check_preview_date_time();
@@ -13288,6 +13439,36 @@ protected:
         check_preview_pin_confirmation();
         check_preview_delete_confirmation();
         std::cout << "[ok ] actual peer header menus: user/group/supergroup/channel/self/order/icons/geometry/anchor/button/submenu/Cancel/mute/provider+selection guards; remaining action dialogs and permissions unverified\n";
+    }
+
+    void check_preview_peer_wallpaper() {
+        const auto require=[](bool ok,const char* error) { if(!ok) throw std::runtime_error(error); };
+        const auto settle=[] { qApp->processEvents(); QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete); };
+        const auto oldStore=store_; const auto oldProvider=client_; const auto oldGeneration=session_generation_;
+        modal_host_->dismissAll(); client_=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),"alice"); ++session_generation_;
+        store_.clear(); store_.set_account_scope("wallpaper-fixture-a"); store_.set_current_user("alice"); store_.apply_sync(client_->conversation_sync());
+        const std::string peer="ref_user_hello_blake",other="ref_group_three"; const auto key=peer_wallpaper_key(peer),otherKey=peer_wallpaper_key(other);
+        QSettings prefs; const QStringList keys={key,otherKey,"chat/background_file","chat/background_tile"}; QMap<QString,QVariant> saved; QSet<QString> present;
+        for(const auto& item:keys) { if(prefs.contains(item)) present.insert(item); saved[item]=prefs.value(item); prefs.remove(item); }
+        const auto restore=qScopeGuard([&] { modal_host_->dismissAll(); for(const auto& item:keys) { if(present.contains(item)) prefs.setValue(item,saved[item]); else prefs.remove(item); } store_=oldStore; client_=oldProvider; session_generation_=oldGeneration; conversation_->setText(qstr(store_.selected_conversation_id())); chat_wallpaper_signature_.clear(); render_store(); });
+        const auto select=[&](const std::string& id) { store_.set_selected_conversation(id); conversation_->setText(qstr(id)); render_store(); settle(); };
+        const auto open=[&]() { require(store_.selected_conversation(),"wallpaper fixture selected chat missing"); QMenu menu(this); populate_header_peer_menu(&menu,*store_.selected_conversation(),false); QAction* action=nullptr; for(auto* item:menu.actions()) if(item->text()=="Set Wallpaper") action=item; require(action && action->isEnabled(),"Set Wallpaper remains disabled"); action->trigger(); settle(); auto* picker=qobject_cast<QDialog*>(first_top_level("peerWallpaperModal")); require(picker && picker->width()==364,"native wallpaper chooser width missing"); return picker; };
+        const auto preview=[&]() { settle(); auto* page=qobject_cast<QDialog*>(first_top_level("peerWallpaperPreviewModal")); require(page && page->width()==364,"wallpaper preview missing"); auto* view=page->findChild<desktop_ui::BubbleListView*>("peerWallpaperConversation"); require(view && view->height()==364 && view->model()->rowCount()==2,"wallpaper preview lost square geometry or retained date chip"); return page; };
+        const auto button=[&](QDialog* page,const char* name) { auto* result=page->findChild<QAbstractButton*>(name); require(result,"wallpaper control missing"); return result; };
+        const auto capture=[&](QWidget* widget,const QString& name) { settle(); if(!args_.smoke_save_dir.empty()) widget->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(name+"-runtime.png")); };
+        select(peer); auto* picker=open(); auto* builtin=button(picker,"peerWallpaperDefault"); require(builtin->size()==QSize(108,193),"wallpaper grid cell differs from original108x193"); capture(picker,"peer-wallpaper-picker"); QKeyEvent press(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier); QApplication::sendEvent(builtin,&press); require(!first_top_level("peerWallpaperPreviewModal"),"wallpaper keyboard preview opened before release"); QKeyEvent release(QEvent::KeyRelease,Qt::Key_Return,Qt::NoModifier); QApplication::sendEvent(builtin,&release); auto* page=preview(); button(page,"peerWallpaperCancel")->click(); settle(); require(!prefs.contains(key) && modal_host_->activeDialog()==picker,"wallpaper Cancel changed settings or lost chooser");
+        QImage image(120,120,QImage::Format_RGB32); for(int y=0;y<image.height();++y) for(int x=0;x<image.width();++x) image.setPixelColor(x,y,((x/8+y/8)%2) ? QColor("#d85c47") : QColor("#2f83b4"));
+        const auto valid=[this,owner=client_,generation=session_generation_,peer] { return owner==client_ && generation==session_generation_ && store_.selected_conversation_id()==peer; };
+        show_peer_wallpaper_preview(image,false,picker,valid); page=preview(); auto* view=page->findChild<desktop_ui::BubbleListView*>("peerWallpaperConversation"); const auto before=view->viewport()->grab().toImage();
+        auto* blur=page->findChild<QCheckBox*>("peerWallpaperBlur"); require(blur && blur->isVisible(),"file wallpaper Blur missing"); blur->click(); settle(); require(view->viewport()->grab().toImage()!=before,"wallpaper Blur changed only its checkbox"); capture(page,"peer-wallpaper-file-blurred"); button(page,"peerWallpaperCancel")->click(); settle(); require(!prefs.contains(key),"blurred Cancel persisted wallpaper");
+        show_peer_wallpaper_preview(image,false,picker,valid); page=preview(); page->findChild<QCheckBox*>("peerWallpaperBlur")->setChecked(true); button(page,"peerWallpaperApply")->click(); settle();
+        const auto state=prefs.value(key).toMap(); require(state.value("mode").toString()=="image" && state.value("blur").toBool() && QImage(state.value("file").toString())==image && !prefs.contains("chat/background_file"),"per-chat Apply lost original image/blur or modified global wallpaper");
+        const auto first=messages_->viewport()->grab().toImage(); select(other); const auto otherImage=messages_->viewport()->grab().toImage(); require(first.pixelColor(10,10)!=otherImage.pixelColor(10,10) && !prefs.contains(otherKey),"wallpaper leaked into another chat"); select(peer); require(messages_->viewport()->grab().toImage().pixelColor(10,10)==first.pixelColor(10,10),"peer return lost wallpaper");
+        picker=open(); require(button(picker,"peerWallpaperCurrent")->size()==QSize(108,193),"current local wallpaper is absent from gallery"); button(picker,"peerWallpaperCurrent")->click(); page=preview(); require(page->findChild<QCheckBox*>("peerWallpaperBlur")->isChecked(),"reopening wallpaper lost saved Blur"); button(page,"peerWallpaperCancel")->click(); settle(); button(picker,"peerWallpaperDefault")->click(); page=preview(); button(page,"peerWallpaperApply")->click(); settle(); require(prefs.value(key).toMap().value("mode").toString()=="theme","default wallpaper Apply did not reset this chat");
+        picker=open(); button(picker,"peerWallpaperDefault")->click(); page=preview(); const auto unchanged=prefs.value(key); ++session_generation_; button(page,"peerWallpaperApply")->click(); settle(); require(prefs.value(key)==unchanged,"old-generation wallpaper changed settings"); modal_host_->dismissAll();
+        picker=open(); button(picker,"peerWallpaperDefault")->click(); page=preview(); store_.set_account_scope("wallpaper-fixture-b"); button(page,"peerWallpaperApply")->click(); settle(); require(!prefs.contains(peer_wallpaper_key(peer)),"old account-scope wallpaper wrote into new scope"); store_.set_account_scope("wallpaper-fixture-a"); modal_host_->dismissAll();
+        if(native_toast_) native_toast_->hide();
+        std::cout << "[ok ] native per-chat wallpaper chooser/grid/square real-message preview/no dates/Blur/Cancel/Apply/reset/peer+account+generation isolation;cloud catalogue/sync/for-both/remote and full original pixels unverified\n";
     }
 
     void check_preview_chat_export() {
@@ -18141,6 +18322,7 @@ protected:
         }
         messages_->setScheduledMode(scheduled_history_active());
         messages_->setStore(&store_, store_.current_user_id());
+        apply_selected_chat_wallpaper();
         messages_->setSearchHighlight(message_search_->text().trimmed(), qstr(focused_id));
         messages_->setThumbnailCache(thumbnail_cache_);
         messages_->refresh();
@@ -21049,6 +21231,7 @@ protected:
     QString composer_reply_target_id_;
     QString composer_reply_mode_;
     QString composer_forward_source_;
+    QString chat_wallpaper_signature_;
     QStringList composer_forward_targets_;
     int composer_forward_options_=0;
     quint64 composer_forward_token_=0,forward_token_sequence_=0;

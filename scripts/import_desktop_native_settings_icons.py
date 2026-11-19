@@ -46,6 +46,13 @@ def main():
                                 source_evidence=(f'lib_ui2485c73fa0d5bd387a218461467d048ba7203f6a ui/widgets/widgets.style defaultMenuArrow; Telegram Desktop {TD}' if name=='menu/submenu_arrow' else f'Telegram Desktop {TD} window_peer_menu.cpp fillHistoryActions / menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style'),
                                 status='reused', handling_decision=f'Original PNG bytes and{side}px canvas unchanged.',
                                 implementation_target='client/src/app_desktop/assets/native/' + path))
+    for scale in (1,2,3):
+        suffix='' if scale==1 else f'@{scale}x'
+        source=f'Telegram/Resources/icons/overview_photo_check{suffix}.png'
+        data=subprocess.check_output(['git','-C',str(args.reference_root),'show',TD+':'+source])
+        image=Image.open(io.BytesIO(data)); assert image.size==(20*scale,14*scale)
+        path=f'icons/overview_photo_check{suffix}.png'; prepared[path]=data
+        records.append(dict(path=path,sha256=digest(data),bytes=len(data),source=source,source_url=f'https://raw.githubusercontent.com/telegramdesktop/tdesktop/{TD}/{source}',pixel_size=list(image.size),scale=scale,logical_offset=[4,8],logical_canvas=[29,29],id=f'A-native-wallpaper-check-{scale}x',type='icon-mask',required=True,license='Upstream Telegram Desktop resource bundle; see NOTICE.md',source_evidence='BackgroundBox / overview.style overviewCheck',status='reused',handling_decision='Original20x14 PNG bytes unchanged at1x/2x/3x.',implementation_target='client/src/app_desktop/assets/native/'+path))
     source='Telegram/Resources/icons/menu/share_off.svg'
     data=subprocess.check_output(['git','-C',str(args.reference_root),'show',TD+':'+source])
     path='icons/menu/share_off.svg'; prepared[path]=data
@@ -58,7 +65,7 @@ def main():
     index = next(i for i, entry in enumerate(original) if entry['path'].startswith('icons/controls/'))
     manifest['assets'] = original[:index] + records + original[index:]
     manifest['asset_count'] = len(manifest['assets'])
-    assert len({entry['path'] for entry in manifest['assets']}) == manifest['asset_count'] == 667
+    assert len({entry['path'] for entry in manifest['assets']}) == manifest['asset_count'] == 670
     icons = json.loads((TARGET / 'icon-map.json').read_text(encoding='utf-8'))
     icons['settings_network'] = 'menu/network'
     icons['settings_account_colors'] = 'menu/colors'
@@ -73,7 +80,7 @@ def main():
     icons['download'] = 'history_file_download'
     icons['menu_submenu_arrow'] = 'menu/submenu_arrow'
     icons.update({'header_export':'menu/export','header_clear':'menu/clear','header_manage':'menu/manage','header_report':'menu/report','header_boost':'menu/boosts','header_no_share':'menu/share_off.svg','header_checklist':'menu/select'})
-    icons.update(menu_save_image='menu/save_image',menu_download='menu/download')
+    icons.update(menu_save_image='menu/save_image',menu_download='menu/download',wallpaper_check='overview_photo_check')
     prepared['icon-map.json'] = (json.dumps(icons, indent=2) + '\n').encode()
     notice = (TARGET / 'NOTICE.md').read_text(encoding='utf-8')
     if '## Settings connection masks' not in notice:
@@ -133,7 +140,7 @@ def main():
         else:
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(data)
-    print(('Verified' if args.verify_only else 'Imported') + '667 assets/19support;57original settings/sidebar/account/document/menu masks and1vector')
+    print(('Verified' if args.verify_only else 'Imported') + '670 assets/19support;60original settings/sidebar/account/document/menu/wallpaper masks and1vector')
     return 0
 
 

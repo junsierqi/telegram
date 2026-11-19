@@ -326,7 +326,7 @@ void BubbleMessageModel::setData(const DesktopChatStore* store,
                 const auto& message=*selected;
                 const auto shownTime=scheduled_mode_ ? message.scheduled_at_ms : message.created_at_ms;
                 const auto next_day=QDateTime::fromMSecsSinceEpoch(shownTime).date();
-                if(shownTime>0 && day!=next_day && !(sample_metadata_enabled_ && QString::fromStdString(message.text).startsWith("[date]"))) {
+                if(date_separators_enabled_ && shownTime>0 && day!=next_day && !(sample_metadata_enabled_ && QString::fromStdString(message.text).startsWith("[date]"))) {
                     decltype(messages_)::value_type chip;
                     const auto current=QDate::currentDate(); const bool includeYear=!scheduled_mode_ || (next_day.year()!=current.year() && std::abs(next_day.year()*12+next_day.month()-current.year()*12-current.month())>3);
                     chip.text="[date]"+std::string(scheduled_mode_ ? "Scheduled for " : "")+QLocale(QLocale::English,QLocale::UnitedStates).toString(next_day,includeYear ? "MMMM d, yyyy" : "MMMM d").toStdString();
@@ -799,7 +799,8 @@ int BubbleDelegate::topPadding(const QStyleOptionViewItem& option,const QModelIn
         const auto item=index.model()->index(row,0);
         total += timeline_row_height(item,measure(item,view->viewport()->width()).bubbleSize.height())+2*padding;
     }
-    return padding+std::max(0,view->viewport()->height()-total);
+    const int bottomSpace=std::clamp(view->property("nativeWallpaperBottomSpace").toInt(),0,80);
+    return padding+std::max(0,view->viewport()->height()-total-bottomSpace);
 }
 
 QSize BubbleDelegate::sizeHint(const QStyleOptionViewItem& option,

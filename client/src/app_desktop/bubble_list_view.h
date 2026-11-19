@@ -90,6 +90,7 @@ public:
     // every row so the ✓/✓✓ promotion lands without an external nudge.
     // Configure before loading: synthetic sample tags never belong to real messages.
     void setSampleMetadataEnabled(bool enabled) { sample_metadata_enabled_=enabled; }
+    void setDateSeparatorsEnabled(bool enabled) { if(date_separators_enabled_!=enabled) { date_separators_enabled_=enabled; conversation_id_.clear(); } }
     void setScheduledMode(bool enabled) { if(scheduled_mode_!=enabled) { scheduled_mode_=enabled; conversation_id_.clear(); unread_anchor_.clear(); } }
     void setData(const DesktopChatStore* store,
                  const std::string& current_user_id);
@@ -116,7 +117,7 @@ private:
     std::string account_scope_;
     QHash<QString,QString> sender_names_;
     QHash<QString,int> message_rows_;
-    bool sample_metadata_enabled_=false,scheduled_mode_=false;
+    bool sample_metadata_enabled_=false,scheduled_mode_=false,date_separators_enabled_=true;
     const DesktopChatStore* store_ {nullptr};
     std::string current_user_id_;
     std::string conversation_id_;

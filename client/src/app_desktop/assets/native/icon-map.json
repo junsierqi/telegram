@@ -225,5 +225,6 @@
   "forward_caption_show": "menu/caption_show",
   "forward_caption_hide": "menu/caption_hide",
   "message_reactions_bubble": "chat/reactions_bubble",
-  "message_reactions_bubble_shadow": "chat/reactions_bubble_shadow"
+  "message_reactions_bubble_shadow": "chat/reactions_bubble_shadow",
+  "wallpaper_check": "overview_photo_check"
 }

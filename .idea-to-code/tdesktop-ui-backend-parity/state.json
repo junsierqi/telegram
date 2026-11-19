@@ -3,7 +3,7 @@
   "title": "Telegram Desktop UI and backend parity improvement",
   "slug": "tdesktop-ui-backend-parity",
   "created_at_utc": "2026-11-14T08:44:20+00:00",
-  "updated_at_utc": "2026-11-19T16:12:40+00:00",
+  "updated_at_utc": "2026-11-19T17:14:34+00:00",
   "state": "in_progress",
   "phase": "ready_to_implement",
   "implementation_ready": true,
@@ -15,8 +15,8 @@
   "ready_task_output_id": "tdesktop-ui-backend-parity-r46-20261119133408",
   "ready_task_output_plan_revision": 46,
   "ready_task_output_at_utc": "2026-11-19T13:34:08+00:00",
-  "current_focus": "REQ-5 TASK-5 remaining feasible frontend alignment",
-  "next_gate": "Remaining page implementation and source/runtime/original comparison evidence; no whole UI acceptance",
+  "current_focus": "REQ-5 TASK-5 UI alignment remains partial",
+  "next_gate": "Remaining frontend and original pixels before backend/new upstream comparison",
   "finalized_at_utc": null,
   "milestones": [
     {
@@ -618,6 +618,18 @@
       "covers": [
         "REQ-5"
       ]
+    },
+    {
+      "name": "Pass296 native local wallpaper",
+      "timestamp_utc": "2026-11-19T17:14:34+00:00",
+      "event_sequence": 1343,
+      "delivered": "REQ-5 TASK-5 C-752 I-752 S-752 source-derived chooser/cards,real message preview,service Blur and guarded local per-chat persistence.",
+      "verified": "fixture-only/mock-only Release1897a3fb six runtime groups pass;real-product-path TCP7/7;source-only41/41 and736 inputs exact;manual-inspection raw PNGs;strict26fail9unverified;desktop pipe unavailable.",
+      "next": "Continue caption/forward/reply/group photo native geometry and remaining reachable frontend pages;preserve preview294 PID66024.",
+      "gate_status": "partial",
+      "covers": [
+        "REQ-5"
+      ]
     }
   ],
   "blocks": [],
@@ -659,7 +671,7 @@
     }
   ],
   "plan_revision": 46,
-  "event_sequence": 1333,
+  "event_sequence": 1344,
   "last_verified_event_sequence": 249,
   "last_verify_ok": false,
   "last_verified_plan_revision": null,
@@ -2867,6 +2879,26 @@
           "REQ-5"
         ],
         "plan_revision": 46
+      },
+      {
+        "timestamp_utc": "2026-11-19T17:06:45+00:00",
+        "event_sequence": 1338,
+        "role": "implementer",
+        "evidence": "REQ-5 TASK-5 same-agent implementation by root. READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261119133408;PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261119170135. Implemented native per-chat wallpaper chooser,108x193 source cards,364px real-message square preview without date chips,source service Blur overlay and local atomic image persistence;actor/generation/account/peer guards preserve Cancel and global wallpaper. Reopening retains Blur. Pass295 failed with c0000005 before picker because fixture changed account_scope after loading chats;set_account_scope clears the store. Pass296 initializes scope before user/sync and checks selected chat before menu dereference;restore keeps prior store/provider. Source-only41/41 passes;Release build and runtime validation remain pending. No production protocol changes,no separate agent ran checks.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 46
+      },
+      {
+        "timestamp_utc": "2026-11-19T17:14:21+00:00",
+        "event_sequence": 1341,
+        "role": "implementer",
+        "evidence": "REQ-5 TASK-5 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261119133408;PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261119171326 for docs;source170135. Changed main.cpp,bubble_list_view.cpp/h,native manifest/icon-map/overview masks,18 importers,desktop-ui-trace.md and tdesktop-parity-audit.md. Added local per-chat wallpaper chooser/square preview/Blur overlay,persistence and stale actor guards. Fixed fixture scope-before-sync order after preserved Pass295 failure. No protocol change;mobile2 preserved;no separate agent ran checks.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 46
       }
     ],
     "validator": [
@@ -4445,6 +4477,16 @@
         "event_sequence": 1332,
         "role": "validator",
         "evidence": "REQ-5 TASK-5 ran python artifacts/desktop-page-pass294-qa.py and desktop-page-pass294-checks.py: final six suites and41/41 passed. Ran desktop-page-pass294-proof.py:733 compiled inputs match working/index/export. Inspected raw reaction and image PNGs and actual PreviewBackend before/after probe logs. Ran both five-frame PE icon proofs. Attempted Computer Use listWindows twice; both returned native pipe unavailable / file not found. Actual desktop and flicker review remain unverified. Strict original comparison26fail9unverified is not visual acceptance.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 46
+      },
+      {
+        "timestamp_utc": "2026-11-19T17:14:00+00:00",
+        "event_sequence": 1340,
+        "role": "validator",
+        "evidence": "REQ-5 TASK-5 Pass296 Release1897a3fb build exit0. fixture-only/mock-only Qt:Windows2 37.198s,GUI1 22.024s,full light120.04s,dark2 148.918s,notifications10.479s all pass;real-product-path localhost TCP7/7 in5.956s. Source-only41/41 and736 inputs/5 manifests/41 runner hashes match working/index/export. Raw wallpaper chooser/blur images inspected;animation screenshot captures intermediate checkbox state,not full animation pixel acceptance. Strict original26fail9unverified;actual desktop pipe unavailable;no remote/official/hardware/full pixel acceptance. Pass295 failure preserved. No separate agent ran checks.",
         "covers": [
           "REQ-5"
         ],
@@ -6071,6 +6113,16 @@
           "REQ-5"
         ],
         "plan_revision": 46
+      },
+      {
+        "timestamp_utc": "2026-11-19T17:14:22+00:00",
+        "event_sequence": 1342,
+        "role": "reviewer",
+        "evidence": "REQ-5 TASK-5 same-agent review by root only;no separate agent ran checks. Reviewed Implementation Quality Contract,user-intent fit and source-derived cards/service checkbox/square shared renderer. Acceptance Apply/real Blur/return/reopen and counterexamples Cancel/stale actor/scope/generation/global wallpaper pass. Checked obvious better alternative:reuse real BubbleListView and local atomic PNG/QSettings instead of another fake drawing or unsupported RPC. Pass295 failure preserved and explained by set_account_scope clearing fixture data. Pass296 source/runtime proof supports partial checkpoint only;strict26fail9unverified,desktop pipe,cloud/for-both and dark preview toggle remain open. Mobile2 untouched;preview294 retained;no push.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 46
       }
     ],
     "closer": [
@@ -6284,12 +6336,12 @@
     }
   ],
   "current_task_id": "TASK-5",
-  "current_task_entered_at_utc": "2026-11-19T13:34:17+00:00",
-  "current_task_event_sequence": 1310,
+  "current_task_entered_at_utc": "2026-11-19T16:18:37+00:00",
+  "current_task_event_sequence": 1334,
   "current_task_ready_output_id": "tdesktop-ui-backend-parity-r46-20261119133408",
   "current_task_status": "partial",
-  "current_task_closed_at_utc": "2026-11-19T13:49:51+00:00",
-  "current_task_closure_event_sequence": 1321,
+  "current_task_closed_at_utc": "2026-11-19T17:14:34+00:00",
+  "current_task_closure_event_sequence": 1344,
   "task_closure_records": [
     {
       "task_id": "TASK-1",
@@ -6430,13 +6482,23 @@
       "event_sequence": 1321,
       "entry_event_sequence": 1310,
       "ready_task_output_id": "tdesktop-ui-backend-parity-r46-20261119133408"
+    },
+    {
+      "task_id": "TASK-5",
+      "status": "partial",
+      "reason": "checkpoint Pass296 native local wallpaper: REQ-5 TASK-5 C-752 I-752 S-752 source-derived chooser/cards,real message preview,service Blur and guarded local per-chat persistence.",
+      "next": "Continue caption/forward/reply/group photo native geometry and remaining reachable frontend pages;preserve preview294 PID66024.",
+      "timestamp_utc": "2026-11-19T17:14:34+00:00",
+      "event_sequence": 1344,
+      "entry_event_sequence": 1334,
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r46-20261119133408"
     }
   ],
   "pre_edit_guard_required": true,
-  "pre_edit_ok_id": "tdesktop-ui-backend-parity-preedit-r46-20261119160645",
+  "pre_edit_ok_id": "tdesktop-ui-backend-parity-preedit-r46-20261119171326",
   "pre_edit_plan_revision": 46,
-  "pre_edit_at_utc": "2026-11-19T16:06:45+00:00",
-  "pre_edit_event_sequence": 1326,
+  "pre_edit_at_utc": "2026-11-19T17:13:26+00:00",
+  "pre_edit_event_sequence": 1339,
   "pre_edit_task_id": "TASK-5",
   "pre_edit_files": [
     "docs/architecture/desktop-ui-trace.md",
@@ -13608,6 +13670,68 @@
       "plan_revision": 46,
       "event_sequence": 1326,
       "at_utc": "2026-11-19T16:06:45+00:00"
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-preedit-r46-20261119163040",
+      "task_id": "TASK-5",
+      "owner": "agent",
+      "files": [
+        "client/src/app_desktop/main.cpp",
+        "client/src/app_desktop/bubble_list_view.h",
+        "client/src/app_desktop/bubble_list_view.cpp",
+        "client/src/app_desktop/assets/native/",
+        "scripts/"
+      ],
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r46-20261119133408",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r46-20261119133407",
+      "visible_output_id": "tdesktop-ui-backend-parity-visible-r46-20261119133544",
+      "plan_revision": 46,
+      "event_sequence": 1335,
+      "at_utc": "2026-11-19T16:30:40+00:00"
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-preedit-r46-20261119170054",
+      "task_id": "TASK-5",
+      "owner": "agent",
+      "files": [
+        "client/src/app_desktop/main.cpp"
+      ],
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r46-20261119133408",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r46-20261119133407",
+      "visible_output_id": "tdesktop-ui-backend-parity-visible-r46-20261119133544",
+      "plan_revision": 46,
+      "event_sequence": 1336,
+      "at_utc": "2026-11-19T17:00:54+00:00"
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-preedit-r46-20261119170135",
+      "task_id": "TASK-5",
+      "owner": "agent",
+      "files": [
+        "client/src/app_desktop/main.cpp",
+        "client/src/app_desktop/bubble_list_view.cpp"
+      ],
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r46-20261119133408",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r46-20261119133407",
+      "visible_output_id": "tdesktop-ui-backend-parity-visible-r46-20261119133544",
+      "plan_revision": 46,
+      "event_sequence": 1337,
+      "at_utc": "2026-11-19T17:01:35+00:00"
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-preedit-r46-20261119171326",
+      "task_id": "TASK-5",
+      "owner": "agent",
+      "files": [
+        "docs/architecture/desktop-ui-trace.md",
+        "docs/architecture/tdesktop-parity-audit.md"
+      ],
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r46-20261119133408",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r46-20261119133407",
+      "visible_output_id": "tdesktop-ui-backend-parity-visible-r46-20261119133544",
+      "plan_revision": 46,
+      "event_sequence": 1339,
+      "at_utc": "2026-11-19T17:13:26+00:00"
     }
   ],
   "pre_edit_noncompliance": [
@@ -17194,7 +17318,8 @@
         "F744",
         "F745",
         "Pass286-287 official application icons and ordinary selection",
-        "Pass286-294 native message UI, forwarding, photos and application icons"
+        "Pass286-294 native message UI, forwarding, photos and application icons",
+        "Pass296 native local wallpaper"
       ],
       "covered_requirements": [
         "REQ-5"

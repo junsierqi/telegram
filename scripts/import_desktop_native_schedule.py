@@ -18,14 +18,14 @@ def main():
    suffix='' if scale==1 else f'@{scale}x';path=f'icons/{name}{suffix}.png';source='Telegram/Resources/'+path
    data=subprocess.check_output(['git','-C',str(args.reference_root),'show',TD+':'+source]);image=Image.open(io.BytesIO(data));assert image.size==((size or 12)*scale,(size or 8)*scale),image.size
    prepared[path]=data;records.append(dict(path=path,sha256=digest(data),bytes=len(data),source=source,source_url=f'https://raw.githubusercontent.com/telegramdesktop/tdesktop/{TD}/{source}',id=f'A-native-schedule-{name.replace("/","-")}-{scale}x',type='icon-mask',required=True,status='reused',license='Upstream Telegram Desktop resource bundle; see NOTICE.md',source_evidence='CalendarBox/ChooseDateTimeBox/ScheduleBox/boxes.style and SendMenu: '+source,handling_decision='Copy original PNG dimensions and alpha unchanged; calendar previous uses the source vertical-flip transform at paint time.',implementation_target='client/src/app_desktop/assets/native/'+path))
- owned=set(prepared);first=next((i for i,entry in enumerate(manifest['assets']) if entry['path'] in owned),len(manifest['assets']));existing=[entry for entry in manifest['assets'] if entry['path'] not in owned];insert=sum(entry['path'] not in owned for entry in manifest['assets'][:first]);manifest['assets']=existing[:insert]+records+existing[insert:];manifest['asset_count']=len(manifest['assets']);assert manifest['asset_count']==667
+ owned=set(prepared);first=next((i for i,entry in enumerate(manifest['assets']) if entry['path'] in owned),len(manifest['assets']));existing=[entry for entry in manifest['assets'] if entry['path'] not in owned];insert=sum(entry['path'] not in owned for entry in manifest['assets'][:first]);manifest['assets']=existing[:insert]+records+existing[insert:];manifest['asset_count']=len(manifest['assets']);assert manifest['asset_count']==670
  icons=json.loads((TARGET/'icon-map.json').read_text());icons.update(calendar_down='calendar_down',send_schedule='menu/calendar',schedule_repeat_lock='emoji/premium_lock',schedule_repeat_arrow='intro_country_dropdown');prepared['icon-map.json']=(json.dumps(icons,indent=2)+'\n').encode()
  for entry in manifest['support_files']:
   if entry['path'] in prepared: entry['sha256']=digest(prepared[entry['path']])
  prepared['manifest.json']=(json.dumps(manifest,indent=2)+'\n').encode()
  if args.verify_only:
   for path,data in prepared.items(): assert (TARGET/path).read_bytes()==data,path
-  print('Verified667 assets/19support;12original calendar/schedule/repeat masks');return 0
+  print('Verified670 assets/19support;12original calendar/schedule/repeat masks');return 0
  for path,data in prepared.items(): (TARGET/path).parent.mkdir(parents=True,exist_ok=True);(TARGET/path).write_bytes(data)
- print('Imported12original calendar/schedule/repeat masks;667 assets/19support');return 0
+ print('Imported12original calendar/schedule/repeat masks;670 assets/19support');return 0
 if __name__=='__main__':raise SystemExit(main())
