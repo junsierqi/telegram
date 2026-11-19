@@ -562,6 +562,8 @@ User requests audit and improvement against D:/code/tdesktop official source: fa
 
 
 
+
+
 Gate Status: READY
 
 ### TASK-1: Repair confirmed desktop workflow gaps
@@ -581,14 +583,14 @@ Execution Details:
 - Add durable project-native runtime UI workflow validation and update client architecture flow notes.
 
 Implementation Quality Contract:
-- Existing Pattern Evidence: source file main.cpp existing QPointer create-dialog guard and typed RPCs; official intro_phone.cpp validates input and intro_qr.cpp exports real expiring tokens.
+- Existing Pattern Evidence: Inspected source file pattern: source file main.cpp existing QPointer create-dialog guard and typed RPCs; official intro_phone.cpp validates input and intro_qr.cpp exports real expiring tokens.
 - Assumption Handling: source-only evidence confirms current custom protocol lacks phone-login and QR-token auth; runtime tests must verify account path; unsupported paths stay explicit.
-- Scope Boundary: TASK-1 REQ-1 MB-1 only approved file scope; reject backend protocol expansion and visual completion claims here.
-- Real Path / Mock Policy: real-product-path local server and compiled GUI test; screenshot reference fixtures are fixture-only and cannot imply working QR authorization.
+- Scope Boundary: Scope: TASK-1 REQ-1 MB-1 only approved file scope; reject backend protocol expansion and visual completion claims here.
+- Real Path / Mock Policy: Fixture-only validation: real-product-path local server and compiled GUI test; screenshot reference fixtures are fixture-only and cannot imply working QR authorization.
 - Regression Surface: command cmake build-codex-verify app_desktop, static desktop scripts, network smoke and scripts/validate_desktop_ui_workflows.py; contacts-close and media pagination tests.
-- Security/Safety Notes: no fake server success, no secret output and no external side effects; keep prior disconnected action guards.
-- Shortcut Risk Check: source token checks alone are insufficient; test visible controls and page accumulation, preserve fixture-only boundaries.
-- Reviewer Must Verify: Review file diff and quality contract, no ignored inputs or description-to-ID conversion, stale-context/lifetime risks, obvious better alternative to full client rewrite, and honest deferred coverage.
+- Security/Safety Notes: Safety boundary: no fake server success, no secret output and no external side effects; keep prior disconnected action guards.
+- Shortcut Risk Check: Shortcut risk: source token checks alone are insufficient; test visible controls and page accumulation, preserve fixture-only boundaries.
+- Reviewer Must Verify: Review must verify: Review file diff and quality contract, no ignored inputs or description-to-ID conversion, stale-context/lifetime risks, obvious better alternative to full client rewrite, and honest deferred coverage.
 
 Done Criteria:
 - Visible account and group controls complete supported workflows or state unavailability clearly.
@@ -633,14 +635,14 @@ Execution Details:
 - Add persistent native regression tests and backend contracts; align compatibility/client/current-state documentation with exact UI target and future official provider boundary.
 
 Implementation Quality Contract:
-- Existing Pattern Evidence: source file client/src/transport/control_plane_client.h ControlPlaneClient public typed RPCs and DesktopChatStore sync/cache consumers; official api.tl typed peers and independent update state.
+- Existing Pattern Evidence: Inspected source file pattern: source file client/src/transport/control_plane_client.h ControlPlaneClient public typed RPCs and DesktopChatStore sync/cache consumers; official api.tl typed peers and independent update state.
 - Assumption Handling: source-only evidence proves no current official connector; no unsupported compatibility claim. Runtime tests check custom factory, owner isolation, peer metadata and sync semantics.
-- Scope Boundary: TASK-2 REQ-2 MB-2 file scope only listed paths; no external dependency installation, deployment or official server login.
-- Real Path / Mock Policy: real-product-path custom TCP/native store tests; abstract interface prepares another adapter but never labels it installed.
+- Scope Boundary: Scope: TASK-2 REQ-2 MB-2 file scope only listed paths; no external dependency installation, deployment or official server login.
+- Real Path / Mock Policy: Fixture-only validation: real-product-path custom TCP/native store tests; abstract interface prepares another adapter but never labels it installed.
 - Regression Surface: test command serialized cmake build, app_desktop_store_test, scripts/validate_backend_contracts.py, UI workflows 7/7 and existing incremental/history/chat validators.
-- Security/Safety Notes: secret storage safety: remove stored plaintext passwords, do not print secrets; preserve legacy cache files and prevent cross-account state writes.
-- Shortcut Risk Check: a header alone does not prove a connector; desktop must use the interface and factory and tests must reject wrong owners and reconcile stale state.
-- Reviewer Must Verify: review file diff, quality contract, source compatibility aliases, account/callback isolation, peer/snapshot consumer semantics, and obvious smaller/better alternative than replacing the backend.
+- Security/Safety Notes: Safety boundary: secret storage safety: remove stored plaintext passwords, do not print secrets; preserve legacy cache files and prevent cross-account state writes.
+- Shortcut Risk Check: Shortcut risk: a header alone does not prove a connector; desktop must use the interface and factory and tests must reject wrong owners and reconcile stale state.
+- Reviewer Must Verify: Review must verify: review file diff, quality contract, source compatibility aliases, account/callback isolation, peer/snapshot consumer semantics, and obvious smaller/better alternative than replacing the backend.
 
 Done Criteria:
 - Desktop can use custom backend through typed interface; shared store header has no TCP client dependency.
@@ -684,14 +686,14 @@ Execution Details:
 - Record actual visual differences and remaining unimplemented UI/provider surfaces in audit docs; do not claim full parity.
 
 Implementation Quality Contract:
-- Existing Pattern Evidence: file intro/intro.style and intro_step.cpp constants/art layout, official intro mask PNG resources and observed original client frame; existing source validators and PNG helpers.
+- Existing Pattern Evidence: Inspected source file pattern: file intro/intro.style and intro_step.cpp constants/art layout, official intro mask PNG resources and observed original client frame; existing source validators and PNG helpers.
 - Assumption Handling: source-only dimension evidence and real-product-path capture must agree; explicit declared normalization only. Optional acceleration is verified against fallback and does not alter thresholds to hide differences.
-- Scope Boundary: TASK-3 REQ-3 MB-3 file scope only listed paths; preserve original screenshots and trusted baseline assets, custom backend and prior functional fixes.
-- Real Path / Mock Policy: real-product-path compiled UI capture/original references; generated tiny fixtures are fixture-only tests of gate semantics, not visual acceptance.
+- Scope Boundary: Scope: TASK-3 REQ-3 MB-3 file scope only listed paths; preserve original screenshots and trusted baseline assets, custom backend and prior functional fixes.
+- Real Path / Mock Policy: Fixture-only validation: real-product-path compiled UI capture/original references; generated tiny fixtures are fixture-only tests of gate semantics, not visual acceptance.
 - Regression Surface: test command python scripts/validate_desktop_visual_contracts.py; exact GUI capture, strict JSON comparison, source login tests and native workflow regression.
-- Security/Safety Notes: file safety: preflight baseline set before mutation, stage and rollback; no external upload/deployment and preserve upstream resource notices.
-- Shortcut Risk Check: risk check: no widening legacy tolerances or passing missing artifacts. Failed parity remains a reported gap, not accepted 1:1 delivery.
-- Reviewer Must Verify: review quality contract, crop/DPR math and actual generated dimensions, decoder parity/float metrics, partial baseline rollback, honest coverage and obvious better alternative to silent resizing.
+- Security/Safety Notes: Safety boundary: file safety: preflight baseline set before mutation, stage and rollback; no external upload/deployment and preserve upstream resource notices.
+- Shortcut Risk Check: Shortcut risk: risk check: no widening legacy tolerances or passing missing artifacts. Failed parity remains a reported gap, not accepted 1:1 delivery.
+- Reviewer Must Verify: Review must verify: review quality contract, crop/DPR math and actual generated dimensions, decoder parity/float metrics, partial baseline rollback, honest coverage and obvious better alternative to silent resizing.
 
 Done Criteria:
 - Strict missing/corrupt/partial evidence fails and optional mode does not claim PASS without comparisons.
@@ -735,14 +737,14 @@ Execution Details:
 - Add persistent layout contract and invalid-alignment fixtures, update affected semantic validators and audit interpretation with actual rebuilt screenshots.
 
 Implementation Quality Contract:
-- Existing Pattern Evidence: file window.style mainMenuWidth274 and dialogs.style row62 match measured PNG2x landmarks; original19 no third panel at744logical; main.cpp QSplitter and line_icon already provide native layout/vector patterns.
+- Existing Pattern Evidence: Inspected source file pattern: file window.style mainMenuWidth274 and dialogs.style row62 match measured PNG2x landmarks; original19 no third panel at744logical; main.cpp QSplitter and line_icon already provide native layout/vector patterns.
 - Assumption Handling: source-only fact evidence confirms PNG2x landmarks; JPEG175percent remains a hypothesis and unverified. Runtime test verifies actual viewport and capture dimensions; no arbitrary image resizing.
-- Scope Boundary: TASK-4 REQ-4 MB-4 listed file scope; custom backend and prior functional fixes preserved; no external provider install, original screenshot edits or full UI acceptance claim.
-- Real Path / Mock Policy: real-product-path compiled Qt native layout/capture; fixture-only invalid map cases prove gates only, source splitter hints represent user-resized reference state.
+- Scope Boundary: Scope: TASK-4 REQ-4 MB-4 listed file scope; custom backend and prior functional fixes preserved; no external provider install, original screenshot edits or full UI acceptance claim.
+- Real Path / Mock Policy: Fixture-only validation: real-product-path compiled Qt native layout/capture; fixture-only invalid map cases prove gates only, source splitter hints represent user-resized reference state.
 - Regression Surface: command serialized cmake build, GUI25-state capture, layout contracts, visual contracts, bubble/theme validators, focused desktop source sweep and prior native UI workflow.
-- Security/Safety Notes: map input is a test-only local path, validate numeric bounds; maintain isolated temporary settings and no trusted baseline mutation.
-- Shortcut Risk Check: risk check: test evidence cannot claim unsupported pixel parity or skip failed validation; no threshold widening, fake popup match or image resizing. Historical invalid-coordinate percentages are labeled unverified diagnostics.
-- Reviewer Must Verify: review file diff/quality contract, reference frame math, live source viewport dimensions and metadata, icon accessibility and light/dark contrast; compare obvious smaller alternative against screenshot upscaling.
+- Security/Safety Notes: Safety boundary: map input is a test-only local path, validate numeric bounds; maintain isolated temporary settings and no trusted baseline mutation.
+- Shortcut Risk Check: Shortcut risk: risk check: test evidence cannot claim unsupported pixel parity or skip failed validation; no threshold widening, fake popup match or image resizing. Historical invalid-coordinate percentages are labeled unverified diagnostics.
+- Reviewer Must Verify: Review must verify: review file diff/quality contract, reference frame math, live source viewport dimensions and metadata, icon accessibility and light/dark contrast; compare obvious smaller alternative against screenshot upscaling.
 
 Done Criteria:
 - Comparable PNG windows use declared native-client coordinates and actual logical widget captures; unknown modal/JPEG alignment cannot be accepted.
@@ -758,7 +760,8 @@ Planned Verification:
 
 ### TASK-5: Complete feasible native desktop frontend and interactive preview
 
-Status: pending
+Status: in_progress
+Covers: REQ-5
 
 Files:
 - client/src/app_desktop/main.cpp
@@ -786,38 +789,49 @@ Files:
 - docs/architecture/tdesktop-parity-audit.md
 - docs/architecture/client.md
 - docs/architecture/current-state.md
+- scripts/import_desktop_native_calls.py
+- scripts/import_desktop_native_call_panel.py
+- scripts/import_desktop_native_check_controls.py
+- scripts/import_desktop_native_contact_icons.py
+- scripts/import_desktop_native_emoji.py
+- scripts/import_desktop_native_global_ttl.py
+- scripts/import_desktop_native_group_options.py
+- scripts/import_desktop_native_notifications.py
+- scripts/import_desktop_native_photo_editor.py
+- scripts/import_desktop_native_photo_tools.py
+- scripts/import_desktop_native_poll.py
+- scripts/import_desktop_native_poll_media.py
+- scripts/import_desktop_native_reaction_settings.py
+- scripts/import_desktop_native_schedule.py
+- scripts/import_desktop_native_scheduled_pane.py
+- scripts/import_desktop_native_settings_icons.py
+- scripts/import_desktop_native_forward.py
+- scripts/import_desktop_native_report.py
+- scripts/desktop_preview_launcher.cpp
 
 Execution Details:
-- F524 local UI pending-reply repair: root may add a backward-compatible optional reply target to DesktopChatStore pending-message creation, preserve existing normal/mobile callers and reply metadata through failure/cache paths, and verify the quote before an asynchronous response. Patch only necessary lines over existing dirty store files; preserve unrelated changes, production backend interfaces, wire protocol and cache schema.
-- C-100..108/I-100..113/S-100..133,S-200/R-100/A-100 map all34 supplied states and currentreachable frontend; implement native logical geometry, styling and observablecontrol behavior, with backendverification explicitly deferred.
-- Root owns existing main/layout/styles/bubble/CMake/QML-token compatibility/scripts/docs/launcher only. Restore shell/composer/private-group-channel-service timeline and centered info cover, source modal dimensions, native settings/proxy/contact/profile/auth/channel forms, responsive/back/focus and visible interaction states.
-- ui_review owns only new desktop_assets.h/.cpp and assets/native/: official1/2/3icon masks, pinnedOpenSans fonts/licenses, nativeSVG/fourcolorpattern painter and assetmanifest. No main/CMake edits.
-- compat_review owns only new preview_backend.h/.cpp: canonical typedAPI localstate, currentuser/contacts/media/settings fixtures, explicit unavailable defaults and helpers; no productionfactory/server edits.
-- ui_components owns only new desktop_widgets.h/.cpp: ComposerField text/typing/key/autoheight API and DesktopModalHost real clientoverlay/stack/exec/focus/resize behavior. No main/CMake edits.
-- Parent integrates modules after their isolated work, serializes shared build commands and verifies nativefrontend using preview, all34 reference captures and direct interactions. Add persistent previewlauncher and docs so user can inspect without backend or immediate smokeautoexit.
-- Scripts scope only desktop/UI/theme/preview-related regressions and packaging/launch checks; preserve server/protocol/backend source and priorfunctional protections.
+- Continue source-derived Qt desktop UI alignment across supplied references and reachable user/group/channel/settings/message surfaces. Preserve completed native menus,dialogs,assets,selection and ordinary/scheduled draft behavior.
+- Root owns execution and checking sequentially;no subagents or separate supervisor assigned. Current focus F734: fix enabled Forward silently copying into current chat;implement native recipient selection and forward drafts,then ordinary message context/selection and remaining header action pages.
+- Native asset importers and desktop preview launcher are explicit file paths for guarded edits. Import original pinned masks and retain provenance;source/backend-dependent capability results remain unavailable or unverified until supported.
+- Preserve the two user-owned mobile QML modifications. Existing authorization permits coherent local commits and local preview packaging;no push,remote deployment,production factory/protocol rewrite or real-account migration.
 
 Implementation Quality Contract:
-- Existing Pattern Evidence: file main.cpp existing QtWidgets controllers, ChatBackend DTOs and priorQPointer guards; official.info.style401-447, GroupInfoBox, chat_helpers.style36/224/46, pinnedOpenSans/image_prepare and34screenshots provide concrete targets.
-- Assumption Handling: source-only fact evidence confirms geometry/fonts/assets; JPEG7/4scale and native runtime layouts get test/capture verification. Realbackend credentials/provider behavior are unverified by explicit userinstruction, not inferred from mocksuccess.
-- Scope Boundary: TASK-5 REQ-5 MB-5 file scope check rejects out-of-scope edits; only listed files; disjoint ownership above, source reference readonly. No productionfactory/server/protocol replacement, realaccount migration, commit/push/deploy or fakeofficialauth.
-- Real Path / Mock Policy: real-product-path actual compiledQt frontend with explicit isolatedtypedPreviewBackend; fixture-only validation proves gates only. Previewmode never persists productioncache/settings or contacts realnetwork; backend-dependent verification skipped and disclosed.
-- Regression Surface: test command serialized nativebuild, previewinteraction/render/screenshot suite,34-state geometry/componentchecks, sourcevalidators, font/icon/assetmanifest tests and scoped git diffcheck; project UI/core regression where relevant without making backendacceptance mandatory.
-- Security/Safety Notes: preservesecret-free credentials/callbackidentity guards; font/resource licenses and pinnedhashes; previewcache/auth isolated and unsupported realoperations never returnfakeproduction success. Modalclose and asyncUI retainQPointer safety.
-- Shortcut Risk Check: risk test checks no placeholders for available assets, no dead visiblecontrols, no postcapture resize or widened originalthresholds. C/I/S rows cannot be calledcomplete fromsource tokens alone; actualwidgets and interactions required, backendclaims remainunverified.
-- Reviewer Must Verify: review file diff andqualitycontract, all34trace/currentcontrols, component/source fidelity, mock/productionboundary, async/modalfocus/lifetime andnativepreviewlaunch; check obvious smaller/better alternative than scatteredfixtures or upstreamapplicationfork.
+- Existing Pattern Evidence: Inspected source file pattern: main.cpp Qt controllers/owned DesktopModalHost,NativeComposePreview,NativeConversationList/ContactsDelegate and existing backend forward_message API;TD690d9209 window_peer_menu/ChooseRecipientBoxController/ForwardPanel and pinned lib_ui styles are source targets.
+- Assumption Handling: inspect constructors and actual source flow before using style tokens;separate fixture-only UI behavior from backend/hardware and original-pixel acceptance. Retain strict26failed9unverified until evidence actually changes.
+- Scope Boundary: Scope: REQ-5 TASK-5 only listed desktop UI,preview,resource,regression and documentation paths. Preserve unrelated user edits and backend contract semantics;do not infer admin/send permissions from unrelated flags.
+- Real Path / Mock Policy: Fixture-only validation: use the actual Qt frontend with isolated PreviewBackend for fixtures;normal mode retains custom provider behavior. Unsupported typed capabilities retain input and explicit feedback;never discard fields or fake delivery success.
+- Regression Surface: test command python scripts/validate_desktop_preview_ui.py and validate_desktop_gui_smoke.py against the fresh Release;focused Windows/light/dark2 and TCP workflow checks,39 source/resource groups,compiled input hash proofs and relevant existing store tests. Serialize GUI checks and freeze compiled sources/resources/runners during final build/capture.
+- Security/Safety Notes: Safety boundary: capture provider,actor,generation,peer and owner before nested UI/asynchronous work;recheck before dispatch and completion. Preserve drafts on Cancel/failure/newer edits and prevent old-account state from reappearing.
+- Shortcut Risk Check: Shortcut risk: reuse native resources/components without approximating available assets or adding diagnostic IDs to product flows;do not widen image thresholds,crops or change fixtures to conceal differences.
+- Reviewer Must Verify: Review must verify: same-agent disclosure,source/UI interaction and ownership counterexamples,actual selected destinations rather than silent current-chat mutation,resource/build/source coherence and explicit residual gaps. Check an obvious smaller/better reuse alternative.
 
 Done Criteria:
-- All34 referenced/frontend states are reachable and rendered at source logicaldensity with actualnativewidgets; clientmodal layers and primaryforms match measuredsource geometry and typography.
-- SourceOpenSans/icons/defaultlightwallpaper assets are provisioned with licenses and verified; othermode handling is explicit and readable.
-- Composer/timeline/info/shell/currentmenus/forms expose expected UIactions, validation/cancel/hover/focus/empty/error/loading andresponsive behavior; backend-dependent outcomes remain explicitly unverified ratherthan blocking UI.
-- Persistent --ui-preview is isolated and interactive, and a local launcher/userinstructions are available; normal projectprovider/auth/data behavior is preserved.
-- Nativebuild, frontendinteraction/capture/geometry/assets/source checks pass and reviewed UItrace has no unexplained frontend omissions; all actualbackend/provider/mobile/DPI verification gaps are labeled honestly.
+- Reachable frontend controls and states follow measured native geometry,assets,typing/navigation/cancel/error behavior;no unexplained feasible UI omissions remain.
+- Backend-dependent verification is nonblocking per user instruction,but unsupported outcomes are explicit and input is retained. Custom provider/official compatibility boundary remains honest.
+- Build,appropriate functional/source/provenance checks and manual target inspection support each partial checkpoint. Overall visual acceptance is never inferred from source or dimensions alone;keep the full goal active while gaps remain.
 
 Planned Verification:
-- fixture-only: compiled app_desktop_store_test covers pending reply target, failure retention and existing store regressions; actual Qt preview asserts pending reply quote state before response processing.
-- real-product-path: compiledQt frontend in explicitpreviewmode, component/keyboard/resize/overlay/navigation/forms/send/reply/edit/cancel state checks, all34captures and foregrounduserpreviewlaunch.
-- mock-only: typedPreviewBackend data/state andunsupported-boundary tests; no realprovideracceptance implied.
-- fixture-only: image/rational-scale/capture/provenance gates andfrontend error/empty/loading fixtures.
-- source-only: native/style/QML sharedtoken validators, sourceasset/license manifest, scoped diff; productionfactory/server unchanged.
-- manual-inspection: source-versus-current screenshot review of all34states, nativefont/icon/popup/layoutdetails; dynamiccontent differences separated fromUI fidelity and backendvalidation deferred peruser.
+- fixture-only: actual Qt handlers,recipient selection,forward draft/Cancel/send/failure/peer/actor cases,modal ownership and keyboard interactions using isolated PreviewBackend.
+- source-only: native style/resource/importer checks,scoped diffs and working/index/export compiled input hashes.
+- manual-inspection: raw native-scale light/dark/Windows target PNGs;original component pixels accepted only when a valid original comparison is established.
+- real-product-path where available: localhost custom-provider TCP UI workflows;actual remote delivery,official provider,hardware and other-machine runtime remain unverified until tested.

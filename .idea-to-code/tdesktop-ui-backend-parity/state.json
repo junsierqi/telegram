@@ -3,20 +3,20 @@
   "title": "Telegram Desktop UI and backend parity improvement",
   "slug": "tdesktop-ui-backend-parity",
   "created_at_utc": "2026-11-14T08:44:20+00:00",
-  "updated_at_utc": "2026-11-19T02:12:56+00:00",
+  "updated_at_utc": "2026-11-19T03:30:37+00:00",
   "state": "in_progress",
   "phase": "ready_to_implement",
   "implementation_ready": true,
   "exploration_output_required": true,
-  "exploration_output_id": "tdesktop-ui-backend-parity-explore-r37-20261119005046",
-  "exploration_output_plan_revision": 37,
-  "exploration_output_at_utc": "2026-11-19T00:50:46+00:00",
+  "exploration_output_id": "tdesktop-ui-backend-parity-explore-r39-20261119023918",
+  "exploration_output_plan_revision": 39,
+  "exploration_output_at_utc": "2026-11-19T02:39:18+00:00",
   "ready_task_output_required": true,
-  "ready_task_output_id": "tdesktop-ui-backend-parity-r37-20261119005218",
-  "ready_task_output_plan_revision": 37,
-  "ready_task_output_at_utc": "2026-11-19T00:52:18+00:00",
-  "current_focus": "REQ-5 TASK-5 native UI alignment remains active",
-  "next_gate": "original-reference visual alignment and frontend state verification",
+  "ready_task_output_id": "tdesktop-ui-backend-parity-r39-20261119023934",
+  "ready_task_output_plan_revision": 39,
+  "ready_task_output_at_utc": "2026-11-19T02:39:34+00:00",
+  "current_focus": "TASK-5 REQ-5 native Report/remaining header UI and ordinary message interactions",
+  "next_gate": "Complete feasible UI source/interaction verification without claiming original pixel or backend capability acceptance",
   "finalized_at_utc": null,
   "milestones": [
     {
@@ -450,6 +450,18 @@
       "covers": [
         "REQ-5"
       ]
+    },
+    {
+      "name": "Pass273 F734 native forward recipient and composer drafts",
+      "timestamp_utc": "2026-11-19T03:30:37+00:00",
+      "event_sequence": 1120,
+      "delivered": "REQ-5 TASK-5 explicit recipient choice,native search/keyboard/preview,actual self forwarding,unique per-peer drafts and comment-forward partial failure/retry/pre-edit protection",
+      "verified": "fixture-only final Release full light/dark,GUI35 1x/Windows2x,Calls light/dark2/Windows,notifications Windows,TCP7/7;source-only40 export groups694 inputs6 manifests exact;manual-inspection targets;strict26failed9unverified",
+      "next": "F735 native Report page and remaining header action dialogs;ordinary message menus/selection and forwarding multi-recipient/options remain open;keep preview26859012",
+      "gate_status": "partial",
+      "covers": [
+        "REQ-5"
+      ]
     }
   ],
   "blocks": [],
@@ -490,8 +502,8 @@
       "state": "open"
     }
   ],
-  "plan_revision": 37,
-  "event_sequence": 1079,
+  "plan_revision": 39,
+  "event_sequence": 1121,
   "last_verified_event_sequence": 249,
   "last_verify_ok": false,
   "last_verified_plan_revision": null,
@@ -628,6 +640,26 @@
           "REQ-5"
         ],
         "plan_revision": 37
+      },
+      {
+        "timestamp_utc": "2026-11-19T02:34:30+00:00",
+        "event_sequence": 1081,
+        "role": "planner",
+        "evidence": "Requirements REQ-5 and acceptance matrix retained. TASK-5 implementation plan revision38 makes native importer/launcher paths explicit and refreshes legacy ownership to root solo execution,no separate supervisor/subagent. Plan F734 repairs concrete Forward current-chat mutation using native recipient chooser and draft staging;then ordinary message menus/selection and remaining header pages. Reuse current Qt peer list/composer/selection/provider API,import pinned input_forward mask,keep actor/draft guards. No production backend/protocol scope expansion;local commits remain authorized. Risk: preserve scheduled drafts and unsupported flag semantics,prove chosen recipient before sending,keep original strict26failed9unverified honest.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 38
+      },
+      {
+        "timestamp_utc": "2026-11-19T03:02:00+00:00",
+        "event_sequence": 1111,
+        "role": "planner",
+        "evidence": "REQ-5 TASK-5 requirements and acceptance matrix retained at revision39;the revision38 scope was preserved and quality contract labels clarified before READY. Controlled Exploration option-comparison chooses native Qt component reuse with pinned source assets. Current F734 fixes Forward current-chat routing through recipient selection and per-peer forward drafts,with actual self destination and actor/token guards. Root solo execution;no separate supervisor assigned. READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r39-20261119023934 and EXPLORATION_OUTPUT_ID tdesktop-ui-backend-parity-explore-r39-20261119023918. Remaining ordinary menus/selection/header action pages stay within TASK-5. Local commits authorized;mobile user edits and preview268 preserved;remote backend capabilities and original pixels retain explicit limits.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 39
       }
     ],
     "implementer": [
@@ -2470,6 +2502,26 @@
           "REQ-5"
         ],
         "plan_revision": 37
+      },
+      {
+        "timestamp_utc": "2026-11-19T03:18:07+00:00",
+        "event_sequence": 1114,
+        "role": "implementer",
+        "evidence": "REQ-5 TASK-5 Pass273 F734 implemented native recipient chooser/search/list/footer,actual self forwarding,per-peer Forward composer snapshots with unique tokens,original49px preview and32px input_forward mask,empty-comment Send,actor/session/destination guarded legacy RPCs and partial-comment retry handling in main.cpp. Keyboard search now forwards Up/Down/Page navigation,marks current row,Enter uses current recipient and first Escape clears query. The ordinary Forward action captures message/provider/user/generation/peer before menu interaction. Reused existing Saved avatar,NativeConversationList/ContactsDelegate,NativeMemberSearch,NativeComposePreview and provider APIs. Added original3DPR masks and import_desktop_native_forward.py;updated existing importer totals639assets16support;trace/audit docs recorded partial scope. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r39-20261119031209 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r39-20261119023934;all planned-path guard coverage retained from024031,all text patches guarded and native resources produced by guarded-scope importer. Release built with compiled inputs frozen for final captures. Multi-recipient/options/new-contact/topic support and ordinary menus/header dialogs remain open. Preview26859012 and original mobile2 edits preserved.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 39
+      },
+      {
+        "timestamp_utc": "2026-11-19T03:28:25+00:00",
+        "event_sequence": 1117,
+        "role": "implementer",
+        "evidence": "REQ-5 TASK-5 Pass273 F734 implemented native recipient/search/keyboard/current-row Enter and Escape,actual-self branch,original49px Forward composer and3DPR mask,per-peer unique-token snapshots,empty-comment send,existing comment+forward RPC partial failure and retry safety in main.cpp. Reused owned modal,peer/search/delegate,composer,Saved avatar and provider components. Original3 masks plus importer/manifest/alias total639assets16support;16 existing importers updated totals,source/trace docs preserve remaining scope. Actor/provider/generation/peer captured before menus and asynchronous requests;completion updates matching current/stored/pre-edit drafts only. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r39-20261119032754 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r39-20261119023934;all planned-path guard coverage retained from024031. Product text patches guarded,native resources generated by scoped pinned importer. Final Release b4935485 built;compiled sources/resources/runners frozen for final captures;docs afterward. Preview26859012 and mobile2 untouched. Remaining forward multi-recipient/options/new contacts/topics/rights and ordinary/header UI stay active.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 39
       }
     ],
     "validator": [
@@ -3902,6 +3954,16 @@
           "REQ-5"
         ],
         "plan_revision": 37
+      },
+      {
+        "timestamp_utc": "2026-11-19T03:28:47+00:00",
+        "event_sequence": 1118,
+        "role": "validator",
+        "evidence": "REQ-5 TASK-5 Pass273 fixture-only Release b49354858bd03254ef904b5f40c558bcdfd09e103bccf625042df9966d016f68 final Calls light35.668/dark2 54.701,GUI35 offscreen1x22.458/Windows2x40.365,full light129.903/dark155.928,Windows Calls58.307/notifications15.963,TCP7/7 5.832 PASS in artifacts/desktop-page-pass273-final-* logs/manifests. Actual forward tests cover recipient click/search/Cancel/keyboard-current-Enter/Down-hover/Escape,source-target drafts,empty Send,comment+forward/provenance,partial failure/retry,newer text/edit/pre-edit/peer switch,self destination and old-generation chooser. Source-only40/40 fresh staged-export groups pass;694 inputs6 manifests working/index/export exact in desktop-page-pass273-source-proof.json;639assets16support. Manual-inspection raw final light/Windows/dark2 chooser/composer/failure targets. Fresh layout contracts pass;fresh strict26failed9unverified. Remote/official forwarding,rights,atomicity,other-machine runtime and original pixels remain unverified;Store24/24 is prior270 evidence only. User preview26859012 stays open/responding and mobile hashes preserved.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 39
       }
     ],
     "reviewer": [
@@ -5364,6 +5426,16 @@
           "REQ-5"
         ],
         "plan_revision": 37
+      },
+      {
+        "timestamp_utc": "2026-11-19T03:30:12+00:00",
+        "event_sequence": 1119,
+        "role": "reviewer",
+        "evidence": "REQ-5 TASK-5 Pass273 same-agent review by root only; no separate agent ran checks. Implementation Quality Contract: Forward now routes explicit source/message/chosen peer;normal target stages draft and actual self cross-peer forwards directly without consuming source or target text. Native original masks/footer/Saved avatar/search/keyboard/49px preview reuse existing components;no new native popup windows. Captured provider/user/generation/peer and unique tokens prevent stale menu/results from touching newer inputs;completion also retires matching stored pre-edit snapshots so Cancel cannot resurrect sent forwards. Partial comment acknowledgement clears only matching accepted text before retry;separate RPCs are explicitly non-atomic. Obvious better alternative check:reuse NativeConversationList,NativeMemberSearch,NativeComposePreview and existing APIs rather than duplicate IDs/dialogs/assets or change backend protocol. Counterexamples exercised no-send-before-commit,Cancel,missing source on provider,accepted comment then failed forward,retry,newer edit/peer and stale session;manual images caught footer/avatar issues and final keyboard review caught first-row Enter before repeated captures. Source694/6manifest proof and40 export groups match final Release. Strict26failed9unverified retained,no original-pixel/remote/other-machine claims. Multi-recipient/options/new-chat/topic/rights and remaining ordinary/header pages remain open;preview26859012 and mobile edits preserved.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 39
       }
     ],
     "closer": [
@@ -5405,9 +5477,9 @@
   "gate_status": null,
   "decision": null,
   "artifact_contract": "compact-v2",
-  "exploration_output_event_sequence": 1039,
+  "exploration_output_event_sequence": 1083,
   "exploration_output_mode": "autonomous",
-  "ready_task_output_event_sequence": 1042,
+  "ready_task_output_event_sequence": 1085,
   "ready_task_output_scope": "focused",
   "ready_task_output_history": [
     {
@@ -5519,15 +5591,26 @@
         "TASK-5"
       ],
       "full_plan": false
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-r39-20261119023934",
+      "timestamp_utc": "2026-11-19T02:39:34+00:00",
+      "plan_revision": 39,
+      "event_sequence": 1085,
+      "scope": "focused",
+      "task_filters": [
+        "TASK-5"
+      ],
+      "full_plan": false
     }
   ],
   "current_task_id": "TASK-5",
-  "current_task_entered_at_utc": "2026-11-19T00:53:34+00:00",
-  "current_task_event_sequence": 1043,
-  "current_task_ready_output_id": "tdesktop-ui-backend-parity-r37-20261119005218",
+  "current_task_entered_at_utc": "2026-11-19T02:40:12+00:00",
+  "current_task_event_sequence": 1087,
+  "current_task_ready_output_id": "tdesktop-ui-backend-parity-r39-20261119023934",
   "current_task_status": "partial",
-  "current_task_closed_at_utc": "2026-11-19T00:58:54+00:00",
-  "current_task_closure_event_sequence": 1049,
+  "current_task_closed_at_utc": "2026-11-19T03:30:37+00:00",
+  "current_task_closure_event_sequence": 1121,
   "task_closure_records": [
     {
       "task_id": "TASK-1",
@@ -5618,21 +5701,31 @@
       "event_sequence": 1049,
       "entry_event_sequence": 1043,
       "ready_task_output_id": "tdesktop-ui-backend-parity-r37-20261119005218"
+    },
+    {
+      "task_id": "TASK-5",
+      "status": "partial",
+      "reason": "checkpoint Pass273 F734 native forward recipient and composer drafts: REQ-5 TASK-5 explicit recipient choice,native search/keyboard/preview,actual self forwarding,unique per-peer drafts and comment-forward partial failure/retry/pre-edit protection",
+      "next": "F735 native Report page and remaining header action dialogs;ordinary message menus/selection and forwarding multi-recipient/options remain open;keep preview26859012",
+      "timestamp_utc": "2026-11-19T03:30:37+00:00",
+      "event_sequence": 1121,
+      "entry_event_sequence": 1087,
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r39-20261119023934"
     }
   ],
   "pre_edit_guard_required": true,
-  "pre_edit_ok_id": "tdesktop-ui-backend-parity-preedit-r37-20261119021200",
-  "pre_edit_plan_revision": 37,
-  "pre_edit_at_utc": "2026-11-19T02:12:00+00:00",
-  "pre_edit_event_sequence": 1074,
+  "pre_edit_ok_id": "tdesktop-ui-backend-parity-preedit-r39-20261119032754",
+  "pre_edit_plan_revision": 39,
+  "pre_edit_at_utc": "2026-11-19T03:27:54+00:00",
+  "pre_edit_event_sequence": 1115,
   "pre_edit_task_id": "TASK-5",
   "pre_edit_files": [
     "docs/architecture/desktop-ui-trace.md",
     "docs/architecture/tdesktop-parity-audit.md"
   ],
   "pre_edit_owner": "agent",
-  "pre_edit_ready_task_output_id": "tdesktop-ui-backend-parity-r37-20261119005218",
-  "pre_edit_exploration_output_id": "tdesktop-ui-backend-parity-explore-r37-20261119005046",
+  "pre_edit_ready_task_output_id": "tdesktop-ui-backend-parity-r39-20261119023934",
+  "pre_edit_exploration_output_id": "tdesktop-ui-backend-parity-explore-r39-20261119023918",
   "pre_edit_records": [
     {
       "id": "tdesktop-ui-backend-parity-preedit-r7-20261114085549",
@@ -11256,6 +11349,249 @@
       "plan_revision": 37,
       "event_sequence": 1074,
       "at_utc": "2026-11-19T02:12:00+00:00"
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-preedit-r39-20261119024031",
+      "task_id": "TASK-5",
+      "owner": "agent",
+      "files": [
+        "client/src/app_desktop/main.cpp",
+        "client/src/app_desktop/desktop_chat_store.h",
+        "client/src/app_desktop/desktop_chat_store.cpp",
+        "client/src/app_desktop/store_test.cpp",
+        "client/src/app_desktop/design_tokens.h",
+        "client/src/app_desktop/bubble_list_view.cpp",
+        "client/src/app_desktop/bubble_list_view.h",
+        "client/src/app_desktop/desktop_assets.cpp",
+        "client/src/app_desktop/desktop_assets.h",
+        "client/src/app_desktop/desktop_widgets.cpp",
+        "client/src/app_desktop/desktop_widgets.h",
+        "client/src/app_desktop/preview_backend.cpp",
+        "client/src/app_desktop/preview_backend.h",
+        "client/src/app_desktop/assets/native/",
+        "client/src/app_mobile/qml/Theme.qml",
+        "client/src/CMakeLists.txt",
+        "scripts/",
+        "scripts/validate_desktop_message_interactions.py",
+        "preview-ui.cmd",
+        "docs/architecture/desktop-reference-map.json",
+        "docs/architecture/desktop-ui-trace.md",
+        "docs/architecture/desktop-ui-preview.md",
+        "docs/architecture/tdesktop-parity-audit.md",
+        "docs/architecture/client.md",
+        "docs/architecture/current-state.md",
+        "scripts/import_desktop_native_calls.py",
+        "scripts/import_desktop_native_call_panel.py",
+        "scripts/import_desktop_native_check_controls.py",
+        "scripts/import_desktop_native_contact_icons.py",
+        "scripts/import_desktop_native_emoji.py",
+        "scripts/import_desktop_native_global_ttl.py",
+        "scripts/import_desktop_native_group_options.py",
+        "scripts/import_desktop_native_notifications.py",
+        "scripts/import_desktop_native_photo_editor.py",
+        "scripts/import_desktop_native_photo_tools.py",
+        "scripts/import_desktop_native_poll.py",
+        "scripts/import_desktop_native_poll_media.py",
+        "scripts/import_desktop_native_reaction_settings.py",
+        "scripts/import_desktop_native_schedule.py",
+        "scripts/import_desktop_native_scheduled_pane.py",
+        "scripts/import_desktop_native_settings_icons.py",
+        "scripts/import_desktop_native_forward.py",
+        "scripts/import_desktop_native_report.py",
+        "scripts/desktop_preview_launcher.cpp"
+      ],
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r39-20261119023934",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r39-20261119023918",
+      "visible_output_id": "tdesktop-ui-backend-parity-visible-r39-20261119024030",
+      "plan_revision": 39,
+      "event_sequence": 1090,
+      "at_utc": "2026-11-19T02:40:31+00:00"
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-preedit-r39-20261119024156",
+      "task_id": "TASK-5",
+      "owner": "agent",
+      "files": [
+        "scripts/import_desktop_native_call_panel.py",
+        "scripts/import_desktop_native_calls.py",
+        "scripts/import_desktop_native_check_controls.py",
+        "scripts/import_desktop_native_contact_icons.py",
+        "scripts/import_desktop_native_emoji.py",
+        "scripts/import_desktop_native_forward.py",
+        "scripts/import_desktop_native_global_ttl.py",
+        "scripts/import_desktop_native_group_options.py",
+        "scripts/import_desktop_native_notifications.py",
+        "scripts/import_desktop_native_photo_editor.py",
+        "scripts/import_desktop_native_photo_tools.py",
+        "scripts/import_desktop_native_poll.py",
+        "scripts/import_desktop_native_poll_media.py",
+        "scripts/import_desktop_native_reaction_settings.py",
+        "scripts/import_desktop_native_schedule.py",
+        "scripts/import_desktop_native_scheduled_pane.py",
+        "scripts/import_desktop_native_settings_icons.py"
+      ],
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r39-20261119023934",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r39-20261119023918",
+      "visible_output_id": "tdesktop-ui-backend-parity-visible-r39-20261119024030",
+      "plan_revision": 39,
+      "event_sequence": 1091,
+      "at_utc": "2026-11-19T02:41:56+00:00"
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-preedit-r39-20261119024312",
+      "task_id": "TASK-5",
+      "owner": "agent",
+      "files": [
+        "client/src/app_desktop/main.cpp"
+      ],
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r39-20261119023934",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r39-20261119023918",
+      "visible_output_id": "tdesktop-ui-backend-parity-visible-r39-20261119024030",
+      "plan_revision": 39,
+      "event_sequence": 1093,
+      "at_utc": "2026-11-19T02:43:12+00:00"
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-preedit-r39-20261119024808",
+      "task_id": "TASK-5",
+      "owner": "agent",
+      "files": [
+        "client/src/app_desktop/main.cpp"
+      ],
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r39-20261119023934",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r39-20261119023918",
+      "visible_output_id": "tdesktop-ui-backend-parity-visible-r39-20261119024030",
+      "plan_revision": 39,
+      "event_sequence": 1095,
+      "at_utc": "2026-11-19T02:48:08+00:00"
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-preedit-r39-20261119024946",
+      "task_id": "TASK-5",
+      "owner": "agent",
+      "files": [
+        "client/src/app_desktop/main.cpp"
+      ],
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r39-20261119023934",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r39-20261119023918",
+      "visible_output_id": "tdesktop-ui-backend-parity-visible-r39-20261119024030",
+      "plan_revision": 39,
+      "event_sequence": 1097,
+      "at_utc": "2026-11-19T02:49:46+00:00"
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-preedit-r39-20261119025145",
+      "task_id": "TASK-5",
+      "owner": "agent",
+      "files": [
+        "client/src/app_desktop/main.cpp"
+      ],
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r39-20261119023934",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r39-20261119023918",
+      "visible_output_id": "tdesktop-ui-backend-parity-visible-r39-20261119024030",
+      "plan_revision": 39,
+      "event_sequence": 1099,
+      "at_utc": "2026-11-19T02:51:45+00:00"
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-preedit-r39-20261119025406",
+      "task_id": "TASK-5",
+      "owner": "agent",
+      "files": [
+        "client/src/app_desktop/main.cpp"
+      ],
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r39-20261119023934",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r39-20261119023918",
+      "visible_output_id": "tdesktop-ui-backend-parity-visible-r39-20261119024030",
+      "plan_revision": 39,
+      "event_sequence": 1101,
+      "at_utc": "2026-11-19T02:54:06+00:00"
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-preedit-r39-20261119025558",
+      "task_id": "TASK-5",
+      "owner": "agent",
+      "files": [
+        "client/src/app_desktop/main.cpp"
+      ],
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r39-20261119023934",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r39-20261119023918",
+      "visible_output_id": "tdesktop-ui-backend-parity-visible-r39-20261119024030",
+      "plan_revision": 39,
+      "event_sequence": 1103,
+      "at_utc": "2026-11-19T02:55:58+00:00"
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-preedit-r39-20261119025600",
+      "task_id": "TASK-5",
+      "owner": "agent",
+      "files": [
+        "client/src/app_desktop/main.cpp"
+      ],
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r39-20261119023934",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r39-20261119023918",
+      "visible_output_id": "tdesktop-ui-backend-parity-visible-r39-20261119024030",
+      "plan_revision": 39,
+      "event_sequence": 1105,
+      "at_utc": "2026-11-19T02:56:00+00:00"
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-preedit-r39-20261119025933",
+      "task_id": "TASK-5",
+      "owner": "agent",
+      "files": [
+        "client/src/app_desktop/main.cpp"
+      ],
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r39-20261119023934",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r39-20261119023918",
+      "visible_output_id": "tdesktop-ui-backend-parity-visible-r39-20261119024030",
+      "plan_revision": 39,
+      "event_sequence": 1107,
+      "at_utc": "2026-11-19T02:59:33+00:00"
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-preedit-r39-20261119030017",
+      "task_id": "TASK-5",
+      "owner": "agent",
+      "files": [
+        "docs/architecture/desktop-ui-trace.md",
+        "docs/architecture/tdesktop-parity-audit.md"
+      ],
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r39-20261119023934",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r39-20261119023918",
+      "visible_output_id": "tdesktop-ui-backend-parity-visible-r39-20261119024030",
+      "plan_revision": 39,
+      "event_sequence": 1109,
+      "at_utc": "2026-11-19T03:00:17+00:00"
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-preedit-r39-20261119031209",
+      "task_id": "TASK-5",
+      "owner": "agent",
+      "files": [
+        "client/src/app_desktop/main.cpp"
+      ],
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r39-20261119023934",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r39-20261119023918",
+      "visible_output_id": "tdesktop-ui-backend-parity-visible-r39-20261119024030",
+      "plan_revision": 39,
+      "event_sequence": 1112,
+      "at_utc": "2026-11-19T03:12:09+00:00"
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-preedit-r39-20261119032754",
+      "task_id": "TASK-5",
+      "owner": "agent",
+      "files": [
+        "docs/architecture/desktop-ui-trace.md",
+        "docs/architecture/tdesktop-parity-audit.md"
+      ],
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r39-20261119023934",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r39-20261119023918",
+      "visible_output_id": "tdesktop-ui-backend-parity-visible-r39-20261119024030",
+      "plan_revision": 39,
+      "event_sequence": 1115,
+      "at_utc": "2026-11-19T03:27:54+00:00"
     }
   ],
   "pre_edit_noncompliance": [
@@ -11518,6 +11854,228 @@
       "plan_revision": 37,
       "event_sequence": 1075,
       "at_utc": "2026-11-19T02:12:00+00:00",
+      "wrapper_compliant": true
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-guarded-apply-r39-20261119024156",
+      "task_id": "TASK-5",
+      "owner": "agent",
+      "files": [
+        "scripts/import_desktop_native_call_panel.py",
+        "scripts/import_desktop_native_calls.py",
+        "scripts/import_desktop_native_check_controls.py",
+        "scripts/import_desktop_native_contact_icons.py",
+        "scripts/import_desktop_native_emoji.py",
+        "scripts/import_desktop_native_forward.py",
+        "scripts/import_desktop_native_global_ttl.py",
+        "scripts/import_desktop_native_group_options.py",
+        "scripts/import_desktop_native_notifications.py",
+        "scripts/import_desktop_native_photo_editor.py",
+        "scripts/import_desktop_native_photo_tools.py",
+        "scripts/import_desktop_native_poll.py",
+        "scripts/import_desktop_native_poll_media.py",
+        "scripts/import_desktop_native_reaction_settings.py",
+        "scripts/import_desktop_native_schedule.py",
+        "scripts/import_desktop_native_scheduled_pane.py",
+        "scripts/import_desktop_native_settings_icons.py"
+      ],
+      "patch_file": "D:\\code\\telegram\\artifacts\\desktop-page-pass273-assets.patch",
+      "pre_edit_ok_id": "tdesktop-ui-backend-parity-preedit-r39-20261119024156",
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r39-20261119023934",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r39-20261119023918",
+      "visible_output_id": "tdesktop-ui-backend-parity-visible-r39-20261119024030",
+      "plan_revision": 39,
+      "event_sequence": 1092,
+      "at_utc": "2026-11-19T02:41:56+00:00",
+      "wrapper_compliant": true
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-guarded-apply-r39-20261119024312",
+      "task_id": "TASK-5",
+      "owner": "agent",
+      "files": [
+        "client/src/app_desktop/main.cpp"
+      ],
+      "patch_file": "D:\\code\\telegram\\artifacts\\desktop-page-pass273-main.patch",
+      "pre_edit_ok_id": "tdesktop-ui-backend-parity-preedit-r39-20261119024312",
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r39-20261119023934",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r39-20261119023918",
+      "visible_output_id": "tdesktop-ui-backend-parity-visible-r39-20261119024030",
+      "plan_revision": 39,
+      "event_sequence": 1094,
+      "at_utc": "2026-11-19T02:43:12+00:00",
+      "wrapper_compliant": true
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-guarded-apply-r39-20261119024808",
+      "task_id": "TASK-5",
+      "owner": "agent",
+      "files": [
+        "client/src/app_desktop/main.cpp"
+      ],
+      "patch_file": "D:\\code\\telegram\\artifacts\\desktop-page-pass273-followup.patch",
+      "pre_edit_ok_id": "tdesktop-ui-backend-parity-preedit-r39-20261119024808",
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r39-20261119023934",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r39-20261119023918",
+      "visible_output_id": "tdesktop-ui-backend-parity-visible-r39-20261119024030",
+      "plan_revision": 39,
+      "event_sequence": 1096,
+      "at_utc": "2026-11-19T02:48:08+00:00",
+      "wrapper_compliant": true
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-guarded-apply-r39-20261119024946",
+      "task_id": "TASK-5",
+      "owner": "agent",
+      "files": [
+        "client/src/app_desktop/main.cpp"
+      ],
+      "patch_file": "D:\\code\\telegram\\artifacts\\desktop-page-pass273-compile-fix.patch",
+      "pre_edit_ok_id": "tdesktop-ui-backend-parity-preedit-r39-20261119024946",
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r39-20261119023934",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r39-20261119023918",
+      "visible_output_id": "tdesktop-ui-backend-parity-visible-r39-20261119024030",
+      "plan_revision": 39,
+      "event_sequence": 1098,
+      "at_utc": "2026-11-19T02:49:46+00:00",
+      "wrapper_compliant": true
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-guarded-apply-r39-20261119025145",
+      "task_id": "TASK-5",
+      "owner": "agent",
+      "files": [
+        "client/src/app_desktop/main.cpp"
+      ],
+      "patch_file": "D:\\code\\telegram\\artifacts\\desktop-page-pass273-draft-fix.patch",
+      "pre_edit_ok_id": "tdesktop-ui-backend-parity-preedit-r39-20261119025145",
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r39-20261119023934",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r39-20261119023918",
+      "visible_output_id": "tdesktop-ui-backend-parity-visible-r39-20261119024030",
+      "plan_revision": 39,
+      "event_sequence": 1100,
+      "at_utc": "2026-11-19T02:51:45+00:00",
+      "wrapper_compliant": true
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-guarded-apply-r39-20261119025407",
+      "task_id": "TASK-5",
+      "owner": "agent",
+      "files": [
+        "client/src/app_desktop/main.cpp"
+      ],
+      "patch_file": "D:\\code\\telegram\\artifacts\\desktop-page-pass273-review-fix.patch",
+      "pre_edit_ok_id": "tdesktop-ui-backend-parity-preedit-r39-20261119025406",
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r39-20261119023934",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r39-20261119023918",
+      "visible_output_id": "tdesktop-ui-backend-parity-visible-r39-20261119024030",
+      "plan_revision": 39,
+      "event_sequence": 1102,
+      "at_utc": "2026-11-19T02:54:07+00:00",
+      "wrapper_compliant": true
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-guarded-apply-r39-20261119025558",
+      "task_id": "TASK-5",
+      "owner": "agent",
+      "files": [
+        "client/src/app_desktop/main.cpp"
+      ],
+      "patch_file": "D:\\code\\telegram\\artifacts\\desktop-page-pass273-before-edit-fix.patch",
+      "pre_edit_ok_id": "tdesktop-ui-backend-parity-preedit-r39-20261119025558",
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r39-20261119023934",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r39-20261119023918",
+      "visible_output_id": "tdesktop-ui-backend-parity-visible-r39-20261119024030",
+      "plan_revision": 39,
+      "event_sequence": 1104,
+      "at_utc": "2026-11-19T02:55:58+00:00",
+      "wrapper_compliant": true
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-guarded-apply-r39-20261119025600",
+      "task_id": "TASK-5",
+      "owner": "agent",
+      "files": [
+        "client/src/app_desktop/main.cpp"
+      ],
+      "patch_file": "D:\\code\\telegram\\artifacts\\desktop-page-pass273-readonly-fix.patch",
+      "pre_edit_ok_id": "tdesktop-ui-backend-parity-preedit-r39-20261119025600",
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r39-20261119023934",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r39-20261119023918",
+      "visible_output_id": "tdesktop-ui-backend-parity-visible-r39-20261119024030",
+      "plan_revision": 39,
+      "event_sequence": 1106,
+      "at_utc": "2026-11-19T02:56:00+00:00",
+      "wrapper_compliant": true
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-guarded-apply-r39-20261119025933",
+      "task_id": "TASK-5",
+      "owner": "agent",
+      "files": [
+        "client/src/app_desktop/main.cpp"
+      ],
+      "patch_file": "D:\\code\\telegram\\artifacts\\desktop-page-pass273-final-source.patch",
+      "pre_edit_ok_id": "tdesktop-ui-backend-parity-preedit-r39-20261119025933",
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r39-20261119023934",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r39-20261119023918",
+      "visible_output_id": "tdesktop-ui-backend-parity-visible-r39-20261119024030",
+      "plan_revision": 39,
+      "event_sequence": 1108,
+      "at_utc": "2026-11-19T02:59:33+00:00",
+      "wrapper_compliant": true
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-guarded-apply-r39-20261119030017",
+      "task_id": "TASK-5",
+      "owner": "agent",
+      "files": [
+        "docs/architecture/desktop-ui-trace.md",
+        "docs/architecture/tdesktop-parity-audit.md"
+      ],
+      "patch_file": "D:\\code\\telegram\\artifacts\\desktop-page-pass273-trace.patch",
+      "pre_edit_ok_id": "tdesktop-ui-backend-parity-preedit-r39-20261119030017",
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r39-20261119023934",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r39-20261119023918",
+      "visible_output_id": "tdesktop-ui-backend-parity-visible-r39-20261119024030",
+      "plan_revision": 39,
+      "event_sequence": 1110,
+      "at_utc": "2026-11-19T03:00:17+00:00",
+      "wrapper_compliant": true
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-guarded-apply-r39-20261119031209",
+      "task_id": "TASK-5",
+      "owner": "agent",
+      "files": [
+        "client/src/app_desktop/main.cpp"
+      ],
+      "patch_file": "D:\\code\\telegram\\artifacts\\desktop-page-pass273-keyboard.patch",
+      "pre_edit_ok_id": "tdesktop-ui-backend-parity-preedit-r39-20261119031209",
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r39-20261119023934",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r39-20261119023918",
+      "visible_output_id": "tdesktop-ui-backend-parity-visible-r39-20261119024030",
+      "plan_revision": 39,
+      "event_sequence": 1113,
+      "at_utc": "2026-11-19T03:12:09+00:00",
+      "wrapper_compliant": true
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-guarded-apply-r39-20261119032754",
+      "task_id": "TASK-5",
+      "owner": "agent",
+      "files": [
+        "docs/architecture/desktop-ui-trace.md",
+        "docs/architecture/tdesktop-parity-audit.md"
+      ],
+      "patch_file": "D:\\code\\telegram\\artifacts\\desktop-page-pass273-final-docs.patch",
+      "pre_edit_ok_id": "tdesktop-ui-backend-parity-preedit-r39-20261119032754",
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r39-20261119023934",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r39-20261119023918",
+      "visible_output_id": "tdesktop-ui-backend-parity-visible-r39-20261119024030",
+      "plan_revision": 39,
+      "event_sequence": 1116,
+      "at_utc": "2026-11-19T03:27:54+00:00",
       "wrapper_compliant": true
     }
   ],
@@ -12857,6 +13415,62 @@
       "exploration_output_id": "tdesktop-ui-backend-parity-explore-r37-20261119005046",
       "event_sequence": 1051,
       "acquired_at_utc": "2026-11-19T01:00:44+00:00"
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-lease-r39-20261119024031",
+      "owner": "agent",
+      "task_id": "TASK-5",
+      "files": [
+        "client/src/app_desktop/main.cpp",
+        "client/src/app_desktop/desktop_chat_store.h",
+        "client/src/app_desktop/desktop_chat_store.cpp",
+        "client/src/app_desktop/store_test.cpp",
+        "client/src/app_desktop/design_tokens.h",
+        "client/src/app_desktop/bubble_list_view.cpp",
+        "client/src/app_desktop/bubble_list_view.h",
+        "client/src/app_desktop/desktop_assets.cpp",
+        "client/src/app_desktop/desktop_assets.h",
+        "client/src/app_desktop/desktop_widgets.cpp",
+        "client/src/app_desktop/desktop_widgets.h",
+        "client/src/app_desktop/preview_backend.cpp",
+        "client/src/app_desktop/preview_backend.h",
+        "client/src/app_desktop/assets/native/",
+        "client/src/app_mobile/qml/Theme.qml",
+        "client/src/CMakeLists.txt",
+        "scripts/",
+        "scripts/validate_desktop_message_interactions.py",
+        "preview-ui.cmd",
+        "docs/architecture/desktop-reference-map.json",
+        "docs/architecture/desktop-ui-trace.md",
+        "docs/architecture/desktop-ui-preview.md",
+        "docs/architecture/tdesktop-parity-audit.md",
+        "docs/architecture/client.md",
+        "docs/architecture/current-state.md",
+        "scripts/import_desktop_native_calls.py",
+        "scripts/import_desktop_native_call_panel.py",
+        "scripts/import_desktop_native_check_controls.py",
+        "scripts/import_desktop_native_contact_icons.py",
+        "scripts/import_desktop_native_emoji.py",
+        "scripts/import_desktop_native_global_ttl.py",
+        "scripts/import_desktop_native_group_options.py",
+        "scripts/import_desktop_native_notifications.py",
+        "scripts/import_desktop_native_photo_editor.py",
+        "scripts/import_desktop_native_photo_tools.py",
+        "scripts/import_desktop_native_poll.py",
+        "scripts/import_desktop_native_poll_media.py",
+        "scripts/import_desktop_native_reaction_settings.py",
+        "scripts/import_desktop_native_schedule.py",
+        "scripts/import_desktop_native_scheduled_pane.py",
+        "scripts/import_desktop_native_settings_icons.py",
+        "scripts/import_desktop_native_forward.py",
+        "scripts/import_desktop_native_report.py",
+        "scripts/desktop_preview_launcher.cpp"
+      ],
+      "plan_revision": 39,
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r39-20261119023934",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r39-20261119023918",
+      "event_sequence": 1089,
+      "acquired_at_utc": "2026-11-19T02:40:31+00:00"
     }
   ],
   "delegation_records": [
@@ -13126,7 +13740,7 @@
     }
   ],
   "visible_output_required": true,
-  "visible_output_id": "tdesktop-ui-backend-parity-visible-r37-20261119005553",
+  "visible_output_id": "tdesktop-ui-backend-parity-visible-r39-20261119024030",
   "visible_output_records": [
     {
       "id": "tdesktop-ui-backend-parity-visible-r7-20261114085546",
@@ -13253,6 +13867,20 @@
       "at_utc": "2026-11-19T00:55:53+00:00",
       "assistant_body_sha256": "84540b2c0cebe9c813c4e8f922d72a501b696cb535bfe54a570cd82dd7755a8c",
       "ok": true
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-visible-r39-20261119024030",
+      "task_id": "TASK-5",
+      "source": "agent",
+      "display_channel": "main-chat",
+      "display_assertion_sha256": "0c0a226599f7e0bc4bbb6fb06d689617c1477df92461e33eae321eead2748e0a",
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r39-20261119023934",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r39-20261119023918",
+      "plan_revision": 39,
+      "event_sequence": 1088,
+      "at_utc": "2026-11-19T02:40:30+00:00",
+      "assistant_body_sha256": "3c112ada27710449d304c5fbd6d0ce2e6602220de8fd9b741d6c7aefba5b8860",
+      "ok": true
     }
   ],
   "master_backlog_required": true,
@@ -13349,7 +13977,8 @@
         "Pass270 F731 scheduled-message history and draft safety",
         "Pass271 F732 edit draft ownership across scheduled panes",
         "Pass271 F732 edit draft ownership audit corrected",
-        "Pass272 F733 native scheduled-message selection"
+        "Pass272 F733 native scheduled-message selection",
+        "Pass273 F734 native forward recipient and composer drafts"
       ],
       "covered_requirements": [
         "REQ-5"
@@ -13359,9 +13988,9 @@
       "disposition_evidence": "manual-inspection: contacts730x920 versus364x460, group730x305/photo144 versus364x153/photo72, channel730x450 versus364x225, ownprofile560x690 versus392x401, settings700minimum versus392, proxies700x820 versus364x461/445. Pinnedlib_ui registersOpenSans13; originalresources/background.tgv plus exact4colorgradient andSoftLight50 sourcefound. Maincomposer74tall versusnative46, directchatshowsgroup sender/avatar, infohorizontalhero differscenteredsource. ExistingChatBackend canhostisolateddesktop-only PreviewBackend; newsharedModalHost/ComposerField avoidrepeatedbrokenunits. Frontend repair viable now with mock data; realprovideroperationsremainunverified."
     }
   ],
-  "master_backlog_synced_at_utc": "2026-11-19T00:51:53+00:00",
-  "master_backlog_plan_revision": 37,
-  "master_backlog_event_sequence": 1040,
+  "master_backlog_synced_at_utc": "2026-11-19T02:39:26+00:00",
+  "master_backlog_plan_revision": 39,
+  "master_backlog_event_sequence": 1084,
   "plan_item_flow_required": true,
   "current_plan_item_id": null,
   "local_records": [
@@ -13675,7 +14304,7 @@
     }
   ],
   "idea_record_event_sequence": 197,
-  "exploration_output_plan_fingerprint": "bc7d7dca0837e8d737dcf63e93bf91b5f544a7bac80f9d01ed7f01f3eac9eba7",
-  "ready_task_output_plan_fingerprint": "bc7d7dca0837e8d737dcf63e93bf91b5f544a7bac80f9d01ed7f01f3eac9eba7",
+  "exploration_output_plan_fingerprint": "84c2074b415d22cacdbe5cbd6ebe24faf45ee4725fcb1043500110c7f75a489d",
+  "ready_task_output_plan_fingerprint": "84c2074b415d22cacdbe5cbd6ebe24faf45ee4725fcb1043500110c7f75a489d",
   "last_verified_at_utc": "2026-11-15T05:44:02+00:00"
 }

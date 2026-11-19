@@ -3,7 +3,7 @@
   "resource_prefix": ":/native/",
   "tdesktop_commit": "690d9209eebef6b2d4efc1778b2a100b9fa6d55f",
   "lib_ui_commit": "2485c73fa0d5bd387a218461467d048ba7203f6a",
-  "asset_count": 636,
+  "asset_count": 639,
   "assets": [
     {
       "path": "fonts/OpenSans-Italic.ttf",
@@ -11734,6 +11734,51 @@
       "source_evidence": "menuIconSend/menuIconReschedule/ui/menu_icons.style: Telegram/Resources/icons/menu/reschedule@3x.png",
       "handling_decision": "Copy original PNG dimensions and alpha unchanged; original canvas and palette roles are preserved; composer base/dot masks are layered.",
       "implementation_target": "client/src/app_desktop/assets/native/icons/menu/reschedule@3x.png"
+    },
+    {
+      "path": "icons/chat/input_forward.png",
+      "sha256": "229ff7ca29507c910333c0495bcb0317fbfffd3669c166f411c160dc711f3988",
+      "bytes": 759,
+      "source": "Telegram/Resources/icons/chat/input_forward.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/chat/input_forward.png",
+      "id": "A-native-forward-chat-input_forward-1x",
+      "type": "icon-mask",
+      "required": true,
+      "status": "reused",
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
+      "source_evidence": "HistoryView::ForwardPanel/historyForwardIcon: Telegram/Resources/icons/chat/input_forward.png",
+      "handling_decision": "Copy original PNG dimensions and alpha unchanged.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/chat/input_forward.png"
+    },
+    {
+      "path": "icons/chat/input_forward@2x.png",
+      "sha256": "e1fb274a578c255c911fa03ee48760cc02c514890a4a4514d2c6e50a057f0288",
+      "bytes": 1393,
+      "source": "Telegram/Resources/icons/chat/input_forward@2x.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/chat/input_forward@2x.png",
+      "id": "A-native-forward-chat-input_forward-2x",
+      "type": "icon-mask",
+      "required": true,
+      "status": "reused",
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
+      "source_evidence": "HistoryView::ForwardPanel/historyForwardIcon: Telegram/Resources/icons/chat/input_forward@2x.png",
+      "handling_decision": "Copy original PNG dimensions and alpha unchanged.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/chat/input_forward@2x.png"
+    },
+    {
+      "path": "icons/chat/input_forward@3x.png",
+      "sha256": "e2fdeab482c7600daf2a1b6a88cdb544d4130055242a85c0f6d1f639ec062884",
+      "bytes": 1881,
+      "source": "Telegram/Resources/icons/chat/input_forward@3x.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/chat/input_forward@3x.png",
+      "id": "A-native-forward-chat-input_forward-3x",
+      "type": "icon-mask",
+      "required": true,
+      "status": "reused",
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
+      "source_evidence": "HistoryView::ForwardPanel/historyForwardIcon: Telegram/Resources/icons/chat/input_forward@3x.png",
+      "handling_decision": "Copy original PNG dimensions and alpha unchanged.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/chat/input_forward@3x.png"
     }
   ],
   "missing_variants": [],
@@ -11758,7 +11803,7 @@
     },
     {
       "path": "icon-map.json",
-      "sha256": "9fc4112dcc49a515a73d1abce0917a2be068643c25dbb9a075dd60962cfea4bb"
+      "sha256": "b99180fc2a0c7c44bfc7b5c1d695c6a3faffb5d596b4bf5fd3901b952880beaa"
     },
     {
       "path": "qrcodegen/LICENSE-MIT.txt",

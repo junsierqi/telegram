@@ -1049,11 +1049,12 @@ protected:
             if(action>=0) { event->accept(); const auto handler=callAction; handler(currentItem(),action); return; }
         }
         QListWidget::keyPressEvent(event);
+        if(property("nativePeerKeyboardHoverEnabled").toBool() && (event->key()==Qt::Key_Down || event->key()==Qt::Key_Up || event->key()==Qt::Key_PageDown || event->key()==Qt::Key_PageUp || event->key()==Qt::Key_Home || event->key()==Qt::Key_End)) { setProperty("nativePeerKeyboardHover",true); viewport()->update(); }
     }
     void changeEvent(QEvent* event) override { QListWidget::changeEvent(event); if(event->type()==QEvent::StyleChange || event->type()==QEvent::PaletteChange) refreshStatusPalette(); }
     void resizeEvent(QResizeEvent* event) override { QListWidget::resizeEvent(event); refreshStatusPalette(); }
     bool viewportEvent(QEvent* event) override {
-        if(event->type()==QEvent::MouseMove || event->type()==QEvent::MouseButtonPress || event->type()==QEvent::MouseButtonRelease) { pointer_=static_cast<QMouseEvent*>(event)->position().toPoint(); viewport()->update(); }
+        if(event->type()==QEvent::MouseMove || event->type()==QEvent::MouseButtonPress || event->type()==QEvent::MouseButtonRelease) { pointer_=static_cast<QMouseEvent*>(event)->position().toPoint(); setProperty("nativePeerKeyboardHover",false); viewport()->update(); }
         else if(event->type()==QEvent::Leave) { pointer_=QPoint(-1,-1); viewport()->update(); }
         const bool result=QListWidget::viewportEvent(event);
         if(event->type()==QEvent::Resize) { const int wide=viewport()->width()>=260; const bool changed=widthClass_>=0 && wide!=widthClass_; widthClass_=wide; if(changed && widthClassChanged) widthClassChanged(); }
@@ -1326,14 +1327,14 @@ public:
     }
     void setPreview(QString mode,QString name,QString text,QPixmap thumbnail={}) {
         mode_=std::move(mode); name_=std::move(name); text_=std::move(text); thumbnail_=std::move(thumbnail);
-        setAccessibleName(name_); setAccessibleDescription(text_); cancel->setAccessibleName(mode_=="Edit" ? "Cancel edit" : "Cancel reply"); update();
+        setAccessibleName(name_); setAccessibleDescription(text_); cancel->setAccessibleName(mode_=="Edit" ? "Cancel edit" : mode_=="Forward" ? "Cancel forwarding" : "Cancel reply"); update();
     }
 protected:
     void resizeEvent(QResizeEvent* event) override { QWidget::resizeEvent(event); cancel->move(width()-49,0); }
     void paintEvent(QPaintEvent*) override {
         const auto variant=desktop_ui::design::active_theme_variant(); const auto& palette=desktop_ui::design::native_settings_colors();
         QPainter p(this); p.setRenderHint(QPainter::Antialiasing); p.fillRect(rect(),QColor(desktop_ui::design::active_theme().surface));
-        desktop_assets::native_icon(mode_=="Edit" ? "compose_edit" : "compose_reply",32,QColor(palette.checkbox_active)).paint(&p,QRect(7,7,32,32));
+        desktop_assets::native_icon(mode_=="Edit" ? "compose_edit" : mode_=="Forward" ? "compose_forward" : "compose_reply",32,QColor(palette.checkbox_active)).paint(&p,QRect(7,7,32,32));
         int text_left=53;
         if(!thumbnail_.isNull()) {
             const qreal dpr=devicePixelRatioF(); const int pixels=qRound(32*dpr); auto image=thumbnail_.scaled(QSize(pixels,pixels),Qt::KeepAspectRatioByExpanding,Qt::SmoothTransformation); image=image.copy((image.width()-pixels)/2,(image.height()-pixels)/2,pixels,pixels); image.setDevicePixelRatio(dpr);
@@ -2836,7 +2837,7 @@ public:
         const auto actionLink=list ? list->property("nativePeerActionLink").toString() : QString(); QFont linkFont("Open Sans"); linkFont.setPixelSize(13);
         const int actionsWidth=!actionLink.isEmpty() ? qCeil(QFontMetricsF(linkFont).horizontalAdvance(actionLink))+10 : history ? 40 : picker ? 80 : 0;
         const QRect row=standard ? option.rect.adjusted(0,list->peerTopInset(index.row()),0,-list->peerBottomInset(index.row())) : option.rect;
-        const bool over=option.state.testFlag(QStyle::State_MouseOver) && (!standard || list->peerHovered(row));
+        const bool over=(option.state.testFlag(QStyle::State_MouseOver) && (!standard || list->peerHovered(row))) || (list && list->property("nativePeerKeyboardHover").toBool() && index==list->currentIndex());
         const qreal level=list && index.data(Qt::UserRole+3).toBool() ? list->peerSelectionLevel(index,checked,true) : 0.;
         const qreal checkLevel=list && index.data(Qt::UserRole+3).toBool() ? list->peerSelectionLevel(index,checked,false) : 0.;
         painter->save(); painter->setRenderHint(QPainter::Antialiasing); painter->setRenderHint(QPainter::SmoothPixmapTransform);
@@ -6061,7 +6062,7 @@ public:
         QObject::connect(send_as_, &QToolButton::clicked, [this] { show_send_as_menu(); });
         QObject::connect(voice_, &QPushButton::clicked, [this] { start_voice_capture(); });
         QObject::connect(composer_, &ComposerField::textChanged, [this](const QString& text) {
-            const bool empty = text.trimmed().isEmpty();
+            const bool empty = text.trimmed().isEmpty() && composer_reply_mode_!="Forward";
             if (voice_ != nullptr) voice_->setVisible(empty && logged_in_);
             if (send_ != nullptr) send_->setVisible(!empty);
             show_service_command_suggestions(text);
@@ -6126,7 +6127,10 @@ public:
                                    composer_->setFocus();
                                });
                 menu.addAction(line_icon("forward", 22, QColor("#7d8790")), "Forward",
-                               [this] { forward_message(); });
+                               [this,message_id,owner=client_,generation=session_generation_,user=store_.current_user_id(),peer=conversation->conversation_id] {
+                                   if(client_!=owner || session_generation_!=generation || store_.current_user_id()!=user || store_.selected_conversation_id()!=peer) return;
+                                   forward_message(message_id);
+                               });
                 menu.addAction(line_icon("smile", 22, QColor("#7d8790")), "React",
                                [this] { react_to_message(); });
                 add_quick_reaction_selector(&menu, message_id);
@@ -12938,7 +12942,38 @@ protected:
         check_preview_scheduled_history();
         check_preview_scheduled_edit_drafts();
         check_preview_scheduled_selection();
+        check_preview_forwarding();
         std::cout << "[ok ] actual peer header menus: user/group/supergroup/channel/self/order/icons/geometry/anchor/button/submenu/Cancel/mute/provider+selection guards; remaining action dialogs and permissions unverified\n";
+    }
+
+    void check_preview_forwarding() {
+        const auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
+        const auto settle=[] { QEventLoop loop; QTimer::singleShot(180,&loop,&QEventLoop::quit); loop.exec(); };
+        const auto wait=[&](auto done) { QElapsedTimer timer; timer.start(); while(!done() && timer.elapsed()<5000) settle(); return done(); };
+        const auto capture=[&](const QString& name) { settle(); if(!args_.smoke_save_dir.empty()) grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(name+"-runtime.png")); };
+        modal_host_->dismissAll(); if(native_toast_) native_toast_->hide(); auto initial=gui_smoke_reference_sync(); backend::SyncedConversation saved; saved.conversation_id="forward-saved"; saved.title="Saved Messages"; saved.peer_kind="user"; saved.participant_user_ids={"alice"}; saved.full_snapshot=true; saved.version=1; initial.conversations.push_back(saved); client_=desktop_ui::make_preview_backend(initial,"alice"); ++session_generation_; const auto provider=client_; const std::string source="ref_user_hello_blake",target="ref_group_three";
+        const auto message=provider->send_message(source,"Original forward payload",false,0); require(message.ok,"forward fixture send failed");
+        store_.clear(); store_.set_current_user("alice"); store_.apply_sync(provider->conversation_sync());
+        const auto select=[&](const std::string& peer) { store_.set_selected_conversation(peer); conversation_->setText(qstr(peer)); render_store(); };
+        const auto count=[&](const std::string& peer) { for(const auto& p:provider->conversation_sync().conversations) if(p.conversation_id==peer) return p.messages.size(); return size_t(0); };
+        select(target); composer_->setText("Keep recipient comment"); select(source); composer_->setText("Keep source draft");
+        const auto open=[&] { select(source); message_action_id_->setText(qstr(message.message_id)); forward_message(); settle(); auto* page=qobject_cast<QDialog*>(first_top_level("forwardRecipientModal")); require(page,"forward chooser missing"); return page; };
+        auto* page=open(); auto* search=page->findChild<QLineEdit*>("forwardRecipientSearch"); auto* list=page->findChild<QListWidget*>("forwardRecipients"); require(search && list && page->width()==364,"native forward controls/width missing");
+        const auto before=count(target); capture("forward-recipient-chooser"); search->setText("no matching recipient 90384");
+        int visible=0; for(int i=0;i<list->count();++i) visible+=!list->item(i)->isHidden(); require(!visible,"forward recipient search did not filter"); QKeyEvent escapeQuery(QEvent::KeyPress,Qt::Key_Escape,Qt::NoModifier); QApplication::sendEvent(search,&escapeQuery); require(search->text().isEmpty() && page->isVisible(),"first Escape closed chooser instead of clearing query"); list->setCurrentRow(0); QKeyEvent down(QEvent::KeyPress,Qt::Key_Down,Qt::NoModifier); QApplication::sendEvent(search,&down); require(list->currentRow()==1 && list->property("nativePeerKeyboardHover").toBool(),"forward keyboard navigation/hover missing"); page->reject(); settle(); require(count(target)==before && composer_->text()=="Keep source draft","Cancel sent or changed source draft");
+        const auto choose=[&](const std::string& destination,bool keyboard=false) { auto* dialog=open(); auto* peers=dialog->findChild<QListWidget*>("forwardRecipients"); QListWidgetItem* row=nullptr; for(int i=0;i<peers->count();++i) if(str(peers->item(i)->data(Qt::UserRole).toString())==destination) row=peers->item(i); require(row,"forward recipient absent"); peers->scrollToItem(row); settle(); if(keyboard) { peers->setCurrentItem(row); auto* field=dialog->findChild<QLineEdit*>("forwardRecipientSearch"); QKeyEvent enter(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier); QApplication::sendEvent(field,&enter); settle(); return; } const auto point=peers->visualItemRect(row).center(); QMouseEvent press(QEvent::MouseButtonPress,QPointF(point),QPointF(peers->viewport()->mapToGlobal(point)),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier),release(QEvent::MouseButtonRelease,QPointF(point),QPointF(peers->viewport()->mapToGlobal(point)),Qt::LeftButton,Qt::NoButton,Qt::NoModifier); QApplication::sendEvent(peers->viewport(),&press); QApplication::sendEvent(peers->viewport(),&release); settle(); };
+        choose(target,true); require(store_.selected_conversation_id()==target && composer_reply_mode_=="Forward" && composer_forward_source_==qstr(source) && composer_->text()=="Keep recipient comment" && count(target)==before,"recipient choice sent early or discarded target draft"); capture("forward-composer-preview");
+        select(source); require(composer_->text()=="Keep source draft" && composer_reply_mode_.isEmpty(),"forward leaked into source draft"); select(target); require(composer_reply_mode_=="Forward" && composer_->text()=="Keep recipient comment","forward draft did not restore"); hide_composer_reply_bar(); require(composer_->text()=="Keep recipient comment" && composer_forward_source_.isEmpty(),"Cancel forward removed comment");
+        choose(target); composer_->clear(); require(send_->isVisible() && voice_->isHidden(),"empty forward lost Send button"); send_message(); require(wait([&] { return !forward_inflight_; }) && count(target)==before+1 && composer_reply_mode_.isEmpty(),"empty-comment forward did not deliver to chosen recipient");
+        bool routed=false; for(const auto& peer:provider->conversation_sync().conversations) if(peer.conversation_id==target) for(const auto& m:peer.messages) routed|=m.forwarded_from_conversation_id==source && m.forwarded_from_message_id==message.message_id; require(routed,"forward provenance/destination incorrect");
+        choose(target); composer_->setText("Forward comment exactly once"); const auto beforeComment=count(target); send_message(); composer_->setText("Newer unsent target input"); require(wait([&] { return !forward_inflight_; }) && count(target)==beforeComment+2 && composer_->text()=="Newer unsent target input" && composer_reply_mode_.isEmpty(),"forward completion changed newer text or lost comment");
+        choose(target); composer_reply_target_id_="missing-forward-message"; composer_->setText("Acknowledged comment before forward failure"); const auto beforeFailure=count(target); send_message(); require(wait([&] { return !forward_inflight_; }) && count(target)==beforeFailure+1 && composer_->text().isEmpty() && composer_reply_mode_=="Forward","partial forward failure lost draft or retained delivered comment"); send_message(); require(wait([&] { return !forward_inflight_; }) && count(target)==beforeFailure+1 && composer_reply_mode_=="Forward","retry duplicated acknowledged comment"); capture("forward-retry-retained"); hide_composer_reply_bar();
+        choose(target); composer_->clear(); send_message(); select(source); composer_->setText("Other peer input during forward"); require(wait([&] { return !forward_inflight_; }) && composer_->text()=="Other peer input during forward","forward completion changed another peer"); select(target); require(composer_reply_mode_.isEmpty(),"completed forward resurrected after peer return");
+        choose(target); composer_->setText("Comment before newer edit"); send_message(); const auto editId=qstr(store_.last_history_message_id(target)); show_composer_reply_bar(editId,"Edit"); composer_->setText("New edit during forward"); require(wait([&] { return !forward_inflight_; }) && composer_reply_mode_=="Edit" && composer_->text()=="New edit during forward" && composer_before_edit_.has_value(),"forward completion damaged newer edit draft"); hide_composer_reply_bar(); require(composer_reply_mode_.isEmpty(),"Cancel newer edit resurrected acknowledged forward");
+        const auto savedBefore=count("forward-saved"); choose("forward-saved"); require(wait([&] { return !forward_inflight_; }) && count("forward-saved")==savedBefore+1 && store_.selected_conversation_id()==source && composer_->text()=="Other peer input during forward","Saved Messages forward did not preserve source draft/navigation");
+        page=open(); list=page->findChild<QListWidget*>("forwardRecipients"); QListWidgetItem* stale=nullptr; for(int i=0;i<list->count();++i) if(str(list->item(i)->data(Qt::UserRole).toString())==target) stale=list->item(i); require(stale,"stale chooser target missing"); ++session_generation_; list->itemClicked(stale); require(store_.selected_conversation_id()==source && composer_reply_mode_.isEmpty(),"old-generation chooser staged forward"); page->reject();
+        modal_host_->dismissAll(); if(native_toast_) native_toast_->hide();
+        std::cout << "[ok ] actual forward recipient search/Cancel/staging/peer drafts/empty Send/comment/newer input/partial failure/retry/generation guard; multi-recipient and option flags pending\n";
     }
 
     void check_preview_history_removal() {
@@ -17040,7 +17075,7 @@ protected:
         header_actions_->setVisible(!scheduled); scheduled_header_more_->setVisible(scheduled && (header_has_creation(*conversation) || (header_premium_.value_or(false) && conversation->peer_kind!="channel" && !read_only)));
         if(scheduled) { chat_header_title_->setText(saved_messages ? "Reminders" : "Scheduled Messages"); chat_header_title_->setVerified(false); chat_header_subtitle_->hide(); chat_header_subtitle_wrap_->hide(); }
         if(scheduled_button_) { scheduled_button_->setVisible(!scheduled && composer_reply_mode_!="Edit" && std::any_of(conversation->messages.begin(),conversation->messages.end(),[](const auto& message) { return message.scheduled && !message.deleted; })); scheduled_button_->setAccessibleName(saved_messages ? "Reminders" : "Scheduled Messages"); }
-        const bool input_empty=composer_->text().trimmed().isEmpty();
+        const bool input_empty=composer_->text().trimmed().isEmpty() && composer_reply_mode_!="Forward";
         send_->setVisible(!input_empty); voice_->setVisible(input_empty);
         const bool group_or_channel=group || peer_kind==DetailPeerKind::BroadcastChannel;
         if (send_as_ != nullptr) send_as_->setVisible(group_or_channel && send_as_identity_ != QLatin1String("personal"));
@@ -18042,16 +18077,17 @@ protected:
     }
 
     struct ComposerSnapshot {
-        QString text,target,mode; int position=0,anchor=0;
+        QString text,target,mode; int position=0,anchor=0; QString forward_source; quint64 forward_token=0;
     };
     struct ComposerDraftState { ComposerSnapshot current; std::optional<ComposerSnapshot> before_edit; };
 
     ComposerSnapshot composer_snapshot() const {
         const auto cursor=composer_->textCursor();
-        return {composer_->text(),composer_reply_target_id_,composer_reply_mode_,cursor.position(),cursor.anchor()};
+        return {composer_->text(),composer_reply_target_id_,composer_reply_mode_,cursor.position(),cursor.anchor(),composer_forward_source_,composer_forward_token_};
     }
 
     bool composer_target_loaded(const ComposerSnapshot& snapshot) const {
+        if(snapshot.mode=="Forward") return !snapshot.forward_source.isEmpty() && !snapshot.target.isEmpty();
         const auto* peer=store_.selected_conversation(); if(!peer || snapshot.target.isEmpty()) return false;
         for(const auto& message:peer->messages) if(qstr(message.message_id)==snapshot.target) return !message.deleted && (snapshot.mode!="Edit" || message.sender_user_id==store_.current_user_id());
         return false;
@@ -18062,7 +18098,9 @@ protected:
         composer_before_edit_.reset(); hide_composer_reply_bar(); composer_->setText(snapshot.text);
         auto cursor=composer_->textCursor(); const int maximum=std::max(0,composer_->document()->characterCount()-1);
         cursor.setPosition(std::clamp(snapshot.anchor,0,maximum)); cursor.setPosition(std::clamp(snapshot.position,0,maximum),QTextCursor::KeepAnchor); composer_->setTextCursor(cursor);
-        if(composer_target_loaded(snapshot)) show_composer_reply_bar(snapshot.target,snapshot.mode);
+        composer_forward_source_=snapshot.forward_source; composer_forward_token_=snapshot.forward_token;
+        if(snapshot.mode=="Forward" && !snapshot.forward_source.isEmpty()) show_composer_reply_bar(snapshot.target,snapshot.mode);
+        else if(composer_target_loaded(snapshot)) show_composer_reply_bar(snapshot.target,snapshot.mode);
     }
 
     bool scheduled_history_active() const { return !scheduled_peer_.empty(); }
@@ -18169,9 +18207,10 @@ protected:
 
     void sync_composer_conversation() {
         if(!composer_) return;
+        if(forward_inflight_ && forward_generation_!=session_generation_) { forward_inflight_=false; send_->setEnabled(true); }
         const auto scope=store_.account_scope();
         if(composer_draft_owner_.lock()!=client_ || composer_draft_scope_!=scope || composer_draft_user_!=store_.current_user_id()) {
-            composer_drafts_.clear(); scheduled_drafts_.clear(); composer_draft_peer_.clear(); composer_before_edit_.reset();
+            composer_drafts_.clear(); scheduled_drafts_.clear(); composer_draft_peer_.clear(); composer_before_edit_.reset(); forward_inflight_=false; send_->setEnabled(true);
             apply_composer_snapshot({}); composer_draft_owner_=client_; composer_draft_scope_=scope; composer_draft_user_=store_.current_user_id();
         }
         const auto selected=store_.selected_conversation_id(); if(selected==composer_draft_peer_) return;
@@ -18205,6 +18244,15 @@ protected:
         if(!composer_reply_preview_ || composer_reply_target_id_.isEmpty()) return;
         QString title=composer_reply_mode_=="Edit" ? QStringLiteral("Edit message") : QStringLiteral("Reply");
         QString preview=QStringLiteral("Message unavailable"); QPixmap thumbnail;
+        if(composer_reply_mode_=="Forward") {
+            title="Forwarded message";
+            for(const auto& peer:store_.conversations()) if(qstr(peer.conversation_id)==composer_forward_source_) for(const auto& message:peer.messages) if(qstr(message.message_id)==composer_reply_target_id_) {
+                title=sender_names_.value(qstr(message.sender_user_id),message.sender_user_id==store_.current_user_id() ? display_name_->text() : peer_display_title(peer));
+                preview=message.deleted ? "Deleted message" : !message.text.empty() ? qstr(message.text) : !message.filename.empty() ? qstr(message.filename) : "Message";
+                if(!message.attachment_id.empty()) thumbnail=thumbnail_cache_.value(qstr(message.attachment_id));
+            }
+            preview.replace('\n',' '); composer_reply_preview_->setPreview("Forward",title,preview,thumbnail); return;
+        }
         if(const auto* peer=store_.selected_conversation()) for(const auto& message:peer->messages) if(qstr(message.message_id)==composer_reply_target_id_) {
             if(composer_reply_mode_!="Edit") {
                 title=sender_names_.value(qstr(message.sender_user_id),message.sender_user_id==store_.current_user_id() ? display_name_->text() : QStringLiteral("Unknown user"));
@@ -18220,6 +18268,7 @@ protected:
     void show_composer_reply_bar(const QString& message_id, const QString& mode) {
         if (!composer_reply_bar_ || !composer_reply_preview_) return;
         if(!composer_restoring_ && mode=="Edit" && composer_reply_mode_!="Edit") composer_before_edit_=composer_snapshot();
+        if(mode!="Forward") { composer_forward_source_.clear(); composer_forward_token_=0; }
         composer_reply_target_id_=message_id; composer_reply_mode_=mode; message_action_id_->setText(message_id);
         refresh_composer_reply_preview(); composer_reply_bar_->setVisible(true); refresh_composer_status();
     }
@@ -18229,6 +18278,7 @@ protected:
         composer_before_edit_.reset();
         composer_reply_target_id_.clear();
         composer_reply_mode_.clear();
+        composer_forward_source_.clear(); composer_forward_token_=0;
         if (composer_reply_bar_ != nullptr) composer_reply_bar_->setVisible(false);
         if(before_edit) apply_composer_snapshot(*before_edit);
         refresh_composer_status();
@@ -18439,6 +18489,7 @@ protected:
 
     void refresh_composer_status() {
         if(composer_status_label_) { composer_status_label_->clear(); composer_status_label_->hide(); }
+        if(send_ && voice_ && composer_) { const bool empty=composer_->text().trimmed().isEmpty() && composer_reply_mode_!="Forward"; send_->setVisible(!empty); voice_->setVisible(empty); }
         if(composer_) composer_->setPlaceholderText(composer_reply_mode_=="Edit" ? QStringLiteral("Edit message") : QStringLiteral("Write a message..."));
     }
 
@@ -18513,6 +18564,7 @@ protected:
     }
 
     void send_message(bool silent = false, long long scheduled_at_ms = 0) {
+        if(composer_reply_mode_=="Forward") { send_forward_draft(silent,scheduled_at_ms); return; }
         if (!client_ || composer_->text().trimmed().isEmpty() || selected_peer_read_only()) return;
         if(scheduled_history_active() && scheduled_at_ms<=0 && composer_reply_mode_!="Edit") { show_schedule_message_dialog(); return; }
         if (composer_reply_bar_ != nullptr && composer_reply_bar_->isVisible()
@@ -18607,28 +18659,76 @@ protected:
         });
     }
 
-    void forward_message() {
-        if (!client_ || message_action_id_->text().trimmed().isEmpty()) return;
-        const auto conversation = str(conversation_->text());
-        const auto message_id = str(message_action_id_->text().trimmed());
-        set_message_action_enabled(false);
-        auto client = client_;
-        std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, conversation, message_id] {
-            const auto sent = client->forward_message(conversation, message_id, conversation);
-            QMetaObject::invokeMethod(qApp, [this, conversation, sent, window_guard, client] {
-                if (!window_guard || client_ != client) return;
-                if (shutting_down_) return;
-                set_message_action_enabled(true);
-                if (!sent.ok) {
-                    append_line("[error] forward failed: " + qstr(sent.error_code + " " + sent.error_message));
-                    return;
-                }
-                store_.apply_sent_message(conversation, sent);
-                message_action_id_->setText(qstr(sent.message_id));
-                save_cache();
-                render_store();
-                statusBar()->showMessage("Message forwarded");
-            }, Qt::QueuedConnection);
+    void forward_message(const QString& explicitMessage={}) {
+        const auto owner=client_; const auto generation=session_generation_; const auto user=store_.current_user_id(),source=store_.selected_conversation_id();
+        const auto id=explicitMessage.isEmpty() ? message_action_id_->text().trimmed() : explicitMessage;
+        const auto* current=store_.selected_conversation();
+        if(!owner || !current || scheduled_history_active() || id.isEmpty() || std::none_of(current->messages.begin(),current->messages.end(),[&](const auto& m) { return qstr(m.message_id)==id && !m.deleted && !m.scheduled && m.message_id.rfind("local_",0)!=0; })) return;
+        auto* dialog=new QDialog(this); dialog->setObjectName("forwardRecipientModal"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->resize(364,594);
+        auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0);
+        auto* title=new NativeSettingsTitle(QStringLiteral("Forward to\u2026")); title->setFixedHeight(48); title->setContentsMargins(24,0,24,0); root->addWidget(title);
+        auto* searchWrap=new NativeMemberSearch([this](const QString& peer,const QString& name) { return avatar_pixmap_for(str(peer),name,32); },dialog); searchWrap->setProperty("nativePeerSearchNavigation",true); auto* search=searchWrap->searchField(); search->setObjectName("forwardRecipientSearch"); root->addWidget(searchWrap);
+        auto* list=new NativeConversationList(); list->setObjectName("forwardRecipients"); list->setProperty("nativePeerKeyboardHoverEnabled",true); list->setPeerListStyle(true); list->setItemDelegate(new ContactsDelegate(list)); list->setSelectionMode(QAbstractItemView::NoSelection); list->setMouseTracking(true); list->setFrameShape(QFrame::NoFrame); list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff); root->addWidget(list,1); searchWrap->bind(list);
+        auto peers=store_.conversations(); std::stable_partition(peers.begin(),peers.end(),[this](const auto& peer) { return is_saved_messages_peer(peer); });
+        for(const auto& peer:peers) {
+            if(peer.peer_kind=="service") continue;
+            const auto name=peer_display_title(peer);
+            auto* item=new QListWidgetItem(QIcon(is_saved_messages_peer(peer) ? native_saved_messages_avatar(42,devicePixelRatioF()) : avatar_pixmap_for(peer_avatar_seed(peer),name,42)),name+"\n"+(is_saved_messages_peer(peer) ? "Your cloud storage" : peer.peer_kind=="channel" ? "channel" : peer.peer_kind=="group" ? "group" : "last seen recently"),list);
+            item->setData(Qt::UserRole,qstr(peer.conversation_id)); item->setData(Qt::UserRole+1,peer_user_id_for(peer));
+        }
+        list->setStatus(list->count() ? QString() : QString("No chats found"));
+        auto* actions=new QHBoxLayout(); actions->setContentsMargins(6,10,10,10); actions->addStretch(); auto* cancel=new NativeBoxButton("Cancel"); cancel->setProperty("nativeCallFooter",true); cancel->setAutoDefault(false); cancel->setFixedHeight(34); actions->addWidget(cancel); root->addLayout(actions);
+        connect(cancel,&QPushButton::clicked,dialog,&QDialog::reject);
+        connect(search,&QLineEdit::textChanged,list,[list](const QString& text) { int count=0; for(int i=0;i<list->count();++i) { auto* row=list->item(i); const bool match=row->text().contains(text.trimmed(),Qt::CaseInsensitive); row->setHidden(!match); count+=match; } list->setStatus(count ? QString() : QString("No chats found")); });
+        const auto choose=[this,page=QPointer<QDialog>(dialog),owner,generation,user,source,id](QListWidgetItem* row) {
+            if(!page || !row || client_!=owner || session_generation_!=generation || store_.current_user_id()!=user || store_.selected_conversation_id()!=source || scheduled_history_active()) return;
+            const auto destination=str(row->data(Qt::UserRole).toString());
+            const auto peers=store_.conversations(); if(std::none_of(peers.begin(),peers.end(),[&](const auto& p) { return p.conversation_id==destination; })) return;
+            const auto target=std::find_if(peers.begin(),peers.end(),[&](const auto& p) { return p.conversation_id==destination; });
+            if(is_saved_messages_peer(*target) && destination!=source) {
+                if(forward_inflight_) return;
+                ComposerSnapshot draft; draft.mode="Forward"; draft.target=id; draft.forward_source=qstr(source); draft.forward_token=++forward_token_sequence_;
+                page->accept(); submit_forward_draft(destination,draft); return;
+            }
+            const auto details=desktop_ui::preview_peer_details(*owner,destination);
+            if(details.can_send.has_value() && !*details.can_send) { show_native_toast("You can't send messages to this chat.",page); return; }
+            page->accept(); store_.set_selected_conversation(destination); conversation_->setText(qstr(destination)); render_store();
+            // Leave an active edit before staging a forward, restoring its previous text.
+            if(composer_reply_mode_=="Edit") hide_composer_reply_bar();
+            composer_forward_source_=qstr(source); composer_forward_token_=++forward_token_sequence_; show_composer_reply_bar(id,"Forward"); composer_->setFocus();
+        };
+        connect(list,&QListWidget::itemClicked,dialog,choose);
+        connect(list,&QListWidget::itemActivated,dialog,choose);
+        connect(search,&QLineEdit::returnPressed,dialog,[list,choose] { if(auto* current=list->currentItem(); current && !current->isHidden()) { choose(current); return; } for(int i=0;i<list->count();++i) if(!list->item(i)->isHidden()) { choose(list->item(i)); break; } });
+        present_dialog(dialog); refresh_calls_dialog_palette(dialog); search->setFocus();
+    }
+
+    void send_forward_draft(bool silent,long long scheduledAt) {
+        if(!client_ || forward_inflight_ || selected_peer_read_only() || composer_forward_source_.isEmpty() || composer_reply_target_id_.isEmpty()) return;
+        if(silent || scheduledAt>0 || scheduled_history_active()) { show_native_toast("Forward scheduling and silent forwarding aren't available for this account yet."); return; }
+        submit_forward_draft(store_.selected_conversation_id(),composer_snapshot());
+    }
+
+    void submit_forward_draft(const std::string& destination,const ComposerSnapshot& submitted) {
+        if(!client_ || destination.empty() || forward_inflight_) return;
+        const auto owner=client_; const auto generation=session_generation_; const auto user=store_.current_user_id();
+        forward_generation_=generation; forward_inflight_=true; send_->setEnabled(false);
+        std::thread([this,guard=QPointer<DesktopWindow>(this),owner,generation,user,destination,submitted] {
+            backend::MessageResult comment; const bool hasComment=!submitted.text.trimmed().isEmpty();
+            if(hasComment) comment=owner->send_message(destination,str(submitted.text),false,0);
+            backend::MessageResult sent; if(!hasComment || comment.ok) sent=owner->forward_message(str(submitted.forward_source),str(submitted.target),destination);
+            QMetaObject::invokeMethod(qApp,[this,guard,owner,generation,user,destination,submitted,hasComment,comment,sent] {
+                if(!guard || shutting_down_ || client_!=owner || session_generation_!=generation || store_.current_user_id()!=user) return;
+                forward_inflight_=false; send_->setEnabled(true);
+                if(hasComment && comment.ok) store_.apply_sent_message(destination,comment);
+                if(sent.ok) store_.apply_sent_message(destination,sent);
+                // Update only the originating draft. A newer comment or another chat is never cleared.
+                const auto finish=[&](ComposerSnapshot& draft) { if(draft.mode!="Forward" || draft.forward_token!=submitted.forward_token || draft.forward_source!=submitted.forward_source || draft.target!=submitted.target) return false; if(hasComment && comment.ok && draft.text==submitted.text) draft.text.clear(); if(sent.ok) { draft.mode.clear(); draft.target.clear(); draft.forward_source.clear(); draft.forward_token=0; } return sent.ok || (hasComment && comment.ok); };
+                if(composer_draft_peer_==destination && !scheduled_history_active()) { if(composer_before_edit_) finish(*composer_before_edit_); auto current=composer_snapshot(); if(finish(current)) apply_composer_snapshot(current); }
+                else if(scheduled_peer_==destination) { finish(scheduled_regular_draft_); if(scheduled_regular_before_) finish(*scheduled_regular_before_); }
+                else { auto it=composer_drafts_.find(qstr(destination)); if(it!=composer_drafts_.end()) { finish(it->current); if(it->before_edit) finish(*it->before_edit); } }
+                save_cache(); render_store(); if(!sent.ok) show_native_toast("Couldn't forward the message. Your draft has been kept.");
+            },Qt::QueuedConnection);
         }).detach();
     }
 
@@ -20096,6 +20196,10 @@ protected:
     bool composer_restoring_=false;
     QString composer_reply_target_id_;
     QString composer_reply_mode_;
+    QString composer_forward_source_;
+    quint64 composer_forward_token_=0,forward_token_sequence_=0;
+    bool forward_inflight_=false;
+    quint64 forward_generation_=0;
     ComposerField* composer_ {nullptr};
     QMenu* service_command_menu_ {nullptr};
     QPushButton* attach_ {nullptr};

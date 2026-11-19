@@ -3,8 +3,8 @@
 ## Current Phase
 
 - Status: in_progress
-- Current focus: REQ-5 TASK-5 native UI alignment remains active
-- Next gate: original-reference visual alignment and frontend state verification
+- Current focus: TASK-5 REQ-5 native Report/remaining header UI and ordinary message interactions
+- Next gate: Complete feasible UI source/interaction verification without claiming original pixel or backend capability acceptance
 
 ## Local Records
 
@@ -12,10 +12,10 @@
 
 | Role | Latest Evidence | Covers |
 |------|-----------------|--------|
-| Planner | Requirements REQ-5 TASK-5 and acceptance matrix retained. Implementation plan revision37 adds explicit scripts/validate_desktop_message_interactions.py under existing desktop/UI regression scope. Plan: carry the guarded edit-draft implementation forward,replace obsolete two-argument shape assertion with origin-pane and actor/session checks,refresh export/source proofs,and checkpoint partial. Root solo executor;no separate supervisor or subagent assigned. Existing continue instruction covers this repair. No feature/backend scope expansion. Native multiselect remains next;original pixels and remote backend acceptance remain open. Risk: avoid losing passing runtime evidence or treating this script change as whole-UI completion. | REQ-5 |
-| Implementer | REQ-5 TASK-5 Pass272 F733 implemented shared selected-ID/circle/palette/check animation,mouse/Shift/keyboard/100-limit state in bubble_list_view.cpp/.h;native selected actions,150ms OutCirc54px clipped header,source contexts,confirmations,per-ID bulk deletion/partial-error retention and actor/draft guards in main.cpp. Reused original menu/select and checkbox masks,636 assets unchanged. Actual preview fixture covers success/Cancel/partial failure/peer/generation/new drafts. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r37-20261119021200 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r37-20261119005218 GUARDED_APPLY_ID tdesktop-ui-backend-parity-guarded-apply-r37-20261119021200. All272 product/doc patches guarded;all planned-path coverage retained from10045 without changing untouched files. Independent preview copy/runtime staged and local Windows package smoke completed;preview26859012 untouched,mobile2 excluded. Ordinary-history selection/report/wallpaper/sharing/export/typed rights still next. | REQ-5 |
-| Validator | REQ-5 TASK-5 Pass272 fixture-only Releaseece761a3 Calls light24.917/dark24.398/dark2 33.713,GUI35 offscreen1x22.416/Windows2x38.812,full light95.823/dark100.394,Windows Calls31.913/notifications12.790,TCP7/7 6.442 pass;photo regressions light/dark2 pass. Source-only39/39 export groups691 inputs9 manifests exact working/index/export match;636assets16support. Manual-inspection raw circle/header/confirmation/delete/error targets. Fresh dimension contracts pass;strict26failed9unverified. Package same SHA localQt Windows notifications smoke15.132 passed with Qt installation absent from PATH;other-machine/launcher/media hardware unverified. Product source/runtime runners frozen during final build/captures. Formal atomicity/send-now/reschedule/rights/original pixels not accepted. | REQ-5 |
-| Reviewer | REQ-5 TASK-5 Pass272 implementation and verification reviewed;same-agent review by root only; no separate agent ran checks. Implementation Quality Contract:source circle/check/selected palette geometry,source150ms OutCirc single clipped header,one active header at settled frames,no extra native windows,mouse/Shift/Escape/Enter/100cap and independent normal/queue drafts. Bulk deletion reuses existing provider RPC with captured actor/session/peer,updates acknowledged IDs and preserves failures;pruning linear in loaded rows,inactive animation state released. Obvious better alternative check:reuse owned menu/select/check resources and existing view/native confirmations rather than duplicate assets/native windows or pretend atomic backend endpoint. Counterexamples include partial provider failure,Cancel,new input,peer/generation changes and oversize ranges. All272 patches guarded;historical resolved audit lapse remains preserved. Source/runtime/provenance evidence supports partial slice only;strict26failed9unverified,ordinary selection and header action dialogs/typed capabilities remain open. Preview26859012 left open;package copy tested without replacing user window. | REQ-5 |
+| Planner | REQ-5 TASK-5 requirements and acceptance matrix retained at revision39;the revision38 scope was preserved and quality contract labels clarified before READY. Controlled Exploration option-comparison chooses native Qt component reuse with pinned source assets. Current F734 fixes Forward current-chat routing through recipient selection and per-peer forward drafts,with actual self destination and actor/token guards. Root solo execution;no separate supervisor assigned. READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r39-20261119023934 and EXPLORATION_OUTPUT_ID tdesktop-ui-backend-parity-explore-r39-20261119023918. Remaining ordinary menus/selection/header action pages stay within TASK-5. Local commits authorized;mobile user edits and preview268 preserved;remote backend capabilities and original pixels retain explicit limits. | REQ-5 |
+| Implementer | REQ-5 TASK-5 Pass273 F734 implemented native recipient/search/keyboard/current-row Enter and Escape,actual-self branch,original49px Forward composer and3DPR mask,per-peer unique-token snapshots,empty-comment send,existing comment+forward RPC partial failure and retry safety in main.cpp. Reused owned modal,peer/search/delegate,composer,Saved avatar and provider components. Original3 masks plus importer/manifest/alias total639assets16support;16 existing importers updated totals,source/trace docs preserve remaining scope. Actor/provider/generation/peer captured before menus and asynchronous requests;completion updates matching current/stored/pre-edit drafts only. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r39-20261119032754 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r39-20261119023934;all planned-path guard coverage retained from024031. Product text patches guarded,native resources generated by scoped pinned importer. Final Release b4935485 built;compiled sources/resources/runners frozen for final captures;docs afterward. Preview26859012 and mobile2 untouched. Remaining forward multi-recipient/options/new contacts/topics/rights and ordinary/header UI stay active. | REQ-5 |
+| Validator | REQ-5 TASK-5 Pass273 fixture-only Release b49354858bd03254ef904b5f40c558bcdfd09e103bccf625042df9966d016f68 final Calls light35.668/dark2 54.701,GUI35 offscreen1x22.458/Windows2x40.365,full light129.903/dark155.928,Windows Calls58.307/notifications15.963,TCP7/7 5.832 PASS in artifacts/desktop-page-pass273-final-* logs/manifests. Actual forward tests cover recipient click/search/Cancel/keyboard-current-Enter/Down-hover/Escape,source-target drafts,empty Send,comment+forward/provenance,partial failure/retry,newer text/edit/pre-edit/peer switch,self destination and old-generation chooser. Source-only40/40 fresh staged-export groups pass;694 inputs6 manifests working/index/export exact in desktop-page-pass273-source-proof.json;639assets16support. Manual-inspection raw final light/Windows/dark2 chooser/composer/failure targets. Fresh layout contracts pass;fresh strict26failed9unverified. Remote/official forwarding,rights,atomicity,other-machine runtime and original pixels remain unverified;Store24/24 is prior270 evidence only. User preview26859012 stays open/responding and mobile hashes preserved. | REQ-5 |
+| Reviewer | REQ-5 TASK-5 Pass273 same-agent review by root only; no separate agent ran checks. Implementation Quality Contract: Forward now routes explicit source/message/chosen peer;normal target stages draft and actual self cross-peer forwards directly without consuming source or target text. Native original masks/footer/Saved avatar/search/keyboard/49px preview reuse existing components;no new native popup windows. Captured provider/user/generation/peer and unique tokens prevent stale menu/results from touching newer inputs;completion also retires matching stored pre-edit snapshots so Cancel cannot resurrect sent forwards. Partial comment acknowledgement clears only matching accepted text before retry;separate RPCs are explicitly non-atomic. Obvious better alternative check:reuse NativeConversationList,NativeMemberSearch,NativeComposePreview and existing APIs rather than duplicate IDs/dialogs/assets or change backend protocol. Counterexamples exercised no-send-before-commit,Cancel,missing source on provider,accepted comment then failed forward,retry,newer edit/peer and stale session;manual images caught footer/avatar issues and final keyboard review caught first-row Enter before repeated captures. Source694/6manifest proof and40 export groups match final Release. Strict26failed9unverified retained,no original-pixel/remote/other-machine claims. Multi-recipient/options/new-chat/topic/rights and remaining ordinary/header pages remain open;preview26859012 and mobile edits preserved. | REQ-5 |
 | Closer | Pre-close verify passed; prior role evidence is current. TASK-5 REQ-5 identified transient top-level menu-window source is closed by a partial milestone, while full native pixel acceptance remains incomplete. Final decision Progress with gate alignment partial26failed9unverified; final preview restarted and available. No commit,push,publish or baseline promotion. Continue static Settings/chat/info alignment with both Show-event and animation regressions retained; no blanket all-display no-flicker claim. | REQ-5 |
 
 ## Milestone History
@@ -5506,5 +5506,190 @@ Validation types: real-product-path, mock-only, fixture-only, source-only, dom-o
 ### 2026-11-19T02:12:56+00:00 - checkpoint
 
 - Detail: Pass272 F733 native scheduled-message selection: REQ-5 TASK-5 selected circles/background/check animation,150ms clipped header/context/buttons,Shift/keyboard/100cap,native confirmations and real preview bulk-delete/partial failure/draft guards; verified: fixture-only Release full light/dark,35GUI1x/Windows2x,Windows menus/notifications,dark2,TCP7/7,localQt package startup;source-only39 export groups691 inputs9 manifests;manual-inspection targets;strict26failed9unverified; gate: partial
+- Covers: REQ-5
+
+### 2026-11-19T02:34:29+00:00 - backlog-sync
+
+- Detail: Synced master backlog: MB-1, MB-2, MB-3, MB-4, MB-5
+
+### 2026-11-19T02:34:30+00:00 - role-planner
+
+- Detail: Requirements REQ-5 and acceptance matrix retained. TASK-5 implementation plan revision38 makes native importer/launcher paths explicit and refreshes legacy ownership to root solo execution,no separate supervisor/subagent. Plan F734 repairs concrete Forward current-chat mutation using native recipient chooser and draft staging;then ordinary message menus/selection and remaining header pages. Reuse current Qt peer list/composer/selection/provider API,import pinned input_forward mask,keep actor/draft guards. No production backend/protocol scope expansion;local commits remain authorized. Risk: preserve scheduled drafts and unsupported flag semantics,prove chosen recipient before sending,keep original strict26failed9unverified honest.
+- Covers: REQ-5
+
+### 2026-11-19T02:34:30+00:00 - exploration-render
+
+- Detail: Exploration output generated/refreshed: tdesktop-ui-backend-parity-explore-r38-20261119023430
+
+### 2026-11-19T02:39:18+00:00 - exploration-render
+
+- Detail: Exploration output generated/refreshed: tdesktop-ui-backend-parity-explore-r39-20261119023918
+
+### 2026-11-19T02:39:26+00:00 - backlog-sync
+
+- Detail: Synced master backlog: MB-1, MB-2, MB-3, MB-4, MB-5
+
+### 2026-11-19T02:39:34+00:00 - implementation-ready
+
+- Detail: Implementation gate marked READY; ready_output=tdesktop-ui-backend-parity-r39-20261119023934
+
+### 2026-11-19T02:39:34+00:00 - implementation-enter-task
+
+- Detail: Entered TASK-5; ready_output=tdesktop-ui-backend-parity-r39-20261119023934
+
+### 2026-11-19T02:40:13+00:00 - implementation-enter-task
+
+- Detail: Entered TASK-5; ready_output=tdesktop-ui-backend-parity-r39-20261119023934
+
+### 2026-11-19T02:40:30+00:00 - implementation-visible-output
+
+- Detail: Visible output recorded: tdesktop-ui-backend-parity-visible-r39-20261119024030 for TASK-5
+
+### 2026-11-19T02:40:31+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r39-20261119024031: agent owns TASK-5
+
+### 2026-11-19T02:40:31+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r39-20261119024031 for TASK-5
+
+### 2026-11-19T02:41:56+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r39-20261119024156 for TASK-5
+
+### 2026-11-19T02:41:56+00:00 - implementation-guarded-apply
+
+- Detail: Applied guarded patch for TASK-5: scripts/import_desktop_native_call_panel.py, scripts/import_desktop_native_calls.py, scripts/import_desktop_native_check_controls.py, scripts/import_desktop_native_contact_icons.py, scripts/import_desktop_native_emoji.py, scripts/import_desktop_native_forward.py, scripts/import_desktop_native_global_ttl.py, scripts/import_desktop_native_group_options.py, scripts/import_desktop_native_notifications.py, scripts/import_desktop_native_photo_editor.py, scripts/import_desktop_native_photo_tools.py, scripts/import_desktop_native_poll.py, scripts/import_desktop_native_poll_media.py, scripts/import_desktop_native_reaction_settings.py, scripts/import_desktop_native_schedule.py, scripts/import_desktop_native_scheduled_pane.py, scripts/import_desktop_native_settings_icons.py
+
+### 2026-11-19T02:43:12+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r39-20261119024312 for TASK-5
+
+### 2026-11-19T02:43:12+00:00 - implementation-guarded-apply
+
+- Detail: Applied guarded patch for TASK-5: client/src/app_desktop/main.cpp
+
+### 2026-11-19T02:48:08+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r39-20261119024808 for TASK-5
+
+### 2026-11-19T02:48:08+00:00 - implementation-guarded-apply
+
+- Detail: Applied guarded patch for TASK-5: client/src/app_desktop/main.cpp
+
+### 2026-11-19T02:49:46+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r39-20261119024946 for TASK-5
+
+### 2026-11-19T02:49:46+00:00 - implementation-guarded-apply
+
+- Detail: Applied guarded patch for TASK-5: client/src/app_desktop/main.cpp
+
+### 2026-11-19T02:51:45+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r39-20261119025145 for TASK-5
+
+### 2026-11-19T02:51:45+00:00 - implementation-guarded-apply
+
+- Detail: Applied guarded patch for TASK-5: client/src/app_desktop/main.cpp
+
+### 2026-11-19T02:54:06+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r39-20261119025406 for TASK-5
+
+### 2026-11-19T02:54:07+00:00 - implementation-guarded-apply
+
+- Detail: Applied guarded patch for TASK-5: client/src/app_desktop/main.cpp
+
+### 2026-11-19T02:55:58+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r39-20261119025558 for TASK-5
+
+### 2026-11-19T02:55:58+00:00 - implementation-guarded-apply
+
+- Detail: Applied guarded patch for TASK-5: client/src/app_desktop/main.cpp
+
+### 2026-11-19T02:56:00+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r39-20261119025600 for TASK-5
+
+### 2026-11-19T02:56:00+00:00 - implementation-guarded-apply
+
+- Detail: Applied guarded patch for TASK-5: client/src/app_desktop/main.cpp
+
+### 2026-11-19T02:59:33+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r39-20261119025933 for TASK-5
+
+### 2026-11-19T02:59:33+00:00 - implementation-guarded-apply
+
+- Detail: Applied guarded patch for TASK-5: client/src/app_desktop/main.cpp
+
+### 2026-11-19T03:00:17+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r39-20261119030017 for TASK-5
+
+### 2026-11-19T03:00:17+00:00 - implementation-guarded-apply
+
+- Detail: Applied guarded patch for TASK-5: docs/architecture/desktop-ui-trace.md, docs/architecture/tdesktop-parity-audit.md
+
+### 2026-11-19T03:02:00+00:00 - role-planner
+
+- Detail: REQ-5 TASK-5 requirements and acceptance matrix retained at revision39;the revision38 scope was preserved and quality contract labels clarified before READY. Controlled Exploration option-comparison chooses native Qt component reuse with pinned source assets. Current F734 fixes Forward current-chat routing through recipient selection and per-peer forward drafts,with actual self destination and actor/token guards. Root solo execution;no separate supervisor assigned. READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r39-20261119023934 and EXPLORATION_OUTPUT_ID tdesktop-ui-backend-parity-explore-r39-20261119023918. Remaining ordinary menus/selection/header action pages stay within TASK-5. Local commits authorized;mobile user edits and preview268 preserved;remote backend capabilities and original pixels retain explicit limits.
+- Covers: REQ-5
+
+### 2026-11-19T03:12:09+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r39-20261119031209 for TASK-5
+
+### 2026-11-19T03:12:09+00:00 - implementation-guarded-apply
+
+- Detail: Applied guarded patch for TASK-5: client/src/app_desktop/main.cpp
+
+### 2026-11-19T03:18:07+00:00 - role-implementer
+
+- Detail: REQ-5 TASK-5 Pass273 F734 implemented native recipient chooser/search/list/footer,actual self forwarding,per-peer Forward composer snapshots with unique tokens,original49px preview and32px input_forward mask,empty-comment Send,actor/session/destination guarded legacy RPCs and partial-comment retry handling in main.cpp. Keyboard search now forwards Up/Down/Page navigation,marks current row,Enter uses current recipient and first Escape clears query. The ordinary Forward action captures message/provider/user/generation/peer before menu interaction. Reused existing Saved avatar,NativeConversationList/ContactsDelegate,NativeMemberSearch,NativeComposePreview and provider APIs. Added original3DPR masks and import_desktop_native_forward.py;updated existing importer totals639assets16support;trace/audit docs recorded partial scope. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r39-20261119031209 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r39-20261119023934;all planned-path guard coverage retained from024031,all text patches guarded and native resources produced by guarded-scope importer. Release built with compiled inputs frozen for final captures. Multi-recipient/options/new-contact/topic support and ordinary menus/header dialogs remain open. Preview26859012 and original mobile2 edits preserved.
+- Covers: REQ-5
+
+### 2026-11-19T03:27:54+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r39-20261119032754 for TASK-5
+
+### 2026-11-19T03:27:54+00:00 - implementation-guarded-apply
+
+- Detail: Applied guarded patch for TASK-5: docs/architecture/desktop-ui-trace.md, docs/architecture/tdesktop-parity-audit.md
+
+### 2026-11-19T03:28:25+00:00 - role-implementer
+
+- Detail: REQ-5 TASK-5 Pass273 F734 implemented native recipient/search/keyboard/current-row Enter and Escape,actual-self branch,original49px Forward composer and3DPR mask,per-peer unique-token snapshots,empty-comment send,existing comment+forward RPC partial failure and retry safety in main.cpp. Reused owned modal,peer/search/delegate,composer,Saved avatar and provider components. Original3 masks plus importer/manifest/alias total639assets16support;16 existing importers updated totals,source/trace docs preserve remaining scope. Actor/provider/generation/peer captured before menus and asynchronous requests;completion updates matching current/stored/pre-edit drafts only. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r39-20261119032754 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r39-20261119023934;all planned-path guard coverage retained from024031. Product text patches guarded,native resources generated by scoped pinned importer. Final Release b4935485 built;compiled sources/resources/runners frozen for final captures;docs afterward. Preview26859012 and mobile2 untouched. Remaining forward multi-recipient/options/new contacts/topics/rights and ordinary/header UI stay active.
+- Covers: REQ-5
+
+### 2026-11-19T03:28:47+00:00 - role-validator
+
+- Detail: REQ-5 TASK-5 Pass273 fixture-only Release b49354858bd03254ef904b5f40c558bcdfd09e103bccf625042df9966d016f68 final Calls light35.668/dark2 54.701,GUI35 offscreen1x22.458/Windows2x40.365,full light129.903/dark155.928,Windows Calls58.307/notifications15.963,TCP7/7 5.832 PASS in artifacts/desktop-page-pass273-final-* logs/manifests. Actual forward tests cover recipient click/search/Cancel/keyboard-current-Enter/Down-hover/Escape,source-target drafts,empty Send,comment+forward/provenance,partial failure/retry,newer text/edit/pre-edit/peer switch,self destination and old-generation chooser. Source-only40/40 fresh staged-export groups pass;694 inputs6 manifests working/index/export exact in desktop-page-pass273-source-proof.json;639assets16support. Manual-inspection raw final light/Windows/dark2 chooser/composer/failure targets. Fresh layout contracts pass;fresh strict26failed9unverified. Remote/official forwarding,rights,atomicity,other-machine runtime and original pixels remain unverified;Store24/24 is prior270 evidence only. User preview26859012 stays open/responding and mobile hashes preserved.
+- Covers: REQ-5
+
+### 2026-11-19T03:30:12+00:00 - role-reviewer
+
+- Detail: REQ-5 TASK-5 Pass273 same-agent review by root only; no separate agent ran checks. Implementation Quality Contract: Forward now routes explicit source/message/chosen peer;normal target stages draft and actual self cross-peer forwards directly without consuming source or target text. Native original masks/footer/Saved avatar/search/keyboard/49px preview reuse existing components;no new native popup windows. Captured provider/user/generation/peer and unique tokens prevent stale menu/results from touching newer inputs;completion also retires matching stored pre-edit snapshots so Cancel cannot resurrect sent forwards. Partial comment acknowledgement clears only matching accepted text before retry;separate RPCs are explicitly non-atomic. Obvious better alternative check:reuse NativeConversationList,NativeMemberSearch,NativeComposePreview and existing APIs rather than duplicate IDs/dialogs/assets or change backend protocol. Counterexamples exercised no-send-before-commit,Cancel,missing source on provider,accepted comment then failed forward,retry,newer edit/peer and stale session;manual images caught footer/avatar issues and final keyboard review caught first-row Enter before repeated captures. Source694/6manifest proof and40 export groups match final Release. Strict26failed9unverified retained,no original-pixel/remote/other-machine claims. Multi-recipient/options/new-chat/topic/rights and remaining ordinary/header pages remain open;preview26859012 and mobile edits preserved.
+- Covers: REQ-5
+
+## Pass273 F734 native forward recipient and composer drafts (gate: partial)
+
+- Timestamp: 2026-11-19T03:30:37+00:00
+- Delivered: REQ-5 TASK-5 explicit recipient choice,native search/keyboard/preview,actual self forwarding,unique per-peer drafts and comment-forward partial failure/retry/pre-edit protection
+- Verified: fixture-only final Release full light/dark,GUI35 1x/Windows2x,Calls light/dark2/Windows,notifications Windows,TCP7/7;source-only40 export groups694 inputs6 manifests exact;manual-inspection targets;strict26failed9unverified
+- Next: F735 native Report page and remaining header action dialogs;ordinary message menus/selection and forwarding multi-recipient/options remain open;keep preview26859012
+- Covers: REQ-5
+
+### Verification - Pass273 F734 native forward recipient and composer drafts (gate: partial)
+
+- Timestamp: 2026-11-19T03:30:37+00:00
+- Verified: fixture-only final Release full light/dark,GUI35 1x/Windows2x,Calls light/dark2/Windows,notifications Windows,TCP7/7;source-only40 export groups694 inputs6 manifests exact;manual-inspection targets;strict26failed9unverified
+- Covers: REQ-5
+
+### 2026-11-19T03:30:37+00:00 - checkpoint
+
+- Detail: Pass273 F734 native forward recipient and composer drafts: REQ-5 TASK-5 explicit recipient choice,native search/keyboard/preview,actual self forwarding,unique per-peer drafts and comment-forward partial failure/retry/pre-edit protection; verified: fixture-only final Release full light/dark,GUI35 1x/Windows2x,Calls light/dark2/Windows,notifications Windows,TCP7/7;source-only40 export groups694 inputs6 manifests exact;manual-inspection targets;strict26failed9unverified; gate: partial
 - Covers: REQ-5
 
