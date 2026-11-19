@@ -234,6 +234,7 @@ struct Args {
     bool preview_proxy = false;
     bool preview_colors = false;
     bool preview_calls = false;
+    bool preview_sharing = false;
     bool preview_notifications = false;
     bool ui_workflow_smoke = false;
 };
@@ -351,6 +352,21 @@ protected:
     void showEvent(QShowEvent* event) override { QWidget::showEvent(event); frame_=0; elapsed_.restart(); timer_.start(); }
     void hideEvent(QHideEvent* event) override { timer_.stop(); QWidget::hideEvent(event); }
     void paintEvent(QPaintEvent*) override { QPainter painter(this); painter.setRenderHint(QPainter::SmoothPixmapTransform); painter.drawPixmap(QPoint(),desktop_assets::native_report_frame(property("nativeReportFrameOverride").isValid() ? property("nativeReportFrameOverride").toInt() : frame_,devicePixelRatioF())); }
+private:
+    QTimer timer_; QElapsedTimer elapsed_; int frame_=0;
+};
+
+class NativeSharingIllustration final : public QWidget {
+public:
+    explicit NativeSharingIllustration(QWidget* parent=nullptr):QWidget(parent) {
+        setFixedSize(120,120); setStyleSheet("background:transparent;"); setAccessibleName("Disable sharing illustration"); timer_.setInterval(16);
+        connect(&timer_,&QTimer::timeout,this,[this] { const int next=std::min(89,int(elapsed_.elapsed()*60/1000)); if(next!=frame_) { frame_=next; update(); } if(next==89) timer_.stop(); });
+    }
+    int frame() const { return frame_; }
+protected:
+    void showEvent(QShowEvent* event) override { QWidget::showEvent(event); frame_=0; elapsed_.restart(); timer_.start(); }
+    void hideEvent(QHideEvent* event) override { timer_.stop(); QWidget::hideEvent(event); }
+    void paintEvent(QPaintEvent*) override { QPainter painter(this); painter.setRenderHint(QPainter::SmoothPixmapTransform); painter.drawPixmap(QPoint(),desktop_assets::native_sharing_frame(property("nativeSharingFrameOverride").isValid() ? property("nativeSharingFrameOverride").toInt() : frame_,devicePixelRatioF())); }
 private:
     QTimer timer_; QElapsedTimer elapsed_; int frame_=0;
 };
@@ -2651,12 +2667,13 @@ bool parse_args(int argc, char** argv, Args& out) {
             const auto* value = next("--backend");
             if (!value) return false;
             out.backend_provider = value;
-        } else if (arg == "--ui-preview" || arg == "--ui-preview-smoke" || arg == "--ui-preview-login" || arg == "--ui-preview-login-smoke" || arg == "--ui-preview-profile-smoke" || arg == "--ui-preview-contacts-smoke" || arg == "--ui-preview-power-smoke" || arg == "--ui-preview-media-smoke" || arg == "--ui-preview-birthday-smoke" || arg == "--ui-preview-group-smoke" || arg == "--ui-preview-channel-smoke" || arg == "--ui-preview-language-smoke" || arg == "--ui-preview-photo-smoke" || arg == "--ui-preview-proxy-smoke" || arg == "--ui-preview-colors-smoke" || arg == "--ui-preview-calls-smoke" || arg == "--ui-preview-notifications-smoke") {
+        } else if (arg == "--ui-preview" || arg == "--ui-preview-smoke" || arg == "--ui-preview-login" || arg == "--ui-preview-login-smoke" || arg == "--ui-preview-profile-smoke" || arg == "--ui-preview-contacts-smoke" || arg == "--ui-preview-power-smoke" || arg == "--ui-preview-media-smoke" || arg == "--ui-preview-birthday-smoke" || arg == "--ui-preview-group-smoke" || arg == "--ui-preview-channel-smoke" || arg == "--ui-preview-language-smoke" || arg == "--ui-preview-photo-smoke" || arg == "--ui-preview-proxy-smoke" || arg == "--ui-preview-colors-smoke" || arg == "--ui-preview-calls-smoke" || arg == "--ui-preview-notifications-smoke" || arg == "--ui-preview-sharing-smoke") {
             out.ui_preview = true;
-            out.preview_smoke = arg == "--ui-preview-notifications-smoke" || arg == "--ui-preview-calls-smoke" || arg == "--ui-preview-colors-smoke" || arg == "--ui-preview-proxy-smoke" || arg == "--ui-preview-photo-smoke" || arg == "--ui-preview-language-smoke" || arg == "--ui-preview-channel-smoke" || arg == "--ui-preview-group-smoke" || arg == "--ui-preview-birthday-smoke" || arg == "--ui-preview-media-smoke" || arg == "--ui-preview-power-smoke" || arg == "--ui-preview-smoke" || arg == "--ui-preview-login-smoke" || arg == "--ui-preview-profile-smoke" || arg == "--ui-preview-contacts-smoke";
+            out.preview_smoke = arg == "--ui-preview-sharing-smoke" || arg == "--ui-preview-notifications-smoke" || arg == "--ui-preview-calls-smoke" || arg == "--ui-preview-colors-smoke" || arg == "--ui-preview-proxy-smoke" || arg == "--ui-preview-photo-smoke" || arg == "--ui-preview-language-smoke" || arg == "--ui-preview-channel-smoke" || arg == "--ui-preview-group-smoke" || arg == "--ui-preview-birthday-smoke" || arg == "--ui-preview-media-smoke" || arg == "--ui-preview-power-smoke" || arg == "--ui-preview-smoke" || arg == "--ui-preview-login-smoke" || arg == "--ui-preview-profile-smoke" || arg == "--ui-preview-contacts-smoke";
             out.preview_profile = arg == "--ui-preview-profile-smoke";
             out.preview_contacts = arg == "--ui-preview-contacts-smoke";
             out.preview_calls = arg == "--ui-preview-calls-smoke";
+            out.preview_sharing = arg == "--ui-preview-sharing-smoke";
             out.preview_notifications = arg == "--ui-preview-notifications-smoke";
             out.preview_power = arg == "--ui-preview-power-smoke";
             out.preview_media = arg == "--ui-preview-media-smoke";
@@ -3490,7 +3507,10 @@ protected:
         const auto overInk=property("nativeRoundForegroundOver").value<QColor>();
         if(isEnabled() && option.state.testFlag(QStyle::State_MouseOver) && overInk.isValid()) textInk=overInk;
         painter.setPen(textInk);
-        line.draw(&painter,QPointF((width()-textWidth)/2,text_top_+qRound(metrics.ascent())-line.ascent()));
+        const auto leading=property("nativeRoundLeadingIcon").toString(); const int iconSpace=leading.isEmpty() ? 0 : 14;
+        const int left=(width()-textWidth-iconSpace)/2;
+        if(!leading.isEmpty()) desktop_assets::native_icon(leading,12,textInk).paint(&painter,QRect(left,15,12,12));
+        line.draw(&painter,QPointF(left+iconSpace,text_top_+qRound(metrics.ascent())-line.ascent()));
     }
 private:
     NativeRippleAnimation ripple_;
@@ -3825,7 +3845,7 @@ private:
 
 class NativeMessageDialog final : public QDialog {
 public:
-    NativeMessageDialog(QWidget* parent,const QString& title,const QString& text,QMessageBox::StandardButtons options,QMessageBox::StandardButton requestedDefault,const QString& affirmative={},const QString& negative={},bool attention=false,const QString& headerTitle={},const QPixmap& avatar={}):QDialog(parent) {
+    NativeMessageDialog(QWidget* parent,const QString& title,const QString& text,QMessageBox::StandardButtons options,QMessageBox::StandardButton requestedDefault,const QString& affirmative={},const QString& negative={},bool attention=false,const QString& headerTitle={},const QPixmap& avatar={},bool trustedMarkup=false):QDialog(parent) {
         setObjectName("nativeMessageModal"); setWindowTitle(title);
         if(options==QMessageBox::NoButton) options=QMessageBox::Ok;
         auto* root=new QVBoxLayout(this); root->setContentsMargins(0,0,0,0); root->setSpacing(0);
@@ -3840,7 +3860,7 @@ public:
             const int height=qRound(QFontMetricsF(metricsFont).height()); caption->setGeometry(60,(48-height)/2,212,height); caption->setProperty("nativeSourceTextTop",0);
             content_->addWidget(header); content_->addSpacing(14);
         }
-        auto html=text.toHtmlEscaped(); html.replace("\r\n","\n"); html.replace("\n","<br>");
+        auto html=trustedMarkup ? text : text.toHtmlEscaped(); html.replace("\r\n","\n"); html.replace("\n","<br>");
         text_=new NativeRichTextParagraph(html,272,14,0); text_->setProperty("nativeRichSourceColor","boxTextFg"); text_->setObjectName("nativeMessageText"); text_->setFocusPolicy(Qt::NoFocus); content_->addWidget(text_);
         scroll_->setWidget(body); root->addWidget(scroll_,1);
         auto* footer=new QWidget(); footer->setFixedHeight(54); auto* buttons=new QHBoxLayout(footer); buttons->setContentsMargins(6,10,10,10); buttons->setSpacing(6); buttons->addStretch();
@@ -6204,7 +6224,7 @@ public:
         if (args_.ui_preview) {
             if(args_.preview_login) QTimer::singleShot(0,this,[this] { show_login_dialog(); });
             else QTimer::singleShot(0, this, [this] { connect_and_sync(); });
-            if(args_.preview_smoke) QTimer::singleShot(250,this,[this] { if(args_.preview_login) run_preview_login_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_notifications || args_.preview_calls || args_.preview_contacts || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
+            if(args_.preview_smoke) QTimer::singleShot(250,this,[this] { if(args_.preview_login) run_preview_login_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_sharing || args_.preview_notifications || args_.preview_calls || args_.preview_contacts || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
         } else if (args_.ui_workflow_smoke) {
             QTimer::singleShot(250, this, [this] { run_ui_workflow_smoke(); });
         } else if (has_remembered_login_ && !args_.gui_smoke && !password_->text().isEmpty()) {
@@ -7069,24 +7089,81 @@ private:
         composer_->setFocus();
     }
 
+    bool preview_content_sharing_disabled(const std::string& peer) const {
+        return client_ && desktop_ui::preview_peer_details(*client_,peer).sharing_disabled.value_or(false);
+    }
+
+    void show_peer_sharing_action(const std::string& peer,std::optional<bool> premiumOverride={}) {
+        if(!client_ || !store_.selected_conversation() || store_.selected_conversation_id()!=peer) return;
+        const auto owner=client_; const auto generation=session_generation_; const auto user=store_.current_user_id(),scope=store_.account_scope();
+        const auto valid=[this,owner,generation,user,scope,peer] { return !shutting_down_ && client_==owner && session_generation_==generation && store_.current_user_id()==user && store_.account_scope()==scope && store_.selected_conversation_id()==peer && !scheduled_history_active(); };
+        const auto details=desktop_ui::preview_peer_details(*owner,peer);
+        if(details.sharing_disabled.value_or(false)) {
+            const bool request=details.sharing_disabled_by_peer;
+            if(request) {
+                const auto name=peer_display_title(*store_.selected_conversation()).toHtmlEscaped();
+                NativeMessageDialog question(this,"Enable Sharing",QString("You need <span style='font-weight:600'>%1's</span> approval to enable sharing. Send a request?").arg(name),QMessageBox::Yes|QMessageBox::No,QMessageBox::No,"Send Request","Cancel",false,"Enable Sharing",{},true);
+                exec_sheet(&question,320); if(question.selectedButton()!=QMessageBox::Yes) return;
+            }
+            if(!valid() || desktop_ui::preview_peer_details(*owner,peer).sharing_disabled_by_peer!=request || !preview_content_sharing_disabled(peer)) return;
+            const auto result=desktop_ui::preview_set_sharing_disabled(*owner,peer,false);
+            if(!result.ok) { show_native_toast("Couldn't enable sharing. Try again."); return; }
+            update_message_selection_bar(); show_native_toast(request ? "Request sent." : "Sharing enabled for this chat."); return;
+        }
+        if(first_top_level("disableSharingModal")) return;
+        bool premium=header_premium_.value_or(true);
+        if(desktop_ui::is_preview_backend(*owner)) premium=owner->account_features_get().premium;
+        if(premiumOverride.has_value()) premium=*premiumOverride;
+        auto* dialog=new QDialog(this); dialog->setObjectName("disableSharingModal"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->setFixedWidth(364);
+        auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,12,0,0); root->setSpacing(0);
+        auto* illustration=new NativeSharingIllustration(dialog); illustration->setObjectName("sharingIllustration"); root->addWidget(illustration,0,Qt::AlignHCenter); root->addSpacing(20);
+        auto* title=new QLabel("Disable Sharing"); title->setObjectName("sharingTitle"); title->setAlignment(Qt::AlignCenter); title->setFixedHeight(24); title->setStyleSheet(QString("background:transparent;color:%1;font-family:'Open Sans';font-size:17px;font-weight:600;").arg(native_resolved_color("windowBoldFg",Qt::black).name())); root->addWidget(title); root->addSpacing(8);
+        const QStringList names={"No Forwarding","No Saving"},abouts={"Disable message forwarding to other chats.","Disable copying texts and saving photos and videos to gallery."},icons={"header_no_share","sharing_no_save"};
+        for(int i=0;i<2;++i) {
+            auto* wrap=new QWidget(); wrap->setObjectName("sharingFeature"+QString::number(i)); auto* row=new QHBoxLayout(wrap); row->setContentsMargins(24,8,24,6); row->setSpacing(0);
+            auto* iconWrap=new QWidget(); iconWrap->setFixedWidth(46); auto* icon=new QLabel(iconWrap); icon->setObjectName("sharingFeatureIcon"+QString::number(i)); icon->setGeometry(3,7,24,24); icon->setPixmap(line_icon(icons[i],24,native_settings_muted_ink()).pixmap(QSize(24,24),devicePixelRatioF())); row->addWidget(iconWrap);
+            auto* text=new QVBoxLayout(); text->setContentsMargins(0,0,0,0); text->setSpacing(2);
+            auto* name=new QLabel(names[i]); name->setFixedHeight(18); name->setStyleSheet(QString("background:transparent;color:%1;font-size:13px;font-weight:600;").arg(native_resolved_color("windowBoldFg",Qt::black).name())); text->addWidget(name);
+            auto* about=new QLabel(abouts[i]); about->setWordWrap(true); about->setStyleSheet(QString("background:transparent;color:%1;font-size:13px;").arg(native_resolved_color("windowSubTextFg",Qt::gray).name())); text->addWidget(about); row->addLayout(text,1); root->addWidget(wrap);
+        }
+        auto* actions=new QHBoxLayout(); actions->setContentsMargins(28,16,28,27);
+        auto* submit=new NativeRoundButton(premium ? "Disable Sharing" : "Unlock with Telegram Premium",12,4,true); submit->setObjectName("sharingSubmit"); submit->setProperty("nativeSharingPremium",premium); submit->setProperty("nativeRoundLeadingIcon",premium ? QString() : QString("schedule_repeat_lock")); submit->setFixedSize(308,42); submit->setAutoDefault(false); submit->setDefault(true);
+        const auto bg=native_resolved_color("activeButtonBg",QColor(desktop_ui::design::active_theme().primary)).name(),fg=native_resolved_color("activeButtonFg",Qt::white).name(),over=native_resolved_color("activeButtonBgOver",QColor(bg)).name();
+        const auto disabledBg=QString::fromUtf8(desktop_ui::design::active_theme().surface_muted),disabledFg=QString::fromUtf8(desktop_ui::design::active_theme().text_muted);
+        submit->setStyleSheet(QString("QPushButton {background:%1;color:%2;border:none;border-radius:4px;padding:0;font-family:'Open Sans';font-size:13px;font-weight:600;} QPushButton:hover {background:%3;} QPushButton:disabled {background:%4;color:%5;}").arg(bg,fg,over,disabledBg,disabledFg));
+        submit->setEnabled(details.sharing_disabled.has_value()); if(!submit->isEnabled()) { submit->setToolTip("Sharing controls aren't available for this account yet."); submit->setAccessibleDescription(submit->toolTip()); } actions->addWidget(submit); root->addLayout(actions);
+        auto* close=new NativeTopBarButton("compose_close",dialog); close->setObjectName("sharingClose"); close->setAccessibleName("Close"); close->setFocusPolicy(Qt::NoFocus); close->setGeometry(324,0,40,40); connect(close,&QToolButton::clicked,dialog,&QDialog::reject);
+        connect(submit,&QPushButton::clicked,dialog,[this,owner,peer,valid,premium,page=QPointer<QDialog>(dialog)] {
+            if(!page) return; if(!valid() || preview_content_sharing_disabled(peer)) { page->reject(); return; } if(modal_host_->activeDialog()!=page) return;
+            if(!premium) { show_information(page,"Telegram Premium","Premium subscriptions aren't available for this account yet."); return; }
+            const auto result=desktop_ui::preview_set_sharing_disabled(*owner,peer,true);
+            if(!result.ok) { show_native_toast("Couldn't disable sharing. Your chat has not changed.",page); return; }
+            ++clipboard_image_request_; page->accept(); update_message_selection_bar(); show_native_toast("Sharing disabled for this chat.");
+        });
+        dialog->ensurePolished(); dialog->adjustSize();
+        present_dialog(dialog); close->raise(); submit->setFocus();
+    }
+
     void populate_message_context_menu(QMenu* menu,const QString& messageId) {
         menu->setObjectName("messageContextMenu"); configure_telegram_menu(menu);
         const auto* peer=store_.selected_conversation(); if(!peer || !client_) return;
         const auto message=std::find_if(peer->messages.begin(),peer->messages.end(),[&](const auto& m) { return qstr(m.message_id)==messageId && !m.deleted; });
         if(message==peer->messages.end()) return;
-        const auto owner=client_; const auto generation=session_generation_; const auto user=store_.current_user_id(); const auto peerId=peer->conversation_id;
-        const auto valid=[this,owner,generation,user,peerId,messageId] {
-            if(shutting_down_ || client_!=owner || session_generation_!=generation || store_.current_user_id()!=user || store_.selected_conversation_id()!=peerId || scheduled_history_active()) return false;
+        const auto owner=client_; const auto generation=session_generation_; const auto user=store_.current_user_id(),scope=store_.account_scope(); const auto peerId=peer->conversation_id;
+        const auto valid=[this,owner,generation,user,scope,peerId,messageId] {
+            if(shutting_down_ || client_!=owner || session_generation_!=generation || store_.current_user_id()!=user || store_.account_scope()!=scope || store_.selected_conversation_id()!=peerId || scheduled_history_active()) return false;
             const auto* current=store_.selected_conversation();
             return current && std::any_of(current->messages.begin(),current->messages.end(),[&](const auto& m) { return qstr(m.message_id)==messageId && !m.deleted; });
         };
         const auto add=[&](const QString& text,const QString& icon,std::function<void()> action) {
             return add_peer_menu_action(menu,text,icon,[valid,action=std::move(action)] { if(valid()) action(); });
         };
+        const auto sharingAllowed=[this,owner,peerId] { return client_==owner && !desktop_ui::preview_peer_details(*owner,peerId).sharing_disabled.value_or(false); };
+        const auto addShared=[&](const QString& text,const QString& icon,std::function<void()> action) { if(sharingAllowed()) add(text,icon,[sharingAllowed,action=std::move(action)] { if(sharingAllowed()) action(); }); };
         const auto selected=messages_->selectedMessageIds();
         if(selected.contains(messageId)) {
             const auto selectionValid=ordinary_message_context(selected,true);
-            add("Forward Selected","forward",[this,selectionValid,selected] { if(selectionValid()) forward_messages(selected); });
+            addShared("Forward Selected","forward",[this,selectionValid,selected] { if(selectionValid()) forward_messages(selected); });
             if(std::all_of(selected.begin(),selected.end(),[this](const auto& id) { return can_delete_message_locally(id); })) add("Delete Selected","delete",[this,selectionValid,selected] { if(selectionValid()) delete_messages_action(selected,true); });
             add("Clear Selection","header_checklist",[this,selectionValid] { if(selectionValid()) messages_->clearMessageSelection(); });
             return;
@@ -7098,11 +7175,11 @@ private:
         add(pinned ? "Unpin" : "Pin",pinned ? "unpin" : "pin",[this,messageId,pinned] { pin_message(!pinned,messageId); });
         const auto attachment=attachment_id_for_message(messageId);
         if(!attachment.isEmpty()) {
-            add("Save As...",message->mime_type.rfind("image/",0)==0 ? "menu_save_image" : "menu_download",[this,attachment] { save_attachment(attachment); });
-            if(message->mime_type.rfind("image/",0)==0) add("Copy Image","copy",[this,attachment] { copy_attachment_image(attachment); });
+            addShared("Save As...",message->mime_type.rfind("image/",0)==0 ? "menu_save_image" : "menu_download",[this,attachment] { save_attachment(attachment); });
+            if(message->mime_type.rfind("image/",0)==0) addShared("Copy Image","copy",[this,attachment] { copy_attachment_image(attachment); });
         }
-        if(!message->text.empty()) add("Copy Text","copy",[this,messageId] { ++clipboard_image_request_; QApplication::clipboard()->setText(message_full_text_for(messageId)); });
-        add("Forward","forward",[this,messageId] { forward_message(messageId); });
+        if(!message->text.empty()) addShared("Copy Text","copy",[this,messageId] { ++clipboard_image_request_; QApplication::clipboard()->setText(message_full_text_for(messageId)); });
+        addShared("Forward","forward",[this,messageId] { forward_message(messageId); });
         const bool canDelete=own || peer->peer_kind=="user" || peer->peer_kind=="bot" || peer->peer_kind=="service" || peer->peer_kind=="group" || is_saved_messages_peer(*peer);
         if(canDelete) add("Delete","delete",[this,messageId] { delete_message_action(messageId); });
         // HistoryItem::suggestReport: regular incoming bot/channel messages.
@@ -7179,8 +7256,8 @@ private:
 
     void populate_header_peer_menu(QMenu* menu,const desktop_ui::DesktopConversation& peer,const HeaderPeerMenuOptions& options) {
         configure_telegram_menu(menu); menu->setProperty("nativeExpandedSeparator",true);
-        const auto id=peer.conversation_id; const auto provider=client_; const auto generation=session_generation_; const auto user=store_.current_user_id();
-        const auto valid=[this,id,provider,generation,user] { return provider && client_==provider && session_generation_==generation && store_.selected_conversation_id()==id && store_.current_user_id()==user; };
+        const auto id=peer.conversation_id; const auto provider=client_; const auto generation=session_generation_; const auto user=store_.current_user_id(),scope=store_.account_scope();
+        const auto valid=[this,id,provider,generation,user,scope] { return provider && client_==provider && session_generation_==generation && store_.selected_conversation_id()==id && store_.current_user_id()==user && store_.account_scope()==scope; };
         const bool channel=peer.peer_kind=="channel", supergroup=peer.peer_kind=="supergroup";
         const bool group=peer.peer_kind=="group" || supergroup;
         const bool self=is_saved_messages_peer(peer);
@@ -7216,7 +7293,7 @@ private:
         if(!skipCreation && options.premium && !channel && (!group || details.can_send.value_or(true))) add("Create Checklist","header_checklist");
         if(!group && !channel) {
             add("Set Wallpaper","settings_account_colors",[this] { show_peer_wallpaper_picker(); });
-            if(!self && peer.peer_kind!="bot" && peer.peer_kind!="service") add("Disable Sharing","header_no_share");
+            if(!self && peer.peer_kind!="bot" && peer.peer_kind!="service") { const bool disabled=details.sharing_disabled.value_or(false); add(disabled ? "Enable Sharing" : "Disable Sharing",disabled ? "header_share_on" : "header_no_share",[this,id,disabled] { if(preview_content_sharing_disabled(id)==disabled) show_peer_sharing_action(id); }); }
         }
         add("Export chat history","header_export",[this] { show_chat_export_settings(); });
         if(group || channel) add("Report","header_report",[this] { show_native_report_dialog(); });
@@ -13421,6 +13498,7 @@ protected:
         require(wait([&] { const auto* selected=store_.selected_conversation(); return selected && selected->muted_until_ms==0; }) && backendMute()==0,"peer Unmute action did not restore provider/store");
         check_preview_chat_export();
         check_preview_peer_wallpaper();
+        check_preview_sharing();
         check_preview_history_removal();
         check_preview_global_ttl();
         check_preview_date_time();
@@ -13439,6 +13517,41 @@ protected:
         check_preview_pin_confirmation();
         check_preview_delete_confirmation();
         std::cout << "[ok ] actual peer header menus: user/group/supergroup/channel/self/order/icons/geometry/anchor/button/submenu/Cancel/mute/provider+selection guards; remaining action dialogs and permissions unverified\n";
+    }
+
+    void check_preview_sharing() {
+        ensure_modal_host();
+        const auto require=[](bool ok,const char* error) { if(!ok) throw std::runtime_error(error); };
+        const auto settle=[] { qApp->processEvents(); QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete); };
+        const auto oldStore=store_; const auto oldOwner=client_; const auto oldGeneration=session_generation_; const auto oldPremium=header_premium_; const auto oldDraft=composer_snapshot(); const auto oldDrafts=composer_drafts_; const auto oldDraftPeer=composer_draft_peer_; const auto oldBefore=composer_before_edit_;
+        const auto restore=qScopeGuard([&] { modal_host_->dismissAll(); if(native_toast_) native_toast_->hide(); client_=oldOwner; session_generation_=oldGeneration; store_=oldStore; conversation_->setText(qstr(store_.selected_conversation_id())); render_store(); apply_composer_snapshot(oldDraft); composer_drafts_=oldDrafts; composer_draft_peer_=oldDraftPeer; composer_before_edit_=oldBefore; header_premium_=oldPremium; });
+        auto clipboard=snapshot_native_clipboard(); const auto restoreClipboard=qScopeGuard([saved=std::move(clipboard)]() mutable { QApplication::clipboard()->setMimeData(saved.release()); });
+        const std::string peer="ref_user_hello_blake",other="ref_group_three";
+        const auto install=[&] { modal_host_->dismissAll(); client_=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),"alice"); ++session_generation_; store_.clear(); store_.set_account_scope("sharing-fixture-a"); store_.set_current_user("alice"); store_.apply_sync(client_->conversation_sync()); store_.set_selected_conversation(peer); conversation_->setText(qstr(peer)); render_store(); settle(); };
+        install(); const auto owner=client_; composer_->setText("Keep sharing draft");
+        const auto sent=owner->send_message(peer,"Sharing fixture text"); require(sent.ok,"sharing text fixture failed"); QImage image(8,8,QImage::Format_RGB32); image.fill(Qt::red); QByteArray bytes; QBuffer buffer(&bytes); buffer.open(QIODevice::WriteOnly); require(image.save(&buffer,"PNG"),"sharing image fixture failed"); const auto media=owner->send_attachment(peer,"Sharing photo","sharing.png","image/png",std::string(bytes.constData(),bytes.size())); require(media.ok,"sharing media fixture failed"); store_.apply_sync(owner->conversation_sync()); render_store();
+        const auto state=[&] { return desktop_ui::preview_peer_details(*client_,peer); };
+        const auto find=[](QMenu& menu,const QString& label)->QAction* { for(auto* action:menu.actions()) if(action->text()==label) return action; return nullptr; };
+        const auto header=[&](const QString& label) { QMenu menu(this); populate_header_peer_menu(&menu,*store_.selected_conversation(),false); auto* action=find(menu,label); require(action && action->isEnabled(),"sharing header action absent or disabled"); action->trigger(); settle(); };
+        const auto page=[&] { settle(); auto* result=qobject_cast<QDialog*>(first_top_level("disableSharingModal")); if(!result) { for(auto* widget:QApplication::allWidgets()) if(widget->objectName()=="disableSharingModal") std::cout<<"[sharing hidden] visible="<<widget->isVisible()<<" width="<<widget->width()<<" height="<<widget->height()<<"\n"; throw std::runtime_error("native sharing page not visible"); } std::cout<<"[sharing geometry] "<<result->width()<<"x"<<result->height()<<" host="<<modal_host_->width()<<"x"<<modal_host_->height()<<"\n"; if(!args_.smoke_save_dir.empty()) result->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("sharing-open-diagnostic.png")); require(result->width()==364,"native sharing page width differs from364"); return result; };
+        const auto capture=[&](QDialog* dialog,const QString& name) { if(auto* illustration=dialog->findChild<QWidget*>("sharingIllustration")) { illustration->setProperty("nativeSharingFrameOverride",89); illustration->update(); } settle(); if(!args_.smoke_save_dir.empty()) dialog->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(name+"-runtime.png")); };
+        header("Disable Sharing"); auto* dialog=page(); auto* submit=dialog->findChild<QPushButton*>("sharingSubmit"); require(submit && submit->size()==QSize(308,42) && submit->text()=="Disable Sharing" && dialog->findChild<QWidget*>("sharingIllustration")->size()==QSize(120,120),"native sharing animation/button geometry missing"); require(desktop_assets::native_sharing_frame(-1).isNull() && desktop_assets::native_sharing_frame(90).isNull() && !desktop_assets::native_sharing_frame(89,2).isNull() && desktop_assets::native_sharing_frame(0).toImage()!=desktop_assets::native_sharing_frame(89).toImage(),"sharing original animation frames/DPR missing"); capture(dialog,"sharing-premium"); dialog->findChild<QToolButton*>("sharingClose")->click(); settle(); require(!state().sharing_disabled.value_or(true) && composer_->text()=="Keep sharing draft","sharing Cancel changed state/draft");
+        show_peer_sharing_action(peer,false); dialog=page(); submit=dialog->findChild<QPushButton*>("sharingSubmit"); require(submit->text()=="Unlock with Telegram Premium" && !submit->property("nativeRoundLeadingIcon").toString().isEmpty(),"non-Premium sharing lost source locked button"); capture(dialog,"sharing-locked"); dialog->reject(); settle();
+        QMenu stale(this); populate_message_context_menu(&stale,qstr(sent.message_id)); auto* copy=find(stale,"Copy Text"); auto* forward=find(stale,"Forward"); require(copy && forward,"sharing stale action fixture missing"); QApplication::clipboard()->setText("Keep protected clipboard");
+        header("Disable Sharing"); page()->findChild<QPushButton*>("sharingSubmit")->click(); settle(); require(state().sharing_disabled.value_or(false) && !first_top_level("disableSharingModal"),"sharing Apply did not commit preview state"); copy->trigger(); forward->trigger(); require(QApplication::clipboard()->text()=="Keep protected clipboard" && !first_top_level("forwardRecipientModal"),"stale menu bypassed sharing flag");
+        QMenu protectedMedia(this); populate_message_context_menu(&protectedMedia,qstr(media.message_id)); require(!find(protectedMedia,"Copy Text") && !find(protectedMedia,"Copy Image") && !find(protectedMedia,"Save As...") && !find(protectedMedia,"Forward") && find(protectedMedia,"Reply"),"protected photo still exposes copy/save/forward or loses Reply");
+        copy_attachment_image(qstr(media.attachment_id)); QTemporaryDir temporary; require(temporary.isValid(),"sharing temporary directory failed"); const auto file=QDir(temporary.path()).filePath("must-not-save.png"); save_attachment(qstr(media.attachment_id),file); settle(); require(!QFile::exists(file) && findChildren<QObject*>("attachmentCopyRequest").isEmpty(),"direct protected copy/save dispatched");
+        messages_->selectMessage(qstr(sent.message_id)); update_message_selection_bar(); require(!message_selection_bar_->sendNow->isEnabled(),"protected selection still enables Forward"); QMenu selected(this); populate_message_context_menu(&selected,qstr(sent.message_id)); require(!find(selected,"Forward Selected") && find(selected,"Delete Selected"),"protected selection lost delete or retained Forward"); messages_->clearMessageSelection(false);
+        const auto denied=owner->forward_message(peer,sent.message_id,other); require(!denied.ok && denied.error_code=="sharing_disabled","preview provider forwarded protected source");
+        const auto count=[&] { const auto sync=owner->conversation_sync(); for(const auto& chat:sync.conversations) if(chat.conversation_id==other) return chat.messages.size(); return size_t(0); }; const auto before=count(); auto draft=composer_snapshot(); draft.mode="Forward"; draft.target=qstr(sent.message_id); draft.forward_source=qstr(peer); draft.forward_targets={qstr(sent.message_id)}; draft.text="Keep protected comment"; submit_forward_draft(other,draft); settle(); require(before==count() && composer_->text()=="Keep sharing draft" && !forward_inflight_,"protected forward sent comment or lost input");
+        header("Enable Sharing"); require(!state().sharing_disabled.value_or(true),"own sharing could not be enabled"); require(desktop_ui::preview_set_sharing_disabled(*owner,peer,true,true).ok,"peer-disabled fixture failed");
+        bool observed=false; QTimer::singleShot(0,this,[&] { auto* box=modal_host_->activeDialog(); observed=box!=nullptr; if(box) box->reject(); }); show_peer_sharing_action(peer); require(observed && !state().sharing_request_pending && state().sharing_disabled.value_or(false),"sharing request Cancel changed flag");
+        observed=false; QTimer::singleShot(0,this,[&] { auto* box=modal_host_->activeDialog(); if(!box) return; capture(box,"sharing-enable-request"); auto* title=box->findChild<QLabel*>("nativeMessageHeaderTitle"); auto* body=box->findChild<QTextBrowser*>("nativeMessageText"); if(title && title->text()=="Enable Sharing" && body) { const int at=body->toPlainText().indexOf("Hello Blake's"); if(at>=0) { QTextCursor cursor(body->document()); cursor.setPosition(at); cursor.setPosition(at+13,QTextCursor::KeepAnchor); observed=cursor.charFormat().fontWeight()>=QFont::DemiBold; } } for(auto* button:box->findChildren<QPushButton*>()) if(button->text()=="Send Request") { if(observed) button->click(); else box->reject(); return; } box->reject(); }); show_peer_sharing_action(peer); require(observed && state().sharing_request_pending && state().sharing_disabled.value_or(false),"request enabled sharing before peer approval");
+        install(); show_peer_sharing_action(peer); dialog=page(); ++session_generation_; dialog->findChild<QPushButton*>("sharingSubmit")->click(); settle(); require(!state().sharing_disabled.value_or(true),"old generation disabled sharing");
+        show_peer_sharing_action(peer); dialog=page(); QMenu scopeMenu(this); populate_header_peer_menu(&scopeMenu,*store_.selected_conversation(),false); auto* scopeAction=find(scopeMenu,"Disable Sharing"); require(scopeAction,"old scope menu fixture missing"); store_.set_account_scope("sharing-fixture-b"); store_.set_current_user("alice"); store_.apply_sync(client_->conversation_sync()); store_.set_selected_conversation(peer); conversation_->setText(qstr(peer)); render_store(); dialog->findChild<QPushButton*>("sharingSubmit")->click(); settle(); require(!state().sharing_disabled.value_or(true),"old scope disabled sharing"); scopeAction->trigger(); settle(); require(!first_top_level("disableSharingModal"),"old account-scope header opened a new editor");
+        show_peer_sharing_action(peer); dialog=page(); const auto previous=client_; client_=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),"alice"); dialog->findChild<QPushButton*>("sharingSubmit")->click(); settle(); require(!desktop_ui::preview_peer_details(*previous,peer).sharing_disabled.value_or(true) && !state().sharing_disabled.value_or(true),"old provider sharing callback changed state");
+        client_=backend::make_backend(); show_peer_sharing_action(peer,true); dialog=page(); submit=dialog->findChild<QPushButton*>("sharingSubmit"); require(submit && !submit->isEnabled() && !submit->accessibleDescription().isEmpty(),"formal provider exposed unsupported sharing mutation or lost its explanation"); const auto disabledImage=submit->grab().toImage(); const auto dpr=disabledImage.devicePixelRatio(); require(disabledImage.pixelColor(qRound(8*dpr),qRound(21*dpr)).rgb()==QColor(desktop_ui::design::active_theme().surface_muted).rgb(),"unavailable sharing button looks active"); submit->click(); require(dialog->isVisible(),"unsupported sharing click closed the editor"); capture(dialog,"sharing-unavailable"); dialog->reject();
+        std::cout<<"[ok ] native Sharing364/120px90frame animation/308x42 primary/features/locked/Cancel/Apply/Enable/peer approval request;protected copy-save-forward and stale menu/scope/provider/generation;formal provider unavailable;remote protection/Premium purchase/original pixels unverified\n";
     }
 
     void check_preview_peer_wallpaper() {
@@ -14183,7 +14296,7 @@ protected:
         try {
             QElapsedTimer timer; timer.start(); while((!logged_in_ || !client_) && timer.elapsed()<5000) { QEventLoop loop; QTimer::singleShot(20,&loop,&QEventLoop::quit); loop.exec(); }
             if(!client_ || !desktop_ui::is_preview_backend(*client_) || !active_cache_file_.empty()) throw std::runtime_error("focused checks require isolated preview backend");
-            if(args_.preview_notifications) check_preview_notifications(); else if(args_.preview_calls) check_preview_calls(); else if(args_.preview_colors) check_preview_peer_colors(); else if(args_.preview_proxy) check_preview_proxy(); else if(args_.preview_photo) check_preview_photo_editor(); else if(args_.preview_language) check_preview_language(); else if(args_.preview_channel) check_preview_channel_description(); else if(args_.preview_group) check_preview_group_options(); else if(args_.preview_birthday) check_preview_birthday(); else if(args_.preview_media) check_preview_media_preferences(); else if(args_.preview_power) check_preview_power_usage(); else check_preview_contact_note_limit(); modal_host_->dismissAll(); std::cout << (args_.preview_notifications ? "desktop preview notifications frontend smoke ok\n" : args_.preview_calls ? "desktop preview calls frontend smoke ok\n" : args_.preview_colors ? "desktop preview colors frontend smoke ok\n" : args_.preview_proxy ? "desktop preview proxy frontend smoke ok\n" : args_.preview_photo ? "desktop preview photo frontend smoke ok\n" : args_.preview_language ? "desktop preview language frontend smoke ok\n" : args_.preview_channel ? "desktop preview channel frontend smoke ok\n" : args_.preview_group ? "desktop preview group frontend smoke ok\n" : args_.preview_birthday ? "desktop preview birthday frontend smoke ok\n" : args_.preview_media ? "desktop preview media frontend smoke ok\n" : args_.preview_power ? "desktop preview power frontend smoke ok\n" : "desktop preview contacts frontend smoke ok\n"); qApp->exit(0);
+            if(args_.preview_sharing) check_preview_sharing(); else if(args_.preview_notifications) check_preview_notifications(); else if(args_.preview_calls) check_preview_calls(); else if(args_.preview_colors) check_preview_peer_colors(); else if(args_.preview_proxy) check_preview_proxy(); else if(args_.preview_photo) check_preview_photo_editor(); else if(args_.preview_language) check_preview_language(); else if(args_.preview_channel) check_preview_channel_description(); else if(args_.preview_group) check_preview_group_options(); else if(args_.preview_birthday) check_preview_birthday(); else if(args_.preview_media) check_preview_media_preferences(); else if(args_.preview_power) check_preview_power_usage(); else check_preview_contact_note_limit(); modal_host_->dismissAll(); std::cout << (args_.preview_sharing ? "desktop preview sharing frontend smoke ok\n" : args_.preview_notifications ? "desktop preview notifications frontend smoke ok\n" : args_.preview_calls ? "desktop preview calls frontend smoke ok\n" : args_.preview_colors ? "desktop preview colors frontend smoke ok\n" : args_.preview_proxy ? "desktop preview proxy frontend smoke ok\n" : args_.preview_photo ? "desktop preview photo frontend smoke ok\n" : args_.preview_language ? "desktop preview language frontend smoke ok\n" : args_.preview_channel ? "desktop preview channel frontend smoke ok\n" : args_.preview_group ? "desktop preview group frontend smoke ok\n" : args_.preview_birthday ? "desktop preview birthday frontend smoke ok\n" : args_.preview_media ? "desktop preview media frontend smoke ok\n" : args_.preview_power ? "desktop preview power frontend smoke ok\n" : "desktop preview contacts frontend smoke ok\n"); qApp->exit(0);
         } catch(const std::exception& error) { std::cerr << "desktop preview focused frontend smoke failed: " << error.what() << "\n"; qApp->exit(1); }
     }
 
@@ -19003,6 +19116,7 @@ protected:
         const auto ids=messages_->selectedMessageIds(); const bool scheduled=scheduled_history_active(),visible=store_.selected_conversation() && !ids.isEmpty();
         const bool canDelete=visible && std::all_of(ids.begin(),ids.end(),[this,scheduled](const auto& id) { return scheduled ? can_modify_message(str(id)) : can_delete_message_locally(id); });
         if(visible) message_selection_bar_->setCount(ids.size(),canDelete,scheduled ? scheduled_delete_inflight_ : ordinary_delete_inflight_ || forward_inflight_,scheduled);
+        if(visible && !scheduled && preview_content_sharing_disabled(store_.selected_conversation_id())) message_selection_bar_->sendNow->setEnabled(false);
         const auto peer=store_.selected_conversation_id();
         if(!store_.selected_conversation() || peer!=message_header_peer_ || scheduled!=message_header_scheduled_) { message_header_animation_->stop(); message_header_progress_=visible ? 1. : 0.; message_header_selected_=visible; message_header_peer_=peer; message_header_scheduled_=scheduled; }
         else if(visible!=message_header_selected_) { message_header_selected_=visible; message_header_animation_->stop(); message_header_animation_->setStartValue(message_header_progress_); message_header_animation_->setEndValue(visible ? 1. : 0.); message_header_animation_->start(); }
@@ -19541,7 +19655,7 @@ protected:
         const auto owner=client_; const auto generation=session_generation_; const auto user=store_.current_user_id(),origin=store_.selected_conversation_id();
         const auto source=sourcePeer.isEmpty() ? origin : str(sourcePeer);
         const auto valid=[this,owner,generation,user,source,origin,ids,movingToken] {
-            if(!owner || ids.isEmpty() || ids.size()>100 || scheduled_history_active() || client_!=owner || session_generation_!=generation || store_.current_user_id()!=user || store_.selected_conversation_id()!=origin) return false;
+            if(!owner || preview_content_sharing_disabled(source) || ids.isEmpty() || ids.size()>100 || scheduled_history_active() || client_!=owner || session_generation_!=generation || store_.current_user_id()!=user || store_.selected_conversation_id()!=origin) return false;
             if(movingToken && (composer_reply_mode_!="Forward" || composer_forward_token_!=movingToken || composer_forward_source_!=qstr(source) || composer_forward_targets_!=ids)) return false;
             const auto peers=store_.conversations(); const auto current=std::find_if(peers.begin(),peers.end(),[&](const auto& peer) { return peer.conversation_id==source; });
             return current!=peers.end() && std::all_of(ids.begin(),ids.end(),[&](const auto& id) { return !id.isEmpty() && std::any_of(current->messages.begin(),current->messages.end(),[&](const auto& message) { return qstr(message.message_id)==id && !message.deleted && !message.scheduled && message.delivery_state!="pending" && message.delivery_state!="failed"; }); });
@@ -19668,6 +19782,7 @@ protected:
 
     void submit_forward_draft(const std::string& destination,const ComposerSnapshot& submitted,const std::string& previousDraftPeer={}) {
         if(!client_ || destination.empty() || forward_inflight_) return;
+        if(preview_content_sharing_disabled(str(submitted.forward_source))) { show_native_toast("Forwarding is disabled in this chat. Your draft has been kept."); return; }
         if(submitted.forward_options!=0) { show_native_toast("Forwarding without sender names or captions isn't available for this account yet. Your draft has been kept."); return; }
         const auto targets=submitted.forward_targets.isEmpty() ? QStringList{submitted.target} : submitted.forward_targets;
         if(targets.isEmpty() || targets.size()>100 || submitted.forward_source.isEmpty() || targets.contains(QString())) return;
@@ -20014,19 +20129,19 @@ protected:
     }
     quint64 clipboard_image_request_=0;
     void copy_attachment_image(const QString& attachmentId) {
-        if(!client_ || attachmentId.isEmpty()) return;
-        const auto owner=client_; const auto generation=session_generation_; const auto user=store_.current_user_id();
+        if(!client_ || attachmentId.isEmpty() || preview_content_sharing_disabled(store_.selected_conversation_id())) return;
+        const auto owner=client_; const auto generation=session_generation_; const auto user=store_.current_user_id(),peer=store_.selected_conversation_id(),scope=store_.account_scope();
         // Do not overwrite a newer clipboard operation while the full image loads.
         const auto request=++clipboard_image_request_,nativeSequence=native_clipboard_sequence();
         auto* lifetime=new QObject(this); lifetime->setObjectName("attachmentCopyRequest"); QPointer<QObject> clipboardGuard=lifetime;
         connect(QApplication::clipboard(),&QClipboard::dataChanged,lifetime,[lifetime] { lifetime->setProperty("changed",true); });
-        std::thread([this,guard=QPointer<DesktopWindow>(this),owner,generation,user,attachmentId,clipboardGuard,request,nativeSequence] {
+        std::thread([this,guard=QPointer<DesktopWindow>(this),owner,generation,user,peer,scope,attachmentId,clipboardGuard,request,nativeSequence] {
             const auto result=owner->fetch_attachment(str(attachmentId));
-            QMetaObject::invokeMethod(qApp,[this,guard,owner,generation,user,result,clipboardGuard,request,nativeSequence] {
+            QMetaObject::invokeMethod(qApp,[this,guard,owner,generation,user,peer,scope,result,clipboardGuard,request,nativeSequence] {
                 if(!guard || !clipboardGuard) return;
                 const bool changed=clipboardGuard->property("changed").toBool(); delete clipboardGuard.data();
                 // Native clipboard ownership may change before Qt emits dataChanged.
-                if(changed || request!=clipboard_image_request_ || nativeSequence!=native_clipboard_sequence() || shutting_down_ || client_!=owner || session_generation_!=generation || store_.current_user_id()!=user) return;
+                if(changed || request!=clipboard_image_request_ || nativeSequence!=native_clipboard_sequence() || shutting_down_ || client_!=owner || session_generation_!=generation || store_.current_user_id()!=user || store_.account_scope()!=scope || preview_content_sharing_disabled(peer)) return;
                 if(!result.ok) { show_native_toast("Couldn't copy the image."); return; }
                 const auto image=QImage::fromData(reinterpret_cast<const uchar*>(result.content.data()),int(result.content.size()));
                 if(image.isNull()) { show_native_toast("Couldn't copy the image."); return; }
@@ -20036,8 +20151,8 @@ protected:
     }
 
     void save_attachment(const QString& explicitId={},const QString& forcedPath={}) {
-        if (!client_) return;
-        const auto owner=client_; const auto generation=session_generation_; const auto user=store_.current_user_id();
+        if (!client_ || preview_content_sharing_disabled(store_.selected_conversation_id())) return;
+        const auto owner=client_; const auto generation=session_generation_; const auto user=store_.current_user_id(),scope=store_.account_scope();
         const auto attachment_id = str(explicitId.isEmpty() ? attachment_id_->text().trimmed() : explicitId);
         if (attachment_id.empty()) return;
         const auto conversation_id = store_.selected_conversation_id();
@@ -20047,18 +20162,19 @@ protected:
             "Save attachment",
             qstr(known_filename.empty() ? attachment_id + ".bin" : known_filename)
         ) : forcedPath;
-        if(path.isEmpty() || client_!=owner || session_generation_!=generation || store_.current_user_id()!=user) return;
+        if(path.isEmpty() || preview_content_sharing_disabled(conversation_id) || client_!=owner || session_generation_!=generation || store_.current_user_id()!=user || store_.account_scope()!=scope) return;
         save_attachment_->setEnabled(false);
         set_transfer_progress("Downloading " + attachment_id, 35);
 
         auto client = owner;
         const auto save_path = str(path);
-        std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, attachment_id, save_path,generation,user] {
+        std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, attachment_id, save_path,generation,user,conversation_id,scope] {
             const auto fetched = client->fetch_attachment(attachment_id);
-            QMetaObject::invokeMethod(qApp, [this, fetched, save_path, window_guard, client,generation,user] {
-                if (!window_guard || client_ != client || session_generation_!=generation || store_.current_user_id()!=user) return;
+            QMetaObject::invokeMethod(qApp, [this, fetched, save_path, window_guard, client,generation,user,conversation_id,scope] {
+                if (!window_guard || client_ != client || session_generation_!=generation || store_.current_user_id()!=user || store_.account_scope()!=scope) return;
                 if (shutting_down_) return;
                 save_attachment_->setEnabled(true);
+                if(preview_content_sharing_disabled(conversation_id)) { set_transfer_progress("Saving is disabled in this chat",0); return; }
                 if (!fetched.ok) {
                     set_transfer_progress("Download failed", 0);
                     append_line("[error] attachment fetch failed: " + qstr(fetched.error_code + " " + fetched.error_message));

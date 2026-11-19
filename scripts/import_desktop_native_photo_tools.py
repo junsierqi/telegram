@@ -86,7 +86,7 @@ def main():
     index = next(i for i, item in enumerate(old) if item['path'].startswith('icons/photo_editor/'))
     manifest['assets'] = old[:index] + records + old[index:]
     manifest['asset_count'] = len(manifest['assets'])
-    assert len({item['path'] for item in manifest['assets']}) == manifest['asset_count'] == 670
+    assert len({item['path'] for item in manifest['assets']}) == manifest['asset_count'] == 676
     notice = (TARGET / 'NOTICE.md').read_text(encoding='utf-8')
     if '## Photo drawing tool animations' not in notice:
         notice += ('\n## Photo drawing tool animations\n\n'
@@ -102,7 +102,7 @@ def main():
     for path in ('NOTICE.md', 'photo-editor/provenance.json', 'photo-editor/tools/export.cpp', 'photo-editor/tools/CMakeLists.txt'):
         support[path] = dict(path=path, sha256=digest(prepared[path] if path in prepared else (TARGET / path).read_bytes()))
     manifest['support_files'] = list(support.values())
-    assert len(support) == 19
+    assert len(support) == 22
     prepared['manifest.json'] = (json.dumps(manifest, indent=2) + '\n').encode()
     for path, data in prepared.items():
         destination = TARGET / path
@@ -111,7 +111,7 @@ def main():
         else:
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(data)
-    print(('Verified' if args.verify_only else 'Imported') + '670 assets/19support;5original TGS,15full30-frame atlases')
+    print(('Verified' if args.verify_only else 'Imported') + '676 assets/22support;5original TGS,15full30-frame atlases')
     return 0
 
 if __name__ == '__main__':

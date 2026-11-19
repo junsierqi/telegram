@@ -377,3 +377,7 @@ Original ttl.tgs and autodelete_on/off masks from the pinned Telegram Desktop re
 ## Report details artwork
 
 Original blocked_peers_empty.tgs and settings/premium/arrow masks from the pinned Telegram Desktop resource bundle. All180 animation frames rendered at120px and1x/2x/3x with the pinned desktop-app/rlottie renderer; original RGBA and alpha preserved. Source animation, renderer/recipe hashes and pixel hashes are recorded in report/provenance.json. Renderer tools are build-only; original Telegram resource licensing remains unchanged.
+
+## Sharing controls artwork
+
+Original stop.tgs and menu/share_on.svg/menu/download_off.svg masks from the pinned Telegram Desktop resource bundle. All90 animation frames rendered at120px and1x/2x/3x with the pinned desktop-app/rlottie renderer; original RGBA and alpha preserved. Source animation, renderer/recipe hashes and pixel hashes are recorded in sharing/provenance.json. Renderer tools are build-only; original Telegram resource licensing remains unchanged.

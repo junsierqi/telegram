@@ -456,6 +456,7 @@ public:
     MessageResult forward_message(const std::string& source_id, const std::string& message_id,
                                   const std::string& target_id) override {
         std::lock_guard lock(mutex_);
+        if(details(source_id).sharing_disabled.value_or(false)) return preview_error<MessageResult>("sharing_disabled","Forwarding is disabled in this preview chat.");
         const auto* source = find_message(source_id, message_id);
         if (!source || source->deleted) return preview_error<MessageResult>("unknown_message", "Choose an existing preview message.");
         const auto original = *source;
@@ -922,6 +923,15 @@ public:
         conversation->muted_until_ms = muted_until; ++conversation->version; return accepted();
     }
 
+    AckResult set_sharing_disabled(const std::string& id,bool disabled,bool byPeer) {
+        std::lock_guard lock(mutex_); const auto current=details(id);
+        if(!current.sharing_disabled.has_value()) return preview_error<AckResult>("sharing_not_allowed","Choose a private preview chat with another participant.");
+        if(disabled && !byPeer && !features_.premium) return preview_error<AckResult>("premium_required","Premium is required to disable sharing.");
+        if(!disabled && current.sharing_disabled_by_peer) { sharing_requests_.insert(id); return accepted(); }
+        sharing_disabled_[id]=disabled; if(disabled && byPeer) sharing_disabled_by_peer_.insert(id); else sharing_disabled_by_peer_.erase(id);
+        sharing_requests_.erase(id); return accepted();
+    }
+
     PreviewPeerDetails details(const std::string& id) const {
         std::lock_guard lock(mutex_);
         PreviewPeerDetails result;
@@ -933,6 +943,10 @@ public:
             const bool member=std::find(conversation->participant_user_ids.begin(),conversation->participant_user_ids.end(),user_id_)!=conversation->participant_user_ids.end();
             const bool otherParticipant=std::any_of(conversation->participant_user_ids.begin(),conversation->participant_user_ids.end(),[&](const auto& participant) { return participant!=user_id_; });
             result.can_manage_ttl=member && id!=user_id_ && ((conversation->peer_kind=="user" && otherParticipant) || ((conversation->peer_kind=="group" || conversation->peer_kind=="supergroup") && descriptions_.contains(id)));
+            if(member && otherParticipant && conversation->peer_kind=="user") {
+                const auto state=sharing_disabled_.find(id); result.sharing_disabled=state!=sharing_disabled_.end() && state->second;
+                result.sharing_disabled_by_peer=sharing_disabled_by_peer_.contains(id); result.sharing_request_pending=sharing_requests_.contains(id);
+            }
             for (const auto& participant : conversation->participant_user_ids) {
                 if (participant != user_id_) { peer = participant; break; }
             }
@@ -1059,6 +1073,8 @@ private:
     std::map<std::string, std::string> drafts_;
     std::map<std::string, std::string> descriptions_;
     std::map<std::string, int> auto_delete_;
+    std::map<std::string,bool> sharing_disabled_;
+    std::set<std::string> sharing_disabled_by_peer_,sharing_requests_;
     int default_history_ttl_=0;
     std::set<std::string> blocked_;
     std::set<std::string> reports_;
@@ -1094,6 +1110,11 @@ backend::ConversationActionResult preview_set_auto_delete(backend::ChatBackend& 
     const std::string& id, int seconds) {
     if (auto* preview = dynamic_cast<PreviewBackend*>(&backend)) return preview->set_auto_delete(id, seconds);
     return preview_error<backend::ConversationActionResult>("preview_required", "Auto-delete simulation is only available in the local UI preview.");
+}
+
+backend::AckResult preview_set_sharing_disabled(backend::ChatBackend& backend,const std::string& id,bool disabled,bool byPeer) {
+    if(auto* preview=dynamic_cast<PreviewBackend*>(&backend)) return preview->set_sharing_disabled(id,disabled,byPeer);
+    return preview_error<backend::AckResult>("preview_required","Sharing simulation is only available in the local UI preview.");
 }
 
 PreviewPeerDetails preview_peer_details(const backend::ChatBackend& backend, const std::string& id) {

@@ -50,7 +50,7 @@ def main():
     retained = [entry for entry in manifest['assets'] if entry['path'] not in prepared]
     manifest['assets'] = retained[:insertion] + records + retained[insertion:]
     manifest['asset_count'] = len(manifest['assets'])
-    assert len({entry['path'] for entry in manifest['assets']}) == manifest['asset_count'] == 670
+    assert len({entry['path'] for entry in manifest['assets']}) == manifest['asset_count'] == 676
     icons = json.loads((TARGET / 'icon-map.json').read_text(encoding='utf-8'))
     icons.update(favorite_reaction_check='player/player_check',message_reactions_bubble='chat/reactions_bubble',message_reactions_bubble_shadow='chat/reactions_bubble_shadow')
     prepared['icon-map.json'] = (json.dumps(icons, indent=2) + '\n').encode()
@@ -74,7 +74,7 @@ def main():
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(data)
         (TARGET / 'manifest.json').write_bytes(encoded)
-    print(('Verified' if args.verify_only else 'Imported') + '670 assets/19support;9original reaction-settings/strip masks')
+    print(('Verified' if args.verify_only else 'Imported') + '676 assets/22support;9original reaction-settings/strip masks')
     return 0
 
 

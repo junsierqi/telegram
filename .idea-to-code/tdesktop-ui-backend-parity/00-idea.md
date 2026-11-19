@@ -969,6 +969,8 @@ Files:
 - client/src/app_mobile/qml/Theme.qml
 - client/src/CMakeLists.txt
 - scripts/
+- scripts/validate_desktop_preview_ui.py
+- scripts/import_desktop_native_sharing.py
 - scripts/validate_desktop_ui_expansion.py
 - scripts/validate_desktop_popup_states.py
 - scripts/validate_desktop_message_interactions.py
@@ -1004,7 +1006,7 @@ Files:
 Execution Details:
 - Current user clarification: replace generated taskbar/tray icon with byte-exact pinned official logo_256.png,logo_256_no_margin.png,icon256.ico and tray_monochrome.svg; preserve source notice/provenance. Add Windows RC template under application assets and wire both app and native preview launcher through client/src/CMakeLists.txt. Read Windows taskbar theme only for source monochrome contrast; no system setting changes. Package and reopen a fresh immutable preview after user closed earlier processes. Retain pending ordinary selection/bulk changes and all source/runtime checks.
 - Continue source-derived Qt desktop UI alignment across supplied references and reachable user/group/channel/settings/message surfaces. Preserve completed native menus,dialogs,assets,selection and ordinary/scheduled draft behavior.
-- Root owns execution and checking sequentially;no subagents or separate supervisor assigned. Current focus F737: correct duplicate photo information through shared bottom-info painting,source image padding/foreground/background and actual incoming/outgoing caption/bare render regression. Update the existing UI expansion source check to follow the renderer rather than a removed temporary variable name. Preserve F736: native ordinary message context menu ordering/masks/conditional pin and own-message actions,Copy Text/full-image Copy Image/Save As and immutable actor-peer-message callbacks. Refresh existing popup/message source checks to follow the extracted menu controller and actual handlers rather than obsolete debug-ID,simultaneous pin/unpin and line_icon shapes. Preserve Report320px/confirmation defaults and continue selection/pin-delete dialogs,remaining header pages and Forward options.
+- Root owns execution and checking sequentially;no subagents or separate supervisor assigned. Current focus F755: source-derived Disable Sharing364px info/locked/approval states with original stop.tgs90-frame artwork;PreviewBackend-only sharing flags and actor/peer/scope guards;protected Copy/Save/Forward UI,including immutable stale-menu and pending-copy checks. Add a focused --sharing Qt regression and original-resource importer as exact planned script paths. Preserve completed wallpaper c26a76a and photo/header ca7afb8 checkpoints and all previous menu/draft/selection behavior. Current diagnostic:Pass301 built/source checks passed but Sharing page visibility/width fixture failed;Pass302 adds focused diagnostics and natural layout sizing. Final acceptance remains pending.
 - Native asset importers and desktop preview launcher are explicit file paths for guarded edits. Import original pinned masks and retain provenance;source/backend-dependent capability results remain unavailable or unverified until supported.
 - Preserve the two user-owned mobile QML modifications. Existing authorization permits coherent local commits and local preview packaging;no push,remote deployment,production factory/protocol rewrite or real-account migration.
 

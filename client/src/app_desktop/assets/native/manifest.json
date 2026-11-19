@@ -3,7 +3,7 @@
   "resource_prefix": ":/native/",
   "tdesktop_commit": "690d9209eebef6b2d4efc1778b2a100b9fa6d55f",
   "lib_ui_commit": "2485c73fa0d5bd387a218461467d048ba7203f6a",
-  "asset_count": 670,
+  "asset_count": 676,
   "assets": [
     {
       "path": "fonts/OpenSans-Italic.ttf",
@@ -12353,6 +12353,86 @@
       "status": "reused",
       "handling_decision": "Copy original16px mask unchanged.",
       "implementation_target": "client/src/app_desktop/assets/native/icons/settings/premium/arrow@3x.png"
+    },
+    {
+      "path": "sharing/stop.tgs",
+      "sha256": "8427fa182c45b8ed772294a70a6c4ae93e8a5f5c13d336e49864fb85f370c6c9",
+      "bytes": 24726,
+      "id": "A-native-sharing-stop.tgs",
+      "type": "animation",
+      "required": true,
+      "source": "Telegram/Resources/animations/stop.tgs",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp ShowDisableSharingBox/stop.tgs; rlottie 8c69fc20cf2e150db304311f1233a4b55a8892d7",
+      "status": "reused",
+      "handling_decision": "Preserve original compressed animation; render all90frames at120px/1x/2x/3x without tint or cropping.",
+      "implementation_target": "client/src/app_desktop/assets/native/sharing/stop.tgs"
+    },
+    {
+      "path": "sharing/stop@1x.png",
+      "sha256": "1bf76def6baa43ba1ea9c1d9e8fe10d04a9af4ac9876e1b3e88448be306b976e",
+      "bytes": 507859,
+      "id": "A-native-sharing-stop@1x.png",
+      "type": "animation-atlas",
+      "required": true,
+      "source": "Telegram/Resources/animations/stop.tgs",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp ShowDisableSharingBox/stop.tgs; rlottie 8c69fc20cf2e150db304311f1233a4b55a8892d7",
+      "status": "reused",
+      "handling_decision": "Preserve original compressed animation; render all90frames at120px/1x/2x/3x without tint or cropping.",
+      "implementation_target": "client/src/app_desktop/assets/native/sharing/stop@1x.png"
+    },
+    {
+      "path": "sharing/stop@2x.png",
+      "sha256": "7d1a8e0086c98f62b788665d454e30d14b5e4deb48e04eb5a0a1638a075e14d9",
+      "bytes": 1267149,
+      "id": "A-native-sharing-stop@2x.png",
+      "type": "animation-atlas",
+      "required": true,
+      "source": "Telegram/Resources/animations/stop.tgs",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp ShowDisableSharingBox/stop.tgs; rlottie 8c69fc20cf2e150db304311f1233a4b55a8892d7",
+      "status": "reused",
+      "handling_decision": "Preserve original compressed animation; render all90frames at120px/1x/2x/3x without tint or cropping.",
+      "implementation_target": "client/src/app_desktop/assets/native/sharing/stop@2x.png"
+    },
+    {
+      "path": "sharing/stop@3x.png",
+      "sha256": "1859e029aae888dc317b61fe7e471467c4e985767944a9c21c449cd02de595e3",
+      "bytes": 2157317,
+      "id": "A-native-sharing-stop@3x.png",
+      "type": "animation-atlas",
+      "required": true,
+      "source": "Telegram/Resources/animations/stop.tgs",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp ShowDisableSharingBox/stop.tgs; rlottie 8c69fc20cf2e150db304311f1233a4b55a8892d7",
+      "status": "reused",
+      "handling_decision": "Preserve original compressed animation; render all90frames at120px/1x/2x/3x without tint or cropping.",
+      "implementation_target": "client/src/app_desktop/assets/native/sharing/stop@3x.png"
+    },
+    {
+      "path": "icons/menu/share_on.svg",
+      "sha256": "7558a86f3c3b507484925c6c0f04aa914fcdd5f8c2a282a3e5a333a40afea7f9",
+      "bytes": 2793,
+      "id": "A-native-sharing-header_share_on",
+      "type": "icon-svg",
+      "required": true,
+      "source": "Telegram/Resources/icons/menu/share_on.svg",
+      "source_sha256": "7558a86f3c3b507484925c6c0f04aa914fcdd5f8c2a282a3e5a333a40afea7f9",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp ShowDisableSharingBox/menuIconDownloadOff/menuIconShareOn",
+      "status": "reused",
+      "handling_decision": "Preserve original SVG bytes;native24px canvas.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/menu/share_on.svg"
+    },
+    {
+      "path": "icons/menu/download_off.svg",
+      "sha256": "f6420b1e2cda9ecfa632d07dbfc5153cbf6269492ec900705492a273c324d6ad",
+      "bytes": 2183,
+      "id": "A-native-sharing-sharing_no_save",
+      "type": "icon-svg",
+      "required": true,
+      "source": "Telegram/Resources/icons/menu/download_off.svg",
+      "source_sha256": "f6420b1e2cda9ecfa632d07dbfc5153cbf6269492ec900705492a273c324d6ad",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp ShowDisableSharingBox/menuIconDownloadOff/menuIconShareOn",
+      "status": "reused",
+      "handling_decision": "Preserve original SVG bytes;native24px canvas.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/menu/download_off.svg"
     }
   ],
   "missing_variants": [],
@@ -12373,11 +12453,11 @@
     },
     {
       "path": "NOTICE.md",
-      "sha256": "a8fc741209e05924351c36b85f72dcdee0f76db7ccb9ee0a482cb3dd0117a60f"
+      "sha256": "dad09b535995c85e938b053e4d7fb78b6a4604a955317c25008a61b33fa550f1"
     },
     {
       "path": "icon-map.json",
-      "sha256": "5cf96efbd2357760f451692b7facd8e0c74177783c3b55d81df775f5c28ca38b"
+      "sha256": "cc3ce10eea5beb594dcd2b28fbb17b959e36ccf79949638e238562d15098fc4e"
     },
     {
       "path": "qrcodegen/LICENSE-MIT.txt",
@@ -12438,6 +12518,18 @@
     {
       "path": "report/tools/CMakeLists.txt",
       "sha256": "b756f5534feec9dc10e91ebca39a3edb8fdada01c97e73f63eec9dec0eb38117"
+    },
+    {
+      "path": "sharing/provenance.json",
+      "sha256": "0682ecbafe72db27b5b11add409f82958759e9ea42ff2836f1d8278e1cf7304a"
+    },
+    {
+      "path": "sharing/tools/export.cpp",
+      "sha256": "65d921b592bb7e5e012c3776cecb4a20eaddfac674a9cb45ae7454590774bcc9"
+    },
+    {
+      "path": "sharing/tools/CMakeLists.txt",
+      "sha256": "ec913bebe4648f591291ef06a87e471d0faa4f5fe2662396005c71ebe3a8a343"
     }
   ],
   "source_algorithms": [

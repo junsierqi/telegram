@@ -42,7 +42,7 @@ def main():
   suffix='' if scale==1 else f'@{scale}x';name=f'icons/settings/premium/arrow{suffix}.png';original='Telegram/Resources/'+name
   data=subprocess.check_output(['git','-C',str(args.reference_root),'show',TD+':'+original]);image=Image.open(io.BytesIO(data));assert image.size==(16*scale,16*scale)
   prepared[name]=data;records.append(dict(path=name,sha256=digest(data),bytes=len(data),id=f'A-native-report-arrow-{scale}x',type='icon-mask',required=True,source=original,source_evidence=f'Telegram Desktop {TD} AddReportOptionButton/settingsPremiumArrow',status='reused',handling_decision='Copy original16px mask unchanged.',implementation_target='client/src/app_desktop/assets/native/'+name))
- owned=set(prepared); first=next((i for i,entry in enumerate(manifest['assets']) if entry['path'] in owned),len(manifest['assets'])); original=[entry for entry in manifest['assets'] if entry['path'] not in owned]; insert=sum(entry['path'] not in owned for entry in manifest['assets'][:first]); manifest['assets']=original[:insert]+records+original[insert:]; manifest['asset_count']=len(manifest['assets']); assert manifest['asset_count']==670
+ owned=set(prepared); first=next((i for i,entry in enumerate(manifest['assets']) if entry['path'] in owned),len(manifest['assets'])); original=[entry for entry in manifest['assets'] if entry['path'] not in owned]; insert=sum(entry['path'] not in owned for entry in manifest['assets'][:first]); manifest['assets']=original[:insert]+records+original[insert:]; manifest['asset_count']=len(manifest['assets']); assert manifest['asset_count']==676
  prepared['icon-map.json']=(json.dumps(icons,indent=2)+'\n').encode()
  notice=(TARGET/'NOTICE.md').read_text()
  if '## Report details artwork' not in notice: notice+='\n## Report details artwork\n\nOriginal blocked_peers_empty.tgs and settings/premium/arrow masks from the pinned Telegram Desktop resource bundle. All180 animation frames rendered at120px and1x/2x/3x with the pinned desktop-app/rlottie renderer; original RGBA and alpha preserved. Source animation, renderer/recipe hashes and pixel hashes are recorded in report/provenance.json. Renderer tools are build-only; original Telegram resource licensing remains unchanged.\n'
@@ -52,11 +52,11 @@ def main():
  for name in ('NOTICE.md','icon-map.json'): support[name]=dict(path=name,sha256=digest(prepared[name]))
  for name in ('report/provenance.json','report/tools/export.cpp','report/tools/CMakeLists.txt'):
   support[name]=dict(path=name,sha256=digest(prepared[name] if name in prepared else (TARGET/name).read_bytes()))
- manifest['support_files']=list(support.values()); assert len(support)==19
+ manifest['support_files']=list(support.values()); assert len(support)==22
  prepared['manifest.json']=(json.dumps(manifest,indent=2)+'\n').encode()
  if args.verify_only:
   for name,data in prepared.items(): assert (TARGET/name).read_bytes()==data,name
-  print('Verified670 assets/19support; original180-frame report animation and16px option arrow at1x/2x/3x'); return 0
+  print('Verified676 assets/22support; original180-frame report animation and16px option arrow at1x/2x/3x'); return 0
  for name,data in prepared.items(): (TARGET/name).parent.mkdir(parents=True,exist_ok=True); (TARGET/name).write_bytes(data)
- print('Imported original180-frame report animation and option arrow;670 assets/19support'); return 0
+ print('Imported original180-frame report animation and option arrow;676 assets/22support'); return 0
 if __name__=='__main__': raise SystemExit(main())

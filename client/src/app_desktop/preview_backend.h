@@ -24,6 +24,8 @@ struct PreviewPeerDetails {
     std::optional<bool> can_send;
     std::optional<bool> can_manage_ttl;
     int auto_delete_seconds {0};
+    std::optional<bool> sharing_disabled;
+    bool sharing_disabled_by_peer=false,sharing_request_pending=false;
 };
 
 [[nodiscard]] std::shared_ptr<backend::ChatBackend> make_preview_backend(
@@ -59,6 +61,9 @@ struct PreviewPeerDetails {
 [[nodiscard]] int preview_default_history_ttl(const backend::ChatBackend& backend);
 [[nodiscard]] backend::AckResult preview_set_default_history_ttl(backend::ChatBackend& backend,int seconds);
 [[nodiscard]] backend::AckResult preview_apply_default_history_ttl(backend::ChatBackend& backend,const std::vector<std::string>& conversations);
+
+// In-memory UI simulation only; production providers return preview_required.
+[[nodiscard]] backend::AckResult preview_set_sharing_disabled(backend::ChatBackend& backend,const std::string& conversation_id,bool disabled,bool by_peer=false);
 
 [[nodiscard]] PreviewPeerDetails preview_peer_details(
     const backend::ChatBackend& backend,
