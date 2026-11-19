@@ -1247,35 +1247,35 @@ private:
 class CalendarHeading final : public QAbstractButton {
 public:
     explicit CalendarHeading(QWidget* parent):QAbstractButton(parent) { setFixedHeight(88); setFocusPolicy(Qt::NoFocus); setCursor(Qt::PointingHandCursor); setStyleSheet("background:transparent;"); setAccessibleName("Choose month and year"); }
-    QDate month; int firstDay=1;
+    QDate month; int firstDay=1,cellWidth=48;
 protected:
     void paintEvent(QPaintEvent*) override {
-        QPainter p(this); p.fillRect(rect(),native_theme_color("boxBg",QColor(design::active_theme().surface))); const QLocale english(QLocale::English,QLocale::UnitedStates); const auto days=notification_font(13),title=notification_font(16,true); const int textLeft=14+(48-QFontMetrics(days).horizontalAdvance(english.dayName(1,QLocale::ShortFormat)))/2;
+        QPainter p(this); p.fillRect(rect(),native_theme_color("boxBg",QColor(design::active_theme().surface))); const QLocale english(QLocale::English,QLocale::UnitedStates); const auto days=notification_font(13),title=notification_font(16,true); const int textLeft=14+(cellWidth-QFontMetrics(days).horizontalAdvance(english.dayName(1,QLocale::ShortFormat)))/2;
         p.setRenderHint(QPainter::Antialiasing); const auto triangle=calendar_rtl_rect(this,QRect(textLeft,21,6,6)); QPainterPath path; if(layoutDirection()==Qt::RightToLeft) { path.moveTo(triangle.right(),triangle.top()); path.lineTo(triangle.left(),triangle.center().y()); path.lineTo(triangle.right(),triangle.bottom()); } else { path.moveTo(triangle.left(),triangle.top()); path.lineTo(triangle.right(),triangle.center().y()); path.lineTo(triangle.left(),triangle.bottom()); } path.closeSubpath(); p.fillPath(path,native_theme_color("windowSubTextFg",QColor(design::active_theme().text_muted)));
         p.setFont(title); p.setPen(native_theme_color("boxTitleFg",QColor(design::active_theme().text_primary))); const auto text=english.monthName(month.month())+" "+QString::number(month.year()); const auto textRect=calendar_rtl_rect(this,QRect(textLeft+12,0,QFontMetrics(title).horizontalAdvance(text),48)); p.drawText(textRect,Qt::AlignVCenter|Qt::AlignLeft,text);
-        p.setFont(days); p.setPen(native_theme_color("boxTitleAdditionalFg",QColor(design::active_theme().text_muted))); for(int column=0;column<7;++column) p.drawText(calendar_rtl_rect(this,QRect(14+48*column,48,48,40)),Qt::AlignCenter,english.dayName((firstDay+column-1)%7+1,QLocale::ShortFormat));
+        p.setFont(days); p.setPen(native_theme_color("boxTitleAdditionalFg",QColor(design::active_theme().text_muted))); for(int column=0;column<7;++column) p.drawText(calendar_rtl_rect(this,QRect(14+cellWidth*column,48,cellWidth,40)),Qt::AlignCenter,english.dayName((firstDay+column-1)%7+1,QLocale::ShortFormat));
     }
 };
 class CalendarDays final : public QWidget {
 public:
     explicit CalendarDays(QWidget* parent=nullptr):QWidget(parent),ripple_(this) { setMouseTracking(true); setFocusPolicy(Qt::NoFocus); setStyleSheet("background:transparent;"); setObjectName("calendarDays"); }
-    QDate first,minimum,maximum,month,highlighted; int rows=6; std::function<void(QDate)> chosen;
-    QDate dateAt(QPoint point) const { const int x=layoutDirection()==Qt::RightToLeft ? width()-1-point.x() : point.x(); if(x<14 || x>=350 || point.y()<0 || point.y()>=rows*40) return {}; return first.addDays((point.y()/40)*7+(x-14)/48); }
+    QDate first,minimum,maximum,month,highlighted; int rows=6,cellWidth=48,cellHeight=40,cellInner=34; std::function<void(QDate)> chosen;
+    QDate dateAt(QPoint point) const { const int x=layoutDirection()==Qt::RightToLeft ? width()-1-point.x() : point.x(); if(x<14 || x>=14+7*cellWidth || point.y()<0 || point.y()>=rows*cellHeight) return {}; return first.addDays((point.y()/cellHeight)*7+(x-14)/cellWidth); }
     bool allowed(QDate date) const { return date.isValid() && date>=minimum && date<=maximum; }
-    QRect cell(QDate date) const { const int offset=int(first.daysTo(date)); if(offset<0 || offset>=rows*7) return {}; return calendar_rtl_rect(this,QRect(14+(offset%7)*48,(offset/7)*40,48,40)); }
+    QRect cell(QDate date) const { const int offset=int(first.daysTo(date)); if(offset<0 || offset>=rows*7) return {}; return calendar_rtl_rect(this,QRect(14+(offset%7)*cellWidth,(offset/7)*cellHeight,cellWidth,cellHeight)); }
 protected:
     void paintEvent(QPaintEvent* event) override {
         QPainter p(this); p.fillRect(event->rect(),native_theme_color("boxBg",QColor(design::active_theme().surface))); p.setFont(notification_font(13)); p.setRenderHint(QPainter::Antialiasing);
-        const int from=std::max(0,event->rect().top()/40),to=std::min(rows,event->rect().bottom()/40+1);
+        const int from=std::max(0,event->rect().top()/cellHeight),to=std::min(rows,event->rect().bottom()/cellHeight+1);
         for(int row=from;row<to;++row) for(int column=0;column<7;++column) {
-            const auto date=first.addDays(row*7+column); const auto rect=cell(date); const QRect circle(rect.x()+7,rect.y()+3,34,34); const bool muted=date.month()!=month.month() || date.year()!=month.year(),selected=date==highlighted;
+            const auto date=first.addDays(row*7+column); const auto rect=cell(date); const QRect circle(rect.x()+(cellWidth-cellInner)/2,rect.y()+(cellHeight-cellInner)/2,cellInner,cellInner); const bool muted=date.month()!=month.month() || date.year()!=month.year(),selected=date==highlighted;
             if(selected) { p.setPen(Qt::NoPen); p.setBrush(native_theme_color(muted ? "windowBgOver" : "dialogsBgActive",QColor(design::active_theme().primary))); p.drawEllipse(circle); p.setBrush(Qt::NoBrush); }
             if(date==rippleDate_) { p.save(); QPainterPath clip; clip.addEllipse(circle); p.setClipPath(clip); ripple_.paint(p,native_theme_color(selected && !muted ? "dialogsRippleBgActive" : "windowBgOver",QColor(design::active_theme().surface_muted))); p.restore(); }
             p.setPen(native_theme_color(selected && !muted ? "dialogsNameFgActive" : muted || !allowed(date) ? "windowSubTextFg" : "boxTextFg",selected && !muted ? QColor(Qt::white) : QColor(design::active_theme().text_primary))); p.drawText(rect,Qt::AlignCenter,QString::number(date.day()));
         }
     }
     void mouseMoveEvent(QMouseEvent* event) override { setCursor(allowed(dateAt(event->position().toPoint())) ? Qt::PointingHandCursor : Qt::ArrowCursor); QWidget::mouseMoveEvent(event); }
-    void mousePressEvent(QMouseEvent* event) override { if(event->button()!=Qt::LeftButton) { event->ignore(); return; } pressed_=dateAt(event->position().toPoint()); if(!allowed(pressed_)) { pressed_={}; event->accept(); return; } rippleDate_=pressed_; const auto rect=cell(pressed_); ripple_.start(event->position(),QRectF(rect.x()+7,rect.y()+3,34,34)); event->accept(); }
+    void mousePressEvent(QMouseEvent* event) override { if(event->button()!=Qt::LeftButton) { event->ignore(); return; } pressed_=dateAt(event->position().toPoint()); if(!allowed(pressed_)) { pressed_={}; event->accept(); return; } rippleDate_=pressed_; const auto rect=cell(pressed_); ripple_.start(event->position(),QRectF(rect.x()+(cellWidth-cellInner)/2,rect.y()+(cellHeight-cellInner)/2,cellInner,cellInner)); event->accept(); }
     void mouseReleaseEvent(QMouseEvent* event) override { const auto date=dateAt(event->position().toPoint()); const bool activate=event->button()==Qt::LeftButton && date==pressed_ && allowed(date); pressed_={}; ripple_.stop(); event->accept(); const auto callback=chosen; if(activate && callback) callback(date); }
 private:
     QDate pressed_,rippleDate_; NativeRippleAnimation ripple_;
@@ -1288,6 +1288,7 @@ public:
         QObject::connect(&timer_,&QTimer::timeout,this,[this] { if(!underMouse() && !overlay_->isSliderDown()) overlay_->hide(); });
         QObject::connect(verticalScrollBar(),&QScrollBar::rangeChanged,this,[this] { sync(); }); QObject::connect(verticalScrollBar(),&QScrollBar::valueChanged,this,[this] { sync(); timer_.start(); if(overlay_->maximum()>0) overlay_->show(); }); QObject::connect(overlay_,&QScrollBar::valueChanged,verticalScrollBar(),&QScrollBar::setValue);
     }
+    void setCellStep(int value) { step_=value; verticalScrollBar()->setSingleStep(value); sync(); }
 protected:
     void resizeEvent(QResizeEvent* event) override { QScrollArea::resizeEvent(event); sync(); }
     void changeEvent(QEvent* event) override { QScrollArea::changeEvent(event); if(overlay_ && (event->type()==QEvent::StyleChange || event->type()==QEvent::PaletteChange)) sync(); }
@@ -1295,35 +1296,36 @@ protected:
     void leaveEvent(QEvent* event) override { QScrollArea::leaveEvent(event); timer_.start(); }
 private:
     void sync() {
-        { const QSignalBlocker block(overlay_); overlay_->setRange(verticalScrollBar()->minimum(),verticalScrollBar()->maximum()); overlay_->setPageStep(verticalScrollBar()->pageStep()); overlay_->setSingleStep(40); overlay_->setValue(verticalScrollBar()->value()); }
+        { const QSignalBlocker block(overlay_); overlay_->setRange(verticalScrollBar()->minimum(),verticalScrollBar()->maximum()); overlay_->setPageStep(verticalScrollBar()->pageStep()); overlay_->setSingleStep(step_); overlay_->setValue(verticalScrollBar()->value()); }
         const auto rgb=design::is_dark_theme() ? QString("255,255,255") : QString("0,0,0"); const auto style=QString("QScrollBar:vertical {background:rgba(%1,20);border:none;width:8px;margin:0 3px;} QScrollBar::handle:vertical {background:rgba(%1,83);border-radius:1px;min-height:28px;} QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical {height:0;} QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical {background:transparent;}").arg(rgb); if(overlay_->styleSheet()!=style) overlay_->setStyleSheet(style); overlay_->setGeometry(width()-8,0,8,height()); overlay_->raise(); if(!overlay_->maximum()) overlay_->hide();
     }
-    QScrollBar* overlay_=nullptr; QTimer timer_;
+    QScrollBar* overlay_=nullptr; QTimer timer_; int step_=40;
 };
 } // namespace
 
 struct NativeCalendarView::Impl {
-    Impl(NativeCalendarView* owner,QDate highlighted,QDate minimum,QDate maximum):owner(owner),minimum(minimum),maximum(maximum),firstDay(int(QLocale().firstDayOfWeek())) {
-        heading=new CalendarHeading(owner); heading->firstDay=firstDay; heading->setObjectName("calendarMonthTitle"); previous=new CalendarArrow(true,owner); previous->setObjectName("calendarPrevious"); next=new CalendarArrow(false,owner); next->setObjectName("calendarNext"); scroll=new CalendarScroll(owner); days=new CalendarDays(); days->minimum=minimum; days->maximum=maximum; days->highlighted=highlighted; scroll->setWidget(days);
+    Impl(NativeCalendarView* owner,QDate highlighted,QDate minimum,QDate maximum,bool exportStyle):owner(owner),minimum(minimum),maximum(maximum),firstDay(int(QLocale().firstDayOfWeek())) {
+        cellWidth=exportStyle ? 42 : 48; cellHeight=exportStyle ? 38 : 40; cellInner=exportStyle ? 32 : 34; viewWidth=exportStyle ? 320 : 364;
+        heading=new CalendarHeading(owner); heading->firstDay=firstDay; heading->cellWidth=cellWidth; heading->setObjectName("calendarMonthTitle"); previous=new CalendarArrow(true,owner); previous->setObjectName("calendarPrevious"); next=new CalendarArrow(false,owner); next->setObjectName("calendarNext"); scroll=new CalendarScroll(owner); days=new CalendarDays(); days->cellWidth=cellWidth; days->cellHeight=cellHeight; days->cellInner=cellInner; scroll->setCellStep(cellHeight); days->minimum=minimum; days->maximum=maximum; days->highlighted=highlighted; scroll->setWidget(days);
         QObject::connect(heading,&QAbstractButton::clicked,owner,[this] { emit this->owner->monthYearRequested(month); }); QObject::connect(previous,&QAbstractButton::clicked,owner,[this] { if(this->minimum<month) this->owner->showMonth(month.addMonths(-1)); }); QObject::connect(next,&QAbstractButton::clicked,owner,[this] { if(this->maximum>=month.addMonths(1)) this->owner->showMonth(month.addMonths(1)); }); previous->jump=[this] { this->owner->showMonth(this->minimum); }; next->jump=[this] { this->owner->showMonth(this->maximum); }; days->chosen=[this](QDate date) { emit this->owner->dateChosen(date); };
-        QObject::connect(scroll->verticalScrollBar(),&QScrollBar::valueChanged,owner,[this] { if(!watch) return; const auto point=scroll->viewport()->rect().center(); const auto date=days->first.addDays(((point.y()+scroll->verticalScrollBar()->value())/40)*7+3); const QDate shown(date.year(),date.month(),1); if(shown==month) return; const auto wasFirst=days->first; const int wasTop=scroll->verticalScrollBar()->value(); watch=false; applyMonth(shown); scroll->verticalScrollBar()->setValue(wasTop+int(days->first.daysTo(wasFirst)/7)*40); watch=true; });
+        QObject::connect(scroll->verticalScrollBar(),&QScrollBar::valueChanged,owner,[this] { if(!watch) return; const auto point=scroll->viewport()->rect().center(); const auto date=days->first.addDays(((point.y()+scroll->verticalScrollBar()->value())/cellHeight)*7+3); const QDate shown(date.year(),date.month(),1); if(shown==month) return; const auto wasFirst=days->first; const int wasTop=scroll->verticalScrollBar()->value(); watch=false; applyMonth(shown); scroll->verticalScrollBar()->setValue(wasTop+int(days->first.daysTo(wasFirst)/7)*cellHeight); watch=true; });
     }
     QDate week(QDate date) const { return date.addDays(-(date.dayOfWeek()-firstDay+7)%7); }
     void applyMonth(QDate value) {
         month=QDate(value.year(),value.month(),1); heading->month=month; heading->update(); days->month=month;
         const auto firstMonth=minimum<month ? QDate(minimum.year(),minimum.month(),1) : month; days->first=week(firstMonth); const int shift=int(days->first.daysTo(month));
         days->rows=maximum<month.addMonths(1) ? (shift+month.daysInMonth()+6)/7 : int(days->first.daysTo(week(QDate(maximum.year(),maximum.month(),1).addMonths(1)))/7);
-        days->rows=std::max(1,days->rows); days->setProperty("calendarFirstDate",days->first); days->setFixedSize(364,days->rows*40); days->update(); previous->setAllowed(minimum<month); next->setAllowed(maximum>=month.addMonths(1));
+        days->rows=std::max(1,days->rows); days->setProperty("calendarFirstDate",days->first); days->setFixedSize(viewWidth,days->rows*cellHeight); days->update(); previous->setAllowed(minimum<month); next->setAllowed(maximum>=month.addMonths(1));
     }
     void layout() {
-        heading->setGeometry(0,0,owner->width(),88); scroll->setGeometry(0,88,owner->width(),240); const auto english=QLocale(QLocale::English,QLocale::UnitedStates); const int dayWidth=QFontMetrics(notification_font(13)).horizontalAdvance(english.dayName(7,QLocale::ShortFormat)); const int right=owner->width()-(14+48*6+(48-dayWidth)/2+dayWidth),shift=16;
+        heading->setGeometry(0,0,owner->width(),88); scroll->setGeometry(0,88,owner->width(),6*cellHeight); const auto english=QLocale(QLocale::English,QLocale::UnitedStates); const int dayWidth=QFontMetrics(notification_font(13)).horizontalAdvance(english.dayName(7,QLocale::ShortFormat)); const int right=owner->width()-(14+cellWidth*6+(cellWidth-dayWidth)/2+dayWidth),shift=16;
         next->setGeometry(calendar_rtl_rect(owner,QRect(owner->width()-(right-shift)-48,0,48,48))); previous->setGeometry(calendar_rtl_rect(owner,QRect(owner->width()-(right-shift)-96,0,48,48))); heading->lower(); previous->raise(); next->raise();
     }
-    NativeCalendarView* owner; QDate minimum,maximum,month; int firstDay; bool watch=false; CalendarHeading* heading; CalendarArrow* previous; CalendarArrow* next; CalendarScroll* scroll; CalendarDays* days;
+    NativeCalendarView* owner; QDate minimum,maximum,month; int firstDay; int cellWidth=48,cellHeight=40,cellInner=34,viewWidth=364; bool watch=false; CalendarHeading* heading; CalendarArrow* previous; CalendarArrow* next; CalendarScroll* scroll; CalendarDays* days;
 };
-NativeCalendarView::NativeCalendarView(QDate month,QDate highlighted,QDate minimum,QDate maximum,QWidget* parent):QWidget(parent) {
+NativeCalendarView::NativeCalendarView(QDate month,QDate highlighted,QDate minimum,QDate maximum,QWidget* parent,bool exportStyle):QWidget(parent) {
     if(!minimum.isValid()) minimum=QDate(2013,1,1); if(!maximum.isValid()) maximum=QDate::currentDate().addDays(365); if(maximum<minimum) maximum=minimum; if(!month.isValid()) month=minimum;
-    setObjectName("nativeCalendarView"); setFixedSize(364,328); setFocusPolicy(Qt::StrongFocus); setStyleSheet("background:transparent;"); impl_=std::make_unique<Impl>(this,highlighted,minimum,maximum); showMonth(month);
+    setObjectName("nativeCalendarView"); if(exportStyle) setFixedSize(320,316); else setFixedSize(364,328); setFocusPolicy(Qt::StrongFocus); setStyleSheet("background:transparent;"); impl_=std::make_unique<Impl>(this,highlighted,minimum,maximum,exportStyle); showMonth(month);
 }
 NativeCalendarView::~NativeCalendarView()=default;
 QDate NativeCalendarView::month() const { return impl_->month; }
@@ -1331,7 +1333,13 @@ QDate NativeCalendarView::minimum() const { return impl_->minimum; }
 QDate NativeCalendarView::maximum() const { return impl_->maximum; }
 QScrollBar* NativeCalendarView::scrollBar() const { return impl_->scroll->verticalScrollBar(); }
 QWidget* NativeCalendarView::daysWidget() const { return impl_->days; }
-void NativeCalendarView::showMonth(QDate month) { if(!month.isValid()) return; impl_->watch=false; impl_->applyMonth(month); impl_->layout(); impl_->scroll->verticalScrollBar()->setValue(int(impl_->days->first.daysTo(impl_->week(impl_->month))/7)*40); impl_->watch=true; }
+void NativeCalendarView::showMonth(QDate month) { if(!month.isValid()) return; impl_->watch=false; impl_->applyMonth(month); impl_->layout(); impl_->scroll->verticalScrollBar()->setValue(int(impl_->days->first.daysTo(impl_->week(impl_->month))/7)*impl_->cellHeight); impl_->watch=true; }
+void NativeCalendarView::showEvent(QShowEvent* event) {
+    QWidget::showEvent(event);
+    // The hidden scroll area has no range yet. Restore the requested month
+    // after its first visible layout instead of losing the initial anchor.
+    QTimer::singleShot(0,this,[this] { if(isVisible()) showMonth(impl_->month); });
+}
 void NativeCalendarView::resizeEvent(QResizeEvent* event) { QWidget::resizeEvent(event); if(impl_) impl_->layout(); }
 void NativeCalendarView::changeEvent(QEvent* event) { QWidget::changeEvent(event); if(impl_ && event->type()==QEvent::LayoutDirectionChange) { impl_->layout(); impl_->days->update(); impl_->heading->update(); } }
 void NativeCalendarView::keyPressEvent(QKeyEvent* event) {

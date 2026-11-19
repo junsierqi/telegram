@@ -3992,12 +3992,12 @@ private:
 
 class NativeCalendarDialog final : public QDialog {
 public:
-    NativeCalendarDialog(QDate shown,QDate highlighted,QDate minimum,QDate maximum,QWidget* parent):QDialog(parent) {
-        setObjectName("dateTimeCalendarModal"); setAttribute(Qt::WA_DeleteOnClose); auto* root=new QVBoxLayout(this); root->setContentsMargins(0,8,0,0); root->setSpacing(0); view=new desktop_ui::NativeCalendarView(shown,highlighted,minimum,maximum,this); root->addWidget(view);
-        auto* footer=new QHBoxLayout(); footer->setContentsMargins(6,10,10,10); footer->setSpacing(0); footer->addStretch(); close_=new NativeBoxButton("Close"); close_->setObjectName("calendarClose"); close_->setProperty("nativeCallFooter",true); close_->setAutoDefault(false); close_->setFixedHeight(34); footer->addWidget(close_); root->addLayout(footer); QObject::connect(close_,&QPushButton::clicked,this,&QDialog::reject); resize(364,root->sizeHint().height()); refreshNativePalette();
+    NativeCalendarDialog(QDate shown,QDate highlighted,QDate minimum,QDate maximum,QWidget* parent,bool exportStyle=false):QDialog(parent) {
+        setObjectName("dateTimeCalendarModal"); setAttribute(Qt::WA_DeleteOnClose); auto* root=new QVBoxLayout(this); root->setContentsMargins(0,8,0,0); root->setSpacing(0); view=new desktop_ui::NativeCalendarView(shown,highlighted,minimum,maximum,this,exportStyle); root->addWidget(view);
+        auto* footer=new QHBoxLayout(); footer->setContentsMargins(6,10,10,10); footer->setSpacing(0); if(exportStyle) { reset=new NativeBoxButton("Reset"); reset->setObjectName("exportCalendarReset"); reset->setProperty("nativeCallFooter",true); reset->setAutoDefault(false); reset->setFixedHeight(34); footer->addWidget(reset); } footer->addStretch(); close_=new NativeBoxButton("Close"); close_->setObjectName("calendarClose"); close_->setProperty("nativeCallFooter",true); close_->setAutoDefault(false); close_->setFixedHeight(34); footer->addWidget(close_); root->addLayout(footer); QObject::connect(close_,&QPushButton::clicked,this,&QDialog::reject); resize(exportStyle ? 320 : 364,root->sizeHint().height()); refreshNativePalette();
     }
-    desktop_ui::NativeCalendarView* view=nullptr;
-    void refreshNativePalette() { setStyleSheet(QString("QDialog#dateTimeCalendarModal {background:%1;border-radius:0;}").arg(native_resolved_color("boxBg",QColor(desktop_ui::design::active_theme().surface)).name())); style_native_box_button(close_); for(auto* widget:view->findChildren<QWidget*>()) widget->update(); update(); }
+    desktop_ui::NativeCalendarView* view=nullptr; NativeBoxButton* reset=nullptr;
+    void refreshNativePalette() { setStyleSheet(QString("QDialog#dateTimeCalendarModal {background:%1;border-radius:0;}").arg(native_resolved_color("boxBg",QColor(desktop_ui::design::active_theme().surface)).name())); style_native_box_button(close_); if(reset) style_native_box_button(reset); for(auto* widget:view->findChildren<QWidget*>()) widget->update(); update(); }
 protected:
     void showEvent(QShowEvent* event) override { QDialog::showEvent(event); view->setFocus(); }
     void keyPressEvent(QKeyEvent* event) override { if(event->key()==Qt::Key_Home || event->key()==Qt::Key_End || event->key()==Qt::Key_Left || event->key()==Qt::Key_Right || event->key()==Qt::Key_Up || event->key()==Qt::Key_Down || event->key()==Qt::Key_PageUp || event->key()==Qt::Key_PageDown) { QApplication::sendEvent(view,event); return; } QDialog::keyPressEvent(event); }
@@ -7031,13 +7031,93 @@ private:
             add("Set Wallpaper","settings_account_colors");
             if(!self && peer.peer_kind!="bot" && peer.peer_kind!="service") add("Disable Sharing","header_no_share");
         }
-        add("Export chat history","header_export");
+        add("Export chat history","header_export",[this] { show_chat_export_settings(); });
         if(group || channel) add("Report","header_report",[this] { show_native_report_dialog(); });
         // Admin-only channel operations are not inferred from a peer's name
         // or write permission. Permission metadata remains a provider gap.
         if(!channel && !supergroup) add("Clear history","header_clear",[this] { show_peer_history_removal(false); });
         if(group || channel) add(channel ? "Leave channel" : supergroup ? "Leave group" : "Delete and leave",group && !supergroup ? "delete" : "leave",[this] { confirm_and_leave_selected_conversation(); },true);
         else add("Delete chat","delete",[this] { show_peer_history_removal(true); },true);
+    }
+
+    struct NativeChatExportState {
+        QString format="HTML",path; QDateTime from,till; int mediaMask=1,sizeIndex=7;
+    };
+
+    static int native_export_size_mb(int index) {
+        const int value=std::clamp(index,0,99)+1;
+        return value<=10 ? value : value<=30 ? 10+(value-10)*2 : value<=40 ? 50+(value-30)*5
+            : value<=60 ? 100+(value-40)*10 : value<=70 ? 300+(value-60)*20
+            : value<=80 ? 500+(value-70)*50 : value<=90 ? 1000+(value-80)*100 : 2000+(value-90)*200;
+    }
+
+    void show_export_range_calendar(QPointer<QDialog> owner,const std::shared_ptr<NativeChatExportState>& state,bool from,std::function<bool()> valid,std::function<void()> refresh) {
+        if(!owner || !valid()) return;
+        const auto current=from ? state->from : state->till;
+        const auto minimum=!from && state->from.isValid() ? state->from.date() : QDate(2013,8,1);
+        const auto maximum=from && state->till.isValid() ? state->till.date() : QDate::currentDate();
+        const auto highlighted=current.isValid() ? current.date() : from && state->till.isValid() ? maximum : !from && state->from.isValid() ? minimum : QDate::currentDate();
+        auto* calendar=new NativeCalendarDialog(highlighted,highlighted,minimum,maximum,this,true);
+        const auto apply=[state,from,refresh](QDateTime value) { if(from) { if(value.isValid() && state->till.isValid() && value>=state->till) value=state->till.addSecs(-600); state->from=value; } else { if(value.isValid() && state->from.isValid() && value<=state->from) value=state->from.addSecs(600); state->till=value; } refresh(); };
+        connect(calendar->view,&desktop_ui::NativeCalendarView::dateChosen,calendar,[calendar=QPointer<NativeCalendarDialog>(calendar),valid,apply](QDate date) { if(!valid()) { if(calendar) calendar->reject(); return; } apply(date.startOfDay()); if(calendar) calendar->accept(); });
+        connect(calendar->reset,&QPushButton::clicked,calendar,[calendar=QPointer<NativeCalendarDialog>(calendar),valid,apply] { if(valid()) apply({}); if(calendar) calendar->accept(); });
+        connect(owner,&QDialog::finished,calendar,&QDialog::reject);
+        connect(calendar->view,&desktop_ui::NativeCalendarView::monthYearRequested,calendar,[this,calendar=QPointer<NativeCalendarDialog>(calendar),valid](QDate month) {
+            if(!calendar || !valid()) return; auto* picker=new NativeCalendarMonthDialog(month,calendar->view->minimum(),calendar->view->maximum(),this);
+            picker->chosen=[calendar,valid](QDate chosen) { if(calendar && valid()) calendar->view->showMonth(chosen); };
+            connect(calendar,&QDialog::finished,picker,&QDialog::reject); present_dialog(picker); picker->years->setFocus();
+        });
+        present_dialog(calendar); calendar->view->setFocus();
+    }
+
+    void show_export_range_time(QPointer<QDialog> owner,const std::shared_ptr<NativeChatExportState>& state,bool from,std::function<bool()> valid,std::function<void()> refresh) {
+        const auto current=from ? state->from : state->till; if(!owner || !valid() || !current.isValid()) return;
+        auto* dialog=new QDialog(this); dialog->setObjectName("exportTimeModal"); dialog->setAttribute(Qt::WA_DeleteOnClose); auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0);
+        auto* title=new NativeSettingsTitle("Set Custom Time"); title->setContentsMargins(24,0,24,0); title->setFixedHeight(48); root->addWidget(title);
+        auto* content=new QWidget(); content->setFixedHeight(95); auto* parts=new QHBoxLayout(content); parts->setContentsMargins(24,0,24,0); parts->setSpacing(0);
+        auto* hour=new desktop_ui::NativeTimePartInput("hour","hours",23,1); hour->setObjectName("exportHour"); hour->setText(QString::number(current.time().hour()));
+        auto* minute=new desktop_ui::NativeTimePartInput("minute","minutes",59,10); minute->setObjectName("exportMinute"); minute->setText(QString::number(current.time().minute())); hour->setAdjacentParts(nullptr,minute); minute->setAdjacentParts(hour,nullptr);
+        for(auto* input:{hour,minute}) { auto* column=new QWidget(); column->setFixedWidth(136); auto* layout=new QVBoxLayout(column); layout->setContentsMargins(5,0,5,0); layout->addWidget(input,0,Qt::AlignVCenter); parts->addWidget(column); } root->addWidget(content);
+        auto* actions=new QHBoxLayout(); actions->setContentsMargins(6,10,10,10); actions->setSpacing(0); actions->addStretch(); auto* cancel=new NativeBoxButton("Cancel"); auto* save=new NativeBoxButton("Save"); save->setObjectName("exportTimeSave"); for(auto* button:{cancel,save}) { button->setProperty("nativeCallFooter",true); button->setAutoDefault(false); button->setFixedHeight(34); actions->addWidget(button); } save->setDefault(true); root->addLayout(actions);
+        connect(cancel,&QPushButton::clicked,dialog,&QDialog::reject); connect(save,&QPushButton::clicked,dialog,[page=QPointer<QDialog>(dialog),hour,minute,state,from,valid,refresh] {
+            if(!page || !page->isVisible() || !valid()) { if(page) page->reject(); return; }
+            auto value=(from ? state->from : state->till).date().startOfDay().addSecs(hour->value()*3600+minute->value()*60);
+            if(from) { if(state->till.isValid() && value>=state->till) value=state->till.addSecs(-600); state->from=value; }
+            else { if(state->from.isValid() && value<=state->from) value=state->from.addSecs(600); state->till=value; } refresh(); page->accept();
+        });
+        connect(hour,&QLineEdit::returnPressed,save,&QPushButton::click); connect(minute,&QLineEdit::returnPressed,save,&QPushButton::click); QWidget::setTabOrder(hour,minute); QWidget::setTabOrder(minute,save); QWidget::setTabOrder(save,cancel);
+        connect(owner,&QDialog::finished,dialog,&QDialog::reject); dialog->resize(320,197); present_dialog(dialog); refresh_calls_dialog_palette(dialog); hour->setFocus();
+    }
+
+    void show_chat_export_settings() {
+        if(!client_ || !store_.selected_conversation() || scheduled_history_active()) return;
+        if(auto* existing=first_top_level("chatExportModal")) { existing->raise(); return; }
+        const auto provider=client_; const auto generation=session_generation_; const auto user=store_.current_user_id(),peer=store_.selected_conversation_id();
+        auto* dialog=new QDialog(this); dialog->setObjectName("chatExportModal"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->resize(364,528);
+        const auto valid=[this,page=QPointer<QDialog>(dialog),provider,generation,user,peer] { return page && page->isVisible() && !shutting_down_ && client_==provider && session_generation_==generation && store_.current_user_id()==user && store_.selected_conversation_id()==peer; };
+        auto state=std::make_shared<NativeChatExportState>(); state->path=QDir(QStandardPaths::writableLocation(QStandardPaths::DownloadLocation)).filePath("Telegram Desktop");
+        auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0); auto* title=new NativeSettingsTitle("Chat export settings"); title->setFixedHeight(48); title->setContentsMargins(22,0,22,0); root->addWidget(title);
+        auto* scroll=new NativeSettingsScrollArea(); scroll->setSolidBoxScroll(); scroll->setObjectName("chatExportScroll"); scroll->setFrameShape(QFrame::NoFrame); scroll->setWidgetResizable(true); scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff); root->addWidget(scroll,1);
+        auto* content=new QWidget(); auto* body=new QVBoxLayout(content); body->setContentsMargins(0,0,0,0); body->setSpacing(0); body->setAlignment(Qt::AlignTop); scroll->setWidget(content);
+        const QStringList media={"Photos","Videos","Voice messages","Video messages","Stickers","GIFs","Files"};
+        for(int index=0;index<media.size();++index) { auto* check=new NativeCheckBox(media[index]); check->setObjectName("chatExportMedia"+QString::number(index)); check->setChecked(index==0); check->setFixedHeight(38); check->setContentsMargins(22,8,22,8); check->setProperty("nativeIndicatorTop",0); check->setProperty("nativeIndicatorTextTop",1); check->setProperty("nativeIndicatorTextSkip",12); check->setStyleSheet("background:transparent;font-size:14px;"); connect(check,&QCheckBox::toggled,dialog,[state,index](bool on) { if(on) state->mediaMask|=(1<<index); else state->mediaMask&=~(1<<index); }); body->addWidget(check); }
+        auto* limit=new QLabel(content); limit->setObjectName("chatExportSizeLabel"); QFont labelFont("Open Sans"); labelFont.setPixelSize(14); limit->setFont(labelFont); limit->setStyleSheet("background:transparent;");
+        auto* sliderRow=new QWidget(); auto* sliderLayout=new QHBoxLayout(sliderRow); sliderLayout->setContentsMargins(22,8,22,8); auto* slider=new NativeSettingsScaleSlider(); slider->setObjectName("chatExportSize"); slider->setRange(0,99); slider->setValue(7); slider->setFixedHeight(15); sliderLayout->addWidget(slider); body->addWidget(sliderRow);
+        const auto refreshLimit=[limit,slider,content] { limit->setText("Size limit: "+QString::number(native_export_size_mb(slider->value()))+" MB"); limit->adjustSize(); limit->move(content->width()-22-limit->width(),slider->mapTo(content,QPoint()).y()-limit->height()-18); limit->raise(); }; connect(slider,&QSlider::valueChanged,dialog,[state,refreshLimit](int value) { state->sizeIndex=value; refreshLimit(); });
+        auto* location=new QLabel(); location->setObjectName("chatExportLocation"); location->setFont(labelFont); location->setTextFormat(Qt::RichText); location->setTextInteractionFlags(Qt::TextBrowserInteraction); location->setOpenExternalLinks(false); location->setFixedHeight(37); location->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed); location->setContentsMargins(22,8,22,8); body->addWidget(location);
+        auto* dates=new QLabel(); dates->setObjectName("chatExportDates"); dates->setFont(labelFont); dates->setTextFormat(Qt::RichText); dates->setTextInteractionFlags(Qt::TextBrowserInteraction); dates->setOpenExternalLinks(false); dates->setWordWrap(true); dates->setContentsMargins(22,0,22,0); body->addWidget(dates);
+        const auto refresh=[state,location,dates] { const auto color=desktop_ui::design::native_settings_colors().active_text; const auto link=[color](const QString& id,const QString& text) { return "<a href=\""+id+"\" style=\"color:"+color+";text-decoration:none\">"+text.toHtmlEscaped()+"</a>"; }; const auto defaultPath=QDir(QStandardPaths::writableLocation(QStandardPaths::DownloadLocation)).filePath("Telegram Desktop"); const auto path=state->path==defaultPath ? QString("Downloads/Telegram Desktop") : QDir::toNativeSeparators(state->path); const auto shownPath=location->fontMetrics().elidedText(path,Qt::ElideRight,std::max(0,320-location->fontMetrics().horizontalAdvance("Format: "+state->format+", Path: "))); location->setText("Format: "+link("format",state->format)+", Path: "+link("path",shownPath)); location->setToolTip(QDir::toNativeSeparators(state->path)); const auto range=[&](const QDateTime& value,bool from) { return !value.isValid() ? link(from ? "from" : "till",from ? "the oldest message" : "present") : link(from ? "from" : "till",QLocale(QLocale::English).toString(value.date(),"d MMMM yyyy"))+", "+link(from ? "from_time" : "till_time",QLocale(QLocale::English).toString(value.time(),QLocale::ShortFormat)); }; dates->setText("From: "+range(state->from,true)+", to: "+range(state->till,false)); };
+        connect(location,&QLabel::linkActivated,dialog,[this,page=QPointer<QDialog>(dialog),state,valid,refresh](const QString& id) {
+            if(!page || !valid()) return;
+            if(id=="path") { const auto path=QFileDialog::getExistingDirectory(page,"Choose export folder",state->path); if(valid() && !path.isEmpty()) { state->path=path; refresh(); } return; }
+            if(id!="format") return; auto* chooser=new QDialog(this); chooser->setObjectName("chatExportFormatModal"); chooser->setAttribute(Qt::WA_DeleteOnClose); auto* layout=new QVBoxLayout(chooser); layout->setContentsMargins(0,0,0,0); layout->setSpacing(0); auto* heading=new NativeSettingsTitle("Choose export format"); heading->setContentsMargins(24,0,24,0); heading->setFixedHeight(48); layout->addWidget(heading); auto* group=new QButtonGroup(chooser);
+            const QStringList names={"Human-readable HTML","Machine-readable JSON","Both"},values={"HTML","JSON","Both"}; for(int i=0;i<3;++i) { auto* radio=new NativeRadioButton(names[i]); radio->setObjectName("chatExportFormat"+QString::number(i)); radio->setContentsMargins(22,8,22,8); radio->setFixedHeight(38); radio->setProperty("nativeIndicatorTop",0); radio->setProperty("nativeIndicatorTextTop",1); radio->setProperty("nativeIndicatorTextSkip",12); radio->setStyleSheet("background:transparent;font-size:14px;"); radio->setChecked(state->format==values[i]); group->addButton(radio,i); layout->addWidget(radio); }
+            auto* actions=new QHBoxLayout(); actions->setContentsMargins(6,10,10,10); actions->setSpacing(0); actions->addStretch(); auto* cancel=new NativeBoxButton("Cancel"); auto* save=new NativeBoxButton("Save"); save->setObjectName("chatExportFormatSave"); for(auto* button:{cancel,save}) { button->setProperty("nativeCallFooter",true); button->setAutoDefault(false); button->setFixedHeight(34); actions->addWidget(button); } layout->addLayout(actions); save->setDefault(true); connect(cancel,&QPushButton::clicked,chooser,&QDialog::reject); connect(save,&QPushButton::clicked,chooser,[chooser=QPointer<QDialog>(chooser),state,valid,refresh,group,values] { if(chooser && valid()) { state->format=values[group->checkedId()]; refresh(); } if(chooser) chooser->accept(); }); connect(page,&QDialog::finished,chooser,&QDialog::reject); chooser->resize(320,216); present_dialog(chooser); refresh_calls_dialog_palette(chooser);
+        });
+        connect(dates,&QLabel::linkActivated,dialog,[this,page=QPointer<QDialog>(dialog),state,valid,refresh](const QString& id) { if(id=="from" || id=="till") show_export_range_calendar(page,state,id=="from",valid,refresh); else if(id=="from_time" || id=="till_time") show_export_range_time(page,state,id=="from_time",valid,refresh); });
+        auto* actions=new QHBoxLayout(); actions->setContentsMargins(6,10,10,10); actions->setSpacing(0); actions->addStretch(); auto* cancel=new NativeBoxButton("Cancel"); auto* start=new NativeBoxButton("Export"); start->setObjectName("chatExportStart"); for(auto* button:{cancel,start}) { button->setProperty("nativeCallFooter",true); button->setAutoDefault(false); button->setFixedHeight(34); actions->addWidget(button); } root->addLayout(actions);
+        connect(cancel,&QPushButton::clicked,dialog,&QDialog::reject); connect(start,&QPushButton::clicked,dialog,[this,page=QPointer<QDialog>(dialog),valid] { if(!valid()) { if(page) page->reject(); return; } show_native_toast("Chat export isn't available for this account yet. Your options have been kept.",page); });
+        refresh(); present_dialog(dialog); refresh_calls_dialog_palette(dialog); QTimer::singleShot(0,dialog,refreshLimit); dialog->setAccessibleDescription("Chat export options; archive export is unavailable from the current account service.");
     }
 
     void show_native_report_dialog(const QStringList& messageIds={}) {
@@ -13053,6 +13133,7 @@ protected:
         require(wait([&] { const auto* peer=store_.selected_conversation(); return peer && peer->muted_until_ms==-1; }) && backendMute()==-1,"peer mute action did not update real preview provider/store");
         QMenu unmute(this); auto peer=*store_.selected_conversation(); populate_header_peer_menu(&unmute,peer,false); find(&unmute,"Unmute")->trigger();
         require(wait([&] { const auto* selected=store_.selected_conversation(); return selected && selected->muted_until_ms==0; }) && backendMute()==0,"peer Unmute action did not restore provider/store");
+        check_preview_chat_export();
         check_preview_history_removal();
         check_preview_global_ttl();
         check_preview_date_time();
@@ -13068,6 +13149,36 @@ protected:
         check_preview_pin_confirmation();
         check_preview_delete_confirmation();
         std::cout << "[ok ] actual peer header menus: user/group/supergroup/channel/self/order/icons/geometry/anchor/button/submenu/Cancel/mute/provider+selection guards; remaining action dialogs and permissions unverified\n";
+    }
+
+    void check_preview_chat_export() {
+        const auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
+        const auto settle=[] { QEventLoop loop; QTimer::singleShot(80,&loop,&QEventLoop::quit); loop.exec(); };
+        const auto capture=[&](QWidget* page,const QString& name) { settle(); if(!args_.smoke_save_dir.empty()) page->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(name+"-runtime.png")); };
+        const auto oldStore=store_; const auto oldSize=size(); const auto oldGeneration=session_generation_; const auto oldProvider=client_; const auto oldDraft=composer_snapshot(); const auto oldDrafts=composer_drafts_; const auto oldDraftPeer=composer_draft_peer_; const auto oldBefore=composer_before_edit_;
+        const auto restore=qScopeGuard([this,oldStore,oldSize,oldGeneration,oldProvider,oldDraft,oldDrafts,oldDraftPeer,oldBefore] { modal_host_->dismissAll(); if(native_toast_) native_toast_->hide(); client_=oldProvider; session_generation_=oldGeneration; store_=oldStore; resize(oldSize); conversation_->setText(qstr(store_.selected_conversation_id())); render_store(); apply_composer_snapshot(oldDraft); composer_drafts_=oldDrafts; composer_draft_peer_=oldDraftPeer; composer_before_edit_=oldBefore; });
+        modal_host_->dismissAll(); resize(1100,760); composer_->setText("Keep export chat draft"); settle();
+        const auto open=[&] { QMenu menu(this); populate_header_peer_menu(&menu,*store_.selected_conversation(),false); QAction* action=nullptr; for(auto* item:menu.actions()) if(item->text()=="Export chat history") action=item; require(action && action->isEnabled(),"header Export remains disabled"); action->trigger(); settle(); auto* page=qobject_cast<QDialog*>(first_top_level("chatExportModal")); require(page,"chat export page missing"); return page; };
+        auto* page=open(); require(page->width()==364 && page->height()==528,"export panel source364px width/480px inner height missing");
+        for(int i=0;i<7;++i) { auto* check=page->findChild<QCheckBox*>("chatExportMedia"+QString::number(i)); require(check && check->height()==38 && check->isChecked()==(i==0),"export media padding/default Photo mask changed"); }
+        auto* slider=page->findChild<QSlider*>("chatExportSize"); auto* label=page->findChild<QLabel*>("chatExportSizeLabel"); auto* location=page->findChild<QLabel*>("chatExportLocation"); auto* dates=page->findChild<QLabel*>("chatExportDates"); auto* start=page->findChild<QPushButton*>("chatExportStart");
+        require(slider && label && location && dates && start && slider->minimum()==0 && slider->maximum()==99 && slider->value()==7 && label->text()=="Size limit: 8 MB","export size default/range missing"); require(location->text().contains("HTML") && dates->text().contains("the oldest message") && dates->text().contains("present"),"export format/path/default range missing"); capture(page,"chat-export-default"); require(slider->mapTo(page,QPoint()).x()==22 && slider->width()==320 && label->mapTo(page,QPoint()).x()+label->width()==342,"export path label widened source22px media margins");
+        require(native_export_size_mb(0)==1 && native_export_size_mb(9)==10 && native_export_size_mb(10)==12 && native_export_size_mb(29)==50 && native_export_size_mb(30)==55 && native_export_size_mb(39)==100 && native_export_size_mb(59)==300 && native_export_size_mb(69)==500 && native_export_size_mb(79)==1000 && native_export_size_mb(89)==2000 && native_export_size_mb(99)==4000,"export source pseudo-discrete size boundaries changed");
+        slider->setValue(99); page->findChild<QCheckBox*>("chatExportMedia1")->click(); require(label->text()=="Size limit: 4000 MB","export slider label did not update");
+        location->linkActivated("format"); settle(); auto* format=qobject_cast<QDialog*>(first_top_level("chatExportFormatModal")); require(format && format->width()==320,"export format native320px chooser missing"); format->findChild<QRadioButton*>("chatExportFormat2")->click(); capture(format,"chat-export-format"); format->reject(); require(location->text().contains("HTML"),"export format Cancel committed draft");
+        location->linkActivated("format"); format=qobject_cast<QDialog*>(first_top_level("chatExportFormatModal")); require(format,"export format reopen missing"); format->findChild<QRadioButton*>("chatExportFormat1")->click(); format->findChild<QPushButton*>("chatExportFormatSave")->click(); require(location->text().contains("JSON"),"export format Save lost choice");
+        dates->linkActivated("from"); settle(); auto* calendar=dynamic_cast<NativeCalendarDialog*>(first_top_level("dateTimeCalendarModal")); require(calendar && calendar->width()==320 && calendar->view->size()==QSize(320,316) && calendar->reset && calendar->view->minimum()==QDate(2013,8,1) && calendar->view->maximum()==QDate::currentDate() && calendar->view->scrollBar()->singleStep()==38,"export compact calendar source sizes/bounds/reset missing"); capture(calendar,"chat-export-calendar");
+        { auto* days=calendar->view->daysWidget(); const auto first=days->property("calendarFirstDate").toDate(); const int offset=int(first.daysTo(QDate::currentDate())); const auto center=days->mapTo(calendar,QPoint(14+(offset%7)*42+21,(offset/7)*38+19)); std::cout<<"[export calendar] first="<<first.toString(Qt::ISODate).toStdString()<<" bar="<<calendar->view->scrollBar()->value()<<" targetY="<<center.y()<<"\n"; require(center.y()>=96 && center.y()<324,"export calendar initial anchor did not enter visible history"); const auto painted=calendar->grab().toImage(); const auto point=QPoint(qRound((center.x()+11)*painted.devicePixelRatio()),qRound(center.y()*painted.devicePixelRatio())); require(painted.pixelColor(point).rgb()==native_resolved_color("dialogsBgActive",Qt::blue).rgb(),"export calendar selected day lost native highlight"); }
+
+        const auto choose=[&](NativeCalendarDialog* calendar,QDate date) { auto* days=calendar->view->daysWidget(); const auto first=days->property("calendarFirstDate").toDate(); const int offset=int(first.daysTo(date)); const QPoint point(14+(offset%7)*42+21,(offset/7)*38+19); for(const auto type:{QEvent::MouseButtonPress,QEvent::MouseButtonRelease}) { QMouseEvent event(type,QPointF(point),QPointF(days->mapToGlobal(point)),Qt::LeftButton,type==QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton,Qt::NoModifier); QApplication::sendEvent(days,&event); } settle(); };
+        const auto yesterday=QDate::currentDate().addDays(-1); choose(calendar,yesterday); require(dates->text().contains("from_time") && dates->text().contains(QString::number(yesterday.year())),"export compact calendar selected wrong day");
+        dates->linkActivated("from_time"); auto* time=qobject_cast<QDialog*>(first_top_level("exportTimeModal")); require(time && time->size()==QSize(320,197),"export source320x197 time chooser missing"); auto* hour=time->findChild<desktop_ui::NativeTimePartInput*>("exportHour"); auto* minute=time->findChild<desktop_ui::NativeTimePartInput*>("exportMinute"); require(hour && minute,"export hour/minute phrase inputs missing"); hour->setText("10"); minute->setText("15"); capture(time,"chat-export-time"); require(hour->mapTo(time,QPoint())==QPoint(29,80) && minute->mapTo(time,QPoint())==QPoint(165,80) && hour->width()==126 && minute->width()==126,"export source two-column time geometry changed"); time->findChild<QPushButton*>("exportTimeSave")->click(); require(dates->text().contains("10:15"),"export time Save did not update selected date");
+        dates->linkActivated("till"); calendar=dynamic_cast<NativeCalendarDialog*>(first_top_level("dateTimeCalendarModal")); require(calendar && calendar->view->minimum()==yesterday,"export till calendar lost selected lower bound"); choose(calendar,yesterday); require(dates->text().contains("10:25"),"export crossing range did not retain source600-second offset");
+        dates->linkActivated("till"); calendar=dynamic_cast<NativeCalendarDialog*>(first_top_level("dateTimeCalendarModal")); calendar->reset->click(); dates->linkActivated("from"); calendar=dynamic_cast<NativeCalendarDialog*>(first_top_level("dateTimeCalendarModal")); calendar->reset->click(); require(dates->text().contains("the oldest message") && dates->text().contains("present"),"export reset did not restore open range");
+        start->click(); require(page->isVisible() && slider->value()==99 && location->text().contains("JSON") && page->findChild<QCheckBox*>("chatExportMedia1")->isChecked() && composer_->text()=="Keep export chat draft","unsupported export discarded options or composer draft"); capture(page,"chat-export-unavailable");
+        location->linkActivated("format"); format=qobject_cast<QDialog*>(first_top_level("chatExportFormatModal")); require(format,"stale export format missing"); format->findChild<QRadioButton*>("chatExportFormat0")->click(); ++session_generation_; format->findChild<QPushButton*>("chatExportFormatSave")->click(); require(location->text().contains("JSON"),"stale export format changed another-account state"); start->click(); require(!page->isVisible(),"stale export page stayed actionable"); --session_generation_; modal_host_->dismissAll();
+        client_=backend::make_backend(); page=open(); page->findChild<QPushButton*>("chatExportStart")->click(); require(page->isVisible(),"normal provider did not retain unsupported export options"); page->reject();
+        std::cout << "[ok ] native chat export header/media/defaults/100 size steps/format Cancel+Save/compact calendar+Reset/clock/range bounds600/unsupported input/stale actor;archive/path chooser/official original pixels unverified\n";
     }
 
     void check_preview_delete_confirmation() {

@@ -266,7 +266,7 @@ QColor native_theme_color(const QString& key,QColor fallback);
 class NativeCalendarView final : public QWidget {
     Q_OBJECT
 public:
-    NativeCalendarView(QDate month,QDate highlighted,QDate minimum,QDate maximum,QWidget* parent=nullptr);
+    NativeCalendarView(QDate month,QDate highlighted,QDate minimum,QDate maximum,QWidget* parent=nullptr,bool exportStyle=false);
     ~NativeCalendarView() override;
     QDate month() const;
     QDate minimum() const;
@@ -278,6 +278,7 @@ signals:
     void dateChosen(QDate date);
     void monthYearRequested(QDate month);
 protected:
+    void showEvent(QShowEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
     void changeEvent(QEvent* event) override;
