@@ -3377,9 +3377,9 @@ void style_native_box_button(QPushButton* button) {
 class NativeReportOptionButton final : public NativeSettingsRow {
 public:
     explicit NativeReportOptionButton(const QString& label,QWidget* parent=nullptr):NativeSettingsRow(label,{}, {},parent) {
-        setObjectName("reportOption"); setProperty("nativeSettingsCustomLabel",true); QFont f("Open Sans"); f.setPixelSize(14); setFont(f); fitHeight(364);
+        setObjectName("reportOption"); setProperty("nativeSettingsCustomLabel",true); QFont f("Open Sans"); f.setPixelSize(14); setFont(f); fitHeight(320);
     }
-    QSize sizeHint() const override { return QSize(364,height()); }
+    QSize sizeHint() const override { return QSize(320,height()); }
     QSize minimumSizeHint() const override { return QSize(120,height()); }
 protected:
     void resizeEvent(QResizeEvent* event) override { NativeSettingsRow::resizeEvent(event); fitHeight(width()); }
@@ -3553,7 +3553,7 @@ protected:
 class NativeRichTextParagraph final : public QTextBrowser {
 public:
     explicit NativeRichTextParagraph(QString html,int width=342,int pixels=13,int lineHeight=22):html_(std::move(html)),width_(width),line_height_(lineHeight) {
-        QFont f("Open Sans"); f.setPixelSize(pixels); f.setWeight(QFont::Normal); setFont(f);
+        QFont f("Open Sans"); f.setPixelSize(pixels); f.setWeight(QFont::Normal); setFont(f); if(line_height_<=0) line_height_=qRound(QFontMetricsF(f).height());
         setFrameShape(QFrame::NoFrame); setContentsMargins(0,0,0,0); setFixedWidth(width_);
         setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff); setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         setTextInteractionFlags(Qt::LinksAccessibleByMouse|Qt::LinksAccessibleByKeyboard); setOpenExternalLinks(true);
@@ -3561,7 +3561,8 @@ public:
     }
     void refreshNativePalette() {
         if(refreshing_) return; const QScopedValueRollback guard(refreshing_,true);
-        const auto body=QString::fromUtf8(property("nativeRichMuted").toBool() ? desktop_ui::design::active_theme().text_muted : desktop_ui::design::native_settings_colors().body);
+        const auto sourceRole=property("nativeRichSourceColor").toString();
+        const auto body=sourceRole.isEmpty() ? QString::fromUtf8(property("nativeRichMuted").toBool() ? desktop_ui::design::active_theme().text_muted : desktop_ui::design::native_settings_colors().body) : native_resolved_color(sourceRole,native_settings_body_ink()).name();
         setStyleSheet(QString("QTextBrowser {background:transparent;border:none;padding:0;color:%1;font-size:%2px;}").arg(body).arg(font().pixelSize()));
         auto colors=palette(); colors.setColor(QPalette::Text,QColor(body)); setPalette(colors);
         document()->setDefaultFont(font()); document()->setDocumentMargin(0);
@@ -3622,7 +3623,7 @@ public:
         auto* root=new QVBoxLayout(this); root->setContentsMargins(0,0,0,0); root->setSpacing(0);
         if(!headerTitle.isEmpty() && avatar.isNull()) { auto* heading=new NativeSettingsTitle(headerTitle); heading->setObjectName("nativeMessageHeaderTitle"); heading->setContentsMargins(24,0,24,0); heading->setFixedHeight(48); root->addWidget(heading); heading_height_=48; }
         scroll_=new NativeSettingsScrollArea(); scroll_->setObjectName("nativeMessageScroll"); scroll_->setMinimumHeight(0); scroll_->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Ignored);
-        auto* body=new QWidget(); content_=new QVBoxLayout(body); content_->setContentsMargins(24,heading_height_ ? 8 : headerTitle.isEmpty() ? 22 : 14,24,8); content_->setSpacing(0);
+        auto* body=new QWidget(); content_=new QVBoxLayout(body); content_->setContentsMargins(24,heading_height_ ? 0 : 14,24,8); content_->setSpacing(0);
         if(!headerTitle.isEmpty() && !avatar.isNull()) {
             auto* header=new QWidget(); header->setFixedSize(272,48);
             auto* photo=new QLabel(header); photo->setObjectName("nativeMessageAvatar"); photo->setGeometry(0,0,48,48); photo->setPixmap(avatar); photo->setAttribute(Qt::WA_TransparentForMouseEvents);
@@ -3632,7 +3633,7 @@ public:
             content_->addWidget(header); content_->addSpacing(14);
         }
         auto html=text.toHtmlEscaped(); html.replace("\r\n","\n"); html.replace("\n","<br>");
-        text_=new NativeRichTextParagraph(html,272,14,22); text_->setObjectName("nativeMessageText"); text_->setFocusPolicy(Qt::NoFocus); content_->addWidget(text_);
+        text_=new NativeRichTextParagraph(html,272,14,0); text_->setProperty("nativeRichSourceColor","boxTextFg"); text_->setObjectName("nativeMessageText"); text_->setFocusPolicy(Qt::NoFocus); content_->addWidget(text_);
         scroll_->setWidget(body); root->addWidget(scroll_,1);
         auto* footer=new QWidget(); footer->setFixedHeight(54); auto* buttons=new QHBoxLayout(footer); buttons->setContentsMargins(6,10,10,10); buttons->setSpacing(6); buttons->addStretch();
         const auto defaultId=options.testFlag(requestedDefault) && requestedDefault!=QMessageBox::NoButton ? requestedDefault : options.testFlag(QMessageBox::Ok) ? QMessageBox::Ok : options.testFlag(QMessageBox::Yes) ? QMessageBox::Yes : options.testFlag(QMessageBox::Save) ? QMessageBox::Save : QMessageBox::NoButton;
@@ -7011,7 +7012,7 @@ private:
             connect(option,&QPushButton::clicked,dialog,[this,page=QPointer<QDialog>(dialog),valid,id,label,reason,messageIds] { if(!valid()) { if(page) page->reject(); return; } show_native_report_comment(page,id,label,reason,messageIds,true); });
         }
         auto* footer=new QHBoxLayout(); footer->setContentsMargins(6,10,10,10); footer->addStretch(); auto* close=new NativeBoxButton("Close"); close->setObjectName("reportClose"); close->setProperty("nativeCallFooter",true); close->setAutoDefault(false); close->setFixedHeight(34); footer->addWidget(close); root->addLayout(footer); connect(close,&QPushButton::clicked,dialog,&QDialog::reject);
-        dialog->resize(364,root->sizeHint().height()); present_dialog(dialog); refresh_calls_dialog_palette(dialog);
+        dialog->resize(320,root->sizeHint().height()); present_dialog(dialog); refresh_calls_dialog_palette(dialog);
     }
 
     void show_native_report_comment(QPointer<QDialog> options,const std::string& id,const QString& label,const std::string& reason,const QStringList& messageIds,bool optional) {
@@ -7041,8 +7042,8 @@ private:
             }).detach();
         };
         connect(send,&QPushButton::clicked,dialog,submit); field->setSubmitHandler(submit);
-        field->setHeightChangedCallback([page=QPointer<QDialog>(dialog),root] { if(page) QTimer::singleShot(0,page,[page,root] { if(page) page->resize(364,root->sizeHint().height()); }); });
-        dialog->resize(364,root->sizeHint().height()); present_dialog(dialog); refresh_calls_dialog_palette(dialog); field->editor()->setFocus();
+        field->setHeightChangedCallback([page=QPointer<QDialog>(dialog),root] { if(page) QTimer::singleShot(0,page,[page,root] { if(page) page->resize(320,root->sizeHint().height()); }); });
+        dialog->resize(320,root->sizeHint().height()); present_dialog(dialog); refresh_calls_dialog_palette(dialog); field->editor()->setFocus();
     }
 
     void populate_header_peer_menu(QMenu* menu,const desktop_ui::DesktopConversation& peer,bool infoVisible,bool canManage=false) {
@@ -12764,7 +12765,7 @@ protected:
         click(peers->viewport(),peers->peerRowRect(other).center()); choose(popup(),"Disable sound"); require(wait([list] { return list->count()==2; }) && clear->parentWidget()->height()>0,"second exception/delete-all missing"); require(list->item(0)->text().endsWith("Unmuted"),"sound-only exception wrong status"); if(auto* scroll=owner->findChild<QScrollArea*>("nativeSettingsScrollArea")) scroll->ensureWidgetVisible(list); qApp->processEvents(); capture(owner,"notifications-exceptions-two");
         const auto removed=list->item(0)->data(Qt::UserRole).toString(); const auto action=list->peerActionLinkRect(list->peerRowRect(list->item(0))); mouse(list->viewport(),action.center(),QEvent::MouseButtonPress,Qt::LeftButton); mouse(list->viewport(),QPoint(action.left()-6,action.center().y()),QEvent::MouseButtonRelease,Qt::NoButton); require(list->count()==2 && !QApplication::activePopupWidget(),"exception Remove accepted release outside link"); click(list->viewport(),action.center()); require(list->count()==1 && !QSettings().value(listKey).toStringList().contains(removed) && !QSettings().contains("notifications/sound/"+notification_exception_peer_key("Groups",removed)),"Remove failed to reset exception overrides");
         picker=open(); peers=dynamic_cast<NativeConversationList*>(picker->findChild<QListWidget*>("notificationExceptionPeers")); other=nullptr; for(int row=0;row<peers->count();++row) if(peers->item(row)->data(Qt::UserRole).toString()==removed) other=peers->item(row); require(other,"removed exception cannot be added again"); peers->scrollToItem(other); qApp->processEvents(); click(peers->viewport(),peers->peerRowRect(other).center()); choose(popup(),"Mute forever"); require(wait([list] { return list->count()==2; }),"re-added exception missing");
-        const auto confirm=[&](bool accept) { QString failure; QTimer driver,watchdog; driver.setSingleShot(true); watchdog.setSingleShot(true); QObject::connect(&driver,&QTimer::timeout,this,[&] { try { auto* modal=qobject_cast<QDialog*>(first_top_level("nativeMessageModal")); require(modal,"delete-exceptions confirmation missing"); QCoreApplication::sendPostedEvents(nullptr,QEvent::LayoutRequest); qApp->processEvents(QEventLoop::ExcludeUserInputEvents,10); auto* heading=modal->findChild<QWidget*>("nativeMessageHeaderTitle"); auto* text=modal->findChild<QTextBrowser*>("nativeMessageText"); require(heading && heading->height()==48 && text && text->mapTo(modal,QPoint())==QPoint(24,56),"delete-exceptions source title/content geometry missing"); capture(modal,"notifications-exceptions-clear"); auto* action=button(modal,accept ? "Delete" : "Cancel"); require(action,"delete-exceptions action missing"); action->click(); } catch(const std::exception& error) { failure=QString::fromUtf8(error.what()); if(auto* active=modal_host_->activeDialog()) active->reject(); } }); QObject::connect(&watchdog,&QTimer::timeout,this,[&] { failure="exception confirmation did not return"; if(auto* active=modal_host_->activeDialog()) active->reject(); }); driver.start(0); watchdog.start(5000); clear->click(); watchdog.stop(); require(failure.isEmpty(),failure.toUtf8().constData()); };
+        const auto confirm=[&](bool accept) { QString failure; QTimer driver,watchdog; driver.setSingleShot(true); watchdog.setSingleShot(true); QObject::connect(&driver,&QTimer::timeout,this,[&] { try { auto* modal=qobject_cast<QDialog*>(first_top_level("nativeMessageModal")); require(modal,"delete-exceptions confirmation missing"); QCoreApplication::sendPostedEvents(nullptr,QEvent::LayoutRequest); qApp->processEvents(QEventLoop::ExcludeUserInputEvents,10); auto* heading=modal->findChild<QWidget*>("nativeMessageHeaderTitle"); auto* text=modal->findChild<QTextBrowser*>("nativeMessageText"); require(heading && heading->height()==48 && text && text->mapTo(modal,QPoint())==QPoint(24,48),"delete-exceptions source title/content geometry missing"); capture(modal,"notifications-exceptions-clear"); auto* action=button(modal,accept ? "Delete" : "Cancel"); require(action,"delete-exceptions action missing"); action->click(); } catch(const std::exception& error) { failure=QString::fromUtf8(error.what()); if(auto* active=modal_host_->activeDialog()) active->reject(); } }); QObject::connect(&watchdog,&QTimer::timeout,this,[&] { failure="exception confirmation did not return"; if(auto* active=modal_host_->activeDialog()) active->reject(); }); driver.start(0); watchdog.start(5000); clear->click(); watchdog.stop(); require(failure.isEmpty(),failure.toUtf8().constData()); };
         confirm(false); require(list->count()==2,"delete-exceptions Cancel changed overrides"); confirm(true); require(list->count()==0 && QSettings().value(listKey).toStringList().isEmpty() && !clear->parentWidget()->height(),"delete all did not reset exception model/UI"); capture(owner,"notifications-exceptions-cleared");
         picker=open(); peers=dynamic_cast<NativeConversationList*>(picker->findChild<QListWidget*>("notificationExceptionPeers")); qApp->processEvents(); click(peers->viewport(),peers->peerRowRect(peers->item(0)).center()); auto* stale=popup(); const auto generation=session_generation_; ++session_generation_; choose(stale,"Mute forever"); session_generation_=generation; require(list->count()==0 && QSettings().value(listKey).toStringList().isEmpty(),"former-session exception menu wrote preferences"); picker->reject(); QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
         show_notification_exception_menu(owner,"Groups","ref_group_three",{},true); choose(popup(),"View Group"); require(store_.selected_conversation_id()=="ref_group_three" && right_info_mode_==RightInfoMode::Profile && !details_panel_->isHidden() && !first_top_level("notificationTypeModal"),"exception View Group did not open the shared profile surface");
@@ -13016,7 +13017,7 @@ protected:
         const auto popup=[&](const char* name) { auto* dialog=qobject_cast<QDialog*>(first_top_level(name)); require(dialog,"native Report page missing"); return dialog; };
         const auto find=[&](QWidget* page,const QString& text) { for(auto* button:page->findChildren<QPushButton*>()) if(button->text()==text) return button; throw std::runtime_error("native Report action missing"); };
         const auto open=[&] { QMenu menu(this); populate_header_peer_menu(&menu,*store_.selected_conversation(),false); QAction* report=nullptr; for(auto* action:menu.actions()) if(action->text()=="Report") report=action; require(report && report->isEnabled(),"header Report is still disabled"); report->trigger(); settle(); return popup("reportOptionsModal"); };
-        auto* options=open(); require(options->width()==364 && options->findChildren<QPushButton*>("reportOption").size()==6 && attempts().empty(),"Report options/native width or no-submit guard wrong"); capture("report-options");
+        auto* options=open(); require(options->width()==320 && options->findChildren<QPushButton*>("reportOption").size()==6 && attempts().empty(),"Report options/native width or no-submit guard wrong"); capture("report-options");
         find(options,"Spam")->click(); auto* details=popup("reportCommentModal"); auto* editor=details->findChild<QPlainTextEdit*>("reportComment"); auto* field=dynamic_cast<NativeContactNoteField*>(details->findChild<QWidget*>("reportCommentField")); auto* illustration=dynamic_cast<NativeReportIllustration*>(details->findChild<QWidget*>("reportDetailsIllustration")); auto* submit=details->findChild<QPushButton*>("reportSubmit");
         require(editor && field && illustration && submit && illustration->size()==QSize(120,120) && wait([&] { return illustration->frame()>2; }) && details->findChild<QWidget*>("reportDetailsHelp")->height()>8,"native Report field/animation/help missing"); require(attempts().empty(),"choosing report reason submitted early");
         editor->setPlainText(QString(513,'x')); require(editor->toPlainText().size()==512,"report comment exceeded source512 limit"); editor->setPlainText("Keep comment on Back"); QKeyEvent newline(QEvent::KeyPress,Qt::Key_Return,Qt::ShiftModifier); QApplication::sendEvent(editor,&newline); require(editor->toPlainText().contains('\n') && attempts().empty(),"Shift Enter did not add report newline"); illustration->setProperty("nativeReportFrameOverride",179); capture("report-comment"); find(details,"Back")->click(); settle(); require(popup("reportOptionsModal")->isVisible() && attempts().empty() && composer_->text()=="Keep report peer draft","Report Back sent or changed composer");
@@ -13082,7 +13083,7 @@ protected:
         reset(); sender_names_["blake"]="Alex & <Team>"; composer_->setText("Draft survives history clear"); const auto before=count(client_,userId),other=count(client_,channelId);
         auto* dialog=page(false); auto* checkbox=dialog->findChild<QCheckBox*>("peerHistoryRevoke"); auto* body=dialog->findChild<QTextBrowser*>(); auto* link=dialog->findChild<QPushButton*>("peerHistoryAutoDeleteLink");
         require(checkbox && !checkbox->isChecked() && checkbox->text()=="Also delete for Alex & <Team>" && checkbox->shortcut().isEmpty() && body && body->toPlainText().contains("Alex & <Team>") && !body->toPlainText().contains("&lt;"),"history prompt escaped names incorrectly or lost unchecked revoke");
-        require(body->mapTo(dialog,QPoint())==QPoint(24,22) && body->width()==272 && checkbox->mapTo(dialog,QPoint()).x()==24 && checkbox->mapTo(dialog,QPoint()).y()==body->mapTo(dialog,QPoint()).y()+body->height()+20,"source history text/checkbox20px gap drifted");
+        require(body->mapTo(dialog,QPoint())==QPoint(24,14) && body->width()==272 && checkbox->mapTo(dialog,QPoint()).x()==24 && checkbox->mapTo(dialog,QPoint()).y()==body->mapTo(dialog,QPoint()).y()+body->height()+20,"source history text/checkbox20px gap drifted");
         require(link && link->text()=="Enable Auto-Delete" && link->mapTo(dialog,QPoint()).y()==checkbox->mapTo(dialog,QPoint()).y()+checkbox->height()+20,"source auto-delete link/gap missing");
         capture(dialog,"peer-clear-user"); dialog->standardButton(QMessageBox::No)->click(); qApp->processEvents();
         require(count(client_,userId)==before && composer_->text()=="Draft survives history clear","history Cancel changed data/draft");
@@ -13437,8 +13438,8 @@ protected:
         };
         require(run("Preview information.",QMessageBox::Ok,QMessageBox::Ok,[&](QDialog* dialog) {
             auto* text=dialog->findChild<QTextBrowser*>("nativeMessageText"); auto* ok=findButton(dialog,QMessageBox::Ok);
-            require(dialog->size()==QSize(320,106) && dialog->parentWidget()==modal_host_ && !dialog->isWindow(),"native information is not source320x106 client layer");
-            require(text && text->mapTo(dialog,QPoint())==QPoint(24,22) && text->height()==22 && text->font().pixelSize()==14,"native message text lost source22px top/14font/22line");
+            require(text && dialog->size()==QSize(320,76+qRound(QFontMetricsF(text->font()).height())) && dialog->parentWidget()==modal_host_ && !dialog->isWindow(),"native information lost source box padding/font height/footer");
+            require(text && text->mapTo(dialog,QPoint())==QPoint(24,14) && text->height()==qRound(QFontMetricsF(text->font()).height()) && text->font().pixelSize()==14,"native message text lost source14px top/14font/font-metric line");
             require(ok && ok->height()==34 && ok->font().pixelSize()==14 && ok->isDefault(),"native message OK geometry/default missing");
             if(!args_.smoke_save_dir.empty()) dialog->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("native-message-info-runtime.png")); ok->click();
         })==QMessageBox::Ok,"information OK result changed");

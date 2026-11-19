@@ -3,8 +3,8 @@
 ## Current Phase
 
 - Status: in_progress
-- Current focus: TASK-5 REQ-5 ordinary message menus/selection and remaining native desktop UI
-- Next gate: Complete feasible UI source/interaction checks while preserving explicit original pixel/backend limits
+- Current focus: F736 ordinary message context menus
+- Next gate: Native message menu source alignment and actor-bound actions
 
 ## Local Records
 
@@ -13,9 +13,9 @@
 | Role | Latest Evidence | Covers |
 |------|-----------------|--------|
 | Planner | REQ-5 TASK-5 requirements and acceptance matrix retained;revision40 adds two existing Report source-check paths explicitly for the current UI controller. Controlled Exploration remains option-comparison/native Qt reuse. F735 source inspection confirms AddReportOptionButton,120px180-frame blocked_peers_empty,512 UTF16 limit,default Enter submit independent of chat setting,24px field and22/8/22/16 divider margins. Current custom API retains six legacy reasons/comment;opaque official server pages/message IDs remain unsupported rather than silently discarded. Root solo execution;no separate supervisor assigned. Existing Report source checks still assert old modal handler variable/whitespace shapes;refresh them around actual UI/provider/actor paths and existing fixture-only request trace. Preserve preview26859012 and mobile2 edits;local commits authorized,no push. Forward multi-recipient/options and ordinary menus/header pages remain open. | REQ-5 |
-| Implementer | REQ-5 TASK-5 Pass274 F735 implemented native Report options/comment pages in main.cpp,enabled shared header/profile entry,native wrapped SettingsRow text/ripple/release keyboard,original16px arrow/windowFg and120px180-frame limited-FPS once illustration. Reused native description editor with512UTF16/default Enter/Shift newline/optional-required/error repaint/mode reset and native help divider;captured provider/user/generation/peer/pages guard immutable report RPC and visible completion. Source assets/helpers in desktop_assets.cpp/.h;SettingsRow custom label flag in desktop_widgets.cpp;local-only thread-safe attempt trace in preview_backend.cpp/.h. Scoped importer produced7 original resources and3 support files;646assets19support and all18 importer totals coherent. Two existing Report checks now follow actual UI/controller/provider path rather than old dialog literals. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r40-20261119045604 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r40-20261119041111;all current planned paths renewed041205;pre40 product patches retain revision39 guard history. Text patches guarded,native bytes generated under leased folder. Final compiled sources/resources/runners frozen;docs afterward. Official dynamic options/message-ID flow and remaining UI stay open. User preview26859012 and mobile2 preserved. | REQ-5 |
-| Validator | REQ-5 TASK-5 Pass274 fixture-only final Release644b177fc68529aa841205446e1801f24375261df78a7f9c0b413cfb7dee11f8 Calls light40.352/dark2 46.919,GUI35 offscreen1x28.868/Windows2x48.492,full light133.782/dark143.630,Windows Calls61.503/notifications18.709,TCP7/7 6.353 PASS in artifacts/desktop-page-pass274-final-* logs/manifests. Actual Report header/options/comment512/newline/default Enter with chat Enter off/Back/required red field/payload/success4000ms/error retention/unsupported IDs/stale peer+session/submitted-before-Back/late-generation cases pass. Source-only41/41 fresh export groups and41 checked-script hashes exact working/index/export;704 inputs6 capture manifests exact in desktop-page-pass274-source-proof.json.646assets19support,pinned180-frame120px source atlases/arrow. Manual-inspection final light/dark2/Windows option/comment/required/error targets. Fresh dimensions pass;strict26failed9unverified. Remote moderation/official options/rights/other-machine runtime remain unverified;Store24/24 prior270 only. Original mobile hashes and user preview26859012 preserved. | REQ-5 |
-| Reviewer | REQ-5 TASK-5 Pass274 same-agent review by root only; no separate agent ran checks. Implementation Quality Contract:source reason rows22/7/8/7,font14,original16px arrow/windowFg;native48px title/footer,120px180-frame original illustration,24px512UTF16 description/default Enter and22/8/22/16 help divider. Existing owned modal stack and native row/editor avoid extra native windows or duplicate keyboard/ripple code. Immutable captured provider/user/generation/peer/page and visibility checks prevent old Back/session/peer results from closing newer UI;failures retain input. Legacy six reason values preserved,selected IDs refused explicitly rather than discarded,required frontend mode separated from absent typed server metadata. Obvious better alternative check:reuse native SettingsRow/description/help,existing report RPC and pinned rlottie tool instead of generic get_item/get_text,new production protocol or fake official options. Counterexamples exercised no submit on reason/Back,overlength/newline/Enter configuration,required empty,error,unsupported IDs,stale actions and late completion. Source41 groups/script hashes/704-input proof match final Release;manual images/foreground check support partial slice. Strict26failed9unverified retained;official options/rights/remote moderation and remaining menus/header/Forward branches stay open. All edits guarded or scoped native generation;old revision evidence preserved. Preview26859012/mobile2 unchanged. | REQ-5 |
+| Implementer | TASK-5 implemented Pass275 in main.cpp: corrected Report default320px width and shared ConfirmBox14px/zero titled padding,font-metric line height and boxTextFg;updated source geometry fixtures and audit/trace docs. READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r40-20261119041111;latest PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r40-20261119060326;main guard tdesktop-ui-backend-parity-preedit-r40-20261119055049.646assets unchanged;preserved mobile2 and preview26859012. Overall partial. | REQ-5 |
+| Validator | REQ-5 TASK-5 Pass275 fixture-only final Release6c6979ce full light131.067s/dark120.197s,GUI35 offscreen1x28.159s/Windows2x41.322s,Calls light38.344s/dark2 50.713s/directWindows65.210s,notificationsWindows19.256s PASS. real-product-path localhostTCP7/7 6.444s. source-only fresh export41/41 and41 script hashes;704inputs6manifests working/index/export exact in pass275-source-proof.json. manual-inspection light/dark Report and ordinary/titled confirmation captures. LayoutPASS;strict26failed9unverified. Preserved first interrupted obsolete-fixture run;final frozen inputs rerun. Store24/24 prior270 only;remote/official/hardware/original pixels unverified. | REQ-5 |
+| Reviewer | REQ-5 TASK-5 Pass275 same-agent review by root only; no separate agent ran checks. Implementation Quality Contract checked source defaults and constructor call sites,not inherited wide-box assumptions. Obvious better alternative check: width-only patch is smaller but leaves confirmed shared padding/font/foreground errors;opt-in font metrics preserves unrelated rich paragraphs. Counterexamples:poll/date/recipient explicit364 remain;ordinary14 top,titled48 and avatar76,negative Enter/Escape,long-scroll/error confirmations covered. Historical274 width claim explicitly superseded;strict26failed9unverified and official/backend gaps retained. No original fixture/crop/threshold relaxations.704input proof current;mobile2 hashes intact,user preview59012 kept. No installed skill changes;ordinary menus/selection and header pages remain active. | REQ-5 |
 | Closer | Pre-close verify passed; prior role evidence is current. TASK-5 REQ-5 identified transient top-level menu-window source is closed by a partial milestone, while full native pixel acceptance remains incomplete. Final decision Progress with gate alignment partial26failed9unverified; final preview restarted and available. No commit,push,publish or baseline promotion. Continue static Settings/chat/info alignment with both Show-event and animation regressions retained; no blanket all-display no-flicker claim. | REQ-5 |
 
 ## Milestone History
@@ -5834,5 +5834,79 @@ Validation types: real-product-path, mock-only, fixture-only, source-only, dom-o
 ### 2026-11-19T04:57:47+00:00 - checkpoint
 
 - Detail: Pass274 F735 native Report options and comment pages: REQ-5 TASK-5 shared header/profile native Report pages,source rows/arrow/120px180-frame illustration,512UTF16/default Enter field,actual custom report RPC and actor/form guards; verified: fixture-only final full light/dark,GUI35 1x/Windows2x,Calls light/dark2/Windows,notifications Windows,TCP7/7;source-only41 export groups704 inputs6 manifests and41 script hashes exact;manual-inspection final targets;strict26failed9unverified; gate: partial
+- Covers: REQ-5
+
+### 2026-11-19T05:21:15+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r40-20261119052115 for TASK-5
+
+### 2026-11-19T05:21:15+00:00 - implementation-guarded-apply
+
+- Detail: Applied guarded patch for TASK-5: client/src/app_desktop/main.cpp
+
+### 2026-11-19T05:38:07+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r40-20261119053807 for TASK-5
+
+### 2026-11-19T05:38:08+00:00 - implementation-guarded-apply
+
+- Detail: Applied guarded patch for TASK-5: client/src/app_desktop/main.cpp
+
+### 2026-11-19T05:43:30+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r40-20261119054330 for TASK-5
+
+### 2026-11-19T05:43:30+00:00 - implementation-guarded-apply
+
+- Detail: Applied guarded patch for TASK-5: client/src/app_desktop/main.cpp
+
+### 2026-11-19T05:50:49+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r40-20261119055049 for TASK-5
+
+### 2026-11-19T05:50:49+00:00 - implementation-guarded-apply
+
+- Detail: Applied guarded patch for TASK-5: client/src/app_desktop/main.cpp
+
+### 2026-11-19T06:03:26+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r40-20261119060326 for TASK-5
+
+### 2026-11-19T06:03:26+00:00 - implementation-guarded-apply
+
+- Detail: Applied guarded patch for TASK-5: docs/architecture/desktop-ui-trace.md, docs/architecture/tdesktop-parity-audit.md
+
+### 2026-11-19T06:03:49+00:00 - role-implementer
+
+- Detail: TASK-5 implemented Pass275 in main.cpp: corrected Report default320px width and shared ConfirmBox14px/zero titled padding,font-metric line height and boxTextFg;updated source geometry fixtures and audit/trace docs. READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r40-20261119041111;latest PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r40-20261119060326;main guard tdesktop-ui-backend-parity-preedit-r40-20261119055049.646assets unchanged;preserved mobile2 and preview26859012. Overall partial.
+- Covers: REQ-5
+
+### 2026-11-19T06:04:08+00:00 - role-validator
+
+- Detail: REQ-5 TASK-5 Pass275 fixture-only final Release6c6979ce full light131.067s/dark120.197s,GUI35 offscreen1x28.159s/Windows2x41.322s,Calls light38.344s/dark2 50.713s/directWindows65.210s,notificationsWindows19.256s PASS. real-product-path localhostTCP7/7 6.444s. source-only fresh export41/41 and41 script hashes;704inputs6manifests working/index/export exact in pass275-source-proof.json. manual-inspection light/dark Report and ordinary/titled confirmation captures. LayoutPASS;strict26failed9unverified. Preserved first interrupted obsolete-fixture run;final frozen inputs rerun. Store24/24 prior270 only;remote/official/hardware/original pixels unverified.
+- Covers: REQ-5
+
+### 2026-11-19T06:04:09+00:00 - role-reviewer
+
+- Detail: REQ-5 TASK-5 Pass275 same-agent review by root only; no separate agent ran checks. Implementation Quality Contract checked source defaults and constructor call sites,not inherited wide-box assumptions. Obvious better alternative check: width-only patch is smaller but leaves confirmed shared padding/font/foreground errors;opt-in font metrics preserves unrelated rich paragraphs. Counterexamples:poll/date/recipient explicit364 remain;ordinary14 top,titled48 and avatar76,negative Enter/Escape,long-scroll/error confirmations covered. Historical274 width claim explicitly superseded;strict26failed9unverified and official/backend gaps retained. No original fixture/crop/threshold relaxations.704input proof current;mobile2 hashes intact,user preview59012 kept. No installed skill changes;ordinary menus/selection and header pages remain active.
+- Covers: REQ-5
+
+## Pass275 source default Report and confirmation geometry (gate: partial)
+
+- Timestamp: 2026-11-19T06:04:25+00:00
+- Delivered: REQ-5 TASK-5 Report320px and source confirmation padding/font height/foreground;superseded274 width claim
+- Verified: fixture-only full light/dark,GUI35 1x/Windows2x,Calls light/dark2/Windows,notificationsWindows;real-product-path TCP7/7;source-only41/41 export groups704inputs6manifests exact;manual-inspection targets;strict26failed9unverified
+- Next: F736 ordinary message menus/selection,then remaining header pages and Forward options;preserve preview26859012/mobile2
+- Covers: REQ-5
+
+### Verification - Pass275 source default Report and confirmation geometry (gate: partial)
+
+- Timestamp: 2026-11-19T06:04:25+00:00
+- Verified: fixture-only full light/dark,GUI35 1x/Windows2x,Calls light/dark2/Windows,notificationsWindows;real-product-path TCP7/7;source-only41/41 export groups704inputs6manifests exact;manual-inspection targets;strict26failed9unverified
+- Covers: REQ-5
+
+### 2026-11-19T06:04:25+00:00 - checkpoint
+
+- Detail: Pass275 source default Report and confirmation geometry: REQ-5 TASK-5 Report320px and source confirmation padding/font height/foreground;superseded274 width claim; verified: fixture-only full light/dark,GUI35 1x/Windows2x,Calls light/dark2/Windows,notificationsWindows;real-product-path TCP7/7;source-only41/41 export groups704inputs6manifests exact;manual-inspection targets;strict26failed9unverified; gate: partial
 - Covers: REQ-5
 
