@@ -9,7 +9,7 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int) {
     const auto executable=folder+L"\\app_desktop.exe";
     std::wstring command=L"\""+executable+L"\" --ui-preview --conversation ref_user_hello_blake";
     STARTUPINFOW startup{}; startup.cb=sizeof(startup); PROCESS_INFORMATION process{};
-    if(!CreateProcessW(executable.c_str(),command.data(),nullptr,nullptr,FALSE,0,nullptr,folder.c_str(),&startup,&process)) {
+    if(!CreateProcessW(executable.c_str(),command.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,folder.c_str(),&startup,&process)) {
         MessageBoxW(nullptr,L"Build app_desktop and deploy its Qt runtime first.",L"Desktop UI Preview",MB_OK|MB_ICONERROR); return 2;
     }
     CloseHandle(process.hThread); CloseHandle(process.hProcess); return 0;
