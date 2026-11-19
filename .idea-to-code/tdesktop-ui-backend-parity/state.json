@@ -3,7 +3,7 @@
   "title": "Telegram Desktop UI and backend parity improvement",
   "slug": "tdesktop-ui-backend-parity",
   "created_at_utc": "2026-11-14T08:44:20+00:00",
-  "updated_at_utc": "2026-11-19T07:05:56+00:00",
+  "updated_at_utc": "2026-11-19T07:32:59+00:00",
   "state": "in_progress",
   "phase": "ready_to_implement",
   "implementation_ready": true,
@@ -15,8 +15,8 @@
   "ready_task_output_id": "tdesktop-ui-backend-parity-r42-20261119065348",
   "ready_task_output_plan_revision": 42,
   "ready_task_output_at_utc": "2026-11-19T06:53:48+00:00",
-  "current_focus": "F738 native pin and unpin confirmation",
-  "next_gate": "Source checkbox/default/error/cancel/actor and current provider outcome regression",
+  "current_focus": "F739 native Delete message flow and tombstone visibility",
+  "next_gate": "Source delete options/animation/partial failures and actual timeline/store regression",
   "finalized_at_utc": null,
   "milestones": [
     {
@@ -510,6 +510,18 @@
       "covers": [
         "REQ-5"
       ]
+    },
+    {
+      "name": "Pass278 F738 native pin and unpin confirmation",
+      "timestamp_utc": "2026-11-19T07:32:59+00:00",
+      "event_sequence": 1216,
+      "delivered": "REQ-5 TASK-5 source pin/unpin pages and checkbox defaults/wrapping,global provider path and retained unsupported/error forms;themed photo4-count correction",
+      "verified": "fixture-only full light/dark,GUI35 1x/Windows2x,Calls light/dark2/Windows,notificationsWindows,pin variants and4photo renders;real-product-path TCP7/7;source-only41 groups710inputs6manifests exact;manual-inspection targets;strict26failed9unverified",
+      "next": "F739 Delete confirmation/Remember and remove deleted rows from visible timeline;then normal Select/bulk/header/Forward/reaction flows;retain backend flag/rights gaps",
+      "gate_status": "partial",
+      "covers": [
+        "REQ-5"
+      ]
     }
   ],
   "blocks": [],
@@ -551,7 +563,7 @@
     }
   ],
   "plan_revision": 42,
-  "event_sequence": 1208,
+  "event_sequence": 1216,
   "last_verified_event_sequence": 249,
   "last_verify_ok": false,
   "last_verified_plan_revision": null,
@@ -2640,6 +2652,16 @@
           "REQ-5"
         ],
         "plan_revision": 42
+      },
+      {
+        "timestamp_utc": "2026-11-19T07:32:58+00:00",
+        "event_sequence": 1213,
+        "role": "implementer",
+        "evidence": "REQ-5 TASK-5 implemented Pass278 main.cpp owned320px native pin/unpin confirmations,source defaults/16px gap,wrapped accessible checkbox,actor/message/expected-state guards,global pin/unpin and retained unavailable/error forms. Added actual Qt private/group/Saved/channel/cancel/error/stale cases;photo fixtures now use actual theme and explicit4 render count;updated audit/trace docs. READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r42-20261119065348;latest PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r42-20261119073154;main guard r42-20261119071118;full scope r42-20261119065544.652assets unchanged;preview59012/mobile2 preserved. Partial only.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 42
       }
     ],
     "validator": [
@@ -4118,6 +4140,16 @@
         "event_sequence": 1205,
         "role": "validator",
         "evidence": "REQ-5 TASK-5 Pass277 fixture-only commands python scripts/validate_desktop_preview_ui.py,validate_desktop_gui_smoke.py and directWindows binary on final13eeff2b:full light121.269s/dark124.515s,GUI35 1x24.994s/Windows2x45.610s,Calls light40.761s/dark2 50.532s/Windows62.219s,notificationsWindows20.085s PASS;actual photo4-case pixel probes PASS. manual-inspection artifacts/desktop-page-pass277-final-calls-windows/photo-caption-outgoing-runtime.png and other3 files;default component palette limits full active-theme/original acceptance. real-product-path validate_desktop_ui_workflows.py TCP7/7 6.668s. source-only41/41 fresh export groups/script hashes,pass277-source-proof.json710inputs6manifests working/index/export exact;652/19support. Checker not runtime input confirmed,frozen compiled/resources/runners. LayoutPASS strict26failed9unverified. Selected-image/media geometry/remote/official/hardware unverified;Store24/24 prior270.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 42
+      },
+      {
+        "timestamp_utc": "2026-11-19T07:32:58+00:00",
+        "event_sequence": 1214,
+        "role": "validator",
+        "evidence": "REQ-5 TASK-5 fixture-only Pass278 finalcb64ed commands validate_desktop_preview_ui.py/validate_desktop_gui_smoke.py/directWindows binary:full light122.524s/dark121.380s,GUI35 1x23.888s/Windows2x44.466s,Calls light43.209s/dark2 57.035s/Windows66.491s,notificationsWindows25.407s PASS;actual pin variants/default/cancel/global payload/error/flags/stale and themed4photo probes PASS. real-product-path validate_desktop_ui_workflows.py TCP7/7 7.047s. source-only41/41 fresh export groups/script hashes,pass278-source-proof.json710inputs6manifests exact;652/19support. manual-inspection actual pin/unpin/error/light/dark2/Windows and themed photo captures. Premature old13eeff QA excluded;build successful beforefinal cb64ed tests. LayoutPASS strict26failed9unverified;Store24/24 prior270. Official rights/old-pin/group-option contract/remote/hardware/original pixels unverified.",
         "covers": [
           "REQ-5"
         ],
@@ -5634,6 +5666,16 @@
           "REQ-5"
         ],
         "plan_revision": 42
+      },
+      {
+        "timestamp_utc": "2026-11-19T07:32:59+00:00",
+        "event_sequence": 1215,
+        "role": "reviewer",
+        "evidence": "REQ-5 TASK-5 Pass278 same-agent review by root only; no separate agent ran checks. Implementation Quality Contract checked source private/group/self/channel defaults and ConfirmBox8+8 gap,wrapped escaped names,current actor/peer/message/expected pin state,error/Cancel and SDK global contract honesty. Obvious better alternative check:reuse shared native confirmation/checkbox masks instead of parallel popup;unsupported option flags retain form instead of silently dropping. Counterexamples private one-sided/group checked+unchecked rejected,actual global pin/unpin,stale generation and UI-only missing target tested. Long names accessible;photo active-theme/count limitations from277 fixed. Premature QA/old binary linker error retained/excluded;timestamp preflight and successful build chain protectfinal inputs. No references/threshold/crop or skill changes.710input proof current;mobile2/preview59012 preserved. Delete/Remember/deleted-row/Select/bulk/header/Forward/reaction gaps remain.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 42
       }
     ],
     "closer": [
@@ -5975,10 +6017,10 @@
     }
   ],
   "pre_edit_guard_required": true,
-  "pre_edit_ok_id": "tdesktop-ui-backend-parity-preedit-r42-20261119070444",
+  "pre_edit_ok_id": "tdesktop-ui-backend-parity-preedit-r42-20261119073154",
   "pre_edit_plan_revision": 42,
-  "pre_edit_at_utc": "2026-11-19T07:04:44+00:00",
-  "pre_edit_event_sequence": 1202,
+  "pre_edit_at_utc": "2026-11-19T07:31:54+00:00",
+  "pre_edit_event_sequence": 1211,
   "pre_edit_task_id": "TASK-5",
   "pre_edit_files": [
     "docs/architecture/desktop-ui-trace.md",
@@ -12411,6 +12453,35 @@
       "plan_revision": 42,
       "event_sequence": 1202,
       "at_utc": "2026-11-19T07:04:44+00:00"
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-preedit-r42-20261119071118",
+      "task_id": "TASK-5",
+      "owner": "agent",
+      "files": [
+        "client/src/app_desktop/main.cpp"
+      ],
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r42-20261119065348",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r42-20261119065348",
+      "visible_output_id": "tdesktop-ui-backend-parity-visible-r42-20261119065543",
+      "plan_revision": 42,
+      "event_sequence": 1209,
+      "at_utc": "2026-11-19T07:11:18+00:00"
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-preedit-r42-20261119073154",
+      "task_id": "TASK-5",
+      "owner": "agent",
+      "files": [
+        "docs/architecture/desktop-ui-trace.md",
+        "docs/architecture/tdesktop-parity-audit.md"
+      ],
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r42-20261119065348",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r42-20261119065348",
+      "visible_output_id": "tdesktop-ui-backend-parity-visible-r42-20261119065543",
+      "plan_revision": 42,
+      "event_sequence": 1211,
+      "at_utc": "2026-11-19T07:31:54+00:00"
     }
   ],
   "pre_edit_noncompliance": [
@@ -13304,6 +13375,41 @@
       "plan_revision": 42,
       "event_sequence": 1203,
       "at_utc": "2026-11-19T07:04:45+00:00",
+      "wrapper_compliant": true
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-guarded-apply-r42-20261119071118",
+      "task_id": "TASK-5",
+      "owner": "agent",
+      "files": [
+        "client/src/app_desktop/main.cpp"
+      ],
+      "patch_file": "D:\\code\\telegram\\artifacts\\desktop-page-pass278-pin.patch",
+      "pre_edit_ok_id": "tdesktop-ui-backend-parity-preedit-r42-20261119071118",
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r42-20261119065348",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r42-20261119065348",
+      "visible_output_id": "tdesktop-ui-backend-parity-visible-r42-20261119065543",
+      "plan_revision": 42,
+      "event_sequence": 1210,
+      "at_utc": "2026-11-19T07:11:18+00:00",
+      "wrapper_compliant": true
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-guarded-apply-r42-20261119073154",
+      "task_id": "TASK-5",
+      "owner": "agent",
+      "files": [
+        "docs/architecture/desktop-ui-trace.md",
+        "docs/architecture/tdesktop-parity-audit.md"
+      ],
+      "patch_file": "D:\\code\\telegram\\artifacts\\desktop-page-pass278-docs.patch",
+      "pre_edit_ok_id": "tdesktop-ui-backend-parity-preedit-r42-20261119073154",
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r42-20261119065348",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r42-20261119065348",
+      "visible_output_id": "tdesktop-ui-backend-parity-visible-r42-20261119065543",
+      "plan_revision": 42,
+      "event_sequence": 1212,
+      "at_utc": "2026-11-19T07:31:54+00:00",
       "wrapper_compliant": true
     }
   ],
@@ -15429,7 +15535,8 @@
         "Pass274 F735 native Report options and comment pages",
         "Pass275 source default Report and confirmation geometry",
         "Pass276 F736 native message context actions",
-        "Pass277 F737 single photo information path"
+        "Pass277 F737 single photo information path",
+        "Pass278 F738 native pin and unpin confirmation"
       ],
       "covered_requirements": [
         "REQ-5"
