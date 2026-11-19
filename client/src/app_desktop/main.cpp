@@ -152,6 +152,20 @@
 
 namespace {
 
+std::unique_ptr<QMimeData> snapshot_native_clipboard() {
+    auto result=std::make_unique<QMimeData>();
+    if(const auto* previous=QApplication::clipboard()->mimeData()) {
+        for(const auto& format:previous->formats()) result->setData(format,previous->data(format));
+        if(previous->hasImage()) result->setImageData(previous->imageData());
+        if(previous->hasColor()) result->setColorData(previous->colorData());
+        if(previous->hasText()) result->setText(previous->text());
+        if(previous->hasHtml()) result->setHtml(previous->html());
+        if(previous->hasUrls()) result->setUrls(previous->urls());
+    }
+    return result;
+}
+
+
 using telegram_like::client::transport::ControlPlaneClient;
 namespace transport = telegram_like::client::transport;
 namespace backend = telegram_like::client::backend;
@@ -3619,6 +3633,20 @@ private:
 
 // ConfirmBox/InformBox: no OS message icon, source320px width,14px text,
 //22px lines, no-title8+14px top,24px sides/8px bottom and54px button bar.
+class NativeConfirmationSlide final : public QWidget {
+public:
+    std::function<void()> heightChanged;
+    NativeConfirmationSlide(QWidget* child,int gap):child_(child),gap_(gap) {
+        child_->setParent(this); child_->move(0,gap_); child_->show(); setFixedWidth(272); setFixedHeight(0); hide(); animation_.setDuration(150); animation_.setEasingCurve(QEasingCurve::Linear);
+        connect(&animation_,&QVariantAnimation::valueChanged,this,[this](const QVariant& value) { setFixedHeight(qRound(value.toReal())); if(heightChanged) heightChanged(); });
+        connect(&animation_,&QVariantAnimation::finished,this,[this] { if(!expanded_) { hide(); if(heightChanged) heightChanged(); } });
+    }
+    bool isExpanded() const { return expanded_; }
+    void setExpanded(bool value) { if(expanded_==value) return; expanded_=value; animation_.stop(); if(value) show(); animation_.setStartValue(height()); animation_.setEndValue(value ? child_->height()+gap_ : 0); animation_.start(); }
+private:
+    QWidget* child_; int gap_; bool expanded_=false; QVariantAnimation animation_;
+};
+
 class NativeMessageDialog final : public QDialog {
 public:
     NativeMessageDialog(QWidget* parent,const QString& title,const QString& text,QMessageBox::StandardButtons options,QMessageBox::StandardButton requestedDefault,const QString& affirmative={},const QString& negative={},bool attention=false,const QString& headerTitle={},const QPixmap& avatar={}):QDialog(parent) {
@@ -3658,6 +3686,10 @@ public:
     QSize sizeHint() const override { return QSize(320,content_ ? content_->sizeHint().height()+54+heading_height_ : 106); }
     QPushButton* standardButton(QMessageBox::StandardButton id) const { for(auto* button:findChildren<QPushButton*>()) if(button->property("nativeStandardButton").isValid() && button->property("nativeStandardButton").toInt()==int(id)) return button; return nullptr; }
     void setConfirmationHandler(std::function<void()> handler) { confirm_=std::move(handler); }
+    void refreshContentGeometry() {
+        if(!content_) return; content_->invalidate(); content_->activate();
+        if(auto* host=dynamic_cast<DesktopModalHost*>(parentWidget())) host->present(this,sizeHint()); else resize(sizeHint());
+    }
     void appendContent(QWidget* widget,int topSpacing=20,int bottomSpacing=0) {
         if(!widget || !content_) return;
         content_->addSpacing(topSpacing); content_->addWidget(widget,0,Qt::AlignLeft); if(bottomSpacing) content_->addSpacing(bottomSpacing); content_->invalidate(); content_->activate(); resize(sizeHint());
@@ -6885,7 +6917,8 @@ private:
         }
         if(!message->text.empty()) add("Copy Text","copy",[this,messageId] { ++clipboard_image_request_; QApplication::clipboard()->setText(message_full_text_for(messageId)); });
         add("Forward","forward",[this,messageId] { forward_message(messageId); });
-        if(own) add("Delete","delete",[this,messageId] { delete_message_action(messageId); });
+        const bool canDelete=own || peer->peer_kind=="user" || peer->peer_kind=="bot" || peer->peer_kind=="service" || peer->peer_kind=="group" || is_saved_messages_peer(*peer);
+        if(canDelete) add("Delete","delete",[this,messageId] { delete_message_action(messageId); });
         // The native reaction strip and selection header are tracked separately.
         add_quick_reaction_selector(menu,messageId);
     }
@@ -12113,7 +12146,7 @@ protected:
         const auto capture=[this](QWidget* widget,const QString& name) { if(!args_.smoke_save_dir.empty()) widget->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(name+".png")); };
         require(NativePhotoEditor::prepareImage(QImage(100,1,QImage::Format_RGB32)).isNull(),"photo preparation accepted native-invalid aspect ratio");
         const auto small=NativePhotoEditor::prepareImage(QImage(16,16,QImage::Format_RGB32)); require(small.size()==QSize(640,640),"photo preparation lost native640px minimum");
-        auto backup=std::make_unique<QMimeData>(); if(const auto* previous=QApplication::clipboard()->mimeData()) for(const auto& format:previous->formats()) backup->setData(format,previous->data(format));
+        auto backup=snapshot_native_clipboard();
         const auto restore=qScopeGuard([saved=std::move(backup)]() mutable { QApplication::clipboard()->setMimeData(saved.release()); });
         QImage fixture(900,600,QImage::Format_RGB32); { QPainter p(&fixture); p.fillRect(0,0,450,300,Qt::red); p.fillRect(450,0,450,300,Qt::green); p.fillRect(0,300,450,300,Qt::blue); p.fillRect(450,300,450,300,Qt::yellow); } QApplication::clipboard()->setImage(fixture);
         const auto open=[&](QAbstractButton* trigger)->QWidget* {
@@ -12397,7 +12430,7 @@ protected:
         auto* usernameEntry=information->findChild<NativeSettingsRow*>("accountInformationUsername"); require(usernameEntry && usernameEntry->isEnabled() && usernameEntry->value()=="@xirmir","account username entry unavailable/incorrect initial value"); usernameEntry->click(); auto* usernameBox=first_top_level("accountUsernameModal"); require(usernameBox && usernameBox->width()==320,"native username box missing/width changed"); auto* usernameInput=usernameBox->findChild<QLineEdit*>("accountUsernameInput"); auto* usernameCheck=usernameBox->findChild<QLabel*>("accountUsernameCheck"); require(usernameInput && usernameCheck && usernameInput->hasFocus() && usernameBox->findChild<QPushButton*>("accountUsernameRow"),"username input/check/order row missing"); auto* usernameAbout=usernameBox->findChild<QWidget*>("accountUsernameAbout"); auto* usernameOrder=usernameBox->findChild<QLabel*>("accountUsernameOrderTitle"); require(usernameAbout && usernameOrder && usernameOrder->y()>=usernameAbout->y()+usernameAbout->height(),"initial username order heading overlaps description"); capture(usernameBox,"account-username-initial-runtime");
         usernameInput->setText("abc"); require(usernameCheck->text()=="This username is too short.","username local minimum-length error missing"); button(usernameBox,"Save")->click(); require(usernameBox->isVisible() && !QSettings().contains(usernameModelKey),"invalid username preview can persist"); usernameInput->setText("bad-name"); require(usernameCheck->text()=="Only a-z, 0-9, and underscores allowed.","username symbol error missing"); qApp->processEvents(); require(wait([usernameBox] { for(auto* motion:usernameBox->findChildren<QAbstractAnimation*>()) if(motion->state()==QAbstractAnimation::Running) return false; return true; }),"username focus animation did not settle"); capture(usernameBox,"account-username-invalid-runtime"); usernameInput->setText("occupied_preview"); require(wait([usernameCheck] { return usernameCheck->text()=="This username is already occupied."; }),"explicit occupied username fixture did not resolve"); button(usernameBox,"Cancel")->click(); qApp->processEvents(); require(usernameEntry->value()=="@xirmir" && !QSettings().contains(usernameModelKey),"username Cancel leaked local draft");
         usernameEntry->click(); usernameBox=first_top_level("accountUsernameModal"); usernameInput=usernameBox->findChild<QLineEdit*>("accountUsernameInput"); usernameCheck=usernameBox->findChild<QLabel*>("accountUsernameCheck"); usernameInput->setText("local_preview"); require(wait([usernameCheck] { return usernameCheck->property("usernameCheckKind").toInt()==1; }),"username preview availability fixture missing"); capture(usernameBox,"account-username-runtime"); button(usernameBox,"Save")->click(); qApp->processEvents(); require(usernameEntry->value()=="@local_preview" && QSettings().value(usernameModelKey).toString()=="local_preview","username local preview Save/owner refresh failed");
-        const auto oldClipboard=QApplication::clipboard()->text(); const auto restoreClipboard=qScopeGuard([oldClipboard] { QApplication::clipboard()->setText(oldClipboard); }); show_profile_qr_dialog(); auto* usernameQr=first_top_level("profileQrModal"); require(usernameQr && button(usernameQr,"Copy Link"),"updated username QR missing"); button(usernameQr,"Copy Link")->click(); require(QApplication::clipboard()->text()=="https://t.me/local_preview","QR still uses old preview username"); button(usernameQr,"Done")->click(); qApp->processEvents();
+        auto oldClipboard=snapshot_native_clipboard(); const auto restoreClipboard=qScopeGuard([saved=std::move(oldClipboard)]() mutable { QApplication::clipboard()->setMimeData(saved.release()); }); show_profile_qr_dialog(); auto* usernameQr=first_top_level("profileQrModal"); require(usernameQr && button(usernameQr,"Copy Link"),"updated username QR missing"); button(usernameQr,"Copy Link")->click(); require(QApplication::clipboard()->text()=="https://t.me/local_preview","QR still uses old preview username"); button(usernameQr,"Done")->click(); qApp->processEvents();
         auto* identityStatus=information->findChild<QLabel*>("accountInformationStatus"); auto* identityName=information->findChild<QLabel*>("accountInformationName"); require(identityStatus && identityName && identityStatus->y()==identityName->y()+identityName->height()-1,"account cover lost source-1px name/status spacing");
         const int oneLineHeight=bio->height(); bio->setPlainText(QString(280,'W')); qApp->processEvents(); auto* bioCount=information->findChild<QLabel*>("accountInformationBioRemaining"); require(bio->height()==148 && bio->height()>oneLineHeight && bioCount && bioCount->parentWidget()==bio && bioCount->x()+bioCount->width()==bio->width() && bioCount->y()==7 && bioCount->text()=="-210","account bio wrapping/overlay count/source height clamp failed"); require(wait([&] { return bio->parentWidget()->height()>=bio->height()+10 && bio->parentWidget()->y()>=accountCover->y()+accountCover->height(); }),"expanded account bio overlaps its cover or containing flow"); accountScroll->ensureWidgetVisible(bio,0,0); qApp->processEvents(); capture(information,"account-bio-overflow-runtime");
         bio->setPlainText(""); qApp->processEvents(); require(bio->height()==oneLineHeight,"account bio did not shrink after clearing");
@@ -12996,7 +13029,33 @@ protected:
         check_preview_message_menus();
         check_preview_photo_information();
         check_preview_pin_confirmation();
+        check_preview_delete_confirmation();
         std::cout << "[ok ] actual peer header menus: user/group/supergroup/channel/self/order/icons/geometry/anchor/button/submenu/Cancel/mute/provider+selection guards; remaining action dialogs and permissions unverified\n";
+    }
+
+    void check_preview_delete_confirmation() {
+        const auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
+        const auto settle=[] { QEventLoop loop; QTimer::singleShot(80,&loop,&QEventLoop::quit); loop.exec(); };
+        const auto wait=[&](auto done) { QElapsedTimer timer; timer.start(); while(!done() && timer.elapsed()<5000) settle(); return done(); };
+        const auto capture=[&](QWidget* page,const QString& name) { settle(); if(!args_.smoke_save_dir.empty()) page->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(name+"-runtime.png")); };
+        const auto rowFor=[](QAbstractItemModel* model,const QString& id) { for(int row=0;row<model->rowCount();++row) if(model->index(row,0).data(desktop_ui::BubbleMessageModel::MessageIdRole).toString()==id) return row; return -1; };
+        auto initial=gui_smoke_reference_sync(); auto sample=std::find_if(initial.conversations.begin(),initial.conversations.end(),[](const auto& peer) { return peer.conversation_id=="ref_user_hello_blake"; }); require(sample!=initial.conversations.end(),"delete view fixture missing"); auto first=decltype(sample->messages)::value_type{}; first.message_id="delete-incoming-1"; first.sender_user_id="bob"; first.text="First unread"; first.created_at_ms=1000; auto second=first; second.message_id="delete-incoming-2"; second.created_at_ms=2000; auto ownRow=first; ownRow.message_id="delete-own"; ownRow.sender_user_id="alice"; ownRow.created_at_ms=3000; sample->messages={first,second,ownRow}; sample->read_markers={{"alice",{}}};
+        desktop_ui::DesktopChatStore rows; rows.set_current_user("alice"); rows.apply_sync(initial); rows.set_selected_conversation(sample->conversation_id); desktop_ui::BubbleListView view; view.resize(640,480); view.setBubblePalette(bubble_palette_from_theme()); view.setStore(&rows,"alice");
+        int firstRow=rowFor(view.model(),"delete-incoming-1"); require(firstRow>0 && view.model()->index(firstRow-1,0).data(desktop_ui::BubbleMessageModel::UnreadBarRole).toBool(),"delete fixture unread boundary missing"); rows.apply_message_deleted(sample->conversation_id,"delete-incoming-1"); view.setStore(&rows,"alice"); const int next=rowFor(view.model(),"delete-incoming-2"); require(rowFor(view.model(),"delete-incoming-1")==-1 && next>0 && view.model()->index(next-1,0).data(desktop_ui::BubbleMessageModel::UnreadBarRole).toBool(),"deleted unread anchor remained visible or lost next boundary"); rows.apply_message_deleted(sample->conversation_id,"delete-incoming-2"); rows.apply_message_deleted(sample->conversation_id,"delete-own"); view.setStore(&rows,"alice"); require(view.model()->rowCount()==0 && rows.selected_conversation()->messages.size()==3,"deleted-only chat kept phantom/date rows or discarded tombstones");
+        modal_host_->dismissAll(); initial=gui_smoke_reference_sync(); client_=desktop_ui::make_preview_backend(initial,"alice"); ++session_generation_; const auto provider=client_; const std::string peer="ref_user_hello_blake"; const auto survivor=provider->send_message(peer,"Surviving sidebar text",false,0),target=provider->send_message(peer,"Delete unique target",false,0); require(survivor.ok && target.ok,"delete fixture send failed");
+        auto reseeded=desktop_ui::make_preview_backend(provider->conversation_sync(),"alice"); const auto distinct=reseeded->send_message(peer,"Another preview instance",false,0); require(distinct.ok && distinct.message_id!=target.message_id && distinct.message_id!=survivor.message_id,"preview instance reused an immutable message ID");
+        store_.clear(); store_.set_current_user("alice"); store_.apply_sync(provider->conversation_sync()); store_.set_selected_conversation(peer); conversation_->setText(qstr(peer)); render_store(); composer_->setText("Keep delete draft");
+        const auto key=delete_message_preference_key(); QSettings prefs; const bool had=prefs.contains(key); const auto previous=prefs.value(key); const auto restore=qScopeGuard([&] { if(had) prefs.setValue(key,previous); else prefs.remove(key); }); prefs.setValue(key,false);
+        const auto deleted=[&](const std::string& id) { for(const auto& conversation:provider->conversation_sync().conversations) if(conversation.conversation_id==peer) for(const auto& message:conversation.messages) if(message.message_id==id) return message.deleted; return false; };
+        const auto open=[&](const std::string& id) { delete_message_action(qstr(id)); settle(); auto* page=dynamic_cast<NativeMessageDialog*>(first_top_level("deleteMessageModal")); require(page,"native delete confirmation missing"); return page; };
+        auto* page=open(target.message_id); auto* revoke=page->findChild<NativeCheckBox*>("deleteForEveryone"); auto* slide=dynamic_cast<NativeConfirmationSlide*>(page->findChild<QWidget*>("deleteRememberSlide")); auto* text=page->findChild<QTextBrowser*>("nativeMessageText"); require(page->width()==320 && text && text->toPlainText()=="Do you want to delete this message?" && text->mapTo(page,QPoint())==QPoint(24,14) && revoke && revoke->isChecked() && revoke->mapTo(page,QPoint()).y()==14+text->height()+20 && slide && slide->height()==0 && !page->standardButton(QMessageBox::Yes)->property("nativeMessageAttention").toBool(),"native delete default/text/gap/footer drifted"); capture(page,"delete-message-private"); page->reject(); settle(); require(!deleted(target.message_id) && composer_->text()=="Keep delete draft","delete Cancel changed data/draft");
+        page=open(target.message_id); revoke=page->findChild<NativeCheckBox*>("deleteForEveryone"); slide=dynamic_cast<NativeConfirmationSlide*>(page->findChild<QWidget*>("deleteRememberSlide")); auto* remember=page->findChild<NativeCheckBox*>("deleteRememberChoice"); revoke->setChecked(false); require(wait([&] { return slide->height()==remember->height()+10; }) && remember->accessibleName()=="Remember this choice","Remember choice did not animate into view"); remember->setChecked(true); page->standardButton(QMessageBox::Yes)->click(); require(page->isVisible() && !deleted(target.message_id) && !prefs.value(key,false).toBool() && page->findChild<QLabel*>("nativeMessageError"),"unsupported local delete discarded option or persisted unsent choice"); capture(page,"delete-message-local-unavailable"); page->reject(); settle();
+        prefs.setValue(key,true); page=open(target.message_id); revoke=page->findChild<NativeCheckBox*>("deleteForEveryone"); require(!revoke->isChecked(),"remembered local-delete default was ignored"); revoke->setChecked(true); slide=dynamic_cast<NativeConfirmationSlide*>(page->findChild<QWidget*>("deleteRememberSlide")); remember=page->findChild<NativeCheckBox*>("deleteRememberChoice"); require(wait([&] { return slide->height()==remember->height()+10; }),"global remember row did not expand"); remember->setChecked(true); message_action_id_->setText(qstr(survivor.message_id)); page->standardButton(QMessageBox::Yes)->click(); require(wait([&] { return !first_top_level("deleteMessageModal"); }) && deleted(target.message_id) && !deleted(survivor.message_id) && !prefs.value(key,true).toBool() && composer_->text()=="Keep delete draft" && rowFor(messages_->model(),qstr(target.message_id))==-1,"global delete retargeted/lost draft/choice or retained bubble");
+        bool summary=false; for(int i=0;i<conversations_->count();++i) if(conversations_->item(i)->data(Qt::UserRole).toString()==qstr(peer)) summary=conversations_->item(i)->data(ChatSnippetRole).toString()=="Surviving sidebar text"; require(summary,"sidebar retained deleted tail instead of prior live message");
+        const auto* selected=store_.selected_conversation(); std::string incoming; for(const auto& message:selected->messages) if(message.sender_user_id!="alice" && !message.deleted) { incoming=message.message_id; break; } require(!incoming.empty(),"incoming delete fixture missing"); page=open(incoming); require(!page->findChild<NativeCheckBox*>("deleteForEveryone") && page->findChild<QTextBrowser*>("nativeMessageText")->toPlainText().contains("This will delete it just for you."),"incoming local-delete presentation missing"); page->standardButton(QMessageBox::Yes)->click(); require(page->isVisible() && !deleted(incoming),"incoming local delete silently became global"); capture(page,"delete-message-incoming-unavailable"); page->reject(); settle();
+        page=open(survivor.message_id); ++session_generation_; page->standardButton(QMessageBox::Yes)->click(); require(page->isVisible() && !deleted(survivor.message_id),"stale delete confirmation sent request"); --session_generation_; page->reject(); settle();
+        backend::MessageResult phantom; phantom.ok=true; phantom.message_id="delete-ui-only"; phantom.sender_user_id="alice"; phantom.text="Retain failed delete"; phantom.created_at_ms=1700000000000LL; store_.apply_sent_message(peer,phantom); render_store(); page=open(phantom.message_id); page->standardButton(QMessageBox::Yes)->click(); require(wait([&] { return page->findChild<QLabel*>("nativeMessageError")!=nullptr; }) && page->isVisible() && page->standardButton(QMessageBox::Yes)->isEnabled() && page->findChild<NativeCheckBox*>("deleteForEveryone")->isChecked(),"failed delete lost form or retry"); capture(page,"delete-message-error-retained"); page->reject(); settle();
+        std::cout << "[ok ] native Delete320/14/20/ordinary footer/Remember150/defaults/Cancel/global outcome/draft+sidebar/timeline removal/incoming-local refusal/error/stale;deleted unread anchors/date rows and preview immutable IDs;bulk and official rights remain open\n";
     }
 
     void check_preview_pin_confirmation() {
@@ -13058,7 +13117,7 @@ protected:
         const auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
         const auto settle=[] { QEventLoop loop; QTimer::singleShot(80,&loop,&QEventLoop::quit); loop.exec(); };
         const auto wait=[&](auto done) { QElapsedTimer timer; timer.start(); while(!done() && timer.elapsed()<5000) settle(); return done(); };
-        auto clipboard=std::make_unique<QMimeData>(); if(const auto* old=QApplication::clipboard()->mimeData()) for(const auto& format:old->formats()) clipboard->setData(format,old->data(format));
+        auto clipboard=snapshot_native_clipboard();
         const auto restoreClipboard=qScopeGuard([saved=std::move(clipboard)]() mutable { QApplication::clipboard()->setMimeData(saved.release()); });
         modal_host_->dismissAll(); client_=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),"alice"); ++session_generation_; const auto provider=client_; const std::string peer="ref_user_hello_blake";
         const auto first=provider->send_message(peer,"First immutable menu target",false,0),second=provider->send_message(peer,"Second diagnostic target",false,0); require(first.ok && second.ok,"message-menu fixture send failed");
@@ -13075,7 +13134,7 @@ protected:
         find(menu,"Edit")->trigger(); require(composer_reply_target_id_==qstr(first.message_id) && composer_->text()=="First immutable menu target","Edit targeted mutable diagnostic field"); hide_composer_reply_bar();
         store_.apply_pin_state(peer,first.message_id,true); QMenu pinned(this); populate_message_context_menu(&pinned,qstr(first.message_id)); require(find(pinned,"Unpin") && !find(pinned,"Pin") && find(pinned,"Unpin")->property("nativeMenuIconKey")=="unpin","pinned message still shows both actions or wrong mask");
         const auto* selected=store_.selected_conversation(); QString incoming; for(const auto& message:selected->messages) if(message.sender_user_id!="alice" && !message.deleted) { incoming=qstr(message.message_id); break; } require(!incoming.isEmpty(),"incoming menu fixture missing");
-        QMenu received(this); populate_message_context_menu(&received,incoming); require(!find(received,"Edit") && !find(received,"Delete") && find(received,"Reply"),"incoming message exposed unsupported own-message mutation");
+        QMenu received(this); populate_message_context_menu(&received,incoming); require(!find(received,"Edit") && find(received,"Delete") && find(received,"Reply"),"incoming message lost local-delete presentation or exposed Edit");
         QMenu media(this); populate_message_context_menu(&media,qstr(photo.message_id)); require(find(media,"Save As...") && !find(media,"Copy Attachment ID"),"media menu retained internal attachment ID action");
         media.popup(messages_->viewport()->mapToGlobal(QPoint(100,80))); settle(); if(!args_.smoke_save_dir.empty()) media.grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("message-menu-media-runtime.png")); media.close();
         QApplication::clipboard()->setText("Keep stale clipboard"); ++session_generation_; find(menu,"Copy Text")->trigger(); find(menu,"Reply")->trigger(); require(QApplication::clipboard()->text()=="Keep stale clipboard" && composer_reply_target_id_.isEmpty(),"stale session menu changed new UI"); --session_generation_;
@@ -14956,10 +15015,10 @@ protected:
         doubleClick(Qt::LeftButton,doublePoint);
         if(activated!=1 || activatedId!="layout_own") { std::cerr<<"left double click lost message activation\n"; return false; }
         auto deletedSync=sync; deletedSync.conversations.front().messages.back().deleted=true; sample.apply_sync(deletedSync); view.setStore(&sample,"alice"); view.refresh(); settle();
-        if(!view.model()->index(view.model()->rowCount()-1,0).data(desktop_ui::BubbleMessageModel::DeletedRole).toBool()) { std::cerr<<"deleted fixture did not reach model\n"; return false; }
-        doubleClick(Qt::LeftButton,view.visualRect(view.model()->index(view.model()->rowCount()-1,0)).center());
-        if(activated!=1) { std::cerr<<"deleted message activated a reply\n"; return false; }
-        sample.apply_sync(sync); view.setStore(&sample,"alice"); view.refresh(); settle();
+        if(view.model()->rowCount()!=2) { std::cerr<<"deleted fixture retained a visible placeholder\n"; return false; }
+        for(int row=0;row<view.model()->rowCount();++row) if(view.model()->index(row,0).data(desktop_ui::BubbleMessageModel::MessageIdRole).toString()=="layout_own" || view.model()->index(row,0).data(desktop_ui::BubbleMessageModel::DeletedRole).toBool()) { std::cerr<<"deleted message remained selectable\n"; return false; }
+        // Start a new independent fixture;an old snapshot cannot undo deletion.
+        sample.clear(); sample.set_current_user("alice"); sample.apply_sync(sync); view.setStore(&sample,"alice"); view.refresh(); settle();
         auto* resizeDelegate=dynamic_cast<telegram_like::client::app_desktop::BubbleDelegate*>(view.itemDelegate());
         if(!resizeDelegate) return false;
         const auto ordinaryIndex=view.model()->index(1,0);
@@ -17726,7 +17785,7 @@ protected:
             const QString title=peer_display_title(conversation);
             QString snippet = QStringLiteral("No messages yet");
             QString time;
-            const auto historyLast=std::find_if(conversation.messages.rbegin(),conversation.messages.rend(),[](const auto& message) { return !message.scheduled; });
+            const auto historyLast=std::find_if(conversation.messages.rbegin(),conversation.messages.rend(),[](const auto& message) { return !message.scheduled && !message.deleted; });
             if (historyLast!=conversation.messages.rend()) {
                 const auto& last = *historyLast;
                 const QString sender = sender_names_.value(qstr(last.sender_user_id),qstr(last.sender_user_id));
@@ -17743,8 +17802,6 @@ protected:
                         ? dt.toString(QStringLiteral("h:mm AP"))
                         : dt.toString(QStringLiteral("M/d/yyyy"));
                 }
-            } else if (!store_.last_history_message_id(conversation.conversation_id).empty()) {
-                snippet = QStringLiteral("last ") + qstr(store_.last_history_message_id(conversation.conversation_id));
             }
             auto* item = new QListWidgetItem();
             item->setSizeHint(QSize(tdstyle::kColumnMinimalWidthLeft, tdstyle::kDialogsRowHeight));
@@ -19001,7 +19058,7 @@ protected:
                     set_message_action_enabled(true);
                     const bool current=page && page->isVisible() && store_.selected_conversation_id()==conversation;
                     if(!result.ok) { if(current) { page->standardButton(QMessageBox::Yes)->setEnabled(true); page->setErrorMessage(qstr(result.error_message.empty() ? "Couldn't update the pinned message." : result.error_message)); } return; }
-                    store_.apply_pin_state(result.conversation_id,result.message_id,result.pinned); save_cache(); render_store(); if(current) page->accept();
+                    store_.apply_pin_state(result.conversation_id,result.message_id,result.pinned); save_cache(); render_store(); if(current && page) page->accept();
                 },Qt::QueuedConnection);
             }).detach();
         });
@@ -19050,32 +19107,49 @@ protected:
         }).detach();
     }
 
+    QString delete_message_preference_key() const {
+        const auto scope=QCryptographicHash::hash(qstr(store_.account_scope()).toUtf8(),QCryptographicHash::Sha256).toHex();
+        return "chat/accounts/"+QString::fromLatin1(scope)+"/delete_message_only_for_you";
+    }
+
     void delete_message_action(const QString& explicitId={}) {
         const auto target=explicitId.isEmpty() ? message_action_id_->text().trimmed() : explicitId;
-        if(!client_ || target.isEmpty()) return;
-        const auto conversation=store_.selected_conversation_id();
-        const auto message_id=str(target);
-        const auto provider=client_; const auto generation=session_generation_; const auto user=store_.current_user_id();
-        const auto answer = ask_confirmation(this,"Delete message","Delete this message? This cannot be undone.","Delete",true,QMessageBox::No);
-        if (answer != QMessageBox::Yes || client_!=provider || session_generation_!=generation || store_.current_user_id()!=user || store_.selected_conversation_id()!=conversation) return;
-        set_message_action_enabled(false);
-        auto client = provider;
-        std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, conversation, message_id,generation,user] {
-            const auto result = client->delete_message(conversation, message_id);
-            QMetaObject::invokeMethod(qApp, [this, conversation, message_id, result, window_guard, client,generation,user] {
-                if (!window_guard || client_ != client || session_generation_!=generation || store_.current_user_id()!=user) return;
-                if (shutting_down_) return;
-                set_message_action_enabled(true);
-                if (!result.ok) {
-                    append_line("[error] delete failed: " + qstr(result.error_code + " " + result.error_message));
-                    return;
-                }
-                store_.apply_message_deleted(conversation, message_id);
-                save_cache();
-                render_store();
-
-            }, Qt::QueuedConnection);
-        }).detach();
+        const auto* peer=store_.selected_conversation(); if(!client_ || !peer || target.isEmpty()) return;
+        const auto found=std::find_if(peer->messages.begin(),peer->messages.end(),[&](const auto& m) { return qstr(m.message_id)==target && !m.deleted; }); if(found==peer->messages.end()) return;
+        const bool own=can_modify_message(str(target)),self=is_saved_messages_peer(*peer),basic=peer->peer_kind=="group",mega=peer->peer_kind=="supergroup" || peer->peer_kind=="megagroup",channel=peer->peer_kind=="channel";
+        if(!own && (mega || channel)) return;
+        const bool privatePeer=!self && peer->peer_kind=="user",revokeOption=own && (privatePeer || basic),localOnly=!own;
+        QString prompt="Do you want to delete this message?";
+        if(mega) prompt+="\n\nThis will delete it for everyone in this chat.";
+        else if(localOnly || (!self && peer->peer_kind=="bot")) prompt+=basic ? "\n\nThis will delete it just for you, not for other participants of the chat." : "\n\nThis will delete it just for you.";
+        const auto owner=client_; const auto generation=session_generation_; const auto user=store_.current_user_id(),conversation=peer->conversation_id;
+        const auto valid=[this,owner,generation,user,conversation,target] { if(client_!=owner || session_generation_!=generation || store_.current_user_id()!=user || store_.selected_conversation_id()!=conversation || scheduled_history_active()) return false; const auto* current=store_.selected_conversation(); return current && std::any_of(current->messages.begin(),current->messages.end(),[&](const auto& m) { return qstr(m.message_id)==target && !m.deleted; }); };
+        auto* dialog=new NativeMessageDialog(this,{},prompt,QMessageBox::Yes|QMessageBox::No,QMessageBox::NoButton,"Delete","Cancel"); dialog->setObjectName("deleteMessageModal"); dialog->setAttribute(Qt::WA_DeleteOnClose); const auto page=QPointer<NativeMessageDialog>(dialog);
+        NativeCheckBox *revoke=nullptr,*remember=nullptr; NativeConfirmationSlide* slide=nullptr; const auto key=delete_message_preference_key();
+        if(revokeOption) {
+            const bool initial=!QSettings().value(key,false).toBool(); revoke=make_native_confirmation_check(privatePeer ? "Also delete for "+peer_display_title(*peer) : QStringLiteral("Delete for everyone"),initial); revoke->setObjectName("deleteForEveryone"); dialog->appendContent(revoke,20);
+            remember=make_native_confirmation_check("Remember this choice",false); remember->setObjectName("deleteRememberChoice"); slide=new NativeConfirmationSlide(remember,10); slide->setObjectName("deleteRememberSlide"); dialog->appendContent(slide,0);
+            slide->heightChanged=[page] { if(page) page->refreshContentGeometry(); };
+            connect(revoke,&QCheckBox::toggled,slide,[slide,initial](bool checked) { slide->setExpanded(checked!=initial); });
+            QWidget::setTabOrder(revoke,remember); QWidget::setTabOrder(remember,dialog->standardButton(QMessageBox::Yes)); QWidget::setTabOrder(dialog->standardButton(QMessageBox::Yes),dialog->standardButton(QMessageBox::No)); QWidget::setTabOrder(dialog->standardButton(QMessageBox::No),revoke);
+        }
+        dialog->setConfirmationHandler([this,page,revoke,remember,slide,key,localOnly,valid,owner,generation,user,conversation,target] {
+            if(!page || !page->isVisible() || !page->standardButton(QMessageBox::Yes)->isEnabled()) return;
+            if(!valid()) { page->setErrorMessage("This message is no longer available in the current chat."); return; }
+            if(localOnly || (revoke && !revoke->isChecked())) { page->setErrorMessage("Deleting only for you isn't available for this account yet."); return; }
+            if(slide && slide->isExpanded() && remember->isChecked()) QSettings().setValue(key,!revoke->isChecked());
+            page->setErrorMessage({}); page->standardButton(QMessageBox::Yes)->setEnabled(false); set_message_action_enabled(false);
+            std::thread([this,guard=QPointer<DesktopWindow>(this),page,owner,generation,user,conversation,target] {
+                const auto result=owner->delete_message(conversation,str(target));
+                QMetaObject::invokeMethod(qApp,[this,guard,page,owner,generation,user,conversation,target,result] {
+                    if(!guard || shutting_down_ || client_!=owner || session_generation_!=generation || store_.current_user_id()!=user) return;
+                    set_message_action_enabled(true); const bool current=page && page->isVisible() && store_.selected_conversation_id()==conversation;
+                    if(!result.ok) { if(current) { page->standardButton(QMessageBox::Yes)->setEnabled(true); page->setErrorMessage(qstr(result.error_message.empty() ? "Couldn't delete the message." : result.error_message)); } return; }
+                    store_.apply_message_deleted(conversation,str(target)); save_cache(); render_store(); if(current && page) page->accept();
+                },Qt::QueuedConnection);
+            }).detach();
+        });
+        present_dialog(dialog); refresh_calls_dialog_palette(dialog);
     }
 
     void send_attachment(const QString& forced_path = QString()) {

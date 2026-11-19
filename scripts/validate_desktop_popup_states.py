@@ -78,8 +78,8 @@ def main() -> int:
     context=m.split('    void populate_message_context_menu(',1)[1].split('    QAction* add_peer_menu_action',1)[0]
     require('menu->setObjectName("messageContextMenu")' in context,
             "message context controller objectName missing")
-    require('if(own) add("Edit"' in context and 'if(own) add("Delete"' in context,
-            "current provider own-message mutation boundary missing")
+    require('if(own) add("Edit"' in context and 'if(canDelete) add("Delete"' in context,
+            "native local-delete presentation or own-message Edit boundary missing")
     for label in ("Reply", "Forward", "Pin", "Unpin", "Edit", "Delete", "Copy Text", "Save As...", "Copy Image"):
         require(f'"{label}"' in context, f"message context controller missing {label}")
     require('pinned ? "unpin" : "pin"' in context and 'add_peer_menu_action(menu,text,icon' in context,

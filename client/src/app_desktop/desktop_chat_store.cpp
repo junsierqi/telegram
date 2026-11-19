@@ -135,6 +135,7 @@ bool contains_case_insensitive(std::string_view haystack, std::string_view needl
 }
 
 bool message_matches_query(const DesktopMessage& message, std::string_view query) {
+    if(message.deleted) return false;
     if (query.empty()) return true;
     return contains_case_insensitive(message.message_id, query)
         || contains_case_insensitive(message.sender_user_id, query)
@@ -322,6 +323,7 @@ DesktopMessage message_from_result(const std::string& conversation_id,
 void DesktopChatStore::clear() {
     current_user_id_.clear();
     conversations_.clear();
+    deleted_message_ids_.clear();
     selected_conversation_id_.clear();
     local_message_counter_ = 0;
 }
@@ -374,7 +376,7 @@ void DesktopChatStore::apply_sync(const backend::SyncResult& sync) {
         conversation.archived = source.archived;
         conversation.muted_until_ms = source.muted_until_ms;
         for (const auto& message : source.messages) {
-            conversation.messages.push_back(message_from_synced(source.conversation_id, message));
+            auto incoming=message_from_synced(source.conversation_id,message); preserve_message_deletion(incoming); conversation.messages.push_back(std::move(incoming));
         }
         if (!conversation.messages.empty()) {
             conversation.last_message_id = conversation.messages.back().message_id;
@@ -484,9 +486,9 @@ void DesktopChatStore::apply_history_page(const backend::SyncResult& sync) {
                 conversation.messages.begin(),
                 conversation.messages.end(),
                 [&](const auto& current) { return current.message_id == it->message_id; });
-            if (exists != conversation.messages.end()) continue;
-            conversation.messages.insert(conversation.messages.begin(),
-                                         message_from_synced(source.conversation_id, *it));
+            if(exists!=conversation.messages.end()) { if(it->deleted) { exists->deleted=true; preserve_message_deletion(*exists); } continue; }
+            auto incoming=message_from_synced(source.conversation_id,*it); preserve_message_deletion(incoming);
+            conversation.messages.insert(conversation.messages.begin(),std::move(incoming));
         }
         if (conversation.last_message_id.empty() && !conversation.messages.empty()) {
             conversation.last_message_id = conversation.messages.back().message_id;
@@ -924,7 +926,7 @@ std::string DesktopChatStore::last_message_id(const std::string& conversation_id
 
 std::string DesktopChatStore::last_history_message_id(const std::string& conversation_id) const {
     const auto peer=std::find_if(conversations_.begin(),conversations_.end(),[&](const auto& value) { return value.conversation_id==conversation_id; });
-    if(peer!=conversations_.end()) for(auto message=peer->messages.rbegin();message!=peer->messages.rend();++message) if(!message->scheduled && !message->message_id.empty() && message->message_id.rfind("local_",0)!=0 && message->delivery_state!="pending" && message->delivery_state!="failed") return message->message_id;
+    if(peer!=conversations_.end()) for(auto message=peer->messages.rbegin();message!=peer->messages.rend();++message) if(!message->scheduled && !message->deleted && !message->message_id.empty() && message->message_id.rfind("local_",0)!=0 && message->delivery_state!="pending" && message->delivery_state!="failed") return message->message_id;
     return {};
 }
 
@@ -1029,6 +1031,12 @@ bool DesktopChatStore::save_to_file(const std::string& path, std::string* error)
         out << ",\"pinned\":" << (conversation.pinned ? "true" : "false");
         out << ",\"archived\":" << (conversation.archived ? "true" : "false");
         out << ",\"muted_until_ms\":" << conversation.muted_until_ms;
+        out << ",\"deleted_message_ids\":[";
+        if(const auto known=deleted_message_ids_.find(conversation.conversation_id);known!=deleted_message_ids_.end()) {
+            std::vector<std::string> ids(known->second.begin(),known->second.end()); std::sort(ids.begin(),ids.end());
+            bool first=true; for(const auto& id:ids) { if(!first) out << ","; first=false; write_string(out,id); }
+        }
+        out << "]";
         out << ",\"read_markers\":{";
         for (std::size_t ri = 0; ri < conversation.read_markers.size(); ++ri) {
             if (ri > 0) out << ",";
@@ -1139,6 +1147,7 @@ bool DesktopChatStore::load_from_file(const std::string& path, std::string* erro
             conversation.pinned = extract_bool(conv_object, "pinned");
             conversation.archived = extract_bool(conv_object, "archived");
             conversation.muted_until_ms = extract_number(conv_object, "muted_until_ms");
+            if(const auto* deleted=find_member(conv_object,"deleted_message_ids");deleted && deleted->is_array()) for(const auto& id:*deleted->as_array()) if(id.is_string() && !id.as_string()->empty()) deleted_message_ids_[conversation.conversation_id].insert(*id.as_string());
             const auto* markers = find_member(conv_object, "read_markers");
             if (markers && markers->is_object()) {
                 for (const auto& [user_id, marker_value] : *markers->as_object()) {
@@ -1189,7 +1198,7 @@ bool DesktopChatStore::load_from_file(const std::string& path, std::string* erro
                     message.silent = extract_bool(msg_object, "silent");
                     message.scheduled_at_ms = extract_number(msg_object, "scheduled_at_ms");
                     message.scheduled = extract_bool(msg_object, "scheduled");
-                    conversation.messages.push_back(std::move(message));
+                    preserve_message_deletion(message); conversation.messages.push_back(std::move(message));
                 }
             }
             if (conversation.last_message_id.empty() && !conversation.messages.empty()) {
@@ -1221,7 +1230,15 @@ DesktopConversation& DesktopChatStore::ensure_conversation(const std::string& co
     return conversations_.back();
 }
 
+void DesktopChatStore::preserve_message_deletion(DesktopMessage& message) {
+    if(message.message_id.empty()) return;
+    if(message.deleted) deleted_message_ids_[message.conversation_id].insert(message.message_id);
+    else if(const auto known=deleted_message_ids_.find(message.conversation_id);known!=deleted_message_ids_.end() && known->second.contains(message.message_id)) message.deleted=true;
+    if(message.deleted) message.text.clear();
+}
+
 void DesktopChatStore::upsert_message(DesktopMessage message, bool count_unread) {
+    preserve_message_deletion(message);
     auto& conversation = ensure_conversation(message.conversation_id);
     auto it = std::find_if(conversation.messages.begin(), conversation.messages.end(), [&](const auto& m) {
         return m.message_id == message.message_id;
@@ -1231,7 +1248,7 @@ void DesktopChatStore::upsert_message(DesktopMessage message, bool count_unread)
         if (conversation.messages.back().message_id.rfind("local_", 0) != 0) {
             conversation.last_message_id = conversation.messages.back().message_id;
         }
-        if (count_unread) ++conversation.unread_count;
+        if(count_unread && !conversation.messages.back().deleted) ++conversation.unread_count;
     } else {
         *it = std::move(message);
         if (!conversation.messages.empty()) {
@@ -1241,16 +1258,13 @@ void DesktopChatStore::upsert_message(DesktopMessage message, bool count_unread)
     }
 }
 
-void DesktopChatStore::apply_message_deleted(const std::string& conversation_id,
-                                             const std::string& message_id) {
-    auto& conversation = ensure_conversation(conversation_id);
-    auto it = std::find_if(conversation.messages.begin(), conversation.messages.end(), [&](const auto& m) {
-        return m.message_id == message_id;
-    });
-    if (it != conversation.messages.end()) {
-        it->deleted = true;
-        it->text.clear();
-    }
+void DesktopChatStore::apply_message_deleted(const std::string& conversation_id,const std::string& message_id) {
+    if(message_id.empty()) return;
+    auto peer=std::find_if(conversations_.begin(),conversations_.end(),[&](const auto& p) { return p.conversation_id==conversation_id; });
+    if(peer==conversations_.end()) return;
+    deleted_message_ids_[conversation_id].insert(message_id);
+    auto found=std::find_if(peer->messages.begin(),peer->messages.end(),[&](const auto& m) { return m.message_id==message_id; });
+    if(found!=peer->messages.end()) { found->deleted=true; preserve_message_deletion(*found); }
 }
 
 void DesktopChatStore::apply_conversation_flags(const std::string& conversation_id,
@@ -1270,7 +1284,7 @@ void DesktopChatStore::apply_message_edited(const std::string& conversation_id,
     auto it = std::find_if(conversation.messages.begin(), conversation.messages.end(), [&](const auto& m) {
         return m.message_id == message_id;
     });
-    if (it != conversation.messages.end()) {
+    if (it != conversation.messages.end() && !it->deleted) {
         it->text = text;
         it->edited = true;
     }

@@ -1,6 +1,7 @@
 #include "app_desktop/preview_backend.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cctype>
 #include <map>
@@ -13,6 +14,13 @@ namespace telegram_like::client::app_desktop {
 namespace {
 
 using namespace backend;
+
+std::string preview_instance_id() {
+    static std::atomic<unsigned long long> counter{0};
+    const auto epoch=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    return std::to_string(epoch)+"_"+std::to_string(counter.fetch_add(1,std::memory_order_relaxed));
+}
+
 
 template <typename Result>
 Result preview_error(const std::string& code = "preview_unavailable",
@@ -420,7 +428,7 @@ public:
         if (!conversation) return preview_error<MessageResult>("unknown_conversation", "Choose a preview chat first.");
         if (text.empty()) return preview_error<MessageResult>("empty_message", "Enter a message.");
         SyncedMessage message;
-        message.message_id = "preview_message_" + std::to_string(++message_counter_);
+        message.message_id = "preview_message_" + instance_id_ + "_" + std::to_string(++message_counter_);
         message.sender_user_id = user_id_;
         message.text = text;
         message.created_at_ms = preview_now();
@@ -489,7 +497,7 @@ public:
         if (!result.ok) return result;
         auto* message = find_message(id, result.message_id);
         message->text = caption;
-        message->attachment_id = "preview_attachment_" + std::to_string(++attachment_counter_);
+        message->attachment_id = "preview_attachment_" + instance_id_ + "_" + std::to_string(++attachment_counter_);
         message->filename = filename;
         message->mime_type = mime.empty() ? "application/octet-stream" : mime;
         message->size_bytes = static_cast<long long>(content.size());
@@ -708,7 +716,7 @@ public:
         if (previous == seconds) return conversation_result(*conversation);
         auto_delete_[id] = seconds;
         SyncedMessage message;
-        message.message_id = "preview_auto_delete_" + std::to_string(++message_counter_);
+        message.message_id = "preview_auto_delete_" + instance_id_ + "_" + std::to_string(++message_counter_);
         message.sender_user_id = user_id_;
         message.created_at_ms = preview_now();
         if (seconds == 0) {
@@ -1014,7 +1022,7 @@ private:
             conversation.version = 1;
             conversation.full_snapshot = true;
             SyncedMessage message;
-            message.message_id = "preview_seed_" + std::to_string(++message_counter_);
+            message.message_id = "preview_seed_" + instance_id_ + "_" + std::to_string(++message_counter_);
             message.sender_user_id = sender;
             message.text = text;
             message.created_at_ms = preview_now() - 120000;
@@ -1052,6 +1060,7 @@ private:
     std::set<std::string> blocked_;
     std::set<std::string> reports_;
     std::vector<PreviewReportAttempt> report_attempts_;
+    const std::string instance_id_=preview_instance_id();
     int message_counter_ {0};
     int conversation_counter_ {0};
     int attachment_counter_ {0};

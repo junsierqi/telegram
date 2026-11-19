@@ -5,6 +5,8 @@
 #include <cstddef>
 #include <string>
 #include <vector>
+#include <unordered_map>
+#include <unordered_set>
 
 namespace telegram_like::client::app_desktop {
 
@@ -163,6 +165,7 @@ public:
 private:
     [[nodiscard]] DesktopConversation& ensure_conversation(const std::string& conversation_id);
     void upsert_message(DesktopMessage message, bool count_unread);
+    void preserve_message_deletion(DesktopMessage& message);
     void apply_read_marker(const std::string& conversation_id,
                            const std::string& reader_user_id,
                            const std::string& last_read_message_id);
@@ -172,6 +175,7 @@ private:
     std::string selected_conversation_id_;
     int local_message_counter_ {0};
     std::vector<DesktopConversation> conversations_;
+    std::unordered_map<std::string,std::unordered_set<std::string>> deleted_message_ids_;
 };
 
 }  // namespace telegram_like::client::app_desktop

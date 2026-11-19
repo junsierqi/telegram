@@ -27,6 +27,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <optional>
+#include <iterator>
 
 namespace telegram_like::client::app_desktop {
 
@@ -270,10 +271,16 @@ void BubbleMessageModel::setData(const DesktopChatStore* store,
                     if(marker->last_read_message_id.empty() && tail==0) first=0;
                     else for(std::size_t i=tail;i<total;++i) if(conv->messages[i].message_id==marker->last_read_message_id) { first=i+1; break; }
                 }
-                for(std::size_t i=first;i<total;++i) if(!conv->messages[i].scheduled && conv->messages[i].sender_user_id!=current_user_id && !conv->messages[i].message_id.empty()) { unread_anchor_=conv->messages[i].message_id; break; }
+                for(std::size_t i=first;i<total;++i) if(!conv->messages[i].scheduled && !conv->messages[i].deleted && conv->messages[i].sender_user_id!=current_user_id && !conv->messages[i].message_id.empty()) { unread_anchor_=conv->messages[i].message_id; break; }
+            }
+            if(!entered && !unread_anchor_.empty()) {
+                const auto anchor=std::find_if(conv->messages.begin(),conv->messages.end(),[&](const auto& m) { return m.message_id==unread_anchor_; });
+                if(anchor!=conv->messages.end() && anchor->deleted) {
+                    unread_anchor_.clear(); for(auto next=std::next(anchor);next!=conv->messages.end();++next) if(!next->deleted && !next->scheduled && next->sender_user_id!=current_user_id && !next->message_id.empty()) { unread_anchor_=next->message_id; break; }
+                }
             }
             std::vector<const DesktopMessage*> visible;
-            for(const auto& message:conv->messages) if(message.scheduled==scheduled_mode_ && (!scheduled_mode_ || !message.deleted)) visible.push_back(&message);
+            for(const auto& message:conv->messages) if(message.scheduled==scheduled_mode_ && !message.deleted) visible.push_back(&message);
             if(scheduled_mode_) std::stable_sort(visible.begin(),visible.end(),[](const auto* a,const auto* b) { return a->scheduled_at_ms<b->scheduled_at_ms; });
             QDate day;
             for(const auto* selected:visible) {

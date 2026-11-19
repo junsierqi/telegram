@@ -3,8 +3,8 @@
 ## Current Phase
 
 - Status: in_progress
-- Current focus: F739 native Delete message flow and tombstone visibility
-- Next gate: Source delete options/animation/partial failures and actual timeline/store regression
+- Current focus: TASK-5
+- Next gate: Continue native UI parity; official metadata and original pixel comparisons remain partial
 
 ## Local Records
 
@@ -13,9 +13,9 @@
 | Role | Latest Evidence | Covers |
 |------|-----------------|--------|
 | Planner | REQ-5 TASK-5 requirements and acceptance matrix retain native desktop UI partial scope. F737 source evidence Message::drawInfo and chat.style uses image4px edge offset,8x2 padding and theme image colors;shared footer removes caption duplicate stamp and bare outside footer. Existing expansion source checker needs controller-based assertions instead of obsolete overlayTime token;added its exact path. Root executor,same-agent mode,no supervisor or delegation. Preserve F736 native menu actions/clipboard repair,preview59012,mobile2 and strict26failed9unverified;continue remaining native message/header flows. | REQ-5 |
-| Implementer | REQ-5 TASK-5 implemented Pass278 main.cpp owned320px native pin/unpin confirmations,source defaults/16px gap,wrapped accessible checkbox,actor/message/expected-state guards,global pin/unpin and retained unavailable/error forms. Added actual Qt private/group/Saved/channel/cancel/error/stale cases;photo fixtures now use actual theme and explicit4 render count;updated audit/trace docs. READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r42-20261119065348;latest PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r42-20261119073154;main guard r42-20261119071118;full scope r42-20261119065544.652assets unchanged;preview59012/mobile2 preserved. Partial only. | REQ-5 |
-| Validator | REQ-5 TASK-5 fixture-only Pass278 finalcb64ed commands validate_desktop_preview_ui.py/validate_desktop_gui_smoke.py/directWindows binary:full light122.524s/dark121.380s,GUI35 1x23.888s/Windows2x44.466s,Calls light43.209s/dark2 57.035s/Windows66.491s,notificationsWindows25.407s PASS;actual pin variants/default/cancel/global payload/error/flags/stale and themed4photo probes PASS. real-product-path validate_desktop_ui_workflows.py TCP7/7 7.047s. source-only41/41 fresh export groups/script hashes,pass278-source-proof.json710inputs6manifests exact;652/19support. manual-inspection actual pin/unpin/error/light/dark2/Windows and themed photo captures. Premature old13eeff QA excluded;build successful beforefinal cb64ed tests. LayoutPASS strict26failed9unverified;Store24/24 prior270. Official rights/old-pin/group-option contract/remote/hardware/original pixels unverified. | REQ-5 |
-| Reviewer | REQ-5 TASK-5 Pass278 same-agent review by root only; no separate agent ran checks. Implementation Quality Contract checked source private/group/self/channel defaults and ConfirmBox8+8 gap,wrapped escaped names,current actor/peer/message/expected pin state,error/Cancel and SDK global contract honesty. Obvious better alternative check:reuse shared native confirmation/checkbox masks instead of parallel popup;unsupported option flags retain form instead of silently dropping. Counterexamples private one-sided/group checked+unchecked rejected,actual global pin/unpin,stale generation and UI-only missing target tested. Long names accessible;photo active-theme/count limitations from277 fixed. Premature QA/old binary linker error retained/excluded;timestamp preflight and successful build chain protectfinal inputs. No references/threshold/crop or skill changes.710input proof current;mobile2/preview59012 preserved. Delete/Remember/deleted-row/Select/bulk/header/Forward/reaction gaps remain. | REQ-5 |
+| Implementer | Implemented REQ-5 TASK-5 F739 native Delete/Remember, actor-bound deletion and persistent tombstones. Changed client/src/app_desktop/main.cpp, desktop_chat_store.cpp/.h, bubble_list_view.cpp, preview_backend.cpp, store_test.cpp, scripts/validate_desktop_popup_states.py and trace/audit docs. READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r42-20261119065348; PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r42-20261119090616; earlier product guard tdesktop-ui-backend-parity-preedit-r42-20261119083930. | REQ-5 |
+| Validator | REQ-5 TASK-5: fixture-only artifacts/desktop-page-pass279-final-qa-results.json six suites pass on f23df037; Windows Calls/notifications pass; real-product-path artifacts/desktop-page-pass279-final-tcp.log localhost7/7; store25/25 final-store.log. Source-only final-index-checks.json41/41 and source-proof.json710 inputs working/index/export exact. Manual-inspection Delete light/dark PNGs. Layout pass; strict final-parity.json26failed9unverified; original pixels and remote provider remain unverified. Failed attempts preserved; isolated same-binary DPR2 retry passed, cause unknown. | REQ-5 |
+| Reviewer | REQ-5 TASK-5 same-agent review by root only; no separate agent ran checks. Implementation Quality Contract: actor/target identity, unsupported local-only retention, error retry, stale snapshot deletion, no ghost membership and cache reset covered. Obvious better alternative check: shared native confirmation/store tombstone helper avoids duplicate popup/state paths. Counterexamples include incoming local deletion, stale actor and late ACK. Original expanded height, full native geometry, ordinary bulk selection and header capability actions remain partial; no thresholds relaxed or official rights inferred. Preview59012 and mobile2 preserved; no push. | REQ-5 |
 | Closer | Pre-close verify passed; prior role evidence is current. TASK-5 REQ-5 identified transient top-level menu-window source is closed by a partial milestone, while full native pixel acceptance remains incomplete. Final decision Progress with gate alignment partial26failed9unverified; final preview restarted and available. No commit,push,publish or baseline promotion. Continue static Settings/chat/info alignment with both Show-event and animation regressions retained; no blanket all-display no-flicker claim. | REQ-5 |
 
 ## Milestone History
@@ -6152,5 +6152,83 @@ Validation types: real-product-path, mock-only, fixture-only, source-only, dom-o
 ### 2026-11-19T07:32:59+00:00 - checkpoint
 
 - Detail: Pass278 F738 native pin and unpin confirmation: REQ-5 TASK-5 source pin/unpin pages and checkbox defaults/wrapping,global provider path and retained unsupported/error forms;themed photo4-count correction; verified: fixture-only full light/dark,GUI35 1x/Windows2x,Calls light/dark2/Windows,notificationsWindows,pin variants and4photo renders;real-product-path TCP7/7;source-only41 groups710inputs6manifests exact;manual-inspection targets;strict26failed9unverified; gate: partial
+- Covers: REQ-5
+
+### 2026-11-19T07:47:36+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r42-20261119074736 for TASK-5
+
+### 2026-11-19T07:47:37+00:00 - implementation-guarded-apply
+
+- Detail: Applied guarded patch for TASK-5: client/src/app_desktop/bubble_list_view.cpp, client/src/app_desktop/desktop_chat_store.cpp, client/src/app_desktop/desktop_chat_store.h, client/src/app_desktop/main.cpp, client/src/app_desktop/store_test.cpp
+
+### 2026-11-19T08:03:16+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r42-20261119080316 for TASK-5
+
+### 2026-11-19T08:03:16+00:00 - implementation-guarded-apply
+
+- Detail: Applied guarded patch for TASK-5: client/src/app_desktop/bubble_list_view.cpp, client/src/app_desktop/desktop_chat_store.cpp, client/src/app_desktop/main.cpp, client/src/app_desktop/preview_backend.cpp, scripts/validate_desktop_popup_states.py
+
+### 2026-11-19T08:25:30+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r42-20261119082530 for TASK-5
+
+### 2026-11-19T08:25:30+00:00 - implementation-guarded-apply
+
+- Detail: Applied guarded patch for TASK-5: client/src/app_desktop/main.cpp
+
+### 2026-11-19T08:39:30+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r42-20261119083930 for TASK-5
+
+### 2026-11-19T08:39:31+00:00 - implementation-guarded-apply
+
+- Detail: Applied guarded patch for TASK-5: client/src/app_desktop/main.cpp
+
+### 2026-11-19T09:05:10+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r42-20261119090510 for TASK-5
+
+### 2026-11-19T09:06:16+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r42-20261119090616 for TASK-5
+
+### 2026-11-19T09:06:16+00:00 - implementation-guarded-apply
+
+- Detail: Applied guarded patch for TASK-5: docs/architecture/desktop-ui-trace.md, docs/architecture/tdesktop-parity-audit.md
+
+### 2026-11-19T09:08:10+00:00 - role-implementer
+
+- Detail: Implemented REQ-5 TASK-5 F739 native Delete/Remember, actor-bound deletion and persistent tombstones. Changed client/src/app_desktop/main.cpp, desktop_chat_store.cpp/.h, bubble_list_view.cpp, preview_backend.cpp, store_test.cpp, scripts/validate_desktop_popup_states.py and trace/audit docs. READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r42-20261119065348; PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r42-20261119090616; earlier product guard tdesktop-ui-backend-parity-preedit-r42-20261119083930.
+- Covers: REQ-5
+
+### 2026-11-19T09:08:11+00:00 - role-validator
+
+- Detail: REQ-5 TASK-5: fixture-only artifacts/desktop-page-pass279-final-qa-results.json six suites pass on f23df037; Windows Calls/notifications pass; real-product-path artifacts/desktop-page-pass279-final-tcp.log localhost7/7; store25/25 final-store.log. Source-only final-index-checks.json41/41 and source-proof.json710 inputs working/index/export exact. Manual-inspection Delete light/dark PNGs. Layout pass; strict final-parity.json26failed9unverified; original pixels and remote provider remain unverified. Failed attempts preserved; isolated same-binary DPR2 retry passed, cause unknown.
+- Covers: REQ-5
+
+### 2026-11-19T09:08:12+00:00 - role-reviewer
+
+- Detail: REQ-5 TASK-5 same-agent review by root only; no separate agent ran checks. Implementation Quality Contract: actor/target identity, unsupported local-only retention, error retry, stale snapshot deletion, no ghost membership and cache reset covered. Obvious better alternative check: shared native confirmation/store tombstone helper avoids duplicate popup/state paths. Counterexamples include incoming local deletion, stale actor and late ACK. Original expanded height, full native geometry, ordinary bulk selection and header capability actions remain partial; no thresholds relaxed or official rights inferred. Preview59012 and mobile2 preserved; no push.
+- Covers: REQ-5
+
+## F739 (gate: partial)
+
+- Timestamp: 2026-11-19T09:08:27+00:00
+- Delivered: REQ-5 TASK-5 native Delete/Remember and persistent deletion visibility
+- Verified: fixture-only Release f23df037 six suites and store25/25; real-product-path TCP7/7; source-only41/41 and710input proof; layout pass; strict26fail9unverified
+- Next: Fix opaque-ID read receipt ordering, then continue native selection and header UI
+- Covers: REQ-5
+
+### Verification - F739 (gate: partial)
+
+- Timestamp: 2026-11-19T09:08:27+00:00
+- Verified: fixture-only Release f23df037 six suites and store25/25; real-product-path TCP7/7; source-only41/41 and710input proof; layout pass; strict26fail9unverified
+- Covers: REQ-5
+
+### 2026-11-19T09:08:27+00:00 - checkpoint
+
+- Detail: F739: REQ-5 TASK-5 native Delete/Remember and persistent deletion visibility; verified: fixture-only Release f23df037 six suites and store25/25; real-product-path TCP7/7; source-only41/41 and710input proof; layout pass; strict26fail9unverified; gate: partial
 - Covers: REQ-5
 

@@ -582,6 +582,29 @@ int main() {
         require(history.last_history_message_id(peer.conversation_id).empty(),"scheduled-only peer exposed ordinary read/action target");
         std::cout << "[ok ] scheduled search/read-target isolation excludes pending+failed locals and preserves sync cursor\n";
     }
-    std::cout << "passed 24/24\n";
+    {
+        DesktopChatStore history; history.set_account_scope("realm|alice"); history.set_current_user("alice");
+        SyncedConversation peer; peer.conversation_id="delete-records"; peer.title="Deletion test";
+        SyncedMessage kept; kept.message_id="kept-opaque"; kept.sender_user_id="bob"; kept.text="Visible survivor"; kept.created_at_ms=1000;
+        SyncedMessage removed=kept; removed.message_id="deleted-opaque"; removed.sender_user_id="alice"; removed.text="Remove this text"; removed.filename="erased-unique-file.bin"; removed.mime_type="application/x-unique-erased"; removed.attachment_id="erased-attachment";
+        peer.messages={kept,removed}; SyncResult snapshot; snapshot.ok=true; snapshot.conversations={peer}; history.apply_sync(snapshot); history.set_selected_conversation(peer.conversation_id);
+        require(history.search_selected_messages("erased-unique-file").size()==1,"delete fixture search failed");
+        history.apply_message_deleted(peer.conversation_id,removed.message_id);
+        require(history.selected_conversation()->messages.back().deleted && history.search_selected_messages("erased-unique-file").empty() && history.filtered_conversations("x-unique-erased").empty(),"deleted attachment metadata remained searchable");
+        require(history.last_history_message_id(peer.conversation_id)==kept.message_id,"deleted tail remained a visible history target");
+        history.apply_sync(snapshot); require(history.selected_conversation()->messages.back().deleted && history.selected_conversation()->messages.back().text.empty(),"late snapshot resurrected confirmed deletion");
+        MessageResult late; late.ok=true; late.message_id=removed.message_id; late.sender_user_id="alice"; late.text="Late send acknowledgement"; history.apply_sent_message(peer.conversation_id,late); history.apply_message_edited(peer.conversation_id,removed.message_id,"Late edit");
+        require(history.selected_conversation()->messages.back().deleted && history.selected_conversation()->messages.back().text.empty(),"late acknowledgement/edit resurrected deletion");
+        history.apply_message_deleted(peer.conversation_id,"not-yet-loaded"); SyncedMessage older=kept; older.message_id="not-yet-loaded"; older.text="Stale history page"; SyncResult page; page.ok=true; auto olderPeer=peer; olderPeer.messages={older}; page.conversations={olderPeer}; history.apply_history_page(page);
+        require(history.selected_conversation()->messages.front().deleted,"history page resurrected a known deleted unloaded ID");
+        SyncResult empty; empty.ok=true; auto emptyPeer=peer; emptyPeer.messages.clear(); emptyPeer.full_snapshot=true; empty.conversations={emptyPeer}; history.apply_incremental_sync(empty);
+        require(history.selected_conversation()->messages.empty(),"tombstone registry replaced authoritative empty history with phantom rows");
+        const std::string path="desktop_store_deletion_registry_test.json"; require(history.save_to_file(path),"deletion registry cache save failed"); DesktopChatStore restored; restored.set_account_scope("realm|alice"); restored.set_current_user("alice"); require(restored.load_from_file(path),"deletion registry cache reload failed"); std::remove(path.c_str()); restored.apply_sync(snapshot); restored.set_selected_conversation(peer.conversation_id);
+        require(restored.selected_conversation()->messages.back().deleted,"cache lost deletion identity after an empty history snapshot");
+        const auto peers=restored.conversations().size(); restored.apply_message_deleted("absent-membership","unloaded-id"); require(restored.conversations().size()==peers,"deletion of absent membership created a ghost conversation");
+        restored.set_account_scope("realm|bob"); restored.set_current_user("bob"); restored.apply_sync(snapshot); restored.set_selected_conversation(peer.conversation_id); require(!restored.selected_conversation()->messages.back().deleted,"old actor tombstones contaminated another account");
+        std::cout << "[ok ] deleted search/history targets and immutable snapshot/ack/history/cache tombstones preserve actor and membership boundaries\n";
+    }
+    std::cout << "passed 25/25\n";
     return 0;
 }
