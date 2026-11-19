@@ -1201,6 +1201,44 @@ private:
     QString key_; NativeRippleAnimation ripple_; std::function<bool()> active_provider_; bool right_pressed_=false;
 };
 
+// TopBarWidget selected actions: defaultActiveButton/defaultLightButton.
+class NativeTimelineSelectionButton final : public QAbstractButton {
+public:
+    NativeTimelineSelectionButton(QString label,bool light,QWidget* parent):QAbstractButton(parent),label_(std::move(label)),light_(light),ripple_(this) { setFixedHeight(34); setFont(buttonFont()); setCursor(Qt::PointingHandCursor); setFocusPolicy(Qt::StrongFocus); connect(this,&QAbstractButton::released,this,[this] { ripple_.stop(); }); }
+    void setCount(int count) { count_=count; setAccessibleName(label_+(light_ ? QString() : " "+QString::number(count))); update(); }
+    int contentWidth() const { const QFontMetrics metrics(buttonFont()); return metrics.horizontalAdvance(label_)+(light_ ? 0 : 7+metrics.horizontalAdvance(QString::number(count_))); }
+    int naturalWidth() const { return contentWidth()+(light_ ? 18 : 34); }
+    void setOuterCorners(qreal left,qreal right) { left_=left; right_=right; update(); }
+protected:
+    void mousePressEvent(QMouseEvent* event) override { if(event->button()==Qt::LeftButton && isEnabled()) ripple_.start(event->position(),rect()); QAbstractButton::mousePressEvent(event); }
+    void hideEvent(QHideEvent* event) override { keyboard_pressed_=false; setDown(false); ripple_.clear(); QAbstractButton::hideEvent(event); }
+    void focusOutEvent(QFocusEvent* event) override { keyboard_pressed_=false; setDown(false); ripple_.stop(); QAbstractButton::focusOutEvent(event); }
+    void keyPressEvent(QKeyEvent* event) override { if(event->key()==Qt::Key_Return || event->key()==Qt::Key_Enter || event->key()==Qt::Key_Space) { if(!event->isAutoRepeat() && isEnabled() && event->modifiers()==Qt::NoModifier) { keyboard_pressed_=true; setDown(true); ripple_.start(rect().center(),rect()); } event->accept(); return; } QAbstractButton::keyPressEvent(event); }
+    void keyReleaseEvent(QKeyEvent* event) override { if(event->key()==Qt::Key_Return || event->key()==Qt::Key_Enter || event->key()==Qt::Key_Space) { if(!event->isAutoRepeat()) { const bool activate=keyboard_pressed_ && isEnabled() && hasFocus(); keyboard_pressed_=false; setDown(false); ripple_.stop(); if(activate) click(); } event->accept(); return; } QAbstractButton::keyReleaseEvent(event); }
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this); p.setRenderHint(QPainter::Antialiasing); const bool over=underMouse() || isDown(); const auto prefix=light_ ? QStringLiteral("lightButton") : QStringLiteral("activeButton");
+        const auto background=native_resolved_color(prefix+(over ? "BgOver" : "Bg"),light_ ? QColor(Qt::transparent) : QColor("#40a7e3")); const auto foreground=native_resolved_color(prefix+(over ? "FgOver" : "Fg"),light_ ? QColor("#168acd") : QColor(Qt::white));
+        QPainterPath shape; shape.moveTo(left_,0); shape.lineTo(width()-right_,0); shape.quadTo(width(),0,width(),right_); shape.lineTo(width(),height()-right_); shape.quadTo(width(),height(),width()-right_,height()); shape.lineTo(left_,height()); shape.quadTo(0,height(),0,height()-left_); shape.lineTo(0,left_); shape.quadTo(0,0,left_,0); p.fillPath(shape,background); p.save(); p.setClipPath(shape); ripple_.paint(p,native_resolved_color(prefix+"BgRipple",QColor(0,0,0,24))); p.restore();
+        p.setFont(buttonFont()); if(!isEnabled()) p.setOpacity(.45); const qreal left=(width()-contentWidth())/2.; const qreal baseline=8+QFontMetricsF(buttonFont()).ascent(); p.setPen(foreground); p.drawText(QPointF(left,baseline),label_);
+        if(!light_) { p.setPen(native_resolved_color(prefix+(over ? "SecondaryFgOver" : "SecondaryFg"),QColor(255,255,255,180))); p.drawText(QPointF(left+QFontMetrics(buttonFont()).horizontalAdvance(label_)+7,baseline),QString::number(count_)); }
+    }
+private:
+    static QFont buttonFont() { QFont font("Open Sans"); font.setPixelSize(13); font.setWeight(QFont::DemiBold); return font; }
+    QString label_; bool light_,keyboard_pressed_=false; int count_=0; qreal left_=3,right_=3; NativeRippleAnimation ripple_;
+};
+
+class NativeTimelineSelectionBar final : public QWidget {
+public:
+    NativeTimelineSelectionButton *sendNow,*remove,*cancel;
+    explicit NativeTimelineSelectionBar(QWidget* parent=nullptr):QWidget(parent) { setObjectName("scheduledSelectionHeader"); setFixedHeight(54); sendNow=new NativeTimelineSelectionButton("SEND NOW",false,this); sendNow->setObjectName("selectionSendNow"); remove=new NativeTimelineSelectionButton("DELETE",false,this); remove->setObjectName("selectionDelete"); cancel=new NativeTimelineSelectionButton("CANCEL",true,this); cancel->setObjectName("selectionCancel"); hide(); }
+    void setCount(int count,bool canDelete,bool busy) { sendNow->setCount(count); remove->setCount(count); cancel->setCount(count); remove->setVisible(canDelete); sendNow->setEnabled(!busy); remove->setEnabled(!busy); arrange(); }
+protected:
+    void resizeEvent(QResizeEvent* event) override { QWidget::resizeEvent(event); arrange(); }
+    void paintEvent(QPaintEvent*) override { QPainter p(this); p.fillRect(rect(),native_resolved_color("windowBg",Qt::white)); }
+private:
+    void arrange() { if(!sendNow) return; const int left=window()->width()<641 ? 10 : 11,clearWidth=cancel->naturalWidth(); const int content=sendNow->contentWidth()+(remove->isHidden() ? 0 : remove->contentWidth()); const int remaining=width()-content-clearWidth-left-30; const int extra=std::clamp(remaining/2,0,34); const int sendWidth=sendNow->contentWidth()+extra; sendNow->setGeometry(left,10,sendWidth,34); if(!remove->isHidden()) remove->setGeometry(left+sendWidth+10,10,remove->contentWidth()+extra,34); cancel->setGeometry(width()-10-clearWidth,10,clearWidth,34); sendNow->setOuterCorners(8,remove->isHidden() ? 8 : 3); remove->setOuterCorners(3,8); cancel->setOuterCorners(3,3); }
+};
+
 // TopBarSuggestionContent, pinned dialogs_top_bar_suggestion_content.cpp.
 // This is a list decoration, never a synthetic conversation or peer.
 class NativeBirthdaySuggestion final : public QPushButton {
@@ -4857,7 +4895,14 @@ public:
         chat_header_layout->addWidget(server_search_);
         load_older_->setVisible(false);
         server_search_->setVisible(false);
-        center_layout->addWidget(chat_header);
+        message_header_stage_=new QWidget(); message_header_stage_->setObjectName("chatHeaderStage"); message_header_stage_->setFixedHeight(54); message_header_stage_->installEventFilter(this); chat_header->setParent(message_header_stage_);
+        message_selection_bar_=new NativeTimelineSelectionBar(message_header_stage_); center_layout->addWidget(message_header_stage_);
+        message_header_animation_=new QVariantAnimation(this); message_header_animation_->setDuration(150); message_header_animation_->setEasingCurve(QEasingCurve::OutCirc); QObject::connect(message_header_animation_,&QVariantAnimation::valueChanged,this,[this](const QVariant& value) { message_header_progress_=value.toReal(); sync_message_header_geometry(); });
+        QObject::connect(message_selection_bar_->cancel,&QAbstractButton::clicked,this,[this] { messages_->clearMessageSelection(); messages_->setFocus(); });
+        QObject::connect(message_selection_bar_->sendNow,&QAbstractButton::clicked,this,[this] { send_selected_scheduled_now(); });
+        QObject::connect(message_selection_bar_->remove,&QAbstractButton::clicked,this,[this] { delete_scheduled_messages(messages_->selectedMessageIds(),true); });
+        QObject::connect(messages_,&desktop_ui::BubbleListView::messageSelectionChanged,this,[this] { update_message_selection_bar(); });
+        auto* clearSelection=new QAction(message_selection_bar_); clearSelection->setShortcut(QKeySequence(Qt::Key_Escape)); clearSelection->setShortcutContext(Qt::WidgetWithChildrenShortcut); message_selection_bar_->addAction(clearSelection); QObject::connect(clearSelection,&QAction::triggered,this,[this] { messages_->clearMessageSelection(); messages_->setFocus(); });
         contact_status_bar_=new QWidget(); contact_status_bar_->setObjectName("contactStatusBar"); contact_status_bar_->setFixedHeight(49); contact_status_bar_->hide();
         auto* contact_actions=new QHBoxLayout(contact_status_bar_); contact_actions->setContentsMargins(0,0,0,1); contact_actions->setSpacing(0);
         auto* contact_add=new QPushButton("ADD CONTACT"); contact_add->setObjectName("contactStatusAdd");
@@ -6184,7 +6229,7 @@ public:
         });
         QObject::connect(server_search_, &QPushButton::clicked, [this] { search_server_messages(); });
         QObject::connect(composer_, &ComposerField::returnPressed, [this] { send_message(); });
-        QObject::connect(composer_,&ComposerField::escapePressed,this,[this] { if(scheduled_history_active() && composer_reply_mode_.isEmpty()) { leave_scheduled_history(); return; } hide_composer_reply_bar(); });
+        QObject::connect(composer_,&ComposerField::escapePressed,this,[this] { if(!messages_->selectedMessageIds().isEmpty()) { messages_->clearMessageSelection(); return; } if(scheduled_history_active() && composer_reply_mode_.isEmpty()) { leave_scheduled_history(); return; } hide_composer_reply_bar(); });
         QObject::connect(composer_,&ComposerField::editLastRequested,this,[this] {
             const auto* conversation=store_.selected_conversation(); if(!conversation) return;
             for(auto it=conversation->messages.rbegin();it!=conversation->messages.rend();++it) {
@@ -7791,6 +7836,7 @@ private:
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override {
+        if(!shutting_down_ && watched==message_header_stage_ && event->type()==QEvent::Resize) sync_message_header_geometry();
         if(event->type()==QEvent::Resize && watched->property("nativeGroupBox").toBool()) {
             auto* owner=qobject_cast<QWidget*>(watched); if(auto* more=owner->findChild<QToolButton*>("createMoreButton")) more->setGeometry(owner->width()-48,0,48,54);
         }
@@ -12891,6 +12937,7 @@ protected:
         check_preview_poll_media();
         check_preview_scheduled_history();
         check_preview_scheduled_edit_drafts();
+        check_preview_scheduled_selection();
         std::cout << "[ok ] actual peer header menus: user/group/supergroup/channel/self/order/icons/geometry/anchor/button/submenu/Cancel/mute/provider+selection guards; remaining action dialogs and permissions unverified\n";
     }
 
@@ -12944,6 +12991,33 @@ protected:
 
 
 
+    void check_preview_scheduled_selection() {
+        const auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
+        const auto settle=[] { QEventLoop loop; QTimer::singleShot(230,&loop,&QEventLoop::quit); loop.exec(); };
+        const auto wait=[&](const std::function<bool()>& done) { QElapsedTimer timer; timer.start(); while(!done() && timer.elapsed()<4000) settle(); return done(); };
+        const auto capture=[&](const QString& name) { settle(); if(!args_.smoke_save_dir.empty()) grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(name+"-runtime.png")); };
+        modal_host_->dismissAll(); if(native_toast_) native_toast_->hide(); client_=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),"alice"); ++session_generation_; const auto provider=client_; const std::string peer="ref_group_three",other="ref_user_hello_blake";
+        QStringList ids; for(int i=0;i<3;++i) { const auto sent=provider->send_message(peer,"Select queued message "+std::to_string(i+1),false,QDateTime::currentMSecsSinceEpoch()+86400000+i*1200000); require(sent.ok,"selection fixture send failed"); ids.push_back(qstr(sent.message_id)); }
+        store_.clear(); store_.set_current_user("alice"); store_.apply_sync(provider->conversation_sync()); store_.set_selected_conversation(peer); conversation_->setText(qstr(peer)); render_store(); composer_->setText("Keep ordinary selection draft"); show_scheduled_history(); composer_->setText("Keep queue selection draft");
+        const auto menuAction=[&](const QString& id,const QString& text,bool selected) { bool found=false; QString failure; QTimer driver,watchdog; driver.setSingleShot(true); watchdog.setSingleShot(true); QObject::connect(&driver,&QTimer::timeout,this,[&] { try { auto* menu=findChild<QMenu*>("scheduledMessageMenu"); require(menu,"selection context menu missing"); require(menu->actions().size()==(selected ? 4 : 6),"selection context menu action count incorrect"); QAction* wanted=nullptr; for(auto* action:menu->actions()) if(action->text()==text) wanted=action; require(wanted,"selection context action missing"); found=true; menu->close(); wanted->trigger(); } catch(const std::exception& error) { failure=QString::fromUtf8(error.what()); if(auto* menu=findChild<QMenu*>("scheduledMessageMenu")) menu->close(); } }); QObject::connect(&watchdog,&QTimer::timeout,this,[&] { failure="selection menu timed out"; if(auto* menu=findChild<QMenu*>("scheduledMessageMenu")) menu->close(); }); driver.start(0); watchdog.start(5000); show_scheduled_message_menu(id,messages_->viewport()->mapToGlobal(QPoint(80,80))); driver.stop(); watchdog.stop(); require(found && failure.isEmpty(),failure.isEmpty() ? "selection menu did not open" : failure.toUtf8().constData()); };
+        menuAction(ids[0],"Select",false); settle(); require(messages_->selectedMessageIds()==QStringList{ids[0]} && message_selection_bar_->isVisible() && findChild<QWidget*>("chatHeader")->isHidden(),"Select did not replace scheduled header");
+        require(message_header_animation_->duration()==150 && message_header_progress_==1. && message_selection_bar_->pos()==QPoint(0,0) && message_selection_bar_->height()==54 && message_selection_bar_->sendNow->height()==34 && message_selection_bar_->sendNow->pos()==QPoint(11,10) && message_selection_bar_->remove->x()==message_selection_bar_->sendNow->x()+message_selection_bar_->sendNow->width()+10 && message_selection_bar_->cancel->geometry().right()+11==message_selection_bar_->width(),"source selection header button geometry drifted");
+        const auto clickRow=[&](const QString& id,Qt::KeyboardModifiers modifiers=Qt::NoModifier) { int row=-1; for(int i=0;i<messages_->model()->rowCount();++i) if(messages_->messageIdAtRow(i)==id) row=i; require(row>=0,"selection row missing"); const auto rect=messages_->visualRect(messages_->model()->index(row,0)); const QPoint point(messages_->viewport()->width()-25,rect.center().y()); require(messages_->viewport()->rect().contains(point),"selection click outside viewport"); QMouseEvent press(QEvent::MouseButtonPress,QPointF(point),QPointF(messages_->viewport()->mapToGlobal(point)),Qt::LeftButton,Qt::LeftButton,modifiers),release(QEvent::MouseButtonRelease,QPointF(point),QPointF(messages_->viewport()->mapToGlobal(point)),Qt::LeftButton,Qt::NoButton,modifiers); QApplication::sendEvent(messages_->viewport(),&press); QApplication::sendEvent(messages_->viewport(),&release); };
+        clickRow(ids[2],Qt::ShiftModifier); settle(); require(messages_->selectedMessageIds()==ids,"Shift click did not select visual range"); clickRow(ids[1]); settle(); require(messages_->selectedMessageIds()==QStringList({ids[0],ids[2]}),"row toggle changed wrong selection"); require(composer_->text()=="Keep queue selection draft","selection changed composer draft"); update_chat_header(); require(findChild<QWidget*>("chatHeader")->isHidden() && message_selection_bar_->isVisible(),"standalone header refresh duplicated selection header"); capture("scheduled-selection-two");
+        menuAction(ids[0],"Reschedule Selected",true); auto* date=dynamic_cast<NativeDateTimeDialog*>(first_top_level("rescheduleMessageModal")); require(date && date->windowTitle()=="Send these messages on...","bulk reschedule dialog missing"); date->reject(); require(messages_->selectedMessageIds().size()==2,"bulk reschedule Cancel lost selection");
+        const auto confirm=[&](const std::function<void()>& open,bool accept,const QString& text) { QString failure; bool seen=false; QTimer driver,watchdog; driver.setSingleShot(true); watchdog.setSingleShot(true); QObject::connect(&driver,&QTimer::timeout,this,[&] { try { auto* page=dynamic_cast<NativeMessageDialog*>(first_top_level("nativeMessageModal")); require(page,"selected confirmation missing"); auto* body=page->findChild<QTextBrowser*>("nativeMessageText"); require(body && body->toPlainText()==text,"selected confirmation text incorrect"); seen=true; if(!args_.smoke_save_dir.empty()) page->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(text.startsWith("Send") ? "scheduled-selection-send-confirm-runtime.png" : "scheduled-selection-delete-confirm-runtime.png")); page->standardButton(accept ? QMessageBox::Yes : QMessageBox::No)->click(); } catch(const std::exception& error) { failure=QString::fromUtf8(error.what()); if(auto* page=modal_host_->activeDialog()) page->reject(); } }); QObject::connect(&watchdog,&QTimer::timeout,this,[&] { failure="selected confirmation timed out"; if(auto* page=modal_host_->activeDialog()) page->reject(); }); driver.start(0); watchdog.start(5000); open(); driver.stop(); watchdog.stop(); require(seen && failure.isEmpty(),failure.isEmpty() ? "selected confirmation did not open" : failure.toUtf8().constData()); };
+        confirm([this] { message_selection_bar_->sendNow->click(); },false,"Send 2 messages now?"); require(messages_->selectedMessageIds().size()==2 && composer_->text()=="Keep queue selection draft","send-now Cancel cleared selection/draft");
+        confirm([this] { message_selection_bar_->remove->click(); },false,"Do you want to delete 2 messages?"); require(messages_->selectedMessageIds().size()==2,"delete Cancel cleared selection");
+        menuAction(ids[0],"Clear selection",true); settle(); require(messages_->selectedMessageIds().isEmpty() && message_selection_bar_->isHidden() && findChild<QWidget*>("chatHeader")->isVisible(),"Clear selection did not restore header");
+        messages_->selectMessage(ids[0]); messages_->selectMessage(ids[1]); confirm([this] { message_selection_bar_->remove->click(); },true,"Do you want to delete 2 messages?"); require(wait([this] { return !scheduled_delete_inflight_; }) && messages_->selectedMessageIds().isEmpty(),"bulk deletion did not prune acknowledged selection");
+        for(const auto& conversation:provider->conversation_sync().conversations) if(conversation.conversation_id==peer) for(const auto& message:conversation.messages) require((qstr(message.message_id)!=ids[0] && qstr(message.message_id)!=ids[1]) || message.deleted,"bulk deletion missed actual preview provider"); require(composer_->text()=="Keep queue selection draft","bulk deletion lost queue draft"); capture("scheduled-selection-after-delete");
+        backend::MessageResult phantom; phantom.ok=true; phantom.message_id="selection_missing_backend"; phantom.sender_user_id="alice"; phantom.text="Keep failed selection"; phantom.created_at_ms=QDateTime::currentMSecsSinceEpoch(); phantom.scheduled=true; phantom.scheduled_at_ms=phantom.created_at_ms+86400000; store_.apply_sent_message(peer,phantom); render_store(); messages_->selectMessage(ids[2]); messages_->selectMessage(qstr(phantom.message_id)); confirm([this] { message_selection_bar_->remove->click(); },true,"Do you want to delete 2 messages?"); require(wait([this] { return !scheduled_delete_inflight_; }) && messages_->selectedMessageIds()==QStringList{qstr(phantom.message_id)} && composer_->text()=="Keep queue selection draft","partial failure lost failed selection/draft or retained success"); capture("scheduled-selection-partial-failure");
+        QKeyEvent escape(QEvent::KeyPress,Qt::Key_Escape,Qt::NoModifier); QApplication::sendEvent(messages_,&escape); require(messages_->selectedMessageIds().isEmpty() && scheduled_history_active(),"selection Escape left scheduled pane"); messages_->selectMessage(qstr(phantom.message_id)); activate_smoke_window(); message_selection_bar_->cancel->setFocus(); qApp->processEvents(); QKeyEvent enterPress(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier),enterRelease(QEvent::KeyRelease,Qt::Key_Return,Qt::NoModifier); QApplication::sendEvent(message_selection_bar_->cancel,&enterPress); QApplication::sendEvent(message_selection_bar_->cancel,&enterRelease); require(messages_->selectedMessageIds().isEmpty() && composer_->text()=="Keep queue selection draft","keyboard Cancel selection lost input or did not activate");
+        messages_->selectMessage(qstr(phantom.message_id)); store_.set_selected_conversation(other); conversation_->setText(qstr(other)); render_store(); require(messages_->selectedMessageIds().isEmpty() && message_selection_bar_->isHidden() && !scheduled_history_active(),"peer switch leaked selection/header"); store_.set_selected_conversation(peer); conversation_->setText(qstr(peer)); render_store(); require(composer_->text()=="Keep ordinary selection draft","selection navigation lost ordinary draft"); show_scheduled_history(); messages_->selectMessage(qstr(phantom.message_id)); ++session_generation_; render_store(); require(messages_->selectedMessageIds().isEmpty() && message_selection_bar_->isHidden() && !scheduled_history_active(),"generation change leaked selection/header");
+        { desktop_ui::DesktopChatStore limit; limit.set_current_user("alice"); backend::SyncResult sync; sync.ok=true; backend::SyncedConversation conversation; conversation.conversation_id="selection-limit"; for(int i=0;i<101;++i) { backend::SyncedMessage message; message.message_id="selection-limit-"+std::to_string(i); message.sender_user_id="alice"; message.text="Selection limit"; message.created_at_ms=1000; message.scheduled=true; message.scheduled_at_ms=QDateTime::currentMSecsSinceEpoch()+86400000+i*60000; conversation.messages.push_back(message); } sync.conversations.push_back(conversation); limit.apply_sync(sync); desktop_ui::BubbleListView view; view.setScheduledMode(true); view.setStore(&limit,"alice"); for(int i=0;i<100;++i) require(view.selectMessage("selection-limit-"+QString::number(i)),"source100-selection limit rejected valid item"); require(!view.selectMessage("selection-limit-100") && view.selectedMessageIds().size()==100,"selection exceeded original100 limit"); view.clearMessageSelection(false); view.selectMessage("selection-limit-0"); require(!view.selectRangeToMessage("selection-limit-100") && view.selectedMessageIds().size()==1,"oversized Shift range partially changed selection"); require(!view.selectMessage("local_pending") && !view.selectMessage("missing"),"selection accepted local/missing ID"); }
+        modal_host_->dismissAll(); if(native_toast_) native_toast_->hide(); std::cout << "[ok ] source scheduled Select/circles/header/buttons/160ms state,mouse toggle/Shift-range,context/Reschedule/Send-Delete Cancel,actual bulk-delete/partial failure,draft/peer/generation guards and100 limit;real send-now/reschedule/remote rights/original pixels unverified\n";
+    }
+
     void check_preview_scheduled_edit_drafts() {
         const auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
         const auto settle=[] { QEventLoop loop; QTimer::singleShot(180,&loop,&QEventLoop::quit); loop.exec(); };
@@ -12982,7 +13056,7 @@ protected:
         require(rowFor(first.message_id)>=0 && rowFor(second.message_id)>rowFor(first.message_id) && messages_->topLevelWidget()==this,"scheduled ordering or in-pane presentation failed");
         int chips=0; for(int row=0;row<messages_->model()->rowCount();++row) { const auto index=messages_->model()->index(row,0); if(index.data(desktop_ui::BubbleMessageModel::DateChipRole).toBool()) { ++chips; require(index.data(desktop_ui::BubbleMessageModel::TextRole).toString().startsWith("[date]Scheduled for "),"scheduled date label lost prefix"); } else require(index.data(desktop_ui::BubbleMessageModel::TickRole).toString().isEmpty(),"scheduled item painted delivery ticks"); } require(chips==2,"scheduled day separators missing");
         { QMenu plain(this); HeaderPeerMenuOptions options; populate_header_peer_menu(&plain,*store_.selected_conversation(),options); require(plain.actions().size()==1 && plain.actions()[0]->text()=="Create poll","scheduled non-Premium menu exposed Checklist"); QMenu menu(this); options.premium=true; populate_header_peer_menu(&menu,*store_.selected_conversation(),options); require(menu.actions().size()==2 && menu.actions()[0]->text()=="Create poll" && menu.actions()[1]->text()=="Create Checklist","scheduled header leaked ordinary peer actions"); }
-        bool menuChecked=false; QTimer::singleShot(0,this,[this,&menuChecked] { auto* menu=findChild<QMenu*>("scheduledMessageMenu"); if(!menu) return; menuChecked=menu->actions().size()==5 && menu->actions()[0]->text()=="Edit" && menu->actions()[1]->text()=="Copy Text" && menu->actions()[2]->text()=="Send Now" && menu->actions()[3]->text()=="Delete" && menu->actions()[4]->text()=="Reschedule" && menu->actions()[2]->property("nativeMenuIconKey").toString()=="scheduled_send_now" && menu->actions()[4]->property("nativeMenuIconKey").toString()=="scheduled_reschedule"; auto* action=menu->actions()[4]; menu->close(); action->trigger(); }); show_scheduled_message_menu(qstr(first.message_id),messages_->mapToGlobal(QPoint(100,100))); auto* reschedule=dynamic_cast<NativeDateTimeDialog*>(first_top_level("rescheduleMessageModal")); require(menuChecked && reschedule && reschedule->date()==QDateTime::fromMSecsSinceEpoch(earlier).date(),"scheduled menu/reschedule date missing"); capture("scheduled-reschedule"); reschedule->reject(); require(scheduled_history_active(),"reschedule Cancel left scheduled pane");
+        bool menuChecked=false; QTimer::singleShot(0,this,[this,&menuChecked] { auto* menu=findChild<QMenu*>("scheduledMessageMenu"); if(!menu) return; menuChecked=menu->actions().size()==6 && menu->actions()[0]->text()=="Edit" && menu->actions()[1]->text()=="Copy Text" && menu->actions()[2]->text()=="Send Now" && menu->actions()[3]->text()=="Delete" && menu->actions()[4]->text()=="Select" && menu->actions()[5]->text()=="Reschedule" && menu->actions()[2]->property("nativeMenuIconKey").toString()=="scheduled_send_now" && menu->actions()[5]->property("nativeMenuIconKey").toString()=="scheduled_reschedule"; auto* action=menu->actions()[5]; menu->close(); action->trigger(); }); show_scheduled_message_menu(qstr(first.message_id),messages_->mapToGlobal(QPoint(100,100))); auto* reschedule=dynamic_cast<NativeDateTimeDialog*>(first_top_level("rescheduleMessageModal")); require(menuChecked && reschedule && reschedule->date()==QDateTime::fromMSecsSinceEpoch(earlier).date(),"scheduled menu/reschedule date missing"); capture("scheduled-reschedule"); reschedule->reject(); require(scheduled_history_active(),"reschedule Cancel left scheduled pane");
         require(narrow_back_->width()==52 && narrow_back_->property("nativeHistoryBack").toBool() && chat_header_title_->mapTo(findChild<QWidget*>("chatHeader"),QPoint()).x()==52,"scheduled native back/title geometry drifted");
         capture("scheduled-history"); composer_->setText("Independent queue draft"); send_message(); auto* date=first_top_level("scheduleMessageModal"); require(date && composer_->text()=="Independent queue draft","scheduled composer sent immediately or lost draft"); qobject_cast<QDialog*>(date)->reject(); narrow_back_->click(); require(!scheduled_history_active() && composer_->text()=="Ordinary composer draft" && rowFor(first.message_id)<0,"Back lost normal draft or leaked queue");
         scheduled_button_->click(); require(composer_->text()=="Independent queue draft","scheduled draft was not restored separately"); send_message(false,later+600000); require(composer_->text()=="Independent queue draft","scheduled submission cleared draft before acknowledgement"); composer_->setText("New input while sending"); require(wait([this] { return send_->isEnabled(); }) && composer_->text()=="New input while sending","scheduled completion overwrote newer input");
@@ -16942,6 +17016,7 @@ protected:
             if (send_as_identity_ != QLatin1String("personal")) {
                 set_send_as_identity(QStringLiteral("personal"), QStringLiteral("Personal account"));
             }
+            update_message_selection_bar();
             return;
         }
         const QString title=peer_display_title(*conversation);
@@ -16975,6 +17050,7 @@ protected:
             update_send_as_button();
             refresh_composer_status();
         }
+        update_message_selection_bar();
     }
 
     void toggle_details_panel() {
@@ -17281,6 +17357,7 @@ protected:
     }
 
     void render_store() {
+        if(message_selection_owner_.lock()!=client_ || message_selection_generation_!=session_generation_ || message_selection_user_!=store_.current_user_id()) { message_selection_owner_=client_; message_selection_generation_=session_generation_; message_selection_user_=store_.current_user_id(); scheduled_delete_inflight_=false; messages_->clearMessageSelection(false); }
         if(scheduled_history_active() && (scheduled_owner_.lock()!=client_ || scheduled_generation_!=session_generation_ || scheduled_user_!=store_.current_user_id() || scheduled_peer_!=store_.selected_conversation_id())) leave_scheduled_history(false);
         sync_composer_conversation();
         const auto selected_id = store_.selected_conversation_id();
@@ -17300,6 +17377,7 @@ protected:
         // failed_bubble stays at the default `#ffd7cf` — it's a neutral
         // alarm signal independent of theme so the red shows in both modes.
         messages_->setBubblePalette(palette);
+        messages_->setSelectionPalette({native_resolved_color("msgInBgSelected",QColor("#c2dcf2")),native_resolved_color("msgOutBgSelected",QColor("#b7dbdb")),native_resolved_color("msgSelectOverlay",QColor(53,140,212,76)),native_resolved_color("windowBg",Qt::white),native_resolved_color("boxTextFgGood",QColor("#4ab44a")),native_resolved_color("overviewCheckFgActive",Qt::white)});
         if (connecting_ || (has_remembered_login_ && !logged_in_)) {
             messages_->setEmptyStateText(QStringLiteral("Select a chat to start messaging"));
         } else if (!logged_in_) {
@@ -17394,6 +17472,7 @@ protected:
         update_chat_header();
         update_details_profile_panel();
         if(scheduled_history_active()) { pin_bar_->hide(); if(contact_status_bar_) contact_status_bar_->hide(); if(ttl_button_) ttl_button_->hide(); }
+        update_message_selection_bar();
         refresh_native_notifications();
         const auto summary = store_.render_conversation_summary();
         const auto selected = store_.selected_conversation_id();
@@ -18000,6 +18079,7 @@ protected:
 
     void leave_scheduled_history(bool render=true) {
         if(!scheduled_history_active()) return;
+        messages_->clearMessageSelection(false);
         const bool same=scheduled_owner_.lock()==client_ && scheduled_generation_==session_generation_ && scheduled_user_==store_.current_user_id();
         if(same) { scheduled_drafts_.insert(qstr(scheduled_peer_),ComposerDraftState{composer_snapshot(),composer_before_edit_}); apply_composer_snapshot(scheduled_regular_draft_); composer_before_edit_=scheduled_regular_before_; }
         else { scheduled_drafts_.clear(); apply_composer_snapshot({}); }
@@ -18015,19 +18095,77 @@ protected:
         else { auto draft=composer_drafts_.find(qstr(peer)); if(draft!=composer_drafts_.end() && same(draft->current)) composer_drafts_.erase(draft); }
     }
 
-    void show_scheduled_message_menu(const QString& messageId,const QPoint& globalPos) {
-        const auto* peer=store_.selected_conversation(); if(!peer || !client_) return;
-        const auto id=peer->conversation_id; const auto provider=client_; const auto generation=session_generation_; const auto user=store_.current_user_id();
-        const auto valid=[this,id,provider,generation,user,messageId] { const auto* current=store_.selected_conversation(); return current && scheduled_peer_==id && client_==provider && session_generation_==generation && store_.current_user_id()==user && std::any_of(current->messages.begin(),current->messages.end(),[&](const auto& m) { return qstr(m.message_id)==messageId && m.scheduled && !m.deleted; }); };
-        QMenu menu(this); menu.setObjectName("scheduledMessageMenu"); configure_telegram_menu(&menu);
-        add_peer_menu_action(&menu,"Edit","edit",[this,valid,messageId] { if(valid()) { show_composer_reply_bar(messageId,"Edit"); composer_->setText(message_full_text_for(messageId)); composer_->setFocus(); } });
-        add_peer_menu_action(&menu,"Copy Text","copy",[this,valid,messageId] { if(valid()) QApplication::clipboard()->setText(message_full_text_for(messageId)); });
-        add_peer_menu_action(&menu,"Send Now","scheduled_send_now",[this,valid] { if(!valid()) return; const auto answer=ask_confirmation(this,{},"Send message now?","Send",false,QMessageBox::No); if(answer==QMessageBox::Yes && valid()) show_native_toast("Sending scheduled messages now isn't available for this account yet."); });
-        add_peer_menu_action(&menu,"Delete","delete",[this,valid,messageId] { if(valid()) { message_action_id_->setText(messageId); delete_message_action(); } },true);
-        add_peer_menu_action(&menu,"Reschedule","scheduled_reschedule",[this,valid,messageId] { if(!valid()) return; qint64 at=QDateTime::currentMSecsSinceEpoch()+600000; for(const auto& message:store_.selected_conversation()->messages) if(qstr(message.message_id)==messageId) at=message.scheduled_at_ms; auto* dialog=make_native_date_time_dialog("rescheduleMessageModal",is_saved_messages_peer(*store_.selected_conversation()) ? "Remind me on..." : "Send this message on...","Schedule",at); const auto prior=dialog->contextValid; dialog->contextValid=[valid,prior] { return valid() && (!prior || prior()); }; dialog->commit=[this,page=QPointer<NativeDateTimeDialog>(dialog)](qint64) { if(page) show_native_toast("Rescheduling isn't available for this account yet.",page); return false; }; present_dialog(dialog); });
-        menu.exec(globalPos);
+    void sync_message_header_geometry() {
+        if(!message_header_stage_ || !message_selection_bar_) return;
+        const auto* peer=store_.selected_conversation(); message_header_stage_->setVisible(peer!=nullptr);
+        if(auto* header=findChild<QWidget*>("chatHeader")) { header->setGeometry(0,qRound(message_header_progress_*54),message_header_stage_->width(),54); header->setVisible(peer && message_header_progress_<1.); }
+        message_selection_bar_->setGeometry(0,qRound((message_header_progress_-1.)*54),message_header_stage_->width(),54); message_selection_bar_->setVisible(peer && message_header_progress_>0.); message_selection_bar_->raise();
     }
 
+    void update_message_selection_bar() {
+        if(!message_selection_bar_ || !messages_ || !message_header_animation_) return;
+        const auto ids=messages_->selectedMessageIds(); const bool visible=scheduled_history_active() && !ids.isEmpty();
+        const bool canDelete=visible && std::all_of(ids.begin(),ids.end(),[this](const auto& id) { return can_modify_message(str(id)); });
+        if(visible) message_selection_bar_->setCount(ids.size(),canDelete,scheduled_delete_inflight_);
+        if(!scheduled_history_active() || !store_.selected_conversation()) { message_header_animation_->stop(); message_header_progress_=0.; message_header_selected_=false; }
+        else if(visible!=message_header_selected_) { message_header_selected_=visible; message_header_animation_->stop(); message_header_animation_->setStartValue(message_header_progress_); message_header_animation_->setEndValue(visible ? 1. : 0.); message_header_animation_->start(); }
+        sync_message_header_geometry();
+    }
+
+    std::function<bool()> scheduled_message_context(const QStringList& ids,bool selected=false) {
+        const auto provider=client_; const auto generation=session_generation_; const auto user=store_.current_user_id(),peer=store_.selected_conversation_id();
+        return [this,provider,generation,user,peer,ids,selected] { const auto* current=store_.selected_conversation(); if(!provider || ids.isEmpty() || !current || client_!=provider || session_generation_!=generation || store_.current_user_id()!=user || current->conversation_id!=peer || scheduled_peer_!=peer) return false; if(selected && messages_->selectedMessageIds()!=ids) return false; return std::all_of(ids.begin(),ids.end(),[&](const auto& id) { return std::any_of(current->messages.begin(),current->messages.end(),[&](const auto& message) { return qstr(message.message_id)==id && message.scheduled && !message.deleted; }); }); };
+    }
+
+    void send_selected_scheduled_now() {
+        const auto ids=messages_->selectedMessageIds(); const auto valid=scheduled_message_context(ids,true); if(scheduled_delete_inflight_ || !valid()) return;
+        const auto text=ids.size()==1 ? QStringLiteral("Send message now?") : "Send "+QString::number(ids.size())+" messages now?";
+        const auto answer=ask_confirmation(this,{},text,"Send",false,QMessageBox::No);
+        if(answer==QMessageBox::Yes && valid()) show_native_toast("Sending scheduled messages now isn't available for this account yet.");
+    }
+
+    void reschedule_scheduled_messages(QStringList ids,bool selected=false) {
+        const auto valid=scheduled_message_context(ids,selected); if(!valid() || scheduled_delete_inflight_) return;
+        if(ids.size()>20) { show_native_toast("You can only reschedule up to 20 messages at a time."); return; }
+        qint64 at=QDateTime::currentMSecsSinceEpoch()+600000; for(const auto& message:store_.selected_conversation()->messages) if(qstr(message.message_id)==ids.front()) { at=message.scheduled_at_ms; break; }
+        const bool reminder=is_saved_messages_peer(*store_.selected_conversation());
+        auto* dialog=make_native_date_time_dialog("rescheduleMessageModal",reminder ? "Remind me on..." : ids.size()>1 ? "Send these messages on..." : "Send this message on...","Schedule",at);
+        const auto prior=dialog->contextValid; dialog->contextValid=[valid,prior] { return valid() && (!prior || prior()); };
+        dialog->commit=[this,page=QPointer<NativeDateTimeDialog>(dialog)](qint64) { if(page) show_native_toast("Rescheduling isn't available for this account yet.",page); return false; }; present_dialog(dialog);
+    }
+
+    void delete_scheduled_messages(QStringList ids,bool selected=false) {
+        const auto valid=scheduled_message_context(ids,selected); if(!valid() || scheduled_delete_inflight_ || !std::all_of(ids.begin(),ids.end(),[this](const auto& id) { return can_modify_message(str(id)); })) return;
+        const auto provider=client_; const auto generation=session_generation_; const auto user=store_.current_user_id(),peer=store_.selected_conversation_id();
+        const auto text=ids.size()==1 ? QStringLiteral("Do you want to delete this message?") : "Do you want to delete "+QString::number(ids.size())+" messages?";
+        if(ask_confirmation(this,{},text,"Delete",false,QMessageBox::No)!=QMessageBox::Yes || !valid()) return;
+        scheduled_delete_inflight_=true; update_message_selection_bar();
+        std::thread([this,guard=QPointer<DesktopWindow>(this),provider,generation,user,peer,ids] {
+            std::vector<std::pair<QString,backend::AckResult>> results; for(const auto& id:ids) results.emplace_back(id,provider->delete_message(peer,str(id)));
+            QMetaObject::invokeMethod(qApp,[this,guard,provider,generation,user,peer,results=std::move(results)] { if(!guard || shutting_down_ || client_!=provider || session_generation_!=generation || store_.current_user_id()!=user) return; scheduled_delete_inflight_=false; int failures=0; for(const auto& [id,result]:results) { if(result.ok) store_.apply_message_deleted(peer,str(id)); else ++failures; } save_cache(); render_store(); if(failures && scheduled_peer_==peer) show_native_toast("Some selected messages couldn't be deleted. Please try again."); },Qt::QueuedConnection);
+        }).detach();
+    }
+
+    void show_scheduled_message_menu(const QString& messageId,const QPoint& globalPos) {
+        const auto valid=scheduled_message_context({messageId}); if(!valid()) return;
+        const auto selected=messages_->selectedMessageIds(); const bool overSelection=selected.contains(messageId);
+        QMenu menu(this); menu.setObjectName("scheduledMessageMenu"); configure_telegram_menu(&menu);
+        if(overSelection) {
+            const auto validSelection=scheduled_message_context(selected,true);
+            add_peer_menu_action(&menu,"Send selected now","scheduled_send_now",[this,validSelection] { if(validSelection()) send_selected_scheduled_now(); });
+            if(std::all_of(selected.begin(),selected.end(),[this](const auto& id) { return can_modify_message(str(id)); })) add_peer_menu_action(&menu,"Delete selected","delete",[this,selected,validSelection] { if(validSelection()) delete_scheduled_messages(selected,true); },true);
+            add_peer_menu_action(&menu,"Clear selection","header_checklist",[this,validSelection] { if(validSelection()) messages_->clearMessageSelection(); });
+            add_peer_menu_action(&menu,"Reschedule Selected","scheduled_reschedule",[this,selected,validSelection] { if(validSelection()) reschedule_scheduled_messages(selected,true); });
+        } else {
+            if(can_modify_message(str(messageId))) add_peer_menu_action(&menu,"Edit","edit",[this,valid,messageId] { if(valid()) { show_composer_reply_bar(messageId,"Edit"); composer_->setText(message_full_text_for(messageId)); composer_->setFocus(); } });
+            add_peer_menu_action(&menu,"Copy Text","copy",[this,valid,messageId] { if(valid()) QApplication::clipboard()->setText(message_full_text_for(messageId)); });
+            add_peer_menu_action(&menu,"Send Now","scheduled_send_now",[this,valid] { if(!valid()) return; const auto answer=ask_confirmation(this,{},"Send message now?","Send",false,QMessageBox::No); if(answer==QMessageBox::Yes && valid()) show_native_toast("Sending scheduled messages now isn't available for this account yet."); });
+            if(can_modify_message(str(messageId))) add_peer_menu_action(&menu,"Delete","delete",[this,valid,messageId] { if(valid()) delete_scheduled_messages({messageId}); },true);
+            add_peer_menu_action(&menu,"Select","header_checklist",[this,valid,messageId] { if(valid()) { messages_->selectMessage(messageId); messages_->setFocus(); } });
+            add_peer_menu_action(&menu,"Reschedule","scheduled_reschedule",[this,valid,messageId] { if(valid()) reschedule_scheduled_messages({messageId}); });
+        }
+        menu.exec(globalPos);
+    }
 
     void sync_composer_conversation() {
         if(!composer_) return;
@@ -19943,6 +20081,15 @@ protected:
     std::string scheduled_peer_,scheduled_user_;
     std::uint64_t scheduled_generation_=0;
     NativeTopBarButton *scheduled_button_=nullptr,*scheduled_header_more_=nullptr;
+    NativeTimelineSelectionBar* message_selection_bar_=nullptr;
+    QWidget* message_header_stage_=nullptr;
+    QVariantAnimation* message_header_animation_=nullptr;
+    qreal message_header_progress_=0.;
+    bool message_header_selected_=false;
+    std::weak_ptr<backend::ChatBackend> message_selection_owner_;
+    quint64 message_selection_generation_=0;
+    std::string message_selection_user_;
+    bool scheduled_delete_inflight_=false;
     std::weak_ptr<backend::ChatBackend> composer_draft_owner_;
     std::string composer_draft_scope_,composer_draft_peer_,composer_draft_user_;
     std::optional<ComposerSnapshot> composer_before_edit_;

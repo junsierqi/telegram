@@ -31,6 +31,7 @@
 #include <QStyledItemDelegate>
 #include <QVariantAnimation>
 #include <QString>
+#include <QSet>
 
 #include <string>
 #include <vector>
@@ -134,11 +135,18 @@ struct BubbleLinkPreview {
     QString description;
 };
 
+struct BubbleSelectionPalette {
+    QColor incoming{"#c2dcf2"},outgoing{"#b7dbdb"},overlay{53,140,212,76};
+    QColor border{Qt::white},active{"#4ab44a"},check{Qt::white};
+};
+
 class BubbleDelegate : public QStyledItemDelegate {
     Q_OBJECT
 public:
     explicit BubbleDelegate(QObject* parent = nullptr);
     void setPalette(const DesktopBubblePalette& palette);
+    void setMessageSelection(QSet<QString> ids,QHash<QString,qreal> levels,qreal progress) { selected_ids_=std::move(ids); selected_levels_=std::move(levels); selection_progress_=progress; }
+    void setSelectionPalette(BubbleSelectionPalette value) { selection_palette_=std::move(value); }
     void setInteractionRows(int hovered_row, int pressed_row);
     void setPreviewPeerColor(QColor color);
     void setPeerColors(QHash<QString,QColor> colors);
@@ -179,6 +187,10 @@ private:
     QString tickGlyph(const QString& tick) const;
     QString formatTime(qint64 ms) const;
 
+    QSet<QString> selected_ids_;
+    QHash<QString,qreal> selected_levels_;
+    qreal selection_progress_=0.;
+    BubbleSelectionPalette selection_palette_;
     QHash<QString,QColor> peer_colors_;
     QHash<QString,BubbleLinkPreview> link_previews_;
     QColor preview_peer_color_;
@@ -194,8 +206,13 @@ public:
     explicit BubbleListView(QWidget* parent = nullptr);
 
     void setStore(const DesktopChatStore* store, const std::string& current_user_id);
-    void setScheduledMode(bool enabled) { if(scheduled_mode_!=enabled) { scheduled_mode_=enabled; conversation_id_.clear(); model_->setScheduledMode(enabled); } }
+    void setScheduledMode(bool enabled) { if(scheduled_mode_!=enabled) { clearMessageSelection(false); scheduled_mode_=enabled; conversation_id_.clear(); model_->setScheduledMode(enabled); } }
     void setSampleMetadataEnabled(bool enabled) { model_->setSampleMetadataEnabled(enabled); }
+    bool selectMessage(const QString& id,bool toggle=false);
+    bool selectRangeToMessage(const QString& id);
+    void clearMessageSelection(bool animated=true);
+    QStringList selectedMessageIds() const;
+    void setSelectionPalette(BubbleSelectionPalette value) { delegate_->setSelectionPalette(std::move(value)); viewport()->update(); }
     void setBubblePalette(const DesktopBubblePalette& palette);
     void setCustomWallpaper(const QImage& image,bool tiled=false);
     bool focusMessage(const QString& id);
@@ -211,6 +228,7 @@ public:
 signals:
     void messageContextMenuRequested(const QString& message_id, const QPoint& globalPos);
     void messageActivated(const QString& message_id);
+    void messageSelectionChanged();
     void voicePlaybackRequested(const QString& message_id,qreal progress);
     void attachmentDownloadRequested(const QString& message_id);
     void olderHistoryRequested();
@@ -226,10 +244,19 @@ protected:
     void mouseReleaseEvent(QMouseEvent* event) override;
     void leaveEvent(QEvent* event) override;
     void wheelEvent(QWheelEvent* event) override;
+    void keyPressEvent(QKeyEvent* event) override;
 
 private:
     void paintTelegramDoodleWallpaper(QPainter& painter, const QRect& rect) const;
     void setInteractionRows(int hovered_row, int pressed_row);
+    void animateMessageSelection();
+    QSet<QString> selected_ids_;
+    QHash<QString,qreal> selection_levels_,selection_from_,selection_to_;
+    QVariantAnimation* selection_animation_=nullptr;
+    qreal selection_progress_=0.,selection_start_=0.,selection_end_=0.;
+    QString selection_pressed_id_,selection_anchor_;
+    bool selection_press_consumed_=false;
+    qint64 selection_click_ms_=0;
     bool scheduled_mode_=false;
     BubbleMessageModel* model_ {nullptr};
     BubbleDelegate* delegate_ {nullptr};

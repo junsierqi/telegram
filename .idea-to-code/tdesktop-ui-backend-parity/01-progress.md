@@ -13,9 +13,9 @@
 | Role | Latest Evidence | Covers |
 |------|-----------------|--------|
 | Planner | Requirements REQ-5 TASK-5 and acceptance matrix retained. Implementation plan revision37 adds explicit scripts/validate_desktop_message_interactions.py under existing desktop/UI regression scope. Plan: carry the guarded edit-draft implementation forward,replace obsolete two-argument shape assertion with origin-pane and actor/session checks,refresh export/source proofs,and checkpoint partial. Root solo executor;no separate supervisor or subagent assigned. Existing continue instruction covers this repair. No feature/backend scope expansion. Native multiselect remains next;original pixels and remote backend acceptance remain open. Risk: avoid losing passing runtime evidence or treating this script change as whole-UI completion. | REQ-5 |
-| Implementer | REQ-5 TASK-5 Pass271 implemented queued current+before-edit draft state,origin-pane completion and pre-modal actor identity in main.cpp;actual preview edit RPC fixture covers Cancel,pane/peer changes,newer input and stale results. Source checker scripts/validate_desktop_message_interactions.py now checks carried pane and actor/session guard. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r37-20261119010045 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r37-20261119005218. Product guarded patches carried from r36-20261119003029/20261119003729;script GUARDED_APPLY_ID tdesktop-ui-backend-parity-guarded-apply-r37-20261119005554. All25 planned paths renewed without touching unused paths;editorial/evidence-order lapse honestly retained and resolved. No layout/assets/backend transport changes. Preview26859012 open,mobile2 preserved;multiselect next F733. | REQ-5 |
-| Validator | REQ-5 TASK-5 Pass271 fixture-only Releaseee202208 Calls light22.195/dark2 28.031,full light95.477,native Windows Calls32.982,TCP7/7 5.847 pass. Source-only39/39 final exported checks691 inputs3 manifests exact working/index/export. Actual preview RPC cases cover queued/normal editing,Cancel,pane/peer changes,new input and old generation. Manual-inspection restored queued draft target has prior unavailable voice toast;behavioral only. GUI35/strict26failed9unverified/store24 remain prior270 evidence,not new271 runs. r37 registration/static check only changed task metadata and noncompiled source check after captures,product bytes unchanged. Editorial/evidence-order lapse retained/resolved;no product scope bypass. Original pixels/formal backend unverified. | REQ-5 |
-| Reviewer | REQ-5 TASK-5 Pass271 implementation and verification reviewed;same-agent review by root only; no separate agent ran checks. Implementation Quality Contract:current and before-edit queued drafts retained,completion addresses submitting pane/stored draft,active newer text preserved,actor captured before nested input and checked before dispatch/completion. Obvious better alternative check:extend existing ComposerDraftState and completion guard rather than duplicate controller or overwrite current composer. Runtime counterexamples,39 source checks and691 hashes support focused repair;no new visual acceptance. Reviewed editorial/evidence-order lapse:original history retained,all planned-path guard coverage renewed without pretending untouched files changed,roles now success-checked in order and local audit amended. Inactive workflow proposals documented,no installed skill edits. Strict26failed9unverified/formal backend/native multiselect still open. | REQ-5 |
+| Implementer | REQ-5 TASK-5 Pass272 F733 implemented shared selected-ID/circle/palette/check animation,mouse/Shift/keyboard/100-limit state in bubble_list_view.cpp/.h;native selected actions,150ms OutCirc54px clipped header,source contexts,confirmations,per-ID bulk deletion/partial-error retention and actor/draft guards in main.cpp. Reused original menu/select and checkbox masks,636 assets unchanged. Actual preview fixture covers success/Cancel/partial failure/peer/generation/new drafts. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r37-20261119021200 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r37-20261119005218 GUARDED_APPLY_ID tdesktop-ui-backend-parity-guarded-apply-r37-20261119021200. All272 product/doc patches guarded;all planned-path coverage retained from10045 without changing untouched files. Independent preview copy/runtime staged and local Windows package smoke completed;preview26859012 untouched,mobile2 excluded. Ordinary-history selection/report/wallpaper/sharing/export/typed rights still next. | REQ-5 |
+| Validator | REQ-5 TASK-5 Pass272 fixture-only Releaseece761a3 Calls light24.917/dark24.398/dark2 33.713,GUI35 offscreen1x22.416/Windows2x38.812,full light95.823/dark100.394,Windows Calls31.913/notifications12.790,TCP7/7 6.442 pass;photo regressions light/dark2 pass. Source-only39/39 export groups691 inputs9 manifests exact working/index/export match;636assets16support. Manual-inspection raw circle/header/confirmation/delete/error targets. Fresh dimension contracts pass;strict26failed9unverified. Package same SHA localQt Windows notifications smoke15.132 passed with Qt installation absent from PATH;other-machine/launcher/media hardware unverified. Product source/runtime runners frozen during final build/captures. Formal atomicity/send-now/reschedule/rights/original pixels not accepted. | REQ-5 |
+| Reviewer | REQ-5 TASK-5 Pass272 implementation and verification reviewed;same-agent review by root only; no separate agent ran checks. Implementation Quality Contract:source circle/check/selected palette geometry,source150ms OutCirc single clipped header,one active header at settled frames,no extra native windows,mouse/Shift/Escape/Enter/100cap and independent normal/queue drafts. Bulk deletion reuses existing provider RPC with captured actor/session/peer,updates acknowledged IDs and preserves failures;pruning linear in loaded rows,inactive animation state released. Obvious better alternative check:reuse owned menu/select/check resources and existing view/native confirmations rather than duplicate assets/native windows or pretend atomic backend endpoint. Counterexamples include partial provider failure,Cancel,new input,peer/generation changes and oversize ranges. All272 patches guarded;historical resolved audit lapse remains preserved. Source/runtime/provenance evidence supports partial slice only;strict26failed9unverified,ordinary selection and header action dialogs/typed capabilities remain open. Preview26859012 left open;package copy tested without replacing user window. | REQ-5 |
 | Closer | Pre-close verify passed; prior role evidence is current. TASK-5 REQ-5 identified transient top-level menu-window source is closed by a partial milestone, while full native pixel acceptance remains incomplete. Final decision Progress with gate alignment partial26failed9unverified; final preview restarted and available. No commit,push,publish or baseline promotion. Continue static Settings/chat/info alignment with both Show-event and animation regressions retained; no blanket all-display no-flicker claim. | REQ-5 |
 
 ## Milestone History
@@ -5400,5 +5400,111 @@ Validation types: real-product-path, mock-only, fixture-only, source-only, dom-o
 ### 2026-11-19T01:02:23+00:00 - checkpoint
 
 - Detail: Pass271 F732 edit draft ownership audit corrected: REQ-5 TASK-5 origin-pane edit draft preservation and source check;historical editorial/evidence-order lapse retained and resolved,ordered roles recorded successfully; verified: fixture-only Release Calls light/dark2/Windows,full light,TCP7/7;source-only39 export groups691 inputs3 manifests;manual-inspection draft target;prior strict26failed9unverified; gate: partial
+- Covers: REQ-5
+
+### 2026-11-19T01:08:04+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r37-20261119010804 for TASK-5
+
+### 2026-11-19T01:08:04+00:00 - implementation-guarded-apply
+
+- Detail: Applied guarded patch for TASK-5: client/src/app_desktop/bubble_list_view.cpp, client/src/app_desktop/bubble_list_view.h
+
+### 2026-11-19T01:15:14+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r37-20261119011514 for TASK-5
+
+### 2026-11-19T01:15:14+00:00 - implementation-guarded-apply
+
+- Detail: Applied guarded patch for TASK-5: client/src/app_desktop/main.cpp
+
+### 2026-11-19T01:17:10+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r37-20261119011710 for TASK-5
+
+### 2026-11-19T01:17:10+00:00 - implementation-guarded-apply
+
+- Detail: Applied guarded patch for TASK-5: client/src/app_desktop/main.cpp
+
+### 2026-11-19T01:19:26+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r37-20261119011926 for TASK-5
+
+### 2026-11-19T01:19:26+00:00 - implementation-guarded-apply
+
+- Detail: Applied guarded patch for TASK-5: client/src/app_desktop/bubble_list_view.cpp, client/src/app_desktop/bubble_list_view.h
+
+### 2026-11-19T01:27:49+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r37-20261119012749 for TASK-5
+
+### 2026-11-19T01:27:49+00:00 - implementation-guarded-apply
+
+- Detail: Applied guarded patch for TASK-5: client/src/app_desktop/main.cpp
+
+### 2026-11-19T01:29:18+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r37-20261119012918 for TASK-5
+
+### 2026-11-19T01:29:18+00:00 - implementation-guarded-apply
+
+- Detail: Applied guarded patch for TASK-5: client/src/app_desktop/main.cpp
+
+### 2026-11-19T01:40:44+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r37-20261119014044 for TASK-5
+
+### 2026-11-19T01:40:44+00:00 - implementation-guarded-apply
+
+- Detail: Applied guarded patch for TASK-5: client/src/app_desktop/bubble_list_view.cpp, client/src/app_desktop/main.cpp
+
+### 2026-11-19T01:46:03+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r37-20261119014603 for TASK-5
+
+### 2026-11-19T01:46:03+00:00 - implementation-guarded-apply
+
+- Detail: Applied guarded patch for TASK-5: docs/architecture/desktop-ui-trace.md
+
+### 2026-11-19T02:12:00+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r37-20261119021200 for TASK-5
+
+### 2026-11-19T02:12:00+00:00 - implementation-guarded-apply
+
+- Detail: Applied guarded patch for TASK-5: docs/architecture/desktop-ui-trace.md, docs/architecture/tdesktop-parity-audit.md
+
+### 2026-11-19T02:12:53+00:00 - role-implementer
+
+- Detail: REQ-5 TASK-5 Pass272 F733 implemented shared selected-ID/circle/palette/check animation,mouse/Shift/keyboard/100-limit state in bubble_list_view.cpp/.h;native selected actions,150ms OutCirc54px clipped header,source contexts,confirmations,per-ID bulk deletion/partial-error retention and actor/draft guards in main.cpp. Reused original menu/select and checkbox masks,636 assets unchanged. Actual preview fixture covers success/Cancel/partial failure/peer/generation/new drafts. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r37-20261119021200 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r37-20261119005218 GUARDED_APPLY_ID tdesktop-ui-backend-parity-guarded-apply-r37-20261119021200. All272 product/doc patches guarded;all planned-path coverage retained from10045 without changing untouched files. Independent preview copy/runtime staged and local Windows package smoke completed;preview26859012 untouched,mobile2 excluded. Ordinary-history selection/report/wallpaper/sharing/export/typed rights still next.
+- Covers: REQ-5
+
+### 2026-11-19T02:12:54+00:00 - role-validator
+
+- Detail: REQ-5 TASK-5 Pass272 fixture-only Releaseece761a3 Calls light24.917/dark24.398/dark2 33.713,GUI35 offscreen1x22.416/Windows2x38.812,full light95.823/dark100.394,Windows Calls31.913/notifications12.790,TCP7/7 6.442 pass;photo regressions light/dark2 pass. Source-only39/39 export groups691 inputs9 manifests exact working/index/export match;636assets16support. Manual-inspection raw circle/header/confirmation/delete/error targets. Fresh dimension contracts pass;strict26failed9unverified. Package same SHA localQt Windows notifications smoke15.132 passed with Qt installation absent from PATH;other-machine/launcher/media hardware unverified. Product source/runtime runners frozen during final build/captures. Formal atomicity/send-now/reschedule/rights/original pixels not accepted.
+- Covers: REQ-5
+
+### 2026-11-19T02:12:55+00:00 - role-reviewer
+
+- Detail: REQ-5 TASK-5 Pass272 implementation and verification reviewed;same-agent review by root only; no separate agent ran checks. Implementation Quality Contract:source circle/check/selected palette geometry,source150ms OutCirc single clipped header,one active header at settled frames,no extra native windows,mouse/Shift/Escape/Enter/100cap and independent normal/queue drafts. Bulk deletion reuses existing provider RPC with captured actor/session/peer,updates acknowledged IDs and preserves failures;pruning linear in loaded rows,inactive animation state released. Obvious better alternative check:reuse owned menu/select/check resources and existing view/native confirmations rather than duplicate assets/native windows or pretend atomic backend endpoint. Counterexamples include partial provider failure,Cancel,new input,peer/generation changes and oversize ranges. All272 patches guarded;historical resolved audit lapse remains preserved. Source/runtime/provenance evidence supports partial slice only;strict26failed9unverified,ordinary selection and header action dialogs/typed capabilities remain open. Preview26859012 left open;package copy tested without replacing user window.
+- Covers: REQ-5
+
+## Pass272 F733 native scheduled-message selection (gate: partial)
+
+- Timestamp: 2026-11-19T02:12:56+00:00
+- Delivered: REQ-5 TASK-5 selected circles/background/check animation,150ms clipped header/context/buttons,Shift/keyboard/100cap,native confirmations and real preview bulk-delete/partial failure/draft guards
+- Verified: fixture-only Release full light/dark,35GUI1x/Windows2x,Windows menus/notifications,dark2,TCP7/7,localQt package startup;source-only39 export groups691 inputs9 manifests;manual-inspection targets;strict26failed9unverified
+- Next: F734 ordinary-history message selection/context and remaining header Report/Wallpaper/Sharing/Export/typed permission UI;preview launcher startup inspection
+- Covers: REQ-5
+
+### Verification - Pass272 F733 native scheduled-message selection (gate: partial)
+
+- Timestamp: 2026-11-19T02:12:56+00:00
+- Verified: fixture-only Release full light/dark,35GUI1x/Windows2x,Windows menus/notifications,dark2,TCP7/7,localQt package startup;source-only39 export groups691 inputs9 manifests;manual-inspection targets;strict26failed9unverified
+- Covers: REQ-5
+
+### 2026-11-19T02:12:56+00:00 - checkpoint
+
+- Detail: Pass272 F733 native scheduled-message selection: REQ-5 TASK-5 selected circles/background/check animation,150ms clipped header/context/buttons,Shift/keyboard/100cap,native confirmations and real preview bulk-delete/partial failure/draft guards; verified: fixture-only Release full light/dark,35GUI1x/Windows2x,Windows menus/notifications,dark2,TCP7/7,localQt package startup;source-only39 export groups691 inputs9 manifests;manual-inspection targets;strict26failed9unverified; gate: partial
 - Covers: REQ-5
 
