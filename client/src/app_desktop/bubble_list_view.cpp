@@ -668,6 +668,8 @@ BubbleDelegate::LayoutMetrics BubbleDelegate::measure(const QModelIndex& index,
     QRect textRect = fm.boundingRect(QRect(0, 0, contentMax, 1),
                                      Qt::TextWordWrap, shownText);
     m.textHeight = shownText.isEmpty() ? 0 : std::max(textRect.height(), fm.lineSpacing());
+    if(m.thumbnailHeight>0 && m.textHeight==0) { m.footerHeight=0; m.thumbnailHeight-=6; }
+
     int textWidth = std::min(contentMax, std::max(kMinBubbleWidth, textRect.width()));
     if(m.fileCardHeight>0) { if(m.textHeight==0 && reactions.isEmpty()) m.footerHeight=0; else m.fileCardHeight=50; }
 
@@ -950,29 +952,18 @@ void BubbleDelegate::paint(QPainter* painter,
         y += layout.replyHeight;
     }
 
-    // M148: image thumbnail (positioned above text, below reply/forward).
+    QRect imageInfoBounds;
+    // Image information is painted once, with the common bottom-info state.
     if (layout.thumbnailHeight > 0) {
         const QPixmap thumb = index.data(BubbleMessageModel::ThumbnailRole).value<QPixmap>();
         if (!thumb.isNull()) {
             const QPixmap scaled = thumb.scaled(QSize(layout.thumbnailWidth,
-                                                       layout.thumbnailHeight - 6),
+                                                       layout.thumbnailHeight - (layout.textHeight>0 ? 6 : 0)),
                                                 Qt::KeepAspectRatio,
                                                 Qt::SmoothTransformation);
             painter->drawPixmap(content.left(), y, scaled);
             if(selected) painter->fillRect(QRect(content.left(),y,scaled.width(),scaled.height()),selection_palette_.overlay);
-            const QString overlayTime = bottom_info_text(formatTime(createdMs), QString(), false);
-            const QFont overlayFont = base_font(13);
-            painter->setFont(overlayFont);
-            const int overlayW = painter->fontMetrics().horizontalAdvance(overlayTime) + 16;
-            QRect overlay(content.left() + scaled.width() - overlayW - 8,
-                          y + scaled.height() - 24,
-                          overlayW,
-                          18);
-            painter->setPen(Qt::NoPen);
-            painter->setBrush(QColor(0, 0, 0, 116));
-            painter->drawRoundedRect(overlay, 9, 9);
-            painter->setPen(Qt::white);
-            painter->drawText(overlay, Qt::AlignCenter, overlayTime);
+            if(layout.textHeight==0) imageInfoBounds=QRect(content.left(),y,scaled.width(),scaled.height());
             y += layout.thumbnailHeight;
         }
     }
@@ -1099,25 +1090,36 @@ void BubbleDelegate::paint(QPainter* painter,
     // Pinned bottom_info.cpp order from right: state,date,pin,views,replies.
     {
         const QString stamp=bottom_info_text(formatTime(createdMs),QString(),edited);
-        painter->setFont(base_font(13)); painter->setPen(metaText);
+        const bool imageInfo=!imageInfoBounds.isEmpty();
+        const auto footerInk=imageInfo ? design::native_image_info_color(design::NativeImageInfoColor::Foreground) : metaText;
+        painter->setFont(base_font(13)); painter->setPen(footerInk);
         const QFontMetrics metrics(painter->font());
-        const int right=bubbleRect.x()+bubbleRect.width()-9,bottom=bubbleRect.y()+bubbleRect.height()-3;
+        const int right=imageInfo ? imageInfoBounds.right()+1-4-8 : bubbleRect.x()+bubbleRect.width()-9;
+        const int bottom=imageInfo ? imageInfoBounds.bottom()+1-4-2 : bubbleRect.y()+bubbleRect.height()-3;
+        if(imageInfo) {
+            const int infoWidth=footer_info_width(index,stamp,outgoing);
+            const QRect plate(right-infoWidth-8,bottom-metrics.height()-2,infoWidth+16,metrics.height()+4);
+            painter->setPen(Qt::NoPen);
+            painter->setBrush(design::native_image_info_color(selected ? design::NativeImageInfoColor::SelectedBackground : design::NativeImageInfoColor::Background));
+            painter->drawRoundedRect(plate,plate.height()/2.,plate.height()/2.);
+            painter->setPen(footerInk);
+        }
         const bool sending=tick=="pending" || tick=="failed";
         int cursor=right-(outgoing ? 24 : 0)-metrics.horizontalAdvance(stamp);
         painter->drawText(QRect(cursor,bottom-metrics.height(),metrics.horizontalAdvance(stamp),metrics.height()),Qt::AlignLeft|Qt::AlignBottom,stamp);
-        const auto counter_ink=design::native_message_color(outgoing ? MessageColor::OutgoingCheck : MessageColor::IncomingDate);
+        const auto counter_ink=imageInfo ? footerInk : design::native_message_color(outgoing ? MessageColor::OutgoingCheck : MessageColor::IncomingDate);
         if(pinned) { cursor-=24; paint_footer_icon(painter,"message_pin",counter_ink,QPoint(cursor,bottom-18),QSize(18,18)); }
         if(!sending) for(const auto count_key:{std::pair{bottomViews,QStringLiteral("message_views")},std::pair{bottomReplies,QStringLiteral("message_replies")}}) {
             if(count_key.first<=0) continue;
             const auto label=compact_count(count_key.first); const int width=metrics.horizontalAdvance(label);
-            cursor-=8+width; painter->setPen(metaText); painter->drawText(QRect(cursor,bottom-metrics.height(),width,metrics.height()),Qt::AlignLeft|Qt::AlignBottom,label);
+            cursor-=8+width; painter->setPen(footerInk); painter->drawText(QRect(cursor,bottom-metrics.height(),width,metrics.height()),Qt::AlignLeft|Qt::AlignBottom,label);
             cursor-=20; paint_footer_icon(painter,count_key.second,counter_ink,QPoint(cursor,bottom-15),QSize(16,11));
         }
         if(outgoing || sending) {
             const int state_right=outgoing ? right : cursor; if(!outgoing) cursor-=24;
             if(failed) { painter->setPen(design::native_message_color(MessageColor::Error)); painter->drawText(QRect(state_right-20,bottom-18,20,18),Qt::AlignCenter,tickGlyph(QStringLiteral("failed"))); }
             else if(!tick.isEmpty()) {
-                const auto ink=design::native_message_color(sending ? outgoing ? MessageColor::OutgoingSending : MessageColor::IncomingSending : MessageColor::OutgoingCheck);
+                const auto ink=imageInfo ? footerInk : design::native_message_color(sending ? outgoing ? MessageColor::OutgoingSending : MessageColor::IncomingSending : MessageColor::OutgoingCheck);
                 const QString key=sending ? QStringLiteral("delivery_pending") : tick=="read" ? QStringLiteral("delivery_read") : QStringLiteral("delivery_sent");
                 paint_footer_icon(painter,key,ink,outgoing ? QPoint(state_right-(sending ? 12 : 15),bottom-(sending ? 14 : 15)) : QPoint(state_right-21,bottom-15),sending ? QSize(11,11) : tick=="read" ? QSize(18,11) : QSize(13,11));
             }

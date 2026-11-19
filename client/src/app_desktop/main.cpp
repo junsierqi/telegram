@@ -12994,7 +12994,32 @@ protected:
         check_preview_forwarding();
         check_preview_reporting();
         check_preview_message_menus();
+        check_preview_photo_information();
         std::cout << "[ok ] actual peer header menus: user/group/supergroup/channel/self/order/icons/geometry/anchor/button/submenu/Cancel/mute/provider+selection guards; remaining action dialogs and permissions unverified\n";
+    }
+
+    void check_preview_photo_information() {
+        const auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
+        QPixmap photo(240,180); photo.fill(Qt::red);
+        for(const bool outgoing:{false,true}) {
+            auto sync=gui_smoke_reference_sync(); auto found=std::find_if(sync.conversations.begin(),sync.conversations.end(),[](const auto& peer) { return peer.conversation_id=="ref_user_hello_blake"; }); require(found!=sync.conversations.end() && !found->messages.empty(),"photo fixture peer missing");
+            auto message=decltype(found->messages)::value_type{}; message.message_id="photo-caption"; message.sender_user_id=outgoing ? "alice" : "bob"; message.created_at_ms=1700000000000LL; message.text="A photo caption"; message.attachment_id="photo-information"; message.filename="photo.png"; message.mime_type="image/png";
+            found->messages={message}; message.message_id="photo-empty"; message.text.clear(); found->messages.push_back(message);
+            desktop_ui::DesktopChatStore fixture; fixture.set_current_user("alice"); fixture.apply_sync(sync); fixture.set_selected_conversation(found->conversation_id);
+            desktop_ui::BubbleListView view; view.resize(640,600); view.setStore(&fixture,"alice"); view.setThumbnailCache({{"photo-information",photo}}); apply_message_peer_colors(&view);
+            auto* delegate=dynamic_cast<desktop_ui::BubbleDelegate*>(view.itemDelegate()); require(delegate,"photo fixture delegate missing");
+            for(int row=0;row<view.model()->rowCount();++row) {
+                const auto index=view.model()->index(row,0); const auto id=index.data(desktop_ui::BubbleMessageModel::MessageIdRole).toString(); if(id!="photo-caption" && id!="photo-empty") continue;
+                QStyleOptionViewItem option; option.initFrom(&view); option.widget=&view; option.rect=QRect(0,0,640,500); option.rect.setHeight(delegate->sizeHint(option,index).height());
+                QImage image(option.rect.size(),QImage::Format_ARGB32_Premultiplied); image.fill(Qt::white); { QPainter painter(&image); delegate->paint(&painter,option,index); }
+                QRect red; for(int y=0;y<image.height();++y) for(int x=0;x<image.width();++x) { const auto pixel=image.pixelColor(x,y); if(pixel.red()>245 && pixel.green()<6 && pixel.blue()<6) red=red.united(QRect(x,y,1,1)); }
+                require(red.width()>150 && red.height()>100,"actual photo renderer did not paint its image");
+                const QRect probe(red.right()-119,red.bottom()-29,116,26); int dark=0; for(int y=probe.top();y<=probe.bottom();++y) for(int x=probe.left();x<=probe.right();++x) { const auto pixel=image.pixelColor(x,y); dark+=pixel.red()<230 && pixel.green()<30 && pixel.blue()<30; }
+                require(id=="photo-caption" ? dark==0 : dark>20,"captioned photo repeats overlay information or bare photo lacks its information plate");
+                if(!args_.smoke_save_dir.empty()) image.save(QDir(qstr(args_.smoke_save_dir)).filePath(QString("%1-%2-runtime.png").arg(id,outgoing ? "outgoing" : "incoming")));
+            }
+        }
+        std::cout << "[ok ] actual incoming/outgoing captioned photo has no duplicate image stamp;bare photo uses common image information plate/state and source4px/8x2/alpha;full media geometry remains unverified\n";
     }
 
     void check_preview_message_menus() {

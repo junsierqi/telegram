@@ -407,6 +407,17 @@ inline QColor native_message_color(NativeMessageColor role) {
     const auto variant=active_theme_variant(); return colorize_theme_color(QColor(values[static_cast<int>(variant)][static_cast<int>(role)]),variant);
 }
 
+// Pinned chat.style/ChatStyle::imageStyle, source #rrggbbaa alpha order.
+enum class NativeImageInfoColor { Foreground,Background,SelectedBackground };
+inline QColor native_image_info_color(NativeImageInfoColor role) {
+    static constexpr const char* values[4][3]={{"#ffffff","#00000054","#1c4a7187"},
+        {"#ffffff","#00000054","#1c4a7187"},{"#fffffff2","#00000054","#204f7887"},
+        {"#ffffff","#00000054","#1c706587"}};
+    const auto variant=active_theme_variant(); const auto value=QString::fromLatin1(values[int(variant)][int(role)]);
+    QColor result(value.left(7)); if(value.size()==9) result.setAlpha(value.mid(7,2).toInt(nullptr,16));
+    return colorize_theme_color(result,variant);
+}
+
 // Pinned dialogs.style colors, including native selected and muted states.
 enum class NativeDialogColor { Background,HoverBackground,ActiveBackground,Name,Date,DateHover,Text,TextHover,UnreadBackground,UnreadMutedBackground,UnreadMutedHoverBackground,UnreadForeground,UnreadActiveBackground,UnreadActiveForeground,UnreadMutedActiveBackground,Sent,Sending };
 inline QColor native_dialog_color(NativeDialogColor role) {

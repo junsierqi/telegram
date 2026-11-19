@@ -3,8 +3,8 @@
 ## Current Phase
 
 - Status: in_progress
-- Current focus: F737 photo metadata correction and remaining native message flows
-- Next gate: Source-based image metadata and actual Qt menu/message regression
+- Current focus: F738 native pin and unpin confirmation
+- Next gate: Source checkbox/default/error/cancel/actor and current provider outcome regression
 
 ## Local Records
 
@@ -12,10 +12,10 @@
 
 | Role | Latest Evidence | Covers |
 |------|-----------------|--------|
-| Planner | REQ-5 TASK-5 requirements and acceptance matrix retain partial native UI alignment,source-derived dimensions and explicit backend gaps. Current F736 extracted message-menu controller uses existing native24px masks and backend attachment paths;existing popup source check must follow conditional pin/edit and real Save As/Copy Image instead of internal IDs. Explicit popup script added to scope. Root executor,same-agent role mode,no separate supervisor assigned;no delegated work. Preserve preview59012,mobile2 and original strict26failed9unverified. Implementation Quality Contract remains source defaults first,immutable actor/peer targets and unsupported contract honesty. | REQ-5 |
-| Implementer | REQ-5 TASK-5 implemented Pass276 main.cpp shared context controller,source ordering/native24px masks,conditional pin/owned edit-delete,Copy Text/Copy Image/Save As and immutable actor-peer-message actions. Added6 original menu masks through pinned importer,updated18 native importers652/19support,existing popup/message checks and audit/trace docs. Fixed real Windows clipboard race with native sequence/latest request/listener and atomic QSaveFile,no automatic preview. READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r41-20261119060816;latest PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r41-20261119064032;main guard r41-20261119062559;full scope r41-20261119061032;pre41 native generator r40-20261119060458. Preserve mobile2 and preview59012. Partial only. | REQ-5 |
-| Validator | REQ-5 TASK-5 Pass276 fixture-only final4cdf4b5d full light120.640s/dark124.270s,GUI35 1x24.126s/Windows2x48.659s,Calls light40.147s/dark2 46.386s/directWindows62.915s,notificationsWindows19.400s PASS. Real Windows late image/new-text overwrite exposed and repaired,failed run preserved. Native menu action/actor/deleted/CopyImage/full atomic SaveAs cases PASS. real-product-path localhostTCP7/7 6.610s. source-only41/41 fresh export groups/script hashes,710inputs6manifests working/index/export exact;652assets19support. manual-inspection final actual menu grabs light/dark2/Windows,not host-only initial captures. LayoutPASS strict26failed9unverified. Store24/24 prior270;OS chooser/official/remote/hardware/native pixels unverified. | REQ-5 |
-| Reviewer | REQ-5 TASK-5 Pass276 same-agent review by root only; no separate agent ran checks. Implementation Quality Contract checked native controller/source masks,source-only checks against actual Qt cases,actor/peer/deleted targets,latest clipboard/native Windows sequence and atomic file writes. Obvious better alternative check: reuse existing menu/attachment provider paths instead of separate product menu or copying preview thumbnail;native revision fixes actual Windows failure rather than longer sleeps. Counterexamples:mutable diagnostic target,old session/provider/peer,deleted message,new clipboard text,late actor download covered. Pin/Delete dialogs,ordinary Select/multi-forward,full reaction strip,official rights/copy restrictions,remaining header pages and discovered duplicate photo timestamp remain open. Initial build/include and failed Windows evidence retained;final sources frozen710proof. No thresholds/crops/reference or skill changes;mobile2 and user preview59012 preserved. | REQ-5 |
+| Planner | REQ-5 TASK-5 requirements and acceptance matrix retain native desktop UI partial scope. F737 source evidence Message::drawInfo and chat.style uses image4px edge offset,8x2 padding and theme image colors;shared footer removes caption duplicate stamp and bare outside footer. Existing expansion source checker needs controller-based assertions instead of obsolete overlayTime token;added its exact path. Root executor,same-agent mode,no supervisor or delegation. Preserve F736 native menu actions/clipboard repair,preview59012,mobile2 and strict26failed9unverified;continue remaining native message/header flows. | REQ-5 |
+| Implementer | REQ-5 TASK-5 implemented Pass277 in bubble_list_view.cpp/design_tokens.h/main.cpp:single common footer for captioned/bare photos,source image4px/8x2 geometry,original RGBA/selected colors and actual incoming/outgoing renderer regression;updated existing expansion check under explicit revision42 scope and audit/trace docs. READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r42-20261119065348;latest PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r42-20261119070444;full planned coverage r42-20261119065544;product guard r41-20261119064627.652assets unchanged,preserve preview59012/mobile2. Partial. | REQ-5 |
+| Validator | REQ-5 TASK-5 Pass277 fixture-only commands python scripts/validate_desktop_preview_ui.py,validate_desktop_gui_smoke.py and directWindows binary on final13eeff2b:full light121.269s/dark124.515s,GUI35 1x24.994s/Windows2x45.610s,Calls light40.761s/dark2 50.532s/Windows62.219s,notificationsWindows20.085s PASS;actual photo4-case pixel probes PASS. manual-inspection artifacts/desktop-page-pass277-final-calls-windows/photo-caption-outgoing-runtime.png and other3 files;default component palette limits full active-theme/original acceptance. real-product-path validate_desktop_ui_workflows.py TCP7/7 6.668s. source-only41/41 fresh export groups/script hashes,pass277-source-proof.json710inputs6manifests working/index/export exact;652/19support. Checker not runtime input confirmed,frozen compiled/resources/runners. LayoutPASS strict26failed9unverified. Selected-image/media geometry/remote/official/hardware unverified;Store24/24 prior270. | REQ-5 |
+| Reviewer | REQ-5 TASK-5 Pass277 same-agent review by root only; no separate agent ran checks. Implementation Quality Contract checked source Message::drawInfo geometry/theme alpha and actual pixel probe,ordinary footer preservation and runtime/source coherence. Obvious better alternative check:only suppressing caption overlay leaves duplicate bare outside footer and loses state/counter reuse;single painter is smaller than parallel info implementations. Counterexamples:incoming/outgoing caption and bare4 renders present,source correct selected RGBA,normal GUI states/Windows clipboard regression retained. Fixture default palette and missing explicit render-count assertion recorded for next cleanup;not full media/original acceptance. Native Pin/Delete,Select/bulk,reactions/header/Forward gaps remain. Source variable-name failure repaired under explicit r42 scope;no thresholds,crops,original reference or skill changes. Preview59012/mobile2 intact. | REQ-5 |
 | Closer | Pre-close verify passed; prior role evidence is current. TASK-5 REQ-5 identified transient top-level menu-window source is closed by a partial milestone, while full native pixel acceptance remains incomplete. Final decision Progress with gate alignment partial26failed9unverified; final preview restarted and available. No commit,push,publish or baseline promotion. Continue static Settings/chat/info alignment with both Show-event and animation regressions retained; no blanket all-display no-flicker claim. | REQ-5 |
 
 ## Milestone History
@@ -6011,5 +6011,96 @@ Validation types: real-product-path, mock-only, fixture-only, source-only, dom-o
 ### 2026-11-19T06:42:14+00:00 - checkpoint
 
 - Detail: Pass276 F736 native message context actions: REQ-5 TASK-5 native context ordering/masks/conditional Pin-Unpin,immutable actions,Copy Text/full Copy Image/atomic Save As,Windows clipboard race repair; verified: fixture-only full light/dark,GUI35 1x/Windows2x,Calls light/dark2/Windows,notificationsWindows;real-product-path TCP7/7;source-only41 export groups710inputs6manifests exact;manual-inspection actual menu grabs;strict26failed9unverified; gate: partial
+- Covers: REQ-5
+
+### 2026-11-19T06:46:27+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r41-20261119064627 for TASK-5
+
+### 2026-11-19T06:46:27+00:00 - implementation-guarded-apply
+
+- Detail: Applied guarded patch for TASK-5: client/src/app_desktop/bubble_list_view.cpp, client/src/app_desktop/design_tokens.h, client/src/app_desktop/main.cpp
+
+### 2026-11-19T06:53:47+00:00 - backlog-sync
+
+- Detail: Synced master backlog: MB-1, MB-2, MB-3, MB-4, MB-5
+
+### 2026-11-19T06:53:47+00:00 - role-planner
+
+- Detail: REQ-5 TASK-5 requirements and acceptance matrix retain native desktop UI partial scope. F737 source evidence Message::drawInfo and chat.style uses image4px edge offset,8x2 padding and theme image colors;shared footer removes caption duplicate stamp and bare outside footer. Existing expansion source checker needs controller-based assertions instead of obsolete overlayTime token;added its exact path. Root executor,same-agent mode,no supervisor or delegation. Preserve F736 native menu actions/clipboard repair,preview59012,mobile2 and strict26failed9unverified;continue remaining native message/header flows.
+- Covers: REQ-5
+
+### 2026-11-19T06:53:48+00:00 - exploration-render
+
+- Detail: Exploration output generated/refreshed: tdesktop-ui-backend-parity-explore-r42-20261119065348
+
+### 2026-11-19T06:53:49+00:00 - implementation-ready
+
+- Detail: Implementation gate marked READY; ready_output=tdesktop-ui-backend-parity-r42-20261119065348
+
+### 2026-11-19T06:53:50+00:00 - implementation-enter-task
+
+- Detail: Entered TASK-5; ready_output=tdesktop-ui-backend-parity-r42-20261119065348
+
+### 2026-11-19T06:55:43+00:00 - implementation-visible-output
+
+- Detail: Visible output recorded: tdesktop-ui-backend-parity-visible-r42-20261119065543 for TASK-5
+
+### 2026-11-19T06:55:44+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r42-20261119065544: agent owns TASK-5
+
+### 2026-11-19T06:55:45+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r42-20261119065544 for TASK-5
+
+### 2026-11-19T06:56:45+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r42-20261119065645 for TASK-5
+
+### 2026-11-19T06:56:45+00:00 - implementation-guarded-apply
+
+- Detail: Applied guarded patch for TASK-5: scripts/validate_desktop_ui_expansion.py
+
+### 2026-11-19T07:04:44+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r42-20261119070444 for TASK-5
+
+### 2026-11-19T07:04:45+00:00 - implementation-guarded-apply
+
+- Detail: Applied guarded patch for TASK-5: docs/architecture/desktop-ui-trace.md, docs/architecture/tdesktop-parity-audit.md
+
+### 2026-11-19T07:05:22+00:00 - role-implementer
+
+- Detail: REQ-5 TASK-5 implemented Pass277 in bubble_list_view.cpp/design_tokens.h/main.cpp:single common footer for captioned/bare photos,source image4px/8x2 geometry,original RGBA/selected colors and actual incoming/outgoing renderer regression;updated existing expansion check under explicit revision42 scope and audit/trace docs. READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r42-20261119065348;latest PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r42-20261119070444;full planned coverage r42-20261119065544;product guard r41-20261119064627.652assets unchanged,preserve preview59012/mobile2. Partial.
+- Covers: REQ-5
+
+### 2026-11-19T07:05:54+00:00 - role-validator
+
+- Detail: REQ-5 TASK-5 Pass277 fixture-only commands python scripts/validate_desktop_preview_ui.py,validate_desktop_gui_smoke.py and directWindows binary on final13eeff2b:full light121.269s/dark124.515s,GUI35 1x24.994s/Windows2x45.610s,Calls light40.761s/dark2 50.532s/Windows62.219s,notificationsWindows20.085s PASS;actual photo4-case pixel probes PASS. manual-inspection artifacts/desktop-page-pass277-final-calls-windows/photo-caption-outgoing-runtime.png and other3 files;default component palette limits full active-theme/original acceptance. real-product-path validate_desktop_ui_workflows.py TCP7/7 6.668s. source-only41/41 fresh export groups/script hashes,pass277-source-proof.json710inputs6manifests working/index/export exact;652/19support. Checker not runtime input confirmed,frozen compiled/resources/runners. LayoutPASS strict26failed9unverified. Selected-image/media geometry/remote/official/hardware unverified;Store24/24 prior270.
+- Covers: REQ-5
+
+### 2026-11-19T07:05:55+00:00 - role-reviewer
+
+- Detail: REQ-5 TASK-5 Pass277 same-agent review by root only; no separate agent ran checks. Implementation Quality Contract checked source Message::drawInfo geometry/theme alpha and actual pixel probe,ordinary footer preservation and runtime/source coherence. Obvious better alternative check:only suppressing caption overlay leaves duplicate bare outside footer and loses state/counter reuse;single painter is smaller than parallel info implementations. Counterexamples:incoming/outgoing caption and bare4 renders present,source correct selected RGBA,normal GUI states/Windows clipboard regression retained. Fixture default palette and missing explicit render-count assertion recorded for next cleanup;not full media/original acceptance. Native Pin/Delete,Select/bulk,reactions/header/Forward gaps remain. Source variable-name failure repaired under explicit r42 scope;no thresholds,crops,original reference or skill changes. Preview59012/mobile2 intact.
+- Covers: REQ-5
+
+## Pass277 F737 single photo information path (gate: partial)
+
+- Timestamp: 2026-11-19T07:05:56+00:00
+- Delivered: REQ-5 TASK-5 shared caption/bare photo information painter,source image geometry and RGBA,actual four-case pixel regression
+- Verified: fixture-only full light/dark,GUI35 1x/Windows2x,Calls light/dark2/Windows,notificationsWindows,4 photo renders;real-product-path TCP7/7;source-only41 groups710inputs6manifests exact;manual-inspection with default-palette limitation;strict26failed9unverified
+- Next: F738 native pin/unpin confirmation;apply active palette and explicit photo render count in fixture;then Delete/Select/bulk/header/Forward flows
+- Covers: REQ-5
+
+### Verification - Pass277 F737 single photo information path (gate: partial)
+
+- Timestamp: 2026-11-19T07:05:56+00:00
+- Verified: fixture-only full light/dark,GUI35 1x/Windows2x,Calls light/dark2/Windows,notificationsWindows,4 photo renders;real-product-path TCP7/7;source-only41 groups710inputs6manifests exact;manual-inspection with default-palette limitation;strict26failed9unverified
+- Covers: REQ-5
+
+### 2026-11-19T07:05:56+00:00 - checkpoint
+
+- Detail: Pass277 F737 single photo information path: REQ-5 TASK-5 shared caption/bare photo information painter,source image geometry and RGBA,actual four-case pixel regression; verified: fixture-only full light/dark,GUI35 1x/Windows2x,Calls light/dark2/Windows,notificationsWindows,4 photo renders;real-product-path TCP7/7;source-only41 groups710inputs6manifests exact;manual-inspection with default-palette limitation;strict26failed9unverified; gate: partial
 - Covers: REQ-5
 

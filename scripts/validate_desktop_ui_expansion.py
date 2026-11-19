@@ -84,7 +84,9 @@ def main() -> int:
         'parsed_meta_count',
         'strip_message_markers',
         'bottom_info_text(formatTime(createdMs)',
-        'overlayTime',
+        'imageInfoBounds',
+        'native_image_info_color',
+        'footerInk',
         'QStringLiteral("+")',
         'drawEllipse(circle)',
         'VoicePlayingRole',
@@ -93,7 +95,8 @@ def main() -> int:
         'QStringLiteral("Attachment")',
     ):
         require(token in bubble_cpp, f"missing rich bubble rendering token: {token}")
-    print("[ok ] bubble delegate renders system, file and poll surfaces")
+    require("check_preview_photo_information" in main_cpp, "actual captioned/bare photo render regression missing")
+    print("[ok ] bubble delegate renders system, file, poll and shared photo information surfaces")
 
     print("[scenario] tdesktop-like composer action affordances")
     for token in (
