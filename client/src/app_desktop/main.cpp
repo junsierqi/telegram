@@ -6919,6 +6919,13 @@ private:
         add("Forward","forward",[this,messageId] { forward_message(messageId); });
         const bool canDelete=own || peer->peer_kind=="user" || peer->peer_kind=="bot" || peer->peer_kind=="service" || peer->peer_kind=="group" || is_saved_messages_peer(*peer);
         if(canDelete) add("Delete","delete",[this,messageId] { delete_message_action(messageId); });
+        // HistoryItem::suggestReport: regular incoming bot/channel messages.
+        // Supergroups use ChannelData too; basic groups and private users do not.
+        const bool reportable=message->sender_user_id!=user && !message->scheduled
+            && message->delivery_state!="pending" && message->delivery_state!="failed"
+            && (peer->peer_kind=="bot" || peer->peer_kind=="channel"
+                || peer->peer_kind=="supergroup" || peer->peer_kind=="megagroup");
+        if(reportable) add("Report","header_report",[this,messageId] { show_native_report_dialog({messageId}); });
         // The native reaction strip and selection header are tracked separately.
         add_quick_reaction_selector(menu,messageId);
     }
@@ -13164,7 +13171,19 @@ protected:
         find(menu,"Edit")->trigger(); require(composer_reply_target_id_==qstr(first.message_id) && composer_->text()=="First immutable menu target","Edit targeted mutable diagnostic field"); hide_composer_reply_bar();
         store_.apply_pin_state(peer,first.message_id,true); QMenu pinned(this); populate_message_context_menu(&pinned,qstr(first.message_id)); require(find(pinned,"Unpin") && !find(pinned,"Pin") && find(pinned,"Unpin")->property("nativeMenuIconKey")=="unpin","pinned message still shows both actions or wrong mask");
         const auto* selected=store_.selected_conversation(); QString incoming; for(const auto& message:selected->messages) if(message.sender_user_id!="alice" && !message.deleted) { incoming=qstr(message.message_id); break; } require(!incoming.isEmpty(),"incoming menu fixture missing");
-        QMenu received(this); populate_message_context_menu(&received,incoming); require(!find(received,"Edit") && find(received,"Delete") && find(received,"Reply"),"incoming message lost local-delete presentation or exposed Edit");
+        QMenu received(this); populate_message_context_menu(&received,incoming); require(!find(received,"Edit") && !find(received,"Report") && find(received,"Delete") && find(received,"Reply"),"incoming message lost local-delete presentation or exposed Edit");
+        {
+            const auto before=store_; const auto restore=qScopeGuard([this,before] { modal_host_->dismissAll(); if(native_toast_) native_toast_->hide(); store_=before; });
+            for(const auto kind:{"bot","channel","supergroup","megagroup","group","user"}) {
+                auto variant=provider->conversation_sync(); for(auto& item:variant.conversations) if(item.conversation_id==peer) item.peer_kind=kind; store_.apply_sync(variant); store_.set_selected_conversation(peer);
+                QMenu reported(this); populate_message_context_menu(&reported,incoming); const bool expected=std::string_view(kind)=="bot" || std::string_view(kind)=="channel" || std::string_view(kind)=="supergroup" || std::string_view(kind)=="megagroup"; auto* report=find(reported,"Report"); require(bool(report)==expected,"incoming message Report peer conditions diverged from native source");
+                QMenu outgoing(this); populate_message_context_menu(&outgoing,qstr(second.message_id)); require(!find(outgoing,"Report"),"outgoing message exposed Report"); if(!expected) continue;
+                require(report->isEnabled() && report->property("nativeMenuIconKey")=="header_report","message Report lost original mask or action");
+                if(std::string_view(kind)=="bot" || std::string_view(kind)=="channel") { reported.popup(messages_->viewport()->mapToGlobal(QPoint(100,80))); settle(); if(!args_.smoke_save_dir.empty()) reported.grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("message-menu-incoming-"+QString::fromLatin1(kind)+"-runtime.png")); reported.close(); }
+                const auto attempts=desktop_ui::preview_report_attempts(*provider).size(); message_action_id_->setText(qstr(second.message_id)); report->trigger(); auto* options=qobject_cast<QDialog*>(first_top_level("reportOptionsModal")); require(options && options->width()==320,"message Report did not open native options"); QPushButton* spam=nullptr; for(auto* button:options->findChildren<QPushButton*>()) if(button->text()=="Spam") spam=button; require(spam,"message Report reason missing"); spam->click(); auto* comment=qobject_cast<QDialog*>(first_top_level("reportCommentModal")); require(comment,"message Report details missing"); auto* field=comment->findChild<QPlainTextEdit*>("reportComment"); require(field,"message Report input missing"); field->setPlainText("Keep selected message report"); comment->findChild<QPushButton*>("reportSubmit")->click(); require(comment->isVisible() && field->toPlainText()=="Keep selected message report" && desktop_ui::preview_report_attempts(*provider).size()==attempts,"unsupported message Report discarded input or reported the entire peer"); modal_host_->dismissAll(); if(native_toast_) native_toast_->hide();
+                ++session_generation_; report->trigger(); require(!first_top_level("reportOptionsModal") && desktop_ui::preview_report_attempts(*provider).size()==attempts,"stale message Report action opened a new-account page"); --session_generation_;
+            }
+        }
         QMenu media(this); populate_message_context_menu(&media,qstr(photo.message_id)); require(find(media,"Save As...") && !find(media,"Copy Attachment ID"),"media menu retained internal attachment ID action");
         media.popup(messages_->viewport()->mapToGlobal(QPoint(100,80))); settle(); if(!args_.smoke_save_dir.empty()) media.grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("message-menu-media-runtime.png")); media.close();
         QApplication::clipboard()->setText("Keep stale clipboard"); ++session_generation_; find(menu,"Copy Text")->trigger(); find(menu,"Reply")->trigger(); require(QApplication::clipboard()->text()=="Keep stale clipboard" && composer_reply_target_id_.isEmpty(),"stale session menu changed new UI"); --session_generation_;
@@ -15251,8 +15270,13 @@ protected:
             NativeCheckBox check("Indicator fixture",this); check.setContentsMargins(8,8,8,8); check.setGeometry(40,80,240,42); check.show(); check.raise(); qApp->processEvents();
             const auto waitIndicator=[](const std::function<bool()>& predicate) { QElapsedTimer clock; clock.start(); while(!predicate() && clock.elapsed()<2000) { qApp->processEvents(QEventLoop::AllEvents,20); QThread::msleep(5); } return predicate(); };
             const auto off=check.grab().toImage(); check.click(); auto* animation=check.findChild<QVariantAnimation*>("nativeIndicatorToggleAnimation");
-            if(!check.isChecked() || !animation || animation->duration()!=120 || animation->state()!=QAbstractAnimation::Running || !waitIndicator([animation] { return animation->currentTime()>=50; })) { std::cerr<<"native checkbox transition missing\n"; return false; }
+            if(!check.isChecked() || !animation || animation->duration()!=120 || animation->state()!=QAbstractAnimation::Running) { std::cerr<<"native checkbox transition missing\n"; return false; }
+            // Exercise the real painter at a defined intermediate value. A
+            // lower-bound wall-clock wait can overshoot the entire animation
+            // on a busy Windows event loop and accidentally sample its end.
+            animation->pause(); animation->setCurrentTime(60);
             const auto middle=check.grab().toImage(); if(!args_.smoke_save_dir.empty()) check.grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("checkbox-transition-runtime.png"));
+            animation->resume();
             if(!waitIndicator([animation] { return animation->state()==QAbstractAnimation::Stopped; })) return false;
             const auto on=check.grab().toImage(); if(middle==off || middle==on) { std::cerr<<"native checkbox changed without intermediate painted frame\n"; return false; }
             { QSignalBlocker blocked(&check); check.setChecked(false); }

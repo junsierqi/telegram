@@ -13,9 +13,9 @@
 | Role | Latest Evidence | Covers |
 |------|-----------------|--------|
 | Planner | REQ-5 TASK-5 requirements and acceptance matrix retain native desktop UI partial scope. F737 source evidence Message::drawInfo and chat.style uses image4px edge offset,8x2 padding and theme image colors;shared footer removes caption duplicate stamp and bare outside footer. Existing expansion source checker needs controller-based assertions instead of obsolete overlayTime token;added its exact path. Root executor,same-agent mode,no supervisor or delegation. Preserve F736 native menu actions/clipboard repair,preview59012,mobile2 and strict26failed9unverified;continue remaining native message/header flows. | REQ-5 |
-| Implementer | Implemented REQ-5 TASK-5 F740-F741 shared opaque receipt ordering in client/src/app_desktop/desktop_chat_store.cpp and store_test.cpp, header sound/tone routing and account-peer local preference consumer in main.cpp; trace/audit docs updated. READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r42-20261119065348; PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r42-20261119093249; product guards r42-20261119091935 and r42-20261119091143. | REQ-5 |
-| Validator | REQ-5 TASK-5 fixture-only artifacts/desktop-page-pass280-store.log26/26, pass281-qa-results.json full light/dark2,GUI35 Windows2/offscreen1,notifications pass on dca315af. Real-product-path pass281-tcp.log localhost7/7. Source-only pass281-index-checks.json41/41 and source-proof.json710input5manifest41script exact proof. Manual-inspection peer-menu-notification-tone-runtime.png. Layout pass;strict pass281-parity.json26failed9unverified. First Windows checkbox sample failure preserved;same binary retry pass, cause unknown. Hardware/remote/official unverified. | REQ-5 |
-| Reviewer | REQ-5 TASK-5 same-agent review by root only; no separate agent ran checks. Implementation Quality Contract: opaque-ID suffix/unknown-marker counterexamples, shared tick/transcript path, local-state exclusions, tone Cancel/Save and actor-peer guard before all writes covered. Obvious better alternative check: existing tone dialog and one receipt helper reused. No fake remote sync or unavailable ringtone success. First Windows wall-clock sample remains documented; fixed-time painter regression is next. Original pixels,full header pages and ordinary selection remain partial;preview59012/mobile2 preserved. | REQ-5 |
+| Implementer | Implemented REQ-5 TASK-5 F742 incoming bot/channel/supergroup Report entry and immutable target routing in client/src/app_desktop/main.cpp, six-kind actual handler fixtures and real animation60ms midpoint/resume regression; trace/audit docs updated. READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r42-20261119065348; PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r42-20261119094556; product guard r42-20261119093423. | REQ-5 |
+| Validator | REQ-5 TASK-5 fixture-only artifacts/desktop-page-pass282-qa-results.json GUI35 Windows2/offscreen1,full light/dark2,notifications pass on37fd1eec; real-product-path pass282-tcp.log localhost7/7. Source-only pass282-index-checks.json41/41 and source-proof.json710input5manifest41script exact proof. Manual-inspection incoming bot/channel menu PNGs light/dark2. Layout pass;strict pass282-parity.json26failed9unverified. Prior store26 unchanged core;remote/official/hardware unverified. | REQ-5 |
+| Reviewer | REQ-5 TASK-5 same-agent review by root only; no separate agent ran checks. Implementation Quality Contract: source suggestReport peer/outgoing conditions, selected IDs retained without peer-report substitution, stale target/session guards and fixed-time actual painter covered. Obvious better alternative check: existing Report controller and QVariantAnimation reused. Counterexamples ordinary user/basic group/outgoing remain excluded;no product duration or threshold changes. Earlier checkbox failure cause remains unverified. Albums/service metadata,full header pages and ordinary selection remain partial;preview59012/mobile2 preserved. | REQ-5 |
 | Closer | Pre-close verify passed; prior role evidence is current. TASK-5 REQ-5 identified transient top-level menu-window source is closed by a partial milestone, while full native pixel acceptance remains incomplete. Final decision Progress with gate alignment partial26failed9unverified; final preview restarted and available. No commit,push,publish or baseline promotion. Continue static Settings/chat/info alignment with both Show-event and animation regressions retained; no blanket all-display no-flicker claim. | REQ-5 |
 
 ## Milestone History
@@ -6316,5 +6316,63 @@ Validation types: real-product-path, mock-only, fixture-only, source-only, dom-o
 ### 2026-11-19T09:33:24+00:00 - checkpoint
 
 - Detail: F741: REQ-5 TASK-5 F740 opaque receipt ordering and F741 header sound/tone; verified: fixture-only store26/26 and pass281 five GUI suites; real-product-path TCP7/7; source-only41/41 and710input proof; strict26fail9unverified; gate: partial
+- Covers: REQ-5
+
+### 2026-11-19T09:33:25+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r42-20261119093325 for TASK-5
+
+### 2026-11-19T09:34:23+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r42-20261119093423 for TASK-5
+
+### 2026-11-19T09:34:23+00:00 - implementation-guarded-apply
+
+- Detail: Applied guarded patch for TASK-5: client/src/app_desktop/main.cpp
+
+### 2026-11-19T09:45:30+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r42-20261119094530 for TASK-5
+
+### 2026-11-19T09:45:56+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r42-20261119094556 for TASK-5
+
+### 2026-11-19T09:45:56+00:00 - implementation-guarded-apply
+
+- Detail: Applied guarded patch for TASK-5: docs/architecture/desktop-ui-trace.md, docs/architecture/tdesktop-parity-audit.md
+
+### 2026-11-19T09:46:26+00:00 - role-implementer
+
+- Detail: Implemented REQ-5 TASK-5 F742 incoming bot/channel/supergroup Report entry and immutable target routing in client/src/app_desktop/main.cpp, six-kind actual handler fixtures and real animation60ms midpoint/resume regression; trace/audit docs updated. READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r42-20261119065348; PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r42-20261119094556; product guard r42-20261119093423.
+- Covers: REQ-5
+
+### 2026-11-19T09:46:26+00:00 - role-validator
+
+- Detail: REQ-5 TASK-5 fixture-only artifacts/desktop-page-pass282-qa-results.json GUI35 Windows2/offscreen1,full light/dark2,notifications pass on37fd1eec; real-product-path pass282-tcp.log localhost7/7. Source-only pass282-index-checks.json41/41 and source-proof.json710input5manifest41script exact proof. Manual-inspection incoming bot/channel menu PNGs light/dark2. Layout pass;strict pass282-parity.json26failed9unverified. Prior store26 unchanged core;remote/official/hardware unverified.
+- Covers: REQ-5
+
+### 2026-11-19T09:46:27+00:00 - role-reviewer
+
+- Detail: REQ-5 TASK-5 same-agent review by root only; no separate agent ran checks. Implementation Quality Contract: source suggestReport peer/outgoing conditions, selected IDs retained without peer-report substitution, stale target/session guards and fixed-time actual painter covered. Obvious better alternative check: existing Report controller and QVariantAnimation reused. Counterexamples ordinary user/basic group/outgoing remain excluded;no product duration or threshold changes. Earlier checkbox failure cause remains unverified. Albums/service metadata,full header pages and ordinary selection remain partial;preview59012/mobile2 preserved.
+- Covers: REQ-5
+
+## F742 (gate: partial)
+
+- Timestamp: 2026-11-19T09:46:28+00:00
+- Delivered: REQ-5 TASK-5 native message Report peer conditions/routing and deterministic checkbox painter regression
+- Verified: fixture-only pass282 six suites; real-product-path TCP7/7; source-only41/41 and710input proof; strict26fail9unverified
+- Next: Implement source-derived Export chat history settings and retained unsupported export action,then continue ordinary selection/header pages
+- Covers: REQ-5
+
+### Verification - F742 (gate: partial)
+
+- Timestamp: 2026-11-19T09:46:28+00:00
+- Verified: fixture-only pass282 six suites; real-product-path TCP7/7; source-only41/41 and710input proof; strict26fail9unverified
+- Covers: REQ-5
+
+### 2026-11-19T09:46:28+00:00 - checkpoint
+
+- Detail: F742: REQ-5 TASK-5 native message Report peer conditions/routing and deterministic checkbox painter regression; verified: fixture-only pass282 six suites; real-product-path TCP7/7; source-only41/41 and710input proof; strict26fail9unverified; gate: partial
 - Covers: REQ-5
 
