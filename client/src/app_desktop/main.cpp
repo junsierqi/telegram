@@ -653,6 +653,9 @@ public:
         active_=dt::colorize_theme_color(QColor(active[scheme]),variant); inactive_=dt::colorize_theme_color(QColor(inactive[scheme]),variant); update();
     }
 protected:
+    void mousePressEvent(QMouseEvent* e) override { if(property("nativePseudoDiscreteSlider").toBool() && e->button()==Qt::LeftButton) { setSliderDown(true); setValue(qRound(std::clamp((e->position().x()-7.5)/std::max(1,width()-15),0.,1.)*(maximum()-minimum()))+minimum()); e->accept(); } else QSlider::mousePressEvent(e); }
+    void mouseMoveEvent(QMouseEvent* e) override { if(property("nativePseudoDiscreteSlider").toBool() && isSliderDown()) { setValue(qRound(std::clamp((e->position().x()-7.5)/std::max(1,width()-15),0.,1.)*(maximum()-minimum()))+minimum()); e->accept(); } else QSlider::mouseMoveEvent(e); }
+    void mouseReleaseEvent(QMouseEvent* e) override { if(property("nativePseudoDiscreteSlider").toBool() && e->button()==Qt::LeftButton && isSliderDown()) { setSliderDown(false); e->accept(); } else QSlider::mouseReleaseEvent(e); }
     // MakeSliderWithLabel uses MediaSliderWheelless for interface scaling.
     void wheelEvent(QWheelEvent* event) override { event->ignore(); }
     void paintEvent(QPaintEvent*) override {
@@ -2449,6 +2452,14 @@ void paint_native_toggle(QPainter& painter,qreal progress,const QColor& off,cons
     painter.setPen(QPen(foreground,2)); painter.setBrush(background); painter.drawEllipse(QRectF(2+qRound(14*progress),2,16,16)); painter.restore();
 }
 
+void paint_native_rights_marks(QPainter& p,qreal t,const QColor& off,const QColor& on,bool rtl) {
+    const double stroke=2./std::sqrt(2.),left=2+qRound(14*t),xt=6,xl=left+4,f=13-2*stroke,vl=left+(16-f)/2,vt=7;
+    const QPointF x[]={ {xl,xt+stroke},{xl+stroke,xt},{xl+4,xt+4-stroke},{xl+8-stroke,xt},{xl+8,xt+stroke},{xl+4+stroke,xt+4},{xl+8,xt+8-stroke},{xl+8-stroke,xt+8},{xl+4,xt+4+stroke},{xl+stroke,xt+8},{xl,xt+8-stroke},{xl+4-stroke,xt+4} };
+    const QPointF v[]={ {vl,vt+3+stroke},{vl+stroke,vt+3},{vl+5-stroke,vt+8-2*stroke},{vl+f-stroke,vt},{vl+f,vt+stroke},{vl+5,vt+8-stroke},{vl+5,vt+8-stroke},{vl+5-stroke,vt+8},{vl+5-stroke,vt+8},{vl+5-stroke,vt+8},{vl+5-2*stroke,vt+8-stroke},{vl+5-2*stroke,vt+8-stroke} };
+    const int weight=t<=0 ? 0 : t>=1 ? 256 : qRound(255*t)+1; const auto mix=[weight](int a,int b) { return (a*(256-weight)+b*weight)>>8; };
+    QPainterPath path; for(int i=0;i<12;++i) { QPointF point=x[i]*(1-t)+v[i]*t; if(rtl) point.setX(34-point.x()); if(!i) path.moveTo(point); else path.lineTo(point); } path.closeSubpath(); p.fillPath(path,QColor(mix(off.red(),on.red()),mix(off.green(),on.green()),mix(off.blue(),on.blue())));
+}
+
 // QMenu retains its QAction/keyboard/submenu model. Only its native menu
 // metrics and painting differ from the platform style; widget-action menus
 // already implement these metrics and explicitly opt out.
@@ -2614,7 +2625,7 @@ protected:
         QPainter painter(this); painter.setRenderHint(QPainter::Antialiasing);
         painter.scale(width()/34.,height()/20.);
         const auto& roles=desktop_ui::design::native_settings_colors();
-        const QColor off(roles.muted_icon);
+        const QColor off(property("nativeRightsToggle").toBool() ? native_attention_name() : roles.muted_icon);
         QColor on(roles.checkbox_active);
         if(property("drawerThemeToggle").toBool()) {
             // mainMenu.itemToggle overrides toggledFg with mainMenuCoverBg.
@@ -2623,6 +2634,7 @@ protected:
             on=desktop_ui::design::colorize_theme_color(QColor(cover[static_cast<int>(variant)]),variant);
         }
         paint_native_toggle(painter,progress_,off,on,QColor(desktop_ui::design::active_theme().surface),layoutDirection()==Qt::RightToLeft);
+        if(property("nativeRightsToggle").toBool()) paint_native_rights_marks(painter,progress_,off,on,layoutDirection()==Qt::RightToLeft);
         if(property("nativeToggleLocked").toBool()) { const int scale=std::clamp(int(std::ceil(devicePixelRatioF())),1,3); auto lock=desktop_assets::native_mask_image("poll_setting_lock",scale,isChecked() ? on : off); lock.setDevicePixelRatio(scale); const QRect target=QStyle::visualRect(layoutDirection(),QRect(0,0,34,20),QRect(2+qRound(14*progress_),2,16,16)); painter.drawImage(QPointF(target.topLeft()),lock); }
     }
 private:
@@ -2653,6 +2665,26 @@ protected:
 private:
     void positionToggle() { toggle_->move(width()-toggle_->width()-20,(height()-toggle_->height())/2); }
     NightModeToggle* toggle_;
+};
+
+class NativePermissionMediaRow final : public desktop_ui::NativeSettingsRow {
+public:
+    NativePermissionMediaRow():NativeSettingsRow("Send media"),motion_(this) { setTrailingChevron(false); setProperty("nativeSettingsValueFontSize",13); motion_.setDuration(150); connect(&motion_,&QVariantAnimation::valueChanged,this,[this](const QVariant& value) { angle_=value.toReal(); update(); }); }
+    void setCount(int count) { count_=count; setAccessibleName("Send media, "+QString::number(count)+" of 9 allowed"); update(); }
+    void setExpanded(bool value) { setProperty("expanded",value); setAccessibleDescription(value ? "Media permissions expanded" : "Media permissions collapsed"); motion_.stop(); motion_.setStartValue(angle_); motion_.setEndValue(value ? 1. : 0.); motion_.start(); }
+protected:
+    void paintEvent(QPaintEvent* event) override {
+        NativeSettingsRow::paintEvent(event); QPainter p(this); p.setRenderHint(QPainter::Antialiasing); QFont font("Open Sans"); font.setPixelSize(14); const int left=22+QFontMetrics(font).horizontalAdvance("Send media  "); font.setWeight(QFont::DemiBold); p.setFont(font); p.setPen(native_settings_body_ink()); const auto count=QString::number(count_)+"/9"; const int baseline=8+qRound(QFontMetricsF(font).ascent()); p.drawText(left,baseline,count); const int arrow=left+p.fontMetrics().horizontalAdvance(count); p.translate(arrow+8,height()/2.); p.rotate(180*angle_); const auto icon=desktop_assets::native_icon("power_expand",16,native_settings_body_ink()); icon.paint(&p,QRect(-8,-8,16,16));
+    }
+private:
+    int count_=0; qreal angle_=0.; QVariantAnimation motion_;
+};
+
+class NativeSlowmodeLabels final : public QWidget {
+public:
+    NativeSlowmodeLabels() { setFixedHeight(23); }
+protected:
+    void paintEvent(QPaintEvent*) override { QPainter p(this); QFont font("Open Sans"); font.setPixelSize(13); p.setFont(font); p.setPen(native_settings_muted_ink()); const QStringList labels={"Off","10s","30s","1m","5m","15m","1h"}; const int available=width()-22-20-15; for(int i=0;i<labels.size();++i) { const int w=p.fontMetrics().horizontalAdvance(labels[i]),shift=i==0 ? -7 : i==6 ? 8-w : -w/2; const int x=22+7+(i*available)/6+shift; p.drawText(x,5+qRound(QFontMetricsF(font).ascent()),labels[i]); } }
 };
 
 bool parse_args(int argc, char** argv, Args& out) {
@@ -7443,6 +7475,39 @@ private:
         HeaderPeerMenuOptions options; options.info_visible=infoVisible; options.can_manage=canManage; populate_header_peer_menu(menu,peer,options);
     }
 
+    void show_peer_permissions(const std::string& id,std::function<void()> applied={}) {
+        const auto provider=client_; if(!provider || store_.selected_conversation_id()!=id) return;
+        const auto details=desktop_ui::preview_peer_details(*provider,id); if(!details.can_manage.value_or(false) || !details.group_permissions) return;
+        const auto user=store_.current_user_id(),scope=store_.account_scope(); const auto generation=session_generation_;
+        const auto valid=[this,provider,id,user,scope,generation] { return client_==provider && session_generation_==generation && store_.selected_conversation_id()==id && store_.current_user_id()==user && store_.account_scope()==scope && desktop_ui::preview_peer_details(*provider,id).can_manage.value_or(false); };
+        auto* dialog=new QDialog(this); dialog->setObjectName("peerPermissionsModal"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->setWindowTitle("Permissions"); dialog->resize(364,560); dialog->setFixedWidth(364);
+        auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0); auto* heading=new NativeSettingsTitle("Permissions"); heading->setContentsMargins(22,0,22,0); heading->setFixedHeight(56); heading->setStyleSheet("font-size:16px;font-weight:600;background:transparent;"); root->addWidget(heading);
+        auto* scroll=new NativeSettingsScrollArea(); scroll->setWidgetResizable(true); scroll->setFrameShape(QFrame::NoFrame); scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff); auto* content=new QWidget(); auto* body=new QVBoxLayout(content); body->setContentsMargins(0,0,0,0); body->setSpacing(0); scroll->setWidget(content); root->addWidget(scroll,1);
+        native_settings_section(body,"What can members of this group do?");
+        auto draft=std::make_shared<desktop_ui::PreviewGroupPermissions>(*details.group_permissions); auto textRow=std::make_shared<QPointer<NativeSettingsToggleRow>>(); auto linkCheck=std::make_shared<QPointer<NativeCheckBox>>();
+        const auto change=[draft,textRow,linkCheck](int bit,bool on) { if(on) draft->allowed|=1u<<bit; else draft->allowed&=~(1u<<bit); if(bit==0 && !on) { draft->allowed&=~(1u<<8); if(*linkCheck) (*linkCheck)->setChecked(false); } if(bit==8 && on) { draft->allowed|=1u; if(*textRow) (*textRow)->toggleButton()->setChecked(true); } };
+        const auto addToggle=[&](const QString& title,int bit) { auto* row=new NativeSettingsToggleRow(title); row->setObjectName("groupPermission"+QString::number(bit)); row->setFixedHeight(36); row->setProperty("nativeSettingsTextTop",8); row->toggleButton()->setProperty("nativeRightsToggle",true); row->toggleButton()->setChecked((draft->allowed&(1u<<bit))!=0); QObject::connect(row->toggleButton(),&QPushButton::toggled,dialog,[change,bit](bool on) { change(bit,on); }); body->addWidget(row); return row; };
+        *textRow=addToggle("Send messages",0);
+        auto* media=new QWidget(); media->setFixedHeight(36); auto* mediaLayout=new QHBoxLayout(media); mediaLayout->setContentsMargins(0,0,0,0); mediaLayout->setSpacing(0);
+        auto* expand=new NativePermissionMediaRow(); expand->setObjectName("groupPermissionMediaExpand"); expand->setFixedHeight(36); expand->setProperty("nativeSettingsTextTop",8); expand->setTrailingChevron(false); mediaLayout->addWidget(expand,1); auto* separator=new QWidget(); separator->setFixedSize(1,20); separator->setStyleSheet(QString("background:%1;").arg(desktop_ui::design::active_theme().hover)); mediaLayout->addWidget(separator,0,Qt::AlignVCenter);
+        auto* allArea=new NativeSettingsRow(""); allArea->setObjectName("groupPermissionMediaToggleArea"); allArea->setFixedSize(70,36); allArea->setAccessibleName("Toggle all media permissions"); auto* all=new NightModeToggle(allArea); all->setObjectName("groupPermissionMediaToggle"); all->setProperty("nativeRightsToggle",true); all->move(16,8); all->setAttribute(Qt::WA_TransparentForMouseEvents); all->setFocusPolicy(Qt::NoFocus); mediaLayout->addWidget(allArea); body->addWidget(media);
+        auto* nested=new QWidget(); auto* nestedLayout=new QVBoxLayout(nested); nestedLayout->setContentsMargins(0,0,0,0); nestedLayout->setSpacing(0); auto* wrap=new NativeSlideWrap(nested); wrap->setObjectName("groupPermissionMediaWrap"); wrap->setShown(false,false); body->addWidget(wrap);
+        auto checks=std::make_shared<QVector<QPointer<NativeCheckBox>>>(); const QStringList names={"Photos","Video files","Video messages","Music","Voice messages","Files","Stickers & GIFs","Embed links","Send polls"};
+        const auto refresh=[draft,expand,all] { int count=0; for(int i=1;i<=9;++i) count+=(draft->allowed&(1u<<i))!=0; expand->setCount(count); const QSignalBlocker blocker(all); all->setChecked(count>0); all->setAccessibleDescription(QString::number(count)+" of 9 media types allowed"); };
+        for(int i=0;i<names.size();++i) { const int bit=i+1; auto* check=new NativeCheckBox(names[i]); check->setObjectName("groupPermission"+QString::number(bit)); check->setContentsMargins(22,8,22,8); check->setProperty("nativeIndicatorTop",0); check->setProperty("nativeIndicatorTextTop",1); check->setProperty("nativeIndicatorTextSkip",15); check->setFixedHeight(38); check->setStyleSheet("background:transparent;font-size:14px;"); check->setChecked((draft->allowed&(1u<<bit))!=0); checks->push_back(check); if(bit==8) *linkCheck=check; QObject::connect(check,&QCheckBox::toggled,dialog,[change,refresh,bit](bool on) { change(bit,on); refresh(); }); nestedLayout->addWidget(check); }
+        refresh(); QObject::connect(expand,&QPushButton::clicked,dialog,[wrap,expanded=std::make_shared<bool>(false),expand] { *expanded=!*expanded; expand->setExpanded(*expanded); wrap->setShown(*expanded); });
+        QObject::connect(allArea,&QPushButton::clicked,all,&QPushButton::click); QObject::connect(all,&QPushButton::toggled,dialog,[checks](bool on) { for(auto check:*checks) if(check) check->setChecked(on); });
+        addToggle("Add members",10); addToggle("Pin messages",11); addToggle("Edit own tags",12); addToggle("Change group info",13);
+        body->addSpacing(20); native_settings_section(body,"Slow mode");
+        body->addWidget(new NativeSlowmodeLabels());
+        auto* sliderWrap=new QWidget(); auto* sliderLayout=new QVBoxLayout(sliderWrap); sliderLayout->setContentsMargins(22,5,20,10); auto* slider=new NativeSettingsScaleSlider(); slider->setObjectName("groupPermissionSlowmode"); slider->setProperty("nativePseudoDiscreteSlider",true); slider->setRange(0,6); slider->setPageStep(1); slider->setFixedHeight(15); slider->setAccessibleName("Slow mode interval"); const QList<int> intervals={0,10,30,60,300,900,3600}; slider->setValue(intervals.indexOf(draft->slowmode_seconds)); sliderLayout->addWidget(slider); body->addWidget(sliderWrap);
+        auto* help=new NativeSettingsHelpDivider(); help->setObjectName("groupPermissionSlowmodeHelp"); body->addWidget(help); const auto updateHelp=[draft,help,slider] { const int seconds=draft->slowmode_seconds; const QString period=seconds<60 ? QString::number(seconds)+" seconds" : QString::number(seconds/60)+(seconds==60 ? " minute" : " minutes"); help->setText(seconds ? "Members will be able to send only one message every "+period+"." : "Members will be able to send only one message per this interval."); slider->setAccessibleDescription(seconds ? period : "Off"); }; updateHelp(); QObject::connect(slider,&QSlider::valueChanged,dialog,[draft,intervals,updateHelp](int index) { draft->slowmode_seconds=intervals[index]; updateHelp(); }); body->addStretch();
+        auto* error=new QLabel(); error->setObjectName("groupPermissionsError"); error->setWordWrap(true); error->setContentsMargins(22,0,22,0); error->hide(); root->addWidget(error);
+        auto* footer=new QHBoxLayout(); footer->setContentsMargins(12,8,12,8); footer->addStretch(); auto* cancel=new NativeBoxButton("Cancel"); cancel->setObjectName("groupPermissionsCancel"); auto* save=new NativeBoxButton("Save"); save->setObjectName("groupPermissionsSave"); for(auto* button:{cancel,save}) { button->setProperty("nativeCallFooter",true); style_native_box_button(button); button->setAutoDefault(false); button->setFixedHeight(34); footer->addWidget(button); } root->addLayout(footer);
+        QObject::connect(cancel,&QPushButton::clicked,dialog,&QDialog::reject); QObject::connect(save,&QPushButton::clicked,dialog,[this,valid,provider,id,draft,dialog,error,applied] { if(!valid()) { dialog->reject(); return; } const auto result=desktop_ui::preview_set_group_permissions(*provider,id,*draft); if(!result.ok) { error->setText(qstr(result.error_message)); error->show(); return; } store_.apply_sync(provider->conversation_sync()); render_store(); if(applied) applied(); dialog->accept(); });
+        present_dialog(dialog);
+    }
+
     void show_peer_management() {
         const auto* selected=store_.selected_conversation(); const auto provider=client_;
         if(!selected || !provider || !desktop_ui::preview_peer_details(*provider,selected->conversation_id).can_manage.value_or(false)) return;
@@ -7464,6 +7529,7 @@ private:
             for(const auto& member:peer.participant_user_ids) { if(admins && member!=user) continue; const auto display=sender_names_.value(qstr(member),qstr(member)); auto* item=new QListWidgetItem(QIcon(avatar_pixmap_for(member,display,42)),display+"\n"+(member==user ? QStringLiteral("owner") : QStringLiteral("last seen recently")),list); item->setData(Qt::UserRole,qstr(member)); item->setData(Qt::UserRole+1,qstr(member)); item->setData(Qt::UserRole+2,false); item->setData(Qt::UserRole+3,true); item->setSizeHint(QSize(0,52)); }
             sheet.body->addWidget(list,1); present_dialog(sheet.dialog);
         };
+        if(peer.peer_kind!="channel") { auto* permissions=native_settings_row(rows,"Permissions"); permissions->setObjectName("peerManagementPermissions"); const auto refresh=[provider,id,row=QPointer<NativeSettingsRow>(permissions)] { if(!row) return; const auto value=desktop_ui::preview_peer_details(*provider,id).group_permissions; if(value) row->setValue(QString::number(QString::number(value->allowed,2).count(QLatin1Char('1')))+"/14"); }; refresh(); QObject::connect(permissions,&QPushButton::clicked,dialog,[this,valid,id,refresh] { if(valid()) show_peer_permissions(id,refresh); }); }
         auto* admins=native_settings_row(rows,"Administrators","1"); admins->setObjectName("peerManagementAdmins"); QObject::connect(admins,&QPushButton::clicked,dialog,[openMembers] { openMembers(true); });
         auto* members=native_settings_row(rows,peer.peer_kind=="channel" ? "Subscribers" : "Members",QString::number(peer.participant_user_ids.size())); members->setObjectName("peerManagementMembersAction"); QObject::connect(members,&QPushButton::clicked,dialog,[openMembers] { openMembers(false); });
         auto* error=new QLabel(); error->setObjectName("peerManagementError"); error->setWordWrap(true); error->setContentsMargins(22,0,22,0); error->setStyleSheet("color:#e34d4d;background:transparent;font-size:13px;"); error->hide(); root->addWidget(error);
@@ -13577,9 +13643,18 @@ protected:
             const auto open=[&] { show_header_peer_menu(); auto* menu=header_peer_menu_.data(); QAction* action=nullptr; for(auto* item:menu->actions()) if(item->text()==(channel ? "Manage Channel" : "Manage Group")) action=item; require(action && action->isEnabled(),"real header management action absent"); menu->close(); action->trigger(); settle(); auto* page=qobject_cast<QDialog*>(first_top_level("peerManagementModal")); require(page && page->width()==364,"management editor missing"); return page; };
             auto* page=open(); auto* title=page->findChild<QLineEdit*>("peerManagementTitle"); title->setText("Cancelled title"); page->findChild<QPushButton*>("peerManagementCancel")->click(); settle(); require(store_.selected_conversation()->title==created.conversation.title,"cancel changed title");
             page=open(); title=page->findChild<QLineEdit*>("peerManagementTitle"); title->clear(); page->findChild<QPushButton*>("peerManagementSave")->click(); require(page->isVisible(),"empty title closed editor"); title->setText(channel ? "Updated channel" : "Updated group"); auto* about=page->findChild<QPlainTextEdit*>("peerManagementAbout"); about->setPlainText("Line one\nLine two\nLine three\nLine four"); settle(); auto* description=page->findChild<QWidget*>("peerManagementDescription"); require(description && description->height()>32,"management description did not expand"); about->clear(); settle(); require(description->height()<=36 && about->placeholderText()=="Description (optional)","management description did not contract to native plain input"); about->setPlainText("Updated description"); settle();
+            if(!channel) {
+                const auto openPermissions=[&] { page->findChild<QPushButton*>("peerManagementPermissions")->click(); settle(); auto* sub=qobject_cast<QDialog*>(first_top_level("peerPermissionsModal")); require(sub && sub->width()==364,"group permissions page missing"); return sub; };
+                auto* sub=openPermissions(); auto* text=dynamic_cast<NativeSettingsToggleRow*>(sub->findChild<QPushButton*>("groupPermission0")); require(text && text->toggleButton()->isChecked(),"initial group text permission missing"); text->click(); for(int i=0;i<20;++i) { qApp->processEvents(); QThread::msleep(10); } if(!args_.smoke_save_dir.empty()) sub->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("management-permissions-off.png")); sub->findChild<QPushButton*>("groupPermissionsCancel")->click(); settle(); require(desktop_ui::preview_peer_details(*owner,id).group_permissions->allowed==0x3fff,"permissions Cancel changed state");
+                sub=openPermissions(); sub->findChild<QPushButton*>("groupPermissionMediaExpand")->click(); for(int i=0;i<15;++i) { qApp->processEvents(); QThread::msleep(10); } auto* photos=sub->findChild<QCheckBox*>("groupPermission1"); require(photos && photos->isVisible(),"nested media permissions did not expand"); photos->click(); text=dynamic_cast<NativeSettingsToggleRow*>(sub->findChild<QPushButton*>("groupPermission0")); text->click(); auto* links=sub->findChild<QCheckBox*>("groupPermission8"); require(!links->isChecked(),"disabled text retained embedded links"); links->click(); require(text->toggleButton()->isChecked(),"embedded links did not enable text");
+                sub->findChild<QPushButton*>("groupPermissionMediaToggleArea")->click(); const auto mediaChecks=sub->findChildren<QCheckBox*>(); require(std::all_of(mediaChecks.begin(),mediaChecks.end(),[](auto* check) { return !check->isChecked(); }),"media aggregate did not disable all types"); require(photos->isVisible(),"media aggregate unexpectedly collapsed details"); sub->findChild<QPushButton*>("groupPermissionMediaToggleArea")->click(); photos->click();
+                auto* slider=sub->findChild<QSlider*>("groupPermissionSlowmode"); QMouseEvent sliderPress(QEvent::MouseButtonPress,QPointF(slider->width()-8,7),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier); QApplication::sendEvent(slider,&sliderPress); QMouseEvent sliderRelease(QEvent::MouseButtonRelease,QPointF(slider->width()-8,7),Qt::LeftButton,Qt::NoButton,Qt::NoModifier); QApplication::sendEvent(slider,&sliderRelease); require(slider->value()==6,"slow-mode pointer did not select nearest stop"); QKeyEvent sliderHome(QEvent::KeyPress,Qt::Key_Home,Qt::NoModifier); QApplication::sendEvent(slider,&sliderHome); QKeyEvent sliderRight(QEvent::KeyPress,Qt::Key_Right,Qt::NoModifier); QApplication::sendEvent(slider,&sliderRight); require(slider->value()==1 && slider->accessibleDescription()=="10 seconds","slow-mode keyboard did not move one stop"); slider->setValue(4); require(slider->accessibleDescription()=="5 minutes","slow-mode interval/help mismatch"); for(int i=0;i<25;++i) { qApp->processEvents(); QThread::msleep(10); } if(!args_.smoke_save_dir.empty()) sub->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("management-permissions-expanded.png")); sub->findChild<QPushButton*>("groupPermissionsSave")->click(); settle(); auto permissions=desktop_ui::preview_peer_details(*owner,id).group_permissions; require(permissions && !(permissions->allowed&(1u<<1)) && permissions->slowmode_seconds==300,"permissions Save not reflected");
+                sub=openPermissions(); require(!sub->findChild<QCheckBox*>("groupPermission1")->isChecked() && sub->findChild<QSlider*>("groupPermissionSlowmode")->value()==4,"permissions reopen lost settings"); if(!args_.smoke_save_dir.empty()) sub->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("management-permissions.png")); sub->reject(); settle();
+            }
             for(const auto& key:{"peerManagementMembersAction","peerManagementAdmins"}) { page->findChild<QPushButton*>(key)->click(); settle(); auto* members=qobject_cast<QDialog*>(first_top_level("peerManagementMembersModal")); auto* list=members ? members->findChild<QListWidget*>("peerManagementMembers") : nullptr; require(list && list->count()==(QString(key)=="peerManagementAdmins" ? 1 : created.conversation.participant_user_ids.size()),"management member count wrong"); members->reject(); settle(); }
             if(!args_.smoke_save_dir.empty()) page->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(channel ? "management-channel.png" : "management-group.png"));
             page->findChild<QPushButton*>("peerManagementSave")->click(); settle(); require(desktop_ui::preview_peer_details(*owner,id).bio=="Updated description" && store_.selected_conversation()->title==(channel ? "Updated channel" : "Updated group"),"management save not reflected"); require(composer_->toPlainText()=="Keep management draft","management replaced composer draft");
+            if(!channel) { page=open(); page->findChild<QPushButton*>("peerManagementPermissions")->click(); settle(); auto* sub=qobject_cast<QDialog*>(first_top_level("peerPermissionsModal")); require(sub,"stale permissions fixture missing"); sub->findChild<QSlider*>("groupPermissionSlowmode")->setValue(0); ++session_generation_; sub->findChild<QPushButton*>("groupPermissionsSave")->click(); settle(); require(desktop_ui::preview_peer_details(*owner,id).group_permissions->slowmode_seconds==300,"old permissions page changed settings"); page->reject(); settle(); }
             page=open(); page->findChild<QLineEdit*>("peerManagementTitle")->setText("Stale change"); ++session_generation_; page->findChild<QPushButton*>("peerManagementSave")->click(); settle(); require(store_.selected_conversation()->title!="Stale change","old generation changed information");
             page=open(); page->findChild<QLineEdit*>("peerManagementTitle")->setText("Stale scope"); store_.set_account_scope("management-other"); page->findChild<QPushButton*>("peerManagementSave")->click(); settle(); require(owner->conversation_sync().ok,"management owner unavailable"); store_.set_account_scope("management-fixture"); store_.set_current_user("alice"); store_.apply_sync(owner->conversation_sync()); store_.set_selected_conversation(id); conversation_->setText(qstr(id)); render_store(); require(store_.selected_conversation()->title!="Stale scope","old account scope changed information");
             require(!desktop_ui::preview_edit_peer(*owner,id,std::string(129,'x'),"bad").ok && !desktop_ui::preview_edit_peer(*owner,id,"Valid",std::string(256,'x')).ok,"management limits not enforced");

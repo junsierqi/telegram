@@ -13,6 +13,11 @@ struct PreviewReportAttempt { std::string conversation_id,reason,comment; bool a
 // Isolated preview request trace; production providers always return an empty list.
 [[nodiscard]] std::vector<PreviewReportAttempt> preview_report_attempts(const backend::ChatBackend& backend);
 
+struct PreviewGroupPermissions {
+    unsigned allowed=0x3fff; // text, nine media types, add members, pin, tags, info
+    int slowmode_seconds=0;
+};
+
 struct PreviewPeerDetails {
     std::string username;
     std::string phone;
@@ -24,6 +29,7 @@ struct PreviewPeerDetails {
     std::optional<bool> can_send;
     std::optional<bool> can_manage_ttl;
     std::optional<bool> can_manage;
+    std::optional<PreviewGroupPermissions> group_permissions;
     int auto_delete_seconds {0};
     std::optional<bool> sharing_disabled;
     bool sharing_disabled_by_peer=false,sharing_request_pending=false;
@@ -43,6 +49,9 @@ struct PreviewPeerDetails {
     backend::ChatBackend& backend,
     const std::string& title,
     const std::string& description = {});
+
+[[nodiscard]] backend::ConversationActionResult preview_set_group_permissions(backend::ChatBackend& backend,
+    const std::string& conversation_id,PreviewGroupPermissions permissions);
 
 // Local creator-only metadata editing; production providers return preview_required.
 [[nodiscard]] backend::ConversationActionResult preview_edit_peer(backend::ChatBackend& backend,

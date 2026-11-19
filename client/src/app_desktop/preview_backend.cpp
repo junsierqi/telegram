@@ -709,6 +709,18 @@ public:
         return create_peer({}, title, "channel", description);
     }
 
+    ConversationActionResult set_group_permissions(const std::string& id,PreviewGroupPermissions value) {
+        std::lock_guard lock(mutex_); auto* peer=find_conversation(id);
+        if(!peer) return preview_error<ConversationActionResult>("unknown_conversation","Choose a preview group first.");
+        if((peer->peer_kind!="group" && peer->peer_kind!="supergroup") || !creators_.contains(id) || creators_.at(id)!=user_id_ || std::find(peer->participant_user_ids.begin(),peer->participant_user_ids.end(),user_id_)==peer->participant_user_ids.end()) return preview_error<ConversationActionResult>("admin_required","Only this preview group's creator can change its permissions.");
+        const std::set<int> intervals={0,10,30,60,300,900,3600};
+        if(value.allowed>0x3fff || !intervals.contains(value.slowmode_seconds)) return preview_error<ConversationActionResult>("invalid_permissions","Choose supported group permissions and slow mode interval.");
+        if(!(value.allowed&1u)) value.allowed&=~(1u<<8); // Embed links requires Send messages.
+        const auto old=group_permissions_.find(id); const auto previous=old==group_permissions_.end() ? PreviewGroupPermissions{} : old->second;
+        if(previous.allowed!=value.allowed || previous.slowmode_seconds!=value.slowmode_seconds) { group_permissions_[id]=value; ++peer->version; }
+        return conversation_result(*peer);
+    }
+
     ConversationActionResult edit_peer(const std::string& id,const std::string& title,const std::string& description) {
         std::lock_guard lock(mutex_);
         auto* peer=find_conversation(id);
@@ -958,6 +970,7 @@ public:
             result.can_send=conversation->peer_kind=="channel" ? creators_.contains(id) && creators_.at(id)==user_id_ : true;
             const bool member=std::find(conversation->participant_user_ids.begin(),conversation->participant_user_ids.end(),user_id_)!=conversation->participant_user_ids.end();
             result.can_manage=member && creators_.contains(id) && creators_.at(id)==user_id_ && (conversation->peer_kind=="group" || conversation->peer_kind=="supergroup" || conversation->peer_kind=="channel");
+            if(result.can_manage.value_or(false) && conversation->peer_kind!="channel") { const auto permissions=group_permissions_.find(id); result.group_permissions=permissions==group_permissions_.end() ? PreviewGroupPermissions{} : permissions->second; }
             const bool otherParticipant=std::any_of(conversation->participant_user_ids.begin(),conversation->participant_user_ids.end(),[&](const auto& participant) { return participant!=user_id_; });
             result.can_manage_ttl=member && id!=user_id_ && ((conversation->peer_kind=="user" && otherParticipant) || ((conversation->peer_kind=="group" || conversation->peer_kind=="supergroup") && result.can_manage.value_or(false)));
             if(member && otherParticipant && conversation->peer_kind=="user") {
@@ -1091,6 +1104,7 @@ private:
     std::map<std::string, std::string> drafts_;
     std::map<std::string, std::string> descriptions_;
     std::map<std::string, std::string> creators_;
+    std::map<std::string, PreviewGroupPermissions> group_permissions_;
     std::map<std::string, int> auto_delete_;
     std::map<std::string,bool> sharing_disabled_;
     std::set<std::string> sharing_disabled_by_peer_,sharing_requests_;
@@ -1123,6 +1137,11 @@ backend::ConversationActionResult preview_create_channel(backend::ChatBackend& b
     const std::string& title, const std::string& description) {
     if (auto* preview = dynamic_cast<PreviewBackend*>(&backend)) return preview->create_channel(title, description);
     return preview_error<backend::ConversationActionResult>("preview_required", "Channel simulation is only available in the local UI preview.");
+}
+
+backend::ConversationActionResult preview_set_group_permissions(backend::ChatBackend& backend,const std::string& id,PreviewGroupPermissions permissions) {
+    if(auto* preview=dynamic_cast<PreviewBackend*>(&backend)) return preview->set_group_permissions(id,permissions);
+    return preview_error<backend::ConversationActionResult>("preview_required","Group permissions are unavailable for this account service.");
 }
 
 backend::ConversationActionResult preview_edit_peer(backend::ChatBackend& backend,const std::string& id,const std::string& title,const std::string& description) {
