@@ -12890,6 +12890,7 @@ protected:
         check_preview_poll();
         check_preview_poll_media();
         check_preview_scheduled_history();
+        check_preview_scheduled_edit_drafts();
         std::cout << "[ok ] actual peer header menus: user/group/supergroup/channel/self/order/icons/geometry/anchor/button/submenu/Cancel/mute/provider+selection guards; remaining action dialogs and permissions unverified\n";
     }
 
@@ -12942,6 +12943,25 @@ protected:
 
 
 
+
+    void check_preview_scheduled_edit_drafts() {
+        const auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
+        const auto settle=[] { QEventLoop loop; QTimer::singleShot(180,&loop,&QEventLoop::quit); loop.exec(); };
+        const auto wait=[&](const std::function<bool()>& done) { QElapsedTimer timer; timer.start(); while(!done() && timer.elapsed()<4000) settle(); return done(); };
+        modal_host_->dismissAll(); client_=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),"alice"); ++session_generation_; const auto provider=client_; const std::string peer="ref_group_three",other="ref_user_hello_blake";
+        const auto ordinary=provider->send_message(peer,"Ordinary editable source"),queued=provider->send_message(peer,"Scheduled editable source",false,QDateTime::currentMSecsSinceEpoch()+86400000); require(ordinary.ok && queued.ok,"scheduled edit fixture creation failed");
+        store_.clear(); store_.set_current_user("alice"); store_.apply_sync(provider->conversation_sync()); store_.set_selected_conversation(peer); conversation_->setText(qstr(peer)); render_store(); set_message_action_enabled(true); composer_->setText("Ordinary before edit"); show_scheduled_history(); composer_->setText("Queue before edit");
+        const auto edit=[&](const std::string& id,const QString& text) { show_composer_reply_bar(qstr(id),"Edit"); composer_->setText(text); };
+        const auto providerText=[&](const std::string& id) { for(const auto& conversation:provider->conversation_sync().conversations) for(const auto& message:conversation.messages) if(message.message_id==id) return qstr(message.text); return QString(); };
+        edit(queued.message_id,"Unsubmitted queued edit"); leave_scheduled_history(); require(composer_->text()=="Ordinary before edit","leaving queued edit lost ordinary draft"); show_scheduled_history(); require(composer_->text()=="Unsubmitted queued edit" && composer_reply_mode_=="Edit","queued edit did not survive pane return"); hide_composer_reply_bar(); require(composer_->text()=="Queue before edit","returning queued edit lost pre-edit draft on Cancel");
+        edit(queued.message_id,"Acknowledged queued edit"); edit_message_action(composer_->text()); require(!edit_->isEnabled(),"queued edit did not dispatch"); leave_scheduled_history(); composer_->setText("New ordinary input during queue edit"); require(wait([this] { return edit_->isEnabled(); }) && composer_->text()=="New ordinary input during queue edit" && providerText(queued.message_id)=="Acknowledged queued edit","queued acknowledgement changed ordinary input or missed provider"); show_scheduled_history(); require(composer_->text()=="Queue before edit" && composer_reply_mode_.isEmpty(),"acknowledged queued edit resurrected after returning");
+        edit(queued.message_id,"Submitted queued edit body"); edit_message_action(composer_->text()); composer_->setText("Newer queued edit body"); require(wait([this] { return edit_->isEnabled(); }) && composer_->text()=="Newer queued edit body" && composer_reply_mode_=="Edit","queued edit completion overwrote newer input"); hide_composer_reply_bar(); require(composer_->text()=="Queue before edit","newer queued edit Cancel lost pre-edit draft");
+        leave_scheduled_history(); composer_->setText("Normal before editing history"); edit(ordinary.message_id,"Acknowledged ordinary edit"); edit_message_action(composer_->text()); show_scheduled_history(); require(wait([this] { return edit_->isEnabled(); }) && composer_->text()=="Queue before edit","ordinary edit acknowledgement changed queue input"); leave_scheduled_history(); require(composer_->text()=="Normal before editing history" && composer_reply_mode_.isEmpty() && providerText(ordinary.message_id)=="Acknowledged ordinary edit","normal edit resurrected after scheduled pane return");
+        show_scheduled_history(); edit(queued.message_id,"Queued edit while changing peer"); edit_message_action(composer_->text()); store_.set_selected_conversation(other); conversation_->setText(qstr(other)); render_store(); composer_->setText("Other peer unsent input"); require(wait([this] { return edit_->isEnabled(); }) && composer_->text()=="Other peer unsent input","queued edit completion changed another peer draft"); store_.set_selected_conversation(peer); conversation_->setText(qstr(peer)); render_store(); show_scheduled_history(); require(composer_->text()=="Queue before edit" && composer_reply_mode_.isEmpty(),"peer switch restored acknowledged stale queue edit");
+        settle(); if(!args_.smoke_save_dir.empty()) grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("scheduled-edit-draft-restored-runtime.png"));
+        const auto localBefore=message_full_text_for(qstr(queued.message_id)); edit(queued.message_id,"Discard old-generation edit result"); edit_message_action(composer_->text()); ++session_generation_; render_store(); settle(); require(!scheduled_history_active() && composer_->text().isEmpty() && scheduled_drafts_.isEmpty() && message_full_text_for(qstr(queued.message_id))==localBefore,"old-generation edit result restored former draft/store"); set_message_action_enabled(true); modal_host_->dismissAll();
+        std::cout << "[ok ] queued/ordinary edit drafts survive pane+peer changes and Cancel;actual preview edit acknowledgement restores pre-edit draft without clobbering newer input;old-generation completion discarded;formal backend and original pixels unverified\n";
+    }
 
     void check_preview_scheduled_history() {
         const auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
@@ -17974,14 +17994,14 @@ protected:
         if(header_peer_menu_) header_peer_menu_->close();
         scheduled_owner_=client_; scheduled_generation_=session_generation_; scheduled_user_=store_.current_user_id(); scheduled_peer_=store_.selected_conversation_id();
         request_header_account_features(); scheduled_regular_draft_=composer_snapshot(); scheduled_regular_before_=composer_before_edit_;
-        apply_composer_snapshot(scheduled_drafts_.value(qstr(scheduled_peer_))); message_search_->clear(); if(search_row_wrap_) search_row_wrap_->hide();
+        const auto draft=scheduled_drafts_.value(qstr(scheduled_peer_)); apply_composer_snapshot(draft.current); if(draft.current.mode=="Edit") composer_before_edit_=draft.before_edit; message_search_->clear(); if(search_row_wrap_) search_row_wrap_->hide();
         if(details_panel_) set_details_panel_visible(false); narrow_show_list_=false; render_store(); composer_->setFocus();
     }
 
     void leave_scheduled_history(bool render=true) {
         if(!scheduled_history_active()) return;
         const bool same=scheduled_owner_.lock()==client_ && scheduled_generation_==session_generation_ && scheduled_user_==store_.current_user_id();
-        if(same) { scheduled_drafts_.insert(qstr(scheduled_peer_),composer_snapshot()); apply_composer_snapshot(scheduled_regular_draft_); composer_before_edit_=scheduled_regular_before_; }
+        if(same) { scheduled_drafts_.insert(qstr(scheduled_peer_),ComposerDraftState{composer_snapshot(),composer_before_edit_}); apply_composer_snapshot(scheduled_regular_draft_); composer_before_edit_=scheduled_regular_before_; }
         else { scheduled_drafts_.clear(); apply_composer_snapshot({}); }
         scheduled_peer_.clear(); scheduled_regular_draft_={}; scheduled_regular_before_.reset();
         if(render) { render_store(); composer_->setFocus(); }
@@ -17989,7 +18009,7 @@ protected:
 
     void finish_scheduled_composer(const std::string& peer,const ComposerSnapshot& submitted,bool inScheduledView) {
         const auto same=[&](const ComposerSnapshot& value) { return value.text==submitted.text && value.target==submitted.target && value.mode==submitted.mode; };
-        if(inScheduledView) { if(scheduled_peer_==peer) { if(same(composer_snapshot())) { composer_->clear(); hide_composer_reply_bar(); } } else if(same(scheduled_drafts_.value(qstr(peer)))) scheduled_drafts_.remove(qstr(peer)); }
+        if(inScheduledView) { if(scheduled_peer_==peer) { if(same(composer_snapshot())) { composer_->clear(); hide_composer_reply_bar(); } } else if(same(scheduled_drafts_.value(qstr(peer)).current)) scheduled_drafts_.remove(qstr(peer)); }
         else if(scheduled_peer_==peer) { if(same(scheduled_regular_draft_)) { scheduled_regular_draft_={}; scheduled_regular_before_.reset(); } }
         else if(composer_draft_peer_==peer) { if(same(composer_snapshot())) { composer_->clear(); hide_composer_reply_bar(); } }
         else { auto draft=composer_drafts_.find(qstr(peer)); if(draft!=composer_drafts_.end() && same(draft->current)) composer_drafts_.erase(draft); }
@@ -18027,8 +18047,14 @@ protected:
         else { apply_composer_snapshot(draft.current); if(composer_reply_mode_=="Edit") composer_before_edit_=draft.before_edit; }
     }
 
-    void finish_submitted_composer_edit(const std::string& peer,const ComposerSnapshot& submitted) {
+    void finish_submitted_composer_edit(const std::string& peer,const ComposerSnapshot& submitted,bool scheduledEditor=false) {
         const auto unchanged=[&submitted](const ComposerSnapshot& current) { return current.mode==submitted.mode && current.target==submitted.target && current.text==submitted.text; };
+        if(scheduledEditor) {
+            if(scheduled_peer_==peer) { if(unchanged(composer_snapshot())) { composer_->clear(); hide_composer_reply_bar(); } }
+            else { auto draft=scheduled_drafts_.find(qstr(peer)); if(draft!=scheduled_drafts_.end() && unchanged(draft->current)) { draft->current=draft->before_edit.value_or(ComposerSnapshot{}); draft->before_edit.reset(); } }
+            return;
+        }
+        if(scheduled_peer_==peer) { if(unchanged(scheduled_regular_draft_)) { scheduled_regular_draft_=scheduled_regular_before_.value_or(ComposerSnapshot{}); scheduled_regular_before_.reset(); } return; }
         if(composer_draft_peer_==peer) {
             if(unchanged(composer_snapshot())) { composer_->clear(); hide_composer_reply_bar(); }
         } else {
@@ -18551,6 +18577,7 @@ protected:
         if (!client_ || target.isEmpty() || !edit_->isEnabled()) return;
         const auto conversation = str(conversation_->text());
         const auto message_id = str(target);
+        const auto provider=client_; const auto generation=session_generation_; const auto user=store_.current_user_id(); const bool scheduledEditor=scheduled_history_active();
         QString new_text = inline_text;
         if (new_text.isNull()) {
             bool ok = false;
@@ -18560,17 +18587,16 @@ protected:
                 QLineEdit::Normal, message_full_text_for(qstr(message_id)), &ok);
             if (!ok) return;
         }
-        if (new_text.trimmed().isEmpty()) return;
+        if (new_text.trimmed().isEmpty() || client_!=provider || session_generation_!=generation || store_.current_user_id()!=user || store_.selected_conversation_id()!=conversation || scheduled_history_active()!=scheduledEditor) return;
         const auto text = str(new_text);
         const auto submitted=composer_snapshot();
         const bool submitted_inline=submitted.mode=="Edit" && submitted.target==target && submitted.text==new_text;
-        const auto generation=session_generation_;
         set_message_action_enabled(false);
-        auto client = client_;
-        std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, conversation, message_id, text, submitted, submitted_inline, generation] {
+        auto client = provider;
+        std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, conversation, message_id, text, submitted, submitted_inline, generation,user,scheduledEditor] {
             const auto result = client->edit_message(conversation, message_id, text);
-            QMetaObject::invokeMethod(qApp, [this, conversation, message_id, text, result, window_guard, client, submitted, submitted_inline, generation] {
-                if (!window_guard || client_ != client || generation!=session_generation_) return;
+            QMetaObject::invokeMethod(qApp, [this, conversation, message_id, text, result, window_guard, client, submitted, submitted_inline, generation,user,scheduledEditor] {
+                if (!window_guard || client_ != client || generation!=session_generation_ || user!=store_.current_user_id()) return;
                 if (shutting_down_) return;
                 set_message_action_enabled(true);
                 if (!result.ok) {
@@ -18578,7 +18604,7 @@ protected:
                     statusBar()->showMessage(qstr(result.error_message.empty() ? "Could not edit message. Your changes are kept." : result.error_message));
                     return;
                 }
-                if(submitted_inline) finish_submitted_composer_edit(conversation,submitted);
+                if(submitted_inline) finish_submitted_composer_edit(conversation,submitted,scheduledEditor);
                 // Server fans MESSAGE_EDITED to others; actor must apply locally.
                 store_.apply_message_edited(conversation, message_id, text);
                 save_cache();
@@ -19910,7 +19936,7 @@ protected:
     NativeComposePreview* composer_reply_preview_ {nullptr};
     QLabel* composer_status_label_ {nullptr};
     QHash<QString,ComposerDraftState> composer_drafts_;
-    QHash<QString,ComposerSnapshot> scheduled_drafts_;
+    QHash<QString,ComposerDraftState> scheduled_drafts_;
     ComposerSnapshot scheduled_regular_draft_;
     std::optional<ComposerSnapshot> scheduled_regular_before_;
     std::weak_ptr<backend::ChatBackend> scheduled_owner_;

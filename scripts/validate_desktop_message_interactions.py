@@ -73,9 +73,11 @@ def main() -> int:
     request_prefix = edit_source.split("client->edit_message", 1)[0]
     require("composer_->clear()" not in request_prefix and "hide_composer_reply_bar()" not in request_prefix,
             "edit submit must retain input while its asynchronous request is pending")
-    require("finish_submitted_composer_edit(conversation,submitted)" in edit_source
-            and "generation!=session_generation_" in edit_source,
-            "edit success must use guarded completion for its originating session and peer")
+    require("finish_submitted_composer_edit(" in edit_source
+            and "submitted_inline" in edit_source and "scheduledEditor" in edit_source
+            and "generation!=session_generation_" in edit_source
+            and "user!=store_.current_user_id()" in edit_source,
+            "edit success must carry its submitting pane and guard the originating actor/session")
     require("rejected edit lost text, target or cursor selection" in main_cpp
             and "late edit response erased newer input" in main_cpp,
             "actual rejected-edit and late-completion regressions are missing")

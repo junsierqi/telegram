@@ -561,6 +561,7 @@ User requests audit and improvement against D:/code/tdesktop official source: fa
 
 
 
+
 Gate Status: READY
 
 ### TASK-1: Repair confirmed desktop workflow gaps
@@ -777,6 +778,7 @@ Files:
 - client/src/app_mobile/qml/Theme.qml
 - client/src/CMakeLists.txt
 - scripts/
+- scripts/validate_desktop_message_interactions.py
 - preview-ui.cmd
 - docs/architecture/desktop-reference-map.json
 - docs/architecture/desktop-ui-trace.md
