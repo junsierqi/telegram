@@ -6379,7 +6379,7 @@ private:
             if(message.deleted || message.sender_user_id==store_.current_user_id() || message.created_at_ms<notification_started_at_ || isActiveWindow() || (conversation.muted_until_ms!=0 && (conversation.muted_until_ms<0 || conversation.muted_until_ms>now))) continue;
             const QString type=conversation.peer_kind=="channel" ? "Channels" : conversation.peer_kind=="group" || conversation.peer_kind=="supergroup" ? "Groups" : "Private chats"; if(!notification_category_enabled(type)) continue;
             bool read=false; for(const auto& marker:conversation.read_markers) if(marker.user_id==store_.current_user_id() && marker.last_read_message_id==message.message_id) read=true; if(read) continue;
-            if(!message.silent && prefs.value("notifications/Play a sound",true).toBool() && prefs.value("notifications/sound/"+type,true).toBool()) QApplication::beep(); if(prefs.value("notifications/Flash the taskbar icon",true).toBool()) QApplication::alert(this);
+            if(!message.silent && prefs.value("notifications/Play a sound",true).toBool() && peer_notification_sound_enabled(conversation)) QApplication::beep(); if(prefs.value("notifications/Flash the taskbar icon",true).toBool()) QApplication::alert(this);
             if(!prefs.value("notifications/Desktop notifications",true).toBool()) continue;
             auto* notice=make_native_message_notification(conversation,message); desktop_notices_.push_back(notice); const int maximum=std::clamp(prefs.value("notifications/maximum",3).toInt(),1,5); while(desktop_notices_.size()>maximum) { const auto oldest=desktop_notices_.takeFirst(); if(oldest) oldest->close(); }
             QObject::connect(notice,&QObject::destroyed,this,[this] { if(!shutting_down_) position_native_notifications(); }); position_native_notifications(); notice->show();
@@ -6972,6 +6972,17 @@ private:
         return is_saved_messages_peer(peer) || peer.peer_kind=="bot" || ((peer.peer_kind=="group" || peer.peer_kind=="supergroup") && details.can_send.value_or(true)) || (peer.peer_kind=="channel" && details.can_send.value_or(false));
     }
 
+    QString peer_notification_sound_category(const std::string& peer) const {
+        const auto identity=qstr(store_.account_scope())+"\n"+qstr(store_.current_user_id())+"\n"+qstr(peer);
+        return "__peer/"+QString::fromLatin1(QCryptographicHash::hash(identity.toUtf8(),QCryptographicHash::Sha256).toHex());
+    }
+
+    bool peer_notification_sound_enabled(const desktop_ui::DesktopConversation& peer) const {
+        const QString category=peer.peer_kind=="channel" ? "Channels" : peer.peer_kind=="group" || peer.peer_kind=="supergroup" ? "Groups" : "Private chats";
+        QSettings prefs;
+        return prefs.value("notifications/sound/"+peer_notification_sound_category(peer.conversation_id),prefs.value("notifications/sound/"+category,true)).toBool();
+    }
+
     void populate_header_peer_menu(QMenu* menu,const desktop_ui::DesktopConversation& peer,const HeaderPeerMenuOptions& options) {
         configure_telegram_menu(menu); menu->setProperty("nativeExpandedSeparator",true);
         const auto id=peer.conversation_id; const auto provider=client_; const auto generation=session_generation_; const auto user=store_.current_user_id();
@@ -6990,8 +7001,11 @@ private:
             else {
                 auto* action=add("Mute notifications","mute"); action->setEnabled(true); action->setToolTip({});
                 auto* submenu=new QMenu(menu); submenu->setObjectName("peerMuteSubmenu"); configure_telegram_menu(submenu); action->setMenu(submenu);
-                add_peer_menu_action(submenu,"Select tone","notify_sound_select");
-                add_peer_menu_action(submenu,"Disable sound","notify_sound_disable");
+                const auto soundCategory=peer_notification_sound_category(id);
+                const bool sound=peer_notification_sound_enabled(peer);
+                const auto applySound=[valid,soundCategory](bool on) { if(valid()) QSettings().setValue("notifications/sound/"+soundCategory,on); };
+                add_peer_menu_action(submenu,"Select tone","notify_sound_select",[this,valid,soundCategory,applySound,sound] { if(valid()) show_notification_tone_box(this,soundCategory,applySound,sound,valid); });
+                add_peer_menu_action(submenu,sound ? "Disable sound" : "Enable sound",sound ? "notify_sound_disable" : "notify_tone",[valid,applySound,sound] { if(valid()) applySound(!sound); });
                 for(const auto& period:QSettings().value("notifications/mute_periods").toList()) { const int seconds=period.toInt(); if(seconds>0 && seconds<=366*86400) add_peer_menu_action(submenu,"Mute for "+native_mute_duration_label(seconds),"notify_mute_plain",[apply,seconds] { apply(seconds); }); }
                 add_peer_menu_action(submenu,"Mute for...","notify_mute_for",[this,valid,apply] { if(valid()) show_notification_mute_picker(this,apply); });
                 add_peer_menu_action(submenu,"Mute forever","mute",[apply] { apply(-1); });
@@ -10134,11 +10148,11 @@ protected:
         else { count=qRound(seconds/(31.*86400)); unit=tiny ? "m" : count==1 ? " month" : " months"; }
         return QString::number(count)+unit;
     }
-    void show_notification_tone_box(QDialog* owner,const QString& category,std::function<void(bool)> applySound) {
+    void show_notification_tone_box(QWidget* owner,const QString& category,std::function<void(bool)> applySound,std::optional<bool> initialSound={},std::function<bool()> isCurrent={}) {
         using desktop_ui::NativeSlideWrap;
         auto* dialog=new QDialog(this); dialog->setObjectName("notificationToneModal"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->resize(364,520);
         auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0); auto* heading=new NativeSettingsTitle("Notification Sound"); heading->setFixedHeight(48); heading->setContentsMargins(24,0,24,0); root->addWidget(heading); native_notification_section_title(root,"Choose your tone");
-        auto* group=new QButtonGroup(dialog); const bool sound=QSettings().value("notifications/sound/"+category,true).toBool();
+        auto* group=new QButtonGroup(dialog); const bool sound=initialSound.value_or(QSettings().value("notifications/sound/"+category,true).toBool());
         for(bool none:{false,true}) { auto* option=new NativeRadioButton(none ? "No sound" : "Default"); option->setObjectName(none ? "notificationToneNone" : "notificationToneDefault"); option->setFixedHeight(38); option->setContentsMargins(24,8,24,8); option->setProperty("nativeIndicatorTop",0); option->setProperty("nativeIndicatorTextTop",1); option->setProperty("nativeIndicatorTextSkip",12); option->setStyleSheet("background:transparent;font-size:13px;"); option->setChecked(none!=sound); group->addButton(option,none ? 1 : 0); root->addWidget(option); }
         QIcon uploadIcon; for(int scale:{1,2,3}) for(auto mode:{QIcon::Normal,QIcon::Disabled}) { QPixmap image(20*scale,20*scale); image.setDevicePixelRatio(scale); image.fill(Qt::transparent); { QPainter p(&image); p.setRenderHint(QPainter::Antialiasing); p.setOpacity(mode==QIcon::Disabled ? .45 : 1.); p.setPen(Qt::NoPen); p.setBrush(QColor(desktop_ui::design::native_settings_colors().checkbox_active)); p.drawEllipse(QRectF(0,0,20,20)); desktop_assets::native_icon("notify_upload_add",20,Qt::white).paint(&p,QRect(0,0,20,20)); } uploadIcon.addPixmap(image,mode); }
         auto* upload=new NativeSettingsRow("Upload Sound",{},uploadIcon); upload->setObjectName("notificationToneUpload"); upload->setFixedHeight(38); upload->setProperty("nativeSettingsLight",true); upload->setProperty("nativeSettingsTextLeft",56); upload->setProperty("nativeSettingsIconLeft",25); upload->setProperty("nativeSettingsIconSize",20); const bool fixture=client_ && desktop_ui::is_preview_backend(*client_); upload->setEnabled(fixture); if(!fixture) upload->setToolTip("Custom sound upload is unavailable from your account service."); root->addWidget(upload); QObject::connect(upload,&QPushButton::clicked,dialog,[this] { show_information(this,"Notification Sound","Custom sound upload is unavailable from this account service."); });
@@ -10147,8 +10161,8 @@ protected:
         QObject::connect(volume,&QSlider::valueChanged,dialog,[amount](int value) { amount->setText(QString::number(value)+"%"); }); QObject::connect(group,&QButtonGroup::idToggled,dialog,[volumeWrap,fixture](int id,bool checked) { if(checked) volumeWrap->setShown(fixture && id==0); });
         root->addSpacing(7); auto* about=new NativeSettingsHelpDivider("Right click on any short voice note or MP3 file in chat and select \"Save for Notifications\". It will appear here."); root->addWidget(about); root->addSpacing(7);
         auto* actions=new QHBoxLayout(); actions->setContentsMargins(6,10,10,10); actions->setSpacing(0); actions->addStretch(); auto* cancel=new NativeBoxButton("Cancel"); auto* save=new NativeBoxButton("Save"); save->setObjectName("notificationToneSave"); for(auto* button:{cancel,save}) { button->setProperty("nativeCallFooter",true); button->setAutoDefault(false); button->setFixedHeight(34); actions->addWidget(button); } root->addLayout(actions);
-        QObject::connect(cancel,&QPushButton::clicked,dialog,&QDialog::reject); QObject::connect(owner,&QDialog::finished,dialog,&QDialog::reject);
-        QObject::connect(save,&QPushButton::clicked,dialog,[this,dialog,owner=QPointer<QDialog>(owner),client=client_,generation=session_generation_,group,volume,volumeKey,fixture,applySound] { if(!owner || client!=client_ || generation!=session_generation_) { dialog->reject(); return; } if(fixture) QSettings().setValue(volumeKey,volume->value()); applySound(group->checkedId()==0); dialog->accept(); });
+        QObject::connect(cancel,&QPushButton::clicked,dialog,&QDialog::reject); if(auto* ownerDialog=qobject_cast<QDialog*>(owner)) QObject::connect(ownerDialog,&QDialog::finished,dialog,&QDialog::reject);
+        QObject::connect(save,&QPushButton::clicked,dialog,[this,dialog,owner=QPointer<QWidget>(owner),client=client_,generation=session_generation_,group,volume,volumeKey,fixture,applySound,isCurrent] { if(!owner || client!=client_ || generation!=session_generation_ || (isCurrent && !isCurrent())) { dialog->reject(); return; } if(fixture) QSettings().setValue(volumeKey,volume->value()); applySound(group->checkedId()==0); dialog->accept(); });
         const auto resize=[dialog,root] { root->invalidate(); root->activate(); dialog->resize(364,root->sizeHint().height()); }; volumeWrap->heightChanged=resize; about->setHeightChangedCallback(resize); root->activate(); dialog->resize(364,root->sizeHint().height()); refresh_calls_dialog_palette(dialog); present_dialog(dialog); refresh_calls_dialog_palette(dialog); dialog->setAccessibleDescription("Default and No sound use local device preferences; custom sound upload and audio preview are unavailable.");
     }
     void show_notification_mute_picker(QWidget* owner,std::function<void(int)> apply,bool custom=false,QPointer<QDialog> picker={}) {
@@ -12954,6 +12968,22 @@ protected:
             for(auto* action:menu.actions()) if(action->isSeparator()) require(image.pixelColor(qRound(4*dpr),qRound((menu.actionGeometry(action).top()+5)*dpr)).rgb()==separatorColor.rgb(),"expanded separator pixels do not use native menuSeparatorFg");
             capture(&menu,"peer-menu-"+name); menu.close();
         };
+        {
+            store_.set_selected_conversation(user.conversation_id); conversation_->setText(qstr(user.conversation_id)); render_store();
+            const auto soundCategory=peer_notification_sound_category(user.conversation_id); const auto soundKey="notifications/sound/"+soundCategory; QSettings prefs; const auto previous=prefs.value(soundKey); const auto groupSound=prefs.value("notifications/sound/"+peer_notification_sound_category(group.conversation_id));
+            const auto restoreSound=qScopeGuard([soundKey,previous] { QSettings p; if(previous.isValid()) p.setValue(soundKey,previous); else p.remove(soundKey); }); prefs.remove(soundKey);
+            const bool inherited=peer_notification_sound_enabled(user);
+            const auto open=[&] { auto* menu=new QMenu(this); populate_header_peer_menu(menu,user,false); auto* mute=find(menu,"Mute notifications"); require(mute && mute->menu(),"header sound submenu missing"); return menu; };
+            auto* menu=open(); auto* sub=menu->actions().front()->menu(); auto* toggle=find(sub,inherited ? "Disable sound" : "Enable sound"); require(toggle && toggle->isEnabled(),"header sound toggle remains disabled"); toggle->trigger(); delete menu;
+            require(peer_notification_sound_enabled(user)!=inherited && prefs.value("notifications/sound/"+peer_notification_sound_category(group.conversation_id))==groupSound,"header sound preference leaked to another peer");
+            menu=open(); sub=menu->actions().front()->menu(); auto* selectTone=find(sub,"Select tone"); require(selectTone && selectTone->isEnabled(),"header Select tone remains disabled"); selectTone->trigger(); delete menu;
+            auto* tone=qobject_cast<QDialog*>(first_top_level("notificationToneModal")); require(tone && tone->width()==364 && tone->findChild<QRadioButton*>(inherited ? "notificationToneNone" : "notificationToneDefault")->isChecked(),"header tone did not inherit effective peer sound"); capture(tone,"peer-menu-notification-tone");
+            tone->findChild<QRadioButton*>(inherited ? "notificationToneDefault" : "notificationToneNone")->click(); tone->reject(); require(peer_notification_sound_enabled(user)!=inherited,"header tone Cancel persisted a draft");
+            menu=open(); find(menu->actions().front()->menu(),"Select tone")->trigger(); delete menu; tone=qobject_cast<QDialog*>(first_top_level("notificationToneModal")); require(tone,"header tone reopen failed"); tone->findChild<QRadioButton*>("notificationToneDefault")->click(); tone->findChild<QPushButton*>("notificationToneSave")->click(); require(peer_notification_sound_enabled(user),"header tone Save did not enable local peer sound");
+            menu=open(); find(menu->actions().front()->menu(),"Select tone")->trigger(); delete menu; tone=qobject_cast<QDialog*>(first_top_level("notificationToneModal")); tone->findChild<QRadioButton*>("notificationToneNone")->click(); const auto generation=session_generation_; ++session_generation_; tone->findChild<QPushButton*>("notificationToneSave")->click(); session_generation_=generation; require(peer_notification_sound_enabled(user),"stale header tone changed the active account");
+            menu=open(); find(menu->actions().front()->menu(),"Select tone")->trigger(); delete menu; tone=qobject_cast<QDialog*>(first_top_level("notificationToneModal")); require(tone,"peer-switched tone fixture missing"); const auto volumeKey="preview/notifications/volume/"+soundCategory; const auto beforeVolume=prefs.value(volumeKey); tone->findChild<QSlider*>("notificationToneVolume")->setValue(17); tone->findChild<QRadioButton*>("notificationToneNone")->click(); store_.set_selected_conversation(group.conversation_id); tone->findChild<QPushButton*>("notificationToneSave")->click(); require(peer_notification_sound_enabled(user) && prefs.value(volumeKey)==beforeVolume,"peer-switched tone persisted sound/volume"); store_.set_selected_conversation(user.conversation_id);
+            menu=open(); toggle=find(menu->actions().front()->menu(),"Disable sound"); store_.set_selected_conversation(group.conversation_id); toggle->trigger(); delete menu; require(peer_notification_sound_enabled(user),"stale header sound action changed another selected peer"); store_.set_selected_conversation(user.conversation_id);
+        }
         scene(user,"user",{"Mute notifications","|","View profile","Set Wallpaper","Disable Sharing","Export chat history","Clear history","Delete chat"});
         scene(group,"group",{"Mute notifications","|","View group info","Create poll","Export chat history","Report","Clear history","Delete and leave"});
         scene(supergroup,"supergroup",{"Mute notifications","|","View group info","Boost Group","Create poll","Export chat history","Report","Leave group"});

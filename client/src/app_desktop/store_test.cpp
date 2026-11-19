@@ -605,6 +605,29 @@ int main() {
         restored.set_account_scope("realm|bob"); restored.set_current_user("bob"); restored.apply_sync(snapshot); restored.set_selected_conversation(peer.conversation_id); require(!restored.selected_conversation()->messages.back().deleted,"old actor tombstones contaminated another account");
         std::cout << "[ok ] deleted search/history targets and immutable snapshot/ack/history/cache tombstones preserve actor and membership boundaries\n";
     }
-    std::cout << "passed 25/25\n";
+    {
+        DesktopChatStore receipts; receipts.set_current_user("alice");
+        SyncedConversation peer; peer.conversation_id="opaque-receipts"; peer.participant_user_ids={"alice","bob","carol"};
+        SyncedMessage first; first.message_id="old_9000"; first.sender_user_id="alice"; first.text="first"; first.created_at_ms=1000;
+        auto second=first; second.message_id="preview_new_instance_1"; second.text="second"; second.created_at_ms=2000;
+        auto third=first; third.message_id="uuid-tail-without-numbers"; third.text="third"; third.created_at_ms=3000;
+        peer.messages={first,second,third}; peer.read_markers={{.user_id="bob",.last_read_message_id=first.message_id}};
+        SyncResult snapshot; snapshot.ok=true; snapshot.conversations={peer}; receipts.apply_sync(snapshot); receipts.set_selected_conversation(peer.conversation_id);
+        require(receipts.delivery_tick(peer.conversation_id,first.message_id)=="read" && receipts.delivery_tick(peer.conversation_id,second.message_id)=="sent", "numeric ID suffix falsely advanced read receipt");
+        receipts.apply_push("message_read_update",read_push(peer.conversation_id,"bob",third.message_id));
+        require(receipts.delivery_tick(peer.conversation_id,second.message_id)=="read" && receipts.render_selected_transcript().find("read by bob | preview_new_instance_1")!=std::string::npos,"opaque loaded marker did not advance shared read state");
+        receipts.apply_push("message_read_update",read_push(peer.conversation_id,"bob","unloaded_999999999999999999999999999999"));
+        receipts.apply_push("message_read_update",read_push(peer.conversation_id,"alice",third.message_id));
+        require(receipts.delivery_tick(peer.conversation_id,first.message_id)=="sent", "unknown or own marker established invented progress");
+        const auto pending=receipts.add_pending_message(peer.conversation_id,"pending"); receipts.apply_push("message_read_update",read_push(peer.conversation_id,"bob",pending));
+        require(receipts.delivery_tick(peer.conversation_id,pending)=="pending" && receipts.delivery_tick(peer.conversation_id,third.message_id)=="sent","pending marker advanced confirmed history");
+        receipts.fail_pending_message(peer.conversation_id,pending,"test"); require(receipts.delivery_tick(peer.conversation_id,pending)=="failed", "failed local message appeared read");
+        receipts.apply_push("message_read_update",read_push(peer.conversation_id,"bob",third.message_id)); receipts.apply_message_deleted(peer.conversation_id,third.message_id);
+        require(receipts.delivery_tick(peer.conversation_id,third.message_id)!="read", "deleted target appeared read");
+        auto queued=third; queued.message_id="queued_100000"; queued.scheduled=true; peer.messages={first,second,queued}; peer.read_markers={{.user_id="bob",.last_read_message_id=queued.message_id}}; snapshot.conversations={peer}; receipts.apply_sync(snapshot);
+        require(receipts.delivery_tick(peer.conversation_id,second.message_id)=="sent" && receipts.delivery_tick(peer.conversation_id,queued.message_id)!="read","scheduled identity advanced ordinary read progress");
+        std::cout << "[ok ] opaque read receipts share loaded history order without suffix, unknown, own or local-state guesses\n";
+    }
+    std::cout << "passed 26/26\n";
     return 0;
 }

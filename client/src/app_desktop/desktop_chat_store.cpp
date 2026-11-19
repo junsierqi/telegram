@@ -169,16 +169,24 @@ std::string preview_label(const DesktopMessage& message) {
     return {};
 }
 
-int message_order_key(std::string_view message_id) {
-    const auto pos = message_id.rfind('_');
-    if (pos == std::string_view::npos || pos + 1 >= message_id.size()) return 0;
-    int value = 0;
-    for (std::size_t i = pos + 1; i < message_id.size(); ++i) {
-        const char ch = message_id[i];
-        if (ch < '0' || ch > '9') return 0;
-        value = value * 10 + (ch - '0');
+// Provider IDs are opaque. Only the loaded, server-ordered history can
+// establish progress; an unloaded marker gives no relative ordering evidence.
+bool read_marker_reaches(const DesktopConversation& conversation,
+                         const DesktopMessage& message,
+                         const std::string& marker_id) {
+    if (message.message_id.empty() || marker_id.empty() || message.deleted
+        || message.scheduled || message.delivery_state == "pending"
+        || message.delivery_state == "failed") return false;
+    if (marker_id == message.message_id) return true;
+    auto target = conversation.messages.end();
+    auto marker = conversation.messages.end();
+    for (auto it = conversation.messages.begin(); it != conversation.messages.end(); ++it) {
+        if (it->message_id == message.message_id) target = it;
+        if (it->message_id == marker_id && !it->scheduled
+            && it->delivery_state != "pending" && it->delivery_state != "failed") marker = it;
     }
-    return value;
+    return target != conversation.messages.end() && marker != conversation.messages.end()
+        && target <= marker;
 }
 
 std::string format_time(long long created_at_ms) {
@@ -201,20 +209,6 @@ long long now_ms() {
     return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
 }
 
-bool has_peer_read(const DesktopConversation& conversation,
-                   const DesktopMessage& message,
-                   const std::string& current_user_id) {
-    if (message.sender_user_id != current_user_id || message.message_id.empty()) return false;
-    const int message_key = message_order_key(message.message_id);
-    for (const auto& marker : conversation.read_markers) {
-        if (marker.user_id.empty() || marker.user_id == current_user_id) continue;
-        if (marker.last_read_message_id == message.message_id) return true;
-        const int marker_key = message_order_key(marker.last_read_message_id);
-        if (message_key > 0 && marker_key >= message_key) return true;
-    }
-    return false;
-}
-
 std::vector<std::string> readers_for(const DesktopConversation& conversation,
                                      const DesktopMessage& message,
                                      const std::string& current_user_id) {
@@ -223,15 +217,11 @@ std::vector<std::string> readers_for(const DesktopConversation& conversation,
         || message.delivery_state == "pending" || message.delivery_state == "failed") {
         return readers;
     }
-    const int message_key = message_order_key(message.message_id);
     for (const auto& marker : conversation.read_markers) {
         if (marker.user_id.empty() || marker.user_id == current_user_id) continue;
-        if (marker.last_read_message_id == message.message_id) {
+        if (read_marker_reaches(conversation, message, marker.last_read_message_id)) {
             readers.push_back(marker.user_id);
-            continue;
         }
-        const int marker_key = message_order_key(marker.last_read_message_id);
-        if (message_key > 0 && marker_key >= message_key) readers.push_back(marker.user_id);
     }
     std::sort(readers.begin(), readers.end());
     readers.erase(std::unique(readers.begin(), readers.end()), readers.end());
@@ -873,34 +863,10 @@ std::string DesktopChatStore::delivery_tick(const std::string& conversation_id,
         [&](const auto& m) { return m.message_id == message_id; });
     if (msg_it == conv.messages.end()) return {};
     const auto& message = *msg_it;
-    // Same state machine as the file-local status_label() — kept simple
-    // because the mobile bridge only needs a tick category, not the
-    // human-readable "read by alice,bob" detail. Logic for "did any peer's
-    // last_read_message_id reach this message?" is duplicated rather than
-    // reaching into the anonymous-namespace `readers_for` helper, since
-    // pulling that out would broaden the file's surface area for one
-    // call site.
     if (message.sender_user_id != current_user_id_) return "received";
     if (message.delivery_state == "pending") return "pending";
     if (message.delivery_state == "failed") return "failed";
-    auto numeric_suffix = [](std::string_view id) {
-        const auto pos = id.rfind('_');
-        if (pos == std::string_view::npos || pos + 1 >= id.size()) return 0;
-        int value = 0;
-        for (std::size_t i = pos + 1; i < id.size(); ++i) {
-            const char ch = id[i];
-            if (ch < '0' || ch > '9') return 0;
-            value = value * 10 + (ch - '0');
-        }
-        return value;
-    };
-    const int message_key = numeric_suffix(message.message_id);
-    for (const auto& marker : conv.read_markers) {
-        if (marker.user_id.empty() || marker.user_id == current_user_id_) continue;
-        if (marker.last_read_message_id == message.message_id) return "read";
-        const int marker_key = numeric_suffix(marker.last_read_message_id);
-        if (message_key > 0 && marker_key >= message_key) return "read";
-    }
+    if (!readers_for(conv, message, current_user_id_).empty()) return "read";
     return "sent";
 }
 

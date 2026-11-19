@@ -4,7 +4,7 @@
 
 - Status: in_progress
 - Current focus: TASK-5
-- Next gate: Continue native UI parity; official metadata and original pixel comparisons remain partial
+- Next gate: Native UI parity remains partial
 
 ## Local Records
 
@@ -13,9 +13,9 @@
 | Role | Latest Evidence | Covers |
 |------|-----------------|--------|
 | Planner | REQ-5 TASK-5 requirements and acceptance matrix retain native desktop UI partial scope. F737 source evidence Message::drawInfo and chat.style uses image4px edge offset,8x2 padding and theme image colors;shared footer removes caption duplicate stamp and bare outside footer. Existing expansion source checker needs controller-based assertions instead of obsolete overlayTime token;added its exact path. Root executor,same-agent mode,no supervisor or delegation. Preserve F736 native menu actions/clipboard repair,preview59012,mobile2 and strict26failed9unverified;continue remaining native message/header flows. | REQ-5 |
-| Implementer | Implemented REQ-5 TASK-5 F739 native Delete/Remember, actor-bound deletion and persistent tombstones. Changed client/src/app_desktop/main.cpp, desktop_chat_store.cpp/.h, bubble_list_view.cpp, preview_backend.cpp, store_test.cpp, scripts/validate_desktop_popup_states.py and trace/audit docs. READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r42-20261119065348; PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r42-20261119090616; earlier product guard tdesktop-ui-backend-parity-preedit-r42-20261119083930. | REQ-5 |
-| Validator | REQ-5 TASK-5: fixture-only artifacts/desktop-page-pass279-final-qa-results.json six suites pass on f23df037; Windows Calls/notifications pass; real-product-path artifacts/desktop-page-pass279-final-tcp.log localhost7/7; store25/25 final-store.log. Source-only final-index-checks.json41/41 and source-proof.json710 inputs working/index/export exact. Manual-inspection Delete light/dark PNGs. Layout pass; strict final-parity.json26failed9unverified; original pixels and remote provider remain unverified. Failed attempts preserved; isolated same-binary DPR2 retry passed, cause unknown. | REQ-5 |
-| Reviewer | REQ-5 TASK-5 same-agent review by root only; no separate agent ran checks. Implementation Quality Contract: actor/target identity, unsupported local-only retention, error retry, stale snapshot deletion, no ghost membership and cache reset covered. Obvious better alternative check: shared native confirmation/store tombstone helper avoids duplicate popup/state paths. Counterexamples include incoming local deletion, stale actor and late ACK. Original expanded height, full native geometry, ordinary bulk selection and header capability actions remain partial; no thresholds relaxed or official rights inferred. Preview59012 and mobile2 preserved; no push. | REQ-5 |
+| Implementer | Implemented REQ-5 TASK-5 F740-F741 shared opaque receipt ordering in client/src/app_desktop/desktop_chat_store.cpp and store_test.cpp, header sound/tone routing and account-peer local preference consumer in main.cpp; trace/audit docs updated. READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r42-20261119065348; PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r42-20261119093249; product guards r42-20261119091935 and r42-20261119091143. | REQ-5 |
+| Validator | REQ-5 TASK-5 fixture-only artifacts/desktop-page-pass280-store.log26/26, pass281-qa-results.json full light/dark2,GUI35 Windows2/offscreen1,notifications pass on dca315af. Real-product-path pass281-tcp.log localhost7/7. Source-only pass281-index-checks.json41/41 and source-proof.json710input5manifest41script exact proof. Manual-inspection peer-menu-notification-tone-runtime.png. Layout pass;strict pass281-parity.json26failed9unverified. First Windows checkbox sample failure preserved;same binary retry pass, cause unknown. Hardware/remote/official unverified. | REQ-5 |
+| Reviewer | REQ-5 TASK-5 same-agent review by root only; no separate agent ran checks. Implementation Quality Contract: opaque-ID suffix/unknown-marker counterexamples, shared tick/transcript path, local-state exclusions, tone Cancel/Save and actor-peer guard before all writes covered. Obvious better alternative check: existing tone dialog and one receipt helper reused. No fake remote sync or unavailable ringtone success. First Windows wall-clock sample remains documented; fixed-time painter regression is next. Original pixels,full header pages and ordinary selection remain partial;preview59012/mobile2 preserved. | REQ-5 |
 | Closer | Pre-close verify passed; prior role evidence is current. TASK-5 REQ-5 identified transient top-level menu-window source is closed by a partial milestone, while full native pixel acceptance remains incomplete. Final decision Progress with gate alignment partial26failed9unverified; final preview restarted and available. No commit,push,publish or baseline promotion. Continue static Settings/chat/info alignment with both Show-event and animation regressions retained; no blanket all-display no-flicker claim. | REQ-5 |
 
 ## Milestone History
@@ -6230,5 +6230,91 @@ Validation types: real-product-path, mock-only, fixture-only, source-only, dom-o
 ### 2026-11-19T09:08:27+00:00 - checkpoint
 
 - Detail: F739: REQ-5 TASK-5 native Delete/Remember and persistent deletion visibility; verified: fixture-only Release f23df037 six suites and store25/25; real-product-path TCP7/7; source-only41/41 and710input proof; layout pass; strict26fail9unverified; gate: partial
+- Covers: REQ-5
+
+### 2026-11-19T09:08:29+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r42-20261119090829 for TASK-5
+
+### 2026-11-19T09:09:35+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r42-20261119090935 for TASK-5
+
+### 2026-11-19T09:09:35+00:00 - implementation-guarded-apply
+
+- Detail: Applied guarded patch for TASK-5: client/src/app_desktop/desktop_chat_store.cpp, client/src/app_desktop/store_test.cpp
+
+### 2026-11-19T09:11:43+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r42-20261119091143 for TASK-5
+
+### 2026-11-19T09:11:43+00:00 - implementation-guarded-apply
+
+- Detail: Applied guarded patch for TASK-5: client/src/app_desktop/store_test.cpp
+
+### 2026-11-19T09:15:49+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r42-20261119091549 for TASK-5
+
+### 2026-11-19T09:16:56+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r42-20261119091656 for TASK-5
+
+### 2026-11-19T09:16:56+00:00 - implementation-guarded-apply
+
+- Detail: Applied guarded patch for TASK-5: client/src/app_desktop/main.cpp
+
+### 2026-11-19T09:19:35+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r42-20261119091935 for TASK-5
+
+### 2026-11-19T09:19:35+00:00 - implementation-guarded-apply
+
+- Detail: Applied guarded patch for TASK-5: client/src/app_desktop/main.cpp
+
+### 2026-11-19T09:32:00+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r42-20261119093200 for TASK-5
+
+### 2026-11-19T09:32:49+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r42-20261119093249 for TASK-5
+
+### 2026-11-19T09:32:50+00:00 - implementation-guarded-apply
+
+- Detail: Applied guarded patch for TASK-5: docs/architecture/desktop-ui-trace.md, docs/architecture/tdesktop-parity-audit.md
+
+### 2026-11-19T09:33:22+00:00 - role-implementer
+
+- Detail: Implemented REQ-5 TASK-5 F740-F741 shared opaque receipt ordering in client/src/app_desktop/desktop_chat_store.cpp and store_test.cpp, header sound/tone routing and account-peer local preference consumer in main.cpp; trace/audit docs updated. READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r42-20261119065348; PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r42-20261119093249; product guards r42-20261119091935 and r42-20261119091143.
+- Covers: REQ-5
+
+### 2026-11-19T09:33:22+00:00 - role-validator
+
+- Detail: REQ-5 TASK-5 fixture-only artifacts/desktop-page-pass280-store.log26/26, pass281-qa-results.json full light/dark2,GUI35 Windows2/offscreen1,notifications pass on dca315af. Real-product-path pass281-tcp.log localhost7/7. Source-only pass281-index-checks.json41/41 and source-proof.json710input5manifest41script exact proof. Manual-inspection peer-menu-notification-tone-runtime.png. Layout pass;strict pass281-parity.json26failed9unverified. First Windows checkbox sample failure preserved;same binary retry pass, cause unknown. Hardware/remote/official unverified.
+- Covers: REQ-5
+
+### 2026-11-19T09:33:23+00:00 - role-reviewer
+
+- Detail: REQ-5 TASK-5 same-agent review by root only; no separate agent ran checks. Implementation Quality Contract: opaque-ID suffix/unknown-marker counterexamples, shared tick/transcript path, local-state exclusions, tone Cancel/Save and actor-peer guard before all writes covered. Obvious better alternative check: existing tone dialog and one receipt helper reused. No fake remote sync or unavailable ringtone success. First Windows wall-clock sample remains documented; fixed-time painter regression is next. Original pixels,full header pages and ordinary selection remain partial;preview59012/mobile2 preserved.
+- Covers: REQ-5
+
+## F741 (gate: partial)
+
+- Timestamp: 2026-11-19T09:33:24+00:00
+- Delivered: REQ-5 TASK-5 F740 opaque receipt ordering and F741 header sound/tone
+- Verified: fixture-only store26/26 and pass281 five GUI suites; real-product-path TCP7/7; source-only41/41 and710input proof; strict26fail9unverified
+- Next: Add native incoming bot/channel message Report and deterministic checkbox intermediate-frame regression,then continue selection/header pages
+- Covers: REQ-5
+
+### Verification - F741 (gate: partial)
+
+- Timestamp: 2026-11-19T09:33:24+00:00
+- Verified: fixture-only store26/26 and pass281 five GUI suites; real-product-path TCP7/7; source-only41/41 and710input proof; strict26fail9unverified
+- Covers: REQ-5
+
+### 2026-11-19T09:33:24+00:00 - checkpoint
+
+- Detail: F741: REQ-5 TASK-5 F740 opaque receipt ordering and F741 header sound/tone; verified: fixture-only store26/26 and pass281 five GUI suites; real-product-path TCP7/7; source-only41/41 and710input proof; strict26fail9unverified; gate: partial
 - Covers: REQ-5
 
