@@ -1,0 +1,52 @@
+{
+  "schema": "native-report/v1",
+  "tdesktop_commit": "690d9209eebef6b2d4efc1778b2a100b9fa6d55f",
+  "rlottie_commit": "8c69fc20cf2e150db304311f1233a4b55a8892d7",
+  "source": "Telegram/Resources/animations/blocked_peers_empty.tgs",
+  "source_sha256": "4050217f17ef53bbff25473bd5d5ee60823ec149d84f1b0a85e3abb1b09667f4",
+  "json_sha256": "d8195c69a3f50bc2398aafbc76b2a38c227a9bbd274148d163ed60e0ca22804c",
+  "frame_count": 180,
+  "frame_rate": 60,
+  "logical_canvas": [
+    120,
+    120
+  ],
+  "atlas_grid": [
+    30,
+    6
+  ],
+  "renderer_source_sha256": "6221f34b30f204ae4fb9c41934c9750ed771f78689de8fd83d95fa2bb50c5b91",
+  "build_recipe_sha256": "b756f5534feec9dc10e91ebca39a3edb8fdada01c97e73f63eec9dec0eb38117",
+  "atlases": [
+    {
+      "path": "report/blocked_peers_empty@1x.png",
+      "scale": 1,
+      "sha256": "218a861d1be1b3c0c3e8fe8d7c698228725b59d504efa50cfb13035e44286d3b",
+      "rgba_sha256": "e400fbe52332f7ab98ee3be028cbc567b2e167ffbcb3dfd46cc2bf6e24a3bf7a",
+      "size": [
+        3600,
+        720
+      ]
+    },
+    {
+      "path": "report/blocked_peers_empty@2x.png",
+      "scale": 2,
+      "sha256": "e9f83d1755ef123129a4fe2f36c6f7810d61ea1db42a8d4504b75c24ad4a9b35",
+      "rgba_sha256": "6091924671020264bc890b614393f92ad7cd3312c04cd70a968de6abbf7bbd94",
+      "size": [
+        7200,
+        1440
+      ]
+    },
+    {
+      "path": "report/blocked_peers_empty@3x.png",
+      "scale": 3,
+      "sha256": "aa8c50b9f706f09356e3d1fb6ec96fe9ab823a1a551d03dc96e428694aaa91a5",
+      "rgba_sha256": "c4893d5e6d594f0ad10cccff42ca38ecfd31cbf152d1828d190b31e409a95457",
+      "size": [
+        10800,
+        2160
+      ]
+    }
+  ]
+}

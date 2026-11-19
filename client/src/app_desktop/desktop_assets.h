@@ -56,6 +56,7 @@ QIcon native_contact_action_icon(const QString& name, int frame, const QColor& c
 QIcon native_photo_tool_icon(const QString& name, int frame);
 // Original100px TTL illustration,180frames at60fps; RGBA stays unchanged.
 QPixmap native_ttl_frame(int frame,qreal device_pixel_ratio=1.);
+QPixmap native_report_frame(int frame,qreal device_pixel_ratio=1.);
 
 // Pinned original generator catalogue and72px atlas cells; GUI thread only.
 int native_emoji_count();

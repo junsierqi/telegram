@@ -735,6 +735,16 @@ QPixmap native_ttl_frame(int frame,qreal ratio) {
     auto image=atlas->copy((frame%30)*100*scale,(frame/30)*100*scale,100*scale,100*scale); image.setDevicePixelRatio(scale); return QPixmap::fromImage(image);
 }
 
+QPixmap native_report_frame(int frame,qreal ratio) {
+    if(frame<0 || frame>=180) return {};
+    const int scale=std::clamp(int(std::ceil(ratio)),1,3);
+    // One active modal/DPR; keep at most one original animation atlas cached.
+    static QCache<int,QImage> atlases(1);
+    auto* atlas=atlases.object(scale);
+    if(!atlas) { QImage image(QString(":/native/report/blocked_peers_empty@%1x.png").arg(scale)); if(image.size()!=QSize(3600*scale,720*scale)) return {}; atlas=new QImage(std::move(image)); atlases.insert(scale,atlas); }
+    auto image=atlas->copy((frame%30)*120*scale,(frame/30)*120*scale,120*scale,120*scale); image.setDevicePixelRatio(scale); return QPixmap::fromImage(image);
+}
+
 void paint_native_wallpaper(QPainter& painter, const QRect& full_viewport,
                             const QRect& dirty_rect, bool dark, const QColor& base_bg,int phase) {
     const auto clip = full_viewport.intersected(dirty_rect);

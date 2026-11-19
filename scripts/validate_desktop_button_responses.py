@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 
 
 REPO = Path(__file__).resolve().parent.parent
@@ -116,12 +117,18 @@ def main() -> int:
     for token in (
         'leave_btn, &QPushButton::clicked',
         "client->leave_conversation(conversation, true)",
-        'report_btn, &QPushButton::clicked',
-        "client->report_conversation(conversation, reason, comment)",
         'label == QStringLiteral("Gift")',
         "send_gift_to_selected_chat();",
     ):
         require(token in main_cpp, f"missing right-panel button response token: {token}")
+    require(re.search(r"connect\(\s*report_btn\s*,\s*&QPushButton::clicked\s*,[^;]*show_native_report_dialog\(", main_cpp),
+            "right-panel Report must enter the native report flow")
+    require(re.search(r'add\(\s*"Report"\s*,\s*"header_report"\s*,[^;]*show_native_report_dialog\(', main_cpp),
+            "header Report must enter the same native report flow")
+    require("void show_native_report_comment(" in main_cpp, "native report comment controller missing")
+    report = main_cpp.split("void show_native_report_comment(", 1)[1].split("\n    void ", 1)[0]
+    require(re.search(r"\b\w+\s*->\s*report_conversation\s*\(", report),
+            "native report submit must use the existing backend contract")
     print("[ok ] leave/report/gift controls route to existing desktop behavior")
 
     print("[scenario] architecture document covers button response audit")

@@ -793,8 +793,9 @@ public:
         return accepted();
     }
 
-    AckResult report_conversation(const std::string& id, const std::string& reason, const std::string&) override {
+    AckResult report_conversation(const std::string& id, const std::string& reason, const std::string& comment) override {
         std::lock_guard lock(mutex_);
+        report_attempts_.push_back({id,reason,comment,find_conversation(id)!=nullptr && !reason.empty()});
         if (!find_conversation(id)) return preview_error<AckResult>("unknown_conversation", "This preview chat does not exist.");
         if (reason.empty()) return preview_error<AckResult>("report_reason_required", "Select a report reason.");
         reports_.insert(id);
@@ -876,6 +877,7 @@ public:
     AckResult block_user(const std::string& id) override { std::lock_guard lock(mutex_); blocked_.insert(id); return accepted(); }
     AckResult unblock_user(const std::string& id) override { std::lock_guard lock(mutex_); blocked_.erase(id); return accepted(); }
 
+    std::vector<PreviewReportAttempt> report_attempts() const { std::lock_guard lock(mutex_); return report_attempts_; }
     std::vector<ContactEntry> blocked_users() const {
         std::lock_guard lock(mutex_);
         std::vector<ContactEntry> result;
@@ -1049,6 +1051,7 @@ private:
     int default_history_ttl_=0;
     std::set<std::string> blocked_;
     std::set<std::string> reports_;
+    std::vector<PreviewReportAttempt> report_attempts_;
     int message_counter_ {0};
     int conversation_counter_ {0};
     int attachment_counter_ {0};
@@ -1102,6 +1105,11 @@ backend::AckResult preview_apply_default_history_ttl(backend::ChatBackend& backe
 backend::AckResult preview_remove_history(backend::ChatBackend& backend,const std::string& id,bool delete_chat,bool revoke_for_other) {
     if(auto* preview=dynamic_cast<PreviewBackend*>(&backend)) return preview->remove_history(id,delete_chat,revoke_for_other);
     return preview_error<backend::AckResult>("preview_required","History removal simulation is only available in the local UI preview.");
+}
+
+std::vector<PreviewReportAttempt> preview_report_attempts(const backend::ChatBackend& backend) {
+    if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend)) return preview->report_attempts();
+    return {};
 }
 
 std::vector<backend::ContactEntry> preview_blocked_users(const backend::ChatBackend& backend) {

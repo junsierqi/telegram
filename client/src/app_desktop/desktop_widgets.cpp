@@ -911,7 +911,7 @@ void NativeSettingsRow::paintEvent(QPaintEvent*) {
                                : palette().color(group, QPalette::WindowText));
     const auto nameText = metrics.elidedText(text(), Qt::ElideRight, nameRect.width());
     const int nameX = rtl ? nameRect.right() + 1 - metrics.horizontalAdvance(nameText) : nameRect.left();
-    if(!property("nativePowerGroupLabel").toBool()) painter.drawText(QPointF(nameX, baseline), nameText);
+    if(!property("nativePowerGroupLabel").toBool() && !property("nativeSettingsCustomLabel").toBool()) painter.drawText(QPointF(nameX, baseline), nameText);
     if (valueWidth) {
         painter.setPen(isEnabled() ? QColor(settingsColors.active_text)
                                    : palette().color(group, QPalette::Text));

@@ -319,6 +319,21 @@ private:
     QTimer timer_; QElapsedTimer elapsed_; int frame_=0;
 };
 
+class NativeReportIllustration final : public QWidget {
+public:
+    explicit NativeReportIllustration(QWidget* parent=nullptr):QWidget(parent) {
+        setFixedSize(120,120); setStyleSheet("background:transparent;"); setAccessibleName("Report details illustration"); timer_.setInterval(33);
+        connect(&timer_,&QTimer::timeout,this,[this] { const int next=std::min(179,int(elapsed_.elapsed()*60/1000)); if(next!=frame_) { frame_=next; update(); } if(next==179) timer_.stop(); });
+    }
+    int frame() const { return frame_; }
+protected:
+    void showEvent(QShowEvent* event) override { QWidget::showEvent(event); frame_=0; elapsed_.restart(); timer_.start(); }
+    void hideEvent(QHideEvent* event) override { timer_.stop(); QWidget::hideEvent(event); }
+    void paintEvent(QPaintEvent*) override { QPainter painter(this); painter.setRenderHint(QPainter::SmoothPixmapTransform); painter.drawPixmap(QPoint(),desktop_assets::native_report_frame(property("nativeReportFrameOverride").isValid() ? property("nativeReportFrameOverride").toInt() : frame_,devicePixelRatioF())); }
+private:
+    QTimer timer_; QElapsedTimer elapsed_; int frame_=0;
+};
+
 class NativeTimerSettingsRow final : public NativeSettingsRow {
 public:
     explicit NativeTimerSettingsRow(const QString& text):NativeSettingsRow(text),radio_(new NativeRadioButton(this)) {
@@ -2052,7 +2067,7 @@ protected:
         };
         if(submit_ && !preedit_ && (event->key()==Qt::Key_Return || event->key()==Qt::Key_Enter)) {
             const auto mods=event->modifiers(); const bool shift=mods.testFlag(Qt::ShiftModifier),ctrl=mods.testFlag(Qt::ControlModifier) || mods.testFlag(Qt::MetaModifier);
-            const bool enter=QSettings().value("chat/send_on_enter",true).toBool();
+            const bool enter=property("nativeFixedEnterSubmit").toBool() || QSettings().value("chat/send_on_enter",true).toBool();
             if((ctrl && shift) || (ctrl && !enter) || (!ctrl && !shift && enter)) { event->accept(); submit_(); return; }
             auto delegated=mods; if(ctrl) { delegated.setFlag(Qt::ControlModifier,false); delegated.setFlag(Qt::MetaModifier,false); } else if(shift) delegated.setFlag(Qt::ShiftModifier,false);
             event->setModifiers(delegated); edit(); event->setModifiers(mods); return;
@@ -2083,13 +2098,18 @@ public:
         counter_->setAlignment(Qt::AlignCenter); counter_->setAttribute(Qt::WA_TransparentForMouseEvents); counter_->hide();
         connect(this,&QObject::destroyed,counter_,&QObject::deleteLater);
         for(auto* motion:{&shift_,&focus_,&border_}) { motion->setDuration(150); motion->setEasingCurve(QEasingCurve::Linear); connect(motion,&QVariantAnimation::valueChanged,this,[this,motion](const QVariant& value) { if(motion==&shift_) raised_=value.toReal(); else if(motion==&focus_) focused_=value.toReal(); else spread_=value.toReal(); update(); }); }
-        connect(editor_,&QPlainTextEdit::textChanged,this,[this] { updateLabel(); fitHeight(); updateCounter(); });
+        connect(editor_,&QPlainTextEdit::textChanged,this,[this] { if(error_ && !editor_->toPlainText().isEmpty()) setError(false); updateLabel(); fitHeight(); updateCounter(); });
         connect(editor_->document()->documentLayout(),&QAbstractTextDocumentLayout::documentSizeChanged,this,[this] { fitHeight(); });
     }
     ~NativeContactNoteField() override { disconnect(editor_,nullptr,this,nullptr); disconnect(editor_->document()->documentLayout(),nullptr,this,nullptr); }
     void setChannelDescriptionMode() {
-        description_=true; setObjectName("channelDescriptionField"); editor_->setObjectName("telegramCreateDescription"); editor_->setAccessibleName("Description (optional)"); editor_->setHardLimit(255); emoji_->hide(); counter_->hide(); layoutEditor(); update();
+        description_=true; description_label_="Description (optional)"; setError(false); editor_->setProperty("nativeFixedEnterSubmit",false); setCharacterLimit(255); setObjectName("channelDescriptionField"); editor_->setObjectName("telegramCreateDescription"); editor_->setAccessibleName("Description (optional)"); editor_->setHardLimit(255); emoji_->hide(); counter_->hide(); layoutEditor(); update();
     }
+    void setReportCommentMode(bool optional=true) {
+        description_=true; setError(false); description_label_=optional ? "Add Comment (Optional)" : "Add Comment";
+        setObjectName("reportCommentField"); editor_->setObjectName("reportComment"); editor_->setAccessibleName(description_label_); editor_->setHardLimit(512); editor_->setProperty("nativeFixedEnterSubmit",true); setCharacterLimit(512); emoji_->hide(); counter_->hide(); layoutEditor(); update();
+    }
+    void setError(bool value) { error_=value; update(); }
     void setSubmitHandler(std::function<void()> handler) { editor_->setSubmitHandler(std::move(handler)); }
     void refreshNativePalette() {
         editor_->setStyleSheet(QString("QPlainTextEdit {background:transparent;border:none;border-radius:0;padding:0;color:%1;font-size:14px;}").arg(desktop_ui::design::active_theme().text_primary)); updateEmojiIcon(); updateCounter(); update();
@@ -2126,12 +2146,13 @@ protected:
         QPainter painter(this); painter.setRenderHint(QPainter::Antialiasing);
         const auto& theme=desktop_ui::design::active_theme(); const auto& scheme=desktop_ui::design::native_settings_colors();
         painter.fillRect(rect(),QColor(theme.surface)); painter.fillRect(0,height()-1,width(),1,QColor(theme.border_input));
-        const QColor from(theme.text_muted),to(scheme.active_text);
+        const QColor from(error_ ? native_attention_name() : theme.text_muted),to(error_ ? native_attention_name() : scheme.active_text);
         painter.setPen(Qt::NoPen); QFont font("Open Sans"); font.setPixelSize(14); font.setWeight(QFont::DemiBold);
-        const QFontMetrics metrics(font); QPainterPath label; label.addText(0,metrics.ascent(),font,description_ ? "Description (optional)" : "Add notes");
+        const QFontMetrics metrics(font); QPainterPath label; label.addText(0,metrics.ascent(),font,description_ ? description_label_ : QString("Add notes"));
         painter.save(); painter.translate(description_ ? 1 : 0,(description_ ? 26 : 28)-20*raised_); painter.scale(1-.1*raised_,1-.1*raised_);
         painter.fillPath(label,QColor(qRound(from.red()+(to.red()-from.red())*focused_),qRound(from.green()+(to.green()-from.green())*focused_),qRound(from.blue()+(to.blue()-from.blue())*focused_))); painter.restore();
         if(focused_>0) { painter.setOpacity(focused_); const int left=qRound(origin_*(1-spread_)),right=origin_+qRound((width()-origin_)*spread_); const char* active_lines[]={"#37a1de","#37a1de","#6396cb","#3ee2cc"}; const auto variant=desktop_ui::design::active_theme_variant(); painter.fillRect(left,height()-2,std::max(0,right-left),2,desktop_ui::design::colorize_theme_color(QColor(active_lines[static_cast<int>(variant)]),variant)); }
+        if(error_) painter.fillRect(0,height()-2,width(),2,QColor(native_attention_name()));
     }
 private:
     void layoutEditor() {
@@ -2176,7 +2197,8 @@ private:
     std::function<void()> height_changed_;
     NativeContactNoteEditor* editor_=nullptr; QToolButton* emoji_=nullptr; QVariantAnimation shift_,focus_,border_;
     QPointer<QLabel> counter_; int character_limit_=128; bool emoji_hovered_=false; QRgb emoji_ink_=0;
-    qreal raised_=0,focused_=0,spread_=1; int origin_=0; bool label_raised_=false,sizing_=false,description_=false;
+    qreal raised_=0,focused_=0,spread_=1; int origin_=0; bool label_raised_=false,sizing_=false,description_=false,error_=false;
+    QString description_label_="Description (optional)";
 };
 
 class NativePhonePartInput final : public QLineEdit {
@@ -3350,6 +3372,27 @@ void style_native_box_button(QPushButton* button) {
     button->setStyleSheet(QString("QPushButton {background:%1;color:%2;border:none;border-radius:4px;padding:0;font-size:14px;font-weight:600;} QPushButton:hover {background:%3;}").arg(background,QString::fromUtf8(colors.active_text),over));
     button->setFixedWidth(qCeil(QFontMetricsF(font).horizontalAdvance(button->text()))+30);
 }
+
+// AddReportOptionButton: native SettingsButton ripple/keyboard with a wrapped label.
+class NativeReportOptionButton final : public NativeSettingsRow {
+public:
+    explicit NativeReportOptionButton(const QString& label,QWidget* parent=nullptr):NativeSettingsRow(label,{}, {},parent) {
+        setObjectName("reportOption"); setProperty("nativeSettingsCustomLabel",true); QFont f("Open Sans"); f.setPixelSize(14); setFont(f); fitHeight(364);
+    }
+    QSize sizeHint() const override { return QSize(364,height()); }
+    QSize minimumSizeHint() const override { return QSize(120,height()); }
+protected:
+    void resizeEvent(QResizeEvent* event) override { NativeSettingsRow::resizeEvent(event); fitHeight(width()); }
+    void paintEvent(QPaintEvent* event) override {
+        NativeSettingsRow::paintEvent(event); QPainter painter(this); painter.setFont(font()); const auto ink=native_resolved_color("windowFg",native_settings_body_ink()); painter.setPen(ink);
+        const bool rtl=layoutDirection()==Qt::RightToLeft; const auto textRect=QStyle::visualRect(layoutDirection(),rect(),QRect(22,7,std::max(1,width()-22-16-23-8),height()-14));
+        painter.drawText(textRect,Qt::TextWordWrap|Qt::AlignTop|(rtl ? Qt::AlignRight : Qt::AlignLeft),text());
+        const auto arrow=QStyle::visualRect(layoutDirection(),rect(),QRect(width()-8-16,(height()-16)/2,16,16));
+        painter.save(); if(rtl) { painter.translate(arrow.right()+1,arrow.top()); painter.scale(-1,1); } else painter.translate(arrow.topLeft()); desktop_assets::native_icon("report_option_arrow",16,ink).paint(&painter,QRect(0,0,16,16)); painter.restore();
+    }
+private:
+    void fitHeight(int width) { const auto area=QFontMetrics(font()).boundingRect(QRect(0,0,std::max(1,width-69),10000),Qt::TextWordWrap,text()); const int desired=area.height()+14; if(height()!=desired) setFixedHeight(desired); }
+};
 
 // Source Notification::prepareActionsCache keeps the left part of the text
 // visible, with the original40px mask at the edge of the reply action.
@@ -5300,42 +5343,7 @@ public:
         danger_layout->addWidget(leave_btn);
         danger_layout->addWidget(report_btn);
         QObject::connect(leave_btn, &QPushButton::clicked, this, [this] { confirm_and_leave_selected_conversation(); });
-        QObject::connect(report_btn, &QPushButton::clicked, this, [this] {
-            const auto conversation = store_.selected_conversation_id();
-            if (conversation.empty()) return;
-            QStringList reasons {
-                "Spam",
-                "Violence",
-                "Child abuse",
-                "Copyright",
-                "Pornography",
-                "Other",
-            };
-            bool ok = false;
-            const QString reason = get_item(
-                this, "Report", "Reason", reasons, 0, false, &ok);
-            if (!ok || reason.trimmed().isEmpty()) return;
-            const QString comment = get_text(
-                this, "Report", "Comment (optional)", QLineEdit::Normal, QString(), &ok);
-            if (!ok) return;
-            if (!client_) {
-                statusBar()->showMessage("Connect before reporting a chat", 2400);
-                return;
-            }
-            auto client = client_;
-            std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, conversation, reason = str(reason), comment = str(comment)] {
-                const auto result = client->report_conversation(conversation, reason, comment);
-                QMetaObject::invokeMethod(qApp, [this, result, window_guard, client] {
-                if (!window_guard || client_ != client) return;
-                    if (!result.ok) {
-                        statusBar()->showMessage(
-                            "Report failed: " + qstr(result.error_code + " " + result.error_message), 3200);
-                        return;
-                    }
-                    statusBar()->showMessage("Report submitted", 2200);
-                }, Qt::QueuedConnection);
-            }).detach();
-        });
+        QObject::connect(report_btn,&QPushButton::clicked,this,[this] { show_native_report_dialog(); });
         info_layout->addWidget(detail_danger);
         info_layout->addStretch(1);
         details_stack_->addWidget(info_page);
@@ -6401,7 +6409,7 @@ private:
         if(native_toast_->isVisible()) native_toast_->raise();
     }
 
-    void show_native_toast(const QString& text,QWidget* context=nullptr) {
+    void show_native_toast(const QString& text,QWidget* context=nullptr,int duration=1500) {
         if(shutting_down_ || !native_toast_) return;
         if(native_toast_context_) native_toast_context_->removeEventFilter(this);
         QObject::disconnect(native_toast_context_destroyed_); native_toast_context_=context;
@@ -6417,7 +6425,7 @@ private:
         native_toast_->setStyleSheet(QString("QLabel#nativeToast {background:%1;color:white;border:none;border-radius:6px;padding:0;font-size:13px;}").arg(dark ? "rgba(0,0,0,178)" : "rgba(44,48,51,229)"));
         native_toast_->setText(text.left(600)); native_toast_->setAccessibleName(text); native_toast_->ensurePolished(); layout_native_toast();
         native_toast_opacity_->setOpacity(0); native_toast_->show(); native_toast_->raise();
-        native_toast_fade_->setDuration(200); native_toast_fade_->setStartValue(0.); native_toast_fade_->setEndValue(1.); native_toast_fade_->start(); native_toast_timer_->start(1500);
+        native_toast_fade_->setDuration(200); native_toast_fade_->setStartValue(0.); native_toast_fade_->setEndValue(1.); native_toast_fade_->start(); native_toast_timer_->start(std::clamp(duration,1,60000));
     }
 
     void show_native_rich_toast(const QString& html,QWidget* context,std::function<void(const QString&)> link) {
@@ -6979,12 +6987,62 @@ private:
             if(!self && peer.peer_kind!="bot" && peer.peer_kind!="service") add("Disable Sharing","header_no_share");
         }
         add("Export chat history","header_export");
-        if(group || channel) add("Report","header_report");
+        if(group || channel) add("Report","header_report",[this] { show_native_report_dialog(); });
         // Admin-only channel operations are not inferred from a peer's name
         // or write permission. Permission metadata remains a provider gap.
         if(!channel && !supergroup) add("Clear history","header_clear",[this] { show_peer_history_removal(false); });
         if(group || channel) add(channel ? "Leave channel" : supergroup ? "Leave group" : "Delete and leave",group && !supergroup ? "delete" : "leave",[this] { confirm_and_leave_selected_conversation(); },true);
         else add("Delete chat","delete",[this] { show_peer_history_removal(true); },true);
+    }
+
+    void show_native_report_dialog(const QStringList& messageIds={}) {
+        const auto* peer=store_.selected_conversation(); if(!client_ || !peer) return;
+        const auto owner=client_; const auto generation=session_generation_; const auto user=store_.current_user_id(),id=peer->conversation_id;
+        auto* dialog=new QDialog(this); dialog->setObjectName("reportOptionsModal"); dialog->setAttribute(Qt::WA_DeleteOnClose);
+        const auto valid=[this,owner,generation,user,id,page=QPointer<QDialog>(dialog)] { return page && page->isVisible() && owner==client_ && generation==session_generation_ && user==store_.current_user_id() && id==store_.selected_conversation_id(); };
+        auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0);
+        const auto titleText=!messageIds.isEmpty() ? QString("Report message") : peer->peer_kind=="channel" ? QString("Report channel") : peer->peer_kind=="bot" ? QString("Report bot") : (peer->peer_kind=="group" || peer->peer_kind=="supergroup") ? QString("Report Group") : QString("Report");
+        auto* title=new NativeSettingsTitle(titleText); title->setFixedHeight(48); title->setContentsMargins(24,0,24,0); root->addWidget(title);
+        // The current account API exposes these legacy reason strings. Official
+        // opaque option IDs / server-driven pages need a typed provider adapter.
+        const std::vector<std::pair<QString,std::string>> reasons={{"Spam","Spam"},{"Violence","Violence"},{"Child Abuse","Child abuse"},{"Copyright","Copyright"},{"Pornography","Pornography"},{"Other","Other"}};
+        for(const auto& [label,reason]:reasons) {
+            auto* option=new NativeReportOptionButton(label,dialog); option->setProperty("reportReason",qstr(reason)); root->addWidget(option);
+            connect(option,&QPushButton::clicked,dialog,[this,page=QPointer<QDialog>(dialog),valid,id,label,reason,messageIds] { if(!valid()) { if(page) page->reject(); return; } show_native_report_comment(page,id,label,reason,messageIds,true); });
+        }
+        auto* footer=new QHBoxLayout(); footer->setContentsMargins(6,10,10,10); footer->addStretch(); auto* close=new NativeBoxButton("Close"); close->setObjectName("reportClose"); close->setProperty("nativeCallFooter",true); close->setAutoDefault(false); close->setFixedHeight(34); footer->addWidget(close); root->addLayout(footer); connect(close,&QPushButton::clicked,dialog,&QDialog::reject);
+        dialog->resize(364,root->sizeHint().height()); present_dialog(dialog); refresh_calls_dialog_palette(dialog);
+    }
+
+    void show_native_report_comment(QPointer<QDialog> options,const std::string& id,const QString& label,const std::string& reason,const QStringList& messageIds,bool optional) {
+        if(!options || !client_ || id!=store_.selected_conversation_id()) return;
+        const auto owner=client_; const auto generation=session_generation_; const auto user=store_.current_user_id();
+        auto* dialog=new QDialog(options); dialog->setObjectName("reportCommentModal"); dialog->setAttribute(Qt::WA_DeleteOnClose);
+        const auto valid=[this,owner,generation,user,id,page=QPointer<QDialog>(dialog),options] { return page && page->isVisible() && options && owner==client_ && generation==session_generation_ && user==store_.current_user_id() && id==store_.selected_conversation_id(); };
+        auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0);
+        auto* title=new NativeSettingsTitle(label); title->setFixedHeight(48); title->setContentsMargins(24,0,24,0); root->addWidget(title);
+        auto* illustration=new NativeReportIllustration(); illustration->setObjectName("reportDetailsIllustration"); root->addWidget(illustration,0,Qt::AlignHCenter); root->addSpacing(16);
+        auto* fieldWrap=new QWidget(); auto* fieldLayout=new QVBoxLayout(fieldWrap); fieldLayout->setContentsMargins(24,0,24,0); auto* field=new NativeContactNoteField(fieldWrap); field->setReportCommentMode(optional); fieldLayout->addWidget(field); root->addWidget(fieldWrap); root->addSpacing(16);
+        auto* helpWrap=new NativeSettingsHelpDivider(messageIds.isEmpty() ? "Please enter any additional details relevant to your report." : "Please help us by telling what is wrong with the message you have selected"); helpWrap->setObjectName("reportDetailsHelp"); root->addWidget(helpWrap);
+        auto* footer=new QHBoxLayout(); footer->setContentsMargins(6,10,10,10); footer->setSpacing(0); auto* back=new NativeBoxButton("Back"); auto* send=new NativeBoxButton("Report"); send->setObjectName("reportSubmit"); for(auto* button:{back,send}) { button->setProperty("nativeCallFooter",true); button->setAutoDefault(false); button->setFixedHeight(34); } footer->addWidget(back); footer->addStretch(); footer->addWidget(send); root->addLayout(footer);
+        connect(back,&QPushButton::clicked,dialog,&QDialog::reject); connect(options,&QDialog::finished,dialog,&QDialog::reject);
+        const auto submit=[this,page=QPointer<QDialog>(dialog),options,owner,generation,user,id,reason,messageIds,optional,field,send,valid] {
+            if(!valid() || !send->isEnabled()) return;
+            const auto comment=field->editor()->toPlainText(); if(!optional && comment.trimmed().isEmpty()) { field->setError(true); field->editor()->setFocus(); return; }
+            if(!messageIds.isEmpty()) { show_native_toast("Reporting selected messages isn't available for this account yet.",page); return; }
+            send->setEnabled(false);
+            std::thread([this,guard=QPointer<DesktopWindow>(this),page,options,owner,generation,user,id,reason,comment,send=QPointer<QPushButton>(send)] {
+                const auto result=owner->report_conversation(id,reason,str(comment));
+                QMetaObject::invokeMethod(qApp,[this,guard,page,options,owner,generation,user,id,send,result] {
+                    if(!guard || shutting_down_ || !page || !page->isVisible() || !options || !send || owner!=client_ || generation!=session_generation_ || user!=store_.current_user_id() || id!=store_.selected_conversation_id()) return;
+                    send->setEnabled(true); if(!result.ok) { show_native_toast("Couldn't submit your report. Please try again.",page); return; }
+                    QObject::disconnect(options,&QDialog::finished,page,&QDialog::reject); page->accept(); options->accept(); show_native_toast("Thank you! Your report will be reviewed by our team.",nullptr,4000);
+                },Qt::QueuedConnection);
+            }).detach();
+        };
+        connect(send,&QPushButton::clicked,dialog,submit); field->setSubmitHandler(submit);
+        field->setHeightChangedCallback([page=QPointer<QDialog>(dialog),root] { if(page) QTimer::singleShot(0,page,[page,root] { if(page) page->resize(364,root->sizeHint().height()); }); });
+        dialog->resize(364,root->sizeHint().height()); present_dialog(dialog); refresh_calls_dialog_palette(dialog); field->editor()->setFocus();
     }
 
     void populate_header_peer_menu(QMenu* menu,const desktop_ui::DesktopConversation& peer,bool infoVisible,bool canManage=false) {
@@ -12943,7 +13001,38 @@ protected:
         check_preview_scheduled_edit_drafts();
         check_preview_scheduled_selection();
         check_preview_forwarding();
+        check_preview_reporting();
         std::cout << "[ok ] actual peer header menus: user/group/supergroup/channel/self/order/icons/geometry/anchor/button/submenu/Cancel/mute/provider+selection guards; remaining action dialogs and permissions unverified\n";
+    }
+
+    void check_preview_reporting() {
+        const auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
+        const auto settle=[] { QEventLoop loop; QTimer::singleShot(180,&loop,&QEventLoop::quit); loop.exec(); };
+        const auto wait=[&](auto done) { QElapsedTimer timer; timer.start(); while(!done() && timer.elapsed()<5000) settle(); return done(); };
+        const auto capture=[&](const QString& name) { settle(); if(!args_.smoke_save_dir.empty()) grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(name+"-runtime.png")); };
+        modal_host_->dismissAll(); if(native_toast_) native_toast_->hide(); client_=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),"alice"); ++session_generation_; const auto provider=client_; const std::string peer="ref_group_three"; QSettings prefs; const auto oldEnter=prefs.value("chat/send_on_enter"); const bool hadEnter=prefs.contains("chat/send_on_enter"); const auto restoreEnter=qScopeGuard([&] { if(hadEnter) prefs.setValue("chat/send_on_enter",oldEnter); else prefs.remove("chat/send_on_enter"); }); prefs.setValue("chat/send_on_enter",false);
+        store_.clear(); store_.set_current_user("alice"); store_.apply_sync(provider->conversation_sync()); store_.set_selected_conversation(peer); conversation_->setText(qstr(peer)); render_store(); composer_->setText("Keep report peer draft");
+        const auto attempts=[&] { return desktop_ui::preview_report_attempts(*provider); };
+        const auto popup=[&](const char* name) { auto* dialog=qobject_cast<QDialog*>(first_top_level(name)); require(dialog,"native Report page missing"); return dialog; };
+        const auto find=[&](QWidget* page,const QString& text) { for(auto* button:page->findChildren<QPushButton*>()) if(button->text()==text) return button; throw std::runtime_error("native Report action missing"); };
+        const auto open=[&] { QMenu menu(this); populate_header_peer_menu(&menu,*store_.selected_conversation(),false); QAction* report=nullptr; for(auto* action:menu.actions()) if(action->text()=="Report") report=action; require(report && report->isEnabled(),"header Report is still disabled"); report->trigger(); settle(); return popup("reportOptionsModal"); };
+        auto* options=open(); require(options->width()==364 && options->findChildren<QPushButton*>("reportOption").size()==6 && attempts().empty(),"Report options/native width or no-submit guard wrong"); capture("report-options");
+        find(options,"Spam")->click(); auto* details=popup("reportCommentModal"); auto* editor=details->findChild<QPlainTextEdit*>("reportComment"); auto* field=dynamic_cast<NativeContactNoteField*>(details->findChild<QWidget*>("reportCommentField")); auto* illustration=dynamic_cast<NativeReportIllustration*>(details->findChild<QWidget*>("reportDetailsIllustration")); auto* submit=details->findChild<QPushButton*>("reportSubmit");
+        require(editor && field && illustration && submit && illustration->size()==QSize(120,120) && wait([&] { return illustration->frame()>2; }) && details->findChild<QWidget*>("reportDetailsHelp")->height()>8,"native Report field/animation/help missing"); require(attempts().empty(),"choosing report reason submitted early");
+        editor->setPlainText(QString(513,'x')); require(editor->toPlainText().size()==512,"report comment exceeded source512 limit"); editor->setPlainText("Keep comment on Back"); QKeyEvent newline(QEvent::KeyPress,Qt::Key_Return,Qt::ShiftModifier); QApplication::sendEvent(editor,&newline); require(editor->toPlainText().contains('\n') && attempts().empty(),"Shift Enter did not add report newline"); illustration->setProperty("nativeReportFrameOverride",179); capture("report-comment"); find(details,"Back")->click(); settle(); require(popup("reportOptionsModal")->isVisible() && attempts().empty() && composer_->text()=="Keep report peer draft","Report Back sent or changed composer");
+        find(options,"Other")->click(); details=popup("reportCommentModal"); editor=details->findChild<QPlainTextEdit*>("reportComment"); editor->setPlainText("Actual report comment"); QKeyEvent submitEnter(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier); QApplication::sendEvent(editor,&submitEnter); require(wait([&] { return !first_top_level("reportOptionsModal"); }),"accepted report did not close layers"); require(attempts().size()==1 && attempts().back().accepted && attempts().back().conversation_id==peer && attempts().back().reason=="Other" && attempts().back().comment=="Actual report comment" && native_toast_timer_->interval()==4000 && composer_->text()=="Keep report peer draft","report payload/success duration/draft incorrect"); capture("report-submitted"); if(native_toast_) native_toast_->hide();
+        // Current account API cannot report individual IDs: retain the entire form.
+        show_native_report_dialog({"selected-message-id"}); options=popup("reportOptionsModal"); find(options,"Spam")->click(); details=popup("reportCommentModal"); editor=details->findChild<QPlainTextEdit*>("reportComment"); editor->setPlainText("Keep unsupported selected-message report"); details->findChild<QPushButton*>("reportSubmit")->click(); require(attempts().size()==1 && editor->toPlainText()=="Keep unsupported selected-message report" && details->isVisible(),"message report silently discarded IDs or input"); modal_host_->dismissAll();
+        // Exercise the source required-comment presentation independently of legacy optional reasons.
+        options=open(); show_native_report_comment(options,peer,"Required details","Other",{},false); details=popup("reportCommentModal"); field=dynamic_cast<NativeContactNoteField*>(details->findChild<QWidget*>("reportCommentField")); editor=details->findChild<QPlainTextEdit*>("reportComment"); details->findChild<QPushButton*>("reportSubmit")->click(); require(attempts().size()==1 && editor->hasFocus() && field->isVisible(),"empty required report submitted"); capture("report-required-empty"); editor->setPlainText("Required comment"); capture("report-required-comment"); modal_host_->dismissAll();
+        // A UI-only peer reaches the real preview provider error and preserves input.
+        auto errorSync=provider->conversation_sync(); backend::SyncedConversation missing; missing.conversation_id="report-ui-only"; missing.title="Preview report error"; missing.participant_user_ids={"alice","blake"}; missing.peer_kind="group"; missing.full_snapshot=true; missing.version=1; errorSync.conversations.push_back(missing); store_.apply_sync(errorSync); store_.set_selected_conversation("report-ui-only"); conversation_->setText("report-ui-only"); render_store(); options=open(); find(options,"Spam")->click(); details=popup("reportCommentModal"); editor=details->findChild<QPlainTextEdit*>("reportComment"); editor->setPlainText("Keep failed report input"); submit=details->findChild<QPushButton*>("reportSubmit"); submit->click(); require(wait([&] { return submit->isEnabled(); }) && editor->toPlainText()=="Keep failed report input" && details->isVisible() && !attempts().back().accepted,"failed report discarded input or faked success"); capture("report-error-retained"); modal_host_->dismissAll();
+        store_.set_selected_conversation(peer); conversation_->setText(qstr(peer)); render_store(); options=open(); find(options,"Spam")->click(); details=popup("reportCommentModal"); details->findChild<QPlainTextEdit*>("reportComment")->setPlainText("Submitted before Back"); const auto beforeBack=attempts().size(); details->findChild<QPushButton*>("reportSubmit")->click(); find(details,"Back")->click(); require(wait([&] { return attempts().size()==beforeBack+1; }) && options->isVisible() && attempts().back().accepted,"late acknowledgement after Back closed the options page");
+        find(options,"Spam")->click(); details=popup("reportCommentModal"); details->findChild<QPlainTextEdit*>("reportComment")->setPlainText("Submitted before generation change"); const auto beforeLate=attempts().size(); details->findChild<QPushButton*>("reportSubmit")->click(); ++session_generation_; modal_host_->dismissAll(); composer_->setText("New generation report peer draft"); require(wait([&] { return attempts().size()==beforeLate+1; }) && composer_->text()=="New generation report peer draft" && (!native_toast_ || !native_toast_->isVisible()),"old-generation Report acknowledgement touched the new UI");
+        options=open(); auto* stale=find(options,"Spam"); const auto before=attempts().size(); ++session_generation_; stale->click(); settle(); require(attempts().size()==before && !first_top_level("reportCommentModal"),"stale Report reason opened another-account form"); modal_host_->dismissAll();
+        options=open(); find(options,"Spam")->click(); details=popup("reportCommentModal"); editor=details->findChild<QPlainTextEdit*>("reportComment"); editor->setPlainText("Do not submit after peer switch"); submit=details->findChild<QPushButton*>("reportSubmit"); store_.set_selected_conversation("ref_user_hello_blake"); conversation_->setText("ref_user_hello_blake"); render_store(); submit->click(); require(attempts().size()==before,"old-peer Report submitted"); modal_host_->dismissAll(); if(native_toast_) native_toast_->hide();
+        require(desktop_assets::native_report_frame(-1).isNull() && desktop_assets::native_report_frame(180).isNull() && !desktop_assets::native_report_frame(179,2).isNull(),"report original frame bounds/DPR wrong");
+        std::cout << "[ok ] native Report header/options/wrapped rows/120px180-frame hero/comment512/newline/Back/required-mode/actual preview payload/success4000ms/failure retention/unsupported message IDs/stale peer+session;official server-driven options/IDs/rights remain unverified\n";
     }
 
     void check_preview_forwarding() {

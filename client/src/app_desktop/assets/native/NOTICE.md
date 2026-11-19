@@ -373,3 +373,7 @@ Original Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f menu/select P
 ## Global history timer artwork
 
 Original ttl.tgs and autodelete_on/off masks from the pinned Telegram Desktop resource bundle. All180 animation frames rendered at100px and1x/2x/3x with the pinned desktop-app/rlottie renderer; original RGBA and alpha preserved. Source animation, renderer/recipe hashes and pixel hashes are recorded in ttl/provenance.json. Renderer tools are build-only; original Telegram resource licensing remains unchanged.
+
+## Report details artwork
+
+Original blocked_peers_empty.tgs and settings/premium/arrow masks from the pinned Telegram Desktop resource bundle. All180 animation frames rendered at120px and1x/2x/3x with the pinned desktop-app/rlottie renderer; original RGBA and alpha preserved. Source animation, renderer/recipe hashes and pixel hashes are recorded in report/provenance.json. Renderer tools are build-only; original Telegram resource licensing remains unchanged.

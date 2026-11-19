@@ -564,6 +564,7 @@ User requests audit and improvement against D:/code/tdesktop official source: fa
 
 
 
+
 Gate Status: READY
 
 ### TASK-1: Repair confirmed desktop workflow gaps
@@ -782,6 +783,8 @@ Files:
 - client/src/CMakeLists.txt
 - scripts/
 - scripts/validate_desktop_message_interactions.py
+- scripts/validate_desktop_button_responses.py
+- scripts/validate_desktop_tdesktop_parity_functions.py
 - preview-ui.cmd
 - docs/architecture/desktop-reference-map.json
 - docs/architecture/desktop-ui-trace.md
@@ -811,7 +814,7 @@ Files:
 
 Execution Details:
 - Continue source-derived Qt desktop UI alignment across supplied references and reachable user/group/channel/settings/message surfaces. Preserve completed native menus,dialogs,assets,selection and ordinary/scheduled draft behavior.
-- Root owns execution and checking sequentially;no subagents or separate supervisor assigned. Current focus F734: fix enabled Forward silently copying into current chat;implement native recipient selection and forward drafts,then ordinary message context/selection and remaining header action pages.
+- Root owns execution and checking sequentially;no subagents or separate supervisor assigned. Current focus F735: native Report reason/comment pages,original illustration and option masks,512-character/default-Enter fields and existing custom report RPC with actor/form guards. Refresh the two existing Report source checks to follow the new controller rather than obsolete dialog/variable/whitespace shapes. Continue ordinary message menus/selection and remaining header pages;retain Forward multi-recipient/options followups.
 - Native asset importers and desktop preview launcher are explicit file paths for guarded edits. Import original pinned masks and retain provenance;source/backend-dependent capability results remain unavailable or unverified until supported.
 - Preserve the two user-owned mobile QML modifications. Existing authorization permits coherent local commits and local preview packaging;no push,remote deployment,production factory/protocol rewrite or real-account migration.
 
@@ -820,7 +823,7 @@ Implementation Quality Contract:
 - Assumption Handling: inspect constructors and actual source flow before using style tokens;separate fixture-only UI behavior from backend/hardware and original-pixel acceptance. Retain strict26failed9unverified until evidence actually changes.
 - Scope Boundary: Scope: REQ-5 TASK-5 only listed desktop UI,preview,resource,regression and documentation paths. Preserve unrelated user edits and backend contract semantics;do not infer admin/send permissions from unrelated flags.
 - Real Path / Mock Policy: Fixture-only validation: use the actual Qt frontend with isolated PreviewBackend for fixtures;normal mode retains custom provider behavior. Unsupported typed capabilities retain input and explicit feedback;never discard fields or fake delivery success.
-- Regression Surface: test command python scripts/validate_desktop_preview_ui.py and validate_desktop_gui_smoke.py against the fresh Release;focused Windows/light/dark2 and TCP workflow checks,39 source/resource groups,compiled input hash proofs and relevant existing store tests. Serialize GUI checks and freeze compiled sources/resources/runners during final build/capture.
+- Regression Surface: test command python scripts/validate_desktop_preview_ui.py and validate_desktop_gui_smoke.py against the fresh Release;focused Windows/light/dark2 and TCP workflow checks,source/resource groups including native Forward and Report importers,compiled input hash proofs and relevant existing store tests. Serialize GUI checks and freeze compiled sources/resources/runners during final build/capture.
 - Security/Safety Notes: Safety boundary: capture provider,actor,generation,peer and owner before nested UI/asynchronous work;recheck before dispatch and completion. Preserve drafts on Cancel/failure/newer edits and prevent old-account state from reappearing.
 - Shortcut Risk Check: Shortcut risk: reuse native resources/components without approximating available assets or adding diagnostic IDs to product flows;do not widen image thresholds,crops or change fixtures to conceal differences.
 - Reviewer Must Verify: Review must verify: same-agent disclosure,source/UI interaction and ownership counterexamples,actual selected destinations rather than silent current-chat mutation,resource/build/source coherence and explicit residual gaps. Check an obvious smaller/better reuse alternative.

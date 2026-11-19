@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -49,12 +50,20 @@ def scenario_right_panel_backend_actions() -> None:
     text = MAIN.read_text(encoding="utf-8")
     for token in (
         "client->leave_conversation(conversation, true)",
-        "client->report_conversation(conversation, reason, comment)",
         "load_shared_media_page",
         "client->shared_media_page(conversation, request_kind, offset, 30)",
         '"shared_media_more"',
     ):
         require(token in text, f"missing right-panel backend token: {token}")
+    require("void show_native_report_dialog(" in text and "void show_native_report_comment(" in text,
+            "native report options/comment flow missing")
+    report = text.split("void show_native_report_comment(", 1)[1].split("\n    void ", 1)[0]
+    require(re.search(r"\b\w+\s*->\s*report_conversation\s*\(", report),
+            "native report controller does not submit to the provider")
+    require("generation!=session_generation_" in report and "user!=store_.current_user_id()" in report,
+            "report completion must guard the originating account/session")
+    require("check_preview_reporting();" in text and "preview_report_attempts" in text,
+            "actual native Report/provider request coverage missing")
     print("[ok ] right panel uses explicit backend contracts")
 
 

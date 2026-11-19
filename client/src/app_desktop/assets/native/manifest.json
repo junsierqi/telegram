@@ -3,7 +3,7 @@
   "resource_prefix": ":/native/",
   "tdesktop_commit": "690d9209eebef6b2d4efc1778b2a100b9fa6d55f",
   "lib_ui_commit": "2485c73fa0d5bd387a218461467d048ba7203f6a",
-  "asset_count": 639,
+  "asset_count": 646,
   "assets": [
     {
       "path": "fonts/OpenSans-Italic.ttf",
@@ -11779,6 +11779,97 @@
       "source_evidence": "HistoryView::ForwardPanel/historyForwardIcon: Telegram/Resources/icons/chat/input_forward@3x.png",
       "handling_decision": "Copy original PNG dimensions and alpha unchanged.",
       "implementation_target": "client/src/app_desktop/assets/native/icons/chat/input_forward@3x.png"
+    },
+    {
+      "path": "report/blocked_peers_empty.tgs",
+      "sha256": "4050217f17ef53bbff25473bd5d5ee60823ec149d84f1b0a85e3abb1b09667f4",
+      "bytes": 53774,
+      "id": "A-native-report-blocked_peers_empty.tgs",
+      "type": "animation",
+      "required": true,
+      "source": "Telegram/Resources/animations/blocked_peers_empty.tgs",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f ShowReportMessageBox/AddReportDetailsIconButton/blocked_peers_empty.tgs; rlottie 8c69fc20cf2e150db304311f1233a4b55a8892d7",
+      "status": "reused",
+      "handling_decision": "Preserve original compressed animation; render all180frames at120px/1x/2x/3x without tint or cropping.",
+      "implementation_target": "client/src/app_desktop/assets/native/report/blocked_peers_empty.tgs"
+    },
+    {
+      "path": "report/blocked_peers_empty@1x.png",
+      "sha256": "218a861d1be1b3c0c3e8fe8d7c698228725b59d504efa50cfb13035e44286d3b",
+      "bytes": 2048281,
+      "id": "A-native-report-blocked_peers_empty@1x.png",
+      "type": "animation-atlas",
+      "required": true,
+      "source": "Telegram/Resources/animations/blocked_peers_empty.tgs",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f ShowReportMessageBox/AddReportDetailsIconButton/blocked_peers_empty.tgs; rlottie 8c69fc20cf2e150db304311f1233a4b55a8892d7",
+      "status": "reused",
+      "handling_decision": "Preserve original compressed animation; render all180frames at120px/1x/2x/3x without tint or cropping.",
+      "implementation_target": "client/src/app_desktop/assets/native/report/blocked_peers_empty@1x.png"
+    },
+    {
+      "path": "report/blocked_peers_empty@2x.png",
+      "sha256": "e9f83d1755ef123129a4fe2f36c6f7810d61ea1db42a8d4504b75c24ad4a9b35",
+      "bytes": 5069209,
+      "id": "A-native-report-blocked_peers_empty@2x.png",
+      "type": "animation-atlas",
+      "required": true,
+      "source": "Telegram/Resources/animations/blocked_peers_empty.tgs",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f ShowReportMessageBox/AddReportDetailsIconButton/blocked_peers_empty.tgs; rlottie 8c69fc20cf2e150db304311f1233a4b55a8892d7",
+      "status": "reused",
+      "handling_decision": "Preserve original compressed animation; render all180frames at120px/1x/2x/3x without tint or cropping.",
+      "implementation_target": "client/src/app_desktop/assets/native/report/blocked_peers_empty@2x.png"
+    },
+    {
+      "path": "report/blocked_peers_empty@3x.png",
+      "sha256": "aa8c50b9f706f09356e3d1fb6ec96fe9ab823a1a551d03dc96e428694aaa91a5",
+      "bytes": 8394327,
+      "id": "A-native-report-blocked_peers_empty@3x.png",
+      "type": "animation-atlas",
+      "required": true,
+      "source": "Telegram/Resources/animations/blocked_peers_empty.tgs",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f ShowReportMessageBox/AddReportDetailsIconButton/blocked_peers_empty.tgs; rlottie 8c69fc20cf2e150db304311f1233a4b55a8892d7",
+      "status": "reused",
+      "handling_decision": "Preserve original compressed animation; render all180frames at120px/1x/2x/3x without tint or cropping.",
+      "implementation_target": "client/src/app_desktop/assets/native/report/blocked_peers_empty@3x.png"
+    },
+    {
+      "path": "icons/settings/premium/arrow.png",
+      "sha256": "b7073b50f42546e283bddd659097d402008ea735cee7339226d02d65c34e6bcf",
+      "bytes": 268,
+      "id": "A-native-report-arrow-1x",
+      "type": "icon-mask",
+      "required": true,
+      "source": "Telegram/Resources/icons/settings/premium/arrow.png",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f AddReportOptionButton/settingsPremiumArrow",
+      "status": "reused",
+      "handling_decision": "Copy original16px mask unchanged.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/settings/premium/arrow.png"
+    },
+    {
+      "path": "icons/settings/premium/arrow@2x.png",
+      "sha256": "cc25eb092b9688399dba05e8116bef97094f84ede63cc026340aa9647fa631ce",
+      "bytes": 470,
+      "id": "A-native-report-arrow-2x",
+      "type": "icon-mask",
+      "required": true,
+      "source": "Telegram/Resources/icons/settings/premium/arrow@2x.png",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f AddReportOptionButton/settingsPremiumArrow",
+      "status": "reused",
+      "handling_decision": "Copy original16px mask unchanged.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/settings/premium/arrow@2x.png"
+    },
+    {
+      "path": "icons/settings/premium/arrow@3x.png",
+      "sha256": "90c45a840cf1a4e6f6356c984a5f1ebeaa3e8ecea286845cdfd551428dc0a1cb",
+      "bytes": 610,
+      "id": "A-native-report-arrow-3x",
+      "type": "icon-mask",
+      "required": true,
+      "source": "Telegram/Resources/icons/settings/premium/arrow@3x.png",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f AddReportOptionButton/settingsPremiumArrow",
+      "status": "reused",
+      "handling_decision": "Copy original16px mask unchanged.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/settings/premium/arrow@3x.png"
     }
   ],
   "missing_variants": [],
@@ -11799,11 +11890,11 @@
     },
     {
       "path": "NOTICE.md",
-      "sha256": "11cfcc00a0cc82b9dac6eb40782b61619f609956cb872ee8ad7af62c6af06c14"
+      "sha256": "a8fc741209e05924351c36b85f72dcdee0f76db7ccb9ee0a482cb3dd0117a60f"
     },
     {
       "path": "icon-map.json",
-      "sha256": "b99180fc2a0c7c44bfc7b5c1d695c6a3faffb5d596b4bf5fd3901b952880beaa"
+      "sha256": "1b5a023a957182e578b2c9215fcfbe00d31eb2da793164021c108de4e38c92f1"
     },
     {
       "path": "qrcodegen/LICENSE-MIT.txt",
@@ -11852,6 +11943,18 @@
     {
       "path": "ttl/tools/CMakeLists.txt",
       "sha256": "ae86da707c9c4484e43a6d6a509e90b7451ee2de896cf182f3bed9a2191fb568"
+    },
+    {
+      "path": "report/provenance.json",
+      "sha256": "20ced944099b1d56e1858da00ad2ef63f24ef38117a49da594f522f366f70501"
+    },
+    {
+      "path": "report/tools/export.cpp",
+      "sha256": "6221f34b30f204ae4fb9c41934c9750ed771f78689de8fd83d95fa2bb50c5b91"
+    },
+    {
+      "path": "report/tools/CMakeLists.txt",
+      "sha256": "b756f5534feec9dc10e91ebca39a3edb8fdada01c97e73f63eec9dec0eb38117"
     }
   ],
   "source_algorithms": [

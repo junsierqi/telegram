@@ -9,6 +9,10 @@
 
 namespace telegram_like::client::app_desktop {
 
+struct PreviewReportAttempt { std::string conversation_id,reason,comment; bool accepted=false; };
+// Isolated preview request trace; production providers always return an empty list.
+[[nodiscard]] std::vector<PreviewReportAttempt> preview_report_attempts(const backend::ChatBackend& backend);
+
 struct PreviewPeerDetails {
     std::string username;
     std::string phone;

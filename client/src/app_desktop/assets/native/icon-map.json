@@ -216,5 +216,6 @@
   "compose_scheduled_dot": "chat/input_scheduled_dot",
   "scheduled_send_now": "menu/send",
   "scheduled_reschedule": "menu/reschedule",
-  "compose_forward": "chat/input_forward"
+  "compose_forward": "chat/input_forward",
+  "report_option_arrow": "settings/premium/arrow"
 }
