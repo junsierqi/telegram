@@ -13,9 +13,9 @@
 | Role | Latest Evidence | Covers |
 |------|-----------------|--------|
 | Planner | Requirements REQ-5 TASK-5 and acceptance matrix: plan the next coherent management slice in main.cpp/preview_backend.cpp/h and preview runner. Use explicit preview creator capability, guarded title/about editor, represented member/admin browsing. Preserve normal provider protocol, user mobile edits and running preview294/305. Reference edit_peer_info_box.cpp/info.style for borderless multiline description. Advanced management and strict original pixels remain open. Planned validation types: fixture-only/mock-only Qt, source-only pinned styles/export checks, manual-inspection PNGs; actual desktop needs a working native pipe. | REQ-5 |
-| Implementer | REQ-5 TASK-5 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261119183042;PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261119224610. Implemented invite detail navigation/refresh,share recipient grid/chips/comment and silent/scheduled preview dispatch,bulk revoked confirmation,source QR masks/plane/customization/export and source label fixes. Reused existing native Qt controls and original lib_qr/Nayuki sources;assets698/support22 and19 importer counts. Fixed layout expansion,QR matrix orientation,scheduling alias,closed-editor selector lifetime and successful-recipient retry selection. Updated runner to preserve exact invite payload fixtures and two parity docs. Preserved normal backend/protocol,mobile2 and both existing previews. | REQ-5 |
-| Validator | REQ-5 TASK-5 final optimized Release build exit0;fixture-only/mock-only focused management light1x/dark2x and six serialized runtime groups pass;real-product-path localhost TCP7/7. Source-only42/42 and 767 exact compiled inputs/5 manifests/42 script hashes equal working/index/export. Actual Release adapter object probe passes bulk revoked-only/no-op/seed denial plus prior management/permissions/invite cases.15 QR mask cases match independently compiled pinned original renderer;4 exports decode to exact links with artifacts-only zxing-cpp. Actual controls cover details/edit refresh,normal/multi/silent/scheduled sends,custom invalid/valid count and calendar selection,Cancel/orphan closure,bulk Cancel/confirm. Raw light/dark screenshots inspected. Strict26fail9unverified unchanged;desktop native pipe unavailable,so actual desktop/flicker unverified. Failed diagnostic evidence excluded. No separate agent ran checks. | REQ-5 |
-| Reviewer | REQ-5 TASK-5 same-agent review by root only;no separate agent ran checks. Reviewed Implementation Quality Contract,user-intent fit,pinned source and preservation. Counterexamples:custom0 rejected,editor Cancel leaves link count unchanged,closed editor dismisses custom dialog,bulk Cancel retains all links,bulk confirm preserves active links,multi-recipient/silent/scheduled payload verified,QR payload decoding exact and source masks match. Better alternative check:reuse existing typed preview adapter/native controls and pinned QR encoder rather than invent server RPC or ship another runtime QR dependency. Partial-failure duplicate prevention is source-only without injected failure. Source guards cover actor/provider/scope/generation;stale share dispatch remains unexercised. Full-dialog gradient/pixel parity,expiry progress/join states,profile QR,Boost/Checklist and broader management remain partial. Existing previews and mobile hashes preserved;no threshold changes,no push. | REQ-5 |
+| Implementer | REQ-5 TASK-5 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261119183042;PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261119231024. Replaced minimal profile QR box with shared390px native QR customization;added photo/uppercase username,dynamic bold text height,font slider,source slider dot geometry and boxDividerBg. Preserved invite custom-link behavior and added own/peer actor/provider/scope/generation/username context plus visible-dialog clipboard guards. Updated actual controls fixtures and runner profile payload capture. Two parity docs retain partial status. No normal backend/protocol/resource count changes;mobile2 and both existing previews preserved. | REQ-5 |
+| Validator | REQ-5 TASK-5 final optimized Release exit0;four fixture-only/mock-only focused groups profile/profile-dark2/manage/manage-dark2 and six serialized runtime groups pass;real-product-path localhostTCP7/7. Source-only42/42 and767 exact compiled inputs/5 manifests/42 script hashes equal working/index/export. Actual Release object model probe and15 independently compiled original QR mask comparisons pass.6 actual exported images decode to exact current payloads using artifacts-only zxing-cpp. Profile controls exercise image Copy/default photo/text,font28->34 changes export height,quality/transparent/photo off,lower settings fully scrollable and stale generation retains clipboard sentinel/closes QR/restores owner. Existing updated username and peer identity cases pass. Manual-inspection raw light/dark2 profile dialog/settings captures. Strict26fail9unverified unchanged;desktop pipe unavailable,physical window/flicker unverified. Dedicated long32-character wrap case remains open. No separate agent ran checks. | REQ-5 |
+| Reviewer | REQ-5 TASK-5 same-agent review by root only;no separate agent ran checks. Reviewed Implementation Quality Contract,user-intent fit,pinned peer_qr_box.cpp and state preservation. Counterexamples:stale generation cannot Copy;current own/peer payload remains correct;larger font resizes image;photo off/transparent settings export decode;footer remains reachable;invite custom links retain no username/font settings. Obvious better alternative check:share the existing native QR component and optional slider-dot rendering rather than duplicate another box or change global slider geometry. Source font integer steps20..34 and default28 are preserved;no API changes or new runtime dependency. Full text/gradient/dialog pixel identity,long32-character case,Checklist/Boost/remaining management and original26fail9unverified remain explicit residuals. User mobile files and immutable running previews preserved;no threshold changes,no push. | REQ-5 |
 | Closer | Pre-close verify passed; prior role evidence is current. TASK-5 REQ-5 identified transient top-level menu-window source is closed by a partial milestone, while full native pixel acceptance remains incomplete. Final decision Progress with gate alignment partial26failed9unverified; final preview restarted and available. No commit,push,publish or baseline promotion. Continue static Settings/chat/info alignment with both Show-event and animation regressions retained; no blanket all-display no-flicker claim. | REQ-5 |
 
 ## Milestone History
@@ -7264,5 +7264,71 @@ Validation types: real-product-path, mock-only, fixture-only, source-only, dom-o
 ### 2026-11-19T22:58:45+00:00 - checkpoint
 
 - Detail: Pass324 invite details sharing QR: REQ-5 TASK-5 C-759 I-759 S-759 invite details,share,bulk revoked and native QR customization in isolated preview.; verified: fixture-only/mock-only focused light/dark2 and6 runtime groups;real-product-path TCP7/7;source-only42/42 and exact input proof;actual model probe;15 independent original QR mask comparisons;4 QR decodes;manual-inspection screenshots;strict26fail9unverified.; gate: partial
+- Covers: REQ-5
+
+### 2026-11-19T23:00:28+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261119230028: agent owns TASK-5
+
+### 2026-11-19T23:00:28+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261119230028 for TASK-5
+
+### 2026-11-19T23:03:46+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261119230346: agent owns TASK-5
+
+### 2026-11-19T23:03:47+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261119230347 for TASK-5
+
+### 2026-11-19T23:07:06+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261119230706: agent owns TASK-5
+
+### 2026-11-19T23:07:07+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261119230707 for TASK-5
+
+### 2026-11-19T23:10:23+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261119231023: agent owns TASK-5
+
+### 2026-11-19T23:10:24+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261119231024 for TASK-5
+
+### 2026-11-19T23:22:10+00:00 - role-implementer
+
+- Detail: REQ-5 TASK-5 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261119183042;PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261119231024. Replaced minimal profile QR box with shared390px native QR customization;added photo/uppercase username,dynamic bold text height,font slider,source slider dot geometry and boxDividerBg. Preserved invite custom-link behavior and added own/peer actor/provider/scope/generation/username context plus visible-dialog clipboard guards. Updated actual controls fixtures and runner profile payload capture. Two parity docs retain partial status. No normal backend/protocol/resource count changes;mobile2 and both existing previews preserved.
+- Covers: REQ-5
+
+### 2026-11-19T23:22:10+00:00 - role-validator
+
+- Detail: REQ-5 TASK-5 final optimized Release exit0;four fixture-only/mock-only focused groups profile/profile-dark2/manage/manage-dark2 and six serialized runtime groups pass;real-product-path localhostTCP7/7. Source-only42/42 and767 exact compiled inputs/5 manifests/42 script hashes equal working/index/export. Actual Release object model probe and15 independently compiled original QR mask comparisons pass.6 actual exported images decode to exact current payloads using artifacts-only zxing-cpp. Profile controls exercise image Copy/default photo/text,font28->34 changes export height,quality/transparent/photo off,lower settings fully scrollable and stale generation retains clipboard sentinel/closes QR/restores owner. Existing updated username and peer identity cases pass. Manual-inspection raw light/dark2 profile dialog/settings captures. Strict26fail9unverified unchanged;desktop pipe unavailable,physical window/flicker unverified. Dedicated long32-character wrap case remains open. No separate agent ran checks.
+- Covers: REQ-5
+
+### 2026-11-19T23:22:11+00:00 - role-reviewer
+
+- Detail: REQ-5 TASK-5 same-agent review by root only;no separate agent ran checks. Reviewed Implementation Quality Contract,user-intent fit,pinned peer_qr_box.cpp and state preservation. Counterexamples:stale generation cannot Copy;current own/peer payload remains correct;larger font resizes image;photo off/transparent settings export decode;footer remains reachable;invite custom links retain no username/font settings. Obvious better alternative check:share the existing native QR component and optional slider-dot rendering rather than duplicate another box or change global slider geometry. Source font integer steps20..34 and default28 are preserved;no API changes or new runtime dependency. Full text/gradient/dialog pixel identity,long32-character case,Checklist/Boost/remaining management and original26fail9unverified remain explicit residuals. User mobile files and immutable running previews preserved;no threshold changes,no push.
+- Covers: REQ-5
+
+## Pass328 native profile QR (gate: partial)
+
+- Timestamp: 2026-11-19T23:22:11+00:00
+- Delivered: REQ-5 TASK-5 C-760 I-760 S-760 shared native profile QR/photo/uppercase username/font/background/quality/image Copy and source slider dots/theme role.
+- Verified: fixture-only/mock-only4 focused groups and6 runtime groups;real-product-path TCP7/7;source-only42/42 and767 exact inputs;15 original QR masks;6 decode roundtrips;actual model probe;manual-inspection light/dark2 screenshots;strict26fail9unverified.
+- Next: Continue Checklist creation UI and remaining Boost/management/invite states/frontend before backend/newer-upstream comparison;retain previews294/305.
+- Covers: REQ-5
+
+### Verification - Pass328 native profile QR (gate: partial)
+
+- Timestamp: 2026-11-19T23:22:11+00:00
+- Verified: fixture-only/mock-only4 focused groups and6 runtime groups;real-product-path TCP7/7;source-only42/42 and767 exact inputs;15 original QR masks;6 decode roundtrips;actual model probe;manual-inspection light/dark2 screenshots;strict26fail9unverified.
+- Covers: REQ-5
+
+### 2026-11-19T23:22:11+00:00 - checkpoint
+
+- Detail: Pass328 native profile QR: REQ-5 TASK-5 C-760 I-760 S-760 shared native profile QR/photo/uppercase username/font/background/quality/image Copy and source slider dots/theme role.; verified: fixture-only/mock-only4 focused groups and6 runtime groups;real-product-path TCP7/7;source-only42/42 and767 exact inputs;15 original QR masks;6 decode roundtrips;actual model probe;manual-inspection light/dark2 screenshots;strict26fail9unverified.; gate: partial
 - Covers: REQ-5
 
