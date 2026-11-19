@@ -689,7 +689,7 @@ std::vector<DesktopConversation> DesktopChatStore::filtered_conversations(const 
             matched = matched || contains_case_insensitive(user_id, query);
         }
         for (const auto& message : conversation.messages) {
-            matched = matched || message_matches_query(message, query);
+            matched = matched || (!message.scheduled && message_matches_query(message, query));
         }
         if (matched) matches.push_back(conversation);
     }
@@ -703,7 +703,7 @@ std::vector<DesktopMessageSearchResult> DesktopChatStore::search_selected_messag
     if (conversation == nullptr) return results;
     for (std::size_t i = 0; i < conversation->messages.size(); ++i) {
         const auto& message = conversation->messages[i];
-        if (!message_matches_query(message, query)) continue;
+        if (message.scheduled || !message_matches_query(message, query)) continue;
         results.push_back(DesktopMessageSearchResult {
             .index = i,
             .message_id = message.message_id,
@@ -920,6 +920,12 @@ std::string DesktopChatStore::last_message_id(const std::string& conversation_id
         return c.conversation_id == conversation_id;
     });
     return it == conversations_.end() ? std::string {} : it->last_message_id;
+}
+
+std::string DesktopChatStore::last_history_message_id(const std::string& conversation_id) const {
+    const auto peer=std::find_if(conversations_.begin(),conversations_.end(),[&](const auto& value) { return value.conversation_id==conversation_id; });
+    if(peer!=conversations_.end()) for(auto message=peer->messages.rbegin();message!=peer->messages.rend();++message) if(!message->scheduled && !message->message_id.empty() && message->message_id.rfind("local_",0)!=0 && message->delivery_state!="pending" && message->delivery_state!="failed") return message->message_id;
+    return {};
 }
 
 std::string DesktopChatStore::history_next_before_message_id(const std::string& conversation_id) const {

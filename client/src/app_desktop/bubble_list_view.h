@@ -89,6 +89,7 @@ public:
     // every row so the ✓/✓✓ promotion lands without an external nudge.
     // Configure before loading: synthetic sample tags never belong to real messages.
     void setSampleMetadataEnabled(bool enabled) { sample_metadata_enabled_=enabled; }
+    void setScheduledMode(bool enabled) { if(scheduled_mode_!=enabled) { scheduled_mode_=enabled; conversation_id_.clear(); unread_anchor_.clear(); } }
     void setData(const DesktopChatStore* store,
                  const std::string& current_user_id);
     void setSearchHighlight(const QString& search_query,
@@ -114,7 +115,7 @@ private:
     std::string account_scope_;
     QHash<QString,QString> sender_names_;
     QHash<QString,int> message_rows_;
-    bool sample_metadata_enabled_=false;
+    bool sample_metadata_enabled_=false,scheduled_mode_=false;
     const DesktopChatStore* store_ {nullptr};
     std::string current_user_id_;
     std::string conversation_id_;
@@ -193,6 +194,7 @@ public:
     explicit BubbleListView(QWidget* parent = nullptr);
 
     void setStore(const DesktopChatStore* store, const std::string& current_user_id);
+    void setScheduledMode(bool enabled) { if(scheduled_mode_!=enabled) { scheduled_mode_=enabled; conversation_id_.clear(); model_->setScheduledMode(enabled); } }
     void setSampleMetadataEnabled(bool enabled) { model_->setSampleMetadataEnabled(enabled); }
     void setBubblePalette(const DesktopBubblePalette& palette);
     void setCustomWallpaper(const QImage& image,bool tiled=false);
@@ -228,6 +230,7 @@ protected:
 private:
     void paintTelegramDoodleWallpaper(QPainter& painter, const QRect& rect) const;
     void setInteractionRows(int hovered_row, int pressed_row);
+    bool scheduled_mode_=false;
     BubbleMessageModel* model_ {nullptr};
     BubbleDelegate* delegate_ {nullptr};
     DesktopBubblePalette palette_;

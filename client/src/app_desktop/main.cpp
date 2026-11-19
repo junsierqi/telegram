@@ -1186,17 +1186,18 @@ protected:
         const char* closeNormal[]={"#c7c7c7","#c7c7c7","#55616c","#6d6d6d"};
         const bool smallClose=key_=="notification_close";
         const auto ink=smallClose ? desktop_ui::design::colorize_theme_color(QColor((underMouse() || isDown()) ? "#a3a3a3" : closeNormal[scheme]),desktop_ui::design::active_theme_variant()) : active ? QColor(desktop_ui::design::native_settings_colors().active_text) : (settingsHub || key_=="compose_close") && !underMouse() && !isDown() ? native_settings_header_ink() : desktop_ui::design::colorize_theme_color(QColor((underMouse() || isDown()) ? over[scheme] : normal[scheme]),desktop_ui::design::active_theme_variant());
-        const bool ttl=key_=="compose_ttl"; const int side=smallClose ? 10 : ttl || settingsHub ? 40 : 24;
+        const bool ttl=key_=="compose_ttl",scheduled=key_=="compose_scheduled",historyBack=property("nativeHistoryBack").toBool(); const int side=smallClose ? 10 : historyBack ? 32 : ttl || scheduled || settingsHub ? 40 : 24;
         // infoLayerTopBarSearch uses a32px source mask at x7; native_icon's
         // 40px canvas already contributes4px. Close/menu use x4/x16.
-        const QRect icon_rect(settingsHub ? (key_=="search" ? 3 : key_=="settings_back" ? 6 : 0) : property("nativeBoxTopMenu").toBool() ? 10 : key_.startsWith("contacts_sort_") ? 10 : key_=="more" && width()==44 ? 8 : (width()-side)/2,(height()-side)/2+(key_=="group_call" ? 1 : 0),side,side);
+        const QRect icon_rect(historyBack ? 11 : settingsHub ? (key_=="search" ? 3 : key_=="settings_back" ? 6 : 0) : property("nativeBoxTopMenu").toBool() ? 10 : key_.startsWith("contacts_sort_") ? 10 : key_=="more" && width()==44 ? 8 : (width()-side)/2,(height()-side)/2+(key_=="group_call" ? 1 : 0),side,side);
         desktop_assets::native_icon(key_,side,ink).paint(&painter,icon_rect,Qt::AlignCenter,isEnabled() ? QIcon::Normal : QIcon::Disabled);
+        if(scheduled) desktop_assets::native_icon("compose_scheduled_dot",40,native_resolved_color("attentionButtonFg",QColor("#d14e4e"))).paint(&painter,icon_rect);
         if(ttl) { QFont font("Open Sans"); font.setPixelSize(10); font.setWeight(QFont::DemiBold); painter.setFont(font); painter.setPen(ink); painter.drawText(QRect(21,20,20,19),Qt::AlignLeft|Qt::AlignTop,property("ttlText").toString()); }
         // lib_ui IconButton::paintEvent paints the ripple and icon only.
         // Keep Qt keyboard focus/activation without an extra focus-ring layer.
     }
 private:
-    QRectF rippleBounds() const { if(key_=="notification_close") return QRectF(5,5,20,20); if(property("nativeSidebarSuggestionClose").toBool()) return QRectF(3,3,34,34); if(property("nativeSettingsHubAction").toBool()) return QRectF(key_=="settings_back" ? 6 : 0,8,40,40); if(property("nativeBoxTopMenu").toBool()) return QRectF(1,6,42,42); if(key_.startsWith("contacts_sort_")) return QRectF(1,6,42,42); if(key_=="compose_close") return QRectF(4,4,40,40); return QRectF(key_=="more" && width()==44 ? 0. : (width()-40)/2.0,(height()-40)/2.0,40,40); }
+    QRectF rippleBounds() const { if(property("nativeHistoryBack").toBool()) return QRectF(6,6,42,42); if(key_=="notification_close") return QRectF(5,5,20,20); if(property("nativeSidebarSuggestionClose").toBool()) return QRectF(3,3,34,34); if(property("nativeSettingsHubAction").toBool()) return QRectF(key_=="settings_back" ? 6 : 0,8,40,40); if(property("nativeBoxTopMenu").toBool()) return QRectF(1,6,42,42); if(key_.startsWith("contacts_sort_")) return QRectF(1,6,42,42); if(key_=="compose_close") return QRectF(4,4,40,40); return QRectF(key_=="more" && width()==44 ? 0. : (width()-40)/2.0,(height()-40)/2.0,40,40); }
     QString key_; NativeRippleAnimation ripple_; std::function<bool()> active_provider_; bool right_pressed_=false;
 };
 
@@ -4807,11 +4808,11 @@ public:
         subtitle_row->addWidget(typing_indicator_);
         subtitle_row->addStretch(1);
         header_titles->addWidget(subtitle_wrap);
-        auto* back_to_chats = new QToolButton(); narrow_back_ = back_to_chats;
+        auto* back_to_chats = new NativeTopBarButton("back"); narrow_back_ = back_to_chats;
         back_to_chats->setObjectName("chatInfoBtn"); back_to_chats->setFixedSize(36,54);
         back_to_chats->setIcon(line_icon("back",24,QColor("#999999"))); back_to_chats->setAccessibleName("Back to chats"); back_to_chats->hide();
         chat_header_layout->addWidget(back_to_chats);
-        QObject::connect(back_to_chats,&QToolButton::clicked,this,[this] { narrow_show_list_=true; apply_responsive_layout(); conversations_->setFocus(Qt::OtherFocusReason); });
+        QObject::connect(back_to_chats,&QToolButton::clicked,this,[this] { if(scheduled_history_active()) { leave_scheduled_history(); return; } narrow_show_list_=true; apply_responsive_layout(); conversations_->setFocus(Qt::OtherFocusReason); });
         chat_header_layout->addLayout(header_titles, 1);
         // M145: chat info button — opens a non-modal dialog with the
         // conversation summary (title, participants, pinned messages,
@@ -4849,6 +4850,8 @@ public:
         });
         header_actions_=new NativeHeaderActions(header_search,header_call,details_toggle_btn_,chat_info_btn_,chat_header);
         static_cast<NativeTopBarButton*>(details_toggle_btn_)->setActiveProvider([this] { return details_panel_ && details_panel_->isVisible(); });
+        scheduled_header_more_=new NativeTopBarButton("more",chat_header); scheduled_header_more_->setObjectName("scheduledHeaderMore"); scheduled_header_more_->setFixedSize(44,54); scheduled_header_more_->setAccessibleName("More actions"); scheduled_header_more_->hide(); chat_header_layout->addWidget(scheduled_header_more_);
+        scheduled_header_more_->setActiveProvider([this] { return header_peer_menu_ && header_peer_menu_->isVisible(); }); QObject::connect(scheduled_header_more_,&QToolButton::clicked,this,[this] { show_header_peer_menu(); });
         chat_header_layout->addWidget(header_actions_);
         chat_header_layout->addWidget(load_older_);
         chat_header_layout->addWidget(server_search_);
@@ -4954,6 +4957,8 @@ public:
         send_row->addWidget(composer_, 1);
         ttl_button_=new NativeTopBarButton("compose_ttl"); ttl_button_->setObjectName("composerAutoDelete"); ttl_button_->setFixedSize(44,46); ttl_button_->setIconSize(QSize(40,40)); ttl_button_->setToolTip("Auto-delete messages"); ttl_button_->setAccessibleName("Auto-delete messages"); send_row->addWidget(ttl_button_,0,Qt::AlignBottom);
         QObject::connect(ttl_button_,&QToolButton::clicked,this,[this] { show_auto_delete_menu(); });
+        scheduled_button_=new NativeTopBarButton("compose_scheduled"); scheduled_button_->setObjectName("composerScheduled"); scheduled_button_->setFixedSize(44,46); scheduled_button_->setAccessibleName("Scheduled Messages"); scheduled_button_->setToolTip("Scheduled Messages"); scheduled_button_->hide(); send_row->addWidget(scheduled_button_,0,Qt::AlignBottom);
+        QObject::connect(scheduled_button_,&QToolButton::clicked,this,[this] { show_scheduled_history(); });
         send_row->addWidget(emoji_panel_,0,Qt::AlignBottom);
         send_row->addWidget(voice_,0,Qt::AlignBottom);
         send_row->addWidget(send_,0,Qt::AlignBottom);
@@ -6048,6 +6053,7 @@ public:
                 if (message_id.isEmpty()) return;
                 const auto* conversation=store_.selected_conversation();
                 if(!conversation || std::none_of(conversation->messages.begin(),conversation->messages.end(),[&](const auto& message) { return qstr(message.message_id)==message_id && !message.deleted; })) return;
+                if(scheduled_history_active()) { if(can_modify_message(str(message_id))) { show_composer_reply_bar(message_id,"Edit"); composer_->setText(message_full_text_for(message_id)); composer_->setFocus(); } return; }
                 const auto action=QSettings().value("chat/double_click_action","reply").toString();
                 if(action=="none") return;
                 if(action=="react") {
@@ -6065,6 +6071,7 @@ public:
                 const auto* conversation=store_.selected_conversation();
                 if(!conversation || std::none_of(conversation->messages.begin(),conversation->messages.end(),[&](const auto& m) { return qstr(m.message_id)==message_id && !m.deleted; })) return;
                 message_action_id_->setText(message_id);
+                if(scheduled_history_active()) { show_scheduled_message_menu(message_id,globalPos); return; }
                 QMenu menu(this);
                 menu.setObjectName("messageContextMenu");
                 configure_telegram_menu(&menu);
@@ -6177,11 +6184,11 @@ public:
         });
         QObject::connect(server_search_, &QPushButton::clicked, [this] { search_server_messages(); });
         QObject::connect(composer_, &ComposerField::returnPressed, [this] { send_message(); });
-        QObject::connect(composer_,&ComposerField::escapePressed,this,[this] { hide_composer_reply_bar(); });
+        QObject::connect(composer_,&ComposerField::escapePressed,this,[this] { if(scheduled_history_active() && composer_reply_mode_.isEmpty()) { leave_scheduled_history(); return; } hide_composer_reply_bar(); });
         QObject::connect(composer_,&ComposerField::editLastRequested,this,[this] {
             const auto* conversation=store_.selected_conversation(); if(!conversation) return;
             for(auto it=conversation->messages.rbegin();it!=conversation->messages.rend();++it) {
-                if(!it->deleted && it->sender_user_id==store_.current_user_id()) {
+                if(it->scheduled==scheduled_history_active() && !it->deleted && it->sender_user_id==store_.current_user_id()) {
                     show_composer_reply_bar(qstr(it->message_id),QStringLiteral("Edit")); composer_->setText(qstr(it->text)); return;
                 }
             }
@@ -6384,6 +6391,7 @@ private:
     }
 
     void start_voice_capture() {
+        if(scheduled_history_active()) { show_native_toast("Scheduling voice messages isn't available for this account yet."); return; }
         if(!client_ || store_.selected_conversation_id().empty() || selected_peer_read_only()) return;
         voice_target_=store_.selected_conversation_id(); voice_client_=client_;
         if(!voice_capture_->start(args_.ui_preview)) { statusBar()->showMessage(voice_capture_->error(),5000); return; }
@@ -6878,6 +6886,11 @@ private:
         }).detach();
     }
 
+    bool header_has_creation(const desktop_ui::DesktopConversation& peer) const {
+        if(!client_) return false; const auto details=desktop_ui::preview_peer_details(*client_,peer.conversation_id);
+        return is_saved_messages_peer(peer) || peer.peer_kind=="bot" || ((peer.peer_kind=="group" || peer.peer_kind=="supergroup") && details.can_send.value_or(true)) || (peer.peer_kind=="channel" && details.can_send.value_or(false));
+    }
+
     void populate_header_peer_menu(QMenu* menu,const desktop_ui::DesktopConversation& peer,const HeaderPeerMenuOptions& options) {
         configure_telegram_menu(menu); menu->setProperty("nativeExpandedSeparator",true);
         const auto id=peer.conversation_id; const auto provider=client_; const auto generation=session_generation_; const auto user=store_.current_user_id();
@@ -6888,6 +6901,7 @@ private:
         const auto add=[this,menu,valid](const QString& text,const QString& icon,std::function<void()> callback={},bool attention=false) {
             return add_peer_menu_action(menu,text,icon,callback ? std::function<void()>([valid,callback=std::move(callback)] { if(valid()) callback(); }) : std::function<void()>{},attention);
         };
+        if(scheduled_history_active()) { if(!options.skip_creation) { if(header_has_creation(peer)) add("Create poll","poll",[this] { show_native_poll_dialog(); }); if(options.premium && !channel && (!group || desktop_ui::preview_peer_details(*provider,id).can_send.value_or(true))) add("Create Checklist","header_checklist"); } return; }
         if(!self) {
             const bool muted=peer.muted_until_ms==-1 || peer.muted_until_ms>QDateTime::currentMSecsSinceEpoch();
             const auto apply=[this,valid,id](int seconds) { if(!valid()) return; bool pinned=false,archived=false; long long oldMute=0; conversation_flag_snapshot(id,pinned,archived,oldMute); run_conversation_flag_action(id,ConversationFlagOp::Mute,pinned,archived,seconds<0 ? -1 : seconds==0 ? 0 : QDateTime::currentMSecsSinceEpoch()+qint64(seconds)*1000); };
@@ -7851,7 +7865,7 @@ protected:
         const bool show_list=narrow && (narrow_show_list_ || store_.selected_conversation_id().empty());
         sidebar_panel_->setVisible(!narrow || show_list); center->setVisible(!show_list);
         center->setMinimumWidth(narrow ? 0 : tdstyle::kColumnMinimalWidthMain);
-        if(narrow_back_) narrow_back_->setVisible(narrow && !show_list);
+        if(narrow_back_) narrow_back_->setVisible(!show_list && (narrow || scheduled_history_active()));
         if(details_panel_ && width()<934 && details_panel_->isVisible()) { responsive_info_hidden_=true; details_panel_->hide(); }
         else if(details_panel_ && width()>=934 && responsive_info_hidden_) { responsive_info_hidden_=false; details_panel_->show(); }
     }
@@ -12875,6 +12889,7 @@ protected:
         check_preview_date_time();
         check_preview_poll();
         check_preview_poll_media();
+        check_preview_scheduled_history();
         std::cout << "[ok ] actual peer header menus: user/group/supergroup/channel/self/order/icons/geometry/anchor/button/submenu/Cancel/mute/provider+selection guards; remaining action dialogs and permissions unverified\n";
     }
 
@@ -12928,6 +12943,39 @@ protected:
 
 
 
+    void check_preview_scheduled_history() {
+        const auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
+        const auto settle=[] { QEventLoop loop; QTimer::singleShot(220,&loop,&QEventLoop::quit); loop.exec(); };
+        const auto wait=[&](const std::function<bool()>& done) { QElapsedTimer timer; timer.start(); while(!done() && timer.elapsed()<4000) settle(); return done(); };
+        const auto capture=[&](const QString& name) { settle(); if(!args_.smoke_save_dir.empty()) grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(name+"-runtime.png")); };
+        modal_host_->dismissAll(); auto sync=gui_smoke_reference_sync(); backend::SyncedConversation saved; saved.conversation_id="scheduled-saved"; saved.title="Saved Messages"; saved.peer_kind="user"; saved.participant_user_ids={"alice"}; saved.full_snapshot=true; saved.version=1; sync.conversations.push_back(saved);
+        client_=desktop_ui::make_preview_backend(sync,"alice"); ++session_generation_; const auto provider=client_; const std::string peer="ref_group_three";
+        const qint64 later=QDateTime::currentDateTime().addDays(2).toMSecsSinceEpoch(),earlier=later-86400000;
+        const auto second=provider->send_message(peer,"Queue-only second day",false,later),first=provider->send_message(peer,"Queue-only first day",false,earlier); require(first.ok && second.ok,"scheduled fixture send failed");
+        store_.clear(); store_.set_current_user("alice"); store_.apply_sync(provider->conversation_sync()); store_.set_selected_conversation(peer); conversation_->setText(qstr(peer)); render_store(); composer_->setText("Ordinary composer draft");
+        const auto rowFor=[this](const std::string& id) { for(int row=0;row<messages_->model()->rowCount();++row) if(messages_->messageIdAtRow(row)==qstr(id)) return row; return -1; };
+        require(rowFor(first.message_id)<0 && rowFor(second.message_id)<0 && scheduled_button_->isVisible(),"ordinary timeline leaked scheduled message or lost calendar toggle");
+        require(store_.search_selected_messages("Queue-only").empty() && store_.filtered_conversations("Queue-only").empty(),"ordinary search leaked scheduled text");
+        const auto regularLast=store_.last_history_message_id(peer); require(!regularLast.empty() && regularLast!=first.message_id && regularLast!=second.message_id,"read/action target selected scheduled tail");
+        require(!conversations_->currentItem()->data(ChatSnippetRole).toString().contains("Queue-only"),"sidebar preview leaked queued text");
+        scheduled_button_->click(); settle(); require(scheduled_history_active() && chat_header_title_->text()=="Scheduled Messages" && chat_header_subtitle_wrap_->isHidden() && narrow_back_->isVisible() && scheduled_button_->isHidden() && header_actions_->isHidden() && scheduled_header_more_->isVisible(),"scheduled header/composer/navigation differs from source");
+        require(rowFor(first.message_id)>=0 && rowFor(second.message_id)>rowFor(first.message_id) && messages_->topLevelWidget()==this,"scheduled ordering or in-pane presentation failed");
+        int chips=0; for(int row=0;row<messages_->model()->rowCount();++row) { const auto index=messages_->model()->index(row,0); if(index.data(desktop_ui::BubbleMessageModel::DateChipRole).toBool()) { ++chips; require(index.data(desktop_ui::BubbleMessageModel::TextRole).toString().startsWith("[date]Scheduled for "),"scheduled date label lost prefix"); } else require(index.data(desktop_ui::BubbleMessageModel::TickRole).toString().isEmpty(),"scheduled item painted delivery ticks"); } require(chips==2,"scheduled day separators missing");
+        { QMenu plain(this); HeaderPeerMenuOptions options; populate_header_peer_menu(&plain,*store_.selected_conversation(),options); require(plain.actions().size()==1 && plain.actions()[0]->text()=="Create poll","scheduled non-Premium menu exposed Checklist"); QMenu menu(this); options.premium=true; populate_header_peer_menu(&menu,*store_.selected_conversation(),options); require(menu.actions().size()==2 && menu.actions()[0]->text()=="Create poll" && menu.actions()[1]->text()=="Create Checklist","scheduled header leaked ordinary peer actions"); }
+        bool menuChecked=false; QTimer::singleShot(0,this,[this,&menuChecked] { auto* menu=findChild<QMenu*>("scheduledMessageMenu"); if(!menu) return; menuChecked=menu->actions().size()==5 && menu->actions()[0]->text()=="Edit" && menu->actions()[1]->text()=="Copy Text" && menu->actions()[2]->text()=="Send Now" && menu->actions()[3]->text()=="Delete" && menu->actions()[4]->text()=="Reschedule" && menu->actions()[2]->property("nativeMenuIconKey").toString()=="scheduled_send_now" && menu->actions()[4]->property("nativeMenuIconKey").toString()=="scheduled_reschedule"; auto* action=menu->actions()[4]; menu->close(); action->trigger(); }); show_scheduled_message_menu(qstr(first.message_id),messages_->mapToGlobal(QPoint(100,100))); auto* reschedule=dynamic_cast<NativeDateTimeDialog*>(first_top_level("rescheduleMessageModal")); require(menuChecked && reschedule && reschedule->date()==QDateTime::fromMSecsSinceEpoch(earlier).date(),"scheduled menu/reschedule date missing"); capture("scheduled-reschedule"); reschedule->reject(); require(scheduled_history_active(),"reschedule Cancel left scheduled pane");
+        require(narrow_back_->width()==52 && narrow_back_->property("nativeHistoryBack").toBool() && chat_header_title_->mapTo(findChild<QWidget*>("chatHeader"),QPoint()).x()==52,"scheduled native back/title geometry drifted");
+        capture("scheduled-history"); composer_->setText("Independent queue draft"); send_message(); auto* date=first_top_level("scheduleMessageModal"); require(date && composer_->text()=="Independent queue draft","scheduled composer sent immediately or lost draft"); qobject_cast<QDialog*>(date)->reject(); narrow_back_->click(); require(!scheduled_history_active() && composer_->text()=="Ordinary composer draft" && rowFor(first.message_id)<0,"Back lost normal draft or leaked queue");
+        scheduled_button_->click(); require(composer_->text()=="Independent queue draft","scheduled draft was not restored separately"); send_message(false,later+600000); require(composer_->text()=="Independent queue draft","scheduled submission cleared draft before acknowledgement"); composer_->setText("New input while sending"); require(wait([this] { return send_->isEnabled(); }) && composer_->text()=="New input while sending","scheduled completion overwrote newer input");
+        composer_->setText("Clear only acknowledged scheduled draft"); send_message(false,later+1200000); require(wait([this] { return send_->isEnabled(); }) && composer_->text().isEmpty(),"acknowledged scheduled input not cleared"); capture("scheduled-after-send");
+        leave_scheduled_history(); require(composer_->text()=="Ordinary composer draft","scheduled success cleared regular draft");
+        store_.ensure_local_conversation("scheduled-missing-provider","Missing provider peer",{"alice","missing"}); store_.set_selected_conversation("scheduled-missing-provider"); conversation_->setText("scheduled-missing-provider"); render_store(); composer_->setText("Keep failed scheduled ordinary draft"); send_message(false,later); require(composer_->text()=="Keep failed scheduled ordinary draft" && wait([this] { return send_->isEnabled(); }) && composer_->text()=="Keep failed scheduled ordinary draft","failed scheduled send lost ordinary draft");
+        show_scheduled_history(); composer_->setText("Keep failed queue draft"); send_message(false,later); require(wait([this] { return send_->isEnabled(); }) && composer_->text()=="Keep failed queue draft","failed scheduled queue send lost draft"); capture("scheduled-empty-failure");
+        store_.set_selected_conversation("scheduled-saved"); conversation_->setText("scheduled-saved"); render_store(); require(!scheduled_history_active(),"peer switch retained scheduled mode"); show_scheduled_history(); require(chat_header_title_->text()=="Reminders","Saved Messages scheduled title is not Reminders"); capture("scheduled-reminders");
+        const auto count=store_.selected_conversation()->messages.size(); composer_->setText("Reminder draft"); send_attachment("must-not-send.txt"); start_voice_capture(); require(store_.selected_conversation()->messages.size()==count && composer_->text()=="Reminder draft" && !voice_recording_bar_->isVisible(),"scheduled media used immediate send path");
+        ++session_generation_; render_store(); require(!scheduled_history_active() && scheduled_drafts_.isEmpty() && composer_->text().isEmpty(),"generation change leaked scheduled draft/view"); modal_host_->dismissAll();
+        std::cout << "[ok ] scheduled in-pane history/calendar/header/menu/date sorting and normal timeline/sidebar/search/read-target isolation;separate normal/queue drafts,ack/failure/new-input/peer/generation guards and reminders;real delivery/reschedule/send-now/media capabilities/original pixels unverified\n";
+    }
+
     void check_preview_poll_media() {
         const auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); }; const auto settle=[] { QEventLoop loop; QTimer::singleShot(220,&loop,&QEventLoop::quit); loop.exec(); }; const auto capture=[this,settle](QWidget* widget,const QString& name) { settle(); if(!args_.smoke_save_dir.empty()) widget->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(name+"-runtime.png")); };
         modal_host_->dismissAll(); client_=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),"alice"); ++session_generation_; store_.clear(); store_.set_current_user("alice"); store_.apply_sync(client_->conversation_sync()); store_.set_selected_conversation("ref_group_three"); conversation_->setText("ref_group_three"); render_store(); const QString draft="Keep poll media composer draft"; composer_->setText(draft); show_native_poll_dialog(); qApp->processEvents(); auto* page=dynamic_cast<NativePollDialog*>(first_top_level("createPollModal")); require(page,"poll media owner missing"); page->findChild<QPlainTextEdit*>("pollQuestion")->setPlainText("Local media poll"); auto* description=page->findChild<QPlainTextEdit*>("pollDescription"); description->setPlainText("Keep caption"); auto options=page->findChildren<QPlainTextEdit*>("pollOption"); options[0]->setPlainText("First"); qApp->processEvents(); options=page->findChildren<QPlainTextEdit*>("pollOption"); options[1]->setPlainText("Second"); qApp->processEvents();
@@ -12979,7 +13027,7 @@ protected:
         request_header_account_features(); header_premium_=false; show_schedule_message_dialog(); page=dynamic_cast<NativeDateTimeDialog*>(first_top_level("scheduleMessageModal")); repeat=dynamic_cast<NativeScheduleRepeatRow*>(page->findChild<QPushButton*>("scheduleRepeat")); require(repeat && !repeat->premium(),"non-Premium repeat was not locked"); repeat->click(); require(native_rich_toast_ && native_rich_toast_->isVisible() && native_rich_toast_->parentWidget()==page && native_rich_toast_->text().contains("local:premium-schedule-repeat"),"locked repeat lost actionable modal-owned toast"); capture(page,"schedule-repeat-locked"); page->reject(); qApp->processEvents(); header_premium_=true;
         open_saved_messages_peer(); composer_->setText(draft); show_send_options_menu(); menu=send_options_menu_.data(); require(menu && menu->actions().size()==1 && menu->actions()[0]->text()=="Set a reminder","Saved Messages exposed silent send"); menu->close(); show_schedule_message_dialog(); page=dynamic_cast<NativeDateTimeDialog*>(first_top_level("scheduleMessageModal")); require(page && page->windowTitle()=="Remind me on..." && page->submitButton()->contextMenuPolicy()!=Qt::CustomContextMenu,"reminder title/silent submenu drifted"); capture(page,"schedule-reminder"); page->reject(); qApp->processEvents(); store_.set_selected_conversation("ref_user_hello_blake"); conversation_->setText("ref_user_hello_blake"); render_store(); composer_->setText(draft);
         const auto provider=client_; show_schedule_message_dialog(); page=dynamic_cast<NativeDateTimeDialog*>(first_top_level("scheduleMessageModal")); const auto scheduled=page->collect(); QMetaObject::invokeMethod(page->submitButton(),"customContextMenuRequested",Qt::DirectConnection,Q_ARG(QPoint,QPoint())); auto* silent=page->findChild<QMenu*>("scheduleSilentMenu"); require(silent && silent->actions().size()==1 && silent->actions()[0]->property("nativeMenuIconKey").toString()=="mute","schedule silent menu missing source mask"); silent->close(); silent->actions()[0]->trigger();
-        bool sent=false; QElapsedTimer waited; waited.start(); while(waited.elapsed()<3000 && !sent) { for(const auto& peer:provider->conversation_sync().conversations) for(const auto& message:peer.messages) if(message.text==str(draft) && message.scheduled_at_ms==scheduled && message.scheduled && message.silent) sent=true; if(!sent) settle(); } require(sent && composer_->text().isEmpty(),"actual preview schedule/silent payload failed"); settle(); composer_->setText(draft);
+        bool sent=false; QElapsedTimer waited; waited.start(); while(waited.elapsed()<3000 && (!sent || !send_->isEnabled())) { for(const auto& peer:provider->conversation_sync().conversations) for(const auto& message:peer.messages) if(message.text==str(draft) && message.scheduled_at_ms==scheduled && message.scheduled && message.silent) sent=true; if(!sent || !send_->isEnabled()) settle(); } require(sent && send_->isEnabled() && composer_->text().isEmpty(),"actual preview schedule/silent payload failed"); settle(); composer_->setText(draft);
         show_schedule_message_dialog(); page=dynamic_cast<NativeDateTimeDialog*>(first_top_level("scheduleMessageModal")); require(page,"schedule reopen failed"); ++session_generation_; page->submitButton()->click(); qApp->processEvents(); require(composer_->text()==draft,"stale schedule changed draft"); modal_host_->dismissAll();
         std::cout << "[ok ] native send menu, date/time/calendar/month drums, focus/navigation/leap-date, repeat refusal/locked toast, reminder, preview scheduled+silent payload, validation, Cancel and stale session; real schedule/repeat/online delivery unverified\n";
     }
@@ -16838,6 +16886,9 @@ protected:
     void update_chat_header() {
         const auto* conversation = store_.selected_conversation();
         const bool selected=conversation!=nullptr;
+        const bool scheduled=scheduled_history_active();
+        auto* back=static_cast<NativeTopBarButton*>(narrow_back_); back->setNativeIconKey(scheduled ? "settings_back" : "back"); back->setProperty("nativeHistoryBack",scheduled); back->setFixedWidth(scheduled ? 52 : 36); back->setAccessibleName(scheduled ? "Back to chat" : "Back to chats");
+        if(auto* header=findChild<QWidget*>("chatHeader")) header->layout()->setContentsMargins(scheduled ? 0 : 17,0,0,0);
         const bool saved_messages=selected && is_saved_messages_peer(*conversation);
         chat_header_subtitle_->setVisible(!saved_messages);
         if(chat_header_subtitle_wrap_) chat_header_subtitle_wrap_->setVisible(!saved_messages);
@@ -16862,6 +16913,7 @@ protected:
             if(composer_reply_bar_) composer_reply_bar_->hide(); if(composer_status_label_) composer_status_label_->hide();
         }
         if (conversation == nullptr) {
+            scheduled_button_->hide(); scheduled_header_more_->hide(); header_actions_->show();
             if(header_call_) header_call_->hide();
             if(header_actions_) header_actions_->sync();
             chat_header_title_->setText(QString()); chat_header_title_->setVerified(false);
@@ -16890,6 +16942,9 @@ protected:
             const auto details=client_ ? desktop_ui::preview_peer_details(*client_,conversation->conversation_id) : desktop_ui::PreviewPeerDetails{};
             chat_header_subtitle_->setText(details.online ? QStringLiteral("online") : details.last_seen.empty() ? QStringLiteral("last seen recently") : qstr(details.last_seen));
         }
+        header_actions_->setVisible(!scheduled); scheduled_header_more_->setVisible(scheduled && (header_has_creation(*conversation) || (header_premium_.value_or(false) && conversation->peer_kind!="channel" && !read_only)));
+        if(scheduled) { chat_header_title_->setText(saved_messages ? "Reminders" : "Scheduled Messages"); chat_header_title_->setVerified(false); chat_header_subtitle_->hide(); chat_header_subtitle_wrap_->hide(); }
+        if(scheduled_button_) { scheduled_button_->setVisible(!scheduled && composer_reply_mode_!="Edit" && std::any_of(conversation->messages.begin(),conversation->messages.end(),[](const auto& message) { return message.scheduled && !message.deleted; })); scheduled_button_->setAccessibleName(saved_messages ? "Reminders" : "Scheduled Messages"); }
         const bool input_empty=composer_->text().trimmed().isEmpty();
         send_->setVisible(!input_empty); voice_->setVisible(input_empty);
         const bool group_or_channel=group || peer_kind==DetailPeerKind::BroadcastChannel;
@@ -17206,6 +17261,7 @@ protected:
     }
 
     void render_store() {
+        if(scheduled_history_active() && (scheduled_owner_.lock()!=client_ || scheduled_generation_!=session_generation_ || scheduled_user_!=store_.current_user_id() || scheduled_peer_!=store_.selected_conversation_id())) leave_scheduled_history(false);
         sync_composer_conversation();
         const auto selected_id = store_.selected_conversation_id();
         if (selected_id != last_rendered_conversation_id_) {
@@ -17230,7 +17286,7 @@ protected:
             messages_->setEmptyStateText(QStringLiteral("Log in to start messaging"));
         } else {
             // Native self/ordinary empty history does not paint the no-selection prompt.
-            messages_->setEmptyStateText(store_.selected_conversation() ? QString() : QStringLiteral("Select a chat to start messaging"));
+            messages_->setEmptyStateText(scheduled_history_active() ? QStringLiteral("No scheduled messages here yet...") : store_.selected_conversation() ? QString() : QStringLiteral("Select a chat to start messaging"));
         }
         if (connection_notice_ != nullptr && connection_notice_text_ != nullptr) {
             if (connecting_) {
@@ -17273,6 +17329,7 @@ protected:
             const bool valid=active && active->conversation_id==voice_playback_conversation_ && client_==voice_playback_client_ && std::any_of(active->messages.begin(),active->messages.end(),[this](const auto& m) { return qstr(m.message_id)==voice_playback_id_ && !m.deleted; });
             if(!valid) stop_voice_playback();
         }
+        messages_->setScheduledMode(scheduled_history_active());
         messages_->setStore(&store_, store_.current_user_id());
         messages_->setSearchHighlight(message_search_->text().trimmed(), qstr(focused_id));
         messages_->setThumbnailCache(thumbnail_cache_);
@@ -17316,6 +17373,7 @@ protected:
         render_search_status();
         update_chat_header();
         update_details_profile_panel();
+        if(scheduled_history_active()) { pin_bar_->hide(); if(contact_status_bar_) contact_status_bar_->hide(); if(ttl_button_) ttl_button_->hide(); }
         refresh_native_notifications();
         const auto summary = store_.render_conversation_summary();
         const auto selected = store_.selected_conversation_id();
@@ -17359,8 +17417,9 @@ protected:
             const QString title=peer_display_title(conversation);
             QString snippet = QStringLiteral("No messages yet");
             QString time;
-            if (!conversation.messages.empty()) {
-                const auto& last = conversation.messages.back();
+            const auto historyLast=std::find_if(conversation.messages.rbegin(),conversation.messages.rend(),[](const auto& message) { return !message.scheduled; });
+            if (historyLast!=conversation.messages.rend()) {
+                const auto& last = *historyLast;
                 const QString sender = sender_names_.value(qstr(last.sender_user_id),qstr(last.sender_user_id));
                 const QString text = last.text.empty()
                     ? (last.attachment_id.empty() ? QStringLiteral("Message") : QStringLiteral("Photo"))
@@ -17375,8 +17434,8 @@ protected:
                         ? dt.toString(QStringLiteral("h:mm AP"))
                         : dt.toString(QStringLiteral("M/d/yyyy"));
                 }
-            } else if (!conversation.last_message_id.empty()) {
-                snippet = QStringLiteral("last ") + qstr(conversation.last_message_id);
+            } else if (!store_.last_history_message_id(conversation.conversation_id).empty()) {
+                snippet = QStringLiteral("last ") + qstr(store_.last_history_message_id(conversation.conversation_id));
             }
             auto* item = new QListWidgetItem();
             item->setSizeHint(QSize(tdstyle::kColumnMinimalWidthLeft, tdstyle::kDialogsRowHeight));
@@ -17390,8 +17449,7 @@ protected:
             item->setData(ChatMutedRole,conversation.muted_until_ms!=0);
             // Unread mention/reaction/poll flags require explicit provider metadata.
             item->setData(ChatMentionRole,false); item->setData(ChatReactionRole,false); item->setData(ChatPollRole,false);
-            const auto& loaded=conversation.messages;
-            item->setData(ChatDeliveryRole,!loaded.empty() && loaded.back().sender_user_id==store_.current_user_id() ? qstr(store_.delivery_tick(conversation.conversation_id,loaded.back().message_id)) : QString());
+            item->setData(ChatDeliveryRole,historyLast!=conversation.messages.rend() && historyLast->sender_user_id==store_.current_user_id() ? qstr(store_.delivery_tick(conversation.conversation_id,historyLast->message_id)) : QString());
             item->setData(ChatVerifiedRole,(args_.gui_smoke || args_.ui_preview) && conversation.conversation_id=="ref_service_telegram" && conversation.peer_kind=="service");
             item->setData(Qt::UserRole, qstr(conversation.conversation_id));
             conversations_->addItem(item);
@@ -17544,7 +17602,7 @@ protected:
     void use_latest_message_as_action_target() {
         const auto conversation = str(conversation_->text().trimmed());
         if (conversation.empty()) return;
-        const auto latest = store_.last_message_id(conversation);
+        const auto latest = store_.last_history_message_id(conversation);
         if (!latest.empty()) {
             message_action_id_->setText(qstr(latest));
 
@@ -17568,6 +17626,7 @@ protected:
     }
 
     void load_older_history() {
+        if(scheduled_history_active()) return;
         if (!client_) return;
         const auto conversation_id = str(conversation_->text().trimmed());
         if (conversation_id.empty()) return;
@@ -17907,11 +17966,54 @@ protected:
         if(composer_target_loaded(snapshot)) show_composer_reply_bar(snapshot.target,snapshot.mode);
     }
 
+    bool scheduled_history_active() const { return !scheduled_peer_.empty(); }
+
+    void show_scheduled_history() {
+        if(!client_ || !store_.selected_conversation() || scheduled_history_active()) return;
+        if(voice_recording_bar_ && voice_recording_bar_->isVisible()) finish_voice_capture(false);
+        if(header_peer_menu_) header_peer_menu_->close();
+        scheduled_owner_=client_; scheduled_generation_=session_generation_; scheduled_user_=store_.current_user_id(); scheduled_peer_=store_.selected_conversation_id();
+        request_header_account_features(); scheduled_regular_draft_=composer_snapshot(); scheduled_regular_before_=composer_before_edit_;
+        apply_composer_snapshot(scheduled_drafts_.value(qstr(scheduled_peer_))); message_search_->clear(); if(search_row_wrap_) search_row_wrap_->hide();
+        if(details_panel_) set_details_panel_visible(false); narrow_show_list_=false; render_store(); composer_->setFocus();
+    }
+
+    void leave_scheduled_history(bool render=true) {
+        if(!scheduled_history_active()) return;
+        const bool same=scheduled_owner_.lock()==client_ && scheduled_generation_==session_generation_ && scheduled_user_==store_.current_user_id();
+        if(same) { scheduled_drafts_.insert(qstr(scheduled_peer_),composer_snapshot()); apply_composer_snapshot(scheduled_regular_draft_); composer_before_edit_=scheduled_regular_before_; }
+        else { scheduled_drafts_.clear(); apply_composer_snapshot({}); }
+        scheduled_peer_.clear(); scheduled_regular_draft_={}; scheduled_regular_before_.reset();
+        if(render) { render_store(); composer_->setFocus(); }
+    }
+
+    void finish_scheduled_composer(const std::string& peer,const ComposerSnapshot& submitted,bool inScheduledView) {
+        const auto same=[&](const ComposerSnapshot& value) { return value.text==submitted.text && value.target==submitted.target && value.mode==submitted.mode; };
+        if(inScheduledView) { if(scheduled_peer_==peer) { if(same(composer_snapshot())) { composer_->clear(); hide_composer_reply_bar(); } } else if(same(scheduled_drafts_.value(qstr(peer)))) scheduled_drafts_.remove(qstr(peer)); }
+        else if(scheduled_peer_==peer) { if(same(scheduled_regular_draft_)) { scheduled_regular_draft_={}; scheduled_regular_before_.reset(); } }
+        else if(composer_draft_peer_==peer) { if(same(composer_snapshot())) { composer_->clear(); hide_composer_reply_bar(); } }
+        else { auto draft=composer_drafts_.find(qstr(peer)); if(draft!=composer_drafts_.end() && same(draft->current)) composer_drafts_.erase(draft); }
+    }
+
+    void show_scheduled_message_menu(const QString& messageId,const QPoint& globalPos) {
+        const auto* peer=store_.selected_conversation(); if(!peer || !client_) return;
+        const auto id=peer->conversation_id; const auto provider=client_; const auto generation=session_generation_; const auto user=store_.current_user_id();
+        const auto valid=[this,id,provider,generation,user,messageId] { const auto* current=store_.selected_conversation(); return current && scheduled_peer_==id && client_==provider && session_generation_==generation && store_.current_user_id()==user && std::any_of(current->messages.begin(),current->messages.end(),[&](const auto& m) { return qstr(m.message_id)==messageId && m.scheduled && !m.deleted; }); };
+        QMenu menu(this); menu.setObjectName("scheduledMessageMenu"); configure_telegram_menu(&menu);
+        add_peer_menu_action(&menu,"Edit","edit",[this,valid,messageId] { if(valid()) { show_composer_reply_bar(messageId,"Edit"); composer_->setText(message_full_text_for(messageId)); composer_->setFocus(); } });
+        add_peer_menu_action(&menu,"Copy Text","copy",[this,valid,messageId] { if(valid()) QApplication::clipboard()->setText(message_full_text_for(messageId)); });
+        add_peer_menu_action(&menu,"Send Now","scheduled_send_now",[this,valid] { if(!valid()) return; const auto answer=ask_confirmation(this,{},"Send message now?","Send",false,QMessageBox::No); if(answer==QMessageBox::Yes && valid()) show_native_toast("Sending scheduled messages now isn't available for this account yet."); });
+        add_peer_menu_action(&menu,"Delete","delete",[this,valid,messageId] { if(valid()) { message_action_id_->setText(messageId); delete_message_action(); } },true);
+        add_peer_menu_action(&menu,"Reschedule","scheduled_reschedule",[this,valid,messageId] { if(!valid()) return; qint64 at=QDateTime::currentMSecsSinceEpoch()+600000; for(const auto& message:store_.selected_conversation()->messages) if(qstr(message.message_id)==messageId) at=message.scheduled_at_ms; auto* dialog=make_native_date_time_dialog("rescheduleMessageModal",is_saved_messages_peer(*store_.selected_conversation()) ? "Remind me on..." : "Send this message on...","Schedule",at); const auto prior=dialog->contextValid; dialog->contextValid=[valid,prior] { return valid() && (!prior || prior()); }; dialog->commit=[this,page=QPointer<NativeDateTimeDialog>(dialog)](qint64) { if(page) show_native_toast("Rescheduling isn't available for this account yet.",page); return false; }; present_dialog(dialog); });
+        menu.exec(globalPos);
+    }
+
+
     void sync_composer_conversation() {
         if(!composer_) return;
         const auto scope=store_.account_scope();
         if(composer_draft_owner_.lock()!=client_ || composer_draft_scope_!=scope || composer_draft_user_!=store_.current_user_id()) {
-            composer_drafts_.clear(); composer_draft_peer_.clear(); composer_before_edit_.reset();
+            composer_drafts_.clear(); scheduled_drafts_.clear(); composer_draft_peer_.clear(); composer_before_edit_.reset();
             apply_composer_snapshot({}); composer_draft_owner_=client_; composer_draft_scope_=scope; composer_draft_user_=store_.current_user_id();
         }
         const auto selected=store_.selected_conversation_id(); if(selected==composer_draft_peer_) return;
@@ -18181,7 +18283,7 @@ protected:
         bool archived = false;
         long long muted_until_ms = 0;
         conversation_flag_snapshot(conversation_id, pinned, archived, muted_until_ms);
-        const auto last_read_target = store_.last_message_id(conversation_id);
+        const auto last_read_target = store_.last_history_message_id(conversation_id);
         int unread_count = 0;
         for (const auto& conversation : store_.conversations()) {
             if (conversation.conversation_id == conversation_id) {
@@ -18248,6 +18350,7 @@ protected:
 
     void send_message(bool silent = false, long long scheduled_at_ms = 0) {
         if (!client_ || composer_->text().trimmed().isEmpty() || selected_peer_read_only()) return;
+        if(scheduled_history_active() && scheduled_at_ms<=0 && composer_reply_mode_!="Edit") { show_schedule_message_dialog(); return; }
         if (composer_reply_bar_ != nullptr && composer_reply_bar_->isVisible()
             && !composer_reply_target_id_.isEmpty()) {
             if (composer_reply_mode_ == QLatin1String("Edit")) {
@@ -18272,16 +18375,16 @@ protected:
         const auto local_message_id = scheduled
             ? std::string()
             : store_.add_pending_message(conversation, text);
-        composer_->clear();
-        hide_composer_reply_bar();
+        const auto submitted=composer_snapshot(); const bool inScheduledView=scheduled_history_active();
+        if(!scheduled) { composer_->clear(); hide_composer_reply_bar(); }
         save_cache();
         render_store();
         send_->setEnabled(false);
 
         auto client = client_; const auto generation=session_generation_; const auto user=store_.current_user_id();
-        std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, generation, user, conversation, text, local_message_id, silent, scheduled_at_ms] {
+        std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, generation, user, conversation, text, local_message_id, silent, scheduled_at_ms,submitted,inScheduledView,scheduled] {
             const auto sent = client->send_message(conversation, text, silent, scheduled_at_ms);
-            QMetaObject::invokeMethod(qApp, [this, conversation, local_message_id, sent, window_guard, client, generation, user] {
+            QMetaObject::invokeMethod(qApp, [this, conversation, local_message_id, sent, window_guard, client, generation, user,submitted,inScheduledView,scheduled] {
                 if (!window_guard || client_ != client || generation!=session_generation_ || user!=store_.current_user_id()) return;
                 if (shutting_down_) return;
                 send_->setEnabled(true);
@@ -18296,6 +18399,7 @@ protected:
                     if (!local_message_id.empty()) {
                         store_.resolve_pending_message(conversation, local_message_id, sent);
                     }
+                    if(scheduled) { store_.apply_sent_message(conversation,sent); finish_scheduled_composer(conversation,submitted,inScheduledView); }
                     if (!sent.attachment_id.empty() && store_.selected_conversation_id()==conversation) {
                         attachment_id_->setText(qstr(sent.attachment_id));
                     }
@@ -18329,10 +18433,11 @@ protected:
         const auto target=composer_reply_mode_=="Reply" && !composer_reply_target_id_.isEmpty() ? composer_reply_target_id_ : message_action_id_->text().trimmed();
         if(!client_ || target.isEmpty() || composer_->text().trimmed().isEmpty() || selected_peer_read_only()) return;
         const auto conversation=str(conversation_->text()); if(conversation.empty()) return;
-        const auto text=str(composer_->text()); composer_->clear(); hide_composer_reply_bar(); set_message_action_enabled(false);
-        submit_reply_request(conversation,str(target),text,silent,scheduled_at_ms,[this,conversation](const backend::MessageResult& sent) {
+        const auto text=str(composer_->text()); const auto submitted=composer_snapshot(); const bool scheduled=scheduled_at_ms>QDateTime::currentMSecsSinceEpoch(),inScheduledView=scheduled_history_active(); if(!scheduled) { composer_->clear(); hide_composer_reply_bar(); } set_message_action_enabled(false);
+        submit_reply_request(conversation,str(target),text,silent,scheduled_at_ms,[this,conversation,submitted,scheduled,inScheduledView](const backend::MessageResult& sent) {
             set_message_action_enabled(true);
             if(!sent.ok) { statusBar()->showMessage("Reply failed"); return; }
+            if(scheduled) { store_.apply_sent_message(conversation,sent); finish_scheduled_composer(conversation,submitted,inScheduledView); render_store(); }
             if(store_.selected_conversation_id()==conversation) message_action_id_->setText(qstr(sent.message_id));
             if(sent.scheduled) statusBar()->showMessage("Message scheduled");
         });
@@ -18487,14 +18592,15 @@ protected:
         if (!client_ || message_action_id_->text().trimmed().isEmpty()) return;
         const auto conversation = str(conversation_->text());
         const auto message_id = str(message_action_id_->text().trimmed());
+        const auto provider=client_; const auto generation=session_generation_; const auto user=store_.current_user_id();
         const auto answer = ask_confirmation(this,"Delete message","Delete this message? This cannot be undone.","Delete",true,QMessageBox::No);
-        if (answer != QMessageBox::Yes) return;
+        if (answer != QMessageBox::Yes || client_!=provider || session_generation_!=generation || store_.current_user_id()!=user || store_.selected_conversation_id()!=conversation) return;
         set_message_action_enabled(false);
-        auto client = client_;
-        std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, conversation, message_id] {
+        auto client = provider;
+        std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, conversation, message_id,generation,user] {
             const auto result = client->delete_message(conversation, message_id);
-            QMetaObject::invokeMethod(qApp, [this, conversation, message_id, result, window_guard, client] {
-                if (!window_guard || client_ != client) return;
+            QMetaObject::invokeMethod(qApp, [this, conversation, message_id, result, window_guard, client,generation,user] {
+                if (!window_guard || client_ != client || session_generation_!=generation || store_.current_user_id()!=user) return;
                 if (shutting_down_) return;
                 set_message_action_enabled(true);
                 if (!result.ok) {
@@ -18510,6 +18616,7 @@ protected:
     }
 
     void send_attachment(const QString& forced_path = QString()) {
+        if(scheduled_history_active()) { show_native_toast("Scheduling attachments isn't available for this account yet."); return; }
         if (!client_) return;
         const QString path = forced_path.isEmpty()
             ? QFileDialog::getOpenFileName(this, "Attach file")
@@ -19803,6 +19910,13 @@ protected:
     NativeComposePreview* composer_reply_preview_ {nullptr};
     QLabel* composer_status_label_ {nullptr};
     QHash<QString,ComposerDraftState> composer_drafts_;
+    QHash<QString,ComposerSnapshot> scheduled_drafts_;
+    ComposerSnapshot scheduled_regular_draft_;
+    std::optional<ComposerSnapshot> scheduled_regular_before_;
+    std::weak_ptr<backend::ChatBackend> scheduled_owner_;
+    std::string scheduled_peer_,scheduled_user_;
+    std::uint64_t scheduled_generation_=0;
+    NativeTopBarButton *scheduled_button_=nullptr,*scheduled_header_more_=nullptr;
     std::weak_ptr<backend::ChatBackend> composer_draft_owner_;
     std::string composer_draft_scope_,composer_draft_peer_,composer_draft_user_;
     std::optional<ComposerSnapshot> composer_before_edit_;

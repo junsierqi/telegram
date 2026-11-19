@@ -260,23 +260,28 @@ void BubbleMessageModel::setData(const DesktopChatStore* store,
             // A supplied read marker is authoritative. Missing markers and a
             // marker outside the loaded history cannot establish a boundary.
             // Freeze this entry boundary while read acknowledgements arrive.
-            if(entered) {
+            if(entered && !scheduled_mode_) {
                 const auto marker=std::find_if(conv->read_markers.begin(),conv->read_markers.end(),[&](const auto& m) { return m.user_id==current_user_id; });
                 std::size_t first=total;
                 if(marker!=conv->read_markers.end()) {
                     if(marker->last_read_message_id.empty() && tail==0) first=0;
                     else for(std::size_t i=tail;i<total;++i) if(conv->messages[i].message_id==marker->last_read_message_id) { first=i+1; break; }
                 }
-                for(std::size_t i=first;i<total;++i) if(conv->messages[i].sender_user_id!=current_user_id && !conv->messages[i].message_id.empty()) { unread_anchor_=conv->messages[i].message_id; break; }
+                for(std::size_t i=first;i<total;++i) if(!conv->messages[i].scheduled && conv->messages[i].sender_user_id!=current_user_id && !conv->messages[i].message_id.empty()) { unread_anchor_=conv->messages[i].message_id; break; }
             }
+            std::vector<const DesktopMessage*> visible;
+            for(const auto& message:conv->messages) if(message.scheduled==scheduled_mode_ && (!scheduled_mode_ || !message.deleted)) visible.push_back(&message);
+            if(scheduled_mode_) std::stable_sort(visible.begin(),visible.end(),[](const auto* a,const auto* b) { return a->scheduled_at_ms<b->scheduled_at_ms; });
             QDate day;
-            for(std::size_t i=tail;i<total;++i) {
-                const auto& message=conv->messages[i];
-                const auto next_day=QDateTime::fromMSecsSinceEpoch(message.created_at_ms).date();
-                if(message.created_at_ms>0 && day!=next_day && !(sample_metadata_enabled_ && QString::fromStdString(message.text).startsWith("[date]"))) {
+            for(const auto* selected:visible) {
+                const auto& message=*selected;
+                const auto shownTime=scheduled_mode_ ? message.scheduled_at_ms : message.created_at_ms;
+                const auto next_day=QDateTime::fromMSecsSinceEpoch(shownTime).date();
+                if(shownTime>0 && day!=next_day && !(sample_metadata_enabled_ && QString::fromStdString(message.text).startsWith("[date]"))) {
                     decltype(messages_)::value_type chip;
-                    chip.text="[date]"+QLocale(QLocale::English,QLocale::UnitedStates).toString(next_day,"MMMM d, yyyy").toStdString();
-                    chip.created_at_ms=message.created_at_ms;
+                    const auto current=QDate::currentDate(); const bool includeYear=!scheduled_mode_ || (next_day.year()!=current.year() && std::abs(next_day.year()*12+next_day.month()-current.year()*12-current.month())>3);
+                    chip.text="[date]"+std::string(scheduled_mode_ ? "Scheduled for " : "")+QLocale(QLocale::English,QLocale::UnitedStates).toString(next_day,includeYear ? "MMMM d, yyyy" : "MMMM d").toStdString();
+                    chip.created_at_ms=shownTime;
                     messages_.push_back(std::move(chip)); day=next_day;
                 }
                 if(!unread_anchor_.empty() && message.message_id==unread_anchor_) {
@@ -337,7 +342,8 @@ QVariant BubbleMessageModel::data(const QModelIndex& index, int role) const {
         const auto& other=messages_[other_row];
         if(m.message_id.empty() || other.message_id.empty() || m.deleted || other.deleted || m.sender_user_id.empty() || m.sender_user_id!=other.sender_user_id || m.created_at_ms<=0 || other.created_at_ms<=0) return false;
         if(m.text.rfind("[system]",0)==0 || other.text.rfind("[system]",0)==0 || (sample_metadata_enabled_ && (m.text.rfind("[date]",0)==0 || other.text.rfind("[date]",0)==0))) return false;
-        if(std::max(m.created_at_ms,other.created_at_ms)-std::min(m.created_at_ms,other.created_at_ms)>=900000) return false;
+        const auto time=scheduled_mode_ ? m.scheduled_at_ms : m.created_at_ms,otherTime=scheduled_mode_ ? other.scheduled_at_ms : other.created_at_ms;
+        if(std::max(time,otherTime)-std::min(time,otherTime)>=900000) return false;
         if(conversation_id_==current_user_id_ && (m.forwarded_from_sender_user_id!=other.forwarded_from_sender_user_id || m.forwarded_from_conversation_id!=other.forwarded_from_conversation_id)) return false;
         return true;
     };
@@ -362,8 +368,9 @@ QVariant BubbleMessageModel::data(const QModelIndex& index, int role) const {
             return sender_names_.value(id,conv->peer_kind=="channel" ? QString::fromStdString(conv->title) : id);
         }
         case TextRole:         return m.deleted ? QStringLiteral("<deleted>") : QString::fromStdString(m.text);
-        case CreatedAtMsRole:  return static_cast<qlonglong>(m.created_at_ms);
+        case CreatedAtMsRole:  return static_cast<qlonglong>(scheduled_mode_ && !m.message_id.empty() ? m.scheduled_at_ms : m.created_at_ms);
         case TickRole: {
+            if(scheduled_mode_) return QString();
             if (store_ == nullptr) return QString();
             return QString::fromStdString(store_->delivery_tick(conversation_id_, m.message_id));
         }

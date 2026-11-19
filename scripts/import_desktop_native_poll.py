@@ -27,14 +27,14 @@ def main():
   record=dict(path=path,sha256=digest(data),bytes=len(data),source=source,source_url=f'https://raw.githubusercontent.com/telegramdesktop/tdesktop/{TD}/{source}',id='A-native-'+path.replace('/','-').replace('.','-'),type='icon',required=True,status='reused',license='Upstream Telegram Desktop resource bundle; see NOTICE.md',source_evidence='CreatePollBox/polls.style/DetailedSettingsButton/settings.style at '+TD,handling_decision='Copy original vector/mask bytes; render DPR variants from the original SVG and tint alpha only.',implementation_target='client/src/app_desktop/assets/native/'+path)
   if side:record['render_logical_size']=[side,side]
   if "/settings/add" not in path:records.append(record)
- owned={r["path"] for r in records};first=next((i for i,e in enumerate(manifest['assets']) if e['path'] in owned),len(manifest['assets']));existing=[e for e in manifest['assets'] if e['path'] not in owned];insert=sum(e['path'] not in owned for e in manifest['assets'][:first]);manifest['assets']=existing[:insert]+records+existing[insert:];manifest['asset_count']=len(manifest['assets']);assert manifest['asset_count']==624
+ owned={r["path"] for r in records};first=next((i for i,e in enumerate(manifest['assets']) if e['path'] in owned),len(manifest['assets']));existing=[e for e in manifest['assets'] if e['path'] not in owned];insert=sum(e['path'] not in owned for e in manifest['assets'][:first]);manifest['assets']=existing[:insert]+records+existing[insert:];manifest['asset_count']=len(manifest['assets']);assert manifest['asset_count']==636
  icons.update(aliases);prepared['icon-map.json']=(json.dumps(icons,indent=2)+'\n').encode()
  for e in manifest['support_files']:
   if e['path'] in prepared:e['sha256']=digest(prepared[e['path']])
  prepared['manifest.json']=(json.dumps(manifest,indent=2)+'\n').encode()
  if args.verify_only:
   for path,data in prepared.items():assert (TARGET/path).read_bytes()==data,path
-  print('Verified624 assets/16support;14originalpollresources/3existingaddmasks');return 0
+  print('Verified636 assets/16support;14originalpollresources/3existingaddmasks');return 0
  for path,data in prepared.items():(TARGET/path).parent.mkdir(parents=True,exist_ok=True);(TARGET/path).write_bytes(data)
- print('Imported14originalpollresources;reused3existingaddmasks;624 assets/16support');return 0
+ print('Imported14originalpollresources;reused3existingaddmasks;636 assets/16support');return 0
 if __name__=='__main__':raise SystemExit(main())

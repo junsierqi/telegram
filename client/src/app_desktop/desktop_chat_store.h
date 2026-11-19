@@ -149,6 +149,7 @@ public:
     [[nodiscard]] std::string delivery_tick(const std::string& conversation_id,
                                             const std::string& message_id) const;
     [[nodiscard]] std::string last_message_id(const std::string& conversation_id) const;
+    [[nodiscard]] std::string last_history_message_id(const std::string& conversation_id) const;
     [[nodiscard]] std::string history_next_before_message_id(const std::string& conversation_id) const;
     [[nodiscard]] bool history_has_more(const std::string& conversation_id) const;
     [[nodiscard]] std::string latest_attachment_id(const std::string& conversation_id) const;

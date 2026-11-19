@@ -562,6 +562,26 @@ int main() {
         require(owner.conversations().empty() && owner.selected_conversation_id().empty(), "full snapshot resurrected absent conversation");
         std::cout << "[ok ] snapshot/delta/removal authority reconciles obsolete state\n";
     }
-    std::cout << "passed 23/23\n";
+    {
+        DesktopChatStore history;
+        history.set_current_user("alice");
+        SyncedConversation peer;
+        peer.conversation_id="scheduled-isolation"; peer.title="Schedule test";
+        SyncedMessage regular; regular.message_id="opaque-history"; regular.sender_user_id="bob"; regular.text="visible history"; regular.created_at_ms=1000;
+        SyncedMessage queued=regular; queued.message_id="opaque-queued"; queued.text="hidden future"; queued.scheduled=true; queued.scheduled_at_ms=9000000000000LL;
+        peer.messages={regular,queued}; SyncResult sync; sync.ok=true; sync.conversations={peer}; history.apply_sync(sync); history.set_selected_conversation(peer.conversation_id);
+        require(history.last_message_id(peer.conversation_id)==queued.message_id,"scheduled UI filter changed mixed sync cursor");
+        require(history.last_history_message_id(peer.conversation_id)==regular.message_id,"scheduled tail became read/action target");
+        require(history.search_selected_messages("hidden future").empty() && history.filtered_conversations("hidden future").empty(),"scheduled text leaked into ordinary search");
+        require(history.search_selected_messages("visible history").size()==1,"scheduled isolation removed regular search result");
+        const auto pending=history.add_pending_message(peer.conversation_id,"pending text");
+        require(history.last_history_message_id(peer.conversation_id)==regular.message_id,"local pending ID became read/action target");
+        history.fail_pending_message(peer.conversation_id,pending,"fixture failure");
+        require(history.last_history_message_id(peer.conversation_id)==regular.message_id,"failed local ID became read/action target");
+        sync.conversations[0].messages={queued}; history.apply_sync(sync);
+        require(history.last_history_message_id(peer.conversation_id).empty(),"scheduled-only peer exposed ordinary read/action target");
+        std::cout << "[ok ] scheduled search/read-target isolation excludes pending+failed locals and preserves sync cursor\n";
+    }
+    std::cout << "passed 24/24\n";
     return 0;
 }
