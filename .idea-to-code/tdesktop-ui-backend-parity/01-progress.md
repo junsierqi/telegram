@@ -4,7 +4,7 @@
 
 - Status: in_progress
 - Current focus: TASK-5
-- Next gate: Continue native UI parity;preserve previews52068/59012
+- Next gate: Native UI parity remains partial;preserve previews52068/59012
 
 ## Local Records
 
@@ -13,9 +13,9 @@
 | Role | Latest Evidence | Covers |
 |------|-----------------|--------|
 | Planner | REQ-5 TASK-5 requirements and acceptance matrix retain native desktop UI partial scope. F737 source evidence Message::drawInfo and chat.style uses image4px edge offset,8x2 padding and theme image colors;shared footer removes caption duplicate stamp and bare outside footer. Existing expansion source checker needs controller-based assertions instead of obsolete overlayTime token;added its exact path. Root executor,same-agent mode,no supervisor or delegation. Preserve F736 native menu actions/clipboard repair,preview59012,mobile2 and strict26failed9unverified;continue remaining native message/header flows. | REQ-5 |
-| Implementer | Implemented REQ-5 TASK-5 F744 CREATE_NO_WINDOW in scripts/desktop_preview_launcher.cpp and trace/audit notes;built launcher and prepared immutable preview284 using accepted app91816225. READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r42-20261119065348; PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r42-20261119120522;launcher guard r42-20261119113623. | REQ-5 |
-| Validator | REQ-5 TASK-5 source-only ran python artifacts/desktop-page-pass284-manifest.py for PE/source/hash proof;fixture-only ran python artifacts/desktop-page-pass284-package-smoke.py: deployed Windows GUI passed36.055s with external Qt paths removed and source reference map. Inspected preview-manifest.json32files app91816225/launcher08c9dcae;live-process.json PID52068 responding/native handle,old59012 preserved. Initial runner map/theme errors excluded. Actual desktop mouse/flicker and other-machine runtime unverified;Computer Use pipe unavailable. | REQ-5 |
-| Reviewer | REQ-5 TASK-5 same-agent review by root only; no separate agent ran checks. Implementation Quality Contract: verified packaged accepted bytes,local runtime resolution and launcher subsystems;no application GUI mutation. Obvious better alternative check:single creation flag reuses native launcher. Counterexample missing Qt paths tested;initial harness configuration failures retained. No new app GUI acceptance inferred from source flag or live PID. Both52068/59012 and mobile2 preserved;all UI goal remains partial. | REQ-5 |
+| Implementer | Implemented REQ-5 TASK-5 F745 ordered unique forward_targets in client/src/app_desktop/main.cpp chooser/snapshots/preview and per-item ACK handling,source selection pruning and actual multi-message fixtures;trace/audit docs. READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r42-20261119065348; PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r42-20261119125112;product guard r42-20261119122851. | REQ-5 |
+| Validator | REQ-5 TASK-5 fixture-only ran artifacts/desktop-page-pass285-qa.py:six suites pass e4553b55;real-product-path pass285-tcp.log localhost7/7. Source-only ran pass285-checks.py41/41 and pass285-proof.py710input5manifest41script exact. Manual-inspection multi preview/partial PNGs. Layout pass;strict pass285-parity.json26failed9unverified. Normal Select entry still pending;albums,short-name metadata,multi-recipient,remote/official and flags unverified. | REQ-5 |
+| Reviewer | REQ-5 TASK-5 same-agent review by root only; no separate agent ran checks. Implementation Quality Contract:ordered dedup/immutable IDs,draft actor-peer ownership,partial ACK/comment retry/newer edit and Saved failed selection covered. Obvious better alternative check:existing chooser/snapshot route reused;sequential supported SDK calls rather than invented batch/flags. Counterexamples deleted source in open chooser and stale session rejected. Normal Select/header/bulk Delete and broader native pixels remain partial. Previews52068/59012 and mobile2 preserved;no push. | REQ-5 |
 | Closer | Pre-close verify passed; prior role evidence is current. TASK-5 REQ-5 identified transient top-level menu-window source is closed by a partial milestone, while full native pixel acceptance remains incomplete. Final decision Progress with gate alignment partial26failed9unverified; final preview restarted and available. No commit,push,publish or baseline promotion. Continue static Settings/chat/info alignment with both Show-event and animation regressions retained; no blanket all-display no-flicker claim. | REQ-5 |
 
 ## Milestone History
@@ -6518,5 +6518,71 @@ Validation types: real-product-path, mock-only, fixture-only, source-only, dom-o
 ### 2026-11-19T12:08:25+00:00 - checkpoint
 
 - Detail: F744: REQ-5 TASK-5 console-free native launcher and immutable preview284; verified: source-only source/PE/hash proof;fixture-only deployed Windows GUI36.055s;live PID52068 responding;Pass283 accepted app bytes unchanged;Computer Use unavailable; gate: partial
+- Covers: REQ-5
+
+### 2026-11-19T12:08:26+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r42-20261119120826 for TASK-5
+
+### 2026-11-19T12:16:57+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r42-20261119121657 for TASK-5
+
+### 2026-11-19T12:16:57+00:00 - implementation-guarded-apply
+
+- Detail: Applied guarded patch for TASK-5: client/src/app_desktop/main.cpp
+
+### 2026-11-19T12:28:51+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r42-20261119122851 for TASK-5
+
+### 2026-11-19T12:28:51+00:00 - implementation-guarded-apply
+
+- Detail: Applied guarded patch for TASK-5: client/src/app_desktop/main.cpp
+
+### 2026-11-19T12:49:39+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r42-20261119124939 for TASK-5
+
+### 2026-11-19T12:51:12+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r42-20261119125112 for TASK-5
+
+### 2026-11-19T12:51:12+00:00 - implementation-guarded-apply
+
+- Detail: Applied guarded patch for TASK-5: docs/architecture/desktop-ui-trace.md, docs/architecture/tdesktop-parity-audit.md
+
+### 2026-11-19T12:52:43+00:00 - role-implementer
+
+- Detail: Implemented REQ-5 TASK-5 F745 ordered unique forward_targets in client/src/app_desktop/main.cpp chooser/snapshots/preview and per-item ACK handling,source selection pruning and actual multi-message fixtures;trace/audit docs. READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r42-20261119065348; PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r42-20261119125112;product guard r42-20261119122851.
+- Covers: REQ-5
+
+### 2026-11-19T12:52:43+00:00 - role-validator
+
+- Detail: REQ-5 TASK-5 fixture-only ran artifacts/desktop-page-pass285-qa.py:six suites pass e4553b55;real-product-path pass285-tcp.log localhost7/7. Source-only ran pass285-checks.py41/41 and pass285-proof.py710input5manifest41script exact. Manual-inspection multi preview/partial PNGs. Layout pass;strict pass285-parity.json26failed9unverified. Normal Select entry still pending;albums,short-name metadata,multi-recipient,remote/official and flags unverified.
+- Covers: REQ-5
+
+### 2026-11-19T12:52:44+00:00 - role-reviewer
+
+- Detail: REQ-5 TASK-5 same-agent review by root only; no separate agent ran checks. Implementation Quality Contract:ordered dedup/immutable IDs,draft actor-peer ownership,partial ACK/comment retry/newer edit and Saved failed selection covered. Obvious better alternative check:existing chooser/snapshot route reused;sequential supported SDK calls rather than invented batch/flags. Counterexamples deleted source in open chooser and stale session rejected. Normal Select/header/bulk Delete and broader native pixels remain partial. Previews52068/59012 and mobile2 preserved;no push.
+- Covers: REQ-5
+
+## F745 (gate: partial)
+
+- Timestamp: 2026-11-19T12:52:44+00:00
+- Delivered: REQ-5 TASK-5 immutable multi-message forwarding and partial draft ACK handling
+- Verified: fixture-only pass285 six suites;real-product-path TCP7/7;source-only41/41 and710input proof;strict26fail9unverified
+- Next: Wire ordinary Select/menu/topbar and native bulk Delete using the validated multi-message Forward route
+- Covers: REQ-5
+
+### Verification - F745 (gate: partial)
+
+- Timestamp: 2026-11-19T12:52:44+00:00
+- Verified: fixture-only pass285 six suites;real-product-path TCP7/7;source-only41/41 and710input proof;strict26fail9unverified
+- Covers: REQ-5
+
+### 2026-11-19T12:52:45+00:00 - checkpoint
+
+- Detail: F745: REQ-5 TASK-5 immutable multi-message forwarding and partial draft ACK handling; verified: fixture-only pass285 six suites;real-product-path TCP7/7;source-only41/41 and710input proof;strict26fail9unverified; gate: partial
 - Covers: REQ-5
 

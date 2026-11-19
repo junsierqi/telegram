@@ -13143,6 +13143,7 @@ protected:
         check_preview_scheduled_edit_drafts();
         check_preview_scheduled_selection();
         check_preview_forwarding();
+        check_preview_multi_forwarding();
         check_preview_reporting();
         check_preview_message_menus();
         check_preview_photo_information();
@@ -13361,13 +13362,36 @@ protected:
         choose(target); composer_->clear(); require(send_->isVisible() && voice_->isHidden(),"empty forward lost Send button"); send_message(); require(wait([&] { return !forward_inflight_; }) && count(target)==before+1 && composer_reply_mode_.isEmpty(),"empty-comment forward did not deliver to chosen recipient");
         bool routed=false; for(const auto& peer:provider->conversation_sync().conversations) if(peer.conversation_id==target) for(const auto& m:peer.messages) routed|=m.forwarded_from_conversation_id==source && m.forwarded_from_message_id==message.message_id; require(routed,"forward provenance/destination incorrect");
         choose(target); composer_->setText("Forward comment exactly once"); const auto beforeComment=count(target); send_message(); composer_->setText("Newer unsent target input"); require(wait([&] { return !forward_inflight_; }) && count(target)==beforeComment+2 && composer_->text()=="Newer unsent target input" && composer_reply_mode_.isEmpty(),"forward completion changed newer text or lost comment");
-        choose(target); composer_reply_target_id_="missing-forward-message"; composer_->setText("Acknowledged comment before forward failure"); const auto beforeFailure=count(target); send_message(); require(wait([&] { return !forward_inflight_; }) && count(target)==beforeFailure+1 && composer_->text().isEmpty() && composer_reply_mode_=="Forward","partial forward failure lost draft or retained delivered comment"); send_message(); require(wait([&] { return !forward_inflight_; }) && count(target)==beforeFailure+1 && composer_reply_mode_=="Forward","retry duplicated acknowledged comment"); capture("forward-retry-retained"); hide_composer_reply_bar();
+        choose(target); composer_reply_target_id_="missing-forward-message"; composer_forward_targets_={"missing-forward-message"}; composer_->setText("Acknowledged comment before forward failure"); const auto beforeFailure=count(target); send_message(); require(wait([&] { return !forward_inflight_; }) && count(target)==beforeFailure+1 && composer_->text().isEmpty() && composer_reply_mode_=="Forward","partial forward failure lost draft or retained delivered comment"); send_message(); require(wait([&] { return !forward_inflight_; }) && count(target)==beforeFailure+1 && composer_reply_mode_=="Forward","retry duplicated acknowledged comment"); capture("forward-retry-retained"); hide_composer_reply_bar();
         choose(target); composer_->clear(); send_message(); select(source); composer_->setText("Other peer input during forward"); require(wait([&] { return !forward_inflight_; }) && composer_->text()=="Other peer input during forward","forward completion changed another peer"); select(target); require(composer_reply_mode_.isEmpty(),"completed forward resurrected after peer return");
         choose(target); composer_->setText("Comment before newer edit"); send_message(); const auto editId=qstr(store_.last_history_message_id(target)); show_composer_reply_bar(editId,"Edit"); composer_->setText("New edit during forward"); require(wait([&] { return !forward_inflight_; }) && composer_reply_mode_=="Edit" && composer_->text()=="New edit during forward" && composer_before_edit_.has_value(),"forward completion damaged newer edit draft"); hide_composer_reply_bar(); require(composer_reply_mode_.isEmpty(),"Cancel newer edit resurrected acknowledged forward");
         const auto savedBefore=count("forward-saved"); choose("forward-saved"); require(wait([&] { return !forward_inflight_; }) && count("forward-saved")==savedBefore+1 && store_.selected_conversation_id()==source && composer_->text()=="Other peer input during forward","Saved Messages forward did not preserve source draft/navigation");
         page=open(); list=page->findChild<QListWidget*>("forwardRecipients"); QListWidgetItem* stale=nullptr; for(int i=0;i<list->count();++i) if(str(list->item(i)->data(Qt::UserRole).toString())==target) stale=list->item(i); require(stale,"stale chooser target missing"); ++session_generation_; list->itemClicked(stale); require(store_.selected_conversation_id()==source && composer_reply_mode_.isEmpty(),"old-generation chooser staged forward"); page->reject();
         modal_host_->dismissAll(); if(native_toast_) native_toast_->hide();
         std::cout << "[ok ] actual forward recipient search/Cancel/staging/peer drafts/empty Send/comment/newer input/partial failure/retry/generation guard; multi-recipient and option flags pending\n";
+    }
+
+    void check_preview_multi_forwarding() {
+        const auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
+        const auto settle=[] { QEventLoop loop; QTimer::singleShot(80,&loop,&QEventLoop::quit); loop.exec(); };
+        const auto wait=[&](auto done) { QElapsedTimer timer; timer.start(); while(!done() && timer.elapsed()<5000) settle(); return done(); };
+        modal_host_->dismissAll(); if(native_toast_) native_toast_->hide(); auto initial=gui_smoke_reference_sync(); backend::SyncedConversation saved; saved.conversation_id="multi-saved"; saved.title="Saved Messages"; saved.peer_kind="user"; saved.participant_user_ids={"alice"}; saved.full_snapshot=true; initial.conversations.push_back(saved); client_=desktop_ui::make_preview_backend(initial,"alice"); ++session_generation_; const auto provider=client_; const std::string source="ref_user_hello_blake",target="ref_group_three";
+        const auto first=provider->send_message(source,"First ordered forward",false,0),second=provider->send_message(source,"Second ordered forward",false,0); require(first.ok && second.ok,"multi-forward fixture send failed"); store_.clear(); store_.set_current_user("alice"); store_.apply_sync(provider->conversation_sync());
+        backend::MessageResult phantom; phantom.ok=true; phantom.message_id="multi-forward-missing-backend"; phantom.sender_user_id="alice"; phantom.text="Keep failed forward"; phantom.created_at_ms=QDateTime::currentMSecsSinceEpoch(); store_.apply_sent_message(source,phantom);
+        const QStringList ids={qstr(first.message_id),qstr(second.message_id)},partial={qstr(first.message_id),qstr(second.message_id),qstr(phantom.message_id)};
+        const auto select=[&](const std::string& peer) { store_.set_selected_conversation(peer); conversation_->setText(qstr(peer)); render_store(); };
+        const auto count=[&](const std::string& peer) { for(const auto& p:provider->conversation_sync().conversations) if(p.conversation_id==peer) return p.messages.size(); return size_t(0); };
+        const auto choose=[&](QStringList values,const std::string& destination) { select(source); forward_messages(values); settle(); auto* page=qobject_cast<QDialog*>(first_top_level("forwardRecipientModal")); require(page,"multi-forward chooser missing"); auto* peers=page->findChild<QListWidget*>("forwardRecipients"); QListWidgetItem* row=nullptr; for(int i=0;i<peers->count();++i) if(str(peers->item(i)->data(Qt::UserRole).toString())==destination) row=peers->item(i); require(row,"multi-forward destination missing"); peers->itemClicked(row); settle(); };
+        select(target); composer_->setText("Keep multi target comment"); select(source); composer_->setText("Keep multi source draft"); forward_messages(ids); auto* chooser=qobject_cast<QDialog*>(first_top_level("forwardRecipientModal")); require(chooser,"multi-forward Cancel fixture missing"); chooser->reject(); require(composer_->text()=="Keep multi source draft" && composer_reply_mode_.isEmpty(),"multi-forward Cancel changed source draft");
+        choose({ids[0],ids[1],ids[0]},target); require(composer_forward_targets_==ids && composer_reply_preview_->accessibleDescription()=="2 forwarded messages" && composer_->text()=="Keep multi target comment","multi-forward lost ordered unique IDs/count/comment"); select(source); require(composer_->text()=="Keep multi source draft","multi-forward polluted source draft"); select(target); require(composer_forward_targets_==ids,"multi-forward draft lost IDs after peer return"); if(!args_.smoke_save_dir.empty()) composer_reply_preview_->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("forward-multiple-preview-runtime.png"));
+        composer_->clear(); const auto before=count(target); message_action_id_->setText("wrong-debug-forward-id"); send_message(); composer_->setText("Newer multi target input"); require(wait([&] { return !forward_inflight_; }) && count(target)==before+2 && composer_forward_targets_.isEmpty() && composer_reply_mode_.isEmpty() && composer_->text()=="Newer multi target input","multi-forward completion lost newer input or target count");
+        for(const auto& peer:provider->conversation_sync().conversations) if(peer.conversation_id==target) { require(peer.messages[peer.messages.size()-2].forwarded_from_message_id==first.message_id && peer.messages.back().forwarded_from_message_id==second.message_id,"multi-forward reordered or substituted source IDs"); }
+        choose(partial,target); composer_->setText("Acknowledge this multi comment once"); const auto beforePartial=count(target); send_message(); require(wait([&] { return !forward_inflight_; }) && count(target)==beforePartial+3 && composer_->text().isEmpty() && composer_forward_targets_==QStringList{qstr(phantom.message_id)} && composer_reply_target_id_==qstr(phantom.message_id),"partial multi-forward lost failed ID or kept acknowledged comment/items"); send_message(); require(wait([&] { return !forward_inflight_; }) && count(target)==beforePartial+3 && composer_forward_targets_==QStringList{qstr(phantom.message_id)},"multi-forward retry duplicated acknowledged items/comment"); if(!args_.smoke_save_dir.empty()) composer_reply_preview_->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("forward-multiple-partial-runtime.png")); hide_composer_reply_bar();
+        choose(partial,target); composer_->clear(); send_message(); show_composer_reply_bar(qstr(store_.last_history_message_id(target)),"Edit"); composer_->setText("New edit during partial batch"); require(wait([&] { return !forward_inflight_; }) && composer_reply_mode_=="Edit" && composer_->text()=="New edit during partial batch","partial batch damaged newer edit"); hide_composer_reply_bar(); require(composer_reply_mode_=="Forward" && composer_forward_targets_==QStringList{qstr(phantom.message_id)},"Cancel edit lost remaining forward list"); hide_composer_reply_bar();
+        select(source); messages_->clearMessageSelection(false); for(const auto& id:partial) require(messages_->selectMessage(id),"Saved partial source selection missing"); require(messages_->selectedMessageIds()==partial,"source selection ordering changed"); const auto beforeSaved=count("multi-saved"); choose(partial,"multi-saved"); require(wait([&] { return !forward_inflight_; }) && count("multi-saved")==beforeSaved+2 && store_.selected_conversation_id()==source && messages_->selectedMessageIds()==QStringList{qstr(phantom.message_id)} && composer_->text()=="Keep multi source draft","Saved partial forward lost failed selection or source draft");
+        messages_->clearMessageSelection(false); for(const auto& id:ids) messages_->selectMessage(id); choose(ids,"multi-saved"); require(wait([&] { return !forward_inflight_; }) && messages_->selectedMessageIds().isEmpty() && count("multi-saved")==beforeSaved+4,"Saved forward did not clear only acknowledged selection");
+        select(source); forward_messages(ids); chooser=qobject_cast<QDialog*>(first_top_level("forwardRecipientModal")); require(chooser,"stale multi-forward chooser missing"); auto* list=chooser->findChild<QListWidget*>("forwardRecipients"); QListWidgetItem* row=nullptr; for(int i=0;i<list->count();++i) if(str(list->item(i)->data(Qt::UserRole).toString())==target) row=list->item(i); require(row,"stale multi-forward row missing"); ++session_generation_; list->itemClicked(row); require(store_.selected_conversation_id()==source && composer_reply_mode_.isEmpty(),"stale multi-forward staged another-account draft"); --session_generation_; store_.apply_message_deleted(source,first.message_id); list->itemClicked(row); require(store_.selected_conversation_id()==source && composer_reply_mode_.isEmpty(),"deleted source in chooser remained forwardable"); chooser->reject();
+        modal_host_->dismissAll(); if(native_toast_) native_toast_->hide(); std::cout<<"[ok ] immutable multi-message forward ordered unique IDs/count/peer drafts/newer input/comment ACK/partial retry/newer edit/Saved selection/stale actor+deleted source;multi-recipient/flags/albums remain open\n";
     }
 
     void check_preview_history_removal() {
@@ -18473,13 +18497,13 @@ protected:
     }
 
     struct ComposerSnapshot {
-        QString text,target,mode; int position=0,anchor=0; QString forward_source; quint64 forward_token=0;
+        QString text,target,mode; int position=0,anchor=0; QString forward_source; quint64 forward_token=0; QStringList forward_targets;
     };
     struct ComposerDraftState { ComposerSnapshot current; std::optional<ComposerSnapshot> before_edit; };
 
     ComposerSnapshot composer_snapshot() const {
         const auto cursor=composer_->textCursor();
-        return {composer_->text(),composer_reply_target_id_,composer_reply_mode_,cursor.position(),cursor.anchor(),composer_forward_source_,composer_forward_token_};
+        return {composer_->text(),composer_reply_target_id_,composer_reply_mode_,cursor.position(),cursor.anchor(),composer_forward_source_,composer_forward_token_,composer_forward_targets_};
     }
 
     bool composer_target_loaded(const ComposerSnapshot& snapshot) const {
@@ -18494,7 +18518,7 @@ protected:
         composer_before_edit_.reset(); hide_composer_reply_bar(); composer_->setText(snapshot.text);
         auto cursor=composer_->textCursor(); const int maximum=std::max(0,composer_->document()->characterCount()-1);
         cursor.setPosition(std::clamp(snapshot.anchor,0,maximum)); cursor.setPosition(std::clamp(snapshot.position,0,maximum),QTextCursor::KeepAnchor); composer_->setTextCursor(cursor);
-        composer_forward_source_=snapshot.forward_source; composer_forward_token_=snapshot.forward_token;
+        composer_forward_source_=snapshot.forward_source; composer_forward_token_=snapshot.forward_token; composer_forward_targets_=snapshot.forward_targets;
         if(snapshot.mode=="Forward" && !snapshot.forward_source.isEmpty()) show_composer_reply_bar(snapshot.target,snapshot.mode);
         else if(composer_target_loaded(snapshot)) show_composer_reply_bar(snapshot.target,snapshot.mode);
     }
@@ -18647,6 +18671,14 @@ protected:
                 preview=message.deleted ? "Deleted message" : !message.text.empty() ? qstr(message.text) : !message.filename.empty() ? qstr(message.filename) : "Message";
                 if(!message.attachment_id.empty()) thumbnail=thumbnail_cache_.value(qstr(message.attachment_id));
             }
+            if(composer_forward_targets_.size()>1) {
+                QStringList names; QSet<QString> senders;
+                for(const auto& id:composer_forward_targets_) for(const auto& peer:store_.conversations()) if(qstr(peer.conversation_id)==composer_forward_source_) for(const auto& message:peer.messages) if(qstr(message.message_id)==id) {
+                    const auto sender=qstr(message.forwarded_from_sender_user_id.empty() ? message.sender_user_id : message.forwarded_from_sender_user_id); if(senders.contains(sender)) continue; senders.insert(sender); names.push_back(sender_names_.value(sender,sender==qstr(store_.current_user_id()) ? display_name_->text() : peer_display_title(peer)));
+                }
+                if(names.size()==2) title=names[0]+" and "+names[1]; else if(names.size()>2) title=names[0]+" and "+QString::number(names.size()-1)+" others"; else if(!names.isEmpty()) title=names.front();
+                preview=QString::number(composer_forward_targets_.size())+" forwarded messages"; thumbnail={};
+            }
             preview.replace('\n',' '); composer_reply_preview_->setPreview("Forward",title,preview,thumbnail); return;
         }
         if(const auto* peer=store_.selected_conversation()) for(const auto& message:peer->messages) if(qstr(message.message_id)==composer_reply_target_id_) {
@@ -18664,7 +18696,7 @@ protected:
     void show_composer_reply_bar(const QString& message_id, const QString& mode) {
         if (!composer_reply_bar_ || !composer_reply_preview_) return;
         if(!composer_restoring_ && mode=="Edit" && composer_reply_mode_!="Edit") composer_before_edit_=composer_snapshot();
-        if(mode!="Forward") { composer_forward_source_.clear(); composer_forward_token_=0; }
+        if(mode!="Forward") { composer_forward_source_.clear(); composer_forward_token_=0; composer_forward_targets_.clear(); }
         composer_reply_target_id_=message_id; composer_reply_mode_=mode; message_action_id_->setText(message_id);
         refresh_composer_reply_preview(); composer_reply_bar_->setVisible(true); refresh_composer_status();
     }
@@ -18674,7 +18706,7 @@ protected:
         composer_before_edit_.reset();
         composer_reply_target_id_.clear();
         composer_reply_mode_.clear();
-        composer_forward_source_.clear(); composer_forward_token_=0;
+        composer_forward_source_.clear(); composer_forward_token_=0; composer_forward_targets_.clear();
         if (composer_reply_bar_ != nullptr) composer_reply_bar_->setVisible(false);
         if(before_edit) apply_composer_snapshot(*before_edit);
         refresh_composer_status();
@@ -19056,10 +19088,15 @@ protected:
     }
 
     void forward_message(const QString& explicitMessage={}) {
-        const auto owner=client_; const auto generation=session_generation_; const auto user=store_.current_user_id(),source=store_.selected_conversation_id();
         const auto id=explicitMessage.isEmpty() ? message_action_id_->text().trimmed() : explicitMessage;
-        const auto* current=store_.selected_conversation();
-        if(!owner || !current || scheduled_history_active() || id.isEmpty() || std::none_of(current->messages.begin(),current->messages.end(),[&](const auto& m) { return qstr(m.message_id)==id && !m.deleted && !m.scheduled && m.message_id.rfind("local_",0)!=0; })) return;
+        forward_messages({id});
+    }
+
+    void forward_messages(QStringList ids) {
+        ids.removeDuplicates();
+        const auto owner=client_; const auto generation=session_generation_; const auto user=store_.current_user_id(),source=store_.selected_conversation_id();
+        const auto valid=[this,owner,generation,user,source,ids] { const auto* current=store_.selected_conversation(); return owner && current && !ids.isEmpty() && ids.size()<=100 && !scheduled_history_active() && client_==owner && session_generation_==generation && store_.current_user_id()==user && current->conversation_id==source && std::all_of(ids.begin(),ids.end(),[&](const auto& id) { return !id.isEmpty() && std::any_of(current->messages.begin(),current->messages.end(),[&](const auto& message) { return qstr(message.message_id)==id && !message.deleted && !message.scheduled && message.delivery_state!="pending" && message.delivery_state!="failed"; }); }); };
+        if(!valid()) return; const auto id=ids.front();
         auto* dialog=new QDialog(this); dialog->setObjectName("forwardRecipientModal"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->resize(364,594);
         auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0);
         auto* title=new NativeSettingsTitle(QStringLiteral("Forward to\u2026")); title->setFixedHeight(48); title->setContentsMargins(24,0,24,0); root->addWidget(title);
@@ -19076,22 +19113,23 @@ protected:
         auto* actions=new QHBoxLayout(); actions->setContentsMargins(6,10,10,10); actions->addStretch(); auto* cancel=new NativeBoxButton("Cancel"); cancel->setProperty("nativeCallFooter",true); cancel->setAutoDefault(false); cancel->setFixedHeight(34); actions->addWidget(cancel); root->addLayout(actions);
         connect(cancel,&QPushButton::clicked,dialog,&QDialog::reject);
         connect(search,&QLineEdit::textChanged,list,[list](const QString& text) { int count=0; for(int i=0;i<list->count();++i) { auto* row=list->item(i); const bool match=row->text().contains(text.trimmed(),Qt::CaseInsensitive); row->setHidden(!match); count+=match; } list->setStatus(count ? QString() : QString("No chats found")); });
-        const auto choose=[this,page=QPointer<QDialog>(dialog),owner,generation,user,source,id](QListWidgetItem* row) {
-            if(!page || !row || client_!=owner || session_generation_!=generation || store_.current_user_id()!=user || store_.selected_conversation_id()!=source || scheduled_history_active()) return;
+        const auto choose=[this,page=QPointer<QDialog>(dialog),owner,generation,user,source,id,ids,valid](QListWidgetItem* row) {
+            if(!page || !page->isVisible() || !row || !valid()) return;
             const auto destination=str(row->data(Qt::UserRole).toString());
             const auto peers=store_.conversations(); if(std::none_of(peers.begin(),peers.end(),[&](const auto& p) { return p.conversation_id==destination; })) return;
             const auto target=std::find_if(peers.begin(),peers.end(),[&](const auto& p) { return p.conversation_id==destination; });
             if(is_saved_messages_peer(*target) && destination!=source) {
                 if(forward_inflight_) return;
-                ComposerSnapshot draft; draft.mode="Forward"; draft.target=id; draft.forward_source=qstr(source); draft.forward_token=++forward_token_sequence_;
+                ComposerSnapshot draft; draft.mode="Forward"; draft.target=id; draft.forward_source=qstr(source); draft.forward_token=++forward_token_sequence_; draft.forward_targets=ids;
                 page->accept(); submit_forward_draft(destination,draft); return;
             }
             const auto details=desktop_ui::preview_peer_details(*owner,destination);
             if(details.can_send.has_value() && !*details.can_send) { show_native_toast("You can't send messages to this chat.",page); return; }
+            if(messages_->selectedMessageIds()==ids) messages_->clearMessageSelection();
             page->accept(); store_.set_selected_conversation(destination); conversation_->setText(qstr(destination)); render_store();
             // Leave an active edit before staging a forward, restoring its previous text.
             if(composer_reply_mode_=="Edit") hide_composer_reply_bar();
-            composer_forward_source_=qstr(source); composer_forward_token_=++forward_token_sequence_; show_composer_reply_bar(id,"Forward"); composer_->setFocus();
+            composer_forward_source_=qstr(source); composer_forward_token_=++forward_token_sequence_; composer_forward_targets_=ids; show_composer_reply_bar(id,"Forward"); composer_->setFocus();
         };
         connect(list,&QListWidget::itemClicked,dialog,choose);
         connect(list,&QListWidget::itemActivated,dialog,choose);
@@ -19107,23 +19145,37 @@ protected:
 
     void submit_forward_draft(const std::string& destination,const ComposerSnapshot& submitted) {
         if(!client_ || destination.empty() || forward_inflight_) return;
+        const auto targets=submitted.forward_targets.isEmpty() ? QStringList{submitted.target} : submitted.forward_targets;
+        if(targets.isEmpty() || targets.size()>100 || submitted.forward_source.isEmpty() || targets.contains(QString())) return;
         const auto owner=client_; const auto generation=session_generation_; const auto user=store_.current_user_id();
         forward_generation_=generation; forward_inflight_=true; send_->setEnabled(false);
-        std::thread([this,guard=QPointer<DesktopWindow>(this),owner,generation,user,destination,submitted] {
+        std::thread([this,guard=QPointer<DesktopWindow>(this),owner,generation,user,destination,submitted,targets] {
             backend::MessageResult comment; const bool hasComment=!submitted.text.trimmed().isEmpty();
             if(hasComment) comment=owner->send_message(destination,str(submitted.text),false,0);
-            backend::MessageResult sent; if(!hasComment || comment.ok) sent=owner->forward_message(str(submitted.forward_source),str(submitted.target),destination);
-            QMetaObject::invokeMethod(qApp,[this,guard,owner,generation,user,destination,submitted,hasComment,comment,sent] {
+            std::vector<std::pair<QString,backend::MessageResult>> results;
+            if(!hasComment || comment.ok) for(const auto& id:targets) results.emplace_back(id,owner->forward_message(str(submitted.forward_source),str(id),destination));
+            QMetaObject::invokeMethod(qApp,[this,guard,owner,generation,user,destination,submitted,targets,hasComment,comment,results=std::move(results)] {
                 if(!guard || shutting_down_ || client_!=owner || session_generation_!=generation || store_.current_user_id()!=user) return;
-                forward_inflight_=false; send_->setEnabled(true);
+                forward_inflight_=false; send_->setEnabled(true); QStringList remaining=targets,acknowledged;
                 if(hasComment && comment.ok) store_.apply_sent_message(destination,comment);
-                if(sent.ok) store_.apply_sent_message(destination,sent);
-                // Update only the originating draft. A newer comment or another chat is never cleared.
-                const auto finish=[&](ComposerSnapshot& draft) { if(draft.mode!="Forward" || draft.forward_token!=submitted.forward_token || draft.forward_source!=submitted.forward_source || draft.target!=submitted.target) return false; if(hasComment && comment.ok && draft.text==submitted.text) draft.text.clear(); if(sent.ok) { draft.mode.clear(); draft.target.clear(); draft.forward_source.clear(); draft.forward_token=0; } return sent.ok || (hasComment && comment.ok); };
+                for(const auto& [id,result]:results) if(result.ok) { store_.apply_sent_message(destination,result); remaining.removeAll(id); acknowledged.push_back(id); }
+                // Only acknowledged items leave the captured draft. A retry
+                // cannot duplicate them or a separately acknowledged comment.
+                const auto finish=[&](ComposerSnapshot& draft) {
+                    const auto ids=draft.forward_targets.isEmpty() ? QStringList{draft.target} : draft.forward_targets;
+                    if(draft.mode!="Forward" || draft.forward_token!=submitted.forward_token || draft.forward_source!=submitted.forward_source || ids!=targets) return false;
+                    if(hasComment && comment.ok && draft.text==submitted.text) draft.text.clear();
+                    if(remaining.isEmpty()) { draft.mode.clear(); draft.target.clear(); draft.forward_source.clear(); draft.forward_targets.clear(); draft.forward_token=0; }
+                    else { draft.forward_targets=remaining; draft.target=remaining.front(); }
+                    return !acknowledged.isEmpty() || (hasComment && comment.ok);
+                };
                 if(composer_draft_peer_==destination && !scheduled_history_active()) { if(composer_before_edit_) finish(*composer_before_edit_); auto current=composer_snapshot(); if(finish(current)) apply_composer_snapshot(current); }
                 else if(scheduled_peer_==destination) { finish(scheduled_regular_draft_); if(scheduled_regular_before_) finish(*scheduled_regular_before_); }
                 else { auto it=composer_drafts_.find(qstr(destination)); if(it!=composer_drafts_.end()) { finish(it->current); if(it->before_edit) finish(*it->before_edit); } }
-                save_cache(); render_store(); if(!sent.ok) show_native_toast("Couldn't forward the message. Your draft has been kept.");
+                // Saved Messages forwards immediately. Preserve failed source
+                // selections; never replace a newer selection or another peer.
+                if(store_.selected_conversation_id()==str(submitted.forward_source) && !scheduled_history_active() && messages_->selectedMessageIds()==targets) for(const auto& id:acknowledged) messages_->selectMessage(id,true);
+                save_cache(); render_store(); if(!remaining.isEmpty()) show_native_toast(targets.size()>1 ? "Some messages couldn't be forwarded. Unsent items have been kept." : "Couldn't forward the message. Your draft has been kept.");
             },Qt::QueuedConnection);
         }).detach();
     }
@@ -20642,6 +20694,7 @@ protected:
     QString composer_reply_target_id_;
     QString composer_reply_mode_;
     QString composer_forward_source_;
+    QStringList composer_forward_targets_;
     quint64 composer_forward_token_=0,forward_token_sequence_=0;
     bool forward_inflight_=false;
     quint64 forward_generation_=0;
