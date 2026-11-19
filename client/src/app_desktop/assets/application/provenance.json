@@ -1,0 +1,18 @@
+{
+  "logo_256.png": {
+    "source": "Telegram/Resources/art/logo_256.png",
+    "sha256": "3fb1400c7dc9bbc3b5cb3ffedcbf4a9b09c53e28b57a7ff33a8a6b9048864090"
+  },
+  "logo_256_no_margin.png": {
+    "source": "Telegram/Resources/art/logo_256_no_margin.png",
+    "sha256": "44af9a76a532559ef8cb450b48096713be819103ab79a19d7e4abb9b32ff4cb7"
+  },
+  "icon256.ico": {
+    "source": "Telegram/Resources/art/icon256.ico",
+    "sha256": "6d27da5cf7669e32dc2cf09e331befe8e39045f75f95e0cbfe02c16e675d81bb"
+  },
+  "tray_monochrome.svg": {
+    "source": "Telegram/Resources/icons/tray_monochrome.svg",
+    "sha256": "c7978d0b35de409fc59b67bdfec7d6c24ecd144804270eb6e7f17246d0c75030"
+  }
+}

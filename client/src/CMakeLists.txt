@@ -93,6 +93,18 @@ if(Qt6_FOUND)
     if(WIN32)
         add_executable(app_desktop_preview WIN32 "${PROJECT_SOURCE_DIR}/scripts/desktop_preview_launcher.cpp")
     endif()
+    if(WIN32)
+        set(TELEGRAM_DESKTOP_APP_ICON "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/application/icon256.ico")
+        configure_file(app_desktop/assets/application/windows_icon.rc.in
+            "${CMAKE_CURRENT_BINARY_DIR}/desktop_application_icon.rc" @ONLY)
+        target_sources(app_desktop PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/desktop_application_icon.rc")
+        target_sources(app_desktop_preview PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/desktop_application_icon.rc")
+    endif()
+    qt_add_resources(app_desktop desktop_application_assets PREFIX "/application"
+        BASE "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/application"
+        FILES app_desktop/assets/application/logo_256.png
+              app_desktop/assets/application/logo_256_no_margin.png
+              app_desktop/assets/application/tray_monochrome.svg)
     find_package(Qt6 REQUIRED COMPONENTS Svg)
     target_sources(app_desktop PRIVATE
         app_desktop/desktop_assets.cpp app_desktop/desktop_assets.h

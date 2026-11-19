@@ -19,7 +19,9 @@
 #include <QDragLeaveEvent>
 #include <QDropEvent>
 #include <QImage>
+#include <QSvgRenderer>
 #include <QLineF>
+#include <QMoveEvent>
 #include <QHideEvent>
 #include <QHelpEvent>
 #include <QToolTip>
@@ -1240,6 +1242,7 @@ class NativeTimelineSelectionButton final : public QAbstractButton {
 public:
     NativeTimelineSelectionButton(QString label,bool light,QWidget* parent):QAbstractButton(parent),label_(std::move(label)),light_(light),ripple_(this) { setFixedHeight(34); setFont(buttonFont()); setCursor(Qt::PointingHandCursor); setFocusPolicy(Qt::StrongFocus); connect(this,&QAbstractButton::released,this,[this] { ripple_.stop(); }); }
     void setCount(int count) { count_=count; setAccessibleName(label_+(light_ ? QString() : " "+QString::number(count))); update(); }
+    void setLabel(QString label) { label_=std::move(label); setCount(count_); }
     int contentWidth() const { const QFontMetrics metrics(buttonFont()); return metrics.horizontalAdvance(label_)+(light_ ? 0 : 7+metrics.horizontalAdvance(QString::number(count_))); }
     int naturalWidth() const { return contentWidth()+(light_ ? 18 : 34); }
     void setOuterCorners(qreal left,qreal right) { left_=left; right_=right; update(); }
@@ -1265,7 +1268,7 @@ class NativeTimelineSelectionBar final : public QWidget {
 public:
     NativeTimelineSelectionButton *sendNow,*remove,*cancel;
     explicit NativeTimelineSelectionBar(QWidget* parent=nullptr):QWidget(parent) { setObjectName("scheduledSelectionHeader"); setFixedHeight(54); sendNow=new NativeTimelineSelectionButton("SEND NOW",false,this); sendNow->setObjectName("selectionSendNow"); remove=new NativeTimelineSelectionButton("DELETE",false,this); remove->setObjectName("selectionDelete"); cancel=new NativeTimelineSelectionButton("CANCEL",true,this); cancel->setObjectName("selectionCancel"); hide(); }
-    void setCount(int count,bool canDelete,bool busy) { sendNow->setCount(count); remove->setCount(count); cancel->setCount(count); remove->setVisible(canDelete); sendNow->setEnabled(!busy); remove->setEnabled(!busy); arrange(); }
+    void setCount(int count,bool canDelete,bool busy,bool scheduled=true) { sendNow->setLabel(scheduled ? "SEND NOW" : "FORWARD"); sendNow->setCount(count); remove->setCount(count); cancel->setCount(count); remove->setVisible(canDelete); sendNow->setEnabled(!busy); remove->setEnabled(!busy); arrange(); }
 protected:
     void resizeEvent(QResizeEvent* event) override { QWidget::resizeEvent(event); arrange(); }
     void paintEvent(QPaintEvent*) override { QPainter p(this); p.fillRect(rect(),native_resolved_color("windowBg",Qt::white)); }
@@ -1354,15 +1357,19 @@ private:
 class NativeComposePreview final : public QWidget {
 public:
     NativeTopBarButton* cancel=nullptr;
+    std::function<void()> activated;
     explicit NativeComposePreview(QWidget* parent=nullptr):QWidget(parent) {
         setObjectName("composerReplyBar"); setFixedHeight(49);
         cancel=new NativeTopBarButton("compose_close",this); cancel->setObjectName("composerReplyCancel"); cancel->setFixedSize(49,49); cancel->setAccessibleName("Cancel reply"); cancel->setToolTip("Cancel");
     }
     void setPreview(QString mode,QString name,QString text,QPixmap thumbnail={}) {
         mode_=std::move(mode); name_=std::move(name); text_=std::move(text); thumbnail_=std::move(thumbnail);
+        setFocusPolicy(mode_=="Forward" ? Qt::StrongFocus : Qt::NoFocus); setCursor(mode_=="Forward" ? Qt::PointingHandCursor : Qt::ArrowCursor); setToolTip(mode_=="Forward" ? "Forwarding options" : QString());
         setAccessibleName(name_); setAccessibleDescription(text_); cancel->setAccessibleName(mode_=="Edit" ? "Cancel edit" : mode_=="Forward" ? "Cancel forwarding" : "Cancel reply"); update();
     }
 protected:
+    void mouseReleaseEvent(QMouseEvent* event) override { if(mode_=="Forward" && event->button()==Qt::LeftButton && rect().contains(event->position().toPoint()) && activated) activated(); else QWidget::mouseReleaseEvent(event); }
+    void keyPressEvent(QKeyEvent* event) override { if(mode_=="Forward" && (event->key()==Qt::Key_Return || event->key()==Qt::Key_Enter || event->key()==Qt::Key_Space) && activated) { event->accept(); activated(); } else QWidget::keyPressEvent(event); }
     void resizeEvent(QResizeEvent* event) override { QWidget::resizeEvent(event); cancel->move(width()-49,0); }
     void paintEvent(QPaintEvent*) override {
         const auto variant=desktop_ui::design::active_theme_variant(); const auto& palette=desktop_ui::design::native_settings_colors();
@@ -1662,6 +1669,78 @@ protected:
 private:
     void relocate() { if(radio_ && parentWidget()) { move(std::max(0,parentWidget()->width()-23-40),radio_->y()+(radio_->height()-40)/2); raise(); } }
     QPointer<QRadioButton> radio_; QString token_; NativeRippleAnimation ripple_;
+};
+
+class NativeMessageReactionButton final : public QPushButton {
+public:
+    explicit NativeMessageReactionButton(QString token,QWidget* parent):QPushButton(parent),token_(std::move(token)),scale_(this) {
+        setObjectName("messageReaction_"+token_); setAccessibleName("React: "+native_favorite_reaction_symbol(token_));
+        setFixedSize(32,32); setCursor(Qt::PointingHandCursor); setFocusPolicy(Qt::StrongFocus); setAutoDefault(false);
+        scale_.setDuration(120); connect(&scale_,&QVariantAnimation::valueChanged,this,[this](const QVariant&) { update(); });
+    }
+protected:
+    void enterEvent(QEnterEvent* event) override { animate(1.15); QPushButton::enterEvent(event); }
+    void leaveEvent(QEvent* event) override { animate(1.); QPushButton::leaveEvent(event); }
+    void hideEvent(QHideEvent* event) override { scale_.stop(); factor_=1.; QPushButton::hideEvent(event); }
+    void paintEvent(QPaintEvent*) override {
+        QPainter painter(this); painter.setRenderHint(QPainter::SmoothPixmapTransform);
+        const auto factor=scale_.state()==QAbstractAnimation::Running ? scale_.currentValue().toReal() : factor_;
+        const auto side=std::min(32.,26.*factor); const auto pix=desktop_assets::native_emoji_pixmap(native_favorite_reaction_symbol(token_),26,devicePixelRatioF());
+        painter.drawPixmap(QRectF((32-side)/2,(32-side)/2,side,side),pix,QRectF(0,0,pix.width(),pix.height()));
+        if(hasFocus()) { painter.setRenderHint(QPainter::Antialiasing); painter.setPen(QPen(QColor(desktop_ui::design::native_settings_colors().active_text),1,Qt::DotLine)); painter.setBrush(Qt::NoBrush); painter.drawEllipse(QRectF(1,1,30,30)); }
+    }
+private:
+    void animate(qreal to) { factor_=scale_.state()==QAbstractAnimation::Running ? scale_.currentValue().toReal() : factor_; scale_.stop(); scale_.setStartValue(factor_); scale_.setEndValue(to); factor_=to; scale_.start(); }
+    QString token_; QVariantAnimation scale_; qreal factor_=1.;
+};
+
+class NativeMessageReactionStrip final : public QWidget {
+public:
+    NativeMessageReactionStrip(QMenu* menu,std::function<void(QString)> chosen):QWidget(menu),menu_(menu) {
+        setObjectName("messageReactionStrip"); setStyleSheet("QWidget#messageReactionStrip {background:transparent;}"); setFixedHeight(54); setMinimumWidth(60); setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed); setAttribute(Qt::WA_TranslucentBackground);
+        tail_=new QLabel(menu); tail_->setObjectName("messageReactionTail"); tail_->setAttribute(Qt::WA_TransparentForMouseEvents); tail_->setFixedSize(24,24); tail_->setStyleSheet("background:transparent;");
+        const QStringList tokens={"+1","heart","fire","laugh","sad"};
+        for(const auto& token:tokens) {
+            auto* button=new NativeMessageReactionButton(token,this); button->move(7+buttons_.size()*32,4); button->installEventFilter(this); buttons_.push_back(button);
+            connect(button,&QPushButton::clicked,this,[this,chosen,token] { if(menu_) menu_->close(); chosen(token); });
+        }
+        menu->installEventFilter(this);
+    }
+    QSize sizeHint() const override { return {60,54}; }
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter painter(this); painter.setRenderHint(QPainter::Antialiasing); painter.setPen(Qt::NoPen);
+        painter.setBrush(QColor(desktop_ui::design::active_theme().surface)); painter.drawRoundedRect(QRectF(0,0,14+32*buttons_.size(),40),20,20);
+        arrangeTail();
+    }
+    void moveEvent(QMoveEvent* event) override { QWidget::moveEvent(event); arrangeTail(); }
+    void showEvent(QShowEvent* event) override { QWidget::showEvent(event); arrangeTail(); }
+    bool eventFilter(QObject* watched,QEvent* event) override {
+        if(watched==menu_) {
+            if(event->type()==QEvent::Hide) { if(tail_) tail_->hide(); }
+            if(event->type()==QEvent::MouseMove || event->type()==QEvent::MouseButtonPress || event->type()==QEvent::MouseButtonRelease) {
+                const auto point=static_cast<QMouseEvent*>(event)->position().toPoint();
+                const QRect body(21,49,std::max(0,menu_->width()-60),menu_->height()-49);
+                if(!body.contains(point)) { menu_->setActiveAction(nullptr); return true; }
+            }
+            if(event->type()==QEvent::KeyPress && static_cast<QKeyEvent*>(event)->key()==Qt::Key_Tab && !buttons_.isEmpty()) { buttons_.front()->setFocus(Qt::TabFocusReason); return true; }
+        } else if(event->type()==QEvent::KeyPress) {
+            auto* key=static_cast<QKeyEvent*>(event); const int index=buttons_.indexOf(static_cast<NativeMessageReactionButton*>(watched));
+            if(index>=0 && (key->key()==Qt::Key_Left || key->key()==Qt::Key_Right)) { const int step=key->key()==Qt::Key_Right ? 1 : -1; buttons_[(index+buttons_.size()+step)%buttons_.size()]->setFocus(Qt::TabFocusReason); return true; }
+            if(key->key()==Qt::Key_Down && menu_) { menu_->setFocus(); for(auto* action:menu_->actions()) if(!action->property("nativeMenuDecoration").toBool()) { menu_->setActiveAction(action); break; } return true; }
+            if(key->key()==Qt::Key_Escape && menu_) { menu_->close(); return true; }
+        }
+        return QWidget::eventFilter(watched,event);
+    }
+private:
+    void arrangeTail() {
+        if(!tail_ || !menu_ || !isVisible()) return;
+        const auto surface=QColor(desktop_ui::design::active_theme().surface);
+        QPixmap tail(24*devicePixelRatioF(),24*devicePixelRatioF()); tail.setDevicePixelRatio(devicePixelRatioF()); tail.fill(Qt::transparent);
+        { QPainter painter(&tail); desktop_assets::native_icon("message_reactions_bubble_shadow",24,native_resolved_color("windowShadowFg",QColor(0,0,0,48))).paint(&painter,QRect(0,0,24,24)); desktop_assets::native_icon("message_reactions_bubble",24,surface).paint(&painter,QRect(0,0,24,24)); }
+        tail_->setPixmap(tail); tail_->move(mapTo(menu_,QPoint(14+32*buttons_.size()-20-22,37))); tail_->show(); tail_->raise();
+    }
+    QPointer<QMenu> menu_; QPointer<QLabel> tail_; QList<NativeMessageReactionButton*> buttons_;
 };
 
 class NativeFavoriteReactionRow final : public NativeSettingsRow {
@@ -2378,7 +2457,7 @@ public:
     int pixelMetric(PixelMetric metric,const QStyleOption* option=nullptr,const QWidget* widget=nullptr) const override {
         if(applies(widget)) switch(metric) {
         case PM_MenuHMargin: case PM_MenuPanelWidth: return 0;
-        case PM_MenuVMargin: return widget && widget->property("nativeInnerDropdown").toBool() ? 6 : withIcons(widget) ? 5 : 8;
+        case PM_MenuVMargin: if(widget && widget->property("nativeReactionStrip").toBool()) return 0; return widget && widget->property("nativeInnerDropdown").toBool() ? 6 : withIcons(widget) ? 5 : 8;
         case PM_SmallIconSize: return 24;
         default: break;
         }
@@ -2403,7 +2482,7 @@ public:
                 if(item->menuItemType==QStyleOptionMenuItem::SubMenu) width+=30;
                 else if(item->checkType!=QStyleOptionMenuItem::NotCheckable) width+=40;
                 else if(item->text.contains('\t')) width+=6+metrics.horizontalAdvance(item->text.section('\t',1));
-                return QSize(std::max(1,std::clamp(width,156,300)-tabWidth),metrics.height()+(withIcons(widget) ? 16 : 15));
+                return QSize(std::max(1,std::clamp(width,156,300)-tabWidth+(widget->property("nativeReactionStrip").toBool() ? 60 : 0)),metrics.height()+(withIcons(widget) ? 16 : 15));
             }
         }
         return QProxyStyle::sizeFromContents(type,option,size,widget);
@@ -2411,12 +2490,14 @@ public:
     void drawPrimitive(PrimitiveElement element,const QStyleOption* option,QPainter* painter,const QWidget* widget=nullptr) const override {
         if(element==PE_PanelMenu && applies(widget)) {
             painter->save(); painter->setRenderHint(QPainter::Antialiasing); painter->setPen(Qt::NoPen);
-            painter->setBrush(QColor(desktop_ui::design::active_theme().surface)); painter->drawRoundedRect(option->rect,8,8); painter->restore(); return;
+            painter->setBrush(QColor(desktop_ui::design::active_theme().surface)); painter->drawRoundedRect(widget && widget->property("nativeReactionStrip").toBool() ? option->rect.adjusted(21,49,-39,0) : option->rect,8,8); painter->restore(); return;
         }
         QProxyStyle::drawPrimitive(element,option,painter,widget);
     }
     void drawControl(ControlElement element,const QStyleOption* option,QPainter* painter,const QWidget* widget=nullptr) const override {
-        const auto* item=qstyleoption_cast<const QStyleOptionMenuItem*>(option);
+        auto* item=qstyleoption_cast<const QStyleOptionMenuItem*>(option);
+        QStyleOptionMenuItem bodyOption;
+        if(item && widget && widget->property("nativeReactionStrip").toBool()) { bodyOption=*item; bodyOption.rect.adjust(21,0,-39,0); item=&bodyOption; }
         if(element!=CE_MenuItem || !applies(widget) || !item || item->menuItemType==QStyleOptionMenuItem::Scroller || item->menuItemType==QStyleOptionMenuItem::TearOff) {
             QProxyStyle::drawControl(element,option,painter,widget); return;
         }
@@ -2469,6 +2550,25 @@ public:
         }
         painter->restore();
     }
+};
+
+class NativeMessageMenu final : public QMenu {
+public:
+    explicit NativeMessageMenu(QWidget* parent):QMenu(parent),painterStyle_(QStringLiteral("fusion")) {}
+protected:
+    void paintEvent(QPaintEvent* event) override {
+        if(!property("nativeReactionStrip").toBool()) { QMenu::paintEvent(event); return; }
+        QPainter painter(this); painter.setRenderHint(QPainter::Antialiasing);
+        painter.setPen(Qt::NoPen); painter.setBrush(QColor(desktop_ui::design::active_theme().surface));
+        QPainterPath body; body.addRoundedRect(QRectF(rect().adjusted(21,49,-39,0)),8,8); painter.drawPath(body); painter.setClipPath(body);
+        for(auto* action:actions()) if(action->isVisible() && !action->property("nativeMenuDecoration").toBool()) {
+            QStyleOptionMenuItem option; initStyleOption(&option,action); option.rect=actionGeometry(action);
+            if(action==activeAction()) option.state|=QStyle::State_Selected; else option.state&=~QStyle::State_Selected;
+            painterStyle_.drawControl(QStyle::CE_MenuItem,&option,&painter,this);
+        }
+    }
+private:
+    NativeMenuStyle painterStyle_;
 };
 
 class NightModeToggle final : public QPushButton {
@@ -3036,14 +3136,39 @@ QString reference_subtitle_for(
     return QString(); // Private peer presence is metadata, never a participant count.
 }
 
-QIcon native_application_icon(bool monochrome=false) {
+QIcon native_application_icon(bool monochrome=false, bool tray=false) {
+    bool darkTaskbar=false;
+#ifdef Q_OS_WIN
+    const QSettings theme(QStringLiteral("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+                          QSettings::NativeFormat);
+    const auto light=theme.value(QStringLiteral("SystemUsesLightTheme"));
+    monochrome=monochrome && light.isValid();
+    darkTaskbar=light.toInt()==0;
+#else
+    monochrome=false;
+#endif
     QIcon icon;
-    for(int dpr:{1,2,3}) {
-        QPixmap pix(32*dpr,32*dpr); pix.setDevicePixelRatio(dpr); pix.fill(Qt::transparent);
-        QPainter painter(&pix); painter.setRenderHint(QPainter::Antialiasing); painter.setPen(Qt::NoPen);
-        painter.setBrush(monochrome ? QColor("#888888") : QColor("#40a7e3")); painter.drawEllipse(QRectF(0,0,32,32));
-        desktop_assets::native_icon("send",24,Qt::white).paint(&painter,QRect(4,4,24,24)); painter.end(); icon.addPixmap(pix);
-    } return icon;
+    const QImage logo(QStringLiteral(":/application/logo_256.png"));
+    const QImage compact(QStringLiteral(":/application/logo_256_no_margin.png"));
+    int traySide=16;
+#ifdef Q_OS_WIN
+    traySide=GetSystemMetrics(SM_CXSMICON);
+#endif
+    const QList<int> sizes=tray ? QList<int>{traySide} : QList<int>{16,24,32,48,64,128,256};
+    for(const int side:sizes) {
+        QImage image;
+        if(monochrome) {
+            image=QImage(side,side,QImage::Format_ARGB32_Premultiplied); image.fill(Qt::transparent);
+            QPainter painter(&image);
+            QSvgRenderer renderer(QStringLiteral(":/application/tray_monochrome.svg")); renderer.render(&painter);
+            painter.setCompositionMode(QPainter::CompositionMode_SourceIn);
+            painter.fillRect(image.rect(),darkTaskbar ? QColor(255,255,255) : QColor(0,0,0,228));
+        } else {
+            image=(tray || side<=32 ? compact : logo).scaled(side,side,Qt::KeepAspectRatio,Qt::SmoothTransformation);
+        }
+        icon.addPixmap(QPixmap::fromImage(image));
+    }
+    return icon;
 }
 
 QIcon line_icon(const QString& key, int side = 28, QColor color = QColor("#202124")) {
@@ -3514,7 +3639,7 @@ protected:
     }
     void resizeEvent(QResizeEvent* event) override { BubbleListView::resizeEvent(event); layoutPreview(); }
 private:
-    void layoutPreview() { if(measuring_ || !data_ || !model() || !model()->rowCount()) return; QScopedValueRollback<bool> guard(measuring_,true); const auto last=model()->index(model()->rowCount()-1,0); QStyleOptionViewItem option; option.widget=this; option.rect=QRect(0,0,std::max(1,viewport()->width()),1); const int wanted=itemDelegate()->sizeHint(option,last).height(); if(height()!=wanted) setFixedHeight(wanted); doItemsLayout(); scrollTo(last,QAbstractItemView::PositionAtBottom); }
+    void layoutPreview() { if(measuring_ || !data_ || !model() || !model()->rowCount()) return; QScopedValueRollback<bool> guard(measuring_,true); const auto last=model()->index(model()->rowCount()-1,0); QStyleOptionViewItem option; option.widget=this; option.rect=QRect(0,0,std::max(1,viewport()->width()),1); int wanted=itemDelegate()->sizeHint(option,last).height(); if(property("nativeForwardAllMessages").toBool()) { wanted=0; for(int i=0;i<model()->rowCount();++i) { const auto index=model()->index(i,0); const bool date=index.data(desktop_ui::BubbleMessageModel::DateChipRole).toBool(); setRowHidden(i,date); if(!date) wanted+=itemDelegate()->sizeHint(option,index).height(); } wanted=std::min(320,wanted); } if(height()!=wanted) setFixedHeight(wanted); doItemsLayout(); if(property("nativeForwardAllMessages").toBool()) scrollToTop(); else scrollTo(last,QAbstractItemView::PositionAtBottom); }
     std::shared_ptr<desktop_ui::DesktopChatStore> data_; bool measuring_=false; QString reaction_; QColor reaction_background_;
 };
 
@@ -4980,8 +5105,8 @@ public:
         message_selection_bar_=new NativeTimelineSelectionBar(message_header_stage_); center_layout->addWidget(message_header_stage_);
         message_header_animation_=new QVariantAnimation(this); message_header_animation_->setDuration(150); message_header_animation_->setEasingCurve(QEasingCurve::OutCirc); QObject::connect(message_header_animation_,&QVariantAnimation::valueChanged,this,[this](const QVariant& value) { message_header_progress_=value.toReal(); sync_message_header_geometry(); });
         QObject::connect(message_selection_bar_->cancel,&QAbstractButton::clicked,this,[this] { messages_->clearMessageSelection(); messages_->setFocus(); });
-        QObject::connect(message_selection_bar_->sendNow,&QAbstractButton::clicked,this,[this] { send_selected_scheduled_now(); });
-        QObject::connect(message_selection_bar_->remove,&QAbstractButton::clicked,this,[this] { delete_scheduled_messages(messages_->selectedMessageIds(),true); });
+        QObject::connect(message_selection_bar_->sendNow,&QAbstractButton::clicked,this,[this] { if(scheduled_history_active()) send_selected_scheduled_now(); else { const auto ids=messages_->selectedMessageIds(); if(ordinary_message_context(ids,true)()) forward_messages(ids); } });
+        QObject::connect(message_selection_bar_->remove,&QAbstractButton::clicked,this,[this] { if(scheduled_history_active()) delete_scheduled_messages(messages_->selectedMessageIds(),true); else delete_messages_action(messages_->selectedMessageIds(),true); });
         QObject::connect(messages_,&desktop_ui::BubbleListView::messageSelectionChanged,this,[this] { update_message_selection_bar(); });
         auto* clearSelection=new QAction(message_selection_bar_); clearSelection->setShortcut(QKeySequence(Qt::Key_Escape)); clearSelection->setShortcutContext(Qt::WidgetWithChildrenShortcut); message_selection_bar_->addAction(clearSelection); QObject::connect(clearSelection,&QAction::triggered,this,[this] { messages_->clearMessageSelection(); messages_->setFocus(); });
         contact_status_bar_=new QWidget(); contact_status_bar_->setObjectName("contactStatusBar"); contact_status_bar_->setFixedHeight(49); contact_status_bar_->hide();
@@ -5066,6 +5191,7 @@ public:
         composer_reply_preview_=new NativeComposePreview(); composer_reply_bar_=composer_reply_preview_;
         composer_reply_bar_->setVisible(false); center_layout->addWidget(composer_reply_bar_);
         QObject::connect(composer_reply_preview_->cancel,&QToolButton::clicked,this,[this] { hide_composer_reply_bar(); });
+        composer_reply_preview_->activated=[this] { show_forward_options(); };
         composer_status_label_ = new QLabel();
         composer_status_label_->setObjectName("composerStatusLabel");
         composer_status_label_->setWordWrap(false);
@@ -6130,6 +6256,7 @@ public:
         QObject::connect(reply_, &QPushButton::clicked, [this] { reply_message(); });
         QObject::connect(forward_, &QPushButton::clicked, [this] { forward_message(); });
         QObject::connect(react_, &QPushButton::clicked, [this] { react_to_message(); });
+        QObject::connect(messages_,&desktop_ui::BubbleListView::messageReactionRequested,this,[this](const QString& message,const QString& token) { react_to_message(message,token); });
         QObject::connect(pin_, &QPushButton::clicked, [this] { pin_message(true); });
         QObject::connect(unpin_, &QPushButton::clicked, [this] { pin_message(false); });
         QObject::connect(edit_, &QPushButton::clicked, [this] { edit_message_action(); });
@@ -6163,7 +6290,7 @@ public:
                 if(!conversation || std::none_of(conversation->messages.begin(),conversation->messages.end(),[&](const auto& m) { return qstr(m.message_id)==message_id && !m.deleted; })) return;
                 message_action_id_->setText(message_id);
                 if(scheduled_history_active()) { show_scheduled_message_menu(message_id,globalPos); return; }
-                QMenu menu(this);
+                NativeMessageMenu menu(this);
                 populate_message_context_menu(&menu,message_id);
                 menu.exec(globalPos);
             });
@@ -6905,6 +7032,14 @@ private:
         const auto add=[&](const QString& text,const QString& icon,std::function<void()> action) {
             return add_peer_menu_action(menu,text,icon,[valid,action=std::move(action)] { if(valid()) action(); });
         };
+        const auto selected=messages_->selectedMessageIds();
+        if(selected.contains(messageId)) {
+            const auto selectionValid=ordinary_message_context(selected,true);
+            add("Forward Selected","forward",[this,selectionValid,selected] { if(selectionValid()) forward_messages(selected); });
+            if(std::all_of(selected.begin(),selected.end(),[this](const auto& id) { return can_delete_message_locally(id); })) add("Delete Selected","delete",[this,selectionValid,selected] { if(selectionValid()) delete_messages_action(selected,true); });
+            add("Clear Selection","header_checklist",[this,selectionValid] { if(selectionValid()) messages_->clearMessageSelection(); });
+            return;
+        }
         add("Reply","reply",[this,messageId] { show_composer_reply_bar(messageId,"Reply"); composer_->setFocus(); });
         const bool own=can_modify_message(str(messageId));
         if(own) add("Edit","edit",[this,messageId] { show_composer_reply_bar(messageId,"Edit"); composer_->setText(message_full_text_for(messageId)); composer_->setFocus(); });
@@ -6926,7 +7061,8 @@ private:
             && (peer->peer_kind=="bot" || peer->peer_kind=="channel"
                 || peer->peer_kind=="supergroup" || peer->peer_kind=="megagroup");
         if(reportable) add("Report","header_report",[this,messageId] { show_native_report_dialog({messageId}); });
-        // The native reaction strip and selection header are tracked separately.
+        if(!message->scheduled && message->delivery_state!="pending" && message->delivery_state!="failed" && message->text.rfind("[system]",0)!=0) add("Select","header_checklist",[this,messageId] { messages_->selectMessage(messageId); messages_->setFocus(); });
+        // The source selector floats above the menu body inside the same popup.
         add_quick_reaction_selector(menu,messageId);
     }
 
@@ -8063,7 +8199,7 @@ protected:
             menu->addAction("Quit",this,[this] { quitting_=true; qApp->quit(); }); tray_icon_->setContextMenu(menu);
             QObject::connect(tray_icon_,&QSystemTrayIcon::activated,this,[this](QSystemTrayIcon::ActivationReason reason) { if(reason==QSystemTrayIcon::Trigger || reason==QSystemTrayIcon::DoubleClick) { showNormal(); raise(); activateWindow(); } });
         }
-        if(tray_icon_) { tray_icon_->setIcon(native_application_icon(prefs.value("appearance/monochrome_icon",true).toBool())); tray_icon_->setToolTip(windowTitle()); tray_icon_->setVisible(show_tray); }
+        if(tray_icon_) { tray_icon_->setIcon(native_application_icon(prefs.value("appearance/monochrome_icon",true).toBool(),true)); tray_icon_->setToolTip(windowTitle()); tray_icon_->setVisible(show_tray); }
         const bool usable_tray=tray_icon_ && tray_icon_->isVisible();
         const bool show_taskbar=prefs.value("appearance/show_taskbar_icon",true).toBool() || !usable_tray;
         if(!show_taskbar && !show_tray) prefs.setValue("appearance/show_taskbar_icon",true);
@@ -13144,6 +13280,8 @@ protected:
         check_preview_scheduled_selection();
         check_preview_forwarding();
         check_preview_multi_forwarding();
+        check_preview_forward_options();
+        check_preview_ordinary_selection();
         check_preview_reporting();
         check_preview_message_menus();
         check_preview_photo_information();
@@ -13237,27 +13375,28 @@ protected:
 
     void check_preview_photo_information() {
         const auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
-        QPixmap photo(240,180); photo.fill(Qt::red);
+        QPixmap photo(640,360); photo.fill(Qt::red);
         for(const bool outgoing:{false,true}) {
             auto sync=gui_smoke_reference_sync(); auto found=std::find_if(sync.conversations.begin(),sync.conversations.end(),[](const auto& peer) { return peer.conversation_id=="ref_user_hello_blake"; }); require(found!=sync.conversations.end() && !found->messages.empty(),"photo fixture peer missing");
             auto message=decltype(found->messages)::value_type{}; message.message_id="photo-caption"; message.sender_user_id=outgoing ? "alice" : "bob"; message.created_at_ms=1700000000000LL; message.text="A photo caption"; message.attachment_id="photo-information"; message.filename="photo.png"; message.mime_type="image/png";
-            found->messages={message}; message.message_id="photo-empty"; message.text.clear(); found->messages.push_back(message);
+            found->messages={message}; message.message_id="photo-empty"; message.text.clear(); found->messages.push_back(message); message.message_id="photo-reactions"; message.reaction_summary="+1:2,heart:1,fire:3,laugh:1,sad:2"; found->messages.push_back(message);
             desktop_ui::DesktopChatStore fixture; fixture.set_current_user("alice"); fixture.apply_sync(sync); fixture.set_selected_conversation(found->conversation_id);
             desktop_ui::BubbleListView view; view.resize(640,600); view.setBubblePalette(bubble_palette_from_theme()); view.setStore(&fixture,"alice"); view.setThumbnailCache({{"photo-information",photo}}); apply_message_peer_colors(&view);
             auto* delegate=dynamic_cast<desktop_ui::BubbleDelegate*>(view.itemDelegate()); require(delegate,"photo fixture delegate missing");
             int rendered=0;
             for(int row=0;row<view.model()->rowCount();++row) {
-                const auto index=view.model()->index(row,0); const auto id=index.data(desktop_ui::BubbleMessageModel::MessageIdRole).toString(); if(id!="photo-caption" && id!="photo-empty") continue;
+                const auto index=view.model()->index(row,0); const auto id=index.data(desktop_ui::BubbleMessageModel::MessageIdRole).toString(); if(id!="photo-caption" && id!="photo-empty" && id!="photo-reactions") continue;
                 ++rendered;
                 QStyleOptionViewItem option; option.initFrom(&view); option.widget=&view; option.rect=QRect(0,0,640,500); option.rect.setHeight(delegate->sizeHint(option,index).height());
                 QImage image(option.rect.size(),QImage::Format_ARGB32_Premultiplied); image.fill(Qt::white); { QPainter painter(&image); delegate->paint(&painter,option,index); }
                 QRect red; for(int y=0;y<image.height();++y) for(int x=0;x<image.width();++x) { const auto pixel=image.pixelColor(x,y); if(pixel.red()>245 && pixel.green()<6 && pixel.blue()<6) red=red.united(QRect(x,y,1,1)); }
                 require(red.width()>150 && red.height()>100,"actual photo renderer did not paint its image");
+                if(id=="photo-empty" || id=="photo-reactions") require(red.width()==430 && option.rect.height()-red.height()<=(id=="photo-reactions" ? 35 : 8),"standalone photo retains240px cap or text-bubble border");
                 const QRect probe(red.right()-119,red.bottom()-29,116,26); int dark=0; for(int y=probe.top();y<=probe.bottom();++y) for(int x=probe.left();x<=probe.right();++x) { const auto pixel=image.pixelColor(x,y); dark+=pixel.red()<230 && pixel.green()<30 && pixel.blue()<30; }
                 require(id=="photo-caption" ? dark==0 : dark>20,"captioned photo repeats overlay information or bare photo lacks its information plate");
                 if(!args_.smoke_save_dir.empty()) image.save(QDir(qstr(args_.smoke_save_dir)).filePath(QString("%1-%2-runtime.png").arg(id,outgoing ? "outgoing" : "incoming")));
             }
-            require(rendered==2,"photo information fixture skipped a required render");
+            require(rendered==3,"photo information fixture skipped a required render");
         }
         std::cout << "[ok ] actual incoming/outgoing captioned photo has no duplicate image stamp;bare photo uses common image information plate/state and source4px/8x2/alpha;full media geometry remains unverified\n";
     }
@@ -13274,29 +13413,59 @@ protected:
         const auto photo=provider->send_attachment(peer,"Photo caption","menu.png","image/png",std::string(bytes.constData(),bytes.size())); require(photo.ok,"menu photo fixture send failed");
         store_.clear(); store_.set_current_user("alice"); store_.apply_sync(provider->conversation_sync()); store_.set_selected_conversation(peer); conversation_->setText(qstr(peer)); render_store(); composer_->setText("Keep menu draft");
         const auto find=[](QMenu& menu,const QString& label)->QAction* { for(auto* action:menu.actions()) if(action->text()==label) return action; return nullptr; };
-        QMenu menu(this); populate_message_context_menu(&menu,qstr(first.message_id)); QStringList labels; for(auto* action:menu.actions()) labels.push_back(action->text());
-        require(labels==QStringList({"Reply","Edit","Pin","Copy Text","Forward","Delete","Quick reactions"}),"ordinary menu ordering/conditional items drifted");
-        for(auto* action:menu.actions()) if(!action->menu()) require(!action->icon().isNull() && !action->property("nativeMenuIconKey").toString().isEmpty(),"message action lost original menu mask");
+        NativeMessageMenu menu(this); populate_message_context_menu(&menu,qstr(first.message_id)); QStringList labels; for(auto* action:menu.actions()) if(!action->property("nativeMenuDecoration").toBool()) labels.push_back(action->text());
+        require(labels==QStringList({"Reply","Edit","Pin","Copy Text","Forward","Delete","Select"}),"ordinary menu ordering/conditional items drifted");
+        for(auto* action:menu.actions()) if(!action->menu() && !action->property("nativeMenuDecoration").toBool()) require(!action->icon().isNull() && !action->property("nativeMenuIconKey").toString().isEmpty(),"message action lost original menu mask");
         menu.popup(messages_->viewport()->mapToGlobal(QPoint(100,80))); settle(); if(!args_.smoke_save_dir.empty()) menu.grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("message-menu-own-runtime.png")); menu.close();
+        {
+            NativeMessageMenu reactionMenu(this); populate_message_context_menu(&reactionMenu,qstr(first.message_id));
+            auto* strip=dynamic_cast<NativeMessageReactionStrip*>(reactionMenu.findChild<QWidget*>("messageReactionStrip"));
+            require(strip && strip->height()==54 && reactionMenu.property("nativeReactionStrip").toBool(),"message menu still lacks native reaction strip");
+            auto buttons=strip->findChildren<QPushButton*>(); require(buttons.size()==5,"reaction strip lost supported catalogue");
+            for(auto* button:buttons) require(button->size()==QSize(32,32),"reaction strip cell differs from original32px");
+            reactionMenu.popup(messages_->viewport()->mapToGlobal(QPoint(100,80))); settle();
+            require(reactionMenu.actionGeometry(find(reactionMenu,"Reply")).top()==54,"reaction strip overlaps native first menu action");
+            require(reactionMenu.width()-60>=156 && reactionMenu.width()-60<=300,"reaction selector changed native menu body width");
+            auto* firstButton=reactionMenu.findChild<QPushButton*>("messageReaction_+1"); auto* heartButton=reactionMenu.findChild<QPushButton*>("messageReaction_heart"); require(firstButton && heartButton,"native reaction buttons missing");
+            firstButton->setFocus(); QKeyEvent right(QEvent::KeyPress,Qt::Key_Right,Qt::NoModifier); QApplication::sendEvent(firstButton,&right); require(heartButton->hasFocus(),"reaction strip keyboard navigation failed");
+            const auto pixels=reactionMenu.grab().toImage(); const auto ratio=pixels.devicePixelRatio();
+            require(pixels.pixelColor(0,qRound(80*ratio)).alpha()==0 && pixels.pixelColor(qRound(180*ratio),qRound(20*ratio)).alpha()==0 && pixels.pixelColor(qRound(30*ratio),qRound(80*ratio)).alpha()>250,"reaction selector/menu body still joined by opaque background");
+            if(!args_.smoke_save_dir.empty()) reactionMenu.grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("message-reaction-strip-runtime.png"));
+            message_action_id_->setText(qstr(second.message_id)); firstButton->click();
+            const auto summary=[&](const std::string& id) { for(const auto& p:provider->conversation_sync().conversations) if(p.conversation_id==peer) for(const auto& message:p.messages) if(message.message_id==id) return message.reaction_summary; return std::string(); };
+            require(wait([&] { return react_->isEnabled() && summary(first.message_id)=="+1:1"; }) && summary(second.message_id).empty() && composer_->text()=="Keep menu draft","reaction strip used mutable target or changed draft");
+            QModelIndex reacted; for(int i=0;i<messages_->model()->rowCount();++i) if(messages_->model()->index(i,0).data(desktop_ui::BubbleMessageModel::MessageIdRole).toString()==qstr(first.message_id)) reacted=messages_->model()->index(i,0);
+            require(reacted.isValid(),"reaction timeline row missing"); messages_->scrollTo(reacted); settle();
+            QStyleOptionViewItem option; option.widget=messages_; option.rect=messages_->visualRect(reacted);
+            auto* delegate=dynamic_cast<desktop_ui::BubbleDelegate*>(messages_->itemDelegate()); require(delegate,"reaction timeline delegate missing");
+            const auto cells=delegate->reactionRects(option,reacted); require(cells.size()==1 && cells.front().first=="+1" && cells.front().second.height()==22,"reaction pill geometry/source token missing");
+            const auto center=cells.front().second.center(); const auto global=messages_->viewport()->mapToGlobal(center);
+            QMouseEvent press(QEvent::MouseButtonPress,center,global,Qt::LeftButton,Qt::LeftButton,Qt::NoModifier); QApplication::sendEvent(messages_->viewport(),&press);
+            QMouseEvent release(QEvent::MouseButtonRelease,center,global,Qt::LeftButton,Qt::NoButton,Qt::NoModifier); QApplication::sendEvent(messages_->viewport(),&release);
+            require(wait([&] { return react_->isEnabled() && summary(first.message_id).empty(); }) && composer_->text()=="Keep menu draft","actual reaction pill failed to toggle immutable target or changed composer");
+            ++session_generation_; heartButton->click(); settle(); --session_generation_; require(summary(first.message_id).empty(),"old-generation reaction strip dispatched");
+            reactionMenu.close();
+            const auto pending=store_.add_pending_message(peer,"Unsent reaction target"); render_store(); NativeMessageMenu unsent(this); populate_message_context_menu(&unsent,qstr(pending)); require(!unsent.findChild<QWidget*>("messageReactionStrip"),"pending message exposed reactions"); store_.fail_pending_message(peer,pending,"fixture failure"); render_store();
+        }
         message_action_id_->setText(qstr(second.message_id)); find(menu,"Reply")->trigger(); require(composer_reply_target_id_==qstr(first.message_id) && composer_->text()=="Keep menu draft","Reply read mutable diagnostic target or erased draft"); hide_composer_reply_bar();
         find(menu,"Copy Text")->trigger(); require(QApplication::clipboard()->text()=="First immutable menu target","Copy Text copied another message");
         find(menu,"Edit")->trigger(); require(composer_reply_target_id_==qstr(first.message_id) && composer_->text()=="First immutable menu target","Edit targeted mutable diagnostic field"); hide_composer_reply_bar();
-        store_.apply_pin_state(peer,first.message_id,true); QMenu pinned(this); populate_message_context_menu(&pinned,qstr(first.message_id)); require(find(pinned,"Unpin") && !find(pinned,"Pin") && find(pinned,"Unpin")->property("nativeMenuIconKey")=="unpin","pinned message still shows both actions or wrong mask");
+        store_.apply_pin_state(peer,first.message_id,true); NativeMessageMenu pinned(this); populate_message_context_menu(&pinned,qstr(first.message_id)); require(find(pinned,"Unpin") && !find(pinned,"Pin") && find(pinned,"Unpin")->property("nativeMenuIconKey")=="unpin","pinned message still shows both actions or wrong mask");
         const auto* selected=store_.selected_conversation(); QString incoming; for(const auto& message:selected->messages) if(message.sender_user_id!="alice" && !message.deleted) { incoming=qstr(message.message_id); break; } require(!incoming.isEmpty(),"incoming menu fixture missing");
-        QMenu received(this); populate_message_context_menu(&received,incoming); require(!find(received,"Edit") && !find(received,"Report") && find(received,"Delete") && find(received,"Reply"),"incoming message lost local-delete presentation or exposed Edit");
+        NativeMessageMenu received(this); populate_message_context_menu(&received,incoming); require(!find(received,"Edit") && !find(received,"Report") && find(received,"Delete") && find(received,"Reply"),"incoming message lost local-delete presentation or exposed Edit");
         {
             const auto before=store_; const auto restore=qScopeGuard([this,before] { modal_host_->dismissAll(); if(native_toast_) native_toast_->hide(); store_=before; });
             for(const auto kind:{"bot","channel","supergroup","megagroup","group","user"}) {
                 auto variant=provider->conversation_sync(); for(auto& item:variant.conversations) if(item.conversation_id==peer) item.peer_kind=kind; store_.apply_sync(variant); store_.set_selected_conversation(peer);
-                QMenu reported(this); populate_message_context_menu(&reported,incoming); const bool expected=std::string_view(kind)=="bot" || std::string_view(kind)=="channel" || std::string_view(kind)=="supergroup" || std::string_view(kind)=="megagroup"; auto* report=find(reported,"Report"); require(bool(report)==expected,"incoming message Report peer conditions diverged from native source");
-                QMenu outgoing(this); populate_message_context_menu(&outgoing,qstr(second.message_id)); require(!find(outgoing,"Report"),"outgoing message exposed Report"); if(!expected) continue;
+                NativeMessageMenu reported(this); populate_message_context_menu(&reported,incoming); const bool expected=std::string_view(kind)=="bot" || std::string_view(kind)=="channel" || std::string_view(kind)=="supergroup" || std::string_view(kind)=="megagroup"; auto* report=find(reported,"Report"); require(bool(report)==expected,"incoming message Report peer conditions diverged from native source");
+                NativeMessageMenu outgoing(this); populate_message_context_menu(&outgoing,qstr(second.message_id)); require(!find(outgoing,"Report"),"outgoing message exposed Report"); if(!expected) continue;
                 require(report->isEnabled() && report->property("nativeMenuIconKey")=="header_report","message Report lost original mask or action");
                 if(std::string_view(kind)=="bot" || std::string_view(kind)=="channel") { reported.popup(messages_->viewport()->mapToGlobal(QPoint(100,80))); settle(); if(!args_.smoke_save_dir.empty()) reported.grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("message-menu-incoming-"+QString::fromLatin1(kind)+"-runtime.png")); reported.close(); }
                 const auto attempts=desktop_ui::preview_report_attempts(*provider).size(); message_action_id_->setText(qstr(second.message_id)); report->trigger(); auto* options=qobject_cast<QDialog*>(first_top_level("reportOptionsModal")); require(options && options->width()==320,"message Report did not open native options"); QPushButton* spam=nullptr; for(auto* button:options->findChildren<QPushButton*>()) if(button->text()=="Spam") spam=button; require(spam,"message Report reason missing"); spam->click(); auto* comment=qobject_cast<QDialog*>(first_top_level("reportCommentModal")); require(comment,"message Report details missing"); auto* field=comment->findChild<QPlainTextEdit*>("reportComment"); require(field,"message Report input missing"); field->setPlainText("Keep selected message report"); comment->findChild<QPushButton*>("reportSubmit")->click(); require(comment->isVisible() && field->toPlainText()=="Keep selected message report" && desktop_ui::preview_report_attempts(*provider).size()==attempts,"unsupported message Report discarded input or reported the entire peer"); modal_host_->dismissAll(); if(native_toast_) native_toast_->hide();
                 ++session_generation_; report->trigger(); require(!first_top_level("reportOptionsModal") && desktop_ui::preview_report_attempts(*provider).size()==attempts,"stale message Report action opened a new-account page"); --session_generation_;
             }
         }
-        QMenu media(this); populate_message_context_menu(&media,qstr(photo.message_id)); require(find(media,"Save As...") && !find(media,"Copy Attachment ID"),"media menu retained internal attachment ID action");
+        NativeMessageMenu media(this); populate_message_context_menu(&media,qstr(photo.message_id)); require(find(media,"Save As...") && !find(media,"Copy Attachment ID"),"media menu retained internal attachment ID action");
         media.popup(messages_->viewport()->mapToGlobal(QPoint(100,80))); settle(); if(!args_.smoke_save_dir.empty()) media.grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("message-menu-media-runtime.png")); media.close();
         QApplication::clipboard()->setText("Keep stale clipboard"); ++session_generation_; find(menu,"Copy Text")->trigger(); find(menu,"Reply")->trigger(); require(QApplication::clipboard()->text()=="Keep stale clipboard" && composer_reply_target_id_.isEmpty(),"stale session menu changed new UI"); --session_generation_;
         store_.set_selected_conversation("ref_group_three"); find(menu,"Copy Text")->trigger(); require(QApplication::clipboard()->text()=="Keep stale clipboard","old-peer menu copied its message after navigation"); store_.set_selected_conversation(peer);
@@ -13392,6 +13561,91 @@ protected:
         messages_->clearMessageSelection(false); for(const auto& id:ids) messages_->selectMessage(id); choose(ids,"multi-saved"); require(wait([&] { return !forward_inflight_; }) && messages_->selectedMessageIds().isEmpty() && count("multi-saved")==beforeSaved+4,"Saved forward did not clear only acknowledged selection");
         select(source); forward_messages(ids); chooser=qobject_cast<QDialog*>(first_top_level("forwardRecipientModal")); require(chooser,"stale multi-forward chooser missing"); auto* list=chooser->findChild<QListWidget*>("forwardRecipients"); QListWidgetItem* row=nullptr; for(int i=0;i<list->count();++i) if(str(list->item(i)->data(Qt::UserRole).toString())==target) row=list->item(i); require(row,"stale multi-forward row missing"); ++session_generation_; list->itemClicked(row); require(store_.selected_conversation_id()==source && composer_reply_mode_.isEmpty(),"stale multi-forward staged another-account draft"); --session_generation_; store_.apply_message_deleted(source,first.message_id); list->itemClicked(row); require(store_.selected_conversation_id()==source && composer_reply_mode_.isEmpty(),"deleted source in chooser remained forwardable"); chooser->reject();
         modal_host_->dismissAll(); if(native_toast_) native_toast_->hide(); std::cout<<"[ok ] immutable multi-message forward ordered unique IDs/count/peer drafts/newer input/comment ACK/partial retry/newer edit/Saved selection/stale actor+deleted source;multi-recipient/flags/albums remain open\n";
+    }
+
+    void check_preview_forward_options() {
+        const auto require=[](bool ok,const char* error) { if(!ok) throw std::runtime_error(error); };
+        const auto settle=[] { qApp->processEvents(); QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete); };
+        auto initial=client_->conversation_sync();
+        backend::SyncedConversation saved; saved.conversation_id="options-saved"; saved.title="Saved Messages"; saved.peer_kind="user"; saved.participant_user_ids={"alice"}; saved.full_snapshot=true; initial.conversations.push_back(saved);
+        const std::string source="ref_user_hello_blake",target="ref_group_three";
+        auto media=gui_smoke_message("forward_options_photo","blake","Retain this photo caption",QDateTime::currentMSecsSinceEpoch());
+        media.attachment_id="forward_options_photo_file"; media.mime_type="image/png"; media.filename="photo.png";
+        for(auto& peer:initial.conversations) if(peer.conversation_id==source) { peer.messages.push_back(media); ++peer.version; }
+        client_=desktop_ui::make_preview_backend(initial,"alice"); ++session_generation_; const auto provider=client_;
+        store_.clear(); store_.set_current_user("alice"); store_.apply_sync(provider->conversation_sync());
+        const auto select=[&](const std::string& peer) { store_.set_selected_conversation(peer); conversation_->setText(qstr(peer)); render_store(); settle(); };
+        const auto wait=[&](auto done) { QElapsedTimer timer; timer.start(); while(!done() && timer.elapsed()<5000) { QEventLoop loop; QTimer::singleShot(10,&loop,&QEventLoop::quit); loop.exec(); } return done(); };
+        const auto pick=[&](QDialog* chooser,const std::string& peer) { require(chooser,"forward options recipient chooser missing"); auto* list=chooser->findChild<QListWidget*>("forwardRecipients"); require(list,"forward options recipient list missing"); QListWidgetItem* found=nullptr; for(int i=0;i<list->count();++i) if(str(list->item(i)->data(Qt::UserRole).toString())==peer) found=list->item(i); require(found,"forward options requested recipient missing"); list->itemClicked(found); settle(); };
+        const auto dialog=[&]() { return qobject_cast<QDialog*>(first_top_level("forwardOptionsModal")); };
+        const auto open=[&]() { QKeyEvent press(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier); QApplication::sendEvent(composer_reply_preview_,&press); settle(); auto* page=dialog(); require(page && page->width()==364,"forward preview keyboard did not open native wide options"); return page; };
+        const auto row=[&](QDialog* page,const char* name) { auto* button=page->findChild<QPushButton*>(name); require(button,"forward options action missing"); return button; };
+        select(source); forward_messages({qstr(media.message_id)}); pick(qobject_cast<QDialog*>(first_top_level("forwardRecipientModal")),target);
+        composer_->setText("Keep options comment"); const auto token=composer_forward_token_;
+        auto* page=open(); require(row(page,"forwardOptionsNames")->height()==40,"forward settings row lost source40px height");
+        auto* preview=dynamic_cast<NativePeerColorMessagePreview*>(page->findChild<QWidget*>("forwardOptionsPreview")); require(preview,"forward source preview missing"); for(int i=0;i<preview->model()->rowCount();++i) if(preview->model()->index(i,0).data(desktop_ui::BubbleMessageModel::DateChipRole).toBool()) require(preview->isRowHidden(i),"forward draft preview retained timeline date chip");
+        require(row(page,"forwardOptionsNames")->text()=="Hide Sender Name" && row(page,"forwardOptionsCaptions")->text()=="Hide Caption","forward initial labels/counts wrong");
+        row(page,"forwardOptionsCaptions")->click(); require(row(page,"forwardOptionsNames")->text()=="Show Sender Name" && row(page,"forwardOptionsCaptions")->text()=="Show Caption","hiding captions did not hide sender");
+        row(page,"forwardOptionsNames")->click(); require(row(page,"forwardOptionsNames")->text()=="Hide Sender Name" && row(page,"forwardOptionsCaptions")->text()=="Hide Caption","showing sender did not restore captions");
+        row(page,"forwardOptionsCaptions")->click(); row(page,"forwardOptionsCaptions")->click(); require(row(page,"forwardOptionsNames")->text()=="Show Sender Name" && row(page,"forwardOptionsCaptions")->text()=="Hide Caption","restoring caption incorrectly restored sender");
+        row(page,"forwardOptionsCancel")->click(); settle(); require(composer_forward_options_==0 && composer_->text()=="Keep options comment" && composer_forward_token_==token,"Cancel changed forward options/comment/token");
+        page=open(); row(page,"forwardOptionsCaptions")->click();
+        if(!args_.smoke_save_dir.empty()) page->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("forward-options-caption-hidden-runtime.png"));
+        row(page,"forwardOptionsSave")->click(); settle(); require(composer_forward_options_==2 && composer_reply_preview_->accessibleName()=="Sender names removed" && composer_reply_preview_->accessibleDescription()=="Photo","Save did not update preview options");
+        const auto before=provider->conversation_sync(); send_message(); settle(); require(!forward_inflight_ && composer_forward_options_==2 && composer_->text()=="Keep options comment" && composer_forward_token_==token,"unsupported forward option dispatched or discarded draft");
+        const auto after=provider->conversation_sync(); size_t beforeCount=0,afterCount=0; for(const auto& peer:before.conversations) beforeCount+=peer.messages.size(); for(const auto& peer:after.conversations) afterCount+=peer.messages.size(); require(beforeCount==afterCount,"unsupported forward option sent comment or message");
+        select(source); select(target); require(composer_forward_options_==2 && composer_forward_token_==token,"peer return lost forward options");
+        page=open(); row(page,"forwardOptionsRecipient")->click(); settle(); auto* chooser=qobject_cast<QDialog*>(first_top_level("forwardRecipientModal")); require(chooser,"Change Recipient did not open chooser"); chooser->reject(); settle(); require(composer_forward_options_==2 && composer_forward_token_==token,"recipient Cancel damaged options");
+        page=open(); row(page,"forwardOptionsRecipient")->click(); settle(); pick(qobject_cast<QDialog*>(first_top_level("forwardRecipientModal")),source);
+        require(store_.selected_conversation_id()==source && composer_forward_options_==2 && composer_forward_source_==qstr(source) && composer_forward_targets_==QStringList{qstr(media.message_id)},"Change Recipient lost actual source/options/IDs");
+        select(target); require(composer_reply_mode_.isEmpty() && composer_->text()=="Keep options comment","Change Recipient left duplicate forward or lost old comment"); select(source);
+        page=open(); row(page,"forwardOptionsRemove")->click(); settle(); require(composer_reply_mode_.isEmpty() && composer_forward_options_==0,"Do Not Forward did not clear options");
+        forward_messages({qstr(media.message_id)}); pick(qobject_cast<QDialog*>(first_top_level("forwardRecipientModal")),target);
+        page=open(); row(page,"forwardOptionsNames")->click(); ++session_generation_; row(page,"forwardOptionsSave")->click(); settle(); require(composer_forward_options_==0,"old-generation options changed new actor draft");
+        hide_composer_reply_bar();
+        // Re-forwarding retains the original author rather than the forwarder.
+        const auto forwarded=provider->forward_message(source,media.message_id,target); require(forwarded.ok,"original-sender forward seed failed"); const auto repeated=provider->forward_message(target,forwarded.message_id,"options-saved"); require(repeated.ok && repeated.forwarded_from_sender_user_id=="blake" && repeated.forwarded_from_message_id==media.message_id && repeated.forwarded_from_conversation_id==source,"preview re-forward lost original attribution"); store_.apply_sent_message(target,forwarded); select(target);
+        forward_message(qstr(forwarded.message_id)); pick(qobject_cast<QDialog*>(first_top_level("forwardRecipientModal")),source);
+        require(forwarded.forwarded_from_sender_user_id=="blake" && composer_reply_preview_->accessibleName()==sender_names_.value("blake","Hello Blake") && composer_reply_preview_->accessibleName()!=display_name_->text(),"single forward preview showed forwarder instead of current original-author name"); hide_composer_reply_bar();
+        // Choosing Saved from an existing draft does not discard failures or comment.
+        backend::MessageResult phantom; phantom.ok=true; phantom.message_id="forward_options_unavailable"; phantom.sender_user_id="alice"; phantom.text="Retain failed Saved item"; phantom.created_at_ms=QDateTime::currentMSecsSinceEpoch(); store_.apply_sent_message(source,phantom); render_store();
+        forward_messages({qstr(phantom.message_id),qstr(media.message_id)}); pick(qobject_cast<QDialog*>(first_top_level("forwardRecipientModal")),target); composer_->setText("Keep previous recipient comment");
+        size_t savedBefore=0; for(const auto& peer:provider->conversation_sync().conversations) if(peer.conversation_id=="options-saved") savedBefore=peer.messages.size();
+        page=open(); row(page,"forwardOptionsRecipient")->click(); settle(); pick(qobject_cast<QDialog*>(first_top_level("forwardRecipientModal")),"options-saved");
+        require(wait([&] { return !forward_inflight_; }) && composer_reply_mode_=="Forward" && composer_forward_targets_==QStringList{qstr(phantom.message_id)} && composer_->text()=="Keep previous recipient comment" && store_.selected_conversation_id()==target,"Saved partial failure discarded previous draft/comment or acknowledged IDs were retained");
+        size_t savedCount=0; for(const auto& peer:provider->conversation_sync().conversations) if(peer.conversation_id=="options-saved") savedCount=peer.messages.size(); require(savedCount==savedBefore+1,"Saved transfer sent old recipient comment or lost acknowledged message");
+        hide_composer_reply_bar(); modal_host_->dismissAll(); if(native_toast_) native_toast_->hide();
+        std::cout << "[ok ] actual forward options keyboard/364px/source rows/linked caption+sender toggles/Save+Cancel/peer drafts/recipient change/unsupported no-dispatch/actor guards\n";
+    }
+
+    void check_preview_ordinary_selection() {
+        const auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
+        const auto settle=[] { QEventLoop loop; QTimer::singleShot(80,&loop,&QEventLoop::quit); loop.exec(); };
+        const auto wait=[&](auto done) { QElapsedTimer timer; timer.start(); while(!done() && timer.elapsed()<5000) settle(); return done(); };
+        const auto capture=[&](QWidget* widget,const QString& name) { settle(); if(!args_.smoke_save_dir.empty()) widget->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(name+"-runtime.png")); };
+        modal_host_->dismissAll(); client_=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),"alice"); ++session_generation_; const auto provider=client_; const std::string peer="ref_user_hello_blake",other="ref_group_three";
+        const auto one=provider->send_message(peer,"First ordinary selection",false,0),two=provider->send_message(peer,"Second ordinary selection",false,0); require(one.ok && two.ok,"ordinary selection send failed"); store_.clear(); store_.set_current_user("alice"); store_.apply_sync(provider->conversation_sync());
+        const auto select=[&](const std::string& id) { store_.set_selected_conversation(id); conversation_->setText(qstr(id)); render_store(); };
+        select(other); composer_->setText("Keep selection recipient draft"); select(peer); composer_->setText("Keep ordinary selection draft");
+        QSettings prefs; const auto preference=delete_message_preference_key(); const auto oldPreference=prefs.value(preference); const auto restorePreference=qScopeGuard([preference,oldPreference] { QSettings p; if(oldPreference.isValid()) p.setValue(preference,oldPreference); else p.remove(preference); }); prefs.setValue(preference,false);
+        const auto find=[](QMenu& menu,const QString& text)->QAction* { for(auto* action:menu.actions()) if(action->text()==text) return action; return nullptr; };
+        const auto chooseMessage=[&](const QString& id) { QMenu menu(this); populate_message_context_menu(&menu,id); auto* action=find(menu,"Select"); require(action && action->isEnabled(),"ordinary Select action missing"); action->trigger(); };
+        const auto dialog=[&] { auto* page=dynamic_cast<NativeMessageDialog*>(first_top_level("deleteMessageModal")); require(page,"ordinary bulk Delete confirmation missing"); return page; };
+        const auto deleted=[&](const std::string& id) { for(const auto& conv:provider->conversation_sync().conversations) if(conv.conversation_id==peer) for(const auto& message:conv.messages) if(message.message_id==id) return message.deleted; return false; };
+        chooseMessage(qstr(one.message_id)); require(wait([&] { return message_header_animation_->state()==QAbstractAnimation::Stopped; }) && messages_->selectedMessageIds()==QStringList{qstr(one.message_id)} && message_selection_bar_->isVisible() && message_selection_bar_->sendNow->accessibleName()=="FORWARD 1" && !scheduled_history_active(),"ordinary Select did not show native Forward header");
+        QKeyEvent extend(QEvent::KeyPress,Qt::Key_Down,Qt::ShiftModifier); QApplication::sendEvent(messages_,&extend); const QStringList ids={qstr(one.message_id),qstr(two.message_id)}; require(messages_->selectedMessageIds()==ids && message_selection_bar_->sendNow->accessibleName()=="FORWARD 2" && message_selection_bar_->remove->isVisible() && findChild<QWidget*>("chatHeader")->isHidden() && composer_->text()=="Keep ordinary selection draft","ordinary Shift selection/count/header/draft incorrect"); capture(this,"ordinary-selection-two");
+        QMenu selected(this); populate_message_context_menu(&selected,ids.front()); QStringList labels; for(auto* action:selected.actions()) labels.push_back(action->text()); require(labels==QStringList({"Forward Selected","Delete Selected","Clear Selection"}),"ordinary selected menu content/order changed"); selected.popup(messages_->viewport()->mapToGlobal(QPoint(100,80))); capture(&selected,"ordinary-selection-menu"); selected.close();
+        find(selected,"Delete Selected")->trigger(); auto* page=dialog(); require(page->width()==320 && page->findChild<QCheckBox*>("deleteForEveryone")->isChecked() && page->findChild<QTextBrowser*>("nativeMessageText")->toPlainText().contains("delete 2 messages"),"bulk Delete lost native count/default checkbox"); capture(page,"ordinary-selection-delete-confirm"); page->standardButton(QMessageBox::No)->click(); require(messages_->selectedMessageIds()==ids && !deleted(one.message_id) && !deleted(two.message_id),"bulk Delete Cancel changed source selection/data");
+        message_selection_bar_->sendNow->click(); auto* chooser=qobject_cast<QDialog*>(first_top_level("forwardRecipientModal")); require(chooser,"ordinary Forward header binding missing"); chooser->reject(); require(messages_->selectedMessageIds()==ids,"Forward chooser Cancel cleared ordinary selection");
+        find(selected,"Forward Selected")->trigger(); chooser=qobject_cast<QDialog*>(first_top_level("forwardRecipientModal")); require(chooser,"selected menu Forward binding missing"); auto* peers=chooser->findChild<QListWidget*>("forwardRecipients"); QListWidgetItem* recipient=nullptr; for(int i=0;i<peers->count();++i) if(str(peers->item(i)->data(Qt::UserRole).toString())==other) recipient=peers->item(i); require(recipient,"ordinary Forward recipient missing"); peers->itemClicked(recipient); require(store_.selected_conversation_id()==other && messages_->selectedMessageIds().isEmpty() && message_selection_bar_->isHidden() && composer_forward_targets_==ids && composer_->text()=="Keep selection recipient draft","ordinary Forward did not stage complete list or restore header/draft"); composer_reply_preview_->cancel->click(); select(peer); require(composer_->text()=="Keep ordinary selection draft","ordinary Forward navigation lost source draft");
+        chooseMessage(ids[0]); messages_->selectMessage(ids[1]); message_selection_bar_->remove->click(); page=dialog(); page->standardButton(QMessageBox::Yes)->click(); require(wait([&] { return !ordinary_delete_inflight_; }) && deleted(one.message_id) && deleted(two.message_id) && messages_->selectedMessageIds().isEmpty(),"ordinary bulk Delete failed to prune acknowledged rows"); settle(); settle(); require(message_selection_bar_->isHidden() && findChild<QWidget*>("chatHeader")->isVisible(),"ordinary bulk Delete left duplicate header");
+        const auto third=provider->send_message(peer,"Partial deletion survivor",false,0); require(third.ok,"partial Delete fixture send failed"); store_.apply_sent_message(peer,third); backend::MessageResult phantom; phantom.ok=true; phantom.message_id="ordinary-delete-missing-backend"; phantom.sender_user_id="alice"; phantom.text="Keep failed selected deletion"; phantom.created_at_ms=QDateTime::currentMSecsSinceEpoch(); store_.apply_sent_message(peer,phantom); render_store(); chooseMessage(qstr(third.message_id)); messages_->selectMessage(qstr(phantom.message_id)); message_selection_bar_->remove->click(); page=dialog(); page->standardButton(QMessageBox::Yes)->click(); require(wait([&] { return !ordinary_delete_inflight_; }) && deleted(third.message_id) && messages_->selectedMessageIds()==QStringList{qstr(phantom.message_id)} && !first_top_level("deleteMessageModal") && composer_->text()=="Keep ordinary selection draft","partial Delete lost failed selection/draft or kept success"); capture(this,"ordinary-selection-partial-failure");
+        message_selection_bar_->remove->click(); page=dialog(); page->standardButton(QMessageBox::Yes)->click(); require(wait([&] { return !ordinary_delete_inflight_; }) && page->isVisible() && page->standardButton(QMessageBox::Yes)->isEnabled() && page->findChild<QLabel*>("nativeMessageError") && messages_->selectedMessageIds()==QStringList{qstr(phantom.message_id)},"all-failed bulk Delete discarded confirmation/selection/retry"); capture(page,"ordinary-selection-delete-error"); page->reject();
+        message_selection_bar_->cancel->click(); QString incoming; for(const auto& message:store_.selected_conversation()->messages) if(message.sender_user_id!="alice" && !message.deleted && !message.scheduled) { incoming=qstr(message.message_id); break; } require(!incoming.isEmpty(),"incoming ordinary selection fixture missing"); chooseMessage(incoming); message_selection_bar_->remove->click(); page=dialog(); page->standardButton(QMessageBox::Yes)->click(); require(page->isVisible() && page->findChild<QLabel*>("nativeMessageError") && !ordinary_delete_inflight_ && messages_->selectedMessageIds()==QStringList{incoming},"unsupported local bulk Delete lost form or selection"); capture(page,"ordinary-selection-local-unavailable"); page->reject();
+        QMenu stale(this); populate_message_context_menu(&stale,incoming); message_selection_bar_->cancel->click(); backend::MessageResult opaque=phantom; opaque.message_id="local_backend_confirmed_identity"; opaque.text="Server ID may start with local"; store_.apply_sent_message(peer,opaque); render_store(); chooseMessage(qstr(opaque.message_id)); require(messages_->selectedMessageIds()==QStringList{qstr(opaque.message_id)},"ordinary selection guessed local state from opaque ID prefix"); find(stale,"Forward Selected")->trigger(); find(stale,"Delete Selected")->trigger(); find(stale,"Clear Selection")->trigger(); require(!first_top_level("forwardRecipientModal") && !first_top_level("deleteMessageModal") && messages_->selectedMessageIds()==QStringList{qstr(opaque.message_id)},"old-selection context mutated newer selection");
+        const auto pending=store_.add_pending_message(peer,"Unselectable pending"); render_store(); require(!messages_->selectMessage(qstr(pending)) && !messages_->selectRangeToMessage(qstr(pending)),"pending row became selectable"); store_.fail_pending_message(peer,pending,"Retained failed text"); render_store(); require(!messages_->selectMessage(qstr(pending)) && !messages_->selectRangeToMessage(qstr(pending)),"failed local row became selectable");
+        select(other); require(messages_->selectedMessageIds().isEmpty() && message_selection_bar_->isHidden(),"ordinary peer switch leaked selection/header"); select(peer); require(composer_->text()=="Keep ordinary selection draft","ordinary peer return lost composer text"); chooseMessage(qstr(opaque.message_id)); ++session_generation_; render_store(); require(messages_->selectedMessageIds().isEmpty() && message_selection_bar_->isHidden() && !scheduled_history_active(),"ordinary actor switch leaked selection/header");
+        modal_host_->dismissAll(); if(native_toast_) native_toast_->hide(); std::cout<<"[ok ] ordinary native Select/Shift/header/menu/Forward staging/bulk Delete Cancel+ACK+partial+retry/local unavailable/opaque IDs/pending+failed/peer+actor guards;full rights/copy-selected/album branches unverified\n";
     }
 
     void check_preview_history_removal() {
@@ -17815,7 +18069,7 @@ protected:
     }
 
     void render_store() {
-        if(message_selection_owner_.lock()!=client_ || message_selection_generation_!=session_generation_ || message_selection_user_!=store_.current_user_id()) { message_selection_owner_=client_; message_selection_generation_=session_generation_; message_selection_user_=store_.current_user_id(); scheduled_delete_inflight_=false; messages_->clearMessageSelection(false); }
+        if(message_selection_owner_.lock()!=client_ || message_selection_generation_!=session_generation_ || message_selection_user_!=store_.current_user_id()) { message_selection_owner_=client_; message_selection_generation_=session_generation_; message_selection_user_=store_.current_user_id(); scheduled_delete_inflight_=false; ordinary_delete_inflight_=false; if(message_header_animation_) message_header_animation_->stop(); message_header_progress_=0.; message_header_selected_=false; messages_->clearMessageSelection(false); }
         if(scheduled_history_active() && (scheduled_owner_.lock()!=client_ || scheduled_generation_!=session_generation_ || scheduled_user_!=store_.current_user_id() || scheduled_peer_!=store_.selected_conversation_id())) leave_scheduled_history(false);
         sync_composer_conversation();
         const auto selected_id = store_.selected_conversation_id();
@@ -18472,38 +18726,30 @@ protected:
     }
 
     void add_quick_reaction_selector(QMenu* menu, const QString& message_id) {
-        const auto owner=client_; const auto generation=session_generation_; const auto user=store_.current_user_id(); const auto peer=store_.selected_conversation_id();
-        const auto valid=[this,owner,generation,user,peer] { return client_==owner && session_generation_==generation && store_.current_user_id()==user && store_.selected_conversation_id()==peer; };
-        auto* reaction_menu = menu->addMenu(line_icon("smile", 22, QColor("#7d8790")),
-                                           "Quick reactions");
-        reaction_menu->setObjectName("reactionSelectorMenu");
-        configure_telegram_menu(reaction_menu);
-        const QStringList quick_reactions = {
-            QStringLiteral("+1"),
-            QStringLiteral("heart"),
-            QStringLiteral("fire"),
-            QStringLiteral("laugh"),
-            QStringLiteral("sad"),
+        const auto* current=store_.selected_conversation(); if(!menu || !current) return;
+        const auto item=std::find_if(current->messages.begin(),current->messages.end(),[&](const auto& message) { return qstr(message.message_id)==message_id; });
+        if(item==current->messages.end() || item->deleted || item->scheduled || item->delivery_state=="pending" || item->delivery_state=="failed" || item->text.rfind("[system]",0)==0) return;
+        const auto owner=client_; const auto generation=session_generation_; const auto user=store_.current_user_id(); const auto peer=current->conversation_id;
+        const auto valid=[this,owner,generation,user,peer,message_id] {
+            if(shutting_down_ || client_!=owner || session_generation_!=generation || store_.current_user_id()!=user || store_.selected_conversation_id()!=peer || scheduled_history_active()) return false;
+            const auto* current=store_.selected_conversation(); return current && std::any_of(current->messages.begin(),current->messages.end(),[&](const auto& message) { return qstr(message.message_id)==message_id && !message.deleted && !message.scheduled && message.delivery_state!="pending" && message.delivery_state!="failed"; });
         };
-        for (const QString& token : quick_reactions) {
-            reaction_menu->addAction(token, [this, message_id, token,valid] {
-                if(valid()) react_to_message(message_id,token);
-            });
-        }
-        reaction_menu->addSeparator();
-        reaction_menu->addAction("Custom reaction...", [this, message_id,valid] {
-            if(valid()) show_native_toast("Custom reactions aren't available for this account yet.");
-        });
+        menu->setProperty("nativeReactionStrip",true);
+        if(dynamic_cast<NativeMessageMenu*>(menu)) menu->setStyleSheet(menu->styleSheet()+"QMenu {background:transparent;}");
+        auto* selector=new QWidgetAction(menu); selector->setProperty("nativeMenuDecoration",true);
+        selector->setDefaultWidget(new NativeMessageReactionStrip(menu,[this,valid,message_id](const QString& token) { if(valid()) react_to_message(message_id,token); }));
+        menu->insertAction(menu->actions().isEmpty() ? nullptr : menu->actions().front(),selector);
+        auto* footer=new QWidgetAction(menu); footer->setProperty("nativeMenuDecoration",true); auto* padding=new QWidget(); padding->setStyleSheet("background:transparent;"); padding->setFixedHeight(5); padding->setMinimumWidth(0); footer->setDefaultWidget(padding); menu->addAction(footer);
     }
 
     struct ComposerSnapshot {
-        QString text,target,mode; int position=0,anchor=0; QString forward_source; quint64 forward_token=0; QStringList forward_targets;
+        QString text,target,mode; int position=0,anchor=0; QString forward_source; quint64 forward_token=0; QStringList forward_targets; int forward_options=0;
     };
     struct ComposerDraftState { ComposerSnapshot current; std::optional<ComposerSnapshot> before_edit; };
 
     ComposerSnapshot composer_snapshot() const {
         const auto cursor=composer_->textCursor();
-        return {composer_->text(),composer_reply_target_id_,composer_reply_mode_,cursor.position(),cursor.anchor(),composer_forward_source_,composer_forward_token_,composer_forward_targets_};
+        return {composer_->text(),composer_reply_target_id_,composer_reply_mode_,cursor.position(),cursor.anchor(),composer_forward_source_,composer_forward_token_,composer_forward_targets_,composer_forward_options_};
     }
 
     bool composer_target_loaded(const ComposerSnapshot& snapshot) const {
@@ -18518,7 +18764,7 @@ protected:
         composer_before_edit_.reset(); hide_composer_reply_bar(); composer_->setText(snapshot.text);
         auto cursor=composer_->textCursor(); const int maximum=std::max(0,composer_->document()->characterCount()-1);
         cursor.setPosition(std::clamp(snapshot.anchor,0,maximum)); cursor.setPosition(std::clamp(snapshot.position,0,maximum),QTextCursor::KeepAnchor); composer_->setTextCursor(cursor);
-        composer_forward_source_=snapshot.forward_source; composer_forward_token_=snapshot.forward_token; composer_forward_targets_=snapshot.forward_targets;
+        composer_forward_source_=snapshot.forward_source; composer_forward_token_=snapshot.forward_token; composer_forward_targets_=snapshot.forward_targets; composer_forward_options_=snapshot.forward_options;
         if(snapshot.mode=="Forward" && !snapshot.forward_source.isEmpty()) show_composer_reply_bar(snapshot.target,snapshot.mode);
         else if(composer_target_loaded(snapshot)) show_composer_reply_bar(snapshot.target,snapshot.mode);
     }
@@ -18560,12 +18806,23 @@ protected:
         message_selection_bar_->setGeometry(0,qRound((message_header_progress_-1.)*54),message_header_stage_->width(),54); message_selection_bar_->setVisible(peer && message_header_progress_>0.); message_selection_bar_->raise();
     }
 
+    bool can_delete_message_locally(const QString& id) const {
+        const auto* peer=store_.selected_conversation(); if(!peer) return false;
+        return std::any_of(peer->messages.begin(),peer->messages.end(),[&](const auto& message) { return qstr(message.message_id)==id && !message.deleted && !message.scheduled && (message.sender_user_id==store_.current_user_id() || peer->peer_kind=="user" || peer->peer_kind=="bot" || peer->peer_kind=="service" || peer->peer_kind=="group" || is_saved_messages_peer(*peer)); });
+    }
+
+    std::function<bool()> ordinary_message_context(const QStringList& ids,bool selected=false) {
+        const auto provider=client_; const auto generation=session_generation_; const auto user=store_.current_user_id(),peer=store_.selected_conversation_id();
+        return [this,provider,generation,user,peer,ids,selected] { const auto* current=store_.selected_conversation(); if(!provider || !current || ids.isEmpty() || ids.size()>100 || scheduled_history_active() || client_!=provider || session_generation_!=generation || store_.current_user_id()!=user || current->conversation_id!=peer || (selected && messages_->selectedMessageIds()!=ids)) return false; return std::all_of(ids.begin(),ids.end(),[&](const auto& id) { return std::any_of(current->messages.begin(),current->messages.end(),[&](const auto& message) { return qstr(message.message_id)==id && !message.deleted && !message.scheduled && message.delivery_state!="pending" && message.delivery_state!="failed"; }); }); };
+    }
+
     void update_message_selection_bar() {
         if(!message_selection_bar_ || !messages_ || !message_header_animation_) return;
-        const auto ids=messages_->selectedMessageIds(); const bool visible=scheduled_history_active() && !ids.isEmpty();
-        const bool canDelete=visible && std::all_of(ids.begin(),ids.end(),[this](const auto& id) { return can_modify_message(str(id)); });
-        if(visible) message_selection_bar_->setCount(ids.size(),canDelete,scheduled_delete_inflight_);
-        if(!scheduled_history_active() || !store_.selected_conversation()) { message_header_animation_->stop(); message_header_progress_=0.; message_header_selected_=false; }
+        const auto ids=messages_->selectedMessageIds(); const bool scheduled=scheduled_history_active(),visible=store_.selected_conversation() && !ids.isEmpty();
+        const bool canDelete=visible && std::all_of(ids.begin(),ids.end(),[this,scheduled](const auto& id) { return scheduled ? can_modify_message(str(id)) : can_delete_message_locally(id); });
+        if(visible) message_selection_bar_->setCount(ids.size(),canDelete,scheduled ? scheduled_delete_inflight_ : ordinary_delete_inflight_ || forward_inflight_,scheduled);
+        const auto peer=store_.selected_conversation_id();
+        if(!store_.selected_conversation() || peer!=message_header_peer_ || scheduled!=message_header_scheduled_) { message_header_animation_->stop(); message_header_progress_=visible ? 1. : 0.; message_header_selected_=visible; message_header_peer_=peer; message_header_scheduled_=scheduled; }
         else if(visible!=message_header_selected_) { message_header_selected_=visible; message_header_animation_->stop(); message_header_animation_->setStartValue(message_header_progress_); message_header_animation_->setEndValue(visible ? 1. : 0.); message_header_animation_->start(); }
         sync_message_header_geometry();
     }
@@ -18667,7 +18924,8 @@ protected:
         if(composer_reply_mode_=="Forward") {
             title="Forwarded message";
             for(const auto& peer:store_.conversations()) if(qstr(peer.conversation_id)==composer_forward_source_) for(const auto& message:peer.messages) if(qstr(message.message_id)==composer_reply_target_id_) {
-                title=sender_names_.value(qstr(message.sender_user_id),message.sender_user_id==store_.current_user_id() ? display_name_->text() : peer_display_title(peer));
+                const auto author=message.forwarded_from_sender_user_id.empty() ? message.sender_user_id : message.forwarded_from_sender_user_id;
+                title=sender_names_.value(qstr(author),author==store_.current_user_id() ? display_name_->text() : peer_display_title(peer));
                 preview=message.deleted ? "Deleted message" : !message.text.empty() ? qstr(message.text) : !message.filename.empty() ? qstr(message.filename) : "Message";
                 if(!message.attachment_id.empty()) thumbnail=thumbnail_cache_.value(qstr(message.attachment_id));
             }
@@ -18678,6 +18936,10 @@ protected:
                 }
                 if(names.size()==2) title=names[0]+" and "+names[1]; else if(names.size()>2) title=names[0]+" and "+QString::number(names.size()-1)+" others"; else if(!names.isEmpty()) title=names.front();
                 preview=QString::number(composer_forward_targets_.size())+" forwarded messages"; thumbnail={};
+            }
+            if(composer_forward_options_>0) title="Sender names removed";
+            if(composer_forward_options_==2 && composer_forward_targets_.size()<=1) {
+                for(const auto& peer:store_.conversations()) if(qstr(peer.conversation_id)==composer_forward_source_) for(const auto& message:peer.messages) if(qstr(message.message_id)==composer_reply_target_id_ && !message.attachment_id.empty()) preview=message.mime_type.rfind("image/",0)==0 ? "Photo" : !message.filename.empty() ? qstr(message.filename) : "Attachment";
             }
             preview.replace('\n',' '); composer_reply_preview_->setPreview("Forward",title,preview,thumbnail); return;
         }
@@ -18696,7 +18958,7 @@ protected:
     void show_composer_reply_bar(const QString& message_id, const QString& mode) {
         if (!composer_reply_bar_ || !composer_reply_preview_) return;
         if(!composer_restoring_ && mode=="Edit" && composer_reply_mode_!="Edit") composer_before_edit_=composer_snapshot();
-        if(mode!="Forward") { composer_forward_source_.clear(); composer_forward_token_=0; composer_forward_targets_.clear(); }
+        if(mode!="Forward") { composer_forward_source_.clear(); composer_forward_token_=0; composer_forward_targets_.clear(); composer_forward_options_=0; }
         composer_reply_target_id_=message_id; composer_reply_mode_=mode; message_action_id_->setText(message_id);
         refresh_composer_reply_preview(); composer_reply_bar_->setVisible(true); refresh_composer_status();
     }
@@ -18706,7 +18968,7 @@ protected:
         composer_before_edit_.reset();
         composer_reply_target_id_.clear();
         composer_reply_mode_.clear();
-        composer_forward_source_.clear(); composer_forward_token_=0; composer_forward_targets_.clear();
+        composer_forward_source_.clear(); composer_forward_token_=0; composer_forward_targets_.clear(); composer_forward_options_=0;
         if (composer_reply_bar_ != nullptr) composer_reply_bar_->setVisible(false);
         if(before_edit) apply_composer_snapshot(*before_edit);
         refresh_composer_status();
@@ -19092,10 +19354,16 @@ protected:
         forward_messages({id});
     }
 
-    void forward_messages(QStringList ids) {
+    void forward_messages(QStringList ids, QString sourcePeer={}, int options=0, quint64 movingToken=0) {
         ids.removeDuplicates();
-        const auto owner=client_; const auto generation=session_generation_; const auto user=store_.current_user_id(),source=store_.selected_conversation_id();
-        const auto valid=[this,owner,generation,user,source,ids] { const auto* current=store_.selected_conversation(); return owner && current && !ids.isEmpty() && ids.size()<=100 && !scheduled_history_active() && client_==owner && session_generation_==generation && store_.current_user_id()==user && current->conversation_id==source && std::all_of(ids.begin(),ids.end(),[&](const auto& id) { return !id.isEmpty() && std::any_of(current->messages.begin(),current->messages.end(),[&](const auto& message) { return qstr(message.message_id)==id && !message.deleted && !message.scheduled && message.delivery_state!="pending" && message.delivery_state!="failed"; }); }); };
+        const auto owner=client_; const auto generation=session_generation_; const auto user=store_.current_user_id(),origin=store_.selected_conversation_id();
+        const auto source=sourcePeer.isEmpty() ? origin : str(sourcePeer);
+        const auto valid=[this,owner,generation,user,source,origin,ids,movingToken] {
+            if(!owner || ids.isEmpty() || ids.size()>100 || scheduled_history_active() || client_!=owner || session_generation_!=generation || store_.current_user_id()!=user || store_.selected_conversation_id()!=origin) return false;
+            if(movingToken && (composer_reply_mode_!="Forward" || composer_forward_token_!=movingToken || composer_forward_source_!=qstr(source) || composer_forward_targets_!=ids)) return false;
+            const auto peers=store_.conversations(); const auto current=std::find_if(peers.begin(),peers.end(),[&](const auto& peer) { return peer.conversation_id==source; });
+            return current!=peers.end() && std::all_of(ids.begin(),ids.end(),[&](const auto& id) { return !id.isEmpty() && std::any_of(current->messages.begin(),current->messages.end(),[&](const auto& message) { return qstr(message.message_id)==id && !message.deleted && !message.scheduled && message.delivery_state!="pending" && message.delivery_state!="failed"; }); });
+        };
         if(!valid()) return; const auto id=ids.front();
         auto* dialog=new QDialog(this); dialog->setObjectName("forwardRecipientModal"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->resize(364,594);
         auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0);
@@ -19113,28 +19381,101 @@ protected:
         auto* actions=new QHBoxLayout(); actions->setContentsMargins(6,10,10,10); actions->addStretch(); auto* cancel=new NativeBoxButton("Cancel"); cancel->setProperty("nativeCallFooter",true); cancel->setAutoDefault(false); cancel->setFixedHeight(34); actions->addWidget(cancel); root->addLayout(actions);
         connect(cancel,&QPushButton::clicked,dialog,&QDialog::reject);
         connect(search,&QLineEdit::textChanged,list,[list](const QString& text) { int count=0; for(int i=0;i<list->count();++i) { auto* row=list->item(i); const bool match=row->text().contains(text.trimmed(),Qt::CaseInsensitive); row->setHidden(!match); count+=match; } list->setStatus(count ? QString() : QString("No chats found")); });
-        const auto choose=[this,page=QPointer<QDialog>(dialog),owner,generation,user,source,id,ids,valid](QListWidgetItem* row) {
+        const auto choose=[this,page=QPointer<QDialog>(dialog),owner,generation,user,source,id,ids,valid,options,movingToken,origin](QListWidgetItem* row) {
             if(!page || !page->isVisible() || !row || !valid()) return;
             const auto destination=str(row->data(Qt::UserRole).toString());
             const auto peers=store_.conversations(); if(std::none_of(peers.begin(),peers.end(),[&](const auto& p) { return p.conversation_id==destination; })) return;
             const auto target=std::find_if(peers.begin(),peers.end(),[&](const auto& p) { return p.conversation_id==destination; });
-            if(is_saved_messages_peer(*target) && destination!=source) {
+            if(is_saved_messages_peer(*target) && destination!=source && options==0) {
                 if(forward_inflight_) return;
-                ComposerSnapshot draft; draft.mode="Forward"; draft.target=id; draft.forward_source=qstr(source); draft.forward_token=++forward_token_sequence_; draft.forward_targets=ids;
-                page->accept(); submit_forward_draft(destination,draft); return;
+                ComposerSnapshot draft; draft.mode="Forward"; draft.target=id; draft.forward_source=qstr(source); draft.forward_token=movingToken ? movingToken : ++forward_token_sequence_; draft.forward_targets=ids;
+                page->accept(); submit_forward_draft(destination,draft,movingToken ? origin : std::string()); return;
             }
             const auto details=desktop_ui::preview_peer_details(*owner,destination);
             if(details.can_send.has_value() && !*details.can_send) { show_native_toast("You can't send messages to this chat.",page); return; }
             if(messages_->selectedMessageIds()==ids) messages_->clearMessageSelection();
+            if(movingToken) hide_composer_reply_bar();
             page->accept(); store_.set_selected_conversation(destination); conversation_->setText(qstr(destination)); render_store();
             // Leave an active edit before staging a forward, restoring its previous text.
             if(composer_reply_mode_=="Edit") hide_composer_reply_bar();
-            composer_forward_source_=qstr(source); composer_forward_token_=++forward_token_sequence_; composer_forward_targets_=ids; show_composer_reply_bar(id,"Forward"); composer_->setFocus();
+            composer_forward_source_=qstr(source); composer_forward_token_=++forward_token_sequence_; composer_forward_targets_=ids; composer_forward_options_=options; show_composer_reply_bar(id,"Forward"); composer_->setFocus();
         };
         connect(list,&QListWidget::itemClicked,dialog,choose);
         connect(list,&QListWidget::itemActivated,dialog,choose);
         connect(search,&QLineEdit::returnPressed,dialog,[list,choose] { if(auto* current=list->currentItem(); current && !current->isHidden()) { choose(current); return; } for(int i=0;i<list->count();++i) if(!list->item(i)->isHidden()) { choose(list->item(i)); break; } });
         present_dialog(dialog); refresh_calls_dialog_palette(dialog); search->setFocus();
+    }
+
+    void show_forward_options() {
+        if(!client_ || composer_reply_mode_!="Forward" || scheduled_history_active() || forward_inflight_) return;
+        if(auto* existing=first_top_level("forwardOptionsModal")) { existing->raise(); return; }
+        const auto submitted=composer_snapshot(); const auto owner=client_; const auto generation=session_generation_;
+        const auto user=store_.current_user_id(),destination=store_.selected_conversation_id();
+        const auto valid=[this,owner,generation,user,destination,submitted] {
+            if(shutting_down_ || client_!=owner || session_generation_!=generation || store_.current_user_id()!=user
+                || store_.selected_conversation_id()!=destination || scheduled_history_active() || forward_inflight_
+                || composer_reply_mode_!="Forward" || composer_forward_token_!=submitted.forward_token
+                || composer_forward_source_!=submitted.forward_source || composer_forward_targets_!=submitted.forward_targets) return false;
+            const auto peers=store_.conversations(); const auto source=std::find_if(peers.begin(),peers.end(),[&](const auto& peer) { return qstr(peer.conversation_id)==submitted.forward_source; });
+            return source!=peers.end() && std::all_of(submitted.forward_targets.begin(),submitted.forward_targets.end(),[&](const auto& id) { return std::any_of(source->messages.begin(),source->messages.end(),[&](const auto& message) { return qstr(message.message_id)==id && !message.deleted && !message.scheduled && message.delivery_state!="pending" && message.delivery_state!="failed"; }); });
+        };
+        std::vector<desktop_ui::DesktopMessage> items;
+        // Copy immutable source rows, never hold store iterators across a dialog.
+        for(const auto& peer:store_.conversations()) if(qstr(peer.conversation_id)==submitted.forward_source)
+            for(const auto& id:submitted.forward_targets) for(const auto& message:peer.messages)
+                if(qstr(message.message_id)==id && !message.deleted) items.push_back(message);
+        if(items.empty() || items.size()!=size_t(submitted.forward_targets.size())) return;
+        QSet<QString> senders; int captions=0;
+        for(const auto& message:items) { senders.insert(qstr(message.forwarded_from_sender_user_id.empty() ? message.sender_user_id : message.forwarded_from_sender_user_id)); if(!message.attachment_id.empty() && !message.text.empty()) ++captions; }
+        auto* dialog=new QDialog(this); dialog->setObjectName("forwardOptionsModal"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->setFixedWidth(364);
+        auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0);
+        auto* title=new NativeSettingsTitle(items.size()==1 ? "Forward Message" : "Forward "+QString::number(items.size())+" Messages");
+        title->setFixedHeight(48); title->setContentsMargins(24,0,24,0); root->addWidget(title);
+        auto* preview=new NativePeerColorMessagePreview(); preview->setObjectName("forwardOptionsPreview"); preview->setProperty("nativeForwardAllMessages",true);
+        preview->setProperty("nativeSettingsPreviewPadding",10); preview->viewport()->setProperty("nativeSettingsPreviewPadding",10); preview->setBubblePalette(bubble_palette_from_theme()); preview->setThumbnailCache(thumbnail_cache_); root->addWidget(preview);
+        auto* optionsLayout=new QVBoxLayout(); optionsLayout->setContentsMargins(0,4,0,4); optionsLayout->setSpacing(0); root->addLayout(optionsLayout);
+        auto* names=native_settings_row(optionsLayout,"",{},"forward_name_hide"); names->setObjectName("forwardOptionsNames");
+        auto* caption=native_settings_row(optionsLayout,"",{},"forward_caption_hide"); caption->setObjectName("forwardOptionsCaptions"); caption->setVisible(captions>0);
+        auto* recipient=native_settings_row(optionsLayout,"Change Recipient",{},"poll_media_replace"); recipient->setObjectName("forwardOptionsRecipient");
+        auto* remove=native_settings_row(optionsLayout,"Do Not Forward",{},"delete"); remove->setObjectName("forwardOptionsRemove"); remove->setProperty("nativeSettingsAttention",true); remove->setIcon(desktop_assets::native_icon("delete",24,native_attention_ink()));
+        for(auto* row:{names,caption,recipient,remove}) { row->setTrailingChevron(false); row->setFixedHeight(40); }
+        root->addWidget(new NativeSettingsHelpDivider(items.size()==1
+            ? "You can remove the sender's name so that this message will look like it was sent by you."
+            : QString::fromUtf8("You can remove the senders’ names so that these messages will look like they were sent by you.")));
+        auto* actions=new QHBoxLayout(); actions->setContentsMargins(6,10,10,10); actions->setSpacing(0); actions->addStretch();
+        auto* cancel=new NativeBoxButton("Cancel"); cancel->setObjectName("forwardOptionsCancel");
+        auto* save=new NativeBoxButton("Save"); save->setObjectName("forwardOptionsSave");
+        for(auto* button:{cancel,save}) { button->setProperty("nativeCallFooter",true); button->setAutoDefault(false); button->setFixedHeight(34); actions->addWidget(button); } root->addLayout(actions);
+        const auto draft=std::make_shared<int>(submitted.forward_options);
+        const auto refresh=[this,preview,names,caption,draft,items,senders,captions,dialog] {
+            const bool dropNames=*draft>0,dropCaptions=*draft==2;
+            names->setText((dropNames ? "Show Sender Name" : "Hide Sender Name")+QString(senders.size()==1 ? "" : "s"));
+            names->setIcon(desktop_assets::native_icon(dropNames ? "forward_name_show" : "forward_name_hide",24,native_settings_muted_ink()));
+            caption->setText((dropCaptions ? "Show Caption" : "Hide Caption")+QString(captions==1 ? "" : "s"));
+            caption->setIcon(desktop_assets::native_icon(dropCaptions ? "forward_caption_show" : "forward_caption_hide",24,native_settings_muted_ink()));
+            auto sample=std::make_shared<desktop_ui::DesktopChatStore>(); sample->set_current_user("color_preview_reader");
+            transport::SyncResult sync; sync.ok=true; auto peer=gui_smoke_conversation("forward_options_preview","",{"color_preview_reader"},{},0); peer.peer_kind="user";
+            for(const auto& original:items) {
+                auto message=gui_smoke_message(original.message_id,"color_preview_reader",original.text,original.created_at_ms);
+                message.attachment_id=original.attachment_id; message.mime_type=original.mime_type; message.filename=original.filename; message.size_bytes=original.size_bytes;
+                message.forwarded_from_conversation_id=original.forwarded_from_conversation_id; message.forwarded_from_message_id=original.forwarded_from_message_id; message.forwarded_from_sender_user_id=original.forwarded_from_sender_user_id;
+                const auto originalSender=original.forwarded_from_sender_user_id.empty() ? original.sender_user_id : original.forwarded_from_sender_user_id;
+                if(dropCaptions && !message.attachment_id.empty()) message.text.clear();
+                message.forwarded_from_message_id=dropNames ? std::string() : message.message_id;
+                message.forwarded_from_sender_user_id=dropNames ? std::string() : originalSender;
+                message.sender_user_id="color_preview_reader"; message.reply_to_message_id.clear(); message.reaction_summary.clear(); message.pinned=false;
+                peer.messages.push_back(std::move(message));
+            }
+            sync.conversations.push_back(peer); sample->apply_sync(sync); sample->set_selected_conversation("forward_options_preview");
+            preview->setPreviewStore(sample,sender_names_); dialog->adjustSize();
+        };
+        QObject::connect(names,&QPushButton::clicked,dialog,[valid,draft,refresh,page=QPointer<QDialog>(dialog)] { if(!valid()) { if(page) page->reject(); return; } *draft=*draft>0 ? 0 : 1; refresh(); });
+        QObject::connect(caption,&QPushButton::clicked,dialog,[valid,draft,refresh,page=QPointer<QDialog>(dialog)] { if(!valid()) { if(page) page->reject(); return; } *draft=*draft==2 ? 1 : 2; refresh(); });
+        QObject::connect(cancel,&QPushButton::clicked,dialog,&QDialog::reject);
+        QObject::connect(save,&QPushButton::clicked,dialog,[this,valid,draft,page=QPointer<QDialog>(dialog)] { if(!page) return; if(!valid()) { page->reject(); return; } composer_forward_options_=*draft; refresh_composer_reply_preview(); page->accept(); });
+        QObject::connect(remove,&QPushButton::clicked,dialog,[this,valid,page=QPointer<QDialog>(dialog)] { if(!page) return; if(valid()) hide_composer_reply_bar(); page->accept(); });
+        QObject::connect(recipient,&QPushButton::clicked,dialog,[this,valid,draft,submitted,page=QPointer<QDialog>(dialog)] { if(!page) return; if(!valid()) { page->reject(); return; } const auto options=*draft; page->accept(); forward_messages(submitted.forward_targets,submitted.forward_source,options,submitted.forward_token); });
+        refresh(); present_dialog(dialog); refresh_calls_dialog_palette(dialog);
     }
 
     void send_forward_draft(bool silent,long long scheduledAt) {
@@ -19143,18 +19484,20 @@ protected:
         submit_forward_draft(store_.selected_conversation_id(),composer_snapshot());
     }
 
-    void submit_forward_draft(const std::string& destination,const ComposerSnapshot& submitted) {
+    void submit_forward_draft(const std::string& destination,const ComposerSnapshot& submitted,const std::string& previousDraftPeer={}) {
         if(!client_ || destination.empty() || forward_inflight_) return;
+        if(submitted.forward_options!=0) { show_native_toast("Forwarding without sender names or captions isn't available for this account yet. Your draft has been kept."); return; }
         const auto targets=submitted.forward_targets.isEmpty() ? QStringList{submitted.target} : submitted.forward_targets;
         if(targets.isEmpty() || targets.size()>100 || submitted.forward_source.isEmpty() || targets.contains(QString())) return;
+        const auto draftPeer=previousDraftPeer.empty() ? destination : previousDraftPeer;
         const auto owner=client_; const auto generation=session_generation_; const auto user=store_.current_user_id();
-        forward_generation_=generation; forward_inflight_=true; send_->setEnabled(false);
-        std::thread([this,guard=QPointer<DesktopWindow>(this),owner,generation,user,destination,submitted,targets] {
+        forward_generation_=generation; forward_inflight_=true; send_->setEnabled(false); update_message_selection_bar();
+        std::thread([this,guard=QPointer<DesktopWindow>(this),owner,generation,user,destination,draftPeer,submitted,targets] {
             backend::MessageResult comment; const bool hasComment=!submitted.text.trimmed().isEmpty();
             if(hasComment) comment=owner->send_message(destination,str(submitted.text),false,0);
             std::vector<std::pair<QString,backend::MessageResult>> results;
             if(!hasComment || comment.ok) for(const auto& id:targets) results.emplace_back(id,owner->forward_message(str(submitted.forward_source),str(id),destination));
-            QMetaObject::invokeMethod(qApp,[this,guard,owner,generation,user,destination,submitted,targets,hasComment,comment,results=std::move(results)] {
+            QMetaObject::invokeMethod(qApp,[this,guard,owner,generation,user,destination,draftPeer,submitted,targets,hasComment,comment,results=std::move(results)] {
                 if(!guard || shutting_down_ || client_!=owner || session_generation_!=generation || store_.current_user_id()!=user) return;
                 forward_inflight_=false; send_->setEnabled(true); QStringList remaining=targets,acknowledged;
                 if(hasComment && comment.ok) store_.apply_sent_message(destination,comment);
@@ -19165,17 +19508,17 @@ protected:
                     const auto ids=draft.forward_targets.isEmpty() ? QStringList{draft.target} : draft.forward_targets;
                     if(draft.mode!="Forward" || draft.forward_token!=submitted.forward_token || draft.forward_source!=submitted.forward_source || ids!=targets) return false;
                     if(hasComment && comment.ok && draft.text==submitted.text) draft.text.clear();
-                    if(remaining.isEmpty()) { draft.mode.clear(); draft.target.clear(); draft.forward_source.clear(); draft.forward_targets.clear(); draft.forward_token=0; }
+                    if(remaining.isEmpty()) { draft.mode.clear(); draft.target.clear(); draft.forward_source.clear(); draft.forward_targets.clear(); draft.forward_token=0; draft.forward_options=0; }
                     else { draft.forward_targets=remaining; draft.target=remaining.front(); }
                     return !acknowledged.isEmpty() || (hasComment && comment.ok);
                 };
-                if(composer_draft_peer_==destination && !scheduled_history_active()) { if(composer_before_edit_) finish(*composer_before_edit_); auto current=composer_snapshot(); if(finish(current)) apply_composer_snapshot(current); }
-                else if(scheduled_peer_==destination) { finish(scheduled_regular_draft_); if(scheduled_regular_before_) finish(*scheduled_regular_before_); }
-                else { auto it=composer_drafts_.find(qstr(destination)); if(it!=composer_drafts_.end()) { finish(it->current); if(it->before_edit) finish(*it->before_edit); } }
+                if(composer_draft_peer_==draftPeer && !scheduled_history_active()) { if(composer_before_edit_) finish(*composer_before_edit_); auto current=composer_snapshot(); if(finish(current)) apply_composer_snapshot(current); }
+                else if(scheduled_peer_==draftPeer) { finish(scheduled_regular_draft_); if(scheduled_regular_before_) finish(*scheduled_regular_before_); }
+                else { auto it=composer_drafts_.find(qstr(draftPeer)); if(it!=composer_drafts_.end()) { finish(it->current); if(it->before_edit) finish(*it->before_edit); } }
                 // Saved Messages forwards immediately. Preserve failed source
                 // selections; never replace a newer selection or another peer.
                 if(store_.selected_conversation_id()==str(submitted.forward_source) && !scheduled_history_active() && messages_->selectedMessageIds()==targets) for(const auto& id:acknowledged) messages_->selectMessage(id,true);
-                save_cache(); render_store(); if(!remaining.isEmpty()) show_native_toast(targets.size()>1 ? "Some messages couldn't be forwarded. Unsent items have been kept." : "Couldn't forward the message. Your draft has been kept.");
+                save_cache(); render_store(); if(!remaining.isEmpty()) show_native_toast(draftPeer!=destination ? "Couldn't forward everything to Saved Messages. Your previous draft has been kept." : targets.size()>1 ? "Some messages couldn't be forwarded. Unsent items have been kept." : "Couldn't forward the message. Your draft has been kept.");
             },Qt::QueuedConnection);
         }).detach();
     }
@@ -19331,16 +19674,22 @@ protected:
 
     void delete_message_action(const QString& explicitId={}) {
         const auto target=explicitId.isEmpty() ? message_action_id_->text().trimmed() : explicitId;
-        const auto* peer=store_.selected_conversation(); if(!client_ || !peer || target.isEmpty()) return;
-        const auto found=std::find_if(peer->messages.begin(),peer->messages.end(),[&](const auto& m) { return qstr(m.message_id)==target && !m.deleted; }); if(found==peer->messages.end()) return;
-        const bool own=can_modify_message(str(target)),self=is_saved_messages_peer(*peer),basic=peer->peer_kind=="group",mega=peer->peer_kind=="supergroup" || peer->peer_kind=="megagroup",channel=peer->peer_kind=="channel";
+        delete_messages_action({target});
+    }
+
+    void delete_messages_action(QStringList targets,bool selected=false) {
+        targets.removeDuplicates(); const auto* peer=store_.selected_conversation();
+        if(!client_ || !peer || targets.isEmpty() || targets.size()>100 || ordinary_delete_inflight_ || scheduled_history_active()) return;
+        if(!std::all_of(targets.begin(),targets.end(),[&](const auto& id) { return !id.isEmpty() && std::any_of(peer->messages.begin(),peer->messages.end(),[&](const auto& message) { return qstr(message.message_id)==id && !message.deleted && !message.scheduled; }); })) return;
+        const bool own=std::all_of(targets.begin(),targets.end(),[this](const auto& id) { return can_modify_message(str(id)); });
+        const bool self=is_saved_messages_peer(*peer),basic=peer->peer_kind=="group",mega=peer->peer_kind=="supergroup" || peer->peer_kind=="megagroup",channel=peer->peer_kind=="channel";
         if(!own && (mega || channel)) return;
         const bool privatePeer=!self && peer->peer_kind=="user",revokeOption=own && (privatePeer || basic),localOnly=!own;
-        QString prompt="Do you want to delete this message?";
-        if(mega) prompt+="\n\nThis will delete it for everyone in this chat.";
-        else if(localOnly || (!self && peer->peer_kind=="bot")) prompt+=basic ? "\n\nThis will delete it just for you, not for other participants of the chat." : "\n\nThis will delete it just for you.";
+        QString prompt=targets.size()==1 ? QStringLiteral("Do you want to delete this message?") : "Do you want to delete "+QString::number(targets.size())+" messages?";
+        if(mega) prompt+=targets.size()==1 ? "\n\nThis will delete it for everyone in this chat." : "\n\nThis will delete them for everyone in this chat.";
+        else if(localOnly || (!self && peer->peer_kind=="bot")) prompt+=basic ? (targets.size()==1 ? "\n\nThis will delete it just for you, not for other participants of the chat." : "\n\nThis will delete them just for you, not for other participants of the chat.") : (targets.size()==1 ? "\n\nThis will delete it just for you." : "\n\nThis will delete them just for you.");
         const auto owner=client_; const auto generation=session_generation_; const auto user=store_.current_user_id(),conversation=peer->conversation_id;
-        const auto valid=[this,owner,generation,user,conversation,target] { if(client_!=owner || session_generation_!=generation || store_.current_user_id()!=user || store_.selected_conversation_id()!=conversation || scheduled_history_active()) return false; const auto* current=store_.selected_conversation(); return current && std::any_of(current->messages.begin(),current->messages.end(),[&](const auto& m) { return qstr(m.message_id)==target && !m.deleted; }); };
+        const auto valid=[this,owner,generation,user,conversation,targets,selected] { if(client_!=owner || session_generation_!=generation || store_.current_user_id()!=user || store_.selected_conversation_id()!=conversation || scheduled_history_active() || (selected && messages_->selectedMessageIds()!=targets)) return false; const auto* current=store_.selected_conversation(); return current && std::all_of(targets.begin(),targets.end(),[&](const auto& id) { return std::any_of(current->messages.begin(),current->messages.end(),[&](const auto& message) { return qstr(message.message_id)==id && !message.deleted && !message.scheduled; }); }); };
         auto* dialog=new NativeMessageDialog(this,{},prompt,QMessageBox::Yes|QMessageBox::No,QMessageBox::NoButton,"Delete","Cancel"); dialog->setObjectName("deleteMessageModal"); dialog->setAttribute(Qt::WA_DeleteOnClose); const auto page=QPointer<NativeMessageDialog>(dialog);
         NativeCheckBox *revoke=nullptr,*remember=nullptr; NativeConfirmationSlide* slide=nullptr; const auto key=delete_message_preference_key();
         if(revokeOption) {
@@ -19350,19 +19699,23 @@ protected:
             connect(revoke,&QCheckBox::toggled,slide,[slide,initial](bool checked) { slide->setExpanded(checked!=initial); });
             QWidget::setTabOrder(revoke,remember); QWidget::setTabOrder(remember,dialog->standardButton(QMessageBox::Yes)); QWidget::setTabOrder(dialog->standardButton(QMessageBox::Yes),dialog->standardButton(QMessageBox::No)); QWidget::setTabOrder(dialog->standardButton(QMessageBox::No),revoke);
         }
-        dialog->setConfirmationHandler([this,page,revoke,remember,slide,key,localOnly,valid,owner,generation,user,conversation,target] {
-            if(!page || !page->isVisible() || !page->standardButton(QMessageBox::Yes)->isEnabled()) return;
-            if(!valid()) { page->setErrorMessage("This message is no longer available in the current chat."); return; }
+        dialog->setConfirmationHandler([this,page,revoke,remember,slide,key,localOnly,valid,owner,generation,user,conversation,targets] {
+            if(!page || !page->isVisible() || !page->standardButton(QMessageBox::Yes)->isEnabled() || ordinary_delete_inflight_) return;
+            if(!valid()) { page->setErrorMessage("These messages are no longer available in the current chat."); return; }
             if(localOnly || (revoke && !revoke->isChecked())) { page->setErrorMessage("Deleting only for you isn't available for this account yet."); return; }
             if(slide && slide->isExpanded() && remember->isChecked()) QSettings().setValue(key,!revoke->isChecked());
-            page->setErrorMessage({}); page->standardButton(QMessageBox::Yes)->setEnabled(false); set_message_action_enabled(false);
-            std::thread([this,guard=QPointer<DesktopWindow>(this),page,owner,generation,user,conversation,target] {
-                const auto result=owner->delete_message(conversation,str(target));
-                QMetaObject::invokeMethod(qApp,[this,guard,page,owner,generation,user,conversation,target,result] {
+            page->setErrorMessage({}); page->standardButton(QMessageBox::Yes)->setEnabled(false); ordinary_delete_inflight_=true; set_message_action_enabled(false); update_message_selection_bar();
+            std::thread([this,guard=QPointer<DesktopWindow>(this),page,owner,generation,user,conversation,targets] {
+                std::vector<std::pair<QString,backend::AckResult>> results;
+                for(const auto& id:targets) results.emplace_back(id,owner->delete_message(conversation,str(id)));
+                QMetaObject::invokeMethod(qApp,[this,guard,page,owner,generation,user,conversation,targets,results=std::move(results)] {
                     if(!guard || shutting_down_ || client_!=owner || session_generation_!=generation || store_.current_user_id()!=user) return;
-                    set_message_action_enabled(true); const bool current=page && page->isVisible() && store_.selected_conversation_id()==conversation;
-                    if(!result.ok) { if(current) { page->standardButton(QMessageBox::Yes)->setEnabled(true); page->setErrorMessage(qstr(result.error_message.empty() ? "Couldn't delete the message." : result.error_message)); } return; }
-                    store_.apply_message_deleted(conversation,str(target)); save_cache(); render_store(); if(current && page) page->accept();
+                    ordinary_delete_inflight_=false; set_message_action_enabled(true); const bool current=page && page->isVisible() && store_.selected_conversation_id()==conversation; int failures=0; QString error;
+                    for(const auto& [id,result]:results) { if(result.ok) store_.apply_message_deleted(conversation,str(id)); else { ++failures; if(error.isEmpty()) error=qstr(result.error_message); } }
+                    if(failures<int(targets.size())) save_cache(); render_store();
+                    if(!current || !page) return;
+                    if(failures==targets.size()) { page->standardButton(QMessageBox::Yes)->setEnabled(true); page->setErrorMessage(error.isEmpty() ? QStringLiteral("Couldn't delete the selected messages.") : error); return; }
+                    page->accept(); if(failures) show_native_toast("Some selected messages couldn't be deleted. Their selection has been kept.");
                 },Qt::QueuedConnection);
             }).detach();
         });
@@ -20683,6 +21036,8 @@ protected:
     QVariantAnimation* message_header_animation_=nullptr;
     qreal message_header_progress_=0.;
     bool message_header_selected_=false;
+    bool message_header_scheduled_=false,ordinary_delete_inflight_=false;
+    std::string message_header_peer_;
     std::weak_ptr<backend::ChatBackend> message_selection_owner_;
     quint64 message_selection_generation_=0;
     std::string message_selection_user_;
@@ -20695,6 +21050,7 @@ protected:
     QString composer_reply_mode_;
     QString composer_forward_source_;
     QStringList composer_forward_targets_;
+    int composer_forward_options_=0;
     quint64 composer_forward_token_=0,forward_token_sequence_=0;
     bool forward_inflight_=false;
     quint64 forward_generation_=0;
@@ -20878,6 +21234,7 @@ int main(int argc, char** argv) {
     }
     if(args.gui_smoke || args.preview_smoke || args.ui_workflow_smoke) std::cout << "[startup] QApplication begin\n";
     QApplication app(argc, argv);
+    app.setWindowIcon(native_application_icon());
     if(args.gui_smoke || args.preview_smoke || args.ui_workflow_smoke) std::cout << "[startup] QApplication ready\n";
     QApplication::setOrganizationName(QStringLiteral("Telegram-like"));
     QApplication::setApplicationName(args.preview_smoke ? QStringLiteral("app_desktop_ui_preview_test") : args.ui_preview ? QStringLiteral("app_desktop_ui_preview") : args.ui_workflow_smoke

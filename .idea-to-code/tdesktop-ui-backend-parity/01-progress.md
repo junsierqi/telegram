@@ -3,8 +3,8 @@
 ## Current Phase
 
 - Status: in_progress
-- Current focus: TASK-5
-- Next gate: Native UI parity remains partial;preserve previews52068/59012
+- Current focus: REQ-5 TASK-5 remaining feasible frontend alignment
+- Next gate: Remaining page implementation and source/runtime/original comparison evidence; no whole UI acceptance
 
 ## Local Records
 
@@ -12,10 +12,10 @@
 
 | Role | Latest Evidence | Covers |
 |------|-----------------|--------|
-| Planner | REQ-5 TASK-5 requirements and acceptance matrix retain native desktop UI partial scope. F737 source evidence Message::drawInfo and chat.style uses image4px edge offset,8x2 padding and theme image colors;shared footer removes caption duplicate stamp and bare outside footer. Existing expansion source checker needs controller-based assertions instead of obsolete overlayTime token;added its exact path. Root executor,same-agent mode,no supervisor or delegation. Preserve F736 native menu actions/clipboard repair,preview59012,mobile2 and strict26failed9unverified;continue remaining native message/header flows. | REQ-5 |
-| Implementer | Implemented REQ-5 TASK-5 F745 ordered unique forward_targets in client/src/app_desktop/main.cpp chooser/snapshots/preview and per-item ACK handling,source selection pruning and actual multi-message fixtures;trace/audit docs. READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r42-20261119065348; PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r42-20261119125112;product guard r42-20261119122851. | REQ-5 |
-| Validator | REQ-5 TASK-5 fixture-only ran artifacts/desktop-page-pass285-qa.py:six suites pass e4553b55;real-product-path pass285-tcp.log localhost7/7. Source-only ran pass285-checks.py41/41 and pass285-proof.py710input5manifest41script exact. Manual-inspection multi preview/partial PNGs. Layout pass;strict pass285-parity.json26failed9unverified. Normal Select entry still pending;albums,short-name metadata,multi-recipient,remote/official and flags unverified. | REQ-5 |
-| Reviewer | REQ-5 TASK-5 same-agent review by root only; no separate agent ran checks. Implementation Quality Contract:ordered dedup/immutable IDs,draft actor-peer ownership,partial ACK/comment retry/newer edit and Saved failed selection covered. Obvious better alternative check:existing chooser/snapshot route reused;sequential supported SDK calls rather than invented batch/flags. Counterexamples deleted source in open chooser and stale session rejected. Normal Select/header/bulk Delete and broader native pixels remain partial. Previews52068/59012 and mobile2 preserved;no push. | REQ-5 |
+| Planner | Planned requirements and acceptance matrix for REQ-5 TASK-5 remain current. Controlled Exploration reuses pinned TD690d9209 logos and tray_win.cpp theme logic. Plan exact upstream artwork and Windows RC for app and launcher; preserve pending ordinary selection and user mobile edits. READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261119133408. Validation is source-only resource checks, fixture-only Qt regressions and manual-inspection of actual preview. | REQ-5 |
+| Implementer | Implemented REQ-5 TASK-5 native ordinary selection and bulk actions, original application/tray/PE icons, source Forward options and immutable option drafts, floating reaction selector, native emoji/count pills with viewport press-release targeting, standalone430px photo geometry and isolated preview forwarding metadata/caption repairs. Files: main.cpp, bubble_list_view.cpp/.h, preview_backend.cpp, CMake, native/application resources, existing importers and semantic source checks, UI trace/audit. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261119160645; source guards also include tdesktop-ui-backend-parity-preedit-r46-20261119153526. READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261119133408. Normal backend protocol/factory and user mobile edits preserved. | REQ-5 |
+| Validator | REQ-5 TASK-5 ran python artifacts/desktop-page-pass294-qa.py and desktop-page-pass294-checks.py: final six suites and41/41 passed. Ran desktop-page-pass294-proof.py:733 compiled inputs match working/index/export. Inspected raw reaction and image PNGs and actual PreviewBackend before/after probe logs. Ran both five-frame PE icon proofs. Attempted Computer Use listWindows twice; both returned native pipe unavailable / file not found. Actual desktop and flicker review remain unverified. Strict original comparison26fail9unverified is not visual acceptance. | REQ-5 |
+| Reviewer | REQ-5 TASK-5 same-agent review by root only; no separate agent ran checks. Reviewed Implementation Quality Contract, user-intent fit, actual original-author/caption, Saved partial failure, reaction viewport event and photo geometry evidence. Acceptance examples and stale actor/Cancel/unsupported/partial ACK counterexamples pass. Obvious better alternative check: reused pinned resources and existing Qt/controllers/SDK rather than a second fake frontend or unsupported wire flags. Remaining pages, advanced forwarding, other photo variants and backend reaction membership remain open. Source/runtime evidence supports this partial checkpoint; strict26fail9unverified and missing Computer Use pipe prohibit full visual/flicker acceptance. Mobile2 preserved; no push. | REQ-5 |
 | Closer | Pre-close verify passed; prior role evidence is current. TASK-5 REQ-5 identified transient top-level menu-window source is closed by a partial milestone, while full native pixel acceptance remains incomplete. Final decision Progress with gate alignment partial26failed9unverified; final preview restarted and available. No commit,push,publish or baseline promotion. Continue static Settings/chat/info alignment with both Show-event and animation regressions retained; no blanket all-display no-flicker claim. | REQ-5 |
 
 ## Milestone History
@@ -6584,5 +6584,190 @@ Validation types: real-product-path, mock-only, fixture-only, source-only, dom-o
 ### 2026-11-19T12:52:45+00:00 - checkpoint
 
 - Detail: F745: REQ-5 TASK-5 immutable multi-message forwarding and partial draft ACK handling; verified: fixture-only pass285 six suites;real-product-path TCP7/7;source-only41/41 and710input proof;strict26fail9unverified; gate: partial
+- Covers: REQ-5
+
+### 2026-11-19T12:52:46+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r42-20261119125246 for TASK-5
+
+### 2026-11-19T13:00:50+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r42-20261119130050 for TASK-5
+
+### 2026-11-19T13:00:51+00:00 - implementation-guarded-apply
+
+- Detail: Applied guarded patch for TASK-5: client/src/app_desktop/bubble_list_view.cpp, client/src/app_desktop/main.cpp
+
+### 2026-11-19T13:07:56+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r42-20261119130756 for TASK-5
+
+### 2026-11-19T13:07:56+00:00 - implementation-guarded-apply
+
+- Detail: Applied guarded patch for TASK-5: client/src/app_desktop/bubble_list_view.cpp, client/src/app_desktop/main.cpp
+
+### 2026-11-19T13:27:58+00:00 - user-input
+
+- Detail: clarification: Align taskbar/tray/executable icons to pinned official Telegram assets and reopen a fresh linked preview;user closed preview processes; action: Implement official icon resource wiring,validate existing changes and relaunch immutable preview
+
+### 2026-11-19T13:29:19+00:00 - backlog-sync
+
+- Detail: Synced master backlog: MB-1, MB-2, MB-3, MB-4, MB-5
+
+### 2026-11-19T13:29:20+00:00 - role-planner
+
+- Detail: REQ-5 TASK-5 acceptance matrix retained;implementation plan revision43 explicitly scopes application asset folder and Windows RC resource wiring. Code-grounded finding: native_application_icon currently draws send mask in a flat circle;official Logo/LogoNoMargin and Windows MonochromeIconFor use pinned logos/SVG and OS taskbar contrast. Required now:official Qt/taskbar/tray/PE icons and fresh preview;pending ordinary selection preserved. No backend rights inferred,no OS settings changes,no separate agent or supervisor.
+- Covers: REQ-5
+
+### 2026-11-19T13:29:20+00:00 - exploration-render
+
+- Detail: Exploration output generated/refreshed: tdesktop-ui-backend-parity-explore-r44-20261119132920
+
+### 2026-11-19T13:34:07+00:00 - backlog-sync
+
+- Detail: Synced master backlog: MB-1, MB-2, MB-3, MB-4, MB-5
+
+### 2026-11-19T13:34:07+00:00 - exploration-render
+
+- Detail: Exploration output generated/refreshed: tdesktop-ui-backend-parity-explore-r46-20261119133407
+
+### 2026-11-19T13:34:08+00:00 - implementation-ready
+
+- Detail: Implementation gate marked READY; ready_output=tdesktop-ui-backend-parity-r46-20261119133408
+
+### 2026-11-19T13:34:08+00:00 - implementation-enter-task
+
+- Detail: Entered TASK-5; ready_output=tdesktop-ui-backend-parity-r46-20261119133408
+
+### 2026-11-19T13:34:17+00:00 - implementation-enter-task
+
+- Detail: Entered TASK-5; ready_output=tdesktop-ui-backend-parity-r46-20261119133408
+
+### 2026-11-19T13:35:12+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261119133512: agent owns TASK-5
+
+### 2026-11-19T13:35:44+00:00 - implementation-visible-output
+
+- Detail: Visible output recorded: tdesktop-ui-backend-parity-visible-r46-20261119133544 for TASK-5
+
+### 2026-11-19T13:35:44+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261119133544 for TASK-5
+
+### 2026-11-19T13:43:51+00:00 - role-planner
+
+- Detail: Planned requirements and acceptance matrix for REQ-5 TASK-5 remain current. Controlled Exploration reuses pinned TD690d9209 logos and tray_win.cpp theme logic. Plan exact upstream artwork and Windows RC for app and launcher; preserve pending ordinary selection and user mobile edits. READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261119133408. Validation is source-only resource checks, fixture-only Qt regressions and manual-inspection of actual preview.
+- Covers: REQ-5
+
+### 2026-11-19T13:44:27+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261119134427: agent owns TASK-5
+
+### 2026-11-19T13:44:28+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261119134428 for TASK-5
+
+### 2026-11-19T13:45:24+00:00 - role-implementer
+
+- Detail: Implemented REQ-5 TASK-5 official application icons in client/src/app_desktop/main.cpp and client/src/CMakeLists.txt; added assets/application original images, SVG, ICO, license, provenance and RC template. Changes use native theme contrast for monochrome tray and set default Qt window icon. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261119134428; READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261119133408. Initial focused guard preceded edits. Release build passed both targets. New immutable artifacts/desktop-preview-pass287 includes verified Qt runtime and both executables. No push.
+- Covers: REQ-5
+
+### 2026-11-19T13:49:19+00:00 - role-validator
+
+- Detail: REQ-5 TASK-5: ran fixture-only artifacts/desktop-page-pass286-qa.py: Windows2 GUI, GUI1, full light, full dark2 and notifications passed. Ran real-product-path localhost TCP workflows 7/7. Ran source-only 41 checks and desktop-page-pass286-proof.py: 718 compiled inputs match working/index/export across five manifests. Ran official-icons-pe-proof.py: all five official ICO frames match embedded resources in both executables. Manual-inspection through Computer Use selected and raised packaged app window 56102584; actual preview main window is open. Taskbar/tray pixels are outside client capture and await user inspection. Binary e446ca15d5f1039550b201aba25d08d6451556ae8b507289a2bb5f1e591dfaec.
+- Covers: REQ-5
+
+### 2026-11-19T13:49:20+00:00 - role-reviewer
+
+- Detail: REQ-5 TASK-5 same-agent review by root only; no separate agent ran checks. Reviewed Implementation Quality Contract, exact resource reuse, registry fallback and both PE resources. Obvious better alternative check: reuse official resources rather than redraw; implemented. Acceptance examples: original icon bytes and Qt interactions pass. Counterexamples: unknown registry theme falls back to color without settings writes. Scope fits user request; mobile edits preserved. Non-goals: remote/official provider verification and complete visual parity. Residual risks: actual taskbar/tray pixels await user inspection; normalize main.cpp and CMake newline churn before a later coherent commit. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261119134428; READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261119133408.
+- Covers: REQ-5
+
+## Pass286-287 official application icons and ordinary selection (gate: partial)
+
+- Timestamp: 2026-11-19T13:49:51+00:00
+- Delivered: REQ-5 TASK-5 official application/taskbar/tray artwork, both Windows PE icons, ordinary selection and bulk actions; immutable preview reopened and left running.
+- Verified: fixture-only six serialized suites passed; real-product-path TCP7/7; source-only41/41 and718 compiled input proof; official ICO five frames match both executable resources; manual-inspection actual packaged preview window raised through Computer Use. Taskbar/tray screen pixels await user inspection; full parity remains unverified.
+- Next: Preserve running pass287 preview for user icon verification; normalize accidental CRLF-only main/CMake churn before coherent commit, update audit documentation, and continue remaining native UI gaps.
+- Covers: REQ-5
+
+### Verification - Pass286-287 official application icons and ordinary selection (gate: partial)
+
+- Timestamp: 2026-11-19T13:49:51+00:00
+- Verified: fixture-only six serialized suites passed; real-product-path TCP7/7; source-only41/41 and718 compiled input proof; official ICO five frames match both executable resources; manual-inspection actual packaged preview window raised through Computer Use. Taskbar/tray screen pixels await user inspection; full parity remains unverified.
+- Covers: REQ-5
+
+### 2026-11-19T13:49:51+00:00 - checkpoint
+
+- Detail: Pass286-287 official application icons and ordinary selection: REQ-5 TASK-5 official application/taskbar/tray artwork, both Windows PE icons, ordinary selection and bulk actions; immutable preview reopened and left running.; verified: fixture-only six serialized suites passed; real-product-path TCP7/7; source-only41/41 and718 compiled input proof; official ICO five frames match both executable resources; manual-inspection actual packaged preview window raised through Computer Use. Taskbar/tray screen pixels await user inspection; full parity remains unverified.; gate: partial
+- Covers: REQ-5
+
+### 2026-11-19T14:26:14+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261119142614 for TASK-5
+
+### 2026-11-19T15:04:08+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261119150408 for TASK-5
+
+### 2026-11-19T15:35:26+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261119153526 for TASK-5
+
+### 2026-11-19T16:00:10+00:00 - scope-override-resolve
+
+- Detail: tdesktop-ui-backend-parity-override-r36-20261118042042: accepted-residual REQ-5 TASK-5 Calls drawer override was executed in earlier native Calls checkpoints. Source now routes Calls to show_calls_dialog(), with NativeConversationList history, loading/empty/unavailable states, clear/redial/settings and source-derived geometry. Existing Calls fixtures cover formal-provider unavailable history without fabricated rows. Historical evidence is retained in desktop-ui-trace.md and tdesktop-parity-audit.md. Remote calling, hardware and official-network validation remain accepted residuals under the user instruction to finish frontend first and skip backend-dependent verification. This resolves the old ordering override only; TASK-5 and remaining frontend alignment stay active.
+
+### 2026-11-19T16:06:45+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261119160645 for TASK-5
+
+### 2026-11-19T16:08:07+00:00 - role-implementer
+
+- Detail: Implemented REQ-5 TASK-5 native ordinary selection and bulk actions, original application/tray/PE icons, source Forward options and immutable option drafts, floating reaction selector, native emoji/count pills with viewport press-release targeting, standalone430px photo geometry and isolated preview forwarding metadata/caption repairs. Files: main.cpp, bubble_list_view.cpp/.h, preview_backend.cpp, CMake, native/application resources, existing importers and semantic source checks, UI trace/audit. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261119160645; source guards also include tdesktop-ui-backend-parity-preedit-r46-20261119153526. READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261119133408. Normal backend protocol/factory and user mobile edits preserved.
+- Covers: REQ-5
+
+### 2026-11-19T16:08:08+00:00 - role-validator
+
+- Detail: REQ-5 TASK-5 ran fixture-only desktop-page-pass294-qa.py against Release d760fe9f7f8f4d2d96395ec99cae9a594d5780e0ed556a8d4b1672da5a3fac7b: Windows2 GUI41.823s, GUI1 22.653s, full-light125.852s, full-dark2 162.426s, notifications15.409s passed. Real-product-path localhost TCP7/7 passed6.528s. Ran source-only41/41 and pass294-proof.py:733 compiled inputs/five manifests/41 script hashes match working/index/export. Actual Qt tests exercise inline reaction clicks and Saved partial failure; inspected raw reaction capsule and incoming/outgoing photo-with-reactions PNGs. Dedicated actual PreviewBackend object probe failed before fake-caption repair and passed afterward. Both packaged executables match five original ICO frames. Strict original comparison ran at correct1x:26 compared/26 failed/9 alignment-unverified; no full pixel acceptance.
+- Covers: REQ-5
+
+### 2026-11-19T16:08:08+00:00 - role-reviewer
+
+- Detail: REQ-5 TASK-5 same-agent review by root only; no separate agent ran checks. Reviewed Implementation Quality Contract and user intent: fixed source UI first, own backend later, selective newer upstream review deferred. Acceptance examples cover source masks/geometry, alpha separation, real viewport reaction clicks,430px photo-with-reactions, current original-author names and Saved partial ACK preservation. Counterexamples cover stale actors, Cancel, unsupported forwarding options with zero dispatch, pending IDs and partial failure. Obvious better alternative check: reused pinned resources, Qt menu actions, shared composer snapshots and existing SDK methods rather than parallel fake API/UI. Compile and visual failures are retained; the old decorative-plus source assertion was replaced with real renderer/interaction assertions. Non-goals and residuals: remaining header pages, multi-recipient/advanced Forward, caption/group/album image geometry, reaction membership metadata/animations, remote/official/hardware and full pixel parity. Mobile edits preserved; no push. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261119160645; READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261119133408.
+- Covers: REQ-5
+
+### 2026-11-19T16:12:01+00:00 - role-reviewer
+
+- Detail: REQ-5 TASK-5 same-agent review by root only; no separate agent ran checks. Implementation Quality Contract reviewed after final probes and packaging. User-intent fit is feasible fixed-version frontend alignment; own backend and selective newer UI remain later phases. Acceptance examples and counterexamples pass for immutable selection/forward drafts, source original author/caption, actual reaction pill events and photo geometry. Obvious better alternative check: native resources and existing SDK/controller paths were reused; no dummy wire flags or widened baselines. Strict26fail9unverified and remaining frontend pages remain explicit. Actual desktop validation is currently unavailable because Computer Use pipe failed twice; no flash-free or full UI claim. Mobile2 preserved; local commit authorized, no push.
+- Covers: REQ-5
+
+## Pass286-294 native message UI, forwarding, photos and application icons (gate: partial)
+
+- Timestamp: 2026-11-19T16:12:01+00:00
+- Delivered: REQ-5 TASK-5 ordinary Select and bulk actions; official window/taskbar/tray/PE icons; native Forward options and protected Saved drafts; floating reaction selector plus clickable emoji/count pills;430px standalone photo geometry; isolated preview original-author and caption preservation.
+- Verified: fixture-only final six suites passed; real-product-path localhost TCP7/7; source-only41/41 and733 compiled input/five manifest/41 script hash proof; actual Qt viewport clicks and incoming/outgoing image+reaction renders inspected; dedicated PreviewBackend before-fail/after-pass probe; both PE icons five exact original frames. Strict original26fail9unverified. Actual Computer Use desktop review unavailable: missing native pipe.
+- Next: Keep accepted preview package immutable; continue wallpaper and sharing/header management frontend pages, advanced multi-recipient forwarding and caption/group media geometry. Preserve user mobile edits. Complete UI first, custom backend capability/API work second, selective newer upstream UI comparison afterward.
+- Covers: REQ-5
+
+### Verification - Pass286-294 native message UI, forwarding, photos and application icons (gate: partial)
+
+- Timestamp: 2026-11-19T16:12:01+00:00
+- Verified: fixture-only final six suites passed; real-product-path localhost TCP7/7; source-only41/41 and733 compiled input/five manifest/41 script hash proof; actual Qt viewport clicks and incoming/outgoing image+reaction renders inspected; dedicated PreviewBackend before-fail/after-pass probe; both PE icons five exact original frames. Strict original26fail9unverified. Actual Computer Use desktop review unavailable: missing native pipe.
+- Covers: REQ-5
+
+### 2026-11-19T16:12:01+00:00 - checkpoint
+
+- Detail: Pass286-294 native message UI, forwarding, photos and application icons: REQ-5 TASK-5 ordinary Select and bulk actions; official window/taskbar/tray/PE icons; native Forward options and protected Saved drafts; floating reaction selector plus clickable emoji/count pills;430px standalone photo geometry; isolated preview original-author and caption preservation.; verified: fixture-only final six suites passed; real-product-path localhost TCP7/7; source-only41/41 and733 compiled input/five manifest/41 script hash proof; actual Qt viewport clicks and incoming/outgoing image+reaction renders inspected; dedicated PreviewBackend before-fail/after-pass probe; both PE icons five exact original frames. Strict original26fail9unverified. Actual Computer Use desktop review unavailable: missing native pipe.; gate: partial
+- Covers: REQ-5
+
+### 2026-11-19T16:12:39+00:00 - role-validator
+
+- Detail: REQ-5 TASK-5 ran python artifacts/desktop-page-pass294-qa.py and desktop-page-pass294-checks.py: final six suites and41/41 passed. Ran desktop-page-pass294-proof.py:733 compiled inputs match working/index/export. Inspected raw reaction and image PNGs and actual PreviewBackend before/after probe logs. Ran both five-frame PE icon proofs. Attempted Computer Use listWindows twice; both returned native pipe unavailable / file not found. Actual desktop and flicker review remain unverified. Strict original comparison26fail9unverified is not visual acceptance.
+- Covers: REQ-5
+
+### 2026-11-19T16:12:40+00:00 - role-reviewer
+
+- Detail: REQ-5 TASK-5 same-agent review by root only; no separate agent ran checks. Reviewed Implementation Quality Contract, user-intent fit, actual original-author/caption, Saved partial failure, reaction viewport event and photo geometry evidence. Acceptance examples and stale actor/Cancel/unsupported/partial ACK counterexamples pass. Obvious better alternative check: reused pinned resources and existing Qt/controllers/SDK rather than a second fake frontend or unsupported wire flags. Remaining pages, advanced forwarding, other photo variants and backend reaction membership remain open. Source/runtime evidence supports this partial checkpoint; strict26fail9unverified and missing Computer Use pipe prohibit full visual/flicker acceptance. Mobile2 preserved; no push.
 - Covers: REQ-5
 

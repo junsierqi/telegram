@@ -1,6 +1,7 @@
 #include "app_desktop/design_tokens.h"
 #include "app_desktop/bubble_list_view.h"
 #include "app_desktop/desktop_assets.h"
+#include "app_desktop/desktop_widgets.h"
 
 #include <QContextMenuEvent>
 #include <QApplication>
@@ -16,6 +17,7 @@
 #include <QPainterPath>
 #include <QPaintEvent>
 #include <QPen>
+#include <QMap>
 #include <QResizeEvent>
 #include <QScrollBar>
 #include <QTimer>
@@ -30,6 +32,8 @@
 #include <iterator>
 
 namespace telegram_like::client::app_desktop {
+
+static bool selectable_timeline_message(const QModelIndex& index);
 
 namespace {
 
@@ -48,6 +52,18 @@ constexpr int kMaxBubbleWidth  = 408; // 430 including native 11px left/right pa
 // with the source settingsForwardPrivacyPadding around each sample message.
 int settings_preview_padding(const QStyleOptionViewItem& option) {
     return option.widget ? std::clamp(option.widget->property("nativeSettingsPreviewPadding").toInt(),0,40) : 0;
+}
+
+// Photo::needsBubble / CountDesiredMediaSize: an ordinary standalone
+// photo has no text bubble padding. Names and quotes keep a bubble.
+bool standalone_photo(const QModelIndex& index) {
+    return !index.data(BubbleMessageModel::DeletedRole).toBool()
+        && index.data(BubbleMessageModel::AttachmentMimeRole).toString().startsWith("image/")
+        && !index.data(BubbleMessageModel::ThumbnailRole).value<QPixmap>().isNull()
+        && index.data(BubbleMessageModel::TextRole).toString().isEmpty()
+        && index.data(BubbleMessageModel::SenderRole).toString().isEmpty()
+        && index.data(BubbleMessageModel::ForwardedFromRole).toString().isEmpty()
+        && index.data(BubbleMessageModel::ReplyToRole).toString().isEmpty();
 }
 
 QString initials_for(const QString& seed) {
@@ -102,6 +118,29 @@ LinkPreviewTextLayout link_preview_layout(const BubbleLinkPreview& data,int widt
     return result;
 }
 
+
+
+struct NativeReactionChip { QString symbol,count; int width=0; QString token; };
+QVector<NativeReactionChip> native_reaction_chips(const QString& summary,int available) {
+    static const QMap<QString,QString> symbols={{"+1",QStringLiteral("\U0001f44d")},{"heart",QStringLiteral("\u2764\ufe0f")},{"fire",QStringLiteral("\U0001f525")},{"laugh",QStringLiteral("\U0001f602")},{"sad",QStringLiteral("\U0001f622")}};
+    const QFontMetrics metrics(base_font(13)); QVector<NativeReactionChip> result;
+    for(const auto& entry:summary.split(',',Qt::SkipEmptyParts)) {
+        const int separator=entry.lastIndexOf(':'); if(separator<=0) continue;
+        bool ok=false; const auto number=entry.mid(separator+1).toULongLong(&ok); if(!ok || !number) continue;
+        const auto token=entry.left(separator),count=QString::number(number);
+        result.push_back({symbols.value(token,token),count,std::min(available,5+18+3+metrics.horizontalAdvance(count)+7),token});
+    }
+    return result;
+}
+QSize native_reaction_size(const QString& summary,int available) {
+    int x=0,maximum=0,rows=0;
+    for(const auto& chip:native_reaction_chips(summary,available)) {
+        if(x && x+4+chip.width>available) { maximum=std::max(maximum,x); ++rows; x=0; }
+        x+=(x ? 4 : 0)+chip.width;
+    }
+    if(x) { maximum=std::max(maximum,x); ++rows; }
+    return {maximum,rows ? 5+22*rows+4*(rows-1) : 0};
+}
 
 QColor native_service_background() {
     // Upstream palettes use RGBA hex, whereas QColor's8-digit syntax is ARGB.
@@ -552,6 +591,25 @@ QRect BubbleDelegate::replyRect(const QStyleOptionViewItem& original,const QMode
     return QRect(x+kBubblePaddingX,y,layout.bubbleSize.width()-2*kBubblePaddingX,layout.replyHeight);
 }
 
+QVector<QPair<QString,QRect>> BubbleDelegate::reactionRects(const QStyleOptionViewItem& original,const QModelIndex& index) const {
+    QVector<QPair<QString,QRect>> result;
+    if(!selectable_timeline_message(index)) return result;
+    auto option=original; option.rect.setTop(option.rect.top()+topPadding(original,index));
+    const auto layout=measure(index,option.rect.width()); if(layout.reactionsHeight<=0) return result;
+    const bool outgoing=index.data(BubbleMessageModel::OutgoingRole).toBool(),photo=standalone_photo(index);
+    int x=outgoing ? option.rect.right()-kSideMargin-layout.bubbleSize.width() : option.rect.left()+kSideMargin+(index.data(BubbleMessageModel::AvatarSeedRole).toString().isEmpty() ? 0 : kAvatarSize+kAvatarBubbleGap-1);
+    const int right=x+layout.bubbleSize.width()-1;
+    x+=qRound(selection_progress_*std::clamp(qreal(option.rect.right()-right-11-30),-30.,0.));
+    x+=photo ? 0 : kBubblePaddingX;
+    const int width=layout.bubbleSize.width()-(photo ? 0 : 2*kBubblePaddingX),left=x;
+    int y=option.rect.top()+message_top_padding(index)+(photo ? 0 : kBubblePaddingY)+layout.senderHeight+layout.forwardedHeight+layout.replyHeight+layout.pinnedHeight+layout.thumbnailHeight+layout.fileCardHeight+layout.pollCardHeight+layout.systemHeight+layout.textHeight+layout.linkPreviewHeight+5;
+    for(const auto& chip:native_reaction_chips(index.data(BubbleMessageModel::ReactionsRole).toString(),width)) {
+        if(x!=left && x+chip.width>left+width) { x=left; y+=26; }
+        result.push_back({chip.token,QRect(x,y,chip.width,22)}); x+=chip.width+4;
+    }
+    return result;
+}
+
 QRect BubbleDelegate::attachmentCardRect(const QStyleOptionViewItem& original,const QModelIndex& index) const {
     if(!index.isValid() || index.data(BubbleMessageModel::DeletedRole).toBool()) return {};
     auto option=original; option.rect.setTop(option.rect.top()+topPadding(original,index)); const auto layout=measure(index,option.rect.width()); if(layout.fileCardHeight==0) return {};
@@ -654,6 +712,19 @@ BubbleDelegate::LayoutMetrics BubbleDelegate::measure(const QModelIndex& index,
     // shape mirrors Telegram desktop (square-ish for landscape, taller
     // for portrait).
     const QPixmap thumb = index.data(BubbleMessageModel::ThumbnailRole).value<QPixmap>();
+    if (standalone_photo(index)) {
+        // Native maxMediaSize430 / minPhotoSize100; downscale original media
+        // before fitting the available column. Do not enlarge a normal small photo.
+        const int available=std::min(430,contentMax+2*kBubblePaddingX);
+        QSize desired=thumb.size();
+        if(desired.width()>430 || desired.height()>430) desired.scale(430,430,Qt::KeepAspectRatio);
+        if(desired.width()>available || desired.height()>available) desired.scale(available,available,Qt::KeepAspectRatio);
+        const auto stamp=bottom_info_text(formatTime(index.data(BubbleMessageModel::CreatedAtMsRole).toLongLong()),QString(),index.data(BubbleMessageModel::EditedRole).toBool());
+        const int minimum=std::min(available,std::max(100,footer_info_width(index,stamp,outgoing)+8));
+        m.thumbnailWidth=std::max(minimum,desired.width()); m.thumbnailHeight=std::max(std::min(100,available),desired.height()); m.footerHeight=0;
+        m.reactionsHeight=native_reaction_size(reactions,m.thumbnailWidth).height();
+        m.bubbleSize=QSize(m.thumbnailWidth,m.thumbnailHeight+m.reactionsHeight); return m;
+    }
     if (!thumb.isNull()) {
         const int maxW = std::min(240, contentMax);
         const int maxH = 240;
@@ -687,7 +758,7 @@ BubbleDelegate::LayoutMetrics BubbleDelegate::measure(const QModelIndex& index,
         textWidth=contentMax;
     }
 
-    if (!reactions.isEmpty()) m.reactionsHeight = 22;
+    m.reactionsHeight=native_reaction_size(reactions,contentMax).height();
 
     const auto stamp=bottom_info_text(formatTime(index.data(BubbleMessageModel::CreatedAtMsRole).toLongLong()),QString(),index.data(BubbleMessageModel::EditedRole).toBool());
     const int footer_width=footer_info_width(index,stamp,outgoing);
@@ -699,7 +770,7 @@ BubbleDelegate::LayoutMetrics BubbleDelegate::measure(const QModelIndex& index,
                         + m.fileCardHeight + m.pollCardHeight + m.systemHeight
                         + m.textHeight + m.linkPreviewHeight + m.reactionsHeight
                         + m.footerHeight;
-    int contentWidth = std::max({textWidth, footer_width, m.thumbnailWidth,
+    int contentWidth = std::max({textWidth, footer_width, m.thumbnailWidth,native_reaction_size(reactions,contentMax).width(),
                                  m.fileCardHeight > 0 ? 246 : 0,
                                  m.pollCardHeight > 0 ? 250 : 0,
                                  m.systemHeight > 0 ? 230 : 0});
@@ -847,7 +918,9 @@ void BubbleDelegate::paint(QPainter* painter,
     const bool attached_previous=index.data(BubbleMessageModel::AttachedPreviousRole).toBool();
     const bool attached_next=index.data(BubbleMessageModel::AttachedNextRole).toBool();
     const bool tail=index.data(BubbleMessageModel::TailRole).toBool();
+    const bool standalonePhoto=standalone_photo(index);
     const auto body_path=native_bubble_path(QRectF(bubbleRect),outgoing,attached_previous,attached_next,tail);
+    if(!standalonePhoto) {
     const auto shadow=native_bubble_shadow(outgoing);
     if(shadow.alpha()) painter->fillPath(body_path.translated(0,1),shadow);
     painter->setPen(Qt::NoPen);
@@ -865,6 +938,8 @@ void BubbleDelegate::paint(QPainter* painter,
             const int right=bubbleRect.x()+bubbleRect.width()+(outgoing ? 6 : -kBubbleRadius);
             painter->fillRect(QRect(left,bubbleRect.y()+bubbleRect.height(),std::max(0,right-left),1),shadow);
         }
+    }
+
     }
 
     // Match / focused outline.
@@ -913,7 +988,7 @@ void BubbleDelegate::paint(QPainter* painter,
     }
 
     // ---- inner content ----
-    QRect content = bubbleRect.adjusted(kBubblePaddingX, kBubblePaddingY,
+    QRect content = standalonePhoto ? bubbleRect : bubbleRect.adjusted(kBubblePaddingX, kBubblePaddingY,
                                         -kBubblePaddingX, -kBubblePaddingY);
     int y = content.top();
 
@@ -964,13 +1039,16 @@ void BubbleDelegate::paint(QPainter* painter,
     if (layout.thumbnailHeight > 0) {
         const QPixmap thumb = index.data(BubbleMessageModel::ThumbnailRole).value<QPixmap>();
         if (!thumb.isNull()) {
-            const QPixmap scaled = thumb.scaled(QSize(layout.thumbnailWidth,
-                                                       layout.thumbnailHeight - (layout.textHeight>0 ? 6 : 0)),
-                                                Qt::KeepAspectRatio,
-                                                Qt::SmoothTransformation);
+            const QSize target(layout.thumbnailWidth,layout.thumbnailHeight-(layout.textHeight>0 ? 6 : 0));
+            QPixmap scaled=thumb.scaled(target,standalonePhoto ? Qt::KeepAspectRatioByExpanding : Qt::KeepAspectRatio,Qt::SmoothTransformation);
+            if(standalonePhoto) {
+                scaled=scaled.copy((scaled.width()-target.width())/2,(scaled.height()-target.height())/2,target.width(),target.height());
+                painter->save(); painter->setClipPath(native_bubble_path(QRectF(QRect(content.left(),y,target.width(),target.height())),outgoing,attached_previous,attached_next,false));
+            }
             painter->drawPixmap(content.left(), y, scaled);
             if(selected) painter->fillRect(QRect(content.left(),y,scaled.width(),scaled.height()),selection_palette_.overlay);
             if(layout.textHeight==0) imageInfoBounds=QRect(content.left(),y,scaled.width(),scaled.height());
+            if(standalonePhoto) painter->restore();
             y += layout.thumbnailHeight;
         }
     }
@@ -1058,39 +1136,23 @@ void BubbleDelegate::paint(QPainter* painter,
         y+=layout.linkPreviewHeight;
     }
 
-    // Reaction chips.
+    // history_view_reactions.cpp neutral pills:18px emoji,5/2/7/2 padding,
+    // 3px emoji/count gap,4px between pills. Ownership is not in the SDK summary.
     if (layout.reactionsHeight > 0) {
-        painter->setFont(base_font(13));
-        QFontMetrics fm = painter->fontMetrics();
-        int chipX = content.left();
-        for (const QString& chip : reactions.split(QLatin1Char(','), Qt::SkipEmptyParts)) {
-            const int colon = chip.indexOf(QLatin1Char(':'));
-            QString chipText = colon > 0 ? chip.left(colon) + QLatin1Char(' ') + chip.mid(colon + 1)
-                                          : chip;
-            int chipW = fm.horizontalAdvance(chipText) + 14;
-            QRect chipRect(chipX, y, chipW, 18);
-            painter->setPen(Qt::NoPen);
-            painter->setBrush(outgoing && !failed
-                                ? QColor(255, 255, 255, 56)
-                                : QColor(palette_.text_muted).lighter(180));
-            painter->drawRoundedRect(chipRect, 9, 9);
-            painter->setPen(outgoing && !failed
-                              ? QColor("#ffffff")
-                              : QColor(palette_.peer_bubble_text));
-            painter->drawText(chipRect, Qt::AlignCenter, chipText);
-            chipX += chipW + 4;
-            if (chipX > content.right()) break;
-        }
-        if (hovered && chipX + 22 <= content.right()) {
-            QRect addRect(chipX, y, 20, 18);
-            painter->setPen(Qt::NoPen);
-            painter->setBrush(outgoing && !failed
-                                ? QColor(255, 255, 255, 46)
-                                : QColor(palette_.text_muted).lighter(188));
-            painter->drawRoundedRect(addRect, 9, 9);
-            painter->setPen(metaText);
-            painter->setFont(base_font(12, true));
-            painter->drawText(addRect, Qt::AlignCenter, QStringLiteral("+"));
+        painter->setFont(base_font(13)); const QFontMetrics metrics=painter->fontMetrics();
+        const auto outside=standalonePhoto; int x=content.left(),rowY=y+5;
+        auto background=outside ? native_service_background() : native_theme_color(outgoing ? "msgFileOutBg" : "msgFileInBg",accentText);
+        if(!outside) background.setAlphaF(background.alphaF()*(outgoing ? .18 : .12));
+        const auto foreground=outside ? native_theme_color("msgServiceFg",Qt::white) : design::native_message_color(outgoing ? MessageColor::OutgoingService : MessageColor::IncomingService);
+        for(const auto& chip:native_reaction_chips(reactions,content.width())) {
+            if(x!=content.left() && x+chip.width>content.right()+1) { x=content.left(); rowY+=26; }
+            const QRect pill(x,rowY,chip.width,22); painter->setPen(Qt::NoPen); painter->setBrush(background); painter->drawRoundedRect(pill,11,11);
+            const auto emoji=desktop_assets::native_emoji_pixmap(chip.symbol,18,painter->device()->devicePixelRatioF());
+            if(!emoji.isNull()) painter->drawPixmap(x+5,rowY+2,emoji);
+            else { painter->setPen(foreground); painter->drawText(QRect(x+5,rowY+2,18,18),Qt::AlignCenter,chip.symbol.left(2)); }
+            painter->setPen(foreground); const QRect label(x+26,rowY,std::max(0,chip.width-33),22);
+            painter->drawText(label,Qt::AlignVCenter|Qt::AlignLeft,metrics.elidedText(chip.count,Qt::ElideRight,label.width()));
+            x+=chip.width+4;
         }
     }
 
@@ -1134,7 +1196,7 @@ void BubbleDelegate::paint(QPainter* painter,
     }
 
     painter->translate(-translation,0);
-    if(selection_progress_>0. && !id.isEmpty() && !deleted && !systemMessage) {
+    if(selection_progress_>0. && !id.isEmpty() && !deleted && !systemMessage && !index.data(BubbleMessageModel::PendingRole).toBool() && !index.data(BubbleMessageModel::FailedRole).toBool()) {
         painter->save(); painter->setOpacity(selection_progress_);
         const QRectF circle(option.rect.right()+1-30,bubbleRect.bottom()+1-20-5,20,20);
         painter->setPen(QPen(selection_palette_.border,2)); painter->setBrush(native_service_background()); painter->drawEllipse(circle);
@@ -1181,22 +1243,30 @@ void BubbleListView::animateMessageSelection() {
     selection_animation_->stop(); selection_from_=selection_levels_; for(const auto& id:selected_ids_) if(!selection_from_.contains(id)) selection_from_[id]=0.; selection_to_.clear(); for(auto it=selection_from_.cbegin();it!=selection_from_.cend();++it) selection_to_[it.key()]=selected_ids_.contains(it.key()) ? 1. : 0.; selection_start_=selection_progress_; selection_end_=selected_ids_.isEmpty() ? 0. : 1.; delegate_->setMessageSelection(selected_ids_,selection_levels_,selection_progress_); selection_animation_->start(); emit messageSelectionChanged(); viewport()->update();
 }
 
+static bool selectable_timeline_message(const QModelIndex& index) {
+    return index.isValid() && !index.data(BubbleMessageModel::MessageIdRole).toString().isEmpty()
+        && !index.data(BubbleMessageModel::DeletedRole).toBool() && !index.data(BubbleMessageModel::DateChipRole).toBool()
+        && !index.data(BubbleMessageModel::PendingRole).toBool() && !index.data(BubbleMessageModel::FailedRole).toBool()
+        && !index.data(BubbleMessageModel::TextRole).toString().startsWith("[system]");
+}
+
 bool BubbleListView::selectMessage(const QString& id,bool toggle) {
-    if(id.isEmpty() || id.startsWith("local_")) return false;
-    QModelIndex chosen; for(int row=0;row<model_->rowCount();++row) if(model_->messageIdAt(row)==id) { const auto index=model_->index(row,0); if(!index.data(BubbleMessageModel::DeletedRole).toBool() && !index.data(BubbleMessageModel::DateChipRole).toBool() && !index.data(BubbleMessageModel::TextRole).toString().startsWith("[system]")) chosen=index; break; }
+    if(id.isEmpty()) return false;
+    QModelIndex chosen; for(int row=0;row<model_->rowCount();++row) if(model_->messageIdAt(row)==id) { const auto index=model_->index(row,0); if(selectable_timeline_message(index)) chosen=index; break; }
     if(!chosen.isValid()) return false; if(toggle && selected_ids_.contains(id)) selected_ids_.remove(id); else { if(selected_ids_.size()>=100 && !selected_ids_.contains(id)) return false; selected_ids_.insert(id); } selection_anchor_=id; setCurrentIndex(chosen); setInteractionRows(-1,-1); animateMessageSelection(); return true;
 }
 
 bool BubbleListView::selectRangeToMessage(const QString& id) {
     if(selected_ids_.isEmpty()) return selectMessage(id);
-    int first=-1,last=-1; for(int row=0;row<model_->rowCount();++row) { const auto key=model_->messageIdAt(row); if(key==selection_anchor_) first=row; if(key==id) last=row; } if(first<0 || last<0) return false;
-    auto result=selected_ids_; for(int row=std::min(first,last);row<=std::max(first,last);++row) { const auto index=model_->index(row,0); const auto key=model_->messageIdAt(row); if(key.isEmpty() || key.startsWith("local_") || index.data(BubbleMessageModel::DeletedRole).toBool() || index.data(BubbleMessageModel::TextRole).toString().startsWith("[system]")) continue; result.insert(key); if(result.size()>100) return false; } selected_ids_=std::move(result); setCurrentIndex(model_->index(last,0)); animateMessageSelection(); return true;
+    int first=-1,last=-1; for(int row=0;row<model_->rowCount();++row) { const auto key=model_->messageIdAt(row); if(key==selection_anchor_) first=row; if(key==id) last=row; } if(first<0 || last<0 || !selectable_timeline_message(model_->index(last,0))) return false;
+    auto result=selected_ids_; for(int row=std::min(first,last);row<=std::max(first,last);++row) { const auto index=model_->index(row,0); const auto key=model_->messageIdAt(row); if(!selectable_timeline_message(index)) continue; result.insert(key); if(result.size()>100) return false; } selected_ids_=std::move(result); setCurrentIndex(model_->index(last,0)); animateMessageSelection(); return true;
 }
 
 QStringList BubbleListView::selectedMessageIds() const { QStringList result; for(int row=0;row<model_->rowCount();++row) { const auto id=model_->messageIdAt(row); if(selected_ids_.contains(id)) result.push_back(id); } return result; }
 void BubbleListView::clearMessageSelection(bool animated) { const bool changed=!selected_ids_.isEmpty(); selected_ids_.clear(); selection_pressed_id_.clear(); selection_anchor_.clear(); selection_click_ms_=0; if(animated && changed) animateMessageSelection(); else if(!animated) { selection_animation_->stop(); selection_levels_.clear(); selection_from_.clear(); selection_to_.clear(); selection_progress_=0.; delegate_->setMessageSelection({}, {},0.); viewport()->update(); if(changed) emit messageSelectionChanged(); } }
 
 void BubbleListView::setStore(const DesktopChatStore* store,const std::string& user) {
+    reaction_pressed_id_.clear(); reaction_pressed_token_.clear();
     const auto* next=store ? store->selected_conversation() : nullptr;
     const auto next_id=next ? next->conversation_id : std::string();
     const bool same_account=store && current_user_id_==user && wallpaper_account_scope_==store->account_scope();
@@ -1250,6 +1320,7 @@ void BubbleListView::setEmptyStateText(const QString& text) {
 }
 
 void BubbleListView::refresh() {
+    reaction_pressed_id_.clear(); reaction_pressed_token_.clear();
     // setStore() re-snapshots the model and preserves the current anchor.
     // This method refreshes painting and follows the latest row when appropriate.
     if (model_->rowCount() == 0) {
@@ -1368,6 +1439,8 @@ void BubbleListView::contextMenuEvent(QContextMenuEvent* event) {
 void BubbleListView::mouseDoubleClickEvent(QMouseEvent* event) {
     if(!selected_ids_.isEmpty() || (selection_click_ms_>0 && QDateTime::currentMSecsSinceEpoch()-selection_click_ms_<QApplication::doubleClickInterval())) { selection_pressed_id_.clear(); selection_press_consumed_=true; event->accept(); return; }
     const auto idx = indexAt(event->pos());
+    QStyleOptionViewItem option; initViewItemOption(&option); option.rect=visualRect(idx);
+    if(event->button()==Qt::LeftButton && !scheduled_mode_) for(const auto& reaction:delegate_->reactionRects(option,idx)) if(reaction.second.contains(event->pos())) { mousePressEvent(event); return; }
     if (event->button() == Qt::LeftButton && idx.isValid()
         && !idx.data(BubbleMessageModel::DeletedRole).toBool()) {
         const auto id = model_->messageIdAt(idx.row());
@@ -1377,7 +1450,7 @@ void BubbleListView::mouseDoubleClickEvent(QMouseEvent* event) {
 }
 
 void BubbleListView::mouseMoveEvent(QMouseEvent* event) {
-    if(!selected_ids_.isEmpty()) { setInteractionRows(-1,-1); viewport()->setCursor(Qt::PointingHandCursor); event->accept(); return; }
+    if(!selected_ids_.isEmpty()) { setInteractionRows(-1,-1); viewport()->setCursor(selectable_timeline_message(indexAt(event->pos())) ? Qt::PointingHandCursor : Qt::ArrowCursor); event->accept(); return; }
     const auto idx = indexAt(event->pos());
     setInteractionRows(idx.isValid() ? idx.row() : -1, pressed_row_);
     bool overAction = false;
@@ -1385,17 +1458,24 @@ void BubbleListView::mouseMoveEvent(QMouseEvent* event) {
         QStyleOptionViewItem option;
         initViewItemOption(&option);
         option.rect = visualRect(idx);
-        overAction = delegate_->actionButtonRect(option, idx).contains(event->pos()) || delegate_->attachmentCardRect(option,idx).contains(event->pos());
+        for(const auto& reaction:delegate_->reactionRects(option,idx)) if(reaction.second.contains(event->pos())) overAction=true;
+        overAction = overAction || delegate_->actionButtonRect(option, idx).contains(event->pos()) || delegate_->attachmentCardRect(option,idx).contains(event->pos());
     }
     if (overAction) {
         viewport()->setCursor(Qt::PointingHandCursor);
     } else {
         viewport()->unsetCursor();
     }
+    if(!reaction_pressed_id_.isEmpty()) { event->accept(); return; }
     QListView::mouseMoveEvent(event);
 }
 
 void BubbleListView::mousePressEvent(QMouseEvent* event) {
+    reaction_pressed_id_.clear(); reaction_pressed_token_.clear();
+    if(event->button()==Qt::LeftButton && selected_ids_.isEmpty() && !scheduled_mode_) {
+        const auto index=indexAt(event->pos()); QStyleOptionViewItem option; initViewItemOption(&option); option.rect=visualRect(index);
+        for(const auto& reaction:delegate_->reactionRects(option,index)) if(reaction.second.contains(event->pos())) { reaction_pressed_id_=model_->messageIdAt(index.row()); reaction_pressed_token_=reaction.first; event->accept(); return; }
+    }
     if(event->button()==Qt::LeftButton) { selection_press_consumed_=!selected_ids_.isEmpty(); if(selection_press_consumed_) { const auto index=indexAt(event->pos()); selection_pressed_id_=index.isValid() ? model_->messageIdAt(index.row()) : QString(); event->accept(); return; } }
     if (event->button() == Qt::LeftButton) {
         const auto idx = indexAt(event->pos());
@@ -1406,6 +1486,12 @@ void BubbleListView::mousePressEvent(QMouseEvent* event) {
 }
 
 void BubbleListView::mouseReleaseEvent(QMouseEvent* event) {
+    if(event->button()==Qt::LeftButton && !reaction_pressed_id_.isEmpty()) {
+        const auto id=std::exchange(reaction_pressed_id_,{}),token=std::exchange(reaction_pressed_token_,{});
+        const auto index=indexAt(event->pos()); QStyleOptionViewItem option; initViewItemOption(&option); option.rect=visualRect(index);
+        if(selected_ids_.isEmpty() && !scheduled_mode_ && index.isValid() && model_->messageIdAt(index.row())==id) for(const auto& reaction:delegate_->reactionRects(option,index)) if(reaction.first==token && reaction.second.contains(event->pos())) { emit messageReactionRequested(id,token); break; }
+        event->accept(); return;
+    }
     if(event->button()==Qt::LeftButton && selection_press_consumed_) { selection_press_consumed_=false; selection_click_ms_=QDateTime::currentMSecsSinceEpoch(); const auto pressed=std::exchange(selection_pressed_id_,{}); const auto index=indexAt(event->pos()); if(!pressed.isEmpty() && index.isValid() && model_->messageIdAt(index.row())==pressed) { if(event->modifiers() & Qt::ShiftModifier) selectRangeToMessage(pressed); else selectMessage(pressed,true); } event->accept(); return; }
     const auto idx = indexAt(event->pos());
     if (event->button() == Qt::LeftButton && idx.isValid()) {
@@ -1466,7 +1552,7 @@ void BubbleListView::setInteractionRows(int hovered_row, int pressed_row) {
 void telegram_like::client::app_desktop::BubbleListView::keyPressEvent(QKeyEvent* event) {
     if(!selected_ids_.isEmpty()) {
         if(event->key()==Qt::Key_Escape) { clearMessageSelection(); event->accept(); return; }
-        if((event->modifiers() & Qt::ShiftModifier) && (event->key()==Qt::Key_Up || event->key()==Qt::Key_Down)) { const int step=event->key()==Qt::Key_Up ? -1 : 1; for(int row=currentIndex().row()+step;row>=0 && row<model_->rowCount();row+=step) { const auto id=model_->messageIdAt(row); const auto index=model_->index(row,0); if(!id.isEmpty() && !id.startsWith("local_") && !index.data(BubbleMessageModel::DeletedRole).toBool() && !index.data(BubbleMessageModel::TextRole).toString().startsWith("[system]")) { if(selectRangeToMessage(id)) scrollTo(index); break; } } event->accept(); return; }
+        if((event->modifiers() & Qt::ShiftModifier) && (event->key()==Qt::Key_Up || event->key()==Qt::Key_Down)) { const int step=event->key()==Qt::Key_Up ? -1 : 1; for(int row=currentIndex().row()+step;row>=0 && row<model_->rowCount();row+=step) { const auto id=model_->messageIdAt(row); const auto index=model_->index(row,0); if(selectable_timeline_message(index)) { if(selectRangeToMessage(id)) scrollTo(index); break; } } event->accept(); return; }
     }
     QListView::keyPressEvent(event);
 }

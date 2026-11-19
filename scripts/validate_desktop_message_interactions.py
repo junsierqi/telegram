@@ -40,9 +40,9 @@ def main() -> int:
 
     print("[scenario] quick reaction selector")
     require("add_quick_reaction_selector" in main_cpp, "message menu must use reaction selector helper")
-    require('reaction_menu->setObjectName("reactionSelectorMenu")' in main_cpp,
-            "reaction selector menu objectName missing")
-    for token in ('"+1"', '"heart"', '"fire"', '"laugh"', '"sad"', '"Custom reaction..."'):
+    require('setObjectName("messageReactionStrip")' in main_cpp,
+            "native reaction strip objectName missing")
+    for token in ('"+1"', '"heart"', '"fire"', '"laugh"', '"sad"'):
         require(token in main_cpp, f"reaction selector missing {token}")
     require("if(valid()) react_to_message(message_id,token)" in main_cpp,
             "reaction selector must route chosen token to toggle_reaction")

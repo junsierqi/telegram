@@ -154,6 +154,7 @@ public:
     void setLinkPreviews(QHash<QString,BubbleLinkPreview> previews);
     QRect linkPreviewRect(const QStyleOptionViewItem& option,const QModelIndex& index) const;
     QRect replyRect(const QStyleOptionViewItem& option,const QModelIndex& index) const;
+    QVector<QPair<QString,QRect>> reactionRects(const QStyleOptionViewItem& option,const QModelIndex& index) const;
     QRect attachmentCardRect(const QStyleOptionViewItem& option,const QModelIndex& index) const;
     QRect actionButtonRect(const QStyleOptionViewItem& option,
                            const QModelIndex& index) const;
@@ -228,6 +229,7 @@ public:
 signals:
     void messageContextMenuRequested(const QString& message_id, const QPoint& globalPos);
     void messageActivated(const QString& message_id);
+    void messageReactionRequested(const QString& message_id,const QString& token);
     void messageSelectionChanged();
     void voicePlaybackRequested(const QString& message_id,qreal progress);
     void attachmentDownloadRequested(const QString& message_id);
@@ -255,6 +257,7 @@ private:
     QVariantAnimation* selection_animation_=nullptr;
     qreal selection_progress_=0.,selection_start_=0.,selection_end_=0.;
     QString selection_pressed_id_,selection_anchor_;
+    QString reaction_pressed_id_,reaction_pressed_token_;
     bool selection_press_consumed_=false;
     qint64 selection_click_ms_=0;
     bool scheduled_mode_=false;

@@ -462,9 +462,12 @@ public:
         auto result = send_message(target_id, original.text.empty() ? "Forwarded attachment" : original.text);
         if (result.ok) {
             auto* message = find_message(target_id, result.message_id);
-            message->forwarded_from_conversation_id = source_id;
-            message->forwarded_from_message_id = message_id;
-            message->forwarded_from_sender_user_id = original.sender_user_id;
+            // send_message needs a nonempty staging body; the forwarded media
+            // must still retain its original empty caption in the result/store.
+            message->text = original.text;
+            message->forwarded_from_conversation_id = original.forwarded_from_conversation_id.empty() ? source_id : original.forwarded_from_conversation_id;
+            message->forwarded_from_message_id = original.forwarded_from_message_id.empty() ? message_id : original.forwarded_from_message_id;
+            message->forwarded_from_sender_user_id = original.forwarded_from_sender_user_id.empty() ? original.sender_user_id : original.forwarded_from_sender_user_id;
             message->attachment_id = original.attachment_id;
             message->filename = original.filename;
             message->mime_type = original.mime_type;

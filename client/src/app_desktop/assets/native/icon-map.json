@@ -219,5 +219,11 @@
   "compose_forward": "chat/input_forward",
   "report_option_arrow": "settings/premium/arrow",
   "menu_save_image": "menu/save_image",
-  "menu_download": "menu/download"
+  "menu_download": "menu/download",
+  "forward_name_show": "menu/name_show",
+  "forward_name_hide": "menu/name_hide",
+  "forward_caption_show": "menu/caption_show",
+  "forward_caption_hide": "menu/caption_hide",
+  "message_reactions_bubble": "chat/reactions_bubble",
+  "message_reactions_bubble_shadow": "chat/reactions_bubble_shadow"
 }

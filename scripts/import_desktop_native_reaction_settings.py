@@ -27,13 +27,13 @@ def main():
     for entry in manifest['assets'] + manifest['support_files']:
         assert digest((TARGET / entry['path']).read_bytes()) == entry['sha256'], entry['path']
     prepared, records = {}, []
-    for name, side in (('player/player_check', 24),):
+    for name, side in (('player/player_check', (24,24)),('chat/reactions_bubble',(21,18)),('chat/reactions_bubble_shadow',(21,18))):
         for scale in (1, 2, 3):
             suffix = '' if scale == 1 else f'@{scale}x'
             source = f'Telegram/Resources/icons/{name}{suffix}.png'
             data = subprocess.check_output(['git', '-C', str(args.reference_root), 'show', TD + ':' + source])
             image = Image.open(io.BytesIO(data))
-            assert image.size == (side * scale, side * scale)
+            assert image.size == (side[0] * scale, side[1] * scale)
             path = f'icons/{name}{suffix}.png'
             prepared[path] = data
             records.append(dict(path=path, sha256=digest(data), bytes=len(data), source=source,
@@ -43,16 +43,16 @@ def main():
                                 id=f'A-native-{name.replace("/", "-")}-{scale}x', type='icon-mask', required=True,
                                 license='Upstream Telegram Desktop resource bundle; see NOTICE.md and upstream LEGAL',
                                 source_evidence=f'Telegram Desktop {TD} reactions_settings_box.cpp / settings.style / media_player.style', status='reused',
-                                handling_decision=f'Original PNG bytes and {side}px canvas unchanged.',
+                                handling_decision=f'Original PNG bytes and {side[0]}px canvas unchanged.' if side[0]==side[1] else f'Original PNG bytes and {side[0]}x{side[1]}px canvas unchanged.',
                                 implementation_target='client/src/app_desktop/assets/native/' + path))
     positions = [i for i, entry in enumerate(manifest['assets']) if entry['path'] in prepared]
     insertion = min(positions, default=len(manifest['assets']))
     retained = [entry for entry in manifest['assets'] if entry['path'] not in prepared]
     manifest['assets'] = retained[:insertion] + records + retained[insertion:]
     manifest['asset_count'] = len(manifest['assets'])
-    assert len({entry['path'] for entry in manifest['assets']}) == manifest['asset_count'] == 652
+    assert len({entry['path'] for entry in manifest['assets']}) == manifest['asset_count'] == 667
     icons = json.loads((TARGET / 'icon-map.json').read_text(encoding='utf-8'))
-    icons.update(favorite_reaction_check='player/player_check')
+    icons.update(favorite_reaction_check='player/player_check',message_reactions_bubble='chat/reactions_bubble',message_reactions_bubble_shadow='chat/reactions_bubble_shadow')
     prepared['icon-map.json'] = (json.dumps(icons, indent=2) + '\n').encode()
     notice = (TARGET / 'NOTICE.md').read_text(encoding='utf-8')
     if '## Favorite reaction selection mask' not in notice:
@@ -74,7 +74,7 @@ def main():
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(data)
         (TARGET / 'manifest.json').write_bytes(encoded)
-    print(('Verified' if args.verify_only else 'Imported') + '652 assets/19support;3original reaction-settings masks')
+    print(('Verified' if args.verify_only else 'Imported') + '667 assets/19support;9original reaction-settings/strip masks')
     return 0
 
 

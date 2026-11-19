@@ -168,6 +168,166 @@ User requests audit and improvement against D:/code/tdesktop official source: fa
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 - Target outcome: Faithful Telegram Desktop UI and real interactions with a project-owned backend and future isolated Telegram connector.
 - Primary user: Desktop users; Windows reference baseline first.
 - Main flow: Reference source to confirmed behavior gap, bounded implementation, runtime evidence.
@@ -175,7 +335,6 @@ User requests audit and improvement against D:/code/tdesktop official source: fa
 - Non-goals: Pretend Telegram connectivity; implementing external SMS/QR without provider support; modifying official source repository.
 - Constraints: Preserve prior uncommitted offline fixes. No commit, push or deployment. Use serialized Debug build-codex-verify builds.
 - Unknowns: Full exact UI coverage and official connector require continued work beyond confirmed gaps.
-
 ## Intake Gate
 
 - Understanding: Audit official D:/code/tdesktop and repair our client UI, interaction and backend boundaries.
@@ -269,6 +428,30 @@ User requests audit and improvement against D:/code/tdesktop official source: fa
 - Target surfaces: Native desktop client content at source logical viewport; 380narrow,744standard,1144wide plus supplied screenshot variants; light/dark mode.
 - Acceptance: Source-derived layout/typography/icons/overlays and observable interactions; backend-dependent validation skipped by user authorization, not counted as backend acceptance.
 ## Design
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 
@@ -398,6 +581,7 @@ User requests audit and improvement against D:/code/tdesktop official source: fa
 | R-100 | responsive | refs26-28 and native minimum column widths260/380/292 | narrow single/two-pane and desktop/wide; currentdata and primaryactions remain reachable | main.cpp | native resize/capture | planned |
 | A-100 | accessibility | native controls/projectQt behavior | icon labels, visible focus, Tab/Enter/Escape, dialog focus return | shared widgets/main | native keyboard smoke | planned |
 ## Implementation Plan
+
 
 
 
@@ -781,6 +965,7 @@ Files:
 - client/src/app_desktop/preview_backend.cpp
 - client/src/app_desktop/preview_backend.h
 - client/src/app_desktop/assets/native/
+- client/src/app_desktop/assets/application/
 - client/src/app_mobile/qml/Theme.qml
 - client/src/CMakeLists.txt
 - scripts/
@@ -817,6 +1002,7 @@ Files:
 - scripts/desktop_preview_launcher.cpp
 
 Execution Details:
+- Current user clarification: replace generated taskbar/tray icon with byte-exact pinned official logo_256.png,logo_256_no_margin.png,icon256.ico and tray_monochrome.svg; preserve source notice/provenance. Add Windows RC template under application assets and wire both app and native preview launcher through client/src/CMakeLists.txt. Read Windows taskbar theme only for source monochrome contrast; no system setting changes. Package and reopen a fresh immutable preview after user closed earlier processes. Retain pending ordinary selection/bulk changes and all source/runtime checks.
 - Continue source-derived Qt desktop UI alignment across supplied references and reachable user/group/channel/settings/message surfaces. Preserve completed native menus,dialogs,assets,selection and ordinary/scheduled draft behavior.
 - Root owns execution and checking sequentially;no subagents or separate supervisor assigned. Current focus F737: correct duplicate photo information through shared bottom-info painting,source image padding/foreground/background and actual incoming/outgoing caption/bare render regression. Update the existing UI expansion source check to follow the renderer rather than a removed temporary variable name. Preserve F736: native ordinary message context menu ordering/masks/conditional pin and own-message actions,Copy Text/full-image Copy Image/Save As and immutable actor-peer-message callbacks. Refresh existing popup/message source checks to follow the extracted menu controller and actual handlers rather than obsolete debug-ID,simultaneous pin/unpin and line_icon shapes. Preserve Report320px/confirmation defaults and continue selection/pin-delete dialogs,remaining header pages and Forward options.
 - Native asset importers and desktop preview launcher are explicit file paths for guarded edits. Import original pinned masks and retain provenance;source/backend-dependent capability results remain unavailable or unverified until supported.
