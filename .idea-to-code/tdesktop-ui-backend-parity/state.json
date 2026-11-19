@@ -3,7 +3,7 @@
   "title": "Telegram Desktop UI and backend parity improvement",
   "slug": "tdesktop-ui-backend-parity",
   "created_at_utc": "2026-11-14T08:44:20+00:00",
-  "updated_at_utc": "2026-11-19T19:33:31+00:00",
+  "updated_at_utc": "2026-11-19T20:19:22+00:00",
   "state": "in_progress",
   "phase": "ready_to_implement",
   "implementation_ready": true,
@@ -16,7 +16,7 @@
   "ready_task_output_plan_revision": 46,
   "ready_task_output_at_utc": "2026-11-19T18:30:42+00:00",
   "current_focus": "REQ-5 TASK-5 UI alignment remains active and partial",
-  "next_gate": "Remaining feasible frontend and full original comparison before backend/newer-upstream work",
+  "next_gate": "Remaining feasible frontend and original comparison before backend/newer-upstream work",
   "finalized_at_utc": null,
   "milestones": [
     {
@@ -654,6 +654,18 @@
       "covers": [
         "REQ-5"
       ]
+    },
+    {
+      "name": "Pass308 creator-only group/channel information",
+      "timestamp_utc": "2026-11-19T20:19:22+00:00",
+      "event_sequence": 1387,
+      "delivered": "REQ-5 TASK-5 C-756 I-756 S-756 basic management editor,explicit preview creator rights,member/admin browsing and seeded-ID collision repair.",
+      "verified": "fixture-only/mock-only final focused light/dark2 plus6 runtime groups pass;real-product-path TCP7/7;source-only42/42 and745 exact inputs;actual adapter object probe;manual-inspection PNGs;strict26fail9unverified.",
+      "next": "Continue group/channel Permissions subpage and remaining management flows,then Boost/Checklist and other frontend details;preserve preview294/305.",
+      "gate_status": "partial",
+      "covers": [
+        "REQ-5"
+      ]
     }
   ],
   "blocks": [],
@@ -695,7 +707,7 @@
     }
   ],
   "plan_revision": 46,
-  "event_sequence": 1375,
+  "event_sequence": 1387,
   "last_verified_event_sequence": 249,
   "last_verify_ok": false,
   "last_verified_plan_revision": null,
@@ -917,6 +929,16 @@
         "event_sequence": 1365,
         "role": "planner",
         "evidence": "Plan REQ-5 TASK-5 in 00-idea.md Controlled Exploration,requirements,acceptance matrix and Implementation Quality Contract. EXPLORATION_OUTPUT_ID tdesktop-ui-backend-parity-explore-r46-20261119183041;READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261119183042. Enumerate scripts/import_desktop_native_sharing.py and scripts/validate_desktop_preview_ui.py exactly. Plan Sharing confirmation/locked/approval/unavailable UI,original stop.tgs artwork,preview-only rights and immutable provider/actor/scope/peer callbacks. Planned Verification: fixture-only Qt Sharing controls and capability counterexamples,source-only resource provenance and input hashes,manual-inspection PNGs,real-product-path localhost workflows. Preserve normal protocol and mobile2;backend dependent checks deferred per user instruction.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 46
+      },
+      {
+        "timestamp_utc": "2026-11-19T20:02:42+00:00",
+        "event_sequence": 1377,
+        "role": "planner",
+        "evidence": "Requirements REQ-5 TASK-5 and acceptance matrix: plan the next coherent management slice in main.cpp/preview_backend.cpp/h and preview runner. Use explicit preview creator capability, guarded title/about editor, represented member/admin browsing. Preserve normal provider protocol, user mobile edits and running preview294/305. Reference edit_peer_info_box.cpp/info.style for borderless multiline description. Advanced management and strict original pixels remain open. Planned validation types: fixture-only/mock-only Qt, source-only pinned styles/export checks, manual-inspection PNGs; actual desktop needs a working native pipe.",
         "covers": [
           "REQ-5"
         ],
@@ -2953,6 +2975,26 @@
           "REQ-5"
         ],
         "plan_revision": 46
+      },
+      {
+        "timestamp_utc": "2026-11-19T20:19:09+00:00",
+        "event_sequence": 1382,
+        "role": "implementer",
+        "evidence": "REQ-5 TASK-5 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261119183042;PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261119201204 latest task-wide metadata audit;source guards194219,200342,200826. Changed main.cpp,preview_backend.cpp/h,scripts/validate_desktop_preview_ui.py and two parity docs. Implemented creator-only native group/channel title/about editor,real overflow callback,member/admin browsing,plain multiline description mode and isolated preview metadata editing. Skipped existing IDs during preview creation to prevent creator-right association with seeded peers. Legacy TASK mobile Theme path metadata audit did not modify/stage user mobile files;both exact hashes retained. Preserved normal provider protocol and open preview294/305.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 46
+      },
+      {
+        "timestamp_utc": "2026-11-19T20:19:20+00:00",
+        "event_sequence": 1384,
+        "role": "implementer",
+        "evidence": "REQ-5 TASK-5 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261119183042;PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261119201204 latest task-wide metadata audit;source guards194219,200342,200826. Changed main.cpp,preview_backend.cpp/h,scripts/validate_desktop_preview_ui.py and two parity docs. Implemented creator-only native group/channel title/about editor,real overflow callback,member/admin browsing,plain multiline description mode and isolated preview metadata editing. Skipped existing IDs during preview creation to prevent creator-right association with seeded peers. Legacy TASK mobile Theme path metadata audit did not modify/stage user mobile files;both exact hashes retained. Preserved normal provider protocol and open preview294/305.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 46
       }
     ],
     "validator": [
@@ -4561,6 +4603,26 @@
         "event_sequence": 1372,
         "role": "validator",
         "evidence": "REQ-5 TASK-5 final optimized Release8559bb76 build exit0;fixture-only/mock-only focused Sharing and six runtime groups:Windows2 35.879s,GUI1 21.517s,full light117.746s,dark2 148.06s,notifications9.729s;real-product-path localhost TCP7/7 in5.867s. Source-only42/42,745 inputs/5 manifests/42 script hashes match working/index/export. Actual Release PreviewBackend object probe passes rights/deny-enable/approval-pending/instance-actor-group isolation. Raw light,dark,locked,request and muted unavailable controls inspected;disabled pixels and request title/semibold are asserted. Failed compile/fixture/gate artifacts retained;diagnostic Od executables excluded from acceptance. Strict26fail9unverified;actual desktop native pipe unavailable;no remote/official/hardware/Premium purchase/full pixel claim. No separate agent ran checks.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 46
+      },
+      {
+        "timestamp_utc": "2026-11-19T20:19:10+00:00",
+        "event_sequence": 1383,
+        "role": "validator",
+        "evidence": "REQ-5 TASK-5 final optimized Release9eb1cf46 build exit0;fixture-only/mock-only focused management light1x/dark2x plus six serialized groups:Windows2 35.906s,GUI1 21.969s,full light118.992s,dark2 149.361s,notifications12.845s;real-product-path localhost TCP7/7 in5.88s. Source-only42/42 and745 compiled inputs across5 manifests/42 script hashes equal working/index/export. Actual final Release adapter object probe passes rights,Unicode/trim,bounds,no-op,empty description,instance isolation,leave denial and seeded-ID collision. Manual-inspection raw final light/dark PNGs;expand/contract actual Qt assertions pass. Strict26fail9unverified unchanged. Cancelled307 and first308 locked-exe link failure excluded;final rebuild0. Actual desktop pipe unavailable. No separate agent ran checks.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 46
+      },
+      {
+        "timestamp_utc": "2026-11-19T20:19:21+00:00",
+        "event_sequence": 1385,
+        "role": "validator",
+        "evidence": "REQ-5 TASK-5 final optimized Release9eb1cf46 build exit0;fixture-only/mock-only focused management light1x/dark2x plus six serialized groups:Windows2 35.906s,GUI1 21.969s,full light118.992s,dark2 149.361s,notifications12.845s;real-product-path localhost TCP7/7 in5.88s. Source-only42/42 and745 compiled inputs across5 manifests/42 script hashes equal working/index/export. Actual final Release adapter object probe passes rights,Unicode/trim,bounds,no-op,empty description,instance isolation,leave denial and seeded-ID collision. Manual-inspection raw final light/dark PNGs;expand/contract actual Qt assertions pass. Strict26fail9unverified unchanged. Cancelled307 and first308 locked-exe link failure excluded;final rebuild0. Actual desktop pipe unavailable. No separate agent ran checks.",
         "covers": [
           "REQ-5"
         ],
@@ -6217,6 +6279,16 @@
           "REQ-5"
         ],
         "plan_revision": 46
+      },
+      {
+        "timestamp_utc": "2026-11-19T20:19:22+00:00",
+        "event_sequence": 1386,
+        "role": "reviewer",
+        "evidence": "REQ-5 TASK-5 same-agent review by root only;no separate agent ran checks. Reviewed Implementation Quality Contract,user-intent fit,source-style match and preservation. Counterexamples:ordinary seeded member cannot edit;new seeded-ID collision cannot promote old peer;Cancel/empty name preserve state;old generation/scope cannot mutate;creator fields update without replacing composer;instance copy/leave remove capability. Obvious better alternative check:reuse existing native controls and typed optional PreviewBackend-only metadata rather than inventing production protocol or another frontend. Basic read-only member/admin representation only;photo/permissions/invites/roles/history/etc remain open. Strict original/actual desktop acceptance remains unverified/failed as documented. Normal protocol,mobile2 and two previews preserved,no push.",
+        "covers": [
+          "REQ-5"
+        ],
+        "plan_revision": 46
       }
     ],
     "closer": [
@@ -6610,10 +6682,10 @@
     }
   ],
   "pre_edit_guard_required": true,
-  "pre_edit_ok_id": "tdesktop-ui-backend-parity-preedit-r46-20261119193308",
+  "pre_edit_ok_id": "tdesktop-ui-backend-parity-preedit-r46-20261119201204",
   "pre_edit_plan_revision": 46,
-  "pre_edit_at_utc": "2026-11-19T19:33:08+00:00",
-  "pre_edit_event_sequence": 1370,
+  "pre_edit_at_utc": "2026-11-19T20:12:04+00:00",
+  "pre_edit_event_sequence": 1381,
   "pre_edit_task_id": "TASK-5",
   "pre_edit_files": [
     "client/src/app_desktop/main.cpp",
@@ -14171,6 +14243,115 @@
       "plan_revision": 46,
       "event_sequence": 1370,
       "at_utc": "2026-11-19T19:33:08+00:00"
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-preedit-r46-20261119194219",
+      "task_id": "TASK-5",
+      "owner": "agent",
+      "files": [
+        "client/src/app_desktop/main.cpp",
+        "client/src/app_desktop/preview_backend.cpp",
+        "client/src/app_desktop/preview_backend.h",
+        "scripts/validate_desktop_preview_ui.py"
+      ],
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r46-20261119183042",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r46-20261119183041",
+      "visible_output_id": "tdesktop-ui-backend-parity-visible-r46-20261119183452",
+      "plan_revision": 46,
+      "event_sequence": 1376,
+      "at_utc": "2026-11-19T19:42:19+00:00"
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-preedit-r46-20261119200342",
+      "task_id": "TASK-5",
+      "owner": "agent",
+      "files": [
+        "client/src/app_desktop/main.cpp"
+      ],
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r46-20261119183042",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r46-20261119183041",
+      "visible_output_id": "tdesktop-ui-backend-parity-visible-r46-20261119183452",
+      "plan_revision": 46,
+      "event_sequence": 1378,
+      "at_utc": "2026-11-19T20:03:42+00:00"
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-preedit-r46-20261119200826",
+      "task_id": "TASK-5",
+      "owner": "agent",
+      "files": [
+        "client/src/app_desktop/preview_backend.cpp"
+      ],
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r46-20261119183042",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r46-20261119183041",
+      "visible_output_id": "tdesktop-ui-backend-parity-visible-r46-20261119183452",
+      "plan_revision": 46,
+      "event_sequence": 1379,
+      "at_utc": "2026-11-19T20:08:26+00:00"
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-preedit-r46-20261119201204",
+      "task_id": "TASK-5",
+      "owner": "agent",
+      "files": [
+        "client/src/app_desktop/main.cpp",
+        "client/src/app_desktop/desktop_chat_store.h",
+        "client/src/app_desktop/desktop_chat_store.cpp",
+        "client/src/app_desktop/store_test.cpp",
+        "client/src/app_desktop/design_tokens.h",
+        "client/src/app_desktop/bubble_list_view.cpp",
+        "client/src/app_desktop/bubble_list_view.h",
+        "client/src/app_desktop/desktop_assets.cpp",
+        "client/src/app_desktop/desktop_assets.h",
+        "client/src/app_desktop/desktop_widgets.cpp",
+        "client/src/app_desktop/desktop_widgets.h",
+        "client/src/app_desktop/preview_backend.cpp",
+        "client/src/app_desktop/preview_backend.h",
+        "client/src/app_desktop/assets/native/",
+        "client/src/app_desktop/assets/application/",
+        "client/src/app_mobile/qml/Theme.qml",
+        "client/src/CMakeLists.txt",
+        "scripts/",
+        "scripts/validate_desktop_preview_ui.py",
+        "scripts/import_desktop_native_sharing.py",
+        "scripts/validate_desktop_ui_expansion.py",
+        "scripts/validate_desktop_popup_states.py",
+        "scripts/validate_desktop_message_interactions.py",
+        "scripts/validate_desktop_button_responses.py",
+        "scripts/validate_desktop_tdesktop_parity_functions.py",
+        "preview-ui.cmd",
+        "docs/architecture/desktop-reference-map.json",
+        "docs/architecture/desktop-ui-trace.md",
+        "docs/architecture/desktop-ui-preview.md",
+        "docs/architecture/tdesktop-parity-audit.md",
+        "docs/architecture/client.md",
+        "docs/architecture/current-state.md",
+        "scripts/import_desktop_native_calls.py",
+        "scripts/import_desktop_native_call_panel.py",
+        "scripts/import_desktop_native_check_controls.py",
+        "scripts/import_desktop_native_contact_icons.py",
+        "scripts/import_desktop_native_emoji.py",
+        "scripts/import_desktop_native_global_ttl.py",
+        "scripts/import_desktop_native_group_options.py",
+        "scripts/import_desktop_native_notifications.py",
+        "scripts/import_desktop_native_photo_editor.py",
+        "scripts/import_desktop_native_photo_tools.py",
+        "scripts/import_desktop_native_poll.py",
+        "scripts/import_desktop_native_poll_media.py",
+        "scripts/import_desktop_native_reaction_settings.py",
+        "scripts/import_desktop_native_schedule.py",
+        "scripts/import_desktop_native_scheduled_pane.py",
+        "scripts/import_desktop_native_settings_icons.py",
+        "scripts/import_desktop_native_forward.py",
+        "scripts/import_desktop_native_report.py",
+        "scripts/desktop_preview_launcher.cpp"
+      ],
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r46-20261119183042",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r46-20261119183041",
+      "visible_output_id": "tdesktop-ui-backend-parity-visible-r46-20261119183452",
+      "plan_revision": 46,
+      "event_sequence": 1381,
+      "at_utc": "2026-11-19T20:12:04+00:00"
     }
   ],
   "pre_edit_noncompliance": [
@@ -17318,6 +17499,69 @@
       "exploration_output_id": "tdesktop-ui-backend-parity-explore-r46-20261119183041",
       "event_sequence": 1369,
       "acquired_at_utc": "2026-11-19T19:33:07+00:00"
+    },
+    {
+      "id": "tdesktop-ui-backend-parity-lease-r46-20261119201203",
+      "owner": "agent",
+      "task_id": "TASK-5",
+      "files": [
+        "client/src/app_desktop/main.cpp",
+        "client/src/app_desktop/desktop_chat_store.h",
+        "client/src/app_desktop/desktop_chat_store.cpp",
+        "client/src/app_desktop/store_test.cpp",
+        "client/src/app_desktop/design_tokens.h",
+        "client/src/app_desktop/bubble_list_view.cpp",
+        "client/src/app_desktop/bubble_list_view.h",
+        "client/src/app_desktop/desktop_assets.cpp",
+        "client/src/app_desktop/desktop_assets.h",
+        "client/src/app_desktop/desktop_widgets.cpp",
+        "client/src/app_desktop/desktop_widgets.h",
+        "client/src/app_desktop/preview_backend.cpp",
+        "client/src/app_desktop/preview_backend.h",
+        "client/src/app_desktop/assets/native/",
+        "client/src/app_desktop/assets/application/",
+        "client/src/app_mobile/qml/Theme.qml",
+        "client/src/CMakeLists.txt",
+        "scripts/",
+        "scripts/validate_desktop_preview_ui.py",
+        "scripts/import_desktop_native_sharing.py",
+        "scripts/validate_desktop_ui_expansion.py",
+        "scripts/validate_desktop_popup_states.py",
+        "scripts/validate_desktop_message_interactions.py",
+        "scripts/validate_desktop_button_responses.py",
+        "scripts/validate_desktop_tdesktop_parity_functions.py",
+        "preview-ui.cmd",
+        "docs/architecture/desktop-reference-map.json",
+        "docs/architecture/desktop-ui-trace.md",
+        "docs/architecture/desktop-ui-preview.md",
+        "docs/architecture/tdesktop-parity-audit.md",
+        "docs/architecture/client.md",
+        "docs/architecture/current-state.md",
+        "scripts/import_desktop_native_calls.py",
+        "scripts/import_desktop_native_call_panel.py",
+        "scripts/import_desktop_native_check_controls.py",
+        "scripts/import_desktop_native_contact_icons.py",
+        "scripts/import_desktop_native_emoji.py",
+        "scripts/import_desktop_native_global_ttl.py",
+        "scripts/import_desktop_native_group_options.py",
+        "scripts/import_desktop_native_notifications.py",
+        "scripts/import_desktop_native_photo_editor.py",
+        "scripts/import_desktop_native_photo_tools.py",
+        "scripts/import_desktop_native_poll.py",
+        "scripts/import_desktop_native_poll_media.py",
+        "scripts/import_desktop_native_reaction_settings.py",
+        "scripts/import_desktop_native_schedule.py",
+        "scripts/import_desktop_native_scheduled_pane.py",
+        "scripts/import_desktop_native_settings_icons.py",
+        "scripts/import_desktop_native_forward.py",
+        "scripts/import_desktop_native_report.py",
+        "scripts/desktop_preview_launcher.cpp"
+      ],
+      "plan_revision": 46,
+      "ready_task_output_id": "tdesktop-ui-backend-parity-r46-20261119183042",
+      "exploration_output_id": "tdesktop-ui-backend-parity-explore-r46-20261119183041",
+      "event_sequence": 1380,
+      "acquired_at_utc": "2026-11-19T20:12:03+00:00"
     }
   ],
   "delegation_records": [
@@ -17916,7 +18160,8 @@
         "Pass286-294 native message UI, forwarding, photos and application icons",
         "Pass296 native local wallpaper",
         "Pass299 native photo variants and service headers",
-        "Pass305 native Sharing controls"
+        "Pass305 native Sharing controls",
+        "Pass308 creator-only group/channel information"
       ],
       "covered_requirements": [
         "REQ-5"

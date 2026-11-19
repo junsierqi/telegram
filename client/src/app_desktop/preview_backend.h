@@ -23,6 +23,7 @@ struct PreviewPeerDetails {
     // UI-preview capability; absent for production providers until mapped.
     std::optional<bool> can_send;
     std::optional<bool> can_manage_ttl;
+    std::optional<bool> can_manage;
     int auto_delete_seconds {0};
     std::optional<bool> sharing_disabled;
     bool sharing_disabled_by_peer=false,sharing_request_pending=false;
@@ -42,6 +43,10 @@ struct PreviewPeerDetails {
     backend::ChatBackend& backend,
     const std::string& title,
     const std::string& description = {});
+
+// Local creator-only metadata editing; production providers return preview_required.
+[[nodiscard]] backend::ConversationActionResult preview_edit_peer(backend::ChatBackend& backend,
+    const std::string& conversation_id,const std::string& title,const std::string& description);
 
 [[nodiscard]] backend::ConversationActionResult preview_set_auto_delete(
     backend::ChatBackend& backend,

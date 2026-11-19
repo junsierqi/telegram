@@ -1,5 +1,7 @@
 #include "app_desktop/preview_backend.h"
 
+#include <QString>
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -707,6 +709,20 @@ public:
         return create_peer({}, title, "channel", description);
     }
 
+    ConversationActionResult edit_peer(const std::string& id,const std::string& title,const std::string& description) {
+        std::lock_guard lock(mutex_);
+        auto* peer=find_conversation(id);
+        if(!peer) return preview_error<ConversationActionResult>("unknown_conversation","Choose a preview chat first.");
+        if(!creators_.contains(id) || creators_.at(id)!=user_id_ || std::find(peer->participant_user_ids.begin(),peer->participant_user_ids.end(),user_id_)==peer->participant_user_ids.end())
+            return preview_error<ConversationActionResult>("admin_required","Only this preview chat's creator can edit its information.");
+        const auto name=QString::fromUtf8(title.data(),static_cast<int>(title.size())).trimmed();
+        const auto about=QString::fromUtf8(description.data(),static_cast<int>(description.size()));
+        if(name.isEmpty() || name.size()>128 || about.size()>255) return preview_error<ConversationActionResult>("invalid_peer_info","Enter a name up to 128 characters and a description up to 255 characters.");
+        const auto normalized=name.toUtf8().toStdString();
+        if(peer->title!=normalized || descriptions_[id]!=description) { peer->title=normalized; descriptions_[id]=description; ++peer->version; }
+        return conversation_result(*peer);
+    }
+
     ConversationActionResult set_auto_delete(const std::string& id, int seconds) {
         std::lock_guard lock(mutex_);
         if (seconds < 0 || seconds > 365 * 24 * 60 * 60) {
@@ -939,10 +955,11 @@ public:
         const bool own = id.empty() || id == user_id_;
         std::string peer = own ? user_id_ : id;
         if (conversation) {
-            result.can_send=conversation->peer_kind=="channel" ? descriptions_.contains(id) : true;
+            result.can_send=conversation->peer_kind=="channel" ? creators_.contains(id) && creators_.at(id)==user_id_ : true;
             const bool member=std::find(conversation->participant_user_ids.begin(),conversation->participant_user_ids.end(),user_id_)!=conversation->participant_user_ids.end();
+            result.can_manage=member && creators_.contains(id) && creators_.at(id)==user_id_ && (conversation->peer_kind=="group" || conversation->peer_kind=="supergroup" || conversation->peer_kind=="channel");
             const bool otherParticipant=std::any_of(conversation->participant_user_ids.begin(),conversation->participant_user_ids.end(),[&](const auto& participant) { return participant!=user_id_; });
-            result.can_manage_ttl=member && id!=user_id_ && ((conversation->peer_kind=="user" && otherParticipant) || ((conversation->peer_kind=="group" || conversation->peer_kind=="supergroup") && descriptions_.contains(id)));
+            result.can_manage_ttl=member && id!=user_id_ && ((conversation->peer_kind=="user" && otherParticipant) || ((conversation->peer_kind=="group" || conversation->peer_kind=="supergroup") && result.can_manage.value_or(false)));
             if(member && otherParticipant && conversation->peer_kind=="user") {
                 const auto state=sharing_disabled_.find(id); result.sharing_disabled=state!=sharing_disabled_.end() && state->second;
                 result.sharing_disabled_by_peer=sharing_disabled_by_peer_.contains(id); result.sharing_request_pending=sharing_requests_.contains(id);
@@ -1008,7 +1025,7 @@ private:
                                           const std::string& kind, const std::string& description) {
         if (title.empty()) return preview_error<ConversationActionResult>("title_required", "Enter a sample chat title.");
         SyncedConversation conversation;
-        conversation.conversation_id = "conv_preview_" + std::to_string(++conversation_counter_);
+        do { conversation.conversation_id = "conv_preview_" + std::to_string(++conversation_counter_); } while(find_conversation(conversation.conversation_id));
         conversation.title = title;
         conversation.peer_kind = kind;
         conversation.participant_user_ids = {user_id_};
@@ -1023,6 +1040,7 @@ private:
         conversation.version = 1;
         conversation.full_snapshot = true;
         descriptions_[conversation.conversation_id] = description.empty() ? "Created in the local UI preview." : description;
+        creators_[conversation.conversation_id]=user_id_;
         conversations_.push_back(conversation);
         if(kind=="group" && default_history_ttl_) auto_delete_[conversation.conversation_id]=default_history_ttl_;
         return conversation_result(conversation);
@@ -1072,6 +1090,7 @@ private:
     std::map<std::string, AttachmentFetchResult> attachments_;
     std::map<std::string, std::string> drafts_;
     std::map<std::string, std::string> descriptions_;
+    std::map<std::string, std::string> creators_;
     std::map<std::string, int> auto_delete_;
     std::map<std::string,bool> sharing_disabled_;
     std::set<std::string> sharing_disabled_by_peer_,sharing_requests_;
@@ -1104,6 +1123,11 @@ backend::ConversationActionResult preview_create_channel(backend::ChatBackend& b
     const std::string& title, const std::string& description) {
     if (auto* preview = dynamic_cast<PreviewBackend*>(&backend)) return preview->create_channel(title, description);
     return preview_error<backend::ConversationActionResult>("preview_required", "Channel simulation is only available in the local UI preview.");
+}
+
+backend::ConversationActionResult preview_edit_peer(backend::ChatBackend& backend,const std::string& id,const std::string& title,const std::string& description) {
+    if(auto* preview=dynamic_cast<PreviewBackend*>(&backend)) return preview->edit_peer(id,title,description);
+    return preview_error<backend::ConversationActionResult>("preview_required","Chat information editing is unavailable for this account service.");
 }
 
 backend::ConversationActionResult preview_set_auto_delete(backend::ChatBackend& backend,

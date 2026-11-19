@@ -4,7 +4,7 @@
 
 - Status: in_progress
 - Current focus: REQ-5 TASK-5 UI alignment remains active and partial
-- Next gate: Remaining feasible frontend and full original comparison before backend/newer-upstream work
+- Next gate: Remaining feasible frontend and original comparison before backend/newer-upstream work
 
 ## Local Records
 
@@ -12,10 +12,10 @@
 
 | Role | Latest Evidence | Covers |
 |------|-----------------|--------|
-| Planner | Plan REQ-5 TASK-5 in 00-idea.md Controlled Exploration,requirements,acceptance matrix and Implementation Quality Contract. EXPLORATION_OUTPUT_ID tdesktop-ui-backend-parity-explore-r46-20261119183041;READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261119183042. Enumerate scripts/import_desktop_native_sharing.py and scripts/validate_desktop_preview_ui.py exactly. Plan Sharing confirmation/locked/approval/unavailable UI,original stop.tgs artwork,preview-only rights and immutable provider/actor/scope/peer callbacks. Planned Verification: fixture-only Qt Sharing controls and capability counterexamples,source-only resource provenance and input hashes,manual-inspection PNGs,real-product-path localhost workflows. Preserve normal protocol and mobile2;backend dependent checks deferred per user instruction. | REQ-5 |
-| Implementer | REQ-5 TASK-5 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261119183042;PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261119193308 current task audit;prior192810 docs and190647 source. Changed main.cpp,preview_backend.cpp/h,desktop_assets.cpp/h,native Sharing assets,19 importers,validate_desktop_preview_ui.py and two parity docs. Implemented native Sharing info/locked/request/unavailable states,original animation,preview-only protection and immutable actor/peer/scope guards. Legacy TASK Files enumerate mobile Theme.qml;task-wide gate metadata checked without modifying it. User mobile diffs remain unchanged and excluded from staging. Default dialog text stays escaped;trusted static request markup escapes peer names. Preserved normal protocol,mobile2 and preview294. Historical pre-edit lapse recorded and remediated with exact script scope/READY/visible/lease/gates;no retroactive compliance claim. | REQ-5 |
-| Validator | REQ-5 TASK-5 final optimized Release8559bb76 build exit0;fixture-only/mock-only focused Sharing and six runtime groups:Windows2 35.879s,GUI1 21.517s,full light117.746s,dark2 148.06s,notifications9.729s;real-product-path localhost TCP7/7 in5.867s. Source-only42/42,745 inputs/5 manifests/42 script hashes match working/index/export. Actual Release PreviewBackend object probe passes rights/deny-enable/approval-pending/instance-actor-group isolation. Raw light,dark,locked,request and muted unavailable controls inspected;disabled pixels and request title/semibold are asserted. Failed compile/fixture/gate artifacts retained;diagnostic Od executables excluded from acceptance. Strict26fail9unverified;actual desktop native pipe unavailable;no remote/official/hardware/Premium purchase/full pixel claim. No separate agent ran checks. | REQ-5 |
-| Reviewer | REQ-5 TASK-5 same-agent review by root only;no separate agent ran checks. Reviewed Implementation Quality Contract,user-intent fit and actual native menu/dialog/asset paths. Acceptance Apply/Cancel/enable/request and counterexamples protected stale Copy/Save/Forward,old provider/generation/scope,unsupported account and no comment/file dispatch pass. Request remains protected pending peer approval;markup name is escaped and ordinary text remains escaped. Obvious better alternative check:reuse existing modal/rich-text/round-button/resource renderer and typed PreviewBackend-only metadata instead of another frontend or unsupported protocol. Exact script paths and historical gate lapse are documented. Full original pixels,desktop pipe and remaining pages keep overall UI scope partial;mobile2/preview294 preserved,no push. | REQ-5 |
+| Planner | Requirements REQ-5 TASK-5 and acceptance matrix: plan the next coherent management slice in main.cpp/preview_backend.cpp/h and preview runner. Use explicit preview creator capability, guarded title/about editor, represented member/admin browsing. Preserve normal provider protocol, user mobile edits and running preview294/305. Reference edit_peer_info_box.cpp/info.style for borderless multiline description. Advanced management and strict original pixels remain open. Planned validation types: fixture-only/mock-only Qt, source-only pinned styles/export checks, manual-inspection PNGs; actual desktop needs a working native pipe. | REQ-5 |
+| Implementer | REQ-5 TASK-5 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261119183042;PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261119201204 latest task-wide metadata audit;source guards194219,200342,200826. Changed main.cpp,preview_backend.cpp/h,scripts/validate_desktop_preview_ui.py and two parity docs. Implemented creator-only native group/channel title/about editor,real overflow callback,member/admin browsing,plain multiline description mode and isolated preview metadata editing. Skipped existing IDs during preview creation to prevent creator-right association with seeded peers. Legacy TASK mobile Theme path metadata audit did not modify/stage user mobile files;both exact hashes retained. Preserved normal provider protocol and open preview294/305. | REQ-5 |
+| Validator | REQ-5 TASK-5 final optimized Release9eb1cf46 build exit0;fixture-only/mock-only focused management light1x/dark2x plus six serialized groups:Windows2 35.906s,GUI1 21.969s,full light118.992s,dark2 149.361s,notifications12.845s;real-product-path localhost TCP7/7 in5.88s. Source-only42/42 and745 compiled inputs across5 manifests/42 script hashes equal working/index/export. Actual final Release adapter object probe passes rights,Unicode/trim,bounds,no-op,empty description,instance isolation,leave denial and seeded-ID collision. Manual-inspection raw final light/dark PNGs;expand/contract actual Qt assertions pass. Strict26fail9unverified unchanged. Cancelled307 and first308 locked-exe link failure excluded;final rebuild0. Actual desktop pipe unavailable. No separate agent ran checks. | REQ-5 |
+| Reviewer | REQ-5 TASK-5 same-agent review by root only;no separate agent ran checks. Reviewed Implementation Quality Contract,user-intent fit,source-style match and preservation. Counterexamples:ordinary seeded member cannot edit;new seeded-ID collision cannot promote old peer;Cancel/empty name preserve state;old generation/scope cannot mutate;creator fields update without replacing composer;instance copy/leave remove capability. Obvious better alternative check:reuse existing native controls and typed optional PreviewBackend-only metadata rather than inventing production protocol or another frontend. Basic read-only member/admin representation only;photo/permissions/invites/roles/history/etc remain open. Strict original/actual desktop acceptance remains unverified/failed as documented. Normal protocol,mobile2 and two previews preserved,no push. | REQ-5 |
 | Closer | Pre-close verify passed; prior role evidence is current. TASK-5 REQ-5 identified transient top-level menu-window source is closed by a partial milestone, while full native pixel acceptance remains incomplete. Final decision Progress with gate alignment partial26failed9unverified; final preview restarted and available. No commit,push,publish or baseline promotion. Continue static Settings/chat/info alignment with both Show-event and animation regressions retained; no blanket all-display no-flicker claim. | REQ-5 |
 
 ## Milestone History
@@ -6985,5 +6985,74 @@ Validation types: real-product-path, mock-only, fixture-only, source-only, dom-o
 ### 2026-11-19T19:33:31+00:00 - checkpoint
 
 - Detail: Pass305 native Sharing controls: REQ-5 TASK-5 C-755 I-755 S-755 native Sharing/locked/approval/unavailable UI,original90-frame artwork and guarded preview protection.; verified: fixture-only/mock-only final focused Sharing plus6 groups pass;real-product-path TCP7/7;source-only42/42 and745 exact inputs;manual-inspection raw PNGs;strict26fail9unverified.; gate: partial
+- Covers: REQ-5
+
+### 2026-11-19T19:42:19+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261119194219 for TASK-5
+
+### 2026-11-19T20:02:42+00:00 - role-planner
+
+- Detail: Requirements REQ-5 TASK-5 and acceptance matrix: plan the next coherent management slice in main.cpp/preview_backend.cpp/h and preview runner. Use explicit preview creator capability, guarded title/about editor, represented member/admin browsing. Preserve normal provider protocol, user mobile edits and running preview294/305. Reference edit_peer_info_box.cpp/info.style for borderless multiline description. Advanced management and strict original pixels remain open. Planned validation types: fixture-only/mock-only Qt, source-only pinned styles/export checks, manual-inspection PNGs; actual desktop needs a working native pipe.
+- Covers: REQ-5
+
+### 2026-11-19T20:03:42+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261119200342 for TASK-5
+
+### 2026-11-19T20:08:26+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261119200826 for TASK-5
+
+### 2026-11-19T20:12:03+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261119201203: agent owns TASK-5
+
+### 2026-11-19T20:12:04+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261119201204 for TASK-5
+
+### 2026-11-19T20:19:09+00:00 - role-implementer
+
+- Detail: REQ-5 TASK-5 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261119183042;PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261119201204 latest task-wide metadata audit;source guards194219,200342,200826. Changed main.cpp,preview_backend.cpp/h,scripts/validate_desktop_preview_ui.py and two parity docs. Implemented creator-only native group/channel title/about editor,real overflow callback,member/admin browsing,plain multiline description mode and isolated preview metadata editing. Skipped existing IDs during preview creation to prevent creator-right association with seeded peers. Legacy TASK mobile Theme path metadata audit did not modify/stage user mobile files;both exact hashes retained. Preserved normal provider protocol and open preview294/305.
+- Covers: REQ-5
+
+### 2026-11-19T20:19:10+00:00 - role-validator
+
+- Detail: REQ-5 TASK-5 final optimized Release9eb1cf46 build exit0;fixture-only/mock-only focused management light1x/dark2x plus six serialized groups:Windows2 35.906s,GUI1 21.969s,full light118.992s,dark2 149.361s,notifications12.845s;real-product-path localhost TCP7/7 in5.88s. Source-only42/42 and745 compiled inputs across5 manifests/42 script hashes equal working/index/export. Actual final Release adapter object probe passes rights,Unicode/trim,bounds,no-op,empty description,instance isolation,leave denial and seeded-ID collision. Manual-inspection raw final light/dark PNGs;expand/contract actual Qt assertions pass. Strict26fail9unverified unchanged. Cancelled307 and first308 locked-exe link failure excluded;final rebuild0. Actual desktop pipe unavailable. No separate agent ran checks.
+- Covers: REQ-5
+
+### 2026-11-19T20:19:20+00:00 - role-implementer
+
+- Detail: REQ-5 TASK-5 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261119183042;PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261119201204 latest task-wide metadata audit;source guards194219,200342,200826. Changed main.cpp,preview_backend.cpp/h,scripts/validate_desktop_preview_ui.py and two parity docs. Implemented creator-only native group/channel title/about editor,real overflow callback,member/admin browsing,plain multiline description mode and isolated preview metadata editing. Skipped existing IDs during preview creation to prevent creator-right association with seeded peers. Legacy TASK mobile Theme path metadata audit did not modify/stage user mobile files;both exact hashes retained. Preserved normal provider protocol and open preview294/305.
+- Covers: REQ-5
+
+### 2026-11-19T20:19:21+00:00 - role-validator
+
+- Detail: REQ-5 TASK-5 final optimized Release9eb1cf46 build exit0;fixture-only/mock-only focused management light1x/dark2x plus six serialized groups:Windows2 35.906s,GUI1 21.969s,full light118.992s,dark2 149.361s,notifications12.845s;real-product-path localhost TCP7/7 in5.88s. Source-only42/42 and745 compiled inputs across5 manifests/42 script hashes equal working/index/export. Actual final Release adapter object probe passes rights,Unicode/trim,bounds,no-op,empty description,instance isolation,leave denial and seeded-ID collision. Manual-inspection raw final light/dark PNGs;expand/contract actual Qt assertions pass. Strict26fail9unverified unchanged. Cancelled307 and first308 locked-exe link failure excluded;final rebuild0. Actual desktop pipe unavailable. No separate agent ran checks.
+- Covers: REQ-5
+
+### 2026-11-19T20:19:22+00:00 - role-reviewer
+
+- Detail: REQ-5 TASK-5 same-agent review by root only;no separate agent ran checks. Reviewed Implementation Quality Contract,user-intent fit,source-style match and preservation. Counterexamples:ordinary seeded member cannot edit;new seeded-ID collision cannot promote old peer;Cancel/empty name preserve state;old generation/scope cannot mutate;creator fields update without replacing composer;instance copy/leave remove capability. Obvious better alternative check:reuse existing native controls and typed optional PreviewBackend-only metadata rather than inventing production protocol or another frontend. Basic read-only member/admin representation only;photo/permissions/invites/roles/history/etc remain open. Strict original/actual desktop acceptance remains unverified/failed as documented. Normal protocol,mobile2 and two previews preserved,no push.
+- Covers: REQ-5
+
+## Pass308 creator-only group/channel information (gate: partial)
+
+- Timestamp: 2026-11-19T20:19:22+00:00
+- Delivered: REQ-5 TASK-5 C-756 I-756 S-756 basic management editor,explicit preview creator rights,member/admin browsing and seeded-ID collision repair.
+- Verified: fixture-only/mock-only final focused light/dark2 plus6 runtime groups pass;real-product-path TCP7/7;source-only42/42 and745 exact inputs;actual adapter object probe;manual-inspection PNGs;strict26fail9unverified.
+- Next: Continue group/channel Permissions subpage and remaining management flows,then Boost/Checklist and other frontend details;preserve preview294/305.
+- Covers: REQ-5
+
+### Verification - Pass308 creator-only group/channel information (gate: partial)
+
+- Timestamp: 2026-11-19T20:19:22+00:00
+- Verified: fixture-only/mock-only final focused light/dark2 plus6 runtime groups pass;real-product-path TCP7/7;source-only42/42 and745 exact inputs;actual adapter object probe;manual-inspection PNGs;strict26fail9unverified.
+- Covers: REQ-5
+
+### 2026-11-19T20:19:22+00:00 - checkpoint
+
+- Detail: Pass308 creator-only group/channel information: REQ-5 TASK-5 C-756 I-756 S-756 basic management editor,explicit preview creator rights,member/admin browsing and seeded-ID collision repair.; verified: fixture-only/mock-only final focused light/dark2 plus6 runtime groups pass;real-product-path TCP7/7;source-only42/42 and745 exact inputs;actual adapter object probe;manual-inspection PNGs;strict26fail9unverified.; gate: partial
 - Covers: REQ-5
 

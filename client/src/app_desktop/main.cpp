@@ -234,6 +234,7 @@ struct Args {
     bool preview_proxy = false;
     bool preview_colors = false;
     bool preview_calls = false;
+    bool preview_manage = false;
     bool preview_sharing = false;
     bool preview_notifications = false;
     bool ui_workflow_smoke = false;
@@ -2219,6 +2220,9 @@ public:
     void setChannelDescriptionMode() {
         description_=true; description_label_="Description (optional)"; setError(false); editor_->setProperty("nativeFixedEnterSubmit",false); setCharacterLimit(255); setObjectName("channelDescriptionField"); editor_->setObjectName("telegramCreateDescription"); editor_->setAccessibleName("Description (optional)"); editor_->setHardLimit(255); emoji_->hide(); counter_->hide(); layoutEditor(); update();
     }
+    void setPeerDescriptionMode() {
+        setChannelDescriptionMode(); plain_description_=true; editor_->setPlaceholderText("Description (optional)"); layoutEditor(); update();
+    }
     void setReportCommentMode(bool optional=true) {
         description_=true; setError(false); description_label_=optional ? "Add Comment (Optional)" : "Add Comment";
         setObjectName("reportCommentField"); editor_->setObjectName("reportComment"); editor_->setAccessibleName(description_label_); editor_->setHardLimit(512); editor_->setProperty("nativeFixedEnterSubmit",true); setCharacterLimit(512); emoji_->hide(); counter_->hide(); layoutEditor(); update();
@@ -2259,7 +2263,7 @@ protected:
     void paintEvent(QPaintEvent*) override {
         QPainter painter(this); painter.setRenderHint(QPainter::Antialiasing);
         const auto& theme=desktop_ui::design::active_theme(); const auto& scheme=desktop_ui::design::native_settings_colors();
-        painter.fillRect(rect(),QColor(theme.surface)); painter.fillRect(0,height()-1,width(),1,QColor(theme.border_input));
+        painter.fillRect(rect(),QColor(theme.surface)); if(plain_description_) return; painter.fillRect(0,height()-1,width(),1,QColor(theme.border_input));
         const QColor from(error_ ? native_attention_name() : theme.text_muted),to(error_ ? native_attention_name() : scheme.active_text);
         painter.setPen(Qt::NoPen); QFont font("Open Sans"); font.setPixelSize(14); font.setWeight(QFont::DemiBold);
         const QFontMetrics metrics(font); QPainterPath label; label.addText(0,metrics.ascent(),font,description_ ? description_label_ : QString("Add notes"));
@@ -2270,8 +2274,8 @@ protected:
     }
 private:
     void layoutEditor() {
-        const int top=description_ ? 26 : 28,left=description_ ? 1 : 0,right=description_ ? 1 : 30;
-        editor_->setGeometry(left,top,std::max(1,width()-left-right),std::max(1,height()-top-4));
+        const int top=plain_description_ ? 7 : description_ ? 26 : 28,left=description_ ? 1 : 0,right=description_ ? 1 : 30;
+        editor_->setGeometry(left,top,std::max(1,width()-left-right),std::max(1,height()-top-(plain_description_ ? 7 : 4)));
         if(!description_) emoji_->setGeometry(std::max(0,width()-30),23,30,30);
         fitHeight(); updateCounter();
     }
@@ -2306,12 +2310,12 @@ private:
         const int chrome=std::max(0,editor_->height()-editor_->viewport()->height())+qCeil(editor_->document()->documentMargin());
         // Qt6.11 adjustScrollbars reserves one viewport pixel before counting
         // fully visible lines, even when documentMargin is zero.
-        const int desired=std::clamp(qCeil(text_height)+(description_ ? 30 : 32)+chrome+1,55,description_ ? 116 : 148); if(height()!=desired) { setFixedHeight(desired); if(height_changed_) height_changed_(); }
+        const int desired=std::clamp(qCeil(text_height)+(plain_description_ ? 14 : description_ ? 30 : 32)+chrome+1,plain_description_ ? 32 : 55,plain_description_ ? 116 : description_ ? 116 : 148); if(height()!=desired) { setFixedHeight(desired); if(height_changed_) height_changed_(); }
     }
     std::function<void()> height_changed_;
     NativeContactNoteEditor* editor_=nullptr; QToolButton* emoji_=nullptr; QVariantAnimation shift_,focus_,border_;
     QPointer<QLabel> counter_; int character_limit_=128; bool emoji_hovered_=false; QRgb emoji_ink_=0;
-    qreal raised_=0,focused_=0,spread_=1; int origin_=0; bool label_raised_=false,sizing_=false,description_=false,error_=false;
+    qreal raised_=0,focused_=0,spread_=1; int origin_=0; bool label_raised_=false,sizing_=false,description_=false,error_=false,plain_description_=false;
     QString description_label_="Description (optional)";
 };
 
@@ -2667,12 +2671,13 @@ bool parse_args(int argc, char** argv, Args& out) {
             const auto* value = next("--backend");
             if (!value) return false;
             out.backend_provider = value;
-        } else if (arg == "--ui-preview" || arg == "--ui-preview-smoke" || arg == "--ui-preview-login" || arg == "--ui-preview-login-smoke" || arg == "--ui-preview-profile-smoke" || arg == "--ui-preview-contacts-smoke" || arg == "--ui-preview-power-smoke" || arg == "--ui-preview-media-smoke" || arg == "--ui-preview-birthday-smoke" || arg == "--ui-preview-group-smoke" || arg == "--ui-preview-channel-smoke" || arg == "--ui-preview-language-smoke" || arg == "--ui-preview-photo-smoke" || arg == "--ui-preview-proxy-smoke" || arg == "--ui-preview-colors-smoke" || arg == "--ui-preview-calls-smoke" || arg == "--ui-preview-notifications-smoke" || arg == "--ui-preview-sharing-smoke") {
+        } else if (arg == "--ui-preview" || arg == "--ui-preview-smoke" || arg == "--ui-preview-login" || arg == "--ui-preview-login-smoke" || arg == "--ui-preview-profile-smoke" || arg == "--ui-preview-contacts-smoke" || arg == "--ui-preview-power-smoke" || arg == "--ui-preview-media-smoke" || arg == "--ui-preview-birthday-smoke" || arg == "--ui-preview-group-smoke" || arg == "--ui-preview-channel-smoke" || arg == "--ui-preview-language-smoke" || arg == "--ui-preview-photo-smoke" || arg == "--ui-preview-proxy-smoke" || arg == "--ui-preview-colors-smoke" || arg == "--ui-preview-calls-smoke" || arg == "--ui-preview-notifications-smoke" || arg == "--ui-preview-manage-smoke" || arg == "--ui-preview-sharing-smoke") {
             out.ui_preview = true;
-            out.preview_smoke = arg == "--ui-preview-sharing-smoke" || arg == "--ui-preview-notifications-smoke" || arg == "--ui-preview-calls-smoke" || arg == "--ui-preview-colors-smoke" || arg == "--ui-preview-proxy-smoke" || arg == "--ui-preview-photo-smoke" || arg == "--ui-preview-language-smoke" || arg == "--ui-preview-channel-smoke" || arg == "--ui-preview-group-smoke" || arg == "--ui-preview-birthday-smoke" || arg == "--ui-preview-media-smoke" || arg == "--ui-preview-power-smoke" || arg == "--ui-preview-smoke" || arg == "--ui-preview-login-smoke" || arg == "--ui-preview-profile-smoke" || arg == "--ui-preview-contacts-smoke";
+            out.preview_smoke = arg == "--ui-preview-manage-smoke" || arg == "--ui-preview-sharing-smoke" || arg == "--ui-preview-notifications-smoke" || arg == "--ui-preview-calls-smoke" || arg == "--ui-preview-colors-smoke" || arg == "--ui-preview-proxy-smoke" || arg == "--ui-preview-photo-smoke" || arg == "--ui-preview-language-smoke" || arg == "--ui-preview-channel-smoke" || arg == "--ui-preview-group-smoke" || arg == "--ui-preview-birthday-smoke" || arg == "--ui-preview-media-smoke" || arg == "--ui-preview-power-smoke" || arg == "--ui-preview-smoke" || arg == "--ui-preview-login-smoke" || arg == "--ui-preview-profile-smoke" || arg == "--ui-preview-contacts-smoke";
             out.preview_profile = arg == "--ui-preview-profile-smoke";
             out.preview_contacts = arg == "--ui-preview-contacts-smoke";
             out.preview_calls = arg == "--ui-preview-calls-smoke";
+            out.preview_manage = arg == "--ui-preview-manage-smoke";
             out.preview_sharing = arg == "--ui-preview-sharing-smoke";
             out.preview_notifications = arg == "--ui-preview-notifications-smoke";
             out.preview_power = arg == "--ui-preview-power-smoke";
@@ -6224,7 +6229,7 @@ public:
         if (args_.ui_preview) {
             if(args_.preview_login) QTimer::singleShot(0,this,[this] { show_login_dialog(); });
             else QTimer::singleShot(0, this, [this] { connect_and_sync(); });
-            if(args_.preview_smoke) QTimer::singleShot(250,this,[this] { if(args_.preview_login) run_preview_login_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_sharing || args_.preview_notifications || args_.preview_calls || args_.preview_contacts || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
+            if(args_.preview_smoke) QTimer::singleShot(250,this,[this] { if(args_.preview_login) run_preview_login_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_manage || args_.preview_sharing || args_.preview_notifications || args_.preview_calls || args_.preview_contacts || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
         } else if (args_.ui_workflow_smoke) {
             QTimer::singleShot(250, this, [this] { run_ui_workflow_smoke(); });
         } else if (has_remembered_login_ && !args_.gui_smoke && !password_->text().isEmpty()) {
@@ -7284,7 +7289,7 @@ private:
             menu->addSeparator();
         }
         if(!self && !options.info_visible) add(channel ? "View channel info" : group ? "View group info" : "View profile",group || channel ? "info" : "account",[this] { show_chat_info_dialog(); });
-        if(options.can_manage && (group || channel)) add(channel ? "Manage Channel" : "Manage Group","header_manage");
+        if(options.can_manage && (group || channel)) add(channel ? "Manage Channel" : "Manage Group","header_manage",[this] { show_peer_management(); });
         if(channel || supergroup) add(channel ? "Boost Channel" : "Boost Group","header_boost");
         const auto details=provider && desktop_ui::is_preview_backend(*provider) ? desktop_ui::preview_peer_details(*provider,id) : desktop_ui::PreviewPeerDetails{};
         const bool bot=peer.peer_kind=="bot";
@@ -7438,6 +7443,43 @@ private:
         HeaderPeerMenuOptions options; options.info_visible=infoVisible; options.can_manage=canManage; populate_header_peer_menu(menu,peer,options);
     }
 
+    void show_peer_management() {
+        const auto* selected=store_.selected_conversation(); const auto provider=client_;
+        if(!selected || !provider || !desktop_ui::preview_peer_details(*provider,selected->conversation_id).can_manage.value_or(false)) return;
+        const auto peer=*selected; const auto id=peer.conversation_id,user=store_.current_user_id(),scope=store_.account_scope(); const auto generation=session_generation_;
+        const auto valid=[this,provider,id,user,scope,generation] { return client_==provider && session_generation_==generation && store_.current_user_id()==user && store_.account_scope()==scope && store_.selected_conversation_id()==id && desktop_ui::preview_peer_details(*provider,id).can_manage.value_or(false); };
+        auto* dialog=new QDialog(this); dialog->setObjectName("peerManagementModal"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->setWindowTitle(peer.peer_kind=="channel" ? "Edit channel" : "Edit group"); dialog->setFixedWidth(364);
+        auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0);
+        auto* heading=new NativeSettingsTitle(dialog->windowTitle()); heading->setContentsMargins(22,0,22,0); heading->setFixedHeight(56); heading->setStyleSheet("font-size:16px;font-weight:600;background:transparent;"); root->addWidget(heading);
+        auto* info=new QWidget(); auto* top=new QHBoxLayout(info); top->setContentsMargins(22,8,22,8); top->setSpacing(27);
+        auto* avatar=new QLabel(); avatar->setFixedSize(72,72); avatar->setPixmap(avatar_pixmap_for(id,peer_display_title(peer),72)); avatar->setAccessibleName("Chat photo"); avatar->setToolTip("Changing chat photos is unavailable for this preview account."); top->addWidget(avatar);
+        auto* title=new NativeFloatingLineEdit(); title->setObjectName("peerManagementTitle"); title->setPlaceholderText(peer.peer_kind=="channel" ? "Channel name" : "Group name"); title->setMaxLength(128); title->setText(peer_display_title(peer));
+        title->setStyleSheet(QString("QLineEdit {background:transparent;border:none;border-bottom:1px solid %1;border-radius:0;padding:28px 0 4px;font-size:14px;color:%2;}").arg(desktop_ui::design::active_theme().border_input,desktop_ui::design::active_theme().text_primary)); top->addWidget(title,1); root->addWidget(info);
+        auto* aboutWrap=new QWidget(); auto* aboutLayout=new QVBoxLayout(aboutWrap); aboutLayout->setContentsMargins(22,3,22,2); auto* about=new NativeContactNoteField(); about->setPeerDescriptionMode(); about->setObjectName("peerManagementDescription"); about->setHeightChangedCallback([page=QPointer<QDialog>(dialog)] { if(page) QTimer::singleShot(0,page,[page] { if(page) page->adjustSize(); }); }); about->editor()->setObjectName("peerManagementAbout"); about->editor()->setPlainText(qstr(desktop_ui::preview_peer_details(*provider,id).bio)); aboutLayout->addWidget(about); root->addWidget(aboutWrap);
+        auto* rows=new QVBoxLayout(); rows->setContentsMargins(0,7,0,0); rows->setSpacing(0); root->addLayout(rows);
+        const auto openMembers=[this,valid,peer,user](bool admins) {
+            if(!valid()) return;
+            auto sheet=native_settings_sheet(admins ? "Administrators" : peer.peer_kind=="channel" ? "Subscribers" : "Members","peerManagementMembersModal",400);
+            auto* list=new NativeConversationList(); list->setObjectName("peerManagementMembers"); list->setItemDelegate(new ContactsDelegate(list)); list->setPeerListStyle(true); list->setFrameShape(QFrame::NoFrame); list->setSelectionMode(QAbstractItemView::NoSelection); list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff); list->setStyleSheet("QListWidget {border:none;background:transparent;} QListWidget::item {padding:0;margin:0;border:none;}");
+            for(const auto& member:peer.participant_user_ids) { if(admins && member!=user) continue; const auto display=sender_names_.value(qstr(member),qstr(member)); auto* item=new QListWidgetItem(QIcon(avatar_pixmap_for(member,display,42)),display+"\n"+(member==user ? QStringLiteral("owner") : QStringLiteral("last seen recently")),list); item->setData(Qt::UserRole,qstr(member)); item->setData(Qt::UserRole+1,qstr(member)); item->setData(Qt::UserRole+2,false); item->setData(Qt::UserRole+3,true); item->setSizeHint(QSize(0,52)); }
+            sheet.body->addWidget(list,1); present_dialog(sheet.dialog);
+        };
+        auto* admins=native_settings_row(rows,"Administrators","1"); admins->setObjectName("peerManagementAdmins"); QObject::connect(admins,&QPushButton::clicked,dialog,[openMembers] { openMembers(true); });
+        auto* members=native_settings_row(rows,peer.peer_kind=="channel" ? "Subscribers" : "Members",QString::number(peer.participant_user_ids.size())); members->setObjectName("peerManagementMembersAction"); QObject::connect(members,&QPushButton::clicked,dialog,[openMembers] { openMembers(false); });
+        auto* error=new QLabel(); error->setObjectName("peerManagementError"); error->setWordWrap(true); error->setContentsMargins(22,0,22,0); error->setStyleSheet("color:#e34d4d;background:transparent;font-size:13px;"); error->hide(); root->addWidget(error);
+        auto* footer=new QHBoxLayout(); footer->setContentsMargins(12,8,12,8); footer->setSpacing(4); footer->addStretch(); auto* cancel=new NativeBoxButton("Cancel"); auto* save=new NativeBoxButton("Save"); save->setObjectName("peerManagementSave"); cancel->setObjectName("peerManagementCancel");
+        for(auto* button:{cancel,save}) { button->setProperty("nativeCallFooter",true); style_native_box_button(button); button->setAutoDefault(false); button->setFixedHeight(34); footer->addWidget(button); } root->addLayout(footer);
+        QObject::connect(cancel,&QPushButton::clicked,dialog,&QDialog::reject);
+        QObject::connect(save,&QPushButton::clicked,dialog,[this,valid,provider,id,dialog,title,about,error] {
+            if(!valid()) { dialog->reject(); return; }
+            if(title->text().trimmed().isEmpty()) { title->showError("Enter a name"); title->setFocus(); return; }
+            const auto result=desktop_ui::preview_edit_peer(*provider,id,str(title->text().trimmed()),str(about->editor()->toPlainText()));
+            if(!result.ok) { error->setText(qstr(result.error_message)); error->show(); dialog->adjustSize(); return; }
+            store_.apply_sync(provider->conversation_sync()); render_store(); dialog->accept();
+        });
+        QObject::connect(title,&QLineEdit::returnPressed,save,&QPushButton::click); dialog->ensurePolished(); dialog->adjustSize(); present_dialog(dialog); title->setFocus();
+    }
+
     void show_header_peer_menu() {
         if(header_peer_menu_ && header_peer_menu_->isVisible()) { header_peer_menu_->close(); return; }
         const auto* peer=store_.selected_conversation(); if(!peer || !chat_info_btn_) return;
@@ -7447,6 +7489,7 @@ private:
             const auto blocked=desktop_ui::preview_blocked_users(*client_); const auto user=peer_user_id_for(*peer);
             options.skip_creation=std::any_of(blocked.begin(),blocked.end(),[&](const auto& entry) { return qstr(entry.user_id)==user; });
         }
+        options.can_manage=client_ && desktop_ui::preview_peer_details(*client_,peer->conversation_id).can_manage.value_or(false);
         populate_header_peer_menu(menu,*peer,options);
         header_peer_menu_=menu;
         QObject::connect(menu,&QMenu::aboutToHide,chat_info_btn_,[button=QPointer<QToolButton>(chat_info_btn_)] { if(button) button->update(); });
@@ -13498,6 +13541,7 @@ protected:
         require(wait([&] { const auto* selected=store_.selected_conversation(); return selected && selected->muted_until_ms==0; }) && backendMute()==0,"peer Unmute action did not restore provider/store");
         check_preview_chat_export();
         check_preview_peer_wallpaper();
+        check_preview_management();
         check_preview_sharing();
         check_preview_history_removal();
         check_preview_global_ttl();
@@ -13517,6 +13561,30 @@ protected:
         check_preview_pin_confirmation();
         check_preview_delete_confirmation();
         std::cout << "[ok ] actual peer header menus: user/group/supergroup/channel/self/order/icons/geometry/anchor/button/submenu/Cancel/mute/provider+selection guards; remaining action dialogs and permissions unverified\n";
+    }
+
+    void check_preview_management() {
+        ensure_modal_host(); const auto require=[](bool ok,const char* error) { if(!ok) throw std::runtime_error(error); };
+        const auto settle=[] { qApp->processEvents(); QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete); };
+        const auto oldStore=store_; const auto oldOwner=client_; const auto oldGeneration=session_generation_; const auto oldDraft=composer_snapshot(); const auto oldDrafts=composer_drafts_; const auto oldDraftPeer=composer_draft_peer_; const auto oldBefore=composer_before_edit_;
+        const auto restore=qScopeGuard([&] { modal_host_->dismissAll(); client_=oldOwner; session_generation_=oldGeneration; store_=oldStore; conversation_->setText(qstr(store_.selected_conversation_id())); render_store(); apply_composer_snapshot(oldDraft); composer_drafts_=oldDrafts; composer_draft_peer_=oldDraftPeer; composer_before_edit_=oldBefore; });
+        client_=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),"alice"); ++session_generation_; const auto owner=client_; store_.clear(); store_.set_account_scope("management-fixture"); store_.set_current_user("alice");
+        require(!desktop_ui::preview_peer_details(*owner,"ref_group_three").can_manage.value_or(true),"seed group invented creator rights"); require(!desktop_ui::preview_edit_peer(*owner,"ref_group_three","Invalid","No").ok,"non-creator edited group");
+        for(bool channel:{false,true}) {
+            const auto created=channel ? desktop_ui::preview_create_channel(*owner,"Management channel","Initial description") : owner->create_conversation({"blake"},"Management group"); require(created.ok,"management create failed"); const auto id=created.conversation.conversation_id;
+            store_.apply_sync(owner->conversation_sync()); store_.set_selected_conversation(id); conversation_->setText(qstr(id)); render_store(); composer_->setText("Keep management draft");
+            require(desktop_ui::preview_peer_details(*owner,id).can_manage.value_or(false),"creator capability missing");
+            const auto open=[&] { show_header_peer_menu(); auto* menu=header_peer_menu_.data(); QAction* action=nullptr; for(auto* item:menu->actions()) if(item->text()==(channel ? "Manage Channel" : "Manage Group")) action=item; require(action && action->isEnabled(),"real header management action absent"); menu->close(); action->trigger(); settle(); auto* page=qobject_cast<QDialog*>(first_top_level("peerManagementModal")); require(page && page->width()==364,"management editor missing"); return page; };
+            auto* page=open(); auto* title=page->findChild<QLineEdit*>("peerManagementTitle"); title->setText("Cancelled title"); page->findChild<QPushButton*>("peerManagementCancel")->click(); settle(); require(store_.selected_conversation()->title==created.conversation.title,"cancel changed title");
+            page=open(); title=page->findChild<QLineEdit*>("peerManagementTitle"); title->clear(); page->findChild<QPushButton*>("peerManagementSave")->click(); require(page->isVisible(),"empty title closed editor"); title->setText(channel ? "Updated channel" : "Updated group"); auto* about=page->findChild<QPlainTextEdit*>("peerManagementAbout"); about->setPlainText("Line one\nLine two\nLine three\nLine four"); settle(); auto* description=page->findChild<QWidget*>("peerManagementDescription"); require(description && description->height()>32,"management description did not expand"); about->clear(); settle(); require(description->height()<=36 && about->placeholderText()=="Description (optional)","management description did not contract to native plain input"); about->setPlainText("Updated description"); settle();
+            for(const auto& key:{"peerManagementMembersAction","peerManagementAdmins"}) { page->findChild<QPushButton*>(key)->click(); settle(); auto* members=qobject_cast<QDialog*>(first_top_level("peerManagementMembersModal")); auto* list=members ? members->findChild<QListWidget*>("peerManagementMembers") : nullptr; require(list && list->count()==(QString(key)=="peerManagementAdmins" ? 1 : created.conversation.participant_user_ids.size()),"management member count wrong"); members->reject(); settle(); }
+            if(!args_.smoke_save_dir.empty()) page->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(channel ? "management-channel.png" : "management-group.png"));
+            page->findChild<QPushButton*>("peerManagementSave")->click(); settle(); require(desktop_ui::preview_peer_details(*owner,id).bio=="Updated description" && store_.selected_conversation()->title==(channel ? "Updated channel" : "Updated group"),"management save not reflected"); require(composer_->toPlainText()=="Keep management draft","management replaced composer draft");
+            page=open(); page->findChild<QLineEdit*>("peerManagementTitle")->setText("Stale change"); ++session_generation_; page->findChild<QPushButton*>("peerManagementSave")->click(); settle(); require(store_.selected_conversation()->title!="Stale change","old generation changed information");
+            page=open(); page->findChild<QLineEdit*>("peerManagementTitle")->setText("Stale scope"); store_.set_account_scope("management-other"); page->findChild<QPushButton*>("peerManagementSave")->click(); settle(); require(owner->conversation_sync().ok,"management owner unavailable"); store_.set_account_scope("management-fixture"); store_.set_current_user("alice"); store_.apply_sync(owner->conversation_sync()); store_.set_selected_conversation(id); conversation_->setText(qstr(id)); render_store(); require(store_.selected_conversation()->title!="Stale scope","old account scope changed information");
+            require(!desktop_ui::preview_edit_peer(*owner,id,std::string(129,'x'),"bad").ok && !desktop_ui::preview_edit_peer(*owner,id,"Valid",std::string(256,'x')).ok,"management limits not enforced");
+        }
+        client_=backend::make_backend(); show_peer_management(); require(!first_top_level("peerManagementModal"),"formal provider exposed preview editor");
     }
 
     void check_preview_sharing() {
@@ -14296,7 +14364,7 @@ protected:
         try {
             QElapsedTimer timer; timer.start(); while((!logged_in_ || !client_) && timer.elapsed()<5000) { QEventLoop loop; QTimer::singleShot(20,&loop,&QEventLoop::quit); loop.exec(); }
             if(!client_ || !desktop_ui::is_preview_backend(*client_) || !active_cache_file_.empty()) throw std::runtime_error("focused checks require isolated preview backend");
-            if(args_.preview_sharing) check_preview_sharing(); else if(args_.preview_notifications) check_preview_notifications(); else if(args_.preview_calls) check_preview_calls(); else if(args_.preview_colors) check_preview_peer_colors(); else if(args_.preview_proxy) check_preview_proxy(); else if(args_.preview_photo) check_preview_photo_editor(); else if(args_.preview_language) check_preview_language(); else if(args_.preview_channel) check_preview_channel_description(); else if(args_.preview_group) check_preview_group_options(); else if(args_.preview_birthday) check_preview_birthday(); else if(args_.preview_media) check_preview_media_preferences(); else if(args_.preview_power) check_preview_power_usage(); else check_preview_contact_note_limit(); modal_host_->dismissAll(); std::cout << (args_.preview_sharing ? "desktop preview sharing frontend smoke ok\n" : args_.preview_notifications ? "desktop preview notifications frontend smoke ok\n" : args_.preview_calls ? "desktop preview calls frontend smoke ok\n" : args_.preview_colors ? "desktop preview colors frontend smoke ok\n" : args_.preview_proxy ? "desktop preview proxy frontend smoke ok\n" : args_.preview_photo ? "desktop preview photo frontend smoke ok\n" : args_.preview_language ? "desktop preview language frontend smoke ok\n" : args_.preview_channel ? "desktop preview channel frontend smoke ok\n" : args_.preview_group ? "desktop preview group frontend smoke ok\n" : args_.preview_birthday ? "desktop preview birthday frontend smoke ok\n" : args_.preview_media ? "desktop preview media frontend smoke ok\n" : args_.preview_power ? "desktop preview power frontend smoke ok\n" : "desktop preview contacts frontend smoke ok\n"); qApp->exit(0);
+            if(args_.preview_manage) check_preview_management(); else if(args_.preview_sharing) check_preview_sharing(); else if(args_.preview_notifications) check_preview_notifications(); else if(args_.preview_calls) check_preview_calls(); else if(args_.preview_colors) check_preview_peer_colors(); else if(args_.preview_proxy) check_preview_proxy(); else if(args_.preview_photo) check_preview_photo_editor(); else if(args_.preview_language) check_preview_language(); else if(args_.preview_channel) check_preview_channel_description(); else if(args_.preview_group) check_preview_group_options(); else if(args_.preview_birthday) check_preview_birthday(); else if(args_.preview_media) check_preview_media_preferences(); else if(args_.preview_power) check_preview_power_usage(); else check_preview_contact_note_limit(); modal_host_->dismissAll(); std::cout << (args_.preview_manage ? "desktop preview management frontend smoke ok\n" : args_.preview_sharing ? "desktop preview sharing frontend smoke ok\n" : args_.preview_notifications ? "desktop preview notifications frontend smoke ok\n" : args_.preview_calls ? "desktop preview calls frontend smoke ok\n" : args_.preview_colors ? "desktop preview colors frontend smoke ok\n" : args_.preview_proxy ? "desktop preview proxy frontend smoke ok\n" : args_.preview_photo ? "desktop preview photo frontend smoke ok\n" : args_.preview_language ? "desktop preview language frontend smoke ok\n" : args_.preview_channel ? "desktop preview channel frontend smoke ok\n" : args_.preview_group ? "desktop preview group frontend smoke ok\n" : args_.preview_birthday ? "desktop preview birthday frontend smoke ok\n" : args_.preview_media ? "desktop preview media frontend smoke ok\n" : args_.preview_power ? "desktop preview power frontend smoke ok\n" : "desktop preview contacts frontend smoke ok\n"); qApp->exit(0);
         } catch(const std::exception& error) { std::cerr << "desktop preview focused frontend smoke failed: " << error.what() << "\n"; qApp->exit(1); }
     }
 
