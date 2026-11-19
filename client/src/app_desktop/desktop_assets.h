@@ -7,6 +7,7 @@
 #include <QString>
 #include <QStringList>
 #include <QVector>
+#include <array>
 
 class QPainter;
 
@@ -69,6 +70,11 @@ QPixmap native_emoji_pixmap(const QString& token,int side=24,qreal device_pixel_
 // Four-module quiet zone; integer physical pixels per module, no smoothing.
 // DPR=0 selects the primary screen's DPR; pass a widget's DPR for its screen.
 // Returns a null pixmap for empty/oversized input or insufficient render size.
+// Native PeerQr 248px alpha mask, rounded modules and original center plane.
+// Scale1..8 is an integer physical output multiplier; no internal quiet zone.
+QImage native_peer_qr_mask(const QString& text,int scale=1);
+QImage native_qr_gradient(const QSize& target,const std::array<QColor,4>& colors,int half_degree_step=0);
+
 QPixmap qr_pixmap(const QString& text, int side = 240,
                  const QColor& foreground = Qt::black, const QColor& background = Qt::white,
                  qreal device_pixel_ratio = 0.);

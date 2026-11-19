@@ -3,7 +3,7 @@
   "resource_prefix": ":/native/",
   "tdesktop_commit": "690d9209eebef6b2d4efc1778b2a100b9fa6d55f",
   "lib_ui_commit": "2485c73fa0d5bd387a218461467d048ba7203f6a",
-  "asset_count": 694,
+  "asset_count": 698,
   "assets": [
     {
       "path": "fonts/OpenSans-Italic.ttf",
@@ -8172,6 +8172,72 @@
       "implementation_target": "client/src/app_desktop/assets/native/icons/info/edit/roundbtn_plus@3x.png"
     },
     {
+      "path": "icons/qr_mini.png",
+      "sha256": "81d93471806e2bac248e71d89aa39b340a4cf292479963a0fd740e745e7bbe34",
+      "bytes": 641,
+      "source": "Telegram/Resources/icons/qr_mini.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/qr_mini.png",
+      "source_sha256": "81d93471806e2bac248e71d89aa39b340a4cf292479963a0fd740e745e7bbe34",
+      "pixel_size": [
+        24,
+        24
+      ],
+      "scale": 1,
+      "rgba_sha256": "150bd694f3a79df073ecc79174fd4ca7bfb9fc8ad33300caf2888c68357642c0",
+      "id": "A-native-qr_mini-1x",
+      "type": "icon-mask",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp fillHistoryActions / menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
+      "status": "reused",
+      "handling_decision": "Original PNG bytes and24px canvas unchanged.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/qr_mini.png"
+    },
+    {
+      "path": "icons/qr_mini@2x.png",
+      "sha256": "0be2533a3fa10fed92c3d63fb7c937c3c26b4f40841dd9f329707ce938235c79",
+      "bytes": 1106,
+      "source": "Telegram/Resources/icons/qr_mini@2x.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/qr_mini@2x.png",
+      "source_sha256": "0be2533a3fa10fed92c3d63fb7c937c3c26b4f40841dd9f329707ce938235c79",
+      "pixel_size": [
+        48,
+        48
+      ],
+      "scale": 2,
+      "rgba_sha256": "060bbb48764dedb90e27498bbb7a95e5a0097e9328ded32983420eb6f3d69b76",
+      "id": "A-native-qr_mini-2x",
+      "type": "icon-mask",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp fillHistoryActions / menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
+      "status": "reused",
+      "handling_decision": "Original PNG bytes and24px canvas unchanged.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/qr_mini@2x.png"
+    },
+    {
+      "path": "icons/qr_mini@3x.png",
+      "sha256": "5fd9f121dcee37657ea044831ffb07c018501b5677baff3e880a7e0cfe0aa8aa",
+      "bytes": 1106,
+      "source": "Telegram/Resources/icons/qr_mini@3x.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/qr_mini@3x.png",
+      "source_sha256": "5fd9f121dcee37657ea044831ffb07c018501b5677baff3e880a7e0cfe0aa8aa",
+      "pixel_size": [
+        72,
+        72
+      ],
+      "scale": 3,
+      "rgba_sha256": "4e1d8022624591782b8065fc7be4a733615cbcbaa53794bd0d811e3d5d265495",
+      "id": "A-native-qr_mini-3x",
+      "type": "icon-mask",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp fillHistoryActions / menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
+      "status": "reused",
+      "handling_decision": "Original PNG bytes and24px canvas unchanged.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/qr_mini@3x.png"
+    },
+    {
       "path": "icons/overview_photo_check.png",
       "sha256": "0750fdb53fa446344bb7a914efb9acb90257fb3df6dfacdf74a6bceadcbf7e8f",
       "bytes": 309,
@@ -8270,6 +8336,22 @@
       "status": "reused",
       "handling_decision": "Original vector bytes unchanged; Qt renders24px canvas separately at each DPR.",
       "implementation_target": "client/src/app_desktop/assets/native/icons/menu/share_off.svg"
+    },
+    {
+      "path": "icons/plane_white.svg",
+      "sha256": "03c4d53763861ff93e08314a3f5bf710059cb89aadfffc44c6be24dba29e57cb",
+      "bytes": 1465,
+      "source": "Telegram/Resources/icons/plane_white.svg",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/plane_white.svg",
+      "source_sha256": "03c4d53763861ff93e08314a3f5bf710059cb89aadfffc44c6be24dba29e57cb",
+      "id": "A-native-peer-qr-plane-vector",
+      "type": "icon-svg",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
+      "source_evidence": "peer_qr_box.cpp TelegramQr renders original plane_white.svg in the17.5percent center circle",
+      "status": "reused",
+      "handling_decision": "Original SVG bytes and1000px viewBox unchanged;Qt renders at requested output resolution.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/plane_white.svg"
     },
     {
       "path": "icons/controls/default_checkbox_check.png",
@@ -12853,7 +12935,7 @@
     },
     {
       "path": "icon-map.json",
-      "sha256": "4a7b892cf5de7e36e00084b4b83a0b748e218ac02e7cc948a4ed333caa26e252"
+      "sha256": "830163d83bf77a7b8ece90ff00c7a076491647325201529a2e9d0f5f0720184c"
     },
     {
       "path": "qrcodegen/LICENSE-MIT.txt",

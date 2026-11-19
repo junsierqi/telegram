@@ -100,6 +100,8 @@ def main() -> int:
             if not coherent:
                 print('[FAIL] source, binary or runner changed during capture')
             return 1
+        for payload in Path(temporary).glob("invite-qr-*.txt"):
+            shutil.copy2(payload, args.output_dir / payload.name)
         images = {}
         for picture in Path(temporary).glob('*.png'):
             shutil.copy2(picture, args.output_dir / picture.name)

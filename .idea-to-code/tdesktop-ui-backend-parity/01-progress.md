@@ -13,9 +13,9 @@
 | Role | Latest Evidence | Covers |
 |------|-----------------|--------|
 | Planner | Requirements REQ-5 TASK-5 and acceptance matrix: plan the next coherent management slice in main.cpp/preview_backend.cpp/h and preview runner. Use explicit preview creator capability, guarded title/about editor, represented member/admin browsing. Preserve normal provider protocol, user mobile edits and running preview294/305. Reference edit_peer_info_box.cpp/info.style for borderless multiline description. Advanced management and strict original pixels remain open. Planned validation types: fixture-only/mock-only Qt, source-only pinned styles/export checks, manual-inspection PNGs; actual desktop needs a working native pipe. | REQ-5 |
-| Implementer | REQ-5 TASK-5 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261119183042;PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261119213904 latest task-wide audit;source/resource guards205550,205729,210907,211610,211845,212208,212918. Implemented main.cpp basic invite list/editor/menu/confirmation,preview_backend.cpp/h typed optional links and guarded local save/revoke/delete. Updated native assets694/22,six source mask aliases,19 importer counts and two parity docs. Planned native resource directory guard covered generated resources;the standalone manifest-file argument was refused and no manifest repair occurred until the exact planned-directory guard passed. Other round-button callers retain old icon metrics. Preserved normal protocol,mobile2 hashes and open previews294/305. Shares/QR/details remain partial. | REQ-5 |
-| Validator | REQ-5 TASK-5 final optimized Releasebe62453f build exit0;fixture-only/mock-only focused group/channel management+invite cases light1x/dark2x and six serialized groups:Windows2 36.386s,GUI1 21.973s,full light123.056s,dark2 156.922s,notifications10.703s;real-product-path localhost TCP7/7 in6.378s. Source-only42/42 and763 compiled inputs/5 manifests/42 script hashes equal working/index/export. Actual final Release adapter object probe passes invite defaults/validation/approval/revoke rotation/idempotence/delete/active-delete/seed denial. Six masks have original32px canvases at DPR1/2/3. Manual-inspection final light/dark list/editor PNGs. Failed compile/318 integrity and diagnostic binaries excluded. Strict26fail9unverified unchanged;actual desktop pipe unavailable. Custom selector branches still unverified;no remote invite promise. No separate agent ran checks. | REQ-5 |
-| Reviewer | REQ-5 TASK-5 same-agent review by root only;no separate agent ran checks. Reviewed Implementation Quality Contract,user-intent fit,pinned styles and preservation. Counterexamples:Cancel does not create/revoke;Copy rotates to the new primary URL;approval clears user limit;active link cannot be deleted;invalid inputs/seeded non-creator denied;revoked removal refreshes list. Provider/actor/scope/generation checks source-only for the new invite context. Obvious better alternative check:reuse native pickers/controls/pinned byte masks and in-memory optional preview state,without inventing server RPC or another UI framework. Clipboard is restored and URLs use reserved preview.invalid. Native detail navigation/share/QR/custom selector checks/expiry/bulk actions/source label refinements remain explicit residuals,so full invite and overall frontend are partial. No threshold changes,normal protocol/mobile2/two previews preserved,no push. | REQ-5 |
+| Implementer | REQ-5 TASK-5 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261119183042;PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261119224610. Implemented invite detail navigation/refresh,share recipient grid/chips/comment and silent/scheduled preview dispatch,bulk revoked confirmation,source QR masks/plane/customization/export and source label fixes. Reused existing native Qt controls and original lib_qr/Nayuki sources;assets698/support22 and19 importer counts. Fixed layout expansion,QR matrix orientation,scheduling alias,closed-editor selector lifetime and successful-recipient retry selection. Updated runner to preserve exact invite payload fixtures and two parity docs. Preserved normal backend/protocol,mobile2 and both existing previews. | REQ-5 |
+| Validator | REQ-5 TASK-5 final optimized Release build exit0;fixture-only/mock-only focused management light1x/dark2x and six serialized runtime groups pass;real-product-path localhost TCP7/7. Source-only42/42 and 767 exact compiled inputs/5 manifests/42 script hashes equal working/index/export. Actual Release adapter object probe passes bulk revoked-only/no-op/seed denial plus prior management/permissions/invite cases.15 QR mask cases match independently compiled pinned original renderer;4 exports decode to exact links with artifacts-only zxing-cpp. Actual controls cover details/edit refresh,normal/multi/silent/scheduled sends,custom invalid/valid count and calendar selection,Cancel/orphan closure,bulk Cancel/confirm. Raw light/dark screenshots inspected. Strict26fail9unverified unchanged;desktop native pipe unavailable,so actual desktop/flicker unverified. Failed diagnostic evidence excluded. No separate agent ran checks. | REQ-5 |
+| Reviewer | REQ-5 TASK-5 same-agent review by root only;no separate agent ran checks. Reviewed Implementation Quality Contract,user-intent fit,pinned source and preservation. Counterexamples:custom0 rejected,editor Cancel leaves link count unchanged,closed editor dismisses custom dialog,bulk Cancel retains all links,bulk confirm preserves active links,multi-recipient/silent/scheduled payload verified,QR payload decoding exact and source masks match. Better alternative check:reuse existing typed preview adapter/native controls and pinned QR encoder rather than invent server RPC or ship another runtime QR dependency. Partial-failure duplicate prevention is source-only without injected failure. Source guards cover actor/provider/scope/generation;stale share dispatch remains unexercised. Full-dialog gradient/pixel parity,expiry progress/join states,profile QR,Boost/Checklist and broader management remain partial. Existing previews and mobile hashes preserved;no threshold changes,no push. | REQ-5 |
 | Closer | Pre-close verify passed; prior role evidence is current. TASK-5 REQ-5 identified transient top-level menu-window source is closed by a partial milestone, while full native pixel acceptance remains incomplete. Final decision Progress with gate alignment partial26failed9unverified; final preview restarted and available. No commit,push,publish or baseline promotion. Continue static Settings/chat/info alignment with both Show-event and animation regressions retained; no blanket all-display no-flicker claim. | REQ-5 |
 
 ## Milestone History
@@ -7190,5 +7190,79 @@ Validation types: real-product-path, mock-only, fixture-only, source-only, dom-o
 ### 2026-11-19T21:41:19+00:00 - checkpoint
 
 - Detail: Pass319 basic invite links: REQ-5 TASK-5 C-758 I-758 S-758 basic invite list/editor/copy/approval/revoke/delete and six original masks,isolated preview link metadata.; verified: fixture-only/mock-only final focused light/dark2 and6 runtime groups;real-product-path TCP7/7;source-only42/42 and763 exact inputs;actual adapter object probe;manual-inspection PNGs;strict26fail9unverified.; gate: partial
+- Covers: REQ-5
+
+### 2026-11-19T21:53:59+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261119215359 for TASK-5
+
+### 2026-11-19T22:07:37+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261119220737 for TASK-5
+
+### 2026-11-19T22:11:22+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261119221122: agent owns TASK-5
+
+### 2026-11-19T22:11:23+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261119221123 for TASK-5
+
+### 2026-11-19T22:36:28+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261119223628: agent owns TASK-5
+
+### 2026-11-19T22:36:28+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261119223628 for TASK-5
+
+### 2026-11-19T22:42:08+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261119224207: agent owns TASK-5
+
+### 2026-11-19T22:42:08+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261119224208 for TASK-5
+
+### 2026-11-19T22:46:09+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261119224609: agent owns TASK-5
+
+### 2026-11-19T22:46:10+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261119224610 for TASK-5
+
+### 2026-11-19T22:58:43+00:00 - role-implementer
+
+- Detail: REQ-5 TASK-5 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261119183042;PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261119224610. Implemented invite detail navigation/refresh,share recipient grid/chips/comment and silent/scheduled preview dispatch,bulk revoked confirmation,source QR masks/plane/customization/export and source label fixes. Reused existing native Qt controls and original lib_qr/Nayuki sources;assets698/support22 and19 importer counts. Fixed layout expansion,QR matrix orientation,scheduling alias,closed-editor selector lifetime and successful-recipient retry selection. Updated runner to preserve exact invite payload fixtures and two parity docs. Preserved normal backend/protocol,mobile2 and both existing previews.
+- Covers: REQ-5
+
+### 2026-11-19T22:58:44+00:00 - role-validator
+
+- Detail: REQ-5 TASK-5 final optimized Release build exit0;fixture-only/mock-only focused management light1x/dark2x and six serialized runtime groups pass;real-product-path localhost TCP7/7. Source-only42/42 and 767 exact compiled inputs/5 manifests/42 script hashes equal working/index/export. Actual Release adapter object probe passes bulk revoked-only/no-op/seed denial plus prior management/permissions/invite cases.15 QR mask cases match independently compiled pinned original renderer;4 exports decode to exact links with artifacts-only zxing-cpp. Actual controls cover details/edit refresh,normal/multi/silent/scheduled sends,custom invalid/valid count and calendar selection,Cancel/orphan closure,bulk Cancel/confirm. Raw light/dark screenshots inspected. Strict26fail9unverified unchanged;desktop native pipe unavailable,so actual desktop/flicker unverified. Failed diagnostic evidence excluded. No separate agent ran checks.
+- Covers: REQ-5
+
+### 2026-11-19T22:58:44+00:00 - role-reviewer
+
+- Detail: REQ-5 TASK-5 same-agent review by root only;no separate agent ran checks. Reviewed Implementation Quality Contract,user-intent fit,pinned source and preservation. Counterexamples:custom0 rejected,editor Cancel leaves link count unchanged,closed editor dismisses custom dialog,bulk Cancel retains all links,bulk confirm preserves active links,multi-recipient/silent/scheduled payload verified,QR payload decoding exact and source masks match. Better alternative check:reuse existing typed preview adapter/native controls and pinned QR encoder rather than invent server RPC or ship another runtime QR dependency. Partial-failure duplicate prevention is source-only without injected failure. Source guards cover actor/provider/scope/generation;stale share dispatch remains unexercised. Full-dialog gradient/pixel parity,expiry progress/join states,profile QR,Boost/Checklist and broader management remain partial. Existing previews and mobile hashes preserved;no threshold changes,no push.
+- Covers: REQ-5
+
+## Pass324 invite details sharing QR (gate: partial)
+
+- Timestamp: 2026-11-19T22:58:45+00:00
+- Delivered: REQ-5 TASK-5 C-759 I-759 S-759 invite details,share,bulk revoked and native QR customization in isolated preview.
+- Verified: fixture-only/mock-only focused light/dark2 and6 runtime groups;real-product-path TCP7/7;source-only42/42 and exact input proof;actual model probe;15 independent original QR mask comparisons;4 QR decodes;manual-inspection screenshots;strict26fail9unverified.
+- Next: Continue native profile QR and remaining feasible management/Boost/Checklist/frontend details before backend/newer-upstream comparison;preserve preview294/305.
+- Covers: REQ-5
+
+### Verification - Pass324 invite details sharing QR (gate: partial)
+
+- Timestamp: 2026-11-19T22:58:45+00:00
+- Verified: fixture-only/mock-only focused light/dark2 and6 runtime groups;real-product-path TCP7/7;source-only42/42 and exact input proof;actual model probe;15 independent original QR mask comparisons;4 QR decodes;manual-inspection screenshots;strict26fail9unverified.
+- Covers: REQ-5
+
+### 2026-11-19T22:58:45+00:00 - checkpoint
+
+- Detail: Pass324 invite details sharing QR: REQ-5 TASK-5 C-759 I-759 S-759 invite details,share,bulk revoked and native QR customization in isolated preview.; verified: fixture-only/mock-only focused light/dark2 and6 runtime groups;real-product-path TCP7/7;source-only42/42 and exact input proof;actual model probe;15 independent original QR mask comparisons;4 QR decodes;manual-inspection screenshots;strict26fail9unverified.; gate: partial
 - Covers: REQ-5
 

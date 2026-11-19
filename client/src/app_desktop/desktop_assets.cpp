@@ -519,6 +519,233 @@ QStringList native_icon_keys() {
     return keys;
 }
 
+// Rounded modules adapted from Desktop App Toolkit lib_qr6fdf60461444ba150e13ac36009c0ffce72c4c83.
+// Copyright/license: https://github.com/desktop-app/legal/blob/master/LEGAL
+// Existing Nayuki encoding remains separately MIT-licensed in qrcodegen/.
+namespace {
+struct NativePeerQrData { int size=0; std::vector<bool> values; };
+int native_qr_replace_elements(const NativePeerQrData& data) { const int elements=data.size/4; return elements-(data.size-elements)%2; }
+void native_qr_prepare(QPainter &p) {
+	p.setRenderHints(QPainter::Antialiasing
+		| QPainter::SmoothPixmapTransform
+		| QPainter::TextAntialiasing);
+	p.setPen(Qt::NoPen);
+}
+
+QImage native_qr_single(int size, QColor bg, QColor color) {
+	auto result = QImage(size, size, QImage::Format_ARGB32_Premultiplied);
+	result.fill(bg);
+	{
+		auto p = QPainter(&result);
+		p.setCompositionMode(QPainter::CompositionMode_Source);
+		native_qr_prepare(p);
+		p.setBrush(color);
+		p.drawRoundedRect(
+			QRect{ 0, 0, size, size },
+			size / 2.,
+			size / 2.);
+	}
+	return result;
+}
+
+QImage native_qr_generate(const NativePeerQrData &data, int pixel, QColor fg, QColor bg) {
+
+	const auto replaceElements = native_qr_replace_elements(data);
+	const auto replaceFrom = (data.size - replaceElements) / 2;
+	const auto replaceTill = (data.size - replaceFrom);
+	const auto black = native_qr_single(pixel, bg, fg);
+	const auto white = native_qr_single(pixel, fg, bg);
+	const auto value = [&](int row, int column) {
+		return (row >= 0)
+			&& (row < data.size)
+			&& (column >= 0)
+			&& (column < data.size)
+			&& (row < replaceFrom
+				|| row >= replaceTill
+				|| column < replaceFrom
+				|| column >= replaceTill)
+			&& data.values[row * data.size + column];
+	};
+	const auto blackFull = [&](int row, int column) {
+		return (value(row - 1, column) && value(row + 1, column))
+			|| (value(row, column - 1) && value(row, column + 1));
+	};
+	const auto whiteCorner = [&](int row, int column, int dx, int dy) {
+		return !value(row + dy, column)
+			|| !value(row, column + dx)
+			|| !value(row + dy, column + dx);
+	};
+	const auto whiteFull = [&](int row, int column) {
+		return whiteCorner(row, column, -1, -1)
+			&& whiteCorner(row, column, 1, -1)
+			&& whiteCorner(row, column, 1, 1)
+			&& whiteCorner(row, column, -1, 1);
+	};
+	auto result = QImage(
+		data.size * pixel,
+		data.size * pixel,
+		QImage::Format_ARGB32_Premultiplied);
+	result.fill(bg);
+	{
+		auto p = QPainter(&result);
+		p.setCompositionMode(QPainter::CompositionMode_Source);
+		const auto skip = pixel - pixel / 2;
+		const auto brect = [&](int x, int y, int width, int height) {
+			p.fillRect(x, y, width, height, fg);
+		};
+		const auto wrect = [&](int x, int y, int width, int height) {
+			p.fillRect(x, y, width, height, bg);
+		};
+		const auto large = [&](int x, int y) {
+			p.setBrush(fg);
+			p.drawRoundedRect(
+				QRect{ x, y, pixel * 7, pixel * 7 },
+				pixel * 2.,
+				pixel * 2.);
+			p.setBrush(bg);
+			p.drawRoundedRect(
+				QRect{ x + pixel, y + pixel, pixel * 5, pixel * 5 },
+				pixel * 1.5,
+				pixel * 1.5);
+			p.setBrush(fg);
+			p.drawRoundedRect(
+				QRect{ x + pixel * 2, y + pixel * 2, pixel * 3, pixel * 3 },
+				pixel,
+				pixel);
+
+		};
+		for (auto row = 0; row != data.size; ++row) {
+			for (auto column = 0; column != data.size; ++column) {
+				if ((row < 7 && (column < 7 || column >= data.size - 7))
+					|| (column < 7 && (row < 7 || row >= data.size - 7))) {
+					continue;
+				}
+				const auto x = column * pixel;
+				const auto y = row * pixel;
+				if (value(row, column)) {
+					if (blackFull(row, column)) {
+						brect(x, y, pixel, pixel);
+					} else {
+						p.drawImage(x, y, black);
+						if (value(row - 1, column)) {
+							brect(x, y, pixel, pixel / 2);
+						} else if (value(row + 1, column)) {
+							brect(x, y + skip, pixel, pixel / 2);
+						}
+						if (value(row, column - 1)) {
+							brect(x, y, pixel / 2, pixel);
+						} else if (value(row, column + 1)) {
+							brect(x + skip, y, pixel / 2, pixel);
+						}
+					}
+				} else if (whiteFull(row, column)) {
+					wrect(x, y, pixel, pixel);
+				} else {
+					p.drawImage(x, y, white);
+					if (whiteCorner(row, column, -1, -1)
+						&& whiteCorner(row, column, 1, -1)) {
+						wrect(x, y, pixel, pixel / 2);
+					} else if (whiteCorner(row, column, -1, 1)
+						&& whiteCorner(row, column, 1, 1)) {
+						wrect(x, y + skip, pixel, pixel / 2);
+					}
+					if (whiteCorner(row, column, -1, -1)
+						&& whiteCorner(row, column, -1, 1)) {
+						wrect(x, y, pixel / 2, pixel);
+					} else if (whiteCorner(row, column, 1, -1)
+						&& whiteCorner(row, column, 1, 1)) {
+						wrect(x + skip, y, pixel / 2, pixel);
+					}
+					if (whiteCorner(row, column, -1, -1)) {
+						wrect(x, y, pixel / 2, pixel / 2);
+					}
+					if (whiteCorner(row, column, 1, -1)) {
+						wrect(x + skip, y, pixel / 2, pixel / 2);
+					}
+					if (whiteCorner(row, column, 1, 1)) {
+						wrect(x + skip, y + skip, pixel / 2, pixel / 2);
+					}
+					if (whiteCorner(row, column, -1, 1)) {
+						wrect(x, y + skip, pixel / 2, pixel / 2);
+					}
+				}
+			}
+		}
+
+		native_qr_prepare(p);
+		large(0, 0);
+		large((data.size - 7) * pixel, 0);
+		large(0, (data.size - 7) * pixel);
+	}
+	return result;
+}
+
+}
+
+QImage native_qr_gradient(const QSize& target,const std::array<QColor,4>& input,int step) {
+    if(target.isEmpty() || target.width()>8192 || target.height()>8192) return {};
+    for(const auto& color:input) if(!color.isValid()) return {};
+    const int cycle=(step%720+720)%720,phase=cycle/90;
+    const float progress=1.f-float(cycle%90)/90.f;
+    constexpr auto size = 64;
+    constexpr std::array<std::array<float, 2>, 8> positions{{
+        {{0.80f, 0.10f}}, {{0.60f, 0.20f}}, {{0.35f, 0.25f}}, {{0.25f, 0.60f}},
+        {{0.20f, 0.90f}}, {{0.40f, 0.80f}}, {{0.65f, 0.75f}}, {{0.75f, 0.40f}}
+    }};
+    std::array<std::array<float,3>,4> colors; for(int i=0;i<4;++i) colors[i]={float(input[i].red()),float(input[i].green()),float(input[i].blue())};
+    QImage small(size, size, QImage::Format_RGB32);
+    for (int y = 0; y != size; ++y) {
+        auto pixels = reinterpret_cast<QRgb*>(small.scanLine(y));
+        const auto center_y = y * (1.f / size) - 0.5f;
+        for (int x = 0; x != size; ++x) {
+            const auto center_x = x * (1.f / size) - 0.5f;
+            const auto distance = std::sqrt(center_x * center_x + center_y * center_y);
+            const auto swirl = 0.35f * distance;
+            const auto theta = swirl * swirl * 0.8f * 8.f;
+            const auto sine = std::sin(theta);
+            const auto cosine = std::cos(theta);
+            const auto px = std::clamp(0.5f + center_x * cosine - center_y * sine, 0.f, 1.f);
+            const auto py = std::clamp(0.5f + center_x * sine + center_y * cosine, 0.f, 1.f);
+            float sum = 0.f, red = 0.f, green = 0.f, blue = 0.f;
+            for (int i = 0; i != 4; ++i) {
+                const auto previous_x = positions[(phase + 1 + i * 2)%8][0];
+                const auto previous_y = 1.f - positions[(phase + 1 + i * 2)%8][1];
+                const auto current_x = positions[(phase + i * 2)%8][0];
+                const auto current_y = 1.f - positions[(phase + i * 2)%8][1];
+                const auto color_x = previous_x + (current_x - previous_x) * progress;
+                const auto color_y = previous_y + (current_y - previous_y) * progress;
+                const auto dx = px - color_x;
+                const auto dy = py - color_y;
+                const auto weight = std::max(0.f, 0.9f - std::sqrt(dx * dx + dy * dy));
+                const auto square = weight * weight;
+                const auto fourth = square * square;
+                sum += fourth;
+                red += fourth * colors[i][0];
+                green += fourth * colors[i][1];
+                blue += fourth * colors[i][2];
+            }
+            pixels[x] = qRgb(int(red / sum), int(green / sum), int(blue / sum));
+        }
+    }
+    return small.scaled(target,Qt::IgnoreAspectRatio,Qt::SmoothTransformation);
+}
+
+QImage native_peer_qr_mask(const QString& text,int scale) {
+    if(text.isEmpty() || scale<1 || scale>8) return {};
+    const auto utf8=text.toUtf8(); if(utf8.size()>2953) return {};
+    try {
+        const bool explicitUtf8=utf8.contains('\0') || std::any_of(utf8.begin(),utf8.end(),[](unsigned char value) { return value>=128; });
+        const auto code=explicitUtf8 ? qrcodegen::QrCode::encodeSegments({qrcodegen::QrSegment::makeEci(26),qrcodegen::QrSegment::makeBytes(std::vector<std::uint8_t>(utf8.begin(),utf8.end()))},qrcodegen::QrCode::Ecc::MEDIUM) : qrcodegen::QrCode::encodeText(utf8.constData(),qrcodegen::QrCode::Ecc::MEDIUM);
+        NativePeerQrData data; data.size=code.getSize(); data.values.reserve(data.size*data.size); for(int row=0;row<data.size;++row) for(int col=0;col<data.size;++col) data.values.push_back(code.getModule(row,col));
+        const int pixel=std::max(1,200/data.size)*scale; auto image=native_qr_generate(data,pixel,Qt::white,Qt::transparent);
+        {
+            QPainter p(&image); p.setRenderHint(QPainter::Antialiasing); p.setPen(Qt::NoPen); p.setBrush(Qt::white); const int margin=int((image.width()-image.width()*.175)/2); const auto center=image.rect().adjusted(margin,margin,-margin,-margin); p.drawEllipse(center); p.setCompositionMode(QPainter::CompositionMode_Clear);
+            QSvgRenderer plane(QStringLiteral(":/native/icons/plane_white.svg")); if(!plane.isValid()) return {}; plane.render(&p,QRectF(center));
+        }
+        return image.scaled(248*scale,248*scale,Qt::IgnoreAspectRatio,Qt::SmoothTransformation);
+    } catch(const std::length_error&) { return {}; }
+}
+
 QPixmap qr_pixmap(const QString& text, int side, const QColor& foreground,
                  const QColor& background, qreal device_pixel_ratio) {
     if (text.isEmpty() || side <= 0 || !foreground.isValid() || !background.isValid()

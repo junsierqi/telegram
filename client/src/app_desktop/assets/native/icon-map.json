@@ -234,5 +234,7 @@
   "invite_reactivate": "info/edit/links_reactivate",
   "invite_delete": "info/edit/links_delete",
   "invite_more": "info/edit/dotsmini",
-  "invite_create": "info/edit/roundbtn_plus"
+  "invite_create": "info/edit/roundbtn_plus",
+  "qr_preview": "qr_mini",
+  "qr_plane": "plane_white.svg"
 }

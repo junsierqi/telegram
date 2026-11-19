@@ -28,7 +28,7 @@ def main():
     for entry in manifest['assets'] + manifest['support_files']:
         assert digest((TARGET / entry['path']).read_bytes()) == entry['sha256'], entry['path']
     prepared, records = {}, []
-    for name, side in (('menu/network',24), ('menu/colors',24), ('settings/premium/features/feature_color_names',24), ('dialogs/dialogs_cancel_search',18), ('info/info_back',32), ('menu/payment_email',24), ('settings/photo',24), ('info/edit/links_link',32), ('stickers_reorder',20), ('history_file_download',32), ('menu/submenu_arrow',24), ('menu/export',24), ('menu/clear',24), ('menu/manage',24), ('menu/report',24), ('menu/boosts',24), ('menu/select',24), ('menu/save_image',24), ('menu/download',24), ('info/edit/links_copy',32), ('info/edit/links_share',32), ('info/edit/links_reactivate',32), ('info/edit/links_delete',32), ('info/edit/dotsmini',32), ('info/edit/roundbtn_plus',32)):
+    for name, side in (('menu/network',24), ('menu/colors',24), ('settings/premium/features/feature_color_names',24), ('dialogs/dialogs_cancel_search',18), ('info/info_back',32), ('menu/payment_email',24), ('settings/photo',24), ('info/edit/links_link',32), ('stickers_reorder',20), ('history_file_download',32), ('menu/submenu_arrow',24), ('menu/export',24), ('menu/clear',24), ('menu/manage',24), ('menu/report',24), ('menu/boosts',24), ('menu/select',24), ('menu/save_image',24), ('menu/download',24), ('info/edit/links_copy',32), ('info/edit/links_share',32), ('info/edit/links_reactivate',32), ('info/edit/links_delete',32), ('info/edit/dotsmini',32), ('info/edit/roundbtn_plus',32), ('qr_mini',24)):
         for scale in (1, 2, 3):
             suffix = '' if scale == 1 else f'@{scale}x'
             source = f'Telegram/Resources/icons/{name}{suffix}.png'
@@ -61,11 +61,15 @@ def main():
                         id='A-native-header-share-off-vector',type='icon-svg',required=True,license='Upstream Telegram Desktop resource bundle; see NOTICE.md',
                         source_evidence='menu_icons.style menuIconShareOff requests original SVG at24x24; window_peer_menu.cpp addToggleNoForwards',
                         status='reused',handling_decision='Original vector bytes unchanged; Qt renders24px canvas separately at each DPR.',implementation_target='client/src/app_desktop/assets/native/'+path))
+    source='Telegram/Resources/icons/plane_white.svg'
+    data=subprocess.check_output(['git','-C',str(args.reference_root),'show',TD+':'+source])
+    path='icons/plane_white.svg'; prepared[path]=data
+    records.append(dict(path=path,sha256=digest(data),bytes=len(data),source=source,source_url=f'https://raw.githubusercontent.com/telegramdesktop/tdesktop/{TD}/{source}',source_sha256=digest(data),id='A-native-peer-qr-plane-vector',type='icon-svg',required=True,license='Upstream Telegram Desktop resource bundle; see NOTICE.md',source_evidence='peer_qr_box.cpp TelegramQr renders original plane_white.svg in the17.5percent center circle',status='reused',handling_decision='Original SVG bytes and1000px viewBox unchanged;Qt renders at requested output resolution.',implementation_target='client/src/app_desktop/assets/native/'+path))
     original = [entry for entry in manifest['assets'] if entry['path'] not in prepared]
     index = next(i for i, entry in enumerate(original) if entry['path'].startswith('icons/controls/'))
     manifest['assets'] = original[:index] + records + original[index:]
     manifest['asset_count'] = len(manifest['assets'])
-    assert len({entry['path'] for entry in manifest['assets']}) == manifest['asset_count'] == 694
+    assert len({entry['path'] for entry in manifest['assets']}) == manifest['asset_count'] == 698
     icons = json.loads((TARGET / 'icon-map.json').read_text(encoding='utf-8'))
     icons['settings_network'] = 'menu/network'
     icons['settings_account_colors'] = 'menu/colors'
@@ -80,7 +84,7 @@ def main():
     icons['download'] = 'history_file_download'
     icons['menu_submenu_arrow'] = 'menu/submenu_arrow'
     icons.update({'header_export':'menu/export','header_clear':'menu/clear','header_manage':'menu/manage','header_report':'menu/report','header_boost':'menu/boosts','header_no_share':'menu/share_off.svg','header_checklist':'menu/select'})
-    icons.update(invite_copy='info/edit/links_copy',invite_share='info/edit/links_share',invite_reactivate='info/edit/links_reactivate',invite_delete='info/edit/links_delete',invite_more='info/edit/dotsmini',invite_create='info/edit/roundbtn_plus')
+    icons.update(invite_copy='info/edit/links_copy',invite_share='info/edit/links_share',invite_reactivate='info/edit/links_reactivate',invite_delete='info/edit/links_delete',invite_more='info/edit/dotsmini',invite_create='info/edit/roundbtn_plus',qr_preview='qr_mini',qr_plane='plane_white.svg')
     icons.update(menu_save_image='menu/save_image',menu_download='menu/download',wallpaper_check='overview_photo_check')
     prepared['icon-map.json'] = (json.dumps(icons, indent=2) + '\n').encode()
     notice = (TARGET / 'NOTICE.md').read_text(encoding='utf-8')
@@ -143,7 +147,7 @@ def main():
         else:
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(data)
-    print(('Verified' if args.verify_only else 'Imported') + '694 assets/22support;78original settings/sidebar/account/document/menu/wallpaper/invite masks and1vector')
+    print(('Verified' if args.verify_only else 'Imported') + '698 assets/22support;81original settings/sidebar/account/document/menu/wallpaper/invite/QR masks and2vectors')
     return 0
 
 

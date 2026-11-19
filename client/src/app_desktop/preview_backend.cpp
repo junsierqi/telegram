@@ -734,7 +734,9 @@ public:
     }
     AckResult delete_invite_link(const std::string& id,const std::string& linkId) {
         std::lock_guard lock(mutex_); auto* peer=find_conversation(id); if(!owns_managed_peer(peer)) return preview_error<AckResult>("admin_required","Only this preview chat's creator can remove revoked links.");
-        auto& links=invite_links_[id]; const auto it=std::find_if(links.begin(),links.end(),[&](const auto& link) { return link.id==linkId; });
+        auto& links=invite_links_[id];
+        if(linkId.empty()) { const auto before=links.size(); std::erase_if(links,[](const auto& link) { return link.revoked; }); if(links.size()!=before) ++peer->version; return accepted(); }
+        const auto it=std::find_if(links.begin(),links.end(),[&](const auto& link) { return link.id==linkId; });
         if(it==links.end() || !it->revoked) return preview_error<AckResult>("revoked_link_required","Only revoked links can be removed."); links.erase(it); ++peer->version; return accepted();
     }
 

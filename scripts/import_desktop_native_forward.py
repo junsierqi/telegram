@@ -18,7 +18,7 @@ def main():
    suffix='' if scale==1 else f'@{scale}x';path=f'icons/{name}{suffix}.png';source='Telegram/Resources/'+path
    data=subprocess.check_output(['git','-C',str(args.reference_root),'show',TD+':'+source]);image=Image.open(io.BytesIO(data));assert image.size==((size or 12)*scale,(size or 8)*scale),image.size
    prepared[path]=data;records.append(dict(path=path,sha256=digest(data),bytes=len(data),source=source,source_url=f'https://raw.githubusercontent.com/telegramdesktop/tdesktop/{TD}/{source}',id=f'A-native-forward-{name.replace("/","-")}-{scale}x',type='icon-mask',required=True,status='reused',license='Upstream Telegram Desktop resource bundle; see NOTICE.md',source_evidence='HistoryView::ForwardPanel/historyForwardIcon: '+source,handling_decision='Copy original PNG dimensions and alpha unchanged.',implementation_target='client/src/app_desktop/assets/native/'+path))
- owned=set(prepared);first=next((i for i,entry in enumerate(manifest['assets']) if entry['path'] in owned),len(manifest['assets']));existing=[entry for entry in manifest['assets'] if entry['path'] not in owned];insert=sum(entry['path'] not in owned for entry in manifest['assets'][:first]);manifest['assets']=existing[:insert]+records+existing[insert:];manifest['asset_count']=len(manifest['assets']);assert manifest['asset_count']==694
+ owned=set(prepared);first=next((i for i,entry in enumerate(manifest['assets']) if entry['path'] in owned),len(manifest['assets']));existing=[entry for entry in manifest['assets'] if entry['path'] not in owned];insert=sum(entry['path'] not in owned for entry in manifest['assets'][:first]);manifest['assets']=existing[:insert]+records+existing[insert:];manifest['asset_count']=len(manifest['assets']);assert manifest['asset_count']==698
  icons=json.loads((TARGET/'icon-map.json').read_text());icons.update(compose_forward='chat/input_forward',forward_name_show='menu/name_show',forward_name_hide='menu/name_hide',forward_caption_show='menu/caption_show',forward_caption_hide='menu/caption_hide');prepared['icon-map.json']=(json.dumps(icons,indent=2)+'\n').encode()
  for entry in manifest['support_files']:
   if entry['path'] in prepared: entry['sha256']=digest(prepared[entry['path']])
@@ -27,5 +27,5 @@ def main():
   for path,data in prepared.items(): assert (TARGET/path).read_bytes()==data,path
   print('Verified676 assets/22support;12original forward/option masks');return 0
  for path,data in prepared.items(): (TARGET/path).parent.mkdir(parents=True,exist_ok=True);(TARGET/path).write_bytes(data)
- print('Imported12original forward/option masks;694 assets/22support');return 0
+ print('Imported12original forward/option masks;698 assets/22support');return 0
 if __name__=='__main__':raise SystemExit(main())

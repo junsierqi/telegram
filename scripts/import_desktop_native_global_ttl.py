@@ -42,7 +42,7 @@ def main():
    suffix='' if scale==1 else f'@{scale}x'; name=f'icons/settings/ttl/autodelete_{state}{suffix}.png'; original='Telegram/Resources/'+name
    data=subprocess.check_output(['git','-C',str(args.reference_root),'show',TD+':'+original]); image=Image.open(io.BytesIO(data)); assert image.size==(16*scale,16*scale),image.size
    prepared[name]=data; records.append(dict(path=name,sha256=digest(data),bytes=len(data),id=f'A-native-ttl-status-{state}-{scale}x',type='icon-mask',required=True,source=original,source_evidence=f'Telegram Desktop {TD} settingsTTLChats{state}',status='reused',handling_decision='Copy original16px icon mask unchanged.',implementation_target='client/src/app_desktop/assets/native/'+name))
- owned=set(prepared); first=next((i for i,entry in enumerate(manifest['assets']) if entry['path'] in owned),len(manifest['assets'])); original=[entry for entry in manifest['assets'] if entry['path'] not in owned]; insert=sum(entry['path'] not in owned for entry in manifest['assets'][:first]); manifest['assets']=original[:insert]+records+original[insert:]; manifest['asset_count']=len(manifest['assets']); assert manifest['asset_count']==694
+ owned=set(prepared); first=next((i for i,entry in enumerate(manifest['assets']) if entry['path'] in owned),len(manifest['assets'])); original=[entry for entry in manifest['assets'] if entry['path'] not in owned]; insert=sum(entry['path'] not in owned for entry in manifest['assets'][:first]); manifest['assets']=original[:insert]+records+original[insert:]; manifest['asset_count']=len(manifest['assets']); assert manifest['asset_count']==698
  prepared['icon-map.json']=(json.dumps(icons,indent=2)+'\n').encode()
  notice=(TARGET/'NOTICE.md').read_text()
  if '## Global history timer artwork' not in notice: notice+='\n## Global history timer artwork\n\nOriginal ttl.tgs and autodelete_on/off masks from the pinned Telegram Desktop resource bundle. All180 animation frames rendered at100px and1x/2x/3x with the pinned desktop-app/rlottie renderer; original RGBA and alpha preserved. Source animation, renderer/recipe hashes and pixel hashes are recorded in ttl/provenance.json. Renderer tools are build-only; original Telegram resource licensing remains unchanged.\n'
@@ -58,5 +58,5 @@ def main():
   for name,data in prepared.items(): assert (TARGET/name).read_bytes()==data,name
   print('Verified676 assets/22support; original180-frame TTL animation and16px status masks at1x/2x/3x'); return 0
  for name,data in prepared.items(): (TARGET/name).parent.mkdir(parents=True,exist_ok=True); (TARGET/name).write_bytes(data)
- print('Imported original180-frame TTL animation and status masks;694 assets/22support'); return 0
+ print('Imported original180-frame TTL animation and status masks;698 assets/22support'); return 0
 if __name__=='__main__': raise SystemExit(main())
