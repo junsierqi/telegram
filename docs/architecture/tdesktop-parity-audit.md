@@ -901,3 +901,20 @@ Final Release SHA256: `2c7e832cb05a3e07df02412e41e4316a62c81a4dd6997ef63140c68ed
 The strict original-image gate remains 26 failed and nine alignment-unverified, with thresholds and baselines unchanged. Known next refinements are the sender-name profile action, bounded gallery caching and coalesced image requests. The basic bottom Save control currently opens Save As. Video/GIF playback, thumbnail strips/collages, annotation/OCR, rich captions, scheduled media and initial native window-mode parity remain open. This is not complete MediaViewer or complete UI parity.
 
 Supported Computer Use was retried at 07:00 LA: sky.list_apps still returned native pipe unavailable (os error 2); no desktop input, launch or close occurred. Qt window flags and drag fixtures are not native Shell/window-manager/OS-clipboard/flicker evidence. The agent did not close old previews; at 07:29 only preview305 PID22516 remained listed and responding, while preview294 was no longer listed for an unknown external reason. User mobile changes remain untouched. No normal backend protocol change, push or subagents. REQ-5 / TASK-5 remains partial.
+
+
+## Pass371: bounded photo loading and sender profile navigation
+
+Pinned Telegram Desktop 690d9209 source OverlayWidget lines 7573-7585 separates sender-name, date and header actions. The footer now uses separate sender/date hit regions and hover underlines, and requires both press and release in the same region. Sender opens the independent source profile while preserving the original chat and composer draft.
+
+The photo image loader allows one active reader and replaces its single pending request with the latest selection. Atomic cancellation invalidates obsolete results and skips decoding after a superseded fetch. Closing or destroying the viewer discards pending results. The gallery releases decoded images outside the current and adjacent positions; revisiting an evicted image fetches it again.
+
+| Trace | Type | Implementation | Verification |
+|---|---|---|---|
+| C-781 | component | Separate sender/date footer hover and hit regions | Fresh light1/light2/dark2 Qt captures |
+| I-781 | interaction | Sender opens independent profile, original chat/draft preserved | Actual Qt pointer press/release through production callback |
+| S-781 | state | One active reader, latest pending only, cancellation, destruction, distant eviction | Deterministic A/B/C fixture reads only A/C, max concurrency one; cancel/destroy discard; cache refetch fixture |
+
+Fresh Release focused3 and GUI1 are fixture-only/mock-only evidence. TCP7/7 exercises the real localhost product path. The 43 source-only checks and compiled-input working/index/export proof are recorded under artifacts/desktop-page-pass371-*. The initial Release HiDPI test failed because an 80ms active-state pulse could finish during event-loop rendering. It was replaced by a semaphore-controlled reader fixture with explicit release and a failure-unblock guard; fresh final runs are required. The diagnostic build and failed initial run are excluded from final acceptance. Strict original comparison remains 26 failed and 9 alignment-unverified, with unchanged references and thresholds.
+
+Known limits: in-flight backend fetch itself cannot be interrupted; cancellation suppresses its delivery and unnecessary decoding. Cache is bounded by image count rather than exact bytes. Native windowed peer-info activation can keep the viewer open; this owned-window implementation closes it first. Header hit width, QLocale date formatting, video/GIF/advanced media and physical Windows Shell behavior remain incomplete or unverified. Existing preview processes were not closed or restarted. User mobile changes preserved. No backend protocol change, push or subagents. REQ-5 TASK-5 remains partial.

@@ -139,6 +139,8 @@
 #include <QMouseEvent>
 
 #include <atomic>
+#include <mutex>
+#include <QSemaphore>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -5304,10 +5306,52 @@ private:
     QString key_,shadow_; bool title_,mirrored_; qreal level_=1.; NativeRippleAnimation ripple_;
 };
 
+struct NativePhotoLoadResult {
+    QImage image;
+    QString error;
+};
+
+// One reader runs at a time. New selections replace the pending request.
+// The reader may check the atomic cancellation predicate before decoding.
+class NativePhotoImageLoader final : public QObject {
+public:
+    using Reader=std::function<NativePhotoLoadResult(const QString&,const std::function<bool()>&)>;
+    using Deliver=std::function<void(const QString&,NativePhotoLoadResult)>;
+    NativePhotoImageLoader(QObject* parent,Reader reader,Deliver deliver,std::function<bool()> valid)
+        :QObject(parent),reader_(std::move(reader)),deliver_(std::move(deliver)),valid_(std::move(valid)),serial_(std::make_shared<std::atomic<quint64>>(0)) {}
+    ~NativePhotoImageLoader() override { serial_->fetch_add(1); }
+    void request(QString id,QString attachment) {
+        if(!valid_()) { cancel(); return; }
+        const auto version=serial_->fetch_add(1)+1; pending_=Request{std::move(id),std::move(attachment),version}; start();
+    }
+    void cancel() { serial_->fetch_add(1); pending_.reset(); }
+private:
+    struct Request { QString id,attachment; quint64 version; };
+    void start() {
+        if(busy_ || !pending_) return;
+        if(!valid_()) { cancel(); return; }
+        const auto request=std::exchange(pending_,std::nullopt).value(); busy_=true;
+        std::thread([self=QPointer<NativePhotoImageLoader>(this),reader=reader_,serial=serial_,request] {
+            const auto current=[serial,version=request.version] { return serial->load()==version; };
+            auto result=current() ? reader(request.attachment,current) : NativePhotoLoadResult();
+            QMetaObject::invokeMethod(qApp,[self,request,result=std::move(result)]() mutable {
+                if(!self) return;
+                self->busy_=false;
+                if(!self->valid_()) { self->cancel(); return; }
+                if(self->serial_->load()==request.version) { const auto deliver=self->deliver_; deliver(request.id,std::move(result)); }
+                if(self) self->start();
+            },Qt::QueuedConnection);
+        }).detach();
+    }
+    Reader reader_; Deliver deliver_; std::function<bool()> valid_;
+    std::shared_ptr<std::atomic<quint64>> serial_; std::optional<Request> pending_; bool busy_=false;
+};
+
 struct NativePhotoViewerItem {
     QString id,attachment,filename,sender,date,caption;
     QImage image;
     bool canSave=true,canDelete=false;
+    QString senderId;
 };
 
 class NativePhotoViewer final : public QWidget {
@@ -5339,8 +5383,9 @@ public:
         contextTimer_.start(); updateControls();
     }
     std::function<bool()> contextValid;
-    std::function<void(int)> requestImage,saveRequested,shareRequested,showInChatRequested,showAllRequested,deleteRequested,copyRequested;
+    std::function<void(int)> requestImage,saveRequested,shareRequested,showInChatRequested,showAllRequested,deleteRequested,profileRequested,copyRequested;
     std::function<void(QPoint)> moreRequested;
+    std::function<void()> selectionChanged;
     int currentIndex() const { return index_; }
     int rotation() const { return rotation_; }
     qreal zoom() const { return zoom_; }
@@ -5354,7 +5399,10 @@ public:
     }
     void select(int index) {
         if(!valid() || index<0 || index>=int(items_.size())) return;
-        index_=index; rotation_=0; pan_={}; error_.clear(); fitImage();
+        if(selectionChanged) selectionChanged();
+        index_=index;
+        for(int i=0;i<int(items_.size());++i) if(std::abs(i-index_)>1) items_[i].image={};
+        rotation_=0; pan_={}; error_.clear(); fitImage();
         const auto* item=currentItem(); setWindowTitle(item ? item->filename : QString("Photo"));
         setAccessibleName(QString("Photo %1 of %2").arg(index_+1).arg(items_.size()));
         setAccessibleDescription(item ? item->sender+" "+item->date+" "+item->caption : QString());
@@ -5364,7 +5412,7 @@ public:
     }
     void setImage(const QString& id,QImage image) {
         if(!valid()) return;
-        for(auto& item:items_) if(item.id==id) { item.image=std::move(image); break; }
+        for(int i=0;i<int(items_.size());++i) if(items_[i].id==id) { if(std::abs(i-index_)<=1) items_[i].image=std::move(image); break; }
         if(currentItem() && currentItem()->id==id) { spinner_.stop(); error_.clear(); fitImage(); updateControls(); update(); }
     }
     void setError(const QString& id,QString error) { if(valid() && currentItem() && currentItem()->id==id) { spinner_.stop(); error_=std::move(error); updateControls(); update(); } }
@@ -5410,6 +5458,7 @@ protected:
     void mousePressEvent(QMouseEvent* event) override {
         if(!valid()) return;
         if(event->button()==Qt::LeftButton) {
+            pressed_=event->position();
             if(beginResize(event->position().toPoint(),event->globalPosition().toPoint())) return;
             if(event->position().y()<32 && event->position().x()<width()-132 && !isFullScreen() && !isMaximized()) {
                 if(windowHandle() && windowHandle()->startSystemMove()) return;
@@ -5423,11 +5472,21 @@ protected:
         if(resizeEdges_) { resizeWindow(event->globalPosition().toPoint()); return; }
         if(moving_ && event->buttons().testFlag(Qt::LeftButton)) { const auto global=event->globalPosition().toPoint(); move(pos()+global-lastGlobal_); lastGlobal_=global; return; }
         if(dragging_ && event->buttons().testFlag(Qt::LeftButton)) { pan_+=event->position()-last_; last_=event->position(); clampPan(); update(); }
-        showControls();
+        hover_=event->position(); setCursor(senderRect().contains(hover_.toPoint()) || dateRect().contains(hover_.toPoint()) || QRect(14,height()-47,width()/3,20).contains(hover_.toPoint()) ? Qt::PointingHandCursor : Qt::ArrowCursor); showControls(); update();
     }
-    void mouseReleaseEvent(QMouseEvent* event) override { if(moving_ || resizeEdges_) { moving_=false; resizeEdges_={}; return; } const bool dragged=std::exchange(dragging_,false); if(event->button()==Qt::RightButton && moreRequested && valid()) moreRequested(event->globalPosition().toPoint()); else if(event->button()==Qt::LeftButton && !dragged && event->position().y()>height()-52 && event->position().x()<width()/2 && valid()) { if(event->position().y()<height()-27 && showAllRequested) showAllRequested(index_); else if(showInChatRequested) showInChatRequested(index_); } }
+    void mouseReleaseEvent(QMouseEvent* event) override {
+        if(moving_ || resizeEdges_) { moving_=false; resizeEdges_={}; return; }
+        const bool dragged=std::exchange(dragging_,false);
+        if(event->button()==Qt::RightButton && moreRequested && valid()) moreRequested(event->globalPosition().toPoint());
+        else if(event->button()==Qt::LeftButton && !dragged && valid()) {
+            const auto point=event->position();
+            if(senderRect().contains(pressed_.toPoint()) && senderRect().contains(point.toPoint()) && profileRequested) profileRequested(index_);
+            else if(dateRect().contains(pressed_.toPoint()) && dateRect().contains(point.toPoint()) && showInChatRequested) showInChatRequested(index_);
+            else if(QRect(14,height()-47,width()/3,20).contains(pressed_.toPoint()) && QRect(14,height()-47,width()/3,20).contains(point.toPoint()) && showAllRequested) showAllRequested(index_);
+        }
+    }
     void mouseDoubleClickEvent(QMouseEvent* event) override { if(event->button()==Qt::LeftButton && imageRect().contains(event->position())) { qFuzzyCompare(zoom_,fit_) ? setZoom(1.,event->position()) : fitImage(); event->accept(); } else QWidget::mouseDoubleClickEvent(event); }
-    void closeEvent(QCloseEvent* event) override { QSettings().setValue("media_viewer/window_geometry",saveGeometry()); spinner_.stop(); hideTimer_.stop(); contextTimer_.stop(); controls_.stop(); QWidget::closeEvent(event); }
+    void closeEvent(QCloseEvent* event) override { if(selectionChanged) selectionChanged(); QSettings().setValue("media_viewer/window_geometry",saveGeometry()); spinner_.stop(); hideTimer_.stop(); contextTimer_.stop(); controls_.stop(); QWidget::closeEvent(event); }
     void paintEvent(QPaintEvent*) override {
         QPainter p(this); p.setRenderHint(QPainter::Antialiasing); p.setRenderHint(QPainter::SmoothPixmapTransform);
         p.setCompositionMode(QPainter::CompositionMode_Source); p.fillRect(rect(),native_resolved_color("mediaviewBg",QColor(34,34,34,235))); p.setCompositionMode(QPainter::CompositionMode_SourceOver);
@@ -5441,11 +5500,15 @@ protected:
         const auto top=desktop_assets::native_mask_image("viewer_shadow_top",scale,shadowInk);
         if(!bottom.isNull()) p.drawImage(QRect(0,height()-70,width(),70),bottom);
         if(!top.isNull()) p.drawImage(QRect(width()-150,0,150,40),top);
-        p.setPen(native_resolved_color("mediaviewControlFg",Qt::white)); p.setFont(font13(true));
+        p.setPen(native_resolved_color("mediaviewControlFg",Qt::white)); auto headerFont=font13(true); headerFont.setUnderline(QRect(14,height()-47,width()/3,20).contains(hover_.toPoint())); p.setFont(headerFont);
         const auto header=items_.size()>1 ? QString("Photo %1 of %2").arg(index_+1).arg(items_.size()) : "Photo";
         p.drawText(QRect(14,height()-47,std::max(1,width()/3),20),Qt::AlignLeft|Qt::AlignTop,header);
-        p.setFont(font13()); const auto footer=item->sender.isEmpty() ? item->date : item->sender+" "+QChar(0x2022)+" "+item->date;
-        p.drawText(QRect(14,height()-26,std::max(1,width()-210),20),Qt::AlignLeft|Qt::AlignTop,QFontMetrics(font13()).elidedText(footer,Qt::ElideRight,std::max(1,width()-210)));
+        auto footerFont=font13(); footerFont.setUnderline(senderRect().contains(hover_.toPoint())); p.setFont(footerFont);
+        if(!item->sender.isEmpty()) p.drawText(senderRect(),Qt::AlignLeft|Qt::AlignTop,QFontMetrics(font13()).elidedText(item->sender,Qt::ElideRight,senderRect().width()));
+        footerFont.setUnderline(false); p.setFont(footerFont);
+        if(!item->sender.isEmpty()) p.drawText(QRect(senderRect().right()+6,height()-26,QFontMetrics(font13()).horizontalAdvance(QChar(0x2022)),20),Qt::AlignLeft|Qt::AlignTop,QString(QChar(0x2022)));
+        footerFont.setUnderline(dateRect().contains(hover_.toPoint())); p.setFont(footerFont);
+        p.drawText(dateRect(),Qt::AlignLeft|Qt::AlignTop,QFontMetrics(font13()).elidedText(item->date,Qt::ElideRight,dateRect().width()));
         if(!item->caption.isEmpty()) {
             const int width=std::max(1,std::min(620,this->width()-2*std::max(160,this->width()/4)));
             const int height=std::min(this->height()/4,QFontMetrics(font13()).boundingRect(QRect(0,0,width,10000),Qt::TextWordWrap,item->caption).height());
@@ -5455,6 +5518,12 @@ protected:
         }
     }
 private:
+    QRect senderRect() const { const auto* item=currentItem(); return QRect(14,height()-26,item ? std::min(width()/3,QFontMetrics(font13()).horizontalAdvance(item->sender)) : 0,20); }
+    QRect dateRect() const {
+        const auto* item=currentItem(); const int left=item && !item->sender.isEmpty() ? senderRect().right()+1+10+QFontMetrics(font13()).horizontalAdvance(QChar(0x2022)) : 14;
+        const int natural=item ? QFontMetrics(font13()).horizontalAdvance(item->date) : 0;
+        return QRect(left,height()-26,std::max(0,std::min(natural,width()-200-left)),20);
+    }
     bool beginResize(QPoint point,QPoint global) {
         if(isMaximized() || isFullScreen()) return false;
         Qt::Edges edges; if(point.x()<5) edges|=Qt::LeftEdge; else if(point.x()>=width()-5) edges|=Qt::RightEdge;
@@ -5491,7 +5560,7 @@ private:
     void clampPan() { const auto rect=imageRect(); const double x=std::max(0.,(rect.width()-width())/2),y=std::max(0.,(rect.height()-height())/2); pan_.setX(std::clamp(pan_.x(),-x,x)); pan_.setY(std::clamp(pan_.y(),-y,y)); }
     void animateControls(qreal end,int duration) { controls_.stop(); controls_.setDuration(duration); controls_.setStartValue(level_); controls_.setEndValue(end); controls_.start(); }
     void showControls() { if(level_<1) animateControls(1,200); hideTimer_.start(); }
-    std::vector<NativePhotoViewerItem> items_; int index_=0,rotation_=0,phase_=0; qreal zoom_=1.,fit_=1.,level_=1.; QPointF pan_,last_; QString error_; bool dragging_=false,moving_=false; QPoint lastGlobal_; Qt::Edges resizeEdges_; QRect resizeStart_;
+    std::vector<NativePhotoViewerItem> items_; int index_=0,rotation_=0,phase_=0; qreal zoom_=1.,fit_=1.,level_=1.; QPointF pan_,last_,pressed_,hover_{-100,-100}; QString error_; bool dragging_=false,moving_=false; QPoint lastGlobal_; Qt::Edges resizeEdges_; QRect resizeStart_;
     NativeViewerButton *previous_=nullptr,*next_=nullptr,*save_=nullptr,*rotate_=nullptr,*share_=nullptr,*more_=nullptr,*close_=nullptr,*maximize_=nullptr,*minimize_=nullptr;
     QTimer hideTimer_,spinner_,contextTimer_; QVariantAnimation controls_;
 };
@@ -16560,6 +16629,28 @@ protected:
             apply_composer_snapshot(oldDraft); composer_before_edit_=oldBefore; composer_drafts_=oldDrafts; composer_draft_peer_=oldDraftPeer;
             pending_variant_=originalVariant; pending_dark_theme_=originalVariant==desktop_ui::design::ThemeVariant::Night || originalVariant==desktop_ui::design::ThemeVariant::Tinted; apply_pending_theme(); pending_variant_=oldPending; pending_dark_theme_=oldPendingDark;
         });
+        {
+            struct Work { std::atomic<int> active{0},maximum{0},started{0}; QSemaphore permit; std::mutex mutex; QStringList seen; };
+            auto work=std::make_shared<Work>(); const auto unblock=qScopeGuard([work] { work->permit.release(10); }); bool allowed=true; QStringList delivered; QObject owner;
+            const auto reader=[work](const QString& attachment,const std::function<bool()>& current) {
+                const int active=work->active.fetch_add(1)+1; int maximum=work->maximum.load();
+                while(maximum<active && !work->maximum.compare_exchange_weak(maximum,active)) {}
+                { std::lock_guard lock(work->mutex); work->seen.push_back(attachment); }
+                ++work->started; const bool released=work->permit.tryAcquire(1,10000); NativePhotoLoadResult result;
+                if(released && current()) { result.image=QImage(40,30,QImage::Format_ARGB32_Premultiplied); result.image.fill(attachment=="C" ? Qt::green : Qt::red); }
+                --work->active; return result;
+            };
+            auto* loader=new NativePhotoImageLoader(&owner,reader,[&](const QString& id,NativePhotoLoadResult result) { if(!result.image.isNull()) delivered.push_back(id); },[&] { return allowed; });
+            loader->request("A","A"); require(wait([&] { return work->started.load()==1; }),"photo loader did not start first reader");
+            loader->request("B","B"); loader->request("C","C"); work->permit.release(2);
+            require(wait([&] { return delivered==QStringList{"C"} && work->active.load()==0; }),"coalesced photo loader did not deliver latest image only");
+            { std::lock_guard lock(work->mutex); require(work->seen==QStringList({"A","C"}) && work->maximum.load()==1,"photo loader fetched superseded pending item or ran concurrent readers"); }
+            loader->request("D","D"); require(wait([&] { return work->started.load()==3; }),"photo loader cancel fixture did not start"); allowed=false; loader->cancel(); work->permit.release();
+            require(wait([&] { return work->active.load()==0; }),"cancelled photo reader did not finish"); qApp->processEvents(); require(delivered==QStringList{"C"},"cancelled photo result reached UI");
+            allowed=true; auto* lifetime=new QObject(); auto* temporary=new NativePhotoImageLoader(lifetime,reader,[&](const QString&,NativePhotoLoadResult) { delivered.push_back("closed"); },[] { return true; });
+            temporary->request("X","X"); require(wait([&] { return work->started.load()==4; }),"photo loader lifetime fixture did not start"); delete lifetime; work->permit.release();
+            require(wait([&] { return work->active.load()==0; }),"closed photo reader did not finish"); qApp->processEvents(); require(!delivered.contains("closed"),"closed photo loader delivered a result");
+        }
         modal_host_->dismissAll(); resize(1100,720); auto sync=gui_smoke_reference_sync();
         auto user=std::find_if(sync.conversations.begin(),sync.conversations.end(),[](const auto& peer) { return peer.conversation_id=="ref_user_hello_blake"; });
         require(user!=sync.conversations.end(),"photo viewer user fixture missing");
@@ -16624,6 +16715,10 @@ protected:
         require(open_photo_viewer("viewer-one","ref_user_hello_blake"),"photo reopen after delete Cancel failed"); require(wait([&] { return photo_viewer_ && !photo_viewer_->currentImage().isNull(); }),"photo Cancel lost attachment"); viewer=photo_viewer_;
         viewer->showAllRequested(0); QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete); require(!photo_viewer_ && store_.selected_conversation_id()=="ref_group_three" && right_info_peer_id()=="ref_user_hello_blake" && right_info_mode_==RightInfoMode::Media,"Show All Photos changed main chat oropened unrelated media");
         require(open_photo_viewer("viewer-one","ref_user_hello_blake"),"photo reopen after Show All failed"); require(wait([&] { return photo_viewer_ && !photo_viewer_->currentImage().isNull(); }),"photo reopen after Show All lost content"); viewer=photo_viewer_;
+        QMouseEvent namePress(QEvent::MouseButtonPress,QPointF(20,viewer->height()-20),QPointF(viewer->mapToGlobal(QPoint(20,viewer->height()-20))),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier),nameRelease(QEvent::MouseButtonRelease,QPointF(20,viewer->height()-20),QPointF(viewer->mapToGlobal(QPoint(20,viewer->height()-20))),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
+        QApplication::sendEvent(viewer,&namePress); QApplication::sendEvent(viewer,&nameRelease); QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
+        require(!photo_viewer_ && right_info_peer_id()=="ref_user_hello_blake" && right_info_mode_==RightInfoMode::Profile && store_.selected_conversation_id()=="ref_group_three" && composer_snapshot().text==draft.text,"photo sender name did not open independent profile while retaining chat/draft");
+        require(open_photo_viewer("viewer-one","ref_user_hello_blake"),"photo reopen after sender profile failed"); require(wait([&] { return photo_viewer_ && !photo_viewer_->currentImage().isNull(); }),"photo sender profile lost image context"); viewer=photo_viewer_;
         capture("photo-viewer-image"); viewer->setImage("viewer-one",{}); viewer->setError("viewer-one","Could not load photo. Try again."); capture("photo-viewer-error"); viewer->select(0);
         require(wait([&] { return !viewer->currentImage().isNull(); }),"photo retry did not restore content");
         const auto staleSave=viewer->saveRequested,staleCopy=viewer->copyRequested;
@@ -16651,6 +16746,15 @@ protected:
         deletion=dynamic_cast<NativeMessageDialog*>(first_top_level("deleteMessageModal")); require(deletion && deletion->findChild<QCheckBox*>("deleteForEveryone"),"own photo delete did not use native source confirmation"); deletion->standardButton(QMessageBox::Yes)->click();
         require(wait([&] { for(const auto& peer:store_.conversations()) if(peer.conversation_id=="ref_user_hello_blake") for(const auto& message:peer.messages) if(message.message_id=="viewer-two") return message.deleted; return false; }),"explicit-source own photo Delete did not update the correct history"); require(store_.selected_conversation_id()=="ref_group_three","own photo Delete switched main chat");
         require(open_photo_viewer("viewer-one","ref_user_hello_blake"),"photo Escape fixture failed"); key(photo_viewer_,Qt::Key_Escape); QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete); require(!photo_viewer_,"photo Escape did not close viewer"); closeViewer();
+        {
+            QImage image(32,24,QImage::Format_ARGB32_Premultiplied); image.fill(Qt::blue); std::vector<NativePhotoViewerItem> items;
+            for(const auto& id:{"cacheA","cacheB","cacheC","cacheD"}) items.push_back({id,id,"fixture.png","Sender","Date","",image,true,false,"sender"});
+            QPointer<NativePhotoViewer> cache=new NativePhotoViewer(std::move(items),0,this); QStringList reads;
+            cache->requestImage=[cache,&reads,image](int) { const auto id=cache->currentItem()->id; reads.push_back(id); cache->setImage(id,image); };
+            cache->select(0); cache->select(3); cache->select(0);
+            require(reads==QStringList({"cacheD","cacheA"}),"distant gallery images were retained instead of refetched after eviction");
+            delete cache.data();
+        }
         std::cout<<"[ok ] native photo viewer source800x600/min480x360/90nav/46x54footer/44x32title,shared+actualtimeline entry,independent draft/gallery/zoom/pan/rotate/retry/copy/save/protection/session guards;fixture-only backend,no nativeShell/video proof\n";
     }
 
@@ -23138,7 +23242,7 @@ protected:
             const auto date=message.created_at_ms>0 ? QLocale().toString(QDateTime::fromMSecsSinceEpoch(message.created_at_ms),QLocale::ShortFormat) : QString();
             const bool own=message.sender_user_id==store_.current_user_id();
             const bool restrictedDelete=peer->peer_kind=="channel" || peer->peer_kind=="supergroup" || peer->peer_kind=="megagroup";
-            items.push_back({qstr(message.message_id),qstr(message.attachment_id),qstr(message.filename),sender,date,qstr(message.text),QImage(),!restricted,own || !restrictedDelete});
+            items.push_back({qstr(message.message_id),qstr(message.attachment_id),qstr(message.filename),sender,date,qstr(message.text),QImage(),!restricted,own || !restrictedDelete,qstr(message.sender_user_id)});
         }
         if(selected<0) return false;
         if(photo_viewer_) photo_viewer_->close();
@@ -23152,21 +23256,18 @@ protected:
                 && preview_content_sharing_disabled(source)==restricted;
         };
         viewer->contextValid=valid;
-        auto request=std::make_shared<quint64>(0);
-        viewer->requestImage=[this,page,valid,owner,request](int) {
-            if(!valid() || !page->currentItem()) return;
-            const auto item=*page->currentItem(); const auto version=++*request;
-            std::thread([guard=QPointer<DesktopWindow>(this),page,valid,owner,item,request,version] {
-                const auto fetched=owner->fetch_attachment(str(item.attachment));
-                const bool available=fetched.ok && !fetched.content.empty() && fetched.content.size()<=32*1024*1024;
-                const auto image=available ? QImage::fromData(reinterpret_cast<const uchar*>(fetched.content.data()),int(fetched.content.size())) : QImage();
-                QMetaObject::invokeMethod(qApp,[guard,page,valid,item,request,version,available,image] {
-                    if(!guard || !valid() || version!=*request || !page->currentItem() || page->currentItem()->id!=item.id) return;
-                    if(!available) { page->setError(item.id,"Could not load photo. Try again."); return; }
-                    if(image.isNull()) page->setError(item.id,"This photo could not be displayed."); else page->setImage(item.id,image);
-                },Qt::QueuedConnection);
-            }).detach();
-        };
+        auto* loader=new NativePhotoImageLoader(viewer,[owner](const QString& attachment,const std::function<bool()>& current) {
+            const auto fetched=owner->fetch_attachment(str(attachment));
+            if(!current()) return NativePhotoLoadResult();
+            if(!fetched.ok || fetched.content.empty() || fetched.content.size()>32*1024*1024) return NativePhotoLoadResult{{},"Could not load photo. Try again."};
+            const auto image=QImage::fromData(reinterpret_cast<const uchar*>(fetched.content.data()),int(fetched.content.size()));
+            return NativePhotoLoadResult{image,image.isNull() ? QString("This photo could not be displayed.") : QString()};
+        },[page](const QString& id,NativePhotoLoadResult result) {
+            if(!page || !page->currentItem() || page->currentItem()->id!=id) return;
+            if(result.image.isNull()) page->setError(id,result.error); else page->setImage(id,std::move(result.image));
+        },valid);
+        viewer->selectionChanged=[loader] { loader->cancel(); };
+        viewer->requestImage=[page,loader,valid](int) { if(valid() && page->currentItem()) loader->request(page->currentItem()->id,page->currentItem()->attachment); };
         viewer->saveRequested=[this,page,valid,source](int) {
             if(!valid() || !page->currentItem() || !page->currentItem()->canSave) return;
             const auto item=*page->currentItem();
@@ -23184,6 +23285,11 @@ protected:
             const auto id=page->currentItem()->id; page->close(); activateWindow();
             modal_host_->dismissAll(); narrow_show_list_=false; store_.set_selected_conversation(source); conversation_->setText(qstr(source)); render_store();
             messages_->focusMessage(id); messages_->setSearchHighlight(QString(),id); messages_->setFocus();
+        };
+        viewer->profileRequested=[this,page,valid,source,kind=peer->peer_kind](int) {
+            if(!valid() || !page->currentItem()) return;
+            const auto item=*page->currentItem(); if(item.senderId.isEmpty()) return;
+            page->close(); activateWindow(); if(kind=="channel") open_info_loaded_peer(source); else open_info_user(item.senderId,item.sender);
         };
         viewer->showAllRequested=[this,page,valid,source](int) { if(!valid()) return; page->close(); activateWindow(); open_info_loaded_peer(source); set_right_info_mode(RightInfoMode::Media); };
         viewer->deleteRequested=[this,page,valid,source](int) {
