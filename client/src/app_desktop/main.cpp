@@ -3026,10 +3026,21 @@ class InfoRowsDelegate final : public QStyledItemDelegate {
 public:
     using QStyledItemDelegate::QStyledItemDelegate;
     QSize sizeHint(const QStyleOptionViewItem& option,const QModelIndex& index) const override {
+        if(index.data(DetailRowKindRole).toString()=="peer_list_description") {
+            QFont font("Open Sans"); font.setPixelSize(13);
+            return QSize(option.rect.width(),58+16+QFontMetrics(font).height()+16);
+        }
         return QSize(option.rect.width(),index.data(Qt::DisplayRole).toString().contains('\n') ? 58 : 38);
     }
     void paint(QPainter* painter,const QStyleOptionViewItem& option,const QModelIndex& index) const override {
         const auto& theme=telegram_like::client::app_desktop::design::active_theme();
+        if(index.data(DetailRowKindRole).toString()=="peer_list_description") {
+            painter->save(); painter->fillRect(option.rect,QColor(theme.surface));
+            QFont font("Open Sans"); font.setPixelSize(13); painter->setFont(font);
+            painter->setPen(native_resolved_color("membersAboutLimitFg",native_settings_muted_ink()));
+            painter->drawText(QRect(option.rect.left()+16,option.rect.top()+58+16,std::max(0,option.rect.width()-32),QFontMetrics(font).height()),Qt::AlignLeft|Qt::AlignTop|Qt::TextSingleLine,index.data(Qt::DisplayRole).toString());
+            painter->restore(); return;
+        }
         painter->save(); painter->fillRect(option.rect,QColor(option.state.testFlag(QStyle::State_MouseOver) ? theme.hover : theme.surface));
         const auto text=index.data(Qt::DisplayRole).toString().split('\n'); const bool member=text.size()>1;
         const QRect icon(option.rect.left()+(member ? 18 : 20),option.rect.top()+(member ? 6 : 3),member ? 46 : 32,member ? 46 : 32);
@@ -3812,6 +3823,22 @@ class NativeIntroNextButton final : public NativeRoundButton {
 public:
     explicit NativeIntroNextButton(const QString& text,QWidget* parent=nullptr):NativeRoundButton(text,11,6,true,parent) {}
 };
+
+QString native_join_request_status(const QDateTime& at,const QDateTime& now=QDateTime::currentDateTime()) {
+    const auto date=at.date(),today=now.date(); QString day;
+    if(date==today) day="today";
+    else if(date==today.addDays(-1)) day="yesterday";
+    else {
+        const QLocale english(QLocale::English,QLocale::UnitedStates);
+        day=english.toString(date,QStringLiteral("MMM d"));
+        const int year=date.year(),currentYear=today.year(),month=date.month(),currentMonth=today.month();
+        const bool yearNeeded=year>currentYear+1 || currentYear>year+1
+            || (year==currentYear+1 && month+12>currentMonth+3)
+            || (currentYear==year+1 && currentMonth+12>month+3);
+        if(yearNeeded) day+=", "+QString::number(year);
+    }
+    return QStringLiteral("requested to join %1 at %2").arg(day,QLocale().toString(at.time(),QLocale::ShortFormat));
+}
 
 class NativeRequestText final : public QLabel {
 public:
@@ -15747,6 +15774,14 @@ protected:
             && details_panel_->viewport()->rect().contains(resultCenter),
             "member search did not scroll its result back into the viewport");
         if(!args_.smoke_save_dir.empty()) details_panel_->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("info-members-search.png"));
+        detail_member_search_->setText("no such loaded member"); qApp->processEvents();
+        QFont noResultsFont("Open Sans"); noResultsFont.setPixelSize(13);
+        require(detail_members_list_->count()==1 && detail_members_list_->item(0)->text()=="No users found."
+            && detail_members_list_->item(0)->data(DetailRowKindRole).toString()=="peer_list_description"
+            && detail_members_list_->item(0)->flags()==Qt::NoItemFlags
+            && detail_members_list_->sizeHintForRow(0)==58+32+QFontMetrics(noResultsFont).height()
+            && detail_member_search_->hasFocus() && details_panel_->verticalScrollBar()->maximum()==0,"member no-result source text/geometry/focus drifted");
+        if(!args_.smoke_save_dir.empty()) details_panel_->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("info-members-no-results.png"));
         detail_member_search_cancel_->click(); qApp->processEvents();
         require(detail_member_search_->text().isEmpty() && detail_member_search_row_->isVisible()
             && detail_members_list_->count()==20 && detail_member_search_->hasFocus()
@@ -15774,6 +15809,12 @@ protected:
 
     void check_preview_join_requests() {
         const auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
+        const QDateTime dateBase(QDate(2026,1,15),QTime(12,0));
+        require(native_join_request_status(dateBase,dateBase).startsWith("requested to join today at ")
+            && native_join_request_status(dateBase.addDays(-1),dateBase).startsWith("requested to join yesterday at ")
+            && native_join_request_status(QDateTime(QDate(2026,1,10),QTime(12,0)),dateBase).startsWith("requested to join Jan 10 at ")
+            && native_join_request_status(QDateTime(QDate(2025,10,15),QTime(12,0)),dateBase).startsWith("requested to join Oct 15 at ")
+            && native_join_request_status(QDateTime(QDate(2025,9,15),QTime(12,0)),dateBase).startsWith("requested to join Sep 15, 2025 at "),"request date wording/year boundary differs from source");
         const auto oldClient=client_; const auto oldStore=store_; const auto oldMode=right_info_mode_; const auto oldNames=sender_names_;
         const bool oldShown=!details_panel_->isHidden(); const auto oldSize=size();
         const auto restore=qScopeGuard([&] { client_=oldClient; store_=oldStore; sender_names_=oldNames; resize(oldSize); conversation_->setText(qstr(store_.selected_conversation_id())); render_store(); set_details_panel_visible(oldShown); set_right_info_mode(oldMode); });
@@ -15790,12 +15831,18 @@ protected:
         require(entry,"positive pending count did not expose management entry"); entry->click(); qApp->processEvents();
         require(detail_section_title_->text()=="Join Requests" && detail_requests_section_->isVisible() && detail_members_section_->isHidden() && detail_member_search_button_->isVisible(),"requests header/section/search mismatch");
         auto rows=detail_requests_section_->findChildren<QWidget*>("joinRequestRow"); require(rows.size()==2 && rows[0]->height()==99,"request rows not native99px");
+        require(rows[0]->findChild<QLabel*>("joinRequestDate")->text().startsWith("requested to join today at "),"request status did not use original wording");
         auto* add=rows[0]->findChild<QPushButton*>("joinRequestAccept"); require(add && add->pos()==QPoint(71,58) && add->height()==30 && add->text()=="Add to Group","request accept geometry mismatch");
         if(!args_.smoke_save_dir.empty()) details_panel_->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("info-join-requests.png"));
         detail_member_search_button_->click(); detail_member_search_->setText("rIlEy"); qApp->processEvents();
         require(detail_requests_section_->findChildren<QWidget*>("joinRequestRow",Qt::FindDirectChildrenOnly).size()==1,"requests search did not select exactly one user");
         require(!detail_requests_section_->findChild<QPushButton*>("joinRequestAccept")->isHidden(),"request search result invisible");
         detail_member_search_->setText("no matching user"); qApp->processEvents(); require(detail_requests_section_->findChild<QLabel*>("joinRequestsStatus")->text()=="No users found.","requests no-match missing");
+        auto* noResults=detail_requests_section_->findChild<QLabel*>("joinRequestsStatus");
+        require(noResults->contentsMargins()==QMargins(16,115,16,16) && noResults->alignment()==(Qt::AlignLeft|Qt::AlignTop)
+            && noResults->mapTo(details_panel_,QPoint(16,115))==QPoint(16,181)
+            && detail_member_search_->hasFocus() && details_panel_->verticalScrollBar()->maximum()==0,"requests no-result native16/127 inset or focus drifted");
+        if(!args_.smoke_save_dir.empty()) details_panel_->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("info-join-requests-no-results.png"));
         detail_member_search_cancel_->click(); qApp->processEvents();
         // Removed widgets await deferred deletion; choose only the current visible row.
         QPushButton* accept=nullptr; for(auto* row:detail_requests_section_->findChildren<QWidget*>("joinRequestRow")) if(!row->isHidden() && row->property("requestId")=="request-one") accept=row->findChild<QPushButton*>("joinRequestAccept");
@@ -15806,7 +15853,7 @@ protected:
         require(sender_names_.value("requester-one")=="Riley Chen","approved member lost display name");
         QPushButton* dismiss=nullptr; for(auto* row:detail_requests_section_->findChildren<QWidget*>("joinRequestRow")) if(!row->isHidden()) dismiss=row->findChild<QPushButton*>("joinRequestDismiss");
         require(dismiss,"dismiss missing"); dismiss->click(); qApp->processEvents(); require(desktop_ui::preview_peer_details(*client_,id).pending_requests_count==0,"dismiss left request");
-        require(detail_requests_section_->findChild<QLabel*>("joinRequestsStatus")->text()=="No pending requests.","empty requests missing");
+        require(!detail_requests_section_->findChild<QLabel*>("joinRequestsStatus") && detail_requests_section_->accessibleDescription()=="There are no pending join requests.","native info empty list retained modal description");
         detail_back_button_->click(); require(right_info_mode_==RightInfoMode::Profile && detail_requests_section_->isHidden() && detail_member_search_->text().isEmpty(),"requests Back leaked page/search");
         const auto channel=desktop_ui::preview_create_channel(*client_,"Channel requests"); require(channel.ok,"request channel creation failed");
         const auto cid=channel.conversation.conversation_id;
@@ -18315,14 +18362,16 @@ protected:
             part(QByteArray::fromStdString(request.display_name)); part(QByteArray::number(request.requested_at_ms));
         }
         const auto digest=signature.result();
-        if(detail_requests_signature_==digest && detail_requests_layout_->count()) return;
+        if(detail_requests_signature_==digest) return;
         detail_requests_signature_=digest;
         while(auto* item=detail_requests_layout_->takeAt(0)) {
             if(auto* widget=item->widget()) { widget->hide(); widget->setObjectName(QString()); for(auto* child:widget->findChildren<QObject*>()) child->setObjectName(QString()); widget->deleteLater(); } delete item;
         }
-        const auto label=[this](const QString& text) {
-            auto* empty=new QLabel(text); empty->setObjectName("joinRequestsStatus"); empty->setWordWrap(true);
-            empty->setAlignment(Qt::AlignCenter); empty->setContentsMargins(22,20,22,20);
+        detail_requests_section_->setAccessibleDescription(QString());
+        const auto label=[this](const QString& text,bool search=false) {
+            auto* empty=new QLabel(text); empty->setObjectName("joinRequestsStatus"); empty->setTextFormat(Qt::PlainText); empty->setWordWrap(true);
+            empty->setAlignment(search ? Qt::AlignLeft|Qt::AlignTop : Qt::AlignCenter);
+            empty->setContentsMargins(search ? QMargins(16,99+16,16,16) : QMargins(22,20,22,20));
             empty->setStyleSheet(QString("background:transparent;color:%1;font:13px 'Open Sans';").arg(native_settings_muted_ink().name()));
             detail_requests_layout_->addWidget(empty);
         };
@@ -18338,9 +18387,7 @@ protected:
             auto* photo=new QLabel(row); photo->setGeometry(16,7,42,42); photo->setPixmap(avatar_pixmap_for(request.user_id,name,42));
             auto* title=new NativeRequestText(name,row); title->setObjectName("joinRequestName"); title->setGeometry(74,9,std::max(1,details_panel_->viewport()->width()-82),20);
             title->setStyleSheet(QString("background:transparent;color:%1;font:600 13px 'Open Sans';").arg(native_settings_body_ink().name()));
-            const auto at=QDateTime::fromMSecsSinceEpoch(request.requested_at_ms).toLocalTime(); const auto today=QDate::currentDate();
-            const auto day=at.date()==today ? QStringLiteral("today") : at.date()==today.addDays(-1) ? QStringLiteral("yesterday") : QLocale().toString(at.date(),QStringLiteral("d MMMM"));
-            auto* status=new NativeRequestText(QStringLiteral("Requested %1 at %2").arg(day,QLocale().toString(at.time(),QLocale::ShortFormat)),row);
+            auto* status=new NativeRequestText(native_join_request_status(QDateTime::fromMSecsSinceEpoch(request.requested_at_ms).toLocalTime()),row);
             status->setTextFormat(Qt::PlainText); status->setObjectName("joinRequestDate"); status->setGeometry(74,30,std::max(1,details_panel_->viewport()->width()-82),20);
             status->setStyleSheet(QString("background:transparent;color:%1;font:13px 'Open Sans';").arg(native_settings_muted_ink().name()));
             int x=71;
@@ -18365,7 +18412,10 @@ protected:
             }
             detail_requests_layout_->addWidget(row);
         }
-        if(!shown) label(query.isEmpty() ? QStringLiteral("No pending requests.") : QStringLiteral("No users found."));
+        if(!shown) {
+            if(query.isEmpty()) detail_requests_section_->setAccessibleDescription(QStringLiteral("There are no pending join requests."));
+            else label(QStringLiteral("No users found."),true);
+        }
     }
 
     void update_info_member_search() {
@@ -19394,6 +19444,11 @@ protected:
         detail_members_list_->addItem(item);
     }
 
+    void add_member_search_no_results() {
+        auto* item=new QListWidgetItem(QStringLiteral("No users found."),detail_members_list_);
+        item->setData(DetailRowKindRole,"peer_list_description"); item->setFlags(Qt::NoItemFlags);
+    }
+
     void populate_detail_members(
         const telegram_like::client::app_desktop::DesktopConversation& conversation) {
         if (detail_members_list_ == nullptr) return;
@@ -19423,9 +19478,7 @@ protected:
             ++matched;
             ++index;
         }
-        if (matched == 0) {
-            detail_members_list_->addItem(QStringLiteral("No members match"));
-        }
+        if(matched==0 && !query.isEmpty()) add_member_search_no_results();
         fit_detail_list(detail_members_list_);
     }
 
@@ -19444,7 +19497,7 @@ protected:
             auto* item=new QListWidgetItem(QIcon(avatar_pixmap_for(uid,name,46)),name+QStringLiteral("\n")+status);
             item->setData(Qt::UserRole,qstr(uid)); item->setSizeHint(QSize(0,58)); detail_members_list_->addItem(item);
         }
-        if(detail_members_list_->count()==0) detail_members_list_->addItem(QStringLiteral("No subscribers loaded"));
+        if(detail_members_list_->count()==0 && detail_member_search_ && !detail_member_search_->text().trimmed().isEmpty()) add_member_search_no_results();
         fit_detail_list(detail_members_list_);
     }
 

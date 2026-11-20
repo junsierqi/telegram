@@ -13,9 +13,9 @@
 | Role | Latest Evidence | Covers |
 |------|-----------------|--------|
 | Planner | Requirements REQ-5 TASK-5 and acceptance matrix: plan the next coherent management slice in main.cpp/preview_backend.cpp/h and preview runner. Use explicit preview creator capability, guarded title/about editor, represented member/admin browsing. Preserve normal provider protocol, user mobile edits and running preview294/305. Reference edit_peer_info_box.cpp/info.style for borderless multiline description. Advanced management and strict original pixels remain open. Planned validation types: fixture-only/mock-only Qt, source-only pinned styles/export checks, manual-inspection PNGs; actual desktop needs a working native pipe. | REQ-5 |
-| Implementer | TASK-5 updated Pass362 client/src/app_desktop/main.cpp isolated activate_smoke_window Windows branch to request ordinary QWidget::activateWindow and observe real activation;regular product mode returns immediately. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261120062036; READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261119183042; EXPLORATION_OUTPUT_ID tdesktop-ui-backend-parity-explore-r46-20261119183041; VISIBLE_OUTPUT_ID tdesktop-ui-backend-parity-visible-r46-20261119183452. Failed native log after500ms had active0,visible1,enabled1,modal-depth0,focusnone;this identified an inactive spawned fixture window rather than a demonstrated reply-slot defect. Preserved three failures;assertion remains. Actual desktop connection retry unavailable;no CUA input or OS security changes. | REQ-5 |
-| Validator | Validated REQ-5 TASK-5 Pass362 by running scripts/validate_desktop_preview_ui.py focused3/native Windows2 andfull6 groups:all exit0. Fixture-only/mock-only actual management entry,group/channel rows/search/no-match/accept/dismiss/empty/count-only unavailable,linked usage,preserved history/multiple chats,names,stable focus,stale peer,repeat/ownership/formal guards pass. Final light/dark captures inspected. Real-product-path localhost TCP7/7. Source-only42 staged-export checks;809 inputs/8 manifests/42 scripts/2 runners match working,index,export. Parsed strict original26failed9unverified unchanged. Evidence artifacts/desktop-page-pass362-focused.json,qa-results.json,source-proof.json,original-comparison.json. Three inactive native-window failures excluded;normal Qt activation passed final assertion. Actual desktop/Shell unavailable. | REQ-5 |
-| Reviewer | Pass362 same-agent review checked REQ-5 TASK-5 diff,Implementation Quality Contract,user-intent fit and counterexamples. Explicit creator-owned directory prevents fabricated names from numeric counts;validation precedes setup mutation;Accept membership is unique and linked counters refresh;Dismiss does not add a member. Metadata apply_incremental_sync preserves nonempty history and other chats. Source-derived99/42/30 row metrics and existing native header/RoundButton reuse checked. Stable signatures cover peer/provider/session/query/palette and preserve focus;old peer actions fail;regular product modes do not activate the test window. Obvious better alternative check:existing info page/native controls plus explicit preview capability is the smallest compatible frontend path;formal API remains unavailable. Failed native logs retained and diagnosed active0 without weakening assertion. Remaining original wording/list descriptions,independent requester/member profile navigation,media/collapse and server loading/paging stay partial;strict26fail9unverified and physical desktop limits retained. | REQ-5 |
+| Implementer | TASK-5 updated scripts/validate_desktop_right_panel.py expected source No users found text,nonaction item role/flags and rejection of obsolete No members match/No subscribers loaded strings. Added exact script path and current frontend focus to .idea-to-code/tdesktop-ui-backend-parity/00-idea.md;canonical five tasks pass plan-check. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261120071005; EXPLORATION_OUTPUT_ID tdesktop-ui-backend-parity-explore-r46-20261120070908; READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261120070909; VISIBLE_OUTPUT_ID tdesktop-ui-backend-parity-visible-r46-20261120071002. Earlier plan update mistakenly passed whole document to a section-update command,creating duplicates;restored exact committed baseline plus intended path/focus and regenerated visible gates before script edits. This is an execution mistake,no installed skill changes. Final main.cpp Release3 focused modes pass;scoped GUI1/TCP and source42 continue;no image threshold/baseline changes. | REQ-5 |
+| Validator | Validated REQ-5 TASK-5 Pass363 by running scripts/validate_desktop_preview_ui.py profile3 modes and scripts/validate_desktop_gui_smoke.py GUI1:pass. Fixture-only/mock-only source no-result margins/nonaction/focus/clear/empty-wrapper,date text and year-boundary cases;final request capture inspected. Real-product-path TCP7/7 pass. Source-only42 checks809 inputs4 fresh manifests42 scripts2 runners match working,index,export;strict original26fail9unverified parsed unchanged. Evidence artifacts/desktop-page-pass363-focused.json,qa-results.json,source-proof.json,original-comparison.json. No full6 claim for this binary;Pass362 full6 baseline only. Actual desktop unavailable. | REQ-5 |
+| Reviewer | Pass363 same-agent review checked REQ-5 TASK-5 diff,Implementation Quality Contract,user-intent fit and counterexamples. Original Requests wrapper destroys ordinary descriptions;search no-result is separate. Source item-height minimum/16px margins,nonaction role,no fake avatar/hover,date short month and adjacent-year three-month boundary verified. Empty directory cache retains explicit accessibility feedback;unavailable directory remains distinct. Obvious better alternative check:reuse current delegate/search/header and native source description semantics,without new assets/provider schema or modal. No image threshold/baseline loosening. Old literal source-check expectation corrected with stronger obsolete-text/nonaction guards. Plan section-update mistake and recovery documented;canonical five-task check/new visible gate preceded script edits. Source/fresh Release coherent;strict26fail9unverified/physical desktop and profile-navigation gaps keep partial. | REQ-5 |
 | Closer | Pre-close verify passed; prior role evidence is current. TASK-5 REQ-5 identified transient top-level menu-window source is closed by a partial milestone, while full native pixel acceptance remains incomplete. Final decision Progress with gate alignment partial26failed9unverified; final preview restarted and available. No commit,push,publish or baseline promotion. Continue static Settings/chat/info alignment with both Show-event and animation regressions retained; no blanket all-display no-flicker claim. | REQ-5 |
 
 ## Milestone History
@@ -8035,5 +8035,92 @@ Validation types: real-product-path, mock-only, fixture-only, source-only, dom-o
 ### 2026-11-20T06:59:24+00:00 - checkpoint
 
 - Detail: Pass362 Join Requests info page: REQ-5 TASK-5 C-772 I-772 S-772 explicit preview request directory,native right info request rows/header/search,Accept/Dismiss/metadata-only membership/count and stale context handling; verified: fixture-only/mock-only3 focused andfull6 groups;real-product-path TCP7/7;source-only42 checks809 inputs8 manifests42 scripts2 runners;actual captures inspected;strict26fail9unverified unchanged;normal native Qt activation retained focus assertion; gate: partial
+- Covers: REQ-5
+
+### 2026-11-20T06:59:48+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261120065948: agent owns TASK-5
+
+### 2026-11-20T06:59:49+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261120065949 for TASK-5
+
+### 2026-11-20T07:03:26+00:00 - role-implementer
+
+- Detail: TASK-5 implemented Pass363 client/src/app_desktop/main.cpp source request status/month-short/year-boundary text,original16px search-description inset and99px minimum skip,nonselectable member No users found description with58px minimum skip,and right info wrapper suppression of ordinary empty description with accessible empty-state description. Cache recognizes unchanged empty directory. Added actual query/focus/geometry/nonaction/empty-wrapper and deterministic today/yesterday/three-month year-boundary cases. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261120065949; READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261119183042; EXPLORATION_OUTPUT_ID tdesktop-ui-backend-parity-explore-r46-20261119183041; VISIBLE_OUTPUT_ID tdesktop-ui-backend-parity-visible-r46-20261119183452. Primary Request controller,PeerListContent,info Requests/Members wrapper and lang_keys source checked. Three completed diagnostic modes passed;final optimized3 profile/gui1/source42 and strict original audit planned. This frontend-only slice has no provider/protocol/store/resource changes;Pass362 full6 remains baseline only.
+- Covers: REQ-5
+
+### 2026-11-20T07:08:21+00:00 - exploration-render
+
+- Detail: Exploration output generated/refreshed: tdesktop-ui-backend-parity-explore-r46-20261120070821
+
+### 2026-11-20T07:08:22+00:00 - implementation-ready
+
+- Detail: Implementation gate marked READY; ready_output=tdesktop-ui-backend-parity-r46-20261120070822
+
+### 2026-11-20T07:08:29+00:00 - implementation-enter-task
+
+- Detail: Entered TASK-5; ready_output=tdesktop-ui-backend-parity-r46-20261120070822
+
+### 2026-11-20T07:09:08+00:00 - exploration-render
+
+- Detail: Exploration output generated/refreshed: tdesktop-ui-backend-parity-explore-r46-20261120070908
+
+### 2026-11-20T07:09:09+00:00 - implementation-ready
+
+- Detail: Implementation gate marked READY; ready_output=tdesktop-ui-backend-parity-r46-20261120070909
+
+### 2026-11-20T07:09:09+00:00 - implementation-enter-task
+
+- Detail: Entered TASK-5; ready_output=tdesktop-ui-backend-parity-r46-20261120070909
+
+### 2026-11-20T07:09:52+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261120070952: agent owns TASK-5
+
+### 2026-11-20T07:10:02+00:00 - implementation-visible-output
+
+- Detail: Visible output recorded: tdesktop-ui-backend-parity-visible-r46-20261120071002 for TASK-5
+
+### 2026-11-20T07:10:04+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261120071004: agent owns TASK-5
+
+### 2026-11-20T07:10:05+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261120071005 for TASK-5
+
+### 2026-11-20T07:11:57+00:00 - role-implementer
+
+- Detail: TASK-5 updated scripts/validate_desktop_right_panel.py expected source No users found text,nonaction item role/flags and rejection of obsolete No members match/No subscribers loaded strings. Added exact script path and current frontend focus to .idea-to-code/tdesktop-ui-backend-parity/00-idea.md;canonical five tasks pass plan-check. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261120071005; EXPLORATION_OUTPUT_ID tdesktop-ui-backend-parity-explore-r46-20261120070908; READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261120070909; VISIBLE_OUTPUT_ID tdesktop-ui-backend-parity-visible-r46-20261120071002. Earlier plan update mistakenly passed whole document to a section-update command,creating duplicates;restored exact committed baseline plus intended path/focus and regenerated visible gates before script edits. This is an execution mistake,no installed skill changes. Final main.cpp Release3 focused modes pass;scoped GUI1/TCP and source42 continue;no image threshold/baseline changes.
+- Covers: REQ-5
+
+### 2026-11-20T07:13:26+00:00 - role-validator
+
+- Detail: Validated REQ-5 TASK-5 Pass363 by running scripts/validate_desktop_preview_ui.py profile3 modes and scripts/validate_desktop_gui_smoke.py GUI1:pass. Fixture-only/mock-only source no-result margins/nonaction/focus/clear/empty-wrapper,date text and year-boundary cases;final request capture inspected. Real-product-path TCP7/7 pass. Source-only42 checks809 inputs4 fresh manifests42 scripts2 runners match working,index,export;strict original26fail9unverified parsed unchanged. Evidence artifacts/desktop-page-pass363-focused.json,qa-results.json,source-proof.json,original-comparison.json. No full6 claim for this binary;Pass362 full6 baseline only. Actual desktop unavailable.
+- Covers: REQ-5
+
+### 2026-11-20T07:13:27+00:00 - role-reviewer
+
+- Detail: Pass363 same-agent review checked REQ-5 TASK-5 diff,Implementation Quality Contract,user-intent fit and counterexamples. Original Requests wrapper destroys ordinary descriptions;search no-result is separate. Source item-height minimum/16px margins,nonaction role,no fake avatar/hover,date short month and adjacent-year three-month boundary verified. Empty directory cache retains explicit accessibility feedback;unavailable directory remains distinct. Obvious better alternative check:reuse current delegate/search/header and native source description semantics,without new assets/provider schema or modal. No image threshold/baseline loosening. Old literal source-check expectation corrected with stronger obsolete-text/nonaction guards. Plan section-update mistake and recovery documented;canonical five-task check/new visible gate preceded script edits. Source/fresh Release coherent;strict26fail9unverified/physical desktop and profile-navigation gaps keep partial.
+- Covers: REQ-5
+
+## Pass363 native list descriptions and request date text (gate: partial)
+
+- Timestamp: 2026-11-20T07:13:27+00:00
+- Delivered: REQ-5 TASK-5 C-773 I-773 S-773 original status/year formatting,nonaction no-result labels and right-info empty wrapper behavior
+- Verified: fixture-only/mock-only3 focused andGUI1;real-product-path TCP7/7;source-only42 checks809 inputs4 fresh manifests42 scripts2 runners;final capture inspected;strict26fail9unverified unchanged;full6 prior Pass362 baseline only
+- Next: Continue independent member/requester profile navigation,remaining profile/media states and source UI details
+- Covers: REQ-5
+
+### Verification - Pass363 native list descriptions and request date text (gate: partial)
+
+- Timestamp: 2026-11-20T07:13:27+00:00
+- Verified: fixture-only/mock-only3 focused andGUI1;real-product-path TCP7/7;source-only42 checks809 inputs4 fresh manifests42 scripts2 runners;final capture inspected;strict26fail9unverified unchanged;full6 prior Pass362 baseline only
+- Covers: REQ-5
+
+### 2026-11-20T07:13:27+00:00 - checkpoint
+
+- Detail: Pass363 native list descriptions and request date text: REQ-5 TASK-5 C-773 I-773 S-773 original status/year formatting,nonaction no-result labels and right-info empty wrapper behavior; verified: fixture-only/mock-only3 focused andGUI1;real-product-path TCP7/7;source-only42 checks809 inputs4 fresh manifests42 scripts2 runners;final capture inspected;strict26fail9unverified unchanged;full6 prior Pass362 baseline only; gate: partial
 - Covers: REQ-5
 

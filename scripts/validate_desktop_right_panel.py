@@ -71,10 +71,15 @@ def main() -> int:
         "handle_detail_member_activated",
         "contact_user_id_->setText(user_id)",
         'open_settings_page_by_name(QStringLiteral("Contacts"))',
-        "No members match",
+        "No users found.",
+        "add_member_search_no_results()",
+        'item->setData(DetailRowKindRole,"peer_list_description")',
+        "item->setFlags(Qt::NoItemFlags)",
     ):
         require(token in main_cpp, f"missing member-search token: {token}")
     print("[ok ] member rows come from participant_user_ids and search text")
+    for obsolete in ("No members match", "No subscribers loaded"):
+        require(obsolete not in main_cpp, f"member list retains obsolete placeholder: {obsolete}")
 
     print("[scenario] architecture document mentions right-panel data/actions")
     require("right details panel" in doc, "current-state must describe right details panel")
