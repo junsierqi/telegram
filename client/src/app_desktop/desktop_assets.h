@@ -86,4 +86,12 @@ QPixmap qr_pixmap(const QString& text, int side = 240,
 void paint_native_wallpaper(QPainter& painter, const QRect& full_viewport,
                             const QRect& dirty_rect, bool dark, const QColor& base_bg, int phase=0);
 
+// Service-neutral input for the desktop badge; marked-only chats contribute one.
+struct UnreadBadgeItem { quint64 unread=0; qint64 mutedUntilMs=0; bool marked=false; };
+struct UnreadBadgeState { quint64 count=0; bool muted=false; };
+UnreadBadgeState unread_badge_state(const QVector<UnreadBadgeItem>& items,bool includeMuted,bool countMessages,qint64 nowMs);
+// Windows native tray behavior: monochrome dot; colored small counter.
+QImage with_tray_unread(QImage image,quint64 count,bool muted,bool monochrome,
+    QColor activeColor=QColor("#f23c34"),QColor mutedColor=QColor("#888888"),QColor textColor=Qt::white);
+
 } // namespace desktop_assets

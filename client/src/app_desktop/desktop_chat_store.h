@@ -90,6 +90,8 @@ public:
     void set_current_user(std::string user_id);
     [[nodiscard]] const std::string& current_user_id() const { return current_user_id_; }
     void set_selected_conversation(std::string conversation_id);
+    void set_selected_read_active(bool active);
+    [[nodiscard]] bool selected_read_active() const noexcept { return selected_read_active_; }
     void ensure_local_conversation(std::string conversation_id,
                                    std::string title,
                                    std::vector<std::string> participants);
@@ -137,6 +139,8 @@ public:
     [[nodiscard]] const std::string& selected_conversation_id() const noexcept;
     [[nodiscard]] const DesktopConversation* selected_conversation() const;
     [[nodiscard]] std::vector<DesktopConversation> conversations() const;
+    // Borrowed UI-thread view; invalidated by store mutations. Avoids copying message histories for badge ticks.
+    [[nodiscard]] const std::vector<DesktopConversation>& conversation_view() const noexcept { return conversations_; }
     [[nodiscard]] std::vector<DesktopConversation> filtered_conversations(const std::string& query) const;
     [[nodiscard]] std::vector<DesktopMessageSearchResult> search_selected_messages(const std::string& query) const;
     [[nodiscard]] std::string render_selected_transcript() const;
@@ -173,6 +177,7 @@ private:
     std::string account_scope_;
     std::string current_user_id_;
     std::string selected_conversation_id_;
+    bool selected_read_active_ {true};
     int local_message_counter_ {0};
     std::vector<DesktopConversation> conversations_;
     std::unordered_map<std::string,std::unordered_set<std::string>> deleted_message_ids_;

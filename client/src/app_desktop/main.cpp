@@ -237,6 +237,7 @@ struct Args {
     bool preview_manage = false;
     bool preview_checklist = false;
     bool preview_boost = false;
+    bool preview_tray = false;
     bool preview_sharing = false;
     bool preview_notifications = false;
     bool ui_workflow_smoke = false;
@@ -2712,12 +2713,13 @@ bool parse_args(int argc, char** argv, Args& out) {
             const auto* value = next("--backend");
             if (!value) return false;
             out.backend_provider = value;
-        } else if (arg == "--ui-preview" || arg == "--ui-preview-smoke" || arg == "--ui-preview-login" || arg == "--ui-preview-login-smoke" || arg == "--ui-preview-profile-smoke" || arg == "--ui-preview-contacts-smoke" || arg == "--ui-preview-power-smoke" || arg == "--ui-preview-media-smoke" || arg == "--ui-preview-birthday-smoke" || arg == "--ui-preview-group-smoke" || arg == "--ui-preview-channel-smoke" || arg == "--ui-preview-language-smoke" || arg == "--ui-preview-photo-smoke" || arg == "--ui-preview-proxy-smoke" || arg == "--ui-preview-colors-smoke" || arg == "--ui-preview-calls-smoke" || arg == "--ui-preview-notifications-smoke" || arg == "--ui-preview-boost-smoke" || arg == "--ui-preview-checklist-smoke" || arg == "--ui-preview-manage-smoke" || arg == "--ui-preview-sharing-smoke") {
+        } else if (arg == "--ui-preview" || arg == "--ui-preview-smoke" || arg == "--ui-preview-login" || arg == "--ui-preview-login-smoke" || arg == "--ui-preview-profile-smoke" || arg == "--ui-preview-contacts-smoke" || arg == "--ui-preview-power-smoke" || arg == "--ui-preview-media-smoke" || arg == "--ui-preview-birthday-smoke" || arg == "--ui-preview-group-smoke" || arg == "--ui-preview-channel-smoke" || arg == "--ui-preview-language-smoke" || arg == "--ui-preview-photo-smoke" || arg == "--ui-preview-proxy-smoke" || arg == "--ui-preview-colors-smoke" || arg == "--ui-preview-calls-smoke" || arg == "--ui-preview-notifications-smoke" || arg == "--ui-preview-tray-smoke" || arg == "--ui-preview-boost-smoke" || arg == "--ui-preview-checklist-smoke" || arg == "--ui-preview-manage-smoke" || arg == "--ui-preview-sharing-smoke") {
             out.ui_preview = true;
-            out.preview_smoke = arg == "--ui-preview-boost-smoke" || arg == "--ui-preview-checklist-smoke" || arg == "--ui-preview-manage-smoke" || arg == "--ui-preview-sharing-smoke" || arg == "--ui-preview-notifications-smoke" || arg == "--ui-preview-calls-smoke" || arg == "--ui-preview-colors-smoke" || arg == "--ui-preview-proxy-smoke" || arg == "--ui-preview-photo-smoke" || arg == "--ui-preview-language-smoke" || arg == "--ui-preview-channel-smoke" || arg == "--ui-preview-group-smoke" || arg == "--ui-preview-birthday-smoke" || arg == "--ui-preview-media-smoke" || arg == "--ui-preview-power-smoke" || arg == "--ui-preview-smoke" || arg == "--ui-preview-login-smoke" || arg == "--ui-preview-profile-smoke" || arg == "--ui-preview-contacts-smoke";
+            out.preview_smoke = arg == "--ui-preview-tray-smoke" || arg == "--ui-preview-boost-smoke" || arg == "--ui-preview-checklist-smoke" || arg == "--ui-preview-manage-smoke" || arg == "--ui-preview-sharing-smoke" || arg == "--ui-preview-notifications-smoke" || arg == "--ui-preview-calls-smoke" || arg == "--ui-preview-colors-smoke" || arg == "--ui-preview-proxy-smoke" || arg == "--ui-preview-photo-smoke" || arg == "--ui-preview-language-smoke" || arg == "--ui-preview-channel-smoke" || arg == "--ui-preview-group-smoke" || arg == "--ui-preview-birthday-smoke" || arg == "--ui-preview-media-smoke" || arg == "--ui-preview-power-smoke" || arg == "--ui-preview-smoke" || arg == "--ui-preview-login-smoke" || arg == "--ui-preview-profile-smoke" || arg == "--ui-preview-contacts-smoke";
             out.preview_profile = arg == "--ui-preview-profile-smoke";
             out.preview_contacts = arg == "--ui-preview-contacts-smoke";
             out.preview_calls = arg == "--ui-preview-calls-smoke";
+            out.preview_tray = arg == "--ui-preview-tray-smoke";
             out.preview_boost = arg == "--ui-preview-boost-smoke";
             out.preview_checklist = arg == "--ui-preview-checklist-smoke";
             out.preview_manage = arg == "--ui-preview-manage-smoke";
@@ -3415,7 +3417,7 @@ QString reference_subtitle_for(
     return QString(); // Private peer presence is metadata, never a participant count.
 }
 
-QIcon native_application_icon(bool monochrome=false, bool tray=false) {
+QIcon native_application_icon(bool monochrome=false, bool tray=false,quint64 unread=0,bool muted=false) {
     bool darkTaskbar=false;
 #ifdef Q_OS_WIN
     const QSettings theme(QStringLiteral("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
@@ -3445,6 +3447,8 @@ QIcon native_application_icon(bool monochrome=false, bool tray=false) {
         } else {
             image=(tray || side<=32 ? compact : logo).scaled(side,side,Qt::KeepAspectRatio,Qt::SmoothTransformation);
         }
+        if(tray && unread) image=desktop_assets::with_tray_unread(std::move(image),unread,muted,monochrome,
+            native_resolved_color("trayCounterBg",QColor("#f23c34")),native_resolved_color("trayCounterBgMute",QColor("#888888")),native_resolved_color("trayCounterFg",Qt::white));
         icon.addPixmap(QPixmap::fromImage(image));
     }
     return icon;
@@ -6485,7 +6489,7 @@ public:
         if (args_.ui_preview) {
             if(args_.preview_login) QTimer::singleShot(0,this,[this] { show_login_dialog(); });
             else QTimer::singleShot(0, this, [this] { connect_and_sync(); });
-            if(args_.preview_smoke) QTimer::singleShot(250,this,[this] { if(args_.preview_login) run_preview_login_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_boost || args_.preview_checklist || args_.preview_manage || args_.preview_sharing || args_.preview_notifications || args_.preview_calls || args_.preview_contacts || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
+            if(args_.preview_smoke) QTimer::singleShot(250,this,[this] { if(args_.preview_login) run_preview_login_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_tray || args_.preview_boost || args_.preview_checklist || args_.preview_manage || args_.preview_sharing || args_.preview_notifications || args_.preview_calls || args_.preview_contacts || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
         } else if (args_.ui_workflow_smoke) {
             QTimer::singleShot(250, this, [this] { run_ui_workflow_smoke(); });
         } else if (has_remembered_login_ && !args_.gui_smoke && !password_->text().isEmpty()) {
@@ -8814,6 +8818,75 @@ protected:
         return QMainWindow::eventFilter(watched, event);
     }
 
+    void refresh_selected_read_visibility(std::optional<bool> activeHint = std::nullopt) {
+        const bool fixture = args_.gui_smoke || args_.preview_smoke || args_.ui_workflow_smoke;
+        const bool readable = fixture || (isVisible() && !isMinimized()
+            && activeHint.value_or(isActiveWindow()) && messages_ && messages_->isVisible());
+        if (store_.selected_read_active() == readable) return;
+        store_.set_selected_read_active(readable);
+        update_tray_unread_icon();
+        if (readable && !read_visibility_render_pending_) {
+            read_visibility_render_pending_ = true;
+            QTimer::singleShot(0, this, [this] {
+                read_visibility_render_pending_ = false;
+                render_store();
+            });
+        }
+    }
+    bool event(QEvent *event) override {
+        const bool result = QMainWindow::event(event);
+        switch (event->type()) {
+        case QEvent::Hide:
+        case QEvent::WindowDeactivate: refresh_selected_read_visibility(false); break;
+        case QEvent::WindowActivate: refresh_selected_read_visibility(true); break;
+        case QEvent::Show:
+        case QEvent::WindowStateChange: refresh_selected_read_visibility(); break;
+        default: break;
+        }
+        return result;
+    }
+
+    desktop_assets::UnreadBadgeState tray_unread_state() const {
+        QVector<desktop_assets::UnreadBadgeItem> items;
+        if (!store_.current_user_id().empty())
+            for (const auto &peer : store_.conversation_view())
+                items.push_back({quint64(peer.unread_count), peer.muted_until_ms, false});
+        QSettings prefs;
+        return desktop_assets::unread_badge_state(
+            items, prefs.value("notifications/Include muted chats in unread count", true).toBool(),
+            prefs.value("notifications/Count unread messages", true).toBool(),
+            QDateTime::currentMSecsSinceEpoch());
+    }
+    void update_tray_unread_icon(bool force = false) {
+        if (!tray_icon_)
+            return;
+        const auto state = tray_unread_state();
+        const bool monochrome = QSettings().value("appearance/monochrome_icon", true).toBool();
+        const auto key =
+            QString::number(state.count) + ":" + QString::number(state.muted) + ":" + QString::number(monochrome);
+        if (!force && key == tray_badge_key_)
+            return;
+        tray_badge_key_ = key;
+        tray_icon_->setProperty("nativeUnreadCount", QVariant::fromValue<qulonglong>(state.count));
+        tray_icon_->setProperty("nativeUnreadMuted", state.muted);
+        tray_icon_->setIcon(native_application_icon(monochrome, true, state.count, state.muted));
+        tray_icon_->setToolTip(windowTitle());
+    }
+    void ensure_tray_badge_timer() {
+        if (tray_badge_timer_)
+            return;
+        tray_badge_timer_ = new QTimer(this);
+        tray_badge_timer_->setObjectName("trayUnreadTimer");
+        tray_badge_timer_->setInterval(1000);
+        QObject::connect(tray_badge_timer_, &QTimer::timeout, this, [this] { update_tray_unread_icon(); });
+    }
+    void changeEvent(QEvent *event) override {
+        QMainWindow::changeEvent(event);
+        if (event->type() == QEvent::ThemeChange || event->type() == QEvent::PaletteChange ||
+            event->type() == QEvent::StyleChange)
+            update_tray_unread_icon(true);
+    }
+
     void apply_window_preferences() {
         if(args_.gui_smoke || args_.ui_workflow_smoke || args_.preview_smoke || QApplication::platformName()=="offscreen") return;
         QSettings prefs;
@@ -8825,7 +8898,7 @@ protected:
             menu->addAction("Quit",this,[this] { quitting_=true; qApp->quit(); }); tray_icon_->setContextMenu(menu);
             QObject::connect(tray_icon_,&QSystemTrayIcon::activated,this,[this](QSystemTrayIcon::ActivationReason reason) { if(reason==QSystemTrayIcon::Trigger || reason==QSystemTrayIcon::DoubleClick) { showNormal(); raise(); activateWindow(); } });
         }
-        if(tray_icon_) { tray_icon_->setIcon(native_application_icon(prefs.value("appearance/monochrome_icon",true).toBool(),true)); tray_icon_->setToolTip(windowTitle()); tray_icon_->setVisible(show_tray); }
+        if(tray_icon_) { update_tray_unread_icon(true); tray_icon_->setVisible(show_tray); ensure_tray_badge_timer(); if(show_tray) tray_badge_timer_->start(); else tray_badge_timer_->stop(); }
         const bool usable_tray=tray_icon_ && tray_icon_->isVisible();
         const bool show_taskbar=prefs.value("appearance/show_taskbar_icon",true).toBool() || !usable_tray;
         if(!show_taskbar && !show_tray) prefs.setValue("appearance/show_taskbar_icon",true);
@@ -11128,12 +11201,12 @@ protected:
         const bool fixture=client_ && desktop_ui::is_preview_backend(*client_);
         const auto title=&DesktopWindow::native_notification_section_title;
         const auto section=[title](QVBoxLayout* body,const QString& text) { body->addSpacing(12); body->addWidget(new NativeSettingsDivider()); body->addSpacing(12); title(body,text); };
-        const auto toggle=[](QVBoxLayout* body,const QString& text,const QString& key,const QString& icon=QString(),bool available=true) {
+        const auto toggle=[this](QVBoxLayout* body,const QString& text,const QString& key,const QString& icon=QString(),bool available=true) {
             auto* row=new NativeSettingsToggleRow(text); row->setObjectName("notificationRow_"+key.section('/',-1));
             if(!icon.isEmpty()) { row->setIcon(line_icon(icon,24,native_settings_muted_ink())); row->setFixedHeight(40); row->setProperty("nativeSettingsIcon",icon); row->setProperty("nativeSettingsIconTone","muted"); }
             row->toggleButton()->setChecked(QSettings().value(key,true).toBool()); row->setEnabled(available);
             if(!available) row->setToolTip("This preference is not supported by your account service yet.");
-            QObject::connect(row->toggleButton(),&QPushButton::toggled,row,[key](bool checked) { QSettings().setValue(key,checked); }); body->addWidget(row); return row->toggleButton();
+            QObject::connect(row->toggleButton(),&QPushButton::toggled,row,[this,key](bool checked) { QSettings().setValue(key,checked); if(key=="notifications/Include muted chats in unread count" || key=="notifications/Count unread messages") update_tray_unread_icon(true); }); body->addWidget(row); return row->toggleButton();
         };
         sheet.body->addSpacing(14); title(sheet.body,"Global settings");
         auto* desktop=toggle(sheet.body,"Desktop notifications","notifications/Desktop notifications","notifications");
@@ -11218,7 +11291,7 @@ protected:
         }
         section(sheet.body,"Events"); toggle(sheet.body,"Contact joined Telegram","notifications/Contact joined Telegram","notify_invite",fixture); toggle(sheet.body,"Pinned messages","notifications/Pinned messages","pin",fixture);
         section(sheet.body,"Calls"); add_native_accept_calls_row(sheet.body,true);
-        section(sheet.body,"Badge counter"); toggle(sheet.body,"Include muted chats in unread count","notifications/Include muted chats in unread count",{},fixture); toggle(sheet.body,"Count unread messages","notifications/Count unread messages",{},fixture);
+        section(sheet.body,"Badge counter"); toggle(sheet.body,"Include muted chats in unread count","notifications/Include muted chats in unread count"); toggle(sheet.body,"Count unread messages","notifications/Count unread messages");
         section(sheet.body,"System integration"); auto* native=toggle(sheet.body,"Use Windows notifications","preview/notifications/native",{},fixture); native->setChecked(fixture && QSettings().value("preview/notifications/native",false).toBool());
         auto* advanced=new QWidget(); auto* advancedBody=new QVBoxLayout(advanced); advancedBody->setContentsMargins(0,0,0,0); advancedBody->setSpacing(0);
         toggle(advancedBody,"Respect system Focus mode","preview/notifications/focus",{},fixture);
@@ -13995,6 +14068,7 @@ protected:
         check_preview_peer_wallpaper();
         check_preview_management();
         check_preview_checklist();
+        check_preview_tray_badge();
         check_preview_boost();
         check_preview_sharing();
         check_preview_history_removal();
@@ -14015,6 +14089,209 @@ protected:
         check_preview_pin_confirmation();
         check_preview_delete_confirmation();
         std::cout << "[ok ] actual peer header menus: user/group/supergroup/channel/self/order/icons/geometry/anchor/button/submenu/Cancel/mute/provider+selection guards; remaining action dialogs and permissions unverified\n";
+    }
+
+    void check_preview_tray_badge() {
+        ensure_modal_host();
+        const auto require = [](bool ok, const char *why) {
+            if (!ok)
+                throw std::runtime_error(why);
+        };
+        const auto settle = [] {
+            qApp->processEvents();
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        };
+        {
+            desktop_ui::DesktopChatStore sample;
+            sample.set_current_user("alice");
+            sample.ensure_local_conversation("selected", "Selected", {"alice", "blake"});
+            sample.set_selected_conversation("selected");
+            const auto deliver = [&](int index, const char *sender = "blake") {
+                const QJsonObject payload{{"conversation_id", "selected"},
+                    {"message_id", QString::number(index)}, {"sender_user_id", sender},
+                    {"text", "Background unread"}, {"created_at_ms", index}};
+                sample.apply_push("message_deliver", QJsonDocument(QJsonObject{{"payload", payload}})
+                    .toJson(QJsonDocument::Compact).toStdString());
+            };
+            deliver(1);
+            require(sample.selected_conversation()->unread_count == 0, "visible selected chat counted unread");
+            sample.set_selected_read_active(false);
+            deliver(2); deliver(2);
+            sample.apply_incremental_sync({}); sample.apply_history_page({});
+            sample.set_selected_conversation("selected");
+            require(sample.selected_conversation()->unread_count == 1, "background selected unread lost or duplicated");
+            sample.set_selected_read_active(true);
+            require(sample.selected_conversation()->unread_count == 0
+                && sample.selected_conversation()->read_markers.empty(), "activation did not clear local count independently of server receipts");
+            sample.set_selected_read_active(false); deliver(3, "alice");
+            require(sample.selected_conversation()->unread_count == 0, "background own echo counted unread");
+        }
+        require(!tray_icon_ && !tray_badge_timer_, "fixture must not touch a real shell tray icon");
+        const auto oldStore = store_;
+        const auto oldOwner = client_;
+        const auto oldGeneration = session_generation_;
+        const auto oldDraft = composer_snapshot();
+        const auto oldDrafts = composer_drafts_;
+        const auto oldDraftPeer = composer_draft_peer_;
+        const auto oldBefore = composer_before_edit_;
+        const auto oldKey = tray_badge_key_;
+        const QStringList keys = {"notifications/Include muted chats in unread count",
+                                  "notifications/Count unread messages", "appearance/monochrome_icon"};
+        QMap<QString, QVariant> values;
+        QSet<QString> existing;
+        QSettings prefs;
+        for (const auto &key : keys) {
+            if (prefs.contains(key))
+                existing.insert(key);
+            values[key] = prefs.value(key);
+        }
+        QPointer<QSystemTrayIcon> probe;
+        QPointer<QTimer> timer;
+        const auto restore = qScopeGuard([&] {
+            modal_host_->dismissAll();
+            if (timer) {
+                timer->stop();
+                delete timer.data();
+            }
+            tray_badge_timer_ = nullptr;
+            tray_icon_ = nullptr;
+            if (probe)
+                delete probe.data();
+            tray_badge_key_ = oldKey;
+            for (const auto &key : keys) {
+                if (existing.contains(key))
+                    prefs.setValue(key, values[key]);
+                else
+                    prefs.remove(key);
+            }
+            client_ = oldOwner;
+            session_generation_ = oldGeneration;
+            store_ = oldStore;
+            conversation_->setText(qstr(store_.selected_conversation_id()));
+            render_store();
+            apply_composer_snapshot(oldDraft);
+            composer_drafts_ = oldDrafts;
+            composer_draft_peer_ = oldDraftPeer;
+            composer_before_edit_ = oldBefore;
+        });
+        client_ = desktop_ui::make_preview_backend(gui_smoke_reference_sync(), "alice");
+        ++session_generation_;
+        store_.clear();
+        store_.set_account_scope("tray-badge-fixture");
+        store_.set_current_user("alice");
+        for (const auto &id : {"tray_selected", "tray_loud", "tray_muted"})
+            store_.ensure_local_conversation(id, id, {"alice", "blake"});
+        store_.set_selected_conversation("tray_selected");
+        conversation_->setText("tray_selected");
+        prefs.setValue(keys[0], true);
+        prefs.setValue(keys[1], true);
+        prefs.setValue(keys[2], true);
+        tray_icon_ = new QSystemTrayIcon(this);
+        probe = tray_icon_;
+        ensure_tray_badge_timer();
+        timer = tray_badge_timer_;
+        timer->start();
+        const auto check = [&](quint64 count, bool muted) {
+            update_tray_unread_icon();
+            require(!probe->isVisible(), "fixture registered a shell icon");
+            require(probe->property("nativeUnreadCount").toULongLong() == count &&
+                        probe->property("nativeUnreadMuted").toBool() == muted && !probe->icon().isNull(),
+                    "tray unread metadata/icon mismatch");
+        };
+        const auto image = [&] { return probe->icon().pixmap(QSize(16, 16), 1.).toImage(); };
+        const auto capture = [&](const char *name) {
+            if (!args_.smoke_save_dir.empty())
+                image().save(QDir(qstr(args_.smoke_save_dir)).filePath(QString(name) + ".png"));
+        };
+        check(0, false);
+        const auto empty = image();
+        capture("tray-unread-none");
+        const auto cache = probe->icon().cacheKey();
+        check(0, false);
+        require(probe->icon().cacheKey() == cache, "unchanged badge regenerated its icon");
+        const auto deliver = [&](const char *id, int index, const char *sender = "blake") {
+            const QJsonObject payload{{"conversation_id", QString(id)},
+                                      {"message_id", QString(id) + QString::number(index)},
+                                      {"sender_user_id", QString(sender)},
+                                      {"text", "Tray unread fixture"},
+                                      {"created_at_ms", QDateTime::currentMSecsSinceEpoch()}};
+            store_.apply_push(
+                "message_deliver",
+                QJsonDocument(QJsonObject{{"payload", payload}}).toJson(QJsonDocument::Compact).toStdString());
+        };
+        store_.apply_conversation_flags("tray_muted", false, false, -1);
+        for (int i = 0; i < 3; ++i)
+            deliver("tray_loud", i);
+        for (int i = 0; i < 2; ++i)
+            deliver("tray_muted", i);
+        render_store();
+        check(5, false);
+        require(image() != empty, "positive unread state left the tray icon unchanged");
+        capture("tray-unread-mixed");
+        deliver("tray_loud", 2);
+        deliver("tray_loud", 99, "alice");
+        render_store();
+        check(5, false);
+        show_native_notifications_page();
+        auto *page = qobject_cast<QDialog *>(first_top_level("notificationSettingsModal"));
+        require(page, "badge settings page absent");
+        const auto toggle = [&](const char *name) {
+            auto *row = dynamic_cast<NativeSettingsToggleRow *>(page->findChild<QWidget *>(name));
+            require(row && row->isEnabled(), "local badge setting disabled");
+            row->toggleButton()->click();
+            settle();
+        };
+        toggle("notificationRow_Count unread messages");
+        check(2, false);
+        toggle("notificationRow_Include muted chats in unread count");
+        check(1, false);
+        toggle("notificationRow_Count unread messages");
+        check(3, false);
+        toggle("notificationRow_Include muted chats in unread count");
+        check(5, false);
+        page->reject();
+        settle();
+        store_.mark_conversation_read("tray_loud", "tray_loud2");
+        render_store();
+        check(2, true);
+        capture("tray-unread-muted");
+        prefs.setValue(keys[0], false);
+        update_tray_unread_icon(true);
+        check(0, false);
+        require(image() == empty, "excluding muted chats left a badge");
+        prefs.setValue(keys[0], true);
+        store_.apply_conversation_flags("tray_muted", false, false, QDateTime::currentMSecsSinceEpoch() + 800);
+        update_tray_unread_icon(true);
+        check(2, true);
+        bool expired = false;
+        for (int i = 0; i < 70; ++i) {
+            settle();
+            if (!probe->property("nativeUnreadMuted").toBool()) {
+                expired = true;
+                break;
+            }
+            QThread::msleep(50);
+        }
+        require(expired, "badge timer did not reflect mute expiry without a sync");
+        check(2, false);
+        capture("tray-unread-mute-expired");
+        prefs.setValue(keys[2], false);
+        update_tray_unread_icon(true);
+        check(2, false);
+        capture("tray-unread-colored");
+        store_.mark_conversation_read("tray_muted", "tray_muted1");
+        render_store();
+        check(0, false);
+        const auto colorEmpty = image();
+        deliver("tray_loud", 100);
+        render_store();
+        check(1, false);
+        require(image() != colorEmpty, "colored unread counter absent");
+        capture("tray-unread-colored-one");
+        store_.set_current_user("");
+        render_store();
+        check(0, false);
+        require(image() == colorEmpty, "logout retained an unread badge");
     }
 
     void check_preview_boost() {
@@ -15139,7 +15416,7 @@ protected:
         try {
             QElapsedTimer timer; timer.start(); while((!logged_in_ || !client_) && timer.elapsed()<5000) { QEventLoop loop; QTimer::singleShot(20,&loop,&QEventLoop::quit); loop.exec(); }
             if(!client_ || !desktop_ui::is_preview_backend(*client_) || !active_cache_file_.empty()) throw std::runtime_error("focused checks require isolated preview backend");
-            if(args_.preview_boost) check_preview_boost(); else if(args_.preview_checklist) check_preview_checklist(); else if(args_.preview_manage) check_preview_management(); else if(args_.preview_sharing) check_preview_sharing(); else if(args_.preview_notifications) check_preview_notifications(); else if(args_.preview_calls) check_preview_calls(); else if(args_.preview_colors) check_preview_peer_colors(); else if(args_.preview_proxy) check_preview_proxy(); else if(args_.preview_photo) check_preview_photo_editor(); else if(args_.preview_language) check_preview_language(); else if(args_.preview_channel) check_preview_channel_description(); else if(args_.preview_group) check_preview_group_options(); else if(args_.preview_birthday) check_preview_birthday(); else if(args_.preview_media) check_preview_media_preferences(); else if(args_.preview_power) check_preview_power_usage(); else check_preview_contact_note_limit(); modal_host_->dismissAll(); std::cout << (args_.preview_boost ? "desktop preview boost frontend smoke ok\n" : args_.preview_checklist ? "desktop preview checklist frontend smoke ok\n" : args_.preview_manage ? "desktop preview management frontend smoke ok\n" : args_.preview_sharing ? "desktop preview sharing frontend smoke ok\n" : args_.preview_notifications ? "desktop preview notifications frontend smoke ok\n" : args_.preview_calls ? "desktop preview calls frontend smoke ok\n" : args_.preview_colors ? "desktop preview colors frontend smoke ok\n" : args_.preview_proxy ? "desktop preview proxy frontend smoke ok\n" : args_.preview_photo ? "desktop preview photo frontend smoke ok\n" : args_.preview_language ? "desktop preview language frontend smoke ok\n" : args_.preview_channel ? "desktop preview channel frontend smoke ok\n" : args_.preview_group ? "desktop preview group frontend smoke ok\n" : args_.preview_birthday ? "desktop preview birthday frontend smoke ok\n" : args_.preview_media ? "desktop preview media frontend smoke ok\n" : args_.preview_power ? "desktop preview power frontend smoke ok\n" : "desktop preview contacts frontend smoke ok\n"); qApp->exit(0);
+            if(args_.preview_tray) check_preview_tray_badge(); else if(args_.preview_boost) check_preview_boost(); else if(args_.preview_checklist) check_preview_checklist(); else if(args_.preview_manage) check_preview_management(); else if(args_.preview_sharing) check_preview_sharing(); else if(args_.preview_notifications) check_preview_notifications(); else if(args_.preview_calls) check_preview_calls(); else if(args_.preview_colors) check_preview_peer_colors(); else if(args_.preview_proxy) check_preview_proxy(); else if(args_.preview_photo) check_preview_photo_editor(); else if(args_.preview_language) check_preview_language(); else if(args_.preview_channel) check_preview_channel_description(); else if(args_.preview_group) check_preview_group_options(); else if(args_.preview_birthday) check_preview_birthday(); else if(args_.preview_media) check_preview_media_preferences(); else if(args_.preview_power) check_preview_power_usage(); else check_preview_contact_note_limit(); modal_host_->dismissAll(); std::cout << (args_.preview_tray ? "desktop preview tray frontend smoke ok\n" : args_.preview_boost ? "desktop preview boost frontend smoke ok\n" : args_.preview_checklist ? "desktop preview checklist frontend smoke ok\n" : args_.preview_manage ? "desktop preview management frontend smoke ok\n" : args_.preview_sharing ? "desktop preview sharing frontend smoke ok\n" : args_.preview_notifications ? "desktop preview notifications frontend smoke ok\n" : args_.preview_calls ? "desktop preview calls frontend smoke ok\n" : args_.preview_colors ? "desktop preview colors frontend smoke ok\n" : args_.preview_proxy ? "desktop preview proxy frontend smoke ok\n" : args_.preview_photo ? "desktop preview photo frontend smoke ok\n" : args_.preview_language ? "desktop preview language frontend smoke ok\n" : args_.preview_channel ? "desktop preview channel frontend smoke ok\n" : args_.preview_group ? "desktop preview group frontend smoke ok\n" : args_.preview_birthday ? "desktop preview birthday frontend smoke ok\n" : args_.preview_media ? "desktop preview media frontend smoke ok\n" : args_.preview_power ? "desktop preview power frontend smoke ok\n" : "desktop preview contacts frontend smoke ok\n"); qApp->exit(0);
         } catch(const std::exception& error) { std::cerr << "desktop preview focused frontend smoke failed: " << error.what() << "\n"; qApp->exit(1); }
     }
 
@@ -19211,6 +19488,7 @@ protected:
     }
 
     void render_store() {
+        update_tray_unread_icon();
         if(message_selection_owner_.lock()!=client_ || message_selection_generation_!=session_generation_ || message_selection_user_!=store_.current_user_id()) { message_selection_owner_=client_; message_selection_generation_=session_generation_; message_selection_user_=store_.current_user_id(); scheduled_delete_inflight_=false; ordinary_delete_inflight_=false; if(message_header_animation_) message_header_animation_->stop(); message_header_progress_=0.; message_header_selected_=false; messages_->clearMessageSelection(false); }
         if(scheduled_history_active() && (scheduled_owner_.lock()!=client_ || scheduled_generation_!=session_generation_ || scheduled_user_!=store_.current_user_id() || scheduled_peer_!=store_.selected_conversation_id())) leave_scheduled_history(false);
         sync_composer_conversation();
@@ -19336,6 +19614,8 @@ protected:
         if (!summary.empty()) status += " | " + summary;
         statusBar()->showMessage(qstr(status));
         apply_responsive_layout();
+        refresh_selected_read_visibility();
+        update_tray_unread_icon();
     }
 
     void render_conversation_list() {
@@ -22098,6 +22378,9 @@ protected:
     QPointer<NativeEmojiPanel> native_emoji_popup_;
     QPointer<DesktopCaption> desktop_caption_;
     QSystemTrayIcon* tray_icon_=nullptr;
+    QTimer* tray_badge_timer_=nullptr;
+    QString tray_badge_key_;
+    bool read_visibility_render_pending_ = false;
     bool quitting_=false;
     QBoxLayout* detail_profile_layout_=nullptr;
     QVBoxLayout* detail_header_layout_=nullptr;

@@ -330,14 +330,22 @@ void DesktopChatStore::set_current_user(std::string user_id) {
     current_user_id_ = std::move(user_id);
 }
 
+void DesktopChatStore::set_selected_read_active(bool active) {
+    if (selected_read_active_ == active) return;
+    selected_read_active_ = active;
+    if (active && !selected_conversation_id_.empty())
+        set_selected_conversation(selected_conversation_id_);
+}
+
 void DesktopChatStore::set_selected_conversation(std::string conversation_id) {
     selected_conversation_id_ = std::move(conversation_id);
     if (!selected_conversation_id_.empty()) {
         auto selected = std::find_if(conversations_.begin(), conversations_.end(), [&](const auto& conversation) {
             return conversation.conversation_id == selected_conversation_id_;
         });
-        if (selected != conversations_.end()) selected->unread_count = 0;
-        else selected_conversation_id_.clear();
+        if (selected != conversations_.end()) {
+            if (selected_read_active_) selected->unread_count = 0;
+        } else selected_conversation_id_.clear();
     }
 }
 
@@ -380,8 +388,9 @@ void DesktopChatStore::apply_sync(const backend::SyncResult& sync) {
         auto selected = std::find_if(conversations_.begin(), conversations_.end(), [&](const auto& conversation) {
             return conversation.conversation_id == selected_conversation_id_;
         });
-        if (selected != conversations_.end()) selected->unread_count = 0;
-        else selected_conversation_id_.clear();
+        if (selected != conversations_.end()) {
+            if (selected_read_active_) selected->unread_count = 0;
+        } else selected_conversation_id_.clear();
     }
 }
 
@@ -449,8 +458,9 @@ void DesktopChatStore::apply_incremental_sync(const backend::SyncResult& sync) {
         auto selected = std::find_if(conversations_.begin(), conversations_.end(), [&](const auto& conversation) {
             return conversation.conversation_id == selected_conversation_id_;
         });
-        if (selected != conversations_.end()) selected->unread_count = 0;
-        else selected_conversation_id_.clear();
+        if (selected != conversations_.end()) {
+            if (selected_read_active_) selected->unread_count = 0;
+        } else selected_conversation_id_.clear();
     }
 }
 
@@ -581,7 +591,7 @@ void DesktopChatStore::apply_push(const std::string& type, const std::string& en
         message.forwarded_from_message_id = extract_payload_string(envelope_json, "forwarded_from_message_id");
         message.forwarded_from_sender_user_id = extract_payload_string(envelope_json, "forwarded_from_sender_user_id");
         const bool unread = message.sender_user_id != current_user_id_
-                         && conversation_id != selected_conversation_id_;
+                         && (conversation_id != selected_conversation_id_ || !selected_read_active_);
         upsert_message(std::move(message), unread);
         return;
     }

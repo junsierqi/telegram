@@ -3,8 +3,8 @@
 ## Current Phase
 
 - Status: in_progress
-- Current focus: REQ-5 TASK-5 frontend alignment active and partial
-- Next gate: Remaining frontend and original comparison before backend/newer-upstream work
+- Current focus: REQ-5 TASK-5 remains partial
+- Next gate: Remaining UI/source alignment and actual desktop acceptance
 
 ## Local Records
 
@@ -13,9 +13,9 @@
 | Role | Latest Evidence | Covers |
 |------|-----------------|--------|
 | Planner | Requirements REQ-5 TASK-5 and acceptance matrix: plan the next coherent management slice in main.cpp/preview_backend.cpp/h and preview runner. Use explicit preview creator capability, guarded title/about editor, represented member/admin browsing. Preserve normal provider protocol, user mobile edits and running preview294/305. Reference edit_peer_info_box.cpp/info.style for borderless multiline description. Advanced management and strict original pixels remain open. Planned validation types: fixture-only/mock-only Qt, source-only pinned styles/export checks, manual-inspection PNGs; actual desktop needs a working native pipe. | REQ-5 |
-| Implementer | REQ-5 TASK-5 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261119183042;PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261120025016. Unified active/revoked row details,preserved right-action menu,added keyboard focus background and Return/viewport mouse/group/channel fixtures. Capture runner now supports offscreen/windows with runtime QPA equality. Native glyph checks require semantic palette foreground and preserve offscreen hue gates. No production backend/resource changes;mobile2/previews preserved. | REQ-5 |
-| Validator | REQ-5 TASK-5 final353 optimized Release exit0;fixture-only/mock-only actual Qt management light1x/dark2x/native-Windows2 pass with observed QPA matches;gui1 and real-product-path localhostTCP7/7 pass.42 source-only export checks;809 inputs/4 manifests/42 scripts/2 runners equal working/index/export;6 exact QR decodes. Actual revoked details/focus/menu and native muted/attention captures inspected.350 broad checks remain prior-binary evidence only.351 native hue false positive and352 macro compile failure excluded. Strict26fail9unverified unchanged. Fresh Computer Use reset still native-pipe os2;desktop/flicker unverified. No separate agent ran checks. | REQ-5 |
-| Reviewer | REQ-5 TASK-5 same-agent review by root only;Implementation Quality Contract,user-intent fit and pinned rowClicked/rowRightActionClicked checked. Counterexamples:revoked row/Return open details;Delete and joined count remain visible without active sharing or expiry warning;rightmost mouse release still opens Delete;keyboard focus is visible;native gray ClearType edges must not be mistaken for attention foreground. Obvious better alternative check:reuse existing details/menu,observe runtime QPA and validate actual semantic glyph colors,not duplicate UI or equate requested platform with observed platform. Original image gates and offscreen hue checks retained. Same root only;no separate agent,no push;roster/admin/subscription/Boost/Checklist work remains partial. | REQ-5 |
+| Implementer | TASK-5 implemented Pass355: added unread_badge_state and with_tray_unread in desktop_assets.h/cpp; updated main.cpp tray icon/timer/settings and visibility callbacks; added selected_read_active to desktop_chat_store.h/cpp and updated preview UI runner --tray. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261120034615; READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261119183042; EXPLORATION_OUTPUT_ID tdesktop-ui-backend-parity-explore-r46-20261119183041; VISIBLE_OUTPUT_ID tdesktop-ui-backend-parity-visible-r46-20261119183452. Changed selection handling to retain background chat and qualified fixture store type. Preserved mobile paths and old previews. No push. | REQ-5 |
+| Validator | Validated REQ-5 TASK-5 Pass355 by running scripts/validate_desktop_preview_ui.py --tray in3 modes and six serialized runtime groups from artifacts/desktop-page-pass355-qa.py;all pass. Ran optimized component probe192 cases and app_desktop_store_test26/26. Real-product-path localhost TCP7/7 passes;UI evidence is fixture-only/mock-only. Ran source-only42 exported checks and source-proof.py:809 inputs/5 manifests/42 scripts/2 runners equal working/index/export. Ran validate_desktop_reference_map.py:strict26 failed/9 unverified unchanged. Physical Shell/flicker and service unread remain unverified. Evidence artifacts/desktop-page-pass355-qa-results.json,focused.json,component.log,store.log,index-checks.json,source-proof.json. | REQ-5 |
+| Reviewer | Pass355 same-agent review checked TASK-5 REQ-5 diff, Implementation Quality Contract, user-intent fit, scope, acceptance coverage and residual risks. Counterexamples: selected background chat, duplicate/own push, muted exclusion, mute expiry, zero count and overflow. Corrected inactive branch clearing selected ID and fixture type qualification; first build attempts excluded. Original strict image gate remains26 failed/9 unverified. Backend authoritative initial unread, multi-account aggregation and physical Shell/flicker are unverified. Obvious better alternative check: no simpler path found under current constraints; shared pure painter/reducer and existing store flag avoid hidden message-history copies or new backend protocol. Final full runtime checks still pending; no overall UI completion claim. | REQ-5 |
 | Closer | Pre-close verify passed; prior role evidence is current. TASK-5 REQ-5 identified transient top-level menu-window source is closed by a partial milestone, while full native pixel acceptance remains incomplete. Final decision Progress with gate alignment partial26failed9unverified; final preview restarted and available. No commit,push,publish or baseline promotion. Continue static Settings/chat/info alignment with both Show-event and animation regressions retained; no blanket all-display no-flicker claim. | REQ-5 |
 
 ## Milestone History
@@ -7666,5 +7666,55 @@ Validation types: real-product-path, mock-only, fixture-only, source-only, dom-o
 ### 2026-11-20T03:04:34+00:00 - checkpoint
 
 - Detail: Pass353 revoked invite details and Windows validation: REQ-5 TASK-5 C-764 I-764 S-764 revoked details/Return/right-action menu/focus;Windows capture with observed QPA and semantic glyph evidence.; verified: fixture-only/mock-only3 management variants andgui1;real-product-path localhostTCP7/7;source-only42 resource/export checks;809 exact inputs/4 manifests/2 runners;6 QR decodes;strict26fail9unverified;350 broad checks remain prior-binary evidence.; gate: partial
+- Covers: REQ-5
+
+### 2026-11-20T03:17:40+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261120031740: agent owns TASK-5
+
+### 2026-11-20T03:17:41+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261120031741 for TASK-5
+
+### 2026-11-20T03:46:14+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261120034614: agent owns TASK-5
+
+### 2026-11-20T03:46:15+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261120034615 for TASK-5
+
+### 2026-11-20T03:50:39+00:00 - role-implementer
+
+- Detail: TASK-5 implemented Pass355: added unread_badge_state and with_tray_unread in desktop_assets.h/cpp; updated main.cpp tray icon/timer/settings and visibility callbacks; added selected_read_active to desktop_chat_store.h/cpp and updated preview UI runner --tray. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261120034615; READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261119183042; EXPLORATION_OUTPUT_ID tdesktop-ui-backend-parity-explore-r46-20261119183041; VISIBLE_OUTPUT_ID tdesktop-ui-backend-parity-visible-r46-20261119183452. Changed selection handling to retain background chat and qualified fixture store type. Preserved mobile paths and old previews. No push.
+- Covers: REQ-5
+
+### 2026-11-20T03:55:27+00:00 - role-reviewer
+
+- Detail: Pass355 same-agent review checked TASK-5 REQ-5 diff, Implementation Quality Contract, user-intent fit, scope, acceptance coverage and residual risks. Counterexamples: selected background chat, duplicate/own push, muted exclusion, mute expiry, zero count and overflow. Corrected inactive branch clearing selected ID and fixture type qualification; first build attempts excluded. Original strict image gate remains26 failed/9 unverified. Backend authoritative initial unread, multi-account aggregation and physical Shell/flicker are unverified. Obvious better alternative check: no simpler path found under current constraints; shared pure painter/reducer and existing store flag avoid hidden message-history copies or new backend protocol. Final full runtime checks still pending; no overall UI completion claim.
+- Covers: REQ-5
+
+## Pass355 Windows tray unread (gate: partial)
+
+- Timestamp: 2026-11-20T04:02:44+00:00
+- Delivered: REQ-5 TASK-5 native dot/count/muted badge;local settings/mute expiry;selected background unread retention and activation clearing;source-aligned painter and hidden tray checks
+- Verified: fixture-only/mock-only3 tray modes,192 pixel cases,store26/26,full6 suites;real-product-path localhostTCP7/7;source-only42 checks,809 exact inputs/5 manifests/42 scripts/2 runners;strict26fail9unverified unchanged
+- Next: Correct member/admin list status and continue remaining frontend details;backend authoritative counts and newer upstream comparison later
+- Covers: REQ-5
+
+### Verification - Pass355 Windows tray unread (gate: partial)
+
+- Timestamp: 2026-11-20T04:02:44+00:00
+- Verified: fixture-only/mock-only3 tray modes,192 pixel cases,store26/26,full6 suites;real-product-path localhostTCP7/7;source-only42 checks,809 exact inputs/5 manifests/42 scripts/2 runners;strict26fail9unverified unchanged
+- Covers: REQ-5
+
+### 2026-11-20T04:02:44+00:00 - checkpoint
+
+- Detail: Pass355 Windows tray unread: REQ-5 TASK-5 native dot/count/muted badge;local settings/mute expiry;selected background unread retention and activation clearing;source-aligned painter and hidden tray checks; verified: fixture-only/mock-only3 tray modes,192 pixel cases,store26/26,full6 suites;real-product-path localhostTCP7/7;source-only42 checks,809 exact inputs/5 manifests/42 scripts/2 runners;strict26fail9unverified unchanged; gate: partial
+- Covers: REQ-5
+
+### 2026-11-20T04:02:58+00:00 - role-validator
+
+- Detail: Validated REQ-5 TASK-5 Pass355 by running scripts/validate_desktop_preview_ui.py --tray in3 modes and six serialized runtime groups from artifacts/desktop-page-pass355-qa.py;all pass. Ran optimized component probe192 cases and app_desktop_store_test26/26. Real-product-path localhost TCP7/7 passes;UI evidence is fixture-only/mock-only. Ran source-only42 exported checks and source-proof.py:809 inputs/5 manifests/42 scripts/2 runners equal working/index/export. Ran validate_desktop_reference_map.py:strict26 failed/9 unverified unchanged. Physical Shell/flicker and service unread remain unverified. Evidence artifacts/desktop-page-pass355-qa-results.json,focused.json,component.log,store.log,index-checks.json,source-proof.json.
 - Covers: REQ-5
 

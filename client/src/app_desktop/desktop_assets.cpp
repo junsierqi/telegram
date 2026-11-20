@@ -25,6 +25,7 @@
 #include <array>
 #include <cmath>
 #include <random>
+#include <limits>
 
 // Pinned upstream MIT implementation, deliberately compiled in this single TU.
 // It must not also be added to the application's target_sources list.
@@ -1009,6 +1010,38 @@ void paint_native_wallpaper(QPainter& painter, const QRect& full_viewport,
     painter.setClipRect(clip, Qt::IntersectClip);
     painter.drawImage(full_viewport.topLeft(), cache.image);
     painter.restore();
+}
+
+// Adapted from pinned Telegram Desktop platform/win/tray_win.cpp
+// MonochromeWithDot and window/main_window.cpp WithSmallCounter (GPL-3.0-or-later).
+UnreadBadgeState unread_badge_state(const QVector<UnreadBadgeItem>& items,bool includeMuted,bool countMessages,qint64 nowMs) {
+    UnreadBadgeState result; bool hasUnmuted=false;
+    for(const auto& item:items) {
+        const bool muted=item.mutedUntilMs<0 || item.mutedUntilMs>nowMs;
+        if(muted && !includeMuted) continue;
+        const quint64 units=item.unread ? countMessages ? item.unread : 1 : item.marked ? 1 : 0;
+        if(!units) continue;
+        result.count=units>std::numeric_limits<quint64>::max()-result.count ? std::numeric_limits<quint64>::max() : result.count+units;
+        hasUnmuted|=!muted;
+    }
+    result.muted=result.count>0 && !hasUnmuted; return result;
+}
+QImage with_tray_unread(QImage image,quint64 count,bool muted,bool monochrome,QColor activeColor,QColor mutedColor,QColor textColor) {
+    if(image.isNull() || !count) return image;
+    const qreal ratio=image.devicePixelRatio(); const qreal side=image.width()/ratio;
+    if(side<=0) return image;
+    QPainter painter(&image); painter.setRenderHint(QPainter::Antialiasing); painter.setRenderHint(QPainter::TextAntialiasing);
+    painter.setBrush(muted ? mutedColor : activeColor); painter.setPen(Qt::NoPen);
+    if(monochrome) {
+        const qreal unit=side/16.; painter.drawEllipse(QRectF(1.7*unit,10.5*unit,4.4*unit,4.4*unit));
+    } else {
+        const QString text=count<100 ? QString::number(count) : QString("..%1").arg(count%10);
+        const int size=qRound(side),delta=size/(text.size()<2 ? 8 : 16),radius=size/(text.size()<2 ? 4 : 5);
+        QFont font("Open Sans"); font.setPixelSize(std::max(1,size/2)); painter.setFont(font); const QFontMetrics metrics(font); const int width=metrics.horizontalAdvance(text);
+        painter.drawRoundedRect(QRect(size-width-2*delta,size-metrics.height(),width+2*delta,metrics.height()),radius,radius);
+        painter.setPen(textColor); painter.drawText(size-width-delta,size-metrics.height()+metrics.ascent(),text);
+    }
+    painter.end(); return image;
 }
 
 } // namespace desktop_assets
