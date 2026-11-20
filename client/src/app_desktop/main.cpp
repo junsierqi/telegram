@@ -15520,6 +15520,44 @@ protected:
         std::cout << "[ok ] contact delete source avatar/header/prompt, three callbacks Cancel, editor Enter/draft/retry layout; no provider mutations\n";
     }
 
+    void check_preview_info_subpages() {
+        const auto require=[](bool ok,const char* why) { if(!ok) throw std::runtime_error(why); };
+        const auto oldStore=store_; const auto oldMode=right_info_mode_; const auto oldSize=size();
+        const bool oldShown=!details_panel_->isHidden(),oldLegacy=legacy_info_cover_;
+        const auto oldDraft=composer_snapshot(); const auto oldDrafts=composer_drafts_;
+        const auto oldPeer=composer_draft_peer_; const auto oldBefore=composer_before_edit_;
+        const auto restore=qScopeGuard([&] {
+            store_=oldStore; legacy_info_cover_=oldLegacy; resize(oldSize);
+            conversation_->setText(qstr(store_.selected_conversation_id()));
+            set_right_info_mode(oldMode); render_store(); set_details_panel_visible(oldShown);
+            apply_composer_snapshot(oldDraft); composer_drafts_=oldDrafts;
+            composer_draft_peer_=oldPeer; composer_before_edit_=oldBefore;
+        });
+        modal_host_->dismissAll(); resize(1100,720);
+        store_.set_selected_conversation("ref_group_three"); conversation_->setText("ref_group_three");
+        set_details_panel_visible(true);
+        auto* cover=detail_profile_layout_->parentWidget();
+        auto* header=detail_header_layout_->parentWidget();
+        for(bool legacy:{false,true}) {
+            legacy_info_cover_=legacy; set_right_info_mode(RightInfoMode::Profile); render_store(); qApp->processEvents();
+            require(!cover->isHidden() && header->height()>54,"profile cover did not retain its original layout");
+            for(auto mode:{RightInfoMode::Members,RightInfoMode::Media}) {
+                set_right_info_mode(mode); qApp->processEvents();
+                require(cover->isHidden() && header->height()==54 && !detail_back_button_->isHidden(),
+                    "info subpage retained profile cover or lost native54px header/back");
+                for(auto* action:detail_action_buttons_) require(action->isHidden(),"profile actions leaked into info subpage");
+                require(detail_members_header_->isHidden(),"info subpage duplicated member section heading");
+                require(detail_section_title_->text()==(mode==RightInfoMode::Members ? "Members" : "Shared Media"),
+                    "info subpage title is not its own section");
+                if(!args_.smoke_save_dir.empty()) details_panel_->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(
+                    QString(legacy ? "info-legacy-" : "info-")+(mode==RightInfoMode::Members ? "members-subpage.png" : "media-subpage.png")));
+                detail_back_button_->click(); qApp->processEvents();
+                require(right_info_mode_==RightInfoMode::Profile && !cover->isHidden() && header->height()>54,
+                    "info Back did not restore profile cover");
+            }
+        }
+    }
+
     void check_preview_chat_send_settings() {
         const auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
         const auto original=QSettings().value("chat/send_on_enter",true); const auto originalMode=composer_->sendOnEnter();
@@ -15698,7 +15736,7 @@ protected:
             QElapsedTimer timer; timer.start();
             while((!logged_in_ || !client_) && timer.elapsed()<5000) { QEventLoop loop; QTimer::singleShot(20,&loop,&QEventLoop::quit); loop.exec(); }
             if(!client_ || !desktop_ui::is_preview_backend(*client_) || !active_cache_file_.empty()) throw std::runtime_error("profile checks require isolated preview backend");
-            show_profile_reference_dialog(); check_preview_profile_name(); modal_host_->dismissAll(); check_preview_about(); check_preview_native_messages(); check_preview_contact_delete_confirmation(); check_preview_chat_send_settings();
+            show_profile_reference_dialog(); check_preview_profile_name(); modal_host_->dismissAll(); check_preview_about(); check_preview_native_messages(); check_preview_contact_delete_confirmation(); check_preview_chat_send_settings(); check_preview_info_subpages();
             std::cout << "desktop preview profile frontend smoke ok\n"; qApp->exit(0);
         } catch(const std::exception& error) { std::cerr << "desktop preview profile frontend smoke failed: " << error.what() << "\n"; qApp->exit(1); }
     }
@@ -16530,7 +16568,7 @@ protected:
                 capture_settings("profile-theme-"+dt::theme_name(variant).toLower());
             }
             check_preview_profile_name();
-            modal_host_->dismissAll(); check_preview_about(); check_preview_native_messages(); check_preview_contact_delete_confirmation(); check_preview_chat_send_settings(); check_preview_notifications(); check_preview_calls(); std::cout << "[ok ] profile links/header icons and settings hints follow live native schemes\n"; std::cout << "[timing] cumulative_ms=" << smoke_elapsed.elapsed() << std::endl;
+            modal_host_->dismissAll(); check_preview_about(); check_preview_native_messages(); check_preview_contact_delete_confirmation(); check_preview_chat_send_settings(); check_preview_info_subpages(); check_preview_notifications(); check_preview_calls(); std::cout << "[ok ] profile links/header icons and settings hints follow live native schemes\n"; std::cout << "[timing] cumulative_ms=" << smoke_elapsed.elapsed() << std::endl;
 
 
             show_native_privacy_page(); auto* privacy=first_top_level("privacySettingsModal"); require(privacy && !privacy->findChild<QLineEdit*>("privacyTargetUser"),"native Privacy exposed a debug form"); capture_settings("privacy-runtime"); auto* phone_row=settings_row(privacy,"Phone Number"); require(phone_row,"privacy phone row missing"); phone_row->click(); auto* choice=first_top_level("settingsChoiceModal"); require(choice,"privacy choices missing"); for(auto* radio:choice->findChildren<QRadioButton*>()) if(radio->text()=="Nobody") radio->setChecked(true); button(choice,"Save")->click(); require(phone_row->value()=="Nobody","preview privacy choice did not update"); modal_host_->dismissAll();
@@ -17605,7 +17643,15 @@ protected:
 
     void apply_info_cover_layout() {
         if(!detail_profile_layout_ || !detail_header_layout_) return;
-        if(auto* spacer=detail_header_layout_->itemAt(0)->spacerItem()) spacer->changeSize(0,legacy_info_cover_ ? 72 : 24,QSizePolicy::Minimum,QSizePolicy::Fixed);
+        const bool profile = right_info_mode_ == RightInfoMode::Profile;
+        auto* header = detail_header_layout_->parentWidget();
+        detail_profile_layout_->parentWidget()->setVisible(profile);
+        detail_header_layout_->setContentsMargins(18,0,18,profile ? 16 : 0);
+        header->setMinimumHeight(profile ? 0 : 54);
+        header->setMaximumHeight(profile ? QWIDGETSIZE_MAX : 54);
+        header->setStyleSheet(profile ? QString() : QString("QWidget#profileDetailsHeader {background:%1;border:0;}")
+            .arg(native_contact_color(NativeContactColor::Background).name()));
+        if(auto* spacer=detail_header_layout_->itemAt(0)->spacerItem()) spacer->changeSize(0,profile ? (legacy_info_cover_ ? 72 : 24) : 54,QSizePolicy::Minimum,QSizePolicy::Fixed);
         detail_profile_layout_->setDirection(legacy_info_cover_ ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
         detail_profile_layout_->setContentsMargins(0,0,0,legacy_info_cover_ ? 0 : 25);
         detail_profile_layout_->setSpacing(legacy_info_cover_ ? 18 : 8);
@@ -17620,7 +17666,7 @@ protected:
             const bool sample_service=(args_.gui_smoke || args_.ui_preview) && selected->conversation_id=="ref_service_telegram" && selected->peer_kind=="service";
             detail_avatar_label_->setPixmap(sample_service ? native_telegram_sample_avatar(side,devicePixelRatioF()) : avatar_pixmap_for(peer_avatar_seed(*selected),peer_display_title(*selected),side));
         }
-        for(auto* button:detail_action_buttons_) button->setVisible(!legacy_info_cover_ && selected && selected->peer_kind!="service");
+        for(auto* button:detail_action_buttons_) button->setVisible(profile && !legacy_info_cover_ && selected && selected->peer_kind!="service");
         if(detail_cover_controls_) { detail_cover_controls_->setGeometry(0,0,details_panel_->viewport()->width(),54); detail_cover_controls_->raise(); }
         detail_header_layout_->invalidate();
     }
@@ -17961,7 +18007,7 @@ protected:
         detail_media_section_->setVisible(media || (profile && detail_media_list_->count()>0));
         const bool broadcast_profile=profile && peer_kind==DetailPeerKind::BroadcastChannel;
         detail_members_section_->setVisible(!broadcast_profile && !bot && ((!service && (profile || members)) || (service && profile && detail_members_list_->count()>0)));
-        if(detail_members_header_) detail_members_header_->setVisible(group_or_channel);
+        if(detail_members_header_) detail_members_header_->setVisible(profile && group_or_channel);
         if (detail_danger_section_ != nullptr) {
             detail_danger_section_->setVisible(group_or_channel && profile);
         }

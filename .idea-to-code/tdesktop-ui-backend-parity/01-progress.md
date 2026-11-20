@@ -4,7 +4,7 @@
 
 - Status: in_progress
 - Current focus: REQ-5 TASK-5 partial
-- Next gate: Remaining frontend/source alignment and actual desktop acceptance
+- Next gate: Remaining UI alignment and actual desktop acceptance
 
 ## Local Records
 
@@ -13,9 +13,9 @@
 | Role | Latest Evidence | Covers |
 |------|-----------------|--------|
 | Planner | Requirements REQ-5 TASK-5 and acceptance matrix: plan the next coherent management slice in main.cpp/preview_backend.cpp/h and preview runner. Use explicit preview creator capability, guarded title/about editor, represented member/admin browsing. Preserve normal provider protocol, user mobile edits and running preview294/305. Reference edit_peer_info_box.cpp/info.style for borderless multiline description. Advanced management and strict original pixels remain open. Planned validation types: fixture-only/mock-only Qt, source-only pinned styles/export checks, manual-inspection PNGs; actual desktop needs a working native pipe. | REQ-5 |
-| Implementer | TASK-5 implemented Pass356: updated client/src/app_desktop/main.cpp member/admin rows to use preview presence metadata for ordinary members, native capitalized Owner for the creator in administrators, and correct Online role coloring;added self-row contracts and group/channel captures. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261120040312; READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261119183042; EXPLORATION_OUTPUT_ID tdesktop-ui-backend-parity-explore-r46-20261119183041; VISIBLE_OUTPUT_ID tdesktop-ui-backend-parity-visible-r46-20261119183452. Source refreshCustomStatus and lng_channel_admin_status_creator establish distinct member presence and administrator role. Preserved provider capability boundary and mobile changes. | REQ-5 |
-| Validator | Validated REQ-5 TASK-5 Pass356 by running scripts/validate_desktop_preview_ui.py --manage light1x,dark2x,Windows2 and scripts/validate_desktop_gui_smoke.py gui1:pass;actual Qt screenshots inspected for group member/admin and dark channel member status. Real-product-path localhost TCP7/7 passes. Source-only42 final-index checks and source-proof.py pass:809 inputs/4 manifests/42 scripts/2 runners match working,index,export. Strict original comparison26 failed/9 unverified unchanged. Evidence artifacts/desktop-page-pass356-focused.json,scoped-qa-results.json,final-index-checks.json,source-proof.json.355 broad suites remain prior-binary evidence;actual desktop/CUA unavailable. | REQ-5 |
-| Reviewer | Pass356 same-agent review checked REQ-5 TASK-5 scope,diff,acceptance coverage,Implementation Quality Contract and user-intent fit. Counterexamples:current user in ordinary Members must show online/blue;Administrator creator must show Owner/gray;group and channel variants. Metadata assertions and actual Qt images confirm distinction. Missing provider capture fixed before final build and re-export. Residual risks:role directory,permissions and join requests require further UI/backend work;no complete parity or real-service claim;strict26fail9unverified retained. Obvious better alternative check:no simpler path than existing provider metadata and native delegate role found;no new status model or protocol needed. | REQ-5 |
+| Implementer | TASK-5 implemented Pass357: updated client/src/app_desktop/main.cpp apply_info_cover_layout to hide the profile cover/actions in Members and Media, use native54px subpage header without profile divider, restore profile geometry on Back, and hide the duplicated member heading. Added check_preview_info_subpages in both focused profile and full fixture paths with both cover variants,actual captures and Back restoration. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261120041446; READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261119183042; EXPLORATION_OUTPUT_ID tdesktop-ui-backend-parity-explore-r46-20261119183041; VISIBLE_OUTPUT_ID tdesktop-ui-backend-parity-visible-r46-20261119183452. Changed only existing info layout/state;provider interfaces unchanged. Preserved user mobile edits and previews. | REQ-5 |
+| Validator | Validated REQ-5 TASK-5 Pass357 by running scripts/validate_desktop_preview_ui.py --profile light1x,dark2x,observedWindows2 and six serialized runtime groups:all pass. Actual Qt Members/Media captures inspected for54px header,hidden cover/actions and Back restoration in both cover variants. Real-product-path localhost TCP7/7 passes. Source-only42 exported checks and source-proof.py:809 inputs/8 manifests/42 scripts/2 runners match working,index,export. Strict original26 failed/9 unverified unchanged. Evidence artifacts/desktop-page-pass357-focused.json,qa-results.json,index-checks.json,source-proof.json,original-comparison.json. Physical desktop/flicker remains unverified. | REQ-5 |
+| Reviewer | Pass357 same-agent review checked REQ-5 TASK-5 diff,scope,acceptance coverage,Implementation Quality Contract and user-intent fit. Counterexamples:Members/Media must not retain profile cover/actions;Back must restore both default and legacy profile layout;no duplicate body heading. Primary Members::setupHeader explicitly returns for Members section. Actual Qt images and3 focused plus6 broad groups pass. Residual risks:sticky header,member presence/search and request content remain incomplete;original26fail9unverified retained;no full parity claim. Obvious better alternative check:no simpler path than existing mode-driven visibility and native54px header sizing found;no new page/provider architecture needed. | REQ-5 |
 | Closer | Pre-close verify passed; prior role evidence is current. TASK-5 REQ-5 identified transient top-level menu-window source is closed by a partial milestone, while full native pixel acceptance remains incomplete. Final decision Progress with gate alignment partial26failed9unverified; final preview restarted and available. No commit,push,publish or baseline promotion. Continue static Settings/chat/info alignment with both Show-event and animation regressions retained; no blanket all-display no-flicker claim. | REQ-5 |
 
 ## Milestone History
@@ -7758,5 +7758,47 @@ Validation types: real-product-path, mock-only, fixture-only, source-only, dom-o
 ### 2026-11-20T04:12:34+00:00 - checkpoint
 
 - Detail: Pass356 member/admin presence distinction: REQ-5 TASK-5 C-766 S-766 ordinary member presence/online palette and administrator Owner text;group/channel self-row contracts and captures; verified: fixture-only/mock-only3 management modes andgui1;real-product-path localhostTCP7/7;source-only42 final checks,809 exact inputs/4 manifests/42 scripts/2 runners;actual Qt screenshots inspected;strict26fail9unverified unchanged;355 full6 remain prior binary evidence; gate: partial
+- Covers: REQ-5
+
+### 2026-11-20T04:14:45+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261120041445: agent owns TASK-5
+
+### 2026-11-20T04:14:46+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261120041446 for TASK-5
+
+### 2026-11-20T04:18:48+00:00 - role-implementer
+
+- Detail: TASK-5 implemented Pass357: updated client/src/app_desktop/main.cpp apply_info_cover_layout to hide the profile cover/actions in Members and Media, use native54px subpage header without profile divider, restore profile geometry on Back, and hide the duplicated member heading. Added check_preview_info_subpages in both focused profile and full fixture paths with both cover variants,actual captures and Back restoration. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261120041446; READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261119183042; EXPLORATION_OUTPUT_ID tdesktop-ui-backend-parity-explore-r46-20261119183041; VISIBLE_OUTPUT_ID tdesktop-ui-backend-parity-visible-r46-20261119183452. Changed only existing info layout/state;provider interfaces unchanged. Preserved user mobile edits and previews.
+- Covers: REQ-5
+
+### 2026-11-20T04:29:17+00:00 - role-validator
+
+- Detail: Validated REQ-5 TASK-5 Pass357 by running scripts/validate_desktop_preview_ui.py --profile light1x,dark2x,observedWindows2 and six serialized runtime groups:all pass. Actual Qt Members/Media captures inspected for54px header,hidden cover/actions and Back restoration in both cover variants. Real-product-path localhost TCP7/7 passes. Source-only42 exported checks and source-proof.py:809 inputs/8 manifests/42 scripts/2 runners match working,index,export. Strict original26 failed/9 unverified unchanged. Evidence artifacts/desktop-page-pass357-focused.json,qa-results.json,index-checks.json,source-proof.json,original-comparison.json. Physical desktop/flicker remains unverified.
+- Covers: REQ-5
+
+### 2026-11-20T04:29:17+00:00 - role-reviewer
+
+- Detail: Pass357 same-agent review checked REQ-5 TASK-5 diff,scope,acceptance coverage,Implementation Quality Contract and user-intent fit. Counterexamples:Members/Media must not retain profile cover/actions;Back must restore both default and legacy profile layout;no duplicate body heading. Primary Members::setupHeader explicitly returns for Members section. Actual Qt images and3 focused plus6 broad groups pass. Residual risks:sticky header,member presence/search and request content remain incomplete;original26fail9unverified retained;no full parity claim. Obvious better alternative check:no simpler path than existing mode-driven visibility and native54px header sizing found;no new page/provider architecture needed.
+- Covers: REQ-5
+
+## Pass357 compact info subpages (gate: partial)
+
+- Timestamp: 2026-11-20T04:29:18+00:00
+- Delivered: REQ-5 TASK-5 C-767 I-767 S-767 native54px Members/Media header,profile cover/actions hidden,Back restoration in both cover variants
+- Verified: fixture-only/mock-only3 profile modes andfull6 groups;real-product-path localhostTCP7/7;source-only42 checks,809 exact inputs/8 manifests/42 scripts/2 runners;actual Qt screenshots inspected;strict26fail9unverified unchanged
+- Next: Align member presence and thresholded top-bar search,then Join Requests section;backend/newer upstream later
+- Covers: REQ-5
+
+### Verification - Pass357 compact info subpages (gate: partial)
+
+- Timestamp: 2026-11-20T04:29:18+00:00
+- Verified: fixture-only/mock-only3 profile modes andfull6 groups;real-product-path localhostTCP7/7;source-only42 checks,809 exact inputs/8 manifests/42 scripts/2 runners;actual Qt screenshots inspected;strict26fail9unverified unchanged
+- Covers: REQ-5
+
+### 2026-11-20T04:29:18+00:00 - checkpoint
+
+- Detail: Pass357 compact info subpages: REQ-5 TASK-5 C-767 I-767 S-767 native54px Members/Media header,profile cover/actions hidden,Back restoration in both cover variants; verified: fixture-only/mock-only3 profile modes andfull6 groups;real-product-path localhostTCP7/7;source-only42 checks,809 exact inputs/8 manifests/42 scripts/2 runners;actual Qt screenshots inspected;strict26fail9unverified unchanged; gate: partial
 - Covers: REQ-5
 
