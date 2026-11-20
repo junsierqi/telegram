@@ -4,7 +4,7 @@
 
 - Status: in_progress
 - Current focus: REQ-5 TASK-5
-- Next gate: UI parity partial;native info cover blank inGUI composites;advanced Gift andphysicaldesktop unverified
+- Next gate: UI parity partial;physicaldesktop andGiftadvancedstates unverified
 
 ## Local Records
 
@@ -13,9 +13,9 @@
 | Role | Latest Evidence | Covers |
 |------|-----------------|--------|
 | Planner | Requirements REQ-5 TASK-5 and acceptance matrix: plan the next coherent management slice in main.cpp/preview_backend.cpp/h and preview runner. Use explicit preview creator capability, guarded title/about editor, represented member/admin browsing. Preserve normal provider protocol, user mobile edits and running preview294/305. Reference edit_peer_info_box.cpp/info.style for borderless multiline description. Advanced management and strict original pixels remain open. Planned validation types: fixture-only/mock-only Qt, source-only pinned styles/export checks, manual-inspection PNGs; actual desktop needs a working native pipe. | REQ-5 |
-| Implementer | Updated client/src/app_desktop/main.cpp,client/src/app_desktop/desktop_widgets.h,client/src/app_desktop/desktop_widgets.cpp,client/src/app_desktop/preview_backend.h,client/src/app_desktop/preview_backend.cpp,docs/architecture/tdesktop-parity-audit.md anddocs/architecture/desktop-ui-trace.md for REQ-5 TASK-5 Pass367 C-777 I-777 S-777 basic Gift UI. Native catalog/send field/emoji/NoNewlines255/guarded once send/error retry/stock refresh;explicit preview capability,normal provider unavailable;no protocol/assets/mobile changes. EXPLORATION_OUTPUT_ID tdesktop-ui-backend-parity-explore-r46-20261120070908 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261120070909 VISIBLE_OUTPUT_ID tdesktop-ui-backend-parity-visible-r46-20261120071002 PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261120121619. | REQ-5 |
-| Validator | Validated REQ-5 TASK-5 Pass367 fixture-only/mock-only scripts/validate_desktop_preview_ui.py focused3/full2/notifications andscripts/validate_desktop_gui_smoke.py GUI1/GUI2 all exit0. Real-product-path TCP7/7;source-only42 checks809inputs8fresh manifests42scripts2runners match working/index/export. Actual Qt geometry,palettes,keyboard,message255/paste/emoji,Premium/Stars/self/channel,Cancel/once/recipient/session/actor,stock exhaustion/error retry pass. Final captures inspected;strict26fail9unverified unchanged. Evidence artifacts/desktop-page-pass367-focused.json,qa-results.json,source-proof.json,original-comparison.json. Unresolvedart/advanced/backend/nativeShell remain unverified. | REQ-5 |
-| Reviewer | Pass367 same-agent review checked REQ-5 TASK-5 diff,Implementation Quality Contract,user-intent fit,counterexamples andrisks. Catalog replaces generic text dialog anddoesnot inventserver artwork. Preview payment isexplicit;formalprovider unavailable avoidsfalse success. Recipient andactor captured independently ofmainchat;existing info navigation reused. Duplicate/retry/cancel/stale session andstock changes whileformopen covered. Shared editor opt-in onlyGift;broader UI regressions pass. Obvious better alternative check:reuse modal/editor/emoji/theme/info controllers withsmall preview DTO instead ofreal financial behavior orparallel navigation. Source shadow approximate,rich/animated/advanced states deferred. Strict26fail9unverified preventsfull parity claim;offscreen isnotShell/flicker proof. | REQ-5 |
+| Implementer | Updated client/src/app_desktop/main.cpp,docs/architecture/tdesktop-parity-audit.md anddocs/architecture/desktop-ui-trace.md for REQ-5 TASK-5 Pass368 C-778 I-778 S-778 nativecover painttree repair andwhole-window regression. Existingbody/range/collapse/Back/sourceicon checks retained. No backend/assets/mobile changes. EXPLORATION_OUTPUT_ID tdesktop-ui-backend-parity-explore-r46-20261120070908 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261120070909 VISIBLE_OUTPUT_ID tdesktop-ui-backend-parity-visible-r46-20261120071002 PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261120125650. | REQ-5 |
+| Validator | Validated REQ-5 TASK-5 Pass368 byscripts/validate_desktop_preview_ui.py offscreenfocused3 andscripts/validate_desktop_gui_smoke.py GUI1/GUI2 plusdedicatedTray all exit0. Fixture-only/mock-only nativeuser/channel/group rootcomposite,sourcecover geometry,constantbody/range,wheel,nestedBack,owner/livepalette andwholewindow source-over mask checks pass. Real-product-path TCP7/7;source-only42 checks809inputs6freshmanifests42scripts2runners matchworking/index/export. Finalcaptures inspected. Evidence artifacts/desktop-page-pass368-focused.json,qa-results.json,source-proof.json,original-comparison.json. Initialfailures excluded;strict26fail9unverified unchanged;prior367full2/notifications notfresh368. NativeShell/backend/newerreference remainunverified. | REQ-5 |
+| Reviewer | Pass368 same-agent review checked REQ-5 TASK-5 diff,Implementation Quality Contract,user-intent fit,counterexamples andrisks. Missingcover wasreproducedinwholewindowwhilecomponentgrabpassed. Originalbody/range/collapse/action/Back assertions remain;newrootpixel/source-over mask checksavoidcomponent-onlyblindspot. Alpha correction inspectedsavedPNGsbeforeacceptance. Obvious better alternative check:keepcover intheexistingcontentpainttree andoffsetbyscrollTop,ratherthanmanualscreenshotcompositing,extraOSwindoworparallelinfoimplementation. Boundedfocused3/GUI2/TCP/source42/hashproof appropriateforthisrendering-onlymain.cppchange;prior367full6 isnotfresh368. Strict26fail9unverified andphysicalShell/backend/Giftadvancedlimits retained,nofullparityclaim. | REQ-5 |
 | Closer | Pre-close verify passed; prior role evidence is current. TASK-5 REQ-5 identified transient top-level menu-window source is closed by a partial milestone, while full native pixel acceptance remains incomplete. Final decision Progress with gate alignment partial26failed9unverified; final preview restarted and available. No commit,push,publish or baseline promotion. Continue static Settings/chat/info alignment with both Show-event and animation regressions retained; no blanket all-display no-flicker claim. | REQ-5 |
 
 ## Milestone History
@@ -8357,5 +8357,60 @@ Validation types: real-product-path, mock-only, fixture-only, source-only, dom-o
 ### 2026-11-20T12:16:40+00:00 - checkpoint
 
 - Detail: Pass367 basic Gift catalog andsend surfaces: REQ-5 TASK-5 C-777 I-777 S-777 native basic Gift UI,isolated preview capability,guarded send/error/stock states; verified: fixture-only/mock-only offscreenfocused3+full2+GUI2+notifications;real-product-path TCP7/7;source-only42 checks809inputs8fresh manifests42scripts2runners;strict26fail9unverified unchanged; gate: partial
+- Covers: REQ-5
+
+### 2026-11-20T12:17:55+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261120121755: agent owns TASK-5
+
+### 2026-11-20T12:17:56+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261120121756 for TASK-5
+
+### 2026-11-20T12:23:40+00:00 - role-implementer
+
+- Detail: Updated client/src/app_desktop/main.cpp for REQ-5 TASK-5 Pass368 composite native info cover regression. Pass367 source frozen finalGUI captures exposed blank cover whilelegacy renders. New actual rootpixel check reproduced failure despitevisible292x236 header;diagnostic probe compares own/root repeat andchild geometry,not accepted fix. EXPLORATION_OUTPUT_ID tdesktop-ui-backend-parity-explore-r46-20261120070908 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261120070909 VISIBLE_OUTPUT_ID tdesktop-ui-backend-parity-visible-r46-20261120071002 PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261120121756. No backend/assets/mobile changes;physicalShell unverified.
+- Covers: REQ-5
+
+### 2026-11-20T12:56:49+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261120125649: agent owns TASK-5
+
+### 2026-11-20T12:56:50+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261120125650 for TASK-5
+
+### 2026-11-20T12:57:16+00:00 - role-implementer
+
+- Detail: Updated client/src/app_desktop/main.cpp,docs/architecture/tdesktop-parity-audit.md anddocs/architecture/desktop-ui-trace.md for REQ-5 TASK-5 Pass368 C-778 I-778 S-778 nativecover painttree repair andwhole-window regression. Existingbody/range/collapse/Back/sourceicon checks retained. No backend/assets/mobile changes. EXPLORATION_OUTPUT_ID tdesktop-ui-backend-parity-explore-r46-20261120070908 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261120070909 VISIBLE_OUTPUT_ID tdesktop-ui-backend-parity-visible-r46-20261120071002 PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261120125650.
+- Covers: REQ-5
+
+### 2026-11-20T12:57:17+00:00 - role-validator
+
+- Detail: Validated REQ-5 TASK-5 Pass368 byscripts/validate_desktop_preview_ui.py offscreenfocused3 andscripts/validate_desktop_gui_smoke.py GUI1/GUI2 plusdedicatedTray all exit0. Fixture-only/mock-only nativeuser/channel/group rootcomposite,sourcecover geometry,constantbody/range,wheel,nestedBack,owner/livepalette andwholewindow source-over mask checks pass. Real-product-path TCP7/7;source-only42 checks809inputs6freshmanifests42scripts2runners matchworking/index/export. Finalcaptures inspected. Evidence artifacts/desktop-page-pass368-focused.json,qa-results.json,source-proof.json,original-comparison.json. Initialfailures excluded;strict26fail9unverified unchanged;prior367full2/notifications notfresh368. NativeShell/backend/newerreference remainunverified.
+- Covers: REQ-5
+
+### 2026-11-20T12:57:17+00:00 - role-reviewer
+
+- Detail: Pass368 same-agent review checked REQ-5 TASK-5 diff,Implementation Quality Contract,user-intent fit,counterexamples andrisks. Missingcover wasreproducedinwholewindowwhilecomponentgrabpassed. Originalbody/range/collapse/action/Back assertions remain;newrootpixel/source-over mask checksavoidcomponent-onlyblindspot. Alpha correction inspectedsavedPNGsbeforeacceptance. Obvious better alternative check:keepcover intheexistingcontentpainttree andoffsetbyscrollTop,ratherthanmanualscreenshotcompositing,extraOSwindoworparallelinfoimplementation. Boundedfocused3/GUI2/TCP/source42/hashproof appropriateforthisrendering-onlymain.cppchange;prior367full6 isnotfresh368. Strict26fail9unverified andphysicalShell/backend/Giftadvancedlimits retained,nofullparityclaim.
+- Covers: REQ-5
+
+## Pass368 native info cover composite rendering (gate: partial)
+
+- Timestamp: 2026-11-20T12:57:18+00:00
+- Delivered: REQ-5 TASK-5 C-778 I-778 S-778 content-owned pinnedcover andwhole-window checks
+- Verified: fixture-only/mock-only offscreenfocused3+GUI2+Tray;real-product-path TCP7/7;source-only42 checks809inputs6freshmanifests42scripts2runners;strict26fail9unverified unchanged
+- Next: Continue remaining source Gift richrendering andmedia/profile/management UI;backend/newersource comparison later
+- Covers: REQ-5
+
+### Verification - Pass368 native info cover composite rendering (gate: partial)
+
+- Timestamp: 2026-11-20T12:57:18+00:00
+- Verified: fixture-only/mock-only offscreenfocused3+GUI2+Tray;real-product-path TCP7/7;source-only42 checks809inputs6freshmanifests42scripts2runners;strict26fail9unverified unchanged
+- Covers: REQ-5
+
+### 2026-11-20T12:57:18+00:00 - checkpoint
+
+- Detail: Pass368 native info cover composite rendering: REQ-5 TASK-5 C-778 I-778 S-778 content-owned pinnedcover andwhole-window checks; verified: fixture-only/mock-only offscreenfocused3+GUI2+Tray;real-product-path TCP7/7;source-only42 checks809inputs6freshmanifests42scripts2runners;strict26fail9unverified unchanged; gate: partial
 - Covers: REQ-5
 

@@ -13293,6 +13293,27 @@ protected:
             }
         }
         const QPixmap pix = capture_full_region_ || region.isNull() ? widget->grab() : widget->grab(region);
+        if(capture_full_region_ && !legacy_info_cover_ && right_info_mode_==RightInfoMode::Profile
+            && details_panel_->isVisible() && (name=="info-user" || name=="info-group" || name=="info-channel")) {
+            auto* header=detail_header_layout_->parentWidget();
+            const auto point=header->mapTo(widget,QPoint(4,12)); const auto image=pix.toImage(); const auto dpr=image.devicePixelRatio();
+            const auto expected=native_resolved_color("boxDividerBg",QColor("#f1f1f1"));
+            const auto actual=image.pixelColor(qRound(point.x()*dpr),qRound(point.y()*dpr));
+            std::cerr<<"[info-composite] "<<name.toStdString()<<" visible="<<header->isVisible()<<" hidden="<<header->isHidden()
+                <<" parent="<<header->parentWidget()->objectName().toStdString()<<" rect="<<header->x()<<","<<header->y()<<","<<header->width()<<","<<header->height()
+                <<" region="<<header->visibleRegion().boundingRect().width()<<","<<header->visibleRegion().boundingRect().height()
+                <<" pixel="<<actual.name().toStdString()<<" expected="<<expected.name().toStdString()<<std::endl;
+            if(!header->isVisible() || actual!=expected) {
+                const auto own=header->grab().toImage(); const auto repeat=widget->grab().toImage();
+                std::cerr<<"[info-composite-probe] flexible="<<header->property("nativeFlexibleInfoCover").toBool()<<" window="<<header->isWindow()
+                    <<" own="<<own.pixelColor(qRound(4*dpr),qRound(12*dpr)).name().toStdString()
+                    <<" repeat="<<repeat.pixelColor(qRound(point.x()*dpr),qRound(point.y()*dpr)).name().toStdString()
+                    <<" avatar="<<detail_avatar_label_->isVisible()<<","<<detail_avatar_label_->x()<<","<<detail_avatar_label_->y()
+                    <<" title="<<detail_title_label_->isVisible()<<","<<detail_title_label_->text().toStdString()<<std::endl;
+                for(auto* child:details_panel_->findChildren<QWidget*>(QString(),Qt::FindDirectChildrenOnly)) std::cerr<<"[info-panel-child] "<<child->objectName().toStdString()<<" "<<child->isVisible()<<" "<<child->x()<<","<<child->y()<<","<<child->width()<<","<<child->height()<<std::endl;
+                std::cerr<<"desktop gui smoke failed: native info cover missing from composite capture\n"; return false;
+            }
+        }
         if (capture_full_region_ && name == QStringLiteral("main-window")) {
             const auto expected = QColor(telegram_like::client::app_desktop::design::active_theme().own_bubble_bottom);
             const auto image = pix.toImage().convertToFormat(QImage::Format_RGB32);
@@ -15975,6 +15996,30 @@ protected:
             for(int y=0;y<actual.height() && equal;++y) for(int x=0;x<actual.width();++x) if(actual.pixel(x,y)!=expected.pixel(x,y)) { equal=false; break; }
             if(!equal && !args_.smoke_save_dir.empty()) { const QDir dir(qstr(args_.smoke_save_dir)); actual.save(dir.filePath("info-icon-"+label+"-actual.png")); expected.save(dir.filePath("info-icon-"+label+"-expected.png")); }
             require(equal,"info icon geometry/palette differs from original source mask");
+            const auto composite=grab().toImage().convertToFormat(QImage::Format_ARGB32_Premultiplied);
+            const auto origin=button->mapTo(this,QPoint()); const auto dpr=composite.devicePixelRatio();
+            // QWidget::grab preserves the button's transparent mask. Compare
+            // source-over against the actual flat parent background, including
+            // thin native strokes that have no fully opaque pixels.
+            const QPoint pixelOrigin(qRound(origin.x()*dpr),qRound(origin.y()*dpr));
+            QImage composed(actual.size(),QImage::Format_ARGB32_Premultiplied);
+            composed.setDevicePixelRatio(actual.devicePixelRatio());
+            composed.fill(composite.pixelColor(pixelOrigin));
+            { QPainter painter(&composed); painter.drawImage(QPoint(),actual); }
+            int maskPixels=0,visiblePixels=0;
+            for(int y=0;y<actual.height();++y) for(int x=0;x<actual.width();++x) if(qAlpha(actual.pixel(x,y))>0) {
+                ++maskPixels; const QPoint point=pixelOrigin+QPoint(x,y);
+                if(composite.rect().contains(point) && composite.pixel(point)==composed.pixel(x,y)) ++visiblePixels;
+            }
+            if(maskPixels==0 || visiblePixels<maskPixels*.95) {
+                std::cerr<<"[info-root-icon] "<<label.toStdString()<<" visible="<<visiblePixels<<" mask="<<maskPixels<<std::endl;
+                if(!args_.smoke_save_dir.empty()) { const QDir dir(qstr(args_.smoke_save_dir));
+                    actual.save(dir.filePath("info-root-"+label+"-own.png"));
+                    composite.copy(QRect(QPoint(qRound(origin.x()*dpr),qRound(origin.y()*dpr)),actual.size())).save(dir.filePath("info-root-"+label+"-composite.png"));
+                    composite.save(dir.filePath("info-root-"+label+"-window.png"));
+                }
+            }
+            require(maskPixels>0 && visiblePixels>=maskPixels*.95,"native info icon missing from whole-window composite");
         };
         const auto oldStore=store_; const auto oldMode=right_info_mode_; const auto oldSize=size();
         const auto oldSearch=detail_member_search_->text(); const bool oldSearchShown=detail_member_search_shown_;
@@ -16111,7 +16156,7 @@ protected:
         store_.set_selected_conversation("ref_group_three"); render_store(); set_right_info_mode(RightInfoMode::Members);
         detail_member_search_button_->click(); detail_member_search_->setText("blake"); detail_back_button_->click(); qApp->processEvents();
         require(right_info_mode_==RightInfoMode::Profile && detail_member_search_->text().isEmpty()
-            && detail_member_search_row_->isHidden() && details_panel_->viewport()->geometry().top()==236
+            && detail_member_search_row_->isHidden() && details_panel_->viewport()->geometry().top()==0
             && detail_cover_controls_->parentWidget()==header && !detail_cover_controls_->isWindow(),
             "Back retained search/inset or failed to reattach profile controls");
         // Fixture-only long body drives the actual production scroll/header controller.
@@ -16136,8 +16181,8 @@ protected:
             }
             require(headerPixel==native_resolved_color("boxDividerBg",QColor("#f1f1f1")),"composited scrolling profile header lost native background after legacy/subpage switch");
             require(scroll->value()==requested && scroll->maximum()==maximum,"profile collapse changed scroll value/extent");
-            require(header->parentWidget()==details_panel_ && header->y()==0 && header->height()==expected
-                && details_panel_->viewport()->geometry().top()==expected,"profile header is not pinned at its native height");
+            require(header->parentWidget()==info_page_ && header->mapTo(details_panel_,QPoint()).y()==0 && header->height()==expected
+                && details_panel_->viewport()->geometry().top()==0,"profile header is not pinned at its native height");
             require(longBody->mapTo(details_panel_,QPoint()).y()==236-requested,"profile collapse jumped body content");
             require(detail_cover_controls_->parentWidget()==header && !detail_cover_controls_->isWindow()
                 && detail_cover_controls_->mapTo(details_panel_,QPoint()).y()==0,"profile controls scrolled or became a popup");
@@ -18669,7 +18714,7 @@ protected:
         auto* header=detail_header_layout_->parentWidget();
         const bool flexible=right_info_mode_==RightInfoMode::Profile && !legacy_info_cover_ && details_stack_->currentIndex()==0;
         if(!flexible) {
-            if(header->parentWidget()!=info_page_) {
+            if(info_page_->layout()->indexOf(header)<0) {
                 static_cast<QVBoxLayout*>(info_page_->layout())->insertWidget(1,header);
                 header->setMinimumHeight(0); header->setMaximumHeight(QWIDGETSIZE_MAX);
             }
@@ -18680,15 +18725,19 @@ protected:
         }
         detail_header_layout_->setEnabled(false); detail_profile_layout_->setEnabled(false);
         detail_actions_container_->layout()->setEnabled(false);
-        if(header->parentWidget()!=details_panel_) { info_page_->layout()->removeWidget(header); header->setParent(details_panel_); }
+        // Keep the pinned cover in the scroll content's normal paint tree.
+        // Moving it by scrollTop cancels the content offset without relying on
+        // a child outside QScrollArea's viewport during ancestor rendering.
+        if(info_page_->layout()->indexOf(header)>=0) info_page_->layout()->removeWidget(header);
+        if(header->parentWidget()!=info_page_) header->setParent(info_page_);
         const bool actions=!detail_action_buttons_.empty() && !detail_action_buttons_.front()->isHidden();
         const int full=actions ? 236 : 184, minimumForProgress=actions ? 124 : 56;
         const int value=details_panel_->verticalScrollBar()->value(),height=std::max(56,full-value);
         const double progress=std::clamp(double(height-minimumForProgress)/(full-minimumForProgress),0.,1.);
         const auto blend=[progress](int compact,int expanded) { return qRound(compact+(expanded-compact)*progress); };
-        info_header_spacer_->setFixedHeight(full-height); info_page_->layout()->activate(); info_page_->updateGeometry();
-        static_cast<NativeSettingsScrollArea*>(details_panel_)->setHeaderInset(height);
-        header->setFixedHeight(height); header->setGeometry(0,0,details_panel_->width(),height); header->show(); header->raise();
+        info_header_spacer_->setFixedHeight(full); info_page_->layout()->activate(); info_page_->updateGeometry();
+        static_cast<NativeSettingsScrollArea*>(details_panel_)->setHeaderInset(0);
+        header->setFixedHeight(height); header->setGeometry(0,value,details_panel_->viewport()->width(),height); header->show(); header->raise();
         auto* row=detail_profile_layout_->parentWidget(); row->setGeometry(header->rect());
         const int photo=blend(20,80); detail_avatar_label_->setFixedSize(photo,photo);
         detail_avatar_label_->setGeometry((header->width()-photo)/2,blend(-20,24),photo,photo);
