@@ -745,6 +745,16 @@ private:
     double level_=0;
 };
 
+// Measure the visible details page so hidden diagnostics cannot add scroll overflow.
+class NativeCurrentPageStack final : public QStackedWidget {
+public:
+    NativeCurrentPageStack() { layout()->setSizeConstraint(QLayout::SetNoConstraint); connect(this,&QStackedWidget::currentChanged,this,[this] { updateGeometry(); }); }
+    QSize sizeHint() const override { return currentWidget() ? currentWidget()->sizeHint() : QSize(); }
+    QSize minimumSizeHint() const override { return currentWidget() ? currentWidget()->minimumSizeHint() : QSize(); }
+    bool hasHeightForWidth() const override { return currentWidget() && currentWidget()->hasHeightForWidth(); }
+    int heightForWidth(int width) const override { return currentWidget() ? currentWidget()->heightForWidth(width) : -1; }
+};
+
 class NativeSettingsScrollArea final : public QScrollArea {
 public:
     explicit NativeSettingsScrollArea(QWidget* parent=nullptr) : QScrollArea(parent) {
@@ -5632,7 +5642,7 @@ public:
         details_panel_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         details_panel_->setMinimumWidth(tdstyle::kColumnMinimalWidthThird);
         details_panel_->setMaximumWidth(tdstyle::kColumnMaximalWidthThird);
-        details_stack_ = new QStackedWidget();
+        details_stack_ = new NativeCurrentPageStack();
         details_stack_->setObjectName("detailsStack");
         details_stack_->setMinimumWidth(0);
         details_stack_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
@@ -5647,6 +5657,7 @@ public:
 
         auto* detail_header = new QWidget();
         detail_header->setObjectName("profileDetailsHeader");
+        detail_header->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Fixed);
         auto* detail_header_layout = new QVBoxLayout(detail_header);
         detail_header_layout_ = detail_header_layout;
         detail_header_layout->setContentsMargins(18, 0, 18, 16);
@@ -5712,7 +5723,7 @@ public:
         detail_profile_layout->addLayout(detail_name_stack, 1);
         detail_header_layout->addWidget(detail_profile_row);
         auto* detail_actions = new QHBoxLayout();
-        detail_actions->setSpacing(6);
+        detail_actions->setSpacing(10);
         for (const char* text : {"Mute", "Manage", "Leave"}) {
             auto* action = new QToolButton();
             action->setObjectName("detailAction");
@@ -8072,7 +8083,7 @@ private:
             QWidget#detailProfileRow { background:transparent; }
             QToolButton#detailBackButton { background:transparent; border:none; border-radius:7px; color:{text_muted}; font-size:28px; padding:0 8px 2px 8px; min-width:32px; min-height:32px; }
             QToolButton#detailBackButton:hover { background:{hover}; color:{text_primary}; }
-            QLabel#detailSectionTitle { color:{text_primary}; font-size:16px; font-weight:600; background:transparent; }
+            QLabel#detailSectionTitle { color:{text_primary}; font-size:14px; font-weight:600; background:transparent; }
             QLabel#detailTitle { font-weight:600; font-size:16px; color:{text_primary}; background:transparent; }
             QLabel#detailSubtitle { font-size:13px; color:{text_muted}; background:transparent; }
             QWidget#detailSection { background:{surface}; border-bottom:8px solid {app_background}; }
@@ -15581,6 +15592,12 @@ protected:
         for(bool legacy:{false,true}) {
             legacy_info_cover_=legacy; set_right_info_mode(RightInfoMode::Profile); render_store(); qApp->processEvents();
             require(!cover->isHidden() && header->height()>54,"profile cover did not retain its original layout");
+            if(!legacy) {
+                require(header->height()==236 && detail_avatar_label_->mapTo(header,QPoint()).y()==24
+                    && detail_subtitle_label_->mapTo(header,QPoint()).y()==134
+                    && detail_action_buttons_.front()->mapTo(header,QPoint()).y()==168,
+                    "default profile cover lost native236/24/134/168 geometry");
+            }
             for(auto mode:{RightInfoMode::Members,RightInfoMode::Media}) {
                 set_right_info_mode(mode); qApp->processEvents();
                 require(cover->isHidden() && header->isHidden() && detail_cover_controls_->height()==54
@@ -15591,6 +15608,8 @@ protected:
                 for(auto* action:detail_action_buttons_) require(action->isHidden(),"profile actions leaked into info subpage");
                 require(detail_members_header_->isHidden(),"info subpage duplicated member section heading");
                 require(details_panel_->viewport()->width()==details_panel_->width(),"native info scrollbar reserved a content gutter");
+                require(details_panel_->verticalScrollBar()->maximum()==0,
+                    "short info content retained another stack page's overflow");
                 if(mode==RightInfoMode::Members) {
                     const auto first=detail_members_list_->visualItemRect(detail_members_list_->item(0));
                     require(detail_members_list_->viewport()->mapTo(details_panel_,first.topLeft()).y()==54,
@@ -15643,7 +15662,8 @@ protected:
             && detail_member_search_cancel_->accessibleName()=="Clear search","case-insensitive member search failed");
         const auto resultRect=detail_members_list_->visualItemRect(detail_members_list_->item(0));
         const auto resultCenter=detail_members_list_->viewport()->mapTo(details_panel_->viewport(),resultRect.center());
-        require(details_panel_->verticalScrollBar()->value()==0 && details_panel_->viewport()->rect().contains(resultCenter),
+        require(details_panel_->verticalScrollBar()->value()==0 && details_panel_->verticalScrollBar()->maximum()==0
+            && details_panel_->viewport()->rect().contains(resultCenter),
             "member search did not scroll its result back into the viewport");
         if(!args_.smoke_save_dir.empty()) details_panel_->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("info-members-search.png"));
         detail_member_search_cancel_->click(); qApp->processEvents();
@@ -15664,6 +15684,11 @@ protected:
             && detail_member_search_row_->isHidden() && details_panel_->viewport()->geometry().top()==0
             && detail_cover_controls_->parentWidget()==header && !detail_cover_controls_->isWindow(),
             "Back retained search/inset or failed to reattach profile controls");
+        store_.set_selected_conversation("ref_service_telegram"); set_right_info_mode(RightInfoMode::Profile); render_store(); qApp->processEvents();
+        std::cout<<"[info-cover] no-actions height="<<header->height()<<" hint="<<header->sizeHint().height()<<std::endl;
+        require(header->height()==184,"no-action profile cover did not use native184px height");
+        for(auto* action:detail_action_buttons_) require(action->isHidden(),"service profile exposed ordinary peer actions");
+        if(!args_.smoke_save_dir.empty()) details_panel_->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("info-service-cover.png"));
     }
 
     void check_preview_chat_send_settings() {
@@ -17774,7 +17799,7 @@ protected:
             .arg(native_contact_color(NativeContactColor::Background).name()));
         if(auto* spacer=detail_header_layout_->itemAt(0)->spacerItem()) spacer->changeSize(0,profile ? (legacy_info_cover_ ? 72 : 24) : 0,QSizePolicy::Minimum,QSizePolicy::Fixed);
         detail_profile_layout_->setDirection(legacy_info_cover_ ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
-        detail_profile_layout_->setContentsMargins(0,0,0,legacy_info_cover_ ? 0 : 25);
+        detail_profile_layout_->setContentsMargins(0,0,0,legacy_info_cover_ ? 0 : 16);
         detail_profile_layout_->setSpacing(legacy_info_cover_ ? 18 : 8);
         detail_avatar_label_->setFixedSize(legacy_info_cover_ ? 72 : 80,legacy_info_cover_ ? 72 : 80);
         detail_title_label_->setAlignment(legacy_info_cover_ ? Qt::AlignLeft|Qt::AlignVCenter : Qt::AlignHCenter|Qt::AlignBottom);
@@ -17803,7 +17828,11 @@ protected:
             close->setIcon(line_icon("close",profile ? 24 : 32,native_settings_muted_ink()));
             close->setStyleSheet(profile ? QString() : QString("QToolButton {background:transparent;border:0;padding:0 6px 0 0;}"));
         }
-        detail_header_layout_->invalidate();
+        detail_header_layout_->invalidate(); detail_header_layout_->activate();
+        header->updateGeometry();
+        if(auto* parent=header->parentWidget();parent && parent->layout()) {
+            parent->layout()->invalidate(); parent->layout()->activate();
+        }
     }
 
     void update_details_profile_panel() {

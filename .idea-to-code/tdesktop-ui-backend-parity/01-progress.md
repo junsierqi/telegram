@@ -4,7 +4,7 @@
 
 - Status: in_progress
 - Current focus: REQ-5 TASK-5 partial
-- Next gate: Remaining frontend alignment and physical desktop acceptance
+- Next gate: Remaining UI alignment and physical desktop acceptance
 
 ## Local Records
 
@@ -13,9 +13,9 @@
 | Role | Latest Evidence | Covers |
 |------|-----------------|--------|
 | Planner | Requirements REQ-5 TASK-5 and acceptance matrix: plan the next coherent management slice in main.cpp/preview_backend.cpp/h and preview runner. Use explicit preview creator capability, guarded title/about editor, represented member/admin browsing. Preserve normal provider protocol, user mobile edits and running preview294/305. Reference edit_peer_info_box.cpp/info.style for borderless multiline description. Advanced management and strict original pixels remain open. Planned validation types: fixture-only/mock-only Qt, source-only pinned styles/export checks, manual-inspection PNGs; actual desktop needs a working native pipe. | REQ-5 |
-| Implementer | TASK-5 Pass359 follow-up implemented in client/src/app_desktop/main.cpp: changed Close lookups to the controls host after reparenting;added hidden-Close assertion for search. Added query-change scroll-to-top per Profile::Members and result-center viewport contract after an intermediate blank search image despite a valid row count. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261120045248; READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261119183042; EXPLORATION_OUTPUT_ID tdesktop-ui-backend-parity-explore-r46-20261119183041; VISIBLE_OUTPUT_ID tdesktop-ui-backend-parity-visible-r46-20261119183452. | REQ-5 |
-| Validator | Validated REQ-5 TASK-5 Pass359 by running profile3 modes andfull6 runtime groups:pass. Exact first-row y54,full viewport width,pinned54px header at bottom scroll,no top-level controls,Close hiding,Back parent/inset restoration and visible search-result contracts pass;actual captures inspected. Real-product-path localhost TCP7/7;source-only42 accepted-index checks and source-proof.py809 inputs/8 manifests/42 scripts/2 runners match working/index/export. Strict26fail9unverified unchanged. Evidence artifacts/desktop-page-pass359-focused.json,qa-results.json,source-proof.json. Diagnostic-only profile-stack records and pass360 component probe are follow-up evidence,excluded from product359 acceptance. | REQ-5 |
-| Reviewer | Pass359 same-agent review checked REQ-5 TASK-5 diff,scope,coverage,Implementation Quality Contract and user-intent fit. Counterexamples:stretched member block,scrolling top bar,close lookup after reparent,valid search row outside viewport;all covered with geometry and visible-result contracts. Optional scroll inset defaults zero;existing settings users preserved. Obvious better alternative check:reused native overlay scrollbar and valid-parent controls instead of a second window;no simpler path found. Canceled/intermediate builds excluded;strict26fail9unverified and physical desktop limits retained. Hidden stack page overflow is confirmed next work;no whole-UI completion claim. | REQ-5 |
+| Implementer | TASK-5 implemented Pass360 in client/src/app_desktop/main.cpp: added NativeCurrentPageStack current-only size/minimum/height-for-width and no shared minimum constraint;changed header to content-height policy,source236/184 covers with action spacing10 and14px sidebar captions;activated header/parent geometry after action changes. Added no-overflow short/search cases and group/service cover geometry contracts. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261120051724; READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261119183042; EXPLORATION_OUTPUT_ID tdesktop-ui-backend-parity-explore-r46-20261119183041; VISIBLE_OUTPUT_ID tdesktop-ui-backend-parity-visible-r46-20261119183452. Independent Qt stack baseline/control and completed prototype informed changes;no backend/resource changes. | REQ-5 |
+| Validator | Validated REQ-5 TASK-5 Pass360 with scripts/validate_desktop_preview_ui.py profile3 modes andfull6 groups:pass. Actual no-scroll search and184px service captures inspected;default236/24/134/168 and empty/long/Back contracts pass. Independent Qt stack probe baseline720/small0/large720,switch/grow/shrink passes. Real-product-path localhost TCP7/7;source-only42 accepted-index checks and source-proof.py809 inputs/8 manifests/42 scripts/2 runners match working/index/export. Parsed original-comparison.json confirms26 failed/9 unverified unchanged. Prototype/failed-link/stale-binary runs excluded. Evidence artifacts/desktop-page-pass360-focused.json,qa-results.json,source-proof.json,stack-probe.log,original-comparison.json. | REQ-5 |
+| Reviewer | Pass360 same-agent review checked REQ-5 TASK-5 diff,scope,coverage,Implementation Quality Contract,user-intent fit and counterexamples. Hidden page must not size active content;long active pages must still scroll;ordinary and no-action covers use independent profile56px base,not generic54px. Component control and3 focused/6 broad groups pass. No range suppression,resource/provider changes or official service claim. Obvious better alternative check:current-only stack hints are smaller than deleting debug content or hardcoding scrollbar ranges;no simpler path found. Earlier prototype order mistake and link failure excluded;strict26fail9unverified/physical desktop limits retained;header interactions and Requests still pending. | REQ-5 |
 | Closer | Pre-close verify passed; prior role evidence is current. TASK-5 REQ-5 identified transient top-level menu-window source is closed by a partial milestone, while full native pixel acceptance remains incomplete. Final decision Progress with gate alignment partial26failed9unverified; final preview restarted and available. No commit,push,publish or baseline promotion. Continue static Settings/chat/info alignment with both Show-event and animation regressions retained; no blanket all-display no-flicker claim. | REQ-5 |
 
 ## Milestone History
@@ -7894,5 +7894,47 @@ Validation types: real-product-path, mock-only, fixture-only, source-only, dom-o
 ### 2026-11-20T05:15:57+00:00 - checkpoint
 
 - Detail: Pass359 fixed info header and member origin: REQ-5 TASK-5 C-769 I-769 S-769 content-height members,full-width overlay scroll,pinned header and visible search result after scroll; verified: fixture-only/mock-only3 focused andfull6 groups;real-product-path TCP7/7;source-only42 checks809 inputs/8 manifests/42 scripts/2 runners;actual captures inspected;strict26fail9unverified unchanged;diagnostics excluded; gate: partial
+- Covers: REQ-5
+
+### 2026-11-20T05:17:24+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261120051724: agent owns TASK-5
+
+### 2026-11-20T05:17:24+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261120051724 for TASK-5
+
+### 2026-11-20T05:38:29+00:00 - role-implementer
+
+- Detail: TASK-5 implemented Pass360 in client/src/app_desktop/main.cpp: added NativeCurrentPageStack current-only size/minimum/height-for-width and no shared minimum constraint;changed header to content-height policy,source236/184 covers with action spacing10 and14px sidebar captions;activated header/parent geometry after action changes. Added no-overflow short/search cases and group/service cover geometry contracts. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261120051724; READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261119183042; EXPLORATION_OUTPUT_ID tdesktop-ui-backend-parity-explore-r46-20261119183041; VISIBLE_OUTPUT_ID tdesktop-ui-backend-parity-visible-r46-20261119183452. Independent Qt stack baseline/control and completed prototype informed changes;no backend/resource changes.
+- Covers: REQ-5
+
+### 2026-11-20T05:41:36+00:00 - role-validator
+
+- Detail: Validated REQ-5 TASK-5 Pass360 with scripts/validate_desktop_preview_ui.py profile3 modes andfull6 groups:pass. Actual no-scroll search and184px service captures inspected;default236/24/134/168 and empty/long/Back contracts pass. Independent Qt stack probe baseline720/small0/large720,switch/grow/shrink passes. Real-product-path localhost TCP7/7;source-only42 accepted-index checks and source-proof.py809 inputs/8 manifests/42 scripts/2 runners match working/index/export. Parsed original-comparison.json confirms26 failed/9 unverified unchanged. Prototype/failed-link/stale-binary runs excluded. Evidence artifacts/desktop-page-pass360-focused.json,qa-results.json,source-proof.json,stack-probe.log,original-comparison.json.
+- Covers: REQ-5
+
+### 2026-11-20T05:41:37+00:00 - role-reviewer
+
+- Detail: Pass360 same-agent review checked REQ-5 TASK-5 diff,scope,coverage,Implementation Quality Contract,user-intent fit and counterexamples. Hidden page must not size active content;long active pages must still scroll;ordinary and no-action covers use independent profile56px base,not generic54px. Component control and3 focused/6 broad groups pass. No range suppression,resource/provider changes or official service claim. Obvious better alternative check:current-only stack hints are smaller than deleting debug content or hardcoding scrollbar ranges;no simpler path found. Earlier prototype order mistake and link failure excluded;strict26fail9unverified/physical desktop limits retained;header interactions and Requests still pending.
+- Covers: REQ-5
+
+## Pass360 active-page sizing and profile geometry (gate: partial)
+
+- Timestamp: 2026-11-20T05:41:37+00:00
+- Delivered: REQ-5 TASK-5 C-770 I-770 S-770 current-page size/hfw,correct236/184 covers and action/header metrics,no false short-page scroll
+- Verified: fixture-only/mock-only3 focused andfull6 groups;independent Qt hidden-page baseline/control;real-product-path TCP7/7;source-only42 checks809 inputs/8 manifests/42 scripts/2 runners;actual captures inspected;strict26fail9unverified unchanged
+- Next: Continue header native hover/ripple/close metrics,Join Requests and remaining profile/media frontend states
+- Covers: REQ-5
+
+### Verification - Pass360 active-page sizing and profile geometry (gate: partial)
+
+- Timestamp: 2026-11-20T05:41:37+00:00
+- Verified: fixture-only/mock-only3 focused andfull6 groups;independent Qt hidden-page baseline/control;real-product-path TCP7/7;source-only42 checks809 inputs/8 manifests/42 scripts/2 runners;actual captures inspected;strict26fail9unverified unchanged
+- Covers: REQ-5
+
+### 2026-11-20T05:41:37+00:00 - checkpoint
+
+- Detail: Pass360 active-page sizing and profile geometry: REQ-5 TASK-5 C-770 I-770 S-770 current-page size/hfw,correct236/184 covers and action/header metrics,no false short-page scroll; verified: fixture-only/mock-only3 focused andfull6 groups;independent Qt hidden-page baseline/control;real-product-path TCP7/7;source-only42 checks809 inputs/8 manifests/42 scripts/2 runners;actual captures inspected;strict26fail9unverified unchanged; gate: partial
 - Covers: REQ-5
 
