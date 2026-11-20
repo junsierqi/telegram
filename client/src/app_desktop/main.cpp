@@ -766,6 +766,11 @@ public:
         QObject::connect(overlay_,&QScrollBar::valueChanged,verticalScrollBar(),&QScrollBar::setValue);
     }
     void setSolidBoxScroll() { solid_box_=true; refreshColors(); updateOverlay(); }
+    void setHeaderInset(int height) {
+        height=std::max(0,height);
+        if(header_inset_==height) return;
+        header_inset_=height; setViewportMargins(0,height,0,0); updateOverlay();
+    }
 protected:
     void resizeEvent(QResizeEvent* event) override { QScrollArea::resizeEvent(event); updateOverlay(); }
     void enterEvent(QEnterEvent* event) override { QScrollArea::enterEvent(event); hovered_=true; updateOverlay(); }
@@ -781,12 +786,13 @@ private:
     void updateOverlay() {
         if(!overlay_) return;
         { const QSignalBlocker block(overlay_); overlay_->setRange(verticalScrollBar()->minimum(),verticalScrollBar()->maximum()); overlay_->setPageStep(verticalScrollBar()->pageStep()); overlay_->setSingleStep(verticalScrollBar()->singleStep()); overlay_->setValue(verticalScrollBar()->value()); }
-        overlay_->setGeometry(width()-(solid_box_ ? 14 : 6),0,solid_box_ ? 14 : 6,height()); overlay_->raise();
+        overlay_->setGeometry(width()-(solid_box_ ? 14 : 6),header_inset_,solid_box_ ? 14 : 6,std::max(0,height()-header_inset_)); overlay_->raise();
         overlay_->setVisible(overlay_->maximum()>overlay_->minimum() && (solid_box_ || hovered_ || hide_timer_->isActive() || overlay_->isSliderDown()));
     }
     QScrollBar* overlay_=nullptr;
     QTimer* hide_timer_=nullptr;
     bool hovered_=false,solid_box_=false;
+    int header_inset_=0;
 };
 
 class NativeSettingsDivider : public QWidget {
@@ -5617,7 +5623,9 @@ public:
         center_layout->addWidget(message_action_wrap);
 
         // ---- details panel (right, collapsible) ----
-        details_panel_ = new QScrollArea();
+        details_panel_ = new NativeSettingsScrollArea();
+        details_panel_->installEventFilter(this);
+        details_panel_->viewport()->installEventFilter(this);
         details_panel_->setObjectName("detailsPanel");
         details_panel_->setWidgetResizable(true);
         details_panel_->setFrameShape(QFrame::NoFrame);
@@ -5798,6 +5806,7 @@ public:
 
         auto* members_section = new QWidget();
         detail_members_section_ = members_section;
+        members_section->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Fixed);
         members_section->setObjectName("detailSection");
         auto* members_layout = new QVBoxLayout(members_section);
         members_layout->setContentsMargins(0, 12, 0, 12);
@@ -5851,6 +5860,7 @@ public:
         QObject::connect(detail_members_list_, &QListWidget::itemClicked,
                          [this](QListWidgetItem* item) { handle_detail_member_activated(item); });
         QObject::connect(member_search, &QLineEdit::textChanged, this, [this] {
+            details_panel_->verticalScrollBar()->setValue(0);
             update_details_profile_panel();
         });
 
@@ -8837,8 +8847,9 @@ protected:
         }
         if(event->type()==QEvent::Resize) {
             if(watched==detail_identity_section_ || watched==detail_link_label_) position_peer_profile_qr();
-            if(auto* widget=qobject_cast<QWidget*>(watched); widget && widget->objectName()=="profileDetailsHeader" && detail_cover_controls_)
-                { detail_cover_controls_->setGeometry(0,0,widget->width(),54); update_info_member_search(); }
+            if(details_panel_ && detail_cover_controls_ && detail_header_layout_
+                && (watched==details_panel_ || watched==details_panel_->viewport()
+                    || watched==detail_header_layout_->parentWidget())) position_info_header_controls();
         }
         if (handle_desktop_tool_mouse_response(watched, event)) return true;
         return QMainWindow::eventFilter(watched, event);
@@ -15572,10 +15583,19 @@ protected:
             require(!cover->isHidden() && header->height()>54,"profile cover did not retain its original layout");
             for(auto mode:{RightInfoMode::Members,RightInfoMode::Media}) {
                 set_right_info_mode(mode); qApp->processEvents();
-                require(cover->isHidden() && header->height()==54 && !detail_back_button_->isHidden(),
+                require(cover->isHidden() && header->isHidden() && detail_cover_controls_->height()==54
+                    && detail_cover_controls_->parentWidget()==details_panel_
+                    && details_panel_->viewport()->geometry().top()==54 && !detail_back_button_->isHidden()
+                    && !detail_cover_controls_->isWindow(),
                     "info subpage retained profile cover or lost native54px header/back");
                 for(auto* action:detail_action_buttons_) require(action->isHidden(),"profile actions leaked into info subpage");
                 require(detail_members_header_->isHidden(),"info subpage duplicated member section heading");
+                require(details_panel_->viewport()->width()==details_panel_->width(),"native info scrollbar reserved a content gutter");
+                if(mode==RightInfoMode::Members) {
+                    const auto first=detail_members_list_->visualItemRect(detail_members_list_->item(0));
+                    require(detail_members_list_->viewport()->mapTo(details_panel_,first.topLeft()).y()==54,
+                        "member list is vertically centered or retains a profile top inset");
+                }
                 require(detail_section_title_->text()==(mode==RightInfoMode::Members ? "Members" : "Shared Media"),
                     "info subpage title is not its own section");
                 if(!args_.smoke_save_dir.empty()) details_panel_->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(
@@ -15604,14 +15624,27 @@ protected:
         require(detail_member_search_button_->isHidden(),"19 members enabled native20-member search");
         peer->participant_user_ids.push_back("search_peer_19"); store_.apply_sync(sample); render_store(); qApp->processEvents();
         require(!detail_member_search_button_->isHidden() && detail_member_search_row_->isHidden(),"20 members did not enable collapsed header search");
+        auto* infoScroll=details_panel_->verticalScrollBar();
+        require(infoScroll->maximum()>0,"long member list did not become scrollable");
+        infoScroll->setValue(infoScroll->maximum()); qApp->processEvents();
+        require(detail_cover_controls_->mapTo(details_panel_,QPoint())==QPoint(0,0)
+            && detail_cover_controls_->visibleRegion().boundingRect().height()==54
+            && !detail_back_button_->isHidden(),"scrolling displaced or clipped the fixed info header");
+        if(!args_.smoke_save_dir.empty()) details_panel_->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("info-members-scrolled.png"));
         detail_member_search_button_->click(); qApp->processEvents();
         require(detail_member_search_row_->isVisible() && detail_member_search_row_->height()==52
             && detail_member_search_row_->x()==60 && detail_member_search_->pos()==QPoint(34,12)
-            && detail_member_search_->hasFocus(),"header search geometry/focus differs from native SearchFieldRow");
+            && detail_member_search_->hasFocus()
+            && detail_cover_controls_->findChild<QToolButton*>("settingsClose")->isHidden(),
+            "header search geometry/focus/close visibility differs from native SearchFieldRow");
         detail_member_search_->setText("hello blake"); qApp->processEvents();
         require(detail_members_list_->count()==1 && detail_members_list_->item(0)->text().startsWith("Hello Blake\n")
             && detail_member_search_->hasFocus()
             && detail_member_search_cancel_->accessibleName()=="Clear search","case-insensitive member search failed");
+        const auto resultRect=detail_members_list_->visualItemRect(detail_members_list_->item(0));
+        const auto resultCenter=detail_members_list_->viewport()->mapTo(details_panel_->viewport(),resultRect.center());
+        require(details_panel_->verticalScrollBar()->value()==0 && details_panel_->viewport()->rect().contains(resultCenter),
+            "member search did not scroll its result back into the viewport");
         if(!args_.smoke_save_dir.empty()) details_panel_->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("info-members-search.png"));
         detail_member_search_cancel_->click(); qApp->processEvents();
         require(detail_member_search_->text().isEmpty() && detail_member_search_row_->isVisible()
@@ -15628,7 +15661,9 @@ protected:
         store_.set_selected_conversation("ref_group_three"); render_store(); set_right_info_mode(RightInfoMode::Members);
         detail_member_search_button_->click(); detail_member_search_->setText("blake"); detail_back_button_->click(); qApp->processEvents();
         require(right_info_mode_==RightInfoMode::Profile && detail_member_search_->text().isEmpty()
-            && detail_member_search_row_->isHidden(),"Back retained an invisible member search filter");
+            && detail_member_search_row_->isHidden() && details_panel_->viewport()->geometry().top()==0
+            && detail_cover_controls_->parentWidget()==header && !detail_cover_controls_->isWindow(),
+            "Back retained search/inset or failed to reattach profile controls");
     }
 
     void check_preview_chat_send_settings() {
@@ -17714,17 +17749,30 @@ protected:
         finish_gui_smoke(true, "drawer open/close, settings modal, right profile panel, reference dialogs, no-network state");
     }
 
+    void position_info_header_controls() {
+        if(!detail_cover_controls_ || !detail_header_layout_ || !details_panel_) return;
+        const bool profile=right_info_mode_==RightInfoMode::Profile;
+        auto* parent=profile ? detail_header_layout_->parentWidget() : static_cast<QWidget*>(details_panel_);
+        if(detail_cover_controls_->parentWidget()!=parent) detail_cover_controls_->setParent(parent);
+        static_cast<NativeSettingsScrollArea*>(details_panel_)->setHeaderInset(profile ? 0 : 54);
+        detail_cover_controls_->setGeometry(0,0,parent->width(),54);
+        const auto style=profile ? QString("background:transparent;")
+            : QString("QWidget#detailCoverControls {background:%1;}").arg(native_contact_color(NativeContactColor::Background).name());
+        if(detail_cover_controls_->styleSheet()!=style) detail_cover_controls_->setStyleSheet(style);
+        detail_cover_controls_->show(); detail_cover_controls_->raise(); update_info_member_search();
+    }
+
     void apply_info_cover_layout() {
         if(!detail_profile_layout_ || !detail_header_layout_) return;
         const bool profile = right_info_mode_ == RightInfoMode::Profile;
         auto* header = detail_header_layout_->parentWidget();
         detail_profile_layout_->parentWidget()->setVisible(profile);
         detail_header_layout_->setContentsMargins(18,0,18,profile ? 16 : 0);
-        header->setMinimumHeight(profile ? 0 : 54);
-        header->setMaximumHeight(profile ? QWIDGETSIZE_MAX : 54);
+        header->setMinimumHeight(0); header->setMaximumHeight(QWIDGETSIZE_MAX);
+        header->setVisible(profile);
         header->setStyleSheet(profile ? QString() : QString("QWidget#profileDetailsHeader {background:%1;border:0;}")
             .arg(native_contact_color(NativeContactColor::Background).name()));
-        if(auto* spacer=detail_header_layout_->itemAt(0)->spacerItem()) spacer->changeSize(0,profile ? (legacy_info_cover_ ? 72 : 24) : 54,QSizePolicy::Minimum,QSizePolicy::Fixed);
+        if(auto* spacer=detail_header_layout_->itemAt(0)->spacerItem()) spacer->changeSize(0,profile ? (legacy_info_cover_ ? 72 : 24) : 0,QSizePolicy::Minimum,QSizePolicy::Fixed);
         detail_profile_layout_->setDirection(legacy_info_cover_ ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
         detail_profile_layout_->setContentsMargins(0,0,0,legacy_info_cover_ ? 0 : 25);
         detail_profile_layout_->setSpacing(legacy_info_cover_ ? 18 : 8);
@@ -17740,7 +17788,7 @@ protected:
             detail_avatar_label_->setPixmap(sample_service ? native_telegram_sample_avatar(side,devicePixelRatioF()) : avatar_pixmap_for(peer_avatar_seed(*selected),peer_display_title(*selected),side));
         }
         for(auto* button:detail_action_buttons_) button->setVisible(profile && !legacy_info_cover_ && selected && selected->peer_kind!="service");
-        if(detail_cover_controls_) { detail_cover_controls_->setGeometry(0,0,details_panel_->viewport()->width(),54); detail_cover_controls_->raise(); }
+        position_info_header_controls();
         if(auto* controls=detail_cover_controls_->layout()) {
             controls->setContentsMargins(profile ? 8 : 0,0,profile ? 8 : 0,0);
             controls->setSpacing(profile ? 6 : 0);
@@ -17749,7 +17797,7 @@ protected:
         detail_back_button_->setIconSize(QSize(32,32));
         detail_back_button_->setIcon(line_icon("settings_back",32,native_settings_muted_ink()));
         detail_back_button_->setStyleSheet("QToolButton {background:transparent;border:0;padding:0 6px 0 0;}");
-        if(auto* close=header->findChild<QToolButton*>("settingsClose")) {
+        if(auto* close=detail_cover_controls_->findChild<QToolButton*>("settingsClose")) {
             close->setFixedSize(profile ? QSize(40,40) : QSize(48,54));
             close->setIconSize(profile ? QSize(24,24) : QSize(32,32));
             close->setIcon(line_icon("close",profile ? 24 : 32,native_settings_muted_ink()));
@@ -18086,7 +18134,7 @@ protected:
         detail_member_search_cancel_->move(width-51,0);
         if(auto* icon=detail_member_search_row_->findChild<QLabel*>("detailMemberSearchIcon"))
             icon->setPixmap(desktop_assets::native_icon("box_search",16,ink).pixmap(16,16));
-        if(auto* close=detail_header_layout_->parentWidget()->findChild<QToolButton*>("settingsClose")) close->setVisible(!shown);
+        if(auto* close=detail_cover_controls_->findChild<QToolButton*>("settingsClose")) close->setVisible(!shown);
         detail_section_title_->setVisible(!shown && (legacy_info_cover_ || right_info_mode_!=RightInfoMode::Profile));
         if(shown) detail_member_search_row_->raise();
     }
@@ -18134,7 +18182,15 @@ protected:
         const bool broadcast_profile=profile && peer_kind==DetailPeerKind::BroadcastChannel;
         detail_members_section_->setVisible(!broadcast_profile && !bot && ((!service && (profile || members)) || (service && profile && detail_members_list_->count()>0)));
         if(detail_members_header_) detail_members_header_->setVisible(profile && group_or_channel);
-        update_info_member_search();
+        if(auto* layout=detail_members_section_->layout()) {
+            layout->setContentsMargins(0,profile ? 12 : 0,0,12); layout->setSpacing(profile ? 10 : 0);
+        }
+        const auto membersStyle=profile ? QString() : QString("QWidget#detailSection {background:%1;border:0;}")
+            .arg(native_contact_color(NativeContactColor::Background).name());
+        if(detail_members_section_->styleSheet()!=membersStyle) detail_members_section_->setStyleSheet(membersStyle);
+        if(auto* layout=detail_members_section_->layout()) layout->activate();
+        if(auto* page=detail_header_layout_->parentWidget()->parentWidget();page && page->layout()) page->layout()->activate();
+        position_info_header_controls();
         if (detail_danger_section_ != nullptr) {
             detail_danger_section_->setVisible(group_or_channel && profile);
         }

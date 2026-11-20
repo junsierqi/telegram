@@ -4,7 +4,7 @@
 
 - Status: in_progress
 - Current focus: REQ-5 TASK-5 partial
-- Next gate: Remaining UI alignment and physical desktop acceptance
+- Next gate: Remaining frontend alignment and physical desktop acceptance
 
 ## Local Records
 
@@ -13,9 +13,9 @@
 | Role | Latest Evidence | Covers |
 |------|-----------------|--------|
 | Planner | Requirements REQ-5 TASK-5 and acceptance matrix: plan the next coherent management slice in main.cpp/preview_backend.cpp/h and preview runner. Use explicit preview creator capability, guarded title/about editor, represented member/admin browsing. Preserve normal provider protocol, user mobile edits and running preview294/305. Reference edit_peer_info_box.cpp/info.style for borderless multiline description. Advanced management and strict original pixels remain open. Planned validation types: fixture-only/mock-only Qt, source-only pinned styles/export checks, manual-inspection PNGs; actual desktop needs a working native pipe. | REQ-5 |
-| Implementer | TASK-5 Pass358 follow-up implemented in client/src/app_desktop/main.cpp: removed six legacy direct member-search hide/show calls so one header-state helper owns visibility;updated field style only on change and added post-filter/clear focus contracts. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261120042934; READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261119183042; EXPLORATION_OUTPUT_ID tdesktop-ui-backend-parity-explore-r46-20261119183041; VISIBLE_OUTPUT_ID tdesktop-ui-backend-parity-visible-r46-20261119183452. | REQ-5 |
-| Validator | Validated REQ-5 TASK-5 Pass358 by running profile3 modes and full6 runtime groups:all pass. Inspected actual Qt small-member and focused-search captures;19/20 boundary,clear/cancel,peer/Back and post-filter focus assertions pass. Real-product-path localhost TCP7/7 passes;UI evidence fixture-only/mock-only. Source-only42 final-index checks and source-proof.py:809 inputs/8 manifests/42 scripts/2 runners match working,index,export. Strict26fail9unverified unchanged. Diagnostic-only geometry executable excluded from acceptance shows member section264px vs198px hint,list y99 vs header54,viewport386 of392px. Evidence artifacts/desktop-page-pass358-focused.json,qa-results.json,source-proof.json,info-geometry.json. | REQ-5 |
-| Reviewer | Pass358 same-agent review checked REQ-5 TASK-5 diff,scope,acceptance matrix,Implementation Quality Contract,user-intent fit and counterexamples. Search only at20 loaded members;query reset across peer/Back;clear then cancel and typing focus preserved. Formal missing presence remains unknown;remote directory/search not claimed. Native assets reused. Final3 focused/6 broad groups pass;strict26fail9unverified and physical desktop limits retained. Obvious better alternative check:no simpler path than existing presence metadata and centralized header search found. Remaining spacing/scroll issues are confirmed follow-up,not hidden as data differences;no full parity claim. | REQ-5 |
+| Implementer | TASK-5 Pass359 follow-up implemented in client/src/app_desktop/main.cpp: changed Close lookups to the controls host after reparenting;added hidden-Close assertion for search. Added query-change scroll-to-top per Profile::Members and result-center viewport contract after an intermediate blank search image despite a valid row count. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261120045248; READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261119183042; EXPLORATION_OUTPUT_ID tdesktop-ui-backend-parity-explore-r46-20261119183041; VISIBLE_OUTPUT_ID tdesktop-ui-backend-parity-visible-r46-20261119183452. | REQ-5 |
+| Validator | Validated REQ-5 TASK-5 Pass359 by running profile3 modes andfull6 runtime groups:pass. Exact first-row y54,full viewport width,pinned54px header at bottom scroll,no top-level controls,Close hiding,Back parent/inset restoration and visible search-result contracts pass;actual captures inspected. Real-product-path localhost TCP7/7;source-only42 accepted-index checks and source-proof.py809 inputs/8 manifests/42 scripts/2 runners match working/index/export. Strict26fail9unverified unchanged. Evidence artifacts/desktop-page-pass359-focused.json,qa-results.json,source-proof.json. Diagnostic-only profile-stack records and pass360 component probe are follow-up evidence,excluded from product359 acceptance. | REQ-5 |
+| Reviewer | Pass359 same-agent review checked REQ-5 TASK-5 diff,scope,coverage,Implementation Quality Contract and user-intent fit. Counterexamples:stretched member block,scrolling top bar,close lookup after reparent,valid search row outside viewport;all covered with geometry and visible-result contracts. Optional scroll inset defaults zero;existing settings users preserved. Obvious better alternative check:reused native overlay scrollbar and valid-parent controls instead of a second window;no simpler path found. Canceled/intermediate builds excluded;strict26fail9unverified and physical desktop limits retained. Hidden stack page overflow is confirmed next work;no whole-UI completion claim. | REQ-5 |
 | Closer | Pre-close verify passed; prior role evidence is current. TASK-5 REQ-5 identified transient top-level menu-window source is closed by a partial milestone, while full native pixel acceptance remains incomplete. Final decision Progress with gate alignment partial26failed9unverified; final preview restarted and available. No commit,push,publish or baseline promotion. Continue static Settings/chat/info alignment with both Show-event and animation regressions retained; no blanket all-display no-flicker claim. | REQ-5 |
 
 ## Milestone History
@@ -7847,5 +7847,52 @@ Validation types: real-product-path, mock-only, fixture-only, source-only, dom-o
 ### 2026-11-20T04:52:44+00:00 - role-implementer
 
 - Detail: TASK-5 Pass358 follow-up implemented in client/src/app_desktop/main.cpp: removed six legacy direct member-search hide/show calls so one header-state helper owns visibility;updated field style only on change and added post-filter/clear focus contracts. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261120042934; READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261119183042; EXPLORATION_OUTPUT_ID tdesktop-ui-backend-parity-explore-r46-20261119183041; VISIBLE_OUTPUT_ID tdesktop-ui-backend-parity-visible-r46-20261119183452.
+- Covers: REQ-5
+
+### 2026-11-20T04:52:48+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261120045248: agent owns TASK-5
+
+### 2026-11-20T04:52:48+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261120045248 for TASK-5
+
+### 2026-11-20T04:55:15+00:00 - role-implementer
+
+- Detail: TASK-5 implemented Pass359 in client/src/app_desktop/main.cpp: added optional NativeSettingsScrollArea header inset(default zero),reused overlay scroll area for details,anchored54px info controls outside the subpage viewport without window flag changes,and restored Profile parent/inset on Back. Changed member section to content-height policy with no subpage profile divider/top margin;added exact first-row/header/viewport width and long-list scroll contracts. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261120045248; READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261119183042; EXPLORATION_OUTPUT_ID tdesktop-ui-backend-parity-explore-r46-20261119183041; VISIBLE_OUTPUT_ID tdesktop-ui-backend-parity-visible-r46-20261119183452. Diagnostic358 confirmed264px stretched section vs198px hint,list y99 after54px header,6px scrollbar gutter. No provider/resource/protocol changes;mobile paths preserved.
+- Covers: REQ-5
+
+### 2026-11-20T05:15:55+00:00 - role-implementer
+
+- Detail: TASK-5 Pass359 follow-up implemented in client/src/app_desktop/main.cpp: changed Close lookups to the controls host after reparenting;added hidden-Close assertion for search. Added query-change scroll-to-top per Profile::Members and result-center viewport contract after an intermediate blank search image despite a valid row count. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261120045248; READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261119183042; EXPLORATION_OUTPUT_ID tdesktop-ui-backend-parity-explore-r46-20261119183041; VISIBLE_OUTPUT_ID tdesktop-ui-backend-parity-visible-r46-20261119183452.
+- Covers: REQ-5
+
+### 2026-11-20T05:15:56+00:00 - role-validator
+
+- Detail: Validated REQ-5 TASK-5 Pass359 by running profile3 modes andfull6 runtime groups:pass. Exact first-row y54,full viewport width,pinned54px header at bottom scroll,no top-level controls,Close hiding,Back parent/inset restoration and visible search-result contracts pass;actual captures inspected. Real-product-path localhost TCP7/7;source-only42 accepted-index checks and source-proof.py809 inputs/8 manifests/42 scripts/2 runners match working/index/export. Strict26fail9unverified unchanged. Evidence artifacts/desktop-page-pass359-focused.json,qa-results.json,source-proof.json. Diagnostic-only profile-stack records and pass360 component probe are follow-up evidence,excluded from product359 acceptance.
+- Covers: REQ-5
+
+### 2026-11-20T05:15:57+00:00 - role-reviewer
+
+- Detail: Pass359 same-agent review checked REQ-5 TASK-5 diff,scope,coverage,Implementation Quality Contract and user-intent fit. Counterexamples:stretched member block,scrolling top bar,close lookup after reparent,valid search row outside viewport;all covered with geometry and visible-result contracts. Optional scroll inset defaults zero;existing settings users preserved. Obvious better alternative check:reused native overlay scrollbar and valid-parent controls instead of a second window;no simpler path found. Canceled/intermediate builds excluded;strict26fail9unverified and physical desktop limits retained. Hidden stack page overflow is confirmed next work;no whole-UI completion claim.
+- Covers: REQ-5
+
+## Pass359 fixed info header and member origin (gate: partial)
+
+- Timestamp: 2026-11-20T05:15:57+00:00
+- Delivered: REQ-5 TASK-5 C-769 I-769 S-769 content-height members,full-width overlay scroll,pinned header and visible search result after scroll
+- Verified: fixture-only/mock-only3 focused andfull6 groups;real-product-path TCP7/7;source-only42 checks809 inputs/8 manifests/42 scripts/2 runners;actual captures inspected;strict26fail9unverified unchanged;diagnostics excluded
+- Next: Fix hidden details-stack page minimum/height hints and verify info typography/profile geometry,then Join Requests
+- Covers: REQ-5
+
+### Verification - Pass359 fixed info header and member origin (gate: partial)
+
+- Timestamp: 2026-11-20T05:15:57+00:00
+- Verified: fixture-only/mock-only3 focused andfull6 groups;real-product-path TCP7/7;source-only42 checks809 inputs/8 manifests/42 scripts/2 runners;actual captures inspected;strict26fail9unverified unchanged;diagnostics excluded
+- Covers: REQ-5
+
+### 2026-11-20T05:15:57+00:00 - checkpoint
+
+- Detail: Pass359 fixed info header and member origin: REQ-5 TASK-5 C-769 I-769 S-769 content-height members,full-width overlay scroll,pinned header and visible search result after scroll; verified: fixture-only/mock-only3 focused andfull6 groups;real-product-path TCP7/7;source-only42 checks809 inputs/8 manifests/42 scripts/2 runners;actual captures inspected;strict26fail9unverified unchanged;diagnostics excluded; gate: partial
 - Covers: REQ-5
 
