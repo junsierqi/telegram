@@ -40,7 +40,8 @@ def main() -> int:
     modes.add_argument('--language', action='store_true', help='exercise native language search/selection and short-window scrolling without cloud packs')
     modes.add_argument('--channel', action='store_true', help='exercise source multiline channel description, limits and preview creation')
     parser.add_argument('--theme', choices=('light', 'dark'), default='light')
-    parser.add_argument('--scale-factor', type=float, default=1, help='offscreen Qt scale for actual high-DPR controls and screenshots')
+    parser.add_argument('--platform', choices=('offscreen', 'windows'), default='offscreen', help='Qt platform for isolated native frontend checks')
+    parser.add_argument('--scale-factor', type=float, default=1, help='Qt scale for actual high-DPR controls and screenshots')
     # The expanded photo/language suite completed in301.7s in pass176.
     # Keep a bounded margin without dropping checks or changing pixel limits.
     parser.add_argument('--timeout', type=int, default=360, help='bounded time for the complete multi-page Qt interaction suite')
@@ -52,7 +53,7 @@ def main() -> int:
     if not args.binary.is_file():
         raise SystemExit('Build app_desktop first.')
     suffix = ('-boost' if args.boost else '-checklist' if args.checklist else '-manage' if args.manage else '-sharing' if args.sharing else '-notifications' if args.notifications else '-calls' if args.calls else '-colors' if args.colors else '-proxy' if args.proxy else '-login' if args.login else '-profile' if args.profile else '-contacts' if args.contacts else '-power' if args.power else '-media' if args.media else '-birthday' if args.birthday else '-group' if args.group else '-photo' if args.photo else '-language' if args.language else '-channel' if args.channel else '') + ('-dark' if args.theme == 'dark' else '')
-    args.output_dir = args.output_dir or REPO / ('artifacts/desktop-ui5-preview' + suffix)
+    args.output_dir = args.output_dir or REPO / ('artifacts/desktop-ui5-preview' + suffix + ('-windows' if args.platform == 'windows' else ''))
     inputs = [REPO / 'client/src/CMakeLists.txt',
               *sorted((REPO / 'client/src/app_desktop').glob('*.cpp')),
               *sorted((REPO / 'client/src/app_desktop').glob('*.h')),
@@ -68,7 +69,7 @@ def main() -> int:
     runner_before = digest(Path(__file__))
     args.output_dir.mkdir(parents=True, exist_ok=True)
     env = os.environ.copy()
-    env.update(QT_QPA_PLATFORM='offscreen', QT_QPA_FONTDIR='C:/Windows/Fonts', QT_SCALE_FACTOR=format(args.scale_factor, '.6g'), TELEGRAM_LIKE_THEME=args.theme)
+    env.update(QT_QPA_PLATFORM=args.platform, QT_QPA_FONTDIR='C:/Windows/Fonts', QT_SCALE_FACTOR=format(args.scale_factor, '.6g'), TELEGRAM_LIKE_THEME=args.theme)
     qt_bin = Path('C:/Qt/6.11.0/msvc2022_64/bin')
     if qt_bin.is_dir():
         env['PATH'] = str(qt_bin) + os.pathsep + env.get('PATH', '')
@@ -94,11 +95,14 @@ def main() -> int:
         args.output_dir.mkdir(parents=True, exist_ok=True)
         (args.output_dir / 'interaction.log').write_text(result.stdout, encoding='utf-8', newline='\n')
         coherent = digest(args.binary)==binary_before and digest(Path(__file__))==runner_before and all(digest(REPO / name)==value for name,value in source_before.items())
-        passed = not result.returncode and marker in result.stdout and coherent
+        actual_platform = next((line[len('[qt-platform] '):].strip() for line in result.stdout.splitlines() if line.startswith('[qt-platform] ')), None)
+        passed = not result.returncode and marker in result.stdout and coherent and actual_platform == args.platform
         elapsed = time.monotonic()-started
-        (args.output_dir / 'run-result.json').write_text(json.dumps({'result': 'PASS' if passed else 'FAIL', 'seconds': elapsed, 'timeout_seconds': args.timeout, 'returncode': result.returncode, 'source_coherent': coherent, 'binary_sha256': binary_before, 'runner_sha256': runner_before, 'pixel_parity_accepted': False}, indent=2)+'\n', encoding='utf-8')
+        (args.output_dir / 'run-result.json').write_text(json.dumps({'result': 'PASS' if passed else 'FAIL', 'seconds': elapsed, 'timeout_seconds': args.timeout, 'returncode': result.returncode, 'source_coherent': coherent, 'qt_platform': actual_platform, 'requested_qt_platform': args.platform, 'binary_sha256': binary_before, 'runner_sha256': runner_before, 'pixel_parity_accepted': False}, indent=2)+'\n', encoding='utf-8')
         if not passed:
             preserve_failed_capture(temporary, args.output_dir, 'FAIL')
+            if actual_platform != args.platform:
+                print(f'[FAIL] requested Qt platform {args.platform}, runtime reported {actual_platform}')
             if not coherent:
                 print('[FAIL] source, binary or runner changed during capture')
             return 1
@@ -115,7 +119,7 @@ def main() -> int:
                     'binary': str(args.binary.resolve()), 'binary_sha256': binary_before,
                     'source_sha256': source_before, 'runner_sha256': runner_before, 'duration_seconds': elapsed,
                     'settings_isolated': True, 'production_provider_used': False, 'hardware_used': False,
-                    'qt_platform': 'offscreen', 'scale_factor': args.scale_factor, 'theme': args.theme, 'mode': mode,
+                    'qt_platform': actual_platform, 'requested_qt_platform': args.platform, 'scale_factor': args.scale_factor, 'theme': args.theme, 'mode': mode,
                     'pixel_parity_accepted': False, 'screenshots': images}
         (args.output_dir / 'interaction-manifest.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
     print('[ok ] isolated native preview frontend; no production provider or account data used')

@@ -3204,7 +3204,7 @@ class NativeInviteDelegate final : public QStyledItemDelegate {
         const auto &theme = desktop_ui::design::active_theme();
         painter->fillRect(
             option.rect,
-            QColor(option.state.testFlag(QStyle::State_MouseOver) ? theme.hover : theme.surface));
+            QColor((option.state.testFlag(QStyle::State_MouseOver) || option.state.testFlag(QStyle::State_HasFocus)) ? theme.hover : theme.surface));
         const auto origin = option.rect.topLeft();
         const auto link = native_invite_row_data(index);
         const auto now = QDateTime::currentMSecsSinceEpoch();
@@ -7824,7 +7824,7 @@ private:
             for(const auto& link:*data) { if(link.revoked!=revokedList || (!revokedList && link.permanent)) continue; const auto label=link.title.empty() ? qstr(link.url).mid(8) : qstr(link.title); const auto status=native_invite_status(link,QDateTime::currentMSecsSinceEpoch());
                 auto* item=new QListWidgetItem(QIcon(native_invite_icon(link,QDateTime::currentMSecsSinceEpoch(),list->devicePixelRatioF())),label+"\n"+status,list); item->setData(Qt::UserRole,qstr(link.id)); item->setData(Qt::UserRole+1,qstr(link.id)); item->setData(Qt::UserRole+2,false); item->setData(Qt::UserRole+3,true); item->setData(Qt::UserRole+11,qlonglong(link.expires_at_ms)); item->setData(Qt::UserRole+12,link.revoked); item->setData(Qt::UserRole+17,label); native_refresh_invite_row(item,link,QDateTime::currentMSecsSinceEpoch()); item->setSizeHint(QSize(0,52));
             }
-            list->setFixedHeight(list->count()*52+4); state->body->addWidget(list); QObject::connect(list,&QListWidget::itemClicked,state->page,[this,state,data,list](QListWidgetItem* item) { for(const auto& link:*data) if(qstr(link.id)==item->data(Qt::UserRole).toString()) { if(link.revoked) show_invite_link_menu(state,link,list->mapToGlobal(list->visualItemRect(item).bottomRight())); else show_invite_link_details(state,link.id); break; } });
+            list->setFixedHeight(list->count()*52+4); state->body->addWidget(list); QObject::connect(list,&QListWidget::itemClicked,state->page,[this,state,data,list](QListWidgetItem* item) { for(const auto& link:*data) if(qstr(link.id)==item->data(Qt::UserRole).toString()) { show_invite_link_details(state,link.id); break; } });
             QObject::connect(list,&QWidget::customContextMenuRequested,state->page,[this,state,data,list](QPoint point) { if(auto* item=list->itemAt(point)) for(const auto& link:*data) if(qstr(link.id)==item->data(Qt::UserRole).toString()) { show_invite_link_menu(state,link,list->mapToGlobal(point)); break; } });
         }
         state->body->addStretch();
@@ -14128,12 +14128,19 @@ protected:
                             qRound(page->height() * ratio)))
                 .save(QDir(qstr(args_.smoke_save_dir)).filePath(name + ".png"));
         };
-        const auto attentionPixels=[this](QWidget* widget) {
-            auto* help=dynamic_cast<NativeSettingsHelpDivider*>(widget); if(!help) return 0;
+        struct InvitePixelStats { int attention=0,muted=0,hue=0; };
+        const auto warningPixels=[this](QWidget* widget) {
+            InvitePixelStats result; auto* help=dynamic_cast<NativeSettingsHelpDivider*>(widget); if(!help) return result;
             const auto image=grab().toImage(); const auto ratio=image.devicePixelRatio(); const auto pos=help->label()->mapTo(this,QPoint());
             const QRect area=QRect(qRound(pos.x()*ratio),qRound(pos.y()*ratio),qRound(help->label()->width()*ratio),qRound(help->label()->height()*ratio)).intersected(image.rect());
-            int count=0; for(int y=area.top();y<=area.bottom();++y) for(int x=area.left();x<=area.right();++x) { const auto color=image.pixelColor(x,y); if(color.red()>color.green()+25 && color.red()>color.blue()+25) ++count; }
-            return count;
+            const auto error=native_resolved_color("boxTextFgError",QColor("#df3f40"));
+            const auto muted=native_resolved_color("windowSubTextFg",QColor("#999999"));
+            const auto matchesPaletteColor=[](QColor value,QColor target) { return std::max({std::abs(value.red()-target.red()),std::abs(value.green()-target.green()),std::abs(value.blue()-target.blue())})<=24; };
+            for(int y=area.top();y<=area.bottom();++y) for(int x=area.left();x<=area.right();++x) {
+                const auto color=image.pixelColor(x,y); result.attention+=matchesPaletteColor(color,error); result.muted+=matchesPaletteColor(color,muted);
+                result.hue+=color.red()>color.green()+25 && color.red()>color.blue()+25;
+            }
+            return result;
         };
         for (bool channel : {false, true}) {
             const auto created = channel ? desktop_ui::preview_create_channel(*owner, "Invite activity channel")
@@ -14220,7 +14227,11 @@ protected:
                                 help(info, "inviteDetailUsed") == "This link reached its usage limit." &&
                                 !info->findChild<QPushButton *>("inviteDetailCopy"),
                             "exhausted link still shares or uses time-expiry warning");
-                    require(attentionPixels(info->findChild<QWidget*>("inviteDetailUsed"))==0,"usage expiry incorrectly renders time-expiry attention color");
+                    auto* usedHelp=info->findChild<QWidget*>("inviteDetailUsed"); require(usedHelp && usedHelp->isVisible(),"usage warning is not visible");
+                    capture(info,"invite-used-pixel-"+suffix);
+                    const auto usedPixels=warningPixels(usedHelp);
+                    std::cout<<"[invite-pixels] used attention="<<usedPixels.attention<<" muted="<<usedPixels.muted<<" hue="<<usedPixels.hue<<"\n";
+                    require(usedPixels.attention==0 && usedPixels.muted>4 && (QApplication::platformName()!="offscreen" || usedPixels.hue==0),"usage warning does not render native muted text");
                     capture(info, "invite-activity-" + suffix + "-used-details");
                 }
                 info->findChild<QPushButton *>("inviteDetailDone")->click();
@@ -14257,7 +14268,11 @@ protected:
             require(info->findChild<QPushButton *>("inviteDetailReactivate") &&
                         !info->findChild<QPushButton *>("inviteDetailCopy"),
                     "live expired detail still copies/shares");
-            require(attentionPixels(info->findChild<QWidget*>("inviteDetailExpired"))>4,"time expiry warning lacks rendered attention text");
+            auto* timeHelp=info->findChild<QWidget*>("inviteDetailExpired"); require(timeHelp && timeHelp->isVisible(),"atomic time warning is not visible");
+            capture(info,"invite-time-pixel-"+suffix);
+            const auto timePixels=warningPixels(timeHelp);
+            std::cout<<"[invite-pixels] time attention="<<timePixels.attention<<" muted="<<timePixels.muted<<" hue="<<timePixels.hue<<"\n";
+            require(timePixels.attention>4 && timePixels.hue>4,"time expiry warning lacks native attention text");
             capture(info, "invite-activity-" + suffix + "-live-expired");
             info->findChild<QPushButton *>("inviteDetailDone")->click();
             settle();
@@ -14271,6 +14286,15 @@ protected:
                         item->text().section('\n', 1) == "10 joined",
                     "revoked link discarded joined count or showed expired suffix");
             capture(page, "invite-activity-" + suffix + "-revoked");
+            info=detail(item);
+            require(info->findChild<QPushButton*>("inviteDetailDelete") && !info->findChild<QPushButton*>("inviteDetailCopy") && !info->findChild<QWidget*>("inviteDetailExpired") && !info->findChild<QWidget*>("inviteDetailUsed") && help(info,"inviteDetailUsageSummary")=="10 joined","revoked row failed to expose read-only native details/delete/count");
+            capture(info,"invite-revoked-"+suffix+"-details"); info->findChild<QPushButton*>("inviteDetailDone")->click(); settle();
+            auto* revokedList=item->listWidget(); revokedList->setCurrentItem(item); revokedList->setFocus(); settle(); capture(page,"invite-revoked-"+suffix+"-keyboard-focus");
+            QKeyEvent enter(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier); QApplication::sendEvent(revokedList,&enter); settle(); info=qobject_cast<QDialog*>(first_top_level("inviteLinkDetailsModal")); require(info && info->findChild<QPushButton*>("inviteDetailDelete"),"revoked keyboard activation did not open details"); info->findChild<QPushButton*>("inviteDetailDone")->click(); settle();
+            const auto rect=revokedList->visualItemRect(item); const QPoint point(revokedList->viewport()->width()-20,rect.center().y()); QMouseEvent release(QEvent::MouseButtonRelease,QPointF(point),Qt::LeftButton,Qt::NoButton,Qt::NoModifier); QApplication::sendEvent(revokedList->viewport(),&release); settle();
+            auto* menu=qobject_cast<QMenu*>(first_top_level("inviteLinkMenu")); require(menu && menu->actions().size()==1 && menu->actions().front()->text()=="Delete","revoked right action lost its Delete menu");
+            if(!args_.smoke_save_dir.empty()) menu->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("invite-revoked-"+suffix+"-menu.png")); menu->close(); settle();
+
             page->findChild<QPushButton *>("inviteDone")->click();
             settle();
             require(composer_->toPlainText() == "Keep invite activity draft",
@@ -22423,6 +22447,7 @@ int main(int argc, char** argv) {
     QApplication app(argc, argv);
     app.setWindowIcon(native_application_icon());
     if(args.gui_smoke || args.preview_smoke || args.ui_workflow_smoke) std::cout << "[startup] QApplication ready\n";
+    if(args.preview_smoke) std::cout << "[qt-platform] " << QApplication::platformName().toStdString() << "\n";
     QApplication::setOrganizationName(QStringLiteral("Telegram-like"));
     QApplication::setApplicationName(args.preview_smoke ? QStringLiteral("app_desktop_ui_preview_test") : args.ui_preview ? QStringLiteral("app_desktop_ui_preview") : args.ui_workflow_smoke
         ? QStringLiteral("app_desktop_workflow_test")

@@ -4,7 +4,7 @@
 
 - Status: in_progress
 - Current focus: REQ-5 TASK-5 frontend alignment active and partial
-- Next gate: Remaining feasible frontend and original comparison before backend/newer-upstream work
+- Next gate: Remaining frontend and original comparison before backend/newer-upstream work
 
 ## Local Records
 
@@ -13,9 +13,9 @@
 | Role | Latest Evidence | Covers |
 |------|-----------------|--------|
 | Planner | Requirements REQ-5 TASK-5 and acceptance matrix: plan the next coherent management slice in main.cpp/preview_backend.cpp/h and preview runner. Use explicit preview creator capability, guarded title/about editor, represented member/admin browsing. Preserve normal provider protocol, user mobile edits and running preview294/305. Reference edit_peer_info_box.cpp/info.style for borderless multiline description. Advanced management and strict original pixels remain open. Planned validation types: fixture-only/mock-only Qt, source-only pinned styles/export checks, manual-inspection PNGs; actual desktop needs a working native pipe. | REQ-5 |
-| Implementer | REQ-5 TASK-5 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261119183042;PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261120021618. Implemented invite joined/remaining/request/day/expiry/revocation presentation,source ring geometry/colors and original revoked mask;shared quota-or-time expiry for list/detail/menu;live metadata and accessible row text;detail activity key and atomic visible layout/show before repaint;optional source attention help styling. Added only a desktop PreviewBackend isolated activity scene helper,not production backend protocol changes. Imported3 original PNGs/one alias,total740assets/22support;updated19 importers. Added group/channel controller scenarios and independent U+2022 expectations plus actual warning pixels. Preserved mobile2 and previews294/305. | REQ-5 |
-| Validator | REQ-5 TASK-5 final350 optimized Release build exit0;fixture-only/mock-only management light1x/dark2x and six serialized runtime groups pass;real-product-path localhostTCP7/7. Source-only42/42 staged-export checks;809 inputs/5 manifests/42 scripts/2 runners equal working/index/export. Actual group/channel list/detail controls cover7 count/quota/request/day/expiry scenes per type,live counts and requests,live clock expiry,revoked counts,Reactivate vs Copy,unchanged composer/provider versions/messages and formal rejection of fixture seeding. Final immediate rendered time-warning pixels >4 and usage-warning red pixels0 pass in both themes;four exported QR images independently decode exact payloads.350 actual layout fix retains the immediate pixel gate,no test delay or reduced threshold.347 encoding problem found in raw screenshots;348 verified own-build cancellation excludes previews;349 immediate-paint diagnostic failed and artifacts-only debug showed the visibility gap. These intermediates/diagnostics are excluded from acceptance. Strict26failed9unverified unchanged;native-pipe os2 persists,actual desktop/flicker unverified. No separate agent ran checks. | REQ-5 |
-| Reviewer | REQ-5 TASK-5 same-agent review by root only;no separate agent ran checks. Reviewed Implementation Quality Contract,user-intent fit,pinned ComputeStatus/ComputeProgress/IsExpiredLink,rowPaintIcon/info.style/boxAttentionDividerLabel and actual final captures. Counterexamples:used quota is expired even without a deadline;usage warning cannot claim time expiry or use attention color;revoked rows retain joined count without expired suffix;requests and remaining counts follow source priority;live rows preserve identity and accessible status;visible detail reconstruction must produce immediately visible colored text;normal providers cannot accept fixture activity. Encoding-corrupted expected literals were replaced by independent QChar codepoint expectations after visual detection. Obvious better alternative check:consume the existing typed metadata and native palette/masks,refresh row data in place and finish detail child visibility/layout atomically rather than invent participant identities,add server RPCs,hide failures or relax pixel gates. Production protocols,mobile changes and existing previews preserved. Member/request rosters,approval/other-admin/subscription surfaces,remaining management,Boost slot/restriction/server branches and Checklist cards/edit/add-item/rich states remain partial;no push. | REQ-5 |
+| Implementer | REQ-5 TASK-5 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261119183042;PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261120025016. Unified active/revoked row details,preserved right-action menu,added keyboard focus background and Return/viewport mouse/group/channel fixtures. Capture runner now supports offscreen/windows with runtime QPA equality. Native glyph checks require semantic palette foreground and preserve offscreen hue gates. No production backend/resource changes;mobile2/previews preserved. | REQ-5 |
+| Validator | REQ-5 TASK-5 final353 optimized Release exit0;fixture-only/mock-only actual Qt management light1x/dark2x/native-Windows2 pass with observed QPA matches;gui1 and real-product-path localhostTCP7/7 pass.42 source-only export checks;809 inputs/4 manifests/42 scripts/2 runners equal working/index/export;6 exact QR decodes. Actual revoked details/focus/menu and native muted/attention captures inspected.350 broad checks remain prior-binary evidence only.351 native hue false positive and352 macro compile failure excluded. Strict26fail9unverified unchanged. Fresh Computer Use reset still native-pipe os2;desktop/flicker unverified. No separate agent ran checks. | REQ-5 |
+| Reviewer | REQ-5 TASK-5 same-agent review by root only;Implementation Quality Contract,user-intent fit and pinned rowClicked/rowRightActionClicked checked. Counterexamples:revoked row/Return open details;Delete and joined count remain visible without active sharing or expiry warning;rightmost mouse release still opens Delete;keyboard focus is visible;native gray ClearType edges must not be mistaken for attention foreground. Obvious better alternative check:reuse existing details/menu,observe runtime QPA and validate actual semantic glyph colors,not duplicate UI or equate requested platform with observed platform. Original image gates and offscreen hue checks retained. Same root only;no separate agent,no push;roster/admin/subscription/Boost/Checklist work remains partial. | REQ-5 |
 | Closer | Pre-close verify passed; prior role evidence is current. TASK-5 REQ-5 identified transient top-level menu-window source is closed by a partial milestone, while full native pixel acceptance remains incomplete. Final decision Progress with gate alignment partial26failed9unverified; final preview restarted and available. No commit,push,publish or baseline promotion. Continue static Settings/chat/info alignment with both Show-event and animation regressions retained; no blanket all-display no-flicker claim. | REQ-5 |
 
 ## Milestone History
@@ -7608,5 +7608,63 @@ Validation types: real-product-path, mock-only, fixture-only, source-only, dom-o
 ### 2026-11-20T02:29:48+00:00 - checkpoint
 
 - Detail: Pass350 invite activity and expiry states: REQ-5 TASK-5 C-763 I-763 S-763 native invite counts/remaining/requests/deadlines,source ring/colors/revoked mask,shared quota expiry,live row accessibility/detail counts and atomic immediate attention rendering.; verified: fixture-only/mock-only management light/dark2 and6 runtime groups;actual immediate attention/gray pixels;4 exact QR decodes;real-product-path TCP7/7;source-only42/42 and809 exact inputs/2 runners;manual-inspection captures;strict26fail9unverified.; gate: partial
+- Covers: REQ-5
+
+### 2026-11-20T02:34:06+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261120023406: agent owns TASK-5
+
+### 2026-11-20T02:34:06+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261120023406 for TASK-5
+
+### 2026-11-20T02:46:42+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261120024642: agent owns TASK-5
+
+### 2026-11-20T02:46:42+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261120024642 for TASK-5
+
+### 2026-11-20T02:50:15+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261120025015: agent owns TASK-5
+
+### 2026-11-20T02:50:16+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261120025016 for TASK-5
+
+### 2026-11-20T03:04:15+00:00 - role-implementer
+
+- Detail: REQ-5 TASK-5 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261119183042;PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261120025016. Unified active/revoked row details,preserved right-action menu,added keyboard focus background and Return/viewport mouse/group/channel fixtures. Capture runner now supports offscreen/windows with runtime QPA equality. Native glyph checks require semantic palette foreground and preserve offscreen hue gates. No production backend/resource changes;mobile2/previews preserved.
+- Covers: REQ-5
+
+### 2026-11-20T03:04:15+00:00 - role-validator
+
+- Detail: REQ-5 TASK-5 final353 optimized Release exit0;fixture-only/mock-only actual Qt management light1x/dark2x/native-Windows2 pass with observed QPA matches;gui1 and real-product-path localhostTCP7/7 pass.42 source-only export checks;809 inputs/4 manifests/42 scripts/2 runners equal working/index/export;6 exact QR decodes. Actual revoked details/focus/menu and native muted/attention captures inspected.350 broad checks remain prior-binary evidence only.351 native hue false positive and352 macro compile failure excluded. Strict26fail9unverified unchanged. Fresh Computer Use reset still native-pipe os2;desktop/flicker unverified. No separate agent ran checks.
+- Covers: REQ-5
+
+### 2026-11-20T03:04:16+00:00 - role-reviewer
+
+- Detail: REQ-5 TASK-5 same-agent review by root only;Implementation Quality Contract,user-intent fit and pinned rowClicked/rowRightActionClicked checked. Counterexamples:revoked row/Return open details;Delete and joined count remain visible without active sharing or expiry warning;rightmost mouse release still opens Delete;keyboard focus is visible;native gray ClearType edges must not be mistaken for attention foreground. Obvious better alternative check:reuse existing details/menu,observe runtime QPA and validate actual semantic glyph colors,not duplicate UI or equate requested platform with observed platform. Original image gates and offscreen hue checks retained. Same root only;no separate agent,no push;roster/admin/subscription/Boost/Checklist work remains partial.
+- Covers: REQ-5
+
+## Pass353 revoked invite details and Windows validation (gate: partial)
+
+- Timestamp: 2026-11-20T03:04:34+00:00
+- Delivered: REQ-5 TASK-5 C-764 I-764 S-764 revoked details/Return/right-action menu/focus;Windows capture with observed QPA and semantic glyph evidence.
+- Verified: fixture-only/mock-only3 management variants andgui1;real-product-path localhostTCP7/7;source-only42 resource/export checks;809 exact inputs/4 manifests/2 runners;6 QR decodes;strict26fail9unverified;350 broad checks remain prior-binary evidence.
+- Next: Implement official monochrome tray unread dot/colored counter and muted/settings/read-clear states;continue remaining frontend.
+- Covers: REQ-5
+
+### Verification - Pass353 revoked invite details and Windows validation (gate: partial)
+
+- Timestamp: 2026-11-20T03:04:34+00:00
+- Verified: fixture-only/mock-only3 management variants andgui1;real-product-path localhostTCP7/7;source-only42 resource/export checks;809 exact inputs/4 manifests/2 runners;6 QR decodes;strict26fail9unverified;350 broad checks remain prior-binary evidence.
+- Covers: REQ-5
+
+### 2026-11-20T03:04:34+00:00 - checkpoint
+
+- Detail: Pass353 revoked invite details and Windows validation: REQ-5 TASK-5 C-764 I-764 S-764 revoked details/Return/right-action menu/focus;Windows capture with observed QPA and semantic glyph evidence.; verified: fixture-only/mock-only3 management variants andgui1;real-product-path localhostTCP7/7;source-only42 resource/export checks;809 exact inputs/4 manifests/2 runners;6 QR decodes;strict26fail9unverified;350 broad checks remain prior-binary evidence.; gate: partial
 - Covers: REQ-5
 
