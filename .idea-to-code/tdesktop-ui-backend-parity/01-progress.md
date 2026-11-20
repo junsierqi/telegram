@@ -4,7 +4,7 @@
 
 - Status: in_progress
 - Current focus: REQ-5 TASK-5
-- Next gate: UI parity partial;Giftadvanced/backend/physicaldesktop unverified
+- Next gate: UI parity partial;advancedmedia/backend/physicaldesktop unverified
 
 ## Local Records
 
@@ -13,9 +13,9 @@
 | Role | Latest Evidence | Covers |
 |------|-----------------|--------|
 | Planner | Requirements REQ-5 TASK-5 and acceptance matrix: plan the next coherent management slice in main.cpp/preview_backend.cpp/h and preview runner. Use explicit preview creator capability, guarded title/about editor, represented member/admin browsing. Preserve normal provider protocol, user mobile edits and running preview294/305. Reference edit_peer_info_box.cpp/info.style for borderless multiline description. Advanced management and strict original pixels remain open. Planned validation types: fixture-only/mock-only Qt, source-only pinned styles/export checks, manual-inspection PNGs; actual desktop needs a working native pipe. | REQ-5 |
-| Implementer | Updated client/src/app_desktop/main.cpp,docs/architecture/tdesktop-parity-audit.md anddocs/architecture/desktop-ui-trace.md for REQ-5 TASK-5 Pass369 C-779 I-779 S-779 nativeGift sender20pxavatar andconversionemphasis,plaincustommessage render andaccessibletext. No backend/assets/mobile changes. EXPLORATION_OUTPUT_ID tdesktop-ui-backend-parity-explore-r46-20261120070908 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261120070909 VISIBLE_OUTPUT_ID tdesktop-ui-backend-parity-visible-r46-20261120071002 PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261120131630. | REQ-5 |
-| Validator | Validated REQ-5 TASK-5 Pass369 byscripts/validate_desktop_preview_ui.py offscreenfocused3 andscripts/validate_desktop_gui_smoke.py GUI1 allexit0. Fixture-only/mock-only sourceGiftavatar/count,captures,literalmarkup/doublespaces/emoji,priorGiftCancel/send/error/stock/actor/session andprofilecollapse/rootcomposite/Back assertions pass. Real-product-path TCP7/7;source-only42 checks809inputs4freshmanifests42scripts2runners matchworking/index/export. Finalcaptures inspected. Evidence artifacts/desktop-page-pass369-focused.json,qa-results.json,source-proof.json,original-comparison.json. Strict26fail9unverified unchanged. DedicatedTray/GUI2 from368 andfull2/notifications367 arepriorbaselines only. NativeShell/backend/advancedGift remainunverified. | REQ-5 |
-| Reviewer | Pass369 same-agent review checked REQ-5 TASK-5 diff,Implementation Quality Contract,user-intent fit,counterexamples andrisks. NativeGift senderavatar20 derivesfrompinnedcustomemojifactor;conversioncount600 matches sourceemphasis. Titleescapesactorname andcustommessage usesplainQttext toretainliteralHTML/whitespace/Unicode. Actualrenderdocument suppliesaccessibilitydescription,andfixturecoverssameinputpath. Originalsourceimagesnotinvented. Obvious better alternative check:reuseQttextdocument andexistingavatar/theme helpers instead ofmanualtextsplitglyphpainting orHTMLinterpretinguserinput. Boundedfocused3/GUI1/TCP/source42/hashproof appropriateforGiftPreview-onlyrenderchange;priorbroaderchecks notclaimedfresh. Sourcebodymetricsretained;allpreviousprofile/stateassertions pass. AdvancedGift/animatedart/backend/nativeShell/newerreference remainexplicit;strict26fail9unverified,nofullparityclaim. | REQ-5 |
+| Implementer | Updated client/src/app_desktop/main.cpp,client/src/app_desktop/bubble_list_view.cpp,client/src/app_desktop/bubble_list_view.h,client/src/app_desktop/assets/native/,scripts/import_desktop_native_viewer.py andexistingnativeimporter countgates,docs/architecture/tdesktop-parity-audit.md anddocs/architecture/desktop-ui-trace.md for REQ-5 TASK-5 Pass370 C-780 I-780 S-780 basicphoto viewer/sourcecontrols/48originalmasks/explicit-sourcecontrollers/contextguards/Qtfixtures. No normalbackend/mobile changes. EXPLORATION_OUTPUT_ID tdesktop-ui-backend-parity-explore-r46-20261120070908 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261120070909 VISIBLE_OUTPUT_ID tdesktop-ui-backend-parity-visible-r46-20261120071002 PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261120153149. | REQ-5 |
+| Validator | Validated REQ-5 TASK-5 Pass370 fixture-only/mock-only scripts/validate_desktop_preview_ui.py offscreenfocused3/full2/notifications andscripts/validate_desktop_gui_smoke.py GUI1/GUI2,all exit0. Actualshared/timelineQtclicks,sourcegeometry/gallery/zoom/pan/rotate/retry/copy/atomicSave/protection/stalesession/deleteCancel+ownDelete,origin/draftpreservation,sourceMoreorder/fade/reveal/maximize/F11/titledrag pass. Real-product-path TCP7/7;source-only43 checks857inputs8freshmanifests43scripts2runners matchworking/index/export. Finalcaptures inspected. Evidence artifacts/desktop-page-pass370-focused.json,qa-results.json,source-proof.json,original-comparison.json. Strict26fail9unverified unchanged. SupportedComputerUsepipefailed07:00,noDesktopinput. NativeShell/OSclipboard/windowmanager/video/backendadvanced remainsunverified. | REQ-5 |
+| Reviewer | Pass370 same-agent review checked REQ-5 TASK-5 diff,Implementation Quality Contract,user-intent fit,counterexamples andrisks. Photoentryreplacesattachment-selection/save-onlybehaviorwithoutswitchingmainchat;videofallbackretained. Explicit-sourcecopy/save/deletecontrollerspreserveordinarydefaultsandactor/session/atomic/clipboardguards. Sourcepermissionunknownnotinferredasadmin;incominglocalDeleteconfirmationretainsunavailableAPIerrorratherthanfakesuccess. SourceMoreordercorrectedfrominitialinventedzoommenu;zoom/rotate remainkeyboard/bottomcontrols. Exact48originalmaskswith788countgates preserveall740previousassets. Obvious better alternative check:reuseexistingattachment/forward/delete/info/menu/themecontrollers withindependentviewercontext,insteadofnewbackendprotocolorsecondchatstore. Broaderfocused3/full2/GUI2/notifications/TCP/source43/hashproof appropriatefornewUIandsharedcontrollerchanges. Gallerycachebound/coalescingandfooterNameprofileareknownnextrefinements;bottomSaveAsandvideo/advancedstatesremainpartial. Strict26fail9unverified andnativeDesktoplimitsretained,nofullparityclaim. | REQ-5 |
 | Closer | Pre-close verify passed; prior role evidence is current. TASK-5 REQ-5 identified transient top-level menu-window source is closed by a partial milestone, while full native pixel acceptance remains incomplete. Final decision Progress with gate alignment partial26failed9unverified; final preview restarted and available. No commit,push,publish or baseline promotion. Continue static Settings/chat/info alignment with both Show-event and animation regressions retained; no blanket all-display no-flicker claim. | REQ-5 |
 
 ## Milestone History
@@ -8462,5 +8462,68 @@ Validation types: real-product-path, mock-only, fixture-only, source-only, dom-o
 ### 2026-11-20T13:17:13+00:00 - checkpoint
 
 - Detail: Pass369 Gift sender avatar andconversion emphasis: REQ-5 TASK-5 C-779 I-779 S-779 native20pxGiftavatar,formattedfallback,plainmessage andaccessibletext; verified: fixture-only/mock-only offscreenfocused3+GUI1;real-product-path TCP7/7;source-only42 checks809inputs4freshmanifests42scripts2runners;strict26fail9unverified unchanged; gate: partial
+- Covers: REQ-5
+
+### 2026-11-20T13:25:28+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261120132528: agent owns TASK-5
+
+### 2026-11-20T13:25:29+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261120132529 for TASK-5
+
+### 2026-11-20T14:48:22+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261120144822: agent owns TASK-5
+
+### 2026-11-20T14:48:23+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261120144823 for TASK-5
+
+### 2026-11-20T15:09:28+00:00 - role-implementer
+
+- Detail: Updated client/src/app_desktop/main.cpp,client/src/app_desktop/bubble_list_view.h,client/src/app_desktop/bubble_list_view.cpp,client/src/app_desktop/assets/native/ andscripts/import_desktop_native_viewer.py plusnativeimporter countgates for REQ-5 TASK-5 Pass370 basicphoto viewer. Addedrealimagefetch withbackgrounddecode,source800x600/min480x360 and90/46x54/44x32 controls,48original masks788assets22support,sourceMoreorder/darkmenu,independentmainchat/draft/gallery/zoom/pan/rotate/fade/retry/copy/save/forward/delete/ShowAll/ShowInChat,session/provider/sourcepolicy/request guards,windowgeometry/drag/resize. Copy/save/delete localcontrollers accept explicitsource,ordinary callers retained. Correctedconstclipboardfixture error;source43 andnormal/dark2 diagnostics passed;optimizedbuildandfinalacceptancepending. Nativepipe retry failed,no Desktopinput/launch/close. No backendprotocol/mobile changes. EXPLORATION_OUTPUT_ID tdesktop-ui-backend-parity-explore-r46-20261120070908 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261120070909 VISIBLE_OUTPUT_ID tdesktop-ui-backend-parity-visible-r46-20261120071002 PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261120144823.
+- Covers: REQ-5
+
+### 2026-11-20T15:31:49+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261120153149: agent owns TASK-5
+
+### 2026-11-20T15:31:49+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261120153149 for TASK-5
+
+### 2026-11-20T15:32:27+00:00 - role-implementer
+
+- Detail: Updated client/src/app_desktop/main.cpp,client/src/app_desktop/bubble_list_view.cpp,client/src/app_desktop/bubble_list_view.h,client/src/app_desktop/assets/native/,scripts/import_desktop_native_viewer.py andexistingnativeimporter countgates,docs/architecture/tdesktop-parity-audit.md anddocs/architecture/desktop-ui-trace.md for REQ-5 TASK-5 Pass370 C-780 I-780 S-780 basicphoto viewer/sourcecontrols/48originalmasks/explicit-sourcecontrollers/contextguards/Qtfixtures. No normalbackend/mobile changes. EXPLORATION_OUTPUT_ID tdesktop-ui-backend-parity-explore-r46-20261120070908 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261120070909 VISIBLE_OUTPUT_ID tdesktop-ui-backend-parity-visible-r46-20261120071002 PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261120153149.
+- Covers: REQ-5
+
+### 2026-11-20T15:32:27+00:00 - role-validator
+
+- Detail: Validated REQ-5 TASK-5 Pass370 fixture-only/mock-only scripts/validate_desktop_preview_ui.py offscreenfocused3/full2/notifications andscripts/validate_desktop_gui_smoke.py GUI1/GUI2,all exit0. Actualshared/timelineQtclicks,sourcegeometry/gallery/zoom/pan/rotate/retry/copy/atomicSave/protection/stalesession/deleteCancel+ownDelete,origin/draftpreservation,sourceMoreorder/fade/reveal/maximize/F11/titledrag pass. Real-product-path TCP7/7;source-only43 checks857inputs8freshmanifests43scripts2runners matchworking/index/export. Finalcaptures inspected. Evidence artifacts/desktop-page-pass370-focused.json,qa-results.json,source-proof.json,original-comparison.json. Strict26fail9unverified unchanged. SupportedComputerUsepipefailed07:00,noDesktopinput. NativeShell/OSclipboard/windowmanager/video/backendadvanced remainsunverified.
+- Covers: REQ-5
+
+### 2026-11-20T15:32:28+00:00 - role-reviewer
+
+- Detail: Pass370 same-agent review checked REQ-5 TASK-5 diff,Implementation Quality Contract,user-intent fit,counterexamples andrisks. Photoentryreplacesattachment-selection/save-onlybehaviorwithoutswitchingmainchat;videofallbackretained. Explicit-sourcecopy/save/deletecontrollerspreserveordinarydefaultsandactor/session/atomic/clipboardguards. Sourcepermissionunknownnotinferredasadmin;incominglocalDeleteconfirmationretainsunavailableAPIerrorratherthanfakesuccess. SourceMoreordercorrectedfrominitialinventedzoommenu;zoom/rotate remainkeyboard/bottomcontrols. Exact48originalmaskswith788countgates preserveall740previousassets. Obvious better alternative check:reuseexistingattachment/forward/delete/info/menu/themecontrollers withindependentviewercontext,insteadofnewbackendprotocolorsecondchatstore. Broaderfocused3/full2/GUI2/notifications/TCP/source43/hashproof appropriatefornewUIandsharedcontrollerchanges. Gallerycachebound/coalescingandfooterNameprofileareknownnextrefinements;bottomSaveAsandvideo/advancedstatesremainpartial. Strict26fail9unverified andnativeDesktoplimitsretained,nofullparityclaim.
+- Covers: REQ-5
+
+## Pass370 basic native photo viewer (gate: partial)
+
+- Timestamp: 2026-11-20T15:32:28+00:00
+- Delivered: REQ-5 TASK-5 C-780 I-780 S-780 nativebasicphoto viewer,48originalmasks,sourcecontrols/menus/explicit-sourceactions/contextguards
+- Verified: fixture-only/mock-only offscreenfocused3+full2+GUI2+notifications;real-product-path TCP7/7;source-only43 checks857inputs8freshmanifests43scripts2runners;strict26fail9unverified unchanged
+- Next: RefinephotofooterName/profileandboundedlatestpendingimage loading/cache,thenremainingmedia/profile/management UI;backend/newerreference later
+- Covers: REQ-5
+
+### Verification - Pass370 basic native photo viewer (gate: partial)
+
+- Timestamp: 2026-11-20T15:32:28+00:00
+- Verified: fixture-only/mock-only offscreenfocused3+full2+GUI2+notifications;real-product-path TCP7/7;source-only43 checks857inputs8freshmanifests43scripts2runners;strict26fail9unverified unchanged
+- Covers: REQ-5
+
+### 2026-11-20T15:32:28+00:00 - checkpoint
+
+- Detail: Pass370 basic native photo viewer: REQ-5 TASK-5 C-780 I-780 S-780 nativebasicphoto viewer,48originalmasks,sourcecontrols/menus/explicit-sourceactions/contextguards; verified: fixture-only/mock-only offscreenfocused3+full2+GUI2+notifications;real-product-path TCP7/7;source-only43 checks857inputs8freshmanifests43scripts2runners;strict26fail9unverified unchanged; gate: partial
 - Covers: REQ-5
 

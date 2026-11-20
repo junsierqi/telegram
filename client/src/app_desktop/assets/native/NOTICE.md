@@ -390,3 +390,7 @@ are preserved byte-for-byte at1x/2x/3x,including original transparent canvas.
 ## Boost feature masks
 
 Original Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f limits/boost and premium feature PNGs retain24px canvases and original bytes at1x/2x/3x; ui/boxes/boost_box.cpp and ui/effects/premium.style.
+
+## Photo viewer masks
+
+Original Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f media/view/media_view.style navigation and Windows title masks retain their24px and44x32px canvases and complete PNG bytes at1x/2x/3x, including original shadow layers. See upstream GPL license above.

@@ -157,6 +157,7 @@ public:
     QRect replyRect(const QStyleOptionViewItem& option,const QModelIndex& index) const;
     QVector<QPair<QString,QRect>> reactionRects(const QStyleOptionViewItem& option,const QModelIndex& index) const;
     QRect attachmentCardRect(const QStyleOptionViewItem& option,const QModelIndex& index) const;
+    QRect photoRect(const QStyleOptionViewItem& option,const QModelIndex& index) const;
     QRect actionButtonRect(const QStyleOptionViewItem& option,
                            const QModelIndex& index) const;
 

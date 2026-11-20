@@ -252,5 +252,21 @@
   "boost_profile_color": "settings/premium/features/feature_color_profile",
   "boost_profile_icon": "settings/premium/features/feature_profile_cover",
   "boost_name_color": "settings/premium/features/feature_color_names",
-  "invite_revoked": "info/edit/links_revoked"
+  "invite_revoked": "info/edit/links_revoked",
+  "viewer_next": "mediaview/next",
+  "viewer_next_shadow": "mediaview/next_shadow",
+  "viewer_save": "mediaview/download",
+  "viewer_save_locked": "mediaview/download_locked",
+  "viewer_rotate": "mediaview/rotate",
+  "viewer_share": "mediaview/viewer_share",
+  "viewer_title_close": "mediaview/title_viewer_button_close",
+  "viewer_title_close_shadow": "mediaview/title_viewer_shadow_close",
+  "viewer_title_minimize": "mediaview/title_viewer_button_minimize",
+  "viewer_title_minimize_shadow": "mediaview/title_viewer_shadow_minimize",
+  "viewer_title_maximize": "mediaview/title_viewer_button_maximize",
+  "viewer_title_maximize_shadow": "mediaview/title_viewer_shadow_maximize",
+  "viewer_title_restore": "mediaview/title_viewer_button_restore",
+  "viewer_title_restore_shadow": "mediaview/title_viewer_shadow_restore",
+  "viewer_shadow_top": "mediaview/shadow_top",
+  "viewer_shadow_bottom": "mediaview/shadow_bottom"
 }

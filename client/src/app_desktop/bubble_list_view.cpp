@@ -624,6 +624,17 @@ QVector<QPair<QString,QRect>> BubbleDelegate::reactionRects(const QStyleOptionVi
     return result;
 }
 
+QRect BubbleDelegate::photoRect(const QStyleOptionViewItem& original,const QModelIndex& index) const {
+    if(!index.isValid() || index.data(BubbleMessageModel::DeletedRole).toBool() || !native_photo(index)) return {};
+    auto option=original; option.rect.setTop(option.rect.top()+topPadding(original,index));
+    const auto layout=measure(index,option.rect.width()); if(layout.thumbnailHeight<=0) return {};
+    const bool outgoing=index.data(BubbleMessageModel::OutgoingRole).toBool(),avatar=!index.data(BubbleMessageModel::AvatarSeedRole).toString().isEmpty();
+    const int x=outgoing ? option.rect.right()-kSideMargin-layout.bubbleSize.width() : option.rect.left()+kSideMargin+(avatar ? kAvatarSize+kAvatarBubbleGap-1 : 0);
+    const int inset=standalone_photo(index) || layout.senderHeight+layout.forwardedHeight+layout.replyHeight==0 ? 0 : kBubblePaddingY;
+    const int y=option.rect.top()+message_top_padding(index)+inset+layout.senderHeight+layout.forwardedHeight+layout.replyHeight;
+    return QRect(x,y,layout.thumbnailWidth,layout.thumbnailHeight-(layout.textHeight>0 ? 5 : 0));
+}
+
 QRect BubbleDelegate::attachmentCardRect(const QStyleOptionViewItem& original,const QModelIndex& index) const {
     if(!index.isValid() || index.data(BubbleMessageModel::DeletedRole).toBool()) return {};
     auto option=original; option.rect.setTop(option.rect.top()+topPadding(original,index)); const auto layout=measure(index,option.rect.width()); if(layout.fileCardHeight==0) return {};
@@ -1488,6 +1499,7 @@ void BubbleListView::mouseDoubleClickEvent(QMouseEvent* event) {
     if(!selected_ids_.isEmpty() || (selection_click_ms_>0 && QDateTime::currentMSecsSinceEpoch()-selection_click_ms_<QApplication::doubleClickInterval())) { selection_pressed_id_.clear(); selection_press_consumed_=true; event->accept(); return; }
     const auto idx = indexAt(event->pos());
     QStyleOptionViewItem option; initViewItemOption(&option); option.rect=visualRect(idx);
+    if(event->button()==Qt::LeftButton && delegate_->photoRect(option,idx).contains(event->pos())) { event->accept(); return; }
     if(event->button()==Qt::LeftButton && !scheduled_mode_) for(const auto& reaction:delegate_->reactionRects(option,idx)) if(reaction.second.contains(event->pos())) { mousePressEvent(event); return; }
     if (event->button() == Qt::LeftButton && idx.isValid()
         && !idx.data(BubbleMessageModel::DeletedRole).toBool()) {
@@ -1548,6 +1560,7 @@ void BubbleListView::mouseReleaseEvent(QMouseEvent* event) {
         option.rect = visualRect(idx);
         const auto reply=delegate_->replyRect(option,idx);
         if(reply.contains(event->pos())) { const auto target=idx.data(BubbleMessageModel::ReplyToRole).toString(); if(!focusMessage(target)) emit replyTargetUnavailable(target); event->accept(); return; }
+        if(delegate_->photoRect(option,idx).contains(event->pos())) { emit attachmentDownloadRequested(model_->messageIdAt(idx.row())); event->accept(); return; }
         const auto media=delegate_->attachmentCardRect(option,idx);
         if(media.contains(event->pos())) { const auto id=model_->messageIdAt(idx.row()); if(idx.data(BubbleMessageModel::AttachmentMimeRole).toString().startsWith("audio/")) { const qreal progress=event->pos().x()<media.left()+56 ? -1.0 : std::clamp(qreal(event->pos().x()-media.left()-56)/std::max(1,media.width()-56),qreal(0),qreal(1)); emit voicePlaybackRequested(id,progress); } else emit attachmentDownloadRequested(id); event->accept(); return; }
         const QRect actionRect = delegate_->actionButtonRect(option, idx);
