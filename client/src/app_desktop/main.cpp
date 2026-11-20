@@ -2450,6 +2450,8 @@ class NativeGiftPreview final : public QWidget {
 public:
     NativeGiftPreview(QString service,QString title,QString fallback,QWidget* parent=nullptr):QWidget(parent),service_(std::move(service)),title_(std::move(title)),fallback_(std::move(fallback)) { setObjectName("giftSendPreview"); fit(); }
     void setMessage(const QString& value) { message_=value; fit(); update(); }
+    void setSender(QString name,QImage avatar) { sender_=std::move(name); sender_avatar_=std::move(avatar); fit(); update(); }
+    void setConversionCount(QString count) { conversion_count_=std::move(count); fit(); update(); }
     void setArtwork(QImage image) { artwork_=std::move(image); update(); }
     void refreshNativePalette() { update(); }
 protected:
@@ -2464,19 +2466,45 @@ protected:
         const int serviceWidth=std::min(std::max(24,width()-32),QFontMetrics(serviceFont).horizontalAdvance(service_)+24);
         const QRect service((width()-serviceWidth)/2,8,serviceWidth,serviceHeight+7);
         p.setPen(Qt::NoPen); p.setBrush(bg); p.drawRoundedRect(service,8,8); drawText(p,service.adjusted(12,3,-12,-4),service_,false,fg);
-        const int top=service.bottom()+1+4,cardHeight=124+8+textHeight(title_,200,true)+8+textHeight(description(),200,false);
+        const int top=service.bottom()+1+4,cardHeight=124+8+richHeight(true)+8+richHeight(false);
         const QRect card((width()-224)/2,top,224,cardHeight); p.setPen(Qt::NoPen); p.setBrush(bg); p.drawRoundedRect(card,20,20);
         if(!artwork_.isNull()) { const auto size=artwork_.size().scaled(QSize(96,96),Qt::KeepAspectRatio); p.drawImage(QRect(QPoint(card.center().x()-size.width()/2,card.top()+12+(96-size.height())/2),size),artwork_); }
-        const int titleTop=card.top()+124+4; const int titleHeight=textHeight(title_,200,true);
-        drawText(p,QRect(card.left()+12,titleTop,200,titleHeight),title_,true,fg);
-        drawText(p,QRect(card.left()+12,titleTop+titleHeight+8,200,textHeight(description(),200,false)),description(),false,fg);
+        const int titleTop=card.top()+124+4; const int titleHeight=richHeight(true);
+        drawRich(p,QRect(card.left()+12,titleTop,200,titleHeight),true,fg);
+        drawRich(p,QRect(card.left()+12,titleTop+titleHeight+8,200,richHeight(false)),false,fg);
     }
 private:
-    QString description() const { return message_.isEmpty() ? fallback_ : message_; }
+    void prepareRich(QTextDocument& document,bool title) const {
+        QFont font("Open Sans"); font.setPixelSize(13); font.setWeight(title ? QFont::DemiBold : QFont::Normal);
+        document.setDefaultFont(font); document.setDocumentMargin(0); document.setTextWidth(200);
+        QString html;
+        if(title && !sender_avatar_.isNull()) {
+            document.addResource(QTextDocument::ImageResource,QUrl("gift-sender"),sender_avatar_);
+            html="Gift from <img src='gift-sender' width='20' height='20' style='vertical-align:middle'> "+sender_.toHtmlEscaped();
+        } else if(title) html=title_.toHtmlEscaped();
+        else {
+            html=(message_.isEmpty() ? fallback_ : message_).toHtmlEscaped();
+            if(message_.isEmpty() && !conversion_count_.isEmpty()) html.replace(conversion_count_.toHtmlEscaped()+" Star","<span style='font-weight:600'>"+conversion_count_.toHtmlEscaped()+"</span> Star");
+        }
+        if(!title && !message_.isEmpty()) document.setPlainText(message_); else document.setHtml(html);
+        QTextCursor cursor(&document); cursor.select(QTextCursor::Document);
+        QTextBlockFormat block; block.setAlignment(Qt::AlignHCenter); block.setTopMargin(0); block.setBottomMargin(0);
+        block.setLineHeight(title ? 20 : QFontMetrics(font).height(),QTextBlockFormat::FixedHeight); cursor.mergeBlockFormat(block);
+        if(title) { QTextCharFormat format; format.setFontWeight(QFont::DemiBold); cursor.mergeCharFormat(format); }
+    }
+    int richHeight(bool title) const { QTextDocument document; prepareRich(document,title); return std::max(20,qCeil(document.size().height())); }
+    void drawRich(QPainter& painter,const QRect& rect,bool title,QColor ink) const {
+        QTextDocument document; prepareRich(document,title);
+        QAbstractTextDocumentLayout::PaintContext context; context.palette.setColor(QPalette::Text,ink);
+        painter.save(); painter.translate(rect.topLeft()); document.documentLayout()->draw(&painter,context); painter.restore();
+    }
     static int textHeight(const QString& value,int width,bool bold) { QFont font("Open Sans"); font.setPixelSize(13); font.setWeight(bold ? QFont::DemiBold : QFont::Normal); return std::max(20,QFontMetrics(font).boundingRect(QRect(0,0,width,2000),Qt::TextWordWrap|Qt::AlignHCenter,value).height()); }
     static void drawText(QPainter& p,const QRect& rect,const QString& value,bool bold,QColor ink) { QFont font("Open Sans"); font.setPixelSize(13); font.setWeight(bold ? QFont::DemiBold : QFont::Normal); p.setFont(font); p.setPen(ink); p.drawText(rect,Qt::TextWordWrap|Qt::AlignHCenter|Qt::AlignTop,value); }
-    void fit() { const int wide=std::max(1,width()-56); setFixedHeight(8+textHeight(service_,wide,false)+7+4+124+8+textHeight(title_,200,true)+8+textHeight(description(),200,false)+8); }
-    QString service_,title_,fallback_,message_; QImage artwork_;
+    void fit() {
+        const int wide=std::max(1,width()-56); setFixedHeight(8+textHeight(service_,wide,false)+7+4+124+8+richHeight(true)+8+richHeight(false)+8);
+        QTextDocument description; prepareRich(description,false); setAccessibleName(title_); setAccessibleDescription(description.toPlainText());
+    }
+    QString service_,title_,fallback_,message_,sender_,conversion_count_; QImage artwork_,sender_avatar_;
 };
 
 class NativePhonePartInput final : public QLineEdit {
@@ -12722,7 +12750,12 @@ protected:
         const auto service=context.self ? "You bought a gift for "+cost : context.channel ? context.actor_name+" sent a gift to "+context.name+" for "+cost : context.actor_name+" sent you a gift for "+cost;
         const auto previewTitle=offer.kind==desktop_ui::PreviewGiftKind::Premium ? QString::number(offer.months)+(offer.months==1 ? " Month Premium" : " Months Premium") : context.self ? QString("Saved Gift") : "Gift from "+context.actor_name;
         const auto fallback=offer.kind==desktop_ui::PreviewGiftKind::Premium ? QString("Subscription for exclusive Telegram features.") : QString("Display this gift %1 or convert it to %2 Stars.").arg(context.channel ? "in channel's Gifts" : "on your page").arg(offer.converted_stars);
-        auto* preview=new NativeGiftPreview(service,previewTitle,fallback); body->addWidget(preview);
+        auto* preview=new NativeGiftPreview(service,previewTitle,fallback);
+        if(offer.kind==desktop_ui::PreviewGiftKind::Stars) {
+            preview->setConversionCount(QString::number(offer.converted_stars));
+            if(!context.self) preview->setSender(context.actor_name,avatar_pixmap_for(context.actor,context.actor_name,20).toImage());
+        }
+        body->addWidget(preview);
         auto* fieldWrap=new QWidget(); fieldWrap->setProperty("nativeGiftBackground","transparent"); auto* fieldLayout=new QVBoxLayout(fieldWrap); fieldLayout->setContentsMargins(20,15,20,11); auto* field=new NativeGiftMessageField(fieldWrap); fieldLayout->addWidget(field); body->addWidget(fieldWrap);
         auto emojiPopup=std::make_shared<QPointer<NativeEmojiPanel>>();
         connect(field->emojiButton(),&QToolButton::clicked,dialog,[this,context,page=QPointer<NativeGiftDialog>(dialog),field,emojiPopup] {
@@ -16325,6 +16358,11 @@ protected:
         field->editor()->clear(); field->emojiButton()->click(); qApp->processEvents();
         QPointer<NativeEmojiPanel> chooser=dynamic_cast<NativeEmojiPanel*>(first_top_level("emojiPanelPopup")); require(chooser,"gift emoji button did not open picker");
         const char32_t smile=0x1f600; const auto token=QString::fromUcs4(&smile,1); chooser->tokenSelected(token); qApp->processEvents(); require(field->editor()->toPlainText()==token && composer_snapshot().text==draft.text,"gift emoji targeted main composer orlost token"); if(chooser) chooser->close();
+        const auto literalGiftMessage=QString::fromUtf8("<b>Gift  &  message</b> ")+token;
+        field->editor()->setPlainText(literalGiftMessage); qApp->processEvents();
+        auto* renderedGiftPreview=send->findChild<QWidget*>("giftSendPreview");
+        require(renderedGiftPreview && renderedGiftPreview->accessibleDescription()==literalGiftMessage,"gift preview parsed markup or collapsed literal message spaces");
+        capture(send,"gift-send-literal-message");
         field->editor()->setPlainText("Enjoy it"); qApp->processEvents();
         const auto submitImage=submit->grab().toImage(); require(submitImage.pixelColor(submitImage.width()/2,qRound(4*submitImage.devicePixelRatio()))==native_resolved_color("activeButtonBg",QColor(desktop_ui::design::active_theme().primary)),"gift primary button lost native active background");
         capture(send,"gift-send-premium"); submit->click(); submit->click();
