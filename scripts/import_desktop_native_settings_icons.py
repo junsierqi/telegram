@@ -28,7 +28,7 @@ def main():
     for entry in manifest['assets'] + manifest['support_files']:
         assert digest((TARGET / entry['path']).read_bytes()) == entry['sha256'], entry['path']
     prepared, records = {}, []
-    for name, side in (('menu/network',24), ('menu/colors',24), ('settings/premium/features/feature_color_names',24), ('dialogs/dialogs_cancel_search',18), ('info/info_back',32), ('menu/payment_email',24), ('settings/photo',24), ('info/edit/links_link',32), ('stickers_reorder',20), ('history_file_download',32), ('menu/submenu_arrow',24), ('menu/export',24), ('menu/clear',24), ('menu/manage',24), ('menu/report',24), ('menu/boosts',24), ('menu/select',24), ('menu/save_image',24), ('menu/download',24), ('info/edit/links_copy',32), ('info/edit/links_share',32), ('info/edit/links_reactivate',32), ('info/edit/links_delete',32), ('info/edit/dotsmini',32), ('info/edit/roundbtn_plus',32), ('qr_mini',24),('limits/boost', 24),('settings/premium/features/feature_wallpaper', 24),('settings/premium/features/feature_custombg', 24),('settings/premium/features/feature_emoji_pack', 24),('settings/premium/features/feature_links2', 24),('settings/premium/features/feature_reactions', 24),('settings/premium/features/feature_status', 24),('settings/premium/features/feature_links', 24),('settings/premium/features/feature_stories', 24),('settings/premium/features/feature_voice', 24),('menu/translate', 24),('settings/premium/features/feature_off_sponsored', 24),('settings/premium/features/feature_color_profile', 24),('settings/premium/features/feature_profile_cover', 24)):
+    for name, side in (('menu/network',24), ('menu/colors',24), ('settings/premium/features/feature_color_names',24), ('dialogs/dialogs_cancel_search',18), ('info/info_back',32), ('menu/payment_email',24), ('settings/photo',24), ('info/edit/links_link',32), ('stickers_reorder',20), ('history_file_download',32), ('menu/submenu_arrow',24), ('menu/export',24), ('menu/clear',24), ('menu/manage',24), ('menu/report',24), ('menu/boosts',24), ('menu/select',24), ('menu/save_image',24), ('menu/download',24), ('info/edit/links_copy',32), ('info/edit/links_share',32), ('info/edit/links_reactivate',32), ('info/edit/links_delete',32), ('info/edit/dotsmini',32), ('info/edit/roundbtn_plus',32), ('qr_mini',24),('limits/boost', 24),('settings/premium/features/feature_wallpaper', 24),('settings/premium/features/feature_custombg', 24),('settings/premium/features/feature_emoji_pack', 24),('settings/premium/features/feature_links2', 24),('settings/premium/features/feature_reactions', 24),('settings/premium/features/feature_status', 24),('settings/premium/features/feature_links', 24),('settings/premium/features/feature_stories', 24),('settings/premium/features/feature_voice', 24),('menu/translate', 24),('settings/premium/features/feature_off_sponsored', 24),('settings/premium/features/feature_color_profile', 24),('settings/premium/features/feature_profile_cover', 24),('info/edit/links_revoked',32)):
         for scale in (1, 2, 3):
             suffix = '' if scale == 1 else f'@{scale}x'
             source = f'Telegram/Resources/icons/{name}{suffix}.png'
@@ -69,7 +69,7 @@ def main():
     index = next(i for i, entry in enumerate(original) if entry['path'].startswith('icons/controls/'))
     manifest['assets'] = original[:index] + records + original[index:]
     manifest['asset_count'] = len(manifest['assets'])
-    assert len({entry['path'] for entry in manifest['assets']}) == manifest['asset_count'] == 737
+    assert len({entry['path'] for entry in manifest['assets']}) == manifest['asset_count'] == 740
     icons = json.loads((TARGET / 'icon-map.json').read_text(encoding='utf-8'))
     icons['settings_network'] = 'menu/network'
     icons['settings_account_colors'] = 'menu/colors'
@@ -86,6 +86,7 @@ def main():
     icons.update({'header_export':'menu/export','header_clear':'menu/clear','header_manage':'menu/manage','header_report':'menu/report','header_boost':'menu/boosts','header_no_share':'menu/share_off.svg','header_checklist':'menu/select'})
     icons.update(invite_copy='info/edit/links_copy',invite_share='info/edit/links_share',invite_reactivate='info/edit/links_reactivate',invite_delete='info/edit/links_delete',invite_more='info/edit/dotsmini',invite_create='info/edit/roundbtn_plus',qr_preview='qr_mini',qr_plane='plane_white.svg')
     icons.update({'boost_badge': 'limits/boost', 'boost_background': 'settings/premium/features/feature_wallpaper', 'boost_custom_background': 'settings/premium/features/feature_custombg', 'boost_custom_emoji': 'settings/premium/features/feature_emoji_pack', 'boost_link_icon': 'settings/premium/features/feature_links2', 'boost_reactions': 'settings/premium/features/feature_reactions', 'boost_status': 'settings/premium/features/feature_status', 'boost_links': 'settings/premium/features/feature_links', 'boost_stories': 'settings/premium/features/feature_stories', 'boost_transcribe': 'settings/premium/features/feature_voice', 'boost_translate': 'menu/translate', 'boost_no_ads': 'settings/premium/features/feature_off_sponsored', 'boost_profile_color': 'settings/premium/features/feature_color_profile', 'boost_profile_icon': 'settings/premium/features/feature_profile_cover'})
+    icons['invite_revoked'] = 'info/edit/links_revoked'
     icons['boost_name_color'] = 'settings/premium/features/feature_color_names'
     icons.update(menu_save_image='menu/save_image',menu_download='menu/download',wallpaper_check='overview_photo_check')
     prepared['icon-map.json'] = (json.dumps(icons, indent=2) + '\n').encode()
@@ -154,7 +155,7 @@ def main():
         else:
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(data)
-    print(('Verified' if args.verify_only else 'Imported') + '737 assets/22support;123original settings/sidebar/account/document/menu/wallpaper/invite/QR/boost masks and2vectors')
+    print(('Verified' if args.verify_only else 'Imported') + '740 assets/22support;126original settings/sidebar/account/document/menu/wallpaper/invite/QR/boost masks and2vectors')
     return 0
 
 

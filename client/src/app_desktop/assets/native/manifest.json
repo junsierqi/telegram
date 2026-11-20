@@ -3,7 +3,7 @@
   "resource_prefix": ":/native/",
   "tdesktop_commit": "690d9209eebef6b2d4efc1778b2a100b9fa6d55f",
   "lib_ui_commit": "2485c73fa0d5bd387a218461467d048ba7203f6a",
-  "asset_count": 737,
+  "asset_count": 740,
   "assets": [
     {
       "path": "fonts/OpenSans-Italic.ttf",
@@ -9108,6 +9108,72 @@
       "implementation_target": "client/src/app_desktop/assets/native/icons/settings/premium/features/feature_profile_cover@3x.png"
     },
     {
+      "path": "icons/info/edit/links_revoked.png",
+      "sha256": "7e5beb89d24096225ceabf14801214d035429a4786bfe117d65efee558ab58b7",
+      "bytes": 737,
+      "source": "Telegram/Resources/icons/info/edit/links_revoked.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/info/edit/links_revoked.png",
+      "source_sha256": "7e5beb89d24096225ceabf14801214d035429a4786bfe117d65efee558ab58b7",
+      "pixel_size": [
+        32,
+        32
+      ],
+      "scale": 1,
+      "rgba_sha256": "f6c55deb7dd5a591a477c05b5c286d898d5aaecde0ee621bf605788929637f6f",
+      "id": "A-native-info-edit-links_revoked-1x",
+      "type": "icon-mask",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp fillHistoryActions / menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
+      "status": "reused",
+      "handling_decision": "Original PNG bytes and32px canvas unchanged.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/info/edit/links_revoked.png"
+    },
+    {
+      "path": "icons/info/edit/links_revoked@2x.png",
+      "sha256": "3c836b42e779ab83804370b6690e32f8b659fbe8876d0b46b83ce6cdda4bd6b2",
+      "bytes": 1433,
+      "source": "Telegram/Resources/icons/info/edit/links_revoked@2x.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/info/edit/links_revoked@2x.png",
+      "source_sha256": "3c836b42e779ab83804370b6690e32f8b659fbe8876d0b46b83ce6cdda4bd6b2",
+      "pixel_size": [
+        64,
+        64
+      ],
+      "scale": 2,
+      "rgba_sha256": "6134c86152297a4066e6cc5ae9217622daa0c6c8503c171f4b61698ef56083af",
+      "id": "A-native-info-edit-links_revoked-2x",
+      "type": "icon-mask",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp fillHistoryActions / menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
+      "status": "reused",
+      "handling_decision": "Original PNG bytes and32px canvas unchanged.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/info/edit/links_revoked@2x.png"
+    },
+    {
+      "path": "icons/info/edit/links_revoked@3x.png",
+      "sha256": "6dc886b16cde16e8891294395e55ac5d4990b1a82bf3941829b3b4dcc109a583",
+      "bytes": 2242,
+      "source": "Telegram/Resources/icons/info/edit/links_revoked@3x.png",
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/Resources/icons/info/edit/links_revoked@3x.png",
+      "source_sha256": "6dc886b16cde16e8891294395e55ac5d4990b1a82bf3941829b3b4dcc109a583",
+      "pixel_size": [
+        96,
+        96
+      ],
+      "scale": 3,
+      "rgba_sha256": "d2cf453addf4c4830359961c2a4d85ab4bb50c1b1b61aa5fd2e006c57cbda825",
+      "id": "A-native-info-edit-links_revoked-3x",
+      "type": "icon-mask",
+      "required": true,
+      "license": "Upstream Telegram Desktop resource bundle; see NOTICE.md",
+      "source_evidence": "Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f window_peer_menu.cpp fillHistoryActions / menu_icons.style / dialogs.style / info.style / settings_information.cpp / edit_peer_usernames_list.cpp / ui/chat/chat.style",
+      "status": "reused",
+      "handling_decision": "Original PNG bytes and32px canvas unchanged.",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/info/edit/links_revoked@3x.png"
+    },
+    {
       "path": "icons/overview_photo_check.png",
       "sha256": "0750fdb53fa446344bb7a914efb9acb90257fb3df6dfacdf74a6bceadcbf7e8f",
       "bytes": 309,
@@ -13805,7 +13871,7 @@
     },
     {
       "path": "icon-map.json",
-      "sha256": "fb9ad0e71b7cdeb857cb164bec56e3699d2a347535aa0abab496250eb8663545"
+      "sha256": "2d6c9c541136fef90b890440b156a4607359e4c540c1dccd1c5020b8ef17d662"
     },
     {
       "path": "qrcodegen/LICENSE-MIT.txt",

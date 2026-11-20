@@ -818,7 +818,8 @@ public:
     void setHeightChangedCallback(std::function<void()> callback) { height_changed_=std::move(callback); }
     void refreshPalette() {
         const auto variant=desktop_ui::design::active_theme_variant(); const char* muted[]={"#999999","#999999","#708499","#82868a"};
-        label_->setStyleSheet(QString("font-size:13px;color:%1;background:transparent;padding:0;margin:0;").arg(desktop_ui::design::colorize_theme_color(QColor(muted[static_cast<int>(variant)]),variant).name()));
+        const auto textColor=property("nativeAttentionHelp").toBool() ? native_resolved_color("boxTextFgError",QColor("#df3f40")) : desktop_ui::design::colorize_theme_color(QColor(muted[static_cast<int>(variant)]),variant);
+        label_->setStyleSheet(QString("font-size:13px;color:%1;background:transparent;padding:0;margin:0;").arg(textColor.name()));
         refreshLinkStyle(); refreshHeight(); update();
     }
     int heightForWidth(int width) const override { const auto margins=layout()->contentsMargins(); return label_->heightForWidth(std::max(1,width-margins.left()-margins.right()))+margins.top()+margins.bottom(); }
@@ -3076,6 +3077,111 @@ protected:
     void paintEvent(QPaintEvent* event) override { NativeSettingsRow::paintEvent(event); QPainter p(this); p.setRenderHint(QPainter::Antialiasing); const auto active=native_resolved_color("windowBgActive",QColor(desktop_ui::design::native_settings_colors().active_text)); p.setPen(Qt::NoPen); p.setBrush(active); p.drawEllipse(QRect(22,7,18,18)); p.save(); p.setClipRect(QRect(22,7,18,18)); desktop_assets::native_icon("invite_create",32,native_resolved_color("windowFgActive",Qt::white)).paint(&p,QRect(15,0,32,32)); p.restore(); QFont font("Open Sans"); font.setPixelSize(13); font.setWeight(QFont::DemiBold); p.setFont(font); p.setPen(native_resolved_color(underMouse() || isDown() ? "lightButtonFgOver" : "lightButtonFg",active)); p.drawText(60,7+qRound(QFontMetricsF(font).ascent()),p.fontMetrics().elidedText(text(),Qt::ElideRight,std::max(0,width()-72))); }
 };
 
+// Source: edit_peer_invite_links.cpp ComputeProgress/ComputeStatus/rowPaintIcon,
+// and edit_peer_invite_link.cpp IsExpiredLink. No service mutation here.
+bool native_invite_expired(const desktop_ui::PreviewInviteLink &link, qint64 now) {
+    return (link.expires_at_ms > 0 && link.expires_at_ms <= now) ||
+           (link.usage_limit > 0 && link.usage >= link.usage_limit);
+}
+double native_invite_progress(const desktop_ui::PreviewInviteLink &link, qint64 now) {
+    if (link.expires_at_ms <= link.created_at_ms && link.usage_limit <= 0)
+        return -1.;
+    const double time = link.expires_at_ms <= link.created_at_ms || now <= link.created_at_ms ? 0.
+                        : link.expires_at_ms <= now                                           ? 1.
+                                                    : double(now - link.created_at_ms) /
+                                                          double(link.expires_at_ms - link.created_at_ms);
+    const double used =
+        link.usage_limit <= 0 || link.usage <= 0 ? 0. : std::min(1., double(link.usage) / link.usage_limit);
+    return std::max(time, used);
+}
+QColor native_invite_color(const desktop_ui::PreviewInviteLink &link, qint64 now) {
+    const auto progress = native_invite_progress(link, now);
+    return link.revoked      ? native_resolved_color("windowSubTextFg", Qt::gray)
+           : progress >= 1   ? native_resolved_color("msgFile3Bg", QColor("#e5646a"))
+           : progress >= .75 ? native_resolved_color("msgFile4Bg", QColor("#e9be4a"))
+           : progress >= 0   ? native_resolved_color("msgFile2Bg", QColor("#5fb669"))
+                             : native_resolved_color("msgFile1Bg", QColor("#5caee5"));
+}
+QString native_invite_status(const desktop_ui::PreviewInviteLink &link, qint64 now) {
+    const bool expired = native_invite_expired(link, now);
+    QString result = link.usage ? QString("%1 joined").arg(link.usage)
+                     : !expired && !link.revoked && link.usage_limit > 0
+                         ? QString("%1 can join").arg(link.usage_limit)
+                         : QString("No one joined yet");
+    if (link.revoked)
+        return result;
+    if (expired)
+        return result + QStringLiteral(" \u2022 Expired");
+    if (link.usage > 0 && link.usage_limit > link.usage)
+        result += QString(", %1 remaining").arg(link.usage_limit - link.usage);
+    else if (link.usage > 0 && link.requests > 0)
+        result += QString(", %1 %2").arg(link.requests).arg(link.requests == 1 ? "request" : "requests");
+    else if (link.requests > 0)
+        result = QString("%1 join %2").arg(link.requests).arg(link.requests == 1 ? "request" : "requests");
+    if (link.expires_at_ms > now) {
+        const auto left = (link.expires_at_ms - now) / 1000;
+        result +=
+            QStringLiteral(" \u2022 ") +
+            (left >= 86400 ? QString("%1 %2 left").arg(left / 86400).arg(left / 86400 == 1 ? "day" : "days")
+                           : QLocale().toString(QDateTime::fromMSecsSinceEpoch(link.expires_at_ms).time(),
+                                                QLocale::LongFormat));
+    }
+    return result;
+}
+QString native_invite_activity_key(const desktop_ui::PreviewInviteLink &link, qint64 now) {
+    return QString("%1:%2:%3:%4:%5:%6")
+        .arg(link.usage)
+        .arg(link.requests)
+        .arg(link.expires_at_ms)
+        .arg(link.usage_limit)
+        .arg(link.revoked)
+        .arg(native_invite_expired(link, now));
+}
+QPixmap native_invite_icon(const desktop_ui::PreviewInviteLink &link, qint64 now, qreal ratio = 1.) {
+    QPixmap image(QSize(qRound(44 * ratio), qRound(44 * ratio)));
+    image.setDevicePixelRatio(ratio);
+    image.fill(Qt::transparent);
+    QPainter painter(&image);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(Qt::NoPen);
+    const auto progress = native_invite_progress(link, now);
+    const auto color = native_invite_color(link, now);
+    painter.setBrush(color);
+    const QRectF inner(7, 7, 30, 30);
+    const bool limited = !link.revoked && progress >= 0 && progress < 1;
+    painter.drawEllipse(limited ? inner.adjusted(2, 2, -2, -2) : inner);
+    desktop_assets::native_icon(link.revoked ? "invite_revoked" : "username_link", 32, Qt::white)
+        .paint(&painter, QRect(6, 6, 32, 32));
+    if (limited) {
+        painter.setPen(QPen(color, 2, Qt::SolidLine, Qt::RoundCap));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawArc(inner.adjusted(-1, -1, 1, 1), 90 * 16, qRound(360 * 16 * (1. - progress)));
+    }
+    return image;
+}
+desktop_ui::PreviewInviteLink native_invite_row_data(const QModelIndex &index) {
+    desktop_ui::PreviewInviteLink link;
+    link.expires_at_ms = index.data(Qt::UserRole + 11).toLongLong();
+    link.revoked = index.data(Qt::UserRole + 12).toBool();
+    link.usage = index.data(Qt::UserRole + 13).toInt();
+    link.usage_limit = index.data(Qt::UserRole + 14).toInt();
+    link.requests = index.data(Qt::UserRole + 15).toInt();
+    link.created_at_ms = index.data(Qt::UserRole + 16).toLongLong();
+    return link;
+}
+void native_refresh_invite_row(QListWidgetItem *item, const desktop_ui::PreviewInviteLink &link, qint64 now) {
+    const auto label = item->data(Qt::UserRole + 17).toString();
+    const auto text = label + "\n" + native_invite_status(link, now);
+    if (item->text() != text)
+        item->setText(text);
+    item->setData(Qt::UserRole + 11, qlonglong(link.expires_at_ms));
+    item->setData(Qt::UserRole + 12, link.revoked);
+    item->setData(Qt::UserRole + 13, link.usage);
+    item->setData(Qt::UserRole + 14, link.usage_limit);
+    item->setData(Qt::UserRole + 15, link.requests);
+    item->setData(Qt::UserRole + 16, qlonglong(link.created_at_ms));
+}
+
 class NativeInviteList final : public QListWidget {
 public:
     using QListWidget::QListWidget;
@@ -3085,11 +3191,44 @@ protected:
     void mouseReleaseEvent(QMouseEvent* event) override { if(event->button()==Qt::LeftButton && event->position().x()>=viewport()->width()-40 && itemAt(event->position().toPoint())) { emit customContextMenuRequested(event->position().toPoint()); event->accept(); } else QListWidget::mouseReleaseEvent(event); }
 };
 class NativeInviteDelegate final : public QStyledItemDelegate {
-public:
+  public:
     using QStyledItemDelegate::QStyledItemDelegate;
-    QSize sizeHint(const QStyleOptionViewItem& option,const QModelIndex&) const override { return QSize(option.rect.width(),52); }
-    void paint(QPainter* p,const QStyleOptionViewItem& option,const QModelIndex& index) const override {
-        p->save(); p->setRenderHint(QPainter::Antialiasing); p->setRenderHint(QPainter::SmoothPixmapTransform); const auto& theme=desktop_ui::design::active_theme(); p->fillRect(option.rect,QColor(option.state.testFlag(QStyle::State_MouseOver) ? theme.hover : theme.surface)); const auto origin=option.rect.topLeft(); index.data(Qt::DecorationRole).value<QIcon>().paint(p,QRect(origin+QPoint(9,4),QSize(44,44))); auto lines=index.data(Qt::DisplayRole).toString().split('\n'); const auto expires=index.data(Qt::UserRole+11).toLongLong(); const bool expired=expires>0 && expires<=QDateTime::currentMSecsSinceEpoch() && !index.data(Qt::UserRole+12).toBool(); if(expired) { p->setPen(Qt::NoPen); p->setBrush(QColor(native_attention_name())); p->drawEllipse(QRect(origin+QPoint(9,4),QSize(44,44))); desktop_assets::native_icon("username_link",32,Qt::white).paint(p,QRect(origin+QPoint(15,10),QSize(32,32))); if(lines.size()>1) lines[1]="Expired"; } QFont font("Open Sans"); font.setPixelSize(13); font.setWeight(QFont::DemiBold); p->setFont(font); p->setPen(native_settings_body_ink()); const int available=std::max(0,option.rect.width()-60-42); p->drawText(origin+QPoint(60,6+qRound(QFontMetricsF(font).ascent())),p->fontMetrics().elidedText(lines.value(0),Qt::ElideRight,available)); font.setWeight(QFont::Normal); p->setFont(font); p->setPen(native_settings_muted_ink()); p->drawText(origin+QPoint(60,26+qRound(QFontMetricsF(font).ascent())),p->fontMetrics().elidedText(lines.value(1),Qt::ElideRight,available)); desktop_assets::native_icon("invite_more",32,native_settings_muted_ink()).paint(p,QRect(option.rect.right()-35,option.rect.top()+10,32,32)); p->restore();
+    QSize sizeHint(const QStyleOptionViewItem &option, const QModelIndex &) const override {
+        return QSize(option.rect.width(), 52);
+    }
+    void paint(QPainter *painter, const QStyleOptionViewItem &option,
+               const QModelIndex &index) const override {
+        painter->save();
+        painter->setRenderHint(QPainter::Antialiasing);
+        painter->setRenderHint(QPainter::SmoothPixmapTransform);
+        const auto &theme = desktop_ui::design::active_theme();
+        painter->fillRect(
+            option.rect,
+            QColor(option.state.testFlag(QStyle::State_MouseOver) ? theme.hover : theme.surface));
+        const auto origin = option.rect.topLeft();
+        const auto link = native_invite_row_data(index);
+        const auto now = QDateTime::currentMSecsSinceEpoch();
+        painter->drawPixmap(origin + QPoint(9, 4),
+                            native_invite_icon(link, now, painter->device()->devicePixelRatioF()));
+        QFont font("Open Sans");
+        font.setPixelSize(13);
+        font.setWeight(QFont::DemiBold);
+        painter->setFont(font);
+        painter->setPen(native_settings_body_ink());
+        const int available = std::max(0, option.rect.width() - 60 - 42);
+        painter->drawText(
+            origin + QPoint(60, 6 + qRound(QFontMetricsF(font).ascent())),
+            painter->fontMetrics().elidedText(index.data(Qt::DisplayRole).toString().section('\n', 0, 0),
+                                              Qt::ElideRight, available));
+        font.setWeight(QFont::Normal);
+        painter->setFont(font);
+        painter->setPen(native_settings_muted_ink());
+        painter->drawText(
+            origin + QPoint(60, 26 + qRound(QFontMetricsF(font).ascent())),
+            painter->fontMetrics().elidedText(native_invite_status(link, now), Qt::ElideRight, available));
+        desktop_assets::native_icon("invite_more", 32, native_settings_muted_ink())
+            .paint(painter, QRect(option.rect.right() - 35, option.rect.top() + 10, 32, 32));
+        painter->restore();
     }
 };
 
@@ -7615,13 +7754,13 @@ private:
     void show_invite_link_details(const std::shared_ptr<NativeInvitePageContext>& state,const std::string& id) {
         if(!state->valid()) return; const auto links=desktop_ui::preview_peer_details(*state->provider,state->peer).invite_links; if(!links) return; const auto found=std::find_if(links->begin(),links->end(),[&](const auto& link) { return link.id==id; }); if(found==links->end()) return; const bool wasRevoked=found->revoked;
         auto* dialog=new QDialog(this); dialog->setObjectName("inviteLinkDetailsModal"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->resize(364,520); dialog->setFixedWidth(364); state->detailPage=dialog; auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0); auto* title=new NativeSettingsTitle(""); title->setTextFormat(Qt::PlainText); title->setContentsMargins(22,0,22,0); title->setFixedHeight(56); title->setStyleSheet("font-size:16px;font-weight:600;background:transparent;"); root->addWidget(title); auto* scroll=new NativeSettingsScrollArea(); scroll->setFrameShape(QFrame::NoFrame); scroll->setWidgetResizable(true); auto* content=new QWidget(); auto* body=new QVBoxLayout(content); body->setContentsMargins(0,0,0,0); body->setSpacing(0); scroll->setWidget(content); root->addWidget(scroll,1); auto* footer=new QHBoxLayout(); footer->setContentsMargins(12,8,12,8); footer->addStretch(); auto* done=new NativeBoxButton("Done"); done->setObjectName("inviteDetailDone"); done->setProperty("nativeCallFooter",true); style_native_box_button(done); done->setFixedHeight(34); done->setAutoDefault(false); footer->addWidget(done); root->addLayout(footer); QObject::connect(done,&QPushButton::clicked,dialog,&QDialog::accept);
-        state->refreshDetail=[this,weak=std::weak_ptr<NativeInvitePageContext>(state),page=QPointer<QDialog>(dialog),title,body,id,wasRevoked] { auto state=weak.lock(); if(!state || !page || !state->valid()) return; const auto values=desktop_ui::preview_peer_details(*state->provider,state->peer).invite_links; if(!values) { page->reject(); return; } const auto it=std::find_if(values->begin(),values->end(),[&](const auto& link) { return link.id==id; }); if(it==values->end() || it->revoked!=wasRevoked) { page->accept(); return; } const auto link=*it; const bool expired=link.expires_at_ms && link.expires_at_ms<=QDateTime::currentMSecsSinceEpoch(); const auto caption=!link.title.empty() ? qstr(link.title) : link.revoked ? QString("Invite link") : expired ? QString("Expired link") : link.permanent ? QString("Permanent link") : QString("Invite link"); page->setWindowTitle(caption); title->setText(caption); while(auto* item=body->takeAt(0)) { if(auto* widget=item->widget()) { widget->hide(); widget->deleteLater(); } delete item; }
+        state->refreshDetail=[this,weak=std::weak_ptr<NativeInvitePageContext>(state),page=QPointer<QDialog>(dialog),title,body,id,wasRevoked] { auto state=weak.lock(); if(!state || !page || !state->valid()) return; const auto values=desktop_ui::preview_peer_details(*state->provider,state->peer).invite_links; if(!values) { page->reject(); return; } const auto it=std::find_if(values->begin(),values->end(),[&](const auto& link) { return link.id==id; }); if(it==values->end() || it->revoked!=wasRevoked) { page->accept(); return; } const bool paused=page->isVisible() && page->updatesEnabled(); if(paused) page->setUpdatesEnabled(false); const auto resume=qScopeGuard([page,paused] { if(page && paused) { page->setUpdatesEnabled(true); page->update(); } }); const auto link=*it; const bool expired=native_invite_expired(link,QDateTime::currentMSecsSinceEpoch()); const auto caption=!link.title.empty() ? qstr(link.title) : link.revoked ? QString("Invite link") : expired ? QString("Expired link") : link.permanent ? QString("Permanent link") : QString("Invite link"); page->setWindowTitle(caption); title->setText(caption); while(auto* item=body->takeAt(0)) { if(auto* widget=item->widget()) { widget->hide(); widget->deleteLater(); } delete item; }
             auto* field=new QPushButton(qstr(link.url).mid(8)); field->setObjectName("inviteDetailLink"); field->setFixedSize(320,42); field->setAccessibleName(qstr(link.url)); QFont linkFont("Open Sans"); linkFont.setPixelSize(13); field->setText(QFontMetrics(linkFont).elidedText(qstr(link.url).mid(8),Qt::ElideRight,270)); field->setStyleSheet(QString("QPushButton {background:%1;color:%2;border:0;border-radius:5px;padding:0 36px 0 14px;text-align:left;font-size:13px;}").arg(desktop_ui::design::active_theme().hover,desktop_ui::design::active_theme().text_primary)); auto* fieldWrap=new QWidget(); auto* fieldLayout=new QVBoxLayout(fieldWrap); fieldLayout->setContentsMargins(22,7,22,14); fieldLayout->addWidget(field); body->addWidget(fieldWrap); auto* more=new QToolButton(field); more->setObjectName("inviteDetailMore"); more->setAccessibleName("Invite link options"); more->setGeometry(284,0,36,44); more->setIcon(desktop_assets::native_icon("invite_more",32,native_settings_muted_ink())); more->setIconSize(QSize(32,32)); more->setStyleSheet("QToolButton {border:0;background:transparent;}"); QObject::connect(more,&QToolButton::clicked,page,[this,state,link,more] { show_invite_link_menu(state,link,more->mapToGlobal(QPoint(0,44))); }); QObject::connect(field,&QPushButton::clicked,page,[state,link] { if(state->valid()) QApplication::clipboard()->setText(qstr(link.url)); });
             auto* buttons=new QWidget(); auto* actions=new QHBoxLayout(buttons); actions->setContentsMargins(22,0,22,16); actions->setSpacing(10); if(link.revoked) { auto* remove=native_invite_button("Delete Link","invite_delete",buttons); remove->setObjectName("inviteDetailDelete"); actions->addWidget(remove); QObject::connect(remove,&QPushButton::clicked,page,[this,state,link] { confirm_invite_mutation(state,link,true); }); } else if(expired) { auto* reactivate=native_invite_button("Reactivate Link","invite_reactivate",buttons); reactivate->setObjectName("inviteDetailReactivate"); actions->addWidget(reactivate); QObject::connect(reactivate,&QPushButton::clicked,page,[this,state,link] { show_invite_link_editor(state,link); }); } else { auto* copy=native_invite_button("Copy Link","invite_copy",buttons); copy->setObjectName("inviteDetailCopy"); auto* share=native_invite_button("Share Link","invite_share",buttons); share->setObjectName("inviteDetailShare"); actions->addWidget(copy,1); actions->addWidget(share,1); QObject::connect(copy,&QPushButton::clicked,page,[state,link] { if(state->valid()) QApplication::clipboard()->setText(qstr(link.url)); }); QObject::connect(share,&QPushButton::clicked,page,[this,state,link] { show_invite_share_dialog(state,link); }); } body->addWidget(buttons);
-            if(expired) { auto* help=new NativeSettingsHelpDivider("The time limit for this link has expired."); help->setObjectName("inviteDetailExpired"); body->addWidget(help); } else if(link.expires_at_ms) body->addWidget(new NativeSettingsHelpDivider("This link expires on "+QDateTime::fromMSecsSinceEpoch(link.expires_at_ms).toString("MMM d, yyyy HH:mm")+"."));
-            native_settings_section(body,"Created by"); auto* creator=new NativeConversationList(); creator->setPeerListStyle(false); creator->setObjectName("inviteDetailCreator"); creator->setItemDelegate(new ContactsDelegate(creator)); creator->setSelectionMode(QAbstractItemView::NoSelection); creator->setFrameShape(QFrame::NoFrame); creator->setFixedHeight(52); creator->setStyleSheet("QListWidget {border:0;background:transparent;}"); const auto user=store_.current_user_id(); const auto display=sender_names_.value(qstr(user),qstr(user)); auto* row=new QListWidgetItem(QIcon(avatar_pixmap_for(user,display,42)),display+"\n"+QDateTime::fromMSecsSinceEpoch(link.created_at_ms).toString("MMM d, yyyy HH:mm"),creator); row->setData(Qt::UserRole,qstr(user)); body->addWidget(creator); body->addWidget(new NativeSettingsDivider()); native_settings_help(body,link.usage_limit && !expired && !link.revoked ? QString("%1 people can join via this link.").arg(link.usage_limit) : QString("No one joined yet")); body->addStretch();
+            if(expired && !link.revoked) { const bool timeExpired=link.expires_at_ms>0 && link.expires_at_ms<=QDateTime::currentMSecsSinceEpoch(); auto* help=new NativeSettingsHelpDivider(timeExpired ? "The time limit for this link has expired." : "This link reached its usage limit."); help->setObjectName(timeExpired ? "inviteDetailExpired" : "inviteDetailUsed"); help->setProperty("nativeAttentionHelp",timeExpired); help->refreshPalette(); body->addWidget(help); } else if(link.expires_at_ms && !link.revoked) body->addWidget(new NativeSettingsHelpDivider("This link expires on "+QDateTime::fromMSecsSinceEpoch(link.expires_at_ms).toString("MMM d, yyyy HH:mm")+"."));
+            native_settings_section(body,"Created by"); auto* creator=new NativeConversationList(); creator->setPeerListStyle(false); creator->setObjectName("inviteDetailCreator"); creator->setItemDelegate(new ContactsDelegate(creator)); creator->setSelectionMode(QAbstractItemView::NoSelection); creator->setFrameShape(QFrame::NoFrame); creator->setFixedHeight(52); creator->setStyleSheet("QListWidget {border:0;background:transparent;}"); const auto user=store_.current_user_id(); const auto display=sender_names_.value(qstr(user),qstr(user)); auto* row=new QListWidgetItem(QIcon(avatar_pixmap_for(user,display,42)),display+"\n"+QDateTime::fromMSecsSinceEpoch(link.created_at_ms).toString("MMM d, yyyy HH:mm"),creator); row->setData(Qt::UserRole,qstr(user)); body->addWidget(creator); body->addWidget(new NativeSettingsDivider()); auto* joined=new NativeSettingsHelpDivider(link.usage>0 ? QString("%1 joined").arg(link.usage) : link.usage_limit && !expired && !link.revoked ? QString("%1 %2 can join via this link.").arg(link.usage_limit).arg(link.usage_limit==1 ? "person" : "people") : QString("No one joined yet")); joined->setObjectName("inviteDetailUsageSummary"); body->addWidget(joined); if(link.requests>0) { auto* requested=new NativeSettingsHelpDivider(QString("%1 join %2").arg(link.requests).arg(link.requests==1 ? "request" : "requests")); requested->setObjectName("inviteDetailRequestSummary"); body->addWidget(requested); } body->addStretch(); if(page->isVisible()) { for(int index=0;index<body->count();++index) if(auto* widget=body->itemAt(index)->widget()) widget->show(); body->activate(); if(auto* root=page->layout()) root->activate(); }
         };
-        QObject::connect(dialog,&QDialog::finished,state->page,[state] { state->refreshDetail={}; state->detailPage=nullptr; }); state->refreshDetail(); auto* timer=new QTimer(dialog); timer->setInterval(1000); auto expired=std::make_shared<bool>(found->expires_at_ms && found->expires_at_ms<=QDateTime::currentMSecsSinceEpoch()); QObject::connect(timer,&QTimer::timeout,dialog,[state,id,expired] { if(!state->valid()) return; const auto values=desktop_ui::preview_peer_details(*state->provider,state->peer).invite_links; if(!values) return; for(const auto& link:*values) if(link.id==id) { const bool current=link.expires_at_ms && link.expires_at_ms<=QDateTime::currentMSecsSinceEpoch(); if(current!=*expired) { *expired=current; const auto refresh=state->refreshDetail; if(refresh) refresh(); } break; } }); timer->start(); present_dialog(dialog);
+        QObject::connect(dialog,&QDialog::finished,state->page,[state] { state->refreshDetail={}; state->detailPage=nullptr; }); state->refreshDetail(); auto* timer=new QTimer(dialog); timer->setInterval(1000); auto activity=std::make_shared<QString>(native_invite_activity_key(*found,QDateTime::currentMSecsSinceEpoch())); QObject::connect(timer,&QTimer::timeout,dialog,[state,id,activity] { if(!state->valid()) return; const auto values=desktop_ui::preview_peer_details(*state->provider,state->peer).invite_links; if(!values) return; for(const auto& link:*values) if(link.id==id) { const auto current=native_invite_activity_key(link,QDateTime::currentMSecsSinceEpoch()); if(current!=*activity) { *activity=current; const auto refresh=state->refreshDetail; if(refresh) refresh(); } break; } }); timer->start(); present_dialog(dialog);
     }
 
     void finish_invite_mutation(const std::shared_ptr<NativeInvitePageContext>& state) {
@@ -7682,9 +7821,8 @@ private:
                 QObject::connect(removeAll,&QPushButton::clicked,state->page,[this,state] { if(!state->valid()) return; auto* confirmation=new NativeMessageDialog(this,"", "Are you sure you want to delete all revoked links? This action cannot be undone.",QMessageBox::Yes|QMessageBox::No,QMessageBox::No,"OK","Cancel"); confirmation->setObjectName("inviteDeleteAllConfirm"); confirmation->setAttribute(Qt::WA_DeleteOnClose); confirmation->setConfirmationHandler([this,state,page=QPointer<NativeMessageDialog>(confirmation)] { if(!page) return; if(!state->valid()) { page->reject(); return; } const auto result=desktop_ui::preview_delete_invite_link(*state->provider,state->peer,{}); if(!result.ok) { page->setErrorMessage(qstr(result.error_message)); return; } page->accept(); finish_invite_mutation(state); }); present_dialog(confirmation); });
             }
             auto* list=new NativeInviteList(); list->setObjectName(revokedList ? "inviteRevokedList" : "inviteActiveList"); list->setItemDelegate(new NativeInviteDelegate(list)); list->setInviteMargins(); list->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff); list->setMouseTracking(true); list->setFrameShape(QFrame::NoFrame); list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff); list->setStyleSheet("QListWidget {border:0;background:transparent;} QListWidget::item {border:0;padding:0;margin:0;}"); list->setContextMenuPolicy(Qt::CustomContextMenu);
-            for(const auto& link:*data) { if(link.revoked!=revokedList || (!revokedList && link.permanent)) continue; const bool expired=link.expires_at_ms && link.expires_at_ms<=QDateTime::currentMSecsSinceEpoch(); const auto label=link.title.empty() ? qstr(link.url).mid(8) : qstr(link.title); const auto status=link.revoked ? QStringLiteral("Revoked") : expired ? QStringLiteral("Expired") : link.request_approval ? QStringLiteral("No one joined yet, approval required") : link.usage_limit ? QString("No one joined yet, %1 remaining").arg(link.usage_limit) : QStringLiteral("No one joined yet");
-                QPixmap image(44,44); image.fill(Qt::transparent); { QPainter painter(&image); painter.setRenderHint(QPainter::Antialiasing); painter.setPen(Qt::NoPen); painter.setBrush(QColor(link.revoked || expired ? native_attention_name() : desktop_ui::design::active_theme().primary)); painter.drawEllipse(image.rect()); desktop_assets::native_icon("username_link",32,Qt::white).paint(&painter,QRect(6,6,32,32)); }
-                auto* item=new QListWidgetItem(QIcon(image),label+"\n"+status,list); item->setData(Qt::UserRole,qstr(link.id)); item->setData(Qt::UserRole+1,qstr(link.id)); item->setData(Qt::UserRole+2,false); item->setData(Qt::UserRole+3,true); item->setData(Qt::UserRole+11,qlonglong(link.expires_at_ms)); item->setData(Qt::UserRole+12,link.revoked); item->setSizeHint(QSize(0,52));
+            for(const auto& link:*data) { if(link.revoked!=revokedList || (!revokedList && link.permanent)) continue; const auto label=link.title.empty() ? qstr(link.url).mid(8) : qstr(link.title); const auto status=native_invite_status(link,QDateTime::currentMSecsSinceEpoch());
+                auto* item=new QListWidgetItem(QIcon(native_invite_icon(link,QDateTime::currentMSecsSinceEpoch(),list->devicePixelRatioF())),label+"\n"+status,list); item->setData(Qt::UserRole,qstr(link.id)); item->setData(Qt::UserRole+1,qstr(link.id)); item->setData(Qt::UserRole+2,false); item->setData(Qt::UserRole+3,true); item->setData(Qt::UserRole+11,qlonglong(link.expires_at_ms)); item->setData(Qt::UserRole+12,link.revoked); item->setData(Qt::UserRole+17,label); native_refresh_invite_row(item,link,QDateTime::currentMSecsSinceEpoch()); item->setSizeHint(QSize(0,52));
             }
             list->setFixedHeight(list->count()*52+4); state->body->addWidget(list); QObject::connect(list,&QListWidget::itemClicked,state->page,[this,state,data,list](QListWidgetItem* item) { for(const auto& link:*data) if(qstr(link.id)==item->data(Qt::UserRole).toString()) { if(link.revoked) show_invite_link_menu(state,link,list->mapToGlobal(list->visualItemRect(item).bottomRight())); else show_invite_link_details(state,link.id); break; } });
             QObject::connect(list,&QWidget::customContextMenuRequested,state->page,[this,state,data,list](QPoint point) { if(auto* item=list->itemAt(point)) for(const auto& link:*data) if(qstr(link.id)==item->data(Qt::UserRole).toString()) { show_invite_link_menu(state,link,list->mapToGlobal(point)); break; } });
@@ -7700,7 +7838,7 @@ private:
         auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0); auto* heading=new NativeSettingsTitle("Invite links"); heading->setContentsMargins(22,0,22,0); heading->setFixedHeight(56); heading->setStyleSheet("font-size:16px;font-weight:600;background:transparent;"); root->addWidget(heading);
         auto* scroll=new NativeSettingsScrollArea(); scroll->setWidgetResizable(true); scroll->setFrameShape(QFrame::NoFrame); scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff); auto* content=new QWidget(); state->body=new QVBoxLayout(content); state->body->setContentsMargins(0,0,0,0); state->body->setSpacing(0); scroll->setWidget(content); root->addWidget(scroll,1);
         auto* footer=new QHBoxLayout(); footer->setContentsMargins(12,8,12,8); footer->addStretch(); auto* done=new NativeBoxButton("Done"); done->setObjectName("inviteDone"); done->setProperty("nativeCallFooter",true); style_native_box_button(done); done->setFixedHeight(34); done->setAutoDefault(false); footer->addWidget(done); root->addLayout(footer); QObject::connect(done,&QPushButton::clicked,dialog,&QDialog::accept);
-        state->refresh=[this,weak=std::weak_ptr<NativeInvitePageContext>(state)] { if(auto owner=weak.lock()) fill_peer_invite_links(owner); }; state->refresh(); auto* expiryTimer=new QTimer(dialog); expiryTimer->setInterval(1000); QObject::connect(expiryTimer,&QTimer::timeout,dialog,[state] { if(state->valid()) for(auto* list:state->page->findChildren<QListWidget*>()) list->viewport()->update(); }); expiryTimer->start(); present_dialog(dialog);
+        state->refresh=[this,weak=std::weak_ptr<NativeInvitePageContext>(state)] { if(auto owner=weak.lock()) fill_peer_invite_links(owner); }; state->refresh(); auto* expiryTimer=new QTimer(dialog); expiryTimer->setInterval(1000); QObject::connect(expiryTimer,&QTimer::timeout,dialog,[state] { if(state->valid()) { const auto links=desktop_ui::preview_peer_details(*state->provider,state->peer).invite_links; if(!links) return; const auto now=QDateTime::currentMSecsSinceEpoch(); for(auto* list:state->page->findChildren<QListWidget*>()) { for(int row=0;row<list->count();++row) { auto* item=list->item(row); for(const auto& link:*links) if(qstr(link.id)==item->data(Qt::UserRole).toString()) { native_refresh_invite_row(item,link,now); break; } } list->viewport()->update(); } } }); expiryTimer->start(); present_dialog(dialog);
     }
 
     void show_invite_link_editor(const std::shared_ptr<NativeInvitePageContext>& state,desktop_ui::PreviewInviteLink link) {
@@ -13937,8 +14075,214 @@ protected:
         page=open(); title=page->findChild<QPlainTextEdit*>("checklistTitle"); title->setPlainText("Stale checklist"); fields(page).front()->setPlainText("Keep task"); QPointer<QPlainTextEdit> delayed=fields(page).front(); ++session_generation_; page->findChild<QPushButton*>("checklistCreate")->click(); if(delayed) delayed->setPlainText("Deferred field change"); settle(); require(!first_top_level("createChecklistModal"),"stale Checklist editor remained active"); const auto after=owner->conversation_sync(); require(after.conversations.size()==before.conversations.size(),"Checklist changed provider conversations"); for(int i=0;i<after.conversations.size();++i) require(after.conversations[i].version==before.conversations[i].version && after.conversations[i].messages.size()==before.conversations[i].messages.size(),"Checklist issued a backend mutation");
     }
 
+    void check_preview_invite_activity() {
+        const auto require = [](bool ok, const char *why) {
+            if (!ok)
+                throw std::runtime_error(why);
+        };
+        const auto settle = [] {
+            qApp->processEvents();
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        };
+        const auto wait = [&](auto ready) {
+            for (int i = 0; i < 90; ++i) {
+                settle();
+                if (ready())
+                    return true;
+                QThread::msleep(50);
+            }
+            return false;
+        };
+        const auto oldStore = store_;
+        const auto oldOwner = client_;
+        const auto oldGeneration = session_generation_;
+        const auto oldDraft = composer_snapshot();
+        const auto oldDrafts = composer_drafts_;
+        const auto oldDraftPeer = composer_draft_peer_;
+        const auto oldBefore = composer_before_edit_;
+        const auto restore = qScopeGuard([&] {
+            modal_host_->dismissAll();
+            client_ = oldOwner;
+            session_generation_ = oldGeneration;
+            store_ = oldStore;
+            conversation_->setText(qstr(store_.selected_conversation_id()));
+            render_store();
+            apply_composer_snapshot(oldDraft);
+            composer_drafts_ = oldDrafts;
+            composer_draft_peer_ = oldDraftPeer;
+            composer_before_edit_ = oldBefore;
+        });
+        client_ = desktop_ui::make_preview_backend(gui_smoke_reference_sync(), "alice");
+        ++session_generation_;
+        const auto owner = client_;
+        store_.clear();
+        store_.set_account_scope("invite-activity-fixture");
+        store_.set_current_user("alice");
+        const auto capture = [&](QWidget *page, const QString &name) {
+            if (args_.smoke_save_dir.empty())
+                return;
+            const auto full = grab();
+            const auto ratio = full.devicePixelRatio();
+            const auto pos = page->mapTo(this, QPoint());
+            full.copy(QRect(qRound(pos.x() * ratio), qRound(pos.y() * ratio), qRound(page->width() * ratio),
+                            qRound(page->height() * ratio)))
+                .save(QDir(qstr(args_.smoke_save_dir)).filePath(name + ".png"));
+        };
+        const auto attentionPixels=[this](QWidget* widget) {
+            auto* help=dynamic_cast<NativeSettingsHelpDivider*>(widget); if(!help) return 0;
+            const auto image=grab().toImage(); const auto ratio=image.devicePixelRatio(); const auto pos=help->label()->mapTo(this,QPoint());
+            const QRect area=QRect(qRound(pos.x()*ratio),qRound(pos.y()*ratio),qRound(help->label()->width()*ratio),qRound(help->label()->height()*ratio)).intersected(image.rect());
+            int count=0; for(int y=area.top();y<=area.bottom();++y) for(int x=area.left();x<=area.right();++x) { const auto color=image.pixelColor(x,y); if(color.red()>color.green()+25 && color.red()>color.blue()+25) ++count; }
+            return count;
+        };
+        for (bool channel : {false, true}) {
+            const auto created = channel ? desktop_ui::preview_create_channel(*owner, "Invite activity channel")
+                                         : owner->create_conversation({"blake"}, "Invite activity group");
+            require(created.ok, "invite activity managed peer absent");
+            const auto id = created.conversation.conversation_id;
+            store_.apply_sync(owner->conversation_sync());
+            store_.set_selected_conversation(id);
+            conversation_->setText(qstr(id));
+            render_store();
+            composer_->setText("Keep invite activity draft");
+            const auto limited = desktop_ui::preview_save_invite_link(*owner, id, "", "Guests", 0, 10, false),
+                       unlimited = desktop_ui::preview_save_invite_link(*owner, id, "", "Requests", 0, 0, true);
+            require(limited.ok && unlimited.ok, "invite activity sample links absent");
+            const auto now = QDateTime::currentMSecsSinceEpoch();
+            const QString suffix = channel ? "channel" : "group";
+            const auto seed = [&](const std::string &link, int usage, int requests, qint64 createdAt,
+                                  qint64 expiresAt) {
+                require(desktop_ui::preview_seed_invite_activity(*owner, id, link, usage, requests, createdAt,
+                                                                 expiresAt),
+                        "isolated invite activity setup rejected");
+            };
+            const auto open = [&] {
+                show_peer_invite_links(id);
+                settle();
+                auto *page = qobject_cast<QDialog *>(first_top_level("peerInviteLinksModal"));
+                require(page && page->width() == 364, "invite activity page absent");
+                return page;
+            };
+            const auto row = [&](QDialog *page, const std::string &link) {
+                for (auto *list : page->findChildren<QListWidget *>())
+                    for (int i = 0; i < list->count(); ++i)
+                        if (list->item(i)->data(Qt::UserRole).toString() == qstr(link))
+                            return list->item(i);
+                return static_cast<QListWidgetItem *>(nullptr);
+            };
+            const auto detail = [&](QListWidgetItem *item) {
+                item->listWidget()->itemClicked(item);
+                settle();
+                auto *page = qobject_cast<QDialog *>(first_top_level("inviteLinkDetailsModal"));
+                require(page, "invite activity details absent");
+                return page;
+            };
+            const auto help = [](QWidget *page, const char *name) {
+                auto *box = dynamic_cast<NativeSettingsHelpDivider *>(page->findChild<QWidget *>(name));
+                return box ? box->label()->text() : QString();
+            };
+            struct Scene {
+                std::string link;
+                int usage, requests;
+                qint64 expires;
+                QString expected, name;
+                bool used = false;
+            };
+            const std::vector<Scene> scenes = {
+                {limited.link.id, 0, 0, 0, "10 can join", "unused"},
+                {limited.link.id, 3, 0, 0, "3 joined, 7 remaining", "remaining"},
+                {limited.link.id, 10, 0, 0, QString("10 joined %1 Expired").arg(QChar(0x2022)), "used", true},
+                {unlimited.link.id, 3, 2, 0, "3 joined, 2 requests", "joined-requests"},
+                {unlimited.link.id, 0, 1, 0, "1 join request", "one-request"},
+                {unlimited.link.id, 2, 0, now + qint64(2 * 86400 + 3600) * 1000,
+                 QString("2 joined %1 2 days left").arg(QChar(0x2022)), "days-left"},
+                {unlimited.link.id, 2, 0, now - 1000, QString("2 joined %1 Expired").arg(QChar(0x2022)), "expired"}};
+            for (const auto &scene : scenes) {
+                seed(scene.link, scene.usage, scene.requests, now - qint64(8) * 3600000, scene.expires);
+                const auto before = owner->conversation_sync();
+                auto *page = open();
+                auto *item = row(page, scene.link);
+                require(item && item->text().section('\n', 1) == scene.expected,
+                        "invite row lost joined/remaining/request/expiry state");
+                capture(page, "invite-activity-" + suffix + "-" + scene.name);
+                auto *info = detail(item);
+                require(help(info, "inviteDetailUsageSummary")
+                            .contains(scene.usage                     ? QString::number(scene.usage) + " joined"
+                                      : scene.link == limited.link.id ? "10 people"
+                                                                      : "No one"),
+                        "invite detail invented empty joined count");
+                if (scene.requests)
+                    require(help(info, "inviteDetailRequestSummary")
+                                .contains(QString::number(scene.requests) + " join"),
+                            "invite detail lost pending requests");
+                if (scene.used) {
+                    require(info->findChild<QPushButton *>("inviteDetailReactivate") &&
+                                help(info, "inviteDetailUsed") == "This link reached its usage limit." &&
+                                !info->findChild<QPushButton *>("inviteDetailCopy"),
+                            "exhausted link still shares or uses time-expiry warning");
+                    require(attentionPixels(info->findChild<QWidget*>("inviteDetailUsed"))==0,"usage expiry incorrectly renders time-expiry attention color");
+                    capture(info, "invite-activity-" + suffix + "-used-details");
+                }
+                info->findChild<QPushButton *>("inviteDetailDone")->click();
+                settle();
+                page->findChild<QPushButton *>("inviteDone")->click();
+                settle();
+                const auto after = owner->conversation_sync();
+                require(before.conversations.size() == after.conversations.size(),
+                        "invite presentation changed provider chats");
+                for (int i = 0; i < before.conversations.size(); ++i)
+                    require(before.conversations[i].version == after.conversations[i].version &&
+                                before.conversations[i].messages.size() == after.conversations[i].messages.size(),
+                            "invite presentation mutated provider version/messages");
+            }
+            seed(unlimited.link.id, 0, 1, now - 100000, 0);
+            auto *page = open();
+            auto *item = row(page, unlimited.link.id);
+            auto *info = detail(item);
+            seed(unlimited.link.id, 2, 4, now - 100000, 0);
+            require(wait([&] {
+                        return item->text().section('\n', 1) == "2 joined, 4 requests" &&
+                               help(info, "inviteDetailUsageSummary") == "2 joined" &&
+                               help(info, "inviteDetailRequestSummary") == "4 join requests";
+                    }),
+                    "live invite activity left row/detail accessibility text stale");
+            capture(info, "invite-activity-" + suffix + "-live-requests");
+            const auto due = QDateTime::currentMSecsSinceEpoch() + 1300;
+            seed(unlimited.link.id, 2, 0, now - 100000, due);
+            require(wait([&] {
+                        return info->findChild<QWidget *>("inviteDetailExpired") &&
+                               item->text().contains("Expired");
+                    }),
+                    "open invite detail/list failed to expire live");
+            require(info->findChild<QPushButton *>("inviteDetailReactivate") &&
+                        !info->findChild<QPushButton *>("inviteDetailCopy"),
+                    "live expired detail still copies/shares");
+            require(attentionPixels(info->findChild<QWidget*>("inviteDetailExpired"))>4,"time expiry warning lacks rendered attention text");
+            capture(info, "invite-activity-" + suffix + "-live-expired");
+            info->findChild<QPushButton *>("inviteDetailDone")->click();
+            settle();
+            page->findChild<QPushButton *>("inviteDone")->click();
+            settle();
+            require(desktop_ui::preview_revoke_invite_link(*owner, id, limited.link.id).ok,
+                    "invite revoked scene absent");
+            page = open();
+            item = row(page, limited.link.id);
+            require(item && item->listWidget()->objectName() == "inviteRevokedList" &&
+                        item->text().section('\n', 1) == "10 joined",
+                    "revoked link discarded joined count or showed expired suffix");
+            capture(page, "invite-activity-" + suffix + "-revoked");
+            page->findChild<QPushButton *>("inviteDone")->click();
+            settle();
+            require(composer_->toPlainText() == "Keep invite activity draft",
+                    "invite state UI changed composer draft");
+        }
+        auto formal = backend::make_backend();
+        require(!desktop_ui::preview_seed_invite_activity(*formal, "missing", "missing", 1, 1, 1, 0),
+                "formal provider accepted fixture activity");
+    }
+
     void check_preview_management() {
-        ensure_modal_host(); const auto require=[](bool ok,const char* error) { if(!ok) throw std::runtime_error(error); };
+        ensure_modal_host(); check_preview_invite_activity(); const auto require=[](bool ok,const char* error) { if(!ok) throw std::runtime_error(error); };
         const auto settle=[] { qApp->processEvents(); QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete); };
         auto clipboard=snapshot_native_clipboard(); const auto restoreClipboard=qScopeGuard([saved=std::move(clipboard)]() mutable { QApplication::clipboard()->setMimeData(saved.release()); });
         const auto oldStore=store_; const auto oldOwner=client_; const auto oldGeneration=session_generation_; const auto oldDraft=composer_snapshot(); const auto oldDrafts=composer_drafts_; const auto oldDraftPeer=composer_draft_peer_; const auto oldBefore=composer_before_edit_;

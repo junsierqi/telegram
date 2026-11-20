@@ -62,6 +62,10 @@ struct PreviewPeerDetails {
 [[nodiscard]] PreviewInviteLinkResult preview_save_invite_link(backend::ChatBackend& backend,
     const std::string& conversation_id,const std::string& link_id,const std::string& title,
     long long expires_at_ms,int usage_limit,bool request_approval);
+// Isolated scene setup only; never changes messages or runs a real service call.
+[[nodiscard]] bool preview_seed_invite_activity(backend::ChatBackend& backend,
+    const std::string& conversation_id,const std::string& link_id,
+    int usage,int requests,long long created_at_ms,long long expires_at_ms);
 [[nodiscard]] backend::AckResult preview_revoke_invite_link(backend::ChatBackend& backend,const std::string& conversation_id,const std::string& link_id);
 [[nodiscard]] backend::AckResult preview_delete_invite_link(backend::ChatBackend& backend,const std::string& conversation_id,const std::string& link_id);
 

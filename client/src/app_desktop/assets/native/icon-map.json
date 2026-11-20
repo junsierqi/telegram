@@ -251,5 +251,6 @@
   "boost_no_ads": "settings/premium/features/feature_off_sponsored",
   "boost_profile_color": "settings/premium/features/feature_color_profile",
   "boost_profile_icon": "settings/premium/features/feature_profile_cover",
-  "boost_name_color": "settings/premium/features/feature_color_names"
+  "boost_name_color": "settings/premium/features/feature_color_names",
+  "invite_revoked": "info/edit/links_revoked"
 }

@@ -727,6 +727,13 @@ public:
         if(changed || link->title!=normalized || link->expires_at_ms!=expires || link->usage_limit!=limit || link->request_approval!=approval) { link->title=normalized; link->expires_at_ms=expires; link->usage_limit=limit; link->request_approval=approval; ++peer->version; }
         PreviewInviteLinkResult result; result.ok=true; result.link=*link; return result;
     }
+    bool seed_invite_activity(const std::string& id,const std::string& linkId,int usage,int requests,long long created,long long expires) {
+        std::lock_guard lock(mutex_);
+        if(usage<0 || requests<0 || created<0 || expires<0 || !owns_managed_peer(find_conversation(id))) return false;
+        const auto found=invite_links_.find(id); if(found==invite_links_.end()) return false;
+        for(auto& link:found->second) if(link.id==linkId) { link.usage=usage; link.requests=requests; link.created_at_ms=created; link.expires_at_ms=expires; return true; }
+        return false;
+    }
     AckResult revoke_invite_link(const std::string& id,const std::string& linkId) {
         std::lock_guard lock(mutex_); auto* peer=find_conversation(id); if(!owns_managed_peer(peer)) return preview_error<AckResult>("admin_required","Only this preview chat's creator can revoke invite links.");
         auto& links=invite_links_[id]; for(auto& link:links) if(link.id==linkId) { if(link.revoked) return accepted(); const bool permanent=link.permanent; link.revoked=true; if(permanent) links.push_back(new_invite_link(true)); ++peer->version; return accepted(); }
@@ -1177,6 +1184,10 @@ backend::ConversationActionResult preview_create_channel(backend::ChatBackend& b
 PreviewInviteLinkResult preview_save_invite_link(backend::ChatBackend& backend,const std::string& id,const std::string& link,const std::string& title,long long expires,int limit,bool approval) {
     if(auto* preview=dynamic_cast<PreviewBackend*>(&backend)) return preview->save_invite_link(id,link,title,expires,limit,approval);
     return preview_error<PreviewInviteLinkResult>("preview_required","Invite-link editing is unavailable for this account service.");
+}
+bool preview_seed_invite_activity(backend::ChatBackend& backend,const std::string& id,const std::string& link,int usage,int requests,long long created,long long expires) {
+    if(auto* preview=dynamic_cast<PreviewBackend*>(&backend)) return preview->seed_invite_activity(id,link,usage,requests,created,expires);
+    return false;
 }
 backend::AckResult preview_revoke_invite_link(backend::ChatBackend& backend,const std::string& id,const std::string& link) {
     if(auto* preview=dynamic_cast<PreviewBackend*>(&backend)) return preview->revoke_invite_link(id,link);
