@@ -13,9 +13,9 @@
 | Role | Latest Evidence | Covers |
 |------|-----------------|--------|
 | Planner | Requirements REQ-5 TASK-5 and acceptance matrix: plan the next coherent management slice in main.cpp/preview_backend.cpp/h and preview runner. Use explicit preview creator capability, guarded title/about editor, represented member/admin browsing. Preserve normal provider protocol, user mobile edits and running preview294/305. Reference edit_peer_info_box.cpp/info.style for borderless multiline description. Advanced management and strict original pixels remain open. Planned validation types: fixture-only/mock-only Qt, source-only pinned styles/export checks, manual-inspection PNGs; actual desktop needs a working native pipe. | REQ-5 |
-| Implementer | Updated client/src/app_desktop/main.cpp and docs/architecture/tdesktop-parity-audit.md and docs/architecture/desktop-ui-trace.md for REQ-5 TASK-5 Pass371 C-781 I-781 S-781 separate sender profile/footer actions, single-active latest-pending photo loader, atomic cancellation and distant image eviction. No backend or mobile changes. EXPLORATION_OUTPUT_ID tdesktop-ui-backend-parity-explore-r46-20261120070908 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261120070909 VISIBLE_OUTPUT_ID tdesktop-ui-backend-parity-visible-r46-20261120071002 PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261120160444. | REQ-5 |
-| Validator | Validated REQ-5 TASK-5 Pass371 fixture-only/mock-only fresh Release focused3 light1/light2/dark2 and GUI1, all exit0. Actual sender name pointer click retains original chat/draft; deterministic loader A/B/C reads A/C only with max concurrency one; cancellation/destruction discard; distant cache refetch; existing photo/gallery/copy/save/delete/session checks retained. Real-product-path localhost TCP7/7. Source-only 43 checks,857 compiled inputs,4 fresh manifests,43 scripts,2 runners match working/index/export. Evidence artifacts/desktop-page-pass371-focused.json,qa-results.json,source-proof.json,original-comparison.json. Strict original 26fail9unverified unchanged. Supported @oai/sky list_apps retried around08:00 local and failed native-pipe-unavailable/os2 without any desktop input. Physical desktop remains unverified. | REQ-5 |
-| Reviewer | Pass371 same-agent review checked REQ-5 TASK-5 Implementation Quality Contract,user intent,counterexamples,risks and diff. Single-active reader bounds rapid navigation work; atomic invalidation covers cached selection,close,parent destruction and stale results. QPointer and copied delivery callback retain safe callback lifetime. Explicit source profile retains main chat/draft and provider guards. Better alternative check: reuse existing source info controller and ChatBackend attachment fetch rather than introducing new protocol/cache service. Native source action mapping verified; windowed activation,header width and date formatting remain partial. Existing checks not removed; diagnostic evidence excluded; prior Pass370 broad suites baseline only. No full parity or physical desktop claim. | REQ-5 |
+| Implementer | Updated client/src/app_desktop/main.cpp and docs/architecture/tdesktop-parity-audit.md and docs/architecture/desktop-ui-trace.md for REQ-5 TASK-5 Pass372 C-782 I-782 S-782 native photo today/yesterday/date metadata, Single Photo header, exact header text hit width, middle elision and pointer/date fixtures. No backend or mobile changes. EXPLORATION_OUTPUT_ID tdesktop-ui-backend-parity-explore-r46-20261120070908 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261120070909 VISIBLE_OUTPUT_ID tdesktop-ui-backend-parity-visible-r46-20261120071002 PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261120161616. | REQ-5 |
+| Validator | Validated REQ-5 TASK-5 Pass372 fixture-only/mock-only fresh Release focused3 light1/light2/dark2 and GUI1 plus tray unread suite exit0. Actual header/name/date pointer dispatch and blank-header/image-to-header-drag counterexamples; fixed invalid/today/yesterday year-boundary/older/future date fixtures; retained photo loader/profile/gallery/copy/save/session checks. Real-product-path localhost TCP7/7. Source-only43 checks857inputs5freshmanifests43scripts2runners match working/index/export. Evidence artifacts/desktop-page-pass372-focused.json,qa-results.json,source-proof.json,original-comparison.json. Strict26fail9unverified unchanged. Physical desktop unavailable/unverified. | REQ-5 |
+| Reviewer | Pass372 same-agent review checked REQ-5 TASK-5 Implementation Quality Contract,user intent,counterexamples,risks and diff against pinned OverlayWidget8030-8095 and FormatDateTime84-107. Text-sized header hit area fixes unintended navigation from blank space. Date helper retains local date/time formatting while matching native today/yesterday/date wording and invalid-date behavior. Explicit sender/date callbacks and main chat/draft guards unchanged. Better alternative: small source-bound helper and existing viewer callbacks rather than importing Telegram translation/runtime backend dependencies. Pointer and date counterexamples retained alongside previous load/cancel tests. English reference scope explicit; hover animation/window-manager/advanced-media remain partial. No full parity claim. | REQ-5 |
 | Closer | Pre-close verify passed; prior role evidence is current. TASK-5 REQ-5 identified transient top-level menu-window source is closed by a partial milestone, while full native pixel acceptance remains incomplete. Final decision Progress with gate alignment partial26failed9unverified; final preview restarted and available. No commit,push,publish or baseline promotion. Continue static Settings/chat/info alignment with both Show-event and animation regressions retained; no blanket all-display no-flicker claim. | REQ-5 |
 
 ## Milestone History
@@ -8583,5 +8583,55 @@ Validation types: real-product-path, mock-only, fixture-only, source-only, dom-o
 ### 2026-11-20T16:05:03+00:00 - checkpoint
 
 - Detail: Pass371 bounded photo loading and sender profile: REQ-5 TASK-5 C-781 I-781 S-781 sender profile navigation, latest pending photo loading,cancellation and cache eviction; verified: fixture-only/mock-only focused3+GUI1; real-product-path TCP7/7; source-only43 checks857inputs4freshmanifests43scripts2runners;strict26fail9unverified unchanged; gate: partial
+- Covers: REQ-5
+
+### 2026-11-20T16:06:08+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261120160608: agent owns TASK-5
+
+### 2026-11-20T16:06:08+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261120160608 for TASK-5
+
+### 2026-11-20T16:16:15+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261120161615: agent owns TASK-5
+
+### 2026-11-20T16:16:16+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261120161616 for TASK-5
+
+### 2026-11-20T16:16:32+00:00 - role-implementer
+
+- Detail: Updated client/src/app_desktop/main.cpp and docs/architecture/tdesktop-parity-audit.md and docs/architecture/desktop-ui-trace.md for REQ-5 TASK-5 Pass372 C-782 I-782 S-782 native photo today/yesterday/date metadata, Single Photo header, exact header text hit width, middle elision and pointer/date fixtures. No backend or mobile changes. EXPLORATION_OUTPUT_ID tdesktop-ui-backend-parity-explore-r46-20261120070908 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261120070909 VISIBLE_OUTPUT_ID tdesktop-ui-backend-parity-visible-r46-20261120071002 PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261120161616.
+- Covers: REQ-5
+
+### 2026-11-20T16:16:33+00:00 - role-validator
+
+- Detail: Validated REQ-5 TASK-5 Pass372 fixture-only/mock-only fresh Release focused3 light1/light2/dark2 and GUI1 plus tray unread suite exit0. Actual header/name/date pointer dispatch and blank-header/image-to-header-drag counterexamples; fixed invalid/today/yesterday year-boundary/older/future date fixtures; retained photo loader/profile/gallery/copy/save/session checks. Real-product-path localhost TCP7/7. Source-only43 checks857inputs5freshmanifests43scripts2runners match working/index/export. Evidence artifacts/desktop-page-pass372-focused.json,qa-results.json,source-proof.json,original-comparison.json. Strict26fail9unverified unchanged. Physical desktop unavailable/unverified.
+- Covers: REQ-5
+
+### 2026-11-20T16:16:34+00:00 - role-reviewer
+
+- Detail: Pass372 same-agent review checked REQ-5 TASK-5 Implementation Quality Contract,user intent,counterexamples,risks and diff against pinned OverlayWidget8030-8095 and FormatDateTime84-107. Text-sized header hit area fixes unintended navigation from blank space. Date helper retains local date/time formatting while matching native today/yesterday/date wording and invalid-date behavior. Explicit sender/date callbacks and main chat/draft guards unchanged. Better alternative: small source-bound helper and existing viewer callbacks rather than importing Telegram translation/runtime backend dependencies. Pointer and date counterexamples retained alongside previous load/cancel tests. English reference scope explicit; hover animation/window-manager/advanced-media remain partial. No full parity claim.
+- Covers: REQ-5
+
+## Pass372 native photo metadata and header hit area (gate: partial)
+
+- Timestamp: 2026-11-20T16:16:34+00:00
+- Delivered: REQ-5 TASK-5 C-782 I-782 S-782 native photo date wording, Single Photo label and text-sized header hit area
+- Verified: fixture-only/mock-only focused3+GUI1+tray; real-product-path TCP7/7; source-only43 checks857inputs5freshmanifests43scripts2runners;strict26fail9unverified unchanged
+- Next: Continue source-backed media/profile/management UI and hover/window behavior; backend/newer reference later
+- Covers: REQ-5
+
+### Verification - Pass372 native photo metadata and header hit area (gate: partial)
+
+- Timestamp: 2026-11-20T16:16:34+00:00
+- Verified: fixture-only/mock-only focused3+GUI1+tray; real-product-path TCP7/7; source-only43 checks857inputs5freshmanifests43scripts2runners;strict26fail9unverified unchanged
+- Covers: REQ-5
+
+### 2026-11-20T16:16:34+00:00 - checkpoint
+
+- Detail: Pass372 native photo metadata and header hit area: REQ-5 TASK-5 C-782 I-782 S-782 native photo date wording, Single Photo label and text-sized header hit area; verified: fixture-only/mock-only focused3+GUI1+tray; real-product-path TCP7/7; source-only43 checks857inputs5freshmanifests43scripts2runners;strict26fail9unverified unchanged; gate: partial
 - Covers: REQ-5
 

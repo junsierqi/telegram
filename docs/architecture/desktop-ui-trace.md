@@ -2716,3 +2716,18 @@ The photo image loader allows one active reader and replaces its single pending 
 Fresh Release focused3 and GUI1 are fixture-only/mock-only evidence. TCP7/7 exercises the real localhost product path. The 43 source-only checks and compiled-input working/index/export proof are recorded under artifacts/desktop-page-pass371-*. The initial Release HiDPI test failed because an 80ms active-state pulse could finish during event-loop rendering. It was replaced by a semaphore-controlled reader fixture with explicit release and a failure-unblock guard; fresh final runs are required. The diagnostic build and failed initial run are excluded from final acceptance. Strict original comparison remains 26 failed and 9 alignment-unverified, with unchanged references and thresholds.
 
 Known limits: in-flight backend fetch itself cannot be interrupted; cancellation suppresses its delivery and unnecessary decoding. Cache is bounded by image count rather than exact bytes. Native windowed peer-info activation can keep the viewer open; this owned-window implementation closes it first. Header hit width, QLocale date formatting, video/GIF/advanced media and physical Windows Shell behavior remain incomplete or unverified. Existing preview processes were not closed or restarted. User mobile changes preserved. No backend protocol change, push or subagents. REQ-5 TASK-5 remains partial.
+
+
+## Pass372: native photo metadata and exact header hit area
+
+Pinned Telegram Desktop 690d9209 ui/text/format_values.cpp84-107 and lang.strings5630-5637 supply today at time, yesterday at time and date at time using local ShortFormat date/time. Invalid dates remain empty; yesterday handles month/year boundaries. OverlayWidget8030-8095 supplies Single Photo and a header hit width limited to the actual text width (maximum width/3), with middle elision.
+
+| Trace | Type | Implementation | Verification |
+|---|---|---|---|
+| C-782 | component | Single Photo title and source metadata date wording | Fresh light1/light2/dark2 captures, deterministic date fixtures |
+| I-782 | interaction | Header action only within visible text width | Actual Qt header/name/date clicks; blank header and image-to-header drag counterexamples |
+| S-782 | state | Invalid/today/yesterday/older/future dates; singular gallery label | Fixed year-boundary date fixtures and single-photo accessible label |
+
+Fresh Release fixture-only/mock-only focused3, GUI1 and a fresh tray unread suite all pass; real-product-path localhost TCP7/7; source-only43 checks and857 compiled inputs/5 fresh manifests/43 scripts/2 runners match working/index/export. Evidence artifacts/desktop-page-pass372-*. Earlier diagnostic builds are excluded from final acceptance. Strict original gate remains26 failed/9 alignment-unverified, unchanged thresholds/references. Prior Pass371 loader/profile tests are retained and pass.
+
+Remaining limitations include source native windowed viewer activation, precise hover opacity/animation, advanced captions, video/GIF/gallery features and actual backend permissions. No localization framework was introduced: this slice matches the pinned English reference used elsewhere in the app. Physical Windows desktop connection remains unavailable as recorded in Pass371; no additional desktop input, launch or close. User mobile changes preserved. No push, subagents or backend protocol changes. REQ-5 TASK-5 remains partial.

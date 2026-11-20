@@ -5306,6 +5306,14 @@ private:
     QString key_,shadow_; bool title_,mirrored_; qreal level_=1.; NativeRippleAnimation ripple_;
 };
 
+QString native_photo_date(const QDateTime& date, QDate today=QDate::currentDate()) {
+    if(!date.isValid()) return {};
+    const auto time=QLocale().toString(date.time(),QLocale::ShortFormat);
+    if(date.date()==today) return "today at "+time;
+    if(date.date().addDays(1)==today) return "yesterday at "+time;
+    return QLocale().toString(date.date(),QLocale::ShortFormat)+" at "+time;
+}
+
 struct NativePhotoLoadResult {
     QImage image;
     QString error;
@@ -5404,7 +5412,7 @@ public:
         for(int i=0;i<int(items_.size());++i) if(std::abs(i-index_)>1) items_[i].image={};
         rotation_=0; pan_={}; error_.clear(); fitImage();
         const auto* item=currentItem(); setWindowTitle(item ? item->filename : QString("Photo"));
-        setAccessibleName(QString("Photo %1 of %2").arg(index_+1).arg(items_.size()));
+        setAccessibleName(headerText());
         setAccessibleDescription(item ? item->sender+" "+item->date+" "+item->caption : QString());
         if(item && item->image.isNull()) { spinner_.start(); if(requestImage) requestImage(index_); }
         else spinner_.stop();
@@ -5472,7 +5480,7 @@ protected:
         if(resizeEdges_) { resizeWindow(event->globalPosition().toPoint()); return; }
         if(moving_ && event->buttons().testFlag(Qt::LeftButton)) { const auto global=event->globalPosition().toPoint(); move(pos()+global-lastGlobal_); lastGlobal_=global; return; }
         if(dragging_ && event->buttons().testFlag(Qt::LeftButton)) { pan_+=event->position()-last_; last_=event->position(); clampPan(); update(); }
-        hover_=event->position(); setCursor(senderRect().contains(hover_.toPoint()) || dateRect().contains(hover_.toPoint()) || QRect(14,height()-47,width()/3,20).contains(hover_.toPoint()) ? Qt::PointingHandCursor : Qt::ArrowCursor); showControls(); update();
+        hover_=event->position(); setCursor(senderRect().contains(hover_.toPoint()) || dateRect().contains(hover_.toPoint()) || headerRect().contains(hover_.toPoint()) ? Qt::PointingHandCursor : Qt::ArrowCursor); showControls(); update();
     }
     void mouseReleaseEvent(QMouseEvent* event) override {
         if(moving_ || resizeEdges_) { moving_=false; resizeEdges_={}; return; }
@@ -5482,7 +5490,7 @@ protected:
             const auto point=event->position();
             if(senderRect().contains(pressed_.toPoint()) && senderRect().contains(point.toPoint()) && profileRequested) profileRequested(index_);
             else if(dateRect().contains(pressed_.toPoint()) && dateRect().contains(point.toPoint()) && showInChatRequested) showInChatRequested(index_);
-            else if(QRect(14,height()-47,width()/3,20).contains(pressed_.toPoint()) && QRect(14,height()-47,width()/3,20).contains(point.toPoint()) && showAllRequested) showAllRequested(index_);
+            else if(headerRect().contains(pressed_.toPoint()) && headerRect().contains(point.toPoint()) && showAllRequested) showAllRequested(index_);
         }
     }
     void mouseDoubleClickEvent(QMouseEvent* event) override { if(event->button()==Qt::LeftButton && imageRect().contains(event->position())) { qFuzzyCompare(zoom_,fit_) ? setZoom(1.,event->position()) : fitImage(); event->accept(); } else QWidget::mouseDoubleClickEvent(event); }
@@ -5500,9 +5508,8 @@ protected:
         const auto top=desktop_assets::native_mask_image("viewer_shadow_top",scale,shadowInk);
         if(!bottom.isNull()) p.drawImage(QRect(0,height()-70,width(),70),bottom);
         if(!top.isNull()) p.drawImage(QRect(width()-150,0,150,40),top);
-        p.setPen(native_resolved_color("mediaviewControlFg",Qt::white)); auto headerFont=font13(true); headerFont.setUnderline(QRect(14,height()-47,width()/3,20).contains(hover_.toPoint())); p.setFont(headerFont);
-        const auto header=items_.size()>1 ? QString("Photo %1 of %2").arg(index_+1).arg(items_.size()) : "Photo";
-        p.drawText(QRect(14,height()-47,std::max(1,width()/3),20),Qt::AlignLeft|Qt::AlignTop,header);
+        p.setPen(native_resolved_color("mediaviewControlFg",Qt::white)); auto headerFont=font13(true); headerFont.setUnderline(headerRect().contains(hover_.toPoint())); p.setFont(headerFont);
+        p.drawText(headerRect(),Qt::AlignLeft|Qt::AlignTop,QFontMetrics(headerFont).elidedText(headerText(),Qt::ElideMiddle,headerRect().width()));
         auto footerFont=font13(); footerFont.setUnderline(senderRect().contains(hover_.toPoint())); p.setFont(footerFont);
         if(!item->sender.isEmpty()) p.drawText(senderRect(),Qt::AlignLeft|Qt::AlignTop,QFontMetrics(font13()).elidedText(item->sender,Qt::ElideRight,senderRect().width()));
         footerFont.setUnderline(false); p.setFont(footerFont);
@@ -5518,6 +5525,8 @@ protected:
         }
     }
 private:
+    QString headerText() const { return items_.size()>1 ? QString("Photo %1 of %2").arg(index_+1).arg(items_.size()) : QString("Single Photo"); }
+    QRect headerRect() const { const QFontMetrics metrics(font13(true)); return QRect(14,height()-47,std::min(width()/3,metrics.horizontalAdvance(headerText())),metrics.height()); }
     QRect senderRect() const { const auto* item=currentItem(); return QRect(14,height()-26,item ? std::min(width()/3,QFontMetrics(font13()).horizontalAdvance(item->sender)) : 0,20); }
     QRect dateRect() const {
         const auto* item=currentItem(); const int left=item && !item->sender.isEmpty() ? senderRect().right()+1+10+QFontMetrics(font13()).horizontalAdvance(QChar(0x2022)) : 14;
@@ -16630,6 +16639,26 @@ protected:
             pending_variant_=originalVariant; pending_dark_theme_=originalVariant==desktop_ui::design::ThemeVariant::Night || originalVariant==desktop_ui::design::ThemeVariant::Tinted; apply_pending_theme(); pending_variant_=oldPending; pending_dark_theme_=oldPendingDark;
         });
         {
+            const auto today=QDate(2026,1,1); const auto time=QTime(13,5); const auto clock=QLocale().toString(time,QLocale::ShortFormat);
+            require(native_photo_date(QDateTime(today,time),today)=="today at "+clock,"photo today metadata differs from source");
+            require(native_photo_date(QDateTime(today.addDays(-1),time),today)=="yesterday at "+clock,"photo yesterday metadata lost year boundary");
+            for(const auto day:{today.addDays(-2),today.addDays(1)}) require(native_photo_date(QDateTime(day,time),today)==QLocale().toString(day,QLocale::ShortFormat)+" at "+clock,"photo dated metadata differs from source");
+            require(native_photo_date(QDateTime(),today).isEmpty(),"invalid photo date produced metadata");
+            QImage image(32,24,QImage::Format_ARGB32_Premultiplied); image.fill(Qt::blue);
+            QPointer<NativePhotoViewer> footer=new NativePhotoViewer({{"footer","attachment","photo.png","Sender","Date","",image,true,false,"sender"}},0,this);
+            const auto cleanup=qScopeGuard([footer] { if(footer) delete footer.data(); }); int profile=0,date=0,all=0;
+            footer->profileRequested=[&](int) { ++profile; }; footer->showInChatRequested=[&](int) { ++date; }; footer->showAllRequested=[&](int) { ++all; }; footer->select(0);
+            const auto pointer=[footer](QEvent::Type type,QPoint point) { QMouseEvent event(type,QPointF(point),QPointF(footer->mapToGlobal(point)),Qt::LeftButton,type==QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton,Qt::NoModifier); QApplication::sendEvent(footer,&event); };
+            const auto click=[&](QPoint point) { pointer(QEvent::MouseButtonPress,point); pointer(QEvent::MouseButtonRelease,point); };
+            require(footer->accessibleName()=="Single Photo","single photo header differs from source");
+            click(QPoint(footer->width()/3-5,footer->height()-40)); require(all==0,"blank header area opened media overview");
+            pointer(QEvent::MouseButtonPress,QPoint(footer->width()/2,footer->height()/2)); pointer(QEvent::MouseButtonRelease,QPoint(20,footer->height()-40)); require(all==0,"image-to-header drag opened media overview");
+            click(QPoint(20,footer->height()-20)); require(profile==1 && date==0,"sender footer hit dispatched wrong action");
+            QFont font("Open Sans"); font.setPixelSize(13); const QFontMetrics metrics(font);
+            click(QPoint(14+metrics.horizontalAdvance("Sender")+10+metrics.horizontalAdvance(QChar(0x2022))+2,footer->height()-20)); require(profile==1 && date==1,"date footer hit dispatched wrong action");
+            click(QPoint(20,footer->height()-40)); require(all==1,"visible header text did not open media overview");
+        }
+        {
             struct Work { std::atomic<int> active{0},maximum{0},started{0}; QSemaphore permit; std::mutex mutex; QStringList seen; };
             auto work=std::make_shared<Work>(); const auto unblock=qScopeGuard([work] { work->permit.release(10); }); bool allowed=true; QStringList delivered; QObject owner;
             const auto reader=[work](const QString& attachment,const std::function<bool()>& current) {
@@ -23239,7 +23268,7 @@ protected:
             if(message.deleted || message.scheduled || message.delivery_state=="pending" || message.delivery_state=="failed" || message.attachment_id.empty() || message.mime_type.rfind("image/",0)!=0) continue;
             if(qstr(message.message_id)==messageId) selected=int(items.size());
             const auto sender=sender_names_.value(qstr(message.sender_user_id),qstr(message.sender_user_id));
-            const auto date=message.created_at_ms>0 ? QLocale().toString(QDateTime::fromMSecsSinceEpoch(message.created_at_ms),QLocale::ShortFormat) : QString();
+            const auto date=message.created_at_ms>0 ? native_photo_date(QDateTime::fromMSecsSinceEpoch(message.created_at_ms)) : QString();
             const bool own=message.sender_user_id==store_.current_user_id();
             const bool restrictedDelete=peer->peer_kind=="channel" || peer->peer_kind=="supergroup" || peer->peer_kind=="megagroup";
             items.push_back({qstr(message.message_id),qstr(message.attachment_id),qstr(message.filename),sender,date,qstr(message.text),QImage(),!restricted,own || !restrictedDelete,qstr(message.sender_user_id)});
