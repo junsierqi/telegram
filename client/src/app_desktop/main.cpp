@@ -5812,7 +5812,33 @@ public:
         detail_member_search_ = member_search;
         member_search->setObjectName("detailMemberSearch");
         member_search->setPlaceholderText("Search members");
-        members_layout->addWidget(member_search);
+        auto* member_header_search_button=new QToolButton(close_overlay);
+        detail_member_search_button_=member_header_search_button;
+        member_header_search_button->setObjectName("detailMemberSearchButton");
+        member_header_search_button->setAccessibleName("Search"); member_header_search_button->setToolTip("Search");
+        member_header_search_button->setFixedSize(56,54); member_header_search_button->setIconSize(QSize(32,32));
+        member_header_search_button->setStyleSheet("QToolButton {background:transparent;border:0;padding:0 2px 0 0;}");
+        detail_close_row->insertWidget(detail_close_row->count()-1,member_header_search_button);
+        auto* member_header_search_row=new QWidget(close_overlay); detail_member_search_row_=member_header_search_row;
+        member_header_search_row->setObjectName("detailMemberSearchRow"); member_header_search_row->hide();
+        member_search->setParent(member_header_search_row); member_search->hide();
+        member_search->setPlaceholderText("Search");
+        auto* member_header_search_icon=new QLabel(member_header_search_row); member_header_search_icon->setObjectName("detailMemberSearchIcon");
+        member_header_search_icon->setGeometry(9,21,16,16);
+        auto* member_header_search_cancel=new QToolButton(member_header_search_row); detail_member_search_cancel_=member_header_search_cancel;
+        member_header_search_cancel->setObjectName("detailMemberSearchCancel"); member_header_search_cancel->setFixedSize(51,52);
+        member_header_search_cancel->setIconSize(QSize(32,32));
+        member_header_search_cancel->setStyleSheet("QToolButton {background:transparent;border:0;padding:0 7px 0 0;}");
+        QObject::connect(member_header_search_button,&QToolButton::clicked,this,[this] {
+            detail_member_search_shown_=true; update_info_member_search(); detail_member_search_->setFocus();
+        });
+        QObject::connect(member_header_search_cancel,&QToolButton::clicked,this,[this] {
+            if(!detail_member_search_->text().isEmpty()) { detail_member_search_->clear(); detail_member_search_->setFocus(); }
+            else { detail_member_search_shown_=false; update_info_member_search(); detail_member_search_button_->setFocus(); }
+        });
+        auto* member_header_search_escape=new QAction(member_header_search_row); member_header_search_escape->setShortcut(QKeySequence(Qt::Key_Escape));
+        member_header_search_escape->setShortcutContext(Qt::WidgetWithChildrenShortcut); member_header_search_row->addAction(member_header_search_escape);
+        QObject::connect(member_header_search_escape,&QAction::triggered,member_header_search_cancel,&QToolButton::click);
         detail_members_list_ = new QListWidget();
         detail_members_list_->setObjectName("detailMembers");
         detail_members_list_->setFrameShape(QFrame::NoFrame);
@@ -8812,7 +8838,7 @@ protected:
         if(event->type()==QEvent::Resize) {
             if(watched==detail_identity_section_ || watched==detail_link_label_) position_peer_profile_qr();
             if(auto* widget=qobject_cast<QWidget*>(watched); widget && widget->objectName()=="profileDetailsHeader" && detail_cover_controls_)
-                detail_cover_controls_->setGeometry(0,0,widget->width(),54);
+                { detail_cover_controls_->setGeometry(0,0,widget->width(),54); update_info_member_search(); }
         }
         if (handle_desktop_tool_mouse_response(watched, event)) return true;
         return QMainWindow::eventFilter(watched, event);
@@ -15523,6 +15549,7 @@ protected:
     void check_preview_info_subpages() {
         const auto require=[](bool ok,const char* why) { if(!ok) throw std::runtime_error(why); };
         const auto oldStore=store_; const auto oldMode=right_info_mode_; const auto oldSize=size();
+        const auto oldSearch=detail_member_search_->text(); const bool oldSearchShown=detail_member_search_shown_;
         const bool oldShown=!details_panel_->isHidden(),oldLegacy=legacy_info_cover_;
         const auto oldDraft=composer_snapshot(); const auto oldDrafts=composer_drafts_;
         const auto oldPeer=composer_draft_peer_; const auto oldBefore=composer_before_edit_;
@@ -15532,6 +15559,8 @@ protected:
             set_right_info_mode(oldMode); render_store(); set_details_panel_visible(oldShown);
             apply_composer_snapshot(oldDraft); composer_drafts_=oldDrafts;
             composer_draft_peer_=oldPeer; composer_before_edit_=oldBefore;
+            { const QSignalBlocker block(detail_member_search_); detail_member_search_->setText(oldSearch); }
+            detail_member_search_shown_=oldSearchShown; update_info_member_search();
         });
         modal_host_->dismissAll(); resize(1100,720);
         store_.set_selected_conversation("ref_group_three"); conversation_->setText("ref_group_three");
@@ -15556,6 +15585,50 @@ protected:
                     "info Back did not restore profile cover");
             }
         }
+        legacy_info_cover_=false; set_right_info_mode(RightInfoMode::Members); qApp->processEvents();
+        require(detail_member_search_button_->isHidden() && detail_member_search_row_->isHidden(),
+            "small group exposed search below native20-member threshold");
+        bool foundSelf=false;
+        for(int row=0;row<detail_members_list_->count();++row) {
+            const auto* item=detail_members_list_->item(row);
+            if(item->data(Qt::UserRole).toString()==qstr(store_.current_user_id())) {
+                foundSelf=true; require(item->text().endsWith("\nonline"),"loaded member presence replaced by generic role");
+            }
+        }
+        require(foundSelf,"info member self fixture missing");
+        auto sample=gui_smoke_reference_sync();
+        auto peer=std::find_if(sample.conversations.begin(),sample.conversations.end(),[](const auto& value) { return value.conversation_id=="ref_group_three"; });
+        require(peer!=sample.conversations.end(),"search fixture group missing");
+        for(int i=3;i<19;++i) peer->participant_user_ids.push_back("search_peer_"+std::to_string(i));
+        store_.apply_sync(sample); set_right_info_mode(RightInfoMode::Members); render_store(); qApp->processEvents();
+        require(detail_member_search_button_->isHidden(),"19 members enabled native20-member search");
+        peer->participant_user_ids.push_back("search_peer_19"); store_.apply_sync(sample); render_store(); qApp->processEvents();
+        require(!detail_member_search_button_->isHidden() && detail_member_search_row_->isHidden(),"20 members did not enable collapsed header search");
+        detail_member_search_button_->click(); qApp->processEvents();
+        require(detail_member_search_row_->isVisible() && detail_member_search_row_->height()==52
+            && detail_member_search_row_->x()==60 && detail_member_search_->pos()==QPoint(34,12)
+            && detail_member_search_->hasFocus(),"header search geometry/focus differs from native SearchFieldRow");
+        detail_member_search_->setText("hello blake"); qApp->processEvents();
+        require(detail_members_list_->count()==1 && detail_members_list_->item(0)->text().startsWith("Hello Blake\n")
+            && detail_member_search_->hasFocus()
+            && detail_member_search_cancel_->accessibleName()=="Clear search","case-insensitive member search failed");
+        if(!args_.smoke_save_dir.empty()) details_panel_->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("info-members-search.png"));
+        detail_member_search_cancel_->click(); qApp->processEvents();
+        require(detail_member_search_->text().isEmpty() && detail_member_search_row_->isVisible()
+            && detail_members_list_->count()==20 && detail_member_search_->hasFocus()
+            && detail_member_search_cancel_->accessibleName()=="Cancel search",
+            "first search cancel did not clear query while retaining search mode");
+        detail_member_search_cancel_->click(); qApp->processEvents();
+        require(detail_member_search_row_->isHidden() && !detail_member_search_button_->isHidden(),
+            "empty search cancel did not restore section title/button");
+        detail_member_search_button_->click(); detail_member_search_->setText("search_peer_16"); qApp->processEvents();
+        require(detail_members_list_->count()==1,"loaded member ID search failed");
+        store_.set_selected_conversation("ref_channel_m_team"); render_store(); set_right_info_mode(RightInfoMode::Members); qApp->processEvents();
+        require(detail_member_search_->text().isEmpty() && detail_member_search_row_->isHidden(),"search query leaked into another peer");
+        store_.set_selected_conversation("ref_group_three"); render_store(); set_right_info_mode(RightInfoMode::Members);
+        detail_member_search_button_->click(); detail_member_search_->setText("blake"); detail_back_button_->click(); qApp->processEvents();
+        require(right_info_mode_==RightInfoMode::Profile && detail_member_search_->text().isEmpty()
+            && detail_member_search_row_->isHidden(),"Back retained an invisible member search filter");
     }
 
     void check_preview_chat_send_settings() {
@@ -17668,13 +17741,33 @@ protected:
         }
         for(auto* button:detail_action_buttons_) button->setVisible(profile && !legacy_info_cover_ && selected && selected->peer_kind!="service");
         if(detail_cover_controls_) { detail_cover_controls_->setGeometry(0,0,details_panel_->viewport()->width(),54); detail_cover_controls_->raise(); }
+        if(auto* controls=detail_cover_controls_->layout()) {
+            controls->setContentsMargins(profile ? 8 : 0,0,profile ? 8 : 0,0);
+            controls->setSpacing(profile ? 6 : 0);
+        }
+        detail_back_button_->setFixedSize(60,54); detail_back_button_->setText({});
+        detail_back_button_->setIconSize(QSize(32,32));
+        detail_back_button_->setIcon(line_icon("settings_back",32,native_settings_muted_ink()));
+        detail_back_button_->setStyleSheet("QToolButton {background:transparent;border:0;padding:0 6px 0 0;}");
+        if(auto* close=header->findChild<QToolButton*>("settingsClose")) {
+            close->setFixedSize(profile ? QSize(40,40) : QSize(48,54));
+            close->setIconSize(profile ? QSize(24,24) : QSize(32,32));
+            close->setIcon(line_icon("close",profile ? 24 : 32,native_settings_muted_ink()));
+            close->setStyleSheet(profile ? QString() : QString("QToolButton {background:transparent;border:0;padding:0 6px 0 0;}"));
+        }
         detail_header_layout_->invalidate();
     }
 
     void update_details_profile_panel() {
         if (detail_title_label_ == nullptr) return;
         const auto* conv = store_.selected_conversation();
+        const auto memberSearchPeer=conv ? qstr(conv->conversation_id) : QString();
+        if(detail_member_search_ && detail_member_search_peer_!=memberSearchPeer) {
+            detail_member_search_peer_=memberSearchPeer; detail_member_search_shown_=false;
+            const QSignalBlocker block(detail_member_search_); detail_member_search_->clear();
+        }
         if (conv == nullptr) {
+            update_info_member_search();
             for (auto* button : detail_action_buttons_) button->setVisible(false);
             if (detail_identity_section_ != nullptr) detail_identity_section_->setVisible(false);
             if (detail_media_section_ != nullptr) detail_media_section_->setVisible(false);
@@ -17734,7 +17827,7 @@ protected:
         }
         set_detail_action_texts(peer_kind);
         if(ttl_button_) { const auto seconds=client_ ? desktop_ui::preview_peer_details(*client_,conv->conversation_id).auto_delete_seconds : 0; ttl_button_->setVisible(seconds>0); ttl_button_->setProperty("ttlText",seconds>=604800 ? QString::number(seconds/604800)+"w" : seconds>=86400 ? QString::number(seconds/86400)+"d" : QString::number(seconds/3600)+"h"); ttl_button_->update(); }
-        if (detail_member_search_ != nullptr) detail_member_search_->setVisible(false);
+
 
         if (is_service) {
             configure_right_info_sections(QStringLiteral("Service Info"), QStringLiteral("Media"), QStringLiteral("Commands"));
@@ -17767,7 +17860,7 @@ protected:
                 detail_members_title_->setText(QStringLiteral("%1 SUBSCRIBERS")
                     .arg(static_cast<int>(members)));
             }
-            if (detail_member_search_ != nullptr) detail_member_search_->setVisible(false);
+
             apply_right_info_mode_visibility();
             return;
         }
@@ -17782,7 +17875,7 @@ protected:
             detail_description_label_->setText(conversation_profile_summary(*conv, peer_kind));
             set_detail_media_rows(*conv, is_channel, is_group);
             populate_detail_members(*conv);
-            if (detail_member_search_ != nullptr) detail_member_search_->setVisible(right_info_mode_==RightInfoMode::Members);
+
             if (detail_members_title_ != nullptr) {
                 detail_members_title_->setVisible(true);
                 detail_members_title_->setText(QStringLiteral("%1 MEMBERS")
@@ -17817,7 +17910,7 @@ protected:
             detail_members_title_->clear();
             detail_members_title_->setVisible(false);
         }
-        if (detail_member_search_ != nullptr) detail_member_search_->setVisible(false);
+
         const auto contact_state=selected_peer_contact();
         const bool contact_added=contact_state.value_or(true);
         if(detail_add_contact_link_) detail_add_contact_link_->setVisible(contact_state.has_value() && !contact_added);
@@ -17969,8 +18062,41 @@ protected:
         right_members_label_ = members;
     }
 
+    void update_info_member_search() {
+        if(!detail_member_search_row_ || !detail_cover_controls_ || !detail_member_search_cancel_ || !detail_member_search_button_ || !detail_member_search_) return;
+        const auto* peer=store_.selected_conversation();
+        const bool available=peer && right_info_mode_==RightInfoMode::Members
+            && (peer->participant_user_ids.size()>=20 || !detail_member_search_->text().isEmpty());
+        if(!available) detail_member_search_shown_=false;
+        const bool shown=available && detail_member_search_shown_;
+        detail_member_search_button_->setVisible(available && !shown);
+        detail_member_search_row_->setVisible(shown); detail_member_search_->setVisible(shown);
+        const auto ink=native_settings_muted_ink();
+        detail_member_search_button_->setIcon(line_icon("search",32,ink));
+        detail_member_search_cancel_->setIcon(line_icon("close",32,ink));
+        const QString cancelName=detail_member_search_->text().isEmpty() ? "Cancel search" : "Clear search";
+        detail_member_search_cancel_->setAccessibleName(cancelName); detail_member_search_cancel_->setToolTip(cancelName);
+        const auto fieldStyle=QString("QLineEdit {background:transparent;border:0;border-radius:0;padding:0;font:13px 'Open Sans';color:%1;}").arg(native_settings_body_ink().name());
+        if(detail_member_search_->styleSheet()!=fieldStyle) detail_member_search_->setStyleSheet(fieldStyle);
+        const auto rowStyle=QString("QWidget#detailMemberSearchRow {background:%1;}").arg(native_contact_color(NativeContactColor::Background).name());
+        if(detail_member_search_row_->styleSheet()!=rowStyle) detail_member_search_row_->setStyleSheet(rowStyle);
+        const int width=std::max(1,detail_cover_controls_->width()-60);
+        detail_member_search_row_->setGeometry(60,0,width,52);
+        detail_member_search_->setGeometry(34,12,std::max(1,width-34-46),30);
+        detail_member_search_cancel_->move(width-51,0);
+        if(auto* icon=detail_member_search_row_->findChild<QLabel*>("detailMemberSearchIcon"))
+            icon->setPixmap(desktop_assets::native_icon("box_search",16,ink).pixmap(16,16));
+        if(auto* close=detail_header_layout_->parentWidget()->findChild<QToolButton*>("settingsClose")) close->setVisible(!shown);
+        detail_section_title_->setVisible(!shown && (legacy_info_cover_ || right_info_mode_!=RightInfoMode::Profile));
+        if(shown) detail_member_search_row_->raise();
+    }
+
     void set_right_info_mode(RightInfoMode mode) {
         if (right_info_mode_ != mode) ++media_view_generation_;
+        if(mode!=RightInfoMode::Members && detail_member_search_) {
+            detail_member_search_shown_=false;
+            const QSignalBlocker block(detail_member_search_); detail_member_search_->clear();
+        }
         right_info_mode_ = mode;
         update_details_profile_panel();
     }
@@ -18008,6 +18134,7 @@ protected:
         const bool broadcast_profile=profile && peer_kind==DetailPeerKind::BroadcastChannel;
         detail_members_section_->setVisible(!broadcast_profile && !bot && ((!service && (profile || members)) || (service && profile && detail_members_list_->count()>0)));
         if(detail_members_header_) detail_members_header_->setVisible(profile && group_or_channel);
+        update_info_member_search();
         if (detail_danger_section_ != nullptr) {
             detail_danger_section_->setVisible(group_or_channel && profile);
         }
@@ -18094,7 +18221,7 @@ protected:
         if (detail_media_section_ != nullptr) detail_media_section_->setVisible(true);
         if (detail_members_section_ != nullptr) detail_members_section_->setVisible(false);
         if (detail_danger_section_ != nullptr) detail_danger_section_->setVisible(false);
-        if (detail_member_search_ != nullptr) detail_member_search_->setVisible(false);
+
         const bool sample_telegram=(args_.gui_smoke || args_.ui_preview) && conversation.conversation_id=="ref_service_telegram";
         const auto metadata=client_ ? desktop_ui::preview_peer_details(*client_,conversation.conversation_id) : desktop_ui::PreviewPeerDetails{};
         const QString phone=sample_telegram ? QStringLiteral("42777") : qstr(metadata.phone);
@@ -18131,7 +18258,7 @@ protected:
         if (detail_media_section_ != nullptr) detail_media_section_->setVisible(true);
         if (detail_members_section_ != nullptr) detail_members_section_->setVisible(false);
         if (detail_danger_section_ != nullptr) detail_danger_section_->setVisible(false);
-        if (detail_member_search_ != nullptr) detail_member_search_->setVisible(false);
+
         detail_link_label_->setText(QStringLiteral("%1\nBot profile").arg(qstr(conversation.conversation_id)));
         detail_description_label_->setText(conversation_profile_summary(conversation, DetailPeerKind::Bot));
         set_detail_media_rows(conversation, false, false);
@@ -18964,12 +19091,13 @@ protected:
         for (const auto& uid : conversation.participant_user_ids) {
             const auto cached_name=sender_names_.value(qstr(uid)).trimmed();
             const QString name=cached_name.isEmpty() ? qstr(uid) : cached_name;
-            if (!query.isEmpty() && !name.contains(query, Qt::CaseInsensitive)) {
+            if (!query.isEmpty() && !name.contains(query, Qt::CaseInsensitive) && !qstr(uid).contains(query,Qt::CaseInsensitive)) {
                 ++index;
                 continue;
             }
-            // Membership order does not establish ownership or presence.
-            const QString status=QStringLiteral("member");
+            // Presence comes from the provider; membership order does not establish presence or ownership.
+            const auto presence=client_ ? desktop_ui::preview_peer_details(*client_,uid) : desktop_ui::PreviewPeerDetails{};
+            const QString status=presence.last_seen.empty() ? QStringLiteral("member") : qstr(presence.last_seen);
             auto* item = new QListWidgetItem(
                 QIcon(avatar_pixmap_for(uid, name, 46)),
                 QStringLiteral("%1\n%2").arg(name, status));
@@ -18993,7 +19121,11 @@ protected:
         for(const auto& uid:conversation.participant_user_ids) {
             const auto cached=sender_names_.value(qstr(uid)).trimmed();
             const QString name=cached.isEmpty() ? qstr(uid) : cached;
-            auto* item=new QListWidgetItem(QIcon(avatar_pixmap_for(uid,name,46)),name+QStringLiteral("\nsubscriber"));
+            const auto query=detail_member_search_ ? detail_member_search_->text().trimmed() : QString();
+            if(!query.isEmpty() && !name.contains(query,Qt::CaseInsensitive) && !qstr(uid).contains(query,Qt::CaseInsensitive)) continue;
+            const auto presence=client_ ? desktop_ui::preview_peer_details(*client_,uid) : desktop_ui::PreviewPeerDetails{};
+            const auto status=presence.last_seen.empty() ? QStringLiteral("subscriber") : qstr(presence.last_seen);
+            auto* item=new QListWidgetItem(QIcon(avatar_pixmap_for(uid,name,46)),name+QStringLiteral("\n")+status);
             item->setData(Qt::UserRole,qstr(uid)); item->setSizeHint(QSize(0,58)); detail_members_list_->addItem(item);
         }
         if(detail_members_list_->count()==0) detail_members_list_->addItem(QStringLiteral("No subscribers loaded"));
@@ -22686,6 +22818,11 @@ protected:
     QWidget* detail_members_header_=nullptr;
     QLabel* detail_members_title_ {nullptr};
     QLineEdit* detail_member_search_ {nullptr};
+    QWidget* detail_member_search_row_ {nullptr};
+    QToolButton* detail_member_search_button_ {nullptr};
+    QToolButton* detail_member_search_cancel_ {nullptr};
+    bool detail_member_search_shown_=false;
+    QString detail_member_search_peer_;
     QListWidget* detail_members_list_ {nullptr};
     QWidget* detail_danger_section_ {nullptr};
     QPushButton* detail_leave_button_ {nullptr};
