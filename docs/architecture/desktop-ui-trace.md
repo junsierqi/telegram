@@ -2731,3 +2731,20 @@ Pinned Telegram Desktop 690d9209 ui/text/format_values.cpp84-107 and lang.string
 Fresh Release fixture-only/mock-only focused3, GUI1 and a fresh tray unread suite all pass; real-product-path localhost TCP7/7; source-only43 checks and857 compiled inputs/5 fresh manifests/43 scripts/2 runners match working/index/export. Evidence artifacts/desktop-page-pass372-*. Earlier diagnostic builds are excluded from final acceptance. Strict original gate remains26 failed/9 alignment-unverified, unchanged thresholds/references. Prior Pass371 loader/profile tests are retained and pass.
 
 Remaining limitations include source native windowed viewer activation, precise hover opacity/animation, advanced captions, video/GIF/gallery features and actual backend permissions. No localization framework was introduced: this slice matches the pinned English reference used elsewhere in the app. Physical Windows desktop connection remains unavailable as recorded in Pass371; no additional desktop input, launch or close. User mobile changes preserved. No push, subagents or backend protocol changes. REQ-5 TASK-5 remains partial.
+
+
+## Pass373: native photo control hover and opacity
+
+Pinned Telegram Desktop690d9209 platform/platform_overlay_widget.h20-22 defines normal0.9/maximized0.6 icon opacity and hover background0.2775. platform_overlay_widget.cpp20-35 supplies the white/background color mixture; its default title buttons use the same mixture. Windows overlay_widget_win.h selects DefaultOverlayWidgetHelper. OverlayWidget6464-6474 interpolates controls to1 on hover; media_view.style defines150ms and36px hover circles. RendererSW355-373 paints the matching source circle.
+
+| Trace | Type | Implementation | Verification |
+|---|---|---|---|
+| C-783 | component | Source0.9/0.6 idle icons/footer and original hover background blend | Fresh light1/light2/dark2 screenshots and maximized footer dim assertion |
+| I-783 | interaction |150ms hover enter/leave, square title and36px ordinary hover surface | Actual Qt enter/leave animation, rendered-pixel change and restoration |
+| S-783 | state | Windowed/maximized/hover/fade/disabled; caption opacity preserved | Retained fade/reveal/F11/maximize tests plus new dim check |
+
+Removed the invented red close-hover background and extra viewer ripple. Keyboard focus retains a visible hover cue. Caption opacity is reset separately so dim footer ink does not dim caption text. A broad initial text replacement briefly affected composer initialization; compilation caught it and the complete diff confirms composer code restored unchanged. The prior functional footer test required exact pure-white pixels, incompatible with native0.9 opacity; it now checks visible bright ink and separately verifies maximized ink is dimmer. Original screenshot comparison thresholds and baselines remain unchanged.
+
+Fresh Release fixture-only/mock-only focused3, GUI1 and tray suite pass; real-product-path localhostTCP7/7; source-only43 checks857 inputs5 fresh manifests43 scripts2 runners match working/index/export. Earlier compile/test failures and diagnostics excluded from acceptance. Strict original comparison still26failed/9 alignment-unverified. Pass371/372 loader/profile/date/header/cancel tests retained.
+
+Remaining: footer hover interpolation itself is immediate, advanced video/GIF/media, source window activation and actual backend states. Physical Windows desktop remains unavailable as recorded in Pass371; Qt evidence is not native Shell or window-manager proof. No user preview was launched/closed, mobile files preserved, no backend protocol change/push/subagents. REQ-5 TASK-5 partial.

@@ -13,9 +13,9 @@
 | Role | Latest Evidence | Covers |
 |------|-----------------|--------|
 | Planner | Requirements REQ-5 TASK-5 and acceptance matrix: plan the next coherent management slice in main.cpp/preview_backend.cpp/h and preview runner. Use explicit preview creator capability, guarded title/about editor, represented member/admin browsing. Preserve normal provider protocol, user mobile edits and running preview294/305. Reference edit_peer_info_box.cpp/info.style for borderless multiline description. Advanced management and strict original pixels remain open. Planned validation types: fixture-only/mock-only Qt, source-only pinned styles/export checks, manual-inspection PNGs; actual desktop needs a working native pipe. | REQ-5 |
-| Implementer | Updated client/src/app_desktop/main.cpp and docs/architecture/tdesktop-parity-audit.md and docs/architecture/desktop-ui-trace.md for REQ-5 TASK-5 Pass372 C-782 I-782 S-782 native photo today/yesterday/date metadata, Single Photo header, exact header text hit width, middle elision and pointer/date fixtures. No backend or mobile changes. EXPLORATION_OUTPUT_ID tdesktop-ui-backend-parity-explore-r46-20261120070908 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261120070909 VISIBLE_OUTPUT_ID tdesktop-ui-backend-parity-visible-r46-20261120071002 PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261120161616. | REQ-5 |
-| Validator | Validated REQ-5 TASK-5 Pass372 fixture-only/mock-only fresh Release focused3 light1/light2/dark2 and GUI1 plus tray unread suite exit0. Actual header/name/date pointer dispatch and blank-header/image-to-header-drag counterexamples; fixed invalid/today/yesterday year-boundary/older/future date fixtures; retained photo loader/profile/gallery/copy/save/session checks. Real-product-path localhost TCP7/7. Source-only43 checks857inputs5freshmanifests43scripts2runners match working/index/export. Evidence artifacts/desktop-page-pass372-focused.json,qa-results.json,source-proof.json,original-comparison.json. Strict26fail9unverified unchanged. Physical desktop unavailable/unverified. | REQ-5 |
-| Reviewer | Pass372 same-agent review checked REQ-5 TASK-5 Implementation Quality Contract,user intent,counterexamples,risks and diff against pinned OverlayWidget8030-8095 and FormatDateTime84-107. Text-sized header hit area fixes unintended navigation from blank space. Date helper retains local date/time formatting while matching native today/yesterday/date wording and invalid-date behavior. Explicit sender/date callbacks and main chat/draft guards unchanged. Better alternative: small source-bound helper and existing viewer callbacks rather than importing Telegram translation/runtime backend dependencies. Pointer and date counterexamples retained alongside previous load/cancel tests. English reference scope explicit; hover animation/window-manager/advanced-media remain partial. No full parity claim. | REQ-5 |
+| Implementer | Updated client/src/app_desktop/main.cpp and docs/architecture/tdesktop-parity-audit.md and docs/architecture/desktop-ui-trace.md for REQ-5 TASK-5 Pass373 C-783 I-783 S-783 source photo control0.9/0.6 opacity,150ms hover,source background blend,footer ink and caption opacity isolation. Removed invented red close hover and extra viewer ripple; restored unrelated composer code unchanged. No backend/mobile changes. EXPLORATION_OUTPUT_ID tdesktop-ui-backend-parity-explore-r46-20261120070908 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261120070909 VISIBLE_OUTPUT_ID tdesktop-ui-backend-parity-visible-r46-20261120071002 PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261120163705. | REQ-5 |
+| Validator | Validated REQ-5 TASK-5 Pass373 fixture-only/mock-only fresh Release focused3 light1/light2/dark2,GUI1 and tray suite exit0. Actual Qt hover animation changes rendered pixels and leave restores them; native150ms,normal footer presence,maximized dim,fade/reveal,F11 and earlier loader/profile/date/header/copy/save guards pass. Real-product-path localhostTCP7/7. Source-only43 checks857inputs5freshmanifests43scripts2runners match working/index/export. Evidence artifacts/desktop-page-pass373-focused.json,qa-results.json,source-proof.json,original-comparison.json. Initial compile/test failures excluded; strict26fail9unverified unchanged; physical desktop unavailable. | REQ-5 |
+| Reviewer | Pass373 same-agent review checked REQ-5 TASK-5 Implementation Quality Contract,user intent,counterexamples,risks and full diff. Windows pinned source chooses DefaultOverlayWidgetHelper; source opacity/background/150ms match controls. Removed unsupported red close hover/ripple. Focus cue retained; caption opacity reset avoids accidental dim. Functional presence test pure-white assumption corrected with source-backed bright ink and separate maximized dim assertion; original image gate untouched. Better alternative: reuse existing QToolButton/source masks with QVariantAnimation rather than import Telegram renderer/runtime. Composer initialization restored byte-for-byte; no unrelated diff. Footer hover interpolation and advanced media/native window behavior remain partial. No full parity claim. | REQ-5 |
 | Closer | Pre-close verify passed; prior role evidence is current. TASK-5 REQ-5 identified transient top-level menu-window source is closed by a partial milestone, while full native pixel acceptance remains incomplete. Final decision Progress with gate alignment partial26failed9unverified; final preview restarted and available. No commit,push,publish or baseline promotion. Continue static Settings/chat/info alignment with both Show-event and animation regressions retained; no blanket all-display no-flicker claim. | REQ-5 |
 
 ## Milestone History
@@ -8633,5 +8633,71 @@ Validation types: real-product-path, mock-only, fixture-only, source-only, dom-o
 ### 2026-11-20T16:16:34+00:00 - checkpoint
 
 - Detail: Pass372 native photo metadata and header hit area: REQ-5 TASK-5 C-782 I-782 S-782 native photo date wording, Single Photo label and text-sized header hit area; verified: fixture-only/mock-only focused3+GUI1+tray; real-product-path TCP7/7; source-only43 checks857inputs5freshmanifests43scripts2runners;strict26fail9unverified unchanged; gate: partial
+- Covers: REQ-5
+
+### 2026-11-20T16:19:08+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261120161908: agent owns TASK-5
+
+### 2026-11-20T16:19:08+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261120161908 for TASK-5
+
+### 2026-11-20T16:22:17+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261120162217: agent owns TASK-5
+
+### 2026-11-20T16:22:18+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261120162218 for TASK-5
+
+### 2026-11-20T16:26:14+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261120162614: agent owns TASK-5
+
+### 2026-11-20T16:26:14+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261120162614 for TASK-5
+
+### 2026-11-20T16:37:05+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261120163705: agent owns TASK-5
+
+### 2026-11-20T16:37:05+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261120163705 for TASK-5
+
+### 2026-11-20T16:38:22+00:00 - role-implementer
+
+- Detail: Updated client/src/app_desktop/main.cpp and docs/architecture/tdesktop-parity-audit.md and docs/architecture/desktop-ui-trace.md for REQ-5 TASK-5 Pass373 C-783 I-783 S-783 source photo control0.9/0.6 opacity,150ms hover,source background blend,footer ink and caption opacity isolation. Removed invented red close hover and extra viewer ripple; restored unrelated composer code unchanged. No backend/mobile changes. EXPLORATION_OUTPUT_ID tdesktop-ui-backend-parity-explore-r46-20261120070908 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261120070909 VISIBLE_OUTPUT_ID tdesktop-ui-backend-parity-visible-r46-20261120071002 PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261120163705.
+- Covers: REQ-5
+
+### 2026-11-20T16:38:23+00:00 - role-validator
+
+- Detail: Validated REQ-5 TASK-5 Pass373 fixture-only/mock-only fresh Release focused3 light1/light2/dark2,GUI1 and tray suite exit0. Actual Qt hover animation changes rendered pixels and leave restores them; native150ms,normal footer presence,maximized dim,fade/reveal,F11 and earlier loader/profile/date/header/copy/save guards pass. Real-product-path localhostTCP7/7. Source-only43 checks857inputs5freshmanifests43scripts2runners match working/index/export. Evidence artifacts/desktop-page-pass373-focused.json,qa-results.json,source-proof.json,original-comparison.json. Initial compile/test failures excluded; strict26fail9unverified unchanged; physical desktop unavailable.
+- Covers: REQ-5
+
+### 2026-11-20T16:38:23+00:00 - role-reviewer
+
+- Detail: Pass373 same-agent review checked REQ-5 TASK-5 Implementation Quality Contract,user intent,counterexamples,risks and full diff. Windows pinned source chooses DefaultOverlayWidgetHelper; source opacity/background/150ms match controls. Removed unsupported red close hover/ripple. Focus cue retained; caption opacity reset avoids accidental dim. Functional presence test pure-white assumption corrected with source-backed bright ink and separate maximized dim assertion; original image gate untouched. Better alternative: reuse existing QToolButton/source masks with QVariantAnimation rather than import Telegram renderer/runtime. Composer initialization restored byte-for-byte; no unrelated diff. Footer hover interpolation and advanced media/native window behavior remain partial. No full parity claim.
+- Covers: REQ-5
+
+## Pass373 native photo control hover and opacity (gate: partial)
+
+- Timestamp: 2026-11-20T16:38:24+00:00
+- Delivered: REQ-5 TASK-5 C-783 I-783 S-783 source photo hover, background blend and windowed/maximized opacity
+- Verified: fixture-only/mock-only focused3+GUI1+tray; real-product-path TCP7/7; source-only43 checks857inputs5freshmanifests43scripts2runners;strict26fail9unverified unchanged
+- Next: Continue footer hover interpolation and remaining source-backed media/profile/management UI; backend/newer reference later
+- Covers: REQ-5
+
+### Verification - Pass373 native photo control hover and opacity (gate: partial)
+
+- Timestamp: 2026-11-20T16:38:24+00:00
+- Verified: fixture-only/mock-only focused3+GUI1+tray; real-product-path TCP7/7; source-only43 checks857inputs5freshmanifests43scripts2runners;strict26fail9unverified unchanged
+- Covers: REQ-5
+
+### 2026-11-20T16:38:24+00:00 - checkpoint
+
+- Detail: Pass373 native photo control hover and opacity: REQ-5 TASK-5 C-783 I-783 S-783 source photo hover, background blend and windowed/maximized opacity; verified: fixture-only/mock-only focused3+GUI1+tray; real-product-path TCP7/7; source-only43 checks857inputs5freshmanifests43scripts2runners;strict26fail9unverified unchanged; gate: partial
 - Covers: REQ-5
 

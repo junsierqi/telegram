@@ -5268,29 +5268,41 @@ private:
     bool catalog_;
 };
 
+qreal native_photo_control_opacity(qreal progress,bool maximized) {
+    const qreal normal=maximized ? .6 : .9;
+    return progress+(1.-progress)*normal;
+}
+QColor native_photo_control_background() {
+    const auto base=native_resolved_color("mediaviewBg",QColor(34,34,34));
+    const auto mix=[](int channel) { constexpr auto k1=.15*.85/(1.-.85*.85),k2=.15/(1.-.85*.85); return int(channel*k1+255*k2); };
+    return QColor(mix(base.red()),mix(base.green()),mix(base.blue()),qRound(.2775*255));
+}
+
 class NativeViewerButton final : public QToolButton {
 public:
     NativeViewerButton(QString key,bool title=false,QString shadow={},bool mirrored=false,QWidget* parent=nullptr)
-        :QToolButton(parent),key_(std::move(key)),shadow_(std::move(shadow)),title_(title),mirrored_(mirrored),ripple_(this) {
+        :QToolButton(parent),key_(std::move(key)),shadow_(std::move(shadow)),title_(title),mirrored_(mirrored),hoverAnimation_(this) {
         setCursor(Qt::PointingHandCursor); setFocusPolicy(Qt::StrongFocus); setMouseTracking(true);
         setStyleSheet("background:transparent;border:0;padding:0;min-width:0;min-height:0;");
-        connect(this,&QAbstractButton::released,this,[this] { ripple_.stop(); });
+        hoverAnimation_.setObjectName("nativeViewerHover"); hoverAnimation_.setDuration(150);
+        connect(&hoverAnimation_,&QVariantAnimation::valueChanged,this,[this](const QVariant& value) { hover_=value.toReal(); update(); });
     }
     void setSource(QString key,QString shadow) { key_=std::move(key); shadow_=std::move(shadow); update(); }
     void setLevel(qreal level) { level_=level; update(); }
 protected:
-    void enterEvent(QEnterEvent* event) override { QToolButton::enterEvent(event); update(); }
-    void leaveEvent(QEvent* event) override { QToolButton::leaveEvent(event); update(); }
-    void mousePressEvent(QMouseEvent* event) override { if(event->button()==Qt::LeftButton) ripple_.start(event->position(),QRectF(QPointF((width()-36)/2.,(height()-36)/2.),QSizeF(36,36))); QToolButton::mousePressEvent(event); }
+    void enterEvent(QEnterEvent* event) override { QToolButton::enterEvent(event); animateHover(1.); }
+    void leaveEvent(QEvent* event) override { QToolButton::leaveEvent(event); animateHover(hasFocus() ? 1. : 0.); }
+    void focusInEvent(QFocusEvent* event) override { QToolButton::focusInEvent(event); animateHover(1.); }
+    void focusOutEvent(QFocusEvent* event) override { QToolButton::focusOutEvent(event); animateHover(underMouse() ? 1. : 0.); }
     void paintEvent(QPaintEvent*) override {
-        QPainter p(this); p.setRenderHint(QPainter::Antialiasing); p.setOpacity(level_*(isEnabled() ? 1. : .45));
+        QPainter p(this); p.setRenderHint(QPainter::Antialiasing); const qreal opacity=level_*(isEnabled() ? 1. : .45);
         const QRectF over((width()-36)/2.,(height()-36)/2.,36,36);
-        if(underMouse() || isDown() || hasFocus()) {
-            const auto bg=native_resolved_color("mediaviewControlBg",QColor(0,0,0,60));
-            if(title_) p.fillRect(rect(),key_=="viewer_title_close" ? QColor(232,17,35,190) : bg);
+        if(hover_>0) {
+            p.setOpacity(opacity*hover_); const auto bg=native_photo_control_background();
+            if(title_) p.fillRect(rect(),bg);
             else { p.setPen(Qt::NoPen); p.setBrush(bg); p.drawEllipse(over); }
         }
-        ripple_.paint(p,QColor(255,255,255,35));
+        p.setOpacity(opacity*native_photo_control_opacity(hover_,window()->isMaximized() || window()->isFullScreen()));
         const int scale=std::clamp(qCeil(devicePixelRatioF()),1,3);
         if(mirrored_) { p.translate(width(),0); p.scale(-1,1); }
         const auto paint=[&](const QString& key,QColor ink) {
@@ -5303,7 +5315,8 @@ protected:
         else paint(key_,native_resolved_color("mediaviewControlFg",Qt::white));
     }
 private:
-    QString key_,shadow_; bool title_,mirrored_; qreal level_=1.; NativeRippleAnimation ripple_;
+    void animateHover(qreal target) { hoverAnimation_.stop(); hoverAnimation_.setStartValue(hover_); hoverAnimation_.setEndValue(target); hoverAnimation_.start(); }
+    QString key_,shadow_; bool title_,mirrored_; qreal level_=1.,hover_=0.; QVariantAnimation hoverAnimation_;
 };
 
 QString native_photo_date(const QDateTime& date, QDate today=QDate::currentDate()) {
@@ -5509,14 +5522,18 @@ protected:
         if(!bottom.isNull()) p.drawImage(QRect(0,height()-70,width(),70),bottom);
         if(!top.isNull()) p.drawImage(QRect(width()-150,0,150,40),top);
         p.setPen(native_resolved_color("mediaviewControlFg",Qt::white)); auto headerFont=font13(true); headerFont.setUnderline(headerRect().contains(hover_.toPoint())); p.setFont(headerFont);
+        p.setOpacity(level_*native_photo_control_opacity(headerRect().contains(hover_.toPoint()) ? 1. : 0.,isMaximized() || isFullScreen()));
         p.drawText(headerRect(),Qt::AlignLeft|Qt::AlignTop,QFontMetrics(headerFont).elidedText(headerText(),Qt::ElideMiddle,headerRect().width()));
         auto footerFont=font13(); footerFont.setUnderline(senderRect().contains(hover_.toPoint())); p.setFont(footerFont);
+        p.setOpacity(level_*native_photo_control_opacity(senderRect().contains(hover_.toPoint()) ? 1. : 0.,isMaximized() || isFullScreen()));
         if(!item->sender.isEmpty()) p.drawText(senderRect(),Qt::AlignLeft|Qt::AlignTop,QFontMetrics(font13()).elidedText(item->sender,Qt::ElideRight,senderRect().width()));
-        footerFont.setUnderline(false); p.setFont(footerFont);
+        footerFont.setUnderline(false); p.setFont(footerFont); p.setOpacity(level_*native_photo_control_opacity(0.,isMaximized() || isFullScreen()));
         if(!item->sender.isEmpty()) p.drawText(QRect(senderRect().right()+6,height()-26,QFontMetrics(font13()).horizontalAdvance(QChar(0x2022)),20),Qt::AlignLeft|Qt::AlignTop,QString(QChar(0x2022)));
         footerFont.setUnderline(dateRect().contains(hover_.toPoint())); p.setFont(footerFont);
+        p.setOpacity(level_*native_photo_control_opacity(dateRect().contains(hover_.toPoint()) ? 1. : 0.,isMaximized() || isFullScreen()));
         p.drawText(dateRect(),Qt::AlignLeft|Qt::AlignTop,QFontMetrics(font13()).elidedText(item->date,Qt::ElideRight,dateRect().width()));
         if(!item->caption.isEmpty()) {
+            p.setOpacity(level_);
             const int width=std::max(1,std::min(620,this->width()-2*std::max(160,this->width()/4)));
             const int height=std::min(this->height()/4,QFontMetrics(font13()).boundingRect(QRect(0,0,width,10000),Qt::TextWordWrap,item->caption).height());
             const QRect text((this->width()-width)/2,this->height()-65-height,width,height);
@@ -16639,6 +16656,16 @@ protected:
             pending_variant_=originalVariant; pending_dark_theme_=originalVariant==desktop_ui::design::ThemeVariant::Night || originalVariant==desktop_ui::design::ThemeVariant::Tinted; apply_pending_theme(); pending_variant_=oldPending; pending_dark_theme_=oldPendingDark;
         });
         {
+            NativeViewerButton button("viewer_title_close",true,{},false,this); button.resize(44,32);
+            auto* animation=button.findChild<QVariantAnimation*>("nativeViewerHover"); require(animation && animation->duration()==150,"photo button hover does not use source150ms");
+            const auto normal=button.grab().toImage(); QEnterEvent enter(QPointF(20,16),QPointF(20,16),QPointF(button.mapToGlobal(QPoint(20,16)))); QApplication::sendEvent(&button,&enter);
+            require(wait([&] { return animation->state()==QAbstractAnimation::Stopped && animation->currentValue().toReal()==1.; }),"photo hover did not reach full opacity");
+            const auto over=button.grab().toImage(); require(over!=normal,"photo hover changed no rendered pixels");
+            const auto corner=over.pixelColor(qRound(over.width()*.15),qRound(over.height()*.15)); require(std::abs(corner.red()-corner.green())<4 && std::abs(corner.green()-corner.blue())<4,"photo close hover retained invented red background");
+            QEvent leave(QEvent::Leave); QApplication::sendEvent(&button,&leave); require(wait([&] { return animation->state()==QAbstractAnimation::Stopped && animation->currentValue().toReal()==0.; }),"photo hover leave did not restore normal opacity");
+            require(button.grab().toImage()==normal,"photo hover leave did not restore original pixels");
+        }
+        {
             const auto today=QDate(2026,1,1); const auto time=QTime(13,5); const auto clock=QLocale().toString(time,QLocale::ShortFormat);
             require(native_photo_date(QDateTime(today,time),today)=="today at "+clock,"photo today metadata differs from source");
             require(native_photo_date(QDateTime(today.addDays(-1),time),today)=="yesterday at "+clock,"photo yesterday metadata lost year boundary");
@@ -16732,12 +16759,12 @@ protected:
         QStringList labels; for(auto* item:menu->actions()) labels.push_back(item->text());
         require(labels==QStringList({"Show in Chat","Copy Image","Forward","Delete","Save As...","Show All Photos"}),"photo More order differs from pinned supported actions");
         if(!args_.smoke_save_dir.empty()) menu->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("photo-viewer-menu.png")); menu->close();
-        const auto whiteFooter=[&] { const auto image=viewer->grab().toImage(); const auto dpr=image.devicePixelRatio(); int count=0; const QRect region(qRound(14*dpr),qRound((viewer->height()-47)*dpr),qRound(180*dpr),qRound(40*dpr)); for(int y=region.top();y<=region.bottom();++y) for(int x=region.left();x<=region.right();++x) if(image.rect().contains(QPoint(x,y)) && image.pixelColor(x,y).rgb()==qRgb(255,255,255)) ++count; return count; };
-        viewer->setZoom(viewer->zoom()); require(wait([&] { return whiteFooter()>0; }),"photo controls were not shown");
-        QElapsedTimer fadeWait; fadeWait.start(); require(wait([&] { return fadeWait.elapsed()>1800 && whiteFooter()==0; }),"photo controls did not fade after1100+600ms");
+        const auto visibleFooter=[&](int minimum=200) { const auto image=viewer->grab().toImage(); const auto dpr=image.devicePixelRatio(); int count=0; const QRect region(qRound(14*dpr),qRound((viewer->height()-47)*dpr),qRound(180*dpr),qRound(40*dpr)); for(int y=region.top();y<=region.bottom();++y) for(int x=region.left();x<=region.right();++x) if(image.rect().contains(QPoint(x,y)) && image.pixelColor(x,y).red()>minimum && image.pixelColor(x,y).green()>minimum && image.pixelColor(x,y).blue()>minimum) ++count; return count; };
+        viewer->setZoom(viewer->zoom()); require(wait([&] { return visibleFooter()>0; }),"photo controls were not shown");
+        QElapsedTimer fadeWait; fadeWait.start(); require(wait([&] { return fadeWait.elapsed()>1800 && visibleFooter()==0; }),"photo controls did not fade after1100+600ms");
         QMouseEvent wake(QEvent::MouseMove,QPointF(400,300),QPointF(viewer->mapToGlobal(QPoint(400,300))),Qt::NoButton,Qt::NoButton,Qt::NoModifier); QApplication::sendEvent(viewer,&wake);
-        require(wait([&] { return whiteFooter()>0; }),"photo mouse movement did not reveal controls");
-        auto* maximize=viewer->findChild<QToolButton*>("viewerMaximize"); maximize->click(); qApp->processEvents(); require(viewer->isMaximized() && maximize->toolTip()=="Restore","photo maximize did not update native restore control"); maximize->click(); qApp->processEvents(); require(!viewer->isMaximized(),"photo restore retained maximized state");
+        require(wait([&] { return visibleFooter()>0; }),"photo mouse movement did not reveal controls");
+        auto* maximize=viewer->findChild<QToolButton*>("viewerMaximize"); maximize->click(); qApp->processEvents(); require(viewer->isMaximized() && maximize->toolTip()=="Restore","photo maximize did not update native restore control"); require(visibleFooter(200)==0 && visibleFooter(140)>0,"photo maximized footer did not use source60percent opacity"); maximize->click(); qApp->processEvents(); require(!viewer->isMaximized(),"photo restore retained maximized state");
         key(viewer,Qt::Key_F11); qApp->processEvents(); require(viewer->isFullScreen(),"photo F11 did not enter full screen"); key(viewer,Qt::Key_F11); qApp->processEvents(); require(!viewer->isFullScreen(),"photo F11 did not restore window");
         viewer->deleteRequested(0); QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
         auto* deletion=dynamic_cast<NativeMessageDialog*>(first_top_level("deleteMessageModal")); require(deletion && store_.selected_conversation_id()=="ref_group_three" && composer_snapshot().text==draft.text,"independent photo delete opened the wrong chat orlost draft"); deletion->standardButton(QMessageBox::No)->click(); qApp->processEvents();
