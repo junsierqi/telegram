@@ -236,5 +236,20 @@
   "invite_more": "info/edit/dotsmini",
   "invite_create": "info/edit/roundbtn_plus",
   "qr_preview": "qr_mini",
-  "qr_plane": "plane_white.svg"
+  "qr_plane": "plane_white.svg",
+  "boost_badge": "limits/boost",
+  "boost_background": "settings/premium/features/feature_wallpaper",
+  "boost_custom_background": "settings/premium/features/feature_custombg",
+  "boost_custom_emoji": "settings/premium/features/feature_emoji_pack",
+  "boost_link_icon": "settings/premium/features/feature_links2",
+  "boost_reactions": "settings/premium/features/feature_reactions",
+  "boost_status": "settings/premium/features/feature_status",
+  "boost_links": "settings/premium/features/feature_links",
+  "boost_stories": "settings/premium/features/feature_stories",
+  "boost_transcribe": "settings/premium/features/feature_voice",
+  "boost_translate": "menu/translate",
+  "boost_no_ads": "settings/premium/features/feature_off_sponsored",
+  "boost_profile_color": "settings/premium/features/feature_color_profile",
+  "boost_profile_icon": "settings/premium/features/feature_profile_cover",
+  "boost_name_color": "settings/premium/features/feature_color_names"
 }

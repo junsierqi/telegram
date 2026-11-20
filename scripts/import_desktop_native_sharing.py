@@ -40,7 +40,7 @@ def main():
  for key,name in (('header_share_on','menu/share_on.svg'),('sharing_no_save','menu/download_off.svg')):
   source_icon='Telegram/Resources/icons/'+name;data=subprocess.check_output(['git','-C',str(args.reference_root),'show',TD+':'+source_icon]);path='icons/'+name;prepared[path]=data;icons[key]=name
   records.append(dict(path=path,sha256=digest(data),bytes=len(data),id='A-native-sharing-'+key,type='icon-svg',required=True,source=source_icon,source_sha256=digest(data),source_evidence=f'Telegram Desktop {TD} window_peer_menu.cpp ShowDisableSharingBox/menuIconDownloadOff/menuIconShareOn',status='reused',handling_decision='Preserve original SVG bytes;native24px canvas.',implementation_target='client/src/app_desktop/assets/native/'+path))
- owned=set(prepared); first=next((i for i,entry in enumerate(manifest['assets']) if entry['path'] in owned),len(manifest['assets'])); original=[entry for entry in manifest['assets'] if entry['path'] not in owned]; insert=sum(entry['path'] not in owned for entry in manifest['assets'][:first]); manifest['assets']=original[:insert]+records+original[insert:]; manifest['asset_count']=len(manifest['assets']); assert manifest['asset_count']==698
+ owned=set(prepared); first=next((i for i,entry in enumerate(manifest['assets']) if entry['path'] in owned),len(manifest['assets'])); original=[entry for entry in manifest['assets'] if entry['path'] not in owned]; insert=sum(entry['path'] not in owned for entry in manifest['assets'][:first]); manifest['assets']=original[:insert]+records+original[insert:]; manifest['asset_count']=len(manifest['assets']); assert manifest['asset_count']==737
  prepared['icon-map.json']=(json.dumps(icons,indent=2)+'\n').encode()
  notice=(TARGET/'NOTICE.md').read_text()
  if '## Sharing controls artwork' not in notice: notice+='\n## Sharing controls artwork\n\nOriginal stop.tgs and menu/share_on.svg/menu/download_off.svg masks from the pinned Telegram Desktop resource bundle. All90 animation frames rendered at120px and1x/2x/3x with the pinned desktop-app/rlottie renderer; original RGBA and alpha preserved. Source animation, renderer/recipe hashes and pixel hashes are recorded in sharing/provenance.json. Renderer tools are build-only; original Telegram resource licensing remains unchanged.\n'
@@ -56,5 +56,5 @@ def main():
   for name,data in prepared.items(): assert (TARGET/name).read_bytes()==data,name
   print('Verified676 assets/22support; original90-frame sharing animation and2 original sharing masks at1x/2x/3x'); return 0
  for name,data in prepared.items(): (TARGET/name).parent.mkdir(parents=True,exist_ok=True); (TARGET/name).write_bytes(data)
- print('Imported original90-frame sharing animation and sharing masks;698 assets/22support'); return 0
+ print('Imported original90-frame sharing animation and sharing masks;737 assets/22support'); return 0
 if __name__=='__main__': raise SystemExit(main())

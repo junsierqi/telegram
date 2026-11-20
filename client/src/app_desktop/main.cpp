@@ -236,6 +236,7 @@ struct Args {
     bool preview_calls = false;
     bool preview_manage = false;
     bool preview_checklist = false;
+    bool preview_boost = false;
     bool preview_sharing = false;
     bool preview_notifications = false;
     bool ui_workflow_smoke = false;
@@ -2710,12 +2711,13 @@ bool parse_args(int argc, char** argv, Args& out) {
             const auto* value = next("--backend");
             if (!value) return false;
             out.backend_provider = value;
-        } else if (arg == "--ui-preview" || arg == "--ui-preview-smoke" || arg == "--ui-preview-login" || arg == "--ui-preview-login-smoke" || arg == "--ui-preview-profile-smoke" || arg == "--ui-preview-contacts-smoke" || arg == "--ui-preview-power-smoke" || arg == "--ui-preview-media-smoke" || arg == "--ui-preview-birthday-smoke" || arg == "--ui-preview-group-smoke" || arg == "--ui-preview-channel-smoke" || arg == "--ui-preview-language-smoke" || arg == "--ui-preview-photo-smoke" || arg == "--ui-preview-proxy-smoke" || arg == "--ui-preview-colors-smoke" || arg == "--ui-preview-calls-smoke" || arg == "--ui-preview-notifications-smoke" || arg == "--ui-preview-checklist-smoke" || arg == "--ui-preview-manage-smoke" || arg == "--ui-preview-sharing-smoke") {
+        } else if (arg == "--ui-preview" || arg == "--ui-preview-smoke" || arg == "--ui-preview-login" || arg == "--ui-preview-login-smoke" || arg == "--ui-preview-profile-smoke" || arg == "--ui-preview-contacts-smoke" || arg == "--ui-preview-power-smoke" || arg == "--ui-preview-media-smoke" || arg == "--ui-preview-birthday-smoke" || arg == "--ui-preview-group-smoke" || arg == "--ui-preview-channel-smoke" || arg == "--ui-preview-language-smoke" || arg == "--ui-preview-photo-smoke" || arg == "--ui-preview-proxy-smoke" || arg == "--ui-preview-colors-smoke" || arg == "--ui-preview-calls-smoke" || arg == "--ui-preview-notifications-smoke" || arg == "--ui-preview-boost-smoke" || arg == "--ui-preview-checklist-smoke" || arg == "--ui-preview-manage-smoke" || arg == "--ui-preview-sharing-smoke") {
             out.ui_preview = true;
-            out.preview_smoke = arg == "--ui-preview-checklist-smoke" || arg == "--ui-preview-manage-smoke" || arg == "--ui-preview-sharing-smoke" || arg == "--ui-preview-notifications-smoke" || arg == "--ui-preview-calls-smoke" || arg == "--ui-preview-colors-smoke" || arg == "--ui-preview-proxy-smoke" || arg == "--ui-preview-photo-smoke" || arg == "--ui-preview-language-smoke" || arg == "--ui-preview-channel-smoke" || arg == "--ui-preview-group-smoke" || arg == "--ui-preview-birthday-smoke" || arg == "--ui-preview-media-smoke" || arg == "--ui-preview-power-smoke" || arg == "--ui-preview-smoke" || arg == "--ui-preview-login-smoke" || arg == "--ui-preview-profile-smoke" || arg == "--ui-preview-contacts-smoke";
+            out.preview_smoke = arg == "--ui-preview-boost-smoke" || arg == "--ui-preview-checklist-smoke" || arg == "--ui-preview-manage-smoke" || arg == "--ui-preview-sharing-smoke" || arg == "--ui-preview-notifications-smoke" || arg == "--ui-preview-calls-smoke" || arg == "--ui-preview-colors-smoke" || arg == "--ui-preview-proxy-smoke" || arg == "--ui-preview-photo-smoke" || arg == "--ui-preview-language-smoke" || arg == "--ui-preview-channel-smoke" || arg == "--ui-preview-group-smoke" || arg == "--ui-preview-birthday-smoke" || arg == "--ui-preview-media-smoke" || arg == "--ui-preview-power-smoke" || arg == "--ui-preview-smoke" || arg == "--ui-preview-login-smoke" || arg == "--ui-preview-profile-smoke" || arg == "--ui-preview-contacts-smoke";
             out.preview_profile = arg == "--ui-preview-profile-smoke";
             out.preview_contacts = arg == "--ui-preview-contacts-smoke";
             out.preview_calls = arg == "--ui-preview-calls-smoke";
+            out.preview_boost = arg == "--ui-preview-boost-smoke";
             out.preview_checklist = arg == "--ui-preview-checklist-smoke";
             out.preview_manage = arg == "--ui-preview-manage-smoke";
             out.preview_sharing = arg == "--ui-preview-sharing-smoke";
@@ -6344,7 +6346,7 @@ public:
         if (args_.ui_preview) {
             if(args_.preview_login) QTimer::singleShot(0,this,[this] { show_login_dialog(); });
             else QTimer::singleShot(0, this, [this] { connect_and_sync(); });
-            if(args_.preview_smoke) QTimer::singleShot(250,this,[this] { if(args_.preview_login) run_preview_login_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_checklist || args_.preview_manage || args_.preview_sharing || args_.preview_notifications || args_.preview_calls || args_.preview_contacts || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
+            if(args_.preview_smoke) QTimer::singleShot(250,this,[this] { if(args_.preview_login) run_preview_login_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_boost || args_.preview_checklist || args_.preview_manage || args_.preview_sharing || args_.preview_notifications || args_.preview_calls || args_.preview_contacts || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
         } else if (args_.ui_workflow_smoke) {
             QTimer::singleShot(250, this, [this] { run_ui_workflow_smoke(); });
         } else if (has_remembered_login_ && !args_.gui_smoke && !password_->text().isEmpty()) {
@@ -7405,7 +7407,7 @@ private:
         }
         if(!self && !options.info_visible) add(channel ? "View channel info" : group ? "View group info" : "View profile",group || channel ? "info" : "account",[this] { show_chat_info_dialog(); });
         if(options.can_manage && (group || channel)) add(channel ? "Manage Channel" : "Manage Group","header_manage",[this] { show_peer_management(); });
-        if(channel || supergroup) add(channel ? "Boost Channel" : "Boost Group","header_boost");
+        if(channel || supergroup) add(channel ? "Boost Channel" : "Boost Group","header_boost",[this] { show_native_boost_dialog(); });
         const auto details=provider && desktop_ui::is_preview_backend(*provider) ? desktop_ui::preview_peer_details(*provider,id) : desktop_ui::PreviewPeerDetails{};
         const bool bot=peer.peer_kind=="bot";
         const bool skipCreation=options.skip_creation || (bot && peer.messages.empty() && peer.last_message_id.empty());
@@ -13855,6 +13857,7 @@ protected:
         check_preview_peer_wallpaper();
         check_preview_management();
         check_preview_checklist();
+        check_preview_boost();
         check_preview_sharing();
         check_preview_history_removal();
         check_preview_global_ttl();
@@ -13874,6 +13877,36 @@ protected:
         check_preview_pin_confirmation();
         check_preview_delete_confirmation();
         std::cout << "[ok ] actual peer header menus: user/group/supergroup/channel/self/order/icons/geometry/anchor/button/submenu/Cancel/mute/provider+selection guards; remaining action dialogs and permissions unverified\n";
+    }
+
+    void check_preview_boost() {
+        ensure_modal_host(); const auto require=[](bool ok,const char* error) { if(!ok) throw std::runtime_error(error); }; const auto settle=[] { qApp->processEvents(); QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete); }; const auto animate=[] { for(int i=0;i<32;++i) { qApp->processEvents(); QThread::msleep(10); } };
+        const auto capture=[this](QWidget* page) {
+            const auto full=grab(); const auto ratio=full.devicePixelRatio();
+            const auto origin=page->mapTo(this,QPoint());
+            return full.copy(QRect(qRound(origin.x()*ratio),qRound(origin.y()*ratio),qRound(page->width()*ratio),qRound(page->height()*ratio)));
+        };
+        const auto oldStore=store_; const auto oldOwner=client_; const auto oldGeneration=session_generation_; const auto oldDraft=composer_snapshot(); const auto oldDrafts=composer_drafts_; const auto oldDraftPeer=composer_draft_peer_; const auto oldBefore=composer_before_edit_;
+        const auto restore=qScopeGuard([&] { modal_host_->dismissAll(); if(native_toast_) native_toast_->hide(); client_=oldOwner; session_generation_=oldGeneration; store_=oldStore; conversation_->setText(qstr(store_.selected_conversation_id())); render_store(); apply_composer_snapshot(oldDraft); composer_drafts_=oldDrafts; composer_draft_peer_=oldDraftPeer; composer_before_edit_=oldBefore; });
+        auto seed=gui_smoke_reference_sync(); for(auto& peer:seed.conversations) if(peer.peer_kind=="group") peer.peer_kind="supergroup"; client_=desktop_ui::make_preview_backend(seed,"alice"); ++session_generation_; store_.clear(); store_.set_account_scope("boost-fixture"); store_.set_current_user("alice"); store_.apply_sync(client_->conversation_sync()); const auto owner=client_; const auto before=owner->conversation_sync();
+        std::vector<std::string> targets; for(const auto& peer:store_.conversations()) if(peer.peer_kind=="channel" || peer.peer_kind=="supergroup") targets.push_back(peer.conversation_id); require(targets.size()>=2,"Boost group/channel fixtures absent");
+        for(const auto& id:targets) {
+            store_.set_selected_conversation(id); conversation_->setText(qstr(id)); render_store(); composer_->setText("Keep boost composer draft"); const bool group=store_.selected_conversation()->peer_kind=="supergroup";
+            const auto open=[&] { QMenu menu(this); populate_header_peer_menu(&menu,*store_.selected_conversation(),false); QAction* chosen=nullptr; for(auto* action:menu.actions()) if(action->text()==(group ? "Boost Group" : "Boost Channel")) chosen=action; require(chosen && chosen->isEnabled(),"Boost header action remains unavailable"); chosen->trigger(); settle(); auto* page=dynamic_cast<desktop_ui::NativeBoostDialog*>(first_top_level("peerBoostModal")); require(page && page->width()==364 && page->height()<=512,"native Boost box geometry absent"); animate(); return page; };
+            auto* page=open(); auto* meter=page->findChild<QWidget*>("boostProgress"); require(meter && meter->property("nativeBoostCounter").toInt()==3 && meter->property("nativeBoostRatio").toDouble()>0 && meter->property("nativeBoostRatio").toDouble()<1,"Boost initial progress data wrong"); require(page->submitButton()->text()==(group ? "Boost Group" : "Boost Channel"),"Boost source button label wrong"); if(!args_.smoke_save_dir.empty()) capture(page).save(QDir(qstr(args_.smoke_save_dir)).filePath(group ? "boost-group.png" : "boost-channel.png"));
+            auto* scroll=page->findChild<QScrollArea*>("boostScroll"); require(scroll && scroll->verticalScrollBar()->maximum()>0,"Boost feature catalog does not scroll"); scroll->verticalScrollBar()->setValue(scroll->verticalScrollBar()->maximum()); animate(); require(page->findChild<QWidget*>("boostStickyHeader")->property("nativeBoostHeaderOpacity").toReal()>.99,"Boost sticky title did not appear"); const int position=scroll->verticalScrollBar()->value();
+            auto* closeButton=page->findChild<QToolButton*>("boostClose");
+            const auto closeVisible=capture(page).toImage(); closeButton->hide(); const auto closeHidden=capture(page).toImage(); closeButton->show(); settle();
+            const auto ratio=closeVisible.devicePixelRatio(); const auto pos=closeButton->pos(); const QRect closeArea(qRound(pos.x()*ratio),qRound(pos.y()*ratio),qRound(closeButton->width()*ratio),qRound(closeButton->height()*ratio)); int closePixels=0;
+            for(int y=closeArea.top();y<=closeArea.bottom();++y) for(int x=closeArea.left();x<=closeArea.right();++x) if(closeVisible.pixel(x,y)!=closeHidden.pixel(x,y)) ++closePixels;
+            require(closePixels>10,"Boost close icon absent from actual composited header");
+            page->submitButton()->click(); settle(); require(page->isVisible() && page->data().counters.mine==0 && native_toast_ && native_toast_->text().contains("isn't available") && scroll->verticalScrollBar()->value()==position,"unavailable boost changed counts/draft/scroll"); if(native_toast_) native_toast_->hide(); if(!args_.smoke_save_dir.empty()) capture(page).save(QDir(qstr(args_.smoke_save_dir)).filePath(group ? "boost-group-scrolled.png" : "boost-channel-scrolled.png"));
+            auto data=page->data(); data.counters.mine=2; data.allowMulti=true; page->setData(data); animate(); require(page->submitButton()->text()=="Boost Again" && page->findChild<QWidget*>("boostMainTitle")->accessibleName().startsWith("You boosted"),"repeated boost state absent"); page->setBusy(true); require(!page->submitButton()->isEnabled(),"busy Boost button accepts duplicate submit"); page->setBusy(false); data.allowMulti=false; page->setData(data); require(page->submitButton()->text()=="OK","already-boosted state lacks OK"); page->submitButton()->click(); settle(); require(!first_top_level("peerBoostModal"),"Boost OK did not close");
+            page=open(); data=page->data(); data.counters={20,50,50,0,1}; page->setData(data); animate(); require(page->findChild<QWidget*>("boostProgress")->property("nativeBoostRatio").toDouble()==1. && page->submitButton()->text()=="OK","maximum Boost level did not fill/close"); page->findChild<QToolButton*>("boostClose")->click(); settle(); require(composer_->toPlainText()=="Keep boost composer draft","Boost changed composer draft");
+            page=open(); ++session_generation_; page->submitButton()->click(); settle(); require(!first_top_level("peerBoostModal"),"stale Boost page remained active");
+        }
+        const auto after=owner->conversation_sync(); for(int i=0;i<before.conversations.size();++i) require(before.conversations[i].version==after.conversations[i].version && before.conversations[i].messages.size()==after.conversations[i].messages.size(),"Boost UI mutated the provider");
+        client_=backend::make_backend(); show_native_boost_dialog(); require(!first_top_level("peerBoostModal"),"formal provider displayed invented Boost statistics");
     }
 
     void check_preview_checklist() {
@@ -14738,7 +14771,7 @@ protected:
         try {
             QElapsedTimer timer; timer.start(); while((!logged_in_ || !client_) && timer.elapsed()<5000) { QEventLoop loop; QTimer::singleShot(20,&loop,&QEventLoop::quit); loop.exec(); }
             if(!client_ || !desktop_ui::is_preview_backend(*client_) || !active_cache_file_.empty()) throw std::runtime_error("focused checks require isolated preview backend");
-            if(args_.preview_checklist) check_preview_checklist(); else if(args_.preview_manage) check_preview_management(); else if(args_.preview_sharing) check_preview_sharing(); else if(args_.preview_notifications) check_preview_notifications(); else if(args_.preview_calls) check_preview_calls(); else if(args_.preview_colors) check_preview_peer_colors(); else if(args_.preview_proxy) check_preview_proxy(); else if(args_.preview_photo) check_preview_photo_editor(); else if(args_.preview_language) check_preview_language(); else if(args_.preview_channel) check_preview_channel_description(); else if(args_.preview_group) check_preview_group_options(); else if(args_.preview_birthday) check_preview_birthday(); else if(args_.preview_media) check_preview_media_preferences(); else if(args_.preview_power) check_preview_power_usage(); else check_preview_contact_note_limit(); modal_host_->dismissAll(); std::cout << (args_.preview_checklist ? "desktop preview checklist frontend smoke ok\n" : args_.preview_manage ? "desktop preview management frontend smoke ok\n" : args_.preview_sharing ? "desktop preview sharing frontend smoke ok\n" : args_.preview_notifications ? "desktop preview notifications frontend smoke ok\n" : args_.preview_calls ? "desktop preview calls frontend smoke ok\n" : args_.preview_colors ? "desktop preview colors frontend smoke ok\n" : args_.preview_proxy ? "desktop preview proxy frontend smoke ok\n" : args_.preview_photo ? "desktop preview photo frontend smoke ok\n" : args_.preview_language ? "desktop preview language frontend smoke ok\n" : args_.preview_channel ? "desktop preview channel frontend smoke ok\n" : args_.preview_group ? "desktop preview group frontend smoke ok\n" : args_.preview_birthday ? "desktop preview birthday frontend smoke ok\n" : args_.preview_media ? "desktop preview media frontend smoke ok\n" : args_.preview_power ? "desktop preview power frontend smoke ok\n" : "desktop preview contacts frontend smoke ok\n"); qApp->exit(0);
+            if(args_.preview_boost) check_preview_boost(); else if(args_.preview_checklist) check_preview_checklist(); else if(args_.preview_manage) check_preview_management(); else if(args_.preview_sharing) check_preview_sharing(); else if(args_.preview_notifications) check_preview_notifications(); else if(args_.preview_calls) check_preview_calls(); else if(args_.preview_colors) check_preview_peer_colors(); else if(args_.preview_proxy) check_preview_proxy(); else if(args_.preview_photo) check_preview_photo_editor(); else if(args_.preview_language) check_preview_language(); else if(args_.preview_channel) check_preview_channel_description(); else if(args_.preview_group) check_preview_group_options(); else if(args_.preview_birthday) check_preview_birthday(); else if(args_.preview_media) check_preview_media_preferences(); else if(args_.preview_power) check_preview_power_usage(); else check_preview_contact_note_limit(); modal_host_->dismissAll(); std::cout << (args_.preview_boost ? "desktop preview boost frontend smoke ok\n" : args_.preview_checklist ? "desktop preview checklist frontend smoke ok\n" : args_.preview_manage ? "desktop preview management frontend smoke ok\n" : args_.preview_sharing ? "desktop preview sharing frontend smoke ok\n" : args_.preview_notifications ? "desktop preview notifications frontend smoke ok\n" : args_.preview_calls ? "desktop preview calls frontend smoke ok\n" : args_.preview_colors ? "desktop preview colors frontend smoke ok\n" : args_.preview_proxy ? "desktop preview proxy frontend smoke ok\n" : args_.preview_photo ? "desktop preview photo frontend smoke ok\n" : args_.preview_language ? "desktop preview language frontend smoke ok\n" : args_.preview_channel ? "desktop preview channel frontend smoke ok\n" : args_.preview_group ? "desktop preview group frontend smoke ok\n" : args_.preview_birthday ? "desktop preview birthday frontend smoke ok\n" : args_.preview_media ? "desktop preview media frontend smoke ok\n" : args_.preview_power ? "desktop preview power frontend smoke ok\n" : "desktop preview contacts frontend smoke ok\n"); qApp->exit(0);
         } catch(const std::exception& error) { std::cerr << "desktop preview focused frontend smoke failed: " << error.what() << "\n"; qApp->exit(1); }
     }
 
@@ -19744,6 +19777,19 @@ protected:
         add_peer_menu_action(preview->menu,"Remove","delete",[button,valid,close] { if(valid()) button->clearMedia(); if(close) close->reject(); },true);
         QObject::connect(owner,&QDialog::finished,preview,[this,close] { if(close && modal_host_ && modal_host_->containsDialog(close)) close->reject(); });
         present_dialog(preview); preview->layoutPreview();
+    }
+
+    void show_native_boost_dialog() {
+        const auto* peer=store_.selected_conversation(); if(!client_ || !peer || scheduled_history_active() || (peer->peer_kind!="channel" && peer->peer_kind!="supergroup")) return;
+        if(auto* existing=first_top_level("peerBoostModal")) { existing->raise(); return; }
+        if(!desktop_ui::is_preview_backend(*client_)) { show_native_toast("Boost details aren't available for this account yet."); return; }
+        desktop_ui::NativeBoostData data; data.name=peer_display_title(*peer); data.group=peer->peer_kind=="supergroup"; data.allowMulti=true;
+        // Isolated sample counters/catalog, never remote entitlements or a submitted boost.
+        data.counters={2,3,2,5,0}; data.features.nameColorsByLevel={{3,4},{5,3},{7,3}}; data.features.linkStylesByLevel={{3,6},{4,3},{5,2}}; data.features.profileColorsByLevel={{3,3},{5,4},{7,5}};
+        if(data.group) { data.features.linkLogoLevel=0; data.features.profileIconLevel=5; data.features.autotranslateLevel=0; data.features.transcribeLevel=6; data.features.emojiPackLevel=4; }
+        auto* dialog=new desktop_ui::NativeBoostDialog(std::move(data),this); const auto provider=client_; const auto generation=session_generation_; const auto actor=store_.current_user_id(),scope=store_.account_scope(),id=peer->conversation_id;
+        const auto valid=[this,page=QPointer<desktop_ui::NativeBoostDialog>(dialog),provider,generation,actor,scope,id] { return page && page->isVisible() && !shutting_down_ && client_==provider && session_generation_==generation && store_.current_user_id()==actor && store_.account_scope()==scope && store_.selected_conversation_id()==id && !scheduled_history_active(); }; dialog->contextValid=valid;
+        dialog->setSubmitHandler([this,page=QPointer<desktop_ui::NativeBoostDialog>(dialog),valid] { if(!page) return; if(!valid()) { page->reject(); return; } page->setBusy(false); show_native_toast("Boosting isn't available for this account yet.",page); }); present_dialog(dialog); dialog->refreshNativePalette();
     }
 
     void show_native_checklist_dialog() {

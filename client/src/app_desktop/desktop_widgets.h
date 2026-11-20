@@ -6,6 +6,8 @@
 #include <QSlider>
 #include <QLineEdit>
 #include <QFrame>
+#include <QDialog>
+#include <QMap>
 #include <QStringList>
 #include <QPointer>
 #include <QVector>
@@ -33,6 +35,40 @@ class QLineEdit;
 class QLabel;
 
 namespace telegram_like::client::app_desktop {
+
+struct NativeBoostCounters {
+    int level=0,boosts=0,thisLevelBoosts=0,nextLevelBoosts=1,mine=0;
+};
+struct NativeBoostFeatures {
+    QMap<int,int> nameColorsByLevel,linkStylesByLevel,profileColorsByLevel;
+    int linkLogoLevel=4,profileIconLevel=7,autotranslateLevel=3,transcribeLevel=0,emojiPackLevel=0,emojiStatusLevel=8,wallpaperLevel=9,wallpapersCount=8,customWallpaperLevel=10,sponsoredLevel=20;
+};
+struct NativeBoostData {
+    QString name;
+    NativeBoostCounters counters;
+    NativeBoostFeatures features;
+    bool group=false,allowMulti=false;
+};
+// A view model/callback boundary; callers supply service data or isolated samples.
+class NativeBoostDialog final : public QDialog {
+public:
+    explicit NativeBoostDialog(NativeBoostData data,QWidget* parent=nullptr);
+    ~NativeBoostDialog() override;
+    void setData(NativeBoostData data);
+    [[nodiscard]] NativeBoostData data() const;
+    void setSubmitHandler(std::function<void()> handler);
+    void setBusy(bool busy);
+    [[nodiscard]] QPushButton* submitButton() const;
+    void refreshNativePalette();
+    std::function<bool()> contextValid;
+protected:
+    void resizeEvent(QResizeEvent* event) override;
+    void changeEvent(QEvent* event) override;
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
 
 enum class NativeMediaDeviceKind { Playback, Capture, Camera };
 struct NativeMediaDevice {

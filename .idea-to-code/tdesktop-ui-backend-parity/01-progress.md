@@ -13,9 +13,9 @@
 | Role | Latest Evidence | Covers |
 |------|-----------------|--------|
 | Planner | Requirements REQ-5 TASK-5 and acceptance matrix: plan the next coherent management slice in main.cpp/preview_backend.cpp/h and preview runner. Use explicit preview creator capability, guarded title/about editor, represented member/admin browsing. Preserve normal provider protocol, user mobile edits and running preview294/305. Reference edit_peer_info_box.cpp/info.style for borderless multiline description. Advanced management and strict original pixels remain open. Planned validation types: fixture-only/mock-only Qt, source-only pinned styles/export checks, manual-inspection PNGs; actual desktop needs a working native pipe. | REQ-5 |
-| Implementer | REQ-5 TASK-5 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261119183042;PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261120003023. Implemented native Checklist creation form/header callbacks,adaptive layout,source limits/counts/separators,shared validation,paste/remove/drag/keyboard actions,emoji and permissions,source toast feedback,silent/schedule/reminder conditions and native date-picker ownership. Generalized existing NativePollDialog constructor without changing defaults and extended the existing empty-backspace callback to multiline tasks. Added isolated CLI Checklist fixtures and long profile QR case;updated two parity docs. No normal backend/protocol/native resource changes;no fabricated sent checklist. Preserved mobile2 and existing previews294/305. | REQ-5 |
-| Validator | REQ-5 TASK-5 final339 optimized Release build exit0;fixture-only/mock-only Checklist light1x/dark2x and six serialized runtime groups pass;real-product-path localhostTCP7/7. Source-only42/42 and767 compiled inputs/5 manifests/42 script hashes equal working/index/export. Actual controls cover eligible/non-Premium/menu suppression,invalid33/65/padded raw task bounds,whitespace slot count,multiline paste,30 rows,pointer drag both directions,QAction reorder/remove,emoji popup,permissions,Cancel/Escape,normal/silent/schedule Cancel/commit/owner closure,unchanged provider versions/messages/composer,stale generation and deferred field event. Rendered full-window toast pixels match alpha composition above the editor in both themes;2 long32-character QR exports decode exactly. Reused328 backend/QR source/object/prior-probe hashes unchanged,no new component probe claimed. Intermediate333 and canceled336 are excluded from acceptance. Strict26fail9unverified unchanged;desktop pipe unavailable,actual desktop/flicker unverified. No separate agent ran checks. | REQ-5 |
-| Reviewer | REQ-5 TASK-5 same-agent review by root only;no separate agent ran checks. Reviewed Implementation Quality Contract,user-intent fit,pinned edit_todo_list_box.cpp/menu_send.cpp/source styles and fallback limits. Counterexamples:padding cannot bypass task limit,blank tasks do not consume slots,invalid draft exposes no send menu,paste capacity preserves overflow,drag/remove keep adjacent content,closed editor cannot run cleared callbacks or leave picker open,service-unavailable keeps flags/time/fields and all provider versions/messages stable. Obvious better alternative check:reuse native poll inputs/row/emoji/calendar/menu/toast infrastructure with optional name/title and isolated local form state,rather than invent server RPC or duplicate a UI framework. Initial apparent toast occlusion was traced to cropped graphics-effect captures;full-frame capture plus actual composited pixels now verifies it,without changing strict gates. Dedicated reminder/scheduled-history Checklist fixtures,custom/rich entities,existing-message edit/add-item/card states,Boost/management/invite states remain explicit residuals. Native resources/mobile/previews preserved;no push. | REQ-5 |
+| Implementer | REQ-5 TASK-5 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261119183042;PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261120013613. Implemented service-neutral native Boost main page/view model,group/channel header callbacks,source counter/bubble/feature order/type/gradients,overlay scrolling,direct alpha-painted pinned title,repeat/busy/maximum/OK states and unavailable feedback. Imported39 original PNGs and15 aliases,total737assets/22support;updated19 importers and isolated CLI fixture/runner. No normal backend/protocol changes or fabricated boost success. Preserved mobile2 and previews294/305. | REQ-5 |
+| Validator | REQ-5 TASK-5 final346 optimized Release build exit0;isolated fixture/mock-only Boost light1x/dark2x and six serialized runtime groups pass;real-product-path localhostTCP7/7. Source-only42/42 staged-export checks;806 compiled inputs/5 manifests/42 scripts and2 runners equal working/index/export. Independent Qt component links exact optimized widget object and tests actual composited close64pixels/light and249/dark2,click dismissal,repeat/busy/maximum-story text,364px full viewport and300px height scrolling. Actual controller checks close pixels after scroll,menu activation,unavailable submit preserves scroll/counts/composer/provider versions/messages,stale session closes and formal provider never invents stats. Raw final captures inspected. Intermediate342-345 and diagnostic binaries excluded from acceptance. Strict26failed9unverified unchanged. Native-pipe os2 persists after user recovery;actual desktop/flicker unverified. No separate agent ran checks. | REQ-5 |
+| Reviewer | REQ-5 TASK-5 same-agent review by root only;no separate agent ran checks. Reviewed Implementation Quality Contract,user-intent fit,pinned boost_box.cpp,premium.style,premium_graphics.cpp and actual final captures. Counterexamples:already-boosted/maximum levels fill correctly,UI unavailable submit cannot invent counters or mutate provider/draft/scroll,non-preview provider cannot show sample statistics,stale session cannot submit,busy cannot duplicate,short box scrolls without losing footer,sticky header cannot swallow mouse input and close must change actual rendered pixels. Obvious better alternative check:separate view model and callback inside existing native modal infrastructure,reuse original masks and existing scroll pattern,draw the small fade directly to remove graphics-effect capture/repaint ambiguity;do not invent an RPC or weaken original screenshot gates. Full original parity and Boost restriction/slot/server-driven branches,Checklist cards/edit/add-item/rich states,remaining management/invite expiry/join states remain partial. Mobile/previews preserved;no push. | REQ-5 |
 | Closer | Pre-close verify passed; prior role evidence is current. TASK-5 REQ-5 identified transient top-level menu-window source is closed by a partial milestone, while full native pixel acceptance remains incomplete. Final decision Progress with gate alignment partial26failed9unverified; final preview restarted and available. No commit,push,publish or baseline promotion. Continue static Settings/chat/info alignment with both Show-event and animation regressions retained; no blanket all-display no-flicker claim. | REQ-5 |
 
 ## Milestone History
@@ -7452,5 +7452,95 @@ Validation types: real-product-path, mock-only, fixture-only, source-only, dom-o
 ### 2026-11-20T00:41:49+00:00 - checkpoint
 
 - Detail: Pass339 native Checklist creation form: REQ-5 TASK-5 C-761 I-761 S-761 native Checklist form/header/limits/tasks/paste/reorder/emoji/flags/valid-only send menu/silent/schedule/guarded source toast;S-760a long profile QR follow-up.; verified: fixture-only/mock-only focused light/dark2 and6 runtime groups;real-product-path TCP7/7;source-only42/42 and767 exact inputs;reused unchanged component hashes;actual toast alpha pixels;2 long QR decodes;manual-inspection raw captures;strict26fail9unverified.; gate: partial
+- Covers: REQ-5
+
+### 2026-11-20T00:45:03+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261120004503: agent owns TASK-5
+
+### 2026-11-20T00:45:04+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261120004504 for TASK-5
+
+### 2026-11-20T01:10:52+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261120011052: agent owns TASK-5
+
+### 2026-11-20T01:10:52+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261120011052 for TASK-5
+
+### 2026-11-20T01:18:17+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261120011817: agent owns TASK-5
+
+### 2026-11-20T01:18:18+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261120011818 for TASK-5
+
+### 2026-11-20T01:25:05+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261120012505: agent owns TASK-5
+
+### 2026-11-20T01:25:05+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261120012505 for TASK-5
+
+### 2026-11-20T01:29:15+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261120012915: agent owns TASK-5
+
+### 2026-11-20T01:29:16+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261120012916 for TASK-5
+
+### 2026-11-20T01:33:20+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261120013320: agent owns TASK-5
+
+### 2026-11-20T01:33:20+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261120013320 for TASK-5
+
+### 2026-11-20T01:36:13+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261120013613: agent owns TASK-5
+
+### 2026-11-20T01:36:13+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261120013613 for TASK-5
+
+### 2026-11-20T01:48:41+00:00 - role-implementer
+
+- Detail: REQ-5 TASK-5 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261119183042;PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261120013613. Implemented service-neutral native Boost main page/view model,group/channel header callbacks,source counter/bubble/feature order/type/gradients,overlay scrolling,direct alpha-painted pinned title,repeat/busy/maximum/OK states and unavailable feedback. Imported39 original PNGs and15 aliases,total737assets/22support;updated19 importers and isolated CLI fixture/runner. No normal backend/protocol changes or fabricated boost success. Preserved mobile2 and previews294/305.
+- Covers: REQ-5
+
+### 2026-11-20T01:48:41+00:00 - role-validator
+
+- Detail: REQ-5 TASK-5 final346 optimized Release build exit0;isolated fixture/mock-only Boost light1x/dark2x and six serialized runtime groups pass;real-product-path localhostTCP7/7. Source-only42/42 staged-export checks;806 compiled inputs/5 manifests/42 scripts and2 runners equal working/index/export. Independent Qt component links exact optimized widget object and tests actual composited close64pixels/light and249/dark2,click dismissal,repeat/busy/maximum-story text,364px full viewport and300px height scrolling. Actual controller checks close pixels after scroll,menu activation,unavailable submit preserves scroll/counts/composer/provider versions/messages,stale session closes and formal provider never invents stats. Raw final captures inspected. Intermediate342-345 and diagnostic binaries excluded from acceptance. Strict26failed9unverified unchanged. Native-pipe os2 persists after user recovery;actual desktop/flicker unverified. No separate agent ran checks.
+- Covers: REQ-5
+
+### 2026-11-20T01:48:42+00:00 - role-reviewer
+
+- Detail: REQ-5 TASK-5 same-agent review by root only;no separate agent ran checks. Reviewed Implementation Quality Contract,user-intent fit,pinned boost_box.cpp,premium.style,premium_graphics.cpp and actual final captures. Counterexamples:already-boosted/maximum levels fill correctly,UI unavailable submit cannot invent counters or mutate provider/draft/scroll,non-preview provider cannot show sample statistics,stale session cannot submit,busy cannot duplicate,short box scrolls without losing footer,sticky header cannot swallow mouse input and close must change actual rendered pixels. Obvious better alternative check:separate view model and callback inside existing native modal infrastructure,reuse original masks and existing scroll pattern,draw the small fade directly to remove graphics-effect capture/repaint ambiguity;do not invent an RPC or weaken original screenshot gates. Full original parity and Boost restriction/slot/server-driven branches,Checklist cards/edit/add-item/rich states,remaining management/invite expiry/join states remain partial. Mobile/previews preserved;no push.
+- Covers: REQ-5
+
+## Pass346 native Boost main page (gate: partial)
+
+- Timestamp: 2026-11-20T01:48:42+00:00
+- Delivered: REQ-5 TASK-5 C-762 I-762 S-762 A-762 native Boost group/channel main page,source resources/counters/catalog/gradients,full-width overlay scroll,direct faded header,repeat/busy/max states,guarded feedback.
+- Verified: fixture-only/mock-only focused light/dark2 and6 runtime groups;project-native optimized-widget component rendered close/states/300px height;real-product-path TCP7/7;source-only42/42 and806 exact inputs/2 runners;manual-inspection captures;strict26fail9unverified.
+- Next: Continue remaining Boost restriction/slot/service-driven UI,Checklist message-card/edit/add-item/rich states and management/invite expiry/join details before backend/newer-upstream comparison;preserve previews294/305.
+- Covers: REQ-5
+
+### Verification - Pass346 native Boost main page (gate: partial)
+
+- Timestamp: 2026-11-20T01:48:42+00:00
+- Verified: fixture-only/mock-only focused light/dark2 and6 runtime groups;project-native optimized-widget component rendered close/states/300px height;real-product-path TCP7/7;source-only42/42 and806 exact inputs/2 runners;manual-inspection captures;strict26fail9unverified.
+- Covers: REQ-5
+
+### 2026-11-20T01:48:42+00:00 - checkpoint
+
+- Detail: Pass346 native Boost main page: REQ-5 TASK-5 C-762 I-762 S-762 A-762 native Boost group/channel main page,source resources/counters/catalog/gradients,full-width overlay scroll,direct faded header,repeat/busy/max states,guarded feedback.; verified: fixture-only/mock-only focused light/dark2 and6 runtime groups;project-native optimized-widget component rendered close/states/300px height;real-product-path TCP7/7;source-only42/42 and806 exact inputs/2 runners;manual-inspection captures;strict26fail9unverified.; gate: partial
 - Covers: REQ-5
 

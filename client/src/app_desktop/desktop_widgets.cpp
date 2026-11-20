@@ -57,6 +57,8 @@
 #include <QSettings>
 #include <QContextMenuEvent>
 #include <QVariantAnimation>
+#include <QPropertyAnimation>
+#include <QShowEvent>
 #include <functional>
 #include <QFontMetricsF>
 #include <QGraphicsEffect>
@@ -3365,6 +3367,754 @@ void DesktopModalHost::mousePressEvent(QMouseEvent* event) {
 void DesktopModalHost::resizeEvent(QResizeEvent* event) {
     QWidget::resizeEvent(event);
     layoutActive();
+}
+
+namespace {
+QFont boostFont(int pixels, bool bold = false) {
+    QFont font("Open Sans");
+    font.setPixelSize(pixels);
+    font.setWeight(bold ? QFont::DemiBold : QFont::Normal);
+    return font;
+}
+QLinearGradient boostGradient(const QRectF &rect) {
+    QLinearGradient gradient(rect.topLeft(), rect.topRight());
+    gradient.setColorAt(0, native_theme_color("premiumButtonBg1", QColor("#55a5ff")));
+    gradient.setColorAt(.6, native_theme_color("premiumButtonBg2", QColor("#aa66ff")));
+    gradient.setColorAt(1, native_theme_color("premiumButtonBg3", QColor("#d56be8")));
+    return gradient;
+}
+class BoostScrollArea final : public QScrollArea {
+  public:
+    explicit BoostScrollArea(QWidget *parent = nullptr) : QScrollArea(parent) {
+        setObjectName("boostScroll");
+        setFrameShape(QFrame::NoFrame);
+        setWidgetResizable(true);
+        setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        overlay_ = new QScrollBar(Qt::Vertical, this);
+        overlay_->setObjectName("boostOverlayScrollBar");
+        overlay_->setAccessibleName("Scroll boost features");
+        overlay_->setFocusPolicy(Qt::NoFocus);
+        refreshColors();
+        overlay_->hide();
+        hide_timer_ = new QTimer(this);
+        hide_timer_->setObjectName("boostScrollHideTimer");
+        hide_timer_->setSingleShot(true);
+        hide_timer_->setInterval(1500);
+        QObject::connect(hide_timer_, &QTimer::timeout, this, [this] { updateOverlay(); });
+        QObject::connect(overlay_, &QScrollBar::sliderPressed, this, [this] {
+            hide_timer_->stop();
+            updateOverlay();
+        });
+        QObject::connect(overlay_, &QScrollBar::sliderReleased, this, [this] {
+            hide_timer_->start();
+            updateOverlay();
+        });
+        QObject::connect(verticalScrollBar(), &QScrollBar::rangeChanged, this,
+                         [this](int, int) { updateOverlay(); });
+        QObject::connect(verticalScrollBar(), &QScrollBar::valueChanged, this, [this](int value) {
+            {
+                const QSignalBlocker block(overlay_);
+                overlay_->setValue(value);
+            }
+            hide_timer_->start();
+            updateOverlay();
+        });
+        QObject::connect(overlay_, &QScrollBar::valueChanged, verticalScrollBar(), &QScrollBar::setValue);
+    }
+    void setSolidBoxScroll() {
+        solid_box_ = true;
+        refreshColors();
+        updateOverlay();
+    }
+
+  protected:
+    void resizeEvent(QResizeEvent *event) override {
+        QScrollArea::resizeEvent(event);
+        updateOverlay();
+    }
+    void enterEvent(QEnterEvent *event) override {
+        QScrollArea::enterEvent(event);
+        hovered_ = true;
+        updateOverlay();
+    }
+    void changeEvent(QEvent *event) override {
+        QScrollArea::changeEvent(event);
+        if (overlay_ && (event->type() == QEvent::PaletteChange || event->type() == QEvent::StyleChange))
+            refreshColors();
+    }
+    void leaveEvent(QEvent *event) override {
+        QScrollArea::leaveEvent(event);
+        hovered_ = false;
+        hide_timer_->start();
+    }
+
+  private:
+    void refreshColors() {
+        const auto rgb = design::is_dark_theme() ? QStringLiteral("255,255,255") : QStringLiteral("0,0,0");
+        if (solid_box_) {
+            const auto css = [](QColor value) {
+                return QString("rgba(%1,%2,%3,%4)")
+                    .arg(value.red())
+                    .arg(value.green())
+                    .arg(value.blue())
+                    .arg(value.alpha());
+            };
+            const auto style =
+                QString(
+                    "QScrollBar:vertical {background:%1;border:none;width:14px;margin:6px 5px;} "
+                    "QScrollBar:vertical:hover {background:%2;} QScrollBar::handle:vertical "
+                    "{background:%3;border-radius:2px;min-height:20px;} QScrollBar::handle:vertical:hover "
+                    "{background:%4;} QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical "
+                    "{height:0;} QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical "
+                    "{background:transparent;}")
+                    .arg(css(native_theme_color("scrollBg", QColor(0, 0, 0, 26))),
+                         css(native_theme_color("scrollBgOver", QColor(0, 0, 0, 44))),
+                         css(native_theme_color("scrollBarBg", QColor(0, 0, 0, 83))),
+                         css(native_theme_color("scrollBarBgOver", QColor(0, 0, 0, 122))));
+            if (overlay_->styleSheet() != style)
+                overlay_->setStyleSheet(style);
+            return;
+        }
+        const auto style =
+            QString("QScrollBar:vertical {background:rgba(%1,26);border:none;width:6px;margin:0;} "
+                    "QScrollBar:vertical:hover {background:rgba(%1,44);} QScrollBar::handle:vertical "
+                    "{background:rgba(%1,83);border-radius:3px;min-height:28px;} "
+                    "QScrollBar::handle:vertical:hover {background:rgba(%1,122);} "
+                    "QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical {height:0;} "
+                    "QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical {background:transparent;}")
+                .arg(rgb);
+        if (overlay_->styleSheet() != style)
+            overlay_->setStyleSheet(style);
+    }
+    void updateOverlay() {
+        if (!overlay_)
+            return;
+        {
+            const QSignalBlocker block(overlay_);
+            overlay_->setRange(verticalScrollBar()->minimum(), verticalScrollBar()->maximum());
+            overlay_->setPageStep(verticalScrollBar()->pageStep());
+            overlay_->setSingleStep(verticalScrollBar()->singleStep());
+            overlay_->setValue(verticalScrollBar()->value());
+        }
+        overlay_->setGeometry(width() - (solid_box_ ? 14 : 6), 0, solid_box_ ? 14 : 6, height());
+        overlay_->raise();
+        overlay_->setVisible(overlay_->maximum() > overlay_->minimum() &&
+                             (solid_box_ || hovered_ || hide_timer_->isActive() || overlay_->isSliderDown()));
+    }
+    QScrollBar *overlay_ = nullptr;
+    QTimer *hide_timer_ = nullptr;
+    bool hovered_ = false, solid_box_ = false;
+};
+
+QLinearGradient boostLimitGradient(const QRectF &rect) {
+    auto gradient = boostGradient(rect);
+    gradient.setStops({{0, native_theme_color("premiumButtonBg1", QColor("#55a5ff"))},
+                       {.25, native_theme_color("premiumButtonBg1", QColor("#55a5ff"))},
+                       {.85, native_theme_color("premiumButtonBg2", QColor("#aa66ff"))},
+                       {1, native_theme_color("premiumButtonBg3", QColor("#d56be8"))}});
+    return gradient;
+}
+QLinearGradient boostBadgeGradient(const QRectF &rect) {
+    QLinearGradient gradient(rect.topLeft(), rect.topRight());
+    gradient.setColorAt(0, native_theme_color("premiumButtonBg1", QColor("#55a5ff")));
+    gradient.setColorAt(1, native_theme_color("premiumButtonBg2", QColor("#aa66ff")));
+    return gradient;
+}
+class BoostCaption final : public QWidget {
+  public:
+    explicit BoostCaption(bool centered, QWidget *parent = nullptr) : QWidget(parent), centered_(centered) {
+        setFixedHeight(24);
+    }
+    void setOpacity(qreal value) { opacity_ = value; update(); }
+    void setCaption(QString text, int mine) {
+        text_ = std::move(text);
+        mine_ = mine;
+        setAccessibleName(text_);
+        setToolTip(text_);
+        update();
+    }
+
+  protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);
+        p.setOpacity(opacity_);
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setFont(boostFont(17, true));
+        const auto full = mine_ > 1 ? "x" + QString::number(mine_) : QString();
+        const int badge = full.isEmpty() ? 0 : QFontMetrics(boostFont(13, true)).horizontalAdvance(full) + 8;
+        const auto shown =
+            p.fontMetrics().elidedText(text_, Qt::ElideRight, std::max(1, width() - badge - (badge ? 6 : 0)));
+        const int textWidth = p.fontMetrics().horizontalAdvance(shown);
+        const int left = centered_ ? std::max(0, (width() - textWidth - badge - (badge ? 6 : 0)) / 2) : 0;
+        p.setPen(native_theme_color("windowBoldFg", Qt::black));
+        p.drawText(QRect(left, 0, textWidth, 24), Qt::AlignVCenter, shown);
+        if (badge) {
+            const QRect pill(left + textWidth + 6, 2, badge, 20);
+            p.setPen(Qt::NoPen);
+            p.setBrush(boostBadgeGradient(pill));
+            p.drawRoundedRect(pill, 10, 10);
+            p.setFont(boostFont(13, true));
+            p.setPen(Qt::white);
+            p.drawText(pill, Qt::AlignCenter, full);
+        }
+    }
+
+  private:
+    QString text_;
+    int mine_ = 0;
+    bool centered_;
+    qreal opacity_ = 1.;
+};
+class BoostHeader final : public QWidget {
+  public:
+    explicit BoostHeader(QWidget* parent) : QWidget(parent) { setOpacity(0); }
+    void setOpacity(qreal value) { opacity_ = value; setProperty("nativeBoostHeaderOpacity", value); update(); }
+    qreal opacity() const { return opacity_; }
+  protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter painter(this);
+        painter.setOpacity(opacity_);
+        painter.fillRect(rect(), native_theme_color("boxBg", Qt::white));
+    }
+  private:
+    qreal opacity_ = 0;
+};
+class BoostProgress final : public QWidget {
+  public:
+    explicit BoostProgress(QWidget *parent = nullptr) : QWidget(parent), motion_(this) {
+        setObjectName("boostProgress");
+        setFixedHeight(126);
+        motion_.setDuration(260);
+        QObject::connect(&motion_, &QVariantAnimation::valueChanged, this, [this](const QVariant &value) {
+            ratio_ = value.toReal();
+            update();
+        });
+    }
+    void setCounters(NativeBoostCounters data) {
+        original_ = data;
+        const int old = state_.level;
+        state_ = data;
+        const bool reached = !data.nextLevelBoosts || (data.boosts == data.thisLevelBoosts && data.mine > 0);
+        if (reached) {
+            state_.level = std::max(0, data.level - 1);
+            state_.boosts = state_.nextLevelBoosts = std::max({data.boosts, data.thisLevelBoosts, 1});
+            state_.thisLevelBoosts = 0;
+        } else {
+            state_.boosts = std::max(data.thisLevelBoosts, data.boosts);
+            state_.nextLevelBoosts = std::max(data.nextLevelBoosts,
+                                              state_.boosts < 1000000000 ? state_.boosts + 1 : state_.boosts);
+        }
+        const int count = state_.nextLevelBoosts - state_.thisLevelBoosts,
+                  index = state_.boosts - state_.thisLevelBoosts;
+        double target = 0;
+        if (index > 0 && index == count)
+            target = 1;
+        else if (index > 0 && count == 2)
+            target = .5;
+        else if (index > 0 && count > 2) {
+            const int available = std::max(1, width() - 44);
+            const QFontMetrics metrics(boostFont(13));
+            const double average = double(available) / count,
+                         first = std::max(average, double(metrics.horizontalAdvance(
+                                                              "Level " + QString::number(state_.level)) +
+                                                          22)),
+                         last = std::max(average, double(metrics.horizontalAdvance(
+                                                             "Level " + QString::number(state_.level + 1)) +
+                                                         22));
+            target =
+                (first + (index - 1) * std::max(0., (available - first - last) / (count - 2))) / available;
+        }
+        target = std::clamp(target, 0., 1.);
+        setProperty("nativeBoostRatio", target);
+        setProperty("nativeBoostCounter", data.boosts);
+        motion_.stop();
+        if (isVisible()) {
+            motion_.setStartValue(old == data.level ? ratio_ : 0.);
+            motion_.setEndValue(target);
+            motion_.start();
+        } else
+            ratio_ = target;
+        update();
+    }
+
+  protected:
+    void resizeEvent(QResizeEvent *event) override {
+        QWidget::resizeEvent(event);
+        setCounters(original_);
+    }
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        const QRectF line(22, 91, std::max(1, width() - 44), 30);
+        const auto gradient = boostLimitGradient(line);
+        p.setPen(Qt::NoPen);
+        p.setBrush(native_theme_color("windowBgRipple", QColor("#e8e8e8")));
+        p.drawRoundedRect(line, 5, 5);
+        p.save();
+        p.setClipRect(QRectF(line.left(), line.top(), line.width() * ratio_, line.height()));
+        p.setBrush(gradient);
+        p.drawRoundedRect(line, 5, 5);
+        p.restore();
+        p.setFont(boostFont(13));
+        const auto labels = [&] {
+            p.drawText(line.adjusted(11, 0, -11, 0), Qt::AlignVCenter | Qt::AlignLeft,
+                       "Level " + QString::number(state_.level));
+            p.drawText(line.adjusted(11, 0, -11, 0), Qt::AlignVCenter | Qt::AlignRight,
+                       "Level " + QString::number(state_.level + 1));
+        };
+        p.setPen(native_theme_color("windowFg", Qt::black));
+        labels();
+        p.save();
+        p.setClipRect(QRectF(line.left(), line.top(), line.width() * ratio_, line.height()));
+        p.setPen(Qt::white);
+        labels();
+        p.restore();
+        p.setFont(boostFont(16));
+        const auto count = QString::number(property("nativeBoostCounter").toInt());
+        const int bubbleWidth = 7 + 24 + 2 + p.fontMetrics().horizontalAdvance(count) + 11;
+        const qreal center = line.left() + line.width() * ratio_;
+        const qreal left =
+            std::clamp(center - bubbleWidth / 2., 22., std::max(22., width() - 22. - bubbleWidth));
+        const QRectF bubble(left, 37, bubbleWidth, 32);
+        p.setBrush(boostGradient(bubble));
+        p.setPen(Qt::NoPen);
+        p.drawRoundedRect(bubble, 16, 16);
+        const qreal tail = std::clamp(center, left + 10, left + bubbleWidth - 10);
+        QPainterPath path;
+        path.moveTo(tail - 7, 68);
+        path.lineTo(tail, 74);
+        path.lineTo(tail + 7, 68);
+        path.closeSubpath();
+        p.drawPath(path);
+        desktop_assets::native_icon("boost_badge", 24, Qt::white)
+            .paint(&p, QRect(qRound(left) + 7, 41, 24, 24));
+        p.setPen(Qt::white);
+        p.drawText(QRectF(left + 33, 37, bubbleWidth - 40, 32), Qt::AlignVCenter | Qt::AlignLeft, count);
+    }
+
+  private:
+    NativeBoostCounters state_, original_;
+    QVariantAnimation motion_;
+    double ratio_ = 0;
+};
+class BoostLevel final : public QWidget {
+  public:
+    BoostLevel(int level, bool first, QWidget *parent = nullptr)
+        : QWidget(parent), text_(QString(first ? "Level %1 Unlocks:" : "Level %1").arg(level)) {
+        setObjectName("boostLevel" + QString::number(level));
+        setFixedHeight(52);
+    }
+
+  protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setFont(boostFont(13, true));
+        const int span = p.fontMetrics().horizontalAdvance(text_) + 24;
+        const QRect pill(30, 12, span, 28);
+        p.setPen(native_theme_color("windowSubTextFg", Qt::gray));
+        if (pill.right() + 10 < width() - 22)
+            p.drawLine(pill.right() + 10, 26, width() - 22, 26);
+        p.setPen(Qt::NoPen);
+        p.setBrush(boostBadgeGradient(pill));
+        p.drawRoundedRect(pill, 14, 14);
+        p.setPen(Qt::white);
+        p.drawText(pill.adjusted(12, 4, -12, -5), Qt::AlignVCenter, text_);
+    }
+
+  private:
+    QString text_;
+};
+class BoostFeature final : public QWidget {
+  public:
+    BoostFeature(QString text, QString icon, QWidget *parent = nullptr)
+        : QWidget(parent), icon_(std::move(icon)), label_(new QLabel(text, this)) {
+        setObjectName("boostFeature");
+        label_->setTextFormat(Qt::RichText);
+        label_->setWordWrap(true);
+        label_->setFont(boostFont(13));
+        setMinimumHeight(38);
+    }
+    void refresh() {
+        label_->setStyleSheet(QString("background:transparent;color:%1;")
+                                  .arg(native_theme_color("windowFg", Qt::black).name()));
+        update();
+    }
+
+  protected:
+    void resizeEvent(QResizeEvent *event) override {
+        QWidget::resizeEvent(event);
+        const int h = std::max(18, label_->heightForWidth(std::max(1, width() - 124)));
+        label_->setGeometry(100, 10, std::max(1, width() - 124), h);
+        const int wanted = std::max(38, h + 20);
+        if (height() != wanted)
+            setFixedHeight(wanted);
+    }
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);
+        desktop_assets::native_icon(icon_, 24, native_theme_color("windowBgActive", QColor("#40a7e3")))
+            .paint(&p, QRect(64, 6, 24, 24));
+    }
+
+  private:
+    QString icon_;
+    QLabel *label_;
+};
+class BoostButton final : public QPushButton {
+  public:
+    explicit BoostButton(QWidget *parent) : QPushButton(parent), timer_(this) {
+        setFixedHeight(42);
+        setAutoDefault(false);
+        setDefault(true);
+        timer_.setInterval(30);
+        QObject::connect(&timer_, &QTimer::timeout, this, [this] {
+            phase_ = (phase_ + 15) % 360;
+            update();
+        });
+    }
+    void setBusy(bool busy) {
+        busy_ = busy;
+        setEnabled(!busy);
+        if (busy && isVisible())
+            timer_.start();
+        else
+            timer_.stop();
+        update();
+    }
+
+  protected:
+    void hideEvent(QHideEvent *event) override {
+        timer_.stop();
+        QPushButton::hideEvent(event);
+    }
+    void showEvent(QShowEvent *event) override {
+        QPushButton::showEvent(event);
+        if (busy_)
+            timer_.start();
+    }
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setPen(Qt::NoPen);
+        p.setBrush(boostGradient(rect()));
+        p.drawRoundedRect(rect(), 6, 6);
+        if (underMouse() || isDown()) {
+            p.setBrush(QColor(255, 255, 255, isDown() ? 28 : 12));
+            p.drawRoundedRect(rect(), 6, 6);
+        }
+        if (busy_) {
+            p.setPen(QPen(Qt::white, 2));
+            p.drawArc(QRect(width() / 2 - 8, 13, 16, 16), phase_ * 16, 250 * 16);
+        } else {
+            p.setPen(Qt::white);
+            p.setFont(boostFont(13, true));
+            p.drawText(rect(), Qt::AlignCenter, text());
+        }
+        if (hasFocus()) {
+            p.setPen(QPen(QColor(255, 255, 255, 180), 1));
+            p.setBrush(Qt::NoBrush);
+            p.drawRoundedRect(rect().adjusted(2, 2, -2, -2), 4, 4);
+        }
+    }
+
+  private:
+    QTimer timer_;
+    bool busy_ = false;
+    int phase_ = 0;
+};
+} // namespace
+
+struct NativeBoostDialog::Impl {
+    NativeBoostDialog *q = nullptr;
+    NativeBoostData state;
+    std::function<void()> submit;
+    bool busy = false, built = false, refreshing = false;
+    QScrollArea *scroll = nullptr;
+    QWidget *body = nullptr;
+    QVBoxLayout *layout = nullptr;
+    BoostHeader *header = nullptr;
+    QVariantAnimation *headerMotion = nullptr;
+    QToolButton *close = nullptr;
+    BoostProgress *meter = nullptr;
+    BoostCaption *title = nullptr;
+    BoostCaption *pinned = nullptr;
+    QLabel *about = nullptr;
+    QWidget *features = nullptr;
+    QVBoxLayout *featureLayout = nullptr;
+    BoostButton *button = nullptr;
+    void build() {
+        auto *root = new QVBoxLayout(q);
+        root->setContentsMargins(0, 0, 0, 0);
+        root->setSpacing(0);
+        auto *boostScroll = new BoostScrollArea(q);
+        boostScroll->setSolidBoxScroll();
+        scroll = boostScroll;
+        scroll->setObjectName("boostScroll");
+        scroll->setFrameShape(QFrame::NoFrame);
+        scroll->setWidgetResizable(true);
+        scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        root->addWidget(scroll, 1);
+        body = new QWidget();
+        layout = new QVBoxLayout(body);
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->setSpacing(0);
+        layout->setSizeConstraint(QLayout::SetMinAndMaxSize);
+        scroll->setWidget(body);
+        meter = new BoostProgress();
+        layout->addWidget(meter);
+        layout->addSpacing(32);
+        title = new BoostCaption(true);
+        title->setObjectName("boostMainTitle");
+        auto *titleWrap = new QWidget();
+        auto *titleLayout = new QVBoxLayout(titleWrap);
+        titleLayout->setContentsMargins(22, 0, 22, 0);
+        titleLayout->addWidget(title);
+        layout->addWidget(titleWrap);
+        about = new QLabel();
+        about->setObjectName("boostAbout");
+        about->setFont(boostFont(13));
+        about->setTextFormat(Qt::RichText);
+        about->setWordWrap(true);
+        about->setAlignment(Qt::AlignCenter);
+        about->setContentsMargins(22, 5, 22, 6);
+        layout->addWidget(about);
+        features = new QWidget();
+        featureLayout = new QVBoxLayout(features);
+        featureLayout->setContentsMargins(0, 0, 0, 12);
+        featureLayout->setSpacing(0);
+        layout->addWidget(features);
+        auto *footer = new QHBoxLayout();
+        footer->setContentsMargins(16, 12, 16, 12);
+        button = new BoostButton(q);
+        button->setObjectName("boostSubmit");
+        footer->addWidget(button);
+        root->addLayout(footer);
+        header = new BoostHeader(q);
+        header->setObjectName("boostStickyHeader");
+        header->setAttribute(Qt::WA_TransparentForMouseEvents);
+        pinned = new BoostCaption(false, header);
+        pinned->setObjectName("boostPinnedTitle");
+        pinned->setGeometry(24, 12, 292, 24);
+        pinned->setOpacity(0);
+        headerMotion = new QVariantAnimation(q);
+        headerMotion->setDuration(150);
+        QObject::connect(headerMotion, &QVariantAnimation::valueChanged, q, [this](const QVariant& value) {
+            header->setOpacity(value.toReal());
+            pinned->setOpacity(value.toReal());
+        });
+        close = new QToolButton(q);
+        close->setObjectName("boostClose");
+        close->setAccessibleName("Close");
+        close->setFixedSize(48, 48);
+        close->setIconSize(QSize(24, 24));
+        close->setStyleSheet("QToolButton {background:transparent;border:0;padding:0;}");
+        QObject::connect(close, &QToolButton::clicked, q, &QDialog::reject);
+        QObject::connect(scroll->verticalScrollBar(), &QScrollBar::valueChanged, q, [this](int top) {
+            headerMotion->stop();
+            headerMotion->setStartValue(header->opacity());
+            headerMotion->setEndValue(top > 0 ? 1. : 0.);
+            headerMotion->start();
+            header->raise();
+            close->raise();
+        });
+        QObject::connect(button, &QPushButton::clicked, q, [this] {
+            if (q->contextValid && !q->contextValid()) {
+                q->reject();
+                return;
+            }
+            const auto &c = state.counters;
+            if (!c.nextLevelBoosts || (c.mine && !state.allowMulti)) {
+                q->accept();
+                return;
+            }
+            if (busy || !submit)
+                return;
+            q->setBusy(true);
+            const auto callback = submit;
+            callback();
+        });
+        built = true;
+    }
+    void refreshButton() {
+        const auto &c = state.counters;
+        button->setText(!c.nextLevelBoosts || (c.mine && !state.allowMulti) ? "OK"
+                        : c.mine                                            ? "Boost Again"
+                        : state.group                                       ? "Boost Group"
+                                                                            : "Boost Channel");
+        button->setEnabled(!busy && (!c.nextLevelBoosts || (c.mine && !state.allowMulti) || bool(submit)));
+    }
+    void rebuild() {
+        while (auto *item = featureLayout->takeAt(0)) {
+            if (auto *widget = item->widget()) {
+                widget->hide();
+                widget->deleteLater();
+            }
+            delete item;
+        }
+        const auto &c = state.counters;
+        const auto &f = state.features;
+        title->setCaption(c.mine               ? "You boosted " + state.name + "!"
+                          : !c.nextLevelBoosts ? "Maximum level reached"
+                          : c.level            ? state.group ? "Help upgrade group" : "Help upgrade channel"
+                          : state.group        ? "Enable stories for group"
+                                               : "Enable stories for this channel",
+                          c.mine);
+        pinned->setCaption(state.group ? "Boost Group" : "Boost Channel", c.mine);
+        const int left = std::max(0, c.nextLevelBoosts - c.boosts);
+        if (left)
+            about->setText(QString("<b>%1</b> needs <b>%2</b> more %3 to unlock new features.")
+                               .arg(state.name.toHtmlEscaped())
+                               .arg(left)
+                               .arg(left == 1 ? "boost" : "boosts"));
+        else
+            about->setText(
+                c.level ? QString("This %1 reached <b>Level %2</b> and can now post <b>%2 %3</b> per day.")
+                              .arg(state.group ? "group" : "channel")
+                              .arg(c.level)
+                              .arg(c.level == 1 ? "story" : "stories")
+                        : QString("This %1 reached <b>Level 1</b> and can now post stories.")
+                              .arg(state.group ? "group" : "channel"));
+        const auto maximum = [](const QMap<int, int> &values) {
+            return values.isEmpty() ? 0 : values.lastKey();
+        };
+        const int low = std::max({f.linkLogoLevel, f.profileIconLevel, f.autotranslateLevel,
+                                  f.transcribeLevel, f.emojiPackLevel, f.emojiStatusLevel, f.wallpaperLevel,
+                                  f.customWallpaperLevel, maximum(f.nameColorsByLevel),
+                                  maximum(f.linkStylesByLevel), maximum(f.profileColorsByLevel)});
+        const int high = std::clamp(std::max(low, f.sponsoredLevel), 0, 100),
+                  start = std::max(1, c.level + (c.nextLevelBoosts ? 1 : 0));
+        int names = 0, links = 0, profiles = 0;
+        const auto add = [this](QString text, const QString &icon) {
+            auto *row = new BoostFeature(std::move(text), icon);
+            row->refresh();
+            featureLayout->addWidget(row);
+        };
+        for (int level = start; level <= high; ++level) {
+            if (level > low && level < high)
+                continue;
+            featureLayout->addWidget(new BoostLevel(level, level == start));
+            if (level >= f.sponsoredLevel)
+                add("Switch Off Ads", "boost_no_ads");
+            if (level >= f.customWallpaperLevel)
+                add(state.group ? "Custom Group Background" : "Custom Channel Background",
+                    "boost_custom_background");
+            if (level >= f.wallpaperLevel)
+                add(QString("<b>%1</b> %2 Backgrounds")
+                        .arg(f.wallpapersCount)
+                        .arg(state.group ? "Group" : "Channel"),
+                    "boost_background");
+            if (level >= f.emojiStatusLevel)
+                add("<b>1000+</b> Emoji Statuses", "boost_status");
+            profiles += f.profileColorsByLevel.value(level);
+            if (level >= f.profileIconLevel)
+                add(state.group ? "Custom Logo for Group Cover" : "Custom Logo for Channel Cover",
+                    "boost_profile_icon");
+            if (profiles)
+                add(QString("<b>%1</b> Colors for %2 Cover")
+                        .arg(profiles)
+                        .arg(state.group ? "Group" : "Channel"),
+                    "boost_profile_color");
+            if (!state.group) {
+                links += f.linkStylesByLevel.value(level);
+                names += f.nameColorsByLevel.value(level);
+                if (level >= f.linkLogoLevel)
+                    add("Custom Logo for Links and Quotes", "boost_link_icon");
+                if (links)
+                    add(QString("<b>%1</b> Styles for Links and Quotes").arg(links), "boost_links");
+                if (names)
+                    add(QString("<b>%1</b> Channel Name Colors").arg(names), "boost_name_color");
+                add(QString("<b>%1</b> Custom %2").arg(level).arg(level == 1 ? "Reaction" : "Reactions"),
+                    "boost_reactions");
+            }
+            add(QString("<b>%1</b> %2 Per Day").arg(level).arg(level == 1 ? "Story" : "Stories"),
+                "boost_stories");
+            if (!state.group && level >= f.autotranslateLevel)
+                add("Autotranslation of Messages", "boost_translate");
+            if (state.group && level >= f.transcribeLevel)
+                add("Voice-to-Text Conversion", "boost_transcribe");
+            if (state.group && level >= f.emojiPackLevel)
+                add("Custom Emoji Pack", "boost_custom_emoji");
+        }
+        refreshButton();
+        meter->setCounters(c);
+        q->setAccessibleDescription("Boost levels and feature catalog for " + state.name);
+    }
+};
+NativeBoostDialog::NativeBoostDialog(NativeBoostData data, QWidget *parent)
+    : QDialog(parent), impl_(std::make_unique<Impl>()) {
+    setObjectName("peerBoostModal");
+    setAttribute(Qt::WA_DeleteOnClose);
+    setFixedWidth(364);
+    setMaximumHeight(512);
+    impl_->q = this;
+    impl_->build();
+    setData(std::move(data));
+    resize(364, 512);
+    refreshNativePalette();
+}
+NativeBoostDialog::~NativeBoostDialog() = default;
+void NativeBoostDialog::setData(NativeBoostData data) {
+    auto &c = data.counters;
+    c.level = std::clamp(c.level, 0, 100);
+    c.boosts = std::clamp(c.boosts, 0, 1000000000);
+    c.thisLevelBoosts = std::clamp(c.thisLevelBoosts, 0, 1000000000);
+    c.nextLevelBoosts = std::clamp(c.nextLevelBoosts, 0, 1000000000);
+    c.mine = std::clamp(c.mine, 0, 1000000000);
+    impl_->state = std::move(data);
+    impl_->rebuild();
+}
+NativeBoostData NativeBoostDialog::data() const { return impl_->state; }
+void NativeBoostDialog::setSubmitHandler(std::function<void()> handler) {
+    impl_->submit = std::move(handler);
+    impl_->refreshButton();
+}
+void NativeBoostDialog::setBusy(bool busy) {
+    impl_->busy = busy;
+    impl_->button->setBusy(busy);
+    impl_->refreshButton();
+}
+QPushButton *NativeBoostDialog::submitButton() const { return impl_->button; }
+void NativeBoostDialog::resizeEvent(QResizeEvent *event) {
+    QDialog::resizeEvent(event);
+    if (!impl_ || !impl_->built)
+        return;
+    impl_->header->setGeometry(0, 0, width(), 48);
+    impl_->pinned->setGeometry(24, 12, std::max(1, width() - 76), 24);
+    impl_->close->move(width() - 48, 0);
+    impl_->header->raise();
+    impl_->close->raise();
+}
+void NativeBoostDialog::refreshNativePalette() {
+    if (!impl_ || !impl_->built || impl_->refreshing)
+        return;
+    const QScopedValueRollback<bool> guard(impl_->refreshing, true);
+    const auto background = native_theme_color("boxBg", Qt::white);
+    setStyleSheet(QString("QDialog#peerBoostModal {background:%1;} QScrollArea#boostScroll "
+                          "{border:0;background:transparent;}")
+                      .arg(background.name()));
+    auto colors = impl_->body->palette();
+    colors.setColor(QPalette::Window, background);
+    impl_->body->setPalette(colors);
+    impl_->body->setAutoFillBackground(true);
+    impl_->scroll->viewport()->setPalette(colors);
+    impl_->scroll->viewport()->setAutoFillBackground(true);
+    impl_->header->update();
+    impl_->about->setStyleSheet(
+        "background:transparent;color:" + native_theme_color("windowFg", Qt::black).name() + ";");
+    impl_->close->setIcon(
+        desktop_assets::native_icon("compose_close", 24, native_theme_color("windowSubTextFg", Qt::gray)));
+    for (auto *widget : findChildren<QWidget *>()) {
+        if (auto *feature = dynamic_cast<BoostFeature *>(widget))
+            feature->refresh();
+        widget->update();
+    }
+}
+void NativeBoostDialog::changeEvent(QEvent *event) {
+    QDialog::changeEvent(event);
+    if (impl_ && impl_->built &&
+        (event->type() == QEvent::PaletteChange || event->type() == QEvent::StyleChange))
+        refreshNativePalette();
 }
 
 } // namespace telegram_like::client::app_desktop
