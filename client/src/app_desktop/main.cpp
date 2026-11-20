@@ -1292,6 +1292,52 @@ private:
     QString key_; NativeRippleAnimation ripple_; std::function<bool()> active_provider_; bool right_pressed_=false;
 };
 
+class NativeProfileHeader final : public QWidget {
+public:
+    using QWidget::QWidget;
+protected:
+    void paintEvent(QPaintEvent* event) override {
+        if(!property("nativeFlexibleInfoCover").toBool()) { QWidget::paintEvent(event); return; }
+        // The pinned source paints its edge background explicitly. Keeping it
+        // in paintEvent also survives stylesheet unpolish/reparent transitions.
+        QPainter p(this); p.fillRect(rect(),native_resolved_color("boxDividerBg",QColor("#f1f1f1")));
+    }
+};
+
+// Info::Profile::ActionButton: geometry and paint progress follow the pinned source.
+class NativeProfileActionButton final : public QToolButton {
+public:
+    NativeProfileActionButton():ripple_(this) {
+        connect(this,&QAbstractButton::released,this,[this] { ripple_.stop(); });
+    }
+protected:
+    void mousePressEvent(QMouseEvent* event) override {
+        if(isEnabled() && event->button()==Qt::LeftButton) ripple_.start(event->position(),rect());
+        QToolButton::mousePressEvent(event);
+    }
+    void hideEvent(QHideEvent* event) override { ripple_.clear(); setDown(false); QToolButton::hideEvent(event); }
+    void paintEvent(QPaintEvent*) override {
+        const auto progress=std::clamp(height()/52.,0.,1.);
+        QPainter p(this); p.setRenderHint(QPainter::Antialiasing); p.setOpacity(progress);
+        QPainterPath shape; shape.addRoundedRect(QRectF(rect()),8,8);
+        auto bg=native_resolved_color("boxBg",Qt::white); bg.setAlphaF(bg.alphaF()*.84);
+        p.fillPath(shape,bg); p.save(); p.setClipPath(shape);
+        ripple_.paint(p,native_resolved_color("shadowFg",QColor(0,0,0,40))); p.restore();
+        const auto iconScale=std::max(0.,(progress-.4)/.6);
+        p.save(); p.setOpacity(progress*iconScale); p.translate(width()/2.,17.5); p.scale(iconScale,iconScale);
+        p.translate(-width()/2.,-17.5);
+        icon().paint(&p,QRect((width()-23)/2,6,23,23)); p.restore();
+        p.save(); p.setClipRect(QRect(0,0,width(),std::max(0,height()-4)));
+        const auto textScale=std::max(.4,progress); QFont f=font(); f.setPixelSize(11); f.setWeight(QFont::Normal); p.setFont(f);
+        p.setPen(native_resolved_color("windowBoldFg",native_settings_body_ink()));
+        const QRectF textRect(0,30,width(),QFontMetrics(f).height()); const auto center=textRect.center();
+        p.translate(center); p.scale(textScale,textScale); p.translate(-center);
+        p.drawText(textRect,Qt::AlignHCenter|Qt::AlignTop,QFontMetrics(f).elidedText(text(),Qt::ElideMiddle,width())); p.restore();
+    }
+private:
+    NativeRippleAnimation ripple_;
+};
+
 // TopBarWidget selected actions: defaultActiveButton/defaultLightButton.
 class NativeTimelineSelectionButton final : public QAbstractButton {
 public:
@@ -5711,12 +5757,14 @@ public:
         info_page->setObjectName("profileDetailsPage");
         info_page->setMinimumWidth(0);
         info_page->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
+        info_page_ = info_page;
         auto* info_layout = new QVBoxLayout(info_page);
         info_layout->setContentsMargins(0, 0, 0, 0);
         info_layout->setSpacing(0);
 
-        auto* detail_header = new QWidget();
+        auto* detail_header = new NativeProfileHeader();
         detail_header->setObjectName("profileDetailsHeader");
+        detail_header->setAttribute(Qt::WA_StyledBackground,true);
         detail_header->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Fixed);
         auto* detail_header_layout = new QVBoxLayout(detail_header);
         detail_header_layout_ = detail_header_layout;
@@ -5786,10 +5834,13 @@ public:
         detail_name_stack->addWidget(detail_subtitle_label_);
         detail_profile_layout->addLayout(detail_name_stack, 1);
         detail_header_layout->addWidget(detail_profile_row);
-        auto* detail_actions = new QHBoxLayout();
+        detail_actions_container_=new QWidget(detail_header);
+        detail_actions_container_->setStyleSheet("background:transparent;");
+        auto* detail_actions = new QHBoxLayout(detail_actions_container_);
+        detail_actions->setContentsMargins(0,0,0,0);
         detail_actions->setSpacing(10);
         for (const char* text : {"Mute", "Manage", "Leave"}) {
-            auto* action = new QToolButton();
+            auto* action = new NativeProfileActionButton();
             action->setObjectName("detailAction");
             action->setText(QString::fromUtf8(text));
             action->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
@@ -5804,7 +5855,9 @@ public:
                 handle_detail_action(action_index);
             });
         }
-        detail_header_layout->addLayout(detail_actions);
+        detail_header_layout->addWidget(detail_actions_container_);
+        info_header_spacer_=new QWidget(info_page); info_header_spacer_->setFixedHeight(0);
+        info_layout->addWidget(info_header_spacer_);
         info_layout->addWidget(detail_header);
 
         auto* detail_identity = new QWidget();
@@ -6543,6 +6596,8 @@ public:
         details_stack_->addWidget(details_inner);
         details_stack_->setCurrentIndex(0);
         details_panel_->setWidget(details_stack_);
+        QObject::connect(details_panel_->verticalScrollBar(),&QScrollBar::valueChanged,this,[this] { position_info_header_controls(); });
+        QObject::connect(details_stack_,&QStackedWidget::currentChanged,this,[this] { apply_info_cover_layout(); });
         details_panel_->setVisible(false);
 
         // ---- compose splitter ----
@@ -8163,7 +8218,7 @@ private:
             QLabel#attachmentDropPhotoZone span, QLabel#attachmentDropFileZone span { color:{text_muted}; font-size:13px; font-weight:400; }
             QWidget#messageActions { background:{secondary_header_tint}; border-top:1px solid {border_subtle}; }
             QScrollArea#detailsPanel { background:{surface}; border:none; }
-            QScrollArea#detailsPanel > QWidget > QWidget { background:{surface}; }
+            QScrollArea#detailsPanel > QWidget > QWidget#detailsStack { background:{surface}; }
             QStackedWidget#detailsStack { background:{surface}; }
             QWidget#profileDetailsPage { background:{surface}; }
             QWidget#profileDetailsHeader { background:{profile_cover}; border-bottom:8px solid {app_background}; }
@@ -8942,6 +8997,11 @@ protected:
                     action->raise();
                 }
             }
+        }
+        if(event->type()==QEvent::Wheel && detail_header_layout_ && !legacy_info_cover_
+            && right_info_mode_==RightInfoMode::Profile && watched==detail_header_layout_->parentWidget()
+            && details_stack_->currentIndex()==0) {
+            QApplication::sendEvent(details_panel_->viewport(),event); return true;
         }
         if(event->type()==QEvent::Resize) {
             if(watched==detail_identity_section_ || watched==detail_link_label_) position_peer_profile_qr();
@@ -15709,6 +15769,11 @@ protected:
                 auto* close=detail_cover_controls_->findChild<QToolButton*>("settingsClose");
                 require(close && close->size()==QSize(48,54),"profile close missed native48x54 control");
                 checkIcon(close,"close",QPoint(5,11),native_resolved_color("windowBoldFg",native_settings_body_ink()),"profile-close");
+                require(header->grab().toImage().pixelColor(0,0)==native_resolved_color("boxDividerBg",QColor("#f1f1f1")),
+                    "profile header background differs from native boxDividerBg");
+                require(detail_title_label_->palette().color(QPalette::WindowText)==native_resolved_color("windowBoldFg",native_settings_body_ink())
+                    && detail_subtitle_label_->palette().color(QPalette::WindowText)==native_resolved_color("windowSubTextFg",native_settings_muted_ink()),
+                    "profile identity retained generic text palette");
                 require(header->height()==236 && detail_avatar_label_->mapTo(header,QPoint()).y()==24
                     && detail_subtitle_label_->mapTo(header,QPoint()).y()==134
                     && detail_action_buttons_.front()->mapTo(header,QPoint()).y()==168,
@@ -15813,12 +15878,90 @@ protected:
         store_.set_selected_conversation("ref_group_three"); render_store(); set_right_info_mode(RightInfoMode::Members);
         detail_member_search_button_->click(); detail_member_search_->setText("blake"); detail_back_button_->click(); qApp->processEvents();
         require(right_info_mode_==RightInfoMode::Profile && detail_member_search_->text().isEmpty()
-            && detail_member_search_row_->isHidden() && details_panel_->viewport()->geometry().top()==0
+            && detail_member_search_row_->isHidden() && details_panel_->viewport()->geometry().top()==236
             && detail_cover_controls_->parentWidget()==header && !detail_cover_controls_->isWindow(),
             "Back retained search/inset or failed to reattach profile controls");
+        // Fixture-only long body drives the actual production scroll/header controller.
+        auto* longBody=new QWidget(info_page_); longBody->setFixedHeight(1200);
+        auto* pageLayout=static_cast<QVBoxLayout*>(info_page_->layout()); pageLayout->insertWidget(1,longBody);
+        qApp->processEvents();
+        auto* scroll=details_panel_->verticalScrollBar(); scroll->setValue(0); qApp->processEvents();
+        const int maximum=scroll->maximum(); require(maximum>300,"flexible profile fixture has no scroll range");
+        for(const int requested:{40,112,160,180,280,maximum,112,0}) {
+            scroll->setValue(requested); qApp->processEvents();
+            const int expected=std::max(56,236-requested);
+            const auto headerPixel=details_panel_->grab().toImage().pixelColor(0,0);
+            if(headerPixel!=native_resolved_color("boxDividerBg",QColor("#f1f1f1"))) std::cerr<<"[profile-bg] pixel="<<headerPixel.name().toStdString()
+                <<" styled="<<header->testAttribute(Qt::WA_StyledBackground)<<" css="<<header->styleSheet().toStdString()
+                <<" own-pixel="<<header->grab().toImage().pixelColor(0,0).name().toStdString()
+                <<" visible="<<header->isVisible()<<" parent="<<header->parentWidget()->objectName().toStdString()
+                <<" geom="<<header->x()<<","<<header->y()<<","<<header->width()<<","<<header->height()
+                <<" child="<<(details_panel_->childAt(0,0) ? details_panel_->childAt(0,0)->objectName().toStdString() : "none")<<std::endl;
+            if(headerPixel!=native_resolved_color("boxDividerBg",QColor("#f1f1f1"))) {
+                for(auto* widget:details_panel_->findChildren<QWidget*>(QString(),Qt::FindDirectChildrenOnly)) std::cerr<<"[profile-child] "<<widget->objectName().toStdString()<<" "<<widget->isVisible()<<" "<<widget->x()<<","<<widget->y()<<","<<widget->width()<<","<<widget->height()<<std::endl;
+                if(!args_.smoke_save_dir.empty()) { const QDir dir(qstr(args_.smoke_save_dir)); header->grab().save(dir.filePath("failed-header.png")); details_panel_->grab().save(dir.filePath("failed-panel.png")); }
+            }
+            require(headerPixel==native_resolved_color("boxDividerBg",QColor("#f1f1f1")),"composited scrolling profile header lost native background after legacy/subpage switch");
+            require(scroll->value()==requested && scroll->maximum()==maximum,"profile collapse changed scroll value/extent");
+            require(header->parentWidget()==details_panel_ && header->y()==0 && header->height()==expected
+                && details_panel_->viewport()->geometry().top()==expected,"profile header is not pinned at its native height");
+            require(longBody->mapTo(details_panel_,QPoint()).y()==236-requested,"profile collapse jumped body content");
+            require(detail_cover_controls_->parentWidget()==header && !detail_cover_controls_->isWindow()
+                && detail_cover_controls_->mapTo(details_panel_,QPoint()).y()==0,"profile controls scrolled or became a popup");
+            if(expected<=124) require(detail_avatar_label_->size()==QSize(20,20) && detail_avatar_label_->y()==-20
+                && detail_title_label_->y()==8 && detail_subtitle_label_->y()==28,"compact profile identity geometry drifted");
+            if(expected==56) require(detail_action_buttons_.front()->height()==0 && !detail_action_buttons_.front()->isEnabled(),
+                "collapsed profile actions remain in the keyboard/action path");
+            if(expected>=124) require(detail_action_buttons_.front()->isEnabled(),"expanded profile action did not regain keyboard access");
+            if(!args_.smoke_save_dir.empty() && (requested==112 || requested==160 || requested==180))
+                details_panel_->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(QString("info-profile-collapse-%1.png").arg(requested)));
+        }
+        {
+            namespace dt=desktop_ui::design;
+            const auto original=dt::active_theme_variant(),originalPending=pending_variant_;
+            const bool originalDark=pending_dark_theme_;
+            const auto restorePalette=qScopeGuard([&] {
+                pending_variant_=original; pending_dark_theme_=original==dt::ThemeVariant::Night || original==dt::ThemeVariant::Tinted;
+                apply_pending_theme(); pending_variant_=originalPending; pending_dark_theme_=originalDark;
+            });
+            scroll->setValue(112); qApp->processEvents();
+            for(const auto scheme:{dt::ThemeVariant::Day,dt::ThemeVariant::Night,dt::ThemeVariant::Tinted,dt::ThemeVariant::Classic}) {
+                pending_variant_=scheme; pending_dark_theme_=scheme==dt::ThemeVariant::Night || scheme==dt::ThemeVariant::Tinted;
+                apply_pending_theme(); qApp->processEvents();
+                require(scroll->value()==112 && scroll->maximum()==maximum && header->height()==124,
+                    "live profile palette refresh changed scroll/collapse");
+                require(details_panel_->grab().toImage().pixelColor(0,0)==native_resolved_color("boxDividerBg",QColor("#f1f1f1"))
+                    && detail_title_label_->palette().color(QPalette::WindowText)==native_resolved_color("windowBoldFg",native_settings_body_ink())
+                    && detail_subtitle_label_->palette().color(QPalette::WindowText)==native_resolved_color("windowSubTextFg",native_settings_muted_ink()),
+                    "live profile scheme left stale background/identity inks");
+                const auto actual=detail_action_buttons_.front()->icon().pixmap(23,23).toImage().convertToFormat(QImage::Format_ARGB32_Premultiplied);
+                const auto expected=desktop_assets::native_icon("profile_mute",23,native_resolved_color("windowBoldFg",native_settings_body_ink())).pixmap(23,23).toImage().convertToFormat(QImage::Format_ARGB32_Premultiplied);
+                require(actual==expected,"live profile action icon retained previous scheme ink");
+            }
+        }
+        scroll->setValue(0); qApp->processEvents();
+        const QPointF wheelPoint(20,20);
+        QWheelEvent wheel(wheelPoint,QPointF(header->mapToGlobal(wheelPoint.toPoint())),QPoint(),QPoint(0,-120),Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false);
+        QApplication::sendEvent(header,&wheel); qApp->processEvents();
+        require(scroll->value()>0,"wheel over the pinned profile header did not scroll");
+        scroll->setValue(280); qApp->processEvents();
+        open_info_user("blake","Hello Blake"); qApp->processEvents();
+        require(scroll->value()==0 && header->height()==236,"nested profile inherited parent scroll");
+        scroll->setValue(180); qApp->processEvents();
+        require(detail_title_label_->x()==60 && detail_subtitle_label_->x()==60,"compact nested profile overlaps Back");
+        go_info_back(); qApp->processEvents();
+        require(!info_subject_ && scroll->value()==280 && header->height()==56
+            && longBody->mapTo(details_panel_,QPoint()).y()==-44,"profile Back lost parent collapse/scroll");
         store_.set_selected_conversation("ref_service_telegram"); set_right_info_mode(RightInfoMode::Profile); render_store(); qApp->processEvents();
-        std::cout<<"[info-cover] no-actions height="<<header->height()<<" hint="<<header->sizeHint().height()<<std::endl;
-        require(header->height()==184,"no-action profile cover did not use native184px height");
+        std::cout<<"[info-cover] no-actions height="<<header->height()<<" hint="<<header->sizeHint().height()<<" scroll="<<scroll->value()<<" maximum="<<scroll->maximum()<<std::endl;
+        require(header->height()==184 && scroll->value()==0,"new peer inherited collapsed header or missed native184px height");
+        const int serviceMaximum=scroll->maximum();
+        for(int value:{40,128,serviceMaximum,0}) {
+            scroll->setValue(value); qApp->processEvents();
+            require(header->height()==std::max(56,184-value) && scroll->value()==value && scroll->maximum()==serviceMaximum
+                && longBody->mapTo(details_panel_,QPoint()).y()==184-value,"no-actions profile collapse moved content/extent");
+        }
+        pageLayout->removeWidget(longBody); delete longBody; qApp->processEvents();
         for(auto* action:detail_action_buttons_) require(action->isHidden(),"service profile exposed ordinary peer actions");
         if(!args_.smoke_save_dir.empty()) details_panel_->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("info-service-cover.png"));
     }
@@ -16063,9 +16206,16 @@ protected:
             QSettings().setValue(favoriteKey,"heart"); QSettings().setValue("chat/double_click_action","react");
             const auto wait=[&](auto predicate) { QElapsedTimer timer; timer.start(); while(!predicate() && timer.elapsed()<5000) { QEventLoop loop; QTimer::singleShot(10,&loop,&QEventLoop::quit); loop.exec(); } return predicate(); };
             const auto summary=[this,target] { const auto* peer=store_.selected_conversation(); if(peer) for(const auto& message:peer->messages) if(qstr(message.message_id)==target) return message.reaction_summary; return std::string(); };
-            messages_->setFocus(); messages_->messageActivated(target);
+            activate_smoke_window(); messages_->setFocus(); messages_->messageActivated(target);
             require(wait([&] { return react_->isEnabled() && summary().find("heart:1")!=std::string::npos; }),"double-click React did not use account favorite through provider");
             const auto unchanged=[&] { const auto now=composer_snapshot(); return now.text==draft.text && now.target==draft.target && now.mode==draft.mode && now.position==draft.position && now.anchor==draft.anchor && message_action_id_->text()=="preserve_context_target" && reaction_emoji_->text()=="preserve_custom_reaction"; };
+            QElapsedTimer reactFocusWait; reactFocusWait.start();
+            while(!messages_->hasFocus() && reactFocusWait.elapsed()<500)
+                QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents,10);
+            if(!unchanged() || !messages_->hasFocus()) std::cerr<<"[react-focus] unchanged="<<unchanged()
+                <<" active="<<isActiveWindow()<<" visible="<<messages_->isVisible()<<" enabled="<<messages_->isEnabled()
+                <<" modal-depth="<<(modal_host_ ? modal_host_->depth() : 0)
+                <<" focus="<<(QApplication::focusWidget() ? QApplication::focusWidget()->objectName().toStdString() : "none")<<std::endl;
             require(unchanged() && messages_->hasFocus(),"React overwrote composer/context draft or focus");
             messages_->messageActivated(target); require(wait([&] { return react_->isEnabled() && summary()==originalSummary; }),"second double-click did not remove the reaction"); require(unchanged(),"removing quick reaction changed drafts");
             QSettings().setValue("chat/double_click_action","none"); messages_->messageActivated(target); messages_->messageActivated("missing_reply_target"); require(unchanged() && react_->isEnabled() && summary()==originalSummary,"disabled/invalid quick action changed state");
@@ -18096,6 +18246,7 @@ protected:
         reset_info_navigation(); right_info_mode_=RightInfoMode::Profile;
         info_owner_id_=store_.selected_conversation_id(); info_owner_actor_=store_.current_user_id();
         info_owner_provider_=client_; info_owner_session_=session_generation_;
+        info_scroll_reset_pending_=true;
     }
     void open_info_user(const QString& requested,const QString& display={}) {
         if(requested.trimmed().isEmpty()) return;
@@ -18143,12 +18294,66 @@ protected:
         narrow_show_list_=false; render_store(); request_open_chat_focus(); return true;
     }
 
+    void position_flexible_info_header() {
+        if(info_header_positioning_ || !info_page_ || !detail_actions_container_) return;
+        const auto guard=qScopeGuard([this] { info_header_positioning_=false; }); info_header_positioning_=true;
+        auto* header=detail_header_layout_->parentWidget();
+        const bool flexible=right_info_mode_==RightInfoMode::Profile && !legacy_info_cover_ && details_stack_->currentIndex()==0;
+        if(!flexible) {
+            if(header->parentWidget()!=info_page_) {
+                static_cast<QVBoxLayout*>(info_page_->layout())->insertWidget(1,header);
+                header->setMinimumHeight(0); header->setMaximumHeight(QWIDGETSIZE_MAX);
+            }
+            info_header_spacer_->setFixedHeight(0);
+            detail_header_layout_->setEnabled(true); detail_profile_layout_->setEnabled(true);
+            detail_actions_container_->layout()->setEnabled(true);
+            return;
+        }
+        detail_header_layout_->setEnabled(false); detail_profile_layout_->setEnabled(false);
+        detail_actions_container_->layout()->setEnabled(false);
+        if(header->parentWidget()!=details_panel_) { info_page_->layout()->removeWidget(header); header->setParent(details_panel_); }
+        const bool actions=!detail_action_buttons_.empty() && !detail_action_buttons_.front()->isHidden();
+        const int full=actions ? 236 : 184, minimumForProgress=actions ? 124 : 56;
+        const int value=details_panel_->verticalScrollBar()->value(),height=std::max(56,full-value);
+        const double progress=std::clamp(double(height-minimumForProgress)/(full-minimumForProgress),0.,1.);
+        const auto blend=[progress](int compact,int expanded) { return qRound(compact+(expanded-compact)*progress); };
+        info_header_spacer_->setFixedHeight(full-height); info_page_->layout()->activate(); info_page_->updateGeometry();
+        static_cast<NativeSettingsScrollArea*>(details_panel_)->setHeaderInset(height);
+        header->setFixedHeight(height); header->setGeometry(0,0,details_panel_->width(),height); header->show(); header->raise();
+        auto* row=detail_profile_layout_->parentWidget(); row->setGeometry(header->rect());
+        const int photo=blend(20,80); detail_avatar_label_->setFixedSize(photo,photo);
+        detail_avatar_label_->setGeometry((header->width()-photo)/2,blend(-20,24),photo,photo);
+        if(const auto* peer=right_info_peer()) {
+            const bool service=(args_.gui_smoke || args_.ui_preview) && peer->conversation_id=="ref_service_telegram" && peer->peer_kind=="service";
+            detail_avatar_label_->setPixmap(service ? native_telegram_sample_avatar(photo,devicePixelRatioF()) : avatar_pixmap_for(peer_avatar_seed(*peer),peer_display_title(*peer),photo));
+        }
+        const int compactLeft=detail_back_button_->isHidden() ? 16 : 60;
+        const int maxWidth=std::max(0,header->width()-blend(compactLeft,48)-qRound(48*(1-progress)));
+        const int titleWidth=std::min(maxWidth,detail_title_label_->sizeHint().width());
+        const int statusWidth=std::min(maxWidth,detail_subtitle_label_->sizeHint().width());
+        detail_title_label_->setAlignment(Qt::AlignLeft|Qt::AlignVCenter);
+        detail_subtitle_label_->setAlignment(Qt::AlignLeft|Qt::AlignVCenter);
+        detail_title_label_->setGeometry(blend(compactLeft,(header->width()-titleWidth)/2),blend(8,113),titleWidth,20);
+        detail_subtitle_label_->setGeometry(blend(compactLeft,(header->width()-statusWidth)/2),blend(28,134),statusWidth,20);
+        const int actionHeight=actions ? (height>=124 ? 52 : height<=62 ? 0 : int(52*(double(height)/62-1))) : 0;
+        detail_actions_container_->setGeometry(18,height-actionHeight-16,std::max(0,header->width()-36),actionHeight);
+        const int available=std::max(0,detail_actions_container_->width()-20);
+        for(int i=0;i<int(detail_action_buttons_.size());++i) {
+            const int x=available*i/3+10*i,right=available*(i+1)/3+10*i;
+            detail_action_buttons_[i]->setEnabled(actionHeight>0);
+            detail_action_buttons_[i]->setFixedHeight(actionHeight); detail_action_buttons_[i]->setGeometry(x,0,right-x,actionHeight);
+        }
+        detail_actions_container_->raise(); detail_cover_controls_->raise();
+    }
+
     void position_info_header_controls() {
         if(!detail_cover_controls_ || !detail_header_layout_ || !details_panel_) return;
+        position_flexible_info_header();
         const bool profile=right_info_mode_==RightInfoMode::Profile;
         auto* parent=profile ? detail_header_layout_->parentWidget() : static_cast<QWidget*>(details_panel_);
         if(detail_cover_controls_->parentWidget()!=parent) detail_cover_controls_->setParent(parent);
-        static_cast<NativeSettingsScrollArea*>(details_panel_)->setHeaderInset(profile ? 0 : 54);
+        if(!profile || legacy_info_cover_ || details_stack_->currentIndex()!=0)
+            static_cast<NativeSettingsScrollArea*>(details_panel_)->setHeaderInset(details_stack_->currentIndex()!=0 || profile ? 0 : 54);
         detail_cover_controls_->setGeometry(0,0,parent->width(),54);
         const auto style=profile ? QString("background:transparent;")
             : QString("QWidget#detailCoverControls {background:%1;}").arg(native_contact_color(NativeContactColor::Background).name());
@@ -18160,12 +18365,18 @@ protected:
         if(!detail_profile_layout_ || !detail_header_layout_) return;
         const bool profile = right_info_mode_ == RightInfoMode::Profile;
         auto* header = detail_header_layout_->parentWidget();
+        header->setProperty("nativeFlexibleInfoCover",profile && !legacy_info_cover_);
         detail_profile_layout_->parentWidget()->setVisible(profile);
         detail_header_layout_->setContentsMargins(18,0,18,profile ? 16 : 0);
         header->setMinimumHeight(0); header->setMaximumHeight(QWIDGETSIZE_MAX);
         header->setVisible(profile);
-        header->setStyleSheet(profile ? QString() : QString("QWidget#profileDetailsHeader {background:%1;border:0;}")
-            .arg(native_contact_color(NativeContactColor::Background).name()));
+        header->setStyleSheet(profile && legacy_info_cover_ ? QString() : QString("QWidget#profileDetailsHeader {background:%1;border:0;}")
+            .arg(profile ? native_resolved_color("boxDividerBg",QColor("#f1f1f1")).name() : native_contact_color(NativeContactColor::Background).name()));
+        header->setAttribute(Qt::WA_StyledBackground,true);
+        detail_title_label_->setStyleSheet(QString("font-weight:600;font-size:%1px;color:%2;background:transparent;")
+            .arg(legacy_info_cover_ ? 16 : 14).arg(legacy_info_cover_ ? QString(desktop_ui::design::active_theme().text_primary) : native_resolved_color("windowBoldFg",native_settings_body_ink()).name()));
+        detail_subtitle_label_->setStyleSheet(legacy_info_cover_ ? QString() : QString("font-size:13px;color:%1;background:transparent;")
+            .arg(native_resolved_color("windowSubTextFg",native_settings_muted_ink()).name()));
         if(auto* spacer=detail_header_layout_->itemAt(0)->spacerItem()) spacer->changeSize(0,profile ? (legacy_info_cover_ ? 72 : 24) : 0,QSizePolicy::Minimum,QSizePolicy::Fixed);
         detail_profile_layout_->setDirection(legacy_info_cover_ ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
         detail_profile_layout_->setContentsMargins(0,0,0,legacy_info_cover_ ? 0 : 16);
@@ -18181,7 +18392,8 @@ protected:
             const bool sample_service=(args_.gui_smoke || args_.ui_preview) && selected->conversation_id=="ref_service_telegram" && selected->peer_kind=="service";
             detail_avatar_label_->setPixmap(sample_service ? native_telegram_sample_avatar(side,devicePixelRatioF()) : avatar_pixmap_for(peer_avatar_seed(*selected),peer_display_title(*selected),side));
         }
-        for(auto* button:detail_action_buttons_) button->setVisible(profile && !legacy_info_cover_ && selected && selected->peer_kind!="service");
+        detail_actions_container_->setVisible(profile && !legacy_info_cover_ && selected && selected->peer_kind!="service");
+        for(auto* button:detail_action_buttons_) { button->setFixedHeight(52); button->setVisible(profile && !legacy_info_cover_ && selected && selected->peer_kind!="service"); }
         position_info_header_controls();
         if(auto* controls=detail_cover_controls_->layout()) {
             controls->setContentsMargins(profile && legacy_info_cover_ ? 24 : 0,0,profile && legacy_info_cover_ ? 8 : 0,0);
@@ -18682,6 +18894,12 @@ protected:
         if (detail_danger_section_ != nullptr) {
             detail_danger_section_->setVisible(group_or_channel && profile);
         }
+        if(info_scroll_reset_pending_) {
+            info_scroll_reset_pending_=false;
+            info_page_->layout()->activate();
+            details_panel_->verticalScrollBar()->setValue(0);
+        }
+        position_info_header_controls();
     }
 
     static bool is_service_conversation(
@@ -18863,7 +19081,7 @@ protected:
             QString key=icons.at(i);
             if(key=="settings") key="manage"; else if(key=="discuss") key="message";
             const QString profile_key="profile_"+key;
-            const auto color=QColor(telegram_like::client::app_desktop::design::active_theme().text_primary);
+            const auto color=native_resolved_color("windowBoldFg",native_settings_body_ink());
             auto icon=desktop_assets::native_icon(profile_key,23,color);
             button->setIcon(icon.isNull() ? line_icon(key,23,color) : icon);
             button->setIconSize(QSize(23, 23));
@@ -20175,6 +20393,10 @@ protected:
         }
         if (conversations_ != nullptr && conversations_->viewport() != nullptr) {
             conversations_->refreshStatusPalette(); conversations_->viewport()->update();
+        }
+        if(detail_header_layout_) {
+            apply_info_cover_layout();
+            if(const auto* peer=right_info_peer()) set_detail_action_texts(detail_peer_kind_for(*peer,peer_display_title(*peer)));
         }
         if (details_panel_ != nullptr && details_panel_->viewport() != nullptr) {
             details_panel_->viewport()->update();
@@ -23132,6 +23354,10 @@ protected:
     QString tray_badge_key_;
     bool read_visibility_render_pending_ = false;
     bool quitting_=false;
+    QWidget* info_page_=nullptr;
+    QWidget* info_header_spacer_=nullptr;
+    QWidget* detail_actions_container_=nullptr;
+    bool info_header_positioning_=false,info_scroll_reset_pending_=false;
     QBoxLayout* detail_profile_layout_=nullptr;
     QVBoxLayout* detail_header_layout_=nullptr;
     QWidget* detail_cover_controls_=nullptr;
