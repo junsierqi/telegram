@@ -5116,7 +5116,7 @@ class DesktopWindow final : public QMainWindow {
     enum class DeviceAction { Revoke, Trust, Untrust };
     enum class RightInfoMode { Profile = 0, Media = 1, Members = 2, Requests = 3 };
     struct InfoSubject { std::string user_id,loaded_id; desktop_ui::DesktopConversation fallback; };
-    struct InfoNavigationState { std::optional<InfoSubject> subject; RightInfoMode mode; QString query; bool search=false; int scroll=0; };
+    struct InfoNavigationState { std::optional<InfoSubject> subject; RightInfoMode mode; QString query; bool search=false; int scroll=0,profile_scroll=0; };
 
     enum class DetailPeerKind { User, Bot, Service, BasicGroup, MegaGroup, BroadcastChannel };
 
@@ -15939,6 +15939,28 @@ protected:
                 require(actual==expected,"live profile action icon retained previous scheme ink");
             }
         }
+        for(auto mode:{RightInfoMode::Media,RightInfoMode::Members}) {
+            scroll->setValue(280); qApp->processEvents();
+            set_right_info_mode(mode); qApp->processEvents();
+            require(scroll->value()==0 && details_panel_->viewport()->geometry().top()==54,
+                "new info page inherited collapsed Profile scroll");
+            scroll->setValue(80); qApp->processEvents(); go_info_back(); qApp->processEvents();
+            require(right_info_mode_==RightInfoMode::Profile && scroll->value()==280 && header->height()==56,
+                "info Back did not restore parent Profile scroll");
+        }
+        set_right_info_mode(RightInfoMode::Members); qApp->processEvents(); scroll->setValue(160);
+        open_info_user("blake","Hello Blake"); qApp->processEvents(); scroll->setValue(120);
+        set_right_info_mode(RightInfoMode::Media); qApp->processEvents(); require(scroll->value()==0,"nested member Media inherited profile scroll");
+        scroll->setValue(60); go_info_back(); qApp->processEvents(); require(scroll->value()==120,"nested Media Back lost member Profile scroll");
+        go_info_back(); qApp->processEvents(); require(!info_subject_ && right_info_mode_==RightInfoMode::Members && scroll->value()==160,
+            "member Back lost parent Members scroll");
+        go_info_back(); qApp->processEvents(); require(scroll->value()==280 && right_info_mode_==RightInfoMode::Profile,
+            "restored Members page forgot its original Profile scroll");
+        set_right_info_mode(RightInfoMode::Media); set_right_info_mode(RightInfoMode::Profile);
+        scroll->setValue(112); set_right_info_mode(RightInfoMode::Members); set_right_info_mode(RightInfoMode::Profile); qApp->processEvents();
+        require(scroll->value()==112 && header->height()==124,"queued former page scroll overrode latest navigation");
+        scroll->setValue(280); set_details_panel_visible(false); set_details_panel_visible(true); qApp->processEvents();
+        require(scroll->value()==0 && header->height()==236 && info_back_stack_.empty(),"closing/reopening info retained old scroll/history");
         scroll->setValue(0); qApp->processEvents();
         const QPointF wheelPoint(20,20);
         QWheelEvent wheel(wheelPoint,QPointF(header->mapToGlobal(wheelPoint.toPoint())),QPoint(),QPoint(0,-120),Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false);
@@ -15969,14 +15991,14 @@ protected:
     void check_preview_info_navigation() {
         const auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
         const auto oldClient=client_; const auto oldStore=store_; const auto oldNames=sender_names_;
-        const auto oldSubject=info_subject_; const auto oldHistory=info_back_stack_; const auto oldMode=right_info_mode_;
+        const auto oldSubject=info_subject_; const auto oldHistory=info_back_stack_; const auto oldMode=right_info_mode_; const int oldProfileScroll=info_profile_scroll_;
         const auto oldOwner=info_owner_id_,oldActor=info_owner_actor_; const auto oldProvider=info_owner_provider_; const auto oldSession=info_owner_session_;
         const auto oldSize=size(); const bool oldShown=!details_panel_->isHidden();
         const auto oldDraft=composer_snapshot(); const auto oldBefore=composer_before_edit_; const auto oldDrafts=composer_drafts_; const auto oldDraftPeer=composer_draft_peer_;
         const auto oldQuery=detail_member_search_->text(); const auto oldSearchPeer=detail_member_search_peer_; const bool oldSearch=detail_member_search_shown_;
         const auto restore=qScopeGuard([&] {
             modal_host_->dismissAll(); client_=oldClient; store_=oldStore; sender_names_=oldNames; resize(oldSize);
-            info_subject_=oldSubject; info_back_stack_=oldHistory; right_info_mode_=oldMode;
+            info_subject_=oldSubject; info_back_stack_=oldHistory; right_info_mode_=oldMode; info_profile_scroll_=oldProfileScroll; ++info_scroll_restore_generation_;
             info_owner_id_=oldOwner; info_owner_actor_=oldActor; info_owner_provider_=oldProvider; info_owner_session_=oldSession; ++info_context_generation_; ++media_view_generation_;
             conversation_->setText(qstr(store_.selected_conversation_id())); details_panel_->setVisible(oldShown); render_store();
             { const QSignalBlocker block(detail_member_search_); detail_member_search_->setText(oldQuery); }
@@ -18238,6 +18260,7 @@ protected:
     }
     void reset_info_navigation() {
         info_subject_.reset(); info_back_stack_.clear(); ++info_context_generation_; ++media_view_generation_;
+        info_profile_scroll_=0; ++info_scroll_restore_generation_; info_scroll_reset_pending_=true;
         detail_member_search_shown_=false; detail_member_search_peer_.clear();
         if(detail_member_search_) { const QSignalBlocker block(detail_member_search_); detail_member_search_->clear(); }
     }
@@ -18248,6 +18271,15 @@ protected:
         info_owner_provider_=client_; info_owner_session_=session_generation_;
         info_scroll_reset_pending_=true;
     }
+    void restore_info_scroll(int value) {
+        const auto restore=++info_scroll_restore_generation_,context=info_context_generation_;
+        const auto mode=right_info_mode_;
+        details_panel_->verticalScrollBar()->setValue(value);
+        QTimer::singleShot(0,this,[this,restore,context,mode,value] {
+            if(restore==info_scroll_restore_generation_ && context==info_context_generation_
+                && mode==right_info_mode_ && info_context_valid()) details_panel_->verticalScrollBar()->setValue(value);
+        });
+    }
     void open_info_user(const QString& requested,const QString& display={}) {
         if(requested.trimmed().isEmpty()) return;
         sync_info_owner();
@@ -18255,7 +18287,7 @@ protected:
         if(client_) { const auto details=desktop_ui::preview_peer_details(*client_,id); if(!details.user_id.empty()) id=details.user_id; }
         if(info_subject_ && info_subject_->user_id==id && right_info_mode_==RightInfoMode::Profile) return;
         if(details_panel_->isHidden()) set_details_panel_visible(true);
-        info_back_stack_.push_back({info_subject_,right_info_mode_,detail_member_search_->text(),detail_member_search_shown_,details_panel_->verticalScrollBar()->value()});
+        info_back_stack_.push_back({info_subject_,right_info_mode_,detail_member_search_->text(),detail_member_search_shown_,details_panel_->verticalScrollBar()->value(),info_profile_scroll_});
         InfoSubject subject; subject.user_id=id; auto& fallback=subject.fallback;
         fallback.conversation_id=id; fallback.peer_kind="user";
         fallback.title=str(display.isEmpty() ? sender_names_.value(qstr(id),qstr(id)) : display);
@@ -18268,23 +18300,22 @@ protected:
                 : std::find(peer.participant_user_ids.begin(),peer.participant_user_ids.end(),id)!=peer.participant_user_ids.end();
             if(match) { subject.loaded_id=peer.conversation_id; fallback.conversation_id=peer.conversation_id; break; }
         }
-        info_subject_=std::move(subject); right_info_mode_=RightInfoMode::Profile;
+        info_subject_=std::move(subject); right_info_mode_=RightInfoMode::Profile; info_profile_scroll_=0;
         ++info_context_generation_; ++media_view_generation_; detail_member_search_shown_=false;
         { const QSignalBlocker block(detail_member_search_); detail_member_search_->clear(); }
-        update_details_profile_panel(); details_panel_->verticalScrollBar()->setValue(0);
+        update_details_profile_panel(); restore_info_scroll(0);
     }
     void go_info_back() {
         if(!info_context_valid()) { sync_info_owner(); update_details_profile_panel(); return; }
         if(right_info_mode_!=RightInfoMode::Profile) { set_right_info_mode(RightInfoMode::Profile); return; }
         if(info_back_stack_.empty()) return;
         auto state=std::move(info_back_stack_.back()); info_back_stack_.pop_back();
-        info_subject_=std::move(state.subject); right_info_mode_=state.mode; ++info_context_generation_; ++media_view_generation_;
+        info_subject_=std::move(state.subject); right_info_mode_=state.mode; info_profile_scroll_=state.profile_scroll; ++info_context_generation_; ++media_view_generation_;
         update_details_profile_panel();
         { const QSignalBlocker block(detail_member_search_); detail_member_search_->setText(state.query); }
         detail_member_search_shown_=state.search; update_details_profile_panel();
         if(state.search && detail_member_search_->isVisible()) detail_member_search_->setFocus();
-        const auto version=info_context_generation_;
-        QTimer::singleShot(0,this,[this,version,value=state.scroll] { if(info_context_generation_==version && info_context_valid()) details_panel_->verticalScrollBar()->setValue(value); });
+        restore_info_scroll(state.scroll);
     }
     bool open_info_chat() {
         if(!info_context_valid()) return false;
@@ -18838,13 +18869,16 @@ protected:
 
     void set_right_info_mode(RightInfoMode mode) {
         sync_info_owner();
-        if (right_info_mode_ != mode) ++media_view_generation_;
-        if(right_info_mode_!=mode && detail_member_search_) {
+        const bool changed=right_info_mode_!=mode;
+        if(changed && right_info_mode_==RightInfoMode::Profile) info_profile_scroll_=details_panel_->verticalScrollBar()->value();
+        if(changed) ++media_view_generation_;
+        if(changed && detail_member_search_) {
             detail_member_search_shown_=false;
             const QSignalBlocker block(detail_member_search_); detail_member_search_->clear();
         }
         right_info_mode_ = mode;
         update_details_profile_panel();
+        if(changed) restore_info_scroll(mode==RightInfoMode::Profile ? info_profile_scroll_ : 0);
     }
 
     void apply_right_info_mode_visibility() {
@@ -23583,6 +23617,8 @@ protected:
     RightInfoMode right_info_mode_ {RightInfoMode::Profile};
     std::optional<InfoSubject> info_subject_;
     std::vector<InfoNavigationState> info_back_stack_;
+    int info_profile_scroll_=0;
+    quint64 info_scroll_restore_generation_=0;
     std::string info_owner_id_,info_owner_actor_;
     std::weak_ptr<backend::ChatBackend> info_owner_provider_;
     quint64 info_owner_session_=0;

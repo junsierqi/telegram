@@ -4,7 +4,7 @@
 
 - Status: in_progress
 - Current focus: REQ-5 TASK-5
-- Next gate: UI parity remains partial;physical desktop unavailable
+- Next gate: UI parity partial;physicaldesktop andnativeclipboard intermittency unverified
 
 ## Local Records
 
@@ -13,9 +13,9 @@
 | Role | Latest Evidence | Covers |
 |------|-----------------|--------|
 | Planner | Requirements REQ-5 TASK-5 and acceptance matrix: plan the next coherent management slice in main.cpp/preview_backend.cpp/h and preview runner. Use explicit preview creator capability, guarded title/about editor, represented member/admin browsing. Preserve normal provider protocol, user mobile edits and running preview294/305. Reference edit_peer_info_box.cpp/info.style for borderless multiline description. Advanced management and strict original pixels remain open. Planned validation types: fixture-only/mock-only Qt, source-only pinned styles/export checks, manual-inspection PNGs; actual desktop needs a working native pipe. | REQ-5 |
-| Implementer | Updated docs/architecture/tdesktop-parity-audit.md and docs/architecture/desktop-ui-trace.md for REQ-5 TASK-5 Pass365 C-775 I-775 S-775,recording final native flexible header andpalette/scroll behavior,fresh optimized acceptance,failed intermediate runs andremaining UI/physical desktop limits. EXPLORATION_OUTPUT_ID tdesktop-ui-backend-parity-explore-r46-20261120070908 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261120070909 VISIBLE_OUTPUT_ID tdesktop-ui-backend-parity-visible-r46-20261120071002 PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261120100619. User mobile changes preserved;no push. | REQ-5 |
-| Validator | Validated REQ-5 TASK-5 Pass365 by running scripts/validate_desktop_preview_ui.py focused3 andfull6:all exit0. Fixture-only/mock-only normal/service flexible header,constant scroll extent/body position,mid/end/back-to-top,wheel forwarding,nested profile compact Back clearance andparent scroll restoration,new-owner reset;generic54 andlegacy regressions pass. Real-product-path TCP7/7;source-only42 checks809 inputs8fresh manifests42scripts2runners match working/index/export. Final captures inspected. Evidence artifacts/desktop-page-pass365-focused.json,qa-results.json,source-proof.json,original-comparison.json. Failed intermediate diagnostics excluded;strict26fail9unverified unchanged. One unchanged native QR clipboard assertion failed once;the same optimized binary/runner environment diagnostic repeat andfresh acceptance passed,no clipboard fix claimed. Actual Shell/flicker andbackend-dependent profile states unverified. | REQ-5 |
-| Reviewer | Pass365 same-agent review checked REQ-5 TASK-5 diff,Implementation Quality Contract,user-intent fit,counterexamples andrisks. Header is a child of the existing scroll area,never a native popup;controls remain inside it. Compensating spacer plus viewport inset preserves actualbody coordinates andrange atalltested scroll positions. Separate full236/actions124 andno-actions184/56 progress matches pinnedsource;source action paint and14px title used. Legacy/current-page switching andgeneric54 remain covered. New-owner fixture exposed reset before layout completion andwas corrected;Back version guard restores parent scroll andcompact title leaves60px forBack. Obvious better alternative check:reuse the existing QWidget/header/controller withone guarded layout function rather than duplicating profile surfaces or fabricating backenddata. Optimized3/full6/source42/hash proof pass;strict imagegate remains26fail9unverified,therefore no full parity claim. One intermittent native QR clipboard observation remains documented;the same unmodified binary passed its diagnostic repeat andfresh3/full6. Gift picker/other states/backend/newer comparison remain explicit. | REQ-5 |
+| Implementer | Updated client/src/app_desktop/main.cpp,docs/architecture/tdesktop-parity-audit.md anddocs/architecture/desktop-ui-trace.md for REQ-5 TASK-5 Pass366 I-776 S-776 page scroll mementos,context-guarded restoration andactual Qt fixtures. Initial Media inherited Profile scroll probe failed;corrected diagnostics3 andfresh bounded optimized checks pass. EXPLORATION_OUTPUT_ID tdesktop-ui-backend-parity-explore-r46-20261120070908 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261120070909 VISIBLE_OUTPUT_ID tdesktop-ui-backend-parity-visible-r46-20261120071002 PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261120101016. No backend/mobile/assets edits. | REQ-5 |
+| Validator | Validated REQ-5 TASK-5 Pass366 by running scripts/validate_desktop_preview_ui.py offscreenfocused3(light1/light2/dark2) andscripts/validate_desktop_gui_smoke.py GUI1,all exit0. Fixture-only/mock-only nonzero Profile->Media/Members top0,Back280,nested memberMedia/Profile/parentMembers/parentProfile positions,rapid switches,close/reopen andprior365 header/livepalette/navigation checks pass. Real-product-path TCP7/7 with delayed-media cases;source-only42 checks809 inputs4fresh manifests42scripts2runners match working/index/export. Final captures inspected;strictoriginal26fail9unverified unchanged. Evidence artifacts/desktop-page-pass366-focused.json,qa-results.json,source-proof.json,original-comparison.json. Initial probe excluded;365full6 ispriorbaseline only. Optimizednative foreground/focus,physicaldesktop/QRclipboard intermittency/backend/newer source remain unverified. | REQ-5 |
+| Reviewer | Pass366 same-agent review checked REQ-5 TASK-5 diff,Implementation Quality Contract,user-intent fit,counterexamples andrisks. Fresh pages mustnot inheritparent scroll,andBack mustnot globallyresetoroverwrite parentposition. Per-subject savedProfile scroll travels inexisting InfoNavigationState;current generic scroll remains separately saved. Queued restoration checks serial/context/mode,andclose/owner invalidates pending work. Original media/session generation guards retained;localhost TCP7/7 passes. New nested/rapid/close fixtures plusprior365 palette/collapse checks pass at3 offscreen modes. Obvious better alternative check:reuse existing navigation record plusinteger memento andone guarded restore helper,ratherthan separate widgetsperpeer,fullpage caches orblanket scroll resets. Bounded3/GUI1/TCP/source42/hash proof isappropriate tothis state-only change;prior365full6 isnot claimed against366binary. Strict26fail9unverified andphysical/clipboard limits retained;Gift/other UI/backend/newer comparison remain,no full parity claim. | REQ-5 |
 | Closer | Pre-close verify passed; prior role evidence is current. TASK-5 REQ-5 identified transient top-level menu-window source is closed by a partial milestone, while full native pixel acceptance remains incomplete. Final decision Progress with gate alignment partial26failed9unverified; final preview restarted and available. No commit,push,publish or baseline promotion. Continue static Settings/chat/info alignment with both Show-event and animation regressions retained; no blanket all-display no-flicker claim. | REQ-5 |
 
 ## Milestone History
@@ -8239,5 +8239,52 @@ Validation types: real-product-path, mock-only, fixture-only, source-only, dom-o
 ### 2026-11-20T10:09:39+00:00 - checkpoint
 
 - Detail: Pass365 source flexible pinned profile header: REQ-5 TASK-5 C-775 I-775 S-775 native flexible profile/action geometry,stable body scroll,pinned controls,wheel andowner/Back state; verified: fixture-only/mock-only focused3/full6;real-product-path TCP7/7;source-only42 checks809inputs8fresh manifests42scripts2runners;final captures inspected;strict26fail9unverified unchanged; gate: partial
+- Covers: REQ-5
+
+### 2026-11-20T10:10:15+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261120101015: agent owns TASK-5
+
+### 2026-11-20T10:10:16+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261120101016 for TASK-5
+
+### 2026-11-20T10:15:51+00:00 - role-implementer
+
+- Detail: Updated client/src/app_desktop/main.cpp for REQ-5 TASK-5 Pass366 afteractual Qt probe reproduced Media inheriting collapsedProfile scroll. Added per-subject Profile scroll memento inInfoNavigationState,zero initial generic page scroll,Profile/independent-parent Back restoration,restore serial/context/mode guards andowner/close invalidation. Added actual normal/Members/Media,nestedmember parent,rapid switches andclose/reopen fixtures;preserved365 palette/collapse assertions. Pinned nativeProfile/Media saveState/restoreState inspected. Corrected prototype andbounded fresh optimized acceptance pending. EXPLORATION_OUTPUT_ID tdesktop-ui-backend-parity-explore-r46-20261120070908 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261120070909 VISIBLE_OUTPUT_ID tdesktop-ui-backend-parity-visible-r46-20261120071002 PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261120101016. No backend/mobile/assets changes.
+- Covers: REQ-5
+
+### 2026-11-20T10:25:56+00:00 - role-implementer
+
+- Detail: Updated client/src/app_desktop/main.cpp,docs/architecture/tdesktop-parity-audit.md anddocs/architecture/desktop-ui-trace.md for REQ-5 TASK-5 Pass366 I-776 S-776 page scroll mementos,context-guarded restoration andactual Qt fixtures. Initial Media inherited Profile scroll probe failed;corrected diagnostics3 andfresh bounded optimized checks pass. EXPLORATION_OUTPUT_ID tdesktop-ui-backend-parity-explore-r46-20261120070908 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261120070909 VISIBLE_OUTPUT_ID tdesktop-ui-backend-parity-visible-r46-20261120071002 PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261120101016. No backend/mobile/assets edits.
+- Covers: REQ-5
+
+### 2026-11-20T10:25:57+00:00 - role-validator
+
+- Detail: Validated REQ-5 TASK-5 Pass366 by running scripts/validate_desktop_preview_ui.py offscreenfocused3(light1/light2/dark2) andscripts/validate_desktop_gui_smoke.py GUI1,all exit0. Fixture-only/mock-only nonzero Profile->Media/Members top0,Back280,nested memberMedia/Profile/parentMembers/parentProfile positions,rapid switches,close/reopen andprior365 header/livepalette/navigation checks pass. Real-product-path TCP7/7 with delayed-media cases;source-only42 checks809 inputs4fresh manifests42scripts2runners match working/index/export. Final captures inspected;strictoriginal26fail9unverified unchanged. Evidence artifacts/desktop-page-pass366-focused.json,qa-results.json,source-proof.json,original-comparison.json. Initial probe excluded;365full6 ispriorbaseline only. Optimizednative foreground/focus,physicaldesktop/QRclipboard intermittency/backend/newer source remain unverified.
+- Covers: REQ-5
+
+### 2026-11-20T10:25:57+00:00 - role-reviewer
+
+- Detail: Pass366 same-agent review checked REQ-5 TASK-5 diff,Implementation Quality Contract,user-intent fit,counterexamples andrisks. Fresh pages mustnot inheritparent scroll,andBack mustnot globallyresetoroverwrite parentposition. Per-subject savedProfile scroll travels inexisting InfoNavigationState;current generic scroll remains separately saved. Queued restoration checks serial/context/mode,andclose/owner invalidates pending work. Original media/session generation guards retained;localhost TCP7/7 passes. New nested/rapid/close fixtures plusprior365 palette/collapse checks pass at3 offscreen modes. Obvious better alternative check:reuse existing navigation record plusinteger memento andone guarded restore helper,ratherthan separate widgetsperpeer,fullpage caches orblanket scroll resets. Bounded3/GUI1/TCP/source42/hash proof isappropriate tothis state-only change;prior365full6 isnot claimed against366binary. Strict26fail9unverified andphysical/clipboard limits retained;Gift/other UI/backend/newer comparison remain,no full parity claim.
+- Covers: REQ-5
+
+## Pass366 info page scroll mementos (gate: partial)
+
+- Timestamp: 2026-11-20T10:25:58+00:00
+- Delivered: REQ-5 TASK-5 I-776 S-776 fresh subpage scroll andnested Back mementos,guarded deferred restore,close/owner reset
+- Verified: fixture-only/mock-only offscreenfocused3+GUI1;optimizednativefocus unverified;real-product-path TCP7/7;source-only42 checks809inputs4fresh manifests42scripts2runners;strict26fail9unverified unchanged
+- Next: Continue source Gift picker andremaining media/profile/management UI states;backend/newer source comparison later
+- Covers: REQ-5
+
+### Verification - Pass366 info page scroll mementos (gate: partial)
+
+- Timestamp: 2026-11-20T10:25:58+00:00
+- Verified: fixture-only/mock-only offscreenfocused3+GUI1;optimizednativefocus unverified;real-product-path TCP7/7;source-only42 checks809inputs4fresh manifests42scripts2runners;strict26fail9unverified unchanged
+- Covers: REQ-5
+
+### 2026-11-20T10:25:58+00:00 - checkpoint
+
+- Detail: Pass366 info page scroll mementos: REQ-5 TASK-5 I-776 S-776 fresh subpage scroll andnested Back mementos,guarded deferred restore,close/owner reset; verified: fixture-only/mock-only offscreenfocused3+GUI1;optimizednativefocus unverified;real-product-path TCP7/7;source-only42 checks809inputs4fresh manifests42scripts2runners;strict26fail9unverified unchanged; gate: partial
 - Covers: REQ-5
 
