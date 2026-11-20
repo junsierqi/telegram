@@ -6,6 +6,7 @@
 #include <QApplication>
 #include <QAction>
 #include <QDialog>
+#include <QGraphicsDropShadowEffect>
 #include <QDebug>
 #include <QEventLoop>
 #include <QInputMethodEvent>
@@ -785,6 +786,60 @@ void NativeRippleAnimation::start(QPointF origin,const QRectF& mask) { impl_->st
 void NativeRippleAnimation::stop() { impl_->stop(); }
 void NativeRippleAnimation::clear() { impl_->clear(); }
 void NativeRippleAnimation::paint(QPainter& painter,const QColor& ink) const { impl_->paint(painter,ink); }
+
+struct NativeGiftCard::Impl {
+    NativeGiftCardData data;
+    NativeRippleAnimation ripple;
+    QGraphicsDropShadowEffect* shadow=nullptr;
+    Impl(NativeGiftCard* owner,NativeGiftCardData value):data(std::move(value)),ripple(owner) {
+        shadow=new QGraphicsDropShadowEffect(owner); shadow->setOffset(0,1); shadow->setBlurRadius(12); owner->setGraphicsEffect(shadow);
+    }
+};
+NativeGiftCard::NativeGiftCard(NativeGiftCardData data,QWidget* parent):QAbstractButton(parent),impl_(std::make_unique<Impl>(this,std::move(data))) {
+    setFixedSize(107,164); setCursor(Qt::PointingHandCursor); setFocusPolicy(Qt::StrongFocus);
+    setAccessibleName(impl_->data.title+", "+impl_->data.price); setEnabled(!impl_->data.soldOut);
+    setStyleSheet("background:transparent;border:0;padding:0;"); refreshPalette();
+    connect(this,&QAbstractButton::released,this,[this] { impl_->ripple.stop(); });
+}
+NativeGiftCard::~NativeGiftCard()=default;
+void NativeGiftCard::setArtwork(QImage image) { impl_->data.artwork=std::move(image); update(); }
+void NativeGiftCard::refreshPalette() {
+    auto ink=native_theme_color("windowShadowFg",QColor(0,0,0,100)); ink.setAlphaF(ink.alphaF()*.3); impl_->shadow->setColor(ink); update();
+}
+void NativeGiftCard::mousePressEvent(QMouseEvent* event) { if(isEnabled() && event->button()==Qt::LeftButton) impl_->ripple.start(event->position(),rect()); QAbstractButton::mousePressEvent(event); }
+void NativeGiftCard::keyPressEvent(QKeyEvent* event) {
+    const auto key=event->key();
+    if(navigate && (key==Qt::Key_Left || key==Qt::Key_Right || key==Qt::Key_Up || key==Qt::Key_Down || key==Qt::Key_Home || key==Qt::Key_End)) {
+        navigate(key==Qt::Key_Left ? -1 : key==Qt::Key_Right ? 1 : key==Qt::Key_Up ? -3 : key==Qt::Key_Down ? 3 : key==Qt::Key_Home ? -100000 : 100000); event->accept(); return;
+    }
+    if((key==Qt::Key_Return || key==Qt::Key_Enter) && isEnabled()) { click(); event->accept(); return; }
+    if(key==Qt::Key_Space && isEnabled()) impl_->ripple.start(rect().center(),rect());
+    QAbstractButton::keyPressEvent(event);
+}
+void NativeGiftCard::keyReleaseEvent(QKeyEvent* event) { QAbstractButton::keyReleaseEvent(event); if(event->key()==Qt::Key_Space) impl_->ripple.stop(); }
+void NativeGiftCard::hideEvent(QHideEvent* event) { impl_->ripple.clear(); QAbstractButton::hideEvent(event); }
+void NativeGiftCard::paintEvent(QPaintEvent*) {
+    QPainter p(this); p.setRenderHint(QPainter::Antialiasing); QPainterPath clip; clip.addRoundedRect(QRectF(rect()),12,12);
+    p.fillPath(clip,native_theme_color("windowBg",Qt::white)); p.save(); p.setClipPath(clip); impl_->ripple.paint(p,native_theme_color("windowBgRipple",QColor(0,0,0,25))); p.restore();
+    const auto& data=impl_->data;
+    // An unresolved sticker is deliberately empty, matching native loading.
+    if(!data.artwork.isNull()) {
+        const auto size=data.artwork.size().scaled(QSize(80,80),Qt::KeepAspectRatio);
+        p.drawImage(QRect(QPoint((width()-size.width())/2,(data.premium ? 0 : 24)+(80-size.height())/2),size),data.artwork);
+    }
+    QFont font("Open Sans"); font.setPixelSize(13); font.setWeight(QFont::DemiBold); p.setFont(font); const QFontMetrics metrics(font);
+    if(data.premium) { p.setPen(native_theme_color("windowFg",Qt::black)); p.drawText(QRect(0,84,width(),metrics.height()),Qt::AlignHCenter|Qt::AlignTop,data.title); }
+    const int textWidth=metrics.horizontalAdvance(data.price),priceWidth=textWidth+(data.premium ? 0 : 19),pillWidth=std::min(width()-8,priceWidth+16),pillHeight=metrics.height()+8;
+    const QRect pill((width()-pillWidth)/2,height()-12-pillHeight,pillWidth,pillHeight);
+    auto bg=native_theme_color(data.premium ? "lightButtonBgOver" : "creditsBg3",data.premium ? QColor("#e3f1fa") : QColor("#e7a622")); if(!data.premium) bg.setAlphaF(bg.alphaF()*.12);
+    p.setPen(Qt::NoPen); p.setBrush(bg); p.drawRoundedRect(pill,pillHeight/2.,pillHeight/2.);
+    const auto ink=native_theme_color(data.premium ? "windowActiveTextFg" : "creditsFg",data.premium ? QColor("#168acd") : QColor("#d9a300")); p.setPen(ink);
+    if(!data.premium) desktop_assets::native_icon("settings_stars",16,ink).paint(&p,QRect(pill.left()+8,pill.top()+(pillHeight-16)/2,16,16));
+    p.drawText(QRect(pill.left()+8+(data.premium ? 0 : 19),pill.top()+4,std::max(0,pillWidth-16-(data.premium ? 0 : 19)),metrics.height()),Qt::AlignHCenter|Qt::AlignTop,data.price);
+    if(data.soldOut) { p.setPen(native_theme_color("windowSubTextFg",Qt::gray)); p.drawText(QRect(4,4,width()-8,20),Qt::AlignCenter,"Sold Out"); }
+    if(hasFocus()) { QPen pen(native_theme_color("windowBgActive",QColor("#40a7e3")),1,Qt::DotLine); p.setPen(pen); p.setBrush(Qt::NoBrush); p.drawRoundedRect(QRectF(rect()).adjusted(1,1,-1,-1),11,11); }
+}
+
 
 NativeSettingsRow::NativeSettingsRow(QString label, QString value, QIcon icon, QWidget* parent)
     : QPushButton(std::move(label), parent), value_(std::move(value)), ripple_(this) {

@@ -2263,6 +2263,7 @@ protected:
             QPlainTextEdit::keyPressEvent(event);
             if(grouped) transaction.endEditBlock();
         };
+        if(property("nativeGiftNoNewlines").toBool() && (event->key()==Qt::Key_Return || event->key()==Qt::Key_Enter)) { event->accept(); return; }
         if(submit_ && !preedit_ && (event->key()==Qt::Key_Return || event->key()==Qt::Key_Enter)) {
             const auto mods=event->modifiers(); const bool shift=mods.testFlag(Qt::ShiftModifier),ctrl=mods.testFlag(Qt::ControlModifier) || mods.testFlag(Qt::MetaModifier);
             const bool enter=property("nativeFixedEnterSubmit").toBool() || QSettings().value("chat/send_on_enter",true).toBool();
@@ -2271,6 +2272,10 @@ protected:
             event->setModifiers(delegated); edit(); event->setModifiers(mods); return;
         }
         edit();
+    }
+    void insertFromMimeData(const QMimeData* source) override {
+        if(property("nativeGiftNoNewlines").toBool() && source->hasText()) { auto text=source->text(); text.replace(QChar(13),QChar(' ')); text.replace(QChar(10),QChar(' ')); text.replace(QChar(0x2028),QChar(' ')); text.replace(QChar(0x2029),QChar(' ')); insertPlainText(text); return; }
+        QPlainTextEdit::insertFromMimeData(source);
     }
 private:
     std::function<void()> submit_;
@@ -2400,6 +2405,78 @@ private:
     QPointer<QLabel> counter_; int character_limit_=128; bool emoji_hovered_=false; QRgb emoji_ink_=0;
     qreal raised_=0,focused_=0,spread_=1; int origin_=0; bool label_raised_=false,sizing_=false,description_=false,error_=false,plain_description_=false;
     QString description_label_="Description (optional)";
+};
+
+class NativeGiftMessageField final : public QWidget {
+public:
+    explicit NativeGiftMessageField(QWidget* parent):QWidget(parent) {
+        setObjectName("giftMessageField"); setFixedHeight(20); setProperty("nativeGiftMessageField",true);
+        editor_=new NativeContactNoteEditor(this); editor_->setObjectName("giftMessage"); editor_->setAccessibleName("Enter Message"); editor_->setPlaceholderText("Enter Message"); editor_->setProperty("nativeGiftNoNewlines",true); editor_->setHardLimit(255);
+        editor_->setFrameShape(QFrame::NoFrame); editor_->setTabChangesFocus(true); editor_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff); editor_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff); editor_->document()->setDocumentMargin(0); editor_->viewport()->setAutoFillBackground(false);
+        QFont font("Open Sans"); font.setPixelSize(13); editor_->setFont(font); setFocusProxy(editor_);
+        emoji_=new QToolButton(parent); emoji_->setObjectName("giftMessageEmoji"); emoji_->setAccessibleName("Choose emoji"); emoji_->setFixedSize(40,36); emoji_->setIconSize(QSize(24,24)); emoji_->setStyleSheet("background:transparent;border:0;padding:0;");
+        counter_=new QLabel(parent); counter_->setObjectName("giftMessageCounter"); counter_->setAlignment(Qt::AlignRight|Qt::AlignTop); counter_->setFont(font); counter_->setAttribute(Qt::WA_TransparentForMouseEvents);
+        connect(this,&QObject::destroyed,emoji_,&QObject::deleteLater); connect(this,&QObject::destroyed,counter_,&QObject::deleteLater);
+        connect(editor_,&QPlainTextEdit::textChanged,this,[this] { fit(); });
+        connect(editor_->document()->documentLayout(),&QAbstractTextDocumentLayout::documentSizeChanged,this,[this] { fit(); }); refreshNativePalette();
+    }
+    ~NativeGiftMessageField() override { disconnect(editor_,nullptr,this,nullptr); disconnect(editor_->document()->documentLayout(),nullptr,this,nullptr); }
+    QPlainTextEdit* editor() const { return editor_; }
+    QToolButton* emojiButton() const { return emoji_; }
+    int remainingCharacters() const { const auto text=editor_->toPlainText(); return 255-int(text.size()-std::count_if(text.begin(),text.end(),[](QChar c) { return c.isHighSurrogate(); })); }
+    void refreshNativePalette() {
+        editor_->setStyleSheet(QString("QPlainTextEdit {background:transparent;border:0;padding:0;font-family:'Open Sans';font-size:13px;color:%1;}").arg(native_resolved_color("windowFg",native_settings_body_ink()).name()));
+        auto palette=editor_->palette(); palette.setColor(QPalette::PlaceholderText,native_resolved_color("placeholderFg",native_settings_muted_ink())); editor_->setPalette(palette);
+        emoji_->setIcon(desktop_assets::native_icon("smile",24,native_settings_muted_ink()));
+        counter_->setStyleSheet(QString("background:transparent;color:%1;").arg(native_resolved_color("windowSubTextFg",native_settings_muted_ink()).name())); fit(); update();
+    }
+protected:
+    void resizeEvent(QResizeEvent* event) override { QWidget::resizeEvent(event); fit(); }
+    void moveEvent(QMoveEvent* event) override { QWidget::moveEvent(event); fit(); }
+    void paintEvent(QPaintEvent*) override { QPainter p(this); p.fillRect(rect(),native_resolved_color("boxBg",Qt::white)); }
+private:
+    void fit() {
+        if(sizing_ || !editor_) return; const QScopedValueRollback guard(sizing_,true);
+        editor_->setGeometry(2,0,std::max(1,width()-34),std::max(20,height()));
+        const int desired=std::clamp(int(std::ceil(editor_->renderedTextHeight())),20,48);
+        if(height()!=desired) setFixedHeight(desired); editor_->resize(std::max(1,width()-34),desired);
+        const auto offset=pos(); emoji_->move(offset+QPoint(std::max(0,width()-40),-7)); counter_->setGeometry(QRect(offset+QPoint(std::max(0,width()-40),28),QSize(40,20)));
+        const int remaining=remainingCharacters(); counter_->setText(QString::number(remaining)); counter_->setVisible(remaining<=20); emoji_->raise(); counter_->raise();
+    }
+    NativeContactNoteEditor* editor_=nullptr; QToolButton* emoji_=nullptr; QLabel* counter_=nullptr; bool sizing_=false;
+};
+
+class NativeGiftPreview final : public QWidget {
+public:
+    NativeGiftPreview(QString service,QString title,QString fallback,QWidget* parent=nullptr):QWidget(parent),service_(std::move(service)),title_(std::move(title)),fallback_(std::move(fallback)) { setObjectName("giftSendPreview"); fit(); }
+    void setMessage(const QString& value) { message_=value; fit(); update(); }
+    void setArtwork(QImage image) { artwork_=std::move(image); update(); }
+    void refreshNativePalette() { update(); }
+protected:
+    void resizeEvent(QResizeEvent* event) override { QWidget::resizeEvent(event); fit(); }
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this); p.setRenderHint(QPainter::Antialiasing);
+        desktop_assets::paint_native_wallpaper(p,rect(),rect(),desktop_ui::design::is_dark_theme(),QColor(desktop_ui::design::active_theme().chat_area));
+        const auto bg=native_resolved_color("msgServiceBg",QColor(90,120,80,150));
+        const auto fg=native_resolved_color("msgServiceFg",Qt::white);
+        const int serviceHeight=textHeight(service_,std::max(1,width()-56),false);
+        QFont serviceFont("Open Sans"); serviceFont.setPixelSize(13);
+        const int serviceWidth=std::min(std::max(24,width()-32),QFontMetrics(serviceFont).horizontalAdvance(service_)+24);
+        const QRect service((width()-serviceWidth)/2,8,serviceWidth,serviceHeight+7);
+        p.setPen(Qt::NoPen); p.setBrush(bg); p.drawRoundedRect(service,8,8); drawText(p,service.adjusted(12,3,-12,-4),service_,false,fg);
+        const int top=service.bottom()+1+4,cardHeight=124+8+textHeight(title_,200,true)+8+textHeight(description(),200,false);
+        const QRect card((width()-224)/2,top,224,cardHeight); p.setPen(Qt::NoPen); p.setBrush(bg); p.drawRoundedRect(card,20,20);
+        if(!artwork_.isNull()) { const auto size=artwork_.size().scaled(QSize(96,96),Qt::KeepAspectRatio); p.drawImage(QRect(QPoint(card.center().x()-size.width()/2,card.top()+12+(96-size.height())/2),size),artwork_); }
+        const int titleTop=card.top()+124+4; const int titleHeight=textHeight(title_,200,true);
+        drawText(p,QRect(card.left()+12,titleTop,200,titleHeight),title_,true,fg);
+        drawText(p,QRect(card.left()+12,titleTop+titleHeight+8,200,textHeight(description(),200,false)),description(),false,fg);
+    }
+private:
+    QString description() const { return message_.isEmpty() ? fallback_ : message_; }
+    static int textHeight(const QString& value,int width,bool bold) { QFont font("Open Sans"); font.setPixelSize(13); font.setWeight(bold ? QFont::DemiBold : QFont::Normal); return std::max(20,QFontMetrics(font).boundingRect(QRect(0,0,width,2000),Qt::TextWordWrap|Qt::AlignHCenter,value).height()); }
+    static void drawText(QPainter& p,const QRect& rect,const QString& value,bool bold,QColor ink) { QFont font("Open Sans"); font.setPixelSize(13); font.setWeight(bold ? QFont::DemiBold : QFont::Normal); p.setFont(font); p.setPen(ink); p.drawText(rect,Qt::TextWordWrap|Qt::AlignHCenter|Qt::AlignTop,value); }
+    void fit() { const int wide=std::max(1,width()-56); setFixedHeight(8+textHeight(service_,wide,false)+7+4+124+8+textHeight(title_,200,true)+8+textHeight(description(),200,false)+8); }
+    QString service_,title_,fallback_,message_; QImage artwork_;
 };
 
 class NativePhonePartInput final : public QLineEdit {
@@ -3853,6 +3930,14 @@ protected:
         const auto overInk=property("nativeRoundForegroundOver").value<QColor>();
         if(isEnabled() && option.state.testFlag(QStyle::State_MouseOver) && overInk.isValid()) textInk=overInk;
         painter.setPen(textInk);
+        const auto costIcon=property("nativeRoundCostIcon").toString();
+        if(!costIcon.isEmpty()) {
+            const auto prefix=property("nativeRoundCostPrefix").toString(),cost=property("nativeRoundCostText").toString();
+            const QFontMetricsF widths(font()); const int prefixWidth=qCeil(widths.horizontalAdvance(prefix)),costWidth=qCeil(widths.horizontalAdvance(cost));
+            const int left=(width()-prefixWidth-19-costWidth)/2;
+            const auto draw=[&](const QString& value,int x) { QTextLayout part(value,font()); part.beginLayout(); auto item=part.createLine(); if(item.isValid()) item.setLineWidth(width()); part.endLayout(); if(item.isValid()) item.draw(&painter,QPointF(x,text_top_+qRound(metrics.ascent())-item.ascent())); };
+            draw(prefix,left); desktop_assets::native_icon(costIcon,16,textInk).paint(&painter,QRect(left+prefixWidth,text_top_+1,16,16)); draw(cost,left+prefixWidth+19); return;
+        }
         const auto leading=property("nativeRoundLeadingIcon").toString(); const int iconSpace=leading.isEmpty() ? 0 : property("nativeRoundLeadingSpace").isValid() ? property("nativeRoundLeadingSpace").toInt() : 14;
         const int left=(width()-textWidth-iconSpace)/2;
         if(!leading.isEmpty()) { const int side=property("nativeRoundLeadingSize").isValid() ? property("nativeRoundLeadingSize").toInt() : 12,top=property("nativeRoundLeadingTop").isValid() ? property("nativeRoundLeadingTop").toInt() : 15; desktop_assets::native_icon(leading,side,textInk).paint(&painter,QRect(left,top,side,side)); }
@@ -5112,9 +5197,54 @@ int run_smoke(const Args& args) {
     return 0;
 }
 
+class NativeGiftDialog final : public QDialog {
+public:
+    explicit NativeGiftDialog(bool catalog,QWidget* parent):QDialog(parent),catalog_(catalog) {}
+    void refreshNativePalette() {
+        const auto background=native_resolved_color(catalog_ ? "boxDividerBg" : "boxBg",QColor(desktop_ui::design::active_theme().surface));
+        setStyleSheet(QString("QDialog#%1 {background:%2;border-radius:0;}").arg(objectName(),background.name()));
+        for(auto* widget:findChildren<QWidget*>()) {
+            const auto role=widget->property("nativeGiftBackground").toString();
+            if(!role.isEmpty()) widget->setStyleSheet(role=="transparent" ? "background:transparent;" : QString("background:%1;").arg(native_resolved_color(role=="cover" ? "boxDividerBg" : "boxBg",background).name()));
+            if(auto* card=dynamic_cast<desktop_ui::NativeGiftCard*>(widget)) card->refreshPalette();
+            if(auto* message=dynamic_cast<NativeGiftMessageField*>(widget)) message->refreshNativePalette();
+            if(auto* preview=dynamic_cast<NativeGiftPreview*>(widget)) preview->refreshNativePalette();
+        }
+        for(auto* label:findChildren<QLabel*>()) {
+            const auto role=label->property("nativeGiftText").toString(); if(role.isEmpty()) continue;
+            const int pixels=label->property("nativeGiftFontSize").toInt();
+            label->setStyleSheet(QString("background:transparent;color:%1;font-family:'Open Sans';font-size:%2px;font-weight:%3;")
+                .arg(native_resolved_color(role=="muted" ? "windowSubTextFg" : role=="link" ? "windowActiveTextFg" : "windowBoldFg",native_settings_body_ink()).name())
+                .arg(pixels ? pixels : 13).arg(label->property("nativeGiftBold").toBool() ? 600 : 400));
+        }
+        for(auto* button:findChildren<QPushButton*>()) {
+            if(auto* box=dynamic_cast<NativeBoxButton*>(button)) style_native_box_button(box);
+            if(button->objectName()=="giftSendSubmit") {
+                const auto& theme=desktop_ui::design::active_theme();
+                button->setStyleSheet(QString("QPushButton {background:%1;color:%2;border:0;border-radius:4px;padding:0;font-family:'Open Sans';font-size:13px;font-weight:600;min-height:42px;max-height:42px;} QPushButton:hover {background:%3;} QPushButton:disabled {background:%4;}")
+                    .arg(native_resolved_color("activeButtonBg",QColor(theme.primary)).name(),native_resolved_color("activeButtonFg",Qt::white).name(),native_resolved_color("activeButtonBgOver",QColor(theme.primary_hover)).name(),QColor(theme.primary_disabled).name()));
+            }
+            if(button->property("nativeGiftAll").toBool()) button->setStyleSheet(QString("QPushButton {background:%1;color:%2;border:0;border-radius:12px;padding:2px 8px;font-family:'Open Sans';font-size:13px;font-weight:600;}")
+                .arg(native_resolved_color("windowBgRipple",QColor("#e8e8e8")).name(),native_resolved_color("windowBoldFg",native_settings_body_ink()).name()));
+        }
+        update();
+    }
+protected:
+    void paintEvent(QPaintEvent*) override { QPainter p(this); p.fillRect(rect(),native_resolved_color(catalog_ ? "boxDividerBg" : "boxBg",QColor(desktop_ui::design::active_theme().surface))); }
+private:
+    bool catalog_;
+};
+
 class DesktopWindow final : public QMainWindow {
     enum class DeviceAction { Revoke, Trust, Untrust };
     enum class RightInfoMode { Profile = 0, Media = 1, Members = 2, Requests = 3 };
+    struct GiftContext {
+        std::shared_ptr<backend::ChatBackend> provider;
+        std::string actor,scope,chat,recipient;
+        QString name,actor_name;
+        quint64 session=0,info_version=0;
+        bool info_scoped=false,self=false,channel=false;
+    };
     struct InfoSubject { std::string user_id,loaded_id; desktop_ui::DesktopConversation fallback; };
     struct InfoNavigationState { std::optional<InfoSubject> subject; RightInfoMode mode; QString query; bool search=false; int scroll=0,profile_scroll=0; };
 
@@ -12557,45 +12687,148 @@ protected:
     void send_gift_to_selected_chat() {
         if(const auto* peer=store_.selected_conversation()) send_gift_to_peer(*peer);
     }
-    void send_gift_to_peer(desktop_ui::DesktopConversation peer) {
-        if (!client_) {
-            statusBar()->showMessage("Gift requires login", 2200);
-            return;
-        }
-        const auto* conversation = &peer;
-        const auto owner=client_; const auto generation=session_generation_; const auto actor=store_.current_user_id(); const auto ownerChat=store_.selected_conversation_id();
-        if(conversation && conversation->peer_kind=="channel") {
-            auto sheet=native_settings_sheet("Send a Gift","channelGiftModal",300);
-            native_settings_help(sheet.body,"Gifts are not available for this channel.");
-            sheet.body->addStretch(); auto* send=new QPushButton("Send Gift"); send->setObjectName("channelGiftSend"); send->setEnabled(false); sheet.body->addWidget(send);
-            present_dialog(sheet.dialog); return;
-        }
-        std::string recipient;
-        if (conversation != nullptr) {
-            for (const auto& uid : conversation->participant_user_ids) {
-                if (uid != store_.current_user_id()) {
-                    recipient = uid;
-                    break;
-                }
-            }
-        }
-        bool ok = false;
-        const QString gift = get_text(
-            this, "Send Gift", "Gift", QLineEdit::Normal, QStringLiteral("Telegram Gift"), &ok);
-        if (!ok || gift.trimmed().isEmpty() || client_!=owner || session_generation_!=generation || store_.current_user_id()!=actor || store_.selected_conversation_id()!=ownerChat) return;
-        auto client = client_;
-        std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, generation,actor,gift = str(gift.trimmed()), recipient] {
-            const auto result = client->account_features_update("", "", "", gift, recipient);
-            QMetaObject::invokeMethod(qApp, [this, result, window_guard, client,generation,actor] {
-                if (!window_guard || client_ != client || session_generation_!=generation || store_.current_user_id()!=actor) return;
-                if (!result.ok) {
-                    statusBar()->showMessage("Gift failed: "
-                        + qstr(result.error_code + " " + result.error_message), 3200);
-                    return;
-                }
-                statusBar()->showMessage("Gift recorded: " + qstr(result.last_gift_title), 2400);
-            }, Qt::QueuedConnection);
+    bool gift_context_valid(const GiftContext& context) const {
+        return !shutting_down_ && client_==context.provider && session_generation_==context.session
+            && store_.current_user_id()==context.actor && store_.account_scope()==context.scope
+            && store_.selected_conversation_id()==context.chat
+            && (!context.info_scoped || (info_context_valid() && info_context_generation_==context.info_version));
+    }
+    QLabel* gift_label(QVBoxLayout* layout,const QString& text,const QString& role="body",int pixels=13,bool bold=false) {
+        auto* label=new QLabel(text); label->setTextFormat(Qt::PlainText); label->setWordWrap(true);
+        label->setProperty("nativeGiftText",role); label->setProperty("nativeGiftFontSize",pixels); label->setProperty("nativeGiftBold",bold);
+        layout->addWidget(label); return label;
+    }
+    void load_gift_artwork(GiftContext context,const std::string& id,QPointer<QObject> target,std::function<void(const QImage&)> apply) {
+        if(id.empty() || !target || !gift_context_valid(context)) return;
+        std::thread([guard=QPointer<DesktopWindow>(this),context,id,target,apply=std::move(apply)] {
+            const auto result=context.provider->fetch_attachment(id);
+            QMetaObject::invokeMethod(qApp,[guard,context,target,apply,result] {
+                if(!guard || !target || !guard->gift_context_valid(context) || !result.ok || result.content.empty() || result.content.size()>16*1024*1024) return;
+                const auto image=QImage::fromData(reinterpret_cast<const uchar*>(result.content.data()),int(result.content.size()));
+                if(!image.isNull()) apply(image);
+            },Qt::QueuedConnection);
         }).detach();
+    }
+    void show_gift_send_form(GiftContext context,desktop_ui::PreviewGiftOffer offer,QPointer<NativeGiftDialog> catalog) {
+        if(!gift_context_valid(context)) return;
+        auto* dialog=new NativeGiftDialog(false,this); dialog->setObjectName("giftSendModal"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->resize(364,560);
+        auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0);
+        auto* header=new QWidget(); header->setProperty("nativeGiftBackground","transparent"); auto* bar=new QHBoxLayout(header); bar->setContentsMargins(24,0,0,0); bar->setSpacing(0); header->setFixedHeight(56);
+        auto* title=new QLabel("Send a Gift"); title->setProperty("nativeGiftText","body"); title->setProperty("nativeGiftFontSize",16); title->setProperty("nativeGiftBold",true); bar->addWidget(title,1);
+        auto* close=new NativeTopBarButton("close"); close->setObjectName("giftSendClose"); close->setProperty("nativeInfoTopBarAction",true); close->setAccessibleName("Back to gifts"); close->setFixedSize(48,54); close->setStyleSheet("background:transparent;border:0;padding:0;"); bar->addWidget(close);
+        connect(close,&QToolButton::clicked,dialog,&QDialog::reject); root->addWidget(header);
+        auto* scroll=new NativeSettingsScrollArea(); scroll->setObjectName("giftSendScroll"); auto* bodyWidget=new QWidget(); bodyWidget->setProperty("nativeGiftBackground","box"); auto* body=new QVBoxLayout(bodyWidget); body->setContentsMargins(0,0,0,0); body->setSpacing(0); scroll->setWidget(bodyWidget); root->addWidget(scroll,1);
+        const auto cost=offer.kind==desktop_ui::PreviewGiftKind::Premium ? qstr(offer.price_label) : QString::number(offer.stars)+" Stars";
+        const auto service=context.self ? "You bought a gift for "+cost : context.channel ? context.actor_name+" sent a gift to "+context.name+" for "+cost : context.actor_name+" sent you a gift for "+cost;
+        const auto previewTitle=offer.kind==desktop_ui::PreviewGiftKind::Premium ? QString::number(offer.months)+(offer.months==1 ? " Month Premium" : " Months Premium") : context.self ? QString("Saved Gift") : "Gift from "+context.actor_name;
+        const auto fallback=offer.kind==desktop_ui::PreviewGiftKind::Premium ? QString("Subscription for exclusive Telegram features.") : QString("Display this gift %1 or convert it to %2 Stars.").arg(context.channel ? "in channel's Gifts" : "on your page").arg(offer.converted_stars);
+        auto* preview=new NativeGiftPreview(service,previewTitle,fallback); body->addWidget(preview);
+        auto* fieldWrap=new QWidget(); fieldWrap->setProperty("nativeGiftBackground","transparent"); auto* fieldLayout=new QVBoxLayout(fieldWrap); fieldLayout->setContentsMargins(20,15,20,11); auto* field=new NativeGiftMessageField(fieldWrap); fieldLayout->addWidget(field); body->addWidget(fieldWrap);
+        auto emojiPopup=std::make_shared<QPointer<NativeEmojiPanel>>();
+        connect(field->emojiButton(),&QToolButton::clicked,dialog,[this,context,page=QPointer<NativeGiftDialog>(dialog),field,emojiPopup] {
+            if(!page || !gift_context_valid(context)) { if(page) page->reject(); return; }
+            if(*emojiPopup && (*emojiPopup)->isVisible()) { (*emojiPopup)->close(); return; }
+            if(*emojiPopup) (*emojiPopup)->deleteLater();
+            auto* panel=new NativeEmojiPanel(page,NativeEmojiPanel::Mode::EmojiOnly); *emojiPopup=panel;
+            connect(page,&QDialog::finished,panel,&QWidget::close);
+            connect(panel,&NativeEmojiPanel::tokenSelected,page,[this,context,editor=QPointer<QPlainTextEdit>(field->editor())](const QString& token) { if(!editor || !gift_context_valid(context)) return; editor->insertPlainText(token); editor->setFocus(); });
+            const auto* anchor=field->emojiButton(); panel->showAt(QRect(anchor->mapToGlobal(QPoint()),anchor->size()));
+        });
+        connect(field->editor(),&QPlainTextEdit::textChanged,dialog,[field,preview] { preview->setMessage(field->editor()->toPlainText()); });
+        auto* divider=new NativeSettingsDivider(); body->addWidget(divider);
+        NativeSettingsToggleRow* anonymous=nullptr;
+        if(offer.kind==desktop_ui::PreviewGiftKind::Stars) {
+            body->addSpacing(6); anonymous=new NativeSettingsToggleRow("Hide My Name"); anonymous->setObjectName("giftAnonymous"); anonymous->toggleButton()->setChecked(context.self); body->addWidget(anonymous); body->addSpacing(6);
+        }
+        auto* about=gift_label(body,offer.kind==desktop_ui::PreviewGiftKind::Premium ? "Only "+context.name+" will see your message."
+            : context.self ? "Hide my name and message from visitors to my profile." : context.channel ? "Your name will be hidden from visitors to the channel."
+            : "Your name and message will only be visible to "+context.name+".","muted"); about->setContentsMargins(20,10,20,12); body->addStretch(1);
+        auto* error=gift_label(root,QString(),"muted"); error->setObjectName("giftSendError"); error->setContentsMargins(22,4,22,4); error->hide();
+        auto* footer=new QWidget(); footer->setProperty("nativeGiftBackground","box"); auto* footerLayout=new QVBoxLayout(footer); footerLayout->setContentsMargins(22,11,22,12);
+        const auto price=qstr(offer.price_label);
+        auto* submit=new NativeRoundButton((context.self ? "Buy a Gift for " : "Send a Gift for ")+price,12,4,true); submit->setObjectName("giftSendSubmit"); submit->setFixedHeight(42); submit->setAutoDefault(false); submit->setDefault(true); footer->setFixedHeight(65); footerLayout->addWidget(submit); root->addWidget(footer);
+        if(offer.kind==desktop_ui::PreviewGiftKind::Stars) { submit->setProperty("nativeRoundCostIcon","settings_stars"); submit->setProperty("nativeRoundCostPrefix",context.self ? "Buy a Gift for " : "Send a Gift for "); submit->setProperty("nativeRoundCostText",price); submit->setAccessibleName((context.self ? "Buy a gift for " : "Send a gift for ")+price+" Stars"); }
+        if(catalog) connect(dialog,&QDialog::finished,catalog,[this,context,catalog] {
+            if(!catalog) return;
+            if(!gift_context_valid(context)) { catalog->reject(); return; }
+            const auto fresh=desktop_ui::preview_gift_catalog(*context.provider,context.recipient);
+            for(auto* button:catalog->findChildren<QAbstractButton*>()) if(button->objectName().startsWith("giftOffer_")) {
+                bool available=false;
+                if(fresh && fresh->can_send) available=std::any_of(fresh->offers.begin(),fresh->offers.end(),[&](const auto& item) { return qstr(item.id)==button->objectName().mid(10) && !item.sold_out; });
+                button->setEnabled(available);
+            }
+            if(auto* status=catalog->findChild<QLabel*>("giftCatalogStatus")) status->setVisible(!fresh || !fresh->can_send);
+        });
+        auto submitting=std::make_shared<bool>(false);
+        connect(submit,&QPushButton::clicked,dialog,[this,context,offer,page=QPointer<NativeGiftDialog>(dialog),catalog,field,anonymous,submit,error,submitting] {
+            if(!page || *submitting) return;
+            if(!gift_context_valid(context)) { page->reject(); return; }
+            *submitting=true; submit->setEnabled(false); error->hide();
+            const auto message=str(field->editor()->toPlainText()); const bool hideName=anonymous && anonymous->toggleButton()->isChecked();
+            std::thread([guard=QPointer<DesktopWindow>(this),context,offer,page,catalog,submit=QPointer<QPushButton>(submit),error=QPointer<QLabel>(error),submitting,message,hideName] {
+                const auto result=desktop_ui::preview_send_gift(*context.provider,context.actor,context.recipient,offer.id,message,hideName);
+                QMetaObject::invokeMethod(qApp,[guard,context,page,catalog,submit,error,submitting,result] {
+                    if(!guard || !page) return;
+                    if(!guard->gift_context_valid(context)) { page->reject(); return; }
+                    *submitting=false;
+                    if(!result.ok) { if(submit) submit->setEnabled(true); if(error) { error->setText(qstr(result.error_message)); error->show(); } return; }
+                    page->accept(); if(catalog) catalog->accept(); guard->show_native_toast("Gift sent",guard);
+                },Qt::QueuedConnection);
+            }).detach();
+        });
+        scroll->setMinimumHeight(0);
+        const auto fitDialog=[page=QPointer<NativeGiftDialog>(dialog),body] { if(page) { const int content=body->hasHeightForWidth() ? body->totalHeightForWidth(364) : body->sizeHint().height(); page->resize(364,std::max(300,56+65+content)); } };
+        connect(field->editor(),&QPlainTextEdit::textChanged,dialog,[fitDialog] { QTimer::singleShot(0,fitDialog); });
+        dialog->refreshNativePalette(); fitDialog(); present_dialog(dialog); QTimer::singleShot(0,dialog,fitDialog); field->editor()->setFocus();
+        load_gift_artwork(context,offer.artwork_attachment_id,preview,[preview=QPointer<NativeGiftPreview>(preview)](const QImage& artwork) { if(preview) preview->setArtwork(artwork); });
+    }
+    void send_gift_to_peer(desktop_ui::DesktopConversation peer) {
+        if(!client_ || store_.current_user_id().empty()) { statusBar()->showMessage("Sign in to send gifts",2200); return; }
+        const auto kind=detail_peer_kind_for(peer,peer_display_title(peer));
+        if(kind!=DetailPeerKind::User && kind!=DetailPeerKind::BroadcastChannel) { show_information(this,"Gifts","Gifts are not available for this chat."); return; }
+        GiftContext context; context.provider=client_; context.actor=store_.current_user_id(); context.scope=store_.account_scope(); context.chat=store_.selected_conversation_id(); context.session=session_generation_;
+        context.channel=kind==DetailPeerKind::BroadcastChannel; context.recipient=context.channel ? peer.conversation_id : str(peer_user_id_for(peer)); context.self=context.recipient==context.actor; context.name=peer_display_title(peer); if(context.self) context.name=sender_names_.value(qstr(context.actor),qstr(context.actor));
+        const auto* info=right_info_peer(); context.info_scoped=info_context_valid() && info && info->conversation_id==peer.conversation_id; context.info_version=info_context_generation_;
+        const auto data=desktop_ui::preview_gift_catalog(*client_,context.recipient);
+        if(!data || data->offers.empty()) { show_information(this,"Gifts","Gifts are not available right now."); return; }
+        context.actor_name=data->sender_name.empty() ? sender_names_.value(qstr(context.actor),qstr(context.actor)) : qstr(data->sender_name);
+        auto* dialog=new NativeGiftDialog(true,this); dialog->setObjectName("giftCatalogModal"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->resize(364,740); dialog->setProperty("giftRecipient",qstr(context.recipient));
+        auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0);
+        auto* scroll=new NativeSettingsScrollArea(); scroll->setObjectName("giftCatalogScroll"); scroll->setMinimumHeight(0); auto* page=new QWidget(); page->setProperty("nativeGiftBackground","cover"); auto* body=new QVBoxLayout(page); body->setContentsMargins(0,0,0,0); body->setSpacing(0); scroll->setWidget(page); root->addWidget(scroll,1);
+        body->addSpacing(30); auto* photo=new QToolButton(); photo->setObjectName("giftRecipientPhoto"); photo->setAccessibleName("View "+context.name+" profile"); photo->setFixedSize(66,66); photo->setIconSize(QSize(66,66)); photo->setIcon(QIcon(avatar_pixmap_for(peer_avatar_seed(peer),context.name,66))); photo->setStyleSheet("background:transparent;border:0;padding:0;"); body->addWidget(photo,0,Qt::AlignHCenter); body->addSpacing(24);
+        connect(photo,&QToolButton::clicked,dialog,[this,context,page=QPointer<NativeGiftDialog>(dialog)] { if(!page) return; if(!gift_context_valid(context)) { page->reject(); return; } modal_host_->dismissAll(); if(context.channel) open_info_loaded_peer(context.recipient); else if(context.self) show_profile_reference_dialog(); else open_info_user(qstr(context.recipient),context.name); });
+        auto cards=std::make_shared<QVector<QPointer<desktop_ui::NativeGiftCard>>>();
+        for(const auto giftKind:{desktop_ui::PreviewGiftKind::Premium,desktop_ui::PreviewGiftKind::Stars}) {
+            std::vector<desktop_ui::PreviewGiftOffer> offers;
+            for(const auto& offer:data->offers) if(offer.kind==giftKind) offers.push_back(offer);
+            if(offers.empty()) continue;
+            const bool premium=giftKind==desktop_ui::PreviewGiftKind::Premium;
+            auto* heading=gift_label(body,premium ? "Gift Premium" : context.self ? "Buy a Gift" : context.channel ? "Send a Gift" : "Gift Stars","body",16,true); heading->setContentsMargins(22,4,22,4); heading->setFixedHeight(30);
+            auto* about=gift_label(body,premium ? "Give "+context.name+" access to exclusive features with Telegram Premium."
+                : context.self ? "Buy gifts that can be displayed on your profile or converted to Stars." : "Give "+context.name+" gifts that can be kept on a profile or converted to Stars."); about->setContentsMargins(20,4,20,4);
+            if(!premium) {
+                auto* tabs=new QWidget(); tabs->setProperty("nativeGiftBackground","transparent"); auto* tabsLayout=new QHBoxLayout(tabs); tabsLayout->setContentsMargins(20,4,20,4); tabsLayout->setSpacing(2);
+                auto* all=new QPushButton("All"); all->setObjectName("giftPriceAll"); all->setProperty("nativeGiftAll",true); all->setCheckable(true); all->setChecked(true); all->setAutoDefault(false); all->setFixedHeight(24);
+                QFont tabFont("Open Sans"); tabFont.setPixelSize(13); tabFont.setWeight(QFont::DemiBold); all->setFont(tabFont); all->setFixedWidth(QFontMetrics(tabFont).horizontalAdvance("All")+16);
+                tabsLayout->addWidget(all); tabsLayout->addStretch(); connect(all,&QPushButton::clicked,all,[all] { all->setChecked(true); }); body->addWidget(tabs);
+            }
+            auto* gridWidget=new QWidget(); gridWidget->setProperty("nativeGiftBackground","transparent"); auto* grid=new QGridLayout(gridWidget); grid->setContentsMargins(11,4,11,24); grid->setHorizontalSpacing(10); grid->setVerticalSpacing(8); grid->setAlignment(Qt::AlignLeft|Qt::AlignTop);
+            for(int i=0;i<int(offers.size());++i) {
+                const auto offer=offers[i]; auto* card=new desktop_ui::NativeGiftCard({qstr(offer.title),qstr(offer.price_label),QImage(),premium,offer.sold_out}); card->setObjectName("giftOffer_"+qstr(offer.id)); card->setEnabled(data->can_send && !offer.sold_out); grid->addWidget(card,i/3,i%3); cards->push_back(card);
+                connect(card,&QAbstractButton::clicked,dialog,[this,context,offer,page=QPointer<NativeGiftDialog>(dialog)] { if(!page) return; if(!gift_context_valid(context)) { page->reject(); return; } show_gift_send_form(context,offer,page); });
+                load_gift_artwork(context,offer.artwork_attachment_id,card,[card=QPointer<desktop_ui::NativeGiftCard>(card)](const QImage& artwork) { if(card) card->setArtwork(artwork); });
+            }
+            gridWidget->setFixedHeight(4+((int(offers.size())+2)/3)*164+((int(offers.size())-1)/3)*8+24); body->addWidget(gridWidget);
+        }
+        for(int index=0;index<cards->size();++index) if(auto card=(*cards)[index]) card->navigate=[cards,index,scroll](int step) {
+            int next=step==-100000 ? 0 : step==100000 ? cards->size()-1 : std::clamp(index+step,0,int(cards->size())-1);
+            const int direction=step<0 ? -1 : 1;
+            while(next>=0 && next<cards->size() && (!(*cards)[next] || !(*cards)[next]->isEnabled())) next+=direction;
+            if(next>=0 && next<cards->size()) { (*cards)[next]->setFocus(); scroll->ensureWidgetVisible((*cards)[next],0,12); }
+        };
+        auto* unavailable=gift_label(body,"Gifts are not available right now.","muted"); unavailable->setObjectName("giftCatalogStatus"); unavailable->setContentsMargins(20,4,20,12); unavailable->setVisible(!data->can_send);
+        body->addStretch(1); auto* footer=new QWidget(); footer->setProperty("nativeGiftBackground","cover"); auto* footerLayout=new QHBoxLayout(footer); footerLayout->setContentsMargins(12,8,12,8); footer->setFixedHeight(48); footerLayout->addStretch(); auto* back=new NativeBoxButton("Back"); back->setObjectName("giftCatalogBack"); back->setAutoDefault(false); back->setFixedHeight(32); style_native_box_button(back); footerLayout->addWidget(back); connect(back,&QPushButton::clicked,dialog,&QDialog::reject); root->addWidget(footer);
+        dialog->refreshNativePalette(); present_dialog(dialog);
     }
 
     void show_proxy_settings_dialog() {
@@ -15988,6 +16221,94 @@ protected:
         if(!args_.smoke_save_dir.empty()) details_panel_->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("info-service-cover.png"));
     }
 
+    void check_preview_gift() {
+        const auto require=[](bool value,const char* message) { if(!value) throw std::runtime_error(message); };
+        const auto wait=[](const std::function<bool()>& predicate) { QElapsedTimer timer; timer.start(); while(!predicate() && timer.elapsed()<5000) { QEventLoop loop; QTimer::singleShot(10,&loop,&QEventLoop::quit); loop.exec(); } return predicate(); };
+        const auto oldClient=client_; const auto oldStore=store_; const auto oldNames=sender_names_;
+        const auto oldSubject=info_subject_; const auto oldHistory=info_back_stack_; const auto oldMode=right_info_mode_; const auto oldProfileScroll=info_profile_scroll_;
+        const auto oldOwner=info_owner_id_,oldActor=info_owner_actor_; const auto oldProvider=info_owner_provider_; const auto oldOwnerSession=info_owner_session_;
+        const auto oldSize=size(); const bool oldShown=!details_panel_->isHidden();
+        const auto oldDraft=composer_snapshot(); const auto oldBefore=composer_before_edit_; const auto oldDrafts=composer_drafts_; const auto oldDraftPeer=composer_draft_peer_;
+        const auto oldQuery=detail_member_search_->text(); const bool oldSearch=detail_member_search_shown_; const auto oldSearchPeer=detail_member_search_peer_;
+        const auto originalVariant=desktop_ui::design::active_theme_variant(),oldPending=pending_variant_; const bool oldPendingDark=pending_dark_theme_;
+        const auto restore=qScopeGuard([&] {
+            modal_host_->dismissAll(); client_=oldClient; store_=oldStore; sender_names_=oldNames; resize(oldSize);
+            info_subject_=oldSubject; info_back_stack_=oldHistory; right_info_mode_=oldMode; info_profile_scroll_=oldProfileScroll; ++info_scroll_restore_generation_; ++info_context_generation_; ++media_view_generation_;
+            info_owner_id_=oldOwner; info_owner_actor_=oldActor; info_owner_provider_=oldProvider; info_owner_session_=oldOwnerSession;
+            conversation_->setText(qstr(store_.selected_conversation_id())); details_panel_->setVisible(oldShown); render_store();
+            { const QSignalBlocker block(detail_member_search_); detail_member_search_->setText(oldQuery); }
+            detail_member_search_peer_=oldSearchPeer; detail_member_search_shown_=oldSearch; update_details_profile_panel();
+            apply_composer_snapshot(oldDraft); composer_before_edit_=oldBefore; composer_drafts_=oldDrafts; composer_draft_peer_=oldDraftPeer;
+            pending_variant_=originalVariant; pending_dark_theme_=originalVariant==desktop_ui::design::ThemeVariant::Night || originalVariant==desktop_ui::design::ThemeVariant::Tinted; apply_pending_theme(); pending_variant_=oldPending; pending_dark_theme_=oldPendingDark;
+        });
+        modal_host_->dismissAll(); resize(1100,720); auto sync=gui_smoke_reference_sync();
+        client_=desktop_ui::make_preview_backend(sync,"alice"); client_->connect("preview",0); client_->login("alice","preview","gift-ui");
+        store_.clear(); store_.set_current_user("alice"); store_.apply_sync(client_->conversation_sync()); store_.set_selected_conversation("ref_group_three"); conversation_->setText("ref_group_three");
+        sender_names_["blake"]="Hello Blake"; render_store(); set_details_panel_visible(true); open_info_user("blake","Hello Blake");
+        composer_->setText("Keep the group gift draft"); const auto draft=composer_snapshot();
+        const auto capture=[&](QWidget* page,const QString& name) { if(page && !args_.smoke_save_dir.empty()) page->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(name+".png")); };
+        const auto attempts=[&] { return desktop_ui::preview_gift_attempts(*client_); };
+        const auto catalog=[&] { return dynamic_cast<NativeGiftDialog*>(first_top_level("giftCatalogModal")); };
+        const auto form=[&] { return dynamic_cast<NativeGiftDialog*>(first_top_level("giftSendModal")); };
+        const auto open=[&] { handle_detail_action(2); qApp->processEvents(); auto* page=catalog(); require(page && page->width()==364,"Gift did not open native364px catalog"); return page; };
+        auto* page=open(); auto* scroll=page->findChild<QScrollArea*>("giftCatalogScroll"); auto* photo=page->findChild<QToolButton*>("giftRecipientPhoto");
+        require(scroll && photo && photo->size()==QSize(66,66) && photo->mapTo(scroll->widget(),QPoint()).y()==30,"gift recipient photo/top geometry differs from source");
+        auto* first=dynamic_cast<desktop_ui::NativeGiftCard*>(page->findChild<QAbstractButton*>("giftOffer_premium3")); auto* second=dynamic_cast<desktop_ui::NativeGiftCard*>(page->findChild<QAbstractButton*>("giftOffer_premium6"));
+        require(first && second && first->size()==QSize(107,164) && first->x()==11 && second->x()-first->x()==117,"gift card native107/164/10 geometry drifted");
+        activate_smoke_window(); first->setFocus(); QKeyEvent right(QEvent::KeyPress,Qt::Key_Right,Qt::NoModifier); QApplication::sendEvent(first,&right); require(second->hasFocus(),"gift catalog arrow navigation failed");
+        capture(page,"gift-catalog-initial");
+        for(const auto scheme:{desktop_ui::design::ThemeVariant::Day,desktop_ui::design::ThemeVariant::Night,desktop_ui::design::ThemeVariant::Tinted,desktop_ui::design::ThemeVariant::Classic}) {
+            pending_variant_=scheme; pending_dark_theme_=scheme==desktop_ui::design::ThemeVariant::Night || scheme==desktop_ui::design::ThemeVariant::Tinted; apply_pending_theme(); qApp->processEvents();
+            const auto picture=page->grab().toImage(); const auto pixel=picture.pixelColor(qRound(page->width()/2.*picture.devicePixelRatio()),qRound(12*picture.devicePixelRatio()));
+            if(pixel!=native_resolved_color("boxDividerBg",QColor("#f1f1f1")) || !second->hasFocus()) {
+                std::cerr<<"[gift-palette] actual="<<pixel.name().toStdString()<<" expected="<<native_resolved_color("boxDividerBg",QColor("#f1f1f1")).name().toStdString()
+                    <<" focus="<<(QApplication::focusWidget() ? QApplication::focusWidget()->objectName().toStdString() : "none")<<" card-visible="<<second->isVisible()<<" card-enabled="<<second->isEnabled()<<std::endl;
+                capture(page,"gift-catalog-palette-failed");
+            }
+            require(pixel==native_resolved_color("boxDividerBg",QColor("#f1f1f1")),"gift live palette lost background");
+            require(second->hasFocus(),"gift live palette lost card focus"); capture(page,"gift-catalog-scheme-"+QString::number(int(scheme)));
+        }
+        pending_variant_=originalVariant; pending_dark_theme_=originalVariant==desktop_ui::design::ThemeVariant::Night || originalVariant==desktop_ui::design::ThemeVariant::Tinted; apply_pending_theme(); qApp->processEvents();
+        require(page->findChild<QPushButton*>("giftCatalogBack")->visibleRegion().boundingRect()==page->findChild<QPushButton*>("giftCatalogBack")->rect(),"gift catalog Back is clipped");
+        capture(page,"gift-catalog-user"); first->click(); qApp->processEvents(); auto* send=form(); require(send && send->width()==364,"gift card did not open native send layer");
+        auto* field=dynamic_cast<NativeGiftMessageField*>(send->findChild<QWidget*>("giftMessageField")); auto* submit=send->findChild<QPushButton*>("giftSendSubmit");
+        require(field && submit && !send->findChild<QPushButton*>("giftAnonymous"),"Premium gift message/options missing");
+        field->editor()->setPlainText(QString(300,QChar('a'))); require(field->remainingCharacters()==0 && field->editor()->toPlainText().size()==255,"gift message did not enforce native255 limit");
+        field->editor()->setPlainText("Enjoy it"); field->editor()->setFocus(); QKeyEvent enter(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier); QApplication::sendEvent(field->editor(),&enter); require(!field->editor()->toPlainText().contains('\n') && attempts().empty(),"gift NoNewlines input accepted Enter/submitted unexpectedly");
+        { auto saved=snapshot_native_clipboard(); const auto restoreClipboard=qScopeGuard([saved=std::move(saved)]() mutable { QApplication::clipboard()->setMimeData(saved.release()); });
+            field->editor()->clear(); QApplication::clipboard()->setText(QString("One")+QChar(10)+"Two"); field->editor()->paste(); require(field->editor()->toPlainText()=="One Two","gift paste retained a newline"); }
+        field->editor()->clear(); field->emojiButton()->click(); qApp->processEvents();
+        QPointer<NativeEmojiPanel> chooser=dynamic_cast<NativeEmojiPanel*>(first_top_level("emojiPanelPopup")); require(chooser,"gift emoji button did not open picker");
+        const char32_t smile=0x1f600; const auto token=QString::fromUcs4(&smile,1); chooser->tokenSelected(token); qApp->processEvents(); require(field->editor()->toPlainText()==token && composer_snapshot().text==draft.text,"gift emoji targeted main composer orlost token"); if(chooser) chooser->close();
+        field->editor()->setPlainText("Enjoy it"); qApp->processEvents();
+        const auto submitImage=submit->grab().toImage(); require(submitImage.pixelColor(submitImage.width()/2,qRound(4*submitImage.devicePixelRatio()))==native_resolved_color("activeButtonBg",QColor(desktop_ui::design::active_theme().primary)),"gift primary button lost native active background");
+        capture(send,"gift-send-premium"); submit->click(); submit->click();
+        require(wait([&] { return attempts().size()==1 && !form() && !catalog(); }),"gift submit did not finish/close once");
+        const auto sent=attempts().front(); require(sent.accepted && sent.recipient_id=="blake" && sent.offer_id=="premium3" && sent.message=="Enjoy it" && !sent.anonymous,"gift recipient/options came from parent group instead of browsed member");
+        require(store_.selected_conversation_id()=="ref_group_three" && composer_snapshot().text==draft.text && right_info_peer_id()=="ref_user_hello_blake","gift changed main chat/draft or independent info target");
+        page=open(); page->findChild<QAbstractButton*>("giftOffer_stars25")->click(); qApp->processEvents(); send=form(); auto* anonymous=dynamic_cast<NativeSettingsToggleRow*>(send->findChild<QPushButton*>("giftAnonymous"));
+        require(anonymous && !anonymous->toggleButton()->isChecked(),"Star gift hide-name default/options missing"); anonymous->click(); capture(send,"gift-send-stars"); send->findChild<QToolButton*>("giftSendClose")->click(); qApp->processEvents(); require(catalog() && attempts().size()==1,"gift Cancel sent or lost catalog parent"); modal_host_->dismissAll();
+        desktop_ui::DesktopConversation self; self.conversation_id="gift_self"; self.peer_kind="user"; self.title="Saved Messages"; self.participant_user_ids={"alice"}; send_gift_to_peer(self); qApp->processEvents(); page=catalog(); require(page && !page->findChild<QAbstractButton*>("giftOffer_premium3"),"self catalog exposed Premium gift");
+        page->findChild<QAbstractButton*>("giftOffer_stars15")->click(); qApp->processEvents(); send=form(); anonymous=dynamic_cast<NativeSettingsToggleRow*>(send->findChild<QPushButton*>("giftAnonymous")); require(anonymous && anonymous->toggleButton()->isChecked(),"self Star gift did not default hidden"); capture(send,"gift-send-self"); modal_host_->dismissAll();
+        const auto peers=store_.conversations(); const auto channel=std::find_if(peers.begin(),peers.end(),[](const auto& peer) { return peer.conversation_id=="ref_channel_m_team"; }); require(channel!=peers.end(),"gift channel fixture missing");
+        send_gift_to_peer(*channel); qApp->processEvents(); page=catalog(); require(page && !page->findChild<QAbstractButton*>("giftOffer_premium3"),"channel catalog exposed user Premium"); capture(page,"gift-catalog-channel"); page->findChild<QToolButton*>("giftRecipientPhoto")->click(); qApp->processEvents(); require(right_info_peer_id()=="ref_channel_m_team" && store_.selected_conversation_id()=="ref_group_three","gift channel photo opened a fake user or changed main chat"); go_info_back(); qApp->processEvents();
+        send_gift_to_peer(*channel); qApp->processEvents(); catalog()->findChild<QAbstractButton*>("giftOffer_stars25")->click(); qApp->processEvents(); form()->findChild<QPushButton*>("giftSendSubmit")->click(); require(wait([&] { return attempts().size()==2 && !form(); }),"channel gift did not finish"); require(attempts().back().accepted && attempts().back().recipient_id=="ref_channel_m_team","channel gift recipient resolved to a member");
+        page=open(); page->findChild<QAbstractButton*>("giftOffer_stars15")->click(); qApp->processEvents(); send=form(); ++session_generation_; send->findChild<QPushButton*>("giftSendSubmit")->click(); qApp->processEvents(); require(attempts().size()==2 && !form(),"stale gift session sent a request"); modal_host_->dismissAll(); --session_generation_;
+        const auto before=client_->account_features_get(); require(!desktop_ui::preview_send_gift(*client_,"other_actor","blake","stars15","",false).ok && client_->account_features_get().gifts_available==before.gifts_available,"gift backend accepted another actor");
+        require(!desktop_ui::preview_send_gift(*client_,"alice","blake","unknown_offer","",false).ok,"gift backend accepted unknown catalog offer");
+        page=open(); page->findChild<QAbstractButton*>("giftOffer_stars15")->click(); qApp->processEvents(); send=form();
+        field=dynamic_cast<NativeGiftMessageField*>(send->findChild<QWidget*>("giftMessageField")); field->editor()->setPlainText("Keep retry message");
+        client_->account_features_update("","","","Used preview gift","blake"); const auto failedCount=attempts().size();
+        submit=send->findChild<QPushButton*>("giftSendSubmit"); submit->click();
+        require(wait([&] { return attempts().size()==failedCount+1 && send->findChild<QLabel*>("giftSendError")->isVisible() && submit->isEnabled(); }),"gift error did not retain retryable form");
+        require(!attempts().back().accepted && field->editor()->toPlainText()=="Keep retry message","gift failure lost message orreported success"); capture(send,"gift-send-error");
+        send->findChild<QToolButton*>("giftSendClose")->click(); qApp->processEvents(); page=catalog(); require(page,"gift error Back lost catalog");
+        for(auto* button:page->findChildren<QAbstractButton*>()) if(button->objectName().startsWith("giftOffer_")) require(!button->isEnabled(),"gift catalog retained stale send capability afterfailure");
+        require(page->findChild<QLabel*>("giftCatalogStatus")->isVisible(),"gift unavailable catalog hid its status"); capture(page,"gift-catalog-unavailable"); modal_host_->dismissAll();
+        auto formal=backend::make_backend(); require(!desktop_ui::preview_gift_catalog(*formal,"blake") && !desktop_ui::preview_send_gift(*formal,"alice","blake","stars15","",false).ok,"formal provider exposed preview gifting");
+        std::cout<<"[ok ] source Gift catalog364/photo66/cards107x164,keyboard/live palettes,Premium/Stars/self/channel options,message255/NoNewlines/emoji,Cancel/once/recipient/session/actor/capability guards;isolated preview only,live catalog/payment/animated stickers deferred\n";
+    }
+
     void check_preview_info_navigation() {
         const auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
         const auto oldClient=client_; const auto oldStore=store_; const auto oldNames=sender_names_;
@@ -16334,7 +16655,7 @@ protected:
             QElapsedTimer timer; timer.start();
             while((!logged_in_ || !client_) && timer.elapsed()<5000) { QEventLoop loop; QTimer::singleShot(20,&loop,&QEventLoop::quit); loop.exec(); }
             if(!client_ || !desktop_ui::is_preview_backend(*client_) || !active_cache_file_.empty()) throw std::runtime_error("profile checks require isolated preview backend");
-            show_profile_reference_dialog(); check_preview_profile_name(); modal_host_->dismissAll(); check_preview_about(); check_preview_native_messages(); check_preview_contact_delete_confirmation(); check_preview_chat_send_settings(); check_preview_info_subpages(); check_preview_join_requests(); check_preview_info_navigation();
+            show_profile_reference_dialog(); check_preview_profile_name(); modal_host_->dismissAll(); check_preview_about(); check_preview_native_messages(); check_preview_contact_delete_confirmation(); check_preview_chat_send_settings(); check_preview_info_subpages(); check_preview_join_requests(); check_preview_info_navigation(); check_preview_gift();
             std::cout << "desktop preview profile frontend smoke ok\n"; qApp->exit(0);
         } catch(const std::exception& error) { std::cerr << "desktop preview profile frontend smoke failed: " << error.what() << "\n"; qApp->exit(1); }
     }
@@ -16519,8 +16840,12 @@ protected:
             require(detail_action_buttons_[0]->text()=="Unmute" && detail_action_buttons_[1]->text()=="View Messages" && detail_action_buttons_[2]->text()=="Gift" && detail_members_section_->isHidden(),"broadcast profile does not use subscriber actions");
             handle_detail_action(1); require(!details_panel_->isVisible(),"View Messages did not return to chat");
             require(!static_cast<NativeTopBarButton*>(details_toggle_btn_)->nativeActive(),"hidden info column retains active header state");
-            show_chat_info_dialog(); handle_detail_action(2); auto* channel_gift=first_top_level("channelGiftModal");
-            require(channel_gift && !channel_gift->findChild<QPushButton*>("channelGiftSend")->isEnabled(),"unavailable channel gifts can be sent to a participant"); channel_gift->close(); set_details_panel_visible(false);
+            const auto giftAttempts=desktop_ui::preview_gift_attempts(*client_).size();
+            show_chat_info_dialog(); handle_detail_action(2); auto* channel_gift=first_top_level("giftCatalogModal");
+            require(channel_gift && channel_gift->property("giftRecipient").toString()=="ref_channel_m_team"
+                && channel_gift->findChild<QAbstractButton*>("giftOffer_stars15") && !channel_gift->findChild<QAbstractButton*>("giftOffer_premium3"),"channel Gift catalog targeted a participant or exposed personal Premium");
+            channel_gift->findChild<QPushButton*>("giftCatalogBack")->click(); qApp->processEvents();
+            require(desktop_ui::preview_gift_attempts(*client_).size()==giftAttempts,"channel Gift catalog Cancel submitted a gift"); set_details_panel_visible(false);
             const auto original_mute=store_.selected_conversation()->muted_until_ms;
             channel_compose_action_->click(); require(wait([this,original_mute] { return store_.selected_conversation()->muted_until_ms!=original_mute; }),"channel compose action did not update mute state");
             channel_compose_action_->click(); require(wait([this,original_mute] { return store_.selected_conversation()->muted_until_ms==original_mute; }),"channel compose action did not restore mute state");
@@ -17166,7 +17491,7 @@ protected:
                 capture_settings("profile-theme-"+dt::theme_name(variant).toLower());
             }
             check_preview_profile_name();
-            modal_host_->dismissAll(); check_preview_about(); check_preview_native_messages(); check_preview_contact_delete_confirmation(); check_preview_chat_send_settings(); check_preview_info_subpages(); check_preview_join_requests(); check_preview_info_navigation(); check_preview_notifications(); check_preview_calls(); std::cout << "[ok ] profile links/header icons and settings hints follow live native schemes\n"; std::cout << "[timing] cumulative_ms=" << smoke_elapsed.elapsed() << std::endl;
+            modal_host_->dismissAll(); check_preview_about(); check_preview_native_messages(); check_preview_contact_delete_confirmation(); check_preview_chat_send_settings(); check_preview_info_subpages(); check_preview_join_requests(); check_preview_info_navigation(); check_preview_gift(); check_preview_notifications(); check_preview_calls(); std::cout << "[ok ] profile links/header icons and settings hints follow live native schemes\n"; std::cout << "[timing] cumulative_ms=" << smoke_elapsed.elapsed() << std::endl;
 
 
             show_native_privacy_page(); auto* privacy=first_top_level("privacySettingsModal"); require(privacy && !privacy->findChild<QLineEdit*>("privacyTargetUser"),"native Privacy exposed a debug form"); capture_settings("privacy-runtime"); auto* phone_row=settings_row(privacy,"Phone Number"); require(phone_row,"privacy phone row missing"); phone_row->click(); auto* choice=first_top_level("settingsChoiceModal"); require(choice,"privacy choices missing"); for(auto* radio:choice->findChildren<QRadioButton*>()) if(radio->text()=="Nobody") radio->setChecked(true); button(choice,"Save")->click(); require(phone_row->value()=="Nobody","preview privacy choice did not update"); modal_host_->dismissAll();
@@ -18279,6 +18604,19 @@ protected:
             if(restore==info_scroll_restore_generation_ && context==info_context_generation_
                 && mode==right_info_mode_ && info_context_valid()) details_panel_->verticalScrollBar()->setValue(value);
         });
+    }
+    void open_info_loaded_peer(const std::string& id) {
+        sync_info_owner();
+        const auto* peer=loaded_info_conversation(id); if(!peer) return;
+        if(right_info_peer_id()==id && right_info_mode_==RightInfoMode::Profile) return;
+        InfoSubject subject; subject.loaded_id=id; subject.fallback.conversation_id=id;
+        subject.fallback.peer_kind=peer->peer_kind; subject.fallback.title=peer->title;
+        if(details_panel_->isHidden()) set_details_panel_visible(true);
+        info_back_stack_.push_back({info_subject_,right_info_mode_,detail_member_search_->text(),detail_member_search_shown_,details_panel_->verticalScrollBar()->value(),info_profile_scroll_});
+        info_subject_=std::move(subject); right_info_mode_=RightInfoMode::Profile; info_profile_scroll_=0;
+        ++info_context_generation_; ++media_view_generation_; detail_member_search_shown_=false;
+        { const QSignalBlocker block(detail_member_search_); detail_member_search_->clear(); }
+        update_details_profile_panel(); restore_info_scroll(0);
     }
     void open_info_user(const QString& requested,const QString& display={}) {
         if(requested.trimmed().isEmpty()) return;
@@ -20405,6 +20743,7 @@ protected:
         if(login_dialog_) if(auto* chrome=dynamic_cast<NativeIntroChrome*>(login_dialog_->findChild<QWidget*>("loginChrome"))) chrome->refreshNativePalette();
         for(auto* dialog:findChildren<QDialog*>()) if(auto* about=dynamic_cast<NativeAboutDialog*>(dialog)) about->refreshNativePalette();
         for(auto* dialog:findChildren<QDialog*>()) if(auto* message=dynamic_cast<NativeMessageDialog*>(dialog)) message->refreshNativePalette();
+        for(auto* dialog:findChildren<QDialog*>()) if(auto* gift=dynamic_cast<NativeGiftDialog*>(dialog)) gift->refreshNativePalette();
         for(auto* dialog:findChildren<QDialog*>()) { if(auto* poll=dynamic_cast<NativePollDialog*>(dialog)) poll->refreshNativePalette(); else if(auto* dateTime=dynamic_cast<NativeDateTimeDialog*>(dialog)) dateTime->refreshNativePalette(); else if(auto* calendar=dynamic_cast<NativeCalendarDialog*>(dialog)) calendar->refreshNativePalette(); else if(auto* month=dynamic_cast<NativeCalendarMonthDialog*>(dialog)) month->refreshNativePalette(); }
         for(auto* dialog:findChildren<QDialog*>()) if(dialog->objectName()=="callsModal" || dialog->objectName()=="newCallModal" || dialog->objectName()=="clearCallsModal" || dialog->objectName()=="deleteCallModal" || dialog->objectName()=="favoriteReactionModal") refresh_calls_dialog_palette(dialog);
         for(auto* row:findChildren<NativeSettingsRow*>()) { const auto animation=row->property("nativeContactAnimation").toString(); if(!animation.isEmpty()) row->setIcon(desktop_assets::native_contact_action_icon(animation,row->property("nativeContactFrame").toInt(),QColor(dt::native_settings_colors().active_text))); const auto key=row->property("nativeSettingsIcon").toString(); const auto tone=row->property("nativeSettingsIconTone").toString(); const int side=row->property("nativeSettingsIconSize").isValid() ? row->property("nativeSettingsIconSize").toInt() : 24; if(!key.isEmpty()) row->setIcon(line_icon(key,side,tone=="attention" ? native_attention_ink() : tone=="active" ? QColor(dt::native_settings_colors().active_text) : tone=="muted" ? native_settings_muted_ink() : native_settings_body_ink())); }

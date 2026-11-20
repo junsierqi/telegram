@@ -149,6 +149,29 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
+struct NativeGiftCardData {
+    QString title,price;
+    QImage artwork;
+    bool premium=false,soldOut=false;
+};
+class NativeGiftCard final : public QAbstractButton {
+public:
+    explicit NativeGiftCard(NativeGiftCardData data,QWidget* parent=nullptr);
+    ~NativeGiftCard() override;
+    void setArtwork(QImage image);
+    void refreshPalette();
+    std::function<void(int)> navigate;
+protected:
+    void paintEvent(QPaintEvent*) override;
+    void mousePressEvent(QMouseEvent*) override;
+    void keyPressEvent(QKeyEvent*) override;
+    void keyReleaseEvent(QKeyEvent*) override;
+    void hideEvent(QHideEvent*) override;
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
 class NativeSettingsRow : public QPushButton {
     Q_OBJECT
     Q_PROPERTY(QString value READ value WRITE setValue)

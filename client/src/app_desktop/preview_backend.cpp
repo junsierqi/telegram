@@ -1044,6 +1044,44 @@ public:
         sharing_requests_.erase(id); return accepted();
     }
 
+    std::optional<PreviewGiftCatalog> gift_catalog(const std::string& id) const {
+        std::lock_guard lock(mutex_);
+        if(!connected_ || id.empty()) return std::nullopt;
+        const auto* peer=find_conversation(id);
+        const bool channel=peer && peer->peer_kind=="channel";
+        if(peer && peer->peer_kind!="user" && !channel) return std::nullopt;
+        const auto known=known_users();
+        const bool knownUser=id==user_id_ || std::any_of(known.begin(),known.end(),[&](const auto& user) { return user.user_id==id; })
+            || std::any_of(conversations_.begin(),conversations_.end(),[&](const auto& conversation) { return std::find(conversation.participant_user_ids.begin(),conversation.participant_user_ids.end(),id)!=conversation.participant_user_ids.end(); });
+        if(!channel && !knownUser) return std::nullopt;
+        PreviewGiftCatalog result; result.recipient_id=id; result.sender_name=profile_.display_name; result.can_send=features_.gifts_available>0; result.stars_balance=features_.stars_balance;
+        // These prices/conversion amounts are isolated fixture data, not live store offers.
+        if(!channel && id!=user_id_) {
+            result.offers.push_back({"premium3","3 months","$9.99",PreviewGiftKind::Premium,3,0});
+            result.offers.push_back({"premium6","6 months","$18.99",PreviewGiftKind::Premium,6,0});
+            result.offers.push_back({"premium12","12 months","$35.99",PreviewGiftKind::Premium,12,0});
+        }
+        for(const int cost:{15,25,50}) { result.offers.push_back({"stars"+std::to_string(cost),"Star Gift",std::to_string(cost),PreviewGiftKind::Stars,0,cost}); result.offers.back().converted_stars=cost; }
+        return result;
+    }
+    AckResult send_gift(const std::string& actor,const std::string& recipient,const std::string& offer,const std::string& message,bool anonymous) {
+        std::lock_guard lock(mutex_);
+        gift_attempts_.push_back({recipient,offer,message,anonymous,false});
+        if(actor!=user_id_) return preview_error<AckResult>("gift_context_changed","This action is no longer available.");
+        const auto catalog=gift_catalog(recipient);
+        if(!catalog || !catalog->can_send) return preview_error<AckResult>("gift_unavailable","Gifts are not available right now.");
+        const auto found=std::find_if(catalog->offers.begin(),catalog->offers.end(),[&](const auto& item) { return item.id==offer; });
+        if(found==catalog->offers.end() || found->sold_out) return preview_error<AckResult>("gift_unavailable","This gift is no longer available.");
+        const auto count=std::count_if(message.begin(),message.end(),[](unsigned char ch) { return (ch&0xc0)!=0x80; });
+        if(count>255) return preview_error<AckResult>("message_too_long","The message is too long.");
+        if(found->kind==PreviewGiftKind::Premium && anonymous) return preview_error<AckResult>("gift_options_invalid","This option is not available for this gift.");
+        if(found->stars>features_.stars_balance) return preview_error<AckResult>("stars_insufficient","You do not have enough Stars.");
+        const auto result=account_features_update("","","",found->title,recipient);
+        if(!result.ok) return preview_error<AckResult>(result.error_code,result.error_message);
+        features_.stars_balance-=found->stars; gift_attempts_.back().accepted=true; return accepted();
+    }
+    std::vector<PreviewGiftAttempt> gift_attempts() const { std::lock_guard lock(mutex_); return gift_attempts_; }
+
     PreviewPeerDetails details(const std::string& id) const {
         std::lock_guard lock(mutex_);
         PreviewPeerDetails result;
@@ -1177,6 +1215,7 @@ private:
         add("conv_preview_service", "Telegram", "service", {user_id_, "telegram"}, "telegram", "Local preview notifications. No official account is connected.");
     }
 
+    std::vector<PreviewGiftAttempt> gift_attempts_;
     mutable std::recursive_mutex mutex_;
     bool connected_ {true};
     const std::string session_id_ {"local-ui-preview-session"};
@@ -1279,6 +1318,19 @@ backend::ConversationActionResult preview_set_auto_delete(backend::ChatBackend& 
 backend::AckResult preview_set_sharing_disabled(backend::ChatBackend& backend,const std::string& id,bool disabled,bool byPeer) {
     if(auto* preview=dynamic_cast<PreviewBackend*>(&backend)) return preview->set_sharing_disabled(id,disabled,byPeer);
     return preview_error<backend::AckResult>("preview_required","Sharing simulation is only available in the local UI preview.");
+}
+
+std::optional<PreviewGiftCatalog> preview_gift_catalog(const backend::ChatBackend& backend,const std::string& recipient) {
+    if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend)) return preview->gift_catalog(recipient);
+    return std::nullopt;
+}
+backend::AckResult preview_send_gift(backend::ChatBackend& backend,const std::string& actor,const std::string& recipient,const std::string& offer,const std::string& message,bool anonymous) {
+    if(auto* preview=dynamic_cast<PreviewBackend*>(&backend)) return preview->send_gift(actor,recipient,offer,message,anonymous);
+    return preview_error<backend::AckResult>("gift_unavailable","Gifts are not available right now.");
+}
+std::vector<PreviewGiftAttempt> preview_gift_attempts(const backend::ChatBackend& backend) {
+    if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend)) return preview->gift_attempts();
+    return {};
 }
 
 PreviewPeerDetails preview_peer_details(const backend::ChatBackend& backend, const std::string& id) {

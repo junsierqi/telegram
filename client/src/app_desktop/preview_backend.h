@@ -26,6 +26,31 @@ struct PreviewInviteLink {
 };
 struct PreviewInviteLinkResult : backend::AckResult { PreviewInviteLink link; };
 
+// Catalog data is explicit preview capability; real providers return no catalog.
+enum class PreviewGiftKind { Premium, Stars };
+struct PreviewGiftOffer {
+    std::string id,title,price_label;
+    PreviewGiftKind kind=PreviewGiftKind::Stars;
+    int months=0;
+    long long stars=0;
+    bool sold_out=false;
+    std::string artwork_attachment_id;
+    long long converted_stars=0;
+};
+struct PreviewGiftCatalog {
+    std::string recipient_id,sender_name;
+    std::vector<PreviewGiftOffer> offers;
+    long long stars_balance=0;
+    bool can_send=false;
+};
+struct PreviewGiftAttempt {
+    std::string recipient_id,offer_id,message;
+    bool anonymous=false,accepted=false;
+};
+[[nodiscard]] std::optional<PreviewGiftCatalog> preview_gift_catalog(const backend::ChatBackend&,const std::string& recipient);
+[[nodiscard]] backend::AckResult preview_send_gift(backend::ChatBackend&,const std::string& actor,const std::string& recipient,const std::string& offer,const std::string& message,bool anonymous);
+[[nodiscard]] std::vector<PreviewGiftAttempt> preview_gift_attempts(const backend::ChatBackend&);
+
 struct PreviewJoinRequest {
     std::string id,user_id,display_name,invite_link_id;
     long long requested_at_ms=0;
