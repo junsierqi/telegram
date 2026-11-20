@@ -3,8 +3,8 @@
 ## Current Phase
 
 - Status: in_progress
-- Current focus: REQ-5 TASK-5 remains partial
-- Next gate: Remaining UI/source alignment and actual desktop acceptance
+- Current focus: REQ-5 TASK-5 partial
+- Next gate: Remaining frontend/source alignment and actual desktop acceptance
 
 ## Local Records
 
@@ -13,9 +13,9 @@
 | Role | Latest Evidence | Covers |
 |------|-----------------|--------|
 | Planner | Requirements REQ-5 TASK-5 and acceptance matrix: plan the next coherent management slice in main.cpp/preview_backend.cpp/h and preview runner. Use explicit preview creator capability, guarded title/about editor, represented member/admin browsing. Preserve normal provider protocol, user mobile edits and running preview294/305. Reference edit_peer_info_box.cpp/info.style for borderless multiline description. Advanced management and strict original pixels remain open. Planned validation types: fixture-only/mock-only Qt, source-only pinned styles/export checks, manual-inspection PNGs; actual desktop needs a working native pipe. | REQ-5 |
-| Implementer | TASK-5 implemented Pass355: added unread_badge_state and with_tray_unread in desktop_assets.h/cpp; updated main.cpp tray icon/timer/settings and visibility callbacks; added selected_read_active to desktop_chat_store.h/cpp and updated preview UI runner --tray. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261120034615; READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261119183042; EXPLORATION_OUTPUT_ID tdesktop-ui-backend-parity-explore-r46-20261119183041; VISIBLE_OUTPUT_ID tdesktop-ui-backend-parity-visible-r46-20261119183452. Changed selection handling to retain background chat and qualified fixture store type. Preserved mobile paths and old previews. No push. | REQ-5 |
-| Validator | Validated REQ-5 TASK-5 Pass355 by running scripts/validate_desktop_preview_ui.py --tray in3 modes and six serialized runtime groups from artifacts/desktop-page-pass355-qa.py;all pass. Ran optimized component probe192 cases and app_desktop_store_test26/26. Real-product-path localhost TCP7/7 passes;UI evidence is fixture-only/mock-only. Ran source-only42 exported checks and source-proof.py:809 inputs/5 manifests/42 scripts/2 runners equal working/index/export. Ran validate_desktop_reference_map.py:strict26 failed/9 unverified unchanged. Physical Shell/flicker and service unread remain unverified. Evidence artifacts/desktop-page-pass355-qa-results.json,focused.json,component.log,store.log,index-checks.json,source-proof.json. | REQ-5 |
-| Reviewer | Pass355 same-agent review checked TASK-5 REQ-5 diff, Implementation Quality Contract, user-intent fit, scope, acceptance coverage and residual risks. Counterexamples: selected background chat, duplicate/own push, muted exclusion, mute expiry, zero count and overflow. Corrected inactive branch clearing selected ID and fixture type qualification; first build attempts excluded. Original strict image gate remains26 failed/9 unverified. Backend authoritative initial unread, multi-account aggregation and physical Shell/flicker are unverified. Obvious better alternative check: no simpler path found under current constraints; shared pure painter/reducer and existing store flag avoid hidden message-history copies or new backend protocol. Final full runtime checks still pending; no overall UI completion claim. | REQ-5 |
+| Implementer | TASK-5 implemented Pass356: updated client/src/app_desktop/main.cpp member/admin rows to use preview presence metadata for ordinary members, native capitalized Owner for the creator in administrators, and correct Online role coloring;added self-row contracts and group/channel captures. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261120040312; READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261119183042; EXPLORATION_OUTPUT_ID tdesktop-ui-backend-parity-explore-r46-20261119183041; VISIBLE_OUTPUT_ID tdesktop-ui-backend-parity-visible-r46-20261119183452. Source refreshCustomStatus and lng_channel_admin_status_creator establish distinct member presence and administrator role. Preserved provider capability boundary and mobile changes. | REQ-5 |
+| Validator | Validated REQ-5 TASK-5 Pass356 by running scripts/validate_desktop_preview_ui.py --manage light1x,dark2x,Windows2 and scripts/validate_desktop_gui_smoke.py gui1:pass;actual Qt screenshots inspected for group member/admin and dark channel member status. Real-product-path localhost TCP7/7 passes. Source-only42 final-index checks and source-proof.py pass:809 inputs/4 manifests/42 scripts/2 runners match working,index,export. Strict original comparison26 failed/9 unverified unchanged. Evidence artifacts/desktop-page-pass356-focused.json,scoped-qa-results.json,final-index-checks.json,source-proof.json.355 broad suites remain prior-binary evidence;actual desktop/CUA unavailable. | REQ-5 |
+| Reviewer | Pass356 same-agent review checked REQ-5 TASK-5 scope,diff,acceptance coverage,Implementation Quality Contract and user-intent fit. Counterexamples:current user in ordinary Members must show online/blue;Administrator creator must show Owner/gray;group and channel variants. Metadata assertions and actual Qt images confirm distinction. Missing provider capture fixed before final build and re-export. Residual risks:role directory,permissions and join requests require further UI/backend work;no complete parity or real-service claim;strict26fail9unverified retained. Obvious better alternative check:no simpler path than existing provider metadata and native delegate role found;no new status model or protocol needed. | REQ-5 |
 | Closer | Pre-close verify passed; prior role evidence is current. TASK-5 REQ-5 identified transient top-level menu-window source is closed by a partial milestone, while full native pixel acceptance remains incomplete. Final decision Progress with gate alignment partial26failed9unverified; final preview restarted and available. No commit,push,publish or baseline promotion. Continue static Settings/chat/info alignment with both Show-event and animation regressions retained; no blanket all-display no-flicker claim. | REQ-5 |
 
 ## Milestone History
@@ -7716,5 +7716,47 @@ Validation types: real-product-path, mock-only, fixture-only, source-only, dom-o
 ### 2026-11-20T04:02:58+00:00 - role-validator
 
 - Detail: Validated REQ-5 TASK-5 Pass355 by running scripts/validate_desktop_preview_ui.py --tray in3 modes and six serialized runtime groups from artifacts/desktop-page-pass355-qa.py;all pass. Ran optimized component probe192 cases and app_desktop_store_test26/26. Real-product-path localhost TCP7/7 passes;UI evidence is fixture-only/mock-only. Ran source-only42 exported checks and source-proof.py:809 inputs/5 manifests/42 scripts/2 runners equal working/index/export. Ran validate_desktop_reference_map.py:strict26 failed/9 unverified unchanged. Physical Shell/flicker and service unread remain unverified. Evidence artifacts/desktop-page-pass355-qa-results.json,focused.json,component.log,store.log,index-checks.json,source-proof.json.
+- Covers: REQ-5
+
+### 2026-11-20T04:03:12+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261120040311: agent owns TASK-5
+
+### 2026-11-20T04:03:12+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261120040312 for TASK-5
+
+### 2026-11-20T04:04:36+00:00 - role-implementer
+
+- Detail: TASK-5 implemented Pass356: updated client/src/app_desktop/main.cpp member/admin rows to use preview presence metadata for ordinary members, native capitalized Owner for the creator in administrators, and correct Online role coloring;added self-row contracts and group/channel captures. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261120040312; READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261119183042; EXPLORATION_OUTPUT_ID tdesktop-ui-backend-parity-explore-r46-20261119183041; VISIBLE_OUTPUT_ID tdesktop-ui-backend-parity-visible-r46-20261119183452. Source refreshCustomStatus and lng_channel_admin_status_creator establish distinct member presence and administrator role. Preserved provider capability boundary and mobile changes.
+- Covers: REQ-5
+
+### 2026-11-20T04:12:19+00:00 - role-validator
+
+- Detail: Validated REQ-5 TASK-5 Pass356 by running scripts/validate_desktop_preview_ui.py --manage light1x,dark2x,Windows2 and scripts/validate_desktop_gui_smoke.py gui1:pass;actual Qt screenshots inspected for group member/admin and dark channel member status. Real-product-path localhost TCP7/7 passes. Source-only42 final-index checks and source-proof.py pass:809 inputs/4 manifests/42 scripts/2 runners match working,index,export. Strict original comparison26 failed/9 unverified unchanged. Evidence artifacts/desktop-page-pass356-focused.json,scoped-qa-results.json,final-index-checks.json,source-proof.json.355 broad suites remain prior-binary evidence;actual desktop/CUA unavailable.
+- Covers: REQ-5
+
+### 2026-11-20T04:12:19+00:00 - role-reviewer
+
+- Detail: Pass356 same-agent review checked REQ-5 TASK-5 scope,diff,acceptance coverage,Implementation Quality Contract and user-intent fit. Counterexamples:current user in ordinary Members must show online/blue;Administrator creator must show Owner/gray;group and channel variants. Metadata assertions and actual Qt images confirm distinction. Missing provider capture fixed before final build and re-export. Residual risks:role directory,permissions and join requests require further UI/backend work;no complete parity or real-service claim;strict26fail9unverified retained. Obvious better alternative check:no simpler path than existing provider metadata and native delegate role found;no new status model or protocol needed.
+- Covers: REQ-5
+
+## Pass356 member/admin presence distinction (gate: partial)
+
+- Timestamp: 2026-11-20T04:12:34+00:00
+- Delivered: REQ-5 TASK-5 C-766 S-766 ordinary member presence/online palette and administrator Owner text;group/channel self-row contracts and captures
+- Verified: fixture-only/mock-only3 management modes andgui1;real-product-path localhostTCP7/7;source-only42 final checks,809 exact inputs/4 manifests/42 scripts/2 runners;actual Qt screenshots inspected;strict26fail9unverified unchanged;355 full6 remain prior binary evidence
+- Next: Continue source comparison of Join Requests info section and remaining frontend states before backend/newer upstream
+- Covers: REQ-5
+
+### Verification - Pass356 member/admin presence distinction (gate: partial)
+
+- Timestamp: 2026-11-20T04:12:34+00:00
+- Verified: fixture-only/mock-only3 management modes andgui1;real-product-path localhostTCP7/7;source-only42 final checks,809 exact inputs/4 manifests/42 scripts/2 runners;actual Qt screenshots inspected;strict26fail9unverified unchanged;355 full6 remain prior binary evidence
+- Covers: REQ-5
+
+### 2026-11-20T04:12:34+00:00 - checkpoint
+
+- Detail: Pass356 member/admin presence distinction: REQ-5 TASK-5 C-766 S-766 ordinary member presence/online palette and administrator Owner text;group/channel self-row contracts and captures; verified: fixture-only/mock-only3 management modes andgui1;real-product-path localhostTCP7/7;source-only42 final checks,809 exact inputs/4 manifests/42 scripts/2 runners;actual Qt screenshots inspected;strict26fail9unverified unchanged;355 full6 remain prior binary evidence; gate: partial
 - Covers: REQ-5
 
