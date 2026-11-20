@@ -3,8 +3,8 @@
 ## Current Phase
 
 - Status: in_progress
-- Current focus: REQ-5 TASK-5 partial
-- Next gate: Remaining UI alignment and physical desktop acceptance
+- Current focus: REQ-5 TASK-5
+- Next gate: UI parity remains partial;actual desktop unavailable
 
 ## Local Records
 
@@ -13,9 +13,9 @@
 | Role | Latest Evidence | Covers |
 |------|-----------------|--------|
 | Planner | Requirements REQ-5 TASK-5 and acceptance matrix: plan the next coherent management slice in main.cpp/preview_backend.cpp/h and preview runner. Use explicit preview creator capability, guarded title/about editor, represented member/admin browsing. Preserve normal provider protocol, user mobile edits and running preview294/305. Reference edit_peer_info_box.cpp/info.style for borderless multiline description. Advanced management and strict original pixels remain open. Planned validation types: fixture-only/mock-only Qt, source-only pinned styles/export checks, manual-inspection PNGs; actual desktop needs a working native pipe. | REQ-5 |
-| Implementer | TASK-5 implemented Pass360 in client/src/app_desktop/main.cpp: added NativeCurrentPageStack current-only size/minimum/height-for-width and no shared minimum constraint;changed header to content-height policy,source236/184 covers with action spacing10 and14px sidebar captions;activated header/parent geometry after action changes. Added no-overflow short/search cases and group/service cover geometry contracts. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261120051724; READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261119183042; EXPLORATION_OUTPUT_ID tdesktop-ui-backend-parity-explore-r46-20261119183041; VISIBLE_OUTPUT_ID tdesktop-ui-backend-parity-visible-r46-20261119183452. Independent Qt stack baseline/control and completed prototype informed changes;no backend/resource changes. | REQ-5 |
-| Validator | Validated REQ-5 TASK-5 Pass360 with scripts/validate_desktop_preview_ui.py profile3 modes andfull6 groups:pass. Actual no-scroll search and184px service captures inspected;default236/24/134/168 and empty/long/Back contracts pass. Independent Qt stack probe baseline720/small0/large720,switch/grow/shrink passes. Real-product-path localhost TCP7/7;source-only42 accepted-index checks and source-proof.py809 inputs/8 manifests/42 scripts/2 runners match working/index/export. Parsed original-comparison.json confirms26 failed/9 unverified unchanged. Prototype/failed-link/stale-binary runs excluded. Evidence artifacts/desktop-page-pass360-focused.json,qa-results.json,source-proof.json,stack-probe.log,original-comparison.json. | REQ-5 |
-| Reviewer | Pass360 same-agent review checked REQ-5 TASK-5 diff,scope,coverage,Implementation Quality Contract,user-intent fit and counterexamples. Hidden page must not size active content;long active pages must still scroll;ordinary and no-action covers use independent profile56px base,not generic54px. Component control and3 focused/6 broad groups pass. No range suppression,resource/provider changes or official service claim. Obvious better alternative check:current-only stack hints are smaller than deleting debug content or hardcoding scrollbar ranges;no simpler path found. Earlier prototype order mistake and link failure excluded;strict26fail9unverified/physical desktop limits retained;header interactions and Requests still pending. | REQ-5 |
+| Implementer | TASK-5 implemented Pass361 in client/src/app_desktop/main.cpp: reused NativeTopBarButton for info back/close/search/cancel with source32px mask positions,42px ripple bounds,profile windowBoldFg/universal shadow ripple and generic hover palette;expanded native default profile Close48x54 and accessibility names. Removed old glyph Back CSS geometry overrides and enforced60x54 after styling. Added original-mask exact premultiplied image and physical logical-size contracts;QColorSpace included explicitly. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261120054153; READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261119183042; EXPLORATION_OUTPUT_ID tdesktop-ui-backend-parity-explore-r46-20261119183041; VISIBLE_OUTPUT_ID tdesktop-ui-backend-parity-visible-r46-20261119183452. Source default profile boxDividerBg retained;no resources/backend changes. | REQ-5 |
+| Validator | Validated REQ-5 TASK-5 Pass361 by running scripts/validate_desktop_preview_ui.py focused3 andfull6 groups;all exit0. Fixture-only/mock-only exact original-mask premultiplied pixels and native button sizes,search/Back,long scroll pass;actual member capture inspected. Real-product-path localhost TCP7/7. Source-only42 staged-export checks;809 inputs/8 manifests/42 scripts/2 runners match working,index,export. Parsed original comparison remains26failed/9unverified. Evidence artifacts/desktop-page-pass361-focused.json,qa-results.json,source-proof.json,original-comparison.json. Physical desktop and Shell unavailable;diagnostic failed runs excluded. | REQ-5 |
+| Reviewer | Pass361 same-agent review checked REQ-5 TASK-5 diff,Implementation Quality Contract,user-intent fit and counterexamples:profile versus generic foreground/ripple,original32px mask offsets,Back60/Close48/cancel51 sizes,2x premultiplied pixels,search focus and hidden controls. Existing native button reuse is the obvious better alternative to another painting implementation;no simpler equivalent found. Exact compare retains zero tolerance;original26fail9unverified remains. No backend/resource/mobile changes or production/Shell claim;failed intermediate runs excluded. Remaining Requests/media/profile navigation work keepsTASK-5 partial. | REQ-5 |
 | Closer | Pre-close verify passed; prior role evidence is current. TASK-5 REQ-5 identified transient top-level menu-window source is closed by a partial milestone, while full native pixel acceptance remains incomplete. Final decision Progress with gate alignment partial26failed9unverified; final preview restarted and available. No commit,push,publish or baseline promotion. Continue static Settings/chat/info alignment with both Show-event and animation regressions retained; no blanket all-display no-flicker claim. | REQ-5 |
 
 ## Milestone History
@@ -7936,5 +7936,47 @@ Validation types: real-product-path, mock-only, fixture-only, source-only, dom-o
 ### 2026-11-20T05:41:37+00:00 - checkpoint
 
 - Detail: Pass360 active-page sizing and profile geometry: REQ-5 TASK-5 C-770 I-770 S-770 current-page size/hfw,correct236/184 covers and action/header metrics,no false short-page scroll; verified: fixture-only/mock-only3 focused andfull6 groups;independent Qt hidden-page baseline/control;real-product-path TCP7/7;source-only42 checks809 inputs/8 manifests/42 scripts/2 runners;actual captures inspected;strict26fail9unverified unchanged; gate: partial
+- Covers: REQ-5
+
+### 2026-11-20T05:41:53+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261120054153: agent owns TASK-5
+
+### 2026-11-20T05:41:53+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261120054153 for TASK-5
+
+### 2026-11-20T06:05:44+00:00 - role-implementer
+
+- Detail: TASK-5 implemented Pass361 in client/src/app_desktop/main.cpp: reused NativeTopBarButton for info back/close/search/cancel with source32px mask positions,42px ripple bounds,profile windowBoldFg/universal shadow ripple and generic hover palette;expanded native default profile Close48x54 and accessibility names. Removed old glyph Back CSS geometry overrides and enforced60x54 after styling. Added original-mask exact premultiplied image and physical logical-size contracts;QColorSpace included explicitly. PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261120054153; READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261119183042; EXPLORATION_OUTPUT_ID tdesktop-ui-backend-parity-explore-r46-20261119183041; VISIBLE_OUTPUT_ID tdesktop-ui-backend-parity-visible-r46-20261119183452. Source default profile boxDividerBg retained;no resources/backend changes.
+- Covers: REQ-5
+
+### 2026-11-20T06:20:03+00:00 - role-validator
+
+- Detail: Validated REQ-5 TASK-5 Pass361 by running scripts/validate_desktop_preview_ui.py focused3 andfull6 groups;all exit0. Fixture-only/mock-only exact original-mask premultiplied pixels and native button sizes,search/Back,long scroll pass;actual member capture inspected. Real-product-path localhost TCP7/7. Source-only42 staged-export checks;809 inputs/8 manifests/42 scripts/2 runners match working,index,export. Parsed original comparison remains26failed/9unverified. Evidence artifacts/desktop-page-pass361-focused.json,qa-results.json,source-proof.json,original-comparison.json. Physical desktop and Shell unavailable;diagnostic failed runs excluded.
+- Covers: REQ-5
+
+### 2026-11-20T06:20:17+00:00 - role-reviewer
+
+- Detail: Pass361 same-agent review checked REQ-5 TASK-5 diff,Implementation Quality Contract,user-intent fit and counterexamples:profile versus generic foreground/ripple,original32px mask offsets,Back60/Close48/cancel51 sizes,2x premultiplied pixels,search focus and hidden controls. Existing native button reuse is the obvious better alternative to another painting implementation;no simpler equivalent found. Exact compare retains zero tolerance;original26fail9unverified remains. No backend/resource/mobile changes or production/Shell claim;failed intermediate runs excluded. Remaining Requests/media/profile navigation work keepsTASK-5 partial.
+- Covers: REQ-5
+
+## Pass361 native info icon controls (gate: partial)
+
+- Timestamp: 2026-11-20T06:20:17+00:00
+- Delivered: REQ-5 TASK-5 C-771 I-771 S-771 original info mask geometry,native ripple and foreground,source button sizes
+- Verified: fixture-only/mock-only3 focused/full6 groups,exact original mask pixels and size contracts;real-product-path TCP7/7;source-only42 checks809 inputs8 manifests42 scripts2 runners;actual capture inspected;strict26fail9unverified unchanged
+- Next: Continue Join Requests and remaining profile/media states
+- Covers: REQ-5
+
+### Verification - Pass361 native info icon controls (gate: partial)
+
+- Timestamp: 2026-11-20T06:20:17+00:00
+- Verified: fixture-only/mock-only3 focused/full6 groups,exact original mask pixels and size contracts;real-product-path TCP7/7;source-only42 checks809 inputs8 manifests42 scripts2 runners;actual capture inspected;strict26fail9unverified unchanged
+- Covers: REQ-5
+
+### 2026-11-20T06:20:17+00:00 - checkpoint
+
+- Detail: Pass361 native info icon controls: REQ-5 TASK-5 C-771 I-771 S-771 original info mask geometry,native ripple and foreground,source button sizes; verified: fixture-only/mock-only3 focused/full6 groups,exact original mask pixels and size contracts;real-product-path TCP7/7;source-only42 checks809 inputs8 manifests42 scripts2 runners;actual capture inspected;strict26fail9unverified unchanged; gate: partial
 - Covers: REQ-5
 

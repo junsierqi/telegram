@@ -9,6 +9,7 @@
 #include "transport/control_plane_client.h"
 
 #include <QItemSelectionModel>
+#include <QColorSpace>
 #include <QPersistentModelIndex>
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -1253,7 +1254,7 @@ public:
 protected:
     void mousePressEvent(QMouseEvent* event) override {
         if(key_=="notification_close" && event->button()==Qt::RightButton) { right_pressed_=isEnabled() && rect().contains(event->position().toPoint()); if(right_pressed_) { setDown(true); ripple_.start(event->position(),rippleBounds()); } event->accept(); return; }
-        if(isEnabled() && event->button()==Qt::LeftButton && rect().contains(event->position().toPoint())) ripple_.start(event->position(),rippleBounds()); QToolButton::mousePressEvent(event);
+        if(isEnabled() && event->button()==Qt::LeftButton && rect().contains(event->position().toPoint()) && !property("nativeInfoSearchCancel").toBool()) ripple_.start(event->position(),rippleBounds()); QToolButton::mousePressEvent(event);
     }
     void mouseMoveEvent(QMouseEvent* event) override { if(right_pressed_) { setDown(rect().contains(event->position().toPoint())); if(!isDown()) ripple_.stop(); event->accept(); return; } QToolButton::mouseMoveEvent(event); }
     void mouseReleaseEvent(QMouseEvent* event) override { if(key_=="notification_close" && event->button()==Qt::RightButton) { const bool activate=right_pressed_ && isEnabled() && rect().contains(event->position().toPoint()); right_pressed_=false; setDown(false); ripple_.stop(); event->accept(); if(activate) click(); return; } QToolButton::mouseReleaseEvent(event); if(event->button()==Qt::LeftButton) ripple_.stop(); }
@@ -1261,18 +1262,25 @@ protected:
     void paintEvent(QPaintEvent*) override {
         QPainter painter(this); painter.setRenderHint(QPainter::Antialiasing);
         const int scheme=static_cast<int>(desktop_ui::design::active_theme_variant()); const bool active=nativeActive(); const auto circle=rippleBounds();
+        const bool info=property("nativeInfoTopBarAction").toBool(),infoCancel=property("nativeInfoSearchCancel").toBool();
+        const bool profileInfo=info && property("nativeInfoProfileControl").toBool();
         const char* colors[]={"#f1f1f1","#f1f1f1","#232e3c","#313b43"}; const char* active_colors[]={"#e3f1fa","#e3f1fa","#1d2a39","#313b43"};
         painter.save(); QPainterPath clip; clip.addEllipse(circle); painter.setClipPath(clip);
-        ripple_.paint(painter,desktop_ui::design::colorize_theme_color(QColor(active ? active_colors[scheme] : colors[scheme]),desktop_ui::design::active_theme_variant())); painter.restore();
+        const auto ordinaryRipple=desktop_ui::design::colorize_theme_color(QColor(active ? active_colors[scheme] : colors[scheme]),desktop_ui::design::active_theme_variant());
+        const auto rippleInk=info ? native_resolved_color(profileInfo ? "shadowFg" : "windowBgOver",profileInfo ? QColor(0,0,0,40) : ordinaryRipple) : ordinaryRipple;
+        if(!infoCancel) ripple_.paint(painter,rippleInk); painter.restore();
         const char* normal[]={"#999999","#999999","#6c7883","#808080"}; const char* over[]={"#8a8a8a","#8a8a8a","#dcdcdc","#dcdcdc"};
         const bool settingsHub=property("nativeSettingsHubAction").toBool();
         const char* closeNormal[]={"#c7c7c7","#c7c7c7","#55616c","#6d6d6d"};
         const bool smallClose=key_=="notification_close";
-        const auto ink=smallClose ? desktop_ui::design::colorize_theme_color(QColor((underMouse() || isDown()) ? "#a3a3a3" : closeNormal[scheme]),desktop_ui::design::active_theme_variant()) : active ? QColor(desktop_ui::design::native_settings_colors().active_text) : (settingsHub || key_=="compose_close") && !underMouse() && !isDown() ? native_settings_header_ink() : desktop_ui::design::colorize_theme_color(QColor((underMouse() || isDown()) ? over[scheme] : normal[scheme]),desktop_ui::design::active_theme_variant());
-        const bool ttl=key_=="compose_ttl",scheduled=key_=="compose_scheduled",historyBack=property("nativeHistoryBack").toBool(); const int side=smallClose ? 10 : historyBack ? 32 : ttl || scheduled || settingsHub ? 40 : 24;
+        const auto ink=profileInfo ? native_resolved_color("windowBoldFg",native_settings_body_ink())
+            : infoCancel ? native_resolved_color((underMouse() || isDown()) ? "menuIconFgOver" : "menuIconFg",native_settings_muted_ink())
+            : info ? native_resolved_color((underMouse() || isDown()) ? "boxTitleCloseFgOver" : "boxTitleCloseFg",native_settings_muted_ink())
+            : smallClose ? desktop_ui::design::colorize_theme_color(QColor((underMouse() || isDown()) ? "#a3a3a3" : closeNormal[scheme]),desktop_ui::design::active_theme_variant()) : active ? QColor(desktop_ui::design::native_settings_colors().active_text) : (settingsHub || key_=="compose_close") && !underMouse() && !isDown() ? native_settings_header_ink() : desktop_ui::design::colorize_theme_color(QColor((underMouse() || isDown()) ? over[scheme] : normal[scheme]),desktop_ui::design::active_theme_variant());
+        const bool ttl=key_=="compose_ttl",scheduled=key_=="compose_scheduled",historyBack=property("nativeHistoryBack").toBool(); const int side=info || infoCancel ? 32 : smallClose ? 10 : historyBack ? 32 : ttl || scheduled || settingsHub ? 40 : 24;
         // infoLayerTopBarSearch uses a32px source mask at x7; native_icon's
         // 40px canvas already contributes4px. Close/menu use x4/x16.
-        const QRect icon_rect(historyBack ? 11 : settingsHub ? (key_=="search" ? 3 : key_=="settings_back" ? 6 : 0) : property("nativeBoxTopMenu").toBool() ? 10 : key_.startsWith("contacts_sort_") ? 10 : key_=="more" && width()==44 ? 8 : (width()-side)/2,(height()-side)/2+(key_=="group_call" ? 1 : 0),side,side);
+        const QRect icon_rect(infoCancel ? 6 : info ? (key_=="close" ? 5 : 11) : historyBack ? 11 : settingsHub ? (key_=="search" ? 3 : key_=="settings_back" ? 6 : 0) : property("nativeBoxTopMenu").toBool() ? 10 : key_.startsWith("contacts_sort_") ? 10 : key_=="more" && width()==44 ? 8 : (width()-side)/2,(height()-side)/2+(infoCancel || key_=="group_call" ? 1 : 0),side,side);
         desktop_assets::native_icon(key_,side,ink).paint(&painter,icon_rect,Qt::AlignCenter,isEnabled() ? QIcon::Normal : QIcon::Disabled);
         if(scheduled) desktop_assets::native_icon("compose_scheduled_dot",40,native_resolved_color("attentionButtonFg",QColor("#d14e4e"))).paint(&painter,icon_rect);
         if(ttl) { QFont font("Open Sans"); font.setPixelSize(10); font.setWeight(QFont::DemiBold); painter.setFont(font); painter.setPen(ink); painter.drawText(QRect(21,20,20,19),Qt::AlignLeft|Qt::AlignTop,property("ttlText").toString()); }
@@ -1280,7 +1288,7 @@ protected:
         // Keep Qt keyboard focus/activation without an extra focus-ring layer.
     }
 private:
-    QRectF rippleBounds() const { if(property("nativeHistoryBack").toBool()) return QRectF(6,6,42,42); if(key_=="notification_close") return QRectF(5,5,20,20); if(property("nativeSidebarSuggestionClose").toBool()) return QRectF(3,3,34,34); if(property("nativeSettingsHubAction").toBool()) return QRectF(key_=="settings_back" ? 6 : 0,8,40,40); if(property("nativeBoxTopMenu").toBool()) return QRectF(1,6,42,42); if(key_.startsWith("contacts_sort_")) return QRectF(1,6,42,42); if(key_=="compose_close") return QRectF(4,4,40,40); return QRectF(key_=="more" && width()==44 ? 0. : (width()-40)/2.0,(height()-40)/2.0,40,40); }
+    QRectF rippleBounds() const { if(property("nativeInfoTopBarAction").toBool()) return QRectF(key_=="close" ? 0 : 6,6,42,42); if(property("nativeHistoryBack").toBool()) return QRectF(6,6,42,42); if(key_=="notification_close") return QRectF(5,5,20,20); if(property("nativeSidebarSuggestionClose").toBool()) return QRectF(3,3,34,34); if(property("nativeSettingsHubAction").toBool()) return QRectF(key_=="settings_back" ? 6 : 0,8,40,40); if(property("nativeBoxTopMenu").toBool()) return QRectF(1,6,42,42); if(key_.startsWith("contacts_sort_")) return QRectF(1,6,42,42); if(key_=="compose_close") return QRectF(4,4,40,40); return QRectF(key_=="more" && width()==44 ? 0. : (width()-40)/2.0,(height()-40)/2.0,40,40); }
     QString key_; NativeRippleAnimation ripple_; std::function<bool()> active_provider_; bool right_pressed_=false;
 };
 
@@ -5663,7 +5671,9 @@ public:
         detail_header_layout->setContentsMargins(18, 0, 18, 16);
         detail_header_layout->setSpacing(0);
         auto* detail_close_row = new QHBoxLayout();
-        auto* detail_back = new QToolButton();
+        auto* detail_back = new NativeTopBarButton("settings_back",detail_header);
+        detail_back->setNativeIconKey("settings_back"); detail_back->setProperty("nativeInfoTopBarAction",true);
+        detail_back->setAccessibleName("Back"); detail_back->setFocusPolicy(Qt::StrongFocus);
         detail_back_button_ = detail_back;
         detail_back->setObjectName("detailBackButton");
         detail_back->setText(QString::fromUtf8("\xe2\x80\xb9"));
@@ -5674,7 +5684,9 @@ public:
         detail_section_title_->setObjectName("detailSectionTitle");
         detail_section_title_->setAlignment(Qt::AlignVCenter | Qt::AlignLeft);
         detail_close_row->addWidget(detail_section_title_, 1);
-        auto* detail_close = new QToolButton();
+        auto* detail_close = new NativeTopBarButton("close",detail_header);
+        detail_close->setNativeIconKey("close"); detail_close->setProperty("nativeInfoTopBarAction",true);
+        detail_close->setAccessibleName("Close panel"); detail_close->setFocusPolicy(Qt::StrongFocus);
         detail_close->setObjectName("settingsClose");
         detail_close->setText(QString::fromUtf8("\xe2\x9c\x95"));
         detail_close->setToolTip("Hide info");
@@ -5832,7 +5844,9 @@ public:
         detail_member_search_ = member_search;
         member_search->setObjectName("detailMemberSearch");
         member_search->setPlaceholderText("Search members");
-        auto* member_header_search_button=new QToolButton(close_overlay);
+        auto* member_header_search_button=new NativeTopBarButton("search",close_overlay);
+        member_header_search_button->setNativeIconKey("search"); member_header_search_button->setProperty("nativeInfoTopBarAction",true);
+        member_header_search_button->setFocusPolicy(Qt::StrongFocus);
         detail_member_search_button_=member_header_search_button;
         member_header_search_button->setObjectName("detailMemberSearchButton");
         member_header_search_button->setAccessibleName("Search"); member_header_search_button->setToolTip("Search");
@@ -5845,7 +5859,9 @@ public:
         member_search->setPlaceholderText("Search");
         auto* member_header_search_icon=new QLabel(member_header_search_row); member_header_search_icon->setObjectName("detailMemberSearchIcon");
         member_header_search_icon->setGeometry(9,21,16,16);
-        auto* member_header_search_cancel=new QToolButton(member_header_search_row); detail_member_search_cancel_=member_header_search_cancel;
+        auto* member_header_search_cancel=new NativeTopBarButton("close",member_header_search_row);
+        member_header_search_cancel->setNativeIconKey("close"); member_header_search_cancel->setProperty("nativeInfoSearchCancel",true);
+        member_header_search_cancel->setFocusPolicy(Qt::StrongFocus); detail_member_search_cancel_=member_header_search_cancel;
         member_header_search_cancel->setObjectName("detailMemberSearchCancel"); member_header_search_cancel->setFixedSize(51,52);
         member_header_search_cancel->setIconSize(QSize(32,32));
         member_header_search_cancel->setStyleSheet("QToolButton {background:transparent;border:0;padding:0 7px 0 0;}");
@@ -8081,8 +8097,8 @@ private:
             QWidget#profileDetailsPage { background:{surface}; }
             QWidget#profileDetailsHeader { background:{profile_cover}; border-bottom:8px solid {app_background}; }
             QWidget#detailProfileRow { background:transparent; }
-            QToolButton#detailBackButton { background:transparent; border:none; border-radius:7px; color:{text_muted}; font-size:28px; padding:0 8px 2px 8px; min-width:32px; min-height:32px; }
-            QToolButton#detailBackButton:hover { background:{hover}; color:{text_primary}; }
+            QToolButton#detailBackButton { background:transparent; border:none; padding:0; }
+            QToolButton#detailBackButton:hover { background:transparent; }
             QLabel#detailSectionTitle { color:{text_primary}; font-size:14px; font-weight:600; background:transparent; }
             QLabel#detailTitle { font-weight:600; font-size:16px; color:{text_primary}; background:transparent; }
             QLabel#detailSubtitle { font-size:13px; color:{text_muted}; background:transparent; }
@@ -15570,6 +15586,20 @@ protected:
 
     void check_preview_info_subpages() {
         const auto require=[](bool ok,const char* why) { if(!ok) throw std::runtime_error(why); };
+        const auto checkIcon=[&](QToolButton* button,const QString& key,QPoint sourcePosition,QColor ink,const QString& label) {
+            require(button && button->isEnabled(),"native info icon control missing/disabled");
+            const auto sourceSize=label.startsWith("back") ? QSize(60,54) : label=="search-cancel" ? QSize(51,52) : QSize(48,54);
+            require(button->size()==sourceSize,"info control size differs from source style");
+            const auto actual=button->grab().toImage().convertToFormat(QImage::Format_ARGB32_Premultiplied);
+            QImage expected(actual.size(),QImage::Format_ARGB32_Premultiplied); expected.setDevicePixelRatio(actual.devicePixelRatio());
+            expected.setColorSpace(actual.colorSpace()); expected.fill(actual.pixelColor(0,0));
+            const auto icon=desktop_assets::native_icon(key,32,ink); require(!icon.isNull(),"original info icon mask unavailable");
+            { QPainter painter(&expected); painter.setRenderHint(QPainter::Antialiasing); icon.paint(&painter,QRect(sourcePosition,QSize(32,32))); }
+            bool equal=true;
+            for(int y=0;y<actual.height() && equal;++y) for(int x=0;x<actual.width();++x) if(actual.pixel(x,y)!=expected.pixel(x,y)) { equal=false; break; }
+            if(!equal && !args_.smoke_save_dir.empty()) { const QDir dir(qstr(args_.smoke_save_dir)); actual.save(dir.filePath("info-icon-"+label+"-actual.png")); expected.save(dir.filePath("info-icon-"+label+"-expected.png")); }
+            require(equal,"info icon geometry/palette differs from original source mask");
+        };
         const auto oldStore=store_; const auto oldMode=right_info_mode_; const auto oldSize=size();
         const auto oldSearch=detail_member_search_->text(); const bool oldSearchShown=detail_member_search_shown_;
         const bool oldShown=!details_panel_->isHidden(),oldLegacy=legacy_info_cover_;
@@ -15593,6 +15623,9 @@ protected:
             legacy_info_cover_=legacy; set_right_info_mode(RightInfoMode::Profile); render_store(); qApp->processEvents();
             require(!cover->isHidden() && header->height()>54,"profile cover did not retain its original layout");
             if(!legacy) {
+                auto* close=detail_cover_controls_->findChild<QToolButton*>("settingsClose");
+                require(close && close->size()==QSize(48,54),"profile close missed native48x54 control");
+                checkIcon(close,"close",QPoint(5,11),native_resolved_color("windowBoldFg",native_settings_body_ink()),"profile-close");
                 require(header->height()==236 && detail_avatar_label_->mapTo(header,QPoint()).y()==24
                     && detail_subtitle_label_->mapTo(header,QPoint()).y()==134
                     && detail_action_buttons_.front()->mapTo(header,QPoint()).y()==168,
@@ -15607,6 +15640,13 @@ protected:
                     "info subpage retained profile cover or lost native54px header/back");
                 for(auto* action:detail_action_buttons_) require(action->isHidden(),"profile actions leaked into info subpage");
                 require(detail_members_header_->isHidden(),"info subpage duplicated member section heading");
+                const auto gray=native_resolved_color(detail_back_button_->underMouse() ? "boxTitleCloseFgOver" : "boxTitleCloseFg",native_settings_muted_ink());
+                checkIcon(detail_back_button_,"settings_back",QPoint(11,11),gray,"back");
+                detail_back_button_->setDown(true);
+                checkIcon(detail_back_button_,"settings_back",QPoint(11,11),native_resolved_color("boxTitleCloseFgOver",native_settings_muted_ink()),"back-pressed");
+                detail_back_button_->setDown(false);
+                auto* close=detail_cover_controls_->findChild<QToolButton*>("settingsClose");
+                checkIcon(close,"close",QPoint(5,11),native_resolved_color(close->underMouse() ? "boxTitleCloseFgOver" : "boxTitleCloseFg",native_settings_muted_ink()),"close");
                 require(details_panel_->viewport()->width()==details_panel_->width(),"native info scrollbar reserved a content gutter");
                 require(details_panel_->verticalScrollBar()->maximum()==0,
                     "short info content retained another stack page's overflow");
@@ -15656,6 +15696,7 @@ protected:
             && detail_member_search_->hasFocus()
             && detail_cover_controls_->findChild<QToolButton*>("settingsClose")->isHidden(),
             "header search geometry/focus/close visibility differs from native SearchFieldRow");
+        checkIcon(detail_member_search_cancel_,"close",QPoint(6,11),native_resolved_color(detail_member_search_cancel_->underMouse() ? "menuIconFgOver" : "menuIconFg",native_settings_muted_ink()),"search-cancel");
         detail_member_search_->setText("hello blake"); qApp->processEvents();
         require(detail_members_list_->count()==1 && detail_members_list_->item(0)->text().startsWith("Hello Blake\n")
             && detail_member_search_->hasFocus()
@@ -17815,18 +17856,22 @@ protected:
         for(auto* button:detail_action_buttons_) button->setVisible(profile && !legacy_info_cover_ && selected && selected->peer_kind!="service");
         position_info_header_controls();
         if(auto* controls=detail_cover_controls_->layout()) {
-            controls->setContentsMargins(profile ? 8 : 0,0,profile ? 8 : 0,0);
+            controls->setContentsMargins(profile && legacy_info_cover_ ? 24 : 0,0,profile && legacy_info_cover_ ? 8 : 0,0);
             controls->setSpacing(profile ? 6 : 0);
         }
         detail_back_button_->setFixedSize(60,54); detail_back_button_->setText({});
         detail_back_button_->setIconSize(QSize(32,32));
         detail_back_button_->setIcon(line_icon("settings_back",32,native_settings_muted_ink()));
-        detail_back_button_->setStyleSheet("QToolButton {background:transparent;border:0;padding:0 6px 0 0;}");
+        detail_back_button_->setStyleSheet("QToolButton {background:transparent;border:0;padding:0;}");
+        detail_back_button_->setFixedSize(60,54);
         if(auto* close=detail_cover_controls_->findChild<QToolButton*>("settingsClose")) {
-            close->setFixedSize(profile ? QSize(40,40) : QSize(48,54));
-            close->setIconSize(profile ? QSize(24,24) : QSize(32,32));
-            close->setIcon(line_icon("close",profile ? 24 : 32,native_settings_muted_ink()));
-            close->setStyleSheet(profile ? QString() : QString("QToolButton {background:transparent;border:0;padding:0 6px 0 0;}"));
+            const bool legacyClose=profile && legacy_info_cover_;
+            close->setProperty("nativeInfoTopBarAction",!legacyClose);
+            close->setProperty("nativeInfoProfileControl",profile && !legacy_info_cover_);
+            close->setFixedSize(legacyClose ? QSize(40,40) : QSize(48,54));
+            close->setIconSize(legacyClose ? QSize(24,24) : QSize(32,32));
+            close->setIcon(line_icon("close",legacyClose ? 24 : 32,native_settings_muted_ink()));
+            close->setStyleSheet("QToolButton {background:transparent;border:0;padding:0;}");
         }
         detail_header_layout_->invalidate(); detail_header_layout_->activate();
         header->updateGeometry();
