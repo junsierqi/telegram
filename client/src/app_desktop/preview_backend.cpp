@@ -3,6 +3,7 @@
 #include <QString>
 
 #include <algorithm>
+#include <limits>
 #include <atomic>
 #include <chrono>
 #include <cctype>
@@ -727,11 +728,56 @@ public:
         if(changed || link->title!=normalized || link->expires_at_ms!=expires || link->usage_limit!=limit || link->request_approval!=approval) { link->title=normalized; link->expires_at_ms=expires; link->usage_limit=limit; link->request_approval=approval; ++peer->version; }
         PreviewInviteLinkResult result; result.ok=true; result.link=*link; return result;
     }
+    int pending_request_count_locked(const std::string& id) const {
+        if(const auto found=join_requests_.find(id);found!=join_requests_.end())
+            return static_cast<int>(std::min<std::size_t>(found->second.size(),std::numeric_limits<int>::max()));
+        int count=0;
+        if(const auto found=invite_links_.find(id);found!=invite_links_.end()) for(const auto& link:found->second)
+            count=link.requests>std::numeric_limits<int>::max()-count ? std::numeric_limits<int>::max() : count+link.requests;
+        return count;
+    }
+    void refresh_request_link_counts_locked(const std::string& id) {
+        const auto found=join_requests_.find(id); if(found==join_requests_.end()) return;
+        for(auto& link:invite_links_[id]) link.requests=static_cast<int>(std::count_if(found->second.begin(),found->second.end(),[&](const auto& request) { return request.invite_link_id==link.id; }));
+    }
+    bool seed_join_requests(const std::string& id,std::vector<PreviewJoinRequest> requests) {
+        std::lock_guard lock(mutex_); const auto* peer=find_conversation(id); if(!owns_managed_peer(peer)) return false;
+        std::set<std::string> ids,users;
+        for(auto& request:requests) {
+            if(request.id.empty() || request.user_id.empty() || request.requested_at_ms<=0
+                || request.user_id==user_id_ || !ids.insert(request.id).second || !users.insert(request.user_id).second
+                || std::find(peer->participant_user_ids.begin(),peer->participant_user_ids.end(),request.user_id)!=peer->participant_user_ids.end()) return false;
+            if(!request.invite_link_id.empty()) {
+                const auto& links=invite_links_[id];
+                if(std::none_of(links.begin(),links.end(),[&](const auto& link) { return link.id==request.invite_link_id; })) return false;
+            }
+            const auto name=QString::fromUtf8(request.display_name.data(),static_cast<int>(request.display_name.size())).simplified();
+            if(name.size()>128) return false;
+            request.display_name=name.toUtf8().toStdString();
+        }
+        join_requests_[id]=std::move(requests); refresh_request_link_counts_locked(id); return true;
+    }
+    ConversationActionResult review_join_request(const std::string& id,const std::string& requestId,bool accept) {
+        std::lock_guard lock(mutex_); auto* peer=find_conversation(id);
+        if(!owns_managed_peer(peer)) return preview_error<ConversationActionResult>("admin_required","Only this chat's creator can manage join requests.");
+        auto found=join_requests_.find(id);
+        if(found==join_requests_.end()) return preview_error<ConversationActionResult>("requests_unavailable","Join requests are unavailable for this account.");
+        auto& requests=found->second; const auto item=std::find_if(requests.begin(),requests.end(),[&](const auto& request) { return request.id==requestId; });
+        if(item==requests.end()) return preview_error<ConversationActionResult>("request_not_found","This join request is no longer available.");
+        const auto request=*item;
+        if(accept && std::find(peer->participant_user_ids.begin(),peer->participant_user_ids.end(),request.user_id)==peer->participant_user_ids.end()) {
+            peer->participant_user_ids.push_back(request.user_id); ++peer->version;
+            if(const auto links=invite_links_.find(id);links!=invite_links_.end()) for(auto& link:links->second)
+                if(link.id==request.invite_link_id && link.usage<std::numeric_limits<int>::max()) ++link.usage;
+        }
+        requests.erase(item); refresh_request_link_counts_locked(id);
+        ConversationActionResult result; result.ok=true; result.conversation=*peer; return result;
+    }
     bool seed_invite_activity(const std::string& id,const std::string& linkId,int usage,int requests,long long created,long long expires) {
         std::lock_guard lock(mutex_);
         if(usage<0 || requests<0 || created<0 || expires<0 || !owns_managed_peer(find_conversation(id))) return false;
         const auto found=invite_links_.find(id); if(found==invite_links_.end()) return false;
-        for(auto& link:found->second) if(link.id==linkId) { link.usage=usage; link.requests=requests; link.created_at_ms=created; link.expires_at_ms=expires; return true; }
+        for(auto& link:found->second) if(link.id==linkId) { if(link.requests!=requests) join_requests_.erase(id); link.usage=usage; link.requests=requests; link.created_at_ms=created; link.expires_at_ms=expires; return true; }
         return false;
     }
     AckResult revoke_invite_link(const std::string& id,const std::string& linkId) {
@@ -1008,6 +1054,10 @@ public:
             result.can_send=conversation->peer_kind=="channel" ? creators_.contains(id) && creators_.at(id)==user_id_ : true;
             const bool member=std::find(conversation->participant_user_ids.begin(),conversation->participant_user_ids.end(),user_id_)!=conversation->participant_user_ids.end();
             result.can_manage=member && creators_.contains(id) && creators_.at(id)==user_id_ && (conversation->peer_kind=="group" || conversation->peer_kind=="supergroup" || conversation->peer_kind=="channel");
+            if(result.can_manage.value_or(false)) {
+                result.pending_requests_count=pending_request_count_locked(id);
+                if(const auto requests=join_requests_.find(id);requests!=join_requests_.end()) result.join_requests=requests->second;
+            }
             if(result.can_manage.value_or(false)) { const auto links=invite_links_.find(id); result.invite_links=links==invite_links_.end() ? std::vector<PreviewInviteLink>{} : links->second; }
             if(result.can_manage.value_or(false) && conversation->peer_kind!="channel") { const auto permissions=group_permissions_.find(id); result.group_permissions=permissions==group_permissions_.end() ? PreviewGroupPermissions{} : permissions->second; }
             const bool otherParticipant=std::any_of(conversation->participant_user_ids.begin(),conversation->participant_user_ids.end(),[&](const auto& participant) { return participant!=user_id_; });
@@ -1094,6 +1144,7 @@ private:
         descriptions_[conversation.conversation_id] = description.empty() ? "Created in the local UI preview." : description;
         creators_[conversation.conversation_id]=user_id_;
         invite_links_[conversation.conversation_id]={new_invite_link(true)};
+        join_requests_[conversation.conversation_id]={};
         conversations_.push_back(conversation);
         if(kind=="group" && default_history_ttl_) auto_delete_[conversation.conversation_id]=default_history_ttl_;
         return conversation_result(conversation);
@@ -1146,6 +1197,7 @@ private:
     std::map<std::string, std::string> creators_;
     std::map<std::string, PreviewGroupPermissions> group_permissions_;
     std::map<std::string,std::vector<PreviewInviteLink>> invite_links_;
+    std::map<std::string,std::vector<PreviewJoinRequest>> join_requests_;
     unsigned long long invite_counter_=0;
     std::map<std::string, int> auto_delete_;
     std::map<std::string,bool> sharing_disabled_;
@@ -1185,6 +1237,15 @@ PreviewInviteLinkResult preview_save_invite_link(backend::ChatBackend& backend,c
     if(auto* preview=dynamic_cast<PreviewBackend*>(&backend)) return preview->save_invite_link(id,link,title,expires,limit,approval);
     return preview_error<PreviewInviteLinkResult>("preview_required","Invite-link editing is unavailable for this account service.");
 }
+bool preview_seed_join_requests(backend::ChatBackend& backend,const std::string& id,std::vector<PreviewJoinRequest> requests) {
+    if(auto* preview=dynamic_cast<PreviewBackend*>(&backend)) return preview->seed_join_requests(id,std::move(requests));
+    return false;
+}
+backend::ConversationActionResult preview_review_join_request(backend::ChatBackend& backend,const std::string& id,const std::string& request,bool accept) {
+    if(auto* preview=dynamic_cast<PreviewBackend*>(&backend)) return preview->review_join_request(id,request,accept);
+    return preview_error<backend::ConversationActionResult>("preview_required","Join requests are unavailable for this account.");
+}
+
 bool preview_seed_invite_activity(backend::ChatBackend& backend,const std::string& id,const std::string& link,int usage,int requests,long long created,long long expires) {
     if(auto* preview=dynamic_cast<PreviewBackend*>(&backend)) return preview->seed_invite_activity(id,link,usage,requests,created,expires);
     return false;

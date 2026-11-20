@@ -3813,6 +3813,23 @@ public:
     explicit NativeIntroNextButton(const QString& text,QWidget* parent=nullptr):NativeRoundButton(text,11,6,true,parent) {}
 };
 
+class NativeRequestText final : public QLabel {
+public:
+    NativeRequestText(const QString& value,QWidget* parent):QLabel(value,parent) { setTextFormat(Qt::PlainText); }
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter painter(this); painter.setFont(font()); painter.setPen(palette().color(QPalette::WindowText));
+        painter.drawText(rect(),Qt::AlignLeft|Qt::AlignTop|Qt::TextSingleLine,fontMetrics().elidedText(text(),Qt::ElideRight,width()));
+    }
+};
+class NativeRequestRow final : public QWidget {
+protected:
+    void resizeEvent(QResizeEvent* event) override {
+        QWidget::resizeEvent(event);
+        for(const auto* key:{"joinRequestName","joinRequestDate"}) if(auto* label=findChild<QLabel*>(key)) label->resize(std::max(0,width()-82),20);
+    }
+};
+
 class NativeBoxButton final : public NativeRoundButton {
 public:
     explicit NativeBoxButton(const QString& text,QWidget* parent=nullptr):NativeRoundButton(text,7,4,false,parent) {}
@@ -5019,7 +5036,7 @@ int run_smoke(const Args& args) {
 
 class DesktopWindow final : public QMainWindow {
     enum class DeviceAction { Revoke, Trust, Untrust };
-    enum class RightInfoMode { Profile = 0, Media = 1, Members = 2 };
+    enum class RightInfoMode { Profile = 0, Media = 1, Members = 2, Requests = 3 };
     enum class DetailPeerKind { User, Bot, Service, BasicGroup, MegaGroup, BroadcastChannel };
 
 public:
@@ -5884,6 +5901,11 @@ public:
         detail_members_list_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         members_layout->addWidget(detail_members_list_);
         info_layout->addWidget(members_section);
+        detail_requests_section_=new QWidget(); detail_requests_section_->setObjectName("detailJoinRequests");
+        detail_requests_layout_=new QVBoxLayout(detail_requests_section_);
+        detail_requests_layout_->setContentsMargins(0,12,0,12); detail_requests_layout_->setSpacing(0);
+        detail_requests_section_->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Fixed);
+        detail_requests_section_->hide(); info_layout->addWidget(detail_requests_section_);
         QObject::connect(detail_members_list_, &QListWidget::itemClicked,
                          [this](QListWidgetItem* item) { handle_detail_member_activated(item); });
         QObject::connect(member_search, &QLineEdit::textChanged, this, [this] {
@@ -7821,7 +7843,7 @@ private:
     void show_invite_link_details(const std::shared_ptr<NativeInvitePageContext>& state,const std::string& id) {
         if(!state->valid()) return; const auto links=desktop_ui::preview_peer_details(*state->provider,state->peer).invite_links; if(!links) return; const auto found=std::find_if(links->begin(),links->end(),[&](const auto& link) { return link.id==id; }); if(found==links->end()) return; const bool wasRevoked=found->revoked;
         auto* dialog=new QDialog(this); dialog->setObjectName("inviteLinkDetailsModal"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->resize(364,520); dialog->setFixedWidth(364); state->detailPage=dialog; auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0); auto* title=new NativeSettingsTitle(""); title->setTextFormat(Qt::PlainText); title->setContentsMargins(22,0,22,0); title->setFixedHeight(56); title->setStyleSheet("font-size:16px;font-weight:600;background:transparent;"); root->addWidget(title); auto* scroll=new NativeSettingsScrollArea(); scroll->setFrameShape(QFrame::NoFrame); scroll->setWidgetResizable(true); auto* content=new QWidget(); auto* body=new QVBoxLayout(content); body->setContentsMargins(0,0,0,0); body->setSpacing(0); scroll->setWidget(content); root->addWidget(scroll,1); auto* footer=new QHBoxLayout(); footer->setContentsMargins(12,8,12,8); footer->addStretch(); auto* done=new NativeBoxButton("Done"); done->setObjectName("inviteDetailDone"); done->setProperty("nativeCallFooter",true); style_native_box_button(done); done->setFixedHeight(34); done->setAutoDefault(false); footer->addWidget(done); root->addLayout(footer); QObject::connect(done,&QPushButton::clicked,dialog,&QDialog::accept);
-        state->refreshDetail=[this,weak=std::weak_ptr<NativeInvitePageContext>(state),page=QPointer<QDialog>(dialog),title,body,id,wasRevoked] { auto state=weak.lock(); if(!state || !page || !state->valid()) return; const auto values=desktop_ui::preview_peer_details(*state->provider,state->peer).invite_links; if(!values) { page->reject(); return; } const auto it=std::find_if(values->begin(),values->end(),[&](const auto& link) { return link.id==id; }); if(it==values->end() || it->revoked!=wasRevoked) { page->accept(); return; } const bool paused=page->isVisible() && page->updatesEnabled(); if(paused) page->setUpdatesEnabled(false); const auto resume=qScopeGuard([page,paused] { if(page && paused) { page->setUpdatesEnabled(true); page->update(); } }); const auto link=*it; const bool expired=native_invite_expired(link,QDateTime::currentMSecsSinceEpoch()); const auto caption=!link.title.empty() ? qstr(link.title) : link.revoked ? QString("Invite link") : expired ? QString("Expired link") : link.permanent ? QString("Permanent link") : QString("Invite link"); page->setWindowTitle(caption); title->setText(caption); while(auto* item=body->takeAt(0)) { if(auto* widget=item->widget()) { widget->hide(); widget->deleteLater(); } delete item; }
+        state->refreshDetail=[this,weak=std::weak_ptr<NativeInvitePageContext>(state),page=QPointer<QDialog>(dialog),title,body,id,wasRevoked] { auto state=weak.lock(); if(!state || !page || !state->valid()) return; const auto values=desktop_ui::preview_peer_details(*state->provider,state->peer).invite_links; if(!values) { page->reject(); return; } const auto it=std::find_if(values->begin(),values->end(),[&](const auto& link) { return link.id==id; }); if(it==values->end() || it->revoked!=wasRevoked) { page->accept(); return; } const bool paused=page->isVisible() && page->updatesEnabled(); if(paused) page->setUpdatesEnabled(false); const auto resume=qScopeGuard([page,paused] { if(page && paused) { page->setUpdatesEnabled(true); page->update(); } }); const auto link=*it; const bool expired=native_invite_expired(link,QDateTime::currentMSecsSinceEpoch()); const auto caption=!link.title.empty() ? qstr(link.title) : link.revoked ? QString("Invite link") : expired ? QString("Expired link") : link.permanent ? QString("Permanent link") : QString("Invite link"); page->setWindowTitle(caption); title->setText(caption); while(auto* item=body->takeAt(0)) { if(auto* widget=item->widget()) { widget->hide(); widget->setObjectName(QString()); for(auto* child:widget->findChildren<QObject*>()) child->setObjectName(QString()); widget->deleteLater(); } delete item; }
             auto* field=new QPushButton(qstr(link.url).mid(8)); field->setObjectName("inviteDetailLink"); field->setFixedSize(320,42); field->setAccessibleName(qstr(link.url)); QFont linkFont("Open Sans"); linkFont.setPixelSize(13); field->setText(QFontMetrics(linkFont).elidedText(qstr(link.url).mid(8),Qt::ElideRight,270)); field->setStyleSheet(QString("QPushButton {background:%1;color:%2;border:0;border-radius:5px;padding:0 36px 0 14px;text-align:left;font-size:13px;}").arg(desktop_ui::design::active_theme().hover,desktop_ui::design::active_theme().text_primary)); auto* fieldWrap=new QWidget(); auto* fieldLayout=new QVBoxLayout(fieldWrap); fieldLayout->setContentsMargins(22,7,22,14); fieldLayout->addWidget(field); body->addWidget(fieldWrap); auto* more=new QToolButton(field); more->setObjectName("inviteDetailMore"); more->setAccessibleName("Invite link options"); more->setGeometry(284,0,36,44); more->setIcon(desktop_assets::native_icon("invite_more",32,native_settings_muted_ink())); more->setIconSize(QSize(32,32)); more->setStyleSheet("QToolButton {border:0;background:transparent;}"); QObject::connect(more,&QToolButton::clicked,page,[this,state,link,more] { show_invite_link_menu(state,link,more->mapToGlobal(QPoint(0,44))); }); QObject::connect(field,&QPushButton::clicked,page,[state,link] { if(state->valid()) QApplication::clipboard()->setText(qstr(link.url)); });
             auto* buttons=new QWidget(); auto* actions=new QHBoxLayout(buttons); actions->setContentsMargins(22,0,22,16); actions->setSpacing(10); if(link.revoked) { auto* remove=native_invite_button("Delete Link","invite_delete",buttons); remove->setObjectName("inviteDetailDelete"); actions->addWidget(remove); QObject::connect(remove,&QPushButton::clicked,page,[this,state,link] { confirm_invite_mutation(state,link,true); }); } else if(expired) { auto* reactivate=native_invite_button("Reactivate Link","invite_reactivate",buttons); reactivate->setObjectName("inviteDetailReactivate"); actions->addWidget(reactivate); QObject::connect(reactivate,&QPushButton::clicked,page,[this,state,link] { show_invite_link_editor(state,link); }); } else { auto* copy=native_invite_button("Copy Link","invite_copy",buttons); copy->setObjectName("inviteDetailCopy"); auto* share=native_invite_button("Share Link","invite_share",buttons); share->setObjectName("inviteDetailShare"); actions->addWidget(copy,1); actions->addWidget(share,1); QObject::connect(copy,&QPushButton::clicked,page,[state,link] { if(state->valid()) QApplication::clipboard()->setText(qstr(link.url)); }); QObject::connect(share,&QPushButton::clicked,page,[this,state,link] { show_invite_share_dialog(state,link); }); } body->addWidget(buttons);
             if(expired && !link.revoked) { const bool timeExpired=link.expires_at_ms>0 && link.expires_at_ms<=QDateTime::currentMSecsSinceEpoch(); auto* help=new NativeSettingsHelpDivider(timeExpired ? "The time limit for this link has expired." : "This link reached its usage limit."); help->setObjectName(timeExpired ? "inviteDetailExpired" : "inviteDetailUsed"); help->setProperty("nativeAttentionHelp",timeExpired); help->refreshPalette(); body->addWidget(help); } else if(link.expires_at_ms && !link.revoked) body->addWidget(new NativeSettingsHelpDivider("This link expires on "+QDateTime::fromMSecsSinceEpoch(link.expires_at_ms).toString("MMM d, yyyy HH:mm")+"."));
@@ -7869,7 +7891,7 @@ private:
 
     void fill_peer_invite_links(const std::shared_ptr<NativeInvitePageContext>& state) {
         if(!state->valid()) return;
-        while(auto* item=state->body->takeAt(0)) { if(auto* widget=item->widget()) { widget->hide(); widget->deleteLater(); } delete item; }
+        while(auto* item=state->body->takeAt(0)) { if(auto* widget=item->widget()) { widget->hide(); widget->setObjectName(QString()); for(auto* child:widget->findChildren<QObject*>()) child->setObjectName(QString()); widget->deleteLater(); } delete item; }
         const auto data=desktop_ui::preview_peer_details(*state->provider,state->peer).invite_links; if(!data) return;
         const auto permanent=std::find_if(data->begin(),data->end(),[](const auto& link) { return link.permanent && !link.revoked; });
         native_settings_section(state->body,"Primary link");
@@ -7986,6 +8008,16 @@ private:
         };
         if(peer.peer_kind!="channel") { auto* permissions=native_settings_row(rows,"Permissions"); permissions->setObjectName("peerManagementPermissions"); const auto refresh=[provider,id,row=QPointer<NativeSettingsRow>(permissions)] { if(!row) return; const auto value=desktop_ui::preview_peer_details(*provider,id).group_permissions; if(value) row->setValue(QString::number(QString::number(value->allowed,2).count(QLatin1Char('1')))+"/14"); }; refresh(); QObject::connect(permissions,&QPushButton::clicked,dialog,[this,valid,id,refresh] { if(valid()) show_peer_permissions(id,refresh); }); }
         auto* inviteLinks=native_settings_row(rows,"Invite Links"); inviteLinks->setObjectName("peerManagementInviteLinks"); const auto refreshLinks=[provider,id,row=QPointer<NativeSettingsRow>(inviteLinks)] { if(!row) return; const auto links=desktop_ui::preview_peer_details(*provider,id).invite_links; if(links) row->setValue(QString::number(std::count_if(links->begin(),links->end(),[](const auto& link) { return !link.revoked; }))); }; refreshLinks(); QObject::connect(inviteLinks,&QPushButton::clicked,dialog,[this,valid,id,refreshLinks] { if(valid()) show_peer_invite_links(id,refreshLinks); });
+        const auto requestDetails=desktop_ui::preview_peer_details(*provider,id);
+        if(requestDetails.pending_requests_count.value_or(0)>0) {
+            auto* requests=native_settings_row(rows,"Join Requests",QString::number(*requestDetails.pending_requests_count));
+            requests->setObjectName("peerManagementJoinRequests");
+            QObject::connect(requests,&QPushButton::clicked,dialog,[this,valid,dialog,id] {
+                if(!valid()) return; dialog->reject();
+                store_.set_selected_conversation(id); conversation_->setText(qstr(id)); render_store();
+                set_details_panel_visible(true); set_right_info_mode(RightInfoMode::Requests);
+            });
+        }
         auto* admins=native_settings_row(rows,"Administrators","1"); admins->setObjectName("peerManagementAdmins"); QObject::connect(admins,&QPushButton::clicked,dialog,[openMembers] { openMembers(true); });
         auto* members=native_settings_row(rows,peer.peer_kind=="channel" ? "Subscribers" : "Members",QString::number(peer.participant_user_ids.size())); members->setObjectName("peerManagementMembersAction"); QObject::connect(members,&QPushButton::clicked,dialog,[openMembers] { openMembers(false); });
         auto* error=new QLabel(); error->setObjectName("peerManagementError"); error->setWordWrap(true); error->setContentsMargins(22,0,22,0); error->setStyleSheet("color:#e34d4d;background:transparent;font-size:13px;"); error->hide(); root->addWidget(error);
@@ -9463,10 +9495,18 @@ protected:
     }
 
     void activate_smoke_window() {
-        if((args_.gui_smoke || args_.preview_smoke || args_.ui_workflow_smoke) && QApplication::platformName()=="offscreen") {
+        if(!(args_.gui_smoke || args_.preview_smoke || args_.ui_workflow_smoke)) return;
+        if(QApplication::platformName()=="offscreen") {
             // The offscreen QPA has no window manager to honor activateWindow.
             // Select a real Qt active-window/focus state for the isolated fixture.
             QApplication::setActiveWindow(this);
+        } else if(QApplication::platformName()=="windows" && isVisible() && !isActiveWindow()) {
+            // A spawned native fixture can lose foreground activation between
+            // sheets. Request ordinary QPA activation and observe the real result.
+            activateWindow();
+            QElapsedTimer activation; activation.start();
+            while(!isActiveWindow() && activation.elapsed()<500)
+                QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents,10);
         }
     }
 
@@ -15732,6 +15772,67 @@ protected:
         if(!args_.smoke_save_dir.empty()) details_panel_->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("info-service-cover.png"));
     }
 
+    void check_preview_join_requests() {
+        const auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
+        const auto oldClient=client_; const auto oldStore=store_; const auto oldMode=right_info_mode_; const auto oldNames=sender_names_;
+        const bool oldShown=!details_panel_->isHidden(); const auto oldSize=size();
+        const auto restore=qScopeGuard([&] { client_=oldClient; store_=oldStore; sender_names_=oldNames; resize(oldSize); conversation_->setText(qstr(store_.selected_conversation_id())); render_store(); set_details_panel_visible(oldShown); set_right_info_mode(oldMode); });
+        client_=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),"alice"); client_->connect("preview",0); client_->login("alice","preview","ui");
+        const auto created=client_->create_conversation({"blake"},"Requests fixture"); require(created.ok,"requests group creation failed");
+        const auto id=created.conversation.conversation_id;
+        require(client_->send_message(id,"History retained through request actions").ok,"request history fixture failed");
+        store_.apply_sync(client_->conversation_sync()); store_.set_selected_conversation(id); conversation_->setText(qstr(id)); resize(1100,720); render_store(); set_details_panel_visible(true);
+        const auto now=QDateTime::currentMSecsSinceEpoch();
+        require(desktop_ui::preview_seed_join_requests(*client_,id,{{"request-one","requester-one","Riley Chen","",now},{"request-two","requester-two","Sam Taylor","",now-86400000}}),"request directory seed failed");
+        require(!desktop_ui::preview_seed_join_requests(*client_,id,{{"same","one","One","",now},{"same","two","Two","",now}}),"duplicate request seed accepted");
+        show_peer_management(); auto* management=first_top_level("peerManagementModal");
+        auto* entry=management ? management->findChild<QPushButton*>("peerManagementJoinRequests") : nullptr;
+        require(entry,"positive pending count did not expose management entry"); entry->click(); qApp->processEvents();
+        require(detail_section_title_->text()=="Join Requests" && detail_requests_section_->isVisible() && detail_members_section_->isHidden() && detail_member_search_button_->isVisible(),"requests header/section/search mismatch");
+        auto rows=detail_requests_section_->findChildren<QWidget*>("joinRequestRow"); require(rows.size()==2 && rows[0]->height()==99,"request rows not native99px");
+        auto* add=rows[0]->findChild<QPushButton*>("joinRequestAccept"); require(add && add->pos()==QPoint(71,58) && add->height()==30 && add->text()=="Add to Group","request accept geometry mismatch");
+        if(!args_.smoke_save_dir.empty()) details_panel_->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("info-join-requests.png"));
+        detail_member_search_button_->click(); detail_member_search_->setText("rIlEy"); qApp->processEvents();
+        require(detail_requests_section_->findChildren<QWidget*>("joinRequestRow",Qt::FindDirectChildrenOnly).size()==1,"requests search did not select exactly one user");
+        require(!detail_requests_section_->findChild<QPushButton*>("joinRequestAccept")->isHidden(),"request search result invisible");
+        detail_member_search_->setText("no matching user"); qApp->processEvents(); require(detail_requests_section_->findChild<QLabel*>("joinRequestsStatus")->text()=="No users found.","requests no-match missing");
+        detail_member_search_cancel_->click(); qApp->processEvents();
+        // Removed widgets await deferred deletion; choose only the current visible row.
+        QPushButton* accept=nullptr; for(auto* row:detail_requests_section_->findChildren<QWidget*>("joinRequestRow")) if(!row->isHidden() && row->property("requestId")=="request-one") accept=row->findChild<QPushButton*>("joinRequestAccept");
+        require(accept,"visible request accept missing"); const auto before=store_.selected_conversation()->messages.size(); const auto chatCount=store_.conversations().size(); require(before>0 && chatCount>1,"nonempty history/multi-chat fixture missing"); accept->click(); qApp->processEvents();
+        auto details=desktop_ui::preview_peer_details(*client_,id); require(details.pending_requests_count==1 && details.join_requests->size()==1,"accept did not remove request");
+        require(store_.conversations().size()==chatCount && store_.selected_conversation()->messages.size()==before && std::count(store_.selected_conversation()->participant_user_ids.begin(),store_.selected_conversation()->participant_user_ids.end(),"requester-one")==1,"accept lost history or duplicated membership");
+        require(!desktop_ui::preview_review_join_request(*client_,id,"request-one",true).ok,"repeat approval accepted");
+        require(sender_names_.value("requester-one")=="Riley Chen","approved member lost display name");
+        QPushButton* dismiss=nullptr; for(auto* row:detail_requests_section_->findChildren<QWidget*>("joinRequestRow")) if(!row->isHidden()) dismiss=row->findChild<QPushButton*>("joinRequestDismiss");
+        require(dismiss,"dismiss missing"); dismiss->click(); qApp->processEvents(); require(desktop_ui::preview_peer_details(*client_,id).pending_requests_count==0,"dismiss left request");
+        require(detail_requests_section_->findChild<QLabel*>("joinRequestsStatus")->text()=="No pending requests.","empty requests missing");
+        detail_back_button_->click(); require(right_info_mode_==RightInfoMode::Profile && detail_requests_section_->isHidden() && detail_member_search_->text().isEmpty(),"requests Back leaked page/search");
+        const auto channel=desktop_ui::preview_create_channel(*client_,"Channel requests"); require(channel.ok,"request channel creation failed");
+        const auto cid=channel.conversation.conversation_id;
+        const auto links=desktop_ui::preview_peer_details(*client_,cid).invite_links; require(links && !links->empty(),"request link fixture missing");
+        const auto link=links->front().id;
+        require(desktop_ui::preview_seed_join_requests(*client_,cid,{{"channel-request","channel-requester","Morgan Lee",link,now}}),"channel request seed failed");
+        require(desktop_ui::preview_peer_details(*client_,cid).invite_links->front().requests==1,"linked request count absent");
+        store_.apply_sync(client_->conversation_sync()); store_.set_selected_conversation(cid); conversation_->setText(qstr(cid)); render_store(); set_right_info_mode(RightInfoMode::Requests); qApp->processEvents();
+        auto* channelAdd=detail_requests_section_->findChild<QPushButton*>("joinRequestAccept"); require(channelAdd && channelAdd->text()=="Add to Channel","channel action caption wrong");
+        if(!args_.smoke_save_dir.empty()) details_panel_->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("info-channel-join-requests.png"));
+        // An old visible action must not affect another peer or provider session.
+        QPointer<QPushButton> stale=channelAdd;
+        channelAdd->setFocus(); update_details_profile_panel(); qApp->processEvents(); require(stale && detail_requests_section_->findChild<QPushButton*>("joinRequestAccept")==stale && stale->hasFocus(),"unchanged request refresh replaced focused button");
+        store_.set_selected_conversation(id); render_store(); require(right_info_mode_==RightInfoMode::Profile && detail_requests_section_->isHidden(),"requests mode leaked into another peer"); stale->click(); require(desktop_ui::preview_peer_details(*client_,cid).pending_requests_count==1,"old peer action approved a request");
+        store_.set_selected_conversation(cid); render_store(); set_right_info_mode(RightInfoMode::Requests); qApp->processEvents();
+        detail_requests_section_->findChild<QPushButton*>("joinRequestAccept")->click();
+        const auto accepted=desktop_ui::preview_peer_details(*client_,cid); require(accepted.pending_requests_count==0 && accepted.invite_links->front().requests==0 && accepted.invite_links->front().usage==1,"linked approval counts incorrect");
+        require(desktop_ui::preview_seed_invite_activity(*client_,cid,link,1,3,now,0),"count-only request setup failed");
+        update_details_profile_panel(); qApp->processEvents();
+        require(!desktop_ui::preview_peer_details(*client_,cid).join_requests && desktop_ui::preview_peer_details(*client_,cid).pending_requests_count==3 && detail_requests_section_->findChildren<QWidget*>("joinRequestRow").isEmpty() && detail_requests_section_->findChild<QLabel*>("joinRequestsStatus")->text().contains("unavailable"),"count-only activity fabricated requester rows");
+        require(!desktop_ui::preview_seed_join_requests(*client_,"ref_group_three",{{"unauthorized","stranger","Stranger","",now}}),"non-creator request seed accepted");
+        auto formal=backend::make_backend(); require(!desktop_ui::preview_seed_join_requests(*formal,cid,{}) && !desktop_ui::preview_review_join_request(*formal,cid,"channel-request",true).ok,"formal provider exposed preview requests");
+        client_=formal; update_details_profile_panel(); qApp->processEvents(); require(detail_requests_section_->findChild<QLabel*>("joinRequestsStatus")->text().contains("unavailable"),"formal requests invented an empty directory");
+        std::cout<<"[ok ] native Join Requests group rows/search/no-match/accept/dismiss/empty/repeat/history/Back;preview-only directory,formal API deferred\n";
+    }
+
     void check_preview_chat_send_settings() {
         const auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
         const auto original=QSettings().value("chat/send_on_enter",true); const auto originalMode=composer_->sendOnEnter();
@@ -15799,6 +15900,15 @@ protected:
             store_.set_selected_conversation("ref_user_hello_blake"); render_store(); const auto* conversation=store_.selected_conversation();
             require(conversation && !conversation->messages.empty(),"double-click reply fixture missing"); const auto target=qstr(conversation->messages.front().message_id);
             activate_smoke_window(); messages_->setFocus(); messages_->messageActivated(target);
+            // Native window activation after closing a sheet can be queued by QPA.
+            // Observe that transition without assigning artificial Windows focus.
+            QElapsedTimer replyFocusWait; replyFocusWait.start();
+            while(!composer_->hasFocus() && replyFocusWait.elapsed()<500)
+                QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents,10);
+            if(!composer_->hasFocus()) std::cerr<<"[reply-focus] active="<<isActiveWindow()
+                <<" visible="<<composer_->isVisible()<<" enabled="<<composer_->isEnabled()
+                <<" modal-depth="<<(modal_host_ ? modal_host_->depth() : 0)
+                <<" focus="<<(QApplication::focusWidget() ? QApplication::focusWidget()->objectName().toStdString() : "none")<<std::endl;
             require(composer_reply_target_id_==target && composer_reply_mode_=="Reply" && composer_->hasFocus(),"double-click reply did not focus composer");
             messages_->messageActivated("missing_reply_target"); require(composer_reply_target_id_==target,"unknown message replaced the reply target");
             const auto actionOriginal=message_action_id_->text(); const auto emojiOriginal=reaction_emoji_->text(); const auto conversationOriginal=conversation_->text();
@@ -15910,7 +16020,7 @@ protected:
             QElapsedTimer timer; timer.start();
             while((!logged_in_ || !client_) && timer.elapsed()<5000) { QEventLoop loop; QTimer::singleShot(20,&loop,&QEventLoop::quit); loop.exec(); }
             if(!client_ || !desktop_ui::is_preview_backend(*client_) || !active_cache_file_.empty()) throw std::runtime_error("profile checks require isolated preview backend");
-            show_profile_reference_dialog(); check_preview_profile_name(); modal_host_->dismissAll(); check_preview_about(); check_preview_native_messages(); check_preview_contact_delete_confirmation(); check_preview_chat_send_settings(); check_preview_info_subpages();
+            show_profile_reference_dialog(); check_preview_profile_name(); modal_host_->dismissAll(); check_preview_about(); check_preview_native_messages(); check_preview_contact_delete_confirmation(); check_preview_chat_send_settings(); check_preview_info_subpages(); check_preview_join_requests();
             std::cout << "desktop preview profile frontend smoke ok\n"; qApp->exit(0);
         } catch(const std::exception& error) { std::cerr << "desktop preview profile frontend smoke failed: " << error.what() << "\n"; qApp->exit(1); }
     }
@@ -16742,7 +16852,7 @@ protected:
                 capture_settings("profile-theme-"+dt::theme_name(variant).toLower());
             }
             check_preview_profile_name();
-            modal_host_->dismissAll(); check_preview_about(); check_preview_native_messages(); check_preview_contact_delete_confirmation(); check_preview_chat_send_settings(); check_preview_info_subpages(); check_preview_notifications(); check_preview_calls(); std::cout << "[ok ] profile links/header icons and settings hints follow live native schemes\n"; std::cout << "[timing] cumulative_ms=" << smoke_elapsed.elapsed() << std::endl;
+            modal_host_->dismissAll(); check_preview_about(); check_preview_native_messages(); check_preview_contact_delete_confirmation(); check_preview_chat_send_settings(); check_preview_info_subpages(); check_preview_join_requests(); check_preview_notifications(); check_preview_calls(); std::cout << "[ok ] profile links/header icons and settings hints follow live native schemes\n"; std::cout << "[timing] cumulative_ms=" << smoke_elapsed.elapsed() << std::endl;
 
 
             show_native_privacy_page(); auto* privacy=first_top_level("privacySettingsModal"); require(privacy && !privacy->findChild<QLineEdit*>("privacyTargetUser"),"native Privacy exposed a debug form"); capture_settings("privacy-runtime"); auto* phone_row=settings_row(privacy,"Phone Number"); require(phone_row,"privacy phone row missing"); phone_row->click(); auto* choice=first_top_level("settingsChoiceModal"); require(choice,"privacy choices missing"); for(auto* radio:choice->findChildren<QRadioButton*>()) if(radio->text()=="Nobody") radio->setChecked(true); button(choice,"Save")->click(); require(phone_row->value()=="Nobody","preview privacy choice did not update"); modal_host_->dismissAll();
@@ -17885,6 +17995,7 @@ protected:
         const auto* conv = store_.selected_conversation();
         const auto memberSearchPeer=conv ? qstr(conv->conversation_id) : QString();
         if(detail_member_search_ && detail_member_search_peer_!=memberSearchPeer) {
+            if(right_info_mode_==RightInfoMode::Requests) right_info_mode_=RightInfoMode::Profile;
             detail_member_search_peer_=memberSearchPeer; detail_member_search_shown_=false;
             const QSignalBlocker block(detail_member_search_); detail_member_search_->clear();
         }
@@ -17894,6 +18005,7 @@ protected:
             if (detail_identity_section_ != nullptr) detail_identity_section_->setVisible(false);
             if (detail_media_section_ != nullptr) detail_media_section_->setVisible(false);
             if (detail_members_section_ != nullptr) detail_members_section_->setVisible(false);
+            if (detail_requests_section_) detail_requests_section_->hide();
             if (detail_danger_section_ != nullptr) detail_danger_section_->setVisible(false);
             if (detail_back_button_ != nullptr) detail_back_button_->setVisible(false);
             if (detail_section_title_ != nullptr) detail_section_title_->setText(QStringLiteral("Info"));
@@ -18184,11 +18296,83 @@ protected:
         right_members_label_ = members;
     }
 
+    void update_join_requests() {
+        // This directory is explicit provider data. A count alone cannot produce names.
+        const auto* peer=store_.selected_conversation();
+        if(!peer || !client_) return;
+        const auto id=peer->conversation_id; const auto provider=client_; const auto generation=session_generation_;
+        const auto details=desktop_ui::preview_peer_details(*provider,id);
+        const auto query=detail_member_search_->text().trimmed();
+        QCryptographicHash signature(QCryptographicHash::Sha256);
+        const auto part=[&](const QByteArray& value) { signature.addData(QByteArray::number(value.size())); signature.addData(":"); signature.addData(value); };
+        part(QByteArray::number(reinterpret_cast<quintptr>(provider.get()))); part(QByteArray::number(session_generation_));
+        part(QByteArray::fromStdString(id)); part(QByteArray::fromStdString(peer->peer_kind)); part(query.toUtf8()); part(QByteArray::number(int(desktop_ui::design::active_theme_variant())));
+        for(const auto* token:{"windowBg","windowFg","windowSubTextFg","activeButtonBg","activeButtonFg","activeButtonBgOver","lightButtonFg","lightButtonBg","lightButtonBgOver"}) part(native_resolved_color(token,Qt::transparent).name(QColor::HexArgb).toUtf8());
+        part(QDate::currentDate().toString(Qt::ISODate).toUtf8()); part(QLocale().name().toUtf8());
+        part(details.can_manage.value_or(false) ? "manage" : "unavailable"); part(details.join_requests ? "known" : "unknown");
+        if(details.join_requests) for(const auto& request:*details.join_requests) {
+            part(QByteArray::fromStdString(request.id)); part(QByteArray::fromStdString(request.user_id));
+            part(QByteArray::fromStdString(request.display_name)); part(QByteArray::number(request.requested_at_ms));
+        }
+        const auto digest=signature.result();
+        if(detail_requests_signature_==digest && detail_requests_layout_->count()) return;
+        detail_requests_signature_=digest;
+        while(auto* item=detail_requests_layout_->takeAt(0)) {
+            if(auto* widget=item->widget()) { widget->hide(); widget->setObjectName(QString()); for(auto* child:widget->findChildren<QObject*>()) child->setObjectName(QString()); widget->deleteLater(); } delete item;
+        }
+        const auto label=[this](const QString& text) {
+            auto* empty=new QLabel(text); empty->setObjectName("joinRequestsStatus"); empty->setWordWrap(true);
+            empty->setAlignment(Qt::AlignCenter); empty->setContentsMargins(22,20,22,20);
+            empty->setStyleSheet(QString("background:transparent;color:%1;font:13px 'Open Sans';").arg(native_settings_muted_ink().name()));
+            detail_requests_layout_->addWidget(empty);
+        };
+        if(!details.can_manage.value_or(false) || !details.join_requests) {
+            label(QStringLiteral("Join requests are unavailable for this account.")); return;
+        }
+        int shown=0;
+        for(const auto& request:*details.join_requests) {
+            const auto name=request.display_name.empty() ? qstr(request.user_id) : qstr(request.display_name);
+            if(!query.isEmpty() && !name.contains(query,Qt::CaseInsensitive) && !qstr(request.user_id).contains(query,Qt::CaseInsensitive)) continue;
+            ++shown;
+            auto* row=new NativeRequestRow(); row->setObjectName("joinRequestRow"); row->setProperty("requestId",qstr(request.id)); row->setFixedHeight(99);
+            auto* photo=new QLabel(row); photo->setGeometry(16,7,42,42); photo->setPixmap(avatar_pixmap_for(request.user_id,name,42));
+            auto* title=new NativeRequestText(name,row); title->setObjectName("joinRequestName"); title->setGeometry(74,9,std::max(1,details_panel_->viewport()->width()-82),20);
+            title->setStyleSheet(QString("background:transparent;color:%1;font:600 13px 'Open Sans';").arg(native_settings_body_ink().name()));
+            const auto at=QDateTime::fromMSecsSinceEpoch(request.requested_at_ms).toLocalTime(); const auto today=QDate::currentDate();
+            const auto day=at.date()==today ? QStringLiteral("today") : at.date()==today.addDays(-1) ? QStringLiteral("yesterday") : QLocale().toString(at.date(),QStringLiteral("d MMMM"));
+            auto* status=new NativeRequestText(QStringLiteral("Requested %1 at %2").arg(day,QLocale().toString(at.time(),QLocale::ShortFormat)),row);
+            status->setTextFormat(Qt::PlainText); status->setObjectName("joinRequestDate"); status->setGeometry(74,30,std::max(1,details_panel_->viewport()->width()-82),20);
+            status->setStyleSheet(QString("background:transparent;color:%1;font:13px 'Open Sans';").arg(native_settings_muted_ink().name()));
+            int x=71;
+            for(bool accept:{true,false}) {
+                auto* button=new NativeRoundButton(accept ? peer->peer_kind=="channel" ? "Add to Channel" : "Add to Group" : "Dismiss",6,4,accept,row);
+                button->setObjectName(accept ? "joinRequestAccept" : "joinRequestDismiss"); button->setAutoDefault(false); button->setFocusPolicy(Qt::StrongFocus);
+                QFont font("Open Sans"); font.setPixelSize(13); font.setWeight(QFont::DemiBold); button->setFont(font);
+                const auto fg=native_resolved_color(accept ? "activeButtonFg" : "lightButtonFg",accept ? QColor(Qt::white) : QColor(desktop_ui::design::native_settings_colors().active_text));
+                const auto bg=native_resolved_color(accept ? "activeButtonBg" : "lightButtonBg",accept ? QColor(desktop_ui::design::native_settings_colors().active_text) : native_contact_color(NativeContactColor::Background));
+                const auto over=native_resolved_color(accept ? "activeButtonBgOver" : "lightButtonBgOver",bg);
+                button->setStyleSheet(QString("QPushButton {background:%1;color:%2;border:0;border-radius:4px;padding:0;font:600 13px 'Open Sans';} QPushButton:hover {background:%3;}").arg(bg.name(),fg.name(),over.name()));
+                const int width=qCeil(QFontMetricsF(font).horizontalAdvance(button->text()))+28;
+                button->setGeometry(x,58,width,30); x+=width+9;
+                QObject::connect(button,&QPushButton::clicked,this,[this,provider,generation,id,requestId=request.id,userId=request.user_id,name,accept] {
+                    if(provider!=client_ || generation!=session_generation_ || store_.selected_conversation_id()!=id || right_info_mode_!=RightInfoMode::Requests) return;
+                    const auto result=desktop_ui::preview_review_join_request(*provider,id,requestId,accept);
+                    if(!result.ok) { show_information(this,"Join Requests",qstr(result.error_message)); update_details_profile_panel(); return; }
+                    if(accept) sender_names_.insert(qstr(userId),name);
+                    auto metadata=result.conversation; metadata.full_snapshot=false; metadata.messages.clear(); metadata.changes.clear(); metadata.read_markers.clear();
+                    backend::SyncResult delta; delta.ok=true; delta.conversations.push_back(std::move(metadata)); store_.apply_incremental_sync(delta); render_store();
+                });
+            }
+            detail_requests_layout_->addWidget(row);
+        }
+        if(!shown) label(query.isEmpty() ? QStringLiteral("No pending requests.") : QStringLiteral("No users found."));
+    }
+
     void update_info_member_search() {
         if(!detail_member_search_row_ || !detail_cover_controls_ || !detail_member_search_cancel_ || !detail_member_search_button_ || !detail_member_search_) return;
         const auto* peer=store_.selected_conversation();
-        const bool available=peer && right_info_mode_==RightInfoMode::Members
-            && (peer->participant_user_ids.size()>=20 || !detail_member_search_->text().isEmpty());
+        const bool available=peer && (right_info_mode_==RightInfoMode::Requests || (right_info_mode_==RightInfoMode::Members
+            && (peer->participant_user_ids.size()>=20 || !detail_member_search_->text().isEmpty())));
         if(!available) detail_member_search_shown_=false;
         const bool shown=available && detail_member_search_shown_;
         detail_member_search_button_->setVisible(available && !shown);
@@ -18215,7 +18399,7 @@ protected:
 
     void set_right_info_mode(RightInfoMode mode) {
         if (right_info_mode_ != mode) ++media_view_generation_;
-        if(mode!=RightInfoMode::Members && detail_member_search_) {
+        if(right_info_mode_!=mode && detail_member_search_) {
             detail_member_search_shown_=false;
             const QSignalBlocker block(detail_member_search_); detail_member_search_->clear();
         }
@@ -18246,7 +18430,7 @@ protected:
         if (detail_section_title_ != nullptr) {
             detail_section_title_->setText(profile
                 ? right_profile_label_
-                : (media ? right_media_label_ : right_members_label_));
+                : (right_info_mode_==RightInfoMode::Requests ? QStringLiteral("Join Requests") : media ? right_media_label_ : right_members_label_));
         }
         detail_link_label_->setVisible(!detail_link_label_->text().isEmpty());
         detail_description_label_->setVisible(!detail_description_label_->text().isEmpty());
@@ -18255,6 +18439,8 @@ protected:
         detail_media_section_->setVisible(media || (profile && detail_media_list_->count()>0));
         const bool broadcast_profile=profile && peer_kind==DetailPeerKind::BroadcastChannel;
         detail_members_section_->setVisible(!broadcast_profile && !bot && ((!service && (profile || members)) || (service && profile && detail_members_list_->count()>0)));
+        detail_requests_section_->setVisible(conversation && right_info_mode_==RightInfoMode::Requests);
+        if(right_info_mode_==RightInfoMode::Requests) update_join_requests();
         if(detail_members_header_) detail_members_header_->setVisible(profile && group_or_channel);
         if(auto* layout=detail_members_section_->layout()) {
             layout->setContentsMargins(0,profile ? 12 : 0,0,12); layout->setSpacing(profile ? 10 : 0);
@@ -22946,6 +23132,9 @@ protected:
     QListWidget* detail_voice_list_ {nullptr};
     QWidget* detail_members_section_ {nullptr};
     QWidget* detail_members_header_=nullptr;
+    QWidget* detail_requests_section_=nullptr;
+    QVBoxLayout* detail_requests_layout_=nullptr;
+    QByteArray detail_requests_signature_;
     QLabel* detail_members_title_ {nullptr};
     QLineEdit* detail_member_search_ {nullptr};
     QWidget* detail_member_search_row_ {nullptr};

@@ -26,6 +26,11 @@ struct PreviewInviteLink {
 };
 struct PreviewInviteLinkResult : backend::AckResult { PreviewInviteLink link; };
 
+struct PreviewJoinRequest {
+    std::string id,user_id,display_name,invite_link_id;
+    long long requested_at_ms=0;
+};
+
 struct PreviewPeerDetails {
     std::string username;
     std::string phone;
@@ -39,6 +44,8 @@ struct PreviewPeerDetails {
     std::optional<bool> can_manage;
     std::optional<PreviewGroupPermissions> group_permissions;
     std::optional<std::vector<PreviewInviteLink>> invite_links;
+    std::optional<std::vector<PreviewJoinRequest>> join_requests;
+    std::optional<int> pending_requests_count;
     int auto_delete_seconds {0};
     std::optional<bool> sharing_disabled;
     bool sharing_disabled_by_peer=false,sharing_request_pending=false;
@@ -62,6 +69,10 @@ struct PreviewPeerDetails {
 [[nodiscard]] PreviewInviteLinkResult preview_save_invite_link(backend::ChatBackend& backend,
     const std::string& conversation_id,const std::string& link_id,const std::string& title,
     long long expires_at_ms,int usage_limit,bool request_approval);
+// Isolated creator-only request directory/actions; formal providers remain unavailable.
+[[nodiscard]] bool preview_seed_join_requests(backend::ChatBackend&,const std::string& peer,std::vector<PreviewJoinRequest>);
+[[nodiscard]] backend::ConversationActionResult preview_review_join_request(backend::ChatBackend&,const std::string& peer,const std::string& request,bool accept);
+
 // Isolated scene setup only; never changes messages or runs a real service call.
 [[nodiscard]] bool preview_seed_invite_activity(backend::ChatBackend& backend,
     const std::string& conversation_id,const std::string& link_id,
