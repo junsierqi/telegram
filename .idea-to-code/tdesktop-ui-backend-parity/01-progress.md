@@ -13,9 +13,9 @@
 | Role | Latest Evidence | Covers |
 |------|-----------------|--------|
 | Planner | Requirements REQ-5 TASK-5 and acceptance matrix: plan the next coherent management slice in main.cpp/preview_backend.cpp/h and preview runner. Use explicit preview creator capability, guarded title/about editor, represented member/admin browsing. Preserve normal provider protocol, user mobile edits and running preview294/305. Reference edit_peer_info_box.cpp/info.style for borderless multiline description. Advanced management and strict original pixels remain open. Planned validation types: fixture-only/mock-only Qt, source-only pinned styles/export checks, manual-inspection PNGs; actual desktop needs a working native pipe. | REQ-5 |
-| Implementer | REQ-5 TASK-5 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261119183042;PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261119231024. Replaced minimal profile QR box with shared390px native QR customization;added photo/uppercase username,dynamic bold text height,font slider,source slider dot geometry and boxDividerBg. Preserved invite custom-link behavior and added own/peer actor/provider/scope/generation/username context plus visible-dialog clipboard guards. Updated actual controls fixtures and runner profile payload capture. Two parity docs retain partial status. No normal backend/protocol/resource count changes;mobile2 and both existing previews preserved. | REQ-5 |
-| Validator | REQ-5 TASK-5 final optimized Release exit0;four fixture-only/mock-only focused groups profile/profile-dark2/manage/manage-dark2 and six serialized runtime groups pass;real-product-path localhostTCP7/7. Source-only42/42 and767 exact compiled inputs/5 manifests/42 script hashes equal working/index/export. Actual Release object model probe and15 independently compiled original QR mask comparisons pass.6 actual exported images decode to exact current payloads using artifacts-only zxing-cpp. Profile controls exercise image Copy/default photo/text,font28->34 changes export height,quality/transparent/photo off,lower settings fully scrollable and stale generation retains clipboard sentinel/closes QR/restores owner. Existing updated username and peer identity cases pass. Manual-inspection raw light/dark2 profile dialog/settings captures. Strict26fail9unverified unchanged;desktop pipe unavailable,physical window/flicker unverified. Dedicated long32-character wrap case remains open. No separate agent ran checks. | REQ-5 |
-| Reviewer | REQ-5 TASK-5 same-agent review by root only;no separate agent ran checks. Reviewed Implementation Quality Contract,user-intent fit,pinned peer_qr_box.cpp and state preservation. Counterexamples:stale generation cannot Copy;current own/peer payload remains correct;larger font resizes image;photo off/transparent settings export decode;footer remains reachable;invite custom links retain no username/font settings. Obvious better alternative check:share the existing native QR component and optional slider-dot rendering rather than duplicate another box or change global slider geometry. Source font integer steps20..34 and default28 are preserved;no API changes or new runtime dependency. Full text/gradient/dialog pixel identity,long32-character case,Checklist/Boost/remaining management and original26fail9unverified remain explicit residuals. User mobile files and immutable running previews preserved;no threshold changes,no push. | REQ-5 |
+| Implementer | REQ-5 TASK-5 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261119183042;PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261120003023. Implemented native Checklist creation form/header callbacks,adaptive layout,source limits/counts/separators,shared validation,paste/remove/drag/keyboard actions,emoji and permissions,source toast feedback,silent/schedule/reminder conditions and native date-picker ownership. Generalized existing NativePollDialog constructor without changing defaults and extended the existing empty-backspace callback to multiline tasks. Added isolated CLI Checklist fixtures and long profile QR case;updated two parity docs. No normal backend/protocol/native resource changes;no fabricated sent checklist. Preserved mobile2 and existing previews294/305. | REQ-5 |
+| Validator | REQ-5 TASK-5 final339 optimized Release build exit0;fixture-only/mock-only Checklist light1x/dark2x and six serialized runtime groups pass;real-product-path localhostTCP7/7. Source-only42/42 and767 compiled inputs/5 manifests/42 script hashes equal working/index/export. Actual controls cover eligible/non-Premium/menu suppression,invalid33/65/padded raw task bounds,whitespace slot count,multiline paste,30 rows,pointer drag both directions,QAction reorder/remove,emoji popup,permissions,Cancel/Escape,normal/silent/schedule Cancel/commit/owner closure,unchanged provider versions/messages/composer,stale generation and deferred field event. Rendered full-window toast pixels match alpha composition above the editor in both themes;2 long32-character QR exports decode exactly. Reused328 backend/QR source/object/prior-probe hashes unchanged,no new component probe claimed. Intermediate333 and canceled336 are excluded from acceptance. Strict26fail9unverified unchanged;desktop pipe unavailable,actual desktop/flicker unverified. No separate agent ran checks. | REQ-5 |
+| Reviewer | REQ-5 TASK-5 same-agent review by root only;no separate agent ran checks. Reviewed Implementation Quality Contract,user-intent fit,pinned edit_todo_list_box.cpp/menu_send.cpp/source styles and fallback limits. Counterexamples:padding cannot bypass task limit,blank tasks do not consume slots,invalid draft exposes no send menu,paste capacity preserves overflow,drag/remove keep adjacent content,closed editor cannot run cleared callbacks or leave picker open,service-unavailable keeps flags/time/fields and all provider versions/messages stable. Obvious better alternative check:reuse native poll inputs/row/emoji/calendar/menu/toast infrastructure with optional name/title and isolated local form state,rather than invent server RPC or duplicate a UI framework. Initial apparent toast occlusion was traced to cropped graphics-effect captures;full-frame capture plus actual composited pixels now verifies it,without changing strict gates. Dedicated reminder/scheduled-history Checklist fixtures,custom/rich entities,existing-message edit/add-item/card states,Boost/management/invite states remain explicit residuals. Native resources/mobile/previews preserved;no push. | REQ-5 |
 | Closer | Pre-close verify passed; prior role evidence is current. TASK-5 REQ-5 identified transient top-level menu-window source is closed by a partial milestone, while full native pixel acceptance remains incomplete. Final decision Progress with gate alignment partial26failed9unverified; final preview restarted and available. No commit,push,publish or baseline promotion. Continue static Settings/chat/info alignment with both Show-event and animation regressions retained; no blanket all-display no-flicker claim. | REQ-5 |
 
 ## Milestone History
@@ -7330,5 +7330,127 @@ Validation types: real-product-path, mock-only, fixture-only, source-only, dom-o
 ### 2026-11-19T23:22:11+00:00 - checkpoint
 
 - Detail: Pass328 native profile QR: REQ-5 TASK-5 C-760 I-760 S-760 shared native profile QR/photo/uppercase username/font/background/quality/image Copy and source slider dots/theme role.; verified: fixture-only/mock-only4 focused groups and6 runtime groups;real-product-path TCP7/7;source-only42/42 and767 exact inputs;15 original QR masks;6 decode roundtrips;actual model probe;manual-inspection light/dark2 screenshots;strict26fail9unverified.; gate: partial
+- Covers: REQ-5
+
+### 2026-11-19T23:22:31+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261119232231: agent owns TASK-5
+
+### 2026-11-19T23:22:31+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261119232231 for TASK-5
+
+### 2026-11-19T23:30:34+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261119233034: agent owns TASK-5
+
+### 2026-11-19T23:30:35+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261119233035 for TASK-5
+
+### 2026-11-19T23:33:21+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261119233321: agent owns TASK-5
+
+### 2026-11-19T23:33:22+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261119233322 for TASK-5
+
+### 2026-11-19T23:36:39+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261119233639: agent owns TASK-5
+
+### 2026-11-19T23:36:39+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261119233639 for TASK-5
+
+### 2026-11-19T23:40:18+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261119234018: agent owns TASK-5
+
+### 2026-11-19T23:40:19+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261119234019 for TASK-5
+
+### 2026-11-19T23:57:49+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261119235749: agent owns TASK-5
+
+### 2026-11-19T23:57:49+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261119235749 for TASK-5
+
+### 2026-11-20T00:06:25+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261120000625: agent owns TASK-5
+
+### 2026-11-20T00:06:26+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261120000626 for TASK-5
+
+### 2026-11-20T00:10:54+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261120001054: agent owns TASK-5
+
+### 2026-11-20T00:10:54+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261120001054 for TASK-5
+
+### 2026-11-20T00:19:09+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261120001909: agent owns TASK-5
+
+### 2026-11-20T00:19:09+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261120001909 for TASK-5
+
+### 2026-11-20T00:26:25+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261120002625: agent owns TASK-5
+
+### 2026-11-20T00:26:25+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261120002625 for TASK-5
+
+### 2026-11-20T00:30:23+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261120003023: agent owns TASK-5
+
+### 2026-11-20T00:30:23+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261120003023 for TASK-5
+
+### 2026-11-20T00:41:47+00:00 - role-implementer
+
+- Detail: REQ-5 TASK-5 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261119183042;PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261120003023. Implemented native Checklist creation form/header callbacks,adaptive layout,source limits/counts/separators,shared validation,paste/remove/drag/keyboard actions,emoji and permissions,source toast feedback,silent/schedule/reminder conditions and native date-picker ownership. Generalized existing NativePollDialog constructor without changing defaults and extended the existing empty-backspace callback to multiline tasks. Added isolated CLI Checklist fixtures and long profile QR case;updated two parity docs. No normal backend/protocol/native resource changes;no fabricated sent checklist. Preserved mobile2 and existing previews294/305.
+- Covers: REQ-5
+
+### 2026-11-20T00:41:48+00:00 - role-validator
+
+- Detail: REQ-5 TASK-5 final339 optimized Release build exit0;fixture-only/mock-only Checklist light1x/dark2x and six serialized runtime groups pass;real-product-path localhostTCP7/7. Source-only42/42 and767 compiled inputs/5 manifests/42 script hashes equal working/index/export. Actual controls cover eligible/non-Premium/menu suppression,invalid33/65/padded raw task bounds,whitespace slot count,multiline paste,30 rows,pointer drag both directions,QAction reorder/remove,emoji popup,permissions,Cancel/Escape,normal/silent/schedule Cancel/commit/owner closure,unchanged provider versions/messages/composer,stale generation and deferred field event. Rendered full-window toast pixels match alpha composition above the editor in both themes;2 long32-character QR exports decode exactly. Reused328 backend/QR source/object/prior-probe hashes unchanged,no new component probe claimed. Intermediate333 and canceled336 are excluded from acceptance. Strict26fail9unverified unchanged;desktop pipe unavailable,actual desktop/flicker unverified. No separate agent ran checks.
+- Covers: REQ-5
+
+### 2026-11-20T00:41:48+00:00 - role-reviewer
+
+- Detail: REQ-5 TASK-5 same-agent review by root only;no separate agent ran checks. Reviewed Implementation Quality Contract,user-intent fit,pinned edit_todo_list_box.cpp/menu_send.cpp/source styles and fallback limits. Counterexamples:padding cannot bypass task limit,blank tasks do not consume slots,invalid draft exposes no send menu,paste capacity preserves overflow,drag/remove keep adjacent content,closed editor cannot run cleared callbacks or leave picker open,service-unavailable keeps flags/time/fields and all provider versions/messages stable. Obvious better alternative check:reuse native poll inputs/row/emoji/calendar/menu/toast infrastructure with optional name/title and isolated local form state,rather than invent server RPC or duplicate a UI framework. Initial apparent toast occlusion was traced to cropped graphics-effect captures;full-frame capture plus actual composited pixels now verifies it,without changing strict gates. Dedicated reminder/scheduled-history Checklist fixtures,custom/rich entities,existing-message edit/add-item/card states,Boost/management/invite states remain explicit residuals. Native resources/mobile/previews preserved;no push.
+- Covers: REQ-5
+
+## Pass339 native Checklist creation form (gate: partial)
+
+- Timestamp: 2026-11-20T00:41:49+00:00
+- Delivered: REQ-5 TASK-5 C-761 I-761 S-761 native Checklist form/header/limits/tasks/paste/reorder/emoji/flags/valid-only send menu/silent/schedule/guarded source toast;S-760a long profile QR follow-up.
+- Verified: fixture-only/mock-only focused light/dark2 and6 runtime groups;real-product-path TCP7/7;source-only42/42 and767 exact inputs;reused unchanged component hashes;actual toast alpha pixels;2 long QR decodes;manual-inspection raw captures;strict26fail9unverified.
+- Next: Continue Boost,Checklist card/edit/add-item/rich states,remaining management/invite/frontend differences before backend/newer-upstream comparison;preserve previews294/305.
+- Covers: REQ-5
+
+### Verification - Pass339 native Checklist creation form (gate: partial)
+
+- Timestamp: 2026-11-20T00:41:49+00:00
+- Verified: fixture-only/mock-only focused light/dark2 and6 runtime groups;real-product-path TCP7/7;source-only42/42 and767 exact inputs;reused unchanged component hashes;actual toast alpha pixels;2 long QR decodes;manual-inspection raw captures;strict26fail9unverified.
+- Covers: REQ-5
+
+### 2026-11-20T00:41:49+00:00 - checkpoint
+
+- Detail: Pass339 native Checklist creation form: REQ-5 TASK-5 C-761 I-761 S-761 native Checklist form/header/limits/tasks/paste/reorder/emoji/flags/valid-only send menu/silent/schedule/guarded source toast;S-760a long profile QR follow-up.; verified: fixture-only/mock-only focused light/dark2 and6 runtime groups;real-product-path TCP7/7;source-only42/42 and767 exact inputs;reused unchanged component hashes;actual toast alpha pixels;2 long QR decodes;manual-inspection raw captures;strict26fail9unverified.; gate: partial
 - Covers: REQ-5
 
