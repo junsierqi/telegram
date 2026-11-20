@@ -118,7 +118,9 @@ def main() -> int:
         'leave_btn, &QPushButton::clicked',
         "client->leave_conversation(conversation, true)",
         'label == QStringLiteral("Gift")',
-        "send_gift_to_selected_chat();",
+        "send_gift_to_peer(*peer);",
+        "void send_gift_to_selected_chat()",
+        "right_info_peer_id()",
     ):
         require(token in main_cpp, f"missing right-panel button response token: {token}")
     require(re.search(r"connect\(\s*report_btn\s*,\s*&QPushButton::clicked\s*,[^;]*show_native_report_dialog\(", main_cpp),

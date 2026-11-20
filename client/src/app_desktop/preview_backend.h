@@ -32,6 +32,7 @@ struct PreviewJoinRequest {
 };
 
 struct PreviewPeerDetails {
+    std::string user_id;
     std::string username;
     std::string phone;
     std::string bio;

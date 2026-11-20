@@ -1081,7 +1081,8 @@ public:
             }
         }
         peer = canonical_preview_user(peer);
-        result.username = own ? profile_.username : peer == "blake" || peer == "Hello Blake" ? "heyblake" : lower(peer);
+        result.user_id=peer;
+        result.username = own ? profile_.username : peer == "blake" || peer == "Hello Blake" ? "heyblake" : "";
         result.phone = own ? "+44 7700 900100" : preview_phone(peer);
         result.bio = own ? "Exploring the desktop preview." : "Available for a quick chat. Local preview contact.";
         result.online = own || peer == "blake" || peer == "Hello Blake" || peer == "charlie";

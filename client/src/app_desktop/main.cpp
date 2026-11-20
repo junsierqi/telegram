@@ -3849,7 +3849,12 @@ protected:
         painter.drawText(rect(),Qt::AlignLeft|Qt::AlignTop|Qt::TextSingleLine,fontMetrics().elidedText(text(),Qt::ElideRight,width()));
     }
 };
-class NativeRequestRow final : public QWidget {
+class NativeRequestRow final : public QAbstractButton {
+public:
+    NativeRequestRow() { setFocusPolicy(Qt::StrongFocus); setCursor(Qt::PointingHandCursor); setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed); }
+protected:
+    void paintEvent(QPaintEvent*) override {}
+private:
 protected:
     void resizeEvent(QResizeEvent* event) override {
         QWidget::resizeEvent(event);
@@ -5064,6 +5069,9 @@ int run_smoke(const Args& args) {
 class DesktopWindow final : public QMainWindow {
     enum class DeviceAction { Revoke, Trust, Untrust };
     enum class RightInfoMode { Profile = 0, Media = 1, Members = 2, Requests = 3 };
+    struct InfoSubject { std::string user_id,loaded_id; desktop_ui::DesktopConversation fallback; };
+    struct InfoNavigationState { std::optional<InfoSubject> subject; RightInfoMode mode; QString query; bool search=false; int scroll=0; };
+
     enum class DetailPeerKind { User, Bot, Service, BasicGroup, MegaGroup, BroadcastChannel };
 
 public:
@@ -5811,14 +5819,14 @@ public:
         identity_layout->addWidget(detail_link_label_);
         detail_link_label_->installEventFilter(this); detail_identity->installEventFilter(this);
         detail_peer_qr_=new QToolButton(detail_identity); detail_peer_qr_->setObjectName("detailPeerQr"); detail_peer_qr_->setProperty("nativeAccentIcon","qr"); detail_peer_qr_->setFixedSize(28,28); detail_peer_qr_->setAccessibleName("Show profile QR code"); detail_peer_qr_->setToolTip("Show QR code"); detail_peer_qr_->setCursor(Qt::PointingHandCursor); detail_peer_qr_->setStyleSheet("background:transparent;border:none;padding:0;min-height:28px;max-height:28px;"); detail_peer_qr_->setIconSize(QSize(24,24)); detail_peer_qr_->hide();
-        QObject::connect(detail_peer_qr_,&QToolButton::clicked,this,[this] { const auto handle=detail_peer_qr_->property("profileHandle").toString(); if(!handle.isEmpty()) show_profile_qr_dialog(handle); });
+        QObject::connect(detail_peer_qr_,&QToolButton::clicked,this,[this] { if(!info_context_valid()) return; const auto handle=detail_peer_qr_->property("profileHandle").toString(); if(!handle.isEmpty()) show_profile_qr_dialog(handle); });
 
         detail_description_label_ = new QLabel();
         detail_description_label_->setObjectName("detailDescription"); detail_description_label_->setTextFormat(Qt::PlainText);
         detail_description_label_->setWordWrap(true);
         identity_layout->addWidget(detail_description_label_);
         detail_add_contact_link_=new QPushButton("Add to contacts"); detail_add_contact_link_->setObjectName("detailAddContactLink"); detail_add_contact_link_->setCursor(Qt::PointingHandCursor); detail_add_contact_link_->setFixedHeight(20); detail_add_contact_link_->hide(); identity_layout->addWidget(detail_add_contact_link_);
-        QObject::connect(detail_add_contact_link_,&QPushButton::clicked,this,[this] { if(const auto* selected=store_.selected_conversation()) show_peer_contact_form(peer_user_id_for(*selected)); });
+        QObject::connect(detail_add_contact_link_,&QPushButton::clicked,this,[this] { if(!info_context_valid()) return; if(const auto* selected=right_info_peer()) show_peer_contact_form(peer_user_id_for(*selected)); });
         info_layout->addWidget(detail_identity);
 
         auto* detail_media = new QWidget();
@@ -6529,9 +6537,7 @@ public:
                          [this] { if (details_stack_ != nullptr) details_stack_->setCurrentIndex(0); });
         QObject::connect(detail_close, &QToolButton::clicked,
                          [this] { set_details_panel_visible(false); });
-        QObject::connect(detail_back_button_, &QToolButton::clicked, this, [this] {
-            set_right_info_mode(RightInfoMode::Profile);
-        });
+        QObject::connect(detail_back_button_, &QToolButton::clicked, this, [this] { go_info_back(); });
         settings_nav_->setCurrentRow(0);
 
         details_stack_->addWidget(details_inner);
@@ -8031,6 +8037,12 @@ private:
             auto sheet=native_settings_sheet(admins ? "Administrators" : peer.peer_kind=="channel" ? "Subscribers" : "Members","peerManagementMembersModal",400);
             auto* list=new NativeConversationList(); list->setObjectName("peerManagementMembers"); list->setItemDelegate(new ContactsDelegate(list)); list->setPeerListStyle(true); list->setFrameShape(QFrame::NoFrame); list->setSelectionMode(QAbstractItemView::NoSelection); list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff); list->setStyleSheet("QListWidget {border:none;background:transparent;} QListWidget::item {padding:0;margin:0;border:none;}");
             for(const auto& member:peer.participant_user_ids) { if(admins && member!=user) continue; const auto display=sender_names_.value(qstr(member),qstr(member)); auto* item=new QListWidgetItem(QIcon(avatar_pixmap_for(member,display,42)),display+"\n"+(admins ? QStringLiteral("Owner") : qstr(desktop_ui::preview_peer_details(*provider,member).last_seen)),list); item->setData(Qt::UserRole,qstr(member)); item->setData(Qt::UserRole+1,qstr(member)); item->setData(Qt::UserRole+2,!admins && desktop_ui::preview_peer_details(*provider,member).online); item->setData(Qt::UserRole+3,true); item->setSizeHint(QSize(0,52)); }
+            QObject::connect(list,&QListWidget::itemClicked,sheet.dialog,[this,valid](QListWidgetItem* item) {
+                if(!item || !valid()) return;
+                const auto user=item->data(Qt::UserRole).toString(); const auto name=item->text().section('\n',0,0);
+                if(user.isEmpty()) return;
+                modal_host_->dismissAll(); set_details_panel_visible(true); open_info_user(user,name);
+            });
             sheet.body->addWidget(list,1); present_dialog(sheet.dialog);
         };
         if(peer.peer_kind!="channel") { auto* permissions=native_settings_row(rows,"Permissions"); permissions->setObjectName("peerManagementPermissions"); const auto refresh=[provider,id,row=QPointer<NativeSettingsRow>(permissions)] { if(!row) return; const auto value=desktop_ui::preview_peer_details(*provider,id).group_permissions; if(value) row->setValue(QString::number(QString::number(value->allowed,2).count(QLatin1Char('1')))+"/14"); }; refresh(); QObject::connect(permissions,&QPushButton::clicked,dialog,[this,valid,id,refresh] { if(valid()) show_peer_permissions(id,refresh); }); }
@@ -9631,14 +9643,14 @@ protected:
         auto* body=new QWidget(); body->setObjectName("peerContactBody");
         auto* content=new QVBoxLayout(body); content->setContentsMargins(0,0,0,0); content->setSpacing(0);
         scroll->setWidget(body); root->addWidget(scroll,1);
-        const auto* conversation=store_.selected_conversation();
+        const auto* conversation=right_info_peer();
         const bool same_person=conversation && (conversation->peer_kind=="user" || conversation->peer_kind=="bot" || conversation->peer_kind=="service") && peer_user_id_for(*conversation)==target;
         const QString known_name=!name_override.isEmpty() ? name_override : same_person ? peer_display_title(*conversation) : sender_names_.value(target);
         const QString display=known_name.isEmpty() ? QStringLiteral("Unknown user") : known_name;
         auto* cover=new QWidget(); cover->setObjectName("peerContactCover"); cover->setFixedHeight(108);
         auto* avatar=new QLabel(cover); avatar->setObjectName("peerContactAvatar"); avatar->setGeometry(19,18,72,72); avatar->setPixmap(avatar_pixmap_for(str(target),display,72));
         auto* peer=new NativePeerTitle(display,cover); peer->setObjectName("peerContactIdentity"); peer->setStyleSheet("font-size:16px;font-weight:600;"); peer->setGeometry(109,33,235,24);
-        const auto metadata=same_person && client_ ? desktop_ui::preview_peer_details(*client_,conversation->conversation_id) : desktop_ui::PreviewPeerDetails{};
+        const auto metadata=client_ ? desktop_ui::preview_peer_details(*client_,same_person ? conversation->conversation_id : str(target)) : desktop_ui::PreviewPeerDetails{};
         auto* phone_label=new QLabel(metadata.phone.empty() ? QStringLiteral("Mobile hidden") : qstr(metadata.phone),cover); phone_label->setObjectName("peerContactPhone"); phone_label->setTextFormat(Qt::PlainText); phone_label->setStyleSheet(QString("color:%1;font-size:13px;").arg(native_settings_muted_ink().name())); phone_label->setGeometry(109,57,235,18); content->addWidget(cover);
         auto* names=new QWidget(); names->setObjectName("peerContactNames"); auto* fields=new QVBoxLayout(names); fields->setContentsMargins(19,0,19,10); fields->setSpacing(10);
         auto* first=new NativeFloatingLineEdit(names); first->setObjectName("peerContactFirstName"); first->setMaxLength(64); first->setPlaceholderText("First name"); first->setText(known_name.section(' ',0,0)); fields->addWidget(first);
@@ -10151,9 +10163,9 @@ protected:
         const QString handle=!requested_handle.isEmpty() ? requested_handle : args_.gui_smoke ? "xirmir" : account_username();
         if(handle.isEmpty()) { show_information(this,"QR Code","Set a public username to share your profile."); return; }
         auto state=std::make_shared<NativePeerQrState>(); state->username="@"+handle; state->withPhoto=true; state->link=args_.ui_preview || args_.gui_smoke ? "https://t.me/"+handle : "telegram-like://user/"+QString::fromUtf8(QUrl::toPercentEncoding(handle));
-        const auto provider=client_; const auto generation=session_generation_; const auto actor=store_.current_user_id(),scope=store_.account_scope(),peerId=store_.selected_conversation_id(); const bool own=requested_handle.isEmpty();
-        const auto* peer=store_.selected_conversation(); const auto name=own || !peer ? display_name_->text() : peer_display_title(*peer); state->photo=avatar_pixmap_for(own || !peer ? actor : peer_avatar_seed(*peer),name,72); if(!own && peer) state->photoLabel=peer->peer_kind=="channel" ? "Channel photo" : peer->peer_kind=="group" || peer->peer_kind=="supergroup" ? "Group photo" : "Profile photo";
-        const auto valid=[this,provider,generation,actor,scope,peerId,own,handle] { return !shutting_down_ && client_==provider && session_generation_==generation && store_.current_user_id()==actor && store_.account_scope()==scope && (own ? args_.gui_smoke || account_username()==handle : store_.selected_conversation_id()==peerId); };
+        const bool own=requested_handle.isEmpty(); const auto provider=client_; const auto generation=session_generation_,infoVersion=info_context_generation_; const auto actor=store_.current_user_id(),scope=store_.account_scope(),peerId=own ? store_.selected_conversation_id() : right_info_peer_id();
+        const auto* peer=own ? store_.selected_conversation() : right_info_peer(); const auto name=own || !peer ? display_name_->text() : peer_display_title(*peer); state->photo=avatar_pixmap_for(own || !peer ? actor : peer_avatar_seed(*peer),name,72); if(!own && peer) state->photoLabel=peer->peer_kind=="channel" ? "Channel photo" : peer->peer_kind=="group" || peer->peer_kind=="supergroup" ? "Group photo" : "Profile photo";
+        const auto valid=[this,provider,generation,actor,scope,peerId,own,handle,infoVersion] { return !shutting_down_ && client_==provider && session_generation_==generation && store_.current_user_id()==actor && store_.account_scope()==scope && (own ? args_.gui_smoke || account_username()==handle : right_info_peer_id()==peerId && info_context_generation_==infoVersion); };
         show_native_peer_qr_dialog(state,valid,"profileQrModal");
     }
 
@@ -12483,11 +12495,15 @@ protected:
     }
 
     void send_gift_to_selected_chat() {
+        if(const auto* peer=store_.selected_conversation()) send_gift_to_peer(*peer);
+    }
+    void send_gift_to_peer(desktop_ui::DesktopConversation peer) {
         if (!client_) {
             statusBar()->showMessage("Gift requires login", 2200);
             return;
         }
-        const auto* conversation = store_.selected_conversation();
+        const auto* conversation = &peer;
+        const auto owner=client_; const auto generation=session_generation_; const auto actor=store_.current_user_id(); const auto ownerChat=store_.selected_conversation_id();
         if(conversation && conversation->peer_kind=="channel") {
             auto sheet=native_settings_sheet("Send a Gift","channelGiftModal",300);
             native_settings_help(sheet.body,"Gifts are not available for this channel.");
@@ -12506,12 +12522,12 @@ protected:
         bool ok = false;
         const QString gift = get_text(
             this, "Send Gift", "Gift", QLineEdit::Normal, QStringLiteral("Telegram Gift"), &ok);
-        if (!ok || gift.trimmed().isEmpty()) return;
+        if (!ok || gift.trimmed().isEmpty() || client_!=owner || session_generation_!=generation || store_.current_user_id()!=actor || store_.selected_conversation_id()!=ownerChat) return;
         auto client = client_;
-        std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, gift = str(gift.trimmed()), recipient] {
+        std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, generation,actor,gift = str(gift.trimmed()), recipient] {
             const auto result = client->account_features_update("", "", "", gift, recipient);
-            QMetaObject::invokeMethod(qApp, [this, result, window_guard, client] {
-                if (!window_guard || client_ != client) return;
+            QMetaObject::invokeMethod(qApp, [this, result, window_guard, client,generation,actor] {
+                if (!window_guard || client_ != client || session_generation_!=generation || store_.current_user_id()!=actor) return;
                 if (!result.ok) {
                     statusBar()->showMessage("Gift failed: "
                         + qstr(result.error_code + " " + result.error_message), 3200);
@@ -15807,6 +15823,85 @@ protected:
         if(!args_.smoke_save_dir.empty()) details_panel_->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("info-service-cover.png"));
     }
 
+    void check_preview_info_navigation() {
+        const auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
+        const auto oldClient=client_; const auto oldStore=store_; const auto oldNames=sender_names_;
+        const auto oldSubject=info_subject_; const auto oldHistory=info_back_stack_; const auto oldMode=right_info_mode_;
+        const auto oldOwner=info_owner_id_,oldActor=info_owner_actor_; const auto oldProvider=info_owner_provider_; const auto oldSession=info_owner_session_;
+        const auto oldSize=size(); const bool oldShown=!details_panel_->isHidden();
+        const auto oldDraft=composer_snapshot(); const auto oldBefore=composer_before_edit_; const auto oldDrafts=composer_drafts_; const auto oldDraftPeer=composer_draft_peer_;
+        const auto oldQuery=detail_member_search_->text(); const auto oldSearchPeer=detail_member_search_peer_; const bool oldSearch=detail_member_search_shown_;
+        const auto restore=qScopeGuard([&] {
+            modal_host_->dismissAll(); client_=oldClient; store_=oldStore; sender_names_=oldNames; resize(oldSize);
+            info_subject_=oldSubject; info_back_stack_=oldHistory; right_info_mode_=oldMode;
+            info_owner_id_=oldOwner; info_owner_actor_=oldActor; info_owner_provider_=oldProvider; info_owner_session_=oldSession; ++info_context_generation_; ++media_view_generation_;
+            conversation_->setText(qstr(store_.selected_conversation_id())); details_panel_->setVisible(oldShown); render_store();
+            { const QSignalBlocker block(detail_member_search_); detail_member_search_->setText(oldQuery); }
+            detail_member_search_peer_=oldSearchPeer; detail_member_search_shown_=oldSearch; update_details_profile_panel();
+            apply_composer_snapshot(oldDraft); composer_before_edit_=oldBefore; composer_drafts_=oldDrafts; composer_draft_peer_=oldDraftPeer;
+        });
+        auto initial=gui_smoke_reference_sync(); auto& group=*std::find_if(initial.conversations.begin(),initial.conversations.end(),[](const auto& peer) { return peer.conversation_id=="ref_group_three"; });
+        for(int i=3;i<20;++i) group.participant_user_ids.push_back("info-extra-"+std::to_string(i));
+        client_=desktop_ui::make_preview_backend(initial,"alice"); client_->connect("preview",0); client_->login("alice","preview","ui");
+        store_.clear(); store_.set_current_user("alice"); store_.apply_sync(client_->conversation_sync()); store_.set_selected_conversation("ref_group_three"); conversation_->setText("ref_group_three");
+        sender_names_["blake"]="Hello Blake"; sender_names_["Hello Blake"]="Hello Blake";
+        modal_host_->dismissAll(); resize(1100,720); render_store(); set_details_panel_visible(true); set_right_info_mode(RightInfoMode::Members);
+        composer_->setText("Keep the group draft while browsing members"); auto cursor=composer_->textCursor(); cursor.setPosition(5); cursor.setPosition(10,QTextCursor::KeepAnchor); composer_->setTextCursor(cursor); const auto draft=composer_snapshot();
+        detail_member_search_button_->click(); detail_member_search_->setText("blake"); qApp->processEvents();
+        require(detail_members_list_->count()==1,"navigation member search fixture missing");
+        detail_members_list_->itemClicked(detail_members_list_->item(0)); qApp->processEvents();
+        require(store_.selected_conversation_id()=="ref_group_three" && conversation_->text()=="ref_group_three" && right_info_peer_id()=="ref_user_hello_blake"
+            && right_info_mode_==RightInfoMode::Profile && info_back_stack_.size()==1 && !detail_back_button_->isHidden()
+            && detail_back_button_->property("nativeInfoProfileControl").toBool() && detail_title_label_->text()=="Hello Blake"
+            && composer_->text()==draft.text && composer_->textCursor().selectedText()=="the g","member profile changed chat/draft or lost native Back");
+        if(!args_.smoke_save_dir.empty()) details_panel_->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("info-independent-member-profile.png"));
+        require(client_->remove_contact("michael jordan").ok,"independent contact setup failed"); sender_names_["michael jordan"]="michael jordan";
+        open_info_user("michael jordan","michael jordan"); qApp->processEvents(); require(detail_add_contact_link_->isVisible(),"independent phone contact affordance missing");
+        detail_add_contact_link_->click(); qApp->processEvents(); auto* contactForm=first_top_level("peerContactModal"); require(contactForm && contactForm->findChild<QLabel*>("peerContactIdentity")->text()=="michael jordan","Add to contacts targeted current group member");
+        if(!args_.smoke_save_dir.empty()) contactForm->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("info-independent-contact-form.png")); modal_host_->dismissTop(); go_info_back(); qApp->processEvents();
+        detail_peer_qr_->click(); qApp->processEvents(); auto* profileQr=first_top_level("profileQrModal"); require(profileQr && profileQr->findChild<QWidget*>("profileQrImage")->property("qrPayload").toString()=="https://t.me/heyblake","independent profile QR used current chat");
+        if(!args_.smoke_save_dir.empty()) profileQr->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("info-independent-member-qr.png")); modal_host_->dismissTop();
+        set_right_info_mode(RightInfoMode::Media); detail_back_button_->click(); require(right_info_mode_==RightInfoMode::Profile && info_back_stack_.size()==1,"media Back popped the parent member list");
+        detail_back_button_->click(); qApp->processEvents();
+        require(!info_subject_ && info_back_stack_.empty() && right_info_mode_==RightInfoMode::Members && detail_member_search_->text()=="blake" && detail_member_search_row_->isVisible() && store_.selected_conversation_id()=="ref_group_three","member Back lost parent/query/chat");
+        detail_members_list_->itemClicked(detail_members_list_->item(0)); handle_detail_action(1);
+        QElapsedTimer wait; wait.start(); while(wait.elapsed()<3000 && loaded_info_conversation("ref_user_hello_blake")->muted_until_ms==0) QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents,10);
+        require(loaded_info_conversation("ref_user_hello_blake")->muted_until_ms!=0 && loaded_info_conversation("ref_group_three")->muted_until_ms==0,"profile mute affected current group instead of browsed user");
+        handle_detail_action(0); qApp->processEvents(); require(store_.selected_conversation_id()=="ref_user_hello_blake" && !info_subject_ && info_back_stack_.empty(),"Message did not open the browsed loaded chat");
+        store_.set_selected_conversation("ref_group_three"); conversation_->setText("ref_group_three"); render_store(); set_details_panel_visible(true); set_right_info_mode(RightInfoMode::Members);
+        open_info_user("unloaded-info-user","Unloaded Info Person"); qApp->processEvents();
+        require(!right_info_has_chat() && right_info_peer()->peer_kind=="user" && detail_title_label_->text()=="Unloaded Info Person" && store_.selected_conversation_id()=="ref_group_three","unloaded member profile created a chat or used group identity");
+        QTimer dismiss; dismiss.setInterval(10); QObject::connect(&dismiss,&QTimer::timeout,this,[this] { if(auto* dialog=modal_host_->activeDialog()) dialog->reject(); }); dismiss.start();
+        require(!open_info_chat(),"unavailable account created a private conversation"); handle_detail_action(1); dismiss.stop();
+        require(store_.selected_conversation_id()=="ref_group_three" && loaded_info_conversation("ref_group_three")->muted_until_ms==0,"unloaded profile action mutated the group");
+        const auto created=client_->create_conversation({"blake"},"Request navigation"); require(created.ok,"navigation request group failed");
+        store_.apply_sync(client_->conversation_sync()); store_.set_selected_conversation(created.conversation.conversation_id); conversation_->setText(qstr(created.conversation.conversation_id)); render_store(); set_details_panel_visible(true);
+        const auto id=created.conversation.conversation_id;
+        require(desktop_ui::preview_seed_join_requests(*client_,id,{{"profile-request","requester-profile","Riley Chen","",QDateTime::currentMSecsSinceEpoch()}}),"navigation request seed failed");
+        set_right_info_mode(RightInfoMode::Requests); detail_member_search_button_->click(); detail_member_search_->setText("Riley"); qApp->processEvents();
+        auto* row=detail_requests_section_->findChild<QAbstractButton*>("joinRequestRow"); require(row,"clickable request identity missing"); row->click(); qApp->processEvents();
+        require(info_subject_ && info_subject_->user_id=="requester-profile" && detail_title_label_->text()=="Riley Chen" && store_.selected_conversation_id()==id && desktop_ui::preview_peer_details(*client_,id).pending_requests_count==1
+            && desktop_ui::preview_peer_details(*client_,"requester-profile").username.empty() && detail_peer_qr_->isHidden(),"request identity did not open independent profile or invented a public username");
+        if(!args_.smoke_save_dir.empty()) details_panel_->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("info-independent-requester-profile.png"));
+        detail_back_button_->click(); qApp->processEvents(); require(right_info_mode_==RightInfoMode::Requests && detail_member_search_->text()=="Riley" && !info_subject_,"requester Back lost original request search");
+        detail_requests_section_->findChild<QPushButton*>("joinRequestAccept")->click(); qApp->processEvents(); require(right_info_mode_==RightInfoMode::Requests && !info_subject_ && desktop_ui::preview_peer_details(*client_,id).pending_requests_count==0,"child approval also activated requester profile");
+        set_right_info_mode(RightInfoMode::Profile); show_peer_management();
+        auto* manage=first_top_level("peerManagementModal"); require(manage,"navigation management page missing");
+        manage->findChild<QPushButton*>("peerManagementMembersAction")->click();
+        auto* members=first_top_level("peerManagementMembersModal")->findChild<QListWidget*>("peerManagementMembers"); QListWidgetItem* managedMember=nullptr;
+        for(int i=0;i<members->count();++i) if(members->item(i)->data(Qt::UserRole).toString()=="blake") managedMember=members->item(i);
+        require(managedMember,"managed member fixture missing"); members->itemClicked(managedMember); qApp->processEvents();
+        require(modal_host_->depth()==0 && right_info_peer_id()=="ref_user_hello_blake" && store_.selected_conversation_id()==id,"management member did not open the same independent profile");
+        detail_back_button_->click(); qApp->processEvents();
+        open_info_user("blake","Hello Blake"); store_.set_selected_conversation("ref_channel_m_team"); handle_detail_action(1); render_store();
+        require(!info_subject_ && info_back_stack_.empty() && right_info_mode_==RightInfoMode::Profile && right_info_peer_id()=="ref_channel_m_team","peer change retained old independent profile");
+        set_details_panel_visible(false); require(info_back_stack_.empty() && !info_subject_,"closing info retained navigation history");
+        store_.set_selected_conversation("ref_user_hello_blake"); conversation_->setText("ref_user_hello_blake");
+        set_right_info_mode(RightInfoMode::Media); render_store();
+        require(right_info_mode_==RightInfoMode::Media && info_context_valid() && right_info_peer_id()=="ref_user_hello_blake","explicit media navigation lost mode during peer synchronization");
+        std::cout<<"[ok ] independent member/requester profile,Back query restoration,media parent,explicit Message/Mute targets,unloaded capability and peer/close guards;formal private-chat creation deferred\n";
+    }
+
     void check_preview_join_requests() {
         const auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
         const QDateTime dateBase(QDate(2026,1,15),QTime(12,0));
@@ -16067,7 +16162,7 @@ protected:
             QElapsedTimer timer; timer.start();
             while((!logged_in_ || !client_) && timer.elapsed()<5000) { QEventLoop loop; QTimer::singleShot(20,&loop,&QEventLoop::quit); loop.exec(); }
             if(!client_ || !desktop_ui::is_preview_backend(*client_) || !active_cache_file_.empty()) throw std::runtime_error("profile checks require isolated preview backend");
-            show_profile_reference_dialog(); check_preview_profile_name(); modal_host_->dismissAll(); check_preview_about(); check_preview_native_messages(); check_preview_contact_delete_confirmation(); check_preview_chat_send_settings(); check_preview_info_subpages(); check_preview_join_requests();
+            show_profile_reference_dialog(); check_preview_profile_name(); modal_host_->dismissAll(); check_preview_about(); check_preview_native_messages(); check_preview_contact_delete_confirmation(); check_preview_chat_send_settings(); check_preview_info_subpages(); check_preview_join_requests(); check_preview_info_navigation();
             std::cout << "desktop preview profile frontend smoke ok\n"; qApp->exit(0);
         } catch(const std::exception& error) { std::cerr << "desktop preview profile frontend smoke failed: " << error.what() << "\n"; qApp->exit(1); }
     }
@@ -16899,7 +16994,7 @@ protected:
                 capture_settings("profile-theme-"+dt::theme_name(variant).toLower());
             }
             check_preview_profile_name();
-            modal_host_->dismissAll(); check_preview_about(); check_preview_native_messages(); check_preview_contact_delete_confirmation(); check_preview_chat_send_settings(); check_preview_info_subpages(); check_preview_join_requests(); check_preview_notifications(); check_preview_calls(); std::cout << "[ok ] profile links/header icons and settings hints follow live native schemes\n"; std::cout << "[timing] cumulative_ms=" << smoke_elapsed.elapsed() << std::endl;
+            modal_host_->dismissAll(); check_preview_about(); check_preview_native_messages(); check_preview_contact_delete_confirmation(); check_preview_chat_send_settings(); check_preview_info_subpages(); check_preview_join_requests(); check_preview_info_navigation(); check_preview_notifications(); check_preview_calls(); std::cout << "[ok ] profile links/header icons and settings hints follow live native schemes\n"; std::cout << "[timing] cumulative_ms=" << smoke_elapsed.elapsed() << std::endl;
 
 
             show_native_privacy_page(); auto* privacy=first_top_level("privacySettingsModal"); require(privacy && !privacy->findChild<QLineEdit*>("privacyTargetUser"),"native Privacy exposed a debug form"); capture_settings("privacy-runtime"); auto* phone_row=settings_row(privacy,"Phone Number"); require(phone_row,"privacy phone row missing"); phone_row->click(); auto* choice=first_top_level("settingsChoiceModal"); require(choice,"privacy choices missing"); for(auto* radio:choice->findChildren<QRadioButton*>()) if(radio->text()=="Nobody") radio->setChecked(true); button(choice,"Save")->click(); require(phone_row->value()=="Nobody","preview privacy choice did not update"); modal_host_->dismissAll();
@@ -17972,6 +18067,82 @@ protected:
         finish_gui_smoke(true, "drawer open/close, settings modal, right profile panel, reference dialogs, no-network state");
     }
 
+    const desktop_ui::DesktopConversation* loaded_info_conversation(const std::string& id) const {
+        for(const auto& peer:store_.conversation_view()) if(peer.conversation_id==id) return &peer;
+        return nullptr;
+    }
+    const desktop_ui::DesktopConversation* right_info_peer() const {
+        if(info_subject_) {
+            if(!info_subject_->loaded_id.empty()) if(const auto* peer=loaded_info_conversation(info_subject_->loaded_id)) return peer;
+            return &info_subject_->fallback;
+        }
+        return store_.selected_conversation();
+    }
+    std::string right_info_peer_id() const { const auto* peer=right_info_peer(); return peer ? peer->conversation_id : std::string(); }
+    bool right_info_has_chat() const {
+        return info_subject_ ? !info_subject_->loaded_id.empty() && loaded_info_conversation(info_subject_->loaded_id)!=nullptr : store_.selected_conversation()!=nullptr;
+    }
+    bool info_context_valid() const {
+        return info_owner_id_==store_.selected_conversation_id() && info_owner_actor_==store_.current_user_id()
+            && info_owner_provider_.lock()==client_ && info_owner_session_==session_generation_;
+    }
+    void reset_info_navigation() {
+        info_subject_.reset(); info_back_stack_.clear(); ++info_context_generation_; ++media_view_generation_;
+        detail_member_search_shown_=false; detail_member_search_peer_.clear();
+        if(detail_member_search_) { const QSignalBlocker block(detail_member_search_); detail_member_search_->clear(); }
+    }
+    void sync_info_owner() {
+        if(info_context_valid()) return;
+        reset_info_navigation(); right_info_mode_=RightInfoMode::Profile;
+        info_owner_id_=store_.selected_conversation_id(); info_owner_actor_=store_.current_user_id();
+        info_owner_provider_=client_; info_owner_session_=session_generation_;
+    }
+    void open_info_user(const QString& requested,const QString& display={}) {
+        if(requested.trimmed().isEmpty()) return;
+        sync_info_owner();
+        std::string id=str(requested);
+        if(client_) { const auto details=desktop_ui::preview_peer_details(*client_,id); if(!details.user_id.empty()) id=details.user_id; }
+        if(info_subject_ && info_subject_->user_id==id && right_info_mode_==RightInfoMode::Profile) return;
+        if(details_panel_->isHidden()) set_details_panel_visible(true);
+        info_back_stack_.push_back({info_subject_,right_info_mode_,detail_member_search_->text(),detail_member_search_shown_,details_panel_->verticalScrollBar()->value()});
+        InfoSubject subject; subject.user_id=id; auto& fallback=subject.fallback;
+        fallback.conversation_id=id; fallback.peer_kind="user";
+        fallback.title=str(display.isEmpty() ? sender_names_.value(qstr(id),qstr(id)) : display);
+        if(!store_.current_user_id().empty()) fallback.participant_user_ids.push_back(store_.current_user_id());
+        if(id!=store_.current_user_id()) fallback.participant_user_ids.push_back(id);
+        for(const auto& peer:store_.conversation_view()) {
+            if(peer.peer_kind!="user") continue;
+            const bool self=id==store_.current_user_id();
+            const bool match=self ? !peer.participant_user_ids.empty() && std::all_of(peer.participant_user_ids.begin(),peer.participant_user_ids.end(),[&](const auto& user) { return user==id; })
+                : std::find(peer.participant_user_ids.begin(),peer.participant_user_ids.end(),id)!=peer.participant_user_ids.end();
+            if(match) { subject.loaded_id=peer.conversation_id; fallback.conversation_id=peer.conversation_id; break; }
+        }
+        info_subject_=std::move(subject); right_info_mode_=RightInfoMode::Profile;
+        ++info_context_generation_; ++media_view_generation_; detail_member_search_shown_=false;
+        { const QSignalBlocker block(detail_member_search_); detail_member_search_->clear(); }
+        update_details_profile_panel(); details_panel_->verticalScrollBar()->setValue(0);
+    }
+    void go_info_back() {
+        if(!info_context_valid()) { sync_info_owner(); update_details_profile_panel(); return; }
+        if(right_info_mode_!=RightInfoMode::Profile) { set_right_info_mode(RightInfoMode::Profile); return; }
+        if(info_back_stack_.empty()) return;
+        auto state=std::move(info_back_stack_.back()); info_back_stack_.pop_back();
+        info_subject_=std::move(state.subject); right_info_mode_=state.mode; ++info_context_generation_; ++media_view_generation_;
+        update_details_profile_panel();
+        { const QSignalBlocker block(detail_member_search_); detail_member_search_->setText(state.query); }
+        detail_member_search_shown_=state.search; update_details_profile_panel();
+        if(state.search && detail_member_search_->isVisible()) detail_member_search_->setFocus();
+        const auto version=info_context_generation_;
+        QTimer::singleShot(0,this,[this,version,value=state.scroll] { if(info_context_generation_==version && info_context_valid()) details_panel_->verticalScrollBar()->setValue(value); });
+    }
+    bool open_info_chat() {
+        if(!info_context_valid()) return false;
+        const auto id=right_info_peer_id();
+        if(!right_info_has_chat()) { show_information(this,"New private chat","Starting a new private chat is not supported by this account service yet."); return false; }
+        reset_info_navigation(); store_.set_selected_conversation(id); conversation_->setText(qstr(id));
+        narrow_show_list_=false; render_store(); request_open_chat_focus(); return true;
+    }
+
     void position_info_header_controls() {
         if(!detail_cover_controls_ || !detail_header_layout_ || !details_panel_) return;
         const bool profile=right_info_mode_==RightInfoMode::Profile;
@@ -18003,7 +18174,7 @@ protected:
         detail_title_label_->setAlignment(legacy_info_cover_ ? Qt::AlignLeft|Qt::AlignVCenter : Qt::AlignHCenter|Qt::AlignBottom);
         detail_subtitle_label_->setAlignment(legacy_info_cover_ ? Qt::AlignLeft|Qt::AlignVCenter : Qt::AlignHCenter|Qt::AlignTop);
         detail_section_title_->setVisible(legacy_info_cover_ || right_info_mode_!=RightInfoMode::Profile);
-        const auto* selected=store_.selected_conversation();
+        const auto* selected=right_info_peer();
         if(detail_identity_section_ && detail_identity_section_->layout()) detail_identity_section_->layout()->setContentsMargins(legacy_info_cover_ ? 79 : 23,9,20,7);
         if(selected) {
             const int side=legacy_info_cover_ ? 72 : 80;
@@ -18016,6 +18187,7 @@ protected:
             controls->setContentsMargins(profile && legacy_info_cover_ ? 24 : 0,0,profile && legacy_info_cover_ ? 8 : 0,0);
             controls->setSpacing(profile ? 6 : 0);
         }
+        detail_back_button_->setProperty("nativeInfoProfileControl",profile && !legacy_info_cover_);
         detail_back_button_->setFixedSize(60,54); detail_back_button_->setText({});
         detail_back_button_->setIconSize(QSize(32,32));
         detail_back_button_->setIcon(line_icon("settings_back",32,native_settings_muted_ink()));
@@ -18039,10 +18211,10 @@ protected:
 
     void update_details_profile_panel() {
         if (detail_title_label_ == nullptr) return;
-        const auto* conv = store_.selected_conversation();
+        sync_info_owner();
+        const auto* conv = right_info_peer();
         const auto memberSearchPeer=conv ? qstr(conv->conversation_id) : QString();
         if(detail_member_search_ && detail_member_search_peer_!=memberSearchPeer) {
-            if(right_info_mode_==RightInfoMode::Requests) right_info_mode_=RightInfoMode::Profile;
             detail_member_search_peer_=memberSearchPeer; detail_member_search_shown_=false;
             const QSignalBlocker block(detail_member_search_); detail_member_search_->clear();
         }
@@ -18192,7 +18364,7 @@ protected:
             detail_members_title_->setVisible(false);
         }
 
-        const auto contact_state=selected_peer_contact();
+        const auto contact_state=peer_contact_state(conv);
         const bool contact_added=contact_state.value_or(true);
         if(detail_add_contact_link_) detail_add_contact_link_->setVisible(contact_state.has_value() && !contact_added);
         add_user_contact_action_row(QStringLiteral("share"),QStringLiteral("Share this contact"),QStringLiteral("share_contact"),target_user_id);
@@ -18345,7 +18517,7 @@ protected:
 
     void update_join_requests() {
         // This directory is explicit provider data. A count alone cannot produce names.
-        const auto* peer=store_.selected_conversation();
+        const auto* peer=right_info_peer();
         if(!peer || !client_) return;
         const auto id=peer->conversation_id; const auto provider=client_; const auto generation=session_generation_;
         const auto details=desktop_ui::preview_peer_details(*provider,id);
@@ -18384,12 +18556,17 @@ protected:
             if(!query.isEmpty() && !name.contains(query,Qt::CaseInsensitive) && !qstr(request.user_id).contains(query,Qt::CaseInsensitive)) continue;
             ++shown;
             auto* row=new NativeRequestRow(); row->setObjectName("joinRequestRow"); row->setProperty("requestId",qstr(request.id)); row->setFixedHeight(99);
+            row->setAccessibleName(name);
+            QObject::connect(row,&QAbstractButton::clicked,this,[this,provider,generation,id,user=request.user_id,name,actor=store_.current_user_id()] {
+                if(client_==provider && session_generation_==generation && store_.current_user_id()==actor && store_.selected_conversation_id()==id && right_info_mode_==RightInfoMode::Requests) open_info_user(qstr(user),name);
+            });
             auto* photo=new QLabel(row); photo->setGeometry(16,7,42,42); photo->setPixmap(avatar_pixmap_for(request.user_id,name,42));
             auto* title=new NativeRequestText(name,row); title->setObjectName("joinRequestName"); title->setGeometry(74,9,std::max(1,details_panel_->viewport()->width()-82),20);
             title->setStyleSheet(QString("background:transparent;color:%1;font:600 13px 'Open Sans';").arg(native_settings_body_ink().name()));
             auto* status=new NativeRequestText(native_join_request_status(QDateTime::fromMSecsSinceEpoch(request.requested_at_ms).toLocalTime()),row);
             status->setTextFormat(Qt::PlainText); status->setObjectName("joinRequestDate"); status->setGeometry(74,30,std::max(1,details_panel_->viewport()->width()-82),20);
             status->setStyleSheet(QString("background:transparent;color:%1;font:13px 'Open Sans';").arg(native_settings_muted_ink().name()));
+            photo->setAttribute(Qt::WA_TransparentForMouseEvents); title->setAttribute(Qt::WA_TransparentForMouseEvents); status->setAttribute(Qt::WA_TransparentForMouseEvents);
             int x=71;
             for(bool accept:{true,false}) {
                 auto* button=new NativeRoundButton(accept ? peer->peer_kind=="channel" ? "Add to Channel" : "Add to Group" : "Dismiss",6,4,accept,row);
@@ -18420,7 +18597,7 @@ protected:
 
     void update_info_member_search() {
         if(!detail_member_search_row_ || !detail_cover_controls_ || !detail_member_search_cancel_ || !detail_member_search_button_ || !detail_member_search_) return;
-        const auto* peer=store_.selected_conversation();
+        const auto* peer=right_info_peer();
         const bool available=peer && (right_info_mode_==RightInfoMode::Requests || (right_info_mode_==RightInfoMode::Members
             && (peer->participant_user_ids.size()>=20 || !detail_member_search_->text().isEmpty())));
         if(!available) detail_member_search_shown_=false;
@@ -18448,6 +18625,7 @@ protected:
     }
 
     void set_right_info_mode(RightInfoMode mode) {
+        sync_info_owner();
         if (right_info_mode_ != mode) ++media_view_generation_;
         if(right_info_mode_!=mode && detail_member_search_) {
             detail_member_search_shown_=false;
@@ -18466,7 +18644,7 @@ protected:
         const bool profile = right_info_mode_ == RightInfoMode::Profile;
         const bool media = right_info_mode_ == RightInfoMode::Media;
         const bool members = right_info_mode_ == RightInfoMode::Members;
-        const auto* conversation = store_.selected_conversation();
+        const auto* conversation = right_info_peer();
         const DetailPeerKind peer_kind = conversation == nullptr
             ? DetailPeerKind::User
             : detail_peer_kind_for(*conversation, reference_title_for(conversation->conversation_id, conversation->title));
@@ -18475,7 +18653,7 @@ protected:
         const bool group_or_channel = is_group_detail_kind(peer_kind)
             || peer_kind == DetailPeerKind::BroadcastChannel;
         if (detail_back_button_ != nullptr) {
-            detail_back_button_->setVisible(!profile);
+            detail_back_button_->setVisible(!profile || !info_back_stack_.empty());
         }
         if (detail_section_title_ != nullptr) {
             detail_section_title_->setText(profile
@@ -18484,7 +18662,7 @@ protected:
         }
         detail_link_label_->setVisible(!detail_link_label_->text().isEmpty());
         detail_description_label_->setVisible(!detail_description_label_->text().isEmpty());
-        detail_identity_section_->setVisible(profile && (!detail_link_label_->text().isEmpty() || !detail_description_label_->text().isEmpty()));
+        detail_identity_section_->setVisible(profile && (!detail_link_label_->text().isEmpty() || !detail_description_label_->text().isEmpty() || (detail_add_contact_link_ && !detail_add_contact_link_->isHidden())));
         apply_info_cover_layout();
         detail_media_section_->setVisible(media || (profile && detail_media_list_->count()>0));
         const bool broadcast_profile=profile && peer_kind==DetailPeerKind::BroadcastChannel;
@@ -18647,7 +18825,7 @@ protected:
         const bool is_bot = peer_kind == DetailPeerKind::Bot;
         const bool is_group = is_group_detail_kind(peer_kind);
         const bool is_channel = peer_kind == DetailPeerKind::BroadcastChannel;
-        const auto* peer=store_.selected_conversation();
+        const auto* peer=right_info_peer();
         const bool muted=peer && peer->muted_until_ms!=0;
         const QString mute_label=muted ? QStringLiteral("Unmute") : QStringLiteral("Mute");
         const QString mute_icon=muted ? QStringLiteral("unmute") : QStringLiteral("mute");
@@ -18693,7 +18871,8 @@ protected:
     }
 
     void handle_detail_action(int index) {
-        const auto conversation = store_.selected_conversation_id();
+        const auto conversation = right_info_peer_id();
+        if(!info_context_valid()) return;
         if (conversation.empty()) return;
         bool pinned = false;
         bool archived = false;
@@ -18705,6 +18884,7 @@ protected:
         if (label == QStringLiteral("Notifications")
             || label.contains("Mute", Qt::CaseInsensitive)
             || label.contains("Unmute", Qt::CaseInsensitive)) {
+            if(!right_info_has_chat()) { show_information(this,"Notifications","Notification settings are unavailable for this user."); return; }
             run_conversation_flag_action(
                 conversation,
                 ConversationFlagOp::Mute,
@@ -18742,11 +18922,12 @@ protected:
             return;
         }
         if (label == QStringLiteral("Message")) {
+            if(!open_info_chat()) return;
             composer_->setFocus();
             return;
         }
         if (label == QStringLiteral("Gift")) {
-            send_gift_to_selected_chat();
+            if(const auto* peer=right_info_peer()) send_gift_to_peer(*peer);
             return;
         }
         statusBar()->showMessage(label + QStringLiteral(" is available from chat settings"), 2200);
@@ -18942,8 +19123,10 @@ protected:
     }
 
     void set_selected_conversation_notifications(bool enabled) {
-        const auto conversation = store_.selected_conversation_id();
+        const auto conversation = right_info_peer_id();
+        if(!info_context_valid()) return;
         if (conversation.empty()) return;
+        if(!right_info_has_chat()) { update_details_profile_panel(); show_information(this,"Notifications","Notification settings are unavailable for this user."); return; }
         bool pinned = false;
         bool archived = false;
         long long muted_until_ms = 0;
@@ -18974,6 +19157,7 @@ protected:
             return;
         }
         if (kind == QLatin1String("right_info_mode_media")) {
+            if(!info_context_valid()) return;
             set_right_info_mode(RightInfoMode::Media);
             return;
         }
@@ -19000,6 +19184,7 @@ protected:
             return;
         }
         if (!message_id.isEmpty()) {
+            if(info_subject_ && right_info_peer_id()!=store_.selected_conversation_id() && !open_info_chat()) return;
             message_action_id_->setText(message_id);
             messages_->setSearchHighlight(QString(), message_id);
         }
@@ -19285,9 +19470,10 @@ protected:
     }
 
     void load_shared_media_page(const QString& kind, int offset) {
-        const auto conversation = store_.selected_conversation_id();
+        const auto conversation = right_info_peer_id();
+        if(!info_context_valid()) return;
         if (conversation.empty()) return;
-        if (!client_) {
+        if (!client_ || !right_info_has_chat()) {
             load_shared_media_page_from_store(kind, offset);
             return;
         }
@@ -19300,7 +19486,7 @@ protected:
         std::thread([this, client, conversation, request_kind, offset, kind, request_generation, view_generation, window_guard] {
             const auto result = client->shared_media_page(conversation, request_kind, offset, 30);
             QMetaObject::invokeMethod(qApp, [this, client, conversation, kind, offset, request_generation, view_generation, window_guard, result] {
-                if (!window_guard || client_ != client || store_.selected_conversation_id() != conversation
+                if (!window_guard || client_ != client || right_info_peer_id() != conversation || !info_context_valid()
                     || media_request_generations_.value(kind) != request_generation
                     || media_view_generation_ != view_generation || right_info_mode_ != RightInfoMode::Media) return;
                 if (!result.ok) {
@@ -19373,7 +19559,7 @@ protected:
     }
 
     void load_shared_media_page_from_store(const QString& kind, int offset) {
-        const auto* conversation = store_.selected_conversation();
+        const auto* conversation = right_info_peer();
         if (conversation == nullptr) return;
         QListWidget* target = detail_media_list_;
         QString icon = QStringLiteral("photo");
@@ -19514,8 +19700,8 @@ protected:
             set_right_info_mode(RightInfoMode::Members);
             return;
         }
-        contact_user_id_->setText(user_id);
-        open_settings_page_by_name(QStringLiteral("Contacts"));
+        if(!info_context_valid()) return;
+        open_info_user(user_id,item->text().section('\n',0,0));
 
     }
 
@@ -19639,7 +19825,9 @@ protected:
     }
 
     std::optional<bool> selected_peer_contact() {
-        const auto* conversation=store_.selected_conversation();
+        return peer_contact_state(store_.selected_conversation());
+    }
+    std::optional<bool> peer_contact_state(const desktop_ui::DesktopConversation* conversation) {
         if(!client_ || !conversation || conversation->participant_user_ids.size()>2 || (!conversation->peer_kind.empty() && conversation->peer_kind!="user")) return std::nullopt;
         const QString target=peer_user_id_for(*conversation);
         if(target.isEmpty() || target==qstr(store_.current_user_id())) return std::nullopt;
@@ -19752,6 +19940,7 @@ protected:
 
     void set_details_panel_visible(bool visible) {
         if (details_panel_ == nullptr) return;
+        reset_info_navigation();
         if(responsive_info_hidden_ && !visible) { responsive_info_hidden_=false; details_window_extended_by_=0; }
         if(visible) responsive_info_hidden_=false;
         const bool was_visible = !details_panel_->isHidden();
@@ -23166,6 +23355,13 @@ protected:
     QToolButton* detail_back_button_ {nullptr};
     QLabel* detail_section_title_ {nullptr};
     RightInfoMode right_info_mode_ {RightInfoMode::Profile};
+    std::optional<InfoSubject> info_subject_;
+    std::vector<InfoNavigationState> info_back_stack_;
+    std::string info_owner_id_,info_owner_actor_;
+    std::weak_ptr<backend::ChatBackend> info_owner_provider_;
+    quint64 info_owner_session_=0;
+    quint64 info_context_generation_=0;
+
     QString right_profile_label_ {QStringLiteral("Info")};
     QString right_media_label_ {QStringLiteral("Shared Media")};
     QString right_members_label_ {QStringLiteral("Members")};
