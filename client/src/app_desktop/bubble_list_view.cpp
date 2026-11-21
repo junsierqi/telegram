@@ -6,6 +6,12 @@
 #include <QContextMenuEvent>
 #include <QApplication>
 #include <QKeyEvent>
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QHideEvent>
+#include <QStyle>
 #include <utility>
 #include <QDateTime>
 #include <QFont>
@@ -316,7 +322,7 @@ void BubbleMessageModel::setData(const DesktopChatStore* store,
             // A supplied read marker is authoritative. Missing markers and a
             // marker outside the loaded history cannot establish a boundary.
             // Freeze this entry boundary while read acknowledgements arrive.
-            if(entered && !scheduled_mode_) {
+            if((entered || (unread_anchor_.empty() && conv->unread_count>0)) && !scheduled_mode_) {
                 const auto marker=std::find_if(conv->read_markers.begin(),conv->read_markers.end(),[&](const auto& m) { return m.user_id==current_user_id; });
                 std::size_t first=total;
                 if(marker!=conv->read_markers.end()) {
@@ -1270,10 +1276,66 @@ void BubbleDelegate::paint(QPainter* painter,
 // BubbleListView
 // ============================================================
 
+namespace {
+QColor corner_color(const QString& key,QColor fallback) {
+    static const auto themes=[] { QFile file(":/native/themes/theme-map.json"); if(!file.open(QIODevice::ReadOnly)) return QJsonArray(); return QJsonDocument::fromJson(file.readAll()).object()["themes"].toArray(); }();
+    const auto variant=design::active_theme_variant(); const int index=int(variant);
+    const auto value=index>=0 && index<themes.size() ? themes[index].toObject()["resolved_colors"].toObject()[key].toString() : QString();
+    QColor color(value.size()==9 ? value.left(7) : value); if(color.isValid() && value.size()==9) color.setAlpha(value.mid(7,2).toInt(nullptr,16));
+    return design::colorize_theme_color(color.isValid() ? color : fallback,variant);
+}
+class NativeJumpDownButton final : public QAbstractButton {
+public:
+    explicit NativeJumpDownButton(QWidget* parent):QAbstractButton(parent),ripple_(this) {
+        setObjectName("timelineJumpDown"); setFixedSize(52,62); setCursor(Qt::PointingHandCursor); setFocusPolicy(Qt::TabFocus);
+        setAccessibleName("Jump to bottom"); setStyleSheet("background:transparent;border:0;padding:0;min-height:0;");
+        animation_=new QVariantAnimation(this); animation_->setObjectName("timelineJumpDownAnimation"); animation_->setDuration(150); animation_->setEasingCurve(QEasingCurve::Linear);
+        connect(animation_,&QVariantAnimation::valueChanged,this,[this](const QVariant& value) { progress_=value.toReal(); if(reposition) reposition(); });
+        connect(animation_,&QVariantAnimation::finished,this,[this] { if(!shown_) hide(); }); hide();
+    }
+    qreal progress() const { return progress_; }
+    void setCount(qulonglong count) { count_=count; setProperty("unreadCount",count); setAccessibleDescription(count ? QString("%1 unread messages").arg(count) : QString()); update(); }
+    void setShown(bool shown,bool animated) {
+        if(shown_==shown) { if(!animated) { animation_->stop(); progress_=shown ? 1. : 0.; setVisible(shown); } if(reposition) reposition(); return; }
+        shown_=shown; animation_->stop();
+        if(!animated || !parentWidget()->isVisible()) { progress_=shown ? 1. : 0.; setVisible(shown); if(reposition) reposition(); return; }
+        if(shown) show(); animation_->setStartValue(progress_); animation_->setEndValue(shown ? 1. : 0.); animation_->start();
+    }
+    std::function<void()> reposition;
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter painter(this); const bool over=underMouse() || isDown();
+        const auto mask=[&](const QString& name,const QColor& color) { desktop_assets::application_grayscale_icon(":/controls/history_down_"+name,color).paint(&painter,QRect(0,10,52,52)); };
+        mask("shadow",corner_color("historyToDownShadow",QColor(0,0,0,64)));
+        mask("circle",corner_color(over ? "historyToDownBgOver" : "historyToDownBg",Qt::white));
+        painter.save(); QPainterPath clip; clip.addEllipse(QRectF(5,15,42,42)); painter.setClipPath(clip); ripple_.paint(painter,corner_color("historyToDownBgRipple",QColor("#e5e5e5"))); painter.restore();
+        mask("arrow",corner_color(over ? "historyToDownFgOver" : "historyToDownFg",QColor("#999999")));
+        if(count_) {
+            auto text=QString::number(count_); if(text.size()>5) text=".."+text.right(4);
+            const auto font=base_font(13,true); const QFontMetrics metrics(font); const int width=std::max(22,metrics.horizontalAdvance(text)+10); const QRect badge((52-width)/2,0,width,22);
+            painter.setRenderHint(QPainter::Antialiasing); painter.setPen(Qt::NoPen); painter.setBrush(corner_color("dialogsUnreadBg",QColor("#4ecc5e"))); painter.drawRoundedRect(badge,11,11);
+            painter.setFont(font); painter.setPen(corner_color("dialogsUnreadFg",Qt::white)); painter.drawText(QPoint(badge.x()+(width-metrics.horizontalAdvance(text))/2,(22-metrics.height())/2+qRound(QFontMetricsF(font).ascent())),text);
+        }
+    }
+    void mousePressEvent(QMouseEvent* event) override { if(event->button()==Qt::LeftButton && isEnabled()) ripple_.start(event->position(),QRectF(5,15,42,42)); QAbstractButton::mousePressEvent(event); }
+    void mouseReleaseEvent(QMouseEvent* event) override { const QPointer<NativeJumpDownButton> guard(this); QAbstractButton::mouseReleaseEvent(event); if(guard && event->button()==Qt::LeftButton) ripple_.stop(); }
+    void keyPressEvent(QKeyEvent* event) override { if(event->key()==Qt::Key_Space || event->key()==Qt::Key_Return || event->key()==Qt::Key_Enter) { if(isEnabled() && !event->isAutoRepeat()) { setDown(true); ripple_.start(QPointF(26,36),QRectF(5,15,42,42)); } event->accept(); return; } QAbstractButton::keyPressEvent(event); }
+    void keyReleaseEvent(QKeyEvent* event) override { if(event->key()==Qt::Key_Space || event->key()==Qt::Key_Return || event->key()==Qt::Key_Enter) { const bool activate=isEnabled() && isDown() && !event->isAutoRepeat(); if(activate) { setDown(false); ripple_.stop(); click(); } event->accept(); return; } QAbstractButton::keyReleaseEvent(event); }
+    void hideEvent(QHideEvent* event) override { ripple_.clear(); setDown(false); QAbstractButton::hideEvent(event); }
+private:
+    NativeRippleAnimation ripple_; QVariantAnimation* animation_=nullptr; qreal progress_=0.; bool shown_=false; qulonglong count_=0;
+};
+}
+
 BubbleListView::BubbleListView(QWidget* parent)
     : QListView(parent),
       model_(new BubbleMessageModel(this)),
       delegate_(new BubbleDelegate(this)) {
+    auto* jump=new NativeJumpDownButton(viewport()); jump_down_=jump;
+    jump->reposition=[this] { positionCornerNavigation(); };
+    connect(jump,&QAbstractButton::clicked,this,[this] { activateCornerNavigation(); });
+    connect(verticalScrollBar(),&QScrollBar::rangeChanged,this,[this] { updateCornerNavigation(); });
+    connect(verticalScrollBar(),&QScrollBar::valueChanged,this,[this] { updateCornerNavigation(); });
     selection_animation_=new QVariantAnimation(this); selection_animation_->setDuration(160); selection_animation_->setStartValue(0.); selection_animation_->setEndValue(1.);
     connect(selection_animation_,&QVariantAnimation::valueChanged,this,[this](const QVariant& value) { const qreal t=value.toReal(); selection_progress_=selection_start_+(selection_end_-selection_start_)*t; for(auto it=selection_from_.cbegin();it!=selection_from_.cend();++it) selection_levels_[it.key()]=it.value()+(selection_to_.value(it.key())-it.value())*t; delegate_->setMessageSelection(selected_ids_,selection_levels_,selection_progress_); viewport()->update(); });
     connect(selection_animation_,&QVariantAnimation::finished,this,[this] { if(selected_ids_.isEmpty()) { selection_levels_.clear(); selection_from_.clear(); selection_to_.clear(); } else { for(auto it=selection_levels_.begin();it!=selection_levels_.end();) { if(!selected_ids_.contains(it.key()) && it.value()<=0.) it=selection_levels_.erase(it); else ++it; } } delegate_->setMessageSelection(selected_ids_,selection_levels_,selection_progress_); });
@@ -1293,9 +1355,41 @@ BubbleListView::BubbleListView(QWidget* parent)
     // Smooth scroll feel + no item highlighting (the bubble paints its own).
     setStyleSheet(QStringLiteral("BubbleListView { border: none; } "
                                   "BubbleListView::item:selected { background: transparent; }"));    connect(verticalScrollBar(),&QScrollBar::valueChanged,this,[this](int value) {
-        if(!restoring_viewport_) follow_bottom_=value>=verticalScrollBar()->maximum()-2;
+        if(!restoring_viewport_) { follow_bottom_=value>=verticalScrollBar()->maximum()-2; emit readingPositionChanged(); }
     });
 
+}
+
+BubbleListView::~BubbleListView() {
+    // QListView's base teardown can still change its scroll bars. Detach our
+    // derived-state callbacks before the viewport and its corner child die.
+    disconnect(verticalScrollBar(),nullptr,this,nullptr);
+    if(auto* jump=static_cast<NativeJumpDownButton*>(jump_down_)) { jump->reposition={}; delete jump; jump_down_=nullptr; }
+}
+
+void BubbleListView::setCornerNavigationEnabled(bool enabled) { corner_navigation_enabled_=enabled; updateCornerNavigation(false); }
+void BubbleListView::positionCornerNavigation() {
+    auto* jump=static_cast<NativeJumpDownButton*>(jump_down_); if(!jump) return;
+    const auto bounds=viewport()->rect();
+    const auto position=QStyle::visualRect(layoutDirection(),bounds,QRect(bounds.width()-64,bounds.height()-qRound(72*jump->progress()),52,62));
+    jump->move(position.topLeft()); jump->raise();
+}
+void BubbleListView::updateCornerNavigation(bool animated) {
+    if(!jump_down_ || restoring_viewport_) return;
+    const auto* peer=store_ ? store_->selected_conversation() : nullptr;
+    const auto count=peer ? qulonglong(peer->unread_count) : 0;
+    bool unreadBelow=false;
+    if(count) for(int i=0;i<model_->rowCount();++i) if(model_->index(i,0).data(BubbleMessageModel::UnreadBarRole).toBool()) { unreadBelow=visualRect(model_->index(i,0)).top()>=viewport()->height(); break; }
+    auto* jump=static_cast<NativeJumpDownButton*>(jump_down_); jump->setCount(count);
+    jump->setShown(corner_navigation_enabled_ && peer && model_->rowCount()>0 && (verticalScrollBar()->maximum()-verticalScrollBar()->value()>480 || unreadBelow),animated);
+    positionCornerNavigation(); jump->update();
+}
+void BubbleListView::activateCornerNavigation() {
+    if(!corner_navigation_enabled_ || !store_ || !store_->selected_conversation()) return;
+    if(store_->selected_conversation()->unread_count) for(int i=0;i<model_->rowCount();++i) if(model_->index(i,0).data(BubbleMessageModel::UnreadBarRole).toBool()) {
+        if(visualRect(model_->index(i,0)).top()>=viewport()->height()) { scrollTo(model_->index(i,0),QAbstractItemView::PositionAtTop); setFocus(Qt::OtherFocusReason); updateCornerNavigation(); return; } break;
+    }
+    scrollToBottom(); follow_bottom_=true; setFocus(Qt::OtherFocusReason); updateCornerNavigation();
 }
 
 void BubbleListView::animateMessageSelection() {
@@ -1354,6 +1448,8 @@ void BubbleListView::setStore(const DesktopChatStore* store,const std::string& u
     }
     store_=store; current_user_id_=user; conversation_id_=next_id; previous_last_message_id_=next && !next->messages.empty() ? next->messages.back().message_id : std::string();
     follow_bottom_=follow; restoring_viewport_=false;
+    updateCornerNavigation(same);
+    emit readingPositionChanged();
     if(own_pending && same_account && custom_wallpaper_.isNull() && design::active_theme_variant()==design::ThemeVariant::Classic && wallpaper_transition_->state()==QAbstractAnimation::Stopped) { previous_wallpaper_phase_=wallpaper_phase_; wallpaper_phase_=(wallpaper_phase_+1)%16; wallpaper_transition_->start(); }
 }
 
@@ -1366,6 +1462,7 @@ void BubbleListView::setBubblePalette(const DesktopBubblePalette& palette) {
     setPalette(pal);
     // Force a repaint after the delegate's palette flips.
     viewport()->update();
+    if(jump_down_) jump_down_->update();
 }
 
 void BubbleListView::setCustomWallpaper(const QImage& image,bool tiled) {
@@ -1386,6 +1483,7 @@ void BubbleListView::refresh() {
         setInteractionRows(-1, -1);
     }
     if (model_->rowCount() > 0 && follow_bottom_) scrollToBottom();
+    updateCornerNavigation();
     viewport()->update();
 }
 
@@ -1449,6 +1547,12 @@ void BubbleListView::resizeEvent(QResizeEvent* event) {
     QListView::resizeEvent(event);
     scheduleDelayedItemsLayout();
     if(at_bottom) QTimer::singleShot(0,this,[this] { scrollToBottom(); });
+    positionCornerNavigation(); QTimer::singleShot(0,this,[this] { updateCornerNavigation(); emit readingPositionChanged(); });
+}
+
+void BubbleListView::changeEvent(QEvent* event) {
+    QListView::changeEvent(event);
+    if(event->type()==QEvent::LayoutDirectionChange) positionCornerNavigation();
 }
 
 void BubbleListView::paintEvent(QPaintEvent* event) {

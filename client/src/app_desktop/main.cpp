@@ -240,6 +240,7 @@ struct Args {
     bool preview_colors = false;
     bool preview_calls = false;
     bool preview_shortcuts = false;
+    bool preview_timeline = false;
     bool preview_manage = false;
     bool preview_checklist = false;
     bool preview_boost = false;
@@ -2896,13 +2897,14 @@ bool parse_args(int argc, char** argv, Args& out) {
             const auto* value = next("--backend");
             if (!value) return false;
             out.backend_provider = value;
-        } else if (arg == "--ui-preview" || arg == "--ui-preview-smoke" || arg == "--ui-preview-login" || arg == "--ui-preview-login-smoke" || arg == "--ui-preview-profile-smoke" || arg == "--ui-preview-contacts-smoke" || arg == "--ui-preview-power-smoke" || arg == "--ui-preview-media-smoke" || arg == "--ui-preview-birthday-smoke" || arg == "--ui-preview-group-smoke" || arg == "--ui-preview-channel-smoke" || arg == "--ui-preview-language-smoke" || arg == "--ui-preview-photo-smoke" || arg == "--ui-preview-proxy-smoke" || arg == "--ui-preview-colors-smoke" || arg == "--ui-preview-shortcuts-smoke" || arg == "--ui-preview-calls-smoke" || arg == "--ui-preview-notifications-smoke" || arg == "--ui-preview-tray-smoke" || arg == "--ui-preview-boost-smoke" || arg == "--ui-preview-checklist-smoke" || arg == "--ui-preview-manage-smoke" || arg == "--ui-preview-sharing-smoke") {
+        } else if (arg == "--ui-preview" || arg == "--ui-preview-smoke" || arg == "--ui-preview-login" || arg == "--ui-preview-login-smoke" || arg == "--ui-preview-profile-smoke" || arg == "--ui-preview-contacts-smoke" || arg == "--ui-preview-power-smoke" || arg == "--ui-preview-media-smoke" || arg == "--ui-preview-birthday-smoke" || arg == "--ui-preview-group-smoke" || arg == "--ui-preview-channel-smoke" || arg == "--ui-preview-language-smoke" || arg == "--ui-preview-photo-smoke" || arg == "--ui-preview-proxy-smoke" || arg == "--ui-preview-colors-smoke" || arg == "--ui-preview-timeline-smoke" || arg == "--ui-preview-shortcuts-smoke" || arg == "--ui-preview-calls-smoke" || arg == "--ui-preview-notifications-smoke" || arg == "--ui-preview-tray-smoke" || arg == "--ui-preview-boost-smoke" || arg == "--ui-preview-checklist-smoke" || arg == "--ui-preview-manage-smoke" || arg == "--ui-preview-sharing-smoke") {
             out.ui_preview = true;
-            out.preview_smoke = arg == "--ui-preview-tray-smoke" || arg == "--ui-preview-boost-smoke" || arg == "--ui-preview-checklist-smoke" || arg == "--ui-preview-manage-smoke" || arg == "--ui-preview-sharing-smoke" || arg == "--ui-preview-notifications-smoke" || arg == "--ui-preview-shortcuts-smoke" || arg == "--ui-preview-calls-smoke" || arg == "--ui-preview-colors-smoke" || arg == "--ui-preview-proxy-smoke" || arg == "--ui-preview-photo-smoke" || arg == "--ui-preview-language-smoke" || arg == "--ui-preview-channel-smoke" || arg == "--ui-preview-group-smoke" || arg == "--ui-preview-birthday-smoke" || arg == "--ui-preview-media-smoke" || arg == "--ui-preview-power-smoke" || arg == "--ui-preview-smoke" || arg == "--ui-preview-login-smoke" || arg == "--ui-preview-profile-smoke" || arg == "--ui-preview-contacts-smoke";
+            out.preview_smoke = arg == "--ui-preview-tray-smoke" || arg == "--ui-preview-boost-smoke" || arg == "--ui-preview-checklist-smoke" || arg == "--ui-preview-manage-smoke" || arg == "--ui-preview-sharing-smoke" || arg == "--ui-preview-notifications-smoke" || arg == "--ui-preview-timeline-smoke" || arg == "--ui-preview-shortcuts-smoke" || arg == "--ui-preview-calls-smoke" || arg == "--ui-preview-colors-smoke" || arg == "--ui-preview-proxy-smoke" || arg == "--ui-preview-photo-smoke" || arg == "--ui-preview-language-smoke" || arg == "--ui-preview-channel-smoke" || arg == "--ui-preview-group-smoke" || arg == "--ui-preview-birthday-smoke" || arg == "--ui-preview-media-smoke" || arg == "--ui-preview-power-smoke" || arg == "--ui-preview-smoke" || arg == "--ui-preview-login-smoke" || arg == "--ui-preview-profile-smoke" || arg == "--ui-preview-contacts-smoke";
             out.preview_profile = arg == "--ui-preview-profile-smoke";
             out.preview_contacts = arg == "--ui-preview-contacts-smoke";
             out.preview_calls = arg == "--ui-preview-calls-smoke";
             out.preview_shortcuts = arg == "--ui-preview-shortcuts-smoke";
+            out.preview_timeline = arg == "--ui-preview-timeline-smoke";
             out.preview_tray = arg == "--ui-preview-tray-smoke";
             out.preview_boost = arg == "--ui-preview-boost-smoke";
             out.preview_checklist = arg == "--ui-preview-checklist-smoke";
@@ -5704,6 +5706,7 @@ public:
         // context menu are all painted by BubbleDelegate, so we no longer
         // depend on Qt rich text supporting things it doesn't.
         messages_ = new telegram_like::client::app_desktop::BubbleListView();
+        messages_->setCornerNavigationEnabled(true);
         messages_->setSampleMetadataEnabled(args_.gui_smoke || args_.ui_preview);
         { QSettings prefs; messages_->setCustomWallpaper(QImage(prefs.value("chat/background_file").toString()),prefs.value("chat/background_tile",false).toBool()); }
 
@@ -7194,7 +7197,7 @@ public:
         if (args_.ui_preview) {
             if(args_.preview_login) QTimer::singleShot(0,this,[this] { show_login_dialog(); });
             else QTimer::singleShot(0, this, [this] { connect_and_sync(); });
-            if(args_.preview_smoke) QTimer::singleShot(250,this,[this] { if(args_.preview_login) run_preview_login_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_shortcuts || args_.preview_tray || args_.preview_boost || args_.preview_checklist || args_.preview_manage || args_.preview_sharing || args_.preview_notifications || args_.preview_calls || args_.preview_contacts || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
+            if(args_.preview_smoke) QTimer::singleShot(250,this,[this] { if(args_.preview_login) run_preview_login_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_timeline || args_.preview_shortcuts || args_.preview_tray || args_.preview_boost || args_.preview_checklist || args_.preview_manage || args_.preview_sharing || args_.preview_notifications || args_.preview_calls || args_.preview_contacts || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
         } else if (args_.ui_workflow_smoke) {
             QTimer::singleShot(250, this, [this] { run_ui_workflow_smoke(); });
         } else if (has_remembered_login_ && !args_.gui_smoke && !password_->text().isEmpty()) {
@@ -7437,6 +7440,7 @@ public:
             show_conversation_quick_menu(conversation_id, conversations_->viewport()->mapToGlobal(pos));
         });
         QObject::connect(toggle_details_, &QPushButton::clicked, [this] { show_settings_dialog(); });
+        connect(messages_,&desktop_ui::BubbleListView::readingPositionChanged,this,[this] { refresh_selected_read_visibility(); });
         initialize_native_shortcuts();
     }
 
@@ -9665,8 +9669,10 @@ protected:
 
     void refresh_selected_read_visibility(std::optional<bool> activeHint = std::nullopt) {
         const bool fixture = args_.gui_smoke || args_.preview_smoke || args_.ui_workflow_smoke;
-        const bool readable = fixture || (isVisible() && !isMinimized()
+        const bool windowReadable = fixture || (isVisible() && !isMinimized()
             && activeHint.value_or(isActiveWindow()) && messages_ && messages_->isVisible());
+        const bool atBottom = !messages_ || messages_->verticalScrollBar()->value() >= messages_->verticalScrollBar()->maximum()-2;
+        const bool readable = windowReadable && atBottom;
         if (store_.selected_read_active() == readable) return;
         store_.set_selected_read_active(readable);
         update_tray_unread_icon();
@@ -16780,6 +16786,47 @@ protected:
         std::cout << "[ok ] native Calls364/37/56 geometry, drawer routing/menu/clear Cancel+empty persistence, peer jump/video redial, New Call audio/video/search/chips/Cancel and unavailable provider; no real calls/history/hardware\n";
     }
 
+    void check_preview_timeline_navigation() {
+        const auto require=[](bool ok,const char* text) { if(!ok) throw std::runtime_error(text); };
+        const auto settle=[] { qApp->processEvents(QEventLoop::AllEvents,30); };
+        const auto wait=[&](const std::function<bool()>& predicate) { QElapsedTimer timer; timer.start(); while(!predicate() && timer.elapsed()<2500) { settle(); QThread::msleep(5); } return predicate(); };
+        desktop_ui::DesktopChatStore store,unreadStore; store.set_current_user("alice"); unreadStore.set_current_user("alice");
+        transport::SyncResult sync; sync.ok=true; auto peer=gui_smoke_conversation("jump-fixture","Timeline navigation",{"alice","blake"},{},1);
+        for(int i=0;i<50;++i) peer.messages.push_back(gui_smoke_message("jump_"+std::to_string(i),"blake","Timeline message "+std::to_string(i),1700000000000LL+i*1000));
+        peer.read_markers={{"alice","jump_49"}}; sync.conversations.push_back(peer); store.apply_sync(sync); store.set_selected_conversation("jump-fixture");
+        desktop_ui::BubbleListView view(this); view.move(40,80); view.resize(380,320); view.setBubblePalette(bubble_palette_from_theme()); view.setStore(&store,"alice"); view.show();
+        const auto restore=qScopeGuard([&] { view.hide(); activate_smoke_window(); }); settle(); view.scrollToBottom(); settle();
+        auto* jump=view.findChild<QAbstractButton*>("timelineJumpDown"); auto* animation=view.findChild<QVariantAnimation*>("timelineJumpDownAnimation");
+        require(jump && animation && jump->size()==QSize(52,62) && animation->duration()==150,"native JumpDown geometry/animation missing");
+        require(jump->isHidden(),"sample timeline enabled corner controls by default"); view.setCornerNavigationEnabled(true);
+        auto* bar=view.verticalScrollBar(); require(bar->maximum()>1000,"long timeline fixture did not scroll");
+        bar->setValue(bar->maximum()-480); settle(); require(jump->isHidden(),"JumpDown appeared at source threshold rather than beyond it");
+        bar->setValue(bar->maximum()-481); require(animation->state()==QAbstractAnimation::Running,"JumpDown did not animate beyond480px");
+        animation->pause(); animation->setCurrentTime(75); require(jump->y()>view.viewport()->height()-72 && jump->y()<view.viewport()->height(),"JumpDown slide intermediate position incorrect"); animation->resume();
+        require(wait([&] { return animation->state()==QAbstractAnimation::Stopped; }),"JumpDown show animation did not settle");
+        require(jump->x()==view.viewport()->width()-64 && jump->y()==view.viewport()->height()-72,"JumpDown native12/10 placement incorrect");
+        require(save_gui_smoke_capture(&view,"timeline-jump-down"),"timeline JumpDown screenshot failed");
+        const QPointF center(26,36); const QPointF global=jump->mapToGlobal(center.toPoint());
+        QMouseEvent press(QEvent::MouseButtonPress,center,global,Qt::LeftButton,Qt::LeftButton,Qt::NoModifier); qApp->sendEvent(jump,&press);
+        QMouseEvent release(QEvent::MouseButtonRelease,center,global,Qt::LeftButton,Qt::NoButton,Qt::NoModifier); qApp->sendEvent(jump,&release);
+        require(bar->value()==bar->maximum() && wait([&] { return jump->isHidden(); }),"JumpDown did not reach bottom and hide");
+        bar->setValue(0); require(wait([&] { return animation->state()==QAbstractAnimation::Stopped; }),"JumpDown top scroll did not settle");
+        view.setLayoutDirection(Qt::RightToLeft); view.resize(420,350); settle(); require(wait([&] { return jump->x()==12; }),"RTL JumpDown position incorrect"); view.setLayoutDirection(Qt::LeftToRight);
+        view.setCornerNavigationEnabled(false); require(jump->isHidden(),"disabled corner controls retained an active button");
+        peer.conversation_id="jump-unread"; peer.messages.resize(47); peer.read_markers={{"alice","jump_46"}}; sync.conversations={peer}; unreadStore.set_selected_read_active(false); unreadStore.apply_sync(sync); unreadStore.set_selected_conversation("jump-unread");
+        for(int i=47;i<50;++i) { const QJsonObject payload{{"conversation_id","jump-unread"},{"message_id",QString("jump_%1").arg(i)},{"sender_user_id","blake"},{"text",QString("Unread message %1").arg(i)},{"created_at_ms",1700000000000LL+i*1000}}; unreadStore.apply_push("message_deliver",QJsonDocument(QJsonObject{{"payload",payload}}).toJson(QJsonDocument::Compact).toStdString()); }
+        view.setStore(&unreadStore,"alice"); view.setCornerNavigationEnabled(true); settle(); view.scrollToBottom(); bar->setValue(bar->maximum()-200);
+        require(unreadStore.selected_conversation()->unread_count==3,"unread timeline fixture boundary incorrect");
+        require(wait([&] { return jump->isVisible() && animation->state()==QAbstractAnimation::Stopped; }),"unread below viewport did not show JumpDown within480px");
+        require(jump->property("unreadCount").toULongLong()==3,"JumpDown badge did not use actual unread count");
+        require(save_gui_smoke_capture(&view,"timeline-jump-unread"),"unread JumpDown screenshot failed"); jump->click(); settle();
+        auto* model=dynamic_cast<desktop_ui::BubbleMessageModel*>(view.model()); bool unreadVisible=false;
+        for(int i=0;i<model->rowCount();++i) if(model->index(i,0).data(desktop_ui::BubbleMessageModel::UnreadBarRole).toBool()) unreadVisible=view.visualRect(model->index(i,0)).intersects(view.viewport()->rect());
+        require(unreadVisible,"JumpDown did not reveal the source unread destination");
+        view.setStore(nullptr,{}); require(jump->isHidden(),"cleared timeline leaked previous peer corner navigation");
+        std::cout<<"[ok ] timeline JumpDown source52x62/480px/150ms/12+10 position,slide,click,RTL,disable,actual unread badge/destination and cleared-peer lifetime;reply returns/mentions/reactions remain open\n";
+    }
+
     void check_preview_shortcuts() {
         const auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
         const auto settle=[] { QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete); qApp->processEvents(QEventLoop::AllEvents,40); };
@@ -16860,7 +16907,7 @@ protected:
         try {
             QElapsedTimer timer; timer.start(); while((!logged_in_ || !client_) && timer.elapsed()<5000) { QEventLoop loop; QTimer::singleShot(20,&loop,&QEventLoop::quit); loop.exec(); }
             if(!client_ || !desktop_ui::is_preview_backend(*client_) || !active_cache_file_.empty()) throw std::runtime_error("focused checks require isolated preview backend");
-            if(args_.preview_shortcuts) check_preview_shortcuts(); else if(args_.preview_tray) check_preview_tray_badge(); else if(args_.preview_boost) check_preview_boost(); else if(args_.preview_checklist) check_preview_checklist(); else if(args_.preview_manage) check_preview_management(); else if(args_.preview_sharing) check_preview_sharing(); else if(args_.preview_notifications) check_preview_notifications(); else if(args_.preview_calls) check_preview_calls(); else if(args_.preview_colors) check_preview_peer_colors(); else if(args_.preview_proxy) check_preview_proxy(); else if(args_.preview_photo) check_preview_photo_editor(); else if(args_.preview_language) check_preview_language(); else if(args_.preview_channel) check_preview_channel_description(); else if(args_.preview_group) check_preview_group_options(); else if(args_.preview_birthday) check_preview_birthday(); else if(args_.preview_media) check_preview_media_preferences(); else if(args_.preview_power) check_preview_power_usage(); else check_preview_contact_note_limit(); modal_host_->dismissAll(); std::cout << (args_.preview_shortcuts ? "desktop preview shortcuts frontend smoke ok\n" : args_.preview_tray ? "desktop preview tray frontend smoke ok\n" : args_.preview_boost ? "desktop preview boost frontend smoke ok\n" : args_.preview_checklist ? "desktop preview checklist frontend smoke ok\n" : args_.preview_manage ? "desktop preview management frontend smoke ok\n" : args_.preview_sharing ? "desktop preview sharing frontend smoke ok\n" : args_.preview_notifications ? "desktop preview notifications frontend smoke ok\n" : args_.preview_calls ? "desktop preview calls frontend smoke ok\n" : args_.preview_colors ? "desktop preview colors frontend smoke ok\n" : args_.preview_proxy ? "desktop preview proxy frontend smoke ok\n" : args_.preview_photo ? "desktop preview photo frontend smoke ok\n" : args_.preview_language ? "desktop preview language frontend smoke ok\n" : args_.preview_channel ? "desktop preview channel frontend smoke ok\n" : args_.preview_group ? "desktop preview group frontend smoke ok\n" : args_.preview_birthday ? "desktop preview birthday frontend smoke ok\n" : args_.preview_media ? "desktop preview media frontend smoke ok\n" : args_.preview_power ? "desktop preview power frontend smoke ok\n" : "desktop preview contacts frontend smoke ok\n"); qApp->exit(0);
+            if(args_.preview_timeline) check_preview_timeline_navigation(); else if(args_.preview_shortcuts) check_preview_shortcuts(); else if(args_.preview_tray) check_preview_tray_badge(); else if(args_.preview_boost) check_preview_boost(); else if(args_.preview_checklist) check_preview_checklist(); else if(args_.preview_manage) check_preview_management(); else if(args_.preview_sharing) check_preview_sharing(); else if(args_.preview_notifications) check_preview_notifications(); else if(args_.preview_calls) check_preview_calls(); else if(args_.preview_colors) check_preview_peer_colors(); else if(args_.preview_proxy) check_preview_proxy(); else if(args_.preview_photo) check_preview_photo_editor(); else if(args_.preview_language) check_preview_language(); else if(args_.preview_channel) check_preview_channel_description(); else if(args_.preview_group) check_preview_group_options(); else if(args_.preview_birthday) check_preview_birthday(); else if(args_.preview_media) check_preview_media_preferences(); else if(args_.preview_power) check_preview_power_usage(); else check_preview_contact_note_limit(); if(modal_host_) modal_host_->dismissAll(); std::cout << (args_.preview_timeline ? "desktop preview timeline frontend smoke ok\n" : args_.preview_shortcuts ? "desktop preview shortcuts frontend smoke ok\n" : args_.preview_tray ? "desktop preview tray frontend smoke ok\n" : args_.preview_boost ? "desktop preview boost frontend smoke ok\n" : args_.preview_checklist ? "desktop preview checklist frontend smoke ok\n" : args_.preview_manage ? "desktop preview management frontend smoke ok\n" : args_.preview_sharing ? "desktop preview sharing frontend smoke ok\n" : args_.preview_notifications ? "desktop preview notifications frontend smoke ok\n" : args_.preview_calls ? "desktop preview calls frontend smoke ok\n" : args_.preview_colors ? "desktop preview colors frontend smoke ok\n" : args_.preview_proxy ? "desktop preview proxy frontend smoke ok\n" : args_.preview_photo ? "desktop preview photo frontend smoke ok\n" : args_.preview_language ? "desktop preview language frontend smoke ok\n" : args_.preview_channel ? "desktop preview channel frontend smoke ok\n" : args_.preview_group ? "desktop preview group frontend smoke ok\n" : args_.preview_birthday ? "desktop preview birthday frontend smoke ok\n" : args_.preview_media ? "desktop preview media frontend smoke ok\n" : args_.preview_power ? "desktop preview power frontend smoke ok\n" : "desktop preview contacts frontend smoke ok\n"); qApp->exit(0);
         } catch(const std::exception& error) { std::cerr << "desktop preview focused frontend smoke failed: " << error.what() << "\n"; qApp->exit(1); }
     }
 
@@ -17864,7 +17911,7 @@ protected:
             QElapsedTimer timer; timer.start();
             while((!logged_in_ || !client_) && timer.elapsed()<5000) { QEventLoop loop; QTimer::singleShot(20,&loop,&QEventLoop::quit); loop.exec(); }
             if(!client_ || !desktop_ui::is_preview_backend(*client_) || !active_cache_file_.empty()) throw std::runtime_error("profile checks require isolated preview backend");
-            show_profile_reference_dialog(); check_preview_profile_name(); modal_host_->dismissAll(); check_preview_about(); check_preview_native_messages(); check_preview_contact_delete_confirmation(); check_preview_chat_send_settings(); check_preview_info_subpages(); check_preview_join_requests(); check_preview_info_navigation(); check_preview_gift(); check_preview_photo_viewer();
+            show_profile_reference_dialog(); check_preview_profile_name(); modal_host_->dismissAll(); check_preview_about(); check_preview_native_messages(); check_preview_contact_delete_confirmation(); check_preview_chat_send_settings(); check_preview_timeline_navigation(); check_preview_info_subpages(); check_preview_join_requests(); check_preview_info_navigation(); check_preview_gift(); check_preview_photo_viewer();
             std::cout << "desktop preview profile frontend smoke ok\n"; qApp->exit(0);
         } catch(const std::exception& error) { std::cerr << "desktop preview profile frontend smoke failed: " << error.what() << "\n"; qApp->exit(1); }
     }

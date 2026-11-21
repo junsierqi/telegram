@@ -207,6 +207,7 @@ class BubbleListView : public QListView {
     Q_OBJECT
 public:
     explicit BubbleListView(QWidget* parent = nullptr);
+    ~BubbleListView() override;
 
     void setStore(const DesktopChatStore* store, const std::string& current_user_id);
     void setScheduledMode(bool enabled) { if(scheduled_mode_!=enabled) { clearMessageSelection(false); scheduled_mode_=enabled; conversation_id_.clear(); model_->setScheduledMode(enabled); } }
@@ -217,6 +218,7 @@ public:
     QStringList selectedMessageIds() const;
     void setSelectionPalette(BubbleSelectionPalette value) { delegate_->setSelectionPalette(std::move(value)); viewport()->update(); }
     void setBubblePalette(const DesktopBubblePalette& palette);
+    void setCornerNavigationEnabled(bool enabled);
     void setCustomWallpaper(const QImage& image,bool tiled=false);
     bool focusMessage(const QString& id);
     void setEmptyStateText(const QString& text);
@@ -229,6 +231,7 @@ public:
     QString messageIdAtRow(int row) const;
 
 signals:
+    void readingPositionChanged();
     void messageContextMenuRequested(const QString& message_id, const QPoint& globalPos);
     void messageActivated(const QString& message_id);
     void messageReactionRequested(const QString& message_id,const QString& token);
@@ -241,6 +244,7 @@ signals:
 protected:
     void paintEvent(QPaintEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
+    void changeEvent(QEvent* event) override;
     void contextMenuEvent(QContextMenuEvent* event) override;
     void mouseDoubleClickEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
@@ -251,6 +255,11 @@ protected:
     void keyPressEvent(QKeyEvent* event) override;
 
 private:
+    void updateCornerNavigation(bool animated=true);
+    void positionCornerNavigation();
+    void activateCornerNavigation();
+    QWidget* jump_down_=nullptr;
+    bool corner_navigation_enabled_=false;
     void paintTelegramDoodleWallpaper(QPainter& painter, const QRect& rect) const;
     void setInteractionRows(int hovered_row, int pressed_row);
     void animateMessageSelection();

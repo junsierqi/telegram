@@ -25,7 +25,7 @@ def main():
     parser.add_argument('--verify-only',action='store_true')
     args=parser.parse_args();payload={};assets=[];styles=[]
     for path,needles in {
-        'Telegram/SourceFiles/chat_helpers/chat_helpers.style':['"chat/input_attach"'],
+        'Telegram/SourceFiles/chat_helpers/chat_helpers.style':['"chat/input_attach"','"history_down_arrow"','"history_down_circle"','"history_down_shadow"'],
         'Telegram/SourceFiles/editor/editor.style':['"photo_editor/rotate-flip_horizontal"','"menu/tabs_undo-24x24"','"menu/tabs_redo-24x24"'],
     }.items():
         data=subprocess.check_output(['git','-C',str(args.reference_root),'show',PIN+':'+path])
@@ -37,7 +37,7 @@ def main():
         data=read(args.lib_ui_root if lib else args.reference_root,UI_PIN if lib else PIN,source)
         payload[name]=data
         assets.append(dict(path=name,source=source,repository='lib_ui' if lib else 'tdesktop',commit=UI_PIN if lib else PIN,sha256=hashlib.sha256(data).hexdigest(),license='Apache-2.0' if lib else 'GPL-3.0-or-later'))
-    for source,name in [('chat/input_attach','input_attach')]:
+    for source,name in [('chat/input_attach','input_attach'),('history_down_arrow','history_down_arrow'),('history_down_circle','history_down_circle'),('history_down_shadow','history_down_shadow')]:
         for scale in (1,2,3):
             suffix='' if scale==1 else f'@{scale}x'
             add(name+suffix+'.png',f'Telegram/Resources/icons/{source}{suffix}.png')
