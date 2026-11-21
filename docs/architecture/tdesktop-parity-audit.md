@@ -1,6 +1,6 @@
 # Telegram Desktop 对照检查与改进记录
 
-目标：本工程使用自定义接口，前端忠实对齐 Telegram Desktop，并保留以后实现官方 provider 的边界。只读参考 D:/code/tdesktop，提交690d9209ee；lib_ui提交2485c73fa0d5bd387a218461467d048ba7203f6a。没有修改官方工程。
+当前目标：本工程使用自定义接口，前端按 Telegram Desktop v7.4.4（`bf4f714036f21c750d535dab199c811b3f9bfdd4`）对齐，运行 Qt6.11.3，并保留官方 provider 的边界。只读参考 D:/code/tdesktop；当前 lib_ui 位于 D:/code/tdesktop-reference-v7.4.4/Telegram/lib_ui（`caaa3f1eb20bab7ef838c6aea35db2397e8f3f07`）。下文早期记录和原始截图保留旧690d9209/2485c73来源，不能据其失败数推定当前版本的缺陷数。Wallet 按用户要求留到其他界面之后。
 
 **当前不能认定全部界面一比一完成，也不能连接官方 Telegram 账号。** TASK-5 已覆盖本轮可独立实现的主要窗口、表单、设置、控件和本地交互；严格像素验收继续保留失败，后端与硬件验收按用户要求延期。
 
@@ -1192,3 +1192,23 @@ Programmatic message focus and search-result focus now publish a stable reading-
 Final optimized Release SHA256 ce62264273df8dd6899283bf6021d72b27ec679756a2f0beb61fffb788c2911d passed fixture-only/mock-only full-light, timeline light1/dark2 and GUI1; real-product-path localhost TCP7/7 passed. SDK-free tray reports compile/runtime Qt6.11.3, with32 matching packaged runtime files. Four fresh manifests bind917 source inputs,47 source checks and two runners to working/index/export. All28 Release compile inputs were refreshed with unchanged bytes after the successful diagnostic run; final normal/O2 records and absence of ASan dependency were checked. No source edits occurred during final capture. Source corner painting reuses Pass392; no new paint design or full native-pixel acceptance is inferred.
 
 The strict original gate still reports26 failures and9 alignment-unverified states, with unchanged references, map and thresholds. Prior392 targeted ASan evidence remains a prior checkpoint; there is no fresh393 ASan or physical Windows acceptance claim. Unloaded-reference fetching, migrated-history branches, remote receipts, mentions/reactions, Stash and other UI work remain open. The user previewPID40172, mobile hashes and ignored skill ledger are preserved; no push or new subagents. Continue the next non-Wallet item without a partial final response.
+
+
+## Pass394: local composer Stash and protected submissions
+
+REQ-5/TASK-5 remains partial. Continue the source SendFilesBox confirmation/prepared-file Stash next; Wallet remains deferred.
+
+Pinned history/view/controls/history_view_compose_stash.cpp, history/view/history_view_corner_buttons.cpp and chat_helpers/chat_helpers.style establish per-history/per-draft-key exchange, writable/edit/recording gates, original corner masks, 150ms horizontal slide and 429ms delayed arrow/bubble motion. Two unchanged SVGs join the separate current control resource manifest; legacy archives are preserved. The source Ctrl+S command now reaches exchange. Text, cursor/selection, reply and forward snapshots are kept separately for normal and scheduled histories and cleared with provider/account scope/user changes.
+
+The corner menu uses original Delete, Send without sound, Schedule message/Set a reminder and Send message labels and existing native menu masks. Review caught an unresolved schedule icon key in the first capture; the accepted capture uses send_schedule. Scheduling reuses the existing native date/time, repeat controls and silent submit menu. Cancel/dismiss preserve both drafts. Text/reply/service sends submit the captured stash without installing it in the visible composer; scheduled completion cannot clear a separate identical kept draft. Forward completion returns only unacknowledged items and comment state to the stash, preserving the visible composer and selection. Scope guards reject stale completion. Unsupported silent/scheduled/custom-option forwards retain the stash and disclose current backend capability.
+
+| Trace | Type | Implementation | Evidence/status |
+|---|---|---|---|
+| C-811 | component | Original Stash masks, corner geometry, 150ms slide/429ms arrow, source menu | Actual Qt light1/dark2 captures and source import manifest |
+| I-811 | interaction | Exchange, empty restore, cursor/reply state, menu and scheduling Cancel | Actual main controller fixture; native command dispatch and button activation |
+| S-811 | state | Peer/normal-scheduled/scope isolation and edit/recording gates | Preview provider, actual main store/composer/view fixture |
+| I-812 | interaction | Scheduled identical-draft protection, reply failure retention and forward acknowledgement | Actual asynchronous preview provider calls; current composer retained |
+
+Validation: fixture-only/mock-only full-light, stash light1/dark2 and GUI1; real-product-path TCP7/7; source-only: 47 import/resource checks. Final normal optimized Release SHA256 `5b14ec91421c21e0317c562863b5466d0be61486b47a7bfcd3c621f00bd5dcf2`; five fresh manifests bind919 compiled inputs,47 source checks and two runners to working/index/export. The Windows Qt harness also passed. All28 inputs were refreshed after diagnostics; final O2/noOd records, no ASan dependency and SDK-free Qt6.11.3 with32 unchanged packaged runtime files were verified. Physical Windows verification remains unavailable after the renewed native-pipe failure. These captures do not establish full native-pixel parity. The strict original report remains 26 failures/9 alignment-unverified states with references/map/thresholds unchanged.
+
+Execution corrections: the first stash fixture used a default-preview ID against the reference-seeded provider and correctly failed before making a parity claim; the final fixture installs and restores its own reference provider/store. A helper exec initially hit a UTF-8 BOM and did not start a build; direct Python script invocation corrected it. No installed skill changes were made. Preserve user process40172, both protected mobile files, ignored ledgers and local-only commits. Prepared files, rich/suggest drafts and backend/live behavior remain open; do not mark all UI complete or stop at this checkpoint.

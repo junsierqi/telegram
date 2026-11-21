@@ -12,6 +12,7 @@
 #include <QJsonObject>
 #include <QHideEvent>
 #include <QStyle>
+#include <QSvgRenderer>
 #include <utility>
 #include <QDateTime>
 #include <QFont>
@@ -33,6 +34,7 @@
 #include <QLocale>
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <optional>
 #include <iterator>
@@ -1286,12 +1288,18 @@ QColor corner_color(const QString& key,QColor fallback) {
 }
 class NativeJumpDownButton final : public QAbstractButton {
 public:
-    explicit NativeJumpDownButton(QWidget* parent):QAbstractButton(parent),ripple_(this) {
+    explicit NativeJumpDownButton(QWidget* parent,bool stash=false):QAbstractButton(parent),ripple_(this),stash_(stash) {
         setObjectName("timelineJumpDown"); setFixedSize(52,62); setCursor(Qt::PointingHandCursor); setFocusPolicy(Qt::TabFocus);
         setAccessibleName("Jump to bottom"); setStyleSheet("background:transparent;border:0;padding:0;min-height:0;");
         animation_=new QVariantAnimation(this); animation_->setObjectName("timelineJumpDownAnimation"); animation_->setDuration(150); animation_->setEasingCurve(QEasingCurve::Linear);
         connect(animation_,&QVariantAnimation::valueChanged,this,[this](const QVariant& value) { progress_=value.toReal(); if(reposition) reposition(); });
         connect(animation_,&QVariantAnimation::finished,this,[this] { if(!shown_) hide(); }); hide();
+        if(stash_) {
+            setObjectName("composeStash"); setAccessibleName("Restore stashed message");
+            animation_->setObjectName("composeStashAnimation");
+            arrow_animation_=new QVariantAnimation(this); arrow_animation_->setObjectName("composeStashArrowAnimation"); arrow_animation_->setDuration(429);
+            connect(arrow_animation_,&QVariantAnimation::valueChanged,this,[this](const QVariant& value) { arrow_progress_=value.toReal(); update(); });
+        }
     }
     qreal progress() const { return progress_; }
     Qt::KeyboardModifiers activationModifiers() const { return activation_modifiers_; }
@@ -1299,6 +1307,10 @@ public:
     void setShown(bool shown,bool animated) {
         if(shown_==shown) { if(!animated) { animation_->stop(); progress_=shown ? 1. : 0.; setVisible(shown); } if(reposition) reposition(); return; }
         shown_=shown; animation_->stop();
+        if(stash_) {
+            arrow_animation_->stop();
+            if(shown) { if(progress_<=0.) arrow_progress_=0.; arrow_animation_->setDuration(qRound(429*(1.-arrow_progress_))); arrow_animation_->setStartValue(arrow_progress_); arrow_animation_->setEndValue(1.); if(animated) arrow_animation_->start(); else arrow_progress_=1.; }
+        }
         if(!animated || !parentWidget()->isVisible()) { progress_=shown ? 1. : 0.; setVisible(shown); if(reposition) reposition(); return; }
         if(shown) show(); animation_->setStartValue(progress_); animation_->setEndValue(shown ? 1. : 0.); animation_->start();
     }
@@ -1310,7 +1322,20 @@ protected:
         mask("shadow",corner_color("historyToDownShadow",QColor(0,0,0,64)));
         mask("circle",corner_color(over ? "historyToDownBgOver" : "historyToDownBg",Qt::white));
         painter.save(); QPainterPath clip; clip.addEllipse(QRectF(5,15,42,42)); painter.setClipPath(clip); ripple_.paint(painter,corner_color("historyToDownBgRipple",QColor("#e5e5e5"))); painter.restore();
-        mask("arrow",corner_color(over ? "historyToDownFgOver" : "historyToDownFg",QColor("#999999")));
+        const auto ink=corner_color(over ? "historyToDownFgOver" : "historyToDownFg",QColor("#999999"));
+        if(stash_) {
+            const qreal till=256./429.,from=150./429.;
+            const qreal bounce=arrow_progress_<=till ? 0. : (arrow_progress_-till)/(1.-till);
+            const int dip=qRound(std::sin(2*3.141592653589793*bounce)*(1.-bounce)*4);
+            const auto icon=[&](const QString& name,int shift) {
+                const int scale=std::max(1,qCeil(devicePixelRatioF())); QImage image(40*scale,40*scale,QImage::Format_ARGB32_Premultiplied); image.fill(Qt::transparent);
+                QSvgRenderer renderer(":/controls/history_stash_"+name+".svg"); QPainter imagePainter(&image); renderer.render(&imagePainter); imagePainter.setCompositionMode(QPainter::CompositionMode_SourceIn); imagePainter.fillRect(image.rect(),ink); imagePainter.end(); image.setDevicePixelRatio(scale);
+                painter.drawImage(QPoint(6,16+dip+shift),image);
+            };
+            icon("bubble",0);
+            const qreal shift=arrow_progress_<=from ? -1. : arrow_progress_>=till ? 0. : (arrow_progress_-till)/(till-from);
+            if(shift>-1.) { painter.save(); painter.setClipRect(QRect(18,28+dip,16,12)); icon("arrow",qRound(shift*12)); painter.restore(); }
+        } else mask("arrow",ink);
         if(count_) {
             auto text=QString::number(count_); if(text.size()>5) text=".."+text.right(4);
             const auto font=base_font(13,true); const QFontMetrics metrics(font); const int width=std::max(22,metrics.horizontalAdvance(text)+10); const QRect badge((52-width)/2,0,width,22);
@@ -1326,6 +1351,7 @@ protected:
 private:
     NativeRippleAnimation ripple_; QVariantAnimation* animation_=nullptr; qreal progress_=0.; bool shown_=false; qulonglong count_=0;
     Qt::KeyboardModifiers activation_modifiers_=Qt::NoModifier;
+    bool stash_=false; QVariantAnimation* arrow_animation_=nullptr; qreal arrow_progress_=1.;
 };
 }
 
@@ -1336,6 +1362,11 @@ BubbleListView::BubbleListView(QWidget* parent)
     auto* jump=new NativeJumpDownButton(viewport()); jump_down_=jump;
     jump->reposition=[this] { positionCornerNavigation(); };
     connect(jump,&QAbstractButton::clicked,this,[this] { activateCornerNavigation(); });
+    auto* stash=new NativeJumpDownButton(viewport(),true); compose_stash_=stash;
+    stash->reposition=[this] { positionCornerNavigation(); };
+    connect(stash,&QAbstractButton::clicked,this,&BubbleListView::composeStashRequested);
+    stash->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(stash,&QWidget::customContextMenuRequested,this,[this,stash](const QPoint& point) { emit composeStashMenuRequested(stash->mapToGlobal(point)); });
     connect(verticalScrollBar(),&QScrollBar::rangeChanged,this,[this] { updateCornerNavigation(); });
     connect(verticalScrollBar(),&QScrollBar::valueChanged,this,[this] { updateCornerNavigation(); });
     selection_animation_=new QVariantAnimation(this); selection_animation_->setDuration(160); selection_animation_->setStartValue(0.); selection_animation_->setEndValue(1.);
@@ -1367,18 +1398,26 @@ BubbleListView::~BubbleListView() {
     // derived-state callbacks before the viewport and its corner child die.
     disconnect(verticalScrollBar(),nullptr,this,nullptr);
     if(auto* jump=static_cast<NativeJumpDownButton*>(jump_down_)) { jump->reposition={}; delete jump; jump_down_=nullptr; }
+    if(auto* stash=static_cast<NativeJumpDownButton*>(compose_stash_)) { stash->reposition={}; delete stash; compose_stash_=nullptr; }
 }
 
 void BubbleListView::setCornerNavigationEnabled(bool enabled) { corner_navigation_enabled_=enabled; updateCornerNavigation(false); }
+void BubbleListView::setComposeStashAvailable(bool available,bool enabled) {
+    auto* stash=static_cast<NativeJumpDownButton*>(compose_stash_); stash->setEnabled(enabled); stash->setShown(corner_navigation_enabled_ && available,true); positionCornerNavigation();
+}
 void BubbleListView::positionCornerNavigation() {
     auto* jump=static_cast<NativeJumpDownButton*>(jump_down_); if(!jump) return;
     const auto bounds=viewport()->rect();
     const auto position=QStyle::visualRect(layoutDirection(),bounds,QRect(bounds.width()-64,bounds.height()-qRound(72*jump->progress()),52,62));
     jump->move(position.topLeft()); jump->raise();
+    if(auto* stash=static_cast<NativeJumpDownButton*>(compose_stash_)) {
+        stash->move(QStyle::visualRect(layoutDirection(),bounds,QRect(bounds.width()-qRound(64*stash->progress()),bounds.height()-72-qRound(66*jump->progress()),52,62)).topLeft()); stash->raise();
+    }
 }
 void BubbleListView::updateCornerNavigation(bool animated) {
     if(!jump_down_ || restoring_viewport_) return;
     const auto* peer=store_ ? store_->selected_conversation() : nullptr;
+    if(!corner_navigation_enabled_ || !peer) static_cast<NativeJumpDownButton*>(compose_stash_)->setShown(false,animated);
     const auto count=peer ? qulonglong(peer->unread_count) : 0;
     pruneReplyReturns();
     bool unreadBelow=false;

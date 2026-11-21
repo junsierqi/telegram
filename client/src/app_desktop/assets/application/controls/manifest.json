@@ -125,6 +125,22 @@
       "license": "GPL-3.0-or-later"
     },
     {
+      "path": "history_stash_bubble.svg",
+      "source": "Telegram/Resources/icons/history_stash_bubble.svg",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "1f23812ac0bbb22eff7f193939ee9db60f62a621278a31bdf63f0184387d3e01",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "history_stash_arrow.svg",
+      "source": "Telegram/Resources/icons/history_stash_arrow.svg",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "8449cc2cb479c56a612d174ac48cfc6bc968de40796e7b95193f6aef6667f1db",
+      "license": "GPL-3.0-or-later"
+    },
+    {
       "path": "fonts/OpenSans-Regular.ttf",
       "source": "fonts/OpenSans-Regular.ttf",
       "repository": "lib_ui",

@@ -25,7 +25,7 @@ def main():
     parser.add_argument('--verify-only',action='store_true')
     args=parser.parse_args();payload={};assets=[];styles=[]
     for path,needles in {
-        'Telegram/SourceFiles/chat_helpers/chat_helpers.style':['"chat/input_attach"','"history_down_arrow"','"history_down_circle"','"history_down_shadow"'],
+        'Telegram/SourceFiles/chat_helpers/chat_helpers.style':['"chat/input_attach"','"history_down_arrow"','"history_down_circle"','"history_down_shadow"','"history_stash_bubble-40x40"','"history_stash_arrow-40x40"'],
         'Telegram/SourceFiles/editor/editor.style':['"photo_editor/rotate-flip_horizontal"','"menu/tabs_undo-24x24"','"menu/tabs_redo-24x24"'],
     }.items():
         data=subprocess.check_output(['git','-C',str(args.reference_root),'show',PIN+':'+path])
@@ -43,6 +43,8 @@ def main():
             add(name+suffix+'.png',f'Telegram/Resources/icons/{source}{suffix}.png')
     for name in ('undo','redo'):
         add(f'photo_{name}.svg',f'Telegram/Resources/icons/menu/tabs_{name}.svg')
+    for name in ('bubble','arrow'):
+        add(f'history_stash_{name}.svg',f'Telegram/Resources/icons/history_stash_{name}.svg')
     for name in ('Regular','Italic','SemiBold','SemiBoldItalic'):
         add(f'fonts/OpenSans-{name}.ttf',f'fonts/OpenSans-{name}.ttf',True)
     payload['manifest.json']=(json.dumps(dict(upstream_commit=PIN,lib_ui_commit=UI_PIN,style_consumers=styles,assets=assets),indent=2)+'\n').encode()

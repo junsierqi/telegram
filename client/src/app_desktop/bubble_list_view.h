@@ -219,6 +219,7 @@ public:
     void setSelectionPalette(BubbleSelectionPalette value) { delegate_->setSelectionPalette(std::move(value)); viewport()->update(); }
     void setBubblePalette(const DesktopBubblePalette& palette);
     void setCornerNavigationEnabled(bool enabled);
+    void setComposeStashAvailable(bool available,bool enabled=true);
     void setCustomWallpaper(const QImage& image,bool tiled=false);
     bool focusMessage(const QString& id);
     void setEmptyStateText(const QString& text);
@@ -231,6 +232,8 @@ public:
     QString messageIdAtRow(int row) const;
 
 signals:
+    void composeStashRequested();
+    void composeStashMenuRequested(const QPoint& globalPos);
     void readingPositionChanged();
     void messageContextMenuRequested(const QString& message_id, const QPoint& globalPos);
     void messageActivated(const QString& message_id);
@@ -261,6 +264,7 @@ private:
     void pruneReplyReturns();
     QStringList reply_returns_;
     QWidget* jump_down_=nullptr;
+    QWidget* compose_stash_=nullptr;
     bool corner_navigation_enabled_=false;
     void paintTelegramDoodleWallpaper(QPainter& painter, const QRect& rect) const;
     void setInteractionRows(int hovered_row, int pressed_row);

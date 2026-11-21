@@ -240,6 +240,7 @@ struct Args {
     bool preview_colors = false;
     bool preview_calls = false;
     bool preview_shortcuts = false;
+    bool preview_stash = false;
     bool preview_timeline = false;
     bool preview_manage = false;
     bool preview_checklist = false;
@@ -2897,13 +2898,14 @@ bool parse_args(int argc, char** argv, Args& out) {
             const auto* value = next("--backend");
             if (!value) return false;
             out.backend_provider = value;
-        } else if (arg == "--ui-preview" || arg == "--ui-preview-smoke" || arg == "--ui-preview-login" || arg == "--ui-preview-login-smoke" || arg == "--ui-preview-profile-smoke" || arg == "--ui-preview-contacts-smoke" || arg == "--ui-preview-power-smoke" || arg == "--ui-preview-media-smoke" || arg == "--ui-preview-birthday-smoke" || arg == "--ui-preview-group-smoke" || arg == "--ui-preview-channel-smoke" || arg == "--ui-preview-language-smoke" || arg == "--ui-preview-photo-smoke" || arg == "--ui-preview-proxy-smoke" || arg == "--ui-preview-colors-smoke" || arg == "--ui-preview-timeline-smoke" || arg == "--ui-preview-shortcuts-smoke" || arg == "--ui-preview-calls-smoke" || arg == "--ui-preview-notifications-smoke" || arg == "--ui-preview-tray-smoke" || arg == "--ui-preview-boost-smoke" || arg == "--ui-preview-checklist-smoke" || arg == "--ui-preview-manage-smoke" || arg == "--ui-preview-sharing-smoke") {
+        } else if (arg == "--ui-preview" || arg == "--ui-preview-smoke" || arg == "--ui-preview-login" || arg == "--ui-preview-login-smoke" || arg == "--ui-preview-profile-smoke" || arg == "--ui-preview-contacts-smoke" || arg == "--ui-preview-power-smoke" || arg == "--ui-preview-media-smoke" || arg == "--ui-preview-birthday-smoke" || arg == "--ui-preview-group-smoke" || arg == "--ui-preview-channel-smoke" || arg == "--ui-preview-language-smoke" || arg == "--ui-preview-photo-smoke" || arg == "--ui-preview-proxy-smoke" || arg == "--ui-preview-colors-smoke" || arg == "--ui-preview-stash-smoke" || arg == "--ui-preview-timeline-smoke" || arg == "--ui-preview-shortcuts-smoke" || arg == "--ui-preview-calls-smoke" || arg == "--ui-preview-notifications-smoke" || arg == "--ui-preview-tray-smoke" || arg == "--ui-preview-boost-smoke" || arg == "--ui-preview-checklist-smoke" || arg == "--ui-preview-manage-smoke" || arg == "--ui-preview-sharing-smoke") {
             out.ui_preview = true;
-            out.preview_smoke = arg == "--ui-preview-tray-smoke" || arg == "--ui-preview-boost-smoke" || arg == "--ui-preview-checklist-smoke" || arg == "--ui-preview-manage-smoke" || arg == "--ui-preview-sharing-smoke" || arg == "--ui-preview-notifications-smoke" || arg == "--ui-preview-timeline-smoke" || arg == "--ui-preview-shortcuts-smoke" || arg == "--ui-preview-calls-smoke" || arg == "--ui-preview-colors-smoke" || arg == "--ui-preview-proxy-smoke" || arg == "--ui-preview-photo-smoke" || arg == "--ui-preview-language-smoke" || arg == "--ui-preview-channel-smoke" || arg == "--ui-preview-group-smoke" || arg == "--ui-preview-birthday-smoke" || arg == "--ui-preview-media-smoke" || arg == "--ui-preview-power-smoke" || arg == "--ui-preview-smoke" || arg == "--ui-preview-login-smoke" || arg == "--ui-preview-profile-smoke" || arg == "--ui-preview-contacts-smoke";
+            out.preview_smoke = arg == "--ui-preview-tray-smoke" || arg == "--ui-preview-boost-smoke" || arg == "--ui-preview-checklist-smoke" || arg == "--ui-preview-manage-smoke" || arg == "--ui-preview-sharing-smoke" || arg == "--ui-preview-notifications-smoke" || arg == "--ui-preview-stash-smoke" || arg == "--ui-preview-timeline-smoke" || arg == "--ui-preview-shortcuts-smoke" || arg == "--ui-preview-calls-smoke" || arg == "--ui-preview-colors-smoke" || arg == "--ui-preview-proxy-smoke" || arg == "--ui-preview-photo-smoke" || arg == "--ui-preview-language-smoke" || arg == "--ui-preview-channel-smoke" || arg == "--ui-preview-group-smoke" || arg == "--ui-preview-birthday-smoke" || arg == "--ui-preview-media-smoke" || arg == "--ui-preview-power-smoke" || arg == "--ui-preview-smoke" || arg == "--ui-preview-login-smoke" || arg == "--ui-preview-profile-smoke" || arg == "--ui-preview-contacts-smoke";
             out.preview_profile = arg == "--ui-preview-profile-smoke";
             out.preview_contacts = arg == "--ui-preview-contacts-smoke";
             out.preview_calls = arg == "--ui-preview-calls-smoke";
             out.preview_shortcuts = arg == "--ui-preview-shortcuts-smoke";
+            out.preview_stash = arg == "--ui-preview-stash-smoke";
             out.preview_timeline = arg == "--ui-preview-timeline-smoke";
             out.preview_tray = arg == "--ui-preview-tray-smoke";
             out.preview_boost = arg == "--ui-preview-boost-smoke";
@@ -5707,6 +5709,8 @@ public:
         // depend on Qt rich text supporting things it doesn't.
         messages_ = new telegram_like::client::app_desktop::BubbleListView();
         messages_->setCornerNavigationEnabled(true);
+        connect(messages_,&desktop_ui::BubbleListView::composeStashRequested,this,[this] { exchange_compose_stash(); });
+        connect(messages_,&desktop_ui::BubbleListView::composeStashMenuRequested,this,[this](const QPoint& point) { show_compose_stash_menu(point); });
         messages_->setSampleMetadataEnabled(args_.gui_smoke || args_.ui_preview);
         { QSettings prefs; messages_->setCustomWallpaper(QImage(prefs.value("chat/background_file").toString()),prefs.value("chat/background_tile",false).toBool()); }
 
@@ -7197,7 +7201,7 @@ public:
         if (args_.ui_preview) {
             if(args_.preview_login) QTimer::singleShot(0,this,[this] { show_login_dialog(); });
             else QTimer::singleShot(0, this, [this] { connect_and_sync(); });
-            if(args_.preview_smoke) QTimer::singleShot(250,this,[this] { if(args_.preview_login) run_preview_login_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_timeline || args_.preview_shortcuts || args_.preview_tray || args_.preview_boost || args_.preview_checklist || args_.preview_manage || args_.preview_sharing || args_.preview_notifications || args_.preview_calls || args_.preview_contacts || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
+            if(args_.preview_smoke) QTimer::singleShot(250,this,[this] { if(args_.preview_login) run_preview_login_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_stash || args_.preview_timeline || args_.preview_shortcuts || args_.preview_tray || args_.preview_boost || args_.preview_checklist || args_.preview_manage || args_.preview_sharing || args_.preview_notifications || args_.preview_calls || args_.preview_contacts || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
         } else if (args_.ui_workflow_smoke) {
             QTimer::singleShot(250, this, [this] { run_ui_workflow_smoke(); });
         } else if (has_remembered_login_ && !args_.gui_smoke && !password_->text().isEmpty()) {
@@ -7277,6 +7281,7 @@ public:
         QObject::connect(send_as_, &QToolButton::clicked, [this] { show_send_as_menu(); });
         QObject::connect(voice_, &QPushButton::clicked, [this] { start_voice_capture(); });
         QObject::connect(composer_, &ComposerField::textChanged, [this](const QString& text) {
+            refresh_compose_stash();
             const bool empty = text.trimmed().isEmpty() && composer_reply_mode_!="Forward";
             if (voice_ != nullptr) voice_->setVisible(empty && logged_in_);
             if (send_ != nullptr) send_->setVisible(!empty);
@@ -7525,6 +7530,7 @@ private:
             conversations_->setCurrentRow(rows[index]); conversations_->itemActivated(conversations_->item(rows[index])); return true;
         }
         const auto* peer=store_.selected_conversation();
+        if(command=="StashMessage") return exchange_compose_stash();
         if(command=="ReadChat") { if(!peer || peer->unread_count<=0) return false; run_mark_conversation_read(peer->conversation_id,peer->last_message_id); return true; }
         if(command=="ArchiveChat") { if(!peer) return false; run_conversation_flag_action(peer->conversation_id,ConversationFlagOp::Archive,peer->pinned,!peer->archived,peer->muted_until_ms); return true; }
         if(command=="ShowScheduled") { if(!peer) return false; show_scheduled_history(); return true; }
@@ -7721,10 +7727,12 @@ private:
         voice_target_=store_.selected_conversation_id(); voice_client_=client_;
         if(!voice_capture_->start(args_.ui_preview)) { statusBar()->showMessage(voice_capture_->error(),5000); return; }
         voice_waveform_->clear(); composer_wrap_->hide(); voice_recording_bar_->show(); voice_recording_bar_->setFocus(Qt::OtherFocusReason); voice_timer_->start();
+        refresh_compose_stash();
     }
     void finish_voice_capture(bool send) {
         if(!voice_capture_ || !voice_recording_bar_->isVisible()) return;
         const auto wave=voice_capture_->stop(!send); voice_timer_->stop(); voice_recording_bar_->hide(); composer_wrap_->show(); composer_->setFocus();
+        refresh_compose_stash();
         if(!send || wave.isEmpty() || !voice_client_ || voice_client_!=client_) return;
         const auto conversation=voice_target_; const auto client=voice_client_;
         const auto pending=store_.add_pending_message(conversation,"[Voice message]"); render_store();
@@ -16786,6 +16794,47 @@ protected:
         std::cout << "[ok ] native Calls364/37/56 geometry, drawer routing/menu/clear Cancel+empty persistence, peer jump/video redial, New Call audio/video/search/chips/Cancel and unavailable provider; no real calls/history/hardware\n";
     }
 
+    void check_preview_stash() {
+        const auto require=[](bool ok,const char* text) { if(!ok) throw std::runtime_error(text); };
+        const auto settle=[] { qApp->processEvents(QEventLoop::AllEvents,30); };
+        const auto wait=[&](const std::function<bool()>& predicate) { QElapsedTimer timer; timer.start(); while(!predicate() && timer.elapsed()<3500) { settle(); QThread::msleep(5); } return predicate(); };
+        if(scheduled_history_active()) leave_scheduled_history();
+        const auto oldStore=store_; const auto oldOwner=client_; const auto oldGeneration=session_generation_; const auto oldDrafts=composer_drafts_; const auto oldScheduledDrafts=scheduled_drafts_;
+        const auto oldPeer=store_.selected_conversation_id(); const auto oldDraft=composer_snapshot(); const auto oldBefore=composer_before_edit_; const auto oldStashes=compose_stashes_,oldScheduled=scheduled_stashes_;
+        const auto restore=qScopeGuard([&] { if(scheduled_history_active()) leave_scheduled_history(); client_=oldOwner; session_generation_=oldGeneration; store_=oldStore; store_.set_selected_conversation(oldPeer); conversation_->setText(qstr(oldPeer)); render_store(); apply_composer_snapshot(oldDraft); composer_before_edit_=oldBefore; composer_drafts_=oldDrafts; scheduled_drafts_=oldScheduledDrafts; compose_stashes_=oldStashes; scheduled_stashes_=oldScheduled; refresh_compose_stash(); });
+        client_=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),"alice"); ++session_generation_; store_.clear(); store_.set_account_scope("stash-fixture"); store_.set_current_user("alice"); store_.apply_sync(client_->conversation_sync());
+        store_.set_selected_conversation("ref_user_hello_blake"); conversation_->setText("ref_user_hello_blake"); render_store(); apply_composer_snapshot({}); compose_stashes_.clear(); scheduled_stashes_.clear();
+        const auto peer=store_.selected_conversation_id(); const auto key=qstr(peer);
+        require(compose_stash_allowed(),"stash fixture not writable"); require(!exchange_compose_stash(),"empty composer created phantom stash");
+        composer_->setText("First stashed draft"); auto cursor=composer_->textCursor(); cursor.setPosition(2); cursor.setPosition(8,QTextCursor::KeepAnchor); composer_->setTextCursor(cursor); const auto first=composer_snapshot();
+        require(dispatch_native_shortcut("StashMessage"),"source StashMessage shortcut unhandled"); require(composer_->text().isEmpty() && compose_stashes_.value(key).draft.text==first.text,"stash did not take composer");
+        auto* button=messages_->findChild<QAbstractButton*>("composeStash"); auto* animation=messages_->findChild<QVariantAnimation*>("composeStashAnimation");
+        require(button && button->size()==QSize(52,62) && animation && animation->duration()==150 && button->accessibleName()=="Restore stashed message","native stash control geometry/accessibility missing");
+        require(wait([&] { return button->isVisible() && animation->state()==QAbstractAnimation::Stopped; }),"stash reveal animation did not finish");
+        auto* down=messages_->findChild<QAbstractButton*>("timelineJumpDown"); auto* downAnimation=messages_->findChild<QVariantAnimation*>("timelineJumpDownAnimation");
+        require(wait([&] { return downAnimation->state()==QAbstractAnimation::Stopped; }),"down animation still running");
+        require(button->x()==messages_->viewport()->width()-64 && button->y()==messages_->viewport()->height()-72-(down->isVisible() ? 66 : 0),"stash source corner placement wrong");
+        auto* arrowAnimation=messages_->findChild<QVariantAnimation*>("composeStashArrowAnimation"); require(arrowAnimation && wait([&] { return arrowAnimation->state()==QAbstractAnimation::Stopped; }),"stash arrow did not finish429ms motion");
+        require(save_gui_smoke_capture(messages_,"compose-stash"),"stash screenshot failed");
+        composer_->setText("Second current draft"); button->click(); require(composer_->text()==first.text && composer_->textCursor().position()==first.position && composer_->textCursor().anchor()==first.anchor && compose_stashes_.value(key).draft.text=="Second current draft","stash exchange lost selection or current draft");
+        apply_composer_snapshot({}); button->click(); require(composer_->text()=="Second current draft" && !compose_stashes_.contains(key),"empty restore left phantom stash");
+        auto reply=composer_snapshot(); reply.text="Reply stash"; reply.mode="Reply"; reply.target=qstr(store_.selected_conversation()->messages.front().message_id); apply_composer_snapshot(reply); require(exchange_compose_stash(),"reply could not stash"); require(exchange_compose_stash() && composer_reply_mode_=="Reply" && composer_reply_target_id_==reply.target,"reply metadata not restored");
+        auto editing=reply; editing.mode="Edit"; composer_reply_mode_="Edit"; refresh_compose_stash(); require(!exchange_compose_stash(),"editing composer allowed stash exchange"); apply_composer_snapshot({});
+        composer_->setText("Regular stash"); require(exchange_compose_stash(),"regular stash missing"); show_scheduled_history(); require(!compose_stashes(true).contains(key),"regular stash leaked into scheduled composer"); composer_->setText("Scheduled stash"); require(exchange_compose_stash() && scheduled_stashes_.value(key).draft.text=="Scheduled stash","scheduled stash not isolated"); leave_scheduled_history(); require(compose_stashes_.value(key).draft.text=="Regular stash","scheduled stash replaced regular stash");
+        composer_->setText("Kept identical draft"); compose_stashes_[key].draft.text="Kept identical draft"; show_compose_stash_menu(button->mapToGlobal(QPoint(0,0))); settle();
+        auto* menu=findChild<QMenu*>("composeStashMenu"); require(menu && menu->actions().size()==4 && menu->actions()[0]->text()=="Delete" && menu->actions()[3]->text()=="Send message","source stash menu actions missing"); require(save_gui_smoke_capture(menu,"compose-stash-menu"),"stash menu capture failed"); menu->close(); settle(); require(compose_stashes_.contains(key) && composer_->text()=="Kept identical draft","menu dismissal changed drafts");
+        show_stash_schedule_dialog(); settle(); auto* date=qobject_cast<QDialog*>(first_top_level("scheduleStashModal")); require(date,"stash schedule dialog missing"); date->reject(); settle(); require(compose_stashes_.contains(key) && composer_->text()=="Kept identical draft","schedule Cancel changed drafts");
+        require(send_compose_stash(false,QDateTime::currentMSecsSinceEpoch()+600000),"scheduled stash submission rejected"); require(!exchange_compose_stash(),"in-flight stash exchange allowed"); require(wait([&] { return !compose_stashes_.contains(key); }),"scheduled stash acknowledgement missing"); require(composer_->text()=="Kept identical draft","scheduled stash acknowledgement erased identical kept draft");
+        compose_stashes_.insert(key,ComposeStash{reply}); refresh_compose_stash(); require(send_compose_stash(),"reply stash submission failed"); require(wait([&] { return !compose_stashes_.contains(key); }) && composer_->text()=="Kept identical draft","reply stash send replaced kept composer");
+        auto failed=reply; failed.target="unknown-stash-reply"; compose_stashes_.insert(key,ComposeStash{failed}); refresh_compose_stash(); require(send_compose_stash(),"failed reply fixture did not submit"); require(wait([&] { return compose_stashes_.contains(key) && !compose_stashes_.value(key).sending; }) && composer_->text()=="Kept identical draft","failed stash send lost either draft");
+        auto forwarded=reply; forwarded.mode="Forward"; forwarded.forward_source=key; forwarded.target=reply.target; forwarded.forward_targets={reply.target}; forwarded.forward_token=++forward_token_sequence_; forwarded.text="Stash forward comment"; compose_stashes_.insert(key,ComposeStash{forwarded}); refresh_compose_stash(); require(send_compose_stash(),"forward stash did not submit"); require(wait([&] { return !forward_inflight_ && !compose_stashes_.contains(key); }) && composer_->text()=="Kept identical draft","forward completion changed kept draft or left delivered stash");
+        composer_->setText("Voice gate stash"); exchange_compose_stash(); start_voice_capture(); require(!exchange_compose_stash(),"recording allowed stash exchange"); finish_voice_capture(false); refresh_compose_stash();
+        store_.set_selected_conversation("ref_group_three"); conversation_->setText("ref_group_three"); render_store(); require(!compose_stashes_.contains("ref_group_three"),"stash leaked to another peer");
+        store_.set_selected_conversation(peer); conversation_->setText(key); render_store(); require(compose_stashes_.contains(key),"peer navigation lost stash");
+        const auto oldScope=store_.account_scope(); store_.set_account_scope(oldScope+"-stash-reset"); sync_composer_conversation(); require(compose_stashes_.isEmpty() && scheduled_stashes_.isEmpty(),"account scope change leaked stash"); store_.set_account_scope(oldScope); sync_composer_conversation();
+        std::cout << "[ok ] source stash exchange/cursor/reply/normal-scheduled ownership, animation/menu Cancel, identical kept draft scheduled+reply send and recording/scope gates\n";
+    }
+
     void check_preview_timeline_navigation() {
         const auto require=[](bool ok,const char* text) { if(!ok) throw std::runtime_error(text); };
         const auto settle=[] { qApp->processEvents(QEventLoop::AllEvents,30); };
@@ -16951,7 +17000,7 @@ protected:
         try {
             QElapsedTimer timer; timer.start(); while((!logged_in_ || !client_) && timer.elapsed()<5000) { QEventLoop loop; QTimer::singleShot(20,&loop,&QEventLoop::quit); loop.exec(); }
             if(!client_ || !desktop_ui::is_preview_backend(*client_) || !active_cache_file_.empty()) throw std::runtime_error("focused checks require isolated preview backend");
-            if(args_.preview_timeline) check_preview_timeline_navigation(); else if(args_.preview_shortcuts) check_preview_shortcuts(); else if(args_.preview_tray) check_preview_tray_badge(); else if(args_.preview_boost) check_preview_boost(); else if(args_.preview_checklist) check_preview_checklist(); else if(args_.preview_manage) check_preview_management(); else if(args_.preview_sharing) check_preview_sharing(); else if(args_.preview_notifications) check_preview_notifications(); else if(args_.preview_calls) check_preview_calls(); else if(args_.preview_colors) check_preview_peer_colors(); else if(args_.preview_proxy) check_preview_proxy(); else if(args_.preview_photo) check_preview_photo_editor(); else if(args_.preview_language) check_preview_language(); else if(args_.preview_channel) check_preview_channel_description(); else if(args_.preview_group) check_preview_group_options(); else if(args_.preview_birthday) check_preview_birthday(); else if(args_.preview_media) check_preview_media_preferences(); else if(args_.preview_power) check_preview_power_usage(); else check_preview_contact_note_limit(); if(modal_host_) modal_host_->dismissAll(); std::cout << (args_.preview_timeline ? "desktop preview timeline frontend smoke ok\n" : args_.preview_shortcuts ? "desktop preview shortcuts frontend smoke ok\n" : args_.preview_tray ? "desktop preview tray frontend smoke ok\n" : args_.preview_boost ? "desktop preview boost frontend smoke ok\n" : args_.preview_checklist ? "desktop preview checklist frontend smoke ok\n" : args_.preview_manage ? "desktop preview management frontend smoke ok\n" : args_.preview_sharing ? "desktop preview sharing frontend smoke ok\n" : args_.preview_notifications ? "desktop preview notifications frontend smoke ok\n" : args_.preview_calls ? "desktop preview calls frontend smoke ok\n" : args_.preview_colors ? "desktop preview colors frontend smoke ok\n" : args_.preview_proxy ? "desktop preview proxy frontend smoke ok\n" : args_.preview_photo ? "desktop preview photo frontend smoke ok\n" : args_.preview_language ? "desktop preview language frontend smoke ok\n" : args_.preview_channel ? "desktop preview channel frontend smoke ok\n" : args_.preview_group ? "desktop preview group frontend smoke ok\n" : args_.preview_birthday ? "desktop preview birthday frontend smoke ok\n" : args_.preview_media ? "desktop preview media frontend smoke ok\n" : args_.preview_power ? "desktop preview power frontend smoke ok\n" : "desktop preview contacts frontend smoke ok\n"); qApp->exit(0);
+            if(args_.preview_stash) check_preview_stash(); else if(args_.preview_timeline) check_preview_timeline_navigation(); else if(args_.preview_shortcuts) check_preview_shortcuts(); else if(args_.preview_tray) check_preview_tray_badge(); else if(args_.preview_boost) check_preview_boost(); else if(args_.preview_checklist) check_preview_checklist(); else if(args_.preview_manage) check_preview_management(); else if(args_.preview_sharing) check_preview_sharing(); else if(args_.preview_notifications) check_preview_notifications(); else if(args_.preview_calls) check_preview_calls(); else if(args_.preview_colors) check_preview_peer_colors(); else if(args_.preview_proxy) check_preview_proxy(); else if(args_.preview_photo) check_preview_photo_editor(); else if(args_.preview_language) check_preview_language(); else if(args_.preview_channel) check_preview_channel_description(); else if(args_.preview_group) check_preview_group_options(); else if(args_.preview_birthday) check_preview_birthday(); else if(args_.preview_media) check_preview_media_preferences(); else if(args_.preview_power) check_preview_power_usage(); else check_preview_contact_note_limit(); if(modal_host_) modal_host_->dismissAll(); std::cout << (args_.preview_stash ? "desktop preview stash frontend smoke ok\n" : args_.preview_timeline ? "desktop preview timeline frontend smoke ok\n" : args_.preview_shortcuts ? "desktop preview shortcuts frontend smoke ok\n" : args_.preview_tray ? "desktop preview tray frontend smoke ok\n" : args_.preview_boost ? "desktop preview boost frontend smoke ok\n" : args_.preview_checklist ? "desktop preview checklist frontend smoke ok\n" : args_.preview_manage ? "desktop preview management frontend smoke ok\n" : args_.preview_sharing ? "desktop preview sharing frontend smoke ok\n" : args_.preview_notifications ? "desktop preview notifications frontend smoke ok\n" : args_.preview_calls ? "desktop preview calls frontend smoke ok\n" : args_.preview_colors ? "desktop preview colors frontend smoke ok\n" : args_.preview_proxy ? "desktop preview proxy frontend smoke ok\n" : args_.preview_photo ? "desktop preview photo frontend smoke ok\n" : args_.preview_language ? "desktop preview language frontend smoke ok\n" : args_.preview_channel ? "desktop preview channel frontend smoke ok\n" : args_.preview_group ? "desktop preview group frontend smoke ok\n" : args_.preview_birthday ? "desktop preview birthday frontend smoke ok\n" : args_.preview_media ? "desktop preview media frontend smoke ok\n" : args_.preview_power ? "desktop preview power frontend smoke ok\n" : "desktop preview contacts frontend smoke ok\n"); qApp->exit(0);
         } catch(const std::exception& error) { std::cerr << "desktop preview focused frontend smoke failed: " << error.what() << "\n"; qApp->exit(1); }
     }
 
@@ -17955,7 +18004,7 @@ protected:
             QElapsedTimer timer; timer.start();
             while((!logged_in_ || !client_) && timer.elapsed()<5000) { QEventLoop loop; QTimer::singleShot(20,&loop,&QEventLoop::quit); loop.exec(); }
             if(!client_ || !desktop_ui::is_preview_backend(*client_) || !active_cache_file_.empty()) throw std::runtime_error("profile checks require isolated preview backend");
-            show_profile_reference_dialog(); check_preview_profile_name(); modal_host_->dismissAll(); check_preview_about(); check_preview_native_messages(); check_preview_contact_delete_confirmation(); check_preview_chat_send_settings(); check_preview_timeline_navigation(); check_preview_info_subpages(); check_preview_join_requests(); check_preview_info_navigation(); check_preview_gift(); check_preview_photo_viewer();
+            show_profile_reference_dialog(); check_preview_profile_name(); modal_host_->dismissAll(); check_preview_about(); check_preview_native_messages(); check_preview_contact_delete_confirmation(); check_preview_chat_send_settings(); check_preview_stash(); check_preview_timeline_navigation(); check_preview_info_subpages(); check_preview_join_requests(); check_preview_info_navigation(); check_preview_gift(); check_preview_photo_viewer();
             std::cout << "desktop preview profile frontend smoke ok\n"; qApp->exit(0);
         } catch(const std::exception& error) { std::cerr << "desktop preview profile frontend smoke failed: " << error.what() << "\n"; qApp->exit(1); }
     }
@@ -22229,6 +22278,7 @@ protected:
         }
         messages_->setScheduledMode(scheduled_history_active());
         messages_->setStore(&store_, store_.current_user_id());
+        refresh_compose_stash();
         apply_selected_chat_wallpaper();
         messages_->setSearchHighlight(message_search_->text().trimmed(), qstr(focused_id));
         messages_->setThumbnailCache(thumbnail_cache_);
@@ -22838,6 +22888,81 @@ protected:
     };
     struct ComposerDraftState { ComposerSnapshot current; std::optional<ComposerSnapshot> before_edit; };
 
+    struct ComposeStash { ComposerSnapshot draft; bool sending=false; };
+    QHash<QString,ComposeStash> compose_stashes_,scheduled_stashes_;
+
+    QHash<QString,ComposeStash>& compose_stashes(bool scheduled) { return scheduled ? scheduled_stashes_ : compose_stashes_; }
+    bool compose_stash_allowed() const {
+        return client_ && store_.selected_conversation() && !selected_peer_read_only()
+            && composer_reply_mode_!="Edit" && !(voice_recording_bar_ && voice_recording_bar_->isVisible());
+    }
+    static bool compose_snapshot_has_content(const ComposerSnapshot& draft) {
+        return !draft.text.isEmpty() || draft.mode=="Reply" || draft.mode=="Forward";
+    }
+    void refresh_compose_stash() {
+        if(!messages_ || !composer_ || composer_restoring_) return;
+        const auto& stashes=compose_stashes(scheduled_history_active()); const auto it=stashes.constFind(qstr(store_.selected_conversation_id()));
+        messages_->setComposeStashAvailable(compose_stash_allowed() && it!=stashes.cend(),it==stashes.cend() || !it->sending);
+    }
+    bool exchange_compose_stash() {
+        if(!compose_stash_allowed()) return false;
+        auto& stashes=compose_stashes(scheduled_history_active()); const auto key=qstr(store_.selected_conversation_id()); auto it=stashes.find(key);
+        if(it!=stashes.end() && it->sending) return false;
+        const auto now=composer_snapshot(); if(it==stashes.end() && !compose_snapshot_has_content(now)) return false;
+        const auto restored=it==stashes.end() ? ComposerSnapshot{} : it->draft;
+        if(compose_snapshot_has_content(now)) stashes.insert(key,ComposeStash{now}); else stashes.remove(key);
+        apply_composer_snapshot(restored); refresh_compose_stash(); composer_->setFocus(); return true;
+    }
+    void show_compose_stash_menu(const QPoint& position) {
+        if(!compose_stash_allowed()) return;
+        const bool scheduled=scheduled_history_active(); const auto key=qstr(store_.selected_conversation_id());
+        auto it=compose_stashes(scheduled).constFind(key); if(it==compose_stashes(scheduled).cend() || it->sending) return;
+        const auto provider=client_; const auto generation=session_generation_; const auto scope=store_.account_scope(); const auto user=store_.current_user_id();
+        const auto valid=[this,provider,generation,user,key,scheduled,scope] { const auto& map=compose_stashes(scheduled); const auto item=map.constFind(key); return provider==client_ && generation==session_generation_ && scope==store_.account_scope() && user==store_.current_user_id() && key==qstr(store_.selected_conversation_id()) && scheduled==scheduled_history_active() && compose_stash_allowed() && item!=map.cend() && !item->sending; };
+        auto* menu=new QMenu(this); menu->setObjectName("composeStashMenu"); menu->setAttribute(Qt::WA_DeleteOnClose); menu->setAttribute(Qt::WA_NoMouseReplay); configure_telegram_menu(menu);
+        add_peer_menu_action(menu,"Delete","delete",[this,valid,key,scheduled] { if(valid()) { compose_stashes(scheduled).remove(key); refresh_compose_stash(); } });
+        const bool reminder=is_saved_messages_peer(*store_.selected_conversation());
+        if(!reminder && !current_conversation_is_service()) add_peer_menu_action(menu,"Send without sound","mute",[this,valid] { if(valid()) send_compose_stash(true); });
+        if(!current_conversation_is_service()) add_peer_menu_action(menu,reminder ? "Set a reminder" : "Schedule message","send_schedule",[this,valid] { if(valid()) show_stash_schedule_dialog(); });
+        add_peer_menu_action(menu,"Send message","send",[this,valid] { if(valid()) send_compose_stash(); });
+        menu->popup(position);
+    }
+    void show_stash_schedule_dialog() { show_schedule_message_dialog(true); }
+    bool send_compose_stash(bool silent=false,qint64 scheduledAt=0) {
+        if(!compose_stash_allowed()) return false;
+        const bool scheduledView=scheduled_history_active(); const auto peer=store_.selected_conversation_id(),user=store_.current_user_id(); const auto key=qstr(peer);
+        auto& stashes=compose_stashes(scheduledView); auto it=stashes.find(key); if(it==stashes.end() || it->sending) return false;
+        const auto draft=it->draft; const auto scope=store_.account_scope();
+        if(draft.mode=="Forward") {
+            const auto targets=draft.forward_targets.isEmpty() ? QStringList{draft.target} : draft.forward_targets;
+            if(draft.forward_source.isEmpty() || targets.isEmpty() || targets.size()>100 || targets.contains(QString())) return false;
+            if(silent || scheduledAt>0 || scheduledView) { show_native_toast("Forward scheduling and silent forwarding aren't available for this account yet."); return false; }
+            if(forward_inflight_ || preview_content_sharing_disabled(str(draft.forward_source)) || draft.forward_options) { show_native_toast("This forward can't be sent with the current account options. Your draft has been kept."); return false; }
+            it->sending=true; refresh_compose_stash();
+            submit_forward_draft(peer,draft,{},[this,key,scheduledView,scope](const ComposerSnapshot& remaining) { if(scope!=store_.account_scope()) return; auto& map=compose_stashes(scheduledView); if(compose_snapshot_has_content(remaining)) map.insert(key,ComposeStash{remaining}); else map.remove(key); refresh_compose_stash(); });
+            return true;
+        }
+        if(draft.text.trimmed().isEmpty()) return false;
+        // Submit the captured stash directly. Never install it in the visible
+        // composer: an asynchronous acknowledgement must not clear a kept draft.
+        const auto owner=client_; const auto generation=session_generation_; const bool service=current_conversation_is_service() && draft.text.trimmed().startsWith('/');
+        const bool scheduled=scheduledAt>QDateTime::currentMSecsSinceEpoch();
+        const auto pending=scheduled || service ? std::string() : store_.add_pending_message(peer,str(draft.text),0,draft.mode=="Reply" ? str(draft.target) : std::string());
+        it->sending=true; refresh_compose_stash(); save_cache(); render_store();
+        std::thread([this,guard=QPointer<DesktopWindow>(this),owner,generation,user,peer,key,scheduledView,draft,silent,scheduledAt,pending,service,scope] {
+            const auto result=service ? owner->service_command(peer,str(draft.text.trimmed())) : draft.mode=="Reply" ? owner->reply_message(peer,str(draft.target),str(draft.text),silent,scheduledAt) : owner->send_message(peer,str(draft.text),silent,scheduledAt);
+            QMetaObject::invokeMethod(qApp,[this,guard,owner,generation,user,peer,key,scheduledView,pending,result,scope] {
+                if(!guard || shutting_down_ || owner!=client_ || generation!=session_generation_ || scope!=store_.account_scope() || user!=store_.current_user_id()) return;
+                auto& map=compose_stashes(scheduledView);
+                if(result.ok) { if(pending.empty()) store_.apply_sent_message(peer,result); else store_.resolve_pending_message(peer,pending,result); map.remove(key); }
+                else { if(!pending.empty()) store_.fail_pending_message(peer,pending,result.error_code+" "+result.error_message); auto item=map.find(key); if(item!=map.end()) item->sending=false; statusBar()->showMessage("Send failed"); }
+                save_cache(); render_store(); refresh_compose_stash();
+            },Qt::QueuedConnection);
+        }).detach(); return true;
+    }
+
+
+
     ComposerSnapshot composer_snapshot() const {
         const auto cursor=composer_->textCursor();
         return {composer_->text(),composer_reply_target_id_,composer_reply_mode_,cursor.position(),cursor.anchor(),composer_forward_source_,composer_forward_token_,composer_forward_targets_,composer_forward_options_};
@@ -22979,7 +23104,7 @@ protected:
         if(forward_inflight_ && forward_generation_!=session_generation_) { forward_inflight_=false; send_->setEnabled(true); }
         const auto scope=store_.account_scope();
         if(composer_draft_owner_.lock()!=client_ || composer_draft_scope_!=scope || composer_draft_user_!=store_.current_user_id()) {
-            composer_drafts_.clear(); scheduled_drafts_.clear(); composer_draft_peer_.clear(); composer_before_edit_.reset(); forward_inflight_=false; send_->setEnabled(true);
+            composer_drafts_.clear(); scheduled_drafts_.clear(); compose_stashes_.clear(); scheduled_stashes_.clear(); composer_draft_peer_.clear(); composer_before_edit_.reset(); forward_inflight_=false; send_->setEnabled(true);
             apply_composer_snapshot({}); composer_draft_owner_=client_; composer_draft_scope_=scope; composer_draft_user_=store_.current_user_id();
         }
         const auto selected=store_.selected_conversation_id(); if(selected==composer_draft_peer_) return;
@@ -23247,17 +23372,21 @@ protected:
         QObject::connect(dialog,&QDialog::finished,owner,[this,owner] { QTimer::singleShot(0,owner,[this,owner] { if(owner && modal_host_ && modal_host_->activeDialog()==owner && (!owner->contextValid || owner->contextValid())) owner->body()->clock->focusFast(); }); }); present_dialog(dialog); dialog->view->setFocus();
     }
 
-    void show_schedule_message_dialog() {
-        const auto* peer=store_.selected_conversation(); if(!peer || !client_ || composer_->text().trimmed().isEmpty() || selected_peer_read_only()) return;
-        if(auto* existing=first_top_level("scheduleMessageModal")) { existing->raise(); return; }
+    void show_schedule_message_dialog(bool stash=false) {
+        const auto* peer=store_.selected_conversation(); if(!peer || !client_ || (!stash && composer_->text().trimmed().isEmpty()) || selected_peer_read_only()) return;
+        if(stash && !compose_stash_allowed()) return;
+        const auto name=stash ? "scheduleStashModal" : "scheduleMessageModal";
+        const auto provider=client_; const auto generation=session_generation_; const auto scope=store_.account_scope(); const auto key=qstr(store_.selected_conversation_id()); const bool scheduled=scheduled_history_active();
+        if(auto* existing=first_top_level(name)) { existing->raise(); return; }
         request_header_account_features(); const bool reminder=is_saved_messages_peer(*peer),premium=header_premium_.value_or(false);
-        auto* dialog=make_native_date_time_dialog("scheduleMessageModal",reminder ? "Remind me on..." : "Send this message on...","Schedule",QDateTime::currentMSecsSinceEpoch()+600000);
+        auto* dialog=make_native_date_time_dialog(name,reminder ? "Remind me on..." : "Send this message on...","Schedule",QDateTime::currentMSecsSinceEpoch()+600000);
         auto* repeat=new NativeScheduleRepeatRow(premium,dialog); repeat->setFixedWidth(dialog->body()->inputWidth()); dialog->addExtra(repeat);
         const auto forcedSilent=std::make_shared<bool>(false);
-        dialog->commit=[this,page=QPointer<NativeDateTimeDialog>(dialog),repeat=QPointer<NativeScheduleRepeatRow>(repeat),forcedSilent](qint64 time) {
+        dialog->commit=[this,page=QPointer<NativeDateTimeDialog>(dialog),repeat=QPointer<NativeScheduleRepeatRow>(repeat),forcedSilent,stash,provider,generation,scope,key,scheduled](qint64 time) {
             if(!page || !repeat || (page->contextValid && !page->contextValid())) return false;
+            if(stash && (provider!=client_ || generation!=session_generation_ || scope!=store_.account_scope() || key!=qstr(store_.selected_conversation_id()) || scheduled!=scheduled_history_active() || !compose_stash_allowed())) return false;
             if(repeat->value()) { show_native_toast("Repeating scheduled messages isn't available for this account yet.",page); return false; }
-            const bool silent=std::exchange(*forcedSilent,false) || bool(page->submitModifiers() & Qt::ControlModifier) || bool(QApplication::keyboardModifiers() & Qt::ControlModifier); send_message(silent,time); return true;
+            const bool silent=std::exchange(*forcedSilent,false) || bool(page->submitModifiers() & Qt::ControlModifier) || bool(QApplication::keyboardModifiers() & Qt::ControlModifier); if(stash) return send_compose_stash(silent,time); send_message(silent,time); return true;
         };
         QObject::connect(repeat,&QPushButton::clicked,dialog,[this,page=QPointer<NativeDateTimeDialog>(dialog),repeat=QPointer<NativeScheduleRepeatRow>(repeat)] {
             if(!page || !repeat || (page->contextValid && !page->contextValid())) { if(page) page->reject(); return; }
@@ -23334,6 +23463,7 @@ protected:
     }
 
     void refresh_composer_status() {
+        refresh_compose_stash();
         if(composer_status_label_) { composer_status_label_->clear(); composer_status_label_->hide(); }
         if(send_ && voice_ && composer_) { const bool empty=composer_->text().trimmed().isEmpty() && composer_reply_mode_!="Forward"; send_->setVisible(!empty); voice_->setVisible(empty); }
         if(composer_) composer_->setPlaceholderText(composer_reply_mode_=="Edit" ? QStringLiteral("Edit message") : QStringLiteral("Write a message..."));
@@ -23640,22 +23770,22 @@ protected:
         submit_forward_draft(store_.selected_conversation_id(),composer_snapshot());
     }
 
-    void submit_forward_draft(const std::string& destination,const ComposerSnapshot& submitted,const std::string& previousDraftPeer={}) {
+    void submit_forward_draft(const std::string& destination,const ComposerSnapshot& submitted,const std::string& previousDraftPeer={},const std::function<void(const ComposerSnapshot&)>& stashedCompletion={}) {
         if(!client_ || destination.empty() || forward_inflight_) return;
         if(preview_content_sharing_disabled(str(submitted.forward_source))) { show_native_toast("Forwarding is disabled in this chat. Your draft has been kept."); return; }
         if(submitted.forward_options!=0) { show_native_toast("Forwarding without sender names or captions isn't available for this account yet. Your draft has been kept."); return; }
         const auto targets=submitted.forward_targets.isEmpty() ? QStringList{submitted.target} : submitted.forward_targets;
         if(targets.isEmpty() || targets.size()>100 || submitted.forward_source.isEmpty() || targets.contains(QString())) return;
         const auto draftPeer=previousDraftPeer.empty() ? destination : previousDraftPeer;
-        const auto owner=client_; const auto generation=session_generation_; const auto user=store_.current_user_id();
+        const auto owner=client_; const auto generation=session_generation_; const auto user=store_.current_user_id(); const auto scope=store_.account_scope();
         forward_generation_=generation; forward_inflight_=true; send_->setEnabled(false); update_message_selection_bar();
-        std::thread([this,guard=QPointer<DesktopWindow>(this),owner,generation,user,destination,draftPeer,submitted,targets] {
+        std::thread([this,guard=QPointer<DesktopWindow>(this),owner,generation,user,destination,draftPeer,submitted,targets,stashedCompletion,scope] {
             backend::MessageResult comment; const bool hasComment=!submitted.text.trimmed().isEmpty();
             if(hasComment) comment=owner->send_message(destination,str(submitted.text),false,0);
             std::vector<std::pair<QString,backend::MessageResult>> results;
             if(!hasComment || comment.ok) for(const auto& id:targets) results.emplace_back(id,owner->forward_message(str(submitted.forward_source),str(id),destination));
-            QMetaObject::invokeMethod(qApp,[this,guard,owner,generation,user,destination,draftPeer,submitted,targets,hasComment,comment,results=std::move(results)] {
-                if(!guard || shutting_down_ || client_!=owner || session_generation_!=generation || store_.current_user_id()!=user) return;
+            QMetaObject::invokeMethod(qApp,[this,guard,owner,generation,user,destination,draftPeer,submitted,targets,hasComment,comment,stashedCompletion,scope,results=std::move(results)] {
+                if(!guard || shutting_down_ || client_!=owner || session_generation_!=generation || store_.account_scope()!=scope || store_.current_user_id()!=user) return;
                 forward_inflight_=false; send_->setEnabled(true); QStringList remaining=targets,acknowledged;
                 if(hasComment && comment.ok) store_.apply_sent_message(destination,comment);
                 for(const auto& [id,result]:results) if(result.ok) { store_.apply_sent_message(destination,result); remaining.removeAll(id); acknowledged.push_back(id); }
@@ -23669,12 +23799,13 @@ protected:
                     else { draft.forward_targets=remaining; draft.target=remaining.front(); }
                     return !acknowledged.isEmpty() || (hasComment && comment.ok);
                 };
-                if(composer_draft_peer_==draftPeer && !scheduled_history_active()) { if(composer_before_edit_) finish(*composer_before_edit_); auto current=composer_snapshot(); if(finish(current)) apply_composer_snapshot(current); }
+                if(stashedCompletion) { auto remainingDraft=submitted; finish(remainingDraft); stashedCompletion(remainingDraft); }
+                else if(composer_draft_peer_==draftPeer && !scheduled_history_active()) { if(composer_before_edit_) finish(*composer_before_edit_); auto current=composer_snapshot(); if(finish(current)) apply_composer_snapshot(current); }
                 else if(scheduled_peer_==draftPeer) { finish(scheduled_regular_draft_); if(scheduled_regular_before_) finish(*scheduled_regular_before_); }
                 else { auto it=composer_drafts_.find(qstr(draftPeer)); if(it!=composer_drafts_.end()) { finish(it->current); if(it->before_edit) finish(*it->before_edit); } }
                 // Saved Messages forwards immediately. Preserve failed source
                 // selections; never replace a newer selection or another peer.
-                if(store_.selected_conversation_id()==str(submitted.forward_source) && !scheduled_history_active() && messages_->selectedMessageIds()==targets) for(const auto& id:acknowledged) messages_->selectMessage(id,true);
+                if(!stashedCompletion && store_.selected_conversation_id()==str(submitted.forward_source) && !scheduled_history_active() && messages_->selectedMessageIds()==targets) for(const auto& id:acknowledged) messages_->selectMessage(id,true);
                 save_cache(); render_store(); if(!remaining.isEmpty()) show_native_toast(draftPeer!=destination ? "Couldn't forward everything to Saved Messages. Your previous draft has been kept." : targets.size()>1 ? "Some messages couldn't be forwarded. Unsent items have been kept." : "Couldn't forward the message. Your draft has been kept.");
             },Qt::QueuedConnection);
         }).detach();
