@@ -40,7 +40,137 @@
       "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/bf4f714036f21c750d535dab199c811b3f9bfdd4/Telegram/Resources/icons/payments/ton_emoji_body.svg",
       "license": "GPL-3.0-or-later",
       "status": "reused"
+    },
+    {
+      "path": "currency.png",
+      "upstream_path": "Telegram/Resources/icons/menu/ip_address.png",
+      "upstream_commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "37f56646b86f0d7c5748c74277d55750b492b12278c8355123053068e2a31a1e",
+      "bytes": 701,
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/bf4f714036f21c750d535dab199c811b3f9bfdd4/Telegram/Resources/icons/menu/ip_address.png",
+      "license": "GPL-3.0-or-later",
+      "status": "reused"
+    },
+    {
+      "path": "currency@2x.png",
+      "upstream_path": "Telegram/Resources/icons/menu/ip_address@2x.png",
+      "upstream_commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "fae48599fc1be7d0ca99deb2d6927dcb44557960863a314cc5a3a4a4b4626967",
+      "bytes": 1274,
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/bf4f714036f21c750d535dab199c811b3f9bfdd4/Telegram/Resources/icons/menu/ip_address@2x.png",
+      "license": "GPL-3.0-or-later",
+      "status": "reused"
+    },
+    {
+      "path": "currency@3x.png",
+      "upstream_path": "Telegram/Resources/icons/menu/ip_address@3x.png",
+      "upstream_commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "032d303aaceb9514d8a6995ddf2555e376e5dc1f9079400f4261edc6dfd0fac4",
+      "bytes": 2002,
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/bf4f714036f21c750d535dab199c811b3f9bfdd4/Telegram/Resources/icons/menu/ip_address@3x.png",
+      "license": "GPL-3.0-or-later",
+      "status": "reused"
+    },
+    {
+      "path": "help.png",
+      "upstream_path": "Telegram/Resources/icons/menu/faq.png",
+      "upstream_commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "afcb4f1203f3249942c806601547513913134fb288349fabe3a9afaa6086dc29",
+      "bytes": 539,
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/bf4f714036f21c750d535dab199c811b3f9bfdd4/Telegram/Resources/icons/menu/faq.png",
+      "license": "GPL-3.0-or-later",
+      "status": "reused"
+    },
+    {
+      "path": "help@2x.png",
+      "upstream_path": "Telegram/Resources/icons/menu/faq@2x.png",
+      "upstream_commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "e53ed1793e3d13b6afc5cbd6ea6b6996138b9740c3b1657f1307fa0774e03116",
+      "bytes": 1231,
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/bf4f714036f21c750d535dab199c811b3f9bfdd4/Telegram/Resources/icons/menu/faq@2x.png",
+      "license": "GPL-3.0-or-later",
+      "status": "reused"
+    },
+    {
+      "path": "help@3x.png",
+      "upstream_path": "Telegram/Resources/icons/menu/faq@3x.png",
+      "upstream_commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "6c02d4ceed21e695ea0547317e41a7ef6cf9caea32c27370485f79cc73d21a81",
+      "bytes": 1832,
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/bf4f714036f21c750d535dab199c811b3f9bfdd4/Telegram/Resources/icons/menu/faq@3x.png",
+      "license": "GPL-3.0-or-later",
+      "status": "reused"
+    },
+    {
+      "path": "gram.tgs",
+      "upstream_path": "Telegram/Resources/animations/gram.tgs",
+      "upstream_commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "8e2560bd2bc7d34e5febd837946122be368d73666c8584b7b11f1c62c691b3cf",
+      "bytes": 18451,
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/bf4f714036f21c750d535dab199c811b3f9bfdd4/Telegram/Resources/animations/gram.tgs",
+      "license": "GPL-3.0-or-later",
+      "status": "reused"
+    },
+    {
+      "path": "gram@1x.png",
+      "sha256": "cefa40d684eed52a37059cc4da4649f87eb467ab3b6d862800fded1631d5b9bd",
+      "bytes": 311979,
+      "status": "source-rendered",
+      "upstream_commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "upstream_path": "Telegram/Resources/animations/gram.tgs",
+      "license": "GPL-3.0-or-later",
+      "frames": 121,
+      "fps": 60,
+      "logical_side": 52,
+      "renderer_commit": "8c69fc20cf2e150db304311f1233a4b55a8892d7",
+      "renderer_sources": {
+        "scripts/native_wallet_renderer/export.cpp": "5c9b2e23b933929ee6f815aeac679c4d00ddfafd84c01b6adbfb486ae6c94884",
+        "scripts/native_wallet_renderer/CMakeLists.txt": "da133052042f9913b6592b77e70fad203fd2805f513c70a09ccab9c7f3afc02e"
+      },
+      "renderer_qt": "6.11.0"
+    },
+    {
+      "path": "gram@2x.png",
+      "sha256": "7daaa2aca6f6f191deb7758ee4d1759b30f07fa66c96a1d2369b10a9bef028e2",
+      "bytes": 972731,
+      "status": "source-rendered",
+      "upstream_commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "upstream_path": "Telegram/Resources/animations/gram.tgs",
+      "license": "GPL-3.0-or-later",
+      "frames": 121,
+      "fps": 60,
+      "logical_side": 52,
+      "renderer_commit": "8c69fc20cf2e150db304311f1233a4b55a8892d7",
+      "renderer_sources": {
+        "scripts/native_wallet_renderer/export.cpp": "5c9b2e23b933929ee6f815aeac679c4d00ddfafd84c01b6adbfb486ae6c94884",
+        "scripts/native_wallet_renderer/CMakeLists.txt": "da133052042f9913b6592b77e70fad203fd2805f513c70a09ccab9c7f3afc02e"
+      },
+      "renderer_qt": "6.11.0"
+    },
+    {
+      "path": "gram@3x.png",
+      "sha256": "df22bb7ed1a29c1568f690ce51daf13e23be75055452539a671ba0e1c05ee676",
+      "bytes": 1881926,
+      "status": "source-rendered",
+      "upstream_commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "upstream_path": "Telegram/Resources/animations/gram.tgs",
+      "license": "GPL-3.0-or-later",
+      "frames": 121,
+      "fps": 60,
+      "logical_side": 52,
+      "renderer_commit": "8c69fc20cf2e150db304311f1233a4b55a8892d7",
+      "renderer_sources": {
+        "scripts/native_wallet_renderer/export.cpp": "5c9b2e23b933929ee6f815aeac679c4d00ddfafd84c01b6adbfb486ae6c94884",
+        "scripts/native_wallet_renderer/CMakeLists.txt": "da133052042f9913b6592b77e70fad203fd2805f513c70a09ccab9c7f3afc02e"
+      },
+      "renderer_qt": "6.11.0"
+    },
+    {
+      "path": "animation.json",
+      "sha256": "5c015cfae09103365177c2a9ce6370ee0f1d1df1028a75e0d35e757d8b9d7c16",
+      "bytes": 47,
+      "status": "derived-metadata"
     }
   ],
-  "notice_sha256": "df9a2502622ef829b76fdf8eeea8c00d0aadff416f81f84ccb2855a810f91f4d"
+  "notice_sha256": "ea011b598b25fb4e978e8e082fe6c9850e3ddaccc4a4e987cde1d39a20041345"
 }

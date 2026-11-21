@@ -12987,22 +12987,116 @@ protected:
     }
 
     bool run_wallet_panel_regression() {
+        const auto fail=[this](int line) {
+            auto* focus=QApplication::focusWidget();
+            std::cerr << "[wallet-regression] main.cpp:" << line << " focus=" << (focus ? focus->objectName().toStdString() : "none");
+            if(wallet_panel_) {
+                std::cerr << " currency=" << wallet_panel_->currency().toStdString() << " layers=" << wallet_panel_->modalHost()->depth();
+                if(auto* sheet=wallet_panel_->modalHost()->activeDialog()) {
+                    if(auto* list=sheet->findChild<QListWidget*>("walletCurrencyList")) std::cerr << " rows=" << list->count() << " current=" << list->currentRow();
+                    if(auto* search=sheet->findChild<QLineEdit*>("walletCurrencySearch")) std::cerr << " query=" << search->text().toStdString();
+                    if(!args_.smoke_save_dir.empty()) sheet->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("wallet-failure.png"));
+                }
+            }
+            std::cerr << std::endl; return false;
+        };
         const auto peer=store_.selected_conversation_id();
         const auto draft=composer_->toPlainText();
         const auto depth=modal_host_ ? modal_host_->depth() : 0;
         open_account_features_surface("Wallet"); qApp->processEvents();
         auto* panel=wallet_panel_.data();
         if(!panel || !panel->isWindow() || !panel->isVisible() || panel->isModal()
-            || panel->size()!=QSize(392,620) || panel->state()!=NativeWalletState::Unsupported) return false;
+            || panel->size()!=QSize(392,620) || panel->state()!=NativeWalletState::Unsupported) return fail(__LINE__);
         open_account_features_surface("Wallet"); qApp->processEvents();
         if(wallet_panel_!=panel || peer!=store_.selected_conversation_id() || draft!=composer_->toPlainText()
-            || (modal_host_ && modal_host_->depth()!=depth)) return false;
+            || (modal_host_ && modal_host_->depth()!=depth)) return fail(__LINE__);
         if(args_.ui_preview || args_.gui_smoke) {
-            if(!panel->property("walletPreviewOnly").toBool() || !panel->findChild<QWidget*>("walletPreviewCard")) return false;
+            if(!panel->property("walletPreviewOnly").toBool() || !panel->findChild<QWidget*>("walletPreviewCard")) return fail(__LINE__);
             for(const auto& name:{"walletSend","walletAddFunds"}) {
-                auto* action=panel->findChild<QPushButton*>(name); if(!action || action->isEnabled()) return false;
+                auto* action=panel->findChild<QPushButton*>(name); if(!action || action->isEnabled()) return fail(__LINE__);
             }
             if(!args_.smoke_save_dir.empty()) panel->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("wallet-overview.png"));
+            const auto capture=[this](QWidget* widget,const QString& name) { if(!args_.smoke_save_dir.empty()) widget->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(name+".png")); };
+            const auto pause=[](int milliseconds) { QEventLoop loop; QTimer::singleShot(milliseconds,&loop,&QEventLoop::quit); loop.exec(); };
+            struct WalletWindowProbe final : QObject {
+                int unexpected=0;
+                bool eventFilter(QObject* object,QEvent* event) override {
+                    if(event->type()==QEvent::Show) if(auto* widget=qobject_cast<QWidget*>(object))
+                        if(widget->isWindow() && (widget->objectName()=="walletCurrencyModal" || widget->objectName()=="walletHowModal")) ++unexpected;
+                    return false;
+                }
+            } probe;
+            qApp->installEventFilter(&probe);
+            auto* menuButton=panel->findChild<QPushButton*>("walletMenu"); if(!menuButton) return fail(__LINE__);
+            menuButton->click(); qApp->processEvents();
+            auto* menu=panel->findChild<QMenu*>("walletOverflowMenu"); if(!menu || !menu->isVisible()) return fail(__LINE__);
+            int actions=0; for(auto* action:menu->actions()) if(!action->isSeparator()) ++actions;
+            if(actions!=2) return fail(__LINE__);
+            capture(menu,"wallet-menu");
+            auto* currencyAction=menu->findChild<QAction*>("walletCurrencyAction"); if(!currencyAction) return fail(__LINE__);
+            currencyAction->trigger(); qApp->processEvents();
+            auto* sheet=panel->modalHost()->activeDialog();
+            if(!sheet || sheet->objectName()!="walletCurrencyModal" || sheet->isWindow() || sheet->window()!=panel) return fail(__LINE__);
+            if(panel->modalHost()->geometry()!=QRect(0,62,392,558)) return fail(__LINE__);
+            const QPointF backdropPoint(2,2),backdropGlobal(panel->modalHost()->mapToGlobal(QPoint(2,2)));
+            QMouseEvent backdropPress(QEvent::MouseButtonPress,backdropPoint,backdropGlobal,Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
+            QApplication::sendEvent(panel->modalHost(),&backdropPress); qApp->processEvents();
+            if(panel->modalHost()->depth()!=1) return fail(__LINE__);
+            auto* search=sheet->findChild<QLineEdit*>("walletCurrencySearch"); auto* list=sheet->findChild<QListWidget*>("walletCurrencyList");
+            if(!search || !list || list->count()!=6) return fail(__LINE__);
+            capture(sheet,"wallet-currency");
+            QKeyEvent down(QEvent::KeyPress,Qt::Key_Down,Qt::NoModifier); QApplication::sendEvent(search,&down);
+            if(list->currentRow()!=0 || QApplication::focusWidget()!=search) return fail(__LINE__);
+            search->setText("eu"); qApp->processEvents();
+            if(list->count()!=1 || list->item(0)->data(Qt::UserRole).toString()!="EUR") return fail(__LINE__);
+            open_account_features_surface("Wallet"); qApp->processEvents();
+            if(wallet_panel_!=panel || panel->modalHost()->activeDialog()!=sheet || search->text()!="eu") return fail(__LINE__);
+            QKeyEvent choose(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier); QApplication::sendEvent(search,&choose); qApp->processEvents();
+            if(panel->modalHost()->depth()!=0 || panel->currency()!="EUR") return fail(__LINE__);
+            QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
+            panel->showCurrencyPicker(); qApp->processEvents(); sheet=panel->modalHost()->activeDialog();
+            search=sheet->findChild<QLineEdit*>("walletCurrencySearch"); list=sheet->findChild<QListWidget*>("walletCurrencyList");
+            search->setText("ch yu"); qApp->processEvents();
+            if(list->count()!=1 || list->item(0)->data(Qt::UserRole).toString()!="CNY") return fail(__LINE__);
+            search->setText("no-matching-currency"); qApp->processEvents();
+            if(list->count()!=0 || !sheet->findChild<QLabel*>("walletCurrencyEmpty")->isVisible()) return fail(__LINE__);
+            capture(sheet,"wallet-currency-empty"); QApplication::sendEvent(search,&choose); qApp->processEvents();
+            if(panel->modalHost()->depth()!=1) return fail(__LINE__);
+            sheet->findChild<QPushButton*>("walletCurrencyClear")->click(); qApp->processEvents();
+            if(!search->text().isEmpty() || list->count()!=6 || list->currentRow()!=0) return fail(__LINE__);
+            search->setText("no-matching-currency");
+            QKeyEvent cancel(QEvent::KeyPress,Qt::Key_Escape,Qt::NoModifier); QApplication::sendEvent(search,&cancel); qApp->processEvents();
+            if(panel->modalHost()->depth()!=0 || !panel->isVisible() || panel->currency()!="EUR") return fail(__LINE__);
+            QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
+            panel->showCurrencyPicker(); qApp->processEvents(); sheet=panel->modalHost()->activeDialog();
+            search=sheet->findChild<QLineEdit*>("walletCurrencySearch"); list=sheet->findChild<QListWidget*>("walletCurrencyList");
+            search->setText("jpy"); qApp->processEvents();
+            if(list->count()!=1) return fail(__LINE__);
+            const QPoint clickPoint=list->visualItemRect(list->item(0)).center();
+            const QPointF clickGlobal(list->viewport()->mapToGlobal(clickPoint));
+            QMouseEvent pressRow(QEvent::MouseButtonPress,QPointF(clickPoint),clickGlobal,Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
+            QApplication::sendEvent(list->viewport(),&pressRow); pause(50); capture(sheet,"wallet-currency-pressed");
+            QMouseEvent releaseRow(QEvent::MouseButtonRelease,QPointF(clickPoint),clickGlobal,Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
+            QApplication::sendEvent(list->viewport(),&releaseRow); qApp->processEvents();
+            if(panel->modalHost()->depth()!=0 || panel->currency()!="JPY") return fail(__LINE__);
+            QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
+            menuButton->click(); qApp->processEvents(); menu=panel->findChild<QMenu*>("walletOverflowMenu");
+            if(!menu) return fail(__LINE__); auto* how=menu->findChild<QAction*>("walletHowAction"); if(!how) return fail(__LINE__);
+            how->trigger(); qApp->processEvents(); sheet=panel->modalHost()->activeDialog();
+            if(!sheet || sheet->isWindow() || sheet->objectName()!="walletHowModal") return fail(__LINE__);
+            auto* animation=sheet->findChild<QWidget*>("walletHowAnimation"); if(!animation) return fail(__LINE__);
+            pause(150); capture(sheet,"wallet-how"); pause(2050);
+            if(animation->property("walletAnimationFrame").toInt()!=120) return fail(__LINE__);
+            const QPointF point(26,26),global(animation->mapToGlobal(QPoint(26,26)));
+            QMouseEvent replay(QEvent::MouseButtonPress,point,global,Qt::LeftButton,Qt::LeftButton,Qt::NoModifier); QApplication::sendEvent(animation,&replay); pause(50);
+            if(animation->property("walletAnimationFrame").toInt()>=120) return fail(__LINE__);
+            sheet->findChild<QPushButton*>("walletHowDone")->click(); qApp->processEvents();
+            if(panel->modalHost()->depth()!=0 || !panel->isVisible() || probe.unexpected!=0) return fail(__LINE__);
+            panel->showHowItWorks(); qApp->processEvents();
+            QApplication::sendEvent(panel->modalHost(),&backdropPress); qApp->processEvents();
+            if(panel->modalHost()->depth()!=0 || !panel->isVisible()) return fail(__LINE__);
+            qApp->removeEventFilter(&probe);
+            if(peer!=store_.selected_conversation_id() || draft!=composer_->toPlainText() || (modal_host_ && modal_host_->depth()!=depth)) return fail(__LINE__);
         }
         const std::array<NativeWalletState,3> states={NativeWalletState::Unsupported,NativeWalletState::Unavailable,NativeWalletState::Unreachable};
         const QStringList names={"unsupported","unavailable","unreachable"};
@@ -13012,19 +13106,27 @@ protected:
         }
         QKeyEvent escape(QEvent::KeyPress,Qt::Key_Escape,Qt::NoModifier); QApplication::sendEvent(panel,&escape);
         QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
-        if(wallet_panel_) return false;
+        if(wallet_panel_) return fail(__LINE__);
         show_wallet_panel(); qApp->processEvents();
-        if(!wallet_panel_ || wallet_panel_->state()!=NativeWalletState::Unsupported) return false;
+        if(!wallet_panel_ || wallet_panel_->state()!=NativeWalletState::Unsupported) return fail(__LINE__);
+        if((args_.ui_preview || args_.gui_smoke) && wallet_panel_->currency()!="JPY") return fail(__LINE__);
+        wallet_panel_->showCurrencyPicker(); qApp->processEvents();
+        QPointer<QDialog> staleWalletSheet=wallet_panel_->modalHost()->activeDialog();
+        if(!staleWalletSheet) return fail(__LINE__);
+        const auto retainedCurrencies=preview_wallet_currencies_;
+        const auto staleCurrencyChanged=wallet_panel_->previewCurrencyChanged;
         const auto generation=session_generation_; ++session_generation_;
+        if(staleCurrencyChanged) staleCurrencyChanged("GBP");
+        if(preview_wallet_currencies_!=retainedCurrencies) return fail(__LINE__);
         QEventLoop loop; QTimer::singleShot(160,&loop,&QEventLoop::quit); loop.exec();
         QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
         session_generation_=generation;
-        if(wallet_panel_) return false;
+        if(wallet_panel_ || staleWalletSheet) return fail(__LINE__);
         show_wallet_panel(); qApp->processEvents();
         auto* close=wallet_panel_->findChild<QPushButton*>("walletClose");
-        if(!close || close->accessibleName().isEmpty()) return false;
+        if(!close || close->accessibleName().isEmpty()) return fail(__LINE__);
         close->click(); QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
-        if(wallet_panel_) return false;
+        if(wallet_panel_) return fail(__LINE__);
         std::cout << "[ok ] Wallet independent window reuse/Escape/close/account isolation; no Account navigation or invented funds\n";
         return true;
     }
@@ -13042,6 +13144,19 @@ protected:
         if(args_.ui_preview || args_.gui_smoke) panel->setPreviewOverview(QStringLiteral("Preview Account"));
         const auto owner=client_; const auto generation=session_generation_;
         const auto actor=store_.current_user_id(),scope=store_.account_scope();
+        if(args_.ui_preview || args_.gui_smoke) {
+            const auto key=qstr(args_.backend_provider)+QChar('\n')+qstr(scope)+QChar('\n')+qstr(actor);
+            const auto preference="wallet/preview_currency/"+QString::fromLatin1(QCryptographicHash::hash(key.toUtf8(),QCryptographicHash::Sha256).toHex());
+            const bool persistent=args_.ui_preview && !args_.preview_smoke && !args_.gui_smoke;
+            const auto previous=preview_wallet_currencies_.value(key,persistent ? QSettings().value(preference,"USD").toString() : QString("USD"));
+            panel->setPreviewCurrency(previous);
+            panel->previewCurrencyChanged=[this,guard=QPointer<DesktopWindow>(this),owner,generation,actor,scope,key,preference,persistent](const QString& currency) {
+                if(!guard || shutting_down_ || client_!=owner || session_generation_!=generation
+                    || store_.current_user_id()!=actor || store_.account_scope()!=scope) return;
+                preview_wallet_currencies_[key]=currency;
+                if(persistent) QSettings().setValue(preference,currency);
+            };
+        }
         auto* validity=new QTimer(panel); validity->setInterval(100);
         QObject::connect(validity,&QTimer::timeout,panel,[this,panel,owner,generation,actor,scope] {
             if(shutting_down_ || client_!=owner || session_generation_!=generation
@@ -24519,6 +24634,7 @@ protected:
     }
 
     QPointer<NativeWalletPanel> wallet_panel_;
+    QHash<QString,QString> preview_wallet_currencies_;
     QPointer<QMainWindow> native_call_window_;
     std::vector<CallHistoryEntry> preview_calls_;
     std::weak_ptr<backend::ChatBackend> preview_calls_owner_;

@@ -13,6 +13,7 @@ if (-not $Binary) {
     }
     $previewLatest = $previewInputs | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
     $previewCandidates = @()
+    $previewVerifiedFallback = ''
     $previewPointer = Join-Path $projectRoot 'artifacts\desktop-preview-current.json'
     if (Test-Path -LiteralPath $previewPointer -PathType Leaf) {
         $previewPackage = Get-Content -LiteralPath $previewPointer -Raw | ConvertFrom-Json
@@ -26,6 +27,7 @@ if (-not $Binary) {
                 throw 'The current preview binary does not match its verified package.'
             }
             $previewCandidates += $previewPackageBinary
+            $previewVerifiedFallback = $previewPackageBinary
         }
     }
     foreach ($previewBuild in @('build-qt6113', 'build-codex-verify')) {
@@ -39,6 +41,9 @@ if (-not $Binary) {
             if (-not $previewLatest -or $previewExecutable.LastWriteTimeUtc -ge $previewLatest.LastWriteTimeUtc) { $Binary = $previewExecutable.FullName; break }
         }
     }
+    # In-progress edits must not make the last verified UI package unusable.
+    # Fresh builds still take precedence over this explicitly verified fallback.
+    if (-not $Binary -and $previewVerifiedFallback) { $Binary = $previewVerifiedFallback }
 }
 if (-not $Binary -or -not (Test-Path -LiteralPath $Binary -PathType Leaf)) {
     throw "No up-to-date desktop preview binary. Build with: cmake --build build-qt6113 --config Release --target app_desktop"

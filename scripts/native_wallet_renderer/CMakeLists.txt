@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.20)
+project(native_wallet_frames LANGUAGES CXX)
+find_package(Qt6 REQUIRED COMPONENTS Core Gui)
+add_executable(native_wallet_frames export.cpp)
+target_include_directories(native_wallet_frames PRIVATE "${RLOTTIE_INCLUDE_DIR}")
+target_link_libraries(native_wallet_frames PRIVATE "${RLOTTIE_LIBRARY}" Qt6::Core Qt6::Gui)
+set_property(TARGET native_wallet_frames PROPERTY CXX_STANDARD 17)

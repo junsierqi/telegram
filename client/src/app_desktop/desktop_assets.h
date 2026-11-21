@@ -48,6 +48,8 @@ FontRegistration register_native_fonts();
 QIcon native_icon(const QString& key, int side = 24, const QColor& color = QColor("#707579"));
 // Original PNG coverage, tinted at its complete source canvas (also non-square).
 QImage native_mask_image(const QString& key,int scale,const QColor& color);
+// Decode opaque grayscale coverage as well as container alpha before tinting.
+QImage native_grayscale_mask(const QImage& encoded,const QColor& color);
 QStringList native_icon_keys();
 
 // Original contact action frames0..21. Preserve the full44px canvas at each

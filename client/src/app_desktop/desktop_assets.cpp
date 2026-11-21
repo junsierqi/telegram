@@ -796,6 +796,11 @@ QPixmap qr_pixmap(const QString& text, int side, const QColor& foreground,
     }
 }
 
+QImage native_grayscale_mask(const QImage& encoded,const QColor& color) {
+    if(encoded.isNull() || !color.isValid()) return {};
+    return tinted(icon_alpha_mask(encoded),color);
+}
+
 QImage native_mask_image(const QString& key,int scale,const QColor& color) {
     const auto path=icon_paths().value(key); if(path.isEmpty() || path.endsWith(".svg") || scale<1 || scale>3 || !color.isValid()) return {};
     const auto suffix=scale==1 ? QString() : QString("@%1x").arg(scale); const QImage encoded(":/native/icons/"+path+suffix+".png"); if(encoded.isNull()) return {};

@@ -33,8 +33,11 @@ class QScrollBar;
 class QGridLayout;
 class QLineEdit;
 class QLabel;
+class QMenu;
 
 namespace telegram_like::client::app_desktop {
+
+class DesktopModalHost;
 
 // Wallet-specific capability states; the legacy account balance is not a
 // cryptocurrency balance and must never be mapped into this window.
@@ -43,20 +46,34 @@ enum class NativeWalletState { Unsupported, Unavailable, Unreachable };
 class NativeWalletPanel final : public QDialog {
 public:
     explicit NativeWalletPanel(QWidget* parent=nullptr);
+    ~NativeWalletPanel() override;
     void setState(NativeWalletState state);
     // Explicit isolated sample view. Never supplied by the account balance RPC.
     void setPreviewOverview(const QString& name);
+    void setPreviewCurrency(const QString& currency);
+    std::function<void(const QString&)> previewCurrencyChanged;
     [[nodiscard]] NativeWalletState state() const { return state_; }
     void refreshNativePalette();
+    void showCurrencyPicker();
+    void showHowItWorks();
+    [[nodiscard]] DesktopModalHost* modalHost() const { return layers_; }
+    [[nodiscard]] QString currency() const { return currency_; }
 protected:
     void paintEvent(QPaintEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
 private:
     NativeWalletState state_=NativeWalletState::Unsupported;
     QLabel* statement_=nullptr;
+    QWidget* body_=nullptr;
     QPushButton* close_=nullptr;
     QScrollArea* overview_=nullptr;
     std::function<void()> refreshOverview_;
+    QPushButton* menu_=nullptr;
+    QPointer<QMenu> overflow_;
+    DesktopModalHost* layers_=nullptr;
+    QString preview_name_,currency_;
+    QVector<QPair<QString,QString>> currencies_;
+    void showOverflowMenu();
 };
 
 struct NativeBoostCounters {
@@ -683,14 +700,14 @@ private:
 class DesktopModalHost final : public QWidget {
     Q_OBJECT
 public:
-    explicit DesktopModalHost(QMainWindow* window);
+    explicit DesktopModalHost(QWidget* window,QWidget* body=nullptr);
     ~DesktopModalHost() override;
     void present(QDialog* dialog, int topMargin = -1, bool allowOverflow = false);
     void present(QDialog* dialog, QSize preferredSize, int topMargin = -1,
                  bool allowOverflow = false);
     int exec(QDialog* dialog, int topMargin = -1, bool allowOverflow = false);
     void syncGeometry();
-    // Call before the owning main window enters base-class destruction.
+    // Call before the owning window enters base-class destruction.
     // Idempotently removes global hooks without deleting caller-owned sheets.
     void shutdown();
     [[nodiscard]] QDialog* activeDialog() const;
@@ -725,8 +742,9 @@ private:
     void focusActive(bool backward = false);
     void advanceFocus(bool backward);
     bool belongsToActive(const QWidget* widget) const;
-    QPointer<QMainWindow> window_;
+    QPointer<QWidget> window_;
     QPointer<QWidget> body_;
+    QPointer<QWidget> body_override_;
     QWidget* dimmer_ = nullptr;
     QPointer<QWidget> original_focus_;
     QVector<Sheet> sheets_;
