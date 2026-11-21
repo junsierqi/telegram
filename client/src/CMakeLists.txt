@@ -100,11 +100,16 @@ if(Qt6_FOUND)
         target_sources(app_desktop PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/desktop_application_icon.rc")
         target_sources(app_desktop_preview PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/desktop_application_icon.rc")
     endif()
+    file(GLOB_RECURSE TELEGRAM_SECURITY_ASSETS CONFIGURE_DEPENDS
+        app_desktop/assets/application/security/*.png
+        app_desktop/assets/application/security/*.json
+        app_desktop/assets/application/security/*.tgs)
     qt_add_resources(app_desktop desktop_application_assets PREFIX "/application"
         BASE "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/application"
         FILES app_desktop/assets/application/logo_256.png
               app_desktop/assets/application/logo_256_no_margin.png
-              app_desktop/assets/application/tray_monochrome.svg)
+              app_desktop/assets/application/tray_monochrome.svg
+              ${TELEGRAM_SECURITY_ASSETS})
     find_package(Qt6 REQUIRED COMPONENTS Svg)
     target_sources(app_desktop PRIVATE
         app_desktop/desktop_assets.cpp app_desktop/desktop_assets.h

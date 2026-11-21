@@ -241,6 +241,7 @@ struct Args {
     bool preview_colors = false;
     bool preview_calls = false;
     bool preview_shortcuts = false;
+    bool preview_security = false;
     bool preview_files = false;
     bool preview_stash = false;
     bool preview_timeline = false;
@@ -2907,13 +2908,14 @@ bool parse_args(int argc, char** argv, Args& out) {
             const auto* value = next("--backend");
             if (!value) return false;
             out.backend_provider = value;
-        } else if (arg == "--ui-preview" || arg == "--ui-preview-smoke" || arg == "--ui-preview-login" || arg == "--ui-preview-login-smoke" || arg == "--ui-preview-profile-smoke" || arg == "--ui-preview-contacts-smoke" || arg == "--ui-preview-power-smoke" || arg == "--ui-preview-media-smoke" || arg == "--ui-preview-birthday-smoke" || arg == "--ui-preview-group-smoke" || arg == "--ui-preview-channel-smoke" || arg == "--ui-preview-language-smoke" || arg == "--ui-preview-photo-smoke" || arg == "--ui-preview-proxy-smoke" || arg == "--ui-preview-colors-smoke" || arg == "--ui-preview-files-smoke" || arg == "--ui-preview-stash-smoke" || arg == "--ui-preview-timeline-smoke" || arg == "--ui-preview-shortcuts-smoke" || arg == "--ui-preview-calls-smoke" || arg == "--ui-preview-notifications-smoke" || arg == "--ui-preview-tray-smoke" || arg == "--ui-preview-boost-smoke" || arg == "--ui-preview-checklist-smoke" || arg == "--ui-preview-manage-smoke" || arg == "--ui-preview-sharing-smoke") {
+        } else if (arg == "--ui-preview" || arg == "--ui-preview-smoke" || arg == "--ui-preview-login" || arg == "--ui-preview-login-smoke" || arg == "--ui-preview-profile-smoke" || arg == "--ui-preview-contacts-smoke" || arg == "--ui-preview-power-smoke" || arg == "--ui-preview-media-smoke" || arg == "--ui-preview-birthday-smoke" || arg == "--ui-preview-group-smoke" || arg == "--ui-preview-channel-smoke" || arg == "--ui-preview-language-smoke" || arg == "--ui-preview-photo-smoke" || arg == "--ui-preview-proxy-smoke" || arg == "--ui-preview-colors-smoke" || arg == "--ui-preview-security-smoke" || arg == "--ui-preview-files-smoke" || arg == "--ui-preview-stash-smoke" || arg == "--ui-preview-timeline-smoke" || arg == "--ui-preview-shortcuts-smoke" || arg == "--ui-preview-calls-smoke" || arg == "--ui-preview-notifications-smoke" || arg == "--ui-preview-tray-smoke" || arg == "--ui-preview-boost-smoke" || arg == "--ui-preview-checklist-smoke" || arg == "--ui-preview-manage-smoke" || arg == "--ui-preview-sharing-smoke") {
             out.ui_preview = true;
-            out.preview_smoke = arg == "--ui-preview-tray-smoke" || arg == "--ui-preview-boost-smoke" || arg == "--ui-preview-checklist-smoke" || arg == "--ui-preview-manage-smoke" || arg == "--ui-preview-sharing-smoke" || arg == "--ui-preview-notifications-smoke" || arg == "--ui-preview-files-smoke" || arg == "--ui-preview-stash-smoke" || arg == "--ui-preview-timeline-smoke" || arg == "--ui-preview-shortcuts-smoke" || arg == "--ui-preview-calls-smoke" || arg == "--ui-preview-colors-smoke" || arg == "--ui-preview-proxy-smoke" || arg == "--ui-preview-photo-smoke" || arg == "--ui-preview-language-smoke" || arg == "--ui-preview-channel-smoke" || arg == "--ui-preview-group-smoke" || arg == "--ui-preview-birthday-smoke" || arg == "--ui-preview-media-smoke" || arg == "--ui-preview-power-smoke" || arg == "--ui-preview-smoke" || arg == "--ui-preview-login-smoke" || arg == "--ui-preview-profile-smoke" || arg == "--ui-preview-contacts-smoke";
+            out.preview_smoke = arg == "--ui-preview-tray-smoke" || arg == "--ui-preview-boost-smoke" || arg == "--ui-preview-checklist-smoke" || arg == "--ui-preview-manage-smoke" || arg == "--ui-preview-sharing-smoke" || arg == "--ui-preview-notifications-smoke" || arg == "--ui-preview-security-smoke" || arg == "--ui-preview-files-smoke" || arg == "--ui-preview-stash-smoke" || arg == "--ui-preview-timeline-smoke" || arg == "--ui-preview-shortcuts-smoke" || arg == "--ui-preview-calls-smoke" || arg == "--ui-preview-colors-smoke" || arg == "--ui-preview-proxy-smoke" || arg == "--ui-preview-photo-smoke" || arg == "--ui-preview-language-smoke" || arg == "--ui-preview-channel-smoke" || arg == "--ui-preview-group-smoke" || arg == "--ui-preview-birthday-smoke" || arg == "--ui-preview-media-smoke" || arg == "--ui-preview-power-smoke" || arg == "--ui-preview-smoke" || arg == "--ui-preview-login-smoke" || arg == "--ui-preview-profile-smoke" || arg == "--ui-preview-contacts-smoke";
             out.preview_profile = arg == "--ui-preview-profile-smoke";
             out.preview_contacts = arg == "--ui-preview-contacts-smoke";
             out.preview_calls = arg == "--ui-preview-calls-smoke";
             out.preview_shortcuts = arg == "--ui-preview-shortcuts-smoke";
+            out.preview_security = arg == "--ui-preview-security-smoke";
             out.preview_files = arg == "--ui-preview-files-smoke";
             out.preview_stash = arg == "--ui-preview-stash-smoke";
             out.preview_timeline = arg == "--ui-preview-timeline-smoke";
@@ -5644,6 +5646,121 @@ private:
 };
 
 
+class NativeSecurityIllustration final : public QWidget {
+public:
+    NativeSecurityIllustration(QString key,int count,QWidget* parent):QWidget(parent),key_(std::move(key)),count_(count) {
+        setObjectName("securityIllustration"); setFixedSize(100,100); setAccessibleName("Password security illustration"); timer_.setInterval(16);
+        connect(&timer_,&QTimer::timeout,this,[this] { const int travel=std::min(std::abs(target_-from_),int(elapsed_.elapsed()*60/1000)); frame_=from_+(target_>=from_ ? travel : -travel); update(); if(frame_==target_) timer_.stop(); });
+    }
+    int frame() const { return frame_; }
+    int targetFrame() const { return target_; }
+    void setTyping(bool nonempty) { if(typing_==nonempty) return; typing_=nonempty; playTo(nonempty ? count_/2-1 : 0); }
+protected:
+    void showEvent(QShowEvent* event) override { QWidget::showEvent(event); if(key_=="cloud_password_password_input") { frame_=typing_ ? count_/2 : 0; target_=from_=frame_; update(); } else { frame_=0; playTo(count_-1); } }
+    void hideEvent(QHideEvent* event) override { timer_.stop(); QWidget::hideEvent(event); }
+    void paintEvent(QPaintEvent*) override {
+        const int scale=std::clamp(qCeil(devicePixelRatioF()),1,3); if(scale_!=scale) { atlas_=QImage(QString(":/application/security/%1@%2x.png").arg(key_).arg(scale)); scale_=scale; }
+        const int frame=std::clamp(property("nativeSecurityFrameOverride").isValid() ? property("nativeSecurityFrameOverride").toInt() : frame_,0,count_-1),side=100*scale;
+        QPainter p(this); p.setRenderHint(QPainter::SmoothPixmapTransform); p.drawImage(rect(),atlas_,QRect((frame%20)*side,(frame/20)*side,side,side));
+    }
+private:
+    void playTo(int target) { timer_.stop(); from_=frame_; target_=std::clamp(target,0,count_-1); elapsed_.restart(); if(isVisible() && frame_!=target_) timer_.start(); else { frame_=target_; update(); } }
+    QString key_; int count_,frame_=0,scale_=0,from_=0,target_=0; bool typing_=false; QImage atlas_; QElapsedTimer elapsed_; QTimer timer_;
+};
+
+class NativeSecurityFlow final : public QWidget {
+public:
+    explicit NativeSecurityFlow(bool local,QWidget* parent):QWidget(parent),local_(local) {
+        setObjectName("nativeSecurityFlow"); setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed); root_=new QVBoxLayout(this); root_->setContentsMargins(0,0,0,0); root_->setSpacing(0);
+        if(!local_) buildPage(0,"cloud_password_intro",180,"Two-Step Verification","Protect your Telegram account with an additional password.");
+        buildPage(1,local_ ? "local_passcode_enter" : "cloud_password_password_input",local_ ? 180 : 98,local_ ? "Create Local Passcode" : "Create Password",local_ ? "When a local passcode is set, a lock icon appears at the top of your chat list." : "This password will be asked when you log in on a new device in addition to the code you get via SMS.");
+        if(!local_) { buildPage(2,"cloud_password_hint",180,"Add Password Hint","You can create a hint for your password."); buildPage(3,"cloud_password_email",160,"Add Recovery Email","Please enter your new recovery email. It is the only way to recover a forgotten password."); }
+        setStage(local_ ? 1 : 0); refreshNativePalette();
+    }
+    ~NativeSecurityFlow() override { clearSecrets(); }
+    std::function<bool()> contextValid;
+    std::function<void()> finished,skipEmailRequested;
+    std::function<void(QString)> titleChanged;
+    int stage() const { return stage_; }
+    bool back() { if(local_ || stage_==0) return false; setStage(stage_-1); return true; }
+    void clearSecrets() { for(auto* field:findChildren<QLineEdit*>()) field->clear(); }
+    void setStage(int stage) {
+        if(contextValid && !contextValid()) return; stage_=stage;
+        for(int i=0;i<4;++i) if(pages_[i]) pages_[i]->setVisible(i==stage);
+        root_->invalidate(); setMinimumHeight(root_->sizeHint().height()); updateGeometry();
+        if(titleChanged) titleChanged(local_ ? "Local passcode" : stage==0 ? "Two-Step Verification" : stage==1 ? "Password" : stage==2 ? "Password Hint" : "Recovery Email");
+        if(stage==1) password_->setFocus(); else if(stage==2) hint_->setFocus(); else if(stage==3) email_->setFocus(); else buttons_[0]->setFocus();
+    }
+    void focusCurrent() { if(stage_==1) password_->setFocus(); else if(stage_==2) hint_->setFocus(); else if(stage_==3) email_->setFocus(); }
+    void submit() {
+        if(contextValid && !contextValid()) return;
+        if(stage_==0) { setStage(1); return; }
+        auto fail=[this](NativeFloatingLineEdit* field,const QString& text={}) { field->showError(text); if(!text.isEmpty()) { errors_[stage_]->setText(text); errors_[stage_]->show(); } };
+        if(stage_==1) {
+            if(password_->text().isEmpty()) { fail(password_); return; }
+            if(confirm_->text().isEmpty()) { fail(confirm_); return; }
+            if(password_->text()!=confirm_->text()) { fail(confirm_,local_ ? "Passcodes are different" : "Passwords do not match"); confirm_->selectAll(); return; }
+            if(local_) { if(finished) finished(); } else setStage(2);
+        } else if(stage_==2) {
+            if(hint_->text().isEmpty()) { fail(hint_); return; }
+            if(hint_->text()==password_->text()) { fail(hint_,"Password and hint cannot be the same."); return; }
+            setStage(3);
+        } else if(stage_==3) { if(email_->text().isEmpty()) { fail(email_); return; } if(finished) finished(); }
+    }
+    void refreshNativePalette() {
+        for(auto* field:findChildren<QLineEdit*>()) field->setStyleSheet(QString("QLineEdit {background:%1;border:0;border-bottom:1px solid %2;border-radius:0;padding:28px 0 4px;font-size:14px;color:%3;}").arg(desktop_ui::design::active_theme().surface,desktop_ui::design::active_theme().border_input,native_settings_body_ink().name()));
+        for(auto* label:findChildren<QLabel*>()) { const bool title=label->property("securityTitle").toBool(),error=label->property("securityError").toBool(); label->setStyleSheet(QString("background:transparent;color:%1;font-size:%2px;font-weight:%3;").arg(error ? native_attention_ink().name() : title ? native_settings_body_ink().name() : native_settings_muted_ink().name()).arg(title ? 16 : 13).arg(title ? 600 : 400)); }
+        for(auto* button:buttons_) if(button) { QFont f("Open Sans"); f.setPixelSize(13); f.setWeight(QFont::DemiBold); button->setFont(f); button->setStyleSheet(QString("QPushButton {border:0;border-radius:4px;padding:0;background:%1;color:%2;} QPushButton:hover {background:%3;}").arg(native_resolved_color("activeButtonBg",QColor("#40a7e3")).name(),native_resolved_color("activeButtonFg",Qt::white).name(),native_resolved_color("activeButtonBgOver",QColor("#329edb")).name())); }
+        for(auto* link:links_) link->setStyleSheet(QString("QPushButton {background:transparent;border:0;padding:0;text-align:left;color:%1;font-size:13px;}").arg(desktop_ui::design::native_settings_colors().active_text));
+        layoutDescriptions(); for(auto* widget:findChildren<QWidget*>()) widget->update(); update();
+    }
+protected:
+    void resizeEvent(QResizeEvent* event) override { QWidget::resizeEvent(event); layoutDescriptions(); }
+    bool eventFilter(QObject* watched,QEvent* event) override {
+        auto* button=qobject_cast<QPushButton*>(watched); if(!button) return QWidget::eventFilter(watched,event);
+        if(event->type()==QEvent::FocusOut || event->type()==QEvent::Hide || (event->type()==QEvent::EnabledChange && !button->isEnabled())) { if(keyboardButton_==button) { keyboardButton_.clear(); button->setDown(false); } }
+        if(event->type()==QEvent::KeyPress || event->type()==QEvent::KeyRelease) {
+            auto* key=static_cast<QKeyEvent*>(event); if(key->key()==Qt::Key_Return || key->key()==Qt::Key_Enter) {
+                if(event->type()==QEvent::KeyPress) { if(!key->isAutoRepeat() && button->isEnabled()) { keyboardButton_=button; button->setDown(true); } }
+                else if(!key->isAutoRepeat()) { const bool invoke=keyboardButton_==button && button->isDown() && button->isEnabled(); keyboardButton_.clear(); button->setDown(false); if(invoke) button->click(); }
+                key->accept(); return true;
+            }
+        }
+        return QWidget::eventFilter(watched,event);
+    }
+private:
+    void layoutDescriptions() {
+        if(sizingDescriptions_) return; const QScopedValueRollback guard(sizingDescriptions_,true);
+        for(auto* label:findChildren<QLabel*>("securityDescription")) {
+            label->ensurePolished(); const int available=std::max(1,std::min(std::max(1,width()),qCeil(QFontMetricsF(label->font()).horizontalAdvance(label->text()))));
+            int large=available,small=std::max(available/2,256); const int height=label->heightForWidth(large);
+            while(large-small>1) { const int middle=(large+small)/2; if(label->heightForWidth(middle)==height) large=middle; else small=middle; }
+            label->setFixedSize(large,std::max(1,label->heightForWidth(large)));
+        }
+        root_->invalidate(); root_->activate(); setMinimumHeight(root_->sizeHint().height()); updateGeometry();
+    }
+    void buildPage(int index,const QString& animation,int count,const QString& title,const QString& description) {
+        auto* page=new QWidget(this); pages_[index]=page; auto* layout=new QVBoxLayout(page); layout->setContentsMargins(0,19,0,35); layout->setSpacing(0);
+        auto* artwork=new NativeSecurityIllustration(animation,count,page); layout->addWidget(artwork,0,Qt::AlignHCenter); layout->addSpacing(5+6+8);
+        auto* heading=new QLabel(title,page); heading->setObjectName("securitySubtitle"); heading->setProperty("securityTitle",true); heading->setFixedWidth(256); heading->setAlignment(Qt::AlignHCenter); layout->addWidget(heading,0,Qt::AlignHCenter); layout->addSpacing(8+1);
+        auto addDescription=[&](const QString& text) { auto* label=new QLabel(text,page); label->setObjectName("securityDescription"); label->setWordWrap(true); label->setFixedWidth(256); label->setAlignment(Qt::AlignTop|Qt::AlignHCenter); layout->addWidget(label,0,Qt::AlignHCenter); layout->addSpacing(8); };
+        addDescription(description); if(local_) { layout->addSpacing(6); addDescription("Click it to lock Telegram Desktop."); } layout->addSpacing(15);
+        const auto field=[&](const QString& name,const QString& placeholder,bool password) { auto* input=new NativeFloatingLineEdit(page); input->setObjectName(name); input->setFixedWidth(256); input->setPlaceholderText(placeholder); input->setEchoMode(password ? QLineEdit::Password : QLineEdit::Normal); layout->addWidget(input,0,Qt::AlignHCenter); return input; };
+        if(index==1) { password_=field("securityPassword",local_ ? "Enter a passcode" : "Enter new password",true); confirm_=field("securityConfirm",local_ ? "Re-enter new passcode" : "Re-enter new password",true); if(!local_) connect(password_,&QLineEdit::textChanged,artwork,[artwork](const QString& value) { artwork->setTyping(!value.isEmpty()); }); connect(password_,&QLineEdit::returnPressed,this,[this] { confirm_->setFocus(); }); connect(confirm_,&QLineEdit::returnPressed,this,[this] { submit(); }); }
+        else if(index==2 || index==3) {
+            auto* input=field(index==2 ? "securityHint" : "securityEmail",index==2 ? "Add a password hint" : "Enter recovery email",false); if(index==2) hint_=input; else { email_=input; input->setInputMethodHints(Qt::ImhEmailCharactersOnly|Qt::ImhNoAutoUppercase|Qt::ImhNoPredictiveText); }
+            connect(input,&QLineEdit::returnPressed,this,[this] { submit(); });
+        } else layout->addSpacing(110);
+        if(index!=0) { auto* error=new QLabel(page); error->setObjectName("securityError"); error->setProperty("securityError",true); error->setWordWrap(true); error->setFixedWidth(256); errors_[index]=error; error->setContentsMargins(0,1,0,8); layout->addWidget(error,0,Qt::AlignHCenter); error->hide(); for(auto* input:page->findChildren<QLineEdit*>()) connect(input,&QLineEdit::textChanged,page,[error] { error->hide(); }); }
+        if(index==2 || index==3) {
+            auto* link=new QPushButton(index==2 ? "Skip setting hint" : "Skip email",page); link->setObjectName(index==2 ? "securitySkipHint" : "securitySkipEmail"); link->setFixedWidth(256); link->setFixedHeight(18); link->setCursor(Qt::PointingHandCursor); links_.push_back(link); link->installEventFilter(this); layout->addSpacing(28); layout->addWidget(link,0,Qt::AlignHCenter); layout->addSpacing(28);
+            connect(link,&QPushButton::clicked,this,[this,index] { if(contextValid && !contextValid()) return; if(index==2) { hint_->clear(); setStage(3); } else if(skipEmailRequested) skipEmailRequested(); });
+        } else { if(index==0) layout->addSpacing(16+1+8); layout->addSpacing(19); }
+        auto* button=new NativeRoundButton(index==0 ? "Create Password" : local_ ? "Save Passcode" : index==3 ? "Save and Finish" : "Continue",8,4,true,page); button->setObjectName(QString("securityContinue%1").arg(index)); button->setFixedSize(256,34); button->setAutoDefault(false); button->setCursor(Qt::PointingHandCursor); buttons_[index]=button; button->installEventFilter(this); layout->addWidget(button,0,Qt::AlignHCenter); connect(button,&QPushButton::clicked,this,[this] { submit(); }); root_->addWidget(page);
+    }
+    bool sizingDescriptions_=false; QPointer<QPushButton> keyboardButton_; bool local_; int stage_=0; QVBoxLayout* root_; std::array<QWidget*,4> pages_{}; std::array<QLabel*,4> errors_{}; std::array<NativeRoundButton*,4> buttons_{}; std::vector<QPushButton*> links_; NativeFloatingLineEdit *password_=nullptr,*confirm_=nullptr,*hint_=nullptr,*email_=nullptr;
+};
+
 struct PreparedDesktopFile {
     QString path,name,mime,caption; QByteArray bytes; QImage thumbnail; QSize dimensions;
     bool animated=false,as_document=true;
@@ -7369,7 +7486,7 @@ public:
         if (args_.ui_preview) {
             if(args_.preview_login) QTimer::singleShot(0,this,[this] { show_login_dialog(); });
             else QTimer::singleShot(0, this, [this] { connect_and_sync(); });
-            if(args_.preview_smoke) QTimer::singleShot(250,this,[this] { if(args_.preview_login) run_preview_login_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_files || args_.preview_stash || args_.preview_timeline || args_.preview_shortcuts || args_.preview_tray || args_.preview_boost || args_.preview_checklist || args_.preview_manage || args_.preview_sharing || args_.preview_notifications || args_.preview_calls || args_.preview_contacts || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
+            if(args_.preview_smoke) QTimer::singleShot(250,this,[this] { if(args_.preview_login) run_preview_login_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_security || args_.preview_files || args_.preview_stash || args_.preview_timeline || args_.preview_shortcuts || args_.preview_tray || args_.preview_boost || args_.preview_checklist || args_.preview_manage || args_.preview_sharing || args_.preview_notifications || args_.preview_calls || args_.preview_contacts || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
         } else if (args_.ui_workflow_smoke) {
             QTimer::singleShot(250, this, [this] { run_ui_workflow_smoke(); });
         } else if (has_remembered_login_ && !args_.gui_smoke && !password_->text().isEmpty()) {
@@ -11593,7 +11710,7 @@ protected:
         auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0);
         auto* header=new QWidget(); header->setFixedHeight(56); auto* bar=new QHBoxLayout(header); bar->setContentsMargins(0,0,0,0); bar->setSpacing(0);
         auto* back=new NativeTopBarButton("settings_back"); back->setObjectName("nativeSettingsBack"); back->setFixedSize(60,56); back->setIcon(line_icon("settings_back",40,native_settings_header_ink())); back->setAccessibleName("Back"); back->setProperty("nativeSettingsHeaderIcon","settings_back"); bar->addWidget(back); back->setVisible(hasParent); if(!hasParent) bar->setContentsMargins(24,0,0,0);
-        auto* label=new NativeSettingsTitle(title); label->setTextFormat(Qt::PlainText); label->setStyleSheet("font-size:16px;font-weight:600;background:transparent;"); bar->addWidget(label,1);
+        auto* label=new NativeSettingsTitle(title); label->setObjectName("nativeSettingsHeaderTitle"); label->setTextFormat(Qt::PlainText); label->setStyleSheet("font-size:16px;font-weight:600;background:transparent;"); bar->addWidget(label,1);
         auto* close=new NativeTopBarButton("close"); close->setObjectName("nativeSettingsClose"); close->setFixedSize(48,56); close->setIcon(line_icon("close",40,native_settings_header_ink())); close->setAccessibleName("Close"); close->setProperty("nativeSettingsHeaderIcon","close"); bar->addWidget(close);
         for(auto* action:{back,close}) { action->setProperty("nativeSettingsHubAction",true); action->setAutoRaise(true); action->setIconSize(QSize(40,40)); action->setCursor(Qt::PointingHandCursor); action->setStyleSheet(QString("QToolButton {border:none;background:transparent;padding:0;min-width:%1px;max-width:%1px;min-height:56px;max-height:56px;}").arg(action==back ? 60 : 48)); }
         QObject::connect(back,&QToolButton::clicked,dialog,&QDialog::reject);
@@ -11958,10 +12075,18 @@ protected:
     }
 
     void show_native_security_form(const QString& title) {
-        auto sheet=native_settings_sheet(title,"securitySetupModal",430); native_settings_help(sheet.body,title=="Local Passcode" ? "A passcode protects this app on this device." : "You can set an additional password for your account.");
-        for(const auto& placeholder:{QString("Password"),QString("Re-enter password")}) { auto* field=new QLineEdit(); field->setEchoMode(QLineEdit::Password); field->setPlaceholderText(placeholder); field->setAccessibleName(placeholder); auto* line=new QHBoxLayout(); line->setContentsMargins(22,4,22,8); line->addWidget(field); sheet.body->addLayout(line); }
-        if(title=="Two-Step Verification") { auto* hint=new QLineEdit(); hint->setPlaceholderText("Password hint (optional)"); auto* line=new QHBoxLayout(); line->setContentsMargins(22,4,22,8); line->addWidget(hint); sheet.body->addLayout(line); }
-        native_settings_help(sheet.body,"Password protection is unavailable for this account service. Your password will not be saved."); sheet.body->addStretch(); auto* save=new QPushButton("Save"); save->setObjectName("ghost"); save->setEnabled(false); sheet.body->addWidget(save); present_dialog(sheet.dialog);
+        const bool local=title=="Local Passcode"; auto sheet=native_settings_sheet(local ? "Local passcode" : "Two-Step Verification","securitySetupModal",600);
+        auto* flow=new NativeSecurityFlow(local,sheet.dialog); sheet.body->addWidget(flow); sheet.body->addStretch();
+        const auto owner=client_; const auto generation=session_generation_; const auto scope=store_.account_scope(),user=store_.current_user_id(); const QPointer<QDialog> page(sheet.dialog);
+        const auto valid=[this,page,owner,generation,scope,user] { const bool ok=page && client_==owner && generation==session_generation_ && scope==store_.account_scope() && user==store_.current_user_id(); if(!ok && page) page->reject(); return ok; }; flow->contextValid=valid;
+        auto* header=sheet.dialog->findChild<QLabel*>("nativeSettingsHeaderTitle"); auto* back=sheet.dialog->findChild<QToolButton*>("nativeSettingsBack"); const bool hadParent=back->isVisibleTo(sheet.dialog); flow->titleChanged=[header,back,flow,local,hadParent](const QString& text) { header->setText(text); const bool shown=hadParent || (!local && flow->stage()>0); back->setVisible(shown); if(auto* bar=back->parentWidget()->layout()) bar->setContentsMargins(shown ? 0 : 24,0,0,0); };
+        flow->finished=[this,page,valid] { if(valid()) show_native_toast("Password protection isn't available for this account service yet. Your entries have been kept and protection has not been enabled.",page); };
+        flow->skipEmailRequested=[this,page,valid] {
+            if(!valid()) return; auto* box=new NativeMessageDialog(this,{},"Warning! Are you sure you don't want to\nadd a password recovery email?\n\nIf you forget your password, you will\nlose access to your Telegram account.",QMessageBox::Yes|QMessageBox::No,QMessageBox::NoButton,"Skip email","Cancel",true); box->setObjectName("securitySkipEmailModal"); box->setAttribute(Qt::WA_DeleteOnClose);
+            box->setConfirmationHandler([box,valid] { if(valid()) box->setErrorMessage("Password protection isn't available for this account service yet."); }); connect(page,&QDialog::finished,box,&QDialog::reject); present_dialog(box);
+        };
+        disconnect(back,nullptr,sheet.dialog,nullptr); connect(back,&QToolButton::clicked,sheet.dialog,[flow,page] { if(!flow->back() && page) page->reject(); });
+        connect(sheet.dialog,&QDialog::finished,flow,[flow] { flow->clearSecrets(); }); present_dialog(sheet.dialog); flow->focusCurrent();
     }
 
     void show_native_blocked_users() {
@@ -16963,6 +17088,30 @@ protected:
         std::cout << "[ok ] native Calls364/37/56 geometry, drawer routing/menu/clear Cancel+empty persistence, peer jump/video redial, New Call audio/video/search/chips/Cancel and unavailable provider; no real calls/history/hardware\n";
     }
 
+    void check_preview_security() {
+        const auto require=[](bool ok,const char* text) { if(!ok) throw std::runtime_error(text); };
+        const auto settle=[] { qApp->processEvents(QEventLoop::AllEvents,30); QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete); };
+        const auto capture=[&](QDialog* page,const QString& name) { QElapsedTimer timer; timer.start(); for(;;) { bool moving=false; for(auto* animation:page->findChildren<QAbstractAnimation*>()) moving|=animation->state()==QAbstractAnimation::Running; if(!moving || timer.elapsed()>1200) { require(!moving,"security field animations did not settle"); break; } settle(); QThread::msleep(5); } for(auto* label:page->findChildren<QLabel*>("securityDescription")) require(label->height()>=label->heightForWidth(label->width()),"security description clipped its source text"); return save_gui_smoke_capture(page,name); };
+        const auto open=[&](bool local) { show_native_security_form(local ? "Local Passcode" : "Two-Step Verification"); settle(); auto* page=qobject_cast<QDialog*>(first_top_level("securitySetupModal")); require(page,"security page missing"); return page; };
+        const auto flowFor=[&](QDialog* page) { auto* flow=dynamic_cast<NativeSecurityFlow*>(page->findChild<QWidget*>("nativeSecurityFlow")); require(flow,"source security flow missing"); return flow; };
+        auto* page=open(true); auto* flow=flowFor(page); auto* password=page->findChild<QLineEdit*>("securityPassword"); auto* confirm=page->findChild<QLineEdit*>("securityConfirm");
+        require(flow->stage()==1 && password && confirm && password->size()==QSize(256,55) && confirm->size()==QSize(256,55) && password->echoMode()==QLineEdit::Password && confirm->echoMode()==QLineEdit::Password,"source local passcode geometry/echo missing");
+        auto* illustration=page->findChild<QWidget*>("securityIllustration"); require(illustration && illustration->size()==QSize(100,100),"source security animation canvas changed"); illustration->setProperty("nativeSecurityFrameOverride",90);
+        auto* submit=page->findChild<QPushButton*>("securityContinue1"); require(submit && submit->text()=="Save Passcode" && submit->size()==QSize(256,34),"source passcode action changed"); submit->click(); require(dynamic_cast<NativeFloatingLineEdit*>(password)->errorShown(),"empty passcode accepted"); password->setText("Fixture passcode398"); submit->click(); require(dynamic_cast<NativeFloatingLineEdit*>(confirm)->errorShown(),"empty confirmation accepted"); confirm->setText("Different fixture"); submit->click(); require(confirm->hasSelectedText() && page->findChild<QLabel*>("securityError")->text()=="Passcodes are different","source passcode mismatch state missing");
+        confirm->setText(password->text()); submit->click(); require(page->isVisible() && !password->text().isEmpty() && flow->stage()==1,"unsupported protection claimed success or discarded entries"); if(native_toast_) native_toast_->hide(); require(capture(page,"security-local-create"),"local security capture failed");
+        bool cleared=false; connect(page,&QDialog::finished,this,[&](int) { cleared=password->text().isEmpty() && confirm->text().isEmpty(); }); page->reject(); settle(); require(cleared,"closing passcode page retained secret input");
+        page=open(false); flow=flowFor(page); require(flow->stage()==0 && !page->findChild<QLineEdit*>("securityPassword")->isVisible(),"cloud security intro skipped"); for(auto* icon:page->findChildren<QWidget*>("securityIllustration")) icon->setProperty("nativeSecurityFrameOverride",90); require(capture(page,"security-cloud-intro"),"cloud intro capture failed"); { auto* start=page->findChild<QPushButton*>("securityContinue0"); start->setFocus(); QKeyEvent press(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier),release(QEvent::KeyRelease,Qt::Key_Return,Qt::NoModifier); qApp->sendEvent(start,&press); require(flow->stage()==0,"source security button activated before key release"); qApp->sendEvent(start,&release); } settle();
+        password=page->findChild<QLineEdit*>("securityPassword"); confirm=page->findChild<QLineEdit*>("securityConfirm"); require(flow->stage()==1 && password->isVisible() && page->findChild<QToolButton*>("nativeSettingsBack")->isVisible(),"cloud password step/back not shown"); auto* passwordArt=dynamic_cast<NativeSecurityIllustration*>(password->parentWidget()->findChild<QWidget*>("securityIllustration")); require(passwordArt && passwordArt->frame()==0,"cloud password icon did not start at source idle frame"); passwordArt->setProperty("nativeSecurityFrameOverride",QVariant()); password->setText("Fixture password398"); require(passwordArt->targetFrame()==48,"typing did not target source half-range frame"); { QElapsedTimer typing; typing.start(); while(passwordArt->frame()!=48 && typing.elapsed()<1400) { settle(); QThread::msleep(5); } require(passwordArt->frame()==48,"source typing animation did not finish"); } password->clear(); require(passwordArt->targetFrame()==0,"clearing password did not reverse source illustration"); password->setText("Fixture password398"); confirm->setText("Different fixture"); flow->submit(); require(confirm->selectedText()=="Different fixture","cloud mismatch did not select confirmation"); confirm->setText(password->text()); require(capture(page,"security-cloud-password"),"cloud password capture failed"); { QKeyEvent enter(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier); password->setFocus(); qApp->sendEvent(password,&enter); require(flow->stage()==1 && confirm->hasFocus(),"password Enter skipped confirmation focus"); qApp->sendEvent(confirm,&enter); } settle(); require(flow->stage()==2,"cloud password did not reach hint");
+        auto* hint=page->findChild<QLineEdit*>("securityHint"); hint->setText(password->text()); flow->submit(); require(flow->stage()==2 && dynamic_cast<NativeFloatingLineEdit*>(hint)->errorShown(),"same password/hint accepted"); hint->setText("A retained hint"); require(capture(page,"security-cloud-hint"),"cloud hint capture failed"); flow->submit(); settle(); require(flow->stage()==3,"cloud hint did not reach recovery email"); auto* email=page->findChild<QLineEdit*>("securityEmail"); email->setText("fixture@example.test");
+        const auto originalTheme=desktop_ui::design::active_theme_variant(); const auto oldPending=pending_variant_; const auto oldPendingDark=pending_dark_theme_; const auto restoreTheme=qScopeGuard([&] { pending_variant_=originalTheme; pending_dark_theme_=(originalTheme==desktop_ui::design::ThemeVariant::Tinted || originalTheme==desktop_ui::design::ThemeVariant::Night); apply_pending_theme(); pending_variant_=oldPending; pending_dark_theme_=oldPendingDark; });
+        auto cursorStart=2; email->setSelection(cursorStart,5); pending_variant_=desktop_ui::design::is_dark_theme() ? desktop_ui::design::ThemeVariant::Day : desktop_ui::design::ThemeVariant::Night; pending_dark_theme_=pending_variant_==desktop_ui::design::ThemeVariant::Night; apply_pending_theme(); settle(); require(email->selectedText()=="xture" && email->text()=="fixture@example.test" && email->styleSheet().contains(native_settings_body_ink().name()),"live security palette lost state or field colors"); require(capture(page,"security-cloud-email-live-theme"),"security live theme capture failed");
+        page->findChild<QToolButton*>("nativeSettingsBack")->click(); settle(); require(flow->stage()==2 && hint->text()=="A retained hint" && password->text()=="Fixture password398","cloud Back lost step data"); page->findChild<QPushButton*>("securitySkipHint")->click(); settle(); require(flow->stage()==3 && hint->text().isEmpty() && email->text()=="fixture@example.test","Skip hint lost email draft");
+        page->findChild<QPushButton*>("securitySkipEmail")->click(); settle(); auto* warning=dynamic_cast<NativeMessageDialog*>(first_top_level("securitySkipEmailModal")); require(warning && warning->width()==320 && warning->standardButton(QMessageBox::Yes)->text()=="Skip email","source missing-recovery warning absent"); warning->reject(); settle(); require(page->isVisible() && flow->stage()==3 && email->text()=="fixture@example.test","skip-email Cancel lost setup state");
+        { const auto previous=size(); const auto restoreSize=qScopeGuard([&] { resize(previous); }); resize(QSize(std::max(760,width()),400)); settle(); auto* scroll=page->findChild<QScrollArea*>(); require(scroll && scroll->verticalScrollBar()->maximum()>0,"short security page cannot scroll"); scroll->ensureWidgetVisible(page->findChild<QPushButton*>("securityContinue3")); settle(); require(capture(page,"security-short-window"),"short security capture failed"); }
+        const auto generation=session_generation_; ++session_generation_; flow->submit(); session_generation_=generation; settle(); require(!first_top_level("securitySetupModal"),"stale account security page remained active"); QSettings prefs; for(const auto& key:prefs.allKeys()) { const auto text=prefs.value(key).toString(); require(!text.contains("Fixture passcode398") && !text.contains("Fixture password398"),"security input persisted to settings"); }
+        std::cout << "[ok ] source security intro/password/hint/email,local validation,secret clearing,Back/skip/cancel,live theme,short-window and stale account guards\n";
+    }
+
     void check_preview_files() {
         ensure_modal_host(); const auto require=[](bool ok,const char* text) { if(!ok) throw std::runtime_error(text); };
         const auto settle=[] { QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete); qApp->processEvents(QEventLoop::AllEvents,30); };
@@ -17244,7 +17393,7 @@ protected:
         try {
             QElapsedTimer timer; timer.start(); while((!logged_in_ || !client_) && timer.elapsed()<5000) { QEventLoop loop; QTimer::singleShot(20,&loop,&QEventLoop::quit); loop.exec(); }
             if(!client_ || !desktop_ui::is_preview_backend(*client_) || !active_cache_file_.empty()) throw std::runtime_error("focused checks require isolated preview backend");
-            if(args_.preview_files) check_preview_files(); else if(args_.preview_stash) check_preview_stash(); else if(args_.preview_timeline) check_preview_timeline_navigation(); else if(args_.preview_shortcuts) check_preview_shortcuts(); else if(args_.preview_tray) check_preview_tray_badge(); else if(args_.preview_boost) check_preview_boost(); else if(args_.preview_checklist) check_preview_checklist(); else if(args_.preview_manage) check_preview_management(); else if(args_.preview_sharing) check_preview_sharing(); else if(args_.preview_notifications) check_preview_notifications(); else if(args_.preview_calls) check_preview_calls(); else if(args_.preview_colors) check_preview_peer_colors(); else if(args_.preview_proxy) check_preview_proxy(); else if(args_.preview_photo) check_preview_photo_editor(); else if(args_.preview_language) check_preview_language(); else if(args_.preview_channel) check_preview_channel_description(); else if(args_.preview_group) check_preview_group_options(); else if(args_.preview_birthday) check_preview_birthday(); else if(args_.preview_media) check_preview_media_preferences(); else if(args_.preview_power) check_preview_power_usage(); else check_preview_contact_note_limit(); if(modal_host_) modal_host_->dismissAll(); std::cout << (args_.preview_files ? "desktop preview files frontend smoke ok\n" : args_.preview_stash ? "desktop preview stash frontend smoke ok\n" : args_.preview_timeline ? "desktop preview timeline frontend smoke ok\n" : args_.preview_shortcuts ? "desktop preview shortcuts frontend smoke ok\n" : args_.preview_tray ? "desktop preview tray frontend smoke ok\n" : args_.preview_boost ? "desktop preview boost frontend smoke ok\n" : args_.preview_checklist ? "desktop preview checklist frontend smoke ok\n" : args_.preview_manage ? "desktop preview management frontend smoke ok\n" : args_.preview_sharing ? "desktop preview sharing frontend smoke ok\n" : args_.preview_notifications ? "desktop preview notifications frontend smoke ok\n" : args_.preview_calls ? "desktop preview calls frontend smoke ok\n" : args_.preview_colors ? "desktop preview colors frontend smoke ok\n" : args_.preview_proxy ? "desktop preview proxy frontend smoke ok\n" : args_.preview_photo ? "desktop preview photo frontend smoke ok\n" : args_.preview_language ? "desktop preview language frontend smoke ok\n" : args_.preview_channel ? "desktop preview channel frontend smoke ok\n" : args_.preview_group ? "desktop preview group frontend smoke ok\n" : args_.preview_birthday ? "desktop preview birthday frontend smoke ok\n" : args_.preview_media ? "desktop preview media frontend smoke ok\n" : args_.preview_power ? "desktop preview power frontend smoke ok\n" : "desktop preview contacts frontend smoke ok\n"); qApp->exit(0);
+            if(args_.preview_security) check_preview_security(); else if(args_.preview_files) check_preview_files(); else if(args_.preview_stash) check_preview_stash(); else if(args_.preview_timeline) check_preview_timeline_navigation(); else if(args_.preview_shortcuts) check_preview_shortcuts(); else if(args_.preview_tray) check_preview_tray_badge(); else if(args_.preview_boost) check_preview_boost(); else if(args_.preview_checklist) check_preview_checklist(); else if(args_.preview_manage) check_preview_management(); else if(args_.preview_sharing) check_preview_sharing(); else if(args_.preview_notifications) check_preview_notifications(); else if(args_.preview_calls) check_preview_calls(); else if(args_.preview_colors) check_preview_peer_colors(); else if(args_.preview_proxy) check_preview_proxy(); else if(args_.preview_photo) check_preview_photo_editor(); else if(args_.preview_language) check_preview_language(); else if(args_.preview_channel) check_preview_channel_description(); else if(args_.preview_group) check_preview_group_options(); else if(args_.preview_birthday) check_preview_birthday(); else if(args_.preview_media) check_preview_media_preferences(); else if(args_.preview_power) check_preview_power_usage(); else check_preview_contact_note_limit(); if(modal_host_) modal_host_->dismissAll(); std::cout << (args_.preview_security ? "desktop preview security frontend smoke ok\n" : args_.preview_files ? "desktop preview files frontend smoke ok\n" : args_.preview_stash ? "desktop preview stash frontend smoke ok\n" : args_.preview_timeline ? "desktop preview timeline frontend smoke ok\n" : args_.preview_shortcuts ? "desktop preview shortcuts frontend smoke ok\n" : args_.preview_tray ? "desktop preview tray frontend smoke ok\n" : args_.preview_boost ? "desktop preview boost frontend smoke ok\n" : args_.preview_checklist ? "desktop preview checklist frontend smoke ok\n" : args_.preview_manage ? "desktop preview management frontend smoke ok\n" : args_.preview_sharing ? "desktop preview sharing frontend smoke ok\n" : args_.preview_notifications ? "desktop preview notifications frontend smoke ok\n" : args_.preview_calls ? "desktop preview calls frontend smoke ok\n" : args_.preview_colors ? "desktop preview colors frontend smoke ok\n" : args_.preview_proxy ? "desktop preview proxy frontend smoke ok\n" : args_.preview_photo ? "desktop preview photo frontend smoke ok\n" : args_.preview_language ? "desktop preview language frontend smoke ok\n" : args_.preview_channel ? "desktop preview channel frontend smoke ok\n" : args_.preview_group ? "desktop preview group frontend smoke ok\n" : args_.preview_birthday ? "desktop preview birthday frontend smoke ok\n" : args_.preview_media ? "desktop preview media frontend smoke ok\n" : args_.preview_power ? "desktop preview power frontend smoke ok\n" : "desktop preview contacts frontend smoke ok\n"); qApp->exit(0);
         } catch(const std::exception& error) { std::cerr << "desktop preview focused frontend smoke failed: " << error.what() << "\n"; qApp->exit(1); }
     }
 
@@ -18248,7 +18397,7 @@ protected:
             QElapsedTimer timer; timer.start();
             while((!logged_in_ || !client_) && timer.elapsed()<5000) { QEventLoop loop; QTimer::singleShot(20,&loop,&QEventLoop::quit); loop.exec(); }
             if(!client_ || !desktop_ui::is_preview_backend(*client_) || !active_cache_file_.empty()) throw std::runtime_error("profile checks require isolated preview backend");
-            show_profile_reference_dialog(); check_preview_profile_name(); modal_host_->dismissAll(); check_preview_about(); check_preview_native_messages(); check_preview_contact_delete_confirmation(); check_preview_chat_send_settings(); check_preview_files(); check_preview_stash(); check_preview_timeline_navigation(); check_preview_info_subpages(); check_preview_join_requests(); check_preview_info_navigation(); check_preview_gift(); check_preview_photo_viewer();
+            show_profile_reference_dialog(); check_preview_profile_name(); modal_host_->dismissAll(); check_preview_about(); check_preview_native_messages(); check_preview_contact_delete_confirmation(); check_preview_chat_send_settings(); check_preview_security(); check_preview_files(); check_preview_stash(); check_preview_timeline_navigation(); check_preview_info_subpages(); check_preview_join_requests(); check_preview_info_navigation(); check_preview_gift(); check_preview_photo_viewer();
             std::cout << "desktop preview profile frontend smoke ok\n"; qApp->exit(0);
         } catch(const std::exception& error) { std::cerr << "desktop preview profile frontend smoke failed: " << error.what() << "\n"; qApp->exit(1); }
     }
@@ -22339,6 +22488,7 @@ protected:
     }
 
     void update_lightweight_theme_surfaces() {
+        for(auto* widget:findChildren<QWidget*>("nativeSecurityFlow")) if(auto* flow=dynamic_cast<NativeSecurityFlow*>(widget)) flow->refreshNativePalette();
         refresh_native_notification_displays();
         if(photo_viewer_) photo_viewer_->refreshNativePalette();
         if(wallet_panel_) wallet_panel_->refreshNativePalette();

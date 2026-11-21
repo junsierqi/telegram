@@ -1,0 +1,269 @@
+{
+  "schema": "native-security-settings/v1",
+  "tdesktop_commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+  "rlottie_commit": "8c69fc20cf2e150db304311f1233a4b55a8892d7",
+  "tools": {
+    "export.cpp": "8d3c1512a263d1fe1b83c12ec3e7c7e01918462718a949e6bf445ab7b5607ee0",
+    "CMakeLists.txt": "1ab97e5e166d4ebc73e5c9f84ac8d2c9f5f8d2ecf29734539c4da5c32abb8f93"
+  },
+  "source_consumers": [
+    {
+      "path": "Telegram/SourceFiles/settings/sections/settings_privacy_security.cpp",
+      "sha256": "d8180a95ae9eb3397f9fab3257cfd6e974124d1aaea7c0d9f144c2639711f1ca"
+    },
+    {
+      "path": "Telegram/SourceFiles/settings/sections/settings_local_passcode.cpp",
+      "sha256": "00a03eac0e8a2a9a7ded346dbbd621f06dc8ac2ef87c58348e57888674a5fec7"
+    },
+    {
+      "path": "Telegram/SourceFiles/settings/cloud_password/settings_cloud_password_common.cpp",
+      "sha256": "69723ba053928b63d1d6422a4622a5d22dea84c129ebbd0e76349faca10a1611"
+    },
+    {
+      "path": "Telegram/SourceFiles/settings/settings.style",
+      "sha256": "ffbcdb21ce64c667b25771d7d7f363c98588c33d34d0db6a6c50042c4d3c79d2"
+    }
+  ],
+  "animations": [
+    {
+      "key": "local_passcode_enter",
+      "source": "Telegram/Resources/animations/local_passcode_enter.tgs",
+      "source_sha256": "c36dbd64ad9050333593498da0acbc215d53c14fd70fc36f0e359a383ac218b0",
+      "json_sha256": "37bf4a6d9be3542aab219170f55b0e64c267217593562474d6aa19b00d48d13e",
+      "frames": 180,
+      "frame_rate": 60,
+      "logical_canvas": [
+        100,
+        100
+      ],
+      "grid": [
+        20,
+        9
+      ],
+      "atlases": [
+        {
+          "path": "local_passcode_enter@1x.png",
+          "scale": 1,
+          "sha256": "22e196dccb18562b560bc1fb5c160e21029b7b41a03ff305ca47c6c9f27050d2",
+          "rgba_sha256": "913120e4665a9ef31f2a2ce14068b1dcdd35cdf6904e41bbf74ed546760aebb4",
+          "pixel_size": [
+            2000,
+            900
+          ]
+        },
+        {
+          "path": "local_passcode_enter@2x.png",
+          "scale": 2,
+          "sha256": "d188eaf9221e959f1e5ea688c10be1adca8033462a704a364cc54584cd37ed9b",
+          "rgba_sha256": "e736b01e66d52b917c5f9273e1e714541e787525bcb57699ff45e05c68f7c5cf",
+          "pixel_size": [
+            4000,
+            1800
+          ]
+        },
+        {
+          "path": "local_passcode_enter@3x.png",
+          "scale": 3,
+          "sha256": "e84b67d97020e184d9275620c0c9cefc1d3c4ccf8f50d416c036cb5cb46e0d07",
+          "rgba_sha256": "775acff3b57fe5947f1e5ee74710bc86540aaae9daeb01d0f0f1307d2aa01762",
+          "pixel_size": [
+            6000,
+            2700
+          ]
+        }
+      ]
+    },
+    {
+      "key": "cloud_password_intro",
+      "source": "Telegram/Resources/animations/cloud_password/intro.tgs",
+      "source_sha256": "7c0f8ee98f60c9626875e7d61ef7fcd802bdb573041437b799826a4eeca34672",
+      "json_sha256": "33c776304eec6e22fbfbca8ead3129fad1ded31844b4f097d5d409292898b21b",
+      "frames": 180,
+      "frame_rate": 60,
+      "logical_canvas": [
+        100,
+        100
+      ],
+      "grid": [
+        20,
+        9
+      ],
+      "atlases": [
+        {
+          "path": "cloud_password_intro@1x.png",
+          "scale": 1,
+          "sha256": "c280d84c2c3e7cdba8404948b8bb8d136d7ba4a68630e1c26268b17ea5a47d52",
+          "rgba_sha256": "d1706c821746fa9682acb868cdc6e7d3fd5dfc9257596d19a7dcd9b652621e5b",
+          "pixel_size": [
+            2000,
+            900
+          ]
+        },
+        {
+          "path": "cloud_password_intro@2x.png",
+          "scale": 2,
+          "sha256": "c72e45168a2d76d604e63b6d4be16e9b8a61ae6c4326f682b5ad0db2d658d19c",
+          "rgba_sha256": "9c17ef83fa3ea17f791786a7dc6eb6bf3b15aecd4f57d11fadce0560cb1129bf",
+          "pixel_size": [
+            4000,
+            1800
+          ]
+        },
+        {
+          "path": "cloud_password_intro@3x.png",
+          "scale": 3,
+          "sha256": "12bb900cf15f8646517b6d8e4bbe8ae6f018eebb90e596d8efd1b58d57d2acc8",
+          "rgba_sha256": "be29c55d249d7d07146ce556664aaa98018a8e277674de1720ed0e94a22adab0",
+          "pixel_size": [
+            6000,
+            2700
+          ]
+        }
+      ]
+    },
+    {
+      "key": "cloud_password_password_input",
+      "source": "Telegram/Resources/animations/cloud_password/password_input.tgs",
+      "source_sha256": "0af3ae0086bad42bf4548007949a18a2c5f649a257b9023a337de7f309df7e5a",
+      "json_sha256": "c1dfc5b97ec127c5db93ce2006f71cf2e46bc14c4d25be3888db3f105a3b3bbe",
+      "frames": 98,
+      "frame_rate": 60,
+      "logical_canvas": [
+        100,
+        100
+      ],
+      "grid": [
+        20,
+        5
+      ],
+      "atlases": [
+        {
+          "path": "cloud_password_password_input@1x.png",
+          "scale": 1,
+          "sha256": "4b0cf73eaeef3fcf9de855f19ca5c5cd99df89e653924c6f23bfcfe2942eb147",
+          "rgba_sha256": "5c9e265b1cab0b019ac7171949c84ee5f50241f9e4efb2e165a30380e40eb08f",
+          "pixel_size": [
+            2000,
+            500
+          ]
+        },
+        {
+          "path": "cloud_password_password_input@2x.png",
+          "scale": 2,
+          "sha256": "f1f6c84e0a3564d5dd0e84d5c53d46329a6a205726a57eb3128c07d2a9747633",
+          "rgba_sha256": "677209c4f267ad50623f496e36e3f55d368dc3ed2e10d732837d6cda07993d78",
+          "pixel_size": [
+            4000,
+            1000
+          ]
+        },
+        {
+          "path": "cloud_password_password_input@3x.png",
+          "scale": 3,
+          "sha256": "0f0954b0550dece164328d3d6dae9c15303da411eca3c1bc8f9cbc83679d9cc5",
+          "rgba_sha256": "b458a7d6c631494d90122e884866986c6daff1a609340359018e9da77816d0f9",
+          "pixel_size": [
+            6000,
+            1500
+          ]
+        }
+      ]
+    },
+    {
+      "key": "cloud_password_hint",
+      "source": "Telegram/Resources/animations/cloud_password/hint.tgs",
+      "source_sha256": "d2fedd356194bb3bcc153d8a7af10f0d0fbcac7fe42785d8a8a2ff05edd16d75",
+      "json_sha256": "b31f7b7bf28e60504b7bd299c16f4583ce14e0918b3dd640087e809978276d3b",
+      "frames": 180,
+      "frame_rate": 60,
+      "logical_canvas": [
+        100,
+        100
+      ],
+      "grid": [
+        20,
+        9
+      ],
+      "atlases": [
+        {
+          "path": "cloud_password_hint@1x.png",
+          "scale": 1,
+          "sha256": "21cf2d467f15461d8e7ce1c958354096291b3a64d34b058e94ca256919f21276",
+          "rgba_sha256": "aa3dad1c42bc78a92ad277c27e829d89653b0460645bd5c6e27a4d32c607d0cd",
+          "pixel_size": [
+            2000,
+            900
+          ]
+        },
+        {
+          "path": "cloud_password_hint@2x.png",
+          "scale": 2,
+          "sha256": "36e68eb1f60f936012d98445b3ef109f30864e35225aa4c0a7d625f0b05fbf2e",
+          "rgba_sha256": "12082c2b311c5f69eb2963555afed77173676b64ab4582e379e8bcd4e74df0a7",
+          "pixel_size": [
+            4000,
+            1800
+          ]
+        },
+        {
+          "path": "cloud_password_hint@3x.png",
+          "scale": 3,
+          "sha256": "ce4af88edd7463de77f128c49818a2b1655bf90cfde396b60e8712c8a0495969",
+          "rgba_sha256": "090f56a88089814e3eb49360289677ab44184fa8a05e5dff9c483914ae5ecb6b",
+          "pixel_size": [
+            6000,
+            2700
+          ]
+        }
+      ]
+    },
+    {
+      "key": "cloud_password_email",
+      "source": "Telegram/Resources/animations/cloud_password/email.tgs",
+      "source_sha256": "a7b07091ae8ef32f562673407c4695150e047f0d971ae0ee2ab5112856498b1c",
+      "json_sha256": "1efc0e8e1d6c3350550df90181cee918a5b0d788f709e116893a5be71303b3d4",
+      "frames": 160,
+      "frame_rate": 60,
+      "logical_canvas": [
+        100,
+        100
+      ],
+      "grid": [
+        20,
+        8
+      ],
+      "atlases": [
+        {
+          "path": "cloud_password_email@1x.png",
+          "scale": 1,
+          "sha256": "2c61d3dbc6aab7decced8b7053deacaad1185d5f3cafb742139f83cd28b2914f",
+          "rgba_sha256": "1140a285395e6a8ad69ccc57dbefed3bb59e24ce2ba35142dcb9e4b3985c6bd3",
+          "pixel_size": [
+            2000,
+            800
+          ]
+        },
+        {
+          "path": "cloud_password_email@2x.png",
+          "scale": 2,
+          "sha256": "33f48447cda01ab8ef6da62956484d2acd1038f031c246ae344cce956dd38103",
+          "rgba_sha256": "3adfcabb6ef96f36a923ec2615a8d719873690f5b566fd6ed4343b5464c2d941",
+          "pixel_size": [
+            4000,
+            1600
+          ]
+        },
+        {
+          "path": "cloud_password_email@3x.png",
+          "scale": 3,
+          "sha256": "667e5d5b10540d3f276627c803ae9be5735c32f7c23b0a738570320ecce613f8",
+          "rgba_sha256": "e404cb1a81c1e370221cbd707a2d783e1be2fed0cc23a0ad1f6e30ce0c8d3099",
+          "pixel_size": [
+            6000,
+            2400
+          ]
+        }
+      ]
+    }
+  ]
+}
