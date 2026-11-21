@@ -156,59 +156,6 @@ jobs:
           test -d build-macos/client/src/app_desktop.app
           test -d build-macos/client/src/app_mobile.app
 
-  # 5. Bundle integrity — every requirement still has a covering milestone
-  #    and there are no stale fail-gates.
-  bundle-verify:
-    name: Idea-to-code bundle verify
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Vendor manage_delivery_bundle.py from Claude skills tree
-        # The skill script normally lives under ~/.claude/skills/idea-to-code/.
-        # On a clean CI runner we don't have the skill installed, so we
-        # invoke a minimal subset directly: parse status.json + assert the
-        # invariants verify checks (every REQ has at least one covering
-        # milestone; no fail gate; required files exist).
-        run: |
-          cat > /tmp/bundle_verify.py <<'EOF'
-          import json, sys
-          from pathlib import Path
-          bundle = Path(".idea-to-code/telegram-platform")
-          status_path = bundle / "status.json"
-          if not status_path.exists():
-              print(f"[FAIL] missing {status_path}")
-              sys.exit(1)
-          status = json.loads(status_path.read_text(encoding="utf-8"))
-          for required in ("00-idea.md", "01-requirements.md", "02-prd.md",
-                           "03-milestones.md", "04-verification.md", "status.json"):
-              if not (bundle / required).exists():
-                  print(f"[FAIL] required artifact missing: {required}")
-                  sys.exit(1)
-          requirements = status.get("requirements", [])
-          milestones = status.get("milestones", [])
-          covering = {req["id"]: [] for req in requirements}
-          for m in milestones:
-              for cov in m.get("covers", []) or []:
-                  if cov in covering:
-                      covering[cov].append(m["name"])
-          missing = [rid for rid, names in covering.items() if not names]
-          fail_gates = [m for m in milestones if m.get("gate_status") == "fail"]
-          if missing:
-              print(f"[FAIL] uncovered REQs: {missing[:10]}")
-              sys.exit(1)
-          if fail_gates:
-              print(f"[FAIL] fail gates not resolved: {[m['name'] for m in fail_gates][:5]}")
-              sys.exit(1)
-          print(f"[ok] {len(requirements)} requirements, all covered, 0 fail gates")
-          EOF
-          python /tmp/bundle_verify.py
-
   # 6. Windows desktop + mobile build (M130). Pulls Qt 6 via aqtinstall and
   #    builds every C++ target the Windows installer ships, then runs the
   #    portable C++ tests + the validator sweep with built binaries.

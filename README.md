@@ -7,7 +7,7 @@ Linux / macOS / Android (APK) / browser, with native TLS, AEAD-sealed media
 plane, push-notification surface, chunked uploads, PostgreSQL persistence,
 Redis hot-state cache wired into PresenceService + AuthService, production
 Docker stack with nginx WebSocket reverse proxy + Prometheus, and ~100
-in-process validators that GitHub Actions runs across 7 jobs on every push.
+in-process validators that GitHub Actions runs on every push.
 
 ## Principles
 
@@ -50,7 +50,6 @@ in-process validators that GitHub Actions runs across 7 jobs on every push.
   [`deploy/macos`](deploy/macos/README.md) ·
   [`deploy/ios`](deploy/ios/README.md) ·
   [`deploy/tls`](deploy/tls/README.md)
-- Delivery bundle: [`.idea-to-code/telegram-platform/`](.idea-to-code/telegram-platform/)
 
 ## What runs today
 
@@ -371,8 +370,7 @@ items still gated on user action are credential / cost / hardware decisions:
 - **PA-012** — `libopus` / `opuslib` library so `OpusCodec` can leave dry_run
   and call sites can encode real Opus frames
 
-See [`.idea-to-code/telegram-platform/08-atlas-task-library.md`](.idea-to-code/telegram-platform/08-atlas-task-library.md)
-for the full backlog. Tracked future engineering work (no PA needed):
+Future engineering work (no PA needed):
 
 - **AuthService / ChatService callsite refactor** to route writes through
   M129's `upsert_*` per-entity transactional methods instead of the

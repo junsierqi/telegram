@@ -122,7 +122,6 @@ telegram/
 │   ├── flows/
 │   └── diagrams/
 ├── build/                        # cmake out-of-source build (gitignored in intent)
-└── .idea-to-code/telegram-platform/  # delivery bundle (status.json + 00–06 artefacts)
 ```
 
 ---
@@ -361,22 +360,10 @@ for f in scripts/validate_*.py; do python "$f" 2>&1 | tail -2; done
 
 ---
 
-## § 7. Delivery bundle (`.idea-to-code/telegram-platform/`)
+## § 7. Local development records
 
-Every milestone is recorded here via the `idea-to-code` skill's
-`manage_delivery_bundle.py`. Not compiled or shipped — it is the audit
-trail and trace matrix.
-
-| File | Purpose |
-|---|---|
-| `status.json` | Machine-readable state: title, current_focus, next_gate, milestones[], requirements[], blockers[]. |
-| `00-idea.md` | Original brief. |
-| `01-requirements.md` / `02-prd.md` | Frozen requirement and PRD docs. |
-| `03-milestones.md` | Auto-generated rollup; one entry per `checkpoint` call. |
-| `04-verification.md` | Aggregated verification evidence. |
-| `05-final-report.md` / `06-acceptance.md` | Produced by `finalize`. |
-
-Run `python "$HOME/.claude/skills/idea-to-code/scripts/manage_delivery_bundle.py" verify --root . --slug telegram-platform` to sanity-check the matrix; non-zero exit means an open REQ is uncovered or a fail gate is unaddressed.
+Skill execution ledgers stay local and are ignored by Git. Builds and CI
+do not depend on a developer skill installation or local ledger files.
 
 ---
 
