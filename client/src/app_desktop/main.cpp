@@ -5401,6 +5401,11 @@ public:
         connect(&controls_,&QVariantAnimation::valueChanged,this,[this](const QVariant& value) { level_=value.toReal(); for(auto* control:{previous_,next_,save_,rotate_,share_,more_}) control->setLevel(level_); update(); });
         spinner_.setInterval(16); connect(&spinner_,&QTimer::timeout,this,[this] { phase_=(phase_+6)%360; update(); });
         contextTimer_.setInterval(100); connect(&contextTimer_,&QTimer::timeout,this,[this] { if(!valid()) close(); });
+        for(int i=0;i<3;++i) {
+            auto* animation=new QVariantAnimation(this); footerHoverAnimations_[i]=animation;
+            animation->setObjectName(QString("nativeViewerFooterHover%1").arg(i)); animation->setDuration(150);
+            connect(animation,&QVariantAnimation::valueChanged,this,[this,i](const QVariant& value) { footerHoverLevels_[i]=value.toReal(); update(); });
+        }
         contextTimer_.start(); updateControls();
     }
     std::function<bool()> contextValid;
@@ -5429,7 +5434,7 @@ public:
         setAccessibleDescription(item ? item->sender+" "+item->date+" "+item->caption : QString());
         if(item && item->image.isNull()) { spinner_.start(); if(requestImage) requestImage(index_); }
         else spinner_.stop();
-        updateControls(); showControls(); update();
+        updateControls(); updateFooterHover(hover_); showControls(); update();
     }
     void setImage(const QString& id,QImage image) {
         if(!valid()) return;
@@ -5452,6 +5457,7 @@ public:
 protected:
     bool eventFilter(QObject* watched,QEvent* event) override {
         if(event->type()==QEvent::Enter || event->type()==QEvent::MouseMove || event->type()==QEvent::FocusIn) showControls();
+        if(event->type()==QEvent::Enter) updateFooterHover(QPointF(-100,-100));
         if(auto* child=qobject_cast<QWidget*>(watched); child && event->type()==QEvent::MouseButtonPress) {
             auto* mouse=static_cast<QMouseEvent*>(event); if(mouse->button()==Qt::LeftButton && beginResize(child->mapTo(this,mouse->position().toPoint()),mouse->globalPosition().toPoint())) return true;
         }
@@ -5459,7 +5465,7 @@ protected:
         if(resizeEdges_ && event->type()==QEvent::MouseButtonRelease) { resizeEdges_={}; return true; }
         return false;
     }
-    void resizeEvent(QResizeEvent* event) override { QWidget::resizeEvent(event); updateControls(); fitImage(); }
+    void resizeEvent(QResizeEvent* event) override { QWidget::resizeEvent(event); updateControls(); updateFooterHover(hover_); fitImage(); }
     void keyPressEvent(QKeyEvent* event) override {
         if(!valid()) return; const auto key=event->key(); const bool control=event->modifiers().testFlag(Qt::ControlModifier);
         if(key==Qt::Key_Escape) close(); else if(key==Qt::Key_Left) select(index_-1); else if(key==Qt::Key_Right) select(index_+1);
@@ -5493,8 +5499,9 @@ protected:
         if(resizeEdges_) { resizeWindow(event->globalPosition().toPoint()); return; }
         if(moving_ && event->buttons().testFlag(Qt::LeftButton)) { const auto global=event->globalPosition().toPoint(); move(pos()+global-lastGlobal_); lastGlobal_=global; return; }
         if(dragging_ && event->buttons().testFlag(Qt::LeftButton)) { pan_+=event->position()-last_; last_=event->position(); clampPan(); update(); }
-        hover_=event->position(); setCursor(senderRect().contains(hover_.toPoint()) || dateRect().contains(hover_.toPoint()) || headerRect().contains(hover_.toPoint()) ? Qt::PointingHandCursor : Qt::ArrowCursor); showControls(); update();
+        updateFooterHover(event->position()); showControls(); update();
     }
+    void leaveEvent(QEvent* event) override { QWidget::leaveEvent(event); updateFooterHover(QPointF(-100,-100)); }
     void mouseReleaseEvent(QMouseEvent* event) override {
         if(moving_ || resizeEdges_) { moving_=false; resizeEdges_={}; return; }
         const bool dragged=std::exchange(dragging_,false);
@@ -5521,17 +5528,20 @@ protected:
         const auto top=desktop_assets::native_mask_image("viewer_shadow_top",scale,shadowInk);
         if(!bottom.isNull()) p.drawImage(QRect(0,height()-70,width(),70),bottom);
         if(!top.isNull()) p.drawImage(QRect(width()-150,0,150,40),top);
-        p.setPen(native_resolved_color("mediaviewControlFg",Qt::white)); auto headerFont=font13(true); headerFont.setUnderline(headerRect().contains(hover_.toPoint())); p.setFont(headerFont);
-        p.setOpacity(level_*native_photo_control_opacity(headerRect().contains(hover_.toPoint()) ? 1. : 0.,isMaximized() || isFullScreen()));
+        p.setPen(native_resolved_color("mediaviewControlFg",Qt::white)); auto headerFont=font13(true); headerFont.setUnderline(false); p.setFont(headerFont);
+        p.setOpacity(level_*native_photo_control_opacity(footerHoverLevels_[0],isMaximized() || isFullScreen()));
         p.drawText(headerRect(),Qt::AlignLeft|Qt::AlignTop,QFontMetrics(headerFont).elidedText(headerText(),Qt::ElideMiddle,headerRect().width()));
-        auto footerFont=font13(); footerFont.setUnderline(senderRect().contains(hover_.toPoint())); p.setFont(footerFont);
-        p.setOpacity(level_*native_photo_control_opacity(senderRect().contains(hover_.toPoint()) ? 1. : 0.,isMaximized() || isFullScreen()));
+        paintFooterUnderline(p,headerRect(),headerFont,0);
+        auto footerFont=font13(); footerFont.setUnderline(false); p.setFont(footerFont);
+        p.setOpacity(level_*native_photo_control_opacity(footerHoverLevels_[1],isMaximized() || isFullScreen()));
         if(!item->sender.isEmpty()) p.drawText(senderRect(),Qt::AlignLeft|Qt::AlignTop,QFontMetrics(font13()).elidedText(item->sender,Qt::ElideRight,senderRect().width()));
+        paintFooterUnderline(p,senderRect(),footerFont,1);
         footerFont.setUnderline(false); p.setFont(footerFont); p.setOpacity(level_*native_photo_control_opacity(0.,isMaximized() || isFullScreen()));
         if(!item->sender.isEmpty()) p.drawText(QRect(senderRect().right()+6,height()-26,QFontMetrics(font13()).horizontalAdvance(QChar(0x2022)),20),Qt::AlignLeft|Qt::AlignTop,QString(QChar(0x2022)));
-        footerFont.setUnderline(dateRect().contains(hover_.toPoint())); p.setFont(footerFont);
-        p.setOpacity(level_*native_photo_control_opacity(dateRect().contains(hover_.toPoint()) ? 1. : 0.,isMaximized() || isFullScreen()));
+        footerFont.setUnderline(false); p.setFont(footerFont);
+        p.setOpacity(level_*native_photo_control_opacity(footerHoverLevels_[2],isMaximized() || isFullScreen()));
         p.drawText(dateRect(),Qt::AlignLeft|Qt::AlignTop,QFontMetrics(font13()).elidedText(item->date,Qt::ElideRight,dateRect().width()));
+        paintFooterUnderline(p,dateRect(),footerFont,2);
         if(!item->caption.isEmpty()) {
             p.setOpacity(level_);
             const int width=std::max(1,std::min(620,this->width()-2*std::max(160,this->width()/4)));
@@ -5542,6 +5552,19 @@ protected:
         }
     }
 private:
+    void updateFooterHover(QPointF point) {
+        hover_=point;
+        const std::array<bool,3> targets={bool(showAllRequested) && headerRect().contains(point.toPoint()),bool(profileRequested) && currentItem() && !currentItem()->senderId.isEmpty() && senderRect().contains(point.toPoint()),bool(showInChatRequested) && dateRect().contains(point.toPoint())};
+        setCursor(std::any_of(targets.begin(),targets.end(),[](bool value) { return value; }) ? Qt::PointingHandCursor : Qt::ArrowCursor);
+        for(int i=0;i<3;++i) if(footerHoverAnimations_[i] && targets[i]!=footerHoverTargets_[i]) {
+            footerHoverTargets_[i]=targets[i]; auto* animation=footerHoverAnimations_[i]; animation->stop(); animation->setStartValue(footerHoverLevels_[i]); animation->setEndValue(targets[i] ? 1. : 0.); animation->start();
+        }
+    }
+    void paintFooterUnderline(QPainter& painter,QRect bounds,const QFont& font,int index) const {
+        if(footerHoverLevels_[index]<=0. || bounds.isEmpty()) return;
+        painter.save(); painter.setOpacity(level_*footerHoverLevels_[index]); painter.setPen(native_resolved_color("mediaviewControlFg",Qt::white));
+        const int y=bounds.top()+QFontMetrics(font).ascent()+1; painter.drawLine(bounds.left(),y,bounds.right(),y); painter.restore();
+    }
     QString headerText() const { return items_.size()>1 ? QString("Photo %1 of %2").arg(index_+1).arg(items_.size()) : QString("Single Photo"); }
     QRect headerRect() const { const QFontMetrics metrics(font13(true)); return QRect(14,height()-47,std::min(width()/3,metrics.horizontalAdvance(headerText())),metrics.height()); }
     QRect senderRect() const { const auto* item=currentItem(); return QRect(14,height()-26,item ? std::min(width()/3,QFontMetrics(font13()).horizontalAdvance(item->sender)) : 0,20); }
@@ -5588,6 +5611,7 @@ private:
     void showControls() { if(level_<1) animateControls(1,200); hideTimer_.start(); }
     std::vector<NativePhotoViewerItem> items_; int index_=0,rotation_=0,phase_=0; qreal zoom_=1.,fit_=1.,level_=1.; QPointF pan_,last_,pressed_,hover_{-100,-100}; QString error_; bool dragging_=false,moving_=false; QPoint lastGlobal_; Qt::Edges resizeEdges_; QRect resizeStart_;
     NativeViewerButton *previous_=nullptr,*next_=nullptr,*save_=nullptr,*rotate_=nullptr,*share_=nullptr,*more_=nullptr,*close_=nullptr,*maximize_=nullptr,*minimize_=nullptr;
+    std::array<QVariantAnimation*,3> footerHoverAnimations_{}; std::array<qreal,3> footerHoverLevels_{}; std::array<bool,3> footerHoverTargets_{};
     QTimer hideTimer_,spinner_,contextTimer_; QVariantAnimation controls_;
 };
 
@@ -16684,6 +16708,13 @@ protected:
             QFont font("Open Sans"); font.setPixelSize(13); const QFontMetrics metrics(font);
             click(QPoint(14+metrics.horizontalAdvance("Sender")+10+metrics.horizontalAdvance(QChar(0x2022))+2,footer->height()-20)); require(profile==1 && date==1,"date footer hit dispatched wrong action");
             click(QPoint(20,footer->height()-40)); require(all==1,"visible header text did not open media overview");
+            auto* senderHover=footer->findChild<QVariantAnimation*>("nativeViewerFooterHover1"); require(senderHover && senderHover->duration()==150,"photo footer hover lost source150ms");
+            const auto normal=footer->grab().toImage();
+            QMouseEvent hoverMove(QEvent::MouseMove,QPointF(20,footer->height()-20),QPointF(footer->mapToGlobal(QPoint(20,footer->height()-20))),Qt::NoButton,Qt::NoButton,Qt::NoModifier); QApplication::sendEvent(footer,&hoverMove);
+            require(wait([&] { return senderHover->state()==QAbstractAnimation::Stopped && senderHover->currentValue().toReal()==1.; }),"photo sender hover did not animate in"); require(footer->grab().toImage()!=normal,"photo sender hover changed no pixels");
+            QEvent leaveFooter(QEvent::Leave); QApplication::sendEvent(footer,&leaveFooter);
+            require(wait([&] { return senderHover->state()==QAbstractAnimation::Stopped && senderHover->currentValue().toReal()==0.; }),"photo sender hover did not animate out"); require(footer->grab().toImage()==normal,"photo sender hover retained stale underline or opacity");
+
         }
         {
             struct Work { std::atomic<int> active{0},maximum{0},started{0}; QSemaphore permit; std::mutex mutex; QStringList seen; };

@@ -2748,3 +2748,22 @@ Removed the invented red close-hover background and extra viewer ripple. Keyboar
 Fresh Release fixture-only/mock-only focused3, GUI1 and tray suite pass; real-product-path localhostTCP7/7; source-only43 checks857 inputs5 fresh manifests43 scripts2 runners match working/index/export. Earlier compile/test failures and diagnostics excluded from acceptance. Strict original comparison still26failed/9 alignment-unverified. Pass371/372 loader/profile/date/header/cancel tests retained.
 
 Remaining: footer hover interpolation itself is immediate, advanced video/GIF/media, source window activation and actual backend states. Physical Windows desktop remains unavailable as recorded in Pass371; Qt evidence is not native Shell or window-manager proof. No user preview was launched/closed, mobile files preserved, no backend protocol change/push/subagents. REQ-5 TASK-5 partial.
+
+
+## Pass374: animated photo footer and stable-reference migration preparation
+
+Photo footer header/name/date now independently animate brightness and source-positioned underline over150ms. This behavior is confirmed in old690d9209 and target7.4.4bf4f714036, OverlayWidget updateOverState/overLevel/footer painters and media_view.style. Animated values are preserved when reversing direction. Pointer leaving viewer or entering child buttons clears footer hover; selection/resize recomputes hit state. Link availability controls cursor/hover. Caption opacity, main chat/draft/source ownership and prior load cancellation remain unchanged.
+
+| Trace | Type | Implementation | Verification |
+|---|---|---|---|
+| C-784 | component | Animated footer brightness and underline at source baseline | Fresh light1/light2/dark2 captures |
+| I-784 | interaction | Independent hover,leave/button transition and resize/selection refresh | Actual Qt mousemove/leave;150ms animation completion;pixels change and restore |
+| S-784 | state | Source link availability and old/new reference provenance | Retained sender/date/header click and blank/drag counterexamples;source comparisons |
+
+Fresh Release fixture-only/mock-only focused3+GUI1+tray pass;real-product-path localhostTCP7/7;source-only43 checks857 inputs5fresh manifests43scripts2runners match working/index/export. Diagnostic binary excluded;strict original26failed/9alignment-unverified unchanged. Physical desktop connection last failed inPass371 and not proven by Qt tests. No existing preview launched/closed. User mobile files preserved. No backend protocol change or push. Same-agent validation/review;REQ-5 TASK-5 partial.
+
+User explicitly approved7.4.4 as forward UI target and switchable branches. Client old checkpoint edb534c preserved in ui/tdesktop-legacy-690d9209 and main; current work is ui/tdesktop-7.4.4, migration-in-progress. Official old directory remains690d9209. Independent reference worktrees:7.3.3 at D:/code/tdesktop-reference-v7.3.3 (5c674f1f6a),7.4.4 at D:/code/tdesktop-reference-v7.4.4 (bf4f714036). Official7.4.4 is stable2026-11-13;7.4.5 is beta,excluded. No installed Telegram update or official binary build. User explicitly requires retaining existing Qt6.11.0;official7.3.3/7.4.4 default6.11.2 and7.4.5 beta6.12.0 were verified from tagged qt_version.py. User subsequently requested6.11.2 patch upgrade;this supersedes the exact6.11.0 hold while retaining the6.11-series/no6.12 constraint. Pass374 remains built/validated on6.11.0;6.11.2 installation/configuration is a separate next slice. No Qt SDK/runtime/plugin upgrade performed yet;do not relabel old artifacts. Current custom client is not a mergeable upstream fork; no version-string relabel or whole dependency replacement.
+
+Git ranges: old..7.3.3=4611commits;7.3.3..7.4.4=675;old..7.4.4=5286;endpoint3271files795556insertions52398deletions. Includes translation/protocol/assets/dependencies,not UI defect counts. Existing exact old asset provenance/import gates remain valid and are not globally re-pinned. New reference lib_ui pin caaa3f1eb20bab7ef838c6aea35db2397e8f3f07 differs from old2485c73fa0d5bd387a218461467d048ba7203f6a; initialization outcome remains recorded separately.
+
+Next audit areas: core user/group/channel menus,settings/profile and media against7.4.4;new rich messages/editor/search/video tools then capability-dependent features. No claim that all7.4.4 surfaces are implemented. Original snapshot regression baseline retained;new runtime screenshots require explicit new-version provenance.
