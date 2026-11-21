@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -25,7 +26,11 @@ from server.server.state import ConversationRecord
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--binary", type=Path)
+    parser.add_argument('--qt-bin', type=Path, default=os.environ.get('TELEGRAM_QT_BIN'), help='Qt SDK bin directory; overrides the legacy default')
+    parser.add_argument('--expected-qt-version', help='Require matching compiled and loaded Qt versions')
     args = parser.parse_args()
+    if args.qt_bin and not (args.qt_bin / 'Qt6Core.dll').is_file():
+        parser.error('--qt-bin must contain Qt6Core.dll')
     candidates = [REPO / build / "client/src" / config / ("app_desktop" + extension)
                   for build in ("build-codex-verify", "build-ui-verify", "build-verify", "build", "build-linux", "build-wsl")
                   for config in ("Debug", "", "Release")
@@ -77,10 +82,13 @@ def main() -> int:
         with tempfile.TemporaryDirectory(prefix="telegram-ui-workflows-") as tmp:
             env = os.environ.copy()
             env.setdefault("QT_QPA_PLATFORM", "offscreen")
-            qt_bin = Path("C:/Qt/6.11.0/msvc2022_64/bin")
+            qt_bin = args.qt_bin or Path("C:/Qt/6.11.0/msvc2022_64/bin")
             if qt_bin.is_dir():
                 env["PATH"] = str(qt_bin) + os.pathsep + env.get("PATH", "")
                 env["QT_QPA_PLATFORM_PLUGIN_PATH"] = str(qt_bin.parent / "plugins/platforms")
+                if args.qt_bin:
+                    env["QT_PLUGIN_PATH"] = str(qt_bin.parent / "plugins")
+                    env["QML_IMPORT_PATH"] = str(qt_bin.parent / "qml")
             command = [str(binary.resolve()), "--ui-workflow-smoke",
                        "--host", "127.0.0.1", "--port", str(server.server_address[1]),
                        "--user", "alice", "--password", "alice_pw",
@@ -90,7 +98,12 @@ def main() -> int:
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                     timeout=60)
             print(result.stdout, end="")
-            if result.returncode or "desktop ui workflow smoke ok" not in result.stdout:
+            qt_match = re.search(r"\[qt-version\] compile=([0-9.]+) runtime=([0-9.]+)", result.stdout)
+            qt_versions = {"compiled": qt_match.group(1), "runtime": qt_match.group(2)} if qt_match else None
+            qt_verified = not args.expected_qt_version or bool(qt_match and qt_match.group(1) == qt_match.group(2) == args.expected_qt_version)
+            if not qt_verified:
+                print(f"[FAIL] expected compiled/loaded Qt {args.expected_qt_version}, observed {qt_versions}")
+            if result.returncode or not qt_verified or "desktop ui workflow smoke ok" not in result.stdout:
                 print(f"[FAIL] UI workflow process exited {result.returncode}")
                 return 1
         assert offsets == [0, 30, 60], offsets

@@ -24840,6 +24840,7 @@ int main(int argc, char** argv) {
     QApplication app(argc, argv);
     app.setWindowIcon(native_application_icon());
     if(args.gui_smoke || args.preview_smoke || args.ui_workflow_smoke) std::cout << "[startup] QApplication ready\n";
+    if(args.gui_smoke || args.preview_smoke || args.ui_workflow_smoke) std::cout << "[qt-version] compile=" << QT_VERSION_STR << " runtime=" << qVersion() << "\n";
     if(args.preview_smoke) std::cout << "[qt-platform] " << QApplication::platformName().toStdString() << "\n";
     QApplication::setOrganizationName(QStringLiteral("Telegram-like"));
     QApplication::setApplicationName(args.preview_smoke ? QStringLiteral("app_desktop_ui_preview_test") : args.ui_preview ? QStringLiteral("app_desktop_ui_preview") : args.ui_workflow_smoke

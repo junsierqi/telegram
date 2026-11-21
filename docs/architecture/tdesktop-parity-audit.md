@@ -969,3 +969,24 @@ User explicitly approved7.4.4 as forward UI target and switchable branches. Clie
 Git ranges: old..7.3.3=4611commits;7.3.3..7.4.4=675;old..7.4.4=5286;endpoint3271files795556insertions52398deletions. Includes translation/protocol/assets/dependencies,not UI defect counts. Existing exact old asset provenance/import gates remain valid and are not globally re-pinned. New reference lib_ui pin caaa3f1eb20bab7ef838c6aea35db2397e8f3f07 differs from old2485c73fa0d5bd387a218461467d048ba7203f6a; initialization outcome remains recorded separately.
 
 Next audit areas: core user/group/channel menus,settings/profile and media against7.4.4;new rich messages/editor/search/video tools then capability-dependent features. No claim that all7.4.4 surfaces are implemented. Original snapshot regression baseline retained;new runtime screenshots require explicit new-version provenance.
+
+
+## Pass375: Qt6.11.3 build, explicit runtime validation and independent package
+
+User completed SDK installation and explicitly chose Qt6.11.3 plus Telegram Desktop7.4.4 UI; this supersedes earlier6.11.0/6.11.2 instructions. qmake reports6.11.3; required Widgets,SVG,Multimedia,QML/Quick,QuickControls2 andShaderTools modules found. Fresh build-qt6113 uses C:/Qt/6.11.3/msvc2022_64;old6.11.0 build and immutable previews remain untouched. Client remains on ui/tdesktop-7.4.4;old checkpoint/reference branches retained. No6.12 upgrade or installed Telegram update.
+
+Three validation runners accept --qt-bin (or TELEGRAM_QT_BIN) and --expected-qt-version. Explicit missing SDK fails before launch;selected SDK controls DLL/plugin/QML paths. Existing legacy default is retained for compatibility;all new acceptance commands explicitly select6.11.3 and require it. Smoke paths print QT_VERSION_STR and qVersion();runners compare both with the requested version and record observed versions in manifests. This prevents a6.11.3 claim based only on the selected folder while older DLLs load. The marker is smoke-only and does not change normal UI.
+
+| Trace | Type | Implementation | Verification |
+|---|---|---|---|
+| C-785 | component | Qt6.11.3-linked Widgets desktop and matching standalone runtime | Fresh build,all6QtDLLfile versions6.11.3.0,independent package startup |
+| I-785 | interaction | Explicit SDK selection and observed compiled/loaded version guard |3missing-SDK refusals;diagnostic oldSDK match;preview/TCP wrong-version refusal;fresh6.11.3 GUI/TCP |
+| S-785 | state | Legacy SDK/branch preserved,SDK-free package,unchanged source asset provenance | Portable smoke removes SDKpaths,actual6.11.3 marker;43exact resource checks |
+
+Fresh fixture-only/mock-only focused3 light1/light2/dark2,full-light/full-dark2,GUI1,tray andnotifications all pass;real-product-path localhostTCP7/7. Source-only43checks857compiled inputs8fresh manifests43scripts2runners match working/index/export;each capture manifest requires compiled/runtime6.11.3. Diagnostic oldSDK success and deliberate mismatch failures are counterexamples,not6.11.3 acceptance. Strict original26failed/9alignment-unverified unchanged,with old references/thresholds retained. Same-agent validation/review;TASK-5 partial.
+
+Initial source checks36/43failed due unavailable Temp caches. Restored exact lib_ui2485c73fa0d5bd387a218461467d048ba7203f6a andrlottie8c69fc20cf2e150db304311f1233a4b55a8892d7 to artifacts/reference-libui-legacy andartifacts/native-source-cache/rlottie-contact/source. Rebuilt original contact/photo renderers from tracked tool source/recipe with retainedQt6.11.0/MSVC14.36. Reused tracked exact pinned emoji export/provenance. Fresh43/43passed;no asset bytes,count,source pin orthreshold changed. Cache loss cause unknown. See artifacts/pass375-source-cache-recovery.md.
+
+windeployqt6.11.3 deployed both executables and matching DLLs/plugins/FFmpeg;package artifacts/desktop-preview-pass375 adds its own qt.conf andmatching qoffscreen test plugin. Independent smoke ran with PATH restricted to package/Windows,noSDKpaths;compiled andloaded6.11.3 confirmed. Both executable PEicon group1 preserved. Package finalized only after source proof;no user-visible preview launched or closed during these checks. User mobile changes untouched;no backend protocol changes or push.
+
+Actual desktop retry via supported CUA failed before selection/input:failed to write kernel assets,path not found,os error3. No native window/flicker/hardware/clipboard proof claimed. Current UI still requires7.4.4 surface audit andnew-version captures;advanced media/backend states remain incomplete. Forward target isQt6.11.3+TD7.4.4,not a full upstream merge or completed parity claim.

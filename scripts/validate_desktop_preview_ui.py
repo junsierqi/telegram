@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -46,7 +47,11 @@ def main() -> int:
     # The expanded photo/language suite completed in301.7s in pass176.
     # Keep a bounded margin without dropping checks or changing pixel limits.
     parser.add_argument('--timeout', type=int, default=360, help='bounded time for the complete multi-page Qt interaction suite')
+    parser.add_argument('--qt-bin', type=Path, default=os.environ.get('TELEGRAM_QT_BIN'), help='Qt SDK bin directory; overrides the legacy default')
+    parser.add_argument('--expected-qt-version', help='Require matching compiled and loaded Qt versions')
     args = parser.parse_args()
+    if args.qt_bin and not (args.qt_bin / 'Qt6Core.dll').is_file():
+        parser.error('--qt-bin must contain Qt6Core.dll')
     if args.timeout <= 0:
         parser.error('--timeout must be positive')
     if not .5 <= args.scale_factor <= 4:
@@ -71,10 +76,13 @@ def main() -> int:
     args.output_dir.mkdir(parents=True, exist_ok=True)
     env = os.environ.copy()
     env.update(QT_QPA_PLATFORM=args.platform, QT_QPA_FONTDIR='C:/Windows/Fonts', QT_SCALE_FACTOR=format(args.scale_factor, '.6g'), TELEGRAM_LIKE_THEME=args.theme)
-    qt_bin = Path('C:/Qt/6.11.0/msvc2022_64/bin')
+    qt_bin = args.qt_bin or Path('C:/Qt/6.11.0/msvc2022_64/bin')
     if qt_bin.is_dir():
         env['PATH'] = str(qt_bin) + os.pathsep + env.get('PATH', '')
         env['QT_QPA_PLATFORM_PLUGIN_PATH'] = str(qt_bin.parent / 'plugins/platforms')
+        if args.qt_bin:
+            env["QT_PLUGIN_PATH"] = str(qt_bin.parent / "plugins")
+            env["QML_IMPORT_PATH"] = str(qt_bin.parent / "qml")
     with tempfile.TemporaryDirectory(prefix='desktop-preview-ui-') as temporary:
         mode = '--ui-preview-tray-smoke' if args.tray else '--ui-preview-boost-smoke' if args.boost else '--ui-preview-checklist-smoke' if args.checklist else '--ui-preview-manage-smoke' if args.manage else '--ui-preview-sharing-smoke' if args.sharing else '--ui-preview-notifications-smoke' if args.notifications else '--ui-preview-calls-smoke' if args.calls else '--ui-preview-colors-smoke' if args.colors else '--ui-preview-proxy-smoke' if args.proxy else '--ui-preview-login-smoke' if args.login else '--ui-preview-profile-smoke' if args.profile else '--ui-preview-contacts-smoke' if args.contacts else '--ui-preview-power-smoke' if args.power else '--ui-preview-media-smoke' if args.media else '--ui-preview-birthday-smoke' if args.birthday else '--ui-preview-group-smoke' if args.group else '--ui-preview-photo-smoke' if args.photo else '--ui-preview-language-smoke' if args.language else '--ui-preview-channel-smoke' if args.channel else '--ui-preview-smoke'
         marker = 'desktop preview tray frontend smoke ok' if args.tray else 'desktop preview boost frontend smoke ok' if args.boost else 'desktop preview checklist frontend smoke ok' if args.checklist else 'desktop preview management frontend smoke ok' if args.manage else 'desktop preview sharing frontend smoke ok' if args.sharing else 'desktop preview notifications frontend smoke ok' if args.notifications else 'desktop preview calls frontend smoke ok' if args.calls else 'desktop preview colors frontend smoke ok' if args.colors else 'desktop preview proxy frontend smoke ok' if args.proxy else 'desktop preview login frontend smoke ok' if args.login else 'desktop preview profile frontend smoke ok' if args.profile else 'desktop preview contacts frontend smoke ok' if args.contacts else 'desktop preview power frontend smoke ok' if args.power else 'desktop preview media frontend smoke ok' if args.media else 'desktop preview birthday frontend smoke ok' if args.birthday else 'desktop preview group frontend smoke ok' if args.group else 'desktop preview photo frontend smoke ok' if args.photo else 'desktop preview language frontend smoke ok' if args.language else 'desktop preview channel frontend smoke ok' if args.channel else 'desktop preview frontend smoke ok'
@@ -93,13 +101,18 @@ def main() -> int:
             preserve_failed_capture(temporary, args.output_dir, 'TIMEOUT')
             return 1
         print(result.stdout, end='')
+        qt_match = re.search(r"\[qt-version\] compile=([0-9.]+) runtime=([0-9.]+)", result.stdout)
+        qt_versions = {"compiled": qt_match.group(1), "runtime": qt_match.group(2)} if qt_match else None
+        qt_verified = not args.expected_qt_version or bool(qt_match and qt_match.group(1) == qt_match.group(2) == args.expected_qt_version)
+        if not qt_verified:
+            print(f"[FAIL] expected compiled/loaded Qt {args.expected_qt_version}, observed {qt_versions}")
         args.output_dir.mkdir(parents=True, exist_ok=True)
         (args.output_dir / 'interaction.log').write_text(result.stdout, encoding='utf-8', newline='\n')
         coherent = digest(args.binary)==binary_before and digest(Path(__file__))==runner_before and all(digest(REPO / name)==value for name,value in source_before.items())
         actual_platform = next((line[len('[qt-platform] '):].strip() for line in result.stdout.splitlines() if line.startswith('[qt-platform] ')), None)
-        passed = not result.returncode and marker in result.stdout and coherent and actual_platform == args.platform
+        passed = not result.returncode and marker in result.stdout and coherent and actual_platform == args.platform and qt_verified
         elapsed = time.monotonic()-started
-        (args.output_dir / 'run-result.json').write_text(json.dumps({'result': 'PASS' if passed else 'FAIL', 'seconds': elapsed, 'timeout_seconds': args.timeout, 'returncode': result.returncode, 'source_coherent': coherent, 'qt_platform': actual_platform, 'requested_qt_platform': args.platform, 'binary_sha256': binary_before, 'runner_sha256': runner_before, 'pixel_parity_accepted': False}, indent=2)+'\n', encoding='utf-8')
+        (args.output_dir / 'run-result.json').write_text(json.dumps({'result': 'PASS' if passed else 'FAIL', 'seconds': elapsed, 'timeout_seconds': args.timeout, 'returncode': result.returncode, 'source_coherent': coherent, 'qt_versions': qt_versions, 'expected_qt_version': args.expected_qt_version, 'qt_bin': str(qt_bin.resolve()) if qt_bin.is_dir() else None, 'qt_platform': actual_platform, 'requested_qt_platform': args.platform, 'binary_sha256': binary_before, 'runner_sha256': runner_before, 'pixel_parity_accepted': False}, indent=2)+'\n', encoding='utf-8')
         if not passed:
             preserve_failed_capture(temporary, args.output_dir, 'FAIL')
             if actual_platform != args.platform:
@@ -120,7 +133,7 @@ def main() -> int:
                     'binary': str(args.binary.resolve()), 'binary_sha256': binary_before,
                     'source_sha256': source_before, 'runner_sha256': runner_before, 'duration_seconds': elapsed,
                     'settings_isolated': True, 'production_provider_used': False, 'hardware_used': False,
-                    'qt_platform': actual_platform, 'requested_qt_platform': args.platform, 'scale_factor': args.scale_factor, 'theme': args.theme, 'mode': mode,
+                    'qt_versions': qt_versions, 'expected_qt_version': args.expected_qt_version, 'qt_bin': str(qt_bin.resolve()) if qt_bin.is_dir() else None, 'qt_platform': actual_platform, 'requested_qt_platform': args.platform, 'scale_factor': args.scale_factor, 'theme': args.theme, 'mode': mode,
                     'pixel_parity_accepted': False, 'screenshots': images}
         (args.output_dir / 'interaction-manifest.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
     print('[ok ] isolated native preview frontend; no production provider or account data used')

@@ -20,6 +20,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import struct
 from datetime import datetime, timezone
 import shutil
@@ -67,7 +68,11 @@ def main() -> int:
     parser.add_argument("--reference-map", type=Path, default=REPO / "docs/architecture/desktop-reference-map.json")
     parser.add_argument("--output-dir", type=Path, default=LOCKED_ARTIFACTS)
     parser.add_argument("--skip-diff", action="store_true", help="functional capture only; never claims pixel acceptance")
+    parser.add_argument('--qt-bin', type=Path, default=os.environ.get('TELEGRAM_QT_BIN'), help='Qt SDK bin directory; overrides the legacy default')
+    parser.add_argument('--expected-qt-version', help='Require matching compiled and loaded Qt versions')
     args = parser.parse_args()
+    if args.qt_bin and not (args.qt_bin / 'Qt6Core.dll').is_file():
+        parser.error('--qt-bin must contain Qt6Core.dll')
     app_desktop = args.binary or next((p for p in _binary_candidates("app_desktop") if p.exists()), None)
     output_dir = args.output_dir.resolve()
     if output_dir == (REPO / "artifacts/desktop-reference-baseline").resolve():
@@ -83,10 +88,13 @@ def main() -> int:
     fonts = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts"
     if env["QT_QPA_PLATFORM"] == "offscreen" and fonts.is_dir():
         env.setdefault("QT_QPA_FONTDIR", str(fonts))
-    qt_bin = Path("C:/Qt/6.11.0/msvc2022_64/bin")
+    qt_bin = args.qt_bin or Path("C:/Qt/6.11.0/msvc2022_64/bin")
     if qt_bin.is_dir():
         env["PATH"] = str(qt_bin) + os.pathsep + env.get("PATH", "")
         env["QT_QPA_PLATFORM_PLUGIN_PATH"] = str(qt_bin.parent / "plugins/platforms")
+        if args.qt_bin:
+            env["QT_PLUGIN_PATH"] = str(qt_bin.parent / "plugins")
+            env["QML_IMPORT_PATH"] = str(qt_bin.parent / "qml")
     if args.scale_factor is not None:
         env["QT_SCALE_FACTOR"] = args.scale_factor
     env.setdefault("QT_SCALE_FACTOR", "1")
@@ -122,9 +130,14 @@ def main() -> int:
             print("[FAIL] actual native capture timed out; no screenshots accepted")
             return 1
         print(result.stdout, end="")
+        qt_match = re.search(r"\[qt-version\] compile=([0-9.]+) runtime=([0-9.]+)", result.stdout)
+        qt_versions = {"compiled": qt_match.group(1), "runtime": qt_match.group(2)} if qt_match else None
+        qt_verified = not args.expected_qt_version or bool(qt_match and qt_match.group(1) == qt_match.group(2) == args.expected_qt_version)
+        if not qt_verified:
+            print(f"[FAIL] expected compiled/loaded Qt {args.expected_qt_version}, observed {qt_versions}")
         output_dir.mkdir(parents=True, exist_ok=True)
         (output_dir / 'interaction.log').write_text(result.stdout, encoding='utf-8')
-        if result.returncode != 0:
+        if result.returncode != 0 or not qt_verified:
             preserve_failed_capture(tmp, output_dir, 'FAIL')
             print(f"[FAIL] app_desktop --gui-smoke exited {result.returncode}")
             return 1
@@ -222,7 +235,7 @@ def main() -> int:
                     "source_commit": commit, "source_hashes": source_hashes,
                     "capture_runner_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                     "binary_stale_source": bool(stale_sources), "newer_source_inputs": stale_sources,
-                    "qt_platform": env.get("QT_QPA_PLATFORM"), "qt_scale_factor": env.get("QT_SCALE_FACTOR"),
+                    "qt_versions": qt_versions, "expected_qt_version": args.expected_qt_version, "qt_bin": str(qt_bin.resolve()) if qt_bin.is_dir() else None, "qt_platform": env.get("QT_QPA_PLATFORM"), "qt_scale_factor": env.get("QT_SCALE_FACTOR"),
                     "requested_native_dpr": float(args.scale_factor) if args.scale_factor is not None else None,
                     "theme": args.theme, "font_directory": env.get("QT_QPA_FONTDIR"),
                     "reference_map_sha256": hashlib.sha256(args.reference_map.read_bytes()).hexdigest(),

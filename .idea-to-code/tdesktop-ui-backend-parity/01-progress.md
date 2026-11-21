@@ -13,9 +13,9 @@
 | Role | Latest Evidence | Covers |
 |------|-----------------|--------|
 | Planner | Requirements REQ-5 TASK-5 and acceptance matrix: plan the next coherent management slice in main.cpp/preview_backend.cpp/h and preview runner. Use explicit preview creator capability, guarded title/about editor, represented member/admin browsing. Preserve normal provider protocol, user mobile edits and running preview294/305. Reference edit_peer_info_box.cpp/info.style for borderless multiline description. Advanced management and strict original pixels remain open. Planned validation types: fixture-only/mock-only Qt, source-only pinned styles/export checks, manual-inspection PNGs; actual desktop needs a working native pipe. | REQ-5 |
-| Implementer | Updated client/src/app_desktop/main.cpp and docs/architecture/tdesktop-parity-audit.md and docs/architecture/desktop-ui-trace.md for REQ-5 TASK-5 Pass374 C-784 I-784 S-784 independent150ms footer hover/underline,exit/child/selection/resize reset and source link availability. Version audit documented;user-approved7.4.4 branch strategy preserves old checkpoint/reference. No backend/mobile changes. EXPLORATION_OUTPUT_ID tdesktop-ui-backend-parity-explore-r46-20261120070908 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261120070909 VISIBLE_OUTPUT_ID tdesktop-ui-backend-parity-visible-r46-20261120071002 PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261121011212. | REQ-5 |
-| Validator | Validated REQ-5 TASK-5 Pass374 fixture-only/mock-only fresh Release focused3 light1/light2/dark2,GUI1 andtray suite exit0. Actual footer pointer enter/leave changes and restores pixels,150ms completion;prior button/maximize/fade/F11/date/header/gallery/copy/save/session tests retained. Real-product-path localhostTCP7/7. Source-only43 checks857inputs5freshmanifests43scripts2runners match working/index/export. Evidence artifacts/desktop-page-pass374-focused.json,qa-results.json,source-proof.json,original-comparison.json and pass374-version-comparison.json. Source-only comparison verifies exact official tags/worktrees. Strict26fail9unverified unchanged. Installed Telegram7.3.3 is user-reported;no installed upgrade or physical desktop proof. | REQ-5 |
-| Reviewer | Pass374 same-agent review checked REQ-5 TASK-5 Implementation Quality Contract,user intent,counterexamples,risks anddiff. Old and7.4.4 source both require animated footer underline/brightness. Independent values preserve reversal and avoid restarting on every mouse move;leaving/child-button entry prevents stale highlight;selection/resize refresh hit state. Existing callbacks/provider/draft/cancel guards unchanged. Better alternative: reuse QWidget and QVariantAnimation with existing masks/controllers rather than transplant upstream renderer/backend. Explicit7.4.4 authorization recorded;separate client branch and official worktrees avoid destructive source replacement. Git stats include non-UI material and are not effort/defect counts;existing assets retain true old provenance. New branch is migration-in-progress;full parity not claimed. Remaining advanced media,new menus and physical desktop deferred as recorded. | REQ-5 |
+| Implementer | Updated client/src/app_desktop/main.cpp, scripts/validate_desktop_preview_ui.py, scripts/validate_desktop_gui_smoke.py, scripts/validate_desktop_ui_workflows.py and docs/architecture/tdesktop-parity-audit.md and docs/architecture/desktop-ui-trace.md for REQ-5 TASK-5 Pass375 C-785 I-785 S-785 explicit SDK paths,smoke compiled/loaded version identity and strict requested-version guard. Fresh6.11.3 build/package prepared;oldSDK/branches/mobile preserved. Restored exact source-check caches without changing assets. EXPLORATION_OUTPUT_ID tdesktop-ui-backend-parity-explore-r46-20261120070908 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261120070909 VISIBLE_OUTPUT_ID tdesktop-ui-backend-parity-visible-r46-20261120071002 PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261121061931. | REQ-5 |
+| Validator | Validated REQ-5 TASK-5 Pass375 fixture-only/mock-only fresh Qt6.11.3 focused3+full2+GUI1+tray+notifications exit0;all8capture manifests report compiled/runtime6.11.3 and explicit expected6.11.3. Real-product-path localhostTCP7/7. Source-only43checks857inputs8manifests43scripts2runners working/index/export match. Independent portable package fixture removes SDKpaths and observes compiled/loaded6.11.3. All6QtDLLfileversions6.11.3.0;PEicon groups checked by package finalizer. Diagnostic0match andwrong-version refusals are separate counterexamples. Evidence artifacts/desktop-page-pass375-focused.json,qa-results.json,source-proof.json,portable.json andoriginal-comparison.json. Strict26fail9unverified unchanged. Actual CUA retry failed os3 beforeinput;native windows/hardware unverified. | REQ-5 |
+| Reviewer | Pass375 same-agent review checked REQ-5 TASK-5 Implementation Quality Contract,user intent,counterexamples,risks anddiff. User-approved Qt6.11.3+TD7.4.4 target uses fresh build rather than stale6.11.0 CMake cache. SDKselection controls DLL/plugin paths;actual compiled/runtime marker rejects mislabeled DLLload even ifsmoke itself succeeds. Existing defaults retained foroldSDKcompatibility;all newacceptance explicitlypassesSDK3andexpected3. SDKupgrade broadrisk justified full2 plusfocused3/GUI/tray/notifications/TCP. Package independently starts without SDK;oldruntime not copied from priorpreview. Initial36/43cache failures repaired via exactsources andoriginaltools,notdisabledchecks orassetrewrites. Better alternative:side-by-side SDK andportable package with explicitruntime proof rather than globalPATH edits orwholesale upstreammerge. UIparity partial;no newversionpixelbaseline promotion,nativewindowproof orbackendclaim. | REQ-5 |
 | Closer | Pre-close verify passed; prior role evidence is current. TASK-5 REQ-5 identified transient top-level menu-window source is closed by a partial milestone, while full native pixel acceptance remains incomplete. Final decision Progress with gate alignment partial26failed9unverified; final preview restarted and available. No commit,push,publish or baseline promotion. Continue static Settings/chat/info alignment with both Show-event and animation regressions retained; no blanket all-display no-flicker claim. | REQ-5 |
 
 ## Milestone History
@@ -8761,5 +8761,86 @@ Validation types: real-product-path, mock-only, fixture-only, source-only, dom-o
 ### 2026-11-21T01:12:42+00:00 - checkpoint
 
 - Detail: Pass374 animated photo footer and stable reference preparation: REQ-5 TASK-5 C-784 I-784 S-784 animated photo footer and user-approved7.4.4 reference/version-branch preparation; verified: fixture-only/mock-only focused3+GUI1+tray; real-product-path TCP7/7; source-only43 checks857inputs5freshmanifests43scripts2runners;strict26fail9unverified unchanged; gate: partial
+- Covers: REQ-5
+
+### 2026-11-21T01:18:40+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261121011840: agent owns TASK-5
+
+### 2026-11-21T01:18:40+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261121011840 for TASK-5
+
+## Pass375 Qt6.11.2 migration preparation,awaiting user SDK installation (gate: partial)
+
+- Timestamp: 2026-11-21T01:31:00+00:00
+- Delivered: REQ-5 TASK-5 explicit Qt SDK selection,compiled/loaded version marker and strict expected-version guard prepared in main.cpp and three validation runners;uncommitted pending final6.11.2 verification
+- Verified: Diagnostic-only6.11.0 tray andGUI pass;real-product-path localhostTCP7/7 on diagnostic6.11.0;missing SDK rejected by3runners;requested6.11.2 with observed6.11.0 correctly rejected in preview/TCP;Python syntax passes. No6.11.2 build or acceptance yet.
+- Next: User closes MaintenanceTool GUI PID9180 and installs6.11.2;then verify required modules,configure a fresh6.11.2 build,run actual-version and UI regressions,package matching DLLs;continue7.4.4 UI alignment on ui/tdesktop-7.4.4.
+- Covers: REQ-5
+
+### Verification - Pass375 Qt6.11.2 migration preparation,awaiting user SDK installation (gate: partial)
+
+- Timestamp: 2026-11-21T01:31:00+00:00
+- Verified: Diagnostic-only6.11.0 tray andGUI pass;real-product-path localhostTCP7/7 on diagnostic6.11.0;missing SDK rejected by3runners;requested6.11.2 with observed6.11.0 correctly rejected in preview/TCP;Python syntax passes. No6.11.2 build or acceptance yet.
+- Covers: REQ-5
+
+### 2026-11-21T01:31:00+00:00 - checkpoint
+
+- Detail: Pass375 Qt6.11.2 migration preparation,awaiting user SDK installation: REQ-5 TASK-5 explicit Qt SDK selection,compiled/loaded version marker and strict expected-version guard prepared in main.cpp and three validation runners;uncommitted pending final6.11.2 verification; verified: Diagnostic-only6.11.0 tray andGUI pass;real-product-path localhostTCP7/7 on diagnostic6.11.0;missing SDK rejected by3runners;requested6.11.2 with observed6.11.0 correctly rejected in preview/TCP;Python syntax passes. No6.11.2 build or acceptance yet.; gate: partial
+- Covers: REQ-5
+
+### 2026-11-21T05:58:52+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261121055852: agent owns TASK-5
+
+### 2026-11-21T05:58:53+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261121055853 for TASK-5
+
+### 2026-11-21T05:58:53+00:00 - scope-classify
+
+- Detail: tdesktop-ui-backend-parity-scope-r46-20261121055853: scope-correction User completed Qt6.11.3 installation and explicitly fixed target Qt6.11.3 plusTelegram7.4.4 UI.
+
+### 2026-11-21T06:19:30+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261121061930: agent owns TASK-5
+
+### 2026-11-21T06:19:31+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261121061931 for TASK-5
+
+### 2026-11-21T06:19:52+00:00 - role-implementer
+
+- Detail: Updated client/src/app_desktop/main.cpp, scripts/validate_desktop_preview_ui.py, scripts/validate_desktop_gui_smoke.py, scripts/validate_desktop_ui_workflows.py and docs/architecture/tdesktop-parity-audit.md and docs/architecture/desktop-ui-trace.md for REQ-5 TASK-5 Pass375 C-785 I-785 S-785 explicit SDK paths,smoke compiled/loaded version identity and strict requested-version guard. Fresh6.11.3 build/package prepared;oldSDK/branches/mobile preserved. Restored exact source-check caches without changing assets. EXPLORATION_OUTPUT_ID tdesktop-ui-backend-parity-explore-r46-20261120070908 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261120070909 VISIBLE_OUTPUT_ID tdesktop-ui-backend-parity-visible-r46-20261120071002 PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261121061931.
+- Covers: REQ-5
+
+### 2026-11-21T06:19:53+00:00 - role-validator
+
+- Detail: Validated REQ-5 TASK-5 Pass375 fixture-only/mock-only fresh Qt6.11.3 focused3+full2+GUI1+tray+notifications exit0;all8capture manifests report compiled/runtime6.11.3 and explicit expected6.11.3. Real-product-path localhostTCP7/7. Source-only43checks857inputs8manifests43scripts2runners working/index/export match. Independent portable package fixture removes SDKpaths and observes compiled/loaded6.11.3. All6QtDLLfileversions6.11.3.0;PEicon groups checked by package finalizer. Diagnostic0match andwrong-version refusals are separate counterexamples. Evidence artifacts/desktop-page-pass375-focused.json,qa-results.json,source-proof.json,portable.json andoriginal-comparison.json. Strict26fail9unverified unchanged. Actual CUA retry failed os3 beforeinput;native windows/hardware unverified.
+- Covers: REQ-5
+
+### 2026-11-21T06:19:53+00:00 - role-reviewer
+
+- Detail: Pass375 same-agent review checked REQ-5 TASK-5 Implementation Quality Contract,user intent,counterexamples,risks anddiff. User-approved Qt6.11.3+TD7.4.4 target uses fresh build rather than stale6.11.0 CMake cache. SDKselection controls DLL/plugin paths;actual compiled/runtime marker rejects mislabeled DLLload even ifsmoke itself succeeds. Existing defaults retained foroldSDKcompatibility;all newacceptance explicitlypassesSDK3andexpected3. SDKupgrade broadrisk justified full2 plusfocused3/GUI/tray/notifications/TCP. Package independently starts without SDK;oldruntime not copied from priorpreview. Initial36/43cache failures repaired via exactsources andoriginaltools,notdisabledchecks orassetrewrites. Better alternative:side-by-side SDK andportable package with explicitruntime proof rather than globalPATH edits orwholesale upstreammerge. UIparity partial;no newversionpixelbaseline promotion,nativewindowproof orbackendclaim.
+- Covers: REQ-5
+
+## Pass375 Qt6.11.3 runtime and deployment (gate: partial)
+
+- Timestamp: 2026-11-21T06:19:54+00:00
+- Delivered: REQ-5 TASK-5 C-785 I-785 S-785 Qt6.11.3 independent build/runtime/package and explicit SDK validation
+- Verified: fixture-only/mock-only Qt6.11.3 focused3+full2+GUI1+tray+notifications;real-product-path TCP7/7;source-only43checks857inputs8freshmanifests43scripts2runners;portableSDKfree smoke;strict26fail9unverified unchanged
+- Next: Continue core menus,settings,profiles and media UI audit against7.4.4 on Qt6.11.3;retain old source provenance/regression references;backend later
+- Covers: REQ-5
+
+### Verification - Pass375 Qt6.11.3 runtime and deployment (gate: partial)
+
+- Timestamp: 2026-11-21T06:19:54+00:00
+- Verified: fixture-only/mock-only Qt6.11.3 focused3+full2+GUI1+tray+notifications;real-product-path TCP7/7;source-only43checks857inputs8freshmanifests43scripts2runners;portableSDKfree smoke;strict26fail9unverified unchanged
+- Covers: REQ-5
+
+### 2026-11-21T06:19:54+00:00 - checkpoint
+
+- Detail: Pass375 Qt6.11.3 runtime and deployment: REQ-5 TASK-5 C-785 I-785 S-785 Qt6.11.3 independent build/runtime/package and explicit SDK validation; verified: fixture-only/mock-only Qt6.11.3 focused3+full2+GUI1+tray+notifications;real-product-path TCP7/7;source-only43checks857inputs8freshmanifests43scripts2runners;portableSDKfree smoke;strict26fail9unverified unchanged; gate: partial
 - Covers: REQ-5
 
