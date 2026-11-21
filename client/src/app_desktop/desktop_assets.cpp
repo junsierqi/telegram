@@ -801,6 +801,16 @@ QImage native_grayscale_mask(const QImage& encoded,const QColor& color) {
     return tinted(icon_alpha_mask(encoded),color);
 }
 
+QIcon application_grayscale_icon(const QString& resourceBase,const QColor& color) {
+    QIcon result;
+    for(int scale=1;scale<=3;++scale) {
+        const auto suffix=scale==1 ? QString() : QString("@%1x").arg(scale);
+        QImage image(resourceBase+suffix+".png"); if(image.isNull()) continue;
+        image.setDevicePixelRatio(scale); result.addPixmap(QPixmap::fromImage(native_grayscale_mask(image,color)));
+    }
+    return result;
+}
+
 QImage native_mask_image(const QString& key,int scale,const QColor& color) {
     const auto path=icon_paths().value(key); if(path.isEmpty() || path.endsWith(".svg") || scale<1 || scale>3 || !color.isValid()) return {};
     const auto suffix=scale==1 ? QString() : QString("@%1x").arg(scale); const QImage encoded(":/native/icons/"+path+suffix+".png"); if(encoded.isNull()) return {};

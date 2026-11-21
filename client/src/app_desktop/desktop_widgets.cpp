@@ -26,6 +26,8 @@
 #include <QStyle>
 #include <QStyleOption>
 #include <QTextBlock>
+#include <QTextEdit>
+#include <QPlainTextEdit>
 #include <QTextCursor>
 #include <QTextDocument>
 #include <QTextImageFormat>
@@ -1469,7 +1471,7 @@ void NativeSettingsRow::paintEvent(QPaintEvent*) {
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
     const auto group = isEnabled() ? QPalette::Active : QPalette::Disabled;
-    const bool over=isEnabled() && (underMouse() || isDown());
+    const bool over=isEnabled() && (underMouse() || isDown() || property("nativeSettingsKeyboardSelected").toBool());
     const auto variant=design::active_theme_variant(); const int scheme=static_cast<int>(variant);
     const char* backgrounds[]={"#ffffff","#ffffff","#17212b","#282e33"};
     const char* backgroundsOver[]={"#f1f1f1","#f1f1f1","#232e3c","#313b43"};
@@ -1514,6 +1516,8 @@ void NativeSettingsRow::paintEvent(QPaintEvent*) {
     const int valueAvailable=std::max(0,available-qCeil(QFontMetricsF(rowFont).horizontalAdvance(text()))-23);
     auto valueFont=rowFont;
     if(property("nativeSettingsValueFontSize").isValid()) valueFont.setPixelSize(property("nativeSettingsValueFontSize").toInt());
+    valueFont.setItalic(property("nativeSettingsValueItalic").toBool());
+    valueFont.setStrikeOut(property("nativeSettingsValueStrikeout").toBool());
     const QFontMetricsF valueMetrics(valueFont);
     // Elide against the available budget, never a separately rounded natural
     // width: DirectWrite's fractional advance can otherwise turn English into
@@ -1535,7 +1539,8 @@ void NativeSettingsRow::paintEvent(QPaintEvent*) {
     const int nameX = rtl ? nameRect.right() + 1 - metrics.horizontalAdvance(nameText) : nameRect.left();
     if(!property("nativePowerGroupLabel").toBool() && !property("nativeSettingsCustomLabel").toBool()) painter.drawText(QPointF(nameX, baseline), nameText);
     if (valueWidth) {
-        painter.setPen(isEnabled() ? QColor(settingsColors.active_text)
+        const auto overrideInk=property("nativeSettingsValueInk").value<QColor>();
+        painter.setPen(isEnabled() ? (overrideInk.isValid() ? overrideInk : QColor(settingsColors.active_text))
                                    : palette().color(group, QPalette::Text));
         painter.setFont(valueFont);
         const int valueRight=property("nativeSettingsValueRightPadding").isValid() ? width()-property("nativeSettingsValueRightPadding").toInt() : right-1;
@@ -4744,5 +4749,313 @@ void NativeBoostDialog::changeEvent(QEvent *event) {
         (event->type() == QEvent::PaletteChange || event->type() == QEvent::StyleChange))
         refreshNativePalette();
 }
+
+namespace {
+// settings_key_navigation.cpp: vertical bands wrap, horizontal neighbors stay
+// in their band, and PageUp/PageDown move five entries without wrapping.
+class NativeSettingsKeyNavigation final : public QObject {
+public:
+    NativeSettingsKeyNavigation(QScrollArea* scroll,QWidget* content)
+    : QObject(content),scroll_(scroll),content_(content) { qApp->installEventFilter(this); }
+    ~NativeSettingsKeyNavigation() override { if(qApp) qApp->removeEventFilter(this); }
+protected:
+    bool eventFilter(QObject* watched,QEvent* event) override {
+        auto* target=qobject_cast<QWidget*>(watched);
+        if(!target || !content_ || !content_->isVisible() || !content_->isAncestorOf(target)) return false;
+        if(event->type()==QEvent::MouseButtonPress) { clear(); return false; }
+        if(event->type()!=QEvent::KeyPress) return false;
+        // Only source navigation entries participate. Custom focused controls
+        // such as the notification monitor retain their own directional input.
+        const bool navigationTarget=target==content_ || dynamic_cast<NativeSettingsRow*>(target) || qobject_cast<QCheckBox*>(target) || qobject_cast<QRadioButton*>(target) || qobject_cast<QSlider*>(target) || target->property("nativeSettingsListItem").toBool();
+        if(!navigationTarget) return false;
+        // Keep text editing and list/tree navigation with their own controls.
+        if(qobject_cast<QLineEdit*>(target) || qobject_cast<QTextEdit*>(target) || qobject_cast<QPlainTextEdit*>(target) || qobject_cast<QAbstractItemView*>(target)) return false;
+        auto* key=static_cast<QKeyEvent*>(event);
+        if((key->modifiers() & ~(Qt::KeypadModifier|Qt::GroupSwitchModifier))!=Qt::NoModifier) return false;
+        const int code=key->key(); const bool submit=code==Qt::Key_Return || code==Qt::Key_Enter || code==Qt::Key_Space;
+        const bool horizontal=code==Qt::Key_Left || code==Qt::Key_Right;
+        if(!submit && !horizontal && code!=Qt::Key_Up && code!=Qt::Key_Down && code!=Qt::Key_PageUp && code!=Qt::Key_PageDown) return false;
+        struct Entry { QWidget* widget; QRect geometry; };
+        QVector<Entry> entries;
+        for(auto* widget:content_->findChildren<QWidget*>()) {
+            const bool eligible=dynamic_cast<NativeSettingsRow*>(widget) || qobject_cast<QCheckBox*>(widget) || qobject_cast<QRadioButton*>(widget) || qobject_cast<QSlider*>(widget) || widget->property("nativeSettingsListItem").toBool();
+            if(eligible && widget->isVisibleTo(content_) && widget->isEnabled() && !widget->size().isEmpty()) entries.push_back({widget,QRect(widget->mapTo(content_,QPoint()),widget->size())});
+        }
+        std::sort(entries.begin(),entries.end(),[](const Entry& a,const Entry& b) { return std::pair(a.geometry.y(),a.geometry.x())<std::pair(b.geometry.y(),b.geometry.x()); });
+        if(entries.isEmpty()) return false;
+        int start=-1; for(int i=0;i<entries.size();++i) if(entries[i].widget==selected_) { start=i; break; }
+        if(start<0) for(int i=0;i<entries.size();++i) if(entries[i].widget==target || entries[i].widget->isAncestorOf(target)) { start=i; break; }
+        if(start<0) for(int i=0;i<entries.size();++i) if(entries[i].widget->underMouse()) { start=i; break; }
+        if(submit) { if(start<0 || !selected_) return false; if(auto* button=qobject_cast<QAbstractButton*>(entries[start].widget);button && !key->isAutoRepeat()) button->click(); key->accept(); return true; }
+        const auto sameBand=[](QRect a,QRect b) { return 2*std::abs(a.center().y()-b.center().y())<std::min(a.height(),b.height()); };
+        const auto bandStart=[&](int index) { while(index>0 && sameBand(entries[index-1].geometry,entries[index].geometry)) --index; return index; };
+        int next=start;
+        if(horizontal) {
+            if(start<0) return false;
+            if(qobject_cast<QSlider*>(entries[start].widget)) return false;
+            const int candidate=start+(code==Qt::Key_Right ? 1 : -1);
+            if(candidate>=0 && candidate<entries.size() && sameBand(entries[start].geometry,entries[candidate].geometry)) next=candidate;
+        } else if(code==Qt::Key_PageUp || code==Qt::Key_PageDown) {
+            if(start<0) return false; next=std::clamp(start+(code==Qt::Key_PageDown ? 5 : -5),0,int(entries.size())-1);
+        } else if(start<0) {
+            const int top=scroll_ ? scroll_->verticalScrollBar()->value() : 0;
+            const int bottom=top+(scroll_ ? scroll_->viewport()->height() : content_->height());
+            if(code==Qt::Key_Down) { next=0; while(next+1<entries.size() && entries[next].geometry.bottom()<=top) ++next; }
+            else { next=entries.size()-1; while(next>0 && entries[next].geometry.top()>=bottom) --next; next=bandStart(next); }
+        } else if(code==Qt::Key_Down) {
+            next=start+1; while(next<entries.size() && sameBand(entries[start].geometry,entries[next].geometry)) ++next; if(next>=entries.size()) next=0;
+        } else {
+            next=start-1; while(next>=0 && sameBand(entries[start].geometry,entries[next].geometry)) --next; next=bandStart(next>=0 ? next : int(entries.size())-1);
+        }
+        clear(); selected_=entries[next].widget; selected_->setProperty("nativeSettingsKeyboardSelected",true); selected_->setFocus(Qt::OtherFocusReason); selected_->update();
+        if(scroll_) scroll_->ensureWidgetVisible(selected_,0,6);
+        key->accept(); return true;
+    }
+private:
+    void clear() { if(selected_) { selected_->setProperty("nativeSettingsKeyboardSelected",false); selected_->update(); } selected_.clear(); }
+    QPointer<QScrollArea> scroll_; QPointer<QWidget> content_,selected_;
+};
+
+}
+void install_native_settings_key_navigation(QScrollArea* scroll,QWidget* content) { new NativeSettingsKeyNavigation(scroll,content); }
+
+QString NativeShortcutBindings::canonical(const QKeySequence& key) { return key.toString(QKeySequence::PortableText); }
+const NativeShortcutEntry* NativeShortcutBindings::entry(const QString& command) const {
+    for(const auto& e:entries_) if(e.command==command) return &e;
+    return nullptr;
+}
+NativeShortcutBindings::NativeShortcutBindings(const QJsonArray& entries,const QVariantMap& saved) {
+    for(const auto& v:entries) {
+        const auto obj=v.toObject(); NativeShortcutEntry e{obj["command"].toString(),obj["label"].toString(),obj["section"].toInt(),{}};
+        for(const auto& key:obj["defaults"].toArray()) { const auto normalized=canonical(QKeySequence(key.toString(),QKeySequence::PortableText)); if(!normalized.isEmpty() && !e.defaults.contains(normalized)) e.defaults.push_back(normalized); }
+        if(e.command.isEmpty() || entry(e.command)) continue;
+        entries_.push_back(e); values_[e.command]=e.defaults;
+    }
+    const auto values=saved.value("bindings").toMap();
+    for(auto it=values.begin();it!=values.end();++it) if(entry(it.key())) {
+        QStringList keys;
+        for(const auto& text:it.value().toStringList()) { const auto key=canonical(QKeySequence(text,QKeySequence::PortableText)); if(!key.isEmpty() && !keys.contains(key)) keys.push_back(key); }
+        values_[it.key()]=keys;
+    }
+    const auto owners=saved.value("owners").toMap();
+    for(auto it=owners.begin();it!=owners.end();++it) if(entry(it.value().toString()) && values_.value(it.value().toString()).contains(it.key())) owners_[it.key()]=it.value().toString();
+}
+QStringList NativeShortcutBindings::keys(const QString& command) const { auto result=values_.value(command); return result.isEmpty() ? QStringList{QString()} : result; }
+bool NativeShortcutBindings::overridden(const QString& command,const QString& key) const { return !key.isEmpty() && owners_.contains(key) && owners_.value(key)!=command; }
+QStringList NativeShortcutBindings::activeCommands(const QKeySequence& sequence) const {
+    const auto key=canonical(sequence); QStringList result; if(key.isEmpty()) return result;
+    for(const auto& e:entries_) if(values_.value(e.command).contains(key) && !overridden(e.command,key)) result.push_back(e.command);
+    return result;
+}
+bool NativeShortcutBindings::modified() const {
+    if(!owners_.isEmpty()) return true;
+    for(const auto& e:entries_) { auto now=values_.value(e.command),before=e.defaults; now.removeAll(QString()); std::sort(now.begin(),now.end()); std::sort(before.begin(),before.end()); if(now!=before) return true; }
+    return false;
+}
+void NativeShortcutBindings::notify() { if(changed) changed(); }
+bool NativeShortcutBindings::assign(const QString& command,int index,const QKeySequence& sequence) {
+    if(!entry(command) || index<0) return false;
+    auto keys=values_.value(command); if(keys.isEmpty()) keys.push_back({});
+    if(index>=keys.size()) return false;
+    const auto old=keys[index],key=canonical(sequence);
+    if(old==key && !overridden(command,key)) return false;
+    if(owners_.value(old)==command) owners_.remove(old);
+    if(key.isEmpty()) keys.removeAt(index);
+    else { keys[index]=key; for(int i=keys.size()-1;i>=0;--i) if(i!=index && keys[i]==key) { keys.removeAt(i); if(i<index) --index; } owners_[key]=command; }
+    values_[command]=keys; notify(); return true;
+}
+void NativeShortcutBindings::addEmpty(const QString& command) { if(!entry(command)) return; auto& keys=values_[command]; if(!keys.contains(QString())) keys.push_back({}); notify(); }
+void NativeShortcutBindings::remove(const QString& command,int index) {
+    if(!entry(command)) return; auto values=values_.value(command); if(index<0 || index>=values.size()) return;
+    const auto old=values.takeAt(index); if(owners_.value(old)==command) owners_.remove(old); values_[command]=values; notify();
+}
+void NativeShortcutBindings::restoreBinding(const QString& command,int index) {
+    const auto* e=entry(command); if(!e) return; auto values=values_.value(command); if(values.isEmpty()) values.push_back(QString());
+    if(index<0 || index>=values.size()) return;
+    const auto missing=std::find_if(e->defaults.begin(),e->defaults.end(),[&](const auto& key) { return !key.isEmpty() && !values.contains(key); });
+    if(missing==e->defaults.end()) return;
+    const auto old=values[index],key=*missing; if(owners_.value(old)==command) owners_.remove(old); owners_.remove(key);
+    for(const auto& other:entries_) if(other.command!=command && !other.defaults.contains(key)) values_[other.command].removeAll(key);
+    values[index]=key; values_[command]=values; notify();
+}
+void NativeShortcutBindings::restore(const QString& command) {
+    const auto* e=entry(command); if(!e) return;
+    for(auto it=owners_.begin();it!=owners_.end();) { if(it.value()==command || e->defaults.contains(it.key())) it=owners_.erase(it); else ++it; }
+    for(const auto& key:e->defaults) for(const auto& other:entries_) if(other.command!=command && !other.defaults.contains(key)) values_[other.command].removeAll(key);
+    values_[command]=e->defaults; notify();
+}
+void NativeShortcutBindings::reset() { owners_.clear(); for(const auto& e:entries_) values_[e.command]=e.defaults; notify(); }
+QVariantMap NativeShortcutBindings::save() const {
+    QVariantMap result,values,owners;
+    for(const auto& e:entries_) { auto keys=values_.value(e.command); keys.removeAll(QString()); if(keys!=e.defaults) values[e.command]=keys; }
+    for(auto it=owners_.begin();it!=owners_.end();++it) owners[it.key()]=it.value();
+    result["bindings"]=values; result["owners"]=owners; return result;
+}
+QStringList NativeShortcutBindings::words(QString text) {
+    text.replace('#',' '); QString cleaned;
+    for(const auto ch:text.normalized(QString::NormalizationForm_KD).toCaseFolded()) if(ch.category()!=QChar::Mark_NonSpacing) cleaned+=ch;
+    return cleaned.split(QRegularExpression("[^\\p{L}\\p{N}_]+"),Qt::SkipEmptyParts);
+}
+bool NativeShortcutBindings::matches(const QStringList& terms,const QStringList& query) {
+    for(const auto& word:query) if(std::none_of(terms.begin(),terms.end(),[&](const auto& term) { return term.startsWith(word); })) return false;
+    return true;
+}
+
+struct NativeShortcutsPane::Impl {
+    std::shared_ptr<NativeShortcutBindings> model;
+    QJsonObject strings;
+    QVBoxLayout* layout=nullptr;
+    QPointer<QWidget> searchRow;
+    QLineEdit* search=nullptr;
+    QLabel* searchIcon=nullptr;
+    QToolButton* clear=nullptr;
+    struct Row { QString command; int index=0; QPointer<NativeSettingsRow> widget; };
+    QVector<Row> rows;
+    QVector<QWidget*> separators;
+    QPointer<NativeSettingsRow> reset;
+    QPointer<QLabel> empty;
+    QPointer<QWidget> resetSection;
+    QPointer<QMenu> menu;
+    QString recordingCommand;
+    int recordingIndex=-1;
+    bool refreshing=false;
+};
+NativeShortcutsPane::NativeShortcutsPane(std::shared_ptr<NativeShortcutBindings> bindings,const QJsonObject& strings,QWidget* parent)
+: QWidget(parent),impl_(std::make_unique<Impl>()) {
+    auto& state=*impl_; state.model=std::move(bindings); state.strings=strings; setObjectName("nativeShortcutsPane");
+    state.layout=new QVBoxLayout(this); state.layout->setContentsMargins(0,0,0,6); state.layout->setSpacing(0);
+    auto* search=new QWidget(this); search->setObjectName("shortcutSearchRow"); search->setFixedHeight(46); state.searchRow=search;
+    auto* line=new QHBoxLayout(search); line->setContentsMargins(8,6,8,6); line->setSpacing(2);
+    state.searchIcon=new QLabel(search); state.searchIcon->setFixedSize(32,34); state.searchIcon->setAlignment(Qt::AlignCenter); line->addWidget(state.searchIcon);
+    state.search=new QLineEdit(search); state.search->setObjectName("shortcutSearch"); state.search->setPlaceholderText("Search"); state.search->setAccessibleName("Search keyboard shortcuts"); line->addWidget(state.search,1);
+    state.clear=new QToolButton(search); state.clear->setObjectName("shortcutSearchClear"); state.clear->setAccessibleName("Clear search"); state.clear->setFixedSize(50,34); state.clear->setIconSize(QSize(32,32)); line->addWidget(state.clear);
+    QObject::connect(state.clear,&QToolButton::clicked,this,[this] { impl_->search->clear(); impl_->search->setFocus(); });
+    QObject::connect(state.search,&QLineEdit::textChanged,this,[this] { applyFilter(); });
+    qApp->installEventFilter(this); refresh();
+}
+NativeShortcutsPane::~NativeShortcutsPane() { if(qApp) qApp->removeEventFilter(this); }
+QWidget* NativeShortcutsPane::searchRow() const { return impl_->searchRow; }
+QLineEdit* NativeShortcutsPane::searchField() const { return impl_->search; }
+bool NativeShortcutsPane::recording() const { return !impl_->recordingCommand.isEmpty(); }
+void NativeShortcutsPane::beginRecording(const QString& command,int index) {
+    impl_->recordingCommand=command; impl_->recordingIndex=index; refresh();
+    for(const auto& row:impl_->rows) if(row.command==command && row.index==index && row.widget) { row.widget->setFocus(); if(scrollTo) scrollTo(row.widget); break; }
+}
+void NativeShortcutsPane::cancelRecording() { finishRecording(); }
+void NativeShortcutsPane::finishRecording(const std::optional<QKeySequence>& key) {
+    if(!recording()) return;
+    const auto command=impl_->recordingCommand; const auto index=impl_->recordingIndex;
+    impl_->recordingCommand.clear(); impl_->recordingIndex=-1;
+    const auto keys=impl_->model->keys(command);
+    if(keys.value(index).isEmpty() && keys.size()>1 && (!key || key->isEmpty())) impl_->model->remove(command,index);
+    else if(key) impl_->model->assign(command,index,*key);
+    refresh();
+}
+void NativeShortcutsPane::refresh() {
+    auto& state=*impl_; if(state.refreshing) return; const QScopedValueRollback<bool> busy(state.refreshing,true);
+    state.rows.clear(); state.separators.clear(); state.reset.clear(); state.empty.clear(); state.resetSection.clear();
+    while(auto* item=state.layout->takeAt(0)) { if(auto* widget=item->widget()) { widget->hide(); widget->deleteLater(); } delete item; }
+    auto separator=[&] {
+        auto* widget=new QWidget(this); widget->setFixedHeight(20); auto* box=new QVBoxLayout(widget); box->setContentsMargins(0,6,0,6); box->setSpacing(0);
+        auto* bar=createDivider ? createDivider(widget) : new QWidget(widget); bar->setFixedHeight(8); bar->setProperty("shortcutDivider",true); box->addWidget(bar); state.layout->addWidget(widget); state.separators.push_back(widget);
+    };
+    // SetupShortcutsContent places the conditional Reset block before entries.
+    auto* resetSection=new QWidget(this); state.resetSection=resetSection;
+    auto* resetLayout=new QVBoxLayout(resetSection); resetLayout->setContentsMargins(0,0,0,0); resetLayout->setSpacing(0);
+    const auto addResetDivider=[&] { auto* bar=createDivider ? createDivider(resetSection) : new QWidget(resetSection); bar->setFixedHeight(8); bar->setProperty("shortcutDivider",true); resetLayout->addWidget(bar); };
+    addResetDivider(); resetLayout->addSpacing(6);
+    state.reset=new NativeSettingsRow(state.strings["reset"].toString("Reset to default"),{}, {},resetSection); state.reset->setObjectName("shortcutsReset"); state.reset->setFixedHeight(38);
+    resetLayout->addWidget(state.reset); QObject::connect(state.reset,&QPushButton::clicked,this,[this] { cancelRecording(); if(resetRequested) resetRequested(); });
+    resetLayout->addSpacing(6); addResetDivider(); state.layout->addWidget(resetSection); state.layout->addSpacing(6);
+    state.empty=new QLabel(state.strings["empty"].toString("No Results"),this); state.empty->setObjectName("shortcutNoResults"); state.empty->setWordWrap(true); state.empty->setAlignment(Qt::AlignCenter); state.empty->setContentsMargins(22,32,22,32); state.layout->addWidget(state.empty);
+    int section=-1;
+    for(const auto& entry:state.model->entries()) {
+        if(section>=0 && section!=entry.section) separator(); section=entry.section;
+        const auto keys=state.model->keys(entry.command);
+        for(int index=0;index<keys.size();++index) {
+            auto* row=new NativeSettingsRow(entry.label,{}, {},this); row->setFixedHeight(38); row->setObjectName("shortcutBindingRow");
+            row->setProperty("shortcutCommand",entry.command); row->setProperty("shortcutIndex",index); row->setContextMenuPolicy(Qt::CustomContextMenu);
+            row->setStyleSheet("QPushButton {background:transparent;border:none;padding:0;min-height:0;}");
+            state.layout->addWidget(row); state.rows.push_back({entry.command,index,row});
+            QObject::connect(row,&QPushButton::clicked,this,[this,command=entry.command,index] { if(impl_->menu) { impl_->menu->close(); return; } beginRecording(command,index); });
+            QObject::connect(row,&QWidget::customContextMenuRequested,this,[this,guard=QPointer<NativeSettingsRow>(row),command=entry.command,index](QPoint point) {
+                if(!guard) return; cancelRecording();
+                auto* menu=new QMenu(this); menu->setObjectName("shortcutBindingMenu"); menu->setAttribute(Qt::WA_DeleteOnClose); if(configureMenu) configureMenu(menu); impl_->menu=menu;
+                const auto add=[this,menu](const QString& text,const QString& icon,std::function<void()> callback) {
+                    if(addMenuAction) addMenuAction(menu,text,icon,std::move(callback));
+                    else QObject::connect(menu->addAction(text),&QAction::triggered,this,std::move(callback));
+                };
+                add(impl_->strings["add_another"].toString("Add another"),":/shortcuts/topics",[this,command] {
+                    impl_->model->addEmpty(command); const auto keys=impl_->model->keys(command); beginRecording(command,keys.indexOf(QString()));
+                });
+                const auto keys=impl_->model->keys(command); const auto key=keys.value(index); const NativeShortcutEntry* entry=nullptr;
+                for(const auto& e:impl_->model->entries()) if(e.command==command) { entry=&e; break; }
+                const bool defaultsKept=entry && std::all_of(entry->defaults.begin(),entry->defaults.end(),[&](const auto& value) { return value.isEmpty() || keys.contains(value); });
+                if(entry && !key.isEmpty() && !entry->defaults.contains(key) && defaultsKept) add("Delete",":/shortcuts/delete",[this,command,index] { impl_->model->remove(command,index); refresh(); });
+                else if(entry && ((!key.isEmpty() && !entry->defaults.contains(key)) || key.isEmpty()) && !defaultsKept)
+                    add(impl_->strings["reset"].toString("Reset to default"),":/shortcuts/restore",[this,command,index] { impl_->model->restoreBinding(command,index); refresh(); });
+                menu->popup(guard->mapToGlobal(point));
+            });
+        }
+    }
+    refreshNativePalette(); applyFilter();
+}
+namespace {
+QString native_shortcut_display(const QKeySequence& sequence) {
+    // core/shortcuts.cpp ToDisplayString, Windows branch.
+    static const QRegularExpression names("(?<=^|[+ ])(Up|Down|Left|Right)(?=$|[+,])");
+    const auto text=sequence.toString(QKeySequence::NativeText);
+    QString result; int from=0; auto matches=names.globalMatch(text);
+    while(matches.hasNext()) {
+        const auto match=matches.next(); const auto name=match.captured(1);
+        result+=text.mid(from,match.capturedStart()-from);
+        result+=QChar(name=="Up" ? 0x2191 : name=="Down" ? 0x2193 : name=="Left" ? 0x2190 : 0x2192);
+        from=match.capturedEnd();
+    }
+    return result+text.mid(from);
+}
+}
+void NativeShortcutsPane::refreshNativePalette() {
+    const auto normal=native_theme_color("windowFg",QColor("#222222")); const auto muted=native_theme_color("windowSubTextFg",QColor("#999999"));
+    const auto good=native_theme_color("boxTextFgGood",QColor("#4baf51")); const auto bad=native_theme_color("attentionButtonFg",QColor("#d14e4e"));
+    impl_->searchIcon->setPixmap(desktop_assets::native_icon("box_search",32,muted).pixmap(32,32)); impl_->clear->setIcon(desktop_assets::native_icon("close",32,muted));
+    impl_->search->setStyleSheet(QString("QLineEdit {background:transparent;color:%1;border:none;padding:0;min-height:0;font-size:14px;}").arg(normal.name()));
+    impl_->clear->setStyleSheet("QToolButton {background:transparent;border:none;padding:0;min-height:0;}");
+    for(auto* bar:findChildren<QWidget*>()) if(bar->property("shortcutDivider").toBool()) { auto palette=bar->palette(); palette.setColor(QPalette::Window,native_theme_color("boxDividerBg",QColor("#f1f1f1"))); bar->setPalette(palette); bar->setAutoFillBackground(true); }
+    for(const auto& row:impl_->rows) if(row.widget) {
+        const auto key=impl_->model->keys(row.command).value(row.index); const bool recording=impl_->recordingCommand==row.command && impl_->recordingIndex==row.index;
+        const bool removed=impl_->model->overridden(row.command,key); row.widget->setValue(recording ? impl_->strings["recording"].toString("Recording...") : native_shortcut_display(QKeySequence(key,QKeySequence::PortableText)));
+        row.widget->setProperty("nativeSettingsValueItalic",recording); row.widget->setProperty("nativeSettingsValueStrikeout",removed);
+        row.widget->setProperty("nativeSettingsValueInk",recording ? QVariant(good) : removed ? QVariant(bad) : QVariant()); row.widget->update();
+    }
+    if(impl_->empty) { auto palette=impl_->empty->palette(); palette.setColor(QPalette::WindowText,muted); impl_->empty->setPalette(palette); }
+}
+void NativeShortcutsPane::applyFilter() {
+    const auto query=NativeShortcutBindings::words(impl_->search->text()); bool found=false;
+    for(const auto& row:impl_->rows) if(row.widget) {
+        auto terms=NativeShortcutBindings::words(row.widget->text()); for(const auto& key:impl_->model->keys(row.command)) terms+=NativeShortcutBindings::words(key);
+        const bool shown=NativeShortcutBindings::matches(terms,query); row.widget->setVisible(shown); found|=shown;
+    }
+    for(auto* separator:impl_->separators) separator->setVisible(query.isEmpty());
+    const bool reset=impl_->model->modified() && NativeShortcutBindings::matches(NativeShortcutBindings::words(impl_->strings["reset"].toString("Reset to default")),query);
+    if(impl_->resetSection) impl_->resetSection->setVisible(reset); if(impl_->empty) impl_->empty->setVisible(!found && !reset);
+    impl_->clear->setVisible(!impl_->search->text().isEmpty()); impl_->layout->invalidate(); impl_->layout->activate();
+    setFixedHeight(impl_->layout->sizeHint().height()); updateGeometry();
+}
+bool NativeShortcutsPane::eventFilter(QObject*,QEvent* event) {
+    if(!recording() || !(recordingAllowed ? recordingAllowed() : window()->isActiveWindow())) return false;
+    if(event->type()==QEvent::ShortcutOverride) {
+        auto* key=static_cast<QKeyEvent*>(event); key->accept(); const int code=key->key(); const auto modifiers=key->modifiers() & ~(Qt::KeypadModifier|Qt::GroupSwitchModifier);
+        if(code==Qt::Key_Control || code==Qt::Key_Shift || code==Qt::Key_Alt || code==Qt::Key_Meta) return true;
+        const bool clear=modifiers==Qt::NoModifier && (code==Qt::Key_Backspace || code==Qt::Key_Delete);
+        const QList<int> service={Qt::Key_Escape,Qt::Key_Tab,Qt::Key_Backspace,Qt::Key_Return,Qt::Key_Enter,Qt::Key_Insert,Qt::Key_Delete,Qt::Key_Pause,Qt::Key_Print,Qt::Key_SysReq,Qt::Key_Clear,Qt::Key_Home,Qt::Key_End,Qt::Key_Left,Qt::Key_Up,Qt::Key_Right,Qt::Key_Down,Qt::Key_PageUp,Qt::Key_PageDown,Qt::Key_CapsLock,Qt::Key_NumLock,Qt::Key_ScrollLock};
+        if(modifiers==Qt::NoModifier && !clear && (code<0x80 || service.contains(code))) { if(code!=Qt::Key_Escape) cancelRecording(); return true; }
+        if(code!=Qt::Key_unknown) finishRecording(clear ? QKeySequence() : QKeySequence(QKeyCombination(modifiers,Qt::Key(code))));
+        return true;
+    }
+    if(event->type()==QEvent::KeyPress && static_cast<QKeyEvent*>(event)->key()==Qt::Key_Escape) { cancelRecording(); event->accept(); return true; }
+    return false;
+}
+void NativeShortcutsPane::hideEvent(QHideEvent* event) { cancelRecording(); QWidget::hideEvent(event); }
 
 } // namespace telegram_like::client::app_desktop

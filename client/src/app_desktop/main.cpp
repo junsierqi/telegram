@@ -239,6 +239,7 @@ struct Args {
     bool preview_proxy = false;
     bool preview_colors = false;
     bool preview_calls = false;
+    bool preview_shortcuts = false;
     bool preview_manage = false;
     bool preview_checklist = false;
     bool preview_boost = false;
@@ -1987,7 +1988,7 @@ protected:
         if(viewerMenu && !isEnabled()) p.setOpacity(.45);
         const auto custom=action_ ? action_->property("nativeMenuInk").value<QColor>() : QColor(); const auto ink=custom.isValid() ? custom : attention_ ? native_attention_ink() : viewerMenu ? native_resolved_color("groupCallMenuFg",Qt::white) : native_contact_color(NativeContactColor::Name); p.setPen(ink); p.setFont(font());
         p.drawText(QPointF(54,8+qRound(QFontMetricsF(font()).ascent())),fontMetrics().elidedText(text(),Qt::ElideRight,std::max(0,width()-71)));
-        const auto iconInk=custom.isValid() || attention_ ? ink : viewerMenu ? native_resolved_color("groupCallMemberNotJoinedStatus",QColor("#a0a6b1")) : desktop_ui::design::colorize_theme_color(QColor(icons[scheme]),variant); const auto overrideKey=action_ ? action_->property("nativeMenuIcon").toString() : QString(); desktop_assets::native_icon(overrideKey.isEmpty() ? key_ : overrideKey,24,iconInk).paint(&p,QRect(15,5,24,24));
+        const auto iconInk=custom.isValid() || attention_ ? ink : viewerMenu ? native_resolved_color("groupCallMemberNotJoinedStatus",QColor("#a0a6b1")) : desktop_ui::design::colorize_theme_color(QColor(icons[scheme]),variant); const auto overrideKey=action_ ? action_->property("nativeMenuIcon").toString() : QString(); const auto iconKey=overrideKey.isEmpty() ? key_ : overrideKey; const auto icon=iconKey.startsWith(":/") ? desktop_assets::application_grayscale_icon(iconKey,iconInk) : desktop_assets::native_icon(iconKey,24,iconInk); icon.paint(&p,QRect(15,5,24,24));
         const auto tiny=action_ ? action_->property("nativeMenuIconText").toString() : QString(); if(!tiny.isEmpty()) { auto font=this->font(); font.setPixelSize(8); font.setWeight(QFont::DemiBold); p.setFont(font); p.setPen(iconInk); p.drawText(QPoint(29,14),tiny); }
     }
 private:
@@ -2895,12 +2896,13 @@ bool parse_args(int argc, char** argv, Args& out) {
             const auto* value = next("--backend");
             if (!value) return false;
             out.backend_provider = value;
-        } else if (arg == "--ui-preview" || arg == "--ui-preview-smoke" || arg == "--ui-preview-login" || arg == "--ui-preview-login-smoke" || arg == "--ui-preview-profile-smoke" || arg == "--ui-preview-contacts-smoke" || arg == "--ui-preview-power-smoke" || arg == "--ui-preview-media-smoke" || arg == "--ui-preview-birthday-smoke" || arg == "--ui-preview-group-smoke" || arg == "--ui-preview-channel-smoke" || arg == "--ui-preview-language-smoke" || arg == "--ui-preview-photo-smoke" || arg == "--ui-preview-proxy-smoke" || arg == "--ui-preview-colors-smoke" || arg == "--ui-preview-calls-smoke" || arg == "--ui-preview-notifications-smoke" || arg == "--ui-preview-tray-smoke" || arg == "--ui-preview-boost-smoke" || arg == "--ui-preview-checklist-smoke" || arg == "--ui-preview-manage-smoke" || arg == "--ui-preview-sharing-smoke") {
+        } else if (arg == "--ui-preview" || arg == "--ui-preview-smoke" || arg == "--ui-preview-login" || arg == "--ui-preview-login-smoke" || arg == "--ui-preview-profile-smoke" || arg == "--ui-preview-contacts-smoke" || arg == "--ui-preview-power-smoke" || arg == "--ui-preview-media-smoke" || arg == "--ui-preview-birthday-smoke" || arg == "--ui-preview-group-smoke" || arg == "--ui-preview-channel-smoke" || arg == "--ui-preview-language-smoke" || arg == "--ui-preview-photo-smoke" || arg == "--ui-preview-proxy-smoke" || arg == "--ui-preview-colors-smoke" || arg == "--ui-preview-shortcuts-smoke" || arg == "--ui-preview-calls-smoke" || arg == "--ui-preview-notifications-smoke" || arg == "--ui-preview-tray-smoke" || arg == "--ui-preview-boost-smoke" || arg == "--ui-preview-checklist-smoke" || arg == "--ui-preview-manage-smoke" || arg == "--ui-preview-sharing-smoke") {
             out.ui_preview = true;
-            out.preview_smoke = arg == "--ui-preview-tray-smoke" || arg == "--ui-preview-boost-smoke" || arg == "--ui-preview-checklist-smoke" || arg == "--ui-preview-manage-smoke" || arg == "--ui-preview-sharing-smoke" || arg == "--ui-preview-notifications-smoke" || arg == "--ui-preview-calls-smoke" || arg == "--ui-preview-colors-smoke" || arg == "--ui-preview-proxy-smoke" || arg == "--ui-preview-photo-smoke" || arg == "--ui-preview-language-smoke" || arg == "--ui-preview-channel-smoke" || arg == "--ui-preview-group-smoke" || arg == "--ui-preview-birthday-smoke" || arg == "--ui-preview-media-smoke" || arg == "--ui-preview-power-smoke" || arg == "--ui-preview-smoke" || arg == "--ui-preview-login-smoke" || arg == "--ui-preview-profile-smoke" || arg == "--ui-preview-contacts-smoke";
+            out.preview_smoke = arg == "--ui-preview-tray-smoke" || arg == "--ui-preview-boost-smoke" || arg == "--ui-preview-checklist-smoke" || arg == "--ui-preview-manage-smoke" || arg == "--ui-preview-sharing-smoke" || arg == "--ui-preview-notifications-smoke" || arg == "--ui-preview-shortcuts-smoke" || arg == "--ui-preview-calls-smoke" || arg == "--ui-preview-colors-smoke" || arg == "--ui-preview-proxy-smoke" || arg == "--ui-preview-photo-smoke" || arg == "--ui-preview-language-smoke" || arg == "--ui-preview-channel-smoke" || arg == "--ui-preview-group-smoke" || arg == "--ui-preview-birthday-smoke" || arg == "--ui-preview-media-smoke" || arg == "--ui-preview-power-smoke" || arg == "--ui-preview-smoke" || arg == "--ui-preview-login-smoke" || arg == "--ui-preview-profile-smoke" || arg == "--ui-preview-contacts-smoke";
             out.preview_profile = arg == "--ui-preview-profile-smoke";
             out.preview_contacts = arg == "--ui-preview-contacts-smoke";
             out.preview_calls = arg == "--ui-preview-calls-smoke";
+            out.preview_shortcuts = arg == "--ui-preview-shortcuts-smoke";
             out.preview_tray = arg == "--ui-preview-tray-smoke";
             out.preview_boost = arg == "--ui-preview-boost-smoke";
             out.preview_checklist = arg == "--ui-preview-checklist-smoke";
@@ -7192,7 +7194,7 @@ public:
         if (args_.ui_preview) {
             if(args_.preview_login) QTimer::singleShot(0,this,[this] { show_login_dialog(); });
             else QTimer::singleShot(0, this, [this] { connect_and_sync(); });
-            if(args_.preview_smoke) QTimer::singleShot(250,this,[this] { if(args_.preview_login) run_preview_login_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_tray || args_.preview_boost || args_.preview_checklist || args_.preview_manage || args_.preview_sharing || args_.preview_notifications || args_.preview_calls || args_.preview_contacts || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
+            if(args_.preview_smoke) QTimer::singleShot(250,this,[this] { if(args_.preview_login) run_preview_login_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_shortcuts || args_.preview_tray || args_.preview_boost || args_.preview_checklist || args_.preview_manage || args_.preview_sharing || args_.preview_notifications || args_.preview_calls || args_.preview_contacts || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
         } else if (args_.ui_workflow_smoke) {
             QTimer::singleShot(250, this, [this] { run_ui_workflow_smoke(); });
         } else if (has_remembered_login_ && !args_.gui_smoke && !password_->text().isEmpty()) {
@@ -7435,10 +7437,12 @@ public:
             show_conversation_quick_menu(conversation_id, conversations_->viewport()->mapToGlobal(pos));
         });
         QObject::connect(toggle_details_, &QPushButton::clicked, [this] { show_settings_dialog(); });
+        initialize_native_shortcuts();
     }
 
     ~DesktopWindow() override {
         shutting_down_ = true;
+        if(native_shortcut_bindings_) native_shortcut_bindings_->changed={};
         if(voice_playback_) voice_playback_->stop();
         if(modal_host_) modal_host_->dismissAll();
         if(native_call_window_) delete native_call_window_.data();
@@ -7449,6 +7453,108 @@ public:
     }
 
 private:
+    bool shortcut_preferences_persistent() const { return !args_.preview_smoke && !args_.gui_smoke && !args_.ui_workflow_smoke; }
+    bool shortcut_page_active() const {
+        return native_shortcut_pane_ && native_shortcut_pane_->isVisible() && modal_host_ && modal_host_->activeDialog()
+            && modal_host_->activeDialog()->isAncestorOf(native_shortcut_pane_);
+    }
+    void initialize_native_shortcuts() {
+        if(native_shortcut_bindings_) return;
+        QFile file(":/shortcuts/catalog.json"); if(!file.open(QIODevice::ReadOnly)) return;
+        const auto catalog=QJsonDocument::fromJson(file.readAll()).object(); native_shortcut_strings_=catalog["strings"].toObject();
+        native_shortcut_bindings_=std::make_shared<desktop_ui::NativeShortcutBindings>(catalog["entries"].toArray(),shortcut_preferences_persistent() ? QSettings().value("keyboard/shortcuts").toMap() : QVariantMap());
+        native_shortcut_bindings_->changed=[this,guard=QPointer<DesktopWindow>(this)] {
+            if(!guard || shutting_down_) return;
+            if(shortcut_preferences_persistent()) QSettings().setValue("keyboard/shortcuts",native_shortcut_bindings_->save());
+            refresh_native_shortcut_actions(); if(native_shortcut_pane_) native_shortcut_pane_->refresh();
+        };
+        refresh_native_shortcut_actions();
+    }
+    void refresh_native_shortcut_actions() {
+        if(!native_shortcut_bindings_ || shutting_down_) return;
+        for(auto action:native_shortcut_actions_) if(action) { removeAction(action); action->deleteLater(); } native_shortcut_actions_.clear();
+        QSet<QString> keys;
+        for(const auto& entry:native_shortcut_bindings_->entries()) for(const auto& key:native_shortcut_bindings_->keys(entry.command)) if(!key.isEmpty()) keys.insert(key);
+        for(const auto& key:keys) {
+            const auto sequence=QKeySequence(key,QKeySequence::PortableText); const auto commands=native_shortcut_bindings_->activeCommands(sequence); if(commands.isEmpty()) continue;
+            auto* action=new QAction(this); action->setObjectName("nativeWindowShortcut"); action->setProperty("shortcutCommands",commands); action->setShortcut(sequence); action->setShortcutContext(Qt::WindowShortcut);
+            action->setProperty("allowedDuringClientModal",commands.contains("Quit") || commands.contains("Close") || (commands.contains("Search") && shortcut_page_active()));
+            action->setAutoRepeat(commands.contains("ChatNext") || commands.contains("ChatPrevious") || commands.contains("ChatFirst") || commands.contains("ChatLast") || commands.contains("MediaNext") || commands.contains("MediaPrevious"));
+            addAction(action); native_shortcut_actions_.push_back(action);
+            connect(action,&QAction::triggered,this,[this,commands] {
+                if(shutting_down_ || (native_shortcut_pane_ && native_shortcut_pane_->recording())) return;
+                auto ordered=commands;
+                if(!native_chat_folders().isEmpty()) std::stable_sort(ordered.begin(),ordered.end(),[](const QString& a,const QString& b) { return a.startsWith("ShowFolder") || a=="ShowAllChats" ? !(b.startsWith("ShowFolder") || b=="ShowAllChats") : false; });
+                for(const auto& command:ordered) if(dispatch_native_shortcut(command)) return;
+            });
+        }
+    }
+    bool dispatch_native_shortcut(const QString& command) {
+        if(command=="Quit") { qApp->quit(); return true; }
+        if(command=="Close") { if(modal_host_ && modal_host_->depth()) modal_host_->dismissTop(); else if(auto* window=QApplication::activeWindow();window && window!=this) window->close(); else close(); return true; }
+        if(command=="Search" && shortcut_page_active()) { native_shortcut_pane_->searchField()->setFocus(); native_shortcut_pane_->searchField()->selectAll(); return true; }
+        if(modal_host_ && modal_host_->depth()) return false;
+        if(command=="Minimize") { showMinimized(); return true; }
+        if(command=="Search") { chat_filter_->setFocus(); chat_filter_->selectAll(); return true; }
+        if(command=="ShowContacts") { show_contacts_dialog(); return true; }
+        if(command=="ChatSelf") { open_saved_messages_peer(); return true; }
+        if(command=="ShowArchive") { set_sidebar_folder(SidebarFolder::Archived); return true; }
+        if(command=="ShowAllChats") { set_sidebar_folder(SidebarFolder::All); return true; }
+        if(command.startsWith("ShowFolder") || command=="FolderNext" || command=="FolderPrevious") {
+            const auto folders=native_chat_folders(); if(folders.isEmpty()) return false;
+            int index=-1; for(int i=0;i<folders.size();++i) if(folders[i].toMap().value("id").toString()==selected_native_folder_) index=i;
+            if(command=="ShowFolderLast") index=folders.size()-1;
+            else if(command=="FolderNext") index=(index+2)%(folders.size()+1)-1;
+            else if(command=="FolderPrevious") index=(index+folders.size()+1)%(folders.size()+1)-1;
+            else index=command.mid(10).toInt()-1;
+            if(index<0) set_sidebar_folder(SidebarFolder::All); else if(index<folders.size()) select_native_folder(folders[index].toMap().value("id").toString()); return true;
+        }
+        if(command.startsWith("ChatPinned")) {
+            const int wanted=command.mid(10).toInt()-1; int index=0;
+            for(int row=0;row<conversations_->count();++row) { auto* item=conversations_->item(row); const auto* peer=loaded_info_conversation(str(item->data(Qt::UserRole).toString())); if(peer && peer->pinned && index++==wanted) { conversations_->setCurrentRow(row); conversations_->itemActivated(item); return true; } }
+            return false;
+        }
+        if(command=="ChatNext" || command=="ChatPrevious" || command=="ChatFirst" || command=="ChatLast") {
+            QVector<int> rows; for(int i=0;i<conversations_->count();++i) { auto* item=conversations_->item(i); if(!item->isHidden() && item->flags().testFlag(Qt::ItemIsSelectable) && !item->data(Qt::UserRole).toString().isEmpty()) rows.push_back(i); }
+            if(rows.isEmpty()) return false; int index=rows.indexOf(conversations_->currentRow());
+            index=command=="ChatFirst" ? 0 : command=="ChatLast" ? rows.size()-1 : command=="ChatPrevious" ? (index<0 ? rows.size()-1 : (index+rows.size()-1)%rows.size()) : (index+1)%rows.size();
+            conversations_->setCurrentRow(rows[index]); conversations_->itemActivated(conversations_->item(rows[index])); return true;
+        }
+        const auto* peer=store_.selected_conversation();
+        if(command=="ReadChat") { if(!peer || peer->unread_count<=0) return false; run_mark_conversation_read(peer->conversation_id,peer->last_message_id); return true; }
+        if(command=="ArchiveChat") { if(!peer) return false; run_conversation_flag_action(peer->conversation_id,ConversationFlagOp::Archive,peer->pinned,!peer->archived,peer->muted_until_ms); return true; }
+        if(command=="ShowScheduled") { if(!peer) return false; show_scheduled_history(); return true; }
+        if(command=="ShowChatMenu") { if(!peer) return false; show_header_peer_menu(); return true; }
+        if(command=="JustSendMessage") { if(composer_->text().isEmpty()) return false; send_message(); return true; }
+        if(command=="SendSilentMessage") { if(composer_->text().isEmpty()) return false; send_message(true); return true; }
+        if(command=="ScheduleMessage") { if(composer_->text().isEmpty()) return false; show_schedule_message_dialog(); return true; }
+        if(command=="RecordVoice") { if(!peer || !composer_->isVisible() || selected_peer_read_only()) return false; start_voice_capture(); return true; }
+        if(command=="MediaPlay" || command=="MediaPause" || command=="MediaPlayPause" || command=="MediaStop") {
+            if(!voice_playback_ || voice_playback_->duration()<=0) return false;
+            if(command=="MediaStop") stop_voice_playback();
+            else if(command=="MediaPlayPause" || (command=="MediaPlay" && !voice_playback_->playing()) || (command=="MediaPause" && voice_playback_->playing())) voice_playback_->togglePause();
+            return true;
+        }
+        return false; // Source dispatch leaves unsupported/context-inapplicable commands unhandled.
+    }
+    void show_keyboard_shortcuts_dialog() {
+        initialize_native_shortcuts(); if(!native_shortcut_bindings_) return;
+        if(native_shortcut_pane_) { QWidget* page=native_shortcut_pane_; while(page && !qobject_cast<QDialog*>(page)) page=page->parentWidget(); if(auto* dialog=qobject_cast<QDialog*>(page)) { present_dialog(dialog); return; } }
+        auto sheet=native_settings_sheet(native_shortcut_strings_["title"].toString("Keyboard shortcuts"),"keyboardShortcutsModal",730);
+        auto* pane=new desktop_ui::NativeShortcutsPane(native_shortcut_bindings_,native_shortcut_strings_,sheet.dialog); native_shortcut_pane_=pane;
+        pane->configureMenu=[this](QMenu* menu) { configure_native_icon_menu(menu); };
+        pane->createDivider=[](QWidget* parent) { return new NativeSettingsDivider(parent); }; pane->refresh();
+        pane->addMenuAction=[this](QMenu* menu,const QString& text,const QString& icon,std::function<void()> callback) { add_native_icon_menu_action(menu,text,icon,std::move(callback)); };
+        if(args_.preview_smoke || args_.gui_smoke) pane->recordingAllowed=[] { return true; };
+        auto* scroll=sheet.dialog->findChild<QScrollArea*>("nativeSettingsScrollArea"); pane->scrollTo=[scroll=QPointer<QScrollArea>(scroll)](QWidget* row) { if(scroll) scroll->ensureWidgetVisible(row,0,6); };
+        pane->resetRequested=[this,page=QPointer<desktop_ui::NativeShortcutsPane>(pane),model=native_shortcut_bindings_] {
+            if(ask_confirmation(this,{},native_shortcut_strings_["reset_sure"].toString(),native_shortcut_strings_["reset"].toString(),false)==QMessageBox::Yes && page && model==native_shortcut_bindings_) model->reset();
+        };
+        static_cast<QVBoxLayout*>(sheet.dialog->layout())->insertWidget(1,pane->searchRow()); sheet.body->addWidget(pane); sheet.body->addStretch();
+        connect(sheet.dialog,&QDialog::finished,this,[this] { refresh_native_shortcut_actions(); });
+        present_dialog(sheet.dialog); refresh_native_shortcut_actions(); pane->searchField()->setFocus();
+    }
+
     void refresh_native_notification_appearance(NativeMessageNotification* notice,const desktop_ui::DesktopConversation& conversation,const desktop_ui::DesktopMessage& message) {
         const auto& theme=desktop_ui::design::active_theme(); const auto variant=desktop_ui::design::active_theme_variant(); const int scheme=int(variant);
         const char* borders[]={"#f1f1f1","#f1f1f1","#17212b","#282e33"},*service[]={"#168acd","#168acd","#73b9f5","#ebebeb"};
@@ -11310,7 +11416,7 @@ protected:
         QObject::connect(back,&QToolButton::clicked,dialog,&QDialog::reject);
         QObject::connect(close,&QToolButton::clicked,dialog,[this,page=QPointer<QDialog>(dialog)] { if(!page) return; if(modal_host_ && modal_host_->activeDialog()==page) modal_host_->dismissAll(); else page->reject(); }); root->addWidget(header);
         auto* scroll=new NativeSettingsScrollArea(); scroll->setWidgetResizable(true); scroll->setFrameShape(QFrame::NoFrame); scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-        auto* body=new QWidget(); auto* layout=new QVBoxLayout(body); layout->setContentsMargins(0,0,0,12); layout->setSpacing(0); scroll->setWidget(body); root->addWidget(scroll,1);
+        auto* body=new QWidget(); auto* layout=new QVBoxLayout(body); layout->setContentsMargins(0,0,0,12); layout->setSpacing(0); scroll->setWidget(body); root->addWidget(scroll,1); desktop_ui::install_native_settings_key_navigation(scroll,body);
         return {dialog,layout};
     }
 
@@ -12651,6 +12757,9 @@ protected:
 
         }
         sheet.body->addSpacing(5); // settingsSendTypeSkip after both radio groups.
+        sheet.body->addWidget(new NativeSettingsDivider()); sheet.body->addSpacing(6);
+        auto* shortcuts=native_settings_row(sheet.body,"Keyboard shortcuts"); shortcuts->setObjectName("chatKeyboardShortcuts"); shortcuts->setProperty("nativeApplicationIconBase",":/shortcuts/shortcut"); shortcuts->setIcon(desktop_assets::application_grayscale_icon(":/shortcuts/shortcut",native_settings_muted_ink())); shortcuts->setFixedHeight(40);
+        connect(shortcuts,&QPushButton::clicked,sheet.dialog,[this] { show_keyboard_shortcuts_dialog(); });
         sheet.body->addStretch(); present_dialog(sheet.dialog); refresh_chat_background_controls();
     }
 
@@ -16671,12 +16780,87 @@ protected:
         std::cout << "[ok ] native Calls364/37/56 geometry, drawer routing/menu/clear Cancel+empty persistence, peer jump/video redial, New Call audio/video/search/chips/Cancel and unavailable provider; no real calls/history/hardware\n";
     }
 
+    void check_preview_shortcuts() {
+        const auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
+        const auto settle=[] { QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete); qApp->processEvents(QEventLoop::AllEvents,40); };
+        initialize_native_shortcuts(); require(bool(native_shortcut_bindings_),"shortcut resource catalog missing");
+        auto model=native_shortcut_bindings_; const auto saved=*model;
+        const auto cleanup=qScopeGuard([&] { modal_host_->dismissAll(); *model=saved; refresh_native_shortcut_actions(); });
+        model->reset(); require(model->entries().size()==59,"source shortcut catalog count changed");
+        require(!dispatch_native_shortcut("MediaPlay") && !dispatch_native_shortcut("ShowRichEditor"),"inactive shortcut claimed unsupported action");
+        require(voice_playback_->start(QByteArray(),true),"isolated playback fixture failed");
+        require(dispatch_native_shortcut("MediaPause") && !voice_playback_->playing(),"media Pause did not pause voice playback");
+        require(dispatch_native_shortcut("MediaPause") && !voice_playback_->playing(),"media Pause resumed already paused playback");
+        require(dispatch_native_shortcut("MediaPlay") && voice_playback_->playing(),"media Play did not resume playback");
+        require(dispatch_native_shortcut("MediaPlayPause") && !voice_playback_->playing(),"media toggle did not pause playback");
+        require(dispatch_native_shortcut("MediaStop") && voice_playback_->duration()==0,"media Stop retained active playback");
+        require(model->activeCommands(QKeySequence("Ctrl+1")).contains("ChatPinned1") && model->activeCommands(QKeySequence("Ctrl+1")).contains("ShowAllChats"),"shared folder/pinned default lost");
+        {
+            auto sheet=native_settings_sheet("Keyboard navigation","settingsNavigationFixture",280);
+            QVector<NativeSettingsRow*> rows;
+            for(int i=0;i<8;++i) { auto* item=native_settings_row(sheet.body,QString("Row %1").arg(i)); rows.push_back(item); }
+            rows[2]->setEnabled(false); rows[3]->hide();
+            present_dialog(sheet.dialog); settle(); rows[0]->setFocus();
+            auto arrow=[&](int code) { auto* target=QApplication::focusWidget(); require(target,"settings navigation focus lost"); QKeyEvent event(QEvent::KeyPress,code,Qt::NoModifier); qApp->sendEvent(target,&event); settle(); };
+            arrow(Qt::Key_Down); require(rows[1]->hasFocus(),"Down did not select next settings row");
+            arrow(Qt::Key_Down); require(rows[4]->hasFocus(),"navigation included disabled/hidden rows");
+            arrow(Qt::Key_Up); require(rows[1]->hasFocus(),"Up did not skip unavailable rows");
+            arrow(Qt::Key_PageDown); require(rows[7]->hasFocus(),"PageDown did not clamp five-entry jump");
+            arrow(Qt::Key_Down); require(rows[0]->hasFocus(),"Down did not wrap settings rows");
+            arrow(Qt::Key_Up); require(rows[7]->hasFocus(),"Up did not wrap settings rows");
+            int clicks=0; QObject::connect(rows[7],&QPushButton::clicked,sheet.dialog,[&] { ++clicks; });
+            arrow(Qt::Key_Return); require(clicks==1,"Return failed to activate selected row");
+            QKeyEvent repeat(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier,QString(),true); qApp->sendEvent(rows[7],&repeat); require(clicks==1,"autorepeat activated selected row twice");
+            sheet.dialog->reject(); settle();
+        }
+        show_chat_settings_dialog(); settle(); auto* chat=qobject_cast<QDialog*>(first_top_level("chatSettingsModal")); require(chat,"chat settings missing");
+        auto* entry=chat->findChild<NativeSettingsRow*>("chatKeyboardShortcuts"); require(entry && !entry->icon().isNull() && entry->height()==40,"native shortcut settings entry missing"); entry->click(); settle();
+        auto* page=qobject_cast<QDialog*>(first_top_level("keyboardShortcutsModal")); auto* pane=native_shortcut_pane_.data(); require(page && pane && pane->searchRow()->height()==46,"shortcut sheet/search geometry missing");
+        auto row=[&](const QString& command,int index=0) -> NativeSettingsRow* { for(auto* item:pane->findChildren<NativeSettingsRow*>("shortcutBindingRow")) if(item->property("shortcutCommand").toString()==command && item->property("shortcutIndex").toInt()==index && !item->isHidden()) return item; return nullptr; };
+        auto key=[&](int code,Qt::KeyboardModifiers mods=Qt::NoModifier) { QKeyEvent over(QEvent::ShortcutOverride,code,mods); qApp->sendEvent(pane->searchField(),&over); QKeyEvent press(QEvent::KeyPress,code,mods); qApp->sendEvent(pane->searchField(),&press); QKeyEvent release(QEvent::KeyRelease,code,mods); qApp->sendEvent(pane->searchField(),&release); settle(); };
+        require(row("Search") && row("Search",2) && row("Quit"),"default command rows missing");
+        pane->searchField()->setText("sea ctrl"); settle(); require(row("Search") && !row("Quit"),"multiword label/key prefix filter incorrect");
+        pane->searchField()->setText("zz-no-such-command"); settle(); require(pane->findChild<QLabel*>("shortcutNoResults")->isVisible(),"shortcut empty results missing");
+        pane->searchField()->clear(); settle();
+        row("Search")->click(); require(pane->recording(),"binding click did not record"); key(Qt::Key_Q,Qt::ControlModifier); require(!pane->recording() && model->keys("Search").contains("Ctrl+Q") && model->overridden("Quit","Ctrl+Q") && page->isVisible(),"recording Ctrl+Q quit or failed to reassign");
+        require(row("Quit")->property("nativeSettingsValueStrikeout").toBool(),"displaced default binding not struck through");
+        row("Search")->click(); key(Qt::Key_Escape); require(!pane->recording() && page->isVisible() && model->keys("Search").contains("Ctrl+Q"),"Escape closed page or changed recorded key");
+        row("Search")->click(); key(Qt::Key_A); require(!pane->recording() && model->keys("Search").contains("Ctrl+Q"),"ordinary unmodified letter changed binding");
+        row("Search")->click(); key(Qt::Key_Control,Qt::ControlModifier); require(pane->recording(),"pure modifier stopped recording"); key(Qt::Key_Backspace); require(!pane->recording() && !model->keys("Search").contains("Ctrl+Q") && !model->overridden("Quit","Ctrl+Q"),"clear retained shortcut ownership");
+        auto context=[&](NativeSettingsRow* binding) { require(binding,"missing context binding"); QMetaObject::invokeMethod(binding,"customContextMenuRequested",Qt::DirectConnection,Q_ARG(QPoint,QPoint(40,15))); settle(); auto* menu=pane->findChild<QMenu*>("shortcutBindingMenu"); require(menu && menu->isVisible(),"shortcut context menu missing"); return menu; };
+        model->assign("Search",0,QKeySequence("Ctrl+F7")); settle(); auto* menu=context(row("Search")); require(menu->actions().size()==2,"modified command lacks restore action"); menu->actions().last()->trigger(); menu->close(); settle(); require(model->keys("Search").contains("Ctrl+F"),"binding reset did not restore first missing default");
+        model->restore("Search"); settle();
+        menu=context(row("Search")); menu->actions().first()->trigger(); menu->close(); settle(); require(pane->recording(),"Add another did not record new row"); key(Qt::Key_F8,Qt::ControlModifier); require(model->keys("Search").contains("Ctrl+F8"),"additional binding was not recorded");
+        const auto customIndex=model->keys("Search").indexOf("Ctrl+F8"); menu=context(row("Search",customIndex)); require(menu->actions().last()->text()=="Delete","custom binding lacks Delete"); menu->actions().last()->trigger(); menu->close(); settle(); require(!model->keys("Search").contains("Ctrl+F8"),"Delete retained custom binding");
+        menu=context(row("Search")); menu->actions().first()->trigger(); menu->close(); settle(); const auto size=model->keys("Search").size(); key(Qt::Key_Escape); require(model->keys("Search").size()==size-1 && !pane->recording(),"cancelled additional slot persisted");
+        model->assign("Search",0,QKeySequence("Ctrl+F7")); settle(); desktop_ui::NativeShortcutBindings reloaded(QJsonDocument::fromJson([&] { QFile f(":/shortcuts/catalog.json"); f.open(QIODevice::ReadOnly); return f.readAll(); }()).object()["entries"].toArray(),model->save()); require(reloaded.keys("Search").contains("Ctrl+F7"),"saved shortcut preferences did not reload");
+        model->restoreBinding("Search",0); require(model->keys("Search").contains("Ctrl+F"),"per-binding restore failed"); model->reset(); settle(); require(!model->modified(),"global reset left modified state");
+        model->assign("Search",0,QKeySequence("Ctrl+F7")); settle();
+        const auto resetThroughUi=[&](bool accept) {
+            bool handled=false;
+            QTimer::singleShot(30,this,[&,accept] {
+                auto* confirmation=modal_host_->activeDialog();
+                if(!confirmation || confirmation==page) return;
+                for(auto* button:confirmation->findChildren<QPushButton*>()) if(button->property("nativeStandardButton").toInt()==int(accept ? QMessageBox::Yes : QMessageBox::No)) { handled=true; button->click(); return; }
+                confirmation->reject();
+            });
+            pane->findChild<NativeSettingsRow*>("shortcutsReset")->click(); require(handled,"reset confirmation did not expose native actions"); settle();
+        };
+        resetThroughUi(false); require(model->modified(),"reset Cancel discarded custom bindings");
+        resetThroughUi(true); require(!model->modified(),"reset confirmation did not restore defaults");
+        if(auto* scroll=page->findChild<QScrollArea*>("nativeSettingsScrollArea")) scroll->verticalScrollBar()->setValue(0); settle();
+        require(save_gui_smoke_capture(page,"keyboard-shortcuts"),"shortcut screenshot failed");
+        pane->searchField()->setText("search"); settle(); require(save_gui_smoke_capture(page,"keyboard-shortcuts-search"),"shortcut filtered screenshot failed");
+        page->reject(); settle(); show_keyboard_shortcuts_dialog(); settle(); require(native_shortcut_pane_ && native_shortcut_pane_->searchField()->text().isEmpty(),"reopened shortcut search leaked old query");
+        std::cout << "[ok ] source shortcut entry/catalog, recording, conflict, clearing, context reset/add/delete, cancellation and preference reload\n";
+    }
+
     void run_preview_focused_frontend_smoke() {
         activate_smoke_window();
         try {
             QElapsedTimer timer; timer.start(); while((!logged_in_ || !client_) && timer.elapsed()<5000) { QEventLoop loop; QTimer::singleShot(20,&loop,&QEventLoop::quit); loop.exec(); }
             if(!client_ || !desktop_ui::is_preview_backend(*client_) || !active_cache_file_.empty()) throw std::runtime_error("focused checks require isolated preview backend");
-            if(args_.preview_tray) check_preview_tray_badge(); else if(args_.preview_boost) check_preview_boost(); else if(args_.preview_checklist) check_preview_checklist(); else if(args_.preview_manage) check_preview_management(); else if(args_.preview_sharing) check_preview_sharing(); else if(args_.preview_notifications) check_preview_notifications(); else if(args_.preview_calls) check_preview_calls(); else if(args_.preview_colors) check_preview_peer_colors(); else if(args_.preview_proxy) check_preview_proxy(); else if(args_.preview_photo) check_preview_photo_editor(); else if(args_.preview_language) check_preview_language(); else if(args_.preview_channel) check_preview_channel_description(); else if(args_.preview_group) check_preview_group_options(); else if(args_.preview_birthday) check_preview_birthday(); else if(args_.preview_media) check_preview_media_preferences(); else if(args_.preview_power) check_preview_power_usage(); else check_preview_contact_note_limit(); modal_host_->dismissAll(); std::cout << (args_.preview_tray ? "desktop preview tray frontend smoke ok\n" : args_.preview_boost ? "desktop preview boost frontend smoke ok\n" : args_.preview_checklist ? "desktop preview checklist frontend smoke ok\n" : args_.preview_manage ? "desktop preview management frontend smoke ok\n" : args_.preview_sharing ? "desktop preview sharing frontend smoke ok\n" : args_.preview_notifications ? "desktop preview notifications frontend smoke ok\n" : args_.preview_calls ? "desktop preview calls frontend smoke ok\n" : args_.preview_colors ? "desktop preview colors frontend smoke ok\n" : args_.preview_proxy ? "desktop preview proxy frontend smoke ok\n" : args_.preview_photo ? "desktop preview photo frontend smoke ok\n" : args_.preview_language ? "desktop preview language frontend smoke ok\n" : args_.preview_channel ? "desktop preview channel frontend smoke ok\n" : args_.preview_group ? "desktop preview group frontend smoke ok\n" : args_.preview_birthday ? "desktop preview birthday frontend smoke ok\n" : args_.preview_media ? "desktop preview media frontend smoke ok\n" : args_.preview_power ? "desktop preview power frontend smoke ok\n" : "desktop preview contacts frontend smoke ok\n"); qApp->exit(0);
+            if(args_.preview_shortcuts) check_preview_shortcuts(); else if(args_.preview_tray) check_preview_tray_badge(); else if(args_.preview_boost) check_preview_boost(); else if(args_.preview_checklist) check_preview_checklist(); else if(args_.preview_manage) check_preview_management(); else if(args_.preview_sharing) check_preview_sharing(); else if(args_.preview_notifications) check_preview_notifications(); else if(args_.preview_calls) check_preview_calls(); else if(args_.preview_colors) check_preview_peer_colors(); else if(args_.preview_proxy) check_preview_proxy(); else if(args_.preview_photo) check_preview_photo_editor(); else if(args_.preview_language) check_preview_language(); else if(args_.preview_channel) check_preview_channel_description(); else if(args_.preview_group) check_preview_group_options(); else if(args_.preview_birthday) check_preview_birthday(); else if(args_.preview_media) check_preview_media_preferences(); else if(args_.preview_power) check_preview_power_usage(); else check_preview_contact_note_limit(); modal_host_->dismissAll(); std::cout << (args_.preview_shortcuts ? "desktop preview shortcuts frontend smoke ok\n" : args_.preview_tray ? "desktop preview tray frontend smoke ok\n" : args_.preview_boost ? "desktop preview boost frontend smoke ok\n" : args_.preview_checklist ? "desktop preview checklist frontend smoke ok\n" : args_.preview_manage ? "desktop preview management frontend smoke ok\n" : args_.preview_sharing ? "desktop preview sharing frontend smoke ok\n" : args_.preview_notifications ? "desktop preview notifications frontend smoke ok\n" : args_.preview_calls ? "desktop preview calls frontend smoke ok\n" : args_.preview_colors ? "desktop preview colors frontend smoke ok\n" : args_.preview_proxy ? "desktop preview proxy frontend smoke ok\n" : args_.preview_photo ? "desktop preview photo frontend smoke ok\n" : args_.preview_language ? "desktop preview language frontend smoke ok\n" : args_.preview_channel ? "desktop preview channel frontend smoke ok\n" : args_.preview_group ? "desktop preview group frontend smoke ok\n" : args_.preview_birthday ? "desktop preview birthday frontend smoke ok\n" : args_.preview_media ? "desktop preview media frontend smoke ok\n" : args_.preview_power ? "desktop preview power frontend smoke ok\n" : "desktop preview contacts frontend smoke ok\n"); qApp->exit(0);
         } catch(const std::exception& error) { std::cerr << "desktop preview focused frontend smoke failed: " << error.what() << "\n"; qApp->exit(1); }
     }
 
@@ -21793,6 +21977,8 @@ protected:
         for(auto* dialog:findChildren<QDialog*>()) { if(auto* poll=dynamic_cast<NativePollDialog*>(dialog)) poll->refreshNativePalette(); else if(auto* dateTime=dynamic_cast<NativeDateTimeDialog*>(dialog)) dateTime->refreshNativePalette(); else if(auto* calendar=dynamic_cast<NativeCalendarDialog*>(dialog)) calendar->refreshNativePalette(); else if(auto* month=dynamic_cast<NativeCalendarMonthDialog*>(dialog)) month->refreshNativePalette(); }
         for(auto* dialog:findChildren<QDialog*>()) if(dialog->objectName()=="callsModal" || dialog->objectName()=="newCallModal" || dialog->objectName()=="clearCallsModal" || dialog->objectName()=="deleteCallModal" || dialog->objectName()=="favoriteReactionModal") refresh_calls_dialog_palette(dialog);
         for(auto* row:findChildren<NativeSettingsRow*>()) { const auto animation=row->property("nativeContactAnimation").toString(); if(!animation.isEmpty()) row->setIcon(desktop_assets::native_contact_action_icon(animation,row->property("nativeContactFrame").toInt(),QColor(dt::native_settings_colors().active_text))); const auto key=row->property("nativeSettingsIcon").toString(); const auto tone=row->property("nativeSettingsIconTone").toString(); const int side=row->property("nativeSettingsIconSize").isValid() ? row->property("nativeSettingsIconSize").toInt() : 24; if(!key.isEmpty()) row->setIcon(line_icon(key,side,tone=="attention" ? native_attention_ink() : tone=="active" ? QColor(dt::native_settings_colors().active_text) : tone=="muted" ? native_settings_muted_ink() : native_settings_body_ink())); }
+        if(native_shortcut_pane_) native_shortcut_pane_->refreshNativePalette();
+        for(auto* row:findChildren<NativeSettingsRow*>()) { const auto base=row->property("nativeApplicationIconBase").toString(); if(!base.isEmpty()) row->setIcon(desktop_assets::application_grayscale_icon(base,native_settings_muted_ink())); }
         for(auto* label:findChildren<QLabel*>()) if(label->property("nativeSettingsSection").toBool()) label->update();
         for(auto* label:findChildren<QLabel*>()) if(label->property("nativeSettingsHelp").toBool()) label->setStyleSheet(QString("color:%1;background:transparent;font-size:13px;padding:10px 22px 14px;").arg(t.text_muted));
         for(auto* dialog:findChildren<QDialog*>("profileModal")) refresh_native_profile_palette(dialog);
@@ -24525,11 +24711,13 @@ protected:
                                     const std::string& message_id) {
         if (!client_ || conversation_id.empty() || message_id.empty()) return;
         auto client = client_;
+        const auto generation=session_generation_; const auto actor=store_.current_user_id(),scope=store_.account_scope();
         statusBar()->showMessage("Marking chat as read...");
-        std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, conversation_id, message_id] {
+        std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, generation, actor, scope, conversation_id, message_id] {
             const auto result = client->mark_read(conversation_id, message_id);
-            QMetaObject::invokeMethod(qApp, [this, conversation_id, message_id, result, window_guard, client] {
-                if (!window_guard || client_ != client) return;
+            QMetaObject::invokeMethod(qApp, [this, conversation_id, message_id, result, window_guard, client, generation, actor, scope] {
+                if (!window_guard || client_ != client || generation!=session_generation_
+                    || actor!=store_.current_user_id() || scope!=store_.account_scope()) return;
                 if (shutting_down_) return;
                 if (!result.ok) {
                     statusBar()->showMessage("Mark as read failed");
@@ -24919,6 +25107,10 @@ protected:
     bool responsive_info_hidden_ = false;
     int details_window_extended_by_ = 0;
     DesktopModalHost* modal_host_ = nullptr;
+    std::shared_ptr<desktop_ui::NativeShortcutBindings> native_shortcut_bindings_;
+    QPointer<desktop_ui::NativeShortcutsPane> native_shortcut_pane_;
+    QJsonObject native_shortcut_strings_;
+    QVector<QPointer<QAction>> native_shortcut_actions_;
     Args args_;
     bool capture_layout_active_ {false};
     bool capture_full_region_ {false};
@@ -25295,7 +25487,7 @@ int main(int argc, char** argv) {
     DesktopWindow window(args);
     if(args.gui_smoke || args.preview_smoke || args.ui_workflow_smoke) std::cout << "[startup] window ready\n";
     if (args.ui_preview) window.setWindowTitle(QStringLiteral("UI Preview — local sample data"));
-    auto* quit=new QAction(&window); quit->setProperty("allowedDuringClientModal",true); quit->setShortcut(QKeySequence(QStringLiteral("Ctrl+Q"))); window.addAction(quit); QObject::connect(quit,&QAction::triggered,&app,&QCoreApplication::quit);
+    // Window shortcuts, including Quit, are owned by the configurable native dispatcher.
     window.show();
     return app.exec();
 }

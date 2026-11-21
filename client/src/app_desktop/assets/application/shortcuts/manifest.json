@@ -1,0 +1,85 @@
+{
+  "upstream_commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+  "sources": [
+    {
+      "path": "Telegram/SourceFiles/settings/sections/settings_shortcuts.cpp",
+      "sha256": "8a54458a0a7eb2e4d894c41f9e8cbfd84cab36e6edb914351d6de9e0284815d6"
+    },
+    {
+      "path": "Telegram/Resources/langs/lang.strings",
+      "sha256": "fdbc1fba41278275a8bc901591c24098cca19fc6ac9af4de12dc4b80560f4994"
+    },
+    {
+      "path": "Telegram/SourceFiles/core/shortcuts.cpp",
+      "sha256": "edee217d8652b60ee35a6738e3ff7601fd0ce4dd1918fa15f98c07abc25cc7da"
+    },
+    {
+      "path": "Telegram/SourceFiles/core/shortcuts.h",
+      "sha256": "ca1b8e46a1d3fea82eaeea260d8fa1f333c0474395600a283ae88cc85eea7465"
+    }
+  ],
+  "masks": [
+    {
+      "path": "shortcut.png",
+      "upstream_path": "Telegram/Resources/icons/menu/shortcut.png",
+      "sha256": "df046a55a6553480255a1149b4cafe2a80de5a6a231337b4fbef6998f345a5de"
+    },
+    {
+      "path": "shortcut@2x.png",
+      "upstream_path": "Telegram/Resources/icons/menu/shortcut@2x.png",
+      "sha256": "669e43581d2bca608c6199d2b9f22d826b1fa0f7e8b01147782db2ecc9c25fbb"
+    },
+    {
+      "path": "shortcut@3x.png",
+      "upstream_path": "Telegram/Resources/icons/menu/shortcut@3x.png",
+      "sha256": "bb1d3096d3f7b01d54a0e8c8972df5bd9cf0498a55fc4358582951fcc2593c6e"
+    },
+    {
+      "path": "topics.png",
+      "upstream_path": "Telegram/Resources/icons/menu/topics.png",
+      "sha256": "355f00db0eeebc1beb0ab4a2d38edfe2b3f38a448e932d64e6cffd26419380e8"
+    },
+    {
+      "path": "topics@2x.png",
+      "upstream_path": "Telegram/Resources/icons/menu/topics@2x.png",
+      "sha256": "a83647d41b9cbc975da4ea94c4b18ea796d9a2e2eb0042f34eaee5bc2ea1b27d"
+    },
+    {
+      "path": "topics@3x.png",
+      "upstream_path": "Telegram/Resources/icons/menu/topics@3x.png",
+      "sha256": "9f23b5f2c741ad8f0fb2b2aea81a8391fb1c9005b02607ded617c7b5ad196e64"
+    },
+    {
+      "path": "restore.png",
+      "upstream_path": "Telegram/Resources/icons/menu/restore.png",
+      "sha256": "3688d5247221745e36ef3b520a540253d60de6cb618b1b6f77a46aa931964181"
+    },
+    {
+      "path": "restore@2x.png",
+      "upstream_path": "Telegram/Resources/icons/menu/restore@2x.png",
+      "sha256": "92d0ffd7de7bdf41d773ee08a2721cb0b64899253613233e5d4ae4d3d10aa035"
+    },
+    {
+      "path": "restore@3x.png",
+      "upstream_path": "Telegram/Resources/icons/menu/restore@3x.png",
+      "sha256": "ce0c638b7deaf81b4e60e2228bca2b63b641e2b02b7586d42629991579d02c4e"
+    },
+    {
+      "path": "delete.png",
+      "upstream_path": "Telegram/Resources/icons/menu/delete.png",
+      "sha256": "8f34fd26774700453c5ac3fa0a7df71bd56f27c0a58d1bbbc84b511344ecb579"
+    },
+    {
+      "path": "delete@2x.png",
+      "upstream_path": "Telegram/Resources/icons/menu/delete@2x.png",
+      "sha256": "d9e6f4327ae39f3c2321446c884296b6e4e0b68a4e2414b398bc8aac5f6e237a"
+    },
+    {
+      "path": "delete@3x.png",
+      "upstream_path": "Telegram/Resources/icons/menu/delete@3x.png",
+      "sha256": "d504214edfe25e570f438e4a93b05af691260610c202d8b2ee1ab5977134a4e6"
+    }
+  ],
+  "license": "GPL-3.0-or-later",
+  "catalog_sha256": "ea01a3904b4e6f1f02f061793aa0fc083931bf7698e03d7e143c49aae91377ef"
+}

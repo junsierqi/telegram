@@ -8,6 +8,10 @@
 #include <QFrame>
 #include <QDialog>
 #include <QMap>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QKeySequence>
+#include <QVariantMap>
 #include <QStringList>
 #include <QPointer>
 #include <QVector>
@@ -22,6 +26,7 @@
 #include <QTime>
 #include <memory>
 #include <functional>
+#include <optional>
 
 class QPainter;
 class QDialog;
@@ -752,6 +757,71 @@ private:
     bool laying_out_ = false;
     bool syncing_geometry_ = false;
     bool shutting_down_ = false;
+};
+
+void install_native_settings_key_navigation(QScrollArea* scroll,QWidget* content);
+
+struct NativeShortcutEntry {
+    QString command,label;
+    int section=0;
+    QStringList defaults;
+};
+// Device-local shortcut preferences. Shared defaults may deliberately belong to
+// several commands; an explicit reassignment temporarily owns that sequence.
+class NativeShortcutBindings {
+public:
+    explicit NativeShortcutBindings(const QJsonArray& entries,const QVariantMap& saved={});
+    const QVector<NativeShortcutEntry>& entries() const { return entries_; }
+    QStringList keys(const QString& command) const;
+    QStringList activeCommands(const QKeySequence& key) const;
+    bool overridden(const QString& command,const QString& key) const;
+    bool modified() const;
+    bool assign(const QString& command,int index,const QKeySequence& key);
+    void addEmpty(const QString& command);
+    void remove(const QString& command,int index);
+    void restore(const QString& command);
+    void restoreBinding(const QString& command,int index);
+    void reset();
+    QVariantMap save() const;
+    std::function<void()> changed;
+    static QString canonical(const QKeySequence& key);
+    static QStringList words(QString text);
+    static bool matches(const QStringList& terms,const QStringList& query);
+private:
+    const NativeShortcutEntry* entry(const QString& command) const;
+    QVector<NativeShortcutEntry> entries_;
+    QMap<QString,QStringList> values_;
+    QMap<QString,QString> owners_;
+    void notify();
+};
+
+class NativeShortcutsPane final : public QWidget {
+public:
+    NativeShortcutsPane(std::shared_ptr<NativeShortcutBindings> bindings,const QJsonObject& strings,QWidget* parent=nullptr);
+    ~NativeShortcutsPane() override;
+    QWidget* searchRow() const;
+    QLineEdit* searchField() const;
+    void refresh();
+    void refreshNativePalette();
+    bool recording() const;
+    void beginRecording(const QString& command,int index);
+    void cancelRecording();
+    std::function<void()> resetRequested;
+    std::function<void(QWidget*)> scrollTo;
+    std::function<void(QMenu*)> configureMenu;
+    std::function<QWidget*(QWidget*)> createDivider;
+    std::function<void(QMenu*,const QString&,const QString&,std::function<void()>)> addMenuAction;
+    // Production uses actual window activation; isolated Qt fixtures supply a
+    // deterministic activation predicate without touching the Windows desktop.
+    std::function<bool()> recordingAllowed;
+protected:
+    bool eventFilter(QObject* object,QEvent* event) override;
+    void hideEvent(QHideEvent* event) override;
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+    void applyFilter();
+    void finishRecording(const std::optional<QKeySequence>& key={});
 };
 
 } // namespace telegram_like::client::app_desktop

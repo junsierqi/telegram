@@ -1,0 +1,456 @@
+{
+  "platform": "windows",
+  "entries": [
+    {
+      "command": "Close",
+      "label": "Close the window",
+      "section": 0,
+      "defaults": [
+        "ctrl+w",
+        "ctrl+f4"
+      ]
+    },
+    {
+      "command": "Lock",
+      "label": "Lock the application",
+      "section": 0,
+      "defaults": [
+        "ctrl+l"
+      ]
+    },
+    {
+      "command": "Minimize",
+      "label": "Minimize the window",
+      "section": 0,
+      "defaults": [
+        "ctrl+m"
+      ]
+    },
+    {
+      "command": "Quit",
+      "label": "Quit the application",
+      "section": 0,
+      "defaults": [
+        "ctrl+q"
+      ]
+    },
+    {
+      "command": "ReopenClosedWindow",
+      "label": "Reopen closed window",
+      "section": 0,
+      "defaults": [
+        "ctrl+shift+t"
+      ]
+    },
+    {
+      "command": "Search",
+      "label": "Search messages",
+      "section": 1,
+      "defaults": [
+        "ctrl+f",
+        "search",
+        "find"
+      ]
+    },
+    {
+      "command": "ChatPrevious",
+      "label": "Previous chat",
+      "section": 2,
+      "defaults": [
+        "ctrl+pgup",
+        "alt+up"
+      ]
+    },
+    {
+      "command": "ChatNext",
+      "label": "Next chat",
+      "section": 2,
+      "defaults": [
+        "ctrl+pgdown",
+        "alt+down"
+      ]
+    },
+    {
+      "command": "ChatFirst",
+      "label": "First chat",
+      "section": 2,
+      "defaults": [
+        "ctrl+alt+home"
+      ]
+    },
+    {
+      "command": "ChatLast",
+      "label": "Last chat",
+      "section": 2,
+      "defaults": [
+        "ctrl+alt+end"
+      ]
+    },
+    {
+      "command": "ChatSelf",
+      "label": "Saved Messages",
+      "section": 2,
+      "defaults": [
+        "ctrl+0"
+      ]
+    },
+    {
+      "command": "ChatPinned1",
+      "label": "Pinned chat #1",
+      "section": 3,
+      "defaults": [
+        "ctrl+1"
+      ]
+    },
+    {
+      "command": "ChatPinned2",
+      "label": "Pinned chat #2",
+      "section": 3,
+      "defaults": [
+        "ctrl+2"
+      ]
+    },
+    {
+      "command": "ChatPinned3",
+      "label": "Pinned chat #3",
+      "section": 3,
+      "defaults": [
+        "ctrl+3"
+      ]
+    },
+    {
+      "command": "ChatPinned4",
+      "label": "Pinned chat #4",
+      "section": 3,
+      "defaults": [
+        "ctrl+4"
+      ]
+    },
+    {
+      "command": "ChatPinned5",
+      "label": "Pinned chat #5",
+      "section": 3,
+      "defaults": [
+        "ctrl+5"
+      ]
+    },
+    {
+      "command": "ChatPinned6",
+      "label": "Pinned chat #6",
+      "section": 3,
+      "defaults": [
+        "ctrl+6"
+      ]
+    },
+    {
+      "command": "ChatPinned7",
+      "label": "Pinned chat #7",
+      "section": 3,
+      "defaults": [
+        "ctrl+7"
+      ]
+    },
+    {
+      "command": "ChatPinned8",
+      "label": "Pinned chat #8",
+      "section": 3,
+      "defaults": [
+        "ctrl+8"
+      ]
+    },
+    {
+      "command": "ShowAccount1",
+      "label": "Account #1",
+      "section": 4,
+      "defaults": []
+    },
+    {
+      "command": "ShowAccount2",
+      "label": "Account #2",
+      "section": 4,
+      "defaults": []
+    },
+    {
+      "command": "ShowAccount3",
+      "label": "Account #3",
+      "section": 4,
+      "defaults": []
+    },
+    {
+      "command": "ShowAccount4",
+      "label": "Account #4",
+      "section": 4,
+      "defaults": []
+    },
+    {
+      "command": "ShowAccount5",
+      "label": "Account #5",
+      "section": 4,
+      "defaults": []
+    },
+    {
+      "command": "ShowAccount6",
+      "label": "Account #6",
+      "section": 4,
+      "defaults": []
+    },
+    {
+      "command": "ShowAllChats",
+      "label": "All Chats folder",
+      "section": 5,
+      "defaults": [
+        "Ctrl+1"
+      ]
+    },
+    {
+      "command": "ShowFolder1",
+      "label": "Folder #1",
+      "section": 5,
+      "defaults": [
+        "Ctrl+2"
+      ]
+    },
+    {
+      "command": "ShowFolder2",
+      "label": "Folder #2",
+      "section": 5,
+      "defaults": [
+        "Ctrl+3"
+      ]
+    },
+    {
+      "command": "ShowFolder3",
+      "label": "Folder #3",
+      "section": 5,
+      "defaults": [
+        "Ctrl+4"
+      ]
+    },
+    {
+      "command": "ShowFolder4",
+      "label": "Folder #4",
+      "section": 5,
+      "defaults": [
+        "Ctrl+5"
+      ]
+    },
+    {
+      "command": "ShowFolder5",
+      "label": "Folder #5",
+      "section": 5,
+      "defaults": [
+        "Ctrl+6"
+      ]
+    },
+    {
+      "command": "ShowFolder6",
+      "label": "Folder #6",
+      "section": 5,
+      "defaults": [
+        "Ctrl+7"
+      ]
+    },
+    {
+      "command": "ShowFolderLast",
+      "label": "Last folder",
+      "section": 5,
+      "defaults": [
+        "Ctrl+8"
+      ]
+    },
+    {
+      "command": "FolderNext",
+      "label": "Next folder",
+      "section": 5,
+      "defaults": [
+        "Ctrl+Shift+Down"
+      ]
+    },
+    {
+      "command": "FolderPrevious",
+      "label": "Previous folder",
+      "section": 5,
+      "defaults": [
+        "Ctrl+Shift+Up"
+      ]
+    },
+    {
+      "command": "ShowArchive",
+      "label": "Archived chats",
+      "section": 5,
+      "defaults": [
+        "ctrl+9"
+      ]
+    },
+    {
+      "command": "ShowContacts",
+      "label": "Contacts list",
+      "section": 5,
+      "defaults": [
+        "ctrl+j"
+      ]
+    },
+    {
+      "command": "ReadChat",
+      "label": "Mark chat as read",
+      "section": 6,
+      "defaults": [
+        "ctrl+r"
+      ]
+    },
+    {
+      "command": "ArchiveChat",
+      "label": "Archive chat",
+      "section": 6,
+      "defaults": []
+    },
+    {
+      "command": "ShowScheduled",
+      "label": "Scheduled messages",
+      "section": 6,
+      "defaults": []
+    },
+    {
+      "command": "ShowChatMenu",
+      "label": "Show chat menu",
+      "section": 6,
+      "defaults": [
+        "ctrl+\\"
+      ]
+    },
+    {
+      "command": "ShowChatPreview",
+      "label": "Show chat preview",
+      "section": 6,
+      "defaults": [
+        "ctrl+]"
+      ]
+    },
+    {
+      "command": "JustSendMessage",
+      "label": "Just send",
+      "section": 7,
+      "defaults": []
+    },
+    {
+      "command": "SendSilentMessage",
+      "label": "Silent send",
+      "section": 7,
+      "defaults": []
+    },
+    {
+      "command": "ScheduleMessage",
+      "label": "Schedule",
+      "section": 7,
+      "defaults": []
+    },
+    {
+      "command": "ComposeAiApplyInPlace",
+      "label": "Apply AI style to text",
+      "section": 8,
+      "defaults": []
+    },
+    {
+      "command": "ShowRichEditor",
+      "label": "Open article editor",
+      "section": 8,
+      "defaults": []
+    },
+    {
+      "command": "ToggleWebPagePreview",
+      "label": "Toggle link preview",
+      "section": 8,
+      "defaults": []
+    },
+    {
+      "command": "StashMessage",
+      "label": "Stash or restore message",
+      "section": 8,
+      "defaults": [
+        "ctrl+s"
+      ]
+    },
+    {
+      "command": "RecordVoice",
+      "label": "Record Voice Message",
+      "section": 9,
+      "defaults": [
+        "ctrl+r"
+      ]
+    },
+    {
+      "command": "RecordRound",
+      "label": "Record Round Message",
+      "section": 9,
+      "defaults": []
+    },
+    {
+      "command": "ShowAdminLog",
+      "label": "Group/Channel Recent Actions",
+      "section": 10,
+      "defaults": []
+    },
+    {
+      "command": "MediaViewerFullscreen",
+      "label": "Toggle video fullscreen",
+      "section": 11,
+      "defaults": []
+    },
+    {
+      "command": "MediaPlay",
+      "label": "Play the media",
+      "section": 12,
+      "defaults": [
+        "media play"
+      ]
+    },
+    {
+      "command": "MediaPause",
+      "label": "Pause the media",
+      "section": 12,
+      "defaults": [
+        "media pause"
+      ]
+    },
+    {
+      "command": "MediaPlayPause",
+      "label": "Toggle media playback",
+      "section": 12,
+      "defaults": [
+        "toggle media play/pause"
+      ]
+    },
+    {
+      "command": "MediaStop",
+      "label": "Stop media playback",
+      "section": 12,
+      "defaults": [
+        "media stop"
+      ]
+    },
+    {
+      "command": "MediaPrevious",
+      "label": "Previous track",
+      "section": 12,
+      "defaults": [
+        "media previous"
+      ]
+    },
+    {
+      "command": "MediaNext",
+      "label": "Next track",
+      "section": 12,
+      "defaults": [
+        "media next"
+      ]
+    }
+  ],
+  "strings": {
+    "title": "Keyboard shortcuts",
+    "recording": "Recording...",
+    "reset": "Reset to default",
+    "reset_sure": "Are you sure you want to reset all keyboard shortcuts to their default values?",
+    "add_another": "Add another",
+    "empty": "No Results"
+  }
+}
