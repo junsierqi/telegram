@@ -16824,7 +16824,51 @@ protected:
         for(int i=0;i<model->rowCount();++i) if(model->index(i,0).data(desktop_ui::BubbleMessageModel::UnreadBarRole).toBool()) unreadVisible=view.visualRect(model->index(i,0)).intersects(view.viewport()->rect());
         require(unreadVisible,"JumpDown did not reveal the source unread destination");
         view.setStore(nullptr,{}); require(jump->isHidden(),"cleared timeline leaked previous peer corner navigation");
-        std::cout<<"[ok ] timeline JumpDown source52x62/480px/150ms/12+10 position,slide,click,RTL,disable,actual unread badge/destination and cleared-peer lifetime;reply returns/mentions/reactions remain open\n";
+        desktop_ui::DesktopChatStore replyStore; replyStore.set_current_user("alice");
+        auto replyPeer=gui_smoke_conversation("jump-replies","Reply returns",{"alice","blake"},{},1);
+        for(int i=0;i<50;++i) replyPeer.messages.push_back(gui_smoke_message("reply_"+std::to_string(i),"blake","Reply navigation "+std::to_string(i),1700000000000LL+i*1000));
+        replyPeer.messages[49].reply_to_message_id="reply_45"; replyPeer.messages[45].reply_to_message_id="reply_20"; replyPeer.messages[48].reply_to_message_id="missing-reply";
+        replyPeer.read_markers={{"alice","reply_49"}}; sync.conversations={replyPeer}; replyStore.apply_sync(sync); replyStore.set_selected_conversation("jump-replies"); view.setStore(&replyStore,"alice"); settle();
+        auto indexFor=[&](const QString& id) { for(int i=0;i<model->rowCount();++i) if(model->messageIdAt(i)==id) return model->index(i,0); return QModelIndex(); };
+        auto clickReply=[&](const QString& id) {
+            const auto index=indexFor(id); require(index.isValid(),"reply source not loaded"); view.scrollTo(index,QAbstractItemView::PositionAtCenter); settle();
+            QStyleOptionViewItem option; option.widget=&view; option.rect=view.visualRect(index); auto* delegate=dynamic_cast<desktop_ui::BubbleDelegate*>(view.itemDelegate()); const auto area=delegate->replyRect(option,index);
+            require(!area.isEmpty() && view.viewport()->rect().contains(area.center()),"reply hit target not visible");
+            const QPointF local=area.center(),global=view.viewport()->mapToGlobal(area.center());
+            QMouseEvent press(QEvent::MouseButtonPress,local,global,Qt::LeftButton,Qt::LeftButton,Qt::NoModifier); qApp->sendEvent(view.viewport(),&press);
+            QMouseEvent release(QEvent::MouseButtonRelease,local,global,Qt::LeftButton,Qt::NoButton,Qt::NoModifier); qApp->sendEvent(view.viewport(),&release); settle();
+        };
+        clickReply("reply_49"); require(wait([&] { return jump->isVisible() && animation->state()==QAbstractAnimation::Stopped; }),"near-bottom reply return did not show JumpDown");
+        require(bar->maximum()-bar->value()<480,"near-bottom reply fixture missed the source forced-visibility branch");
+        clickReply("reply_45"); jump->click(); settle();
+        require(bar->value()<bar->maximum() && bar->maximum()-bar->value()<480 && jump->isVisible(),"nested return skipped its immediate reply origin");
+        jump->click(); require(bar->value()==bar->maximum() && wait([&] { return jump->isHidden(); }),"nested return did not reach the final origin");
+        clickReply("reply_49"); const QPointF down(26,36),downGlobal=jump->mapToGlobal(down.toPoint());
+        QMouseEvent ctrlPress(QEvent::MouseButtonPress,down,downGlobal,Qt::LeftButton,Qt::LeftButton,Qt::ControlModifier); qApp->sendEvent(jump,&ctrlPress);
+        QMouseEvent ctrlRelease(QEvent::MouseButtonRelease,down,downGlobal,Qt::LeftButton,Qt::NoButton,Qt::ControlModifier); qApp->sendEvent(jump,&ctrlRelease);
+        require(bar->value()==bar->maximum() && wait([&] { return jump->isHidden(); }),"Ctrl activation did not bypass reply returns");
+        clickReply("reply_49"); replyStore.apply_message_deleted("jump-replies","reply_49"); view.setStore(&replyStore,"alice");
+        require(wait([&] { return jump->isHidden(); }),"deleted reply origin retained a corner return");
+        int missing=0; QObject::connect(&view,&desktop_ui::BubbleListView::replyTargetUnavailable,&view,[&](const QString&) { ++missing; }); clickReply("reply_48");
+        require(missing==1 && wait([&] { return jump->isHidden(); }),"missing reply target left a fabricated return"); view.setStore(nullptr,{});
+        {
+            const auto oldStore=store_; const auto oldGeneration=session_generation_; const auto oldField=conversation_->text(); const auto oldDraft=composer_snapshot(); const auto oldDrafts=composer_drafts_; const auto oldBefore=composer_before_edit_; const auto oldDraftPeer=composer_draft_peer_; const int oldScroll=messages_->verticalScrollBar()->value();
+            const auto restoreMain=qScopeGuard([&] { session_generation_=oldGeneration; store_=oldStore; conversation_->setText(oldField); render_store(); apply_composer_snapshot(oldDraft); composer_drafts_=oldDrafts; composer_before_edit_=oldBefore; composer_draft_peer_=oldDraftPeer; messages_->verticalScrollBar()->setValue(oldScroll); });
+            ++session_generation_; store_.clear(); store_.set_account_scope("timeline-controller-fixture"); store_.set_current_user("alice");
+            auto mainPeer=gui_smoke_conversation("ref_user_hello_blake","Blake",{"alice","blake"},{},1);
+            for(int i=0;i<70;++i) mainPeer.messages.push_back(gui_smoke_message("read_fixture_"+std::to_string(i),"blake","Main timeline "+std::to_string(i),1700000000000LL+i*1000));
+            mainPeer.read_markers={{"alice","read_fixture_69"}}; transport::SyncResult rootSync; rootSync.ok=true; rootSync.conversations={mainPeer}; store_.apply_sync(rootSync); store_.set_selected_conversation(mainPeer.conversation_id); conversation_->setText(qstr(mainPeer.conversation_id)); render_store(); settle();
+            composer_->setText("Keep controller draft"); messages_->scrollToBottom(); settle(); require(store_.selected_read_active(),"main bottom did not enable local reading");
+            messages_->verticalScrollBar()->setValue(0); settle(); require(!store_.selected_read_active(),"main old-history scroll still marked new messages read");
+            const QJsonObject payload{{"conversation_id",qstr(mainPeer.conversation_id)},{"message_id","read_fixture_70"},{"sender_user_id","blake"},{"text","Incoming below the viewport"},{"created_at_ms",1700000070000LL}};
+            store_.apply_push("message_deliver",QJsonDocument(QJsonObject{{"payload",payload}}).toJson(QJsonDocument::Compact).toStdString()); render_store(); settle();
+            auto* mainJump=messages_->findChild<QAbstractButton*>("timelineJumpDown"); require(!store_.selected_read_active() && store_.selected_conversation()->unread_count==1 && mainJump->property("unreadCount").toULongLong()==1,"main model replacement cleared scrolled unread count");
+            messages_->scrollToBottom(); settle(); require(store_.selected_read_active() && store_.selected_conversation()->unread_count==0,"main visible bottom did not clear incoming local count");
+            require(messages_->focusMessage("read_fixture_20") && !store_.selected_read_active(),"programmatic old-message focus failed the reading bridge");
+            messages_->scrollToBottom(); settle(); messages_->setSearchHighlight("Main timeline","read_fixture_20"); require(!store_.selected_read_active(),"search result focus did not update main reading visibility"); messages_->setSearchHighlight({},{});
+            messages_->scrollToBottom(); settle(); require(store_.selected_read_active() && store_.selected_conversation()->unread_count==0 && composer_->text()=="Keep controller draft","main bottom did not clear local unread independently of its draft");
+        }
+        std::cout<<"[ok ] timeline JumpDown source geometry/animation/unread plus actual reply hits/nested origins/Ctrl bypass/deleted+missing targets; main controller reading bridge/push count/model replacement/draft preservation; remote receipts/mentions/reactions remain open\n";
     }
 
     void check_preview_shortcuts() {

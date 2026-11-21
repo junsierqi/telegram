@@ -210,7 +210,7 @@ public:
     ~BubbleListView() override;
 
     void setStore(const DesktopChatStore* store, const std::string& current_user_id);
-    void setScheduledMode(bool enabled) { if(scheduled_mode_!=enabled) { clearMessageSelection(false); scheduled_mode_=enabled; conversation_id_.clear(); model_->setScheduledMode(enabled); } }
+    void setScheduledMode(bool enabled) { if(scheduled_mode_!=enabled) { clearMessageSelection(false); reply_returns_.clear(); scheduled_mode_=enabled; conversation_id_.clear(); model_->setScheduledMode(enabled); } }
     void setSampleMetadataEnabled(bool enabled) { model_->setSampleMetadataEnabled(enabled); }
     bool selectMessage(const QString& id,bool toggle=false);
     bool selectRangeToMessage(const QString& id);
@@ -258,6 +258,8 @@ private:
     void updateCornerNavigation(bool animated=true);
     void positionCornerNavigation();
     void activateCornerNavigation();
+    void pruneReplyReturns();
+    QStringList reply_returns_;
     QWidget* jump_down_=nullptr;
     bool corner_navigation_enabled_=false;
     void paintTelegramDoodleWallpaper(QPainter& painter, const QRect& rect) const;

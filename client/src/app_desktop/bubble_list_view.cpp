@@ -1294,6 +1294,7 @@ public:
         connect(animation_,&QVariantAnimation::finished,this,[this] { if(!shown_) hide(); }); hide();
     }
     qreal progress() const { return progress_; }
+    Qt::KeyboardModifiers activationModifiers() const { return activation_modifiers_; }
     void setCount(qulonglong count) { count_=count; setProperty("unreadCount",count); setAccessibleDescription(count ? QString("%1 unread messages").arg(count) : QString()); update(); }
     void setShown(bool shown,bool animated) {
         if(shown_==shown) { if(!animated) { animation_->stop(); progress_=shown ? 1. : 0.; setVisible(shown); } if(reposition) reposition(); return; }
@@ -1318,12 +1319,13 @@ protected:
         }
     }
     void mousePressEvent(QMouseEvent* event) override { if(event->button()==Qt::LeftButton && isEnabled()) ripple_.start(event->position(),QRectF(5,15,42,42)); QAbstractButton::mousePressEvent(event); }
-    void mouseReleaseEvent(QMouseEvent* event) override { const QPointer<NativeJumpDownButton> guard(this); QAbstractButton::mouseReleaseEvent(event); if(guard && event->button()==Qt::LeftButton) ripple_.stop(); }
+    void mouseReleaseEvent(QMouseEvent* event) override { const QPointer<NativeJumpDownButton> guard(this); activation_modifiers_=event->modifiers(); QAbstractButton::mouseReleaseEvent(event); if(guard) { activation_modifiers_=Qt::NoModifier; if(event->button()==Qt::LeftButton) ripple_.stop(); } }
     void keyPressEvent(QKeyEvent* event) override { if(event->key()==Qt::Key_Space || event->key()==Qt::Key_Return || event->key()==Qt::Key_Enter) { if(isEnabled() && !event->isAutoRepeat()) { setDown(true); ripple_.start(QPointF(26,36),QRectF(5,15,42,42)); } event->accept(); return; } QAbstractButton::keyPressEvent(event); }
-    void keyReleaseEvent(QKeyEvent* event) override { if(event->key()==Qt::Key_Space || event->key()==Qt::Key_Return || event->key()==Qt::Key_Enter) { const bool activate=isEnabled() && isDown() && !event->isAutoRepeat(); if(activate) { setDown(false); ripple_.stop(); click(); } event->accept(); return; } QAbstractButton::keyReleaseEvent(event); }
+    void keyReleaseEvent(QKeyEvent* event) override { if(event->key()==Qt::Key_Space || event->key()==Qt::Key_Return || event->key()==Qt::Key_Enter) { const bool activate=isEnabled() && isDown() && !event->isAutoRepeat(); if(activate) { const QPointer<NativeJumpDownButton> guard(this); setDown(false); ripple_.stop(); activation_modifiers_=event->modifiers(); click(); if(guard) activation_modifiers_=Qt::NoModifier; } event->accept(); return; } QAbstractButton::keyReleaseEvent(event); }
     void hideEvent(QHideEvent* event) override { ripple_.clear(); setDown(false); QAbstractButton::hideEvent(event); }
 private:
     NativeRippleAnimation ripple_; QVariantAnimation* animation_=nullptr; qreal progress_=0.; bool shown_=false; qulonglong count_=0;
+    Qt::KeyboardModifiers activation_modifiers_=Qt::NoModifier;
 };
 }
 
@@ -1378,18 +1380,32 @@ void BubbleListView::updateCornerNavigation(bool animated) {
     if(!jump_down_ || restoring_viewport_) return;
     const auto* peer=store_ ? store_->selected_conversation() : nullptr;
     const auto count=peer ? qulonglong(peer->unread_count) : 0;
+    pruneReplyReturns();
     bool unreadBelow=false;
     if(count) for(int i=0;i<model_->rowCount();++i) if(model_->index(i,0).data(BubbleMessageModel::UnreadBarRole).toBool()) { unreadBelow=visualRect(model_->index(i,0)).top()>=viewport()->height(); break; }
     auto* jump=static_cast<NativeJumpDownButton*>(jump_down_); jump->setCount(count);
-    jump->setShown(corner_navigation_enabled_ && peer && model_->rowCount()>0 && (verticalScrollBar()->maximum()-verticalScrollBar()->value()>480 || unreadBelow),animated);
+    jump->setShown(corner_navigation_enabled_ && peer && model_->rowCount()>0 && (!reply_returns_.isEmpty() || verticalScrollBar()->maximum()-verticalScrollBar()->value()>480 || unreadBelow),animated);
     positionCornerNavigation(); jump->update();
 }
 void BubbleListView::activateCornerNavigation() {
     if(!corner_navigation_enabled_ || !store_ || !store_->selected_conversation()) return;
+    const auto modifiers=QApplication::keyboardModifiers() | static_cast<NativeJumpDownButton*>(jump_down_)->activationModifiers();
+    if(!(modifiers & Qt::ControlModifier)) while(!reply_returns_.isEmpty()) {
+        const auto target=reply_returns_.takeLast(); if(focusMessage(target)) { setFocus(Qt::OtherFocusReason); return; }
+    }
     if(store_->selected_conversation()->unread_count) for(int i=0;i<model_->rowCount();++i) if(model_->index(i,0).data(BubbleMessageModel::UnreadBarRole).toBool()) {
         if(visualRect(model_->index(i,0)).top()>=viewport()->height()) { scrollTo(model_->index(i,0),QAbstractItemView::PositionAtTop); setFocus(Qt::OtherFocusReason); updateCornerNavigation(); return; } break;
     }
     scrollToBottom(); follow_bottom_=true; setFocus(Qt::OtherFocusReason); updateCornerNavigation();
+}
+
+void BubbleListView::pruneReplyReturns() {
+    while(!reply_returns_.isEmpty()) {
+        QModelIndex target;
+        for(int row=0;row<model_->rowCount();++row) if(model_->messageIdAt(row)==reply_returns_.back() && !model_->index(row,0).data(BubbleMessageModel::DeletedRole).toBool()) { target=model_->index(row,0); break; }
+        if(!target.isValid() || verticalScrollBar()->value()>=verticalScrollBar()->maximum() || visualRect(target).top()<viewport()->height()/2) reply_returns_.removeLast();
+        else break;
+    }
 }
 
 void BubbleListView::animateMessageSelection() {
@@ -1425,6 +1441,7 @@ void BubbleListView::setStore(const DesktopChatStore* store,const std::string& u
     const bool same_account=store && current_user_id_==user && wallpaper_account_scope_==store->account_scope();
     if(!same_account) { wallpaper_transition_->stop(); wallpaper_phase_=previous_wallpaper_phase_=0; wallpaper_account_scope_=store ? store->account_scope() : std::string(); }
     const bool same=store_==store && current_user_id_==user && conversation_id_==next_id;
+    if(!same || !same_account) reply_returns_.clear();
     if(!same || !same_account) clearMessageSelection(false);
     const bool own_pending=same && next && !next->messages.empty() && next->messages.back().message_id!=previous_last_message_id_ && next->messages.back().sender_user_id==user && next->messages.back().delivery_state=="pending";
     const bool follow=!same || own_pending || verticalScrollBar()->value()>=verticalScrollBar()->maximum()-2;
@@ -1492,13 +1509,17 @@ void BubbleListView::setSearchHighlight(const QString& query,const QString& focu
     if(changed) ++focus_generation_;
     highlight_query_=query; focused_message_id_=focused; model_->setSearchHighlight(query,focused);
     if(changed && !focused.isEmpty()) for(int row=0;row<model_->rowCount();++row) if(model_->messageIdAt(row)==focused) {
-        restoring_viewport_=true; scrollTo(model_->index(row),QAbstractItemView::PositionAtCenter); restoring_viewport_=false; follow_bottom_=false; break;
+        const bool restoring=restoring_viewport_; restoring_viewport_=true; scrollTo(model_->index(row),QAbstractItemView::PositionAtCenter); restoring_viewport_=restoring; follow_bottom_=false;
+        if(!restoring) { updateCornerNavigation(); emit readingPositionChanged(); } break;
     }
 }
 bool BubbleListView::focusMessage(const QString& id) {
     for(int row=0;row<model_->rowCount();++row) if(model_->messageIdAt(row)==id) {
-        focused_message_id_=id; model_->setSearchHighlight(highlight_query_,id); restoring_viewport_=true;
-        scrollTo(model_->index(row),QAbstractItemView::PositionAtCenter); restoring_viewport_=false; follow_bottom_=false;
+        while(!reply_returns_.isEmpty() && reply_returns_.back()==id) reply_returns_.removeLast();
+        const bool restoring=restoring_viewport_; restoring_viewport_=true;
+        focused_message_id_=id; model_->setSearchHighlight(highlight_query_,id);
+        scrollTo(model_->index(row),QAbstractItemView::PositionAtCenter); restoring_viewport_=restoring; follow_bottom_=false;
+        if(!restoring) { updateCornerNavigation(); emit readingPositionChanged(); }
         const auto generation=++focus_generation_;
         QTimer::singleShot(1500,this,[this,generation] { if(generation==focus_generation_) { focused_message_id_.clear(); model_->setSearchHighlight(highlight_query_,{}); } });
         return true;
@@ -1663,7 +1684,13 @@ void BubbleListView::mouseReleaseEvent(QMouseEvent* event) {
         initViewItemOption(&option);
         option.rect = visualRect(idx);
         const auto reply=delegate_->replyRect(option,idx);
-        if(reply.contains(event->pos())) { const auto target=idx.data(BubbleMessageModel::ReplyToRole).toString(); if(!focusMessage(target)) emit replyTargetUnavailable(target); event->accept(); return; }
+        if(reply.contains(event->pos())) {
+            const auto target=idx.data(BubbleMessageModel::ReplyToRole).toString(),origin=model_->messageIdAt(idx.row());
+            const bool remember=corner_navigation_enabled_ && !origin.isEmpty() && origin!=target;
+            if(remember) reply_returns_.push_back(origin);
+            if(!focusMessage(target)) { if(remember) reply_returns_.removeLast(); emit replyTargetUnavailable(target); }
+            event->accept(); return;
+        }
         if(delegate_->photoRect(option,idx).contains(event->pos())) { emit attachmentDownloadRequested(model_->messageIdAt(idx.row())); event->accept(); return; }
         const auto media=delegate_->attachmentCardRect(option,idx);
         if(media.contains(event->pos())) { const auto id=model_->messageIdAt(idx.row()); if(idx.data(BubbleMessageModel::AttachmentMimeRole).toString().startsWith("audio/")) { const qreal progress=event->pos().x()<media.left()+56 ? -1.0 : std::clamp(qreal(event->pos().x()-media.left()-56)/std::max(1,media.width()-56),qreal(0),qreal(1)); emit voicePlaybackRequested(id,progress); } else emit attachmentDownloadRequested(id); event->accept(); return; }
