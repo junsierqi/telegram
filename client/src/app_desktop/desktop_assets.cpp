@@ -65,6 +65,15 @@ const QHash<QString, QString>& icon_paths() {
     return paths;
 }
 
+QString icon_resource_base(const QString& key) {
+    // Current source consumers override the preserved reference archive.
+    if(key==QLatin1String("attach")) return QStringLiteral(":/controls/input_attach");
+    if(key==QLatin1String("photo_undo")) return QStringLiteral(":/controls/photo_undo.svg");
+    if(key==QLatin1String("photo_redo")) return QStringLiteral(":/controls/photo_redo.svg");
+    const auto path=icon_paths().value(key);
+    return path.isEmpty() ? QString() : QStringLiteral(":/native/icons/")+path;
+}
+
 QImage tinted(QImage mask, const QColor& color) {
     mask = mask.convertToFormat(QImage::Format_ARGB32_Premultiplied);
     QPainter painter(&mask);
@@ -498,7 +507,7 @@ FontRegistration register_native_fonts() {
         FontRegistration result;
         const auto load = [&](const char* name) {
             const auto id = QFontDatabase::addApplicationFont(
-                QStringLiteral(":/native/fonts/") + QString::fromLatin1(name));
+                QStringLiteral(":/controls/fonts/") + QString::fromLatin1(name));
             if (id < 0) return false;
             const auto families = QFontDatabase::applicationFontFamilies(id);
             if (families.isEmpty()) return false;
@@ -812,14 +821,14 @@ QIcon application_grayscale_icon(const QString& resourceBase,const QColor& color
 }
 
 QImage native_mask_image(const QString& key,int scale,const QColor& color) {
-    const auto path=icon_paths().value(key); if(path.isEmpty() || path.endsWith(".svg") || scale<1 || scale>3 || !color.isValid()) return {};
-    const auto suffix=scale==1 ? QString() : QString("@%1x").arg(scale); const QImage encoded(":/native/icons/"+path+suffix+".png"); if(encoded.isNull()) return {};
+    const auto path=icon_resource_base(key); if(path.isEmpty() || path.endsWith(".svg") || scale<1 || scale>3 || !color.isValid()) return {};
+    const auto suffix=scale==1 ? QString() : QString("@%1x").arg(scale); const QImage encoded(path+suffix+".png"); if(encoded.isNull()) return {};
     auto result=tinted(icon_alpha_mask(encoded),color); result.setDevicePixelRatio(scale); return result;
 }
 
 QIcon native_icon(const QString& key, int side, const QColor& color) {
     if (side <= 0 || side > 512 || !color.isValid()) return {};
-    const auto path = icon_paths().value(key);
+    const auto path = icon_resource_base(key);
     if (path.isEmpty()) return {};
     static QCache<QString, QIcon> cache(256);
     const auto cache_key = key + QLatin1Char('/') + QString::number(side)
@@ -831,7 +840,7 @@ QIcon native_icon(const QString& key, int side, const QColor& color) {
     // AddPremiumStar uses settingsButtonNoIcon's boxTextStyle (14px),
     // rather than the13px default settings font.
     star_font.setPixelSize(14);
-    const int svg_side = key==QLatin1String("poll_outline_poll_attach") ? 26 : key.startsWith(QLatin1String("poll_")) || key.startsWith(QLatin1String("header_")) ? 24 : settings_star ? QFontMetrics(star_font).ascent() : key==QLatin1String("contact_birthday") || key.startsWith(QLatin1String("photo_text_")) ? 22 : 23;
+    const int svg_side = key==QLatin1String("poll_outline_poll_attach") ? 26 : key==QLatin1String("photo_undo") || key==QLatin1String("photo_redo") || key.startsWith(QLatin1String("poll_")) || key.startsWith(QLatin1String("header_")) ? 24 : settings_star ? QFontMetrics(star_font).ascent() : key==QLatin1String("contact_birthday") || key.startsWith(QLatin1String("photo_text_")) ? 22 : 23;
     QIcon result;
     for (int scale = 1; scale <= 3; ++scale) {
         const auto suffix = scale == 1 ? QString() : QStringLiteral("@%1x").arg(scale);
@@ -839,14 +848,14 @@ QIcon native_icon(const QString& key, int side, const QColor& color) {
         if (path.endsWith(QLatin1String(".svg"))) {
             // info.style explicitly requests these original 24px vectors as
             // profile/*-23x23 icons. Render each DPR from the original vector.
-            QSvgRenderer renderer(QStringLiteral(":/native/icons/") + path);
+            QSvgRenderer renderer(path);
             if (!renderer.isValid()) continue;
             mask = QImage(svg_side * scale, svg_side * scale, QImage::Format_ARGB32_Premultiplied);
             mask.fill(Qt::transparent);
             QPainter painter(&mask);
             renderer.render(&painter, mask.rect());
         } else {
-            mask.load(QStringLiteral(":/native/icons/") + path + suffix + QStringLiteral(".png"));
+            mask.load(path + suffix + QStringLiteral(".png"));
             if (!mask.isNull()) mask = icon_alpha_mask(mask);
         }
         if (mask.isNull()) continue;

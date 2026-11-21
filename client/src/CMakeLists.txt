@@ -136,6 +136,11 @@ if(Qt6_FOUND)
     qt_add_resources(app_desktop desktop_shortcut_assets PREFIX "/shortcuts"
         BASE "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/application/shortcuts"
         FILES ${TELEGRAM_SHORTCUT_ASSETS})
+    file(GLOB_RECURSE TELEGRAM_CONTROL_ASSETS CONFIGURE_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/application/controls/*")
+    qt_add_resources(app_desktop desktop_control_assets PREFIX "/controls"
+        BASE "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/application/controls"
+        FILES ${TELEGRAM_CONTROL_ASSETS})
     # M138: BubbleListView / BubbleMessageModel / BubbleDelegate are
     # Q_OBJECT types — AUTOMOC must be on so the build generates the
     # moc_*.cpp glue. qt_add_executable does not flip this on by itself

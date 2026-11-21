@@ -1,0 +1,88 @@
+{
+  "upstream_commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+  "lib_ui_commit": "caaa3f1eb20bab7ef838c6aea35db2397e8f3f07",
+  "style_consumers": [
+    {
+      "path": "Telegram/SourceFiles/chat_helpers/chat_helpers.style",
+      "sha256": "c2575fc51cdca7254e6696af40cc9657eb8231ae8204313bafc5831e45067b54"
+    },
+    {
+      "path": "Telegram/SourceFiles/editor/editor.style",
+      "sha256": "b240166d4b7ef3e49399305d6239896603df058e72474c303ed7b46135c71e92"
+    }
+  ],
+  "assets": [
+    {
+      "path": "input_attach.png",
+      "source": "Telegram/Resources/icons/chat/input_attach.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "c9f8689d935b9bf25497c4e5271938b108e697aa49b60985d3ca5a8df7c713ef",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "input_attach@2x.png",
+      "source": "Telegram/Resources/icons/chat/input_attach@2x.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "623d6ea68884071d81487999b2b791fc237100f4dd1e9faacc557083bdcf688f",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "input_attach@3x.png",
+      "source": "Telegram/Resources/icons/chat/input_attach@3x.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "00fdf258eb8872f4c3479d0145bf03a80d067f3ebefbf4e0f92993badb6e75b9",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "photo_undo.svg",
+      "source": "Telegram/Resources/icons/menu/tabs_undo.svg",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "7469a071e2001e570a885d28337cc14fffe274c91405814b56edb3352513ea9e",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "photo_redo.svg",
+      "source": "Telegram/Resources/icons/menu/tabs_redo.svg",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "85846fea746751caa6df8b7d47ca4e57b0cbc786107faa64f37c8b84732d5f33",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "fonts/OpenSans-Regular.ttf",
+      "source": "fonts/OpenSans-Regular.ttf",
+      "repository": "lib_ui",
+      "commit": "caaa3f1eb20bab7ef838c6aea35db2397e8f3f07",
+      "sha256": "937353fd9cadf5b72ffde38b4a45907c9649a30528ac15af51684a725dd681b4",
+      "license": "Apache-2.0"
+    },
+    {
+      "path": "fonts/OpenSans-Italic.ttf",
+      "source": "fonts/OpenSans-Italic.ttf",
+      "repository": "lib_ui",
+      "commit": "caaa3f1eb20bab7ef838c6aea35db2397e8f3f07",
+      "sha256": "1207b0474e4a02f8c0e394c0a46bc6000b85467ea086999cdc1cd69e6c3df1e1",
+      "license": "Apache-2.0"
+    },
+    {
+      "path": "fonts/OpenSans-SemiBold.ttf",
+      "source": "fonts/OpenSans-SemiBold.ttf",
+      "repository": "lib_ui",
+      "commit": "caaa3f1eb20bab7ef838c6aea35db2397e8f3f07",
+      "sha256": "974e2260bc5709e097bcf1b058771ca8884b9809b369264f476e08a8da037d25",
+      "license": "Apache-2.0"
+    },
+    {
+      "path": "fonts/OpenSans-SemiBoldItalic.ttf",
+      "source": "fonts/OpenSans-SemiBoldItalic.ttf",
+      "repository": "lib_ui",
+      "commit": "caaa3f1eb20bab7ef838c6aea35db2397e8f3f07",
+      "sha256": "7b1f2bba5b751f412118a5baeeadaddd334d2af59d62b1da2542e3c314b4d24b",
+      "license": "Apache-2.0"
+    }
+  ]
+}
