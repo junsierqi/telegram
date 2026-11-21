@@ -41,6 +41,12 @@ def main():
         for scale in (1,2,3):
             suffix='' if scale==1 else f'@{scale}x'
             add(name+suffix+'.png',f'Telegram/Resources/icons/{source}{suffix}.png')
+    for name in ('document','image'):
+        for scale in (1,2,3):
+            suffix='' if scale==1 else f'@{scale}x'
+            add(f'history_file_{name}{suffix}.png',f'Telegram/Resources/icons/history_file_{name}{suffix}.png')
+    for name in ('more','cross'):
+        add(f'send_media_{name}.svg',f'Telegram/Resources/icons/send_media/send_media_{name}.svg')
     for name in ('undo','redo'):
         add(f'photo_{name}.svg',f'Telegram/Resources/icons/menu/tabs_{name}.svg')
     for name in ('bubble','arrow'):

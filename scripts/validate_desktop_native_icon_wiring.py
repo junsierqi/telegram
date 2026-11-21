@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -17,6 +18,18 @@ PATTERNS = {
 
 def inspect(root: Path) -> dict:
     icons = json.loads((root / 'client/src/app_desktop/assets/native/icon-map.json').read_text(encoding='utf-8'))
+    assets = root / 'client/src/app_desktop/assets/application/controls'
+    manifest = json.loads((assets / 'manifest.json').read_text(encoding='utf-8'))
+    provenance = {item['path']: item['sha256'] for item in manifest['assets']}
+    resolver = (root / 'client/src/app_desktop/desktop_assets.cpp').read_text(encoding='utf-8')
+    overrides = re.findall(r'if\(key==QLatin1String\("([^"]+)"\)\) return QStringLiteral\("(:/controls/[^"]+)"\);', resolver)
+    for key, resource in overrides:
+        relative = resource.removeprefix(':/controls/')
+        if not Path(relative).suffix:
+            relative += '.png'
+        assert relative in provenance, f'Control override lacks provenance: {key}: {relative}'
+        assert hashlib.sha256((assets / relative).read_bytes()).hexdigest() == provenance[relative], f'Control override resource differs: {key}'
+        icons[key] = resource
     sites = []
     for source in sorted((root / 'client/src/app_desktop').rglob('*.cpp')):
         code = source.read_text(encoding='utf-8')
@@ -28,6 +41,7 @@ def inspect(root: Path) -> dict:
     assert sites, 'No native icon call sites found; check project root/parser.'
     missing = [site for site in sites if site['key'] not in icons]
     return dict(validation_type='source-only', literal_sites=len(sites),
+                control_overrides_verified=len(overrides),
                 unique_keys=len({site['key'] for site in sites}), unmapped=missing,
                 dynamic_keys_verified=False, pixel_parity_accepted=False)
 

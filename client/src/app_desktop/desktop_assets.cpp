@@ -70,6 +70,8 @@ QString icon_resource_base(const QString& key) {
     if(key==QLatin1String("attach")) return QStringLiteral(":/controls/input_attach");
     if(key==QLatin1String("photo_undo")) return QStringLiteral(":/controls/photo_undo.svg");
     if(key==QLatin1String("photo_redo")) return QStringLiteral(":/controls/photo_redo.svg");
+    if(key==QLatin1String("send_file_more")) return QStringLiteral(":/controls/send_media_more.svg");
+    if(key==QLatin1String("send_file_remove")) return QStringLiteral(":/controls/send_media_cross.svg");
     const auto path=icon_paths().value(key);
     return path.isEmpty() ? QString() : QStringLiteral(":/native/icons/")+path;
 }
@@ -840,7 +842,7 @@ QIcon native_icon(const QString& key, int side, const QColor& color) {
     // AddPremiumStar uses settingsButtonNoIcon's boxTextStyle (14px),
     // rather than the13px default settings font.
     star_font.setPixelSize(14);
-    const int svg_side = key==QLatin1String("poll_outline_poll_attach") ? 26 : key==QLatin1String("photo_undo") || key==QLatin1String("photo_redo") || key.startsWith(QLatin1String("poll_")) || key.startsWith(QLatin1String("header_")) ? 24 : settings_star ? QFontMetrics(star_font).ascent() : key==QLatin1String("contact_birthday") || key.startsWith(QLatin1String("photo_text_")) ? 22 : 23;
+    const int svg_side = key==QLatin1String("poll_outline_poll_attach") ? 26 : key==QLatin1String("photo_undo") || key==QLatin1String("photo_redo") || key.startsWith(QLatin1String("send_file_")) || key.startsWith(QLatin1String("poll_")) || key.startsWith(QLatin1String("header_")) ? 24 : settings_star ? QFontMetrics(star_font).ascent() : key==QLatin1String("contact_birthday") || key.startsWith(QLatin1String("photo_text_")) ? 22 : 23;
     QIcon result;
     for (int scale = 1; scale <= 3; ++scale) {
         const auto suffix = scale == 1 ? QString() : QStringLiteral("@%1x").arg(scale);
