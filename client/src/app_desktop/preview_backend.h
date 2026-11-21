@@ -68,6 +68,8 @@ struct PreviewPeerDetails {
     std::optional<bool> can_send;
     std::optional<bool> can_manage_ttl;
     std::optional<bool> can_manage;
+    // Ownership is separate from generic administrative permissions.
+    std::optional<bool> is_creator;
     std::optional<PreviewGroupPermissions> group_permissions;
     std::optional<std::vector<PreviewInviteLink>> invite_links;
     std::optional<std::vector<PreviewJoinRequest>> join_requests;

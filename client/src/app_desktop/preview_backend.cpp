@@ -1091,7 +1091,8 @@ public:
         if (conversation) {
             result.can_send=conversation->peer_kind=="channel" ? creators_.contains(id) && creators_.at(id)==user_id_ : true;
             const bool member=std::find(conversation->participant_user_ids.begin(),conversation->participant_user_ids.end(),user_id_)!=conversation->participant_user_ids.end();
-            result.can_manage=member && creators_.contains(id) && creators_.at(id)==user_id_ && (conversation->peer_kind=="group" || conversation->peer_kind=="supergroup" || conversation->peer_kind=="channel");
+            result.is_creator=creators_.contains(id) && creators_.at(id)==user_id_ && (conversation->peer_kind=="group" || conversation->peer_kind=="supergroup" || conversation->peer_kind=="channel");
+            result.can_manage=member && result.is_creator.value_or(false);
             if(result.can_manage.value_or(false)) {
                 result.pending_requests_count=pending_request_count_locked(id);
                 if(const auto requests=join_requests_.find(id);requests!=join_requests_.end()) result.join_requests=requests->second;

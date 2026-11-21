@@ -990,3 +990,18 @@ Initial source checks36/43failed due unavailable Temp caches. Restored exact lib
 windeployqt6.11.3 deployed both executables and matching DLLs/plugins/FFmpeg;package artifacts/desktop-preview-pass375 adds its own qt.conf andmatching qoffscreen test plugin. Independent smoke ran with PATH restricted to package/Windows,noSDKpaths;compiled andloaded6.11.3 confirmed. Both executable PEicon group1 preserved. Package finalized only after source proof;no user-visible preview launched or closed during these checks. User mobile changes untouched;no backend protocol changes or push.
 
 Actual desktop retry via supported CUA failed before selection/input:failed to write kernel assets,path not found,os error3. No native window/flicker/hardware/clipboard proof claimed. Current UI still requires7.4.4 surface audit andnew-version captures;advanced media/backend states remain incomplete. Forward target isQt6.11.3+TD7.4.4,not a full upstream merge or completed parity claim.
+
+
+## Pass376: creator-specific peer Report menu policy
+
+Telegram Desktop7.4.4bf4f714036 Window::PeerMenu::Filler::addReport1084-1120 excludes group/channel creators. The existing menu showed Report for every group/channel. Added independent optional PreviewPeerDetails::is_creator,explicitly populated by isolated preview ownership data;production metadata remains absent until mapped. Menu Report is hidden for known creators. Direct/old peer-report callbacks andcomment submit validity reject known creator state;message-specific report behavior is preserved. Generic can_manage is not used as an ownership proxy in menu decisions.
+
+| Trace | Type | Implementation | Verification |
+|---|---|---|---|
+| C-786 | component | Peer menu Report visibility for known owner versus member/admin | Creator group/channel fixtures andexisting header menu matrix |
+| I-786 | interaction | Creator cannot open peer Report through direct/stale entry | Actual management paths anddirect dialog refusal;generic-admin counterexample |
+| S-786 | state | Separate owner capability;formal provider unknown stays absent | Preview create ownership assertion,seed member false,formal nullopt |
+
+Fresh Qt6.11.3 fixture-only/mock-only management3 light1/light2/dark2,full-light,GUI1 andtray pass;real-product-path localhostTCP7/7. Source-only43checks857inputs6freshmanifests43scripts2runners match working/index/export;allcaptures require compiled/runtime6.11.3. Previous Pass375 full2/notifications are baseline-only forSDK migration. Strict original26failed9alignment-unverified unchanged;no reference/threshold/asset updates. New optional field does not modify normal backend protocol. User mobile changes untouched,no push oruser preview closure. Same-agent validation/review;REQ-5 TASK-5 partial.
+
+Remaining audit candidate:creator/member DeleteAndLeaveHandler confirmation behavior. Menu labels themselves match7.4.4addDeleteChat883-897 andaddLeaveChat899-914 andneed nochange;do not invent owner-specific labels orfake backend success. Formal ownership metadata remains an adapter gap. New7.4.4 community/Money/welcome-message states andadvancedmedia require separate capability-aware slices. Actualdesktopconnection remains unavailable andnative animation/flicker proof is not claimed. Audit improvement:member/admin/creator matrix exposes cases missed by seed-member-only snapshots;retain independent ownership data rather than inferring it from generic management permission.

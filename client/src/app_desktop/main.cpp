@@ -8249,7 +8249,7 @@ private:
             if(!self && peer.peer_kind!="bot" && peer.peer_kind!="service") { const bool disabled=details.sharing_disabled.value_or(false); add(disabled ? "Enable Sharing" : "Disable Sharing",disabled ? "header_share_on" : "header_no_share",[this,id,disabled] { if(preview_content_sharing_disabled(id)==disabled) show_peer_sharing_action(id); }); }
         }
         add("Export chat history","header_export",[this] { show_chat_export_settings(); });
-        if(group || channel) add("Report","header_report",[this] { show_native_report_dialog(); });
+        if((group || channel) && !details.is_creator.value_or(false)) add("Report","header_report",[this] { show_native_report_dialog(); });
         // Admin-only channel operations are not inferred from a peer's name
         // or write permission. Permission metadata remains a provider gap.
         if(!channel && !supergroup) add("Clear history","header_clear",[this] { show_peer_history_removal(false); });
@@ -8339,9 +8339,10 @@ private:
 
     void show_native_report_dialog(const QStringList& messageIds={}) {
         const auto* peer=store_.selected_conversation(); if(!client_ || !peer) return;
+        if(messageIds.isEmpty() && desktop_ui::preview_peer_details(*client_,peer->conversation_id).is_creator.value_or(false)) return;
         const auto owner=client_; const auto generation=session_generation_; const auto user=store_.current_user_id(),id=peer->conversation_id;
         auto* dialog=new QDialog(this); dialog->setObjectName("reportOptionsModal"); dialog->setAttribute(Qt::WA_DeleteOnClose);
-        const auto valid=[this,owner,generation,user,id,page=QPointer<QDialog>(dialog)] { return page && page->isVisible() && owner==client_ && generation==session_generation_ && user==store_.current_user_id() && id==store_.selected_conversation_id(); };
+        const auto valid=[this,owner,generation,user,id,page=QPointer<QDialog>(dialog),peerLevel=messageIds.isEmpty()] { return page && page->isVisible() && owner==client_ && generation==session_generation_ && user==store_.current_user_id() && id==store_.selected_conversation_id() && (!peerLevel || !desktop_ui::preview_peer_details(*owner,id).is_creator.value_or(false)); };
         auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0);
         const auto titleText=!messageIds.isEmpty() ? QString("Report message") : peer->peer_kind=="channel" ? QString("Report channel") : peer->peer_kind=="bot" ? QString("Report bot") : (peer->peer_kind=="group" || peer->peer_kind=="supergroup") ? QString("Report Group") : QString("Report");
         auto* title=new NativeSettingsTitle(titleText); title->setFixedHeight(48); title->setContentsMargins(24,0,24,0); root->addWidget(title);
@@ -8358,9 +8359,10 @@ private:
 
     void show_native_report_comment(QPointer<QDialog> options,const std::string& id,const QString& label,const std::string& reason,const QStringList& messageIds,bool optional) {
         if(!options || !client_ || id!=store_.selected_conversation_id()) return;
+        if(messageIds.isEmpty() && desktop_ui::preview_peer_details(*client_,id).is_creator.value_or(false)) return;
         const auto owner=client_; const auto generation=session_generation_; const auto user=store_.current_user_id();
         auto* dialog=new QDialog(options); dialog->setObjectName("reportCommentModal"); dialog->setAttribute(Qt::WA_DeleteOnClose);
-        const auto valid=[this,owner,generation,user,id,page=QPointer<QDialog>(dialog),options] { return page && page->isVisible() && options && owner==client_ && generation==session_generation_ && user==store_.current_user_id() && id==store_.selected_conversation_id(); };
+        const auto valid=[this,owner,generation,user,id,page=QPointer<QDialog>(dialog),options,peerLevel=messageIds.isEmpty()] { return page && page->isVisible() && options && owner==client_ && generation==session_generation_ && user==store_.current_user_id() && id==store_.selected_conversation_id() && (!peerLevel || !desktop_ui::preview_peer_details(*owner,id).is_creator.value_or(false)); };
         auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0);
         auto* title=new NativeSettingsTitle(label); title->setFixedHeight(48); title->setContentsMargins(24,0,24,0); root->addWidget(title);
         auto* illustration=new NativeReportIllustration(); illustration->setObjectName("reportDetailsIllustration"); root->addWidget(illustration,0,Qt::AlignHCenter); root->addSpacing(16);
@@ -15441,10 +15443,17 @@ protected:
         const auto restore=qScopeGuard([&] { modal_host_->dismissAll(); client_=oldOwner; session_generation_=oldGeneration; store_=oldStore; conversation_->setText(qstr(store_.selected_conversation_id())); render_store(); apply_composer_snapshot(oldDraft); composer_drafts_=oldDrafts; composer_draft_peer_=oldDraftPeer; composer_before_edit_=oldBefore; });
         client_=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),"alice"); ++session_generation_; const auto owner=client_; store_.clear(); store_.set_account_scope("management-fixture"); store_.set_current_user("alice");
         require(!desktop_ui::preview_peer_details(*owner,"ref_group_three").can_manage.value_or(true),"seed group invented creator rights"); require(!desktop_ui::preview_edit_peer(*owner,"ref_group_three","Invalid","No").ok,"non-creator edited group");
+        require(!desktop_ui::preview_peer_details(*owner,"ref_group_three").is_creator.value_or(true),"seed group invented ownership");
+        { desktop_ui::DesktopConversation admin; admin.conversation_id="ref_group_three"; admin.peer_kind="group"; HeaderPeerMenuOptions options; options.can_manage=true; QMenu menu(this); populate_header_peer_menu(&menu,admin,options); bool report=false; for(auto* item:menu.actions()) report|=item->text()=="Report"; require(report,"generic admin permission was mistaken for ownership"); }
+        { auto formal=backend::make_backend(); require(!desktop_ui::preview_peer_details(*formal,"unknown").is_creator.has_value(),"formal provider invented owner metadata"); }
         for(bool channel:{false,true}) {
             const auto created=channel ? desktop_ui::preview_create_channel(*owner,"Management channel","Initial description") : owner->create_conversation({"blake"},"Management group"); require(created.ok,"management create failed"); const auto id=created.conversation.conversation_id;
             store_.apply_sync(owner->conversation_sync()); store_.set_selected_conversation(id); conversation_->setText(qstr(id)); render_store(); composer_->setText("Keep management draft");
             require(desktop_ui::preview_peer_details(*owner,id).can_manage.value_or(false),"creator capability missing");
+            require(desktop_ui::preview_peer_details(*owner,id).is_creator.value_or(false),"explicit creator metadata missing");
+            show_native_report_dialog(); require(!first_top_level("reportOptionsModal"),"creator opened peer Report through stale/direct action");
+            { QMenu menu(this); populate_header_peer_menu(&menu,*store_.selected_conversation(),true,true); for(auto* item:menu.actions()) require(item->text()!="Report","creator menu exposes peer Report"); if(!args_.smoke_save_dir.empty()) menu.grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(channel ? "peer-menu-creator-channel.png" : "peer-menu-creator-group.png")); }
+
             const auto open=[&] { show_header_peer_menu(); auto* menu=header_peer_menu_.data(); QAction* action=nullptr; for(auto* item:menu->actions()) if(item->text()==(channel ? "Manage Channel" : "Manage Group")) action=item; require(action && action->isEnabled(),"real header management action absent"); menu->close(); action->trigger(); settle(); auto* page=qobject_cast<QDialog*>(first_top_level("peerManagementModal")); require(page && page->width()==364,"management editor missing"); return page; };
             auto* page=open(); auto* title=page->findChild<QLineEdit*>("peerManagementTitle"); title->setText("Cancelled title"); page->findChild<QPushButton*>("peerManagementCancel")->click(); settle(); require(store_.selected_conversation()->title==created.conversation.title,"cancel changed title");
             page=open(); title=page->findChild<QLineEdit*>("peerManagementTitle"); title->clear(); page->findChild<QPushButton*>("peerManagementSave")->click(); require(page->isVisible(),"empty title closed editor"); title->setText(channel ? "Updated channel" : "Updated group"); auto* about=page->findChild<QPlainTextEdit*>("peerManagementAbout"); about->setPlainText("Line one\nLine two\nLine three\nLine four"); settle(); auto* description=page->findChild<QWidget*>("peerManagementDescription"); require(description && description->height()>32,"management description did not expand"); about->clear(); settle(); require(description->height()<=36 && about->placeholderText()=="Description (optional)","management description did not contract to native plain input"); about->setPlainText("Updated description"); settle();

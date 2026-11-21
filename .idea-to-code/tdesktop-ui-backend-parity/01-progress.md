@@ -13,9 +13,9 @@
 | Role | Latest Evidence | Covers |
 |------|-----------------|--------|
 | Planner | Requirements REQ-5 TASK-5 and acceptance matrix: plan the next coherent management slice in main.cpp/preview_backend.cpp/h and preview runner. Use explicit preview creator capability, guarded title/about editor, represented member/admin browsing. Preserve normal provider protocol, user mobile edits and running preview294/305. Reference edit_peer_info_box.cpp/info.style for borderless multiline description. Advanced management and strict original pixels remain open. Planned validation types: fixture-only/mock-only Qt, source-only pinned styles/export checks, manual-inspection PNGs; actual desktop needs a working native pipe. | REQ-5 |
-| Implementer | Updated client/src/app_desktop/main.cpp, scripts/validate_desktop_preview_ui.py, scripts/validate_desktop_gui_smoke.py, scripts/validate_desktop_ui_workflows.py and docs/architecture/tdesktop-parity-audit.md and docs/architecture/desktop-ui-trace.md for REQ-5 TASK-5 Pass375 C-785 I-785 S-785 explicit SDK paths,smoke compiled/loaded version identity and strict requested-version guard. Fresh6.11.3 build/package prepared;oldSDK/branches/mobile preserved. Restored exact source-check caches without changing assets. EXPLORATION_OUTPUT_ID tdesktop-ui-backend-parity-explore-r46-20261120070908 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261120070909 VISIBLE_OUTPUT_ID tdesktop-ui-backend-parity-visible-r46-20261120071002 PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261121061931. | REQ-5 |
-| Validator | Validated REQ-5 TASK-5 Pass375 fixture-only/mock-only fresh Qt6.11.3 focused3+full2+GUI1+tray+notifications exit0;all8capture manifests report compiled/runtime6.11.3 and explicit expected6.11.3. Real-product-path localhostTCP7/7. Source-only43checks857inputs8manifests43scripts2runners working/index/export match. Independent portable package fixture removes SDKpaths and observes compiled/loaded6.11.3. All6QtDLLfileversions6.11.3.0;PEicon groups checked by package finalizer. Diagnostic0match andwrong-version refusals are separate counterexamples. Evidence artifacts/desktop-page-pass375-focused.json,qa-results.json,source-proof.json,portable.json andoriginal-comparison.json. Strict26fail9unverified unchanged. Actual CUA retry failed os3 beforeinput;native windows/hardware unverified. | REQ-5 |
-| Reviewer | Pass375 same-agent review checked REQ-5 TASK-5 Implementation Quality Contract,user intent,counterexamples,risks anddiff. User-approved Qt6.11.3+TD7.4.4 target uses fresh build rather than stale6.11.0 CMake cache. SDKselection controls DLL/plugin paths;actual compiled/runtime marker rejects mislabeled DLLload even ifsmoke itself succeeds. Existing defaults retained foroldSDKcompatibility;all newacceptance explicitlypassesSDK3andexpected3. SDKupgrade broadrisk justified full2 plusfocused3/GUI/tray/notifications/TCP. Package independently starts without SDK;oldruntime not copied from priorpreview. Initial36/43cache failures repaired via exactsources andoriginaltools,notdisabledchecks orassetrewrites. Better alternative:side-by-side SDK andportable package with explicitruntime proof rather than globalPATH edits orwholesale upstreammerge. UIparity partial;no newversionpixelbaseline promotion,nativewindowproof orbackendclaim. | REQ-5 |
+| Implementer | Updated client/src/app_desktop/main.cpp,client/src/app_desktop/preview_backend.h,client/src/app_desktop/preview_backend.cpp and docs/architecture/tdesktop-parity-audit.md and docs/architecture/desktop-ui-trace.md for REQ-5 TASK-5 Pass376 C-786 I-786 S-786 explicit is_creator metadata,known-owner peer Report exclusion anddirect/stale/comment guards. Generic admin andformal-unknown distinctions retained;normal backend/mobile unchanged. EXPLORATION_OUTPUT_ID tdesktop-ui-backend-parity-explore-r46-20261120070908 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261120070909 VISIBLE_OUTPUT_ID tdesktop-ui-backend-parity-visible-r46-20261120071002 PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261121064049. | REQ-5 |
+| Validator | Validated REQ-5 TASK-5 Pass376 Qt6.11.3 fixture-only/mock-only management3 light1/light2/dark2,full-light,GUI1 andtray exit0. Creator group/channel excludes peer Report anddirect dialog entry;generic can_manage=true withoutownership retains Report;formal provider owner flag absent. Existing management,invite,header menus,report anddraft checks retained. Real-product-path localhostTCP7/7. Source-only43checks857inputs6freshmanifests43scripts2runners match working/index/export;allcapture compiled/runtime6.11.3. Evidence artifacts/desktop-page-pass376-focused.json,qa-results.json,source-proof.json,original-comparison.json. Strict26fail9unverified unchanged;native desktop unavailable. | REQ-5 |
+| Reviewer | Pass376 same-agent review checked REQ-5 TASK-5 Implementation Quality Contract,user intent,counterexamples,risks anddiff against TD7.4.4addReport. Optional explicit ownership avoids equating general administration withcreator. Known owner Report excluded inmenu andpeer-level dialog/comment validity;message-specific reporting unchanged. Formal provider unknown is not invented. Better alternative:extend existing preview permission model andcontroller guards rather than hide Report for every administrator orchange backend protocol. Actor/provider/session/peer guards andexisting menu order preserved. Creator/member/admin coverage fixes prior seed-only blindspot. Owner delete/leave andadvancednewfeatures remain separate incomplete work;no full parity/native-window claim. | REQ-5 |
 | Closer | Pre-close verify passed; prior role evidence is current. TASK-5 REQ-5 identified transient top-level menu-window source is closed by a partial milestone, while full native pixel acceptance remains incomplete. Final decision Progress with gate alignment partial26failed9unverified; final preview restarted and available. No commit,push,publish or baseline promotion. Continue static Settings/chat/info alignment with both Show-event and animation regressions retained; no blanket all-display no-flicker claim. | REQ-5 |
 
 ## Milestone History
@@ -8842,5 +8842,63 @@ Validation types: real-product-path, mock-only, fixture-only, source-only, dom-o
 ### 2026-11-21T06:19:54+00:00 - checkpoint
 
 - Detail: Pass375 Qt6.11.3 runtime and deployment: REQ-5 TASK-5 C-785 I-785 S-785 Qt6.11.3 independent build/runtime/package and explicit SDK validation; verified: fixture-only/mock-only Qt6.11.3 focused3+full2+GUI1+tray+notifications;real-product-path TCP7/7;source-only43checks857inputs8freshmanifests43scripts2runners;portableSDKfree smoke;strict26fail9unverified unchanged; gate: partial
+- Covers: REQ-5
+
+### 2026-11-21T06:23:28+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261121062328: agent owns TASK-5
+
+### 2026-11-21T06:23:28+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261121062328 for TASK-5
+
+### 2026-11-21T06:33:09+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261121063308: agent owns TASK-5
+
+### 2026-11-21T06:33:09+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261121063309 for TASK-5
+
+### 2026-11-21T06:40:48+00:00 - implementation-lease-acquire
+
+- Detail: tdesktop-ui-backend-parity-lease-r46-20261121064048: agent owns TASK-5
+
+### 2026-11-21T06:40:49+00:00 - implementation-pre-edit
+
+- Detail: Pre-edit guard OK: tdesktop-ui-backend-parity-preedit-r46-20261121064049 for TASK-5
+
+### 2026-11-21T06:41:43+00:00 - role-implementer
+
+- Detail: Updated client/src/app_desktop/main.cpp,client/src/app_desktop/preview_backend.h,client/src/app_desktop/preview_backend.cpp and docs/architecture/tdesktop-parity-audit.md and docs/architecture/desktop-ui-trace.md for REQ-5 TASK-5 Pass376 C-786 I-786 S-786 explicit is_creator metadata,known-owner peer Report exclusion anddirect/stale/comment guards. Generic admin andformal-unknown distinctions retained;normal backend/mobile unchanged. EXPLORATION_OUTPUT_ID tdesktop-ui-backend-parity-explore-r46-20261120070908 READY_TASK_OUTPUT_ID tdesktop-ui-backend-parity-r46-20261120070909 VISIBLE_OUTPUT_ID tdesktop-ui-backend-parity-visible-r46-20261120071002 PRE_EDIT_OK_ID tdesktop-ui-backend-parity-preedit-r46-20261121064049.
+- Covers: REQ-5
+
+### 2026-11-21T06:41:44+00:00 - role-validator
+
+- Detail: Validated REQ-5 TASK-5 Pass376 Qt6.11.3 fixture-only/mock-only management3 light1/light2/dark2,full-light,GUI1 andtray exit0. Creator group/channel excludes peer Report anddirect dialog entry;generic can_manage=true withoutownership retains Report;formal provider owner flag absent. Existing management,invite,header menus,report anddraft checks retained. Real-product-path localhostTCP7/7. Source-only43checks857inputs6freshmanifests43scripts2runners match working/index/export;allcapture compiled/runtime6.11.3. Evidence artifacts/desktop-page-pass376-focused.json,qa-results.json,source-proof.json,original-comparison.json. Strict26fail9unverified unchanged;native desktop unavailable.
+- Covers: REQ-5
+
+### 2026-11-21T06:41:44+00:00 - role-reviewer
+
+- Detail: Pass376 same-agent review checked REQ-5 TASK-5 Implementation Quality Contract,user intent,counterexamples,risks anddiff against TD7.4.4addReport. Optional explicit ownership avoids equating general administration withcreator. Known owner Report excluded inmenu andpeer-level dialog/comment validity;message-specific reporting unchanged. Formal provider unknown is not invented. Better alternative:extend existing preview permission model andcontroller guards rather than hide Report for every administrator orchange backend protocol. Actor/provider/session/peer guards andexisting menu order preserved. Creator/member/admin coverage fixes prior seed-only blindspot. Owner delete/leave andadvancednewfeatures remain separate incomplete work;no full parity/native-window claim.
+- Covers: REQ-5
+
+## Pass376 native creator Report menu policy (gate: partial)
+
+- Timestamp: 2026-11-21T06:41:45+00:00
+- Delivered: REQ-5 TASK-5 C-786 I-786 S-786 explicit creator metadata andnative peer Report menu exclusion/guards
+- Verified: fixture-only/mock-only Qt6.11.3 management3+full-light+GUI1+tray;real-product-path TCP7/7;source-only43checks857inputs6freshmanifests43scripts2runners;strict26fail9unverified unchanged
+- Next: Audit creator/member delete-leave confirmations against7.4.4 source,thenremaining menu/profile/media differences onQt6.11.3;backend verification later
+- Covers: REQ-5
+
+### Verification - Pass376 native creator Report menu policy (gate: partial)
+
+- Timestamp: 2026-11-21T06:41:45+00:00
+- Verified: fixture-only/mock-only Qt6.11.3 management3+full-light+GUI1+tray;real-product-path TCP7/7;source-only43checks857inputs6freshmanifests43scripts2runners;strict26fail9unverified unchanged
+- Covers: REQ-5
+
+### 2026-11-21T06:41:45+00:00 - checkpoint
+
+- Detail: Pass376 native creator Report menu policy: REQ-5 TASK-5 C-786 I-786 S-786 explicit creator metadata andnative peer Report menu exclusion/guards; verified: fixture-only/mock-only Qt6.11.3 management3+full-light+GUI1+tray;real-product-path TCP7/7;source-only43checks857inputs6freshmanifests43scripts2runners;strict26fail9unverified unchanged; gate: partial
 - Covers: REQ-5
 
