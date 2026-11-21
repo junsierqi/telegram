@@ -121,6 +121,11 @@ if(Qt6_FOUND)
     qt_add_resources(app_desktop desktop_native_assets PREFIX "/native"
         BASE "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/native"
         FILES ${TELEGRAM_NATIVE_ASSETS})
+    file(GLOB_RECURSE TELEGRAM_WALLET_ASSETS CONFIGURE_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/application/wallet/*")
+    qt_add_resources(app_desktop desktop_wallet_assets PREFIX "/wallet"
+        BASE "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/application/wallet"
+        FILES ${TELEGRAM_WALLET_ASSETS})
     # M138: BubbleListView / BubbleMessageModel / BubbleDelegate are
     # Q_OBJECT types — AUTOMOC must be on so the build generates the
     # moc_*.cpp glue. qt_add_executable does not flip this on by itself

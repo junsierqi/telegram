@@ -183,6 +183,8 @@ using telegram_like::client::app_desktop::NativeRippleAnimation;
 using telegram_like::client::app_desktop::NativeRadioButton;
 using telegram_like::client::app_desktop::NativePhotoEditor;
 using telegram_like::client::app_desktop::NativeEmojiPanel;
+using telegram_like::client::app_desktop::NativeWalletPanel;
+using telegram_like::client::app_desktop::NativeWalletState;
 using telegram_like::client::app_desktop::VoiceCapture;
 using telegram_like::client::app_desktop::VoicePlayback;
 using telegram_like::client::app_desktop::DesktopModalHost;
@@ -9259,18 +9261,13 @@ private:
         wallet_layout->addWidget(wallet_icon);
         auto* wallet_label = new QLabel("Wallet");
         wallet_label->setObjectName("drawerWalletText");
-        wallet_layout->addWidget(wallet_label, 1);
-        auto* wallet_badge = new QLabel("NEW");
-        wallet_badge->setAlignment(Qt::AlignCenter);
-        wallet_badge->setFixedSize(31,16);
-        wallet_badge->setStyleSheet(QStringLiteral(
-            "background:#48aee6; color:#ffffff; border-radius:5px; font-size:10px; font-weight:700;"));
-        wallet_layout->addWidget(wallet_badge);
+        wallet_label->setSizePolicy(QSizePolicy::Maximum,QSizePolicy::Preferred);
+        wallet_layout->addWidget(wallet_label); wallet_layout->addStretch();
         wallet_row->setObjectName("drawerWalletRow");
         wallet_row->setFixedHeight(40);
         wallet_row->setCursor(Qt::PointingHandCursor);
         content_layout->addWidget(wallet_row);
-        for (auto* child : { wallet_icon, wallet_label, wallet_badge }) {
+        for (auto* child : std::array<QWidget*,2>{ wallet_icon, wallet_label }) {
             child->setAttribute(Qt::WA_TransparentForMouseEvents);
         }
         QObject::connect(wallet_row,&QPushButton::clicked,drawer,[this,close_drawer] {
@@ -12953,6 +12950,10 @@ protected:
     }
 
     void open_account_features_surface(const QString& source) {
+        if(source==QStringLiteral("Wallet")) {
+            show_wallet_panel();
+            return;
+        }
         if (!client_) {
             open_settings_page_by_name(QStringLiteral("Account"));
             statusBar()->showMessage(source + QStringLiteral(" requires login"), 2200);
@@ -12983,6 +12984,72 @@ protected:
                         .arg(qstr(result.emoji_status)));
             }, Qt::QueuedConnection);
         }).detach();
+    }
+
+    bool run_wallet_panel_regression() {
+        const auto peer=store_.selected_conversation_id();
+        const auto draft=composer_->toPlainText();
+        const auto depth=modal_host_ ? modal_host_->depth() : 0;
+        open_account_features_surface("Wallet"); qApp->processEvents();
+        auto* panel=wallet_panel_.data();
+        if(!panel || !panel->isWindow() || !panel->isVisible() || panel->isModal()
+            || panel->size()!=QSize(392,620) || panel->state()!=NativeWalletState::Unsupported) return false;
+        open_account_features_surface("Wallet"); qApp->processEvents();
+        if(wallet_panel_!=panel || peer!=store_.selected_conversation_id() || draft!=composer_->toPlainText()
+            || (modal_host_ && modal_host_->depth()!=depth)) return false;
+        if(args_.ui_preview || args_.gui_smoke) {
+            if(!panel->property("walletPreviewOnly").toBool() || !panel->findChild<QWidget*>("walletPreviewCard")) return false;
+            for(const auto& name:{"walletSend","walletAddFunds"}) {
+                auto* action=panel->findChild<QPushButton*>(name); if(!action || action->isEnabled()) return false;
+            }
+            if(!args_.smoke_save_dir.empty()) panel->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("wallet-overview.png"));
+        }
+        const std::array<NativeWalletState,3> states={NativeWalletState::Unsupported,NativeWalletState::Unavailable,NativeWalletState::Unreachable};
+        const QStringList names={"unsupported","unavailable","unreachable"};
+        for(int i=0;i<int(states.size());++i) {
+            panel->setState(states[i]); qApp->processEvents();
+            if(!args_.smoke_save_dir.empty()) panel->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("wallet-"+names[i]+".png"));
+        }
+        QKeyEvent escape(QEvent::KeyPress,Qt::Key_Escape,Qt::NoModifier); QApplication::sendEvent(panel,&escape);
+        QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
+        if(wallet_panel_) return false;
+        show_wallet_panel(); qApp->processEvents();
+        if(!wallet_panel_ || wallet_panel_->state()!=NativeWalletState::Unsupported) return false;
+        const auto generation=session_generation_; ++session_generation_;
+        QEventLoop loop; QTimer::singleShot(160,&loop,&QEventLoop::quit); loop.exec();
+        QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
+        session_generation_=generation;
+        if(wallet_panel_) return false;
+        show_wallet_panel(); qApp->processEvents();
+        auto* close=wallet_panel_->findChild<QPushButton*>("walletClose");
+        if(!close || close->accessibleName().isEmpty()) return false;
+        close->click(); QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
+        if(wallet_panel_) return false;
+        std::cout << "[ok ] Wallet independent window reuse/Escape/close/account isolation; no Account navigation or invented funds\n";
+        return true;
+    }
+
+    void show_wallet_panel() {
+        if(wallet_panel_) {
+            wallet_panel_->refreshNativePalette();
+            wallet_panel_->showNormal(); wallet_panel_->raise(); wallet_panel_->activateWindow();
+            return;
+        }
+        auto* panel=new NativeWalletPanel(this); wallet_panel_=panel;
+        // No wallet-specific provider contract exists yet. Do not map the
+        // generic integer account_features.wallet_balance to a coin or address.
+        panel->setState(NativeWalletState::Unsupported);
+        if(args_.ui_preview || args_.gui_smoke) panel->setPreviewOverview(QStringLiteral("Preview Account"));
+        const auto owner=client_; const auto generation=session_generation_;
+        const auto actor=store_.current_user_id(),scope=store_.account_scope();
+        auto* validity=new QTimer(panel); validity->setInterval(100);
+        QObject::connect(validity,&QTimer::timeout,panel,[this,panel,owner,generation,actor,scope] {
+            if(shutting_down_ || client_!=owner || session_generation_!=generation
+                || store_.current_user_id()!=actor || store_.account_scope()!=scope) panel->close();
+        });
+        validity->start();
+        panel->move(frameGeometry().center()-QPoint(panel->width()/2,panel->height()/2));
+        panel->show(); panel->raise(); panel->activateWindow();
     }
 
     void request_open_chat_focus() {
@@ -17398,16 +17465,12 @@ protected:
                 schedule_theme_scheme(drawer_variant); require(wait([this,drawer_variant] { return stylesheet_variant_==drawer_variant; }),"drawer scheme roundtrip failed");
                 auto* wallet_action=account_drawer_->findChild<QPushButton*>("drawerWalletRow");
                 require(wallet_action && wallet_action->focusPolicy()!=Qt::NoFocus && wallet_action->accessibleName()=="Wallet","Wallet is not a keyboard-accessible drawer button");
-                bool wallet_opened=false; QTimer wallet_closer; wallet_closer.setInterval(10);
-                QObject::connect(&wallet_closer,&QTimer::timeout,this,[this,&wallet_opened] {
-                    if(modal_host_ && modal_host_->activeDialog() && modal_host_->activeDialog()->windowTitle()=="Wallet") { wallet_opened=true; modal_host_->activeDialog()->accept(); }
-                }); wallet_closer.start();
                 wallet_action->setFocus();
                 QKeyEvent wallet_press(QEvent::KeyPress,Qt::Key_Space,Qt::NoModifier); QApplication::sendEvent(wallet_action,&wallet_press);
                 QKeyEvent wallet_release(QEvent::KeyRelease,Qt::Key_Space,Qt::NoModifier); QApplication::sendEvent(wallet_action,&wallet_release);
-                require(wait([&wallet_opened] { return wallet_opened; }),"Wallet Space key does not open its account surface");
-                wallet_closer.stop();
-                close_top_levels("settingsModal");
+                require(wait([this] { return wallet_panel_ && wallet_panel_->isVisible(); }),"Wallet Space key does not open its independent window");
+                require(wallet_panel_->state()==NativeWalletState::Unsupported,"Wallet fabricated provider support");
+                wallet_panel_->close(); QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
                 require(wait([this] { return !account_drawer_layer_ || !account_drawer_layer_->isVisible(); }),"drawer did not finish closing after Wallet action");
                 if(animation) animation->setCurrentTime(animation->duration()); QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
                 drawer_accounts_expanded_=was_expanded;
@@ -18863,6 +18926,7 @@ protected:
     void run_gui_interaction_smoke() {
         if (!verify_native_frontend_components()) { finish_gui_smoke(false,"native frontend component checks failed"); return; }
         if (!run_gui_smoke_menu_regression()) { finish_gui_smoke(false,"native menu regression failed"); return; }
+        if (!run_wallet_panel_regression()) { finish_gui_smoke(false,"Wallet independent window regression failed"); return; }
 
         std::cout << "desktop gui smoke: start\n";
         if (!run_gui_smoke_bubble_resize_regression()) {
@@ -21374,6 +21438,7 @@ protected:
     void update_lightweight_theme_surfaces() {
         refresh_native_notification_displays();
         if(photo_viewer_) photo_viewer_->refreshNativePalette();
+        if(wallet_panel_) wallet_panel_->refreshNativePalette();
         namespace dt = telegram_like::client::app_desktop::design;
         const auto& t = dt::active_theme();
         for(auto* button:findChildren<QPushButton*>()) {
@@ -24453,6 +24518,7 @@ protected:
         }
     }
 
+    QPointer<NativeWalletPanel> wallet_panel_;
     QPointer<QMainWindow> native_call_window_;
     std::vector<CallHistoryEntry> preview_calls_;
     std::weak_ptr<backend::ChatBackend> preview_calls_owner_;

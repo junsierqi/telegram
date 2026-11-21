@@ -36,6 +36,29 @@ class QLabel;
 
 namespace telegram_like::client::app_desktop {
 
+// Wallet-specific capability states; the legacy account balance is not a
+// cryptocurrency balance and must never be mapped into this window.
+enum class NativeWalletState { Unsupported, Unavailable, Unreachable };
+
+class NativeWalletPanel final : public QDialog {
+public:
+    explicit NativeWalletPanel(QWidget* parent=nullptr);
+    void setState(NativeWalletState state);
+    // Explicit isolated sample view. Never supplied by the account balance RPC.
+    void setPreviewOverview(const QString& name);
+    [[nodiscard]] NativeWalletState state() const { return state_; }
+    void refreshNativePalette();
+protected:
+    void paintEvent(QPaintEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
+private:
+    NativeWalletState state_=NativeWalletState::Unsupported;
+    QLabel* statement_=nullptr;
+    QPushButton* close_=nullptr;
+    QScrollArea* overview_=nullptr;
+    std::function<void()> refreshOverview_;
+};
+
 struct NativeBoostCounters {
     int level=0,boosts=0,thisLevelBoosts=0,nextLevelBoosts=1,mine=0;
 };

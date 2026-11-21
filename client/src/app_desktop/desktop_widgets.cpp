@@ -41,6 +41,11 @@
 #include <QFile>
 #include <QLocale>
 #include <QWindow>
+#include <QFontDatabase>
+#include <QFontInfo>
+#include <QConicalGradient>
+#include <QRadialGradient>
+#include <array>
 #include <QTabBar>
 #include <QScrollArea>
 #include <QGridLayout>
@@ -92,6 +97,240 @@ QColor native_theme_color(const QString& key,QColor fallback) {
     QColor color(value.size()==9 && value.startsWith('#') ? value.left(7) : value);
     if(color.isValid() && value.size()==9 && value.startsWith('#')) color.setAlpha(value.mid(7,2).toInt(nullptr,16));
     return design::colorize_theme_color(color.isValid() ? color : fallback,variant);
+}
+
+namespace {
+QFont wallet_monospace_font(int pixels) {
+    // style_core_font.cpp: manual candidates on Windows; prefer a genuinely
+    // fixed-pitch system family elsewhere. Avoid the Windows Fixedsys bitmap.
+    static const QString family=[] {
+        const auto system=QFontDatabase::systemFont(QFontDatabase::FixedFont).family();
+        QString manual;
+        for(const auto& candidate:QStringList{"Cascadia Mono","Consolas","Liberation Mono","Menlo","Courier"}) {
+            if(QFontInfo(QFont(candidate)).family().trimmed().startsWith(candidate,Qt::CaseInsensitive)) { manual=candidate; break; }
+        }
+#ifdef Q_OS_WIN
+        return manual.isEmpty() ? system : manual;
+#else
+        const QFontMetrics metrics{QFont(system)};
+        return manual.isEmpty() || metrics.horizontalAdvance('i')==metrics.horizontalAdvance('W') ? system : manual;
+#endif
+    }();
+    QFont result(family); result.setPixelSize(pixels); result.setWeight(QFont::DemiBold); return result;
+}
+
+QPixmap wallet_symbol(const QString& name,int side,QColor ink,qreal ratio) {
+    QSvgRenderer svg(":/wallet/"+name+".svg");
+    QImage image(QSize(qCeil(side*ratio),qCeil(side*ratio)),QImage::Format_ARGB32_Premultiplied);
+    image.fill(Qt::transparent);
+    QPainter p(&image); svg.render(&p);
+    p.setCompositionMode(QPainter::CompositionMode_SourceIn); p.fillRect(image.rect(),ink); p.end();
+    image.setDevicePixelRatio(ratio); return QPixmap::fromImage(image);
+}
+
+// Brand background adapted from Telegram Desktop wallet/wallet_card_gradient.cpp,
+// bf4f714036f21c750d535dab199c811b3f9bfdd4, GPL-3.0-or-later.
+// Preserve the upstream sweep, softness curve, field step and sampling margin.
+QImage wallet_brand_background(QSize logical,int ratio) {
+    const auto size=logical*ratio+QSize(2,2); const int step=4*ratio;
+    const QPoint anchor(size.width()/2,size.height()/2);
+    const auto cellsTill=[step](int distance) { return (distance+step-1)/step+1; };
+    const QPoint before(cellsTill(anchor.x()),cellsTill(anchor.y()));
+    const QSize cells(before.x()+cellsTill(size.width()-anchor.x()),before.y()+cellsTill(size.height()-anchor.y()));
+    QImage field(cells,QImage::Format_ARGB32_Premultiplied);
+    QPainter p(&field); p.setRenderHint(QPainter::Antialiasing);
+    const std::array<QRgb,24> sweep={0x0773fe,0x046bfe,0x0368fe,0x046cff,0x0872ff,0x0b7aff,
+        0x1084ff,0x1594ff,0x1ea3fe,0x1da4fe,0x169cfe,0x0e94ff,0x098cff,0x0483ff,0x027eff,0x057efe,
+        0x0980ff,0x0c82ff,0x1083fe,0x178efe,0x1b9afe,0x1a96fe,0x1488ff,0x0d7dff};
+    QConicalGradient gradient(QPointF(before),90.);
+    for(int i=0;i<int(sweep.size());++i) gradient.setColorAt(i ? 1.-i*15./360. : 0.,QColor(sweep[i]));
+    gradient.setColorAt(1.,QColor(sweep[0]));
+    p.setCompositionMode(QPainter::CompositionMode_Source); p.fillRect(field.rect(),gradient);
+    p.setCompositionMode(QPainter::CompositionMode_SourceOver);
+    QRadialGradient soft(QPointF(before),55./4.);
+    const std::array<QPointF,12> stops={QPointF(0,1),{.09,.87},{.18,.69},{.27,.46},{.36,.33},{.45,.24},
+        {.55,.18},{.64,.15},{.73,.11},{.82,.05},{.91,.03},{1,0}};
+    for(const auto& stop:stops) { QColor color(14,127,255); color.setAlphaF(stop.y()); soft.setColorAt(stop.x(),color); }
+    p.fillRect(field.rect(),soft); p.end();
+    QBrush brush(field); brush.setTransform(QTransform::fromTranslate(anchor.x()-before.x()*step,anchor.y()-before.y()*step).scale(step,step));
+    QImage result(size,QImage::Format_ARGB32_Premultiplied);
+    QPainter out(&result); out.setRenderHint(QPainter::SmoothPixmapTransform);
+    out.setCompositionMode(QPainter::CompositionMode_Source); out.fillRect(result.rect(),brush);
+    return result;
+}
+
+class WalletPreviewCard final : public QWidget {
+public:
+    WalletPreviewCard(QString name,QWidget* parent):QWidget(parent),name_(std::move(name)) {
+        setObjectName("walletPreviewCard"); setFixedSize(312,190);
+        setAccessibleName("Sample wallet card; no receiving address");
+    }
+protected:
+    void paintEvent(QPaintEvent*) override {
+        const int ratio=qCeil(devicePixelRatioF());
+        if(background_.isNull() || ratio_!=ratio) { background_=wallet_brand_background(size(),ratio); ratio_=ratio; }
+        QPainter p(this); p.setRenderHint(QPainter::Antialiasing);
+        QBrush brush(background_); brush.setTransform(QTransform::fromTranslate(-1./ratio,-1./ratio).scale(1./ratio,1./ratio));
+        p.setPen(Qt::NoPen); p.setBrush(brush); p.drawRoundedRect(rect(),16,16);
+        auto major=font(); major.setPixelSize(22); major.setWeight(QFont::DemiBold);
+        const int baseline=70+QFontMetrics(major).ascent();
+        p.drawPixmap(20,70+(QFontMetrics(major).height()-20)/2,wallet_symbol("mark",20,Qt::white,devicePixelRatioF()));
+        p.setFont(major); p.setPen(Qt::white); p.drawText(QPoint(46,baseline),"0");
+        auto ticker=major; ticker.setPixelSize(16); p.setFont(ticker);
+        p.drawText(QPoint(46+QFontMetrics(major).horizontalAdvance("0")+7,baseline),"GRAM");
+        auto fiat=major; fiat.setPixelSize(14); p.setFont(fiat); p.setPen(QColor(255,255,255,153));
+        p.drawText(QPoint(20,98+QFontMetrics(fiat).ascent()),"$0.00");
+        const auto nameFont=wallet_monospace_font(13);
+        p.setFont(nameFont); p.setPen(Qt::white);
+        const auto addressFont=wallet_monospace_font(9);
+        const QFontMetrics addressMetrics(addressFont);
+        const int nameMax=width()-14-addressMetrics.height()-addressMetrics.ascent()-addressMetrics.descent()-8-20;
+        p.drawText(QPoint(20,173),QFontMetrics(nameFont).elidedText(name_.toUpper(),Qt::ElideRight,nameMax));
+        const QRect plate(224,72,46,36);
+        const qreal radians=119.72*3.14159265358979323846/180.;
+        const QPointF direction(std::sin(radians),-std::cos(radians));
+        const auto half=direction*((std::abs(plate.width()*direction.x())+std::abs(plate.height()*direction.y()))/2.);
+        QLinearGradient qr(QRectF(plate).center()-half,QRectF(plate).center()+half);
+        qr.setColorAt(.0799,QColor(255,255,255,224)); qr.setColorAt(.922,QColor(187,189,192,224));
+        p.setPen(Qt::NoPen); p.setBrush(qr); p.drawRoundedRect(plate,10,10);
+        desktop_assets::native_icon("qr",24,QColor("#737373")).paint(&p,QRect(235,78,24,24));
+    }
+private:
+    QString name_; QImage background_; int ratio_=0;
+};
+}
+
+NativeWalletPanel::NativeWalletPanel(QWidget* parent)
+    : QDialog(parent,Qt::Window|Qt::FramelessWindowHint) {
+    setObjectName("nativeWalletPanel");
+    setWindowTitle("Wallet");
+    setAttribute(Qt::WA_DeleteOnClose);
+    setWindowModality(Qt::NonModal);
+    // walletPanelSize is the complete inner panel, including its 62px title.
+    setFixedSize(392,620);
+    statement_=new QLabel(this);
+    statement_->setObjectName("walletStatement");
+    statement_->setWordWrap(true);
+    statement_->setAlignment(Qt::AlignLeft|Qt::AlignTop);
+    statement_->setGeometry(24,86,344,90);
+    auto textFont=font(); textFont.setPixelSize(13); statement_->setFont(textFont);
+    close_=new QPushButton(this);
+    close_->setObjectName("walletClose");
+    close_->setAccessibleName("Close Wallet");
+    close_->setGeometry(332,0,60,60);
+    close_->setIconSize(QSize(24,24));
+    close_->setCursor(Qt::PointingHandCursor);
+    close_->setAutoDefault(false);
+    close_->setFocusPolicy(Qt::NoFocus);
+    QObject::connect(close_,&QPushButton::clicked,this,&QDialog::close);
+    setState(NativeWalletState::Unsupported);
+}
+
+void NativeWalletPanel::setState(NativeWalletState state) {
+    state_=state;
+    setProperty("walletPreviewOnly",false);
+    if(overview_) overview_->hide();
+    statement_->show();
+    setWindowTitle("Wallet");
+    // Unsupported describes our provider capability, not a rejected official
+    // account. The other two strings are the upstream wallet statement states.
+    switch(state) {
+    case NativeWalletState::Unsupported:
+        statement_->setText("Wallet is not available on this server."); break;
+    case NativeWalletState::Unavailable:
+        statement_->setText("Wallet is not available for this account."); break;
+    case NativeWalletState::Unreachable:
+        statement_->setText("Couldn't load your wallet."); break;
+    }
+    setProperty("walletState",static_cast<int>(state));
+    refreshNativePalette();
+}
+
+void NativeWalletPanel::setPreviewOverview(const QString& name) {
+    refreshOverview_={}; delete overview_;
+    overview_=new QScrollArea(this); overview_->setObjectName("walletPreviewOverview");
+    overview_->setGeometry(0,62,392,558); overview_->setFrameShape(QFrame::NoFrame);
+    overview_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff); overview_->setWidgetResizable(true);
+    auto* content=new QWidget; content->setFixedWidth(392);
+    auto* layout=new QVBoxLayout(content); layout->setContentsMargins(0,6,0,0); layout->setSpacing(0);
+    layout->addWidget(new WalletPreviewCard(name,content),0,Qt::AlignHCenter);
+    auto* actions=new QWidget(content); actions->setFixedHeight(52);
+    auto* buttons=new QHBoxLayout(actions); buttons->setContentsMargins(20,12,20,0); buttons->setSpacing(12);
+    QVector<QPushButton*> disabled;
+    for(const auto& text:QStringList{"Add Funds","Send"}) {
+        auto* button=new QPushButton(text,actions); button->setAccessibleName(text);
+        button->setObjectName(text=="Send" ? "walletSend" : "walletAddFunds");
+        button->setFixedHeight(40); button->setEnabled(false);
+        button->setToolTip("Not available in UI preview"); buttons->addWidget(button); disabled.push_back(button);
+    }
+    layout->addWidget(actions); layout->addSpacing(12);
+    auto* about=new QWidget(content); auto* rows=new QVBoxLayout(about);
+    rows->setContentsMargins(0,24,0,24); rows->setSpacing(20);
+    QVector<QLabel*> titles,texts,icons;
+    const QStringList headings={"Send Money Instantly","No Fees","Blockchain Verified"};
+    const QStringList descriptions={"Send Grams in any chat, just like sharing a photo.",
+        "First 5 transfers each day are free, the rest cost almost nothing.",
+        "All transactions are recorded and verifiable on a public ledger."};
+    const QStringList symbols={"instant","fees","chain"};
+    for(int i=0;i<headings.size();++i) {
+        auto* row=new QWidget(about); auto* grid=new QGridLayout(row);
+        grid->setContentsMargins(48,0,54,0); grid->setHorizontalSpacing(18); grid->setVerticalSpacing(3);
+        auto* icon=new QLabel(row); icon->setFixedSize(24,24); icon->setProperty("walletSymbol",symbols[i]);
+        auto* title=new QLabel(headings[i],row); auto titleFont=font(); titleFont.setPixelSize(15); titleFont.setWeight(QFont::DemiBold); title->setFont(titleFont);
+        auto* text=new QLabel(descriptions[i],row); auto bodyFont=font(); bodyFont.setPixelSize(13); text->setFont(bodyFont); text->setWordWrap(true); text->setFixedWidth(248);
+        grid->addWidget(icon,0,0,2,1,Qt::AlignTop); grid->addWidget(title,0,1); grid->addWidget(text,1,1);
+        rows->addWidget(row); icons.push_back(icon); titles.push_back(title); texts.push_back(text);
+    }
+    layout->addWidget(about); layout->addStretch();
+    overview_->setWidget(content);
+    refreshOverview_=[this,content,disabled,titles,texts,icons] {
+        const auto bg=native_theme_color("windowBg",Qt::white);
+        auto palette=overview_->palette(); palette.setColor(QPalette::Window,bg); palette.setColor(QPalette::Base,bg);
+        overview_->setPalette(palette); overview_->viewport()->setPalette(palette); content->setPalette(palette); content->setAutoFillBackground(true);
+        const auto primary=native_theme_color("windowBoldFg",Qt::black),secondary=native_theme_color("windowSubTextFg",QColor("#707579"));
+        for(auto* title:titles) title->setStyleSheet("background:transparent;color:"+primary.name()+";");
+        for(auto* text:texts) text->setStyleSheet("background:transparent;color:"+secondary.name()+";");
+        for(auto* icon:icons) icon->setPixmap(wallet_symbol(icon->property("walletSymbol").toString(),24,primary,devicePixelRatioF()));
+        const auto buttonBg=native_theme_color("activeButtonBg",QColor("#40a7e3")),buttonFg=native_theme_color("activeButtonFg",Qt::white);
+        const QColor faded(qRound((buttonBg.red()+buttonFg.red())/2.),qRound((buttonBg.green()+buttonFg.green())/2.),qRound((buttonBg.blue()+buttonFg.blue())/2.));
+        for(auto* button:disabled) button->setStyleSheet(QString("QPushButton:disabled {border:0;border-radius:20px;background:%1;color:%2;font-size:13px;font-weight:600;padding:0;}").arg(buttonBg.name(),faded.name()));
+    };
+    setProperty("walletPreviewOnly",true); setWindowTitle("Wallet — local sample data");
+    statement_->hide(); overview_->show(); refreshNativePalette();
+}
+
+void NativeWalletPanel::refreshNativePalette() {
+    const auto ink=native_theme_color("boxTitleCloseFg",QColor("#707579"));
+    close_->setIcon(desktop_assets::native_icon("compose_close",24,ink));
+    close_->setStyleSheet(QString("QPushButton {margin:8px;padding:0;border:0;background:transparent;} QPushButton:hover {background:%1;border-radius:22px;}")
+        .arg(native_theme_color("windowBgOver",QColor("#f1f1f1")).name()));
+    statement_->setStyleSheet(QString("background:transparent;color:%1;")
+        .arg(native_theme_color("windowSubTextFg",QColor("#707579")).name()));
+    if(refreshOverview_) refreshOverview_();
+    update();
+}
+
+void NativeWalletPanel::paintEvent(QPaintEvent*) {
+    QPainter painter(this);
+    painter.fillRect(rect(),native_theme_color("windowBg",Qt::white));
+    painter.fillRect(QRect(0,0,width(),62),native_theme_color("windowBgOver",QColor("#f1f1f1")));
+    auto titleFont=font(); titleFont.setPixelSize(18); titleFont.setWeight(QFont::DemiBold);
+    painter.setFont(titleFont);
+    painter.setPen(native_theme_color("windowFg",Qt::black));
+    painter.drawText(QPoint(22,18+QFontMetrics(titleFont).ascent()),"Wallet");
+    if(property("walletPreviewOnly").toBool()) {
+        const int left=22+QFontMetrics(titleFont).horizontalAdvance("Wallet")+10;
+        auto labelFont=font(); labelFont.setPixelSize(11); painter.setFont(labelFont);
+        painter.setPen(native_theme_color("windowSubTextFg",QColor("#707579")));
+        painter.drawText(QPoint(left,18+QFontMetrics(titleFont).ascent()),"Preview");
+    }
+}
+
+void NativeWalletPanel::mousePressEvent(QMouseEvent* event) {
+    if(event->button()==Qt::LeftButton && event->position().y()<62 && windowHandle()) {
+        windowHandle()->startSystemMove(); event->accept(); return;
+    }
+    QDialog::mousePressEvent(event);
 }
 
 // One motion owner per Qt checkbox/radio; no allocation inside painting.

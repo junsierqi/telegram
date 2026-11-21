@@ -1,0 +1,46 @@
+{
+  "upstream_commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+  "assets": [
+    {
+      "path": "instant.svg",
+      "upstream_path": "Telegram/Resources/icons/menu/send_instantly.svg",
+      "upstream_commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "b39b424836cb8808336f005b93a7b7bf481a8b94f165eb45cd40194e596246e8",
+      "bytes": 2189,
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/bf4f714036f21c750d535dab199c811b3f9bfdd4/Telegram/Resources/icons/menu/send_instantly.svg",
+      "license": "GPL-3.0-or-later",
+      "status": "reused"
+    },
+    {
+      "path": "fees.svg",
+      "upstream_path": "Telegram/Resources/icons/menu/no_fees.svg",
+      "upstream_commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "a51011762c9c8d7b6802088939dd52ae5c0ada30d08026ddad757c51fca82ffa",
+      "bytes": 4249,
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/bf4f714036f21c750d535dab199c811b3f9bfdd4/Telegram/Resources/icons/menu/no_fees.svg",
+      "license": "GPL-3.0-or-later",
+      "status": "reused"
+    },
+    {
+      "path": "chain.svg",
+      "upstream_path": "Telegram/Resources/icons/menu/blockchain_verified.svg",
+      "upstream_commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "b9fb658473bead7e9caf398b025496aba9b95d7042bacb8dd4a9b4e50ebbfb5b",
+      "bytes": 1362,
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/bf4f714036f21c750d535dab199c811b3f9bfdd4/Telegram/Resources/icons/menu/blockchain_verified.svg",
+      "license": "GPL-3.0-or-later",
+      "status": "reused"
+    },
+    {
+      "path": "mark.svg",
+      "upstream_path": "Telegram/Resources/icons/payments/ton_emoji_body.svg",
+      "upstream_commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "743c91bb7e7c185cdcabde4fa7d433854a02bbe9223346caafac62117f74ba80",
+      "bytes": 1537,
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/bf4f714036f21c750d535dab199c811b3f9bfdd4/Telegram/Resources/icons/payments/ton_emoji_body.svg",
+      "license": "GPL-3.0-or-later",
+      "status": "reused"
+    }
+  ],
+  "notice_sha256": "df9a2502622ef829b76fdf8eeea8c00d0aadff416f81f84ccb2855a810f91f4d"
+}
