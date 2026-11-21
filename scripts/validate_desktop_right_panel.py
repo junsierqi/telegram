@@ -111,7 +111,8 @@ def main() -> int:
         "detail_peer_kind_for(*conv, title)",
         "is_bot_conversation",
         "is_group_detail_kind",
-        "group_or_channel && profile",
+        "detail_danger_section_->setVisible(broadcast_profile)",
+        'button->property("nativeProfileActionAvailable").toBool()',
         "set_bot_detail_panel(*conv)",
         "populate_channel_subscribers(*conv)",
         "channel_profile_link_text(*conv, title)",
@@ -121,6 +122,9 @@ def main() -> int:
         "Block user",
     ):
         require(token in main_cpp, f"missing branch-profile token: {token}")
+    actions = main_cpp.split("void set_detail_action_texts(", 1)[1].split("void handle_detail_action", 1)[0]
+    require('"View Messages"' not in actions and 'add("Search"' not in actions,
+            "profile actions must not retain invented fixed Search/View Messages slots")
     print("[ok ] user/group/channel right panel branches expose profile/media/member content")
 
     print("[scenario] user info panel stays direct like tdesktop")

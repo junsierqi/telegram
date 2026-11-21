@@ -6528,13 +6528,20 @@ public:
         detail_danger_section_ = detail_danger;
         detail_danger->setObjectName("detailSection");
         auto* danger_layout = new QVBoxLayout(detail_danger);
-        danger_layout->setContentsMargins(22, 16, 22, 18);
-        auto* leave_btn = new QPushButton("Leave channel");
+        danger_layout->setContentsMargins(0,0,0,7); danger_layout->setSpacing(0);
+        danger_layout->addSpacing(7); danger_layout->addWidget(new NativeSettingsDivider()); danger_layout->addSpacing(7);
+        auto* leave_btn = new NativeSettingsRow("Leave channel");
         detail_leave_button_ = leave_btn;
         leave_btn->setObjectName("detailFlatAction");
-        auto* report_btn = new QPushButton("Report");
+        auto* report_btn = new NativeSettingsRow("Report");
         detail_report_button_ = report_btn;
         report_btn->setObjectName("dangerAction");
+        for(auto* row:{leave_btn,report_btn}) {
+            row->setFixedHeight(38); row->setProperty("nativeSettingsTextLeft",79); row->setProperty("nativeSettingsTextTop",10);
+            row->setProperty("nativeSettingsRightPadding",8); row->setProperty("nativeSettingsIconSize",32); row->setProperty("nativeSettingsIconLeft",20);
+            row->setStyleSheet("QPushButton {background:transparent;border:none;padding:0;min-height:0;}");
+        }
+        report_btn->setProperty("nativeSettingsAttention",true);
         danger_layout->addWidget(leave_btn);
         danger_layout->addWidget(report_btn);
         QObject::connect(leave_btn,&QPushButton::clicked,this,[this] { confirm_and_leave_conversation(right_info_peer_id(),true); });
@@ -8544,11 +8551,12 @@ private:
         state->body->addStretch();
     }
 
-    void show_peer_invite_links(const std::string& id,std::function<void()> changed={}) {
-        const auto provider=client_; if(!provider || store_.selected_conversation_id()!=id || !desktop_ui::preview_peer_details(*provider,id).invite_links) return;
+    void show_peer_invite_links(const std::string& id,std::function<void()> changed={},std::function<bool()> routeValid={}) {
+        if(!routeValid) routeValid=[this,id] { return store_.selected_conversation_id()==id; };
+        const auto provider=client_; if(!provider || !routeValid() || !desktop_ui::preview_peer_details(*provider,id).invite_links) return;
         const auto generation=session_generation_; const auto user=store_.current_user_id(),scope=store_.account_scope(); auto state=std::make_shared<NativeInvitePageContext>(); state->provider=provider; state->peer=id; state->changed=std::move(changed);
         auto* dialog=new QDialog(this); dialog->setObjectName("peerInviteLinksModal"); dialog->setWindowTitle("Invite links"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->resize(364,560); dialog->setFixedWidth(364); state->page=dialog;
-        state->valid=[this,provider,generation,user,scope,id,page=QPointer<QDialog>(dialog)] { return page && client_==provider && session_generation_==generation && store_.current_user_id()==user && store_.account_scope()==scope && store_.selected_conversation_id()==id && desktop_ui::preview_peer_details(*provider,id).can_manage.value_or(false); };
+        state->valid=[this,provider,generation,user,scope,id,routeValid,page=QPointer<QDialog>(dialog)] { return page && client_==provider && session_generation_==generation && store_.current_user_id()==user && store_.account_scope()==scope && routeValid() && desktop_ui::preview_peer_details(*provider,id).can_manage.value_or(false); };
         auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0); auto* heading=new NativeSettingsTitle("Invite links"); heading->setContentsMargins(22,0,22,0); heading->setFixedHeight(56); heading->setStyleSheet("font-size:16px;font-weight:600;background:transparent;"); root->addWidget(heading);
         auto* scroll=new NativeSettingsScrollArea(); scroll->setWidgetResizable(true); scroll->setFrameShape(QFrame::NoFrame); scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff); auto* content=new QWidget(); state->body=new QVBoxLayout(content); state->body->setContentsMargins(0,0,0,0); state->body->setSpacing(0); scroll->setWidget(content); root->addWidget(scroll,1);
         auto* footer=new QHBoxLayout(); footer->setContentsMargins(12,8,12,8); footer->addStretch(); auto* done=new NativeBoxButton("Done"); done->setObjectName("inviteDone"); done->setProperty("nativeCallFooter",true); style_native_box_button(done); done->setFixedHeight(34); done->setAutoDefault(false); footer->addWidget(done); root->addLayout(footer); QObject::connect(done,&QPushButton::clicked,dialog,&QDialog::accept);
@@ -8577,11 +8585,12 @@ private:
         present_dialog(dialog); name->setFocus();
     }
 
-    void show_peer_permissions(const std::string& id,std::function<void()> applied={}) {
-        const auto provider=client_; if(!provider || store_.selected_conversation_id()!=id) return;
+    void show_peer_permissions(const std::string& id,std::function<void()> applied={},std::function<bool()> routeValid={}) {
+        if(!routeValid) routeValid=[this,id] { return store_.selected_conversation_id()==id; };
+        const auto provider=client_; if(!provider || !routeValid()) return;
         const auto details=desktop_ui::preview_peer_details(*provider,id); if(!details.can_manage.value_or(false) || !details.group_permissions) return;
         const auto user=store_.current_user_id(),scope=store_.account_scope(); const auto generation=session_generation_;
-        const auto valid=[this,provider,id,user,scope,generation] { return client_==provider && session_generation_==generation && store_.selected_conversation_id()==id && store_.current_user_id()==user && store_.account_scope()==scope && desktop_ui::preview_peer_details(*provider,id).can_manage.value_or(false); };
+        const auto valid=[this,provider,id,user,scope,generation,routeValid] { return client_==provider && session_generation_==generation && routeValid() && store_.current_user_id()==user && store_.account_scope()==scope && desktop_ui::preview_peer_details(*provider,id).can_manage.value_or(false); };
         auto* dialog=new QDialog(this); dialog->setObjectName("peerPermissionsModal"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->setWindowTitle("Permissions"); dialog->resize(364,560); dialog->setFixedWidth(364);
         auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0); auto* heading=new NativeSettingsTitle("Permissions"); heading->setContentsMargins(22,0,22,0); heading->setFixedHeight(56); heading->setStyleSheet("font-size:16px;font-weight:600;background:transparent;"); root->addWidget(heading);
         auto* scroll=new NativeSettingsScrollArea(); scroll->setWidgetResizable(true); scroll->setFrameShape(QFrame::NoFrame); scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff); auto* content=new QWidget(); auto* body=new QVBoxLayout(content); body->setContentsMargins(0,0,0,0); body->setSpacing(0); scroll->setWidget(content); root->addWidget(scroll,1);
@@ -8610,11 +8619,14 @@ private:
         present_dialog(dialog);
     }
 
-    void show_peer_management() {
-        const auto* selected=store_.selected_conversation(); const auto provider=client_;
+    void show_peer_management(std::string infoTarget={}) {
+        const bool fromInfo=!infoTarget.empty();
+        if(fromInfo && (!info_context_valid() || right_info_peer_id()!=infoTarget)) return;
+        const auto* selected=fromInfo ? loaded_info_conversation(infoTarget) : store_.selected_conversation(); const auto provider=client_;
         if(!selected || !provider || !desktop_ui::preview_peer_details(*provider,selected->conversation_id).can_manage.value_or(false)) return;
         const auto peer=*selected; const auto id=peer.conversation_id,user=store_.current_user_id(),scope=store_.account_scope(); const auto generation=session_generation_;
-        const auto valid=[this,provider,id,user,scope,generation] { return client_==provider && session_generation_==generation && store_.current_user_id()==user && store_.account_scope()==scope && store_.selected_conversation_id()==id && desktop_ui::preview_peer_details(*provider,id).can_manage.value_or(false); };
+        const auto mainPeer=store_.selected_conversation_id(); const auto infoGeneration=info_context_generation_;
+        const auto valid=[this,provider,id,user,scope,generation,mainPeer,infoGeneration,fromInfo] { return client_==provider && session_generation_==generation && store_.current_user_id()==user && store_.account_scope()==scope && store_.selected_conversation_id()==mainPeer && (!fromInfo || (info_context_valid() && info_context_generation_==infoGeneration && right_info_peer_id()==id)) && desktop_ui::preview_peer_details(*provider,id).can_manage.value_or(false); };
         auto* dialog=new QDialog(this); dialog->setObjectName("peerManagementModal"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->setWindowTitle(peer.peer_kind=="channel" ? "Edit channel" : "Edit group"); dialog->setFixedWidth(364);
         auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0);
         auto* heading=new NativeSettingsTitle(dialog->windowTitle()); heading->setContentsMargins(22,0,22,0); heading->setFixedHeight(56); heading->setStyleSheet("font-size:16px;font-weight:600;background:transparent;"); root->addWidget(heading);
@@ -8637,8 +8649,8 @@ private:
             });
             sheet.body->addWidget(list,1); present_dialog(sheet.dialog);
         };
-        if(peer.peer_kind!="channel") { auto* permissions=native_settings_row(rows,"Permissions"); permissions->setObjectName("peerManagementPermissions"); const auto refresh=[provider,id,row=QPointer<NativeSettingsRow>(permissions)] { if(!row) return; const auto value=desktop_ui::preview_peer_details(*provider,id).group_permissions; if(value) row->setValue(QString::number(QString::number(value->allowed,2).count(QLatin1Char('1')))+"/14"); }; refresh(); QObject::connect(permissions,&QPushButton::clicked,dialog,[this,valid,id,refresh] { if(valid()) show_peer_permissions(id,refresh); }); }
-        auto* inviteLinks=native_settings_row(rows,"Invite Links"); inviteLinks->setObjectName("peerManagementInviteLinks"); const auto refreshLinks=[provider,id,row=QPointer<NativeSettingsRow>(inviteLinks)] { if(!row) return; const auto links=desktop_ui::preview_peer_details(*provider,id).invite_links; if(links) row->setValue(QString::number(std::count_if(links->begin(),links->end(),[](const auto& link) { return !link.revoked; }))); }; refreshLinks(); QObject::connect(inviteLinks,&QPushButton::clicked,dialog,[this,valid,id,refreshLinks] { if(valid()) show_peer_invite_links(id,refreshLinks); });
+        if(peer.peer_kind!="channel") { auto* permissions=native_settings_row(rows,"Permissions"); permissions->setObjectName("peerManagementPermissions"); const auto refresh=[provider,id,row=QPointer<NativeSettingsRow>(permissions)] { if(!row) return; const auto value=desktop_ui::preview_peer_details(*provider,id).group_permissions; if(value) row->setValue(QString::number(QString::number(value->allowed,2).count(QLatin1Char('1')))+"/14"); }; refresh(); QObject::connect(permissions,&QPushButton::clicked,dialog,[this,valid,id,refresh] { if(valid()) show_peer_permissions(id,refresh,valid); }); }
+        auto* inviteLinks=native_settings_row(rows,"Invite Links"); inviteLinks->setObjectName("peerManagementInviteLinks"); const auto refreshLinks=[provider,id,row=QPointer<NativeSettingsRow>(inviteLinks)] { if(!row) return; const auto links=desktop_ui::preview_peer_details(*provider,id).invite_links; if(links) row->setValue(QString::number(std::count_if(links->begin(),links->end(),[](const auto& link) { return !link.revoked; }))); }; refreshLinks(); QObject::connect(inviteLinks,&QPushButton::clicked,dialog,[this,valid,id,refreshLinks] { if(valid()) show_peer_invite_links(id,refreshLinks,valid); });
         const auto requestDetails=desktop_ui::preview_peer_details(*provider,id);
         if(requestDetails.pending_requests_count.value_or(0)>0) {
             auto* requests=native_settings_row(rows,"Join Requests",QString::number(*requestDetails.pending_requests_count));
@@ -15010,7 +15022,67 @@ protected:
         std::cout << "[ok ] native notification sections, Name/Text coupling, split rows, monitor/count inputs and persistence\n";
     }
 
+    void check_preview_profile_action_matrix() {
+        ensure_modal_host();
+        const auto require=[](bool ok,const char* why) { if(!ok) throw std::runtime_error(why); };
+        const auto oldStore=store_; const auto oldClient=client_; const auto oldGeneration=session_generation_;
+        const auto oldDraft=composer_snapshot(); const auto oldDrafts=composer_drafts_; const auto oldBefore=composer_before_edit_; const auto oldDraftPeer=composer_draft_peer_;
+        const auto oldSize=size(); const bool oldShown=!details_panel_->isHidden();
+        const auto restore=qScopeGuard([&] { modal_host_->dismissAll(); client_=oldClient; session_generation_=oldGeneration; store_=oldStore;
+            reset_info_navigation(); sync_info_owner(); conversation_->setText(qstr(store_.selected_conversation_id())); resize(oldSize); render_store(); set_details_panel_visible(oldShown); apply_composer_snapshot(oldDraft);
+            composer_drafts_=oldDrafts; composer_before_edit_=oldBefore; composer_draft_peer_=oldDraftPeer; });
+        client_=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),"alice"); ++session_generation_;
+        store_.clear(); store_.set_current_user("alice"); store_.apply_sync(client_->conversation_sync());
+        resize(1100,720); store_.set_selected_conversation("ref_user_hello_blake"); conversation_->setText("ref_user_hello_blake"); render_store();
+        set_details_panel_visible(true); composer_->setText("Keep profile matrix main-chat draft"); const auto draft=composer_snapshot();
+        const auto capture=[this](QWidget* widget,const QString& name) { if(!args_.smoke_save_dir.empty()) widget->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(name+".png")); };
+        const auto check=[&](const std::string& id,const QStringList& expected,const QString& name,bool footer) {
+            open_info_loaded_peer(id); qApp->processEvents();
+            QStringList labels; QVector<QToolButton*> shown;
+            for(auto* button:detail_action_buttons_) {
+                if(button->property("nativeProfileActionAvailable").toBool()) { require(!button->isHidden(),"available profile action hidden"); labels.push_back(button->text()); shown.push_back(button); }
+                else require(button->isHidden() && !button->isEnabled(),"absent profile action remains visible orkeyboard-enabled");
+            }
+            std::cout << "[profile matrix] " << name.toStdString() << " actual=" << labels.join("/").toStdString() << " expected=" << expected.join("/").toStdString() << std::endl;
+            require(labels==expected,"profile quick actions differ from source side-panel order");
+            require(detail_danger_section_->isHidden()!=footer,"profile footer branch differs from native broadcast-only actions");
+            if(footer) {
+                for(auto* row:{detail_leave_button_,detail_report_button_}) require(dynamic_cast<NativeSettingsRow*>(row) && row->height()==38 && row->x()==0 && !row->icon().isNull(),"profile footer lost original38px icon rows");
+            }
+            if(detail_media_list_->count()>0) require(!detail_media_section_->isHidden()
+                && detail_media_tabs_->currentWidget()==detail_media_list_
+                && detail_media_section_->height()>=detail_media_list_->height()+24
+                && detail_media_list_->visibleRegion().boundingRect().height()>=detail_media_list_->height(),"profile shared-media counts are clipped orshow a stale tab");
+            const int width=(detail_actions_container_->width()-10*(shown.size()-1))/shown.size();
+            for(int i=0;i<shown.size();++i) require(shown[i]->width()==width && shown[i]->x()==i*(width+10),"profile action widths/spacings differ from HorizontalFitContainer");
+            capture(details_panel_,"info-action-matrix-"+name);
+        };
+        check("ref_group_three",{"Mute","Leave"},"member-group",false);
+        check("ref_channel_m_team",{"Unmute","Gift","Leave"},"member-channel",true);
+        check("ref_user_hello_blake",{"Message","Mute","Gift"},"user",false);
+        auto matrixSync=client_->conversation_sync(); backend::SyncedConversation bot; bot.conversation_id="matrix-bot"; bot.peer_kind="bot"; bot.title="Preview Bot"; bot.participant_user_ids={"alice","matrix-bot"}; matrixSync.conversations.push_back(bot);
+        auto self=bot; self.conversation_id="alice"; self.peer_kind="user"; self.title="Saved Messages"; self.participant_user_ids={"alice"}; matrixSync.conversations.push_back(self); store_.apply_sync(matrixSync);
+        check("matrix-bot",{"Message","Mute"},"bot",false); check("alice",{"Message"},"self",false);
+        const auto created=client_->create_conversation({"blake"},"Profile-owned group"); require(created.ok,"profile management fixture creation failed");
+        store_.apply_sync(client_->conversation_sync()); render_store();
+        check(created.conversation.conversation_id,{"Mute","Manage","Leave"},"creator-group",false);
+        detail_action_buttons_[1]->click(); qApp->processEvents();
+        auto* page=first_top_level("peerManagementModal"); require(page && page->findChild<QLineEdit*>("peerManagementTitle")->text()=="Profile-owned group","profile Manage edited the main chat");
+        page->findChild<QPushButton*>("peerManagementPermissions")->click(); qApp->processEvents();
+        auto* permissions=qobject_cast<QDialog*>(first_top_level("peerPermissionsModal")); require(permissions,"independent management permissions did not open"); permissions->reject();
+        page->findChild<QPushButton*>("peerManagementInviteLinks")->click(); qApp->processEvents();
+        auto* invites=first_top_level("peerInviteLinksModal"); require(invites,"independent management invite links did not open"); invites->findChild<QPushButton*>("inviteDone")->click();
+        page->findChild<QLineEdit*>("peerManagementTitle")->setText("Edited from independent profile"); page->findChild<QPushButton*>("peerManagementSave")->click(); qApp->processEvents();
+        const auto* changed=loaded_info_conversation(created.conversation.conversation_id);
+        require(changed && changed->title=="Edited from independent profile" && store_.selected_conversation_id()=="ref_user_hello_blake" && composer_snapshot().text==draft.text,"independent Manage changed main chat/draft orfailed save");
+        detail_action_buttons_[1]->click(); qApp->processEvents(); page=first_top_level("peerManagementModal"); require(page,"second profile Manage failed");
+        page->findChild<QLineEdit*>("peerManagementTitle")->setText("Stale profile edit"); open_info_loaded_peer("ref_channel_m_team"); page->findChild<QPushButton*>("peerManagementSave")->click();
+        require(loaded_info_conversation(created.conversation.conversation_id)->title=="Edited from independent profile","stale profile management saved after navigation");
+        std::cout << "[ok ] profile source action order/count/fit, broadcast-only footer andindependent management/permissions/invites/Save/stale navigation\n";
+    }
+
     void check_preview_header_peer_menus() {
+        check_preview_profile_action_matrix();
         ensure_modal_host();
         const auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
         const auto wait=[](auto ready) { QElapsedTimer timer; timer.start(); while(!ready() && timer.elapsed()<5000) { QEventLoop loop; QTimer::singleShot(10,&loop,&QEventLoop::quit); loop.exec(); } return ready(); };
@@ -15142,9 +15214,14 @@ protected:
             store_.set_selected_conversation(user.conversation_id); conversation_->setText(qstr(user.conversation_id)); render_store();
             set_details_panel_visible(true); open_info_loaded_peer(target.conversation_id); qApp->processEvents();
             const auto draft=composer_snapshot();
-            require(right_info_peer_id()==target.conversation_id && (footer || mode.startsWith("report-") || detail_action_buttons_[2]->text()=="Leave"),"independent profile action fixture missing");
+            QToolButton* leaveAction=nullptr;
+            for(auto* button:detail_action_buttons_) if(button->text()=="Leave" && button->property("nativeProfileActionAvailable").toBool()) leaveAction=button;
+            require(right_info_peer_id()==target.conversation_id && (footer || mode.startsWith("report-") || leaveAction),"independent profile action fixture missing");
+            require(detail_danger_section_->isHidden()==(target.peer_kind!="channel"),"group profile duplicates broadcast footer actions");
             if(mode.startsWith("report-")) {
-                require(!detail_report_button_->isHidden(),"member profile hid Report"); detail_report_button_->click(); qApp->processEvents();
+                if(target.peer_kind=="channel") { require(!detail_report_button_->isHidden(),"member channel profile hid Report"); detail_report_button_->click(); }
+                else { require(detail_danger_section_->isHidden(),"group profile exposed channel-only footer"); show_native_report_dialog({},right_info_peer_id()); }
+                qApp->processEvents();
                 auto* options=qobject_cast<QDialog*>(first_top_level("reportOptionsModal"));
                 require(options && options->property("reportPeer").toString()==qstr(target.conversation_id),"profile Report targeted main chat");
                 capture(options,"report-independent-info-"+mode);
@@ -15178,7 +15255,7 @@ protected:
                 } catch(const std::exception& error) { failure=QString::fromUtf8(error.what()); if(box) box->reject(); }
             });
             QObject::connect(&timeout,&QTimer::timeout,this,[&] { failure="independent leave confirmation did not return"; modal_host_->dismissAll(); });
-            driver.start(0); timeout.start(5000); if(footer) detail_leave_button_->click(); else detail_action_buttons_[2]->click(); timeout.stop();
+            driver.start(0); timeout.start(5000); if(footer) detail_leave_button_->click(); else leaveAction->click(); timeout.stop();
             require(failure.isEmpty(),failure.toUtf8().constData()); require(observed,"independent leave confirmation not observed");
             const auto retained=[&](const std::string& id) { const auto sync=provider->conversation_sync(); return std::any_of(sync.conversations.begin(),sync.conversations.end(),[&](const auto& item) { return item.conversation_id==id; }); };
             if(mode.endsWith("accept")) require(wait([&] { return !retained(target.conversation_id) && !loaded_info_conversation(target.conversation_id) && right_info_peer_id()!=target.conversation_id; }),"profile Leave did not remove browsed group and close its profile");
@@ -17781,11 +17858,11 @@ protected:
             require(details_panel_->isVisible() && QApplication::topLevelWidgets().size()==info_windows,"Chat info creates a second popup instead of native profile");
             require(static_cast<NativeTopBarButton*>(details_toggle_btn_)->nativeActive(),"visible info column lacks active header state");
             require(chat_info_btn_->width()==44 && chat_info_btn_->x()+44==header_actions_->width() && details_toggle_btn_->x()+40==header_actions_->width()-39,"header action slots do not match native44/-5/40 geometry");
-            require(detail_action_buttons_[0]->text()=="Unmute" && detail_action_buttons_[1]->text()=="View Messages" && detail_action_buttons_[2]->text()=="Gift" && detail_members_section_->isHidden(),"broadcast profile does not use subscriber actions");
-            handle_detail_action(1); require(!details_panel_->isVisible(),"View Messages did not return to chat");
+            require(detail_action_buttons_[0]->text()=="Unmute" && detail_action_buttons_[1]->text()=="Gift" && detail_action_buttons_[2]->text()=="Leave" && detail_members_section_->isHidden(),"broadcast profile does not follow native Mute/Gift/Leave order");
+            details_toggle_btn_->click(); require(!details_panel_->isVisible(),"info toggle did not return to chat");
             require(!static_cast<NativeTopBarButton*>(details_toggle_btn_)->nativeActive(),"hidden info column retains active header state");
             const auto giftAttempts=desktop_ui::preview_gift_attempts(*client_).size();
-            show_chat_info_dialog(); handle_detail_action(2); auto* channel_gift=first_top_level("giftCatalogModal");
+            show_chat_info_dialog(); handle_detail_action(1); auto* channel_gift=first_top_level("giftCatalogModal");
             require(channel_gift && channel_gift->property("giftRecipient").toString()=="ref_channel_m_team"
                 && channel_gift->findChild<QAbstractButton*>("giftOffer_stars15") && !channel_gift->findChild<QAbstractButton*>("giftOffer_premium3"),"channel Gift catalog targeted a participant or exposed personal Premium");
             channel_gift->findChild<QPushButton*>("giftCatalogBack")->click(); qApp->processEvents();
@@ -19655,11 +19732,13 @@ protected:
         detail_subtitle_label_->setGeometry(blend(compactLeft,(header->width()-statusWidth)/2),blend(28,134),statusWidth,20);
         const int actionHeight=actions ? (height>=124 ? 52 : height<=62 ? 0 : int(52*(double(height)/62-1))) : 0;
         detail_actions_container_->setGeometry(18,height-actionHeight-16,std::max(0,header->width()-36),actionHeight);
-        const int available=std::max(0,detail_actions_container_->width()-20);
-        for(int i=0;i<int(detail_action_buttons_.size());++i) {
-            const int x=available*i/3+10*i,right=available*(i+1)/3+10*i;
-            detail_action_buttons_[i]->setEnabled(actionHeight>0);
-            detail_action_buttons_[i]->setFixedHeight(actionHeight); detail_action_buttons_[i]->setGeometry(x,0,right-x,actionHeight);
+        QVector<QToolButton*> shown;
+        for(auto* button:detail_action_buttons_) if(button->property("nativeProfileActionAvailable").toBool() && !button->isHidden()) shown.push_back(button);
+        const int count=shown.size();
+        const int width=count ? std::max(0,detail_actions_container_->width()-10*(count-1))/count : 0;
+        for(int i=0;i<count;++i) {
+            shown[i]->setEnabled(actionHeight>0); shown[i]->setFixedHeight(actionHeight);
+            shown[i]->setGeometry(i*(width+10),0,width,actionHeight);
         }
         detail_actions_container_->raise(); detail_cover_controls_->raise();
     }
@@ -19711,7 +19790,7 @@ protected:
             detail_avatar_label_->setPixmap(sample_service ? native_telegram_sample_avatar(side,devicePixelRatioF()) : avatar_pixmap_for(peer_avatar_seed(*selected),peer_display_title(*selected),side));
         }
         detail_actions_container_->setVisible(profile && !legacy_info_cover_ && selected && selected->peer_kind!="service");
-        for(auto* button:detail_action_buttons_) { button->setFixedHeight(52); button->setVisible(profile && !legacy_info_cover_ && selected && selected->peer_kind!="service"); }
+        for(auto* button:detail_action_buttons_) { button->setFixedHeight(52); button->setVisible(profile && !legacy_info_cover_ && selected && selected->peer_kind!="service" && button->property("nativeProfileActionAvailable").toBool()); }
         position_info_header_controls();
         if(auto* controls=detail_cover_controls_->layout()) {
             controls->setContentsMargins(profile && legacy_info_cover_ ? 24 : 0,0,profile && legacy_info_cover_ ? 8 : 0,0);
@@ -19799,6 +19878,18 @@ protected:
                 ? QStringLiteral("Report channel")
                 : QStringLiteral("Report group"));
         }
+        const auto footerIcon=[](const QString& name,const QColor& ink) {
+            QIcon result;
+            for(int scale=1;scale<=3;++scale) {
+                const auto suffix=scale==1 ? QString() : QString("@%1x").arg(scale);
+                QImage image(":/profile/"+name+suffix+".png"); image.setDevicePixelRatio(scale);
+                result.addPixmap(QPixmap::fromImage(desktop_assets::native_grayscale_mask(image,ink)));
+            }
+            return result;
+        };
+        detail_leave_button_->setIcon(footerIcon("leave",native_resolved_color("infoIconFg",QColor("#999999"))));
+        detail_report_button_->setIcon(footerIcon("report",native_attention_ink()));
+        detail_leave_button_->setAccessibleName(detail_leave_button_->text()); detail_report_button_->setAccessibleName(detail_report_button_->text());
         detail_avatar_label_->setPixmap(avatar_pixmap_for(
             peer_avatar_seed(*conv), title, tdstyle::kInfoProfilePhotoSize));
         detail_title_label_->setText(title);
@@ -20199,6 +20290,7 @@ protected:
         apply_info_cover_layout();
         detail_media_section_->setVisible(media || (profile && detail_media_list_->count()>0));
         const bool broadcast_profile=profile && peer_kind==DetailPeerKind::BroadcastChannel;
+        if(detail_media_section_) detail_media_section_->setMinimumHeight(profile ? detail_media_list_->height()+24 : 0);
         detail_members_section_->setVisible(!broadcast_profile && !bot && ((!service && (profile || members)) || (service && profile && detail_members_list_->count()>0)));
         detail_requests_section_->setVisible(conversation && right_info_mode_==RightInfoMode::Requests);
         if(right_info_mode_==RightInfoMode::Requests) update_join_requests();
@@ -20213,9 +20305,9 @@ protected:
         if(auto* page=detail_header_layout_->parentWidget()->parentWidget();page && page->layout()) page->layout()->activate();
         position_info_header_controls();
         if (detail_danger_section_ != nullptr) {
-            detail_danger_section_->setVisible(group_or_channel && profile);
-            if(detail_report_button_) detail_report_button_->setVisible(!client_ || !conversation
-                || !desktop_ui::preview_peer_details(*client_,conversation->conversation_id).is_creator.value_or(false));
+            detail_danger_section_->setVisible(broadcast_profile);
+            if(detail_report_button_) detail_report_button_->setVisible(broadcast_profile && (!client_ || !conversation
+                || !desktop_ui::preview_peer_details(*client_,conversation->conversation_id).is_creator.value_or(false)));
         }
         if(info_scroll_reset_pending_) {
             info_scroll_reset_pending_=false;
@@ -20361,57 +20453,38 @@ protected:
     }
 
     void set_detail_action_texts(DetailPeerKind peer_kind) {
-        if (detail_action_buttons_.size() < 3) return;
-        const bool is_service = peer_kind == DetailPeerKind::Service;
-        const bool is_bot = peer_kind == DetailPeerKind::Bot;
-        const bool is_group = is_group_detail_kind(peer_kind);
-        const bool is_channel = peer_kind == DetailPeerKind::BroadcastChannel;
-        const auto* peer=right_info_peer();
-        const bool muted=peer && peer->muted_until_ms!=0;
-        const QString mute_label=muted ? QStringLiteral("Unmute") : QStringLiteral("Mute");
-        const QString mute_icon=muted ? QStringLiteral("unmute") : QStringLiteral("mute");
-        const QStringList labels = is_service
-            ? QStringList{QStringLiteral("Notifications"),
-                          QStringLiteral("Search"),
-                          QStringLiteral("Settings")}
-            : (is_bot
-            ? QStringList{QStringLiteral("Message"),
-                          QStringLiteral("Commands"),
-                          QStringLiteral("Add")}
-            : (is_group
-            ? QStringList{mute_label,
-                          QStringLiteral("Search"),
-                          QStringLiteral("Leave")}
-            : (is_channel
-                ? QStringList{mute_label,
-                              QStringLiteral("View Messages"),
-                              QStringLiteral("Gift")}
-                : QStringList{QStringLiteral("Message"),
-                              mute_label,
-                              QStringLiteral("Gift")})));
-        const QStringList icons = is_service
-            ? QStringList{QStringLiteral("bell"), QStringLiteral("search"), QStringLiteral("settings")}
-            : (is_bot
-            ? QStringList{QStringLiteral("message"), QStringLiteral("search"), QStringLiteral("group")}
-            : (is_group
-            ? QStringList{mute_icon, QStringLiteral("search"), QStringLiteral("leave")}
-            : (is_channel
-                ? QStringList{mute_icon, QStringLiteral("message"), QStringLiteral("gift")}
-                : QStringList{QStringLiteral("message"), mute_icon, QStringLiteral("gift")})));
-        for (int i = 0; i < 3; ++i) {
-            auto* button = detail_action_buttons_[static_cast<std::size_t>(i)];
-            button->setText(labels.at(i));
-            QString key=icons.at(i);
-            if(key=="settings") key="manage"; else if(key=="discuss") key="message";
-            const QString profile_key="profile_"+key;
-            const auto color=native_resolved_color("windowBoldFg",native_settings_body_ink());
-            auto icon=desktop_assets::native_icon(profile_key,23,color);
-            button->setIcon(icon.isNull() ? line_icon(key,23,color) : icon);
-            button->setIconSize(QSize(23, 23));
+        const auto* peer=right_info_peer(); if(!peer) return;
+        const bool service=peer_kind==DetailPeerKind::Service;
+        const bool group=is_group_detail_kind(peer_kind),channel=peer_kind==DetailPeerKind::BroadcastChannel;
+        const bool self=is_saved_messages_peer(*peer);
+        const auto details=client_ ? desktop_ui::preview_peer_details(*client_,peer->conversation_id) : desktop_ui::PreviewPeerDetails{};
+        QVector<QPair<QString,QString>> actions;
+        const auto add=[&](QString title,QString icon) { if(actions.size()<3) actions.push_back({std::move(title),std::move(icon)}); };
+        // TopBar::setupActions, Wrap::Side: Message, Mute, Manage, Gift, Leave.
+        // Call/discussion/live-call entries need their own provider capabilities.
+        if(!group && !channel && !service) add("Message","message");
+        if(!self && !service) add(peer->muted_until_ms ? "Unmute" : "Mute",peer->muted_until_ms ? "unmute" : "mute");
+        if((group || channel) && details.can_manage.value_or(false)) add("Manage","manage");
+        if(!self && !service && peer_kind!=DetailPeerKind::Bot && (!channel || !details.is_creator.value_or(false))) {
+            const auto recipient=channel ? peer->conversation_id : str(peer_user_id_for(*peer));
+            const auto catalog=client_ ? desktop_ui::preview_gift_catalog(*client_,recipient) : std::nullopt;
+            if(!group && catalog && catalog->can_send) add("Gift","gift");
+        }
+        if(group || channel) add("Leave","leave");
+        for(int i=0;i<int(detail_action_buttons_.size());++i) {
+            auto* button=detail_action_buttons_[i]; const bool available=i<actions.size();
+            button->setProperty("nativeProfileActionAvailable",available);
+            button->setText(available ? actions[i].first : QString()); button->setAccessibleName(button->text());
+            button->setEnabled(available); button->setVisible(available && right_info_mode_==RightInfoMode::Profile && !legacy_info_cover_);
+            if(!available) { button->setIcon({}); continue; }
+            const auto ink=native_resolved_color("windowBoldFg",native_settings_body_ink());
+            const auto icon=desktop_assets::native_icon("profile_"+actions[i].second,23,ink);
+            button->setIcon(icon.isNull() ? line_icon(actions[i].second,23,ink) : icon); button->setIconSize(QSize(23,23));
         }
     }
 
     void handle_detail_action(int index) {
+        if(index<0 || index>=int(detail_action_buttons_.size()) || !detail_action_buttons_[index]->property("nativeProfileActionAvailable").toBool()) return;
         const auto conversation = right_info_peer_id();
         if(!info_context_valid()) return;
         if (conversation.empty()) return;
@@ -20435,8 +20508,8 @@ protected:
             return;
         }
         if(label==QStringLiteral("Voice Chat")) { show_call_window(); return; }
-        if (label == QStringLiteral("Manage") || label == QStringLiteral("Discuss")) {
-            show_chat_info_dialog();
+        if (label == QStringLiteral("Manage")) {
+            show_peer_management(conversation);
             return;
         }
         if (label == QStringLiteral("Commands")) {
@@ -20450,6 +20523,7 @@ protected:
         }
         if (label == QStringLiteral("View Messages")) { narrow_show_list_=false; set_details_panel_visible(false); apply_responsive_layout(); messages_->setFocus(); return; }
         if (label == QStringLiteral("Search")) {
+            if(!open_info_chat()) return;
             if(search_row_wrap_) search_row_wrap_->show();
             message_search_->setFocus(); message_search_->selectAll();
             return;
@@ -20917,6 +20991,7 @@ protected:
         }
 
         const bool detail_mode = right_info_mode_ == RightInfoMode::Media;
+        if(!detail_mode && detail_media_tabs_) detail_media_tabs_->setCurrentWidget(detail_media_list_);
         if(detail_media_tabs_ && detail_mode) { detail_media_tabs_->setMinimumHeight(0); detail_media_tabs_->setMaximumHeight(QWIDGETSIZE_MAX); }
         int media_count = 0;
         int file_count = 0;

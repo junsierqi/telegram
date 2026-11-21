@@ -1,0 +1,53 @@
+{
+  "upstream_commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+  "assets": [
+    {
+      "path": "leave.png",
+      "upstream_path": "Telegram/Resources/icons/info/info_leave.png",
+      "sha256": "bf8fd53b1330ada35fe416e1b2567e413760fabd6c8b0d3098e4c29dd2778a2f",
+      "bytes": 522,
+      "license": "GPL-3.0-or-later",
+      "status": "reused"
+    },
+    {
+      "path": "leave@2x.png",
+      "upstream_path": "Telegram/Resources/icons/info/info_leave@2x.png",
+      "sha256": "e94a25520435cfeb0cf6422d82e0b40e71bd48be7e65ce7924b8d47f1f1dae2b",
+      "bytes": 874,
+      "license": "GPL-3.0-or-later",
+      "status": "reused"
+    },
+    {
+      "path": "leave@3x.png",
+      "upstream_path": "Telegram/Resources/icons/info/info_leave@3x.png",
+      "sha256": "9f506275e4eb4a58b25b3f1fd0c638a46195127a79a8017546bacbbe5786ee0f",
+      "bytes": 1179,
+      "license": "GPL-3.0-or-later",
+      "status": "reused"
+    },
+    {
+      "path": "report.png",
+      "upstream_path": "Telegram/Resources/icons/info/info_report.png",
+      "sha256": "cb47c6091fe60410da918549d39702632c452b10c2cb81b5d62f8cba0d7340a1",
+      "bytes": 517,
+      "license": "GPL-3.0-or-later",
+      "status": "reused"
+    },
+    {
+      "path": "report@2x.png",
+      "upstream_path": "Telegram/Resources/icons/info/info_report@2x.png",
+      "sha256": "244b24e28b9dc0ff4736fda7aa8f1f6840696d149dd701572fc70df9ae6726a1",
+      "bytes": 1048,
+      "license": "GPL-3.0-or-later",
+      "status": "reused"
+    },
+    {
+      "path": "report@3x.png",
+      "upstream_path": "Telegram/Resources/icons/info/info_report@3x.png",
+      "sha256": "5462a60ea1987c16d3422de72fe48e18dd2f94672d9486f097aba173ed266951",
+      "bytes": 1580,
+      "license": "GPL-3.0-or-later",
+      "status": "reused"
+    }
+  ]
+}

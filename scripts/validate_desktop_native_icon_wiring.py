@@ -8,7 +8,7 @@ import re
 
 ROOT = Path(__file__).resolve().parents[1]
 PATTERNS = {
-    'native_icon': r'desktop_assets::native_icon\(\s*"([^"\\]+)"',
+    'native_icon': r'desktop_assets::native_icon\(\s*"([^"\\]+)"\s*(?=[,)])',
     'top_bar': r'new NativeTopBarButton\(\s*"([^"\\]+)"',
     'menu': r'add_native_icon_menu_action\([^,\n]+,\s*"[^"]*",\s*"([^"\\]+)"',
     'top_bar_update': r'\bsetNativeIconKey\(\s*"([^"\\]+)"',
