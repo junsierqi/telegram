@@ -54,12 +54,27 @@ def main() -> int:
         "handle_detail_action(action_index)",
         "run_conversation_flag_action(",
         "ConversationFlagOp::Mute",
-        "confirm_and_leave_selected_conversation();",
-        "perform_leave_selected_conversation();",
+        "confirm_and_leave_conversation(conversation,true);",
+        "perform_leave_conversation(conversation);",
         "show_chat_info_dialog();",
         "composer_->setFocus();",
     ):
         require(token in main_cpp, f"missing action token: {token}")
+    actions = main_cpp.split("void handle_detail_action(int index)", 1)[1].split("void show_peer_history_removal", 1)[0]
+    leave_action = actions.split('if (label == QStringLiteral("Leave"))', 1)[1].split('if (label == QStringLiteral("Message"))', 1)[0]
+    require("confirm_and_leave_conversation(conversation,true);" in leave_action
+            and "confirm_and_leave_selected_conversation" not in leave_action,
+            "profile Leave must use its browsed peer, not the selected main chat")
+    require("confirm_and_leave_conversation(right_info_peer_id(),true);" in main_cpp,
+            "profile footer Leave must use the browsed peer too")
+    require("show_native_report_dialog({},right_info_peer_id());" in main_cpp,
+            "profile footer Report must use the browsed peer")
+    leave = main_cpp.split("void confirm_and_leave_conversation(", 1)[1].split("static bool mime_starts_with", 1)[0]
+    for token in ("loaded_info_conversation(conversation)", "info_context_generation_!=infoGeneration",
+                  "right_info_peer_id()!=conversation", "store_.current_user_id()!=actor",
+                  "store_.account_scope()!=scope", "client->leave_conversation(conversation, true)",
+                  "right_info_peer_id()==conversation) go_info_back();"):
+        require(token in leave, f"missing peer-scoped leave boundary: {token}")
     print("[ok ] Mute/Manage/Leave/Message actions are wired")
 
     print("[scenario] members search filters real participants")

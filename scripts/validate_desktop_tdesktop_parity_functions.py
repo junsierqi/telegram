@@ -60,7 +60,9 @@ def scenario_right_panel_backend_actions() -> None:
     report = text.split("void show_native_report_comment(", 1)[1].split("\n    void ", 1)[0]
     require(re.search(r"\b\w+\s*->\s*report_conversation\s*\(", report),
             "native report controller does not submit to the provider")
-    require("generation!=session_generation_" in report and "user!=store_.current_user_id()" in report,
+    require("generation==session_generation_" in report and "user==store_.current_user_id()" in report
+            and "scope==store_.account_scope()" in report and "routeValid()" in report
+            and "if(!guard || shutting_down_ || !send || !valid()) return;" in report,
             "report completion must guard the originating account/session")
     require("check_preview_reporting();" in text and "preview_report_attempts" in text,
             "actual native Report/provider request coverage missing")

@@ -4386,6 +4386,12 @@ public:
     QSize sizeHint() const override { return QSize(320,content_ ? content_->sizeHint().height()+54+heading_height_ : 106); }
     QPushButton* standardButton(QMessageBox::StandardButton id) const { for(auto* button:findChildren<QPushButton*>()) if(button->property("nativeStandardButton").isValid() && button->property("nativeStandardButton").toInt()==int(id)) return button; return nullptr; }
     void setConfirmationHandler(std::function<void()> handler) { confirm_=std::move(handler); }
+    void setAvatarHeaderSpacing(int top,int below,int bottom) {
+        if(!content_ || !findChild<QLabel*>("nativeMessageAvatar") || content_->count()<2) return;
+        content_->setContentsMargins(24,top,24,bottom);
+        if(auto* gap=content_->itemAt(1)->spacerItem()) gap->changeSize(0,below,QSizePolicy::Minimum,QSizePolicy::Fixed);
+        refreshContentGeometry();
+    }
     void refreshContentGeometry() {
         if(!content_) return; content_->invalidate(); content_->activate();
         if(auto* host=dynamic_cast<DesktopModalHost*>(parentWidget())) host->present(this,sizeHint()); else resize(sizeHint());
@@ -6531,8 +6537,8 @@ public:
         report_btn->setObjectName("dangerAction");
         danger_layout->addWidget(leave_btn);
         danger_layout->addWidget(report_btn);
-        QObject::connect(leave_btn, &QPushButton::clicked, this, [this] { confirm_and_leave_selected_conversation(); });
-        QObject::connect(report_btn,&QPushButton::clicked,this,[this] { show_native_report_dialog(); });
+        QObject::connect(leave_btn,&QPushButton::clicked,this,[this] { confirm_and_leave_conversation(right_info_peer_id(),true); });
+        QObject::connect(report_btn,&QPushButton::clicked,this,[this] { if(info_context_valid()) show_native_report_dialog({},right_info_peer_id()); });
         info_layout->addWidget(detail_danger);
         info_layout->addStretch(1);
         details_stack_->addWidget(info_page);
@@ -8339,12 +8345,22 @@ private:
         refresh(); present_dialog(dialog); refresh_calls_dialog_palette(dialog); QTimer::singleShot(0,dialog,refreshLimit); dialog->setAccessibleDescription("Chat export options; archive export is unavailable from the current account service.");
     }
 
-    void show_native_report_dialog(const QStringList& messageIds={}) {
-        const auto* peer=store_.selected_conversation(); if(!client_ || !peer) return;
+    void show_native_report_dialog(const QStringList& messageIds={},const std::string& infoTarget={}) {
+        const bool fromInfo=!infoTarget.empty();
+        if(fromInfo && (!info_context_valid() || right_info_peer_id()!=infoTarget || !messageIds.isEmpty())) return;
+        const auto* peer=fromInfo ? loaded_info_conversation(infoTarget) : store_.selected_conversation(); if(!client_ || !peer) return;
         if(messageIds.isEmpty() && desktop_ui::preview_peer_details(*client_,peer->conversation_id).is_creator.value_or(false)) return;
         const auto owner=client_; const auto generation=session_generation_; const auto user=store_.current_user_id(),id=peer->conversation_id;
+        const auto selected=store_.selected_conversation_id(),scope=store_.account_scope(); const auto infoGeneration=info_context_generation_;
+        const auto routeValid=[this,owner,generation,user,id,selected,scope,infoGeneration,fromInfo,peerLevel=messageIds.isEmpty()] {
+            return owner==client_ && generation==session_generation_ && user==store_.current_user_id()
+                && scope==store_.account_scope() && selected==store_.selected_conversation_id()
+                && (!fromInfo || (info_context_valid() && info_context_generation_==infoGeneration && right_info_peer_id()==id))
+                && (!peerLevel || !desktop_ui::preview_peer_details(*owner,id).is_creator.value_or(false));
+        };
         auto* dialog=new QDialog(this); dialog->setObjectName("reportOptionsModal"); dialog->setAttribute(Qt::WA_DeleteOnClose);
-        const auto valid=[this,owner,generation,user,id,page=QPointer<QDialog>(dialog),peerLevel=messageIds.isEmpty()] { return page && page->isVisible() && owner==client_ && generation==session_generation_ && user==store_.current_user_id() && id==store_.selected_conversation_id() && (!peerLevel || !desktop_ui::preview_peer_details(*owner,id).is_creator.value_or(false)); };
+        dialog->setProperty("reportPeer",qstr(id));
+        const auto valid=[routeValid,page=QPointer<QDialog>(dialog)] { return page && page->isVisible() && routeValid(); };
         auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0);
         const auto titleText=!messageIds.isEmpty() ? QString("Report message") : peer->peer_kind=="channel" ? QString("Report channel") : peer->peer_kind=="bot" ? QString("Report bot") : (peer->peer_kind=="group" || peer->peer_kind=="supergroup") ? QString("Report Group") : QString("Report");
         auto* title=new NativeSettingsTitle(titleText); title->setFixedHeight(48); title->setContentsMargins(24,0,24,0); root->addWidget(title);
@@ -8353,18 +8369,20 @@ private:
         const std::vector<std::pair<QString,std::string>> reasons={{"Spam","Spam"},{"Violence","Violence"},{"Child Abuse","Child abuse"},{"Copyright","Copyright"},{"Pornography","Pornography"},{"Other","Other"}};
         for(const auto& [label,reason]:reasons) {
             auto* option=new NativeReportOptionButton(label,dialog); option->setProperty("reportReason",qstr(reason)); root->addWidget(option);
-            connect(option,&QPushButton::clicked,dialog,[this,page=QPointer<QDialog>(dialog),valid,id,label,reason,messageIds] { if(!valid()) { if(page) page->reject(); return; } show_native_report_comment(page,id,label,reason,messageIds,true); });
+            connect(option,&QPushButton::clicked,dialog,[this,page=QPointer<QDialog>(dialog),valid,routeValid,id,label,reason,messageIds] { if(!valid()) { if(page) page->reject(); return; } show_native_report_comment(page,id,label,reason,messageIds,true,routeValid); });
         }
         auto* footer=new QHBoxLayout(); footer->setContentsMargins(6,10,10,10); footer->addStretch(); auto* close=new NativeBoxButton("Close"); close->setObjectName("reportClose"); close->setProperty("nativeCallFooter",true); close->setAutoDefault(false); close->setFixedHeight(34); footer->addWidget(close); root->addLayout(footer); connect(close,&QPushButton::clicked,dialog,&QDialog::reject);
         dialog->resize(320,root->sizeHint().height()); present_dialog(dialog); refresh_calls_dialog_palette(dialog);
     }
 
-    void show_native_report_comment(QPointer<QDialog> options,const std::string& id,const QString& label,const std::string& reason,const QStringList& messageIds,bool optional) {
-        if(!options || !client_ || id!=store_.selected_conversation_id()) return;
+    void show_native_report_comment(QPointer<QDialog> options,const std::string& id,const QString& label,const std::string& reason,const QStringList& messageIds,bool optional,std::function<bool()> routeValid={}) {
+        if(!routeValid) routeValid=[this,id] { return id==store_.selected_conversation_id(); };
+        if(!options || !client_ || !routeValid()) return;
         if(messageIds.isEmpty() && desktop_ui::preview_peer_details(*client_,id).is_creator.value_or(false)) return;
-        const auto owner=client_; const auto generation=session_generation_; const auto user=store_.current_user_id();
+        const auto owner=client_; const auto generation=session_generation_; const auto user=store_.current_user_id(),scope=store_.account_scope();
         auto* dialog=new QDialog(options); dialog->setObjectName("reportCommentModal"); dialog->setAttribute(Qt::WA_DeleteOnClose);
-        const auto valid=[this,owner,generation,user,id,page=QPointer<QDialog>(dialog),options,peerLevel=messageIds.isEmpty()] { return page && page->isVisible() && options && owner==client_ && generation==session_generation_ && user==store_.current_user_id() && id==store_.selected_conversation_id() && (!peerLevel || !desktop_ui::preview_peer_details(*owner,id).is_creator.value_or(false)); };
+        dialog->setProperty("reportPeer",qstr(id));
+        const auto valid=[this,owner,generation,user,scope,id,routeValid,page=QPointer<QDialog>(dialog),options,peerLevel=messageIds.isEmpty()] { return page && page->isVisible() && options && owner==client_ && generation==session_generation_ && user==store_.current_user_id() && scope==store_.account_scope() && routeValid() && (!peerLevel || !desktop_ui::preview_peer_details(*owner,id).is_creator.value_or(false)); };
         auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0);
         auto* title=new NativeSettingsTitle(label); title->setFixedHeight(48); title->setContentsMargins(24,0,24,0); root->addWidget(title);
         auto* illustration=new NativeReportIllustration(); illustration->setObjectName("reportDetailsIllustration"); root->addWidget(illustration,0,Qt::AlignHCenter); root->addSpacing(16);
@@ -8372,15 +8390,15 @@ private:
         auto* helpWrap=new NativeSettingsHelpDivider(messageIds.isEmpty() ? "Please enter any additional details relevant to your report." : "Please help us by telling what is wrong with the message you have selected"); helpWrap->setObjectName("reportDetailsHelp"); root->addWidget(helpWrap);
         auto* footer=new QHBoxLayout(); footer->setContentsMargins(6,10,10,10); footer->setSpacing(0); auto* back=new NativeBoxButton("Back"); auto* send=new NativeBoxButton("Report"); send->setObjectName("reportSubmit"); for(auto* button:{back,send}) { button->setProperty("nativeCallFooter",true); button->setAutoDefault(false); button->setFixedHeight(34); } footer->addWidget(back); footer->addStretch(); footer->addWidget(send); root->addLayout(footer);
         connect(back,&QPushButton::clicked,dialog,&QDialog::reject); connect(options,&QDialog::finished,dialog,&QDialog::reject);
-        const auto submit=[this,page=QPointer<QDialog>(dialog),options,owner,generation,user,id,reason,messageIds,optional,field,send,valid] {
+        const auto submit=[this,page=QPointer<QDialog>(dialog),options,owner,id,reason,messageIds,optional,field,send,valid] {
             if(!valid() || !send->isEnabled()) return;
             const auto comment=field->editor()->toPlainText(); if(!optional && comment.trimmed().isEmpty()) { field->setError(true); field->editor()->setFocus(); return; }
             if(!messageIds.isEmpty()) { show_native_toast("Reporting selected messages isn't available for this account yet.",page); return; }
             send->setEnabled(false);
-            std::thread([this,guard=QPointer<DesktopWindow>(this),page,options,owner,generation,user,id,reason,comment,send=QPointer<QPushButton>(send)] {
+            std::thread([this,guard=QPointer<DesktopWindow>(this),page,options,owner,id,reason,comment,send=QPointer<QPushButton>(send),valid] {
                 const auto result=owner->report_conversation(id,reason,str(comment));
-                QMetaObject::invokeMethod(qApp,[this,guard,page,options,owner,generation,user,id,send,result] {
-                    if(!guard || shutting_down_ || !page || !page->isVisible() || !options || !send || owner!=client_ || generation!=session_generation_ || user!=store_.current_user_id() || id!=store_.selected_conversation_id()) return;
+                QMetaObject::invokeMethod(qApp,[this,guard,page,options,send,result,valid] {
+                    if(!guard || shutting_down_ || !send || !valid()) return;
                     send->setEnabled(true); if(!result.ok) { show_native_toast("Couldn't submit your report. Please try again.",page); return; }
                     QObject::disconnect(options,&QDialog::finished,page,&QDialog::reject); page->accept(); options->accept(); show_native_toast("Thank you! Your report will be reviewed by our team.",nullptr,4000);
                 },Qt::QueuedConnection);
@@ -15061,6 +15079,114 @@ protected:
         const auto sameAccount=client_; client_=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),"bob"); request_header_account_features(); require(!header_premium_.has_value(),"mismatched account feature result exposed Premium"); client_=sameAccount; request_header_account_features(); require(header_premium_.value_or(false),"Premium cache did not recover for its owner");
         { QMenu menu(this); populate_header_peer_menu(&menu,group,true,true); require(!find(&menu,"View group info") && find(&menu,"Manage Group"),"info-visible/admin-capability variant missing"); }
         auto muted=user; muted.muted_until_ms=-1; { QMenu menu(this); populate_header_peer_menu(&menu,muted,false); require(menu.actions().front()->text()=="Unmute" && !menu.actions().front()->menu(),"muted peer did not expose direct Unmute"); }
+        const auto leaveCase=[&](const desktop_ui::DesktopConversation& peer,const QString& mode) {
+            auto sync=gui_smoke_reference_sync();
+            for(auto& item:sync.conversations) if(item.conversation_id==peer.conversation_id) item.peer_kind=peer.peer_kind;
+            store_.apply_sync(sync); store_.set_selected_conversation(peer.conversation_id); conversation_->setText(qstr(peer.conversation_id)); render_store();
+            const auto beforeStore=store_;
+            const auto owner=client_; const auto generation=session_generation_; const auto draft=composer_snapshot();
+            QString failure; bool observed=false;
+            QTimer driver,timeout; driver.setSingleShot(true); timeout.setSingleShot(true);
+            QObject::connect(&driver,&QTimer::timeout,this,[&] {
+                auto* box=dynamic_cast<NativeMessageDialog*>(modal_host_->activeDialog());
+                try {
+                    require(box && !box->isWindow() && box->width()==320,"leave confirmation is not a320px client sheet");
+                    qApp->processEvents(QEventLoop::ExcludeUserInputEvents);
+                    auto* image=box->findChild<QLabel*>("nativeMessageAvatar"); auto* name=box->findChild<QLabel*>("nativeMessageHeaderTitle"); auto* text=box->findChild<QTextBrowser*>("nativeMessageText");
+                    require(image && name && text && name->text()==peer_display_title(peer),"leave confirmation lost peer avatar/name");
+                    require(image->mapTo(box,QPoint())==QPoint(24,12) && image->size()==QSize(48,48)
+                        && name->mapTo(box,QPoint()).x()==84 && text->mapTo(box,QPoint())==QPoint(24,72),"leave avatar/header spacing differs from source");
+                    const bool channel=peer.peer_kind=="channel";
+                    require(text->toPlainText()==(channel ? "Are you sure you want to leave\nthis channel?" : "Are you sure you want to leave this group?"),"leave confirmation uses obsolete delete-history text");
+                    require(box->standardButton(QMessageBox::Yes)->text()=="Leave" && box->standardButton(QMessageBox::No)->text()=="Cancel","leave confirmation action labels changed");
+                    capture(box,"leave-"+qstr(peer.peer_kind)+"-"+mode); observed=true;
+                    if(mode=="escape") { QKeyEvent escape(QEvent::KeyPress,Qt::Key_Escape,Qt::NoModifier); QApplication::sendEvent(box,&escape); }
+                    else if(mode=="cancel") box->standardButton(QMessageBox::No)->click();
+                    else {
+                        if(mode=="actor") store_.set_current_user("different-actor");
+                        if(mode=="scope") store_.set_account_scope("different-scope");
+                        if(mode=="actor" || mode=="scope") {
+                            // Keep the same selected peer, so this tests identity
+                            // isolation rather than the separate peer-change guard.
+                            store_.apply_sync(sync); store_.set_selected_conversation(peer.conversation_id);
+                        }
+                        if(mode=="generation") ++session_generation_;
+                        if(mode=="provider") client_=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),"alice");
+                        box->standardButton(QMessageBox::Yes)->click();
+                    }
+                } catch(const std::exception& error) { failure=QString::fromUtf8(error.what()); if(box) box->reject(); }
+            });
+            QObject::connect(&timeout,&QTimer::timeout,this,[&] { failure="leave confirmation did not finish"; modal_host_->dismissAll(); });
+            driver.start(0); timeout.start(5000); confirm_and_leave_selected_conversation(); timeout.stop();
+            client_=owner; session_generation_=generation; store_=beforeStore;
+            require(failure.isEmpty(),failure.toUtf8().constData()); require(observed,"leave confirmation not observed");
+            require(modal_host_->depth()==0 && composer_snapshot().text==draft.text,"leave cancellation changed layers or draft");
+            const auto after=owner->conversation_sync();
+            require(std::any_of(after.conversations.begin(),after.conversations.end(),[&](const auto& item) { return item.conversation_id==peer.conversation_id; }),"cancelled or stale leave removed its peer");
+        };
+        leaveCase(group,"cancel"); leaveCase(supergroup,"escape"); leaveCase(channel,"cancel");
+        for(const auto& mode:{"actor","scope","generation","provider"}) leaveCase(group,mode);
+        store_.apply_sync(gui_smoke_reference_sync());
+        const auto infoLeaveCase=[&](const QString& mode) {
+            const auto& target=mode.contains("channel") ? channel : group;
+            const bool footer=mode.startsWith("footer-");
+            const auto savedStore=store_; const auto savedProvider=client_; const auto savedGeneration=session_generation_;
+            const bool shown=!details_panel_->isHidden(); const auto savedDraft=composer_snapshot();
+            const auto cleanup=qScopeGuard([&] {
+                modal_host_->dismissAll(); client_=savedProvider; session_generation_=savedGeneration; store_=savedStore;
+                reset_info_navigation(); sync_info_owner(); conversation_->setText(qstr(store_.selected_conversation_id()));
+                render_store(); set_details_panel_visible(shown); apply_composer_snapshot(savedDraft);
+            });
+            client_=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),"alice"); ++session_generation_;
+            store_.clear(); store_.set_current_user("alice"); store_.apply_sync(gui_smoke_reference_sync());
+            store_.set_selected_conversation(user.conversation_id); conversation_->setText(qstr(user.conversation_id)); render_store();
+            set_details_panel_visible(true); open_info_loaded_peer(target.conversation_id); qApp->processEvents();
+            const auto draft=composer_snapshot();
+            require(right_info_peer_id()==target.conversation_id && (footer || mode.startsWith("report-") || detail_action_buttons_[2]->text()=="Leave"),"independent profile action fixture missing");
+            if(mode.startsWith("report-")) {
+                require(!detail_report_button_->isHidden(),"member profile hid Report"); detail_report_button_->click(); qApp->processEvents();
+                auto* options=qobject_cast<QDialog*>(first_top_level("reportOptionsModal"));
+                require(options && options->property("reportPeer").toString()==qstr(target.conversation_id),"profile Report targeted main chat");
+                capture(options,"report-independent-info-"+mode);
+                QPushButton* spam=nullptr; for(auto* button:options->findChildren<QPushButton*>()) if(button->text()=="Spam") spam=button;
+                require(spam,"profile Report lost reason action"); spam->click(); qApp->processEvents();
+                QPointer<QDialog> comment=qobject_cast<QDialog*>(first_top_level("reportCommentModal"));
+                require(comment && comment->property("reportPeer").toString()==qstr(target.conversation_id),"profile Report comment lost target");
+                auto* field=comment->findChild<QPlainTextEdit*>("reportComment"); require(field,"profile Report comment missing"); field->setPlainText("Independent profile report");
+                if(mode=="report-stale") open_info_loaded_peer(channel.conversation_id);
+                comment->findChild<QPushButton*>("reportSubmit")->click();
+                if(mode=="report-stale") require(desktop_ui::preview_report_attempts(*client_).empty() && comment && comment->isVisible(),"stale profile Report submitted or discarded input");
+                else {
+                    require(wait([&] { return !first_top_level("reportOptionsModal"); }),"profile Report did not finish");
+                    const auto attempts=desktop_ui::preview_report_attempts(*client_);
+                    require(attempts.size()==1 && attempts[0].accepted && attempts[0].conversation_id==target.conversation_id
+                        && attempts[0].reason=="Spam" && attempts[0].comment=="Independent profile report","profile Report payload targeted wrong peer");
+                }
+                require(store_.selected_conversation_id()==user.conversation_id && composer_snapshot().text==draft.text,"profile Report changed main chat/draft");
+                return;
+            }
+            const auto provider=client_; QString failure; bool observed=false; QTimer driver,timeout; driver.setSingleShot(true); timeout.setSingleShot(true);
+            QObject::connect(&driver,&QTimer::timeout,this,[&] {
+                auto* box=dynamic_cast<NativeMessageDialog*>(modal_host_->activeDialog());
+                try {
+                    require(box && box->findChild<QLabel*>("nativeMessageHeaderTitle")
+                        && box->findChild<QLabel*>("nativeMessageHeaderTitle")->text()==peer_display_title(target),"profile Leave targeted main chat instead of browsed group");
+                    capture(box,"leave-independent-info-"+mode); observed=true;
+                    if(mode=="navigate") open_info_loaded_peer(channel.conversation_id);
+                    if(mode=="generation") ++session_generation_;
+                    box->standardButton(mode.endsWith("cancel") ? QMessageBox::No : QMessageBox::Yes)->click();
+                } catch(const std::exception& error) { failure=QString::fromUtf8(error.what()); if(box) box->reject(); }
+            });
+            QObject::connect(&timeout,&QTimer::timeout,this,[&] { failure="independent leave confirmation did not return"; modal_host_->dismissAll(); });
+            driver.start(0); timeout.start(5000); if(footer) detail_leave_button_->click(); else detail_action_buttons_[2]->click(); timeout.stop();
+            require(failure.isEmpty(),failure.toUtf8().constData()); require(observed,"independent leave confirmation not observed");
+            const auto retained=[&](const std::string& id) { const auto sync=provider->conversation_sync(); return std::any_of(sync.conversations.begin(),sync.conversations.end(),[&](const auto& item) { return item.conversation_id==id; }); };
+            if(mode.endsWith("accept")) require(wait([&] { return !retained(target.conversation_id) && !loaded_info_conversation(target.conversation_id) && right_info_peer_id()!=target.conversation_id; }),"profile Leave did not remove browsed group and close its profile");
+            else require(retained(target.conversation_id),"cancelled/stale profile Leave removed group");
+            require(retained(user.conversation_id) && store_.selected_conversation_id()==user.conversation_id
+                && composer_snapshot().text==draft.text,"profile Leave changed main chat or draft");
+        };
+        for(const auto& mode:{"cancel","navigate","generation","accept","footer-cancel","footer-channel-cancel","footer-accept","report-submit","report-channel-submit","report-stale"}) infoLeaveCase(mode);
         store_.set_selected_conversation(group.conversation_id); conversation_->setText(qstr(group.conversation_id)); render_store();
         QMenu leaveMenu(this); populate_header_peer_menu(&leaveMenu,group,false); bool answered=false;
         QTimer answer; answer.setInterval(10); QObject::connect(&answer,&QTimer::timeout,this,[&] {
@@ -15633,6 +15759,7 @@ protected:
             store_.apply_sync(owner->conversation_sync()); store_.set_selected_conversation(id); conversation_->setText(qstr(id)); render_store(); composer_->setText("Keep management draft");
             require(desktop_ui::preview_peer_details(*owner,id).can_manage.value_or(false),"creator capability missing");
             require(desktop_ui::preview_peer_details(*owner,id).is_creator.value_or(false),"explicit creator metadata missing");
+            require(detail_report_button_->isHidden(),"creator profile exposes peer Report");
             show_native_report_dialog(); require(!first_top_level("reportOptionsModal"),"creator opened peer Report through stale/direct action");
             { QMenu menu(this); populate_header_peer_menu(&menu,*store_.selected_conversation(),true,true); for(auto* item:menu.actions()) require(item->text()!="Report","creator menu exposes peer Report"); if(!args_.smoke_save_dir.empty()) menu.grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(channel ? "peer-menu-creator-channel.png" : "peer-menu-creator-group.png")); }
 
@@ -20087,6 +20214,8 @@ protected:
         position_info_header_controls();
         if (detail_danger_section_ != nullptr) {
             detail_danger_section_->setVisible(group_or_channel && profile);
+            if(detail_report_button_) detail_report_button_->setVisible(!client_ || !conversation
+                || !desktop_ui::preview_peer_details(*client_,conversation->conversation_id).is_creator.value_or(false));
         }
         if(info_scroll_reset_pending_) {
             info_scroll_reset_pending_=false;
@@ -20330,7 +20459,7 @@ protected:
             return;
         }
         if (label == QStringLiteral("Leave")) {
-            confirm_and_leave_selected_conversation();
+            confirm_and_leave_conversation(conversation,true);
             return;
         }
         if (label == QStringLiteral("Message")) {
@@ -20403,43 +20532,59 @@ protected:
     }
 
     void confirm_and_leave_selected_conversation() {
-        const auto conversation = store_.selected_conversation_id();
+        confirm_and_leave_conversation(store_.selected_conversation_id());
+    }
+
+    void confirm_and_leave_conversation(std::string conversation,bool fromInfo=false) {
         if (conversation.empty()) return;
         const auto provider=client_; const auto generation=session_generation_;
-        const auto* selected = store_.selected_conversation();
-        const auto kind = selected == nullptr
-            ? DetailPeerKind::User
-            : detail_peer_kind_for(*selected, reference_title_for(selected->conversation_id, selected->title));
+        const auto actor=store_.current_user_id(),scope=store_.account_scope();
+        const auto selectedId=store_.selected_conversation_id();
+        const auto infoGeneration=info_context_generation_;
+        if(fromInfo && (!info_context_valid() || right_info_peer_id()!=conversation)) return;
+        const auto* selected=loaded_info_conversation(conversation);
+        if(!selected || (!fromInfo && selectedId!=conversation)) return;
+        const auto kind=detail_peer_kind_for(*selected,reference_title_for(selected->conversation_id,selected->title));
         const bool channel = kind == DetailPeerKind::BroadcastChannel;
         const QString title = channel ? QStringLiteral("Leave Channel") : QStringLiteral("Leave Group");
         const QString body = channel
-            ? QStringLiteral("Are you sure you want to leave this channel?")
-            : selected && selected->peer_kind=="group"
-            ? QStringLiteral("Are you sure you want to delete all message history and leave «%1»?\n\nThis action cannot be undone.").arg(peer_display_title(*selected))
+            ? QStringLiteral("Are you sure you want to leave\nthis channel?")
             : QStringLiteral("Are you sure you want to leave this group?");
-        if (ask_confirmation(this,title,body,"Leave",true) != QMessageBox::Yes) return;
-        if(client_!=provider || session_generation_!=generation || store_.selected_conversation_id()!=conversation) return;
-        perform_leave_selected_conversation();
+        const auto name=peer_display_title(*selected);
+        const auto avatar=avatar_pixmap_for(conversation,name,48);
+        NativeMessageDialog dialog(this,title,body,QMessageBox::Yes|QMessageBox::No,
+            QMessageBox::NoButton,"Leave","Cancel",true,name,avatar);
+        // DeleteChatBox: two defaultVerticalListSkip(6) before/after the
+        // 48px mainMenuUserpic, then one skip before the standard footer.
+        dialog.setAvatarHeaderSpacing(12,12,6);
+        exec_sheet(&dialog,320);
+        if(dialog.selectedButton()!=QMessageBox::Yes) return;
+        if(client_!=provider || session_generation_!=generation || store_.current_user_id()!=actor
+            || store_.account_scope()!=scope || store_.selected_conversation_id()!=selectedId) return;
+        if(fromInfo && (!info_context_valid() || info_context_generation_!=infoGeneration || right_info_peer_id()!=conversation)) return;
+        perform_leave_conversation(conversation);
     }
 
-    void perform_leave_selected_conversation() {
-        const auto conversation = store_.selected_conversation_id();
+    void perform_leave_conversation(const std::string& conversation) {
         if (conversation.empty()) return;
         if (!client_) {
             statusBar()->showMessage("Connect before leaving a chat", 2400);
             return;
         }
         auto client = client_; const auto generation=session_generation_;
-        std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, generation, conversation] {
+        const auto actor=store_.current_user_id(),scope=store_.account_scope();
+        std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, generation, actor, scope, conversation] {
             const auto result = client->leave_conversation(conversation, true);
-            QMetaObject::invokeMethod(qApp, [this, result, window_guard, client, generation] {
-                if (!window_guard || client_ != client || session_generation_!=generation) return;
+            QMetaObject::invokeMethod(qApp, [this, result, window_guard, client, generation, actor, scope, conversation] {
+                if (!window_guard || client_ != client || session_generation_!=generation
+                    || store_.current_user_id()!=actor || store_.account_scope()!=scope) return;
                 if (!result.ok) {
                     statusBar()->showMessage(
                         "Leave failed: " + qstr(result.error_code + " " + result.error_message), 3200);
                     return;
                 }
                 statusBar()->showMessage("Left chat", 2200);
+                if(info_context_valid() && info_subject_ && right_info_peer_id()==conversation) go_info_back();
                 sync_after_server_mutation();
             }, Qt::QueuedConnection);
         }).detach();
@@ -23221,10 +23366,13 @@ protected:
     void sync_after_server_mutation() {
         if (!client_) return;
         auto client = client_;
-        std::thread([window_guard = QPointer<DesktopWindow>(this), this, client] {
+        const auto generation=session_generation_;
+        const auto actor=store_.current_user_id(),scope=store_.account_scope();
+        std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, generation, actor, scope] {
             const auto sync = client->conversation_sync();
-            QMetaObject::invokeMethod(qApp, [this, sync, window_guard, client] {
-                if (!window_guard || client_ != client) return;
+            QMetaObject::invokeMethod(qApp, [this, sync, window_guard, client, generation, actor, scope] {
+                if (!window_guard || client_ != client || session_generation_!=generation
+                    || store_.current_user_id()!=actor || store_.account_scope()!=scope) return;
                 if (shutting_down_) return;
                 if (!sync.ok) {
                     append_line("[error] sync failed: " + qstr(sync.error_code + " " + sync.error_message));

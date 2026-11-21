@@ -115,7 +115,7 @@ def main() -> int:
 
     print("[scenario] right-panel danger and gift actions are routed")
     for token in (
-        'leave_btn, &QPushButton::clicked',
+        'confirm_and_leave_conversation(right_info_peer_id(),true);',
         "client->leave_conversation(conversation, true)",
         'label == QStringLiteral("Gift")',
         "send_gift_to_peer(*peer);",
@@ -123,6 +123,8 @@ def main() -> int:
         "right_info_peer_id()",
     ):
         require(token in main_cpp, f"missing right-panel button response token: {token}")
+    require(re.search(r"connect\(\s*leave_btn\s*,\s*&QPushButton::clicked\s*,[^;]*confirm_and_leave_conversation\(right_info_peer_id\(\),true\)", main_cpp),
+            "right-panel Leave must use its browsed peer")
     require(re.search(r"connect\(\s*report_btn\s*,\s*&QPushButton::clicked\s*,[^;]*show_native_report_dialog\(", main_cpp),
             "right-panel Report must enter the native report flow")
     require(re.search(r'add\(\s*"Report"\s*,\s*"header_report"\s*,[^;]*show_native_report_dialog\(', main_cpp),
