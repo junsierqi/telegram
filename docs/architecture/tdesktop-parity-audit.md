@@ -1264,3 +1264,11 @@ The prepared-row scroll area now reports a preferred size and can shrink inside 
 Final normal optimized Release SHA256 `2ee7901057c610d22b91dd14aeb0c87e041b20ca1c56328bba996763811f7102` passed fixture-only/mock-only full-light,files light1/dark2,Qt Windows and GUI1;real-product-path localhost TCP7/7 and the existing in-process chunk service6/6. source-only: 47 checks,927 compiled inputs,five fresh manifests and two runners match working/index/export. All28 inputs refreshed after diagnostics;O2/noOd/noASan dependency verified. SDK-free compile/runtime Qt6.11.3 with32 unchanged runtime files and icon group1 verified. Diagnostic full and standalone text Stash also passed.
 
 Strict original comparison remains 26 failed/9 alignment-unverified states with unchanged references,map and thresholds. Physical CUA native pipe remains unavailable;Windows Qt harness is distinct from manual user-observed acceptance. Preserve user process40172,protected mobile hashes,ignored ledgers and local-only commits. Files/Reply/schedule/silent capability limitations,media preview/grouping and later security UI remain open. Continue the next non-Wallet slice without a partial final handoff.
+
+
+## 发送照片、附件菜单与实时换肤（2026-11-21，Pass397，部分完成）
+
+- 按744实际源码补静态照片大预览、原生尺寸与右上角操作组、Send as a document 切换、替换附件，以及现有矩形图片编辑器入口。照片模式菜单为 Replace attachment / Edit Image，文件模式为 Replace attachment / Rename file / Edit caption；标题和模式切换保留缓存数据及说明文字。
+- 修正打开弹窗时切换主题未刷新，以及本地360像素列表上限；改用源码1280像素内容上限和可缩小滚动区域，窗口恢复时回到首选高度。实际Qt检查编辑器身份、文本选区、背景像素和短窗口按钮位置。
+- Release `827d8654354136cc5b38af3a099ac06bfc4e550981be07b4120d39dbd92e38f4` 通过完整浅色、文件浅色/深色2倍/Windows、GUI及TCP7/7；47项源码检查和五份清单与暂存区导出一致。正式构建恢复全部28个编译输入的优化设置；诊断版不作为交付。原严格像素结果26失败/9未验证保持原门槛，不能当作当前已确认缺陷数。
+- 现有MIME接口不能区分照片与图片文件，图片文件发送保留输入并明确提示，后端配合项延期；普通照片路径已有模拟provider实际回执。相册/分组、视频/GIF、高清/剧透、异步准备和安全设置新分步页仍未完成。Computer Use已恢复窗口枚举，尚未声称实际窗口逐页验收完成。Wallet、用户进程和手机端改动保持原状，继续非Wallet工作。
