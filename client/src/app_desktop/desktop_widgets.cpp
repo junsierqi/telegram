@@ -3579,11 +3579,13 @@ struct NativeCachedVideoPlayer::State : std::enable_shared_from_this<State> {
         QObject::connect(&player,&QMediaPlayer::errorOccurred,&events,[this,&events,&failed](auto,const QString& error) { failed=true; if(!closed) postError(error); events.quit(); });
         const auto applyCommands=[this,&player,&events,&appliedPause] {
             if(closed) { events.quit(); return; }
+            if(player.mediaStatus()==QMediaPlayer::NoMedia || player.mediaStatus()==QMediaPlayer::LoadingMedia) return;
             bool pause=false; std::optional<qint64> seek;
             { QMutexLocker lock(&mutex); pause=paused; seek=std::exchange(pendingSeek,{}); }
             if(seek) player.setPosition(*seek);
-            if(pause!=appliedPause || seek) { if(pause) player.pause(); else player.play(); appliedPause=pause; }
+            if(pause!=appliedPause || seek) { appliedPause=pause; if(pause) player.pause(); else player.play(); }
         };
+        QObject::connect(&player,&QMediaPlayer::mediaStatusChanged,&events,[applyCommands](auto) { applyCommands(); });
         { QMutexLocker lock(&mutex); wake=[&events,applyCommands] { QMetaObject::invokeMethod(&events,applyCommands,Qt::QueuedConnection); }; }
         player.setAudioOutput(nullptr); player.setVideoSink(&sink); player.setLoops(loop?QMediaPlayer::Infinite:1);
         player.setSourceDevice(device.get(),QUrl::fromLocalFile(filename)); applyCommands(); if(!closed && !failed) events.exec();
@@ -3651,13 +3653,17 @@ bool NativeVideoModifications::modified(qint64 duration,bool hasAudio) const {
 namespace {
 QString video_stamp(qint64 value,int precision=1) {
     value=std::max<qint64>(0,value); const auto seconds=value/1000;
-    auto text=QString("%1:%2").arg(seconds/60).arg(seconds%60,2,10,QChar('0'));
+    auto text=seconds>=3600 ? QString("%1:%2:%3").arg(seconds/3600).arg((seconds/60)%60,2,10,QChar('0')).arg(seconds%60,2,10,QChar('0')) : QString("%1:%2").arg(seconds/60).arg(seconds%60,2,10,QChar('0'));
     return text+'.'+QString::number(value%1000).rightJustified(3,'0').left(precision);
 }
 std::optional<qint64> video_parse_stamp(QString text) {
-    text=text.trimmed().replace(',','.'); const auto parts=text.split(':'); if(parts.isEmpty() || parts.size()>3) return {};
-    qint64 seconds=0; for(int i=0;i+1<parts.size();++i) { bool ok=false; const auto value=parts[i].toLongLong(&ok); if(!ok || value<0 || value>999999) return {}; seconds=seconds*60+value; }
-    bool ok=false; const auto last=parts.back().toDouble(&ok); if(!ok || !std::isfinite(last) || last<0 || last>999999) return {}; return (seconds*60*1000)+qRound64(last*1000);
+    const auto parts=text.trimmed().split(':'); if(parts.isEmpty() || parts.size()>3) return {};
+    qint64 seconds=0; for(int i=0;i+1<parts.size();++i) { bool ok=false; const auto value=parts[i].toInt(&ok); if(!ok || value<0) return {}; seconds=seconds*60+value; }
+    const auto last=parts.back(); const auto dot=std::max(last.lastIndexOf('.'),last.lastIndexOf(','));
+    const auto whole=dot<0?last:last.left(dot),fraction=dot<0?QString():last.mid(dot+1); if(whole.isEmpty() && fraction.isEmpty()) return {};
+    bool ok=true; const auto value=whole.isEmpty()?0:whole.toInt(&ok); if(!ok || value<0) return {};
+    const auto digits=fraction.left(3); const auto milliseconds=digits.isEmpty()?0:digits.toInt(&ok); if(!ok || milliseconds<0) return {};
+    return (seconds*60+value)*1000+milliseconds*(digits.size()==1?100:digits.size()==2?10:1);
 }
 class VideoEditorBar final : public QWidget {
 public:
@@ -3665,103 +3671,184 @@ public:
 protected:
     void paintEvent(QPaintEvent*) override { QPainter p(this); p.setRenderHint(QPainter::Antialiasing); p.setPen(Qt::NoPen); p.setBrush(native_theme_color("roundedBg",QColor(0,0,0,50))); p.drawRoundedRect(rect(),24,24); }
 };
+struct VideoTimelineFrames { QVector<QImage> images; qint64 from=0,span=0; int boxWidth=1; qreal dpr=1; };
 class VideoEditorTimeline final : public QWidget {
 public:
     explicit VideoEditorTimeline(QWidget* parent):QWidget(parent) {
         setObjectName("videoEditorTimeline"); setFixedHeight(95); setMouseTracking(true); setFocusPolicy(Qt::StrongFocus); setAccessibleName("Video trim, position and cover timeline"); setStyleSheet("background:transparent;border:none;");
         edit_=new QLineEdit(this); edit_->setObjectName("videoEditorDurationInput"); edit_->setStyleSheet("QLineEdit {background:transparent;color:white;border:none;padding:0;font:600 12px 'Open Sans';}"); edit_->setAlignment(Qt::AlignCenter); edit_->hide();
-        QObject::connect(edit_,&QLineEdit::returnPressed,this,[this] { if(commitEdit() && commit) commit(); });
-        QObject::connect(edit_,&QLineEdit::editingFinished,this,[this] { if(edit_->isVisible()) commitEdit(); });
+        edit_->setInputMethodHints(Qt::ImhFormattedNumbersOnly|Qt::ImhNoPredictiveText); edit_->installEventFilter(this);
+        QObject::connect(edit_,&QLineEdit::textEdited,this,[this](const QString& text) {
+            QString clean; int cursor=0; const int before=edit_->cursorPosition();
+            for(int i=0;i<text.size();++i) { const auto c=text[i]; if(c.digitValue()>=0) clean+=QChar('0'+c.digitValue()); else if(QString::fromUtf8(":., -–—").contains(c)) clean+=c; if(i<before) cursor=clean.size(); }
+            if(clean!=text) { const QSignalBlocker blocker(edit_); edit_->setText(clean); edit_->setCursorPosition(cursor); }
+        });
+        QObject::connect(&scroll_,&QVariantAnimation::valueChanged,this,[this](const QVariant& value) { setView(zoom_,value.toDouble()); });
+        QObject::connect(&hintLeft_,&QVariantAnimation::valueChanged,this,[this](const QVariant& value) { leftOpacity_=value.toDouble(); update(); }); QObject::connect(&hintRight_,&QVariantAnimation::valueChanged,this,[this](const QVariant& value) { rightOpacity_=value.toDouble(); update(); });
+        QObject::connect(&edge_,&QTimer::timeout,this,[this] { const auto r=strip(); const int x=last_.x()-grabShift_,over=x<r.x()?x-r.x():x>r.x()+r.width()?x-r.x()-r.width():0; const auto step=std::clamp(over*9.*.016,-3.*r.width()*.016,3.*r.width()*.016); const auto before=view_from_; setView(zoom_,view_from_+step*visibleSpan()/r.width()); if(view_from_!=before) apply(last_); });
     }
     qint64 duration=1,from=0,till=1,cover=0,position=0;
     QSize dimensions;
-    QVector<QImage> frames;
+    VideoTimelineFrames frames,loading;
     QString sizeLabel;
+    std::function<void()> rangeChanged;
+    std::function<void(bool,bool)> draggingChanged;
     std::function<void(int,qint64)> changed;
-    std::function<void()> commit;
-    bool dragging() const { return drag_!=0; }
+    bool dragging() const { return drag_>=1 && drag_<=4; }
+    bool draggingHead() const { return drag_==3; }
+    qint64 visibleFrom() const { return qRound64(view_from_); }
+    qint64 visibleTill() const { return qRound64(std::min<qreal>(duration,view_from_+visibleSpan())); }
+    QPoint coverDot() const { return QPoint(xAt(cover),strip().y()-12); }
+    bool hiddenLeft() const { return zoom_>1 && xAt(till)<=strip().x(); }
+    bool hiddenRight() const { return zoom_>1 && xAt(from)>=strip().x()+strip().width(); }
+    QRect hintRect(bool left) const { const auto r=strip(); return QRect(left?r.x()+4:r.x()+r.width()-22,r.y()+(r.height()-20)/2,18,20); }
+    int handleWidth() const { return 4+qRound(7.*std::clamp(xAt(till)-xAt(from),0,33)/33); }
+    void rangeUpdated() { setAccessibleDescription(QString("Selection %1 to %2; cover %3; zoom %4%").arg(video_stamp(from),video_stamp(till),video_stamp(cover),QString::number(zoom_*100,'f',0))); updateHints(); update(); }
     QRect strip() const { return QRect(11,35,std::max(1,width()-22),54); }
     int xAt(qint64 value) const { return strip().x()+qRound((value-view_from_)*strip().width()/visibleSpan()); }
     qint64 timeAt(int x) const { return std::clamp<qint64>(qRound64(view_from_+(x-strip().x())*visibleSpan()/strip().width()),0,duration); }
     qreal visibleSpan() const { return std::max<qreal>(1,duration/zoom_); }
+    QString durationText() const { return till-from>=duration?video_stamp(till-from):video_stamp(from)+QString::fromUtf8(" – ")+video_stamp(till); }
+    bool sizeShown() const { QFont f("Open Sans"); f.setPixelSize(12); f.setWeight(QFont::DemiBold); const QFontMetrics fm(f); return !sizeLabel.isEmpty() && fm.horizontalAdvance(durationText())+12+fm.horizontalAdvance(sizeLabel)<=width(); }
     QRect labelRect() const {
         QFont f("Open Sans"); f.setPixelSize(12); f.setWeight(QFont::DemiBold); const QFontMetrics fm(f);
-        const auto text=video_stamp(from)+QString::fromUtf8(" – ")+video_stamp(till); const int reserved=sizeLabel.isEmpty()?0:fm.horizontalAdvance(sizeLabel)+12;
-        const int w=std::min(std::max(1,width()-reserved),fm.horizontalAdvance(text)); const int x=std::clamp((xAt(from)+xAt(till)-w)/2,0,std::max(0,width()-reserved-w)); return QRect(x,0,w,18);
+        const int reserved=sizeShown()?fm.horizontalAdvance(sizeLabel)+12:0;
+        const int w=std::min(std::max(1,width()-reserved),fm.horizontalAdvance(durationText())); const int center=(std::max(xAt(from),strip().x())+std::min(xAt(till),strip().x()+strip().width()))/2;
+        return QRect(std::clamp(center-w/2,0,std::max(0,width()-reserved-w)),0,w,18);
     }
-    bool commitEdit() {
+    bool commitEdit(bool apply=true,bool restoreFocus=false) {
         if(!edit_->isVisible()) return true;
-        const auto parts=edit_->text().split(QRegularExpression("\\s*[-\\x{2013}\\x{2014}]\\s*"));
-        const auto a=parts.size()==2?video_parse_stamp(parts[0]):std::optional<qint64>{},b=parts.size()==2?video_parse_stamp(parts[1]):std::optional<qint64>{};
-        if(!a || !b || *b-*a<std::min<qint64>(100,duration) || *b>duration) { edit_->selectAll(); edit_->setFocus(); return false; }
-        from=*a; till=*b; cover=std::clamp(cover,from,till); edit_->hide(); if(changed) changed(0,from); update(); return true;
+        const auto text=edit_->text(); { const QSignalBlocker blocker(edit_); edit_->hide(); } if(restoreFocus && focusReturn_ && focusReturn_->isVisible()) focusReturn_->setFocus(); focusReturn_=nullptr;
+        if(apply) {
+            const auto parts=text.split(QRegularExpression("[\\s\\-\\x{2013}\\x{2014}]+"),Qt::SkipEmptyParts);
+            if(!parts.isEmpty() && parts.size()<=2) {
+                const auto a=parts.size()==2?video_parse_stamp(parts.front()):std::optional<qint64>(from),b=video_parse_stamp(parts.back());
+                if(a && b) { const auto minimum=std::min<qint64>(100,duration); from=std::clamp<qint64>(std::min(*a,*b),0,duration-minimum); till=std::clamp<qint64>(std::max(*a,*b),from+minimum,duration); cover=std::clamp(cover,from,till); if(changed) changed(0,from); if(hiddenLeft() || hiddenRight()) scrollToSelection(); }
+            }
+        }
+        rangeUpdated(); return true;
     }
 protected:
+    bool eventFilter(QObject* watched,QEvent* event) override {
+        if(watched==edit_ && edit_->isVisible()) {
+            if(event->type()==QEvent::KeyPress) { const auto key=static_cast<QKeyEvent*>(event)->key(); if(key==Qt::Key_Escape || key==Qt::Key_Return || key==Qt::Key_Enter) { commitEdit(key!=Qt::Key_Escape,true); return true; } }
+            else if(event->type()==QEvent::FocusOut) { const auto reason=static_cast<QFocusEvent*>(event)->reason(); if(reason!=Qt::PopupFocusReason && reason!=Qt::ActiveWindowFocusReason) commitEdit(); }
+        }
+        return QWidget::eventFilter(watched,event);
+    }
     void paintEvent(QPaintEvent*) override {
         QPainter p(this); p.setRenderHint(QPainter::Antialiasing); const auto s=strip(); QPainterPath clip; clip.addRoundedRect(s,6,6); p.save(); p.setClipPath(clip); p.fillRect(s,native_theme_color("mediaviewPipPlaybackInactive",QColor(255,255,255,70)));
-        const int natural=std::max(1,dimensions.height()>0?qRound(54.*dimensions.width()/dimensions.height()):54); const int count=std::max(1,qCeil(qreal(s.width())/natural));
-        for(int i=0;i<count;++i) {
-            const QRect target(s.x()+i*natural,s.y(),std::min(natural,s.right()+1-(s.x()+i*natural)),54); const auto time=timeAt(target.center().x()); const int index=frames.empty()?-1:std::clamp(int(qreal(time)*frames.size()/std::max<qint64>(1,duration)),0,int(frames.size())-1);
-            if(index>=0 && !frames[index].isNull()) { const auto dpr=std::max(1.,devicePixelRatioF()); const auto image=frames[index].scaled(qRound(natural*dpr),qRound(54*dpr),Qt::KeepAspectRatioByExpanding,Qt::SmoothTransformation); const auto x=(image.width()-qRound(natural*dpr))/2; p.drawImage(target,image,QRect(x,0,qRound(target.width()*dpr),qRound(54*dpr))); }
-        }
+        const auto paintFrames=[&](const VideoTimelineFrames& set) {
+            const int count=int(set.images.size()); if(!count || set.span<=0) return;
+            for(int i=0;i<count;++i) {
+                const auto& image=set.images[i]; if(image.isNull()) continue;
+                const int left=xAt(set.from+i*set.span/count),right=xAt(set.from+(i+1)*set.span/count); if(right<=s.x() || left>=s.x()+s.width()) continue;
+                const int natural=std::max(1,set.boxWidth),slot=std::max(1,right-left); const auto dpr=image.devicePixelRatio();
+                const auto part=[&](int x,int width,int source) { p.drawImage(QRect(x,s.y(),width,s.height()),image,QRect(qRound(source*dpr),0,qRound(width*dpr),image.height())); };
+                if(slot<=natural) part(left,slot,(natural-slot)/2); else for(int x=left;x<right;x+=natural) part(x,std::min(natural,right-x),0);
+            }
+        };
+        paintFrames(frames); paintFrames(loading);
         p.fillRect(QRect(s.left(),s.top(),std::clamp(xAt(from)-s.left(),0,s.width()),s.height()),native_theme_color("mediaviewCaptionBg",QColor(0,0,0,127)));
         p.fillRect(QRect(std::clamp(xAt(till),s.left(),s.right()+1),s.top(),std::max(0,s.right()+1-xAt(till)),s.height()),native_theme_color("mediaviewCaptionBg",QColor(0,0,0,127))); p.restore();
-        p.setBrush(Qt::NoBrush); p.setPen(QPen(Qt::white,2)); const QRect selection(xAt(from)-1,s.y(),std::max(1,xAt(till)-xAt(from)+2),54); p.drawRoundedRect(selection,6,6);
-        p.setPen(Qt::NoPen); p.setBrush(Qt::white);
-        for(int x:{xAt(from)-11,xAt(till)}) { p.drawRoundedRect(QRect(x,s.y(),11,54),5,5); p.setBrush(QColor(0,0,0,150)); p.drawRoundedRect(QRect(x+4,s.y()+19,2,16),1,1); p.setBrush(Qt::white); }
-        if(xAt(position)>=s.left() && xAt(position)<=s.right()) { const QRect head(xAt(position)-1,s.y()-5,3,64); p.setPen(QPen(QColor(0,0,0,140),1)); p.drawRoundedRect(head,1.5,1.5); }
-        const auto dot=QPointF(xAt(cover),s.y()-12); p.setPen(Qt::NoPen); p.setBrush(native_theme_color("callAnswerBg",QColor("#4cba75"))); p.drawEllipse(dot,drag_==3?4.5:2.5,drag_==3?4.5:2.5);
+        const int handle=handleWidth(),left=xAt(from),right=xAt(till);
+        const auto fg=native_theme_color("mediaviewControlFg",Qt::white),dim=native_theme_color("mediaviewCaptionBg",QColor(0,0,0,127));
+        p.save(); p.setClipRect(left>=s.left()?s.left()-handle:s.left(),0,s.width()+(left>=s.left()?handle:0)+(right<=s.x()+s.width()?handle:0),height());
+        QPainterPath frame,inner; frame.addRoundedRect(QRectF(left-handle,s.y(),std::max(1,right-left)+2*handle,54),6,6); inner.addRect(QRectF(left,s.y()+2,std::max(0,right-left),50)); p.fillPath(frame.subtracted(inner),fg);
+        p.setPen(Qt::NoPen); p.setBrush(dim); for(int x:{left-handle+(handle-2)/2,right+(handle-2)/2}) p.drawRoundedRect(QRect(x,s.y()+19,2,16),1,1); p.restore(); p.setBrush(fg);
+        if(xAt(position)>=s.x() && xAt(position)<=s.x()+s.width()) { const QRectF head(xAt(position)-1.5,s.y()-5,3,64); p.setPen(Qt::NoPen); p.setBrush(dim); p.drawRoundedRect(head.adjusted(-1,-1,1,1),2.5,2.5); p.setBrush(fg); p.drawRoundedRect(head,1.5,1.5); }
+        const auto dot=QPointF(coverDot()); if(dot.x()>=s.x() && dot.x()<=s.x()+s.width()) { p.setPen(Qt::NoPen); p.setBrush(native_theme_color("callAnswerBg",QColor("#4cba75"))); p.drawEllipse(dot,drag_==3?4.5:2.5,drag_==3?4.5:2.5); }
         QFont f("Open Sans"); f.setPixelSize(12); f.setWeight(QFont::DemiBold); p.setFont(f); p.setPen(native_theme_color("mediaviewCaptionFg",QColor(255,255,255,217)));
-        if(!edit_->isVisible()) p.drawText(labelRect(),Qt::AlignCenter,video_stamp(from)+QString::fromUtf8(" – ")+video_stamp(till));
-        p.drawText(QRect(0,0,width(),18),Qt::AlignRight|Qt::AlignVCenter,sizeLabel);
-        if(zoom_>1.001) { p.setPen(QPen(QColor(255,255,255,46),2)); p.drawLine(s.x(),93,s.right(),93); const auto left=s.x()+qRound(view_from_*s.width()/duration),w=std::max(16,qRound(visibleSpan()*s.width()/duration)); p.setPen(QPen(QColor(255,255,255,128),2)); p.drawLine(left,93,left+w,93); }
+        if(!edit_->isVisible()) p.drawText(labelRect(),Qt::AlignCenter,QFontMetrics(f).elidedText(durationText(),Qt::ElideRight,labelRect().width()));
+        if(sizeShown()) p.drawText(QRect(0,0,width(),18),Qt::AlignRight|Qt::AlignVCenter,sizeLabel);
+        if(zoom_>1.001) {
+            const auto shown=std::clamp((zoom_-1)/.25,0.,1.); const qreal y=s.y()+s.height()-5,w=std::clamp(s.width()*visibleSpan()/duration,qreal(std::min(16,s.width())),qreal(s.width())),x=s.x()+(s.width()-w)*view_from_/std::max<qreal>(1,duration-visibleSpan());
+            p.setPen(Qt::NoPen); auto color=fg; color.setAlphaF(color.alphaF()*.18*shown); p.setBrush(color); p.drawRoundedRect(QRectF(s.x(),y,s.width(),2),1,1); color=fg; color.setAlphaF(color.alphaF()*.5*shown); p.setBrush(color); p.drawRoundedRect(QRectF(x,y,w,2),1,1);
+            const auto selection=native_theme_color("windowBgActive",QColor("#168acd")); p.setBrush(selection); p.drawRoundedRect(QRectF(s.x()+qreal(from)*s.width()/duration,y-.5,std::max(3.,qreal(till-from)*s.width()/duration),3),1.5,1.5);
+        }
+        for(bool left:{true,false}) if(const auto alpha=left?leftOpacity_:rightOpacity_;alpha>0) {
+            p.save(); p.setOpacity(alpha); const auto r=hintRect(left); auto bg=dim; bg.setAlphaF(std::min(1.,bg.alphaF()*1.6)); p.setPen(Qt::NoPen); p.setBrush(bg); p.drawRoundedRect(r,6,6); p.setPen(QPen(fg,2,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin)); p.setBrush(Qt::NoBrush); const auto c=QRectF(r).center(); const qreal tip=c.x()+(left?-2.5:2.5),base=c.x()+(left?2.5:-2.5); QPainterPath arrow; arrow.moveTo(base,c.y()-5); arrow.lineTo(tip,c.y()); arrow.lineTo(base,c.y()+5); p.drawPath(arrow); p.restore();
+        }
     }
     void mousePressEvent(QMouseEvent* e) override {
         if(e->button()!=Qt::LeftButton && e->button()!=Qt::MiddleButton) return; if(edit_->isVisible()) { commitEdit(); return; }
-        if(labelRect().contains(e->pos())) { edit_->setGeometry(labelRect().adjusted(-12,0,12,0).intersected(QRect(0,0,width(),18))); edit_->setText(video_stamp(from,3)+QString::fromUtf8(" – ")+video_stamp(till,3)); edit_->show(); edit_->setFocus(); edit_->selectAll(); return; }
-        if(e->button()==Qt::MiddleButton && zoom_>1) drag_=5;
-        else if(std::abs(e->position().x()-xAt(from))<=12 && e->position().y()>=30) drag_=1;
-        else if(std::abs(e->position().x()-xAt(till))<=12 && e->position().y()>=30) drag_=2;
-        else if(std::abs(e->position().x()-xAt(cover))<=12 && e->position().y()<35) drag_=3;
-        else if(strip().contains(e->pos())) drag_=4;
-        last_=e->pos(); apply(e->pos()); e->accept();
+        if(labelRect().contains(e->pos())) {
+            scroll_.stop(); focusReturn_=QApplication::focusWidget(); QFont f("Open Sans"); f.setPixelSize(12); f.setWeight(QFont::DemiBold); const QFontMetrics fm(f);
+            const int w=fm.horizontalAdvance(video_stamp(duration,3)+QString::fromUtf8(" – ")+video_stamp(duration,3))+4,available=width()-(sizeShown()?fm.horizontalAdvance(sizeLabel)+12:0);
+            edit_->setGeometry(std::clamp(labelRect().center().x()-w/2,0,std::max(0,available-w)),(18-fm.height())/2,w,fm.height()); edit_->setText(video_stamp(from,3)+QString::fromUtf8(" – ")+video_stamp(till,3)); edit_->show(); edit_->setFocus(); edit_->selectAll(); return;
+        }
+        if((hiddenLeft() && hintRect(true).contains(e->pos())) || (hiddenRight() && hintRect(false).contains(e->pos()))) { scrollToSelection(); e->accept(); return; }
+        const auto s=strip(); const int x=e->pos().x(),left=xAt(from),right=xAt(till),inside=std::min(12,std::max(1,(right-left)/3)),handle=handleWidth();
+        if(e->button()==Qt::MiddleButton) drag_=5;
+        else if(e->modifiers()&(Qt::ShiftModifier|Qt::AltModifier)) drag_=4;
+        else if(left>=s.x() && left<=s.x()+s.width() && x>=left-handle-12 && x<=left+inside) drag_=1;
+        else if(right>=s.x() && right<=s.x()+s.width() && x>=right-inside && x<=right+handle+12) drag_=2;
+        else if(x>left && x<right) drag_=3;
+        else if(zoom_>1 && x>=s.x()-23 && x<=s.x()+s.width()+23) drag_=5;
+        grabShift_=drag_==1?x-left:drag_==2?x-right:0; last_=e->pos(); grabStart_=timeAt(x); startFrom_=from; startTill_=till; startCover_=cover; scroll_.stop();
+        if(draggingChanged && dragging()) draggingChanged(true,draggingHead()); apply(e->pos()); e->accept();
     }
     void mouseMoveEvent(QMouseEvent* e) override { if(drag_) { apply(e->pos()); e->accept(); } else setCursor((std::abs(e->position().x()-xAt(from))<=12 || std::abs(e->position().x()-xAt(till))<=12)?Qt::SizeHorCursor:Qt::PointingHandCursor); }
-    void mouseReleaseEvent(QMouseEvent* e) override { if(drag_) { apply(e->pos()); drag_=0; if(changed) changed(6,position); update(); e->accept(); } }
+    void mouseReleaseEvent(QMouseEvent* e) override { if(drag_) { apply(e->pos()); const bool selection=dragging(),head=draggingHead(); drag_=0; edge_.stop(); if(selection && draggingChanged) draggingChanged(false,head); if(changed) changed(6,position); update(); e->accept(); } }
     void wheelEvent(QWheelEvent* e) override {
-        const auto at=timeAt(qRound(e->position().x())); const auto ratio=(e->position().x()-strip().x())/strip().width(); zoom_=std::clamp(zoom_*std::pow(1.2,e->angleDelta().y()/120.),1.,std::max(1.,duration/2000.)); view_from_=std::clamp<qreal>(at-ratio*visibleSpan(),0,std::max<qreal>(0,duration-visibleSpan())); update(); e->accept();
+        scroll_.stop(); const auto angle=e->angleDelta();
+        if(std::abs(angle.x())>std::abs(angle.y()) || e->modifiers().testFlag(Qt::ShiftModifier)) { const auto pixels=e->pixelDelta().isNull()?QPointF(angle)/8.:QPointF(e->pixelDelta()); const auto delta=std::abs(angle.x())>std::abs(angle.y())?pixels.x():pixels.y(); setView(zoom_,view_from_-delta*visibleSpan()/strip().width()); }
+        else { const auto at=timeAt(qRound(e->position().x())); const auto ratio=(e->position().x()-strip().x())/strip().width(); const auto zoom=std::clamp(zoom_*std::pow(1.2,angle.y()/120.),1.,std::max(1.,duration/2000.)); setView(zoom,at-ratio*std::max<qreal>(1,duration/zoom)); }
+        e->accept();
     }
-    void keyPressEvent(QKeyEvent* e) override { if(e->key()==Qt::Key_Left || e->key()==Qt::Key_Right) { position=std::clamp<qint64>(position+(e->key()==Qt::Key_Left?-100:100),from,till); if(changed) changed(4,position); update(); e->accept(); } else QWidget::keyPressEvent(e); }
+    bool event(QEvent* e) override { if(e->type()==QEvent::NativeGesture) { const auto* gesture=static_cast<QNativeGestureEvent*>(e); if(gesture->gestureType()==Qt::SmartZoomNativeGesture) { setView(1,0); return true; } if(gesture->gestureType()==Qt::ZoomNativeGesture) { const auto zoom=std::clamp(zoom_*(1+gesture->value()),1.,std::max(1.,duration/2000.)); const auto x=gesture->position().x(); setView(zoom,timeAt(qRound(x))-(x-strip().x())*duration/zoom/strip().width()); return true; } } if(e->type()==QEvent::Hide) { const bool selection=dragging(),head=draggingHead(); drag_=0; edge_.stop(); if(selection && draggingChanged) draggingChanged(false,head); } const bool result=QWidget::event(e); if(e->type()==QEvent::DevicePixelRatioChange && rangeChanged) rangeChanged(); return result; }
+    void resizeEvent(QResizeEvent*) override { if(rangeChanged) rangeChanged(); }
+    void keyPressEvent(QKeyEvent* e) override { if(e->key()==Qt::Key_Left || e->key()==Qt::Key_Right) { cover=position=std::clamp<qint64>(cover+(e->key()==Qt::Key_Left?-100:100),from,till); if(changed) changed(3,cover); update(); e->accept(); } else QWidget::keyPressEvent(e); }
 private:
+    void setView(qreal zoom,qreal start) { zoom_=std::clamp(zoom,1.,std::max(1.,duration/2000.)); view_from_=std::clamp(start,0.,std::max<qreal>(0,duration-visibleSpan())); rangeUpdated(); if(rangeChanged) rangeChanged(); }
+    void updateHints() { const auto toggle=[this](bool next,bool& shown,QVariantAnimation& animation,qreal value) { if(next==shown) return; shown=next; animation.stop(); animation.setStartValue(value); animation.setEndValue(next?1.:0.); animation.setDuration(150); animation.start(); }; toggle(hiddenLeft(),leftShown_,hintLeft_,leftOpacity_); toggle(hiddenRight(),rightShown_,hintRight_,rightOpacity_); }
+    void scrollToSelection() { const auto span=visibleSpan(); const auto target=std::clamp<qreal>(till-from<=span?(from+till)/2.-span/2:from,0,std::max<qreal>(0,duration-span)); scroll_.stop(); scroll_.setStartValue(view_from_); scroll_.setEndValue(target); scroll_.setDuration(250); scroll_.setEasingCurve(QEasingCurve::OutCubic); scroll_.start(); }
     void apply(QPoint point) {
-        const auto value=timeAt(point.x()); const auto minimum=std::min<qint64>(100,duration);
+        const auto value=timeAt(point.x()-grabShift_); const auto minimum=std::min<qint64>(100,duration);
         if(drag_==1) { from=std::clamp<qint64>(value,0,std::max<qint64>(0,till-minimum)); cover=std::clamp(cover,from,till); }
         else if(drag_==2) { till=std::clamp<qint64>(value,std::min(duration,from+minimum),duration); cover=std::clamp(cover,from,till); }
-        else if(drag_==3) cover=std::clamp(value,from,till);
-        else if(drag_==4) position=std::clamp(value,from,till);
-        else if(drag_==5) view_from_=std::clamp<qreal>(view_from_-(point.x()-last_.x())*visibleSpan()/strip().width(),0,std::max<qreal>(0,duration-visibleSpan()));
-        last_=point; if(changed && drag_!=5) changed(drag_==1 || drag_==2?0:drag_,drag_==3?cover:drag_==4?position:from); update();
+        else if(drag_==3) cover=position=std::clamp(value,from,till);
+        else if(drag_==4) { const auto span=startTill_-startFrom_,next=std::clamp<qint64>(startFrom_+value-grabStart_,0,duration-span); from=next; till=from+span; cover=position=std::clamp(startCover_+next-startFrom_,from,till); }
+        else if(drag_==5) setView(zoom_,view_from_-(point.x()-last_.x())*visibleSpan()/strip().width());
+        last_=point;
+        if(dragging() && zoom_>1 && (point.x()-grabShift_<strip().x() || point.x()-grabShift_>strip().x()+strip().width())) { if(!edge_.isActive()) edge_.start(16); } else edge_.stop();
+        if(changed && drag_ && drag_!=5) changed(drag_==3?3:0,drag_==3?cover:drag_==2?till:from); rangeUpdated();
     }
-    QLineEdit* edit_; int drag_=0; QPoint last_; qreal zoom_=1,view_from_=0;
+    QLineEdit* edit_; QPointer<QWidget> focusReturn_; int drag_=0,grabShift_=0; QPoint last_; qreal zoom_=1,view_from_=0,leftOpacity_=0,rightOpacity_=0; bool leftShown_=false,rightShown_=false; qint64 grabStart_=0,startFrom_=0,startTill_=0,startCover_=0; QTimer edge_; QVariantAnimation scroll_,hintLeft_,hintRight_;
 };
 
 class VideoEditorQuality final : public QWidget {
 public:
-    explicit VideoEditorQuality(QWidget* parent):QWidget(parent) { setObjectName("videoEditorQuality"); setFixedHeight(32); setFocusPolicy(Qt::StrongFocus); setAccessibleName("Video quality"); setCursor(Qt::PointingHandCursor); setStyleSheet("background:transparent;"); }
+    explicit VideoEditorQuality(QWidget* parent):QWidget(parent) { setObjectName("videoEditorQuality"); setFixedHeight(32); setFocusPolicy(Qt::StrongFocus); setAccessibleName("Video quality"); setCursor(Qt::PointingHandCursor); setStyleSheet("background:transparent;"); QObject::connect(&shift_,&QVariantAnimation::valueChanged,this,[this](const QVariant& value) { active_=value.toDouble(); update(); }); }
     QVector<int> levels; int value=0; std::function<void(int)> changed;
-    void choose(int choice) { if(!levels.contains(choice)) choice=0; value=choice; update(); if(changed) changed(value); }
+    void setLevels(QVector<int> next) { if(next==levels) return; const int was=value; levels=std::move(next); value=0; for(int side:levels) if(side==was || (was && side>was)) { value=side; break; } shift_.stop(); active_=std::max(0,int(levels.indexOf(value))); update(); if(value!=was && changed) changed(value); }
+    void choose(int choice) { if(!levels.contains(choice)) choice=0; if(value==choice) return; const int before=std::max(0,int(levels.indexOf(value))); value=choice; shift_.stop(); shift_.setStartValue(active_<0?before:active_); shift_.setEndValue(std::max(0,int(levels.indexOf(value)))); shift_.setDuration(120); shift_.start(); update(); if(changed) changed(value); }
 protected:
     void paintEvent(QPaintEvent*) override {
-        QPainter p(this); p.setRenderHint(QPainter::Antialiasing); if(levels.size()<2) return; const int y=6;
-        for(int i=0;i<levels.size();++i) {
-            const int x=18+qRound((width()-36.)*i/(levels.size()-1)); const bool active=levels[i]==value; const qreal radius=active?5.5:3.5;
-            if(i+1<levels.size()) { const int next=18+qRound((width()-36.)*(i+1)/(levels.size()-1)); p.setPen(QPen(QColor(255,255,255,100),2)); p.drawLine(x+qRound(radius)+4,y,next-8,y); }
-            p.setPen(Qt::NoPen); p.setBrush(QColor(255,255,255,active?255:128)); p.drawEllipse(QPointF(x,y),radius,radius);
-            QFont f("Open Sans"); f.setPixelSize(12); f.setWeight(QFont::DemiBold); p.setFont(f); p.setPen(QColor(255,255,255,active?255:217)); const auto label=levels[i]?QString::number(levels[i])+"p":"Original"; const int w=QFontMetrics(f).horizontalAdvance(label); p.drawText(QRect(std::clamp(x-w/2,0,std::max(0,width()-w)),16,w,16),Qt::AlignHCenter|Qt::AlignTop,label);
-        }
+        const int count=int(levels.size()); if(count<2) return; QPainter p(this); p.setRenderHint(QPainter::Antialiasing); p.setPen(Qt::NoPen);
+        const auto foreground=native_theme_color("mediaviewControlFg",Qt::white); const auto line=native_theme_color("mediaviewPipPlaybackInactive",QColor(255,255,255,100));
+        for(int i=0;i+1<count;++i) { const qreal left=dotX(i)+7.5,right=dotX(i+1)-7.5; if(right>left) { p.setBrush(line); p.drawRoundedRect(QRectF(left,4.5,right-left,2),1,1); } }
+        const qreal active=active_<0?levels.indexOf(value):active_;
+        for(int i=0;i<count;++i) { const auto distance=std::min(1.,std::abs(active-i)),size=11.-4*distance; p.setBrush(foreground); p.setOpacity(distance<1?1.:.6); p.drawEllipse(QRectF(dotX(i)-size/2,5.5-size/2,size,size)); }
+        p.setOpacity(1); QFont font("Open Sans"); font.setPixelSize(12); font.setWeight(QFont::DemiBold); p.setFont(font); const QFontMetrics fm(font); QStringList labels; int total=0; for(int side:levels) { labels.push_back(side?QString::number(side)+"p":"Original"); total+=fm.horizontalAdvance(labels.back()); }
+        if(total+(count-1)*fm.height()<=width()) for(int i=0;i<count;++i) { const int w=fm.horizontalAdvance(labels[i]); p.setPen(levels[i]==value?foreground:native_theme_color("mediaviewCaptionFg",QColor(255,255,255,217))); p.drawText(QPoint(std::clamp(dotX(i)-w/2,0,std::max(0,width()-w)),16+fm.ascent()),labels[i]); }
+        else { p.setPen(foreground); p.drawText(QRect(0,16,width(),fm.height()),Qt::AlignHCenter|Qt::AlignTop,labels[std::max(0,int(levels.indexOf(value)))]); }
     }
-    void mousePressEvent(QMouseEvent* e) override { if(e->button()==Qt::LeftButton && levels.size()>1) { const int index=std::clamp(qRound((e->position().x()-18)*(levels.size()-1)/std::max(1,width()-36)),0,int(levels.size())-1); choose(levels[index]); e->accept(); } }
+    void mousePressEvent(QMouseEvent* e) override { if(e->button()==Qt::LeftButton && levels.size()>1) { pressed_=true; chooseAt(e->position().x()); e->accept(); } }
+    void mouseMoveEvent(QMouseEvent* e) override { if(pressed_) { chooseAt(e->position().x()); e->accept(); } }
+    void mouseReleaseEvent(QMouseEvent* e) override { if(e->button()==Qt::LeftButton && std::exchange(pressed_,false)) { chooseAt(e->position().x()); e->accept(); } }
     void keyPressEvent(QKeyEvent* e) override { if(e->key()==Qt::Key_Left || e->key()==Qt::Key_Right) { const int index=std::clamp(int(levels.indexOf(value))+(e->key()==Qt::Key_Left?-1:1),0,int(levels.size())-1); if(index>=0 && index<levels.size()) choose(levels[index]); e->accept(); } else QWidget::keyPressEvent(e); }
+private:
+    int dotX(int index) const { return 18+std::max(1,width()-36)*index/std::max(1,int(levels.size())-1); }
+    void chooseAt(qreal x) { const auto index=std::clamp(qRound(std::clamp(x-18,0.,qreal(std::max(1,width()-36)))*(levels.size()-1)/std::max(1,width()-36)),0,int(levels.size())-1); choose(levels[index]); }
+    bool pressed_=false; qreal active_=-1; QVariantAnimation shift_;
+};
+class VideoCoverOverlay final : public QWidget {
+public:
+    explicit VideoCoverOverlay(QWidget* parent):QWidget(parent) { setObjectName("videoEditorCoverOverlay"); setAttribute(Qt::WA_TransparentForMouseEvents); setAttribute(Qt::WA_NoSystemBackground); setStyleSheet("background:transparent;border:none;"); }
+    std::function<void(QPainter&)> paint;
+protected:
+    void paintEvent(QPaintEvent*) override { QPainter p(this); p.setRenderHint(QPainter::Antialiasing); p.setRenderHint(QPainter::SmoothPixmapTransform); if(paint) paint(p); }
 };
 } // namespace
 
@@ -3782,10 +3869,24 @@ struct NativeVideoEditor::Impl {
     std::optional<QPoint> tap;
     bool moved=false;
     QToolButton* play=nullptr;
+    VideoCoverOverlay* coverOverlay=nullptr;
+    QImage bubbleImage;
+    QVariantAnimation bubbleAnimation,captureAnimation;
+    QTimer bubbleHide,seekTimer;
+    QElapsedTimer bubbleClock;
+    qreal bubbleShown=0,captureShown=0;
+    bool bubbleVisible=false,captureActive=false,dragCover=false;
+    bool finishing=false,applied=false;
+    qint64 coverReadyFor=0,coverFailedFor=-1;
+    int coverGeneration=0;
+    QTimer coverTimeout;
+    std::optional<qint64> pendingSeek;
 #ifdef DESKTOP_HAVE_AUDIO_CAPTURE
-    std::unique_ptr<NativeCachedVideoPlayer> player,framesPlayer;
-    std::unique_ptr<QTimer> framesTimeout;
+    std::unique_ptr<NativeCachedVideoPlayer> player,framesPlayer,coverPlayer;
+    std::unique_ptr<QTimer> framesTimeout,framesReload;
+    QVector<VideoTimelineFrames> frameCache;
     int frameIndex=-1;
+    int framesGeneration=0;
     bool framePending=false;
 #endif
     NativeVideoModifications collect() const {
@@ -3801,12 +3902,13 @@ struct NativeVideoEditor::Impl {
         const QVector<QWidget*> buttons={cancel,rotate,flip,gifButton,done}; int total=0; for(auto* button:buttons) total+=button->width(); const auto step=std::max(0.,(w-total)/4.); qreal x=0;
         for(auto* button:buttons) { button->move(qRound(x),(48-button->height())/2); x+=button->width()+step; }
         crop->lower(); timeline->raise(); quality->raise(); bar->raise();
-        play->move(crop->visualCrop().center().toPoint()-QPoint(34,34)); play->setVisible(userPaused); play->raise(); q->update();
+        play->move(crop->visualCrop().center().toPoint()-QPoint(34,34)); play->setVisible(userPaused); play->raise();
+        if(coverOverlay) { coverOverlay->setGeometry(q->rect()); coverOverlay->raise(); coverOverlay->update(); } q->update();
     }
     void refreshQuality() {
         auto size=QSizeF(dimensions); if(crop->videoRotation()%180) size.transpose(); const auto rect=crop->normalizedVideoCrop(); size=QSizeF(size.width()*rect.width(),size.height()*rect.height());
         const auto shorter=std::min(size.width(),size.height()); QVector<int> levels; for(int side:{360,480,720,1080}) if(side<shorter) levels.push_back(side); levels.push_back(0);
-        const bool changed=levels!=quality->levels; quality->levels=std::move(levels); if(!quality->levels.contains(quality->value)) quality->value=0; quality->update(); if(changed) layout(); refreshEstimate();
+        const bool changed=levels!=quality->levels; quality->setLevels(std::move(levels)); quality->update(); if(changed) layout(); refreshEstimate();
     }
     void refreshEstimate() {
         // The native editor leaves this label empty without an encoder probe.
@@ -3818,37 +3920,113 @@ struct NativeVideoEditor::Impl {
     void seek(qint64 value,bool forCover) {
         timeline->position=std::clamp(value,timeline->from,timeline->till); seekCover=forCover;
 #ifdef DESKTOP_HAVE_AUDIO_CAPTURE
-        if(player) { if(forCover || timeline->dragging()) player->setPaused(true); player->seek(timeline->position); }
+        if(player) { if(forCover || timeline->dragging()) player->setPaused(true); pendingSeek=timeline->position; if(!seekTimer.isActive()) seekTimer.start(120); }
 #endif
-        timeline->update();
+        timeline->update(); if(forCover) updateBubble();
+    }
+    void flushSeek() {
+        seekTimer.stop();
+#ifdef DESKTOP_HAVE_AUDIO_CAPTURE
+        if(player && pendingSeek) player->seek(*pendingSeek);
+#endif
+        pendingSeek.reset();
+    }
+    void finishIfReady() {
+        if(!finishing || (coverReadyFor!=timeline->cover && coverFailedFor!=timeline->cover)) return;
+        finishing=false; applied=true; emit q->applyRequested();
+    }
+    void requestCover() {
+#ifdef DESKTOP_HAVE_AUDIO_CAPTURE
+        if(coverReadyFor==timeline->cover || coverFailedFor==timeline->cover || coverPlayer) return;
+        const auto requested=timeline->cover; const auto generation=++coverGeneration;
+        NativeCachedVideoPlayer::Callbacks callbacks;
+        const auto failed=[this,generation,requested](QString) { if(generation!=coverGeneration) return; coverTimeout.stop(); coverPlayer.reset(); coverFailedFor=requested; if(requested!=timeline->cover) requestCover(); finishIfReady(); };
+        callbacks.error=failed;
+        callbacks.frame=[this,generation,requested](QImage image,qint64 start,qint64 span) {
+            if(generation!=coverGeneration || start+std::max<qint64>(1,span)<requested) return;
+            coverTimeout.stop(); coverPlayer.reset();
+            if(requested==timeline->cover) { cover=std::move(image); coverReadyFor=requested; refreshBubble(); }
+            else requestCover();
+            finishIfReady();
+        };
+        QObject::disconnect(&coverTimeout,nullptr,q,nullptr); QObject::connect(&coverTimeout,&QTimer::timeout,q,[failed] { failed({}); }); coverTimeout.start(1500);
+        coverPlayer=std::make_unique<NativeCachedVideoPlayer>(content,filename,q,std::move(callbacks),false,true); coverPlayer->seek(requested); coverPlayer->setPaused(false);
+#endif
+    }
+    void requestDone() { if(applied || finishing || !timeline->commitEdit()) return; flushSeek(); finishing=true; requestCover(); finishIfReady(); }
+    QRectF bubbleRect() const {
+        const auto size=bubbleImage.size().scaled(62,62,Qt::KeepAspectRatio); const auto dot=timeline->mapTo(q,timeline->coverDot()); const int top=timeline->y()-8-size.height();
+        return QRectF(std::clamp(dot.x()-size.width()/2,0,std::max(0,q->width()-size.width())),top,std::max(1,size.width()),std::max(1,size.height()));
+    }
+    void refreshBubble() {
+        auto image=cover.isNull()?current:cover; if(image.isNull()) return;
+        if(crop->videoRotation()) image=image.transformed(QTransform().rotate(crop->videoRotation())); if(crop->videoFlipped()) image=image.flipped(Qt::Horizontal);
+        const auto r=crop->normalizedVideoCrop().intersected(QRectF(0,0,1,1)); if(r.isValid()) image=image.copy(QRect(qRound(r.x()*image.width()),qRound(r.y()*image.height()),std::max(1,qRound(r.width()*image.width())),std::max(1,qRound(r.height()*image.height()))));
+        const int side=std::max(1,qRound(124*q->devicePixelRatioF())); bubbleImage=image.scaled(side,side,Qt::KeepAspectRatio,Qt::SmoothTransformation); if(coverOverlay) coverOverlay->update();
+    }
+    void updateBubble() {
+        bool visible=dragCover && !bubbleImage.isNull();
+        if(captureActive) { if(!visible) return; captureAnimation.stop(); captureActive=false; }
+        if(!visible && bubbleVisible && bubbleClock.isValid() && bubbleClock.elapsed()<600) { bubbleHide.start(int(600-bubbleClock.elapsed())); visible=true; }
+        if(visible!=bubbleVisible) { bubbleVisible=visible; if(visible) { bubbleClock.restart(); bubbleHide.stop(); } bubbleAnimation.stop(); bubbleAnimation.setStartValue(bubbleShown); bubbleAnimation.setEndValue(visible?1.:0.); bubbleAnimation.setDuration(500); bubbleAnimation.setEasingCurve(QEasingCurve::OutQuint); bubbleAnimation.start(); }
+        if(coverOverlay) coverOverlay->update();
+    }
+    void startCapture() {
+        if(bubbleImage.isNull() || !q->isVisible() || q->window()->isMinimized()) return;
+        bubbleAnimation.stop(); bubbleShown=0; bubbleVisible=false; captureActive=true; captureAnimation.stop(); captureAnimation.setStartValue(0.); captureAnimation.setEndValue(1.); captureAnimation.setDuration(420); captureAnimation.setEasingCurve(QEasingCurve::OutQuint); captureAnimation.start(); coverOverlay->update();
+    }
+    void paintCover(QPainter& p) {
+        if(bubbleImage.isNull()) return;
+        const auto target=bubbleRect();
+        const auto paint=[&](QRectF rect,qreal alpha,qreal border) { p.save(); p.setOpacity(alpha); p.drawImage(rect,bubbleImage); if(border>0) { p.setBrush(Qt::NoBrush); p.setPen(QPen(native_theme_color("mediaviewControlFg",Qt::white),2)); p.setOpacity(alpha*border); p.drawRect(rect.adjusted(1,1,-1,-1)); } p.restore(); };
+        if(captureActive) { const auto from=crop->visualCrop(); const auto value=captureShown; const QRectF rect(from.topLeft()+(target.topLeft()-from.topLeft())*value,from.size()+(target.size()-from.size())*value); paint(rect,1,value*value); p.save(); p.setOpacity(std::clamp(1.-value*3,0.,1.)); p.fillRect(from,native_theme_color("mediaviewControlFg",Qt::white)); p.restore(); }
+        else if(bubbleShown>0) { const auto dot=timeline->mapTo(q,timeline->coverDot()); const qreal h=std::max(target.height(),dot.y()-target.y()),shown=bubbleShown; const QPointF center(target.center().x(),target.y()+h+(target.height()/2-h)*shown); const QSizeF size(target.width()*shown,target.height()*shown); paint(QRectF(center-QPointF(size.width()/2,size.height()/2),size),shown,1); }
     }
     void playback() {
 #ifdef DESKTOP_HAVE_AUDIO_CAPTURE
-        if(player) player->setPaused(userPaused || !q->isVisible() || failed);
+        if(player) player->setPaused(userPaused || !q->isVisible() || q->window()->isMinimized() || failed);
 #endif
         play->setVisible(userPaused); q->update();
     }
     void nextFrame() {
 #ifdef DESKTOP_HAVE_AUDIO_CAPTURE
         framePending=false; framesTimeout->stop();
-        if(++frameIndex>=8) { framesPlayer.reset(); return; }
-        framePending=true; const auto target=std::min(duration-1,qRound64(qreal(duration)*frameIndex/7));
+        const int count=int(timeline->loading.images.size());
+        if(++frameIndex>=count) {
+            framesPlayer.reset(); timeline->frames=std::move(timeline->loading); timeline->loading={};
+            frameCache.push_back(timeline->frames); if(frameCache.size()>8) frameCache.removeFirst(); timeline->update(); return;
+        }
+        framePending=true; const auto& set=timeline->loading; const auto target=std::min(duration-1,set.from+qRound64((frameIndex+.5)*set.span/count));
         framesTimeout->start(); framesPlayer->seek(target); framesPlayer->setPaused(false);
+#endif
+    }
+    void reloadFrames() {
+#ifdef DESKTOP_HAVE_AUDIO_CAPTURE
+        const auto strip=timeline->strip(); const int natural=std::max(1,qRound(54.*dimensions.width()/std::max(1,dimensions.height()))),count=std::clamp((strip.width()+natural-1)/natural,1,24),box=(strip.width()+count-1)/count;
+        const auto from=timeline->visibleFrom(),span=timeline->visibleTill()-from; if(span<=0) return;
+        const qreal dpr=std::max(1.,q->devicePixelRatioF());
+        const auto matches=[&](const VideoTimelineFrames& set) { return set.images.size()==count && set.from==from && set.span==span && std::abs(box-set.boxWidth)<=set.boxWidth*.25 && set.dpr==dpr; };
+        if(framesPlayer && matches(timeline->loading)) return;
+        const auto generation=++framesGeneration; framesTimeout->stop(); framesPlayer.reset(); framePending=false; timeline->loading={};
+        if(matches(timeline->frames)) return;
+        for(auto it=frameCache.crbegin();it!=frameCache.crend();++it) if(matches(*it)) { timeline->frames=*it; timeline->update(); return; }
+        timeline->loading={QVector<QImage>(count),from,span,box,dpr}; frameIndex=-1;
+        NativeCachedVideoPlayer::Callbacks callbacks;
+        callbacks.error=[this,generation](QString) { if(generation!=framesGeneration) return; ++framesGeneration; framePending=false; framesTimeout->stop(); framesPlayer.reset(); timeline->update(); };
+        callbacks.frame=[this,generation](QImage image,qint64 start,qint64 frameSpan) {
+            if(generation!=framesGeneration) return; auto& set=timeline->loading; const int count=int(set.images.size()); if(!framePending || frameIndex<0 || frameIndex>=count) return;
+            const auto target=std::min(duration-1,set.from+qRound64((frameIndex+.5)*set.span/count)); if(start+std::max<qint64>(1,frameSpan)<target) return;
+            const QSize pixels(std::max(1,qRound(set.boxWidth*set.dpr)),std::max(1,qRound(54*set.dpr))); auto frame=image.scaled(pixels,Qt::KeepAspectRatioByExpanding,Qt::SmoothTransformation); frame=frame.copy(QRect(QPoint((frame.width()-pixels.width())/2,(frame.height()-pixels.height())/2),pixels)); frame.setDevicePixelRatio(set.dpr);
+            framePending=false; framesTimeout->stop(); set.images[frameIndex]=std::move(frame); timeline->update(); framesPlayer->setPaused(true); QTimer::singleShot(0,q,[this,generation] { if(generation==framesGeneration) nextFrame(); });
+        };
+        framesPlayer=std::make_unique<NativeCachedVideoPlayer>(content,filename,q,std::move(callbacks),false,true); nextFrame(); timeline->update();
 #endif
     }
     void loadFrames() {
 #ifdef DESKTOP_HAVE_AUDIO_CAPTURE
-        timeline->frames.resize(8); framesTimeout=std::make_unique<QTimer>(); framesTimeout->setSingleShot(true); framesTimeout->setInterval(1500);
-        QObject::connect(framesTimeout.get(),&QTimer::timeout,q,[this] { nextFrame(); });
-        NativeCachedVideoPlayer::Callbacks callbacks;
-        callbacks.error=[this](QString) { framePending=false; framesTimeout->stop(); };
-        callbacks.frame=[this](QImage image,qint64 start,qint64) {
-            if(!framePending || frameIndex<0 || frameIndex>=8) return;
-            const auto target=std::min(duration-1,qRound64(qreal(duration)*frameIndex/7)); if(start<target-300) return;
-            framePending=false; framesTimeout->stop(); timeline->frames[frameIndex]=image.scaledToHeight(162,Qt::SmoothTransformation); timeline->update(); framesPlayer->setPaused(true);
-            QTimer::singleShot(0,q,[this] { nextFrame(); });
-        };
-        framesPlayer=std::make_unique<NativeCachedVideoPlayer>(content,filename,q,std::move(callbacks),false,true); nextFrame();
+        framesTimeout=std::make_unique<QTimer>(); framesTimeout->setSingleShot(true); framesTimeout->setInterval(1500); framesReload=std::make_unique<QTimer>(); framesReload->setSingleShot(true); framesReload->setInterval(150);
+        QObject::connect(framesTimeout.get(),&QTimer::timeout,q,[this] { nextFrame(); }); QObject::connect(framesReload.get(),&QTimer::timeout,q,[this] { reloadFrames(); });
+        timeline->rangeChanged=[this] { framesReload->start(); if(coverOverlay) coverOverlay->update(); }; reloadFrames();
 #endif
     }
 };
@@ -3866,21 +4044,32 @@ NativeVideoEditor::NativeVideoEditor(PreparedFileContent content,QString filenam
     s.play=new QToolButton(this); s.play->setObjectName("videoEditorPlay"); s.play->setAccessibleName("Play video"); s.play->setFixedSize(68,68); s.play->setIconSize(QSize(32,32)); s.play->setIcon(desktop_assets::native_icon("video_editor_play",32,Qt::white)); s.play->setStyleSheet("QToolButton {background:rgba(0,0,0,128);border:none;border-radius:34px;padding:0;}"); connect(s.play,&QToolButton::clicked,this,&NativeVideoEditor::togglePause);
     s.bar=new VideoEditorBar(this); s.cancel=new PhotoEdgeControl("Cancel",false,s.bar); s.cancel->setObjectName("videoEditorCancel"); s.rotate=new PhotoControl("photo_rotate",s.bar); s.rotate->setObjectName("videoEditorRotate"); s.rotate->setAccessibleName("Rotate counterclockwise"); s.flip=new PhotoControl("photo_flip",s.bar); s.flip->setObjectName("videoEditorFlip"); s.flip->setAccessibleName("Flip horizontally"); s.gifButton=new PhotoControl("video_editor_gif",s.bar); s.gifButton->setObjectName("videoEditorGif"); s.gifButton->setAccessibleName("Send as GIF without sound"); s.gifButton->setProperty("photoActive",s.gif); s.gifButton->setEnabled(s.content.size()<=10*1024*1024); s.done=new PhotoEdgeControl("Done",true,s.bar); s.done->setObjectName("videoEditorDone");
     if(!s.gifButton->isEnabled()) s.gifButton->setToolTip("Videos larger than 10 MB can't be converted to a GIF");
-    connect(s.cancel,&QPushButton::clicked,this,&NativeVideoEditor::cancelRequested); connect(s.done,&QPushButton::clicked,this,[this] { if(impl_->timeline->commitEdit()) emit applyRequested(); });
+    connect(s.cancel,&QPushButton::clicked,this,&NativeVideoEditor::cancelRequested); connect(s.done,&QPushButton::clicked,this,[this] { impl_->requestDone(); });
     connect(s.rotate,&QToolButton::clicked,s.crop,&NativePhotoEditor::rotateCounterclockwise); connect(s.flip,&QToolButton::clicked,s.crop,&NativePhotoEditor::flipHorizontal); connect(s.gifButton,&QToolButton::clicked,this,[this] { setGif(!impl_->gif); });
-    connect(s.crop,&NativePhotoEditor::geometryChanged,this,[this] { impl_->refreshQuality(); });
-    s.timeline->commit=[this] { emit applyRequested(); };
-    s.timeline->changed=[this](int type,qint64 value) { if(type==6) impl_->playback(); else if(type==0) { impl_->refreshEstimate(); impl_->seek(std::clamp(impl_->timeline->position,impl_->timeline->from,impl_->timeline->till),false); } else impl_->seek(value,type==3); };
+    s.coverOverlay=new VideoCoverOverlay(this); s.coverOverlay->paint=[this](QPainter& painter) { impl_->paintCover(painter); };
+    s.bubbleHide.setSingleShot(true); s.seekTimer.setSingleShot(true); s.coverTimeout.setSingleShot(true); s.coverReadyFor=initial.cover>0?-1:0;
+    connect(&s.bubbleHide,&QTimer::timeout,this,[this] { impl_->updateBubble(); }); connect(&s.seekTimer,&QTimer::timeout,this,[this] { impl_->flushSeek(); });
+    connect(&s.bubbleAnimation,&QVariantAnimation::valueChanged,this,[this](const QVariant& value) { impl_->bubbleShown=value.toDouble(); impl_->coverOverlay->update(); });
+    connect(&s.captureAnimation,&QVariantAnimation::valueChanged,this,[this](const QVariant& value) { impl_->captureShown=value.toDouble(); impl_->coverOverlay->update(); });
+    connect(&s.captureAnimation,&QVariantAnimation::finished,this,[this] { auto& s=*impl_; s.captureActive=false; s.bubbleVisible=true; s.bubbleShown=1; s.bubbleClock.restart(); s.bubbleHide.start(600); s.coverOverlay->update(); });
+    connect(s.crop,&NativePhotoEditor::geometryChanged,this,[this] { impl_->refreshQuality(); impl_->refreshBubble(); });
+    s.timeline->draggingChanged=[this](bool dragging,bool head) { auto& s=*impl_; s.dragCover=dragging && head;
+#ifdef DESKTOP_HAVE_AUDIO_CAPTURE
+        if(dragging && s.player) s.player->setPaused(true);
+#endif
+        if(!dragging) { s.flushSeek(); if(head) s.startCapture(); else s.updateBubble(); s.playback(); } else s.updateBubble();
+    };
+    s.timeline->changed=[this](int type,qint64 value) { if(type==6) { impl_->flushSeek(); impl_->playback(); } else if(type==0) { impl_->refreshEstimate(); impl_->seek(value,false); } else impl_->seek(value,type==3); impl_->requestCover(); };
 #ifdef DESKTOP_HAVE_AUDIO_CAPTURE
     {
         NativeCachedVideoPlayer::Callbacks callbacks;
-        callbacks.frame=[this](QImage image,qint64 start,qint64 span) { auto& s=*impl_; s.current=image; if(s.seekCover && std::abs(start-s.timeline->cover)<=std::max<qint64>(100,span)) { s.cover=image; s.seekCover=false; } s.crop->setVideoPreviewFrame(std::move(image)); };
+        callbacks.frame=[this](QImage image,qint64 start,qint64 span) { auto& s=*impl_; s.current=image; if(s.seekCover && std::abs(start-s.timeline->cover)<=std::max<qint64>(100,span)) s.seekCover=false; s.crop->setVideoPreviewFrame(std::move(image)); };
         callbacks.position=[this](qint64 value) { auto& s=*impl_; if(!s.timeline->dragging()) s.timeline->position=std::clamp(value,s.timeline->from,s.timeline->till); if(!s.userPaused && !s.seekCover && !s.timeline->dragging() && ((s.timeline->till<s.duration && value>=s.timeline->till) || value<s.timeline->from)) s.player->seek(s.timeline->from); s.timeline->update(); };
         callbacks.error=[this](QString) { impl_->failed=true; update(); };
         s.seekCover=initial.cover>0; s.player=std::make_unique<NativeCachedVideoPlayer>(s.content,s.filename,this,std::move(callbacks),true,true); s.player->seek(s.seekCover?s.timeline->cover:s.timeline->from);
     }
 #endif
-    s.refreshQuality(); s.layout(); s.loadFrames();
+    s.refreshQuality(); s.layout(); s.timeline->rangeUpdated(); s.refreshBubble(); s.loadFrames(); s.requestCover();
     QTimer::singleShot(0,this,[this] { impl_->playback(); });
 }
 NativeVideoEditor::~NativeVideoEditor() = default;
@@ -3889,16 +4078,20 @@ QImage NativeVideoEditor::coverImage() const { return impl_->cover.isNull()?impl
 bool NativeVideoEditor::paused() const { return impl_->userPaused; }
 qint64 NativeVideoEditor::position() const { return impl_->timeline->position; }
 QRectF NativeVideoEditor::cropRect() const { return impl_->crop->visualCrop(); }
-void NativeVideoEditor::setTrim(qint64 from,qint64 till) { auto& s=*impl_; const auto minimum=std::min<qint64>(100,s.duration); s.timeline->from=std::clamp<qint64>(from,0,s.duration-minimum); s.timeline->till=std::clamp<qint64>(till,s.timeline->from+minimum,s.duration); s.timeline->cover=std::clamp(s.timeline->cover,s.timeline->from,s.timeline->till); s.refreshEstimate(); s.seek(std::clamp(s.timeline->position,s.timeline->from,s.timeline->till),false); }
-void NativeVideoEditor::setCover(qint64 position) { auto& s=*impl_; s.timeline->cover=std::clamp(position,s.timeline->from,s.timeline->till); s.seek(s.timeline->cover,true); }
+void NativeVideoEditor::setTrim(qint64 from,qint64 till) { auto& s=*impl_; const auto minimum=std::min<qint64>(100,s.duration); s.timeline->from=std::clamp<qint64>(from,0,s.duration-minimum); s.timeline->till=std::clamp<qint64>(till,s.timeline->from+minimum,s.duration); s.timeline->cover=std::clamp(s.timeline->cover,s.timeline->from,s.timeline->till); s.refreshEstimate(); s.timeline->rangeUpdated(); s.seek(std::clamp(s.timeline->position,s.timeline->from,s.timeline->till),false); s.requestCover(); }
+void NativeVideoEditor::setCover(qint64 position) { auto& s=*impl_; s.timeline->cover=std::clamp(position,s.timeline->from,s.timeline->till); s.timeline->rangeUpdated(); s.seek(s.timeline->cover,true); s.requestCover(); }
 void NativeVideoEditor::setQuality(int side) { impl_->quality->choose(side); }
 void NativeVideoEditor::setGif(bool gif) { if(!impl_->gifButton->isEnabled()) return; impl_->gif=gif; impl_->gifButton->setProperty("photoActive",gif); impl_->gifButton->update(); impl_->refreshEstimate(); }
 void NativeVideoEditor::togglePause() { impl_->userPaused=!impl_->userPaused; impl_->playback(); }
 void NativeVideoEditor::resizeEvent(QResizeEvent*) { impl_->layout(); }
-void NativeVideoEditor::showEvent(QShowEvent* e) { QWidget::showEvent(e); impl_->playback(); }
-void NativeVideoEditor::hideEvent(QHideEvent* e) { QWidget::hideEvent(e); impl_->playback(); }
+void NativeVideoEditor::showEvent(QShowEvent* e) { QWidget::showEvent(e); impl_->playback(); impl_->requestCover(); }
+void NativeVideoEditor::hideEvent(QHideEvent* e) { QWidget::hideEvent(e); impl_->seekTimer.stop(); impl_->pendingSeek.reset(); impl_->captureAnimation.stop(); impl_->bubbleAnimation.stop(); impl_->bubbleHide.stop(); impl_->captureActive=false; impl_->bubbleVisible=false; impl_->bubbleShown=0; impl_->finishing=false; ++impl_->coverGeneration; impl_->coverTimeout.stop();
+#ifdef DESKTOP_HAVE_AUDIO_CAPTURE
+    if(impl_->player) impl_->player->setPaused(true); impl_->coverPlayer.reset();
+#endif
+}
 void NativeVideoEditor::paintEvent(QPaintEvent*) { QPainter p(this); if(impl_->background.isNull()) p.fillRect(rect(),QColor(16,16,16)); else p.drawImage(rect(),impl_->background); }
-void NativeVideoEditor::keyPressEvent(QKeyEvent* event) { if(event->key()==Qt::Key_Escape) { emit cancelRequested(); event->accept(); } else if(event->key()==Qt::Key_Return || event->key()==Qt::Key_Enter) { if(impl_->timeline->commitEdit()) emit applyRequested(); event->accept(); } else if(event->key()==Qt::Key_Space) { togglePause(); event->accept(); } else QWidget::keyPressEvent(event); }
+void NativeVideoEditor::keyPressEvent(QKeyEvent* event) { if(event->key()==Qt::Key_Escape) { emit cancelRequested(); event->accept(); } else if(event->key()==Qt::Key_Return || event->key()==Qt::Key_Enter) { impl_->requestDone(); event->accept(); } else if(event->key()==Qt::Key_Space) { togglePause(); event->accept(); } else QWidget::keyPressEvent(event); }
 bool NativeVideoEditor::eventFilter(QObject* object,QEvent* event) {
     if(object==impl_->crop) {
         if(event->type()==QEvent::MouseButtonPress) { const auto* e=static_cast<QMouseEvent*>(event); if(e->button()==Qt::LeftButton) { impl_->tap=e->pos(); impl_->moved=false; } }
