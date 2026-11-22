@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import time
 from desktop_capture_diagnostics import preserve_failed_capture
+from validate_desktop_prepared_archive import verify_archive_fixtures
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -70,6 +71,7 @@ def main() -> int:
     suffix = '-timeline' if args.timeline else '-shortcuts' if args.shortcuts else ('-tray' if args.tray else '-boost' if args.boost else '-checklist' if args.checklist else '-manage' if args.manage else '-sharing' if args.sharing else '-notifications' if args.notifications else '-calls' if args.calls else '-colors' if args.colors else '-proxy' if args.proxy else '-login' if args.login else '-profile' if args.profile else '-contacts' if args.contacts else '-power' if args.power else '-media' if args.media else '-birthday' if args.birthday else '-group' if args.group else '-photo' if args.photo else '-language' if args.language else '-channel' if args.channel else '') + ('-dark' if args.theme == 'dark' else '')
     args.output_dir = args.output_dir or REPO / ('artifacts/desktop-ui5-preview' + suffix + ('-windows' if args.platform == 'windows' else ''))
     inputs = [REPO / 'client/src/CMakeLists.txt',
+              REPO / 'scripts/validate_desktop_prepared_archive.py',
               REPO / 'client/src/app_desktop/native_media_layout_cases.json',
               *sorted((REPO / 'client/src/app_desktop').glob('*.cpp')),
               *sorted((REPO / 'client/src/app_desktop').glob('*.h')),
@@ -128,6 +130,14 @@ def main() -> int:
         actual_platform = next((line[len('[qt-platform] '):].strip() for line in result.stdout.splitlines() if line.startswith('[qt-platform] ')), None)
         passed = not result.returncode and marker in result.stdout and coherent and actual_platform == args.platform and qt_verified
         passed = passed and (not args.video_fixture or 'video-fixture lifecycle ok' in result.stdout)
+        archive_validation = None
+        if passed and mode in ('--ui-preview-files-smoke', '--ui-preview-smoke'):
+            try:
+                archive_validation = verify_archive_fixtures(Path(temporary))
+                print('[ok] independent ZIP/CRC/content parser:', archive_validation)
+            except Exception as error:
+                print(f'[FAIL] actual Qt archive verification: {error}')
+                passed = False
         elapsed = time.monotonic()-started
         (args.output_dir / 'run-result.json').write_text(json.dumps({'result': 'PASS' if passed else 'FAIL', 'seconds': elapsed, 'timeout_seconds': args.timeout, 'returncode': result.returncode, 'source_coherent': coherent, 'qt_versions': qt_versions, 'expected_qt_version': args.expected_qt_version, 'qt_bin': str(qt_bin.resolve()) if qt_bin.is_dir() else None, 'qt_platform': actual_platform, 'requested_qt_platform': args.platform, 'binary_sha256': binary_before, 'runner_sha256': runner_before, 'video_fixture': fixture_record, 'pixel_parity_accepted': False}, indent=2)+'\n', encoding='utf-8')
         if not passed:
@@ -137,7 +147,7 @@ def main() -> int:
             if not coherent:
                 print('[FAIL] source, binary or runner changed during capture')
             return 1
-        for pattern in ("invite-qr-*.txt", "profile-qr-*.txt"):
+        for pattern in ("invite-qr-*.txt", "profile-qr-*.txt", "*.zip", "archive-fixtures.json"):
             for payload in Path(temporary).glob(pattern):
                 shutil.copy2(payload, args.output_dir / payload.name)
         images = {}
@@ -152,6 +162,7 @@ def main() -> int:
                     'settings_isolated': True, 'production_provider_used': False, 'capture_hardware_used': False,
                     'video_decoder_hardware': 'runtime selected; not independently verified',
                     'video_fixture': fixture_record,
+                    'archive_validation': archive_validation,
                     'qt_versions': qt_versions, 'expected_qt_version': args.expected_qt_version, 'qt_bin': str(qt_bin.resolve()) if qt_bin.is_dir() else None, 'qt_platform': actual_platform, 'requested_qt_platform': args.platform, 'scale_factor': args.scale_factor, 'theme': args.theme, 'mode': mode,
                     'pixel_parity_accepted': False, 'screenshots': images}
         (args.output_dir / 'interaction-manifest.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')

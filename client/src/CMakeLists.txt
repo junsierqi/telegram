@@ -113,11 +113,19 @@ if(Qt6_FOUND)
     find_package(Qt6 REQUIRED COMPONENTS Svg)
     target_sources(app_desktop PRIVATE
         app_desktop/prepared_files.cpp app_desktop/prepared_files.h
+        app_desktop/prepared_archive.cpp app_desktop/prepared_archive.h
         app_desktop/native_media_layout.cpp app_desktop/native_media_layout.h
         app_desktop/desktop_assets.cpp app_desktop/desktop_assets.h
         app_desktop/desktop_widgets.cpp app_desktop/desktop_widgets.h
         app_desktop/preview_backend.cpp app_desktop/preview_backend.h)
     target_link_libraries(app_desktop PRIVATE Qt6::Svg)
+    find_package(Qt6 REQUIRED COMPONENTS ZlibPrivate)
+    target_link_libraries(app_desktop PRIVATE Qt6::ZlibPrivate)
+    add_executable(app_desktop_prepared_archive_test
+        app_desktop/prepared_archive.cpp app_desktop/prepared_files.cpp
+        app_desktop/prepared_archive_test.cpp)
+    target_link_libraries(app_desktop_prepared_archive_test PRIVATE Qt6::Core Qt6::ZlibPrivate)
+    target_compile_features(app_desktop_prepared_archive_test PRIVATE cxx_std_20)
     add_executable(app_desktop_prepared_files_test
         app_desktop/prepared_files.cpp app_desktop/prepared_files_test.cpp)
     target_link_libraries(app_desktop_prepared_files_test PRIVATE Qt6::Core)
