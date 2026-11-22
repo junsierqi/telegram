@@ -1311,3 +1311,10 @@ Strict original comparison remains 26 failed/9 alignment-unverified states with 
 - Dedicated immutable content storage snapshots selected files above256KiB in bounded blocks;the existing serial upload reads only the current payload. Small/edited data remain explicit resident bytes. Corrected Stash accounting to exclude on-disk length while retaining original-file removal behavior.
 - QtCore lifecycle/error checks pass,including an open reader retaining ownership. Actual Qt2MiB Stash/delete-original/restore/chunk ACK/cleanup passes alongside existing photo,caption,retry and drop checks.
 - Normal O2 Qt6.11.3 Release `9e00390dcabf71c44c9b2f3a193dba5460f8844c7e15edfaf561844f1df556d4` passed full UI,files light/dark2/Windows,GUI and existing TCP. No backend schema/provider/cap change. Initial preparation remains synchronous;aggregate thumbnail/edited-image memory and disk-full/crash paths are not claimed solved/tested. Wallet deferred;whole UI parity remains open.
+
+
+## Pass403 ? ordered background attachment preparation (partial)
+
+- Source first10 parallel-and-joined preparation followed by one queued file at a time;same confirmation and title convention,no invented loading modal. Add extends the queue.
+- Send/Stash wait for the complete selection;last deferred action wins. Cancel/stale owner and later-file error retain the draft and prevent partial sends. File mutation controls wait for preparation;caption stays editable.
+- Generated Qt13/14-file flow passes Send,Cancel,stale generation,late error,Add/Stash,original removal/restore and snapshot cleanup. Normal O2 `4b837faa29ade4baa16c2d90abe24e344cf6865262788f434b163e31ebc0565b` passes full UI,files light/dark2/Windows,GUI and TCP;48 source checks retained. Initial first10 join and full native media/drag states remain open;Wallet deferred.

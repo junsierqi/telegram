@@ -142,6 +142,8 @@
 #include <QMouseEvent>
 
 #include <atomic>
+#include <deque>
+#include <future>
 #include <mutex>
 #include <QSemaphore>
 #include <algorithm>
@@ -5870,6 +5872,31 @@ struct PreparedDesktopFile {
     bool animated=false,as_document=true;
 };
 
+struct PreparedDesktopFileResult {
+    std::optional<PreparedDesktopFile> file;
+    desktop_ui::PreparedFileError error=desktop_ui::PreparedFileError::None;
+};
+
+PreparedDesktopFileResult prepare_desktop_file_data(const QString& path,qint64 limit) {
+    auto content=desktop_ui::prepare_file_content(path,limit);
+    if(!content.content) return {std::nullopt,content.error};
+    PreparedDesktopFile result; result.path=path; result.name=QFileInfo(path).fileName(); result.mime=qstr(guess_mime_type(QFileInfo(path))); result.content=std::move(*content.content);
+    if(result.mime.startsWith("image/")) {
+        auto device=result.content.open(); if(!device) return {std::nullopt,desktop_ui::PreparedFileError::Read};
+        QImageReader reader(device.get()); reader.setAutoTransform(true); const auto size=reader.size(); result.animated=reader.supportsAnimation() && reader.imageCount()>1;
+        if(size.isValid() && (size.width()>1024 || size.height()>1024)) reader.setScaledSize(size.scaled(1024,1024,Qt::KeepAspectRatio));
+        result.thumbnail=reader.read(); result.dimensions=size; if(reader.transformation().testFlag(QImageIOHandler::TransformationRotate90)) result.dimensions.transpose();
+    }
+    return {std::move(result),desktop_ui::PreparedFileError::None};
+}
+
+struct PreparedDesktopFileQueue {
+    std::deque<std::pair<QString,bool>> paths;
+    std::atomic_bool cancelled=false;
+    bool working=false;
+    qint64 limit=0;
+};
+
 bool prepared_desktop_photo(const PreparedDesktopFile& file) {
     const auto size=file.dimensions.isValid() ? file.dimensions : file.thumbnail.size();
     return !file.thumbnail.isNull() && !file.animated && file.mime.startsWith("image/") && size.width()>0 && size.height()>0 && size.width()<=qint64(20)*size.height() && size.height()<=qint64(20)*size.width();
@@ -5987,7 +6014,17 @@ public:
     std::function<bool()> stashRequested;
     std::function<void(int)> captionLimitReached;
     std::function<bool(QKeyEvent*)> shortcutHandler;
-    bool stash() { return (!contextValid || contextValid()) && stashRequested && stashRequested(); }
+    bool stash() { if(contextValid && !contextValid()) return false; if(preparing_) { deferred_=Deferred::Stash; return true; } return stashRequested && stashRequested(); }
+    std::shared_ptr<PreparedDesktopFileQueue> preparation;
+    bool preparing() const { return preparing_; }
+    void setPreparing(bool value) {
+        preparing_=value; asDocuments_->setEnabled(!value);
+        if(auto* content=scroll_->widget()) for(auto* button:content->findChildren<QToolButton*>()) button->setEnabled(!value);
+    }
+    void finishPreparation() {
+        setPreparing(false); const auto action=std::exchange(deferred_,Deferred::None);
+        if(action==Deferred::Send) submit(); else if(action==Deferred::Stash) stash();
+    }
     NativeBoxButton *add,*cancel,*send;
     NativeContactNoteField* captionField() const { return caption_; }
     const std::vector<PreparedDesktopFile>& files() const { return files_; }
@@ -6002,20 +6039,23 @@ public:
         for(int i=0;i<int(files_.size());++i) {
             NativeTopBarButton *more,*remove;
             if(prepared_desktop_photo(files_[i]) && !files_[i].as_document) { auto* row=new NativeSendPhotoPreview(files_[i],content); rows->addWidget(row); more=row->controls->more; remove=row->controls->remove; }
-            else { auto* row=new NativeSendFilePreview(files_[i],content); rows->addWidget(row); more=row->more; remove=row->remove; row->renameRequested=[this,i] { if((!contextValid || contextValid()) && renameRequested) renameRequested(i); }; }
+            else { auto* row=new NativeSendFilePreview(files_[i],content); rows->addWidget(row); more=row->more; remove=row->remove; row->renameRequested=[this,i] { if(!preparing_ && (!contextValid || contextValid()) && renameRequested) renameRequested(i); }; }
             connect(remove,&QToolButton::clicked,this,[this,i] { if(contextValid && !contextValid()) { reject(); return; } files_.erase(files_.begin()+i); if(files_.empty()) reject(); else { if(i==int(files_.size())) { if(caption_->editor()->toPlainText().isEmpty()) caption_->editor()->setPlainText(files_.back().caption); files_.back().caption.clear(); } refreshFiles(); } });
             connect(more,&QToolButton::clicked,this,[this,i] { if((!contextValid || contextValid()) && fileOptions) fileOptions(i); });
         }
         if(auto* old=scroll_->takeWidget()) old->deleteLater(); scroll_->setWidget(content); content->adjustSize();
         const auto photo=std::find_if(files_.begin(),files_.end(),prepared_desktop_photo); const bool hasPhoto=photo!=files_.end(); sendWay_->setVisible(hasPhoto);
         { const QSignalBlocker blocker(asDocuments_); asDocuments_->setChecked(hasPhoto && photo->as_document); asDocuments_->setText(files_.size()==1 ? "Send as a document" : "Send as documents"); }
-        title_->setText(files_.size()==1 ? (hasPhoto ? "Send image" : "Send file") : QString::number(files_.size())+" files selected"); fit();
+        title_->setText(files_.size()==1 ? (hasPhoto ? "Send image" : "Send file") : QString::number(files_.size())+" files selected"); setPreparing(preparing_); fit();
     }
 protected:
     bool eventFilter(QObject* watched,QEvent* event) override { if(watched==caption_->editor() && event->type()==QEvent::KeyPress) { auto* key=static_cast<QKeyEvent*>(event); if(shortcutHandler && shortcutHandler(key)) { key->accept(); return true; } if(key->matches(QKeySequence::Open)) { if(!contextValid || contextValid()) add->click(); key->accept(); return true; } } return QDialog::eventFilter(watched,event); }
     void keyPressEvent(QKeyEvent* event) override { if(shortcutHandler && shortcutHandler(event)) { event->accept(); return; } if(event->matches(QKeySequence::Open)) { if(!contextValid || contextValid()) add->click(); event->accept(); return; } QDialog::keyPressEvent(event); }
 private:
-    void submit() { if(contextValid && !contextValid()) { reject(); return; } if(caption_->remainingCharacters()<0) { caption_->setError(true); caption_->editor()->setFocus(); if(captionLimitReached) captionLimitReached(-caption_->remainingCharacters()); return; } const QPointer<NativeSendFilesDialog> guard(this); const auto callback=commit; const bool accepted=callback && callback(files_,caption_->editor()->toPlainText()); if(guard && accepted) guard->accept(); }
+    void submit() { if(contextValid && !contextValid()) { reject(); return; } if(preparing_) { deferred_=Deferred::Send; return; } if(caption_->remainingCharacters()<0) { caption_->setError(true); caption_->editor()->setFocus(); if(captionLimitReached) captionLimitReached(-caption_->remainingCharacters()); return; } const QPointer<NativeSendFilesDialog> guard(this); const auto callback=commit; const bool accepted=callback && callback(files_,caption_->editor()->toPlainText()); if(guard && accepted) guard->accept(); }
+    enum class Deferred { None,Send,Stash };
+    Deferred deferred_=Deferred::None;
+    bool preparing_=false;
     void fit() { if(fitting_ || !scroll_ || !scroll_->widget() || !caption_) return; const QScopedValueRollback guard(fitting_,true); scroll_->updateGeometry(); root_->invalidate(); root_->activate(); resize(364,std::min(1280+54,root_->sizeHint().height())); }
     QWidget* sendWay_=nullptr; NativeCheckBox* asDocuments_=nullptr; bool fitting_=false; std::vector<PreparedDesktopFile> files_; QVBoxLayout* root_; NativeSettingsTitle* title_; QScrollArea* scroll_; NativeContactNoteField* caption_;
 };
@@ -17341,6 +17381,20 @@ protected:
             page=limitPage(); auto* warning=dynamic_cast<NativeMessageDialog*>(first_top_level("captionLimitReachedModal")); require(warning,"stale caption warning missing"); auto* action=warning->findChild<QPushButton*>("captionIncreaseLimit"); const auto generation=session_generation_; ++session_generation_; composer_->setText("Kept newer caption owner"); action->click(); session_generation_=generation; settle(); require(!first_top_level("captionLimitReachedModal") && !first_top_level("sendFilesModal") && composer_->text()=="Kept newer caption owner" && count()==unchangedCount,"stale caption action retained owner or changed newer draft");
             page=limitPage(); warning=dynamic_cast<NativeMessageDialog*>(first_top_level("captionLimitReachedModal")); warning->findChild<QPushButton*>("captionIncreaseLimit")->click(); settle(); require(first_top_level("captionLimitInfoModal"),"caption owner info page missing"); page->reject(); settle(); require(!first_top_level("captionLimitInfoModal") && !first_top_level("sendFilesModal") && count()==unchangedCount,"closing prepared owner left a limit dialog or sent files");
         }
+        {
+            compose_stashes_.clear(); refresh_compose_stash();
+            QStringList paths;
+            for(int i=0;i<13;++i) { const auto path=temporary.filePath(QString("queued-%1.bin").arg(i,2,10,QChar('0'))); QFile file(path); require(file.open(QIODevice::WriteOnly),"queued fixture creation failed"); file.write(i==10?QByteArray(2*1024*1024,'q'):QByteArray("Queued preparation fixture")); paths.push_back(path); }
+            const auto openQueued=[&] { send_attachments(paths); auto* result=dynamic_cast<NativeSendFilesDialog*>(first_top_level("sendFilesModal")); require(result && result->preparing() && result->files().size()==10,"source initial10/remaining queue missing"); return QPointer<NativeSendFilesDialog>(result); };
+            const auto baseline=count(); composer_->setText("Deferred batch caption"); QPointer<NativeSendFilesDialog> queued=openQueued(); queued->send->click(); require(count()==baseline && attachment_uploads_==0,"deferred Send uploaded an incomplete batch"); composer_->setText("Keep newer queued composer"); require(wait([&] { return attachment_uploads_==0 && count()==baseline+13 && !queued; }),"queued whole batch Send did not finish"); require(composer_->text()=="Keep newer queued composer","queued Send erased newer draft");
+            bool lastCaption=false; for(const auto& conversation:client_->conversation_sync().conversations) if(conversation.conversation_id==peer) for(const auto& message:conversation.messages) lastCaption|=message.filename=="queued-12.bin" && message.text=="Deferred batch caption"; require(lastCaption,"queued batch lost final caption/order");
+            queued=openQueued(); std::weak_ptr<PreparedDesktopFileQueue> cancelled=queued->preparation; queued->reject(); settle(); require(wait([&] { return cancelled.expired(); }) && count()==baseline+13,"Cancel retained queue ownership or uploaded files");
+            queued=openQueued(); const auto generation=session_generation_; std::weak_ptr<PreparedDesktopFileQueue> stale=queued->preparation; ++session_generation_; queued->send->click(); settle(); require(wait([&] { return stale.expired(); }) && count()==baseline+13 && !queued,"stale generation appended or sent queued files"); session_generation_=generation;
+            queued=openQueued(); { QFile invalid(paths[11]); require(invalid.open(QIODevice::WriteOnly|QIODevice::Truncate),"late invalid fixture failed"); } queued->send->click(); require(wait([&] { return first_top_level("emptyAttachmentModal")!=nullptr && !queued; }),"late queued file error was ignored"); require(count()==baseline+13 && attachment_uploads_==0,"late queued error sent a partial batch"); qobject_cast<QDialog*>(first_top_level("emptyAttachmentModal"))->accept(); settle(); { QFile fixed(paths[11]); require(fixed.open(QIODevice::WriteOnly),"late fixture restore failed"); fixed.write("Restored queued fixture"); }
+            composer_->setText("Queued Stash caption"); queued=openQueued(); const auto extra=temporary.filePath("queued-extra.txt"); { QFile file(extra); require(file.open(QIODevice::WriteOnly),"extra queued fixture failed"); file.write("Added while preparing"); } append_prepared_paths(queued,{extra},false); queued->captionField()->editor()->setPlainText("Retained deferred Stash caption"); queued->send->click(); require(queued->stash(),"queued Stash was not deferred"); require(queued && queued->isVisible() && compose_stashes_.isEmpty() && count()==baseline+13,"deferred Stash closed early or failed to supersede Send");
+            require(wait([&] { return !queued && !compose_stashes_.isEmpty(); }),"queued Stash did not finish"); const auto key=qstr(peer); require(compose_stashes_.contains(key) && compose_stashes_[key].files.size()==14 && compose_stashes_[key].files.back().name=="queued-extra.txt","queued Add/Stash lost order or files"); const auto snapshot=compose_stashes_[key].files[10].content.backingPath(); require(QFile::exists(snapshot),"queued large payload lost snapshot"); for(const auto& path:paths) require(QFile::remove(path),"queued original cleanup failed"); require(QFile::remove(extra),"extra original cleanup failed");
+            require(exchange_compose_stash(),"queued whole batch restore failed"); settle(); queued=dynamic_cast<NativeSendFilesDialog*>(first_top_level("sendFilesModal")); require(queued && !queued->preparing() && queued->files().size()==14 && queued->captionField()->editor()->toPlainText()=="Retained deferred Stash caption" && queued->files()[10].content.size()==2*1024*1024,"queued restore reread removed inputs or lost captions"); queued->reject(); settle(); compose_stashes_.clear(); refresh_compose_stash(); require(wait([&] { return !QFile::exists(snapshot); }) && count()==baseline+13,"queued restored Cancel leaked cache or sent files");
+        }
         std::cout << "[ok ] source document confirmation geometry/caption/Cancel,filename hit/CtrlO/per-file caption Cancel+Save/rename/Add/batch ACK,kept newer draft,peer/scope rejection,thumbnail/backdrop/Escape,order delete-last,file Stash/swap/restore/partial retry/request token/100limit and existing chunk route\n";
     }
 
@@ -24590,11 +24644,9 @@ protected:
         present_dialog(dialog); refresh_calls_dialog_palette(dialog);
     }
 
-    std::optional<PreparedDesktopFile> prepare_desktop_file(const QString& path) {
-        const qint64 limit=client_ && desktop_ui::is_preview_backend(*client_) ? qint64(25)*1024*1024 : qint64(64)*1024*1024;
-        auto prepared=desktop_ui::prepare_file_content(path,limit);
-        if(!prepared.content) {
-            switch(prepared.error) {
+    qint64 desktop_attachment_limit() const { return client_ && desktop_ui::is_preview_backend(*client_) ? qint64(25)*1024*1024 : qint64(64)*1024*1024; }
+    void show_prepared_file_error(const QString& path,desktop_ui::PreparedFileError error,qint64 limit) {
+            switch(error) {
             case desktop_ui::PreparedFileError::Empty: {
                 auto* box=new NativeMessageDialog(this,{},QString("File: %1 is empty and can't be sent.").arg(path),QMessageBox::Ok,QMessageBox::Ok); box->setObjectName("emptyAttachmentModal"); box->setAttribute(Qt::WA_DeleteOnClose); present_dialog(box); break;
             }
@@ -24603,11 +24655,65 @@ protected:
             case desktop_ui::PreparedFileError::CacheWrite: show_native_toast("The file could not be prepared. Check that temporary storage is available."); break;
             default: show_native_toast("The file could not be read."); break;
             }
-            return std::nullopt;
+    }
+    std::optional<PreparedDesktopFile> prepare_desktop_file(const QString& path) {
+        const auto limit=desktop_attachment_limit(); auto prepared=prepare_desktop_file_data(path,limit);
+        if(!prepared.file) { show_prepared_file_error(path,prepared.error,limit); return std::nullopt; }
+        return std::move(prepared.file);
+    }
+    bool validate_prepared_paths(const QStringList& paths,qint64 limit) {
+        for(const auto& path:paths) {
+            const QFileInfo info(path); auto error=desktop_ui::PreparedFileError::None;
+            if(!info.isFile() || !info.isReadable()) error=desktop_ui::PreparedFileError::Unavailable;
+            else if(info.size()<=0) error=desktop_ui::PreparedFileError::Empty;
+            else if(info.size()>limit) error=desktop_ui::PreparedFileError::TooLarge;
+            if(error!=desktop_ui::PreparedFileError::None) { show_prepared_file_error(path,error,limit); return false; }
         }
-        PreparedDesktopFile result; result.path=path; result.name=QFileInfo(path).fileName(); result.mime=qstr(guess_mime_type(QFileInfo(path))); result.content=std::move(*prepared.content);
-        if(result.mime.startsWith("image/")) { auto device=result.content.open(); if(!device) { show_native_toast("The prepared file could not be read."); return std::nullopt; } QImageReader reader(device.get()); reader.setAutoTransform(true); const auto size=reader.size(); result.animated=reader.supportsAnimation() && reader.imageCount()>1; if(size.isValid() && (size.width()>1024 || size.height()>1024)) reader.setScaledSize(size.scaled(1024,1024,Qt::KeepAspectRatio)); result.thumbnail=reader.read(); result.dimensions=size; if(reader.transformation().testFlag(QImageIOHandler::TransformationRotate90)) result.dimensions.transpose(); }
-        return result;
+        return true;
+    }
+    std::optional<std::vector<PreparedDesktopFile>> prepare_initial_desktop_files(const QStringList& paths,bool asPhotos,qint64 limit) {
+        // Native PrepareMediaList joins its first MaxAlbumItems(10) detail tasks.
+        std::vector<std::future<PreparedDesktopFileResult>> tasks;
+        try {
+            for(int i=0;i<std::min(10,int(paths.size()));++i) tasks.push_back(std::async(std::launch::async,[path=paths[i],limit] { return prepare_desktop_file_data(path,limit); }));
+            std::vector<PreparedDesktopFile> files;
+            for(int i=0;i<int(tasks.size());++i) { auto result=tasks[i].get(); if(!result.file) { show_prepared_file_error(paths[i],result.error,limit); return std::nullopt; } result.file->as_document=!asPhotos; files.push_back(std::move(*result.file)); }
+            return files;
+        } catch(const std::exception&) { show_native_toast("The files could not be prepared. Your draft has been kept."); return std::nullopt; }
+    }
+    void prepare_next_desktop_file(QPointer<NativeSendFilesDialog> page) {
+        if(!page || !page->preparation) return; const auto state=page->preparation;
+        if(state->cancelled || state->working) return;
+        if(!page->contextValid || !page->contextValid()) { page->reject(); return; }
+        if(state->paths.empty()) { page->finishPreparation(); return; }
+        const auto item=state->paths.front(); state->paths.pop_front(); state->working=true; page->setPreparing(true);
+        try { std::thread([window=QPointer<DesktopWindow>(this),page,state,item] {
+            PreparedDesktopFileResult result; try { result=prepare_desktop_file_data(item.first,state->limit); } catch(const std::exception&) { result.error=desktop_ui::PreparedFileError::Read; }
+            if(state->cancelled) return;
+            QMetaObject::invokeMethod(qApp,[window,page,state,item,result=std::move(result)]() mutable {
+                if(!window || !page || state->cancelled) return; state->working=false;
+                if(!page->contextValid || !page->contextValid()) { page->reject(); return; }
+                if(!result.file) { page->reject(); window->show_prepared_file_error(item.first,result.error,state->limit); return; }
+                result.file->as_document=!item.second; page->appendFiles({std::move(*result.file)}); window->prepare_next_desktop_file(page);
+            },Qt::QueuedConnection);
+        }).detach(); } catch(const std::exception&) { state->working=false; page->reject(); show_native_toast("The files could not be prepared. Your draft has been kept."); }
+    }
+    void queue_prepared_files(QPointer<NativeSendFilesDialog> page,const QStringList& paths,bool asPhotos) {
+        if(!page || paths.empty() || !page->contextValid || !page->contextValid()) return;
+        if(!page->preparation) {
+            page->preparation=std::make_shared<PreparedDesktopFileQueue>(); page->preparation->limit=desktop_attachment_limit();
+            connect(page,&QDialog::finished,page,[state=page->preparation](int) { state->cancelled=true; state->paths.clear(); });
+        }
+        for(const auto& path:paths) page->preparation->paths.emplace_back(path,asPhotos);
+        page->setPreparing(true); prepare_next_desktop_file(page);
+    }
+    void append_prepared_paths(QPointer<NativeSendFilesDialog> page,const QStringList& paths,bool asPhotos) {
+        if(!page || paths.empty() || !page->contextValid || !page->contextValid()) return;
+        const auto limit=desktop_attachment_limit(); if(!validate_prepared_paths(paths,limit)) return;
+        if(page->preparing()) { queue_prepared_files(page,paths,asPhotos); return; }
+        auto files=prepare_initial_desktop_files(paths,asPhotos,limit);
+        if(!files || !page || !page->contextValid || !page->contextValid()) return;
+        page->appendFiles(std::move(*files)); queue_prepared_files(page,paths.mid(10),asPhotos);
     }
     void send_attachment(const QString& forced_path = QString(),bool as_photos=false) {
         send_attachments(forced_path.isEmpty()?QStringList{}:QStringList{forced_path},as_photos,forced_path.isEmpty());
@@ -24618,9 +24724,10 @@ protected:
         const auto owner=client_; const auto generation=session_generation_; const auto scope=store_.account_scope(),user=store_.current_user_id(),peer=store_.selected_conversation_id();
         const auto valid=[this,owner,generation,scope,user,peer] { return owner==client_ && generation==session_generation_ && scope==store_.account_scope() && user==store_.current_user_id() && peer==store_.selected_conversation_id() && !scheduled_history_active() && !selected_peer_read_only(); };
         const auto paths=choose ? QFileDialog::getOpenFileNames(this,"Choose files",{},desktop_attachment_filter(as_photos)) : supplied_paths; if(paths.isEmpty() || !valid()) return;
-        std::vector<PreparedDesktopFile> files; for(const auto& path:paths) { auto file=prepare_desktop_file(path); if(!file) return; file->as_document=!as_photos; files.push_back(std::move(*file)); } if(files.empty() || !valid()) return;
-        if(auto* existing=dynamic_cast<NativeSendFilesDialog*>(first_top_level("sendFilesModal"))) { if(existing->contextValid && existing->contextValid()) existing->appendFiles(std::move(files)); return; }
-        show_prepared_files(std::move(files));
+        if(auto* existing=dynamic_cast<NativeSendFilesDialog*>(first_top_level("sendFilesModal"))) { append_prepared_paths(existing,paths,as_photos); return; }
+        const auto limit=desktop_attachment_limit(); if(!validate_prepared_paths(paths,limit)) return;
+        auto files=prepare_initial_desktop_files(paths,as_photos,limit); if(!files || files->empty() || !valid()) return;
+        const auto page=show_prepared_files(std::move(*files)); queue_prepared_files(page,paths.mid(10),as_photos);
     }
     void show_caption_limit_warning(QDialog* owner,int remove,int limit,const std::function<bool()>& valid) {
         if(!owner || !valid() || remove<=0) return;
@@ -24638,8 +24745,8 @@ protected:
         }
         present_dialog(box);
     }
-    void show_prepared_files(std::vector<PreparedDesktopFile> files) {
-        if(files.empty() || !client_ || !store_.selected_conversation() || selected_peer_read_only() || scheduled_history_active()) return;
+    QPointer<NativeSendFilesDialog> show_prepared_files(std::vector<PreparedDesktopFile> files) {
+        if(files.empty() || !client_ || !store_.selected_conversation() || selected_peer_read_only() || scheduled_history_active()) return {};
         const auto owner=client_; const auto generation=session_generation_; const auto scope=store_.account_scope(),user=store_.current_user_id(),peer=store_.selected_conversation_id();
         const auto valid=[this,owner,generation,scope,user,peer] { return owner==client_ && generation==session_generation_ && scope==store_.account_scope() && user==store_.current_user_id() && peer==store_.selected_conversation_id() && !scheduled_history_active() && !selected_peer_read_only(); };
         const auto original=composer_snapshot(); auto* page=new NativeSendFilesDialog(std::move(files),original.text,this); page->contextValid=valid;
@@ -24682,7 +24789,7 @@ protected:
             if(unchanged()) { composer_->clear(); hide_composer_reply_bar(); } save_cache(); render_store(); return true;
         };
         connect(page,&QDialog::finished,this,[this,page,valid,unchanged,original,reply](int code) { if(code==QDialog::Rejected && valid() && unchanged()) { auto restored=original; restored.mode=reply->mode; restored.target=reply->target; restored.text=page->captionField()->editor()->toPlainText(); restored.position=restored.anchor=restored.text.size(); apply_composer_snapshot(restored); } });
-        connect(page->add,&QPushButton::clicked,page,[this,page=QPointer<NativeSendFilesDialog>(page),valid] { if(!page || !valid()) { if(page) page->reject(); return; } const auto injected=page->property("previewAddPaths"); page->setProperty("previewAddPaths",QVariant()); const auto paths=args_.preview_smoke && injected.isValid() ? injected.toStringList() : QFileDialog::getOpenFileNames(this,"Choose files",{},desktop_attachment_filter(false)); if(!page || !valid()) return; std::vector<PreparedDesktopFile> added; for(const auto& path:paths) if(auto prepared=prepare_desktop_file(path)) added.push_back(std::move(*prepared)); if(page && valid()) page->appendFiles(std::move(added)); });
+        connect(page->add,&QPushButton::clicked,page,[this,page=QPointer<NativeSendFilesDialog>(page),valid] { if(!page || !valid()) { if(page) page->reject(); return; } const auto injected=page->property("previewAddPaths"); page->setProperty("previewAddPaths",QVariant()); const auto paths=args_.preview_smoke && injected.isValid() ? injected.toStringList() : QFileDialog::getOpenFileNames(this,"Choose files",{},desktop_attachment_filter(false)); if(!page || !valid()) return; append_prepared_paths(page,paths,false); });
         page->renameRequested=[this,page=QPointer<NativeSendFilesDialog>(page),valid](int index) {
                 if(!page || !valid() || index>=int(page->files().size())) return;
                 auto* box=new QDialog(this); box->setObjectName("renameSendFileModal"); box->setAttribute(Qt::WA_DeleteOnClose); box->setFixedWidth(320); auto* layout=new QVBoxLayout(box); layout->setContentsMargins(24,18,24,10); layout->setSpacing(8); auto* title=new NativeSettingsTitle("Rename file"); layout->addWidget(title); auto* field=new NativeFloatingLineEdit(); const auto current=page->files()[index].name; const int dot=int(current.lastIndexOf('.')); const auto extension=dot>=0 ? current.mid(dot) : QString(); field->setMaxLength(std::max(0,64-int(extension.size()))); field->setFixedHeight(36); field->setObjectName("renameSendFileInput"); refresh_send_file_name_palette(field); field->setText(extension.isEmpty() ? current : current.left(dot)); layout->addWidget(field); auto* actions=new QHBoxLayout(); actions->addStretch(); auto* cancel=new NativeBoxButton("Cancel"); auto* save=new NativeBoxButton("Save"); for(auto* button:{cancel,save}) { button->setProperty("nativeCallFooter",true); style_native_box_button(button); button->setFixedHeight(34); actions->addWidget(button); } layout->addLayout(actions); connect(cancel,&QPushButton::clicked,box,&QDialog::reject); connect(save,&QPushButton::clicked,box,[page,index,valid,box,field,extension] { if(!page || !valid()) { box->reject(); return; } auto name=field->text().trimmed(); if(!extension.isEmpty() && name.endsWith(extension,Qt::CaseInsensitive)) name.chop(extension.size()); if(name.isEmpty() || name.contains('/') || name.contains(QChar(92))) { field->showError(); return; } page->renameFile(index,name+extension); box->accept(); }); connect(page,&QDialog::finished,box,&QDialog::reject); present_dialog(box); field->setFocus(); field->selectAll();
@@ -24713,7 +24820,7 @@ protected:
             }); menu->popup(QCursor::pos());
         };
         auto popup=std::make_shared<QPointer<NativeEmojiPanel>>(); connect(page->captionField()->emojiButton(),&QToolButton::clicked,page,[this,page=QPointer<NativeSendFilesDialog>(page),valid,popup] { if(!page || !valid()) return; if(*popup && (*popup)->isVisible()) { (*popup)->close(); return; } auto* panel=new NativeEmojiPanel(page,NativeEmojiPanel::Mode::EmojiOnly); *popup=panel; connect(page,&QDialog::finished,panel,&QWidget::close); connect(panel,&NativeEmojiPanel::tokenSelected,page,[page,valid](const QString& token) { if(page && valid()) page->captionField()->editor()->insertPlainText(token); }); auto* emoji=page->captionField()->emojiButton(); panel->showAt(QRect(emoji->mapToGlobal(QPoint()),emoji->size())); });
-        page->refreshNativePalette(); present_dialog(page); page->captionField()->editor()->setFocus();
+        page->refreshNativePalette(); present_dialog(page); page->captionField()->editor()->setFocus(); return page;
     }
 
     int attachment_uploads_=0;
