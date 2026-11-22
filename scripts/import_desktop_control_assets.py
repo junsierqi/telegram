@@ -25,7 +25,7 @@ def main():
     parser.add_argument('--verify-only',action='store_true')
     args=parser.parse_args();payload={};assets=[];styles=[]
     for path,needles in {
-        'Telegram/SourceFiles/chat_helpers/chat_helpers.style':['"chat/input_attach"','"history_down_arrow"','"history_down_circle"','"history_down_shadow"','"history_stash_bubble-40x40"','"history_stash_arrow-40x40"'],
+        'Telegram/SourceFiles/chat_helpers/chat_helpers.style':['"chat/input_attach"','"history_down_arrow"','"history_down_circle"','"history_down_shadow"','"history_stash_bubble-40x40"','"history_stash_arrow-40x40"','"local_storage/photos-64x64"','"local_storage/documents-64x64"'],
         'Telegram/SourceFiles/editor/editor.style':['"photo_editor/rotate-flip_horizontal"','"menu/tabs_undo-24x24"','"menu/tabs_redo-24x24"'],
         'Telegram/SourceFiles/ui/effects/premium.style':['"limits/chats"','premiumInfographicPadding: margins(0px, 10px, 0px, 15px)','defaultPremiumBubble: PremiumBubble'],
     }.items():
@@ -46,6 +46,8 @@ def main():
         for scale in (1,2,3):
             suffix='' if scale==1 else f'@{scale}x'
             add(f'history_file_{name}{suffix}.png',f'Telegram/Resources/icons/history_file_{name}{suffix}.png')
+    for name,source in [('drag_files','local_storage/documents'),('drag_media','local_storage/photos')]:
+        add(name+'.svg',f'Telegram/Resources/icons/{source}.svg')
     for scale in (1,2,3):
         suffix='' if scale==1 else f'@{scale}x'
         add(f'premium_limit_chats{suffix}.png',f'Telegram/Resources/icons/limits/chats{suffix}.png')

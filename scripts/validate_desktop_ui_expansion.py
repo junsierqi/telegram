@@ -117,12 +117,16 @@ def main() -> int:
         'prepare_desktop_file(path)',
         'page->contextValid=valid',
         'upload_prepared_attachments(files,caption,peer)',
-        'Queued %1 dropped file%2',
+        'send_attachments(paths,asPhotos)',
+        'attachment_drop_allowed()',
+        'zone->containsDrop(zone->mapFrom(this,event->position().toPoint()))',
         'send_voice_attachment()',
         'client->send_message(conversation, text, silent, scheduled_at_ms)',
         'get_int(',
     ):
         require(token in main_cpp, f"missing composer/drop token: {token}")
+    require('Queued %1 dropped file%2' not in main_cpp,
+            'dragging must prepare confirmation, not claim a queued upload')
     print("[ok ] composer reply strip, send menu and drag overlay are wired")
 
     print("\nAll 5/5 desktop UI expansion scenarios passed.")

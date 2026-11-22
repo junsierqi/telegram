@@ -161,6 +161,22 @@
       "license": "GPL-3.0-or-later"
     },
     {
+      "path": "drag_files.svg",
+      "source": "Telegram/Resources/icons/local_storage/documents.svg",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "a8748f2fe6f8372f0166983ab09d674ec18d8fb3b111a50b0acf4fcce429d15a",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "drag_media.svg",
+      "source": "Telegram/Resources/icons/local_storage/photos.svg",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "80cfdaf17431e308361294b1ff4ec7db933a44eca2b357bacbd48927129046fd",
+      "license": "GPL-3.0-or-later"
+    },
+    {
       "path": "premium_limit_chats.png",
       "source": "Telegram/Resources/icons/limits/chats.png",
       "repository": "tdesktop",

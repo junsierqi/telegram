@@ -1296,3 +1296,11 @@ Strict original comparison remains 26 failed/9 alignment-unverified states with 
 - 校验多种会话菜单的来源顺序、图标、行距、角落透明度、键盘子菜单和显示期间原生句柄稳定。新增快捷菜单专项入口，原Calls与完整动作回归没有缩减。Calls诊断112.43秒正常结束，之前的耗时异常判断已纠正，未发现卡死。
 - 正式Release `61d23ad072ff305a2fbfbf8c0996bdacdc03c18dfb8c7a006fe19cfe671fc535` 通过完整界面、菜单浅色/深色2倍/Windows、GUI及TCP7/7；48项来源检查及954项记录输入与五份清单和暂存区导出一致。实际400窗口的菜单圆角和抽屉也已复查，程序留给用户；截图验收与瞬时闪动的用户实测仍区分记录。
 - 严格原始对比保持26失败/9未验证。媒体准备、相册/分组、视频/GIF及能力相关状态继续推进，Wallet留到其他UI之后，不宣称全部对齐。
+
+
+## Pass401 ? source-backed attachment drop preparation (partial)
+
+- REQ-5 TASK-5: native vertical document/media drop surfaces,original SVG masks,source fonts/padding/radius/tall-height split and hover colors;reused original shadow painting before the round fill after screenshot review caught masking/corner errors.
+- Dropped batches now open one confirmation with the chosen media/document mode;no pre-confirmation upload or queued-send claim. Added source MIME-based chooser filters and empty-file informative validation,with invalid initial batches retained as unsent drafts.
+- Normal O2 Release `c868064ce28e140100fca64462e8975ac49de39cd1e7ddf832ef5f4de39af529` passed full-light,files light/dark2/Windows,GUI and existing TCP checks. Generated-fixture screenshots are distinct from physical Explorer drag verification. Source-only expansion check now verifies confirmation dispatch and rejects the obsolete queued message;no reference-map or pixel thresholds changed.
+- Drag fade,archive/folder/clipboard,remembered send-way,large-batch preparation and video/GIF/album states remain open. Wallet deferred;no complete-parity claim. Existing user preview windows remain open.
