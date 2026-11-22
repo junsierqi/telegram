@@ -1304,3 +1304,10 @@ Strict original comparison remains 26 failed/9 alignment-unverified states with 
 - Dropped batches now open one confirmation with the chosen media/document mode;no pre-confirmation upload or queued-send claim. Added source MIME-based chooser filters and empty-file informative validation,with invalid initial batches retained as unsent drafts.
 - Normal O2 Release `c868064ce28e140100fca64462e8975ac49de39cd1e7ddf832ef5f4de39af529` passed full-light,files light/dark2/Windows,GUI and existing TCP checks. Generated-fixture screenshots are distinct from physical Explorer drag verification. Source-only expansion check now verifies confirmation dispatch and rejects the obsolete queued message;no reference-map or pixel thresholds changed.
 - Drag fade,archive/folder/clipboard,remembered send-way,large-batch preparation and video/GIF/album states remain open. Wallet deferred;no complete-parity claim. Existing user preview windows remain open.
+
+
+## Pass402 ? prepared attachment memory and lifecycle (partial)
+
+- Dedicated immutable content storage snapshots selected files above256KiB in bounded blocks;the existing serial upload reads only the current payload. Small/edited data remain explicit resident bytes. Corrected Stash accounting to exclude on-disk length while retaining original-file removal behavior.
+- QtCore lifecycle/error checks pass,including an open reader retaining ownership. Actual Qt2MiB Stash/delete-original/restore/chunk ACK/cleanup passes alongside existing photo,caption,retry and drop checks.
+- Normal O2 Qt6.11.3 Release `9e00390dcabf71c44c9b2f3a193dba5460f8844c7e15edfaf561844f1df556d4` passed full UI,files light/dark2/Windows,GUI and existing TCP. No backend schema/provider/cap change. Initial preparation remains synchronous;aggregate thumbnail/edited-image memory and disk-full/crash paths are not claimed solved/tested. Wallet deferred;whole UI parity remains open.

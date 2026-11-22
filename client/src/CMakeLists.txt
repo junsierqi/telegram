@@ -112,10 +112,15 @@ if(Qt6_FOUND)
               ${TELEGRAM_SECURITY_ASSETS})
     find_package(Qt6 REQUIRED COMPONENTS Svg)
     target_sources(app_desktop PRIVATE
+        app_desktop/prepared_files.cpp app_desktop/prepared_files.h
         app_desktop/desktop_assets.cpp app_desktop/desktop_assets.h
         app_desktop/desktop_widgets.cpp app_desktop/desktop_widgets.h
         app_desktop/preview_backend.cpp app_desktop/preview_backend.h)
     target_link_libraries(app_desktop PRIVATE Qt6::Svg)
+    add_executable(app_desktop_prepared_files_test
+        app_desktop/prepared_files.cpp app_desktop/prepared_files_test.cpp)
+    target_link_libraries(app_desktop_prepared_files_test PRIVATE Qt6::Core)
+    target_compile_features(app_desktop_prepared_files_test PRIVATE cxx_std_20)
     find_package(Qt6 QUIET COMPONENTS Multimedia)
     if(TARGET Qt6::Multimedia)
         target_link_libraries(app_desktop PRIVATE Qt6::Multimedia)
