@@ -1,4 +1,5 @@
 #include "app_desktop/design_tokens.h"
+#include "app_desktop/desktop_animation_policy.h"
 #include "app_desktop/bubble_list_view.h"
 #include "app_desktop/desktop_assets.h"
 #include "app_desktop/desktop_widgets.h"
@@ -1291,13 +1292,13 @@ public:
     explicit NativeJumpDownButton(QWidget* parent,bool stash=false):QAbstractButton(parent),ripple_(this),stash_(stash) {
         setObjectName("timelineJumpDown"); setFixedSize(52,62); setCursor(Qt::PointingHandCursor); setFocusPolicy(Qt::TabFocus);
         setAccessibleName("Jump to bottom"); setStyleSheet("background:transparent;border:0;padding:0;min-height:0;");
-        animation_=new QVariantAnimation(this); animation_->setObjectName("timelineJumpDownAnimation"); animation_->setDuration(150); animation_->setEasingCurve(QEasingCurve::Linear);
+        animation_=new NativeVariantAnimation(this); animation_->setObjectName("timelineJumpDownAnimation"); animation_->setDuration(150); animation_->setEasingCurve(QEasingCurve::Linear);
         connect(animation_,&QVariantAnimation::valueChanged,this,[this](const QVariant& value) { progress_=value.toReal(); if(reposition) reposition(); });
         connect(animation_,&QVariantAnimation::finished,this,[this] { if(!shown_) hide(); }); hide();
         if(stash_) {
             setObjectName("composeStash"); setAccessibleName("Restore stashed message");
             animation_->setObjectName("composeStashAnimation");
-            arrow_animation_=new QVariantAnimation(this); arrow_animation_->setObjectName("composeStashArrowAnimation"); arrow_animation_->setDuration(429);
+            arrow_animation_=new NativeVariantAnimation(this); arrow_animation_->setObjectName("composeStashArrowAnimation"); arrow_animation_->setDuration(429);
             connect(arrow_animation_,&QVariantAnimation::valueChanged,this,[this](const QVariant& value) { arrow_progress_=value.toReal(); update(); });
         }
     }
@@ -1349,9 +1350,9 @@ protected:
     void keyReleaseEvent(QKeyEvent* event) override { if(event->key()==Qt::Key_Space || event->key()==Qt::Key_Return || event->key()==Qt::Key_Enter) { const bool activate=isEnabled() && isDown() && !event->isAutoRepeat(); if(activate) { const QPointer<NativeJumpDownButton> guard(this); setDown(false); ripple_.stop(); activation_modifiers_=event->modifiers(); click(); if(guard) activation_modifiers_=Qt::NoModifier; } event->accept(); return; } QAbstractButton::keyReleaseEvent(event); }
     void hideEvent(QHideEvent* event) override { ripple_.clear(); setDown(false); QAbstractButton::hideEvent(event); }
 private:
-    NativeRippleAnimation ripple_; QVariantAnimation* animation_=nullptr; qreal progress_=0.; bool shown_=false; qulonglong count_=0;
+    NativeRippleAnimation ripple_; NativeVariantAnimation* animation_=nullptr; qreal progress_=0.; bool shown_=false; qulonglong count_=0;
     Qt::KeyboardModifiers activation_modifiers_=Qt::NoModifier;
-    bool stash_=false; QVariantAnimation* arrow_animation_=nullptr; qreal arrow_progress_=1.;
+    bool stash_=false; NativeVariantAnimation* arrow_animation_=nullptr; qreal arrow_progress_=1.;
 };
 }
 
@@ -1369,10 +1370,10 @@ BubbleListView::BubbleListView(QWidget* parent)
     connect(stash,&QWidget::customContextMenuRequested,this,[this,stash](const QPoint& point) { emit composeStashMenuRequested(stash->mapToGlobal(point)); });
     connect(verticalScrollBar(),&QScrollBar::rangeChanged,this,[this] { updateCornerNavigation(); });
     connect(verticalScrollBar(),&QScrollBar::valueChanged,this,[this] { updateCornerNavigation(); });
-    selection_animation_=new QVariantAnimation(this); selection_animation_->setDuration(160); selection_animation_->setStartValue(0.); selection_animation_->setEndValue(1.);
+    selection_animation_=new NativeVariantAnimation(this); selection_animation_->setDuration(160); selection_animation_->setStartValue(0.); selection_animation_->setEndValue(1.);
     connect(selection_animation_,&QVariantAnimation::valueChanged,this,[this](const QVariant& value) { const qreal t=value.toReal(); selection_progress_=selection_start_+(selection_end_-selection_start_)*t; for(auto it=selection_from_.cbegin();it!=selection_from_.cend();++it) selection_levels_[it.key()]=it.value()+(selection_to_.value(it.key())-it.value())*t; delegate_->setMessageSelection(selected_ids_,selection_levels_,selection_progress_); viewport()->update(); });
     connect(selection_animation_,&QVariantAnimation::finished,this,[this] { if(selected_ids_.isEmpty()) { selection_levels_.clear(); selection_from_.clear(); selection_to_.clear(); } else { for(auto it=selection_levels_.begin();it!=selection_levels_.end();) { if(!selected_ids_.contains(it.key()) && it.value()<=0.) it=selection_levels_.erase(it); else ++it; } } delegate_->setMessageSelection(selected_ids_,selection_levels_,selection_progress_); });
-    wallpaper_transition_=new QVariantAnimation(this); wallpaper_transition_->setObjectName("nativeWallpaperTransition"); wallpaper_transition_->setDuration(200); wallpaper_transition_->setStartValue(0.); wallpaper_transition_->setEndValue(1.); wallpaper_transition_->setEasingCurve(QEasingCurve::Linear);
+    wallpaper_transition_=new NativeVariantAnimation(this); wallpaper_transition_->setNativeCategory(NativeAnimationCategory::ChatBackground); wallpaper_transition_->setObjectName("nativeWallpaperTransition"); wallpaper_transition_->setDuration(200); wallpaper_transition_->setStartValue(0.); wallpaper_transition_->setEndValue(1.); wallpaper_transition_->setEasingCurve(QEasingCurve::Linear);
     connect(wallpaper_transition_,&QVariantAnimation::valueChanged,this,[this] { viewport()->update(); });
     setModel(model_);
     setItemDelegate(delegate_);
@@ -1506,7 +1507,7 @@ void BubbleListView::setStore(const DesktopChatStore* store,const std::string& u
     follow_bottom_=follow; restoring_viewport_=false;
     updateCornerNavigation(same);
     emit readingPositionChanged();
-    if(own_pending && same_account && custom_wallpaper_.isNull() && design::active_theme_variant()==design::ThemeVariant::Classic && wallpaper_transition_->state()==QAbstractAnimation::Stopped) { previous_wallpaper_phase_=wallpaper_phase_; wallpaper_phase_=(wallpaper_phase_+1)%16; wallpaper_transition_->start(); }
+    if(own_pending && same_account && native_animation_allowed(NativeAnimationCategory::ChatBackground) && custom_wallpaper_.isNull() && design::active_theme_variant()==design::ThemeVariant::Classic && wallpaper_transition_->state()==QAbstractAnimation::Stopped) { previous_wallpaper_phase_=wallpaper_phase_; wallpaper_phase_=(wallpaper_phase_+1)%16; wallpaper_transition_->start(); }
 }
 
 void BubbleListView::setBubblePalette(const DesktopBubblePalette& palette) {

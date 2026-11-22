@@ -1,4 +1,5 @@
 #include "app_desktop/typing_indicator.h"
+#include "app_desktop/desktop_animation_policy.h"
 
 #include <QFont>
 #include <QFontMetrics>
@@ -21,6 +22,7 @@ TypingIndicator::TypingIndicator(QWidget* parent)
       dot_color_(QStringLiteral("#7c8a96")),
       label_color_(QStringLiteral("#7c8a96")) {
     timer_->setInterval(kFrameMs);
+    timer_->setObjectName("typingAnimationTimer"); native_animation_bind_timer(timer_,this,[this] { return active_ && isVisible() && !window()->isMinimized(); },NativeAnimationCategory::Interface,[this] { phase_=0; update(); });
     QObject::connect(timer_, &QTimer::timeout, this, &TypingIndicator::onTick);
     setAttribute(Qt::WA_TranslucentBackground);
     setVisible(false);
@@ -35,7 +37,7 @@ void TypingIndicator::setActive(const QString& peer_name, bool active) {
     active_ = active;
     if (active_) {
         phase_ = 0;
-        timer_->start();
+        if(native_animation_allowed(NativeAnimationCategory::Interface)) timer_->start();
     } else {
         timer_->stop();
     }

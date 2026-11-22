@@ -1,4 +1,5 @@
 #include "app_desktop/bubble_list_view.h"
+#include "app_desktop/desktop_animation_policy.h"
 #include "app_desktop/design_tokens.h"
 #include "app_desktop/desktop_widgets.h"
 #include "app_desktop/desktop_assets.h"
@@ -200,6 +201,8 @@ using telegram_like::client::app_desktop::NativeCheckBox;
 using telegram_like::client::app_desktop::NativeSettingsRow;
 using telegram_like::client::app_desktop::NativeSlideWrap;
 using telegram_like::client::app_desktop::NativeRippleAnimation;
+using telegram_like::client::app_desktop::NativeVariantAnimation;
+using telegram_like::client::app_desktop::NativePropertyAnimation;
 using telegram_like::client::app_desktop::NativeRadioButton;
 using telegram_like::client::app_desktop::NativePhotoEditor;
 using telegram_like::client::app_desktop::NativeEmojiPanel;
@@ -365,6 +368,7 @@ class NativeTtlIllustration final : public QWidget {
 public:
     explicit NativeTtlIllustration(QWidget* parent=nullptr):QWidget(parent) {
         setFixedSize(100,100); setStyleSheet("background:transparent;"); setAccessibleName("Auto-delete timer illustration"); timer_.setInterval(33);
+        desktop_ui::native_animation_bind_timer(&timer_,this,[this] { const bool visible=isVisible() && !window()->isMinimized(); if(visible && desktop_ui::native_animation_allowed(desktop_ui::NativeAnimationCategory::Interface) && !timer_.isActive()) elapsed_.restart(); return visible; },desktop_ui::NativeAnimationCategory::Interface,[this] { frame_=0; update(); });
         QObject::connect(&timer_,&QTimer::timeout,this,[this] { const int next=int((elapsed_.elapsed()*60/1000)%180); if(next!=frame_) { frame_=next; update(); } });
     }
     int frame() const { return frame_; }
@@ -380,6 +384,7 @@ class NativeReportIllustration final : public QWidget {
 public:
     explicit NativeReportIllustration(QWidget* parent=nullptr):QWidget(parent) {
         setFixedSize(120,120); setStyleSheet("background:transparent;"); setAccessibleName("Report details illustration"); timer_.setInterval(33);
+        desktop_ui::native_animation_bind_timer(&timer_,this,[this] { return isVisible() && !window()->isMinimized() && frame_<179; },desktop_ui::NativeAnimationCategory::Interface,[this] { frame_=179; update(); });
         connect(&timer_,&QTimer::timeout,this,[this] { const int next=std::min(179,int(elapsed_.elapsed()*60/1000)); if(next!=frame_) { frame_=next; update(); } if(next==179) timer_.stop(); });
     }
     int frame() const { return frame_; }
@@ -395,6 +400,7 @@ class NativeSharingIllustration final : public QWidget {
 public:
     explicit NativeSharingIllustration(QWidget* parent=nullptr):QWidget(parent) {
         setFixedSize(120,120); setStyleSheet("background:transparent;"); setAccessibleName("Disable sharing illustration"); timer_.setInterval(16);
+        desktop_ui::native_animation_bind_timer(&timer_,this,[this] { return isVisible() && !window()->isMinimized() && frame_<89; },desktop_ui::NativeAnimationCategory::Interface,[this] { frame_=89; update(); });
         connect(&timer_,&QTimer::timeout,this,[this] { const int next=std::min(89,int(elapsed_.elapsed()*60/1000)); if(next!=frame_) { frame_=next; update(); } if(next==89) timer_.stop(); });
     }
     int frame() const { return frame_; }
@@ -763,7 +769,7 @@ private:
     void applyShift(double by) { const int was=index_; shift_+=by; while(shift_>=1) { shift_-=1; --index_; } while(shift_<=-1) { shift_+=1; ++index_; } if(index_<=0) { index_=0; shift_=std::min(0.,shift_); } if(index_>=items_.size()-1) { index_=std::max(0,int(items_.size())-1); shift_=std::max(0.,shift_); } if(items_.size()<=1) shift_=0; setAccessibleDescription(items_.value(index_)); update(); if(index_!=was && changed) changed(index_); }
     void animateBy(double by) { motion_.stop(); motionValue_=0; motionTarget_=by; motion_.setStartValue(0.); motion_.setEndValue(by); motion_.start(); }
     void step(int by) { const double remaining=motion_.state()==QAbstractAnimation::Running ? motionTarget_-motionValue_ : std::round(shift_)-shift_; animateBy(remaining+by); }
-    QStringList items_; int index_=0,wheelDelta_=0; double shift_=0,motionValue_=0,motionTarget_=0,lastY_=0; bool pressed_=false,dragged_=false; QVariantAnimation motion_;
+    QStringList items_; int index_=0,wheelDelta_=0; double shift_=0,motionValue_=0,motionTarget_=0,lastY_=0; bool pressed_=false,dragged_=false; NativeVariantAnimation motion_;
 };
 
 class NativeSettingsLevelMeter final : public QWidget {
@@ -925,7 +931,7 @@ public:
         setAttribute(Qt::WA_DeleteOnClose);
         setFocusPolicy(Qt::StrongFocus);
         setStyleSheet(QStringLiteral("QWidget#accountDrawerLayer { background: transparent; }"));
-        animation_ = new QVariantAnimation(this);
+        animation_ = new NativeVariantAnimation(this);
         animation_->setObjectName("drawerSlideAnimation");
         QObject::connect(animation_, &QVariantAnimation::valueChanged, this, [this](const QVariant& value) {
             progress_ = std::clamp(value.toReal(), qreal(0), qreal(1));
@@ -1005,7 +1011,7 @@ private:
         update();
     }
 
-    QVariantAnimation* animation_ = nullptr;
+    NativeVariantAnimation* animation_ = nullptr;
     qreal progress_ = 0;
     bool closing_ = false;
 };
@@ -1016,7 +1022,7 @@ public:
     explicit NativeConnectingButton(QWidget* parent):QPushButton(parent) {
         setObjectName("reconnectIndicator"); setFixedSize(44,44); setCursor(Qt::PointingHandCursor);
         setAccessibleName("Connection settings"); setStyleSheet("background:transparent;border:none;padding:0;min-width:44px;min-height:44px;");
-        timer_.setInterval(16); connect(&timer_,&QTimer::timeout,this,[this] { update(); }); clock_.start();
+        timer_.setInterval(16); desktop_ui::native_animation_bind_timer(&timer_,this,[this] { const bool visible=isVisible() && !window()->isMinimized(); if(visible && desktop_ui::native_animation_allowed(desktop_ui::NativeAnimationCategory::Interface) && !timer_.isActive()) clock_.restart(); return visible; },desktop_ui::NativeAnimationCategory::Interface,[this] { update(); }); connect(&timer_,&QTimer::timeout,this,[this] { update(); }); clock_.start();
     }
 protected:
     bool event(QEvent* event) override {
@@ -1045,7 +1051,7 @@ protected:
         painter.drawPixmap(2,2,mask("left",background)); painter.drawPixmap(22,2,mask("right",background));
         // Source defaultInfiniteRadialAnimation:1000 linear/3000 sine,
         //1000 grow/shrink,1500 shift, arc range1/16..3/4 of a circle.
-        const auto elapsed=clock_.elapsed(); const int cycle=elapsed/3000,relative=elapsed%3000;
+        const auto elapsed=desktop_ui::native_animation_allowed(desktop_ui::NativeAnimationCategory::Interface)?clock_.elapsed():qint64(0); const int cycle=elapsed/3000,relative=elapsed%3000;
         const int linear=5760-int((elapsed*5760/1000)%5760);
         const int basic=(linear+360+cycle*(5760+360-4320))%5760;
         const auto ease=[](qreal value) { return (1.-std::cos(3.141592653589793*value))/2.; };
@@ -1180,7 +1186,7 @@ protected:
         return result;
     }
 private:
-    struct SelectionMotion { QVariantAnimation image,check; };
+    struct SelectionMotion { NativeVariantAnimation image,check; };
     QHash<QPersistentModelIndex,std::shared_ptr<SelectionMotion>> motions_;
     QPoint pointer_{-1,-1};
     int first_peer_row_=-1,last_peer_row_=-1;
@@ -1197,7 +1203,7 @@ public:
     void setErrorLabel(QLabel* label) {
         error_=label; error_->setParent(this); error_->setAttribute(Qt::WA_TransparentForMouseEvents); error_->hide();
         error_opacity_=new QGraphicsOpacityEffect(error_); error_->setGraphicsEffect(error_opacity_); error_opacity_->setOpacity(0);
-        error_motion_=new QVariantAnimation(this); error_motion_->setDuration(200);
+        error_motion_=new NativeVariantAnimation(this); error_motion_->setDuration(200);
         connect(error_motion_,&QVariantAnimation::valueChanged,this,[this](const QVariant& value) { error_opacity_->setOpacity(value.toReal()); });
         connect(error_motion_,&QVariantAnimation::finished,this,[this] { if(!error_shown_) error_->hide(); });
         positionError();
@@ -1232,7 +1238,7 @@ private:
         error_shown_=shown; error_motion_->stop(); error_motion_->setStartValue(error_opacity_->opacity()); error_motion_->setEndValue(shown ? 1. : 0.); error_motion_->start();
     }
     int content_width_,offset_;
-    QPointer<QLabel> error_; QGraphicsOpacityEffect* error_opacity_=nullptr; QVariantAnimation* error_motion_=nullptr; bool error_shown_=false;
+    QPointer<QLabel> error_; QGraphicsOpacityEffect* error_opacity_=nullptr; NativeVariantAnimation* error_motion_=nullptr; bool error_shown_=false;
 };
 
 // historyAttach/historySend:44x46,40px original canvases and circular
@@ -1577,7 +1583,7 @@ protected:
 private:
     struct Copy {
         Copy(QObject* owner,qreal initial,int row_value):motion(owner),x(initial),from(initial),to(initial),row(row_value) {}
-        QVariantAnimation motion; qreal x,from,to; int row;
+        NativeVariantAnimation motion; qreal x,from,to; int row;
     };
     void syncEnabled() {
         const bool moving=std::any_of(copies_.begin(),copies_.end(),[](const auto& copy) { return copy->motion.state()!=QAbstractAnimation::Stopped; });
@@ -1656,7 +1662,7 @@ private:
         if(removing_ || (over && appear_.state()==QAbstractAnimation::Running) || hover_target_==over) return;
         hover_target_=over; hover_.stop(); hover_.setStartValue(hover_opacity_); hover_.setEndValue(over ? 1. : 0.); hover_.start();
     }
-    QString label_; QPixmap avatar_; QVariantAnimation appear_,hover_,disappear_; NativeMemberVisibilityEffect* effect_=nullptr; qreal hover_opacity_=0.; bool over_delete_=false,removing_=false,hover_target_=false;
+    QString label_; QPixmap avatar_; NativeVariantAnimation appear_,hover_,disappear_; NativeMemberVisibilityEffect* effect_=nullptr; qreal hover_opacity_=0.; bool over_delete_=false,removing_=false,hover_target_=false;
 };
 
 // Native MultiSelect metrics:8/6 padding,32px pills,8px gaps,104px cap.
@@ -1723,7 +1729,7 @@ private:
         }
         laying_out_=false; if(content_height>104) ensureWidgetVisible(field_,0,0); else verticalScrollBar()->setValue(0);
     }
-    QWidget* canvas_=nullptr; QLabel* icon_=nullptr; QLineEdit* field_=nullptr; QPointer<QListWidget> list_; QHash<QString,NativeMemberChip*> chips_; QStringList order_; bool laying_out_=false; std::function<QPixmap(QString,QString)> avatar_; QVariantAnimation height_animation_; int target_height_=44,content_height_target_=44;
+    QWidget* canvas_=nullptr; QLabel* icon_=nullptr; QLineEdit* field_=nullptr; QPointer<QListWidget> list_; QHash<QString,NativeMemberChip*> chips_; QStringList order_; bool laying_out_=false; std::function<QPixmap(QString,QString)> avatar_; NativeVariantAnimation height_animation_; int target_height_=44,content_height_target_=44;
 };
 
 class NativePlainDivider final : public QWidget {
@@ -1830,7 +1836,7 @@ protected:
     }
 private:
     void animate(qreal to) { factor_=scale_.state()==QAbstractAnimation::Running ? scale_.currentValue().toReal() : factor_; scale_.stop(); scale_.setStartValue(factor_); scale_.setEndValue(to); factor_=to; scale_.start(); }
-    QString token_; QVariantAnimation scale_; qreal factor_=1.;
+    QString token_; NativeVariantAnimation scale_; qreal factor_=1.;
 };
 
 class NativeMessageReactionStrip final : public QWidget {
@@ -2191,7 +2197,7 @@ protected:
         }
     }
 private:
-    void animate(QVariantAnimation& animation,qreal from,qreal to) {
+    void animate(NativeVariantAnimation& animation,qreal from,qreal to) {
         animation.stop(); animation.setStartValue(from); animation.setEndValue(to);
         if(!isVisible() || qFuzzyCompare(from+1.,to+1.)) { animation.setCurrentTime(animation.duration()); update(); }
         else animation.start();
@@ -2202,7 +2208,7 @@ private:
     }
     QPointer<QLineEdit> backspace_target_;
     QString label_,preedit_,link_prefix_;
-    QVariantAnimation shift_,focus_,border_,error_;
+    NativeVariantAnimation shift_,focus_,border_,error_;
     qreal shift_value_=0.,focus_value_=0.,border_value_=1.,error_value_=0.;
     int border_start_=0;
     bool focused_=false,raised_=false,error_shown_=false;
@@ -2436,7 +2442,7 @@ private:
         counter_->setVisible(editor_->isEnabled() && emoji_->y()+emoji_->height()-3+labelHeight-2<height());
         counter_->raise();
     }
-    void animate(QVariantAnimation& motion,qreal from,qreal to) { motion.stop(); motion.setStartValue(from); motion.setEndValue(to); if(!isVisible() || qFuzzyCompare(from+1,to+1)) motion.setCurrentTime(motion.duration()); else motion.start(); }
+    void animate(NativeVariantAnimation& motion,qreal from,qreal to) { motion.stop(); motion.setStartValue(from); motion.setEndValue(to); if(!isVisible() || qFuzzyCompare(from+1,to+1)) motion.setCurrentTime(motion.duration()); else motion.start(); }
     void updateLabel() { const bool raised=editor_->hasFocus() || !editor_->toPlainText().isEmpty(); if(raised==label_raised_) return; label_raised_=raised; animate(shift_,raised_,raised ? 1 : 0); }
     void fitHeight() {
         if(sizing_ || editor_->viewport()->width()<=0) return;
@@ -2448,7 +2454,7 @@ private:
         const int desired=std::clamp(qCeil(text_height)+(plain_description_ ? 14 : description_ ? 30 : 32)+chrome+1,plain_description_ ? 32 : 55,caption_ ? 158 : plain_description_ ? 116 : description_ ? 116 : 148); if(height()!=desired) { setFixedHeight(desired); if(height_changed_) height_changed_(); }
     }
     std::function<void()> height_changed_;
-    NativeContactNoteEditor* editor_=nullptr; QToolButton* emoji_=nullptr; QVariantAnimation shift_,focus_,border_;
+    NativeContactNoteEditor* editor_=nullptr; QToolButton* emoji_=nullptr; NativeVariantAnimation shift_,focus_,border_;
     QPointer<QLabel> counter_; int character_limit_=128; bool emoji_hovered_=false; QRgb emoji_ink_=0;
     qreal raised_=0,focused_=0,spread_=1; int origin_=0; bool label_raised_=false,sizing_=false,description_=false,error_=false,plain_description_=false,caption_=false;
     QString description_label_="Description (optional)";
@@ -2883,7 +2889,7 @@ private:
         if(!isVisible() || qFuzzyCompare(progress_+1.,target+1.)) { progress_=target; update(); return; }
         animation_.setStartValue(progress_); animation_.setEndValue(target); animation_.start();
     }
-    QVariantAnimation animation_;
+    NativeVariantAnimation animation_;
     qreal progress_=0.;
 };
 
@@ -2915,7 +2921,7 @@ protected:
         NativeSettingsRow::paintEvent(event); QPainter p(this); p.setRenderHint(QPainter::Antialiasing); QFont font("Open Sans"); font.setPixelSize(14); const int left=22+QFontMetrics(font).horizontalAdvance("Send media  "); font.setWeight(QFont::DemiBold); p.setFont(font); p.setPen(native_settings_body_ink()); const auto count=QString::number(count_)+"/9"; const int baseline=8+qRound(QFontMetricsF(font).ascent()); p.drawText(left,baseline,count); const int arrow=left+p.fontMetrics().horizontalAdvance(count); p.translate(arrow+8,height()/2.); p.rotate(180*angle_); const auto icon=desktop_assets::native_icon("power_expand",16,native_settings_body_ink()); icon.paint(&p,QRect(-8,-8,16,16));
     }
 private:
-    int count_=0; qreal angle_=0.; QVariantAnimation motion_;
+    int count_=0; qreal angle_=0.; NativeVariantAnimation motion_;
 };
 
 class NativeSlowmodeLabels final : public QWidget {
@@ -3283,12 +3289,12 @@ struct NativePeerQrState {
 };
 class NativePeerQrPreview final : public QWidget {
 public:
-    explicit NativePeerQrPreview(std::shared_ptr<NativePeerQrState> state,QWidget* parent=nullptr):QWidget(parent),state_(std::move(state)),timer_(this) { setObjectName("inviteQrPreview"); refresh(); timer_.setInterval(40); connect(&timer_,&QTimer::timeout,this,[this] { update(); }); }
+    explicit NativePeerQrPreview(std::shared_ptr<NativePeerQrState> state,QWidget* parent=nullptr):QWidget(parent),state_(std::move(state)),timer_(this) { setObjectName("inviteQrPreview"); refresh(); timer_.setInterval(40); desktop_ui::native_animation_bind_timer(&timer_,this,[this] { return isVisible() && !window()->isMinimized(); },desktop_ui::NativeAnimationCategory::Interface,[this] { update(); }); connect(&timer_,&QTimer::timeout,this,[this] { update(); }); }
     void refresh() { setFixedHeight(state_->imageHeight()+(state_->about.isEmpty() ? 48 : 100)); update(); }
 protected:
     void showEvent(QShowEvent* event) override { QWidget::showEvent(event); timer_.start(); }
     void hideEvent(QHideEvent* event) override { timer_.stop(); QWidget::hideEvent(event); }
-    void paintEvent(QPaintEvent*) override { QPainter p(this); p.fillRect(rect(),native_resolved_color("boxDividerBg",QColor(desktop_ui::design::active_theme().hover))); const int scale=std::clamp(int(std::ceil(devicePixelRatioF())),1,3); const int phase=property("nativeQrFrameOverride").isValid() ? property("nativeQrFrameOverride").toInt() : int((QDateTime::currentMSecsSinceEpoch()%10000)*720/10000); const auto image=state_->render(scale,phase); if(!image.isNull()) p.drawImage(QRectF((width()-320)/2.,24,320,image.height()/double(scale)),image); QFont font("Open Sans"); font.setPixelSize(13); p.setFont(font); p.setPen(native_settings_muted_ink()); p.drawText(QRect((width()-320)/2,state_->imageHeight()+36,320,48),Qt::AlignHCenter|Qt::AlignTop|Qt::TextWordWrap,state_->about); }
+    void paintEvent(QPaintEvent*) override { QPainter p(this); p.fillRect(rect(),native_resolved_color("boxDividerBg",QColor(desktop_ui::design::active_theme().hover))); const int scale=std::clamp(int(std::ceil(devicePixelRatioF())),1,3); const int phase=property("nativeQrFrameOverride").isValid() ? property("nativeQrFrameOverride").toInt() : desktop_ui::native_animation_allowed(desktop_ui::NativeAnimationCategory::Interface) ? int((QDateTime::currentMSecsSinceEpoch()%10000)*720/10000) : 0; const auto image=state_->render(scale,phase); if(!image.isNull()) p.drawImage(QRectF((width()-320)/2.,24,320,image.height()/double(scale)),image); QFont font("Open Sans"); font.setPixelSize(13); p.setFont(font); p.setPen(native_settings_muted_ink()); p.drawText(QRect((width()-320)/2,state_->imageHeight()+36,320,48),Qt::AlignHCenter|Qt::AlignTop|Qt::TextWordWrap,state_->about); }
 private:
     std::shared_ptr<NativePeerQrState> state_; QTimer timer_;
 };
@@ -3315,7 +3321,7 @@ protected:
     }
 private:
     void sync() { const qreal target=isChecked() ? 1. : 0.; if(motion_.state()==QAbstractAnimation::Running && motion_.endValue().toReal()==target) return; motion_.stop(); if(!isVisible()) { level_=target; update(); } else { motion_.setStartValue(level_); motion_.setEndValue(target); motion_.start(); } }
-    QString name_; QPixmap photo_; QVariantAnimation motion_; qreal level_=0.;
+    QString name_; QPixmap photo_; NativeVariantAnimation motion_; qreal level_=0.;
 };
 
 class NativeInviteCreateRow final : public desktop_ui::NativeSettingsRow {
@@ -4141,7 +4147,7 @@ protected:
         painter.fillRect(QRect(40,0,width()-40,height()),background);
     }
 private:
-    QVariantAnimation motion_; QGraphicsOpacityEffect* opacity_=nullptr; bool shown_=false;
+    NativeVariantAnimation motion_; QGraphicsOpacityEffect* opacity_=nullptr; bool shown_=false;
 };
 
 class NativeMessageNotification final : public QPushButton {
@@ -4230,7 +4236,7 @@ public:
     explicit NativeWallpaperBlurCheck(bool checked,QWidget* parent):QCheckBox("Blur",parent) {
         auto f=font(); f.setWeight(QFont::DemiBold); setFont(f); setChecked(checked); progress_=checked ? 1. : 0.;
         setFixedSize(fontMetrics().horizontalAdvance(text())+46,30); setCursor(Qt::PointingHandCursor);
-        motion_=new QVariantAnimation(this); motion_->setDuration(200);
+        motion_=new NativeVariantAnimation(this); motion_->setDuration(200);
         connect(motion_,&QVariantAnimation::valueChanged,this,[this](const QVariant& value) { progress_=value.toReal(); update(); });
         connect(this,&QCheckBox::toggled,this,[this](bool on) { motion_->stop(); motion_->setStartValue(progress_); motion_->setEndValue(on ? 1. : 0.); motion_->start(); });
     }
@@ -4249,7 +4255,7 @@ protected:
         if(hasFocus()) { p.setPen(QPen(fg,1)); p.setBrush(Qt::NoBrush); p.drawRoundedRect(QRectF(rect()).adjusted(1,1,-1,-1),14,14); }
     }
 private:
-    QVariantAnimation* motion_=nullptr; qreal progress_=0.;
+    NativeVariantAnimation* motion_=nullptr; qreal progress_=0.;
 };
 
 class NativeWallpaperCard final : public QAbstractButton {
@@ -4401,7 +4407,7 @@ public:
     bool isExpanded() const { return expanded_; }
     void setExpanded(bool value) { if(expanded_==value) return; expanded_=value; animation_.stop(); if(value) show(); animation_.setStartValue(height()); animation_.setEndValue(value ? child_->height()+gap_ : 0); animation_.start(); }
 private:
-    QWidget* child_; int gap_; bool expanded_=false; QVariantAnimation animation_;
+    QWidget* child_; int gap_; bool expanded_=false; NativeVariantAnimation animation_;
 };
 
 bool native_button_key_event(QPointer<QPushButton>& held,QObject* watched,QEvent* event) {
@@ -4585,7 +4591,7 @@ protected:
 private:
     void animateHover(bool on) { hover_.stop(); hover_.setStartValue(hoverLevel_); hover_.setEndValue(on ? 1. : 0.); hover_.start(); update(); }
     void updateName() { setAccessibleName(media_.present() ? "Preview "+media_.name : "Add poll attachment"); setToolTip(media_.present() ? media_.name : "Add attachment"); }
-    NativePollMediaData media_; QVariantAnimation hover_; qreal hoverLevel_=0.; NativeRippleAnimation ripple_;
+    NativePollMediaData media_; NativeVariantAnimation hover_; qreal hoverLevel_=0.; NativeRippleAnimation ripple_;
 };
 
 class NativePollDocumentCard final : public QDialog {
@@ -4640,7 +4646,7 @@ private:
     void updateEmojiIcon() { if(emojiButton_) emojiButton_->setIcon(desktop_assets::native_icon("smile",24,native_resolved_color(emojiHover_ ? "historyComposeIconFgOver" : "historyComposeIconFg",Qt::gray))); }
     void showEmoji(bool shown) { emojiWanted_=shown; if(!emojiButton_) return; emojiMotion_.stop(); if(shown) emojiButton_->show(); emojiMotion_.setStartValue(emojiAlpha_); emojiMotion_.setEndValue(shown ? 1. : 0.); emojiMotion_.start(); }
     void refreshHeight() { if(sizing_) return; const QScopedValueRollback<bool> guard(sizing_,true); QTextDocument measure; measure.setDefaultFont(font()); measure.setDocumentMargin(0); measure.setPlainText(toPlainText().isEmpty() ? QString(" ") : toPlainText()); measure.setTextWidth(std::max(1,width()-margins_.left()-margins_.right())); setFixedHeight(std::clamp(int(std::ceil(measure.size().height()))+margins_.top()+margins_.bottom(),minimum_,maximum_)); }
-    QString placeholder_; int limit_,minimum_,maximum_; bool sizing_=false,emojiWanted_=false,emojiHover_=false; QMargins margins_{0,4,0,4}; QPointer<QToolButton> emojiButton_; QPointer<QGraphicsOpacityEffect> emojiOpacity_; QVariantAnimation emojiMotion_; qreal emojiAlpha_=0.;
+    QString placeholder_; int limit_,minimum_,maximum_; bool sizing_=false,emojiWanted_=false,emojiHover_=false; QMargins margins_{0,4,0,4}; QPointer<QToolButton> emojiButton_; QPointer<QGraphicsOpacityEffect> emojiOpacity_; NativeVariantAnimation emojiMotion_; qreal emojiAlpha_=0.;
 };
 
 class NativePollSettingRow final : public NativeSettingsRow {
@@ -4724,7 +4730,7 @@ protected:
     void focusOutEvent(QFocusEvent* event) override { QLineEdit::focusOutEvent(event); focus_.stop(); focus_.setStartValue(level_); focus_.setEndValue(0.); focus_.start(); }
     void wheelEvent(QWheelEvent* event) override { const auto delta=event->angleDelta().isNull() ? event->pixelDelta().y() : event->angleDelta().y(); if(delta && stepDay) { stepDay(delta>0 ? 1 : -1); event->accept(); } else event->ignore(); }
 private:
-    QVariantAnimation focus_,spread_; qreal level_=0.,widthLevel_=1.; int start_=0;
+    NativeVariantAnimation focus_,spread_; qreal level_=0.,widthLevel_=1.; int start_=0;
 };
 
 class NativeDateTimeBody final : public QWidget {
@@ -5401,7 +5407,7 @@ protected:
     }
 private:
     void animateHover(qreal target) { hoverAnimation_.stop(); hoverAnimation_.setStartValue(hover_); hoverAnimation_.setEndValue(target); hoverAnimation_.start(); }
-    QString key_,shadow_; bool title_,mirrored_; qreal level_=1.,hover_=0.; QVariantAnimation hoverAnimation_;
+    QString key_,shadow_; bool title_,mirrored_; qreal level_=1.,hover_=0.; NativeVariantAnimation hoverAnimation_;
 };
 
 QString native_photo_date(const QDateTime& date, QDate today=QDate::currentDate()) {
@@ -5484,10 +5490,10 @@ public:
         connect(&hideTimer_,&QTimer::timeout,this,[this] { animateControls(0,600); });
         controls_.setStartValue(1.); controls_.setEndValue(1.);
         connect(&controls_,&QVariantAnimation::valueChanged,this,[this](const QVariant& value) { level_=value.toReal(); for(auto* control:{previous_,next_,save_,rotate_,share_,more_}) control->setLevel(level_); update(); });
-        spinner_.setInterval(16); connect(&spinner_,&QTimer::timeout,this,[this] { phase_=(phase_+6)%360; update(); });
+        spinner_.setInterval(16); desktop_ui::native_animation_bind_timer(&spinner_,this,[this] { const auto* item=currentItem(); return isVisible() && !isMinimized() && item && item->image.isNull() && error_.isEmpty(); },desktop_ui::NativeAnimationCategory::Interface,[this] { phase_=0; update(); }); connect(&spinner_,&QTimer::timeout,this,[this] { phase_=(phase_+6)%360; update(); });
         contextTimer_.setInterval(100); connect(&contextTimer_,&QTimer::timeout,this,[this] { if(!valid()) close(); });
         for(int i=0;i<3;++i) {
-            auto* animation=new QVariantAnimation(this); footerHoverAnimations_[i]=animation;
+            auto* animation=new NativeVariantAnimation(this); footerHoverAnimations_[i]=animation;
             animation->setObjectName(QString("nativeViewerFooterHover%1").arg(i)); animation->setDuration(150);
             connect(animation,&QVariantAnimation::valueChanged,this,[this,i](const QVariant& value) { footerHoverLevels_[i]=value.toReal(); update(); });
         }
@@ -5517,7 +5523,7 @@ public:
         const auto* item=currentItem(); setWindowTitle(item ? item->filename : QString("Photo"));
         setAccessibleName(headerText());
         setAccessibleDescription(item ? item->sender+" "+item->date+" "+item->caption : QString());
-        if(item && item->image.isNull()) { spinner_.start(); if(requestImage) requestImage(index_); }
+        if(item && item->image.isNull()) { if(desktop_ui::native_animation_allowed(desktop_ui::NativeAnimationCategory::Interface)) spinner_.start(); if(requestImage) requestImage(index_); }
         else spinner_.stop();
         updateControls(); updateFooterHover(hover_); showControls(); update();
     }
@@ -5696,15 +5702,15 @@ private:
     void showControls() { if(level_<1) animateControls(1,200); hideTimer_.start(); }
     std::vector<NativePhotoViewerItem> items_; int index_=0,rotation_=0,phase_=0; qreal zoom_=1.,fit_=1.,level_=1.; QPointF pan_,last_,pressed_,hover_{-100,-100}; QString error_; bool dragging_=false,moving_=false; QPoint lastGlobal_; Qt::Edges resizeEdges_; QRect resizeStart_;
     NativeViewerButton *previous_=nullptr,*next_=nullptr,*save_=nullptr,*rotate_=nullptr,*share_=nullptr,*more_=nullptr,*close_=nullptr,*maximize_=nullptr,*minimize_=nullptr;
-    std::array<QVariantAnimation*,3> footerHoverAnimations_{}; std::array<qreal,3> footerHoverLevels_{}; std::array<bool,3> footerHoverTargets_{};
-    QTimer hideTimer_,spinner_,contextTimer_; QVariantAnimation controls_;
+    std::array<NativeVariantAnimation*,3> footerHoverAnimations_{}; std::array<qreal,3> footerHoverLevels_{}; std::array<bool,3> footerHoverTargets_{};
+    QTimer hideTimer_,spinner_,contextTimer_; NativeVariantAnimation controls_;
 };
 
 
 class NativeSecurityIllustration final : public QWidget {
 public:
     NativeSecurityIllustration(QString key,int count,QWidget* parent):QWidget(parent),key_(std::move(key)),count_(count) {
-        setObjectName("securityIllustration"); setFixedSize(100,100); setAccessibleName("Password security illustration"); timer_.setInterval(16);
+        setObjectName("securityIllustration"); setFixedSize(100,100); setAccessibleName("Password security illustration"); timer_.setInterval(16); desktop_ui::native_animation_watch(this,[this] { if(!desktop_ui::native_animation_allowed(desktop_ui::NativeAnimationCategory::Interface)) { timer_.stop(); frame_=target_; update(); } });
         connect(&timer_,&QTimer::timeout,this,[this] { const int travel=std::min(std::abs(target_-from_),int(elapsed_.elapsed()*60/1000)); frame_=from_+(target_>=from_ ? travel : -travel); update(); if(frame_==target_) timer_.stop(); });
     }
     int frame() const { return frame_; }
@@ -5719,7 +5725,7 @@ protected:
         QPainter p(this); p.setRenderHint(QPainter::SmoothPixmapTransform); p.drawImage(rect(),atlas_,QRect((frame%20)*side,(frame/20)*side,side,side));
     }
 private:
-    void playTo(int target) { timer_.stop(); from_=frame_; target_=std::clamp(target,0,count_-1); elapsed_.restart(); if(isVisible() && frame_!=target_) timer_.start(); else { frame_=target_; update(); } }
+    void playTo(int target) { timer_.stop(); from_=frame_; target_=std::clamp(target,0,count_-1); elapsed_.restart(); if(isVisible() && frame_!=target_ && desktop_ui::native_animation_allowed(desktop_ui::NativeAnimationCategory::Interface)) timer_.start(); else { frame_=target_; update(); } }
     QString key_; int count_,frame_=0,scale_=0,from_=0,target_=0; bool typing_=false; QImage atlas_; QElapsedTimer elapsed_; QTimer timer_;
 };
 
@@ -5842,7 +5848,7 @@ protected:
 private:
     bool media_=false,photos_only_=false,active_=false;
     qreal progress_=0;
-    QVariantAnimation motion_;
+    NativeVariantAnimation motion_;
 };
 
 QString desktop_attachment_filter(bool media) {
@@ -5881,7 +5887,7 @@ protected:
         p.setPen(native_resolved_color("activeButtonFg",Qt::white)); p.drawText(QPointF(41,8+(40-qRound(metrics.height()))/2.+qRound(metrics.ascent())),text);
     }
 private:
-    int counter_; qreal progress_=0.; QVariantAnimation motion_;
+    int counter_; qreal progress_=0.; NativeVariantAnimation motion_;
 };
 
 struct PreparedDesktopArchive;
@@ -6051,7 +6057,8 @@ public:
         int width=std::min(308,std::max(20,size.width())); const int maximum=std::min(qRound(1.5*width),245); int height=qRound(qreal(size.height())*width/std::max(1,size.width()));
         if(height>maximum) { width=std::max(20,qRound(qreal(width)*maximum/height)); height=maximum; }
         media_=QSize(width,std::max(1,height)); setFixedHeight(std::max(36,media_.height())); controls=new NativeSendPhotoControls(this);
-        spoilerTimer_.setInterval(33); connect(&spoilerTimer_,&QTimer::timeout,this,[this] { refreshAnimation(); if(spoilerTimer_.isActive()) { spoilerFrame_=(spoilerStartFrame_+spoilerClock_.elapsed()/33)%60; update(); } });
+        desktop_ui::native_animation_watch(this,[this] { refreshAnimation(); update(); });
+        spoilerTimer_.setObjectName("mediaSpoilerTimer"); spoilerTimer_.setInterval(33); connect(&spoilerTimer_,&QTimer::timeout,this,[this] { refreshAnimation(); if(spoilerMoving_) spoilerFrame_=(spoilerStartFrame_+spoilerClock_.elapsed()/33)%60; update(); });
         if(file_.video || file_.animated) { controls->more->setAccessibleName(file_.video?"Video options":"Animation options"); controls->remove->setAccessibleName(file_.video?"Delete video":"Delete animation"); }
         if(file_.animated) {
             animation_device_=file_.content.open();
@@ -6085,7 +6092,7 @@ protected:
     void mouseReleaseEvent(QMouseEvent* event) override { const bool pressed=std::exchange(pressed_,false); if(pressed && event->button()==Qt::LeftButton && photoRect().contains(event->position().toPoint()) && modifyRequested) { const auto callback=modifyRequested; event->accept(); callback(); return; } QWidget::mouseReleaseEvent(event); }
     void showEvent(QShowEvent* event) override { QWidget::showEvent(event); refreshAnimation(); }
     void hideEvent(QHideEvent* event) override { pressed_=false; if(movie_) movie_->setPaused(true);
-        spoilerTimer_.stop();
+        spoilerTimer_.stop(); spoilerMoving_=false;
 #ifdef DESKTOP_HAVE_AUDIO_CAPTURE
         if(video_player_) video_player_->setPaused(true);
 #endif
@@ -6113,8 +6120,10 @@ private:
     void updateAnimationScale() { if(movie_) movie_->setScaledSize(QSize(qRound(media_.width()*devicePixelRatioF()),qRound(media_.height()*devicePixelRatioF()))); }
     void refreshAnimation() {
         const bool paused=playback_paused_ || !animationVisible() || file_.spoiler;
-        const bool grain=file_.spoiler && !playback_paused_ && animationVisible() && desktop_ui::native_media_spoiler_frame_status(devicePixelRatioF())>=0;
-        if(grain && !spoilerTimer_.isActive()) { spoilerStartFrame_=spoilerFrame_; spoilerClock_.restart(); spoilerTimer_.start(); } else if(!grain) spoilerTimer_.stop();
+        const int status=file_.spoiler && animationVisible()?desktop_ui::native_media_spoiler_frame_status(devicePixelRatioF()):-1;
+        const bool moving=desktop_ui::native_animation_allowed(desktop_ui::NativeAnimationCategory::Interface) && desktop_ui::native_animation_allowed(desktop_ui::NativeAnimationCategory::ChatSpoiler) && !playback_paused_ && status>=0;
+        if(moving && !spoilerMoving_) { spoilerStartFrame_=spoilerFrame_; spoilerClock_.restart(); } spoilerMoving_=moving;
+        if(moving || status==0) { if(!spoilerTimer_.isActive()) spoilerTimer_.start(); } else spoilerTimer_.stop();
         if(movie_ && movie_->isValid()) { if(paused) movie_->setPaused(true); else if(movie_->state()==QMovie::NotRunning) movie_->start(); else if(movie_->state()==QMovie::Paused) movie_->setPaused(false); }
 #ifdef DESKTOP_HAVE_AUDIO_CAPTURE
         if(video_player_) video_player_->setPaused(paused || video_error_);
@@ -6126,7 +6135,7 @@ private:
     bool playback_paused_=false;
     bool pressed_=false;
     QImage video_frame_; int video_frames_=0; bool video_error_=false;
-    QImage spoilerPreview_; qreal spoilerDpr_=0; int spoilerFrame_=0,spoilerStartFrame_=0; QElapsedTimer spoilerClock_; QTimer spoilerTimer_{this};
+    QImage spoilerPreview_; qreal spoilerDpr_=0; bool spoilerMoving_=false; int spoilerFrame_=0,spoilerStartFrame_=0; QElapsedTimer spoilerClock_; QTimer spoilerTimer_{this};
 #ifdef DESKTOP_HAVE_AUDIO_CAPTURE
     std::unique_ptr<desktop_ui::NativeCachedVideoPlayer> video_player_;
 #endif
@@ -6192,7 +6201,7 @@ protected:
     }
 private:
     PreparedDesktopFile file_;
-    bool name_pressed_=false,select_pressed_=false,selectionMode_=false; qreal selectionLevel_=0; QVariantAnimation selectionMotion_;
+    bool name_pressed_=false,select_pressed_=false,selectionMode_=false; qreal selectionLevel_=0; NativeVariantAnimation selectionMotion_;
 };
 
 class NativeSendFilesScrollArea final : public QScrollArea {
@@ -6217,7 +6226,8 @@ public:
         setObjectName("sendAlbumPreview"); setMouseTracking(true); setAccessibleName("Grouped media preview"); setAccessibleDescription(QString::number(files_.size())+" media items; drag to reorder");
         std::vector<QSize> sizes; for(const auto& file:files_) sizes.push_back(file.dimensions.isValid()?file.dimensions:file.thumbnail.size());
         slots_=desktop_ui::native_media_group_layout(sizes,308,50,2); suggestions_.resize(slots_.size());
-        spoilerPreviews_.resize(slots_.size()); spoilerTimer_.setInterval(33); connect(&spoilerTimer_,&QTimer::timeout,this,[this] { refreshSpoilerAnimation(); if(spoilerTimer_.isActive()) { spoilerFrame_=(spoilerStartFrame_+spoilerClock_.elapsed()/33)%60; update(); if(dragSurface_) dragSurface_->update(); } });
+        desktop_ui::native_animation_watch(this,[this] { refreshSpoilerAnimation(); update(); if(dragSurface_) dragSurface_->update(); });
+        spoilerPreviews_.resize(slots_.size()); spoilerTimer_.setObjectName("mediaSpoilerTimer"); spoilerTimer_.setInterval(33); connect(&spoilerTimer_,&QTimer::timeout,this,[this] { refreshSpoilerAnimation(); if(spoilerMoving_) spoilerFrame_=(spoilerStartFrame_+spoilerClock_.elapsed()/33)%60; update(); if(dragSurface_) dragSurface_->update(); });
         for(int i=0;i<int(slots_.size());++i) {
             auto* controls=new NativeSendPhotoControls(this); controls_.push_back(controls); controls->setProperty("preparedFileIndex",first+i);
             controls->more->setAccessibleName("Media options "+QString::number(first+i+1)); controls->remove->setAccessibleName("Delete media "+QString::number(first+i+1));
@@ -6286,12 +6296,15 @@ protected:
         else { const auto pressed=std::exchange(pressed_,-1); if(at(e->pos())==pressed && editRequested) editRequested(first_+pressed); }
     }
     void showEvent(QShowEvent* event) override { QWidget::showEvent(event); refreshSpoilerAnimation(); }
-    void hideEvent(QHideEvent* event) override { spoilerTimer_.stop(); cancelDrag(); QWidget::hideEvent(event); }
+    void hideEvent(QHideEvent* event) override { spoilerTimer_.stop(); spoilerMoving_=false; cancelDrag(); QWidget::hideEvent(event); }
     void changeEvent(QEvent* event) override { if(event->type()==QEvent::EnabledChange) { if(!isEnabled()) cancelDrag(); refreshSpoilerAnimation(); } QWidget::changeEvent(event); }
 private:
     void refreshSpoilerAnimation() {
-        const bool active=!spoilerPaused_ && isEnabled() && isVisible() && !visibleRegion().isEmpty() && std::any_of(files_.begin(),files_.end(),[](const auto& file) { return file.spoiler; }) && desktop_ui::native_media_spoiler_frame_status(devicePixelRatioF())>=0;
-        if(active && !spoilerTimer_.isActive()) { spoilerStartFrame_=spoilerFrame_; spoilerClock_.restart(); spoilerTimer_.start(); } else if(!active) spoilerTimer_.stop();
+        const bool visible=isVisible() && !visibleRegion().isEmpty() && std::any_of(files_.begin(),files_.end(),[](const auto& file) { return file.spoiler; });
+        const int status=visible?desktop_ui::native_media_spoiler_frame_status(devicePixelRatioF()):-1;
+        const bool moving=desktop_ui::native_animation_allowed(desktop_ui::NativeAnimationCategory::Interface) && desktop_ui::native_animation_allowed(desktop_ui::NativeAnimationCategory::ChatSpoiler) && !spoilerPaused_ && isEnabled() && status>=0;
+        if(moving && !spoilerMoving_) { spoilerStartFrame_=spoilerFrame_; spoilerClock_.restart(); } spoilerMoving_=moving;
+        if(moving || status==0) { if(!spoilerTimer_.isActive()) spoilerTimer_.start(); } else spoilerTimer_.stop();
     }
     static int layoutHeight(const std::vector<QRect>& rects) { int result=1; for(const auto& rect:rects) result=std::max(result,rect.y()+rect.height()); return result; }
     int at(QPoint point) const { for(int i=0;i<int(slots_.size());++i) if(tileRect(i).contains(point)) return i; return -1; }
@@ -6336,7 +6349,7 @@ private:
     void cancelDrag() { const bool committed=finishing_; hold_.stop(); shrink_.stop(); suggest_.stop(); drop_.stop(); pressed_=target_=paintedAbove_=-1; moving_=finishing_=false; shrinkValue_=0; suggestions_.assign(slots_.size(),0.); setCursor(Qt::ArrowCursor); positionControls(); update(); if(committed) QTimer::singleShot(0,this,[this] { if(layoutFinished) layoutFinished(); }); }
     int first_=0,pressed_=-1,target_=-1,paintedAbove_=-1,startHeight_=1,endHeight_=1; bool moving_=false,finishing_=false;
     qreal shrinkValue_=0,dropValue_=1; QPoint press_,last_; std::vector<PreparedDesktopFile> files_; std::vector<QRect> slots_,dropFrom_,dropTo_;
-    std::vector<qreal> suggestions_,suggestFrom_,suggestTo_; std::vector<NativeSendPhotoControls*> controls_; NativeAlbumDragSurface* dragSurface_=nullptr; QTimer hold_; QVariantAnimation shrink_,suggest_,drop_; QTimer spoilerTimer_; QElapsedTimer spoilerClock_; std::vector<QImage> spoilerPreviews_; qreal spoilerDpr_=0; int spoilerFrame_=0,spoilerStartFrame_=0; bool spoilerPaused_=false;
+    std::vector<qreal> suggestions_,suggestFrom_,suggestTo_; std::vector<NativeSendPhotoControls*> controls_; NativeAlbumDragSurface* dragSurface_=nullptr; QTimer hold_; NativeVariantAnimation shrink_,suggest_,drop_; QTimer spoilerTimer_; QElapsedTimer spoilerClock_; std::vector<QImage> spoilerPreviews_; qreal spoilerDpr_=0; int spoilerFrame_=0,spoilerStartFrame_=0; bool spoilerPaused_=false,spoilerMoving_=false;
 };
 
 class NativeSendFilesDialog final : public QDialog {
@@ -6529,6 +6542,8 @@ public:
     explicit DesktopWindow(const Args& args, QWidget* parent = nullptr)
         : QMainWindow(parent), args_(args) {
         setProperty("uiPreview",args.ui_preview);
+        if(args.gui_smoke || args.ui_workflow_smoke) qApp->setProperty("nativeBatterySavingOverride",false);
+        desktop_ui::native_animation_set_preview(args.ui_preview || args.gui_smoke || args.ui_workflow_smoke);
         // ---- create every widget first; layout is assembled below ----
         QSettings remembered;
         if (!args.gui_smoke && !args.ui_workflow_smoke) remembered.remove(QStringLiteral("auth/password"));
@@ -6969,7 +6984,7 @@ public:
         server_search_->setVisible(false);
         message_header_stage_=new QWidget(); message_header_stage_->setObjectName("chatHeaderStage"); message_header_stage_->setFixedHeight(54); message_header_stage_->installEventFilter(this); chat_header->setParent(message_header_stage_);
         message_selection_bar_=new NativeTimelineSelectionBar(message_header_stage_); center_layout->addWidget(message_header_stage_);
-        message_header_animation_=new QVariantAnimation(this); message_header_animation_->setDuration(150); message_header_animation_->setEasingCurve(QEasingCurve::OutCirc); QObject::connect(message_header_animation_,&QVariantAnimation::valueChanged,this,[this](const QVariant& value) { message_header_progress_=value.toReal(); sync_message_header_geometry(); });
+        message_header_animation_=new NativeVariantAnimation(this); message_header_animation_->setDuration(150); message_header_animation_->setEasingCurve(QEasingCurve::OutCirc); QObject::connect(message_header_animation_,&QVariantAnimation::valueChanged,this,[this](const QVariant& value) { message_header_progress_=value.toReal(); sync_message_header_geometry(); });
         QObject::connect(message_selection_bar_->cancel,&QAbstractButton::clicked,this,[this] { messages_->clearMessageSelection(); messages_->setFocus(); });
         QObject::connect(message_selection_bar_->sendNow,&QAbstractButton::clicked,this,[this] { if(scheduled_history_active()) send_selected_scheduled_now(); else { const auto ids=messages_->selectedMessageIds(); if(ordinary_message_context(ids,true)()) forward_messages(ids); } });
         QObject::connect(message_selection_bar_->remove,&QAbstractButton::clicked,this,[this] { if(scheduled_history_active()) delete_scheduled_messages(messages_->selectedMessageIds(),true); else delete_messages_action(messages_->selectedMessageIds(),true); });
@@ -8046,7 +8061,7 @@ public:
         statusBar()->hide();
         native_toast_=new QLabel(this); native_toast_->setObjectName("nativeToast"); native_toast_->setTextFormat(Qt::PlainText); native_toast_->setWordWrap(true); native_toast_->setAlignment(Qt::AlignLeft|Qt::AlignVCenter); native_toast_->setAttribute(Qt::WA_TransparentForMouseEvents); native_toast_->setContentsMargins(19,13,19,12); native_toast_->hide();
         native_toast_opacity_=new QGraphicsOpacityEffect(native_toast_); native_toast_opacity_->setOpacity(0); native_toast_->setGraphicsEffect(native_toast_opacity_);
-        native_toast_fade_=new QPropertyAnimation(native_toast_opacity_,"opacity",this); native_toast_fade_->setObjectName("nativeToastFade"); native_toast_fade_->setEasingCurve(QEasingCurve::Linear);
+        native_toast_fade_=new NativePropertyAnimation(native_toast_opacity_,"opacity",this); native_toast_fade_->setObjectName("nativeToastFade"); native_toast_fade_->setEasingCurve(QEasingCurve::Linear);
         QObject::connect(native_toast_fade_,&QPropertyAnimation::finished,this,[this] { if(native_toast_fade_->endValue().toReal()==0.) native_toast_->hide(); });
         native_toast_timer_=new QTimer(this); native_toast_timer_->setSingleShot(true);
         QObject::connect(native_toast_timer_,&QTimer::timeout,this,[this] { native_toast_fade_->stop(); native_toast_fade_->setDuration(1000); native_toast_fade_->setStartValue(native_toast_opacity_->opacity()); native_toast_fade_->setEndValue(0.); native_toast_fade_->start(); });
@@ -8540,7 +8555,7 @@ private:
             if(!prefs.value("notifications/Desktop notifications",true).toBool()) continue;
             auto* notice=make_native_message_notification(conversation,message); desktop_notices_.push_back(notice); const int maximum=std::clamp(prefs.value("notifications/maximum",3).toInt(),1,5); while(desktop_notices_.size()>maximum) { const auto oldest=desktop_notices_.takeFirst(); if(oldest) oldest->close(); }
             QObject::connect(notice,&QObject::destroyed,this,[this] { if(!shutting_down_) position_native_notifications(); }); position_native_notifications(); notice->show();
-            auto* fade=new QPropertyAnimation(notice,"windowOpacity",notice); fade->setDuration(150); fade->setStartValue(0.0); fade->setEndValue(1.0); fade->start(QAbstractAnimation::DeleteWhenStopped); notice->findChild<QTimer*>("notificationHideTimer")->start();
+            auto* fade=new NativePropertyAnimation(notice,"windowOpacity",notice); fade->setDuration(150); fade->setStartValue(0.0); fade->setEndValue(1.0); fade->start(QAbstractAnimation::DeleteWhenStopped); notice->findChild<QTimer*>("notificationHideTimer")->start();
         }
     }
 
@@ -8582,7 +8597,7 @@ private:
         auto* toast=new QLabel(context); native_rich_toast_=toast; toast->setObjectName("nativeRichToast"); toast->setTextFormat(Qt::RichText); toast->setTextInteractionFlags(Qt::LinksAccessibleByMouse|Qt::LinksAccessibleByKeyboard); toast->setOpenExternalLinks(false); toast->setWordWrap(true); toast->setContentsMargins(19,13,19,12); toast->setAlignment(Qt::AlignLeft|Qt::AlignVCenter); QFont font("Open Sans"); font.setPixelSize(13); toast->setFont(font);
         toast->setStyleSheet(QString("QLabel#nativeRichToast {background:%1;color:white;border:none;border-radius:6px;padding:0;font-size:13px;}").arg(desktop_ui::design::is_dark_theme() ? "rgba(0,0,0,178)" : "rgba(44,48,51,229)")); toast->setText(html);
         QTextDocument document; document.setDefaultFont(font); document.setDocumentMargin(0); document.setHtml(html); toast->setAccessibleName(document.toPlainText()); const int width=std::min(std::max(80,context->width()-40),qCeil(document.idealWidth())+38); toast->setFixedWidth(width); toast->setFixedHeight(std::max(QFontMetrics(font).height()+25,toast->heightForWidth(width))); toast->move((context->width()-width)/2,(context->height()-toast->height())/2);
-        auto* opacity=new QGraphicsOpacityEffect(toast); toast->setGraphicsEffect(opacity); auto* animation=new QPropertyAnimation(opacity,"opacity",toast); animation->setDuration(200); animation->setStartValue(0.); animation->setEndValue(1.); toast->show(); toast->raise(); animation->start();
+        auto* opacity=new QGraphicsOpacityEffect(toast); toast->setGraphicsEffect(opacity); auto* animation=new NativePropertyAnimation(opacity,"opacity",toast); animation->setDuration(200); animation->setStartValue(0.); animation->setEndValue(1.); toast->show(); toast->raise(); animation->start();
         QObject::connect(toast,&QLabel::linkActivated,toast,[guard=QPointer<QLabel>(toast),link=std::move(link)](const QString& target) { if(guard) guard->hide(); if(link) link(target); });
         QTimer::singleShot(1500,toast,[toast,animation] { animation->stop(); animation->setDuration(1000); animation->setStartValue(1.); animation->setEndValue(0.); QObject::connect(animation,&QPropertyAnimation::finished,toast,&QObject::deleteLater); animation->start(); });
     }
@@ -13287,7 +13302,7 @@ protected:
         auto* sameLayout=new QHBoxLayout(sameRow); sameLayout->setContentsMargins(0,0,22,0); sameLayout->addStretch(); sameLayout->addWidget(same); QObject::connect(sameRow,&QPushButton::clicked,same,&QPushButton::toggle);
         auto* overrides=new QWidget(); overrides->setObjectName("mediaCallOverrides"); auto* overrideLayout=new QVBoxLayout(overrides); overrideLayout->setContentsMargins(0,0,0,0); overrideLayout->setSpacing(0);
         auto* callPlayback=device_row(overrideLayout,"Output device",Kind::Playback,"media/call_playback_device",fixture); auto* callCapture=device_row(overrideLayout,"Input device",Kind::Capture,"media/call_capture_device",fixture); sheet.body->addWidget(overrides); overrides->setFixedHeight(same->isChecked() ? 0 : 76);
-        auto* motion=new QVariantAnimation(sheet.dialog); motion->setDuration(150); motion->setStartValue(0.); motion->setEndValue(76.); QObject::connect(motion,&QVariantAnimation::valueChanged,sheet.dialog,[overrides](const QVariant& value) { overrides->setFixedHeight(qRound(value.toDouble())); });
+        auto* motion=new NativeVariantAnimation(sheet.dialog); motion->setDuration(150); motion->setStartValue(0.); motion->setEndValue(76.); QObject::connect(motion,&QVariantAnimation::valueChanged,sheet.dialog,[overrides](const QVariant& value) { overrides->setFixedHeight(qRound(value.toDouble())); });
         QObject::connect(same,&QPushButton::toggled,sheet.dialog,[this,motion,callPlayback,callCapture](bool inherit) {
             QSettings settings;
             for(const auto& entry:{std::pair{"media/call_playback_device","media/playback_device"},std::pair{"media/call_capture_device","media/capture_device"}}) {
@@ -13316,11 +13331,10 @@ protected:
 
     void show_power_usage_dialog() {
         // Source: PowerSavingBox / PowerSavingLabels / CreateEditFlags.
-        // The preview owns its preference model; no playback-engine or server
-        // application is implied by saving that isolated model.
         const bool preview=client_ && desktop_ui::is_preview_backend(*client_);
+        desktop_ui::native_animation_set_preview(preview); desktop_ui::native_animation_reload(); const auto prefix=desktop_ui::native_animation_settings_prefix(); const auto batteryStatus=desktop_ui::native_animation_battery_saving();
         auto* dialog=new QDialog(this); dialog->setObjectName("powerUsageModal"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->resize(364,340);
-        dialog->setAccessibleDescription(preview ? "Isolated preview preference model; playback-engine integration unverified." : "Animation preferences are not connected to this build's playback engine.");
+        dialog->setAccessibleDescription("Choose animations and power saving options.");
         auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0);
         auto* title=new NativeSettingsTitle("Power Usage"); title->setFixedHeight(48); title->setContentsMargins(24,0,24,0); root->addWidget(title);
         auto* line=new QWidget(); line->setFixedHeight(1); line->setStyleSheet(QString("background:%1;").arg(desktop_ui::design::active_theme().border_subtle)); root->addWidget(line);
@@ -13342,8 +13356,7 @@ protected:
             auto* wrap=new QWidget(); wrap->setObjectName("powerUsageOptions_"+entries.front().first); auto* inner=new QVBoxLayout(wrap); inner->setContentsMargins(57,0,22,0); inner->setSpacing(0);
             QList<QPointer<NativeCheckBox>> checks;
             for(const auto& entry:entries) {
-                auto* check=new NativeCheckBox(entry.second); check->setObjectName("powerUsageOption_"+entry.first); check->setFixedHeight(36); check->setEnabled(preview); check->setChecked(preview ? QSettings().value("preview/power/"+entry.first,true).toBool() : true); check->setStyleSheet("font-size:14px;background:transparent;");
-                if(!preview) check->setToolTip("Not connected to this build's playback engine.");
+                auto* check=new NativeCheckBox(entry.second); check->setObjectName("powerUsageOption_"+entry.first); check->setFixedHeight(36); check->setEnabled(true); check->setChecked(QSettings().value(prefix+entry.first,true).toBool()); check->setStyleSheet("font-size:14px;background:transparent;");
                 inner->addWidget(check); checks.push_back(check); (*controls)[entry.first]=check; (*values)[entry.first]=check->isChecked();
                 QObject::connect(check,&QCheckBox::toggled,dialog,[values,key=entry.first,forced,check](bool on) { if(*forced) { const QSignalBlocker block(check); check->setChecked(false); return; } (*values)[key]=on; });
             }
@@ -13362,21 +13375,20 @@ protected:
             };
             syncGroups->push_back(sync);
             for(const auto& check:checks) QObject::connect(check,&QCheckBox::toggled,dialog,[sync](bool) { sync(); });
-            toggle->setEnabled(preview); toggleArea->setEnabled(preview);
-            if(!preview) toggle->setToolTip("Not connected to this build's playback engine.");
-            auto toggle_all=[checks,toggle,preview,forced] { if(!preview || *forced) return; const bool checked=toggle->isChecked(); for(const auto& check:checks) if(check) check->setChecked(checked); };
+            toggle->setEnabled(true); toggleArea->setEnabled(true);
+            auto toggle_all=[checks,toggle,forced] { if(*forced) return; const bool checked=toggle->isChecked(); for(const auto& check:checks) if(check) check->setChecked(checked); };
             QObject::connect(toggle,&QPushButton::toggled,dialog,[toggle_all](bool) { toggle_all(); });
-            QObject::connect(toggleArea,&QPushButton::clicked,dialog,[toggle,preview,forced] { if(preview && !*forced) toggle->toggle(); });
+            QObject::connect(toggleArea,&QPushButton::clicked,dialog,[toggle,forced] { if(!*forced) toggle->toggle(); });
             sync();
             if(grouped) {
                 wrap->setFixedHeight(0); content->addWidget(wrap);
-                auto* motion=new QVariantAnimation(dialog); motion->setDuration(150); motion->setStartValue(0.); motion->setEndValue(1.);
+                auto* motion=new NativeVariantAnimation(dialog); motion->setDuration(150); motion->setStartValue(0.); motion->setEndValue(1.);
                 auto update=[wrap,arrow,entries,relayout](double progress) { wrap->setFixedHeight(qRound(entries.size()*36*progress)); auto pix=line_icon("power_expand",16,native_settings_body_ink()).pixmap(16,16); arrow->setPixmap(pix.transformed(QTransform().rotate(180*progress),Qt::SmoothTransformation)); relayout(); };
                 update(0.); QObject::connect(motion,&QVariantAnimation::valueChanged,dialog,[update](const QVariant& value) { update(value.toDouble()); });
                 QObject::connect(row,&QPushButton::clicked,dialog,[row,motion,forced] { if(*forced) return; const bool expanded=!row->property("expanded").toBool(); row->setProperty("expanded",expanded); motion->setDirection(expanded ? QAbstractAnimation::Forward : QAbstractAnimation::Backward); motion->start(); });
             } else {
                 wrap->setParent(dialog); wrap->hide();
-                QObject::connect(row,&QPushButton::clicked,dialog,[toggle,preview,forced] { if(preview && !*forced) toggle->toggle(); });
+                QObject::connect(row,&QPushButton::clicked,dialog,[toggle,forced] { if(!*forced) toggle->toggle(); });
             }
         };
         add_group("Animated Stickers","power_stickers",{{"stickers_panel","Autoplay in panel"},{"stickers_chat","Autoplay in chat"}});
@@ -13384,23 +13396,20 @@ protected:
         add_group("Animations in Chats","chat",{{"chat_background","Wallpaper rotation"},{"chat_spoiler","Animated spoiler effect"},{"chat_effects","Effects in messages"}});
         add_group("Animations in Calls","drawer_call",{{"calls","Animations in Calls"}});
         add_group("Interface animations","power_interface",{{"interface","Interface animations"}});
-        // Deterministic preview capability: battery-saving status is available
-        // and currently off. Actual OS capability/effect mapping is unverified.
-        if(preview) {
+        if(batteryStatus.has_value()) {
             content->addSpacing(6); content->addWidget(new NativeSettingsDivider()); content->addSpacing(6);
             auto* automaticRow=new NativeSettingsRow("Save Power on Low Battery"); automaticRow->setObjectName("powerUsageAutomaticRow"); automaticRow->setProperty("nativePowerRow",true); automaticRow->setFixedHeight(36); content->addWidget(automaticRow);
-            auto* automatic=new NightModeToggle(); automatic->setObjectName("powerUsageAutomatic"); automatic->setAccessibleName("Save Power on Low Battery"); automatic->setChecked(QSettings().value("preview/power/automatic",true).toBool()); (*values)["automatic"]=automatic->isChecked();
+            auto* automatic=new NightModeToggle(); automatic->setObjectName("powerUsageAutomatic"); automatic->setAccessibleName("Save Power on Low Battery"); automatic->setChecked(QSettings().value(prefix+"automatic",true).toBool()); (*values)["automatic"]=automatic->isChecked();
             auto* automaticLayout=new QHBoxLayout(automaticRow); automaticLayout->setContentsMargins(0,0,22,0); automaticLayout->addStretch(); automaticLayout->addWidget(automatic);
             QObject::connect(automaticRow,&QPushButton::clicked,automatic,&QPushButton::toggle);
-            const bool batterySaving=QSettings().value("preview/power/current_battery_saving",false).toBool();
             auto* overlay=new QPushButton(body); overlay->setObjectName("powerUsageForcedOverlay"); overlay->setAccessibleName("Please turn off Save Power on Low Battery to change these settings."); overlay->setAutoDefault(false); overlay->setFocusPolicy(Qt::NoFocus);
             const QColor background(desktop_ui::design::active_theme().surface);
             overlay->setStyleSheet(QString("QPushButton {background:rgba(%1,%2,%3,96);border:none;padding:0;}").arg(background.red()).arg(background.green()).arg(background.blue()));
             QObject::connect(overlay,&QPushButton::clicked,dialog,[this,body] { show_native_toast("Please turn off Save Power on Low Battery to change these settings.",body); native_toast_timer_->start(3000); });
             auto* lastRow=dialog->findChild<QWidget*>("powerUsageGroup_interface");
             *positionOverlay=[body,subtitle,lastRow,overlay,forced] { overlay->setGeometry(0,subtitle->y(),body->width(),lastRow->geometry().bottom()+1-subtitle->y()); overlay->setVisible(*forced); if(*forced) overlay->raise(); };
-            auto updateForced=[dialog,controls,values,forced,syncGroups,automatic,batterySaving,positionOverlay] {
-                *forced=automatic->isChecked() && batterySaving;
+            auto updateForced=[dialog,controls,values,forced,syncGroups,automatic,positionOverlay] {
+                *forced=automatic->isChecked() && desktop_ui::native_animation_battery_saving().value_or(false);
                 for(auto it=controls->cbegin();it!=controls->cend();++it) if(it.value()) { const QSignalBlocker block(it.value()); it.value()->setChecked(*forced ? false : values->value(it.key())); it.value()->setEnabled(!*forced); }
                 for(auto* button:dialog->findChildren<QPushButton*>()) {
                     if(button->objectName().startsWith("powerUsageToggle_") || button->property("nativePowerToggleArea").toBool()) button->setEnabled(!*forced);
@@ -13410,7 +13419,7 @@ protected:
                 (*positionOverlay)();
             };
             QObject::connect(automatic,&QPushButton::toggled,dialog,[values,updateForced](bool enabled) { (*values)["automatic"]=enabled; updateForced(); });
-            updateForced();
+            desktop_ui::native_animation_watch(dialog,updateForced); updateForced();
             content->addSpacing(6);
             auto* help=new NativeSettingsDivider(); help->setObjectName("powerUsageAutomaticHelp"); help->setMinimumHeight(0); help->setMaximumHeight(QWIDGETSIZE_MAX);
             auto* helpLayout=new QVBoxLayout(help); helpLayout->setContentsMargins(22,8,22,16);
@@ -13419,10 +13428,9 @@ protected:
         }
         auto* actions=new QWidget(); actions->setFixedHeight(54); auto* buttons=new QHBoxLayout(actions); buttons->setContentsMargins(6,10,10,10); buttons->setSpacing(0); buttons->addStretch();
         auto* cancel=new QPushButton("Cancel"); cancel->setObjectName("ghost"); cancel->setFixedHeight(34); cancel->setAutoDefault(false); buttons->addWidget(cancel);
-        auto* save=new QPushButton("Save"); save->setObjectName("ghost"); save->setProperty("powerUsageAction",true); save->setFixedHeight(34); save->setAutoDefault(false); save->setEnabled(preview); buttons->addWidget(save); root->addWidget(actions);
-        if(!preview) save->setToolTip("Animation preferences are not connected to this build's playback engine.");
+        auto* save=new QPushButton("Save"); save->setObjectName("ghost"); save->setProperty("powerUsageAction",true); save->setFixedHeight(34); save->setAutoDefault(false); save->setEnabled(true); buttons->addWidget(save); root->addWidget(actions);
         QObject::connect(cancel,&QPushButton::clicked,dialog,&QDialog::reject);
-        QObject::connect(save,&QPushButton::clicked,dialog,[dialog,values,preview] { if(!preview) return; QSettings settings; for(auto it=values->cbegin();it!=values->cend();++it) settings.setValue("preview/power/"+it.key(),it.value()); dialog->accept(); });
+        QObject::connect(save,&QPushButton::clicked,dialog,[dialog,values,prefix] { QSettings settings; for(auto it=values->cbegin();it!=values->cend();++it) settings.setValue(prefix+it.key(),it.value()); const QPointer<QDialog> guard=dialog; desktop_ui::native_animation_reload(); if(guard) guard->accept(); });
         relayout(); present_dialog(dialog); QTimer::singleShot(0,dialog,relayout);
     }
 
@@ -15612,6 +15620,7 @@ protected:
     }
 
     void check_preview_media_preferences() {
+        std::cerr << "[stage] media preferences entered" << std::endl;
         auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
         auto wait=[](const std::function<bool()>& predicate,int timeout=5000) { QElapsedTimer timer; timer.start(); while(!predicate() && timer.elapsed()<timeout) { QEventLoop loop; QTimer::singleShot(20,&loop,&QEventLoop::quit); loop.exec(); } return predicate(); };
         auto button=[](QWidget* widget,const QString& text)->QPushButton* { for(auto* value:widget->findChildren<QPushButton*>()) if(value->text()==text) return value; return nullptr; };
@@ -15678,6 +15687,12 @@ protected:
 
     void check_preview_power_usage() {
         auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
+        const bool priorPowerScope=desktop_ui::native_animation_preview_scope(); QMap<QString,QVariant> priorPower;
+        for(const auto& prefix:QStringList{"preview/power/","desktop/power/"}) { for(const auto& key:desktop_ui::native_animation_keys()) priorPower[prefix+key]=QSettings().value(prefix+key); priorPower[prefix+"automatic"]=QSettings().value(prefix+"automatic"); }
+        priorPower["preview/power/current_battery_saving"]=QSettings().value("preview/power/current_battery_saving");
+        const auto restorePower=qScopeGuard([priorPower,priorPowerScope] { QSettings settings; for(auto it=priorPower.cbegin();it!=priorPower.cend();++it) if(it.value().isValid()) settings.setValue(it.key(),it.value()); else settings.remove(it.key()); desktop_ui::native_animation_set_preview(priorPowerScope); desktop_ui::native_animation_reload(); });
+        for(const auto& prefix:QStringList{"preview/power/","desktop/power/"}) { for(const auto& key:desktop_ui::native_animation_keys()) QSettings().setValue(prefix+key,true); QSettings().setValue(prefix+"automatic",true); }
+        QSettings().setValue("preview/power/current_battery_saving",false); desktop_ui::native_animation_set_preview(true); desktop_ui::native_animation_reload();
         auto wait=[](const std::function<bool()>& predicate,int timeout=5000) { QElapsedTimer timer; timer.start(); while(!predicate() && timer.elapsed()<timeout) { QEventLoop loop; QTimer::singleShot(20,&loop,&QEventLoop::quit); loop.exec(); } return predicate(); };
         auto button=[](QWidget* widget,const QString& text)->QPushButton* { for(auto* value:widget->findChildren<QPushButton*>()) if(value->text()==text) return value; return nullptr; };
         auto capture=[this](QWidget* form,const QString& name) { if(!args_.smoke_save_dir.empty()) form->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(name+".png")); };
@@ -15716,6 +15731,7 @@ protected:
             const bool firstAllowed=QSettings().value(key,true).toBool();
             show_power_usage_dialog(); form=first_top_level("powerUsageModal"); qApp->processEvents();
             auto* overlay=form->findChild<QPushButton*>("powerUsageForcedOverlay"); require(overlay && overlay->isVisible(),"active preview battery saver did not cover power controls");
+            require(desktop_ui::native_animation_forced() && !desktop_ui::native_animation_allowed(desktop_ui::NativeAnimationCategory::Interface),"battery overlay disagrees with applied animation policy");
             for(auto* check:form->findChildren<QCheckBox*>()) require(!check->isEnabled() && !check->isChecked(),"forced power option remains active/editable");
             require(form->findChild<QLabel*>("powerUsageCount_stickers_panel")->text().contains("0/2"),"forced power group did not show zero checked options");
             capture(form,"power-usage-forced-runtime"); overlay->click(); require(native_toast_->isVisible() && native_toast_->text().contains("Please turn off Save Power on Low Battery") && native_toast_timer_->interval()==3000,"forced power controls lost source explanation/three-second duration");
@@ -15728,7 +15744,20 @@ protected:
             capture(form,"power-usage-unlocked-runtime"); button(form,"Cancel")->click(); qApp->processEvents(); require(!native_toast_->isVisible(),"context power toast survives its closed owner");
         }
         native_toast_timer_->stop(); native_toast_fade_->stop(); native_toast_->hide();
-        std::cout << "[ok ] source Power Usage groups/counts/draft Cancel/preview Save and short-window scrolling; playback-engine integration unverified\n";
+        QSettings().setValue("preview/power/current_battery_saving",false); QSettings().setValue(automaticKey,false); QSettings().setValue("preview/power/interface",true); QSettings().setValue("preview/power/chat_spoiler",true); desktop_ui::native_animation_reload();
+        NativeVariantAnimation live(this); live.setDuration(200); live.setStartValue(0.); live.setEndValue(1.); live.start(); live.setCurrentTime(40); require(live.state()==QAbstractAnimation::Running,"enabled interface motion missing");
+        show_power_usage_dialog(); form=first_top_level("powerUsageModal"); form->findChild<QCheckBox*>("powerUsageOption_interface")->setChecked(false); button(form,"Cancel")->click(); qApp->processEvents(); require(desktop_ui::native_animation_allowed(desktop_ui::NativeAnimationCategory::Interface),"Power Usage Cancel applied draft");
+        live.start(); live.setCurrentTime(40); show_power_usage_dialog(); form=first_top_level("powerUsageModal"); form->findChild<QCheckBox*>("powerUsageOption_interface")->setChecked(false); button(form,"Save")->click(); qApp->processEvents(); require(!desktop_ui::native_animation_allowed(desktop_ui::NativeAnimationCategory::Interface) && live.state()==QAbstractAnimation::Stopped && live.currentValue().toReal()==1.,"local Power Usage Save did not finish existing motion");
+        show_power_usage_dialog(); form=first_top_level("powerUsageModal"); require(!form->findChild<QCheckBox*>("powerUsageOption_interface")->isChecked(),"applied interface preference did not reopen"); capture(form,"power-usage-interface-disabled-runtime"); button(form,"Cancel")->click(); qApp->processEvents();
+        QImage image(512,320,QImage::Format_RGB32); image.fill(QColor(20,140,190)); QByteArray png; QBuffer buffer(&png); buffer.open(QIODevice::WriteOnly); require(image.save(&buffer,"PNG"),"power spoiler fixture failed"); PreparedDesktopFile file; file.mime=file.source_mime="image/png"; file.name="power-preview.png"; file.as_document=false; file.group_files=false; file.spoiler=true; file.dimensions=file.photo_original_dimensions=image.size(); file.thumbnail=image; file.content=desktop_ui::PreparedFileContent::fromBytes(png);
+        auto* previewPage=new NativeSendFilesDialog({file},"Power saving preview",this); present_dialog(previewPage); qApp->processEvents(); auto* media=dynamic_cast<NativeSendPhotoPreview*>(previewPage->findChild<QWidget*>("sendPhotoPreview")); require(media && wait([&] {return media->spoilerReady();}),"paused spoiler texture preparation never completed"); auto* grain=media->findChild<QTimer*>("mediaSpoilerTimer"); require(grain && wait([&] {return !grain->isActive();}),"paused ready spoiler kept background frame timer"); const int pausedFrame=media->spoilerFrame(); { QEventLoop delay; QTimer::singleShot(120,&delay,&QEventLoop::quit); delay.exec(); } require(media->spoilerFrame()==pausedFrame,"disabled interface still advanced spoiler"); capture(previewPage,"power-spoiler-paused-runtime");
+        QSettings().setValue("preview/power/interface",true); desktop_ui::native_animation_reload(); require(wait([&] {return media->spoilerFrame()!=pausedFrame;}),"spoiler did not resume after interface enable"); QSettings().setValue("preview/power/chat_spoiler",false); desktop_ui::native_animation_reload(); const int categoryPaused=media->spoilerFrame(); { QEventLoop delay; QTimer::singleShot(120,&delay,&QEventLoop::quit); delay.exec(); } require(media->spoilerFrame()==categoryPaused && !grain->isActive(),"specific spoiler category did not pause"); QSettings().setValue("preview/power/chat_spoiler",true); desktop_ui::native_animation_reload(); require(wait([&] {return media->spoilerFrame()!=categoryPaused;}),"specific spoiler category did not resume");
+        { desktop_ui::TypingIndicator typing(previewPage); typing.setGeometry(28,48,160,20); typing.setActive("Blake",true); qApp->processEvents(); auto* timer=typing.findChild<QTimer*>("typingAnimationTimer"); require(timer && wait([&] {return timer->isActive();}),"enabled typing timer missing"); QSettings().setValue("preview/power/interface",false); desktop_ui::native_animation_reload(); require(!timer->isActive(),"typing timer ignored interface policy"); QSettings().setValue("preview/power/interface",true); desktop_ui::native_animation_reload(); require(timer->isActive(),"typing timer did not resume"); }
+        previewPage->reject(); qApp->processEvents();
+        { const auto provider=client_; const auto restoreProvider=qScopeGuard([this,provider] { if(auto* dialog=first_top_level("powerUsageModal")) dialog->close(); client_=provider; desktop_ui::native_animation_set_preview(provider && desktop_ui::is_preview_backend(*provider)); }); client_=backend::make_backend(); show_power_usage_dialog(); form=first_top_level("powerUsageModal"); require(form && button(form,"Save")->isEnabled() && form->findChild<QCheckBox*>("powerUsageOption_interface")->isEnabled(),"production local power controls remain disconnected"); form->findChild<QCheckBox*>("powerUsageOption_interface")->setChecked(false); button(form,"Save")->click(); qApp->processEvents(); require(!QSettings().value("desktop/power/interface",true).toBool() && QSettings().value("preview/power/interface",true).toBool() && !desktop_ui::native_animation_allowed(desktop_ui::NativeAnimationCategory::Interface),"production Save did not apply isolated local preference"); show_power_usage_dialog(); form=first_top_level("powerUsageModal"); form->findChild<QCheckBox*>("powerUsageOption_interface")->setChecked(true); button(form,"Cancel")->click(); qApp->processEvents(); require(!QSettings().value("desktop/power/interface",true).toBool(),"production Cancel applied draft"); }
+        require(desktop_ui::native_animation_allowed(desktop_ui::NativeAnimationCategory::Interface),"production scope leaked into preview playback");
+        std::cout << "[ok ] source Power Usage groups/counts/Cancel,actual preview+production Save/live motion,forced battery and short-window scrolling,spoiler texture pause/resume and typing timer;absent media engines unverified\n";
+
     }
 
     void check_preview_contact_note_limit() {
@@ -17737,7 +17766,7 @@ protected:
         QSettings sendPrefs; const QStringList sendKeys={"desktop/send_files/group","desktop/send_files/as_documents","desktop/send_files/high_quality"}; QMap<QString,QVariant> oldSendPrefs; for(const auto& key:sendKeys) { oldSendPrefs[key]=sendPrefs.value(key); sendPrefs.remove(key); }
         const auto restoreSendPrefs=qScopeGuard([&] { for(const auto& key:sendKeys) if(oldSendPrefs[key].isValid()) sendPrefs.setValue(key,oldSendPrefs[key]); else sendPrefs.remove(key); });
         const auto settle=[] { QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete); qApp->processEvents(QEventLoop::AllEvents,30); };
-        const auto wait=[&](const std::function<bool()>& predicate) { QElapsedTimer timer; timer.start(); while(!predicate() && timer.elapsed()<3500) { settle(); QThread::msleep(5); } return predicate(); };
+        const auto wait=[&](const std::function<bool()>& predicate,int timeout=3500) { if(predicate()) return true; QEventLoop loop; QTimer check,deadline; check.setInterval(5); deadline.setSingleShot(true); connect(&check,&QTimer::timeout,&loop,[&] { QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete); if(predicate()) loop.quit(); }); connect(&deadline,&QTimer::timeout,&loop,&QEventLoop::quit); check.start(); deadline.start(timeout); loop.exec(); return predicate(); };
         const auto oldStore=store_; const auto oldOwner=client_; const auto oldGeneration=session_generation_; const auto oldDraft=composer_snapshot(); const auto oldDrafts=composer_drafts_; const auto oldBefore=composer_before_edit_; const auto oldStashes=compose_stashes_,oldScheduledStashes=scheduled_stashes_;
         const auto restore=qScopeGuard([&] { modal_host_->dismissAll(); client_=oldOwner; session_generation_=oldGeneration; store_=oldStore; conversation_->setText(qstr(store_.selected_conversation_id())); render_store(); apply_composer_snapshot(oldDraft); composer_drafts_=oldDrafts; composer_before_edit_=oldBefore; compose_stashes_=oldStashes; scheduled_stashes_=oldScheduledStashes; });
         client_=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),"alice"); ++session_generation_; store_.clear(); store_.set_account_scope("files-fixture"); store_.set_current_user("alice"); store_.apply_sync(client_->conversation_sync()); const std::string peer="ref_user_hello_blake"; store_.set_selected_conversation(peer); conversation_->setText(qstr(peer)); render_store(); settle();
@@ -17891,7 +17920,9 @@ protected:
             QStringList paths;
             for(int i=0;i<13;++i) { const auto path=temporary.filePath(QString("queued-%1.bin").arg(i,2,10,QChar('0'))); QFile file(path); require(file.open(QIODevice::WriteOnly),"queued fixture creation failed"); file.write(i==10?QByteArray(2*1024*1024,'q'):QByteArray("Queued preparation fixture")); paths.push_back(path); }
             const auto openQueued=[&] { QSettings prefs; const auto previous=prefs.value("desktop/send_files/group"); prefs.setValue("desktop/send_files/group",false); send_attachments(paths); if(previous.isValid()) prefs.setValue("desktop/send_files/group",previous); else prefs.remove("desktop/send_files/group"); auto* result=dynamic_cast<NativeSendFilesDialog*>(first_top_level("sendFilesModal")); require(result && result->preparing() && result->files().size()==10 && !result->findChild<QCheckBox*>("sendFilesGroupItems")->isChecked() && !result->findChild<QCheckBox*>("sendFilesGroupItems")->isEnabled(),"source initial10/remaining queue or isolated ungrouped fixture missing"); return QPointer<NativeSendFilesDialog>(result); };
-            const auto baseline=count(); composer_->setText("Deferred batch caption"); QPointer<NativeSendFilesDialog> queued=openQueued(); queued->send->click(); require(count()==baseline && attachment_uploads_==0,"deferred Send uploaded an incomplete batch"); composer_->setText("Keep newer queued composer"); require(wait([&] { return attachment_uploads_==0 && count()==baseline+13 && !queued; }),"queued whole batch Send did not finish"); require(composer_->text()=="Keep newer queued composer","queued Send erased newer draft");
+            // Each of thirteen independent upload/GUI acknowledgements gets
+            // the same bounded completion budget as a single-item operation.
+            const auto baseline=count(); composer_->setText("Deferred batch caption"); QPointer<NativeSendFilesDialog> queued=openQueued(); queued->send->click(); require(count()==baseline && attachment_uploads_==0,"deferred Send uploaded an incomplete batch"); composer_->setText("Keep newer queued composer"); const bool wholeBatchReady=wait([&] { return attachment_uploads_==0 && count()==baseline+13 && !queued; },13*3500); if(!wholeBatchReady) { std::cerr<<"[batch] messages="<<count()-baseline<<" uploads="<<attachment_uploads_<<" page="<<bool(queued)<<" preparing="<<(queued && queued->preparing())<<" prepared="<<(queued?queued->files().size():0)<<std::endl; save_gui_smoke_capture(queued?static_cast<QWidget*>(queued.data()):this,"queued-batch-failure"); } require(wholeBatchReady,"queued whole batch Send did not finish"); require(composer_->text()=="Keep newer queued composer","queued Send erased newer draft");
             bool lastCaption=false; for(const auto& conversation:client_->conversation_sync().conversations) if(conversation.conversation_id==peer) for(const auto& message:conversation.messages) lastCaption|=message.filename=="queued-12.bin" && message.text=="Deferred batch caption"; require(lastCaption,"queued batch lost final caption/order");
             queued=openQueued(); std::weak_ptr<PreparedDesktopFileQueue> cancelled=queued->preparation; queued->reject(); settle(); require(wait([&] { return cancelled.expired(); }) && count()==baseline+13,"Cancel retained queue ownership or uploaded files");
             queued=openQueued(); const auto generation=session_generation_; std::weak_ptr<PreparedDesktopFileQueue> stale=queued->preparation; ++session_generation_; queued->send->click(); settle(); require(wait([&] { return stale.expired(); }) && count()==baseline+13 && !queued,"stale generation appended or sent queued files"); session_generation_=generation;
@@ -20118,7 +20149,9 @@ protected:
             std::cout << "[ok ] settings overlay width/search/scroll-bottom/thumb-sync and scale row interaction\n"; std::cout << "[timing] cumulative_ms=" << smoke_elapsed.elapsed() << std::endl;
             capture_settings("settings-hub-runtime"); modal_host_->dismissAll();
             check_preview_power_usage();
+            std::cerr << "[stage] power preferences returned" << std::endl;
             check_preview_media_preferences();
+            std::cerr << "[stage] media preferences returned" << std::endl;
             namespace dt=desktop_ui::design;
             const auto original_variant=dt::active_theme_variant();
             show_settings_hub(); auto* chat_hub=first_top_level("settingsHubModal"); settings_row(chat_hub,"Chat Settings")->click();
@@ -20253,8 +20286,8 @@ protected:
             show_account_username_dialog(); auto* unavailable_username=first_top_level("accountUsernameModal"); require(unavailable_username,"normal-provider username form missing"); QPushButton* unavailable_username_save=nullptr; for(auto* action:unavailable_username->findChildren<QPushButton*>()) if(action->text()=="Save") unavailable_username_save=action; require(unavailable_username_save && !unavailable_username_save->isEnabled(),"unmapped production username update can report success"); unavailable_username->close(); qApp->processEvents();
             show_power_usage_dialog(); auto* unavailable_power=first_top_level("powerUsageModal"); require(unavailable_power,"normal-provider Power Usage missing");
             QPushButton* unavailable_save=nullptr; for(auto* action:unavailable_power->findChildren<QPushButton*>()) if(action->property("powerUsageAction").toBool()) unavailable_save=action;
-            require(unavailable_save && !unavailable_save->isEnabled(),"unmapped production animation preferences can report a saved state");
-            for(auto* check:unavailable_power->findChildren<QCheckBox*>()) require(!check->isEnabled(),"unmapped production playback option is editable");
+            require(unavailable_save && unavailable_save->isEnabled(),"production local animation preference Save unavailable");
+            for(auto* check:unavailable_power->findChildren<QCheckBox*>()) require(check->isEnabled(),"production local animation option disabled");
             unavailable_power->close(); qApp->processEvents();
             show_native_privacy_page(); auto* native_privacy=first_top_level("privacySettingsModal"); require(native_privacy,"normal-provider Privacy missing"); NativeSettingsRow* phone_privacy=nullptr; for(auto* row:native_privacy->findChildren<NativeSettingsRow*>()) if(row->label()=="Phone Number") phone_privacy=row; require(phone_privacy && phone_privacy->value()=="Unavailable","unverified privacy was presented as enforced"); phone_privacy->click(); auto* unsupported_choice=first_top_level("settingsChoiceModal"); require(unsupported_choice,"unsupported privacy choices missing"); for(auto* action:unsupported_choice->findChildren<QPushButton*>()) if(action->text()=="Save") require(!action->isEnabled(),"unsupported normal privacy Save was enabled"); modal_host_->dismissAll();
 
@@ -23532,6 +23565,7 @@ protected:
     }
 
     void render_store() {
+        desktop_ui::native_animation_set_preview(client_ && desktop_ui::is_preview_backend(*client_));
         update_tray_unread_icon();
         if(message_selection_owner_.lock()!=client_ || message_selection_generation_!=session_generation_ || message_selection_user_!=store_.current_user_id()) { message_selection_owner_=client_; message_selection_generation_=session_generation_; message_selection_user_=store_.current_user_id(); scheduled_delete_inflight_=false; ordinary_delete_inflight_=false; if(message_header_animation_) message_header_animation_->stop(); message_header_progress_=0.; message_header_selected_=false; messages_->clearMessageSelection(false); }
         if(scheduled_history_active() && (scheduled_owner_.lock()!=client_ || scheduled_generation_!=session_generation_ || scheduled_user_!=store_.current_user_id() || scheduled_peer_!=store_.selected_conversation_id())) leave_scheduled_history(false);
@@ -26860,7 +26894,7 @@ protected:
     QMetaObject::Connection native_toast_context_destroyed_;
     QTimer* native_toast_timer_=nullptr;
     QGraphicsOpacityEffect* native_toast_opacity_=nullptr;
-    QPropertyAnimation* native_toast_fade_=nullptr;
+    NativePropertyAnimation* native_toast_fade_=nullptr;
     QToolButton* ttl_button_=nullptr;
     bool legacy_info_cover_=false;
     std::string current_device_id_;
@@ -26994,7 +27028,7 @@ protected:
     NativeTopBarButton *scheduled_button_=nullptr,*scheduled_header_more_=nullptr;
     NativeTimelineSelectionBar* message_selection_bar_=nullptr;
     QWidget* message_header_stage_=nullptr;
-    QVariantAnimation* message_header_animation_=nullptr;
+    NativeVariantAnimation* message_header_animation_=nullptr;
     qreal message_header_progress_=0.;
     bool message_header_selected_=false;
     bool message_header_scheduled_=false,ordinary_delete_inflight_=false;

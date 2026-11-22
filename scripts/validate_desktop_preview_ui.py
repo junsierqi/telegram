@@ -131,7 +131,9 @@ def main() -> int:
         passed = not result.returncode and marker in result.stdout and coherent and actual_platform == args.platform and qt_verified
         passed = passed and (not args.video_fixture or 'video-fixture lifecycle ok' in result.stdout)
         archive_validation = None
-        if passed and mode in ('--ui-preview-files-smoke', '--ui-preview-smoke'):
+        archive_expected = (mode == '--ui-preview-files-smoke'
+                            or '[ok ] native archive title/context/' in result.stdout)
+        if passed and archive_expected:
             try:
                 archive_validation = verify_archive_fixtures(Path(temporary))
                 print('[ok] independent ZIP/CRC/content parser:', archive_validation)

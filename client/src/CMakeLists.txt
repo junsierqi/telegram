@@ -114,6 +114,7 @@ if(Qt6_FOUND)
     target_sources(app_desktop PRIVATE
         app_desktop/prepared_files.cpp app_desktop/prepared_files.h
         app_desktop/prepared_archive.cpp app_desktop/prepared_archive.h
+        app_desktop/desktop_animation_policy.cpp app_desktop/desktop_animation_policy.h
         app_desktop/native_media_layout.cpp app_desktop/native_media_layout.h
         app_desktop/desktop_assets.cpp app_desktop/desktop_assets.h
         app_desktop/desktop_widgets.cpp app_desktop/desktop_widgets.h
@@ -121,6 +122,12 @@ if(Qt6_FOUND)
     target_link_libraries(app_desktop PRIVATE Qt6::Svg)
     find_package(Qt6 REQUIRED COMPONENTS ZlibPrivate)
     target_link_libraries(app_desktop PRIVATE Qt6::ZlibPrivate)
+    add_executable(app_desktop_animation_policy_test
+        app_desktop/desktop_animation_policy.cpp app_desktop/desktop_animation_policy.h
+        app_desktop/desktop_animation_policy_test.cpp)
+    set_target_properties(app_desktop_animation_policy_test PROPERTIES AUTOMOC ON)
+    target_link_libraries(app_desktop_animation_policy_test PRIVATE Qt6::Core)
+    target_compile_features(app_desktop_animation_policy_test PRIVATE cxx_std_20)
     add_executable(app_desktop_prepared_archive_test
         app_desktop/prepared_archive.cpp app_desktop/prepared_files.cpp
         app_desktop/prepared_archive_test.cpp)

@@ -20,6 +20,7 @@
 //                        listens for messageContextMenuRequested().
 
 #include "app_desktop/desktop_chat_store.h"
+#include "app_desktop/desktop_animation_policy.h"
 #include "transport/control_plane_client.h"
 
 #include <QAbstractListModel>
@@ -271,7 +272,7 @@ private:
     void animateMessageSelection();
     QSet<QString> selected_ids_;
     QHash<QString,qreal> selection_levels_,selection_from_,selection_to_;
-    QVariantAnimation* selection_animation_=nullptr;
+    NativeVariantAnimation* selection_animation_=nullptr;
     qreal selection_progress_=0.,selection_start_=0.,selection_end_=0.;
     QString selection_pressed_id_,selection_anchor_;
     QString reaction_pressed_id_,reaction_pressed_token_;
@@ -283,7 +284,7 @@ private:
     DesktopBubblePalette palette_;
     QImage custom_wallpaper_;
     bool wallpaper_tiled_=false;
-    QVariantAnimation* wallpaper_transition_=nullptr;
+    NativeVariantAnimation* wallpaper_transition_=nullptr;
     int wallpaper_phase_=0,previous_wallpaper_phase_=0;
     std::string wallpaper_account_scope_;
     QString empty_state_text_ {QStringLiteral("Select a chat to start messaging")};

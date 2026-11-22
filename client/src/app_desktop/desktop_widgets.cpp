@@ -1,4 +1,5 @@
 #include "app_desktop/desktop_widgets.h"
+#include "app_desktop/desktop_animation_policy.h"
 #include "app_desktop/design_tokens.h"
 #include "app_desktop/desktop_assets.h"
 #include "app_desktop/prepared_files.h"
@@ -680,7 +681,7 @@ private:
     void settle();
     void toggled(bool checked);
     QAbstractButton* button_;
-    QVariantAnimation animation_;
+    NativeVariantAnimation animation_;
     NativeRippleAnimation ripple_;
     bool target_=false;
 };
@@ -1311,7 +1312,7 @@ struct NativeSlideWrap::Impl {
         if(changed) { owner->setFixedHeight(next); owner->updateGeometry(); if(auto* parent=owner->parentWidget(); parent && parent->layout()) parent->layout()->activate(); }
         updating=false; if(changed && owner->heightChanged) owner->heightChanged();
     }
-    NativeSlideWrap* owner; QWidget* content; QVariantAnimation animation; int naturalHeight=0; qreal progress=1.; bool shown=true,updating=false;
+    NativeSlideWrap* owner; QWidget* content; NativeVariantAnimation animation; int naturalHeight=0; qreal progress=1.; bool shown=true,updating=false;
 };
 NativeSlideWrap::NativeSlideWrap(QWidget* content,QWidget* parent):QWidget(parent),impl_(std::make_unique<Impl>(this,content)) { setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed); refreshContentHeight(); }
 NativeSlideWrap::~NativeSlideWrap()=default;
@@ -1350,7 +1351,7 @@ public:
         }
     }
 private:
-    struct Pulse { explicit Pulse(QWidget* owner):grow(owner),fade(owner) {} QVariantAnimation grow,fade; QPointF origin; int radius=0; qreal progress=0.,opacity=1.; bool fading=false; };
+    struct Pulse { explicit Pulse(QWidget* owner):grow(owner),fade(owner) {} NativeVariantAnimation grow,fade; QPointF origin; int radius=0; qreal progress=0.,opacity=1.; bool fading=false; };
     QWidget* owner_; std::vector<std::shared_ptr<Pulse>> pulses_;
 };
 
@@ -1602,7 +1603,7 @@ protected:
     }
 private:
     void sync() { const bool next=isChecked(); if(target_==next && motion_.state()==QAbstractAnimation::Running) return; target_=next; motion_.stop(); if(!isVisible()) { level_=next ? 1. : 0.; update(); return; } motion_.setStartValue(level_); motion_.setEndValue(next ? 1. : 0.); motion_.start(); }
-    QVariantAnimation motion_; qreal level_=0.; bool target_=false;
+    NativeVariantAnimation motion_; qreal level_=0.; bool target_=false;
 };
 
 class NotificationSeparator final : public QWidget {
@@ -1695,7 +1696,7 @@ protected:
         p.setFont(text); p.setPen(design::colorize_theme_color(QColor(service[scheme]),variant)); p.drawText(QPoint(83,12+QFontMetrics(name).height()+qRound(QFontMetricsF(text).ascent())),QFontMetrics(text).elidedText("This is a sample notification",Qt::ElideRight,available)); desktop_assets::native_icon("notification_close",10,design::colorize_theme_color(QColor(close[scheme]),variant)).paint(&p,QRect(299,12,10,10));
     }
 private:
-    QVariantAnimation opacity_; bool shown_=false;
+    NativeVariantAnimation opacity_; bool shown_=false;
 };
 QString notification_corner_at(QRect screen,QPoint point) {
     if(!screen.contains(point)) return {}; const int x=point.x()-screen.x(),y=point.y()-screen.y(),w=screen.width()/3,h=screen.height()/3;
@@ -1705,7 +1706,7 @@ QString notification_corner_at(QRect screen,QPoint point) {
 }
 struct NativeNotificationPosition::Impl {
     explicit Impl(NativeNotificationPosition* owner):motion(owner) { motion.setDuration(150); QObject::connect(&motion,&QVariantAnimation::valueChanged,owner,[this,owner](const QVariant& value) { level=value.toReal(); owner->update(); }); }
-    QString corner="Bottom Right",pressed,hovered; int count=3; qreal level=3.; QVariantAnimation motion; QImage monitor; QColor tint; int scale=0; QRect display; QVector<NotificationDemo*> demos;
+    QString corner="Bottom Right",pressed,hovered; int count=3; qreal level=3.; NativeVariantAnimation motion; QImage monitor; QColor tint; int scale=0; QRect display; QVector<NotificationDemo*> demos;
     void showDemos(NativeNotificationPosition* owner,const QString& next) {
         hovered=next; owner->setCursor(next.isEmpty() ? Qt::ArrowCursor : Qt::PointingHandCursor);
         const auto area=display.isValid() ? display : owner->screen() ? owner->screen()->availableGeometry() : QRect(0,0,1280,720);
@@ -1742,7 +1743,7 @@ void NativeNotificationPosition::paintEvent(QPaintEvent*) {
 class NativeNotificationCountSlider::Motion {
 public:
     explicit Motion(NativeNotificationCountSlider* owner):animation(owner) { animation.setDuration(150); QObject::connect(&animation,&QVariantAnimation::valueChanged,owner,[this,owner](const QVariant& value) { active=value.toReal(); owner->update(); }); }
-    QVariantAnimation animation; qreal active=0.;
+    NativeVariantAnimation animation; qreal active=0.;
 };
 NativeNotificationCountSlider::NativeNotificationCountSlider(QWidget* parent):QSlider(Qt::Horizontal,parent),motion_(std::make_unique<Motion>(this)) { setRange(1,5); setSingleStep(1); setPageStep(1); setFixedHeight(39); setFocusPolicy(Qt::StrongFocus); setAccessibleName("Notifications count"); connect(this,&QSlider::valueChanged,this,[this](int value) { motion_->animation.stop(); if(!isVisible()) { motion_->active=value-1; update(); return; } motion_->animation.setStartValue(motion_->active); motion_->animation.setEndValue(double(value-1)); motion_->animation.start(); }); }
 NativeNotificationCountSlider::~NativeNotificationCountSlider()=default;
@@ -1762,7 +1763,7 @@ struct NativeTimePartInput::Impl {
     Impl(QString singular,QString plural,int maximum,int step,NativeTimePartInput* owner):singular(std::move(singular)),plural(std::move(plural)),maximum(maximum),step(step),focus(owner),spread(owner) {
         focus.setDuration(150); spread.setDuration(150); QObject::connect(&focus,&QVariantAnimation::valueChanged,owner,[this,owner](const QVariant& value) { level=value.toReal(); owner->update(); }); QObject::connect(&spread,&QVariantAnimation::valueChanged,owner,[this,owner](const QVariant& value) { widthLevel=value.toReal(); owner->update(); });
     }
-    QString singular,plural; int maximum,step; bool correcting=false; qreal level=0.,widthLevel=0.; int borderStart=0; QVariantAnimation focus,spread; QPointer<NativeTimePartInput> previous,next;
+    QString singular,plural; int maximum,step; bool correcting=false; qreal level=0.,widthLevel=0.; int borderStart=0; NativeVariantAnimation focus,spread; QPointer<NativeTimePartInput> previous,next;
 };
 NativeTimePartInput::NativeTimePartInput(QString singular,QString plural,int maximum,int wheelStep,QWidget* parent):QLineEdit(parent),impl_(std::make_unique<Impl>(std::move(singular),std::move(plural),maximum,wheelStep,this)) {
     setFixedHeight(30); setFrame(false); setFont(notification_font(14)); setInputMethodHints(Qt::ImhDigitsOnly|Qt::ImhNoPredictiveText); setAccessibleName(impl_->plural);
@@ -1817,7 +1818,7 @@ struct NativeClockInput::Impl {
         focus.stop(); focus.setStartValue(level); focus.setEndValue(value ? 1. : 0.); focus.start();
     }
     NativeClockInput* owner; NativeTimePartInput* hour=nullptr; NativeTimePartInput* minute=nullptr; QLabel* colon=nullptr;
-    QVariantAnimation focus,spread,errorMotion; qreal level=0.,widthLevel=1.,errorLevel=0.; bool error=false; int borderStart=0; QTime previous;
+    NativeVariantAnimation focus,spread,errorMotion; qreal level=0.,widthLevel=1.,errorLevel=0.; bool error=false; int borderStart=0; QTime previous;
 };
 NativeClockInput::NativeClockInput(QTime initial,QWidget* parent):QWidget(parent),impl_(std::make_unique<Impl>(this)) {
     setFixedHeight(30); setMinimumWidth(72); setStyleSheet("background:transparent;"); setMouseTracking(true); setAccessibleName("Time");
@@ -2023,7 +2024,7 @@ protected:
     void paintEvent(QPaintEvent*) override { QPainter painter(this); painter.setRenderHint(QPainter::Antialiasing); if(!isEnabled()) painter.setOpacity(.5); paint_peer_color_circle(painter,QRectF(rect()),choice_.palette); if(level_>0.) { painter.setPen(QPen(QColor(design::active_theme().surface),2*level_)); painter.setBrush(Qt::NoBrush); painter.drawEllipse(QRectF(rect()).adjusted(3,3,-3,-3)); } }
     void hideEvent(QHideEvent* event) override { motion_.stop(); level_=selected_ ? 1. : 0.; QAbstractButton::hideEvent(event); }
 private:
-    NativePeerColorChoice choice_; QVariantAnimation motion_; qreal level_=0.; bool selected_=false;
+    NativePeerColorChoice choice_; NativeVariantAnimation motion_; qreal level_=0.; bool selected_=false;
 };
 }
 
@@ -2075,7 +2076,7 @@ void NativePeerColorCover::paintEvent(QPaintEvent*) {
 
 struct NativePeerColorTabs::Impl {
     explicit Impl(NativePeerColorTabs* owner):owner(owner),motion(owner) { motion.setObjectName("nativePeerColorTabAnimation"); motion.setDuration(300); motion.setEasingCurve(QEasingCurve::OutQuint); QObject::connect(&motion,&QVariantAnimation::valueChanged,owner,[this](const QVariant& value) { position=value.toReal(); this->owner->update(); }); for(int i=0;i<2;++i) { auto* button=new PeerColorHitButton(i ? "Name" : "Profile",owner); button->setObjectName(i ? "peerColorNameTab" : "peerColorProfileTab"); buttons.push_back(button); QObject::connect(button,&QAbstractButton::clicked,owner,[owner,i] { owner->setCurrentIndex(i); }); } }
-    NativePeerColorTabs* owner; QVariantAnimation motion; QVector<PeerColorHitButton*> buttons; int current=0; qreal position=0.;
+    NativePeerColorTabs* owner; NativeVariantAnimation motion; QVector<PeerColorHitButton*> buttons; int current=0; qreal position=0.;
 };
 NativePeerColorTabs::NativePeerColorTabs(QWidget* parent):QWidget(parent),impl_(std::make_unique<Impl>(this)) { setFixedHeight(36); }
 NativePeerColorTabs::~NativePeerColorTabs()=default;
@@ -2308,7 +2309,7 @@ private:
         if(height()>46) { painter.drawPixmap(QRect(0,23,10,height()-46),p.left); painter.drawPixmap(QRect(width()-10,23,10,height()-46),p.right); }
         if(width()>46) { painter.drawPixmap(QRect(23,0,width()-46,10),p.top); painter.drawPixmap(QRect(23,height()-10,width()-46,10),p.bottom); }
     }
-    QVariantAnimation fade_; qreal opacity_=0; bool hiding_=false; QStringList variants_; QSize single_{40,40}; int selected_=-1,pressed_=-1; QPointer<QWidget> return_focus_; std::function<void(QString)> chosen_;
+    NativeVariantAnimation fade_; qreal opacity_=0; bool hiding_=false; QStringList variants_; QSize single_{40,40}; int selected_=-1,pressed_=-1; QPointer<QWidget> return_focus_; std::function<void(QString)> chosen_;
 };
 
 class NativeEmojiCell final : public QPushButton {
@@ -2992,7 +2993,7 @@ protected:
     }
 private:
     void nextCheckState() override { if(!isChecked()) QToolButton::nextCheckState(); }
-    QString name_; int frame_=0; qreal selected_=0; QVariantAnimation animation_,selection_;
+    QString name_; int frame_=0; qreal selected_=0; NativeVariantAnimation animation_,selection_;
 };
 class PhotoColorControl final : public QToolButton {
 public:
@@ -3045,7 +3046,7 @@ protected:
 private:
     bool pressed_=false;
     qreal progress_=0;
-    QVariantAnimation expansion_;
+    NativeVariantAnimation expansion_;
     void expand(bool value) { expansion_.stop(); expansion_.setStartValue(progress_); expansion_.setEndValue(value ? 1. : 0.); expansion_.setDuration(qRound(200*std::abs((value ? 1. : 0.)-progress_))); expansion_.start(); }
     void change(qreal y) { ratio=std::clamp(1-(std::clamp(y,36.,254.)-36)/218,.1,1.); if(changed) changed(ratio); update(); }
 };
@@ -3802,7 +3803,7 @@ protected:
     void keyPressEvent(QKeyEvent* e) override { if(e->key()==Qt::Key_Left || e->key()==Qt::Key_Right) { cover=position=std::clamp<qint64>(cover+(e->key()==Qt::Key_Left?-100:100),from,till); if(changed) changed(3,cover); update(); e->accept(); } else QWidget::keyPressEvent(e); }
 private:
     void setView(qreal zoom,qreal start) { zoom_=std::clamp(zoom,1.,std::max(1.,duration/2000.)); view_from_=std::clamp(start,0.,std::max<qreal>(0,duration-visibleSpan())); rangeUpdated(); if(rangeChanged) rangeChanged(); }
-    void updateHints() { const auto toggle=[this](bool next,bool& shown,QVariantAnimation& animation,qreal value) { if(next==shown) return; shown=next; animation.stop(); animation.setStartValue(value); animation.setEndValue(next?1.:0.); animation.setDuration(150); animation.start(); }; toggle(hiddenLeft(),leftShown_,hintLeft_,leftOpacity_); toggle(hiddenRight(),rightShown_,hintRight_,rightOpacity_); }
+    void updateHints() { const auto toggle=[this](bool next,bool& shown,NativeVariantAnimation& animation,qreal value) { if(next==shown) return; shown=next; animation.stop(); animation.setStartValue(value); animation.setEndValue(next?1.:0.); animation.setDuration(150); animation.start(); }; toggle(hiddenLeft(),leftShown_,hintLeft_,leftOpacity_); toggle(hiddenRight(),rightShown_,hintRight_,rightOpacity_); }
     void scrollToSelection() { const auto span=visibleSpan(); const auto target=std::clamp<qreal>(till-from<=span?(from+till)/2.-span/2:from,0,std::max<qreal>(0,duration-span)); scroll_.stop(); scroll_.setStartValue(view_from_); scroll_.setEndValue(target); scroll_.setDuration(250); scroll_.setEasingCurve(QEasingCurve::OutCubic); scroll_.start(); }
     void apply(QPoint point) {
         const auto value=timeAt(point.x()-grabShift_); const auto minimum=std::min<qint64>(100,duration);
@@ -3815,7 +3816,7 @@ private:
         if(dragging() && zoom_>1 && (point.x()-grabShift_<strip().x() || point.x()-grabShift_>strip().x()+strip().width())) { if(!edge_.isActive()) edge_.start(16); } else edge_.stop();
         if(changed && drag_ && drag_!=5) changed(drag_==3?3:0,drag_==3?cover:drag_==2?till:from); rangeUpdated();
     }
-    QLineEdit* edit_; QPointer<QWidget> focusReturn_; int drag_=0,grabShift_=0; QPoint last_; qreal zoom_=1,view_from_=0,leftOpacity_=0,rightOpacity_=0; bool leftShown_=false,rightShown_=false; qint64 grabStart_=0,startFrom_=0,startTill_=0,startCover_=0; QTimer edge_; QVariantAnimation scroll_,hintLeft_,hintRight_;
+    QLineEdit* edit_; QPointer<QWidget> focusReturn_; int drag_=0,grabShift_=0; QPoint last_; qreal zoom_=1,view_from_=0,leftOpacity_=0,rightOpacity_=0; bool leftShown_=false,rightShown_=false; qint64 grabStart_=0,startFrom_=0,startTill_=0,startCover_=0; QTimer edge_; NativeVariantAnimation scroll_,hintLeft_,hintRight_;
 };
 
 class VideoEditorQuality final : public QWidget {
@@ -3842,7 +3843,7 @@ protected:
 private:
     int dotX(int index) const { return 18+std::max(1,width()-36)*index/std::max(1,int(levels.size())-1); }
     void chooseAt(qreal x) { const auto index=std::clamp(qRound(std::clamp(x-18,0.,qreal(std::max(1,width()-36)))*(levels.size()-1)/std::max(1,width()-36)),0,int(levels.size())-1); choose(levels[index]); }
-    bool pressed_=false; qreal active_=-1; QVariantAnimation shift_;
+    bool pressed_=false; qreal active_=-1; NativeVariantAnimation shift_;
 };
 class VideoCoverOverlay final : public QWidget {
 public:
@@ -3872,7 +3873,7 @@ struct NativeVideoEditor::Impl {
     QToolButton* play=nullptr;
     VideoCoverOverlay* coverOverlay=nullptr;
     QImage bubbleImage;
-    QVariantAnimation bubbleAnimation,captureAnimation;
+    NativeVariantAnimation bubbleAnimation,captureAnimation;
     QTimer bubbleHide,seekTimer;
     QElapsedTimer bubbleClock;
     qreal bubbleShown=0,captureShown=0;
@@ -4940,7 +4941,7 @@ class BoostProgress final : public QWidget {
 
   private:
     NativeBoostCounters state_, original_;
-    QVariantAnimation motion_;
+    NativeVariantAnimation motion_;
     double ratio_ = 0;
 };
 class BoostLevel final : public QWidget {
@@ -5079,7 +5080,7 @@ struct NativeBoostDialog::Impl {
     QWidget *body = nullptr;
     QVBoxLayout *layout = nullptr;
     BoostHeader *header = nullptr;
-    QVariantAnimation *headerMotion = nullptr;
+    NativeVariantAnimation *headerMotion = nullptr;
     QToolButton *close = nullptr;
     BoostProgress *meter = nullptr;
     BoostCaption *title = nullptr;
@@ -5142,7 +5143,7 @@ struct NativeBoostDialog::Impl {
         pinned->setObjectName("boostPinnedTitle");
         pinned->setGeometry(24, 12, 292, 24);
         pinned->setOpacity(0);
-        headerMotion = new QVariantAnimation(q);
+        headerMotion = new NativeVariantAnimation(q);
         headerMotion->setDuration(150);
         QObject::connect(headerMotion, &QVariantAnimation::valueChanged, q, [this](const QVariant& value) {
             header->setOpacity(value.toReal());
