@@ -1318,3 +1318,10 @@ Strict original comparison remains 26 failed/9 alignment-unverified states with 
 - Source first10 parallel-and-joined preparation followed by one queued file at a time;same confirmation and title convention,no invented loading modal. Add extends the queue.
 - Send/Stash wait for the complete selection;last deferred action wins. Cancel/stale owner and later-file error retain the draft and prevent partial sends. File mutation controls wait for preparation;caption stays editable.
 - Generated Qt13/14-file flow passes Send,Cancel,stale generation,late error,Add/Stash,original removal/restore and snapshot cleanup. Normal O2 `4b837faa29ade4baa16c2d90abe24e344cf6865262788f434b163e31ebc0565b` passes full UI,files light/dark2/Windows,GUI and TCP;48 source checks retained. Initial first10 join and full native media/drag states remain open;Wallet deferred.
+
+
+## Pass404 ? animated GIF and image confirmation (partial)
+
+- Source large animated preview with native small-animation scaling;cached QMovie read devices support pause/resume/hide and Stash after source removal. GIF menu/option semantics differ from static photo and are preserved.
+- Original play masks imported with source provenance. Actual GIF screenshot exposed an older opaque rectangle behind media controls;transparent container plus rendered-corner regression fixes static and animated previews.
+- Qt MIME fallback repairs picker-advertised image formats;BMP confirmation checked. Normal O2 `3a00643f3f7b2244f14a0b1e9e15444c992578fb6c1c8ffd18bddb980f7db015` passes full UI,files light/dark2/Windows,GUI and TCP,including new GIF frame/lifecycle/mixed-mode cases. Qt decoder adaptation and visibility pause are not full official decoder/power integration. Video/album/HD/spoiler/drag/frontend states remain;Wallet last.

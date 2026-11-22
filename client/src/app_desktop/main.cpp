@@ -29,6 +29,7 @@
 #include <QHelpEvent>
 #include <QToolTip>
 #include <QImageReader>
+#include <QMovie>
 #include <QImageIOHandler>
 #include <QInputMethodEvent>
 #include <QSaveFile>
@@ -3191,7 +3192,8 @@ std::string guess_mime_type(const QFileInfo& info) {
     if (suffix == "m4a") return "audio/mp4";
     if (suffix == "pdf") return "application/pdf";
     if (suffix == "zip") return "application/zip";
-    return "application/octet-stream";
+    const auto mime=QMimeDatabase().mimeTypeForFile(info).name();
+    return mime.isEmpty() ? "application/octet-stream" : str(mime);
 }
 
 QString drop_kind_for_mime(const std::string& mime_type) {
@@ -5902,10 +5904,15 @@ bool prepared_desktop_photo(const PreparedDesktopFile& file) {
     return !file.thumbnail.isNull() && !file.animated && file.mime.startsWith("image/") && size.width()>0 && size.height()>0 && size.width()<=qint64(20)*size.height() && size.height()<=qint64(20)*size.width();
 }
 
+bool prepared_desktop_media_preview(const PreparedDesktopFile& file) {
+    return prepared_desktop_photo(file) || (file.animated && file.mime.startsWith("image/") && !file.thumbnail.isNull());
+}
+
 class NativeSendPhotoControls final : public QWidget {
 public:
     explicit NativeSendPhotoControls(QWidget* parent):QWidget(parent) {
         setObjectName("sendPhotoControls"); setFixedSize(48,26);
+        setAttribute(Qt::WA_NoSystemBackground); setStyleSheet("background:transparent;border:none;");
         more=new NativeTopBarButton("send_file_more",this); remove=new NativeTopBarButton("send_file_remove",this);
         more->setObjectName("sendPhotoMore"); remove->setObjectName("sendPhotoRemove"); more->setAccessibleName("Photo options"); remove->setAccessibleName("Delete photo");
         more->setGeometry(0,0,24,26); remove->setGeometry(24,0,24,26);
@@ -5919,22 +5926,52 @@ protected:
 class NativeSendPhotoPreview final : public QWidget {
 public:
     NativeSendPhotoPreview(PreparedDesktopFile file,QWidget* parent):QWidget(parent),file_(std::move(file)) {
-        setObjectName("sendPhotoPreview"); const auto size=file_.dimensions.isValid() ? file_.dimensions : file_.thumbnail.size();
+        setObjectName("sendPhotoPreview"); auto size=file_.dimensions.isValid() ? file_.dimensions : file_.thumbnail.size();
+        if(file_.animated && file_.mime!="image/webp" && size.isValid()) {
+            if(qint64(size.width())*245>qint64(size.height())*308) { if(size.width()<308) size=QSize(308,size.height()*308/size.width()); }
+            else if(size.height()<245) size=QSize(size.width()*245/size.height(),245);
+        }
         int width=std::min(308,std::max(20,size.width())); const int maximum=std::min(qRound(1.5*width),245); int height=qRound(qreal(size.height())*width/std::max(1,size.width()));
         if(height>maximum) { width=std::max(20,qRound(qreal(width)*maximum/height)); height=maximum; }
         media_=QSize(width,std::max(1,height)); setFixedHeight(std::max(36,media_.height())); controls=new NativeSendPhotoControls(this);
+        if(file_.animated) {
+            animation_device_=file_.content.open();
+            if(animation_device_) {
+                movie_=std::make_unique<QMovie>(); movie_->setDevice(animation_device_.get()); updateAnimationScale(); movie_->setCacheMode(QMovie::CacheNone);
+                connect(movie_.get(),&QMovie::frameChanged,this,[this](int) { if(playback_paused_ || !animationVisible()) movie_->setPaused(true); update(); });
+                connect(movie_.get(),&QMovie::error,this,[this](QImageReader::ImageReaderError) { update(); });
+            }
+        }
     }
     QRect photoRect() const { return QRect(QPoint((width()-media_.width())/2,(height()-media_.height())/2),media_); }
+    int animationFrame() const { return movie_?movie_->currentFrameNumber():-1; }
+    bool animationPaused() const { return movie_ && movie_->state()==QMovie::Paused; }
+    void setPlaybackPaused(bool paused) { playback_paused_=paused; refreshAnimation(); }
     NativeSendPhotoControls* controls;
 protected:
+    void showEvent(QShowEvent* event) override { QWidget::showEvent(event); refreshAnimation(); }
+    void hideEvent(QHideEvent* event) override { if(movie_) movie_->setPaused(true); QWidget::hideEvent(event); }
+    void changeEvent(QEvent* event) override { QWidget::changeEvent(event); if(event->type()==QEvent::EnabledChange) refreshAnimation(); }
+    bool event(QEvent* event) override { const auto handled=QWidget::event(event); if(event->type()==QEvent::DevicePixelRatioChange) updateAnimationScale(); return handled; }
     void resizeEvent(QResizeEvent* event) override { QWidget::resizeEvent(event); controls->move(width()-28-5-48,5); }
     void paintEvent(QPaintEvent*) override {
         QPainter p(this); p.setRenderHint(QPainter::Antialiasing); p.setRenderHint(QPainter::SmoothPixmapTransform); const auto imageRect=photoRect();
         if(file_.mime!="image/webp") { QPainterPath clip; clip.addRoundedRect(QRectF(28,0,std::max(1,width()-56),height()),6,6); p.setClipPath(clip); p.fillRect(QRect(28,0,std::max(1,width()-56),height()),native_resolved_color("windowBgOver",QColor("#f1f1f1"))); }
-        p.fillRect(imageRect,Qt::white); p.drawImage(imageRect,file_.thumbnail);
+        refreshAnimation(); const auto frame=movie_?movie_->currentImage():QImage();
+        p.fillRect(imageRect,Qt::white); p.drawImage(imageRect,frame.isNull()?file_.thumbnail:frame);
+        if(file_.animated && frame.isNull()) {
+            const QRect play(imageRect.x()+(imageRect.width()-44)/2,imageRect.y()+(imageRect.height()-44)/2,44,44); p.setPen(Qt::NoPen); p.setBrush(native_resolved_color("msgDateImgBg",QColor(0,0,0,100))); p.drawEllipse(play);
+            desktop_assets::application_grayscale_icon(":/controls/history_file_play",Qt::white).paint(&p,play.adjusted(6,6,-6,-6));
+        }
     }
 private:
+    bool animationVisible() const { return isVisible() && isEnabled() && !visibleRegion().isEmpty(); }
+    void updateAnimationScale() { if(movie_) movie_->setScaledSize(QSize(qRound(media_.width()*devicePixelRatioF()),qRound(media_.height()*devicePixelRatioF()))); }
+    void refreshAnimation() { if(!movie_ || !movie_->isValid()) return; if(playback_paused_ || !animationVisible()) { movie_->setPaused(true); return; } if(movie_->state()==QMovie::NotRunning) movie_->start(); else if(movie_->state()==QMovie::Paused) movie_->setPaused(false); }
     PreparedDesktopFile file_; QSize media_;
+    std::unique_ptr<QIODevice> animation_device_;
+    std::unique_ptr<QMovie> movie_;
+    bool playback_paused_=false;
 };
 
 class NativeSendFilePreview final : public QWidget {
@@ -5993,7 +6030,7 @@ public:
         scroll_=new NativeSendFilesScrollArea(this); scroll_->setObjectName("sendFilesScrollArea"); scroll_->setMinimumHeight(44); scroll_->setMaximumHeight(1280); scroll_->setWidgetResizable(true); scroll_->setFrameShape(QFrame::NoFrame); scroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff); root_->addWidget(scroll_);
         sendWay_=new QWidget(this); auto* sendWayLayout=new QVBoxLayout(sendWay_); sendWayLayout->setContentsMargins(28,20,28,0); sendWayLayout->setSpacing(0);
         asDocuments_=new NativeCheckBox("Send as a document",sendWay_); asDocuments_->setObjectName("sendFilesAsDocuments"); sendWayLayout->addWidget(asDocuments_); root_->addWidget(sendWay_);
-        connect(asDocuments_,&QCheckBox::toggled,this,[this](bool checked) { for(auto& file:files_) if(prepared_desktop_photo(file)) file.as_document=checked; refreshFiles(); });
+        connect(asDocuments_,&QCheckBox::toggled,this,[this](bool checked) { for(auto& file:files_) if(prepared_desktop_media_preview(file)) file.as_document=checked; refreshFiles(); });
         auto* wrap=new QWidget(this); auto* body=new QVBoxLayout(wrap); body->setContentsMargins(28,8,28,0); body->setSpacing(0);
         caption_=new NativeContactNoteField(wrap); caption_->setCaptionMode(); body->addWidget(caption_); caption_->editor()->setPlainText(caption); caption_->setHeightChangedCallback([this] { fit(); }); root_->addWidget(wrap);
         auto* actions=new QHBoxLayout(); actions->setContentsMargins(6,10,10,10); actions->setSpacing(0);
@@ -6028,7 +6065,7 @@ public:
     NativeBoxButton *add,*cancel,*send;
     NativeContactNoteField* captionField() const { return caption_; }
     const std::vector<PreparedDesktopFile>& files() const { return files_; }
-    void appendFiles(std::vector<PreparedDesktopFile> files) { const bool documents=asDocuments_->isChecked(); const bool hasPhoto=std::any_of(files_.begin(),files_.end(),prepared_desktop_photo); for(auto& file:files) { if(hasPhoto && prepared_desktop_photo(file)) file.as_document=documents; files_.push_back(std::move(file)); } refreshFiles(); }
+    void appendFiles(std::vector<PreparedDesktopFile> files) { const auto first=std::find_if(files_.begin(),files_.end(),prepared_desktop_media_preview); const bool hasMedia=first!=files_.end(),documents=hasMedia?first->as_document:asDocuments_->isChecked(); for(auto& file:files) { if(hasMedia && prepared_desktop_media_preview(file)) file.as_document=documents; files_.push_back(std::move(file)); } refreshFiles(); }
     void replaceFile(int index,PreparedDesktopFile file) { if(index<0 || index>=int(files_.size())) return; file.as_document=files_[index].as_document; file.caption=files_[index].caption; files_[index]=std::move(file); refreshFiles(); }
     void replacePhoto(int index,QImage image) { if(index<0 || index>=int(files_.size()) || image.isNull()) return; QByteArray bytes; QBuffer buffer(&bytes); buffer.open(QIODevice::WriteOnly); const bool jpeg=files_[index].mime=="image/jpeg"; if(!image.save(&buffer,jpeg ? "JPEG" : "PNG")) return; auto& file=files_[index]; file.content=desktop_ui::PreparedFileContent::fromBytes(std::move(bytes)); file.dimensions=image.size(); file.thumbnail=image.scaled(1024,1024,Qt::KeepAspectRatio,Qt::SmoothTransformation); file.animated=false; if(!jpeg && file.mime!="image/png") { file.mime="image/png"; file.name=QFileInfo(file.name).completeBaseName()+".png"; } refreshFiles(); }
     void renameFile(int index,const QString& name) { if(index>=0 && index<int(files_.size()) && !name.trimmed().isEmpty()) { files_[index].name=name; refreshFiles(); } }
@@ -6038,7 +6075,7 @@ public:
         auto* content=new QWidget(); content->setStyleSheet(QString("background:%1;").arg(native_resolved_color("boxBg",Qt::white).name())); auto* rows=new QVBoxLayout(content); rows->setContentsMargins(0,0,0,18); rows->setSpacing(10);
         for(int i=0;i<int(files_.size());++i) {
             NativeTopBarButton *more,*remove;
-            if(prepared_desktop_photo(files_[i]) && !files_[i].as_document) { auto* row=new NativeSendPhotoPreview(files_[i],content); rows->addWidget(row); more=row->controls->more; remove=row->controls->remove; }
+            if(prepared_desktop_media_preview(files_[i]) && !files_[i].as_document) { auto* row=new NativeSendPhotoPreview(files_[i],content); rows->addWidget(row); more=row->controls->more; remove=row->controls->remove; }
             else { auto* row=new NativeSendFilePreview(files_[i],content); rows->addWidget(row); more=row->more; remove=row->remove; row->renameRequested=[this,i] { if(!preparing_ && (!contextValid || contextValid()) && renameRequested) renameRequested(i); }; }
             connect(remove,&QToolButton::clicked,this,[this,i] { if(contextValid && !contextValid()) { reject(); return; } files_.erase(files_.begin()+i); if(files_.empty()) reject(); else { if(i==int(files_.size())) { if(caption_->editor()->toPlainText().isEmpty()) caption_->editor()->setPlainText(files_.back().caption); files_.back().caption.clear(); } refreshFiles(); } });
             connect(more,&QToolButton::clicked,this,[this,i] { if((!contextValid || contextValid()) && fileOptions) fileOptions(i); });
@@ -17394,6 +17431,16 @@ protected:
             composer_->setText("Queued Stash caption"); queued=openQueued(); const auto extra=temporary.filePath("queued-extra.txt"); { QFile file(extra); require(file.open(QIODevice::WriteOnly),"extra queued fixture failed"); file.write("Added while preparing"); } append_prepared_paths(queued,{extra},false); queued->captionField()->editor()->setPlainText("Retained deferred Stash caption"); queued->send->click(); require(queued->stash(),"queued Stash was not deferred"); require(queued && queued->isVisible() && compose_stashes_.isEmpty() && count()==baseline+13,"deferred Stash closed early or failed to supersede Send");
             require(wait([&] { return !queued && !compose_stashes_.isEmpty(); }),"queued Stash did not finish"); const auto key=qstr(peer); require(compose_stashes_.contains(key) && compose_stashes_[key].files.size()==14 && compose_stashes_[key].files.back().name=="queued-extra.txt","queued Add/Stash lost order or files"); const auto snapshot=compose_stashes_[key].files[10].content.backingPath(); require(QFile::exists(snapshot),"queued large payload lost snapshot"); for(const auto& path:paths) require(QFile::remove(path),"queued original cleanup failed"); require(QFile::remove(extra),"extra original cleanup failed");
             require(exchange_compose_stash(),"queued whole batch restore failed"); settle(); queued=dynamic_cast<NativeSendFilesDialog*>(first_top_level("sendFilesModal")); require(queued && !queued->preparing() && queued->files().size()==14 && queued->captionField()->editor()->toPlainText()=="Retained deferred Stash caption" && queued->files()[10].content.size()==2*1024*1024,"queued restore reread removed inputs or lost captions"); queued->reject(); settle(); compose_stashes_.clear(); refresh_compose_stash(); require(wait([&] { return !QFile::exists(snapshot); }) && count()==baseline+13,"queued restored Cancel leaked cache or sent files");
+        }
+        {
+            const auto gifPath=temporary.filePath("animated.gif"); { QFile gif(gifPath); require(gif.open(QIODevice::WriteOnly),"GIF fixture open failed"); gif.write(QByteArray::fromBase64("R0lGODlhEAAIAIEAANwoPAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACwAAAAAEAAIAAAIFQABCBxIsKDBgwgTKlzIsKHDhwgDAgAh+QQBCgABACwAAAAAEAAIAIEejNwAAAAAAAAAAAAIFQABCBxIsKDBgwgTKlzIsKHDhwgDAgA7")); }
+            const auto bmpPath=temporary.filePath("supported.bmp"); { QImage bmp(160,96,QImage::Format_RGB32); bmp.fill(Qt::green); require(bmp.save(bmpPath,"BMP"),"BMP fixture save failed"); } auto bmp=prepare_desktop_file(bmpPath); require(bmp && bmp->mime=="image/bmp" && prepared_desktop_photo(*bmp),"supported image picker format was not prepared as an image"); bmp->as_document=false; show_prepared_files({*bmp}); settle(); page=dynamic_cast<NativeSendFilesDialog*>(first_top_level("sendFilesModal")); require(page && page->findChild<QWidget*>("sendPhotoPreview"),"BMP media confirmation missing"); require(save_gui_smoke_capture(page,"send-image-bmp-preview"),"BMP confirmation capture failed"); page->reject(); settle();
+            const auto baseline=count(); composer_->setText("Animated GIF retained caption"); send_attachment(gifPath,true); settle(); page=dynamic_cast<NativeSendFilesDialog*>(first_top_level("sendFilesModal")); require(page && page->files()[0].animated && page->files()[0].mime=="image/gif" && !page->findChild<QCheckBox*>("sendFilesAsDocuments")->isVisible(),"GIF classification or native compression option changed");
+            auto* animated=dynamic_cast<NativeSendPhotoPreview*>(page->findChild<QWidget*>("sendPhotoPreview")); require(animated && animated->photoRect().size()==QSize(308,154),"source small animated preview upscale missing"); require(wait([&] { return animated->animationFrame()==1; }),"prepared GIF did not animate"); animated->setPlaybackPaused(true); const auto frame=animated->animationFrame(); { QElapsedTimer pause; pause.start(); while(pause.elapsed()<220) { settle(); QThread::msleep(5); } } require(animated->animationPaused() && animated->animationFrame()==frame,"explicit GIF pause did not retain frame"); { const auto image=animated->grab().toImage(); const auto point=animated->controls->pos(); const auto dpr=image.devicePixelRatio(); require(image.pixelColor(qRound(point.x()*dpr),qRound(point.y()*dpr)).rgb()==image.pixelColor(qRound((point.x()-3)*dpr),qRound(point.y()*dpr)).rgb(),"media controls retained opaque square corners"); } require(save_gui_smoke_capture(page,"send-gif-preview-paused"),"GIF capture failed"); animated->setPlaybackPaused(false); require(wait([&] { return animated->animationFrame()!=frame; }),"GIF did not resume");
+            animated->hide(); require(animated->animationPaused(),"hidden GIF kept running"); animated->show(); settle(); require(wait([&] { return !animated->animationPaused(); }),"shown GIF remained paused"); page->setEnabled(false); require(animated->animationPaused(),"disabled GIF layer kept running"); page->setEnabled(true); settle();
+            page->fileOptions(0); settle(); auto* menu=page->findChild<QMenu*>("sendFileOptionsMenu"); require(menu && menu->actions().size()==3 && menu->actions()[0]->text()=="Replace attachment" && menu->actions()[1]->text()=="Rename file" && menu->actions()[2]->text()=="Edit caption","GIF reused static photo editor menu"); menu->close(); settle();
+            auto photo=prepare_desktop_file(imagePath); require(bool(photo),"mixed GIF photo preparation failed"); photo->as_document=false; page->appendFiles({*photo}); settle(); auto* mode=page->findChild<QCheckBox*>("sendFilesAsDocuments"); require(mode && mode->isVisible(),"mixed photo compression option missing"); mode->click(); settle(); require(page->files()[0].as_document && page->files()[1].as_document && !page->findChild<QWidget*>("sendPhotoPreview"),"document mode did not include GIF"); mode->click(); settle(); require(!page->files()[0].as_document && !page->files()[1].as_document && page->findChildren<QWidget*>("sendPhotoPreview").size()==2,"media mode did not restore GIF/photo previews");
+            require(page->stash(),"animated Stash failed"); settle(); require(QFile::remove(gifPath),"GIF original removal failed"); require(exchange_compose_stash(),"animated Stash restore failed"); settle(); page=dynamic_cast<NativeSendFilesDialog*>(first_top_level("sendFilesModal")); require(page && page->files()[0].animated && page->captionField()->editor()->toPlainText()=="Animated GIF retained caption","restored GIF lost animation metadata or caption"); animated=dynamic_cast<NativeSendPhotoPreview*>(page->findChild<QWidget*>("sendPhotoPreview")); require(animated && wait([&] { return animated->animationFrame()==1; }),"restored GIF reread removed original or failed playback"); page->reject(); settle(); compose_stashes_.clear(); refresh_compose_stash(); require(count()==baseline,"GIF preparation/Cancel uploaded media");
         }
         std::cout << "[ok ] source document confirmation geometry/caption/Cancel,filename hit/CtrlO/per-file caption Cancel+Save/rename/Add/batch ACK,kept newer draft,peer/scope rejection,thumbnail/backdrop/Escape,order delete-last,file Stash/swap/restore/partial retry/request token/100limit and existing chunk route\n";
     }
