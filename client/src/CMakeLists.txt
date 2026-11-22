@@ -113,6 +113,7 @@ if(Qt6_FOUND)
     find_package(Qt6 REQUIRED COMPONENTS Svg)
     target_sources(app_desktop PRIVATE
         app_desktop/prepared_files.cpp app_desktop/prepared_files.h
+        app_desktop/native_media_layout.cpp app_desktop/native_media_layout.h
         app_desktop/desktop_assets.cpp app_desktop/desktop_assets.h
         app_desktop/desktop_widgets.cpp app_desktop/desktop_widgets.h
         app_desktop/preview_backend.cpp app_desktop/preview_backend.h)
@@ -121,6 +122,12 @@ if(Qt6_FOUND)
         app_desktop/prepared_files.cpp app_desktop/prepared_files_test.cpp)
     target_link_libraries(app_desktop_prepared_files_test PRIVATE Qt6::Core)
     target_compile_features(app_desktop_prepared_files_test PRIVATE cxx_std_20)
+    add_executable(app_desktop_native_media_layout_test
+        app_desktop/native_media_layout.cpp app_desktop/native_media_layout_test.cpp)
+    target_link_libraries(app_desktop_native_media_layout_test PRIVATE Qt6::Core)
+    target_compile_features(app_desktop_native_media_layout_test PRIVATE cxx_std_20)
+    target_compile_definitions(app_desktop_native_media_layout_test PRIVATE
+        NATIVE_MEDIA_LAYOUT_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/native_media_layout_cases.json")
     find_package(Qt6 QUIET COMPONENTS Multimedia)
     if(TARGET Qt6::Multimedia)
         target_link_libraries(app_desktop PRIVATE Qt6::Multimedia)

@@ -70,6 +70,7 @@ def main() -> int:
     suffix = '-timeline' if args.timeline else '-shortcuts' if args.shortcuts else ('-tray' if args.tray else '-boost' if args.boost else '-checklist' if args.checklist else '-manage' if args.manage else '-sharing' if args.sharing else '-notifications' if args.notifications else '-calls' if args.calls else '-colors' if args.colors else '-proxy' if args.proxy else '-login' if args.login else '-profile' if args.profile else '-contacts' if args.contacts else '-power' if args.power else '-media' if args.media else '-birthday' if args.birthday else '-group' if args.group else '-photo' if args.photo else '-language' if args.language else '-channel' if args.channel else '') + ('-dark' if args.theme == 'dark' else '')
     args.output_dir = args.output_dir or REPO / ('artifacts/desktop-ui5-preview' + suffix + ('-windows' if args.platform == 'windows' else ''))
     inputs = [REPO / 'client/src/CMakeLists.txt',
+              REPO / 'client/src/app_desktop/native_media_layout_cases.json',
               *sorted((REPO / 'client/src/app_desktop').glob('*.cpp')),
               *sorted((REPO / 'client/src/app_desktop').glob('*.h')),
               *sorted((REPO / 'client/src/backend').glob('*.h')),
