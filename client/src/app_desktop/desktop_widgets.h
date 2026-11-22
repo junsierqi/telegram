@@ -43,6 +43,13 @@ class QVideoFrame;
 
 namespace telegram_like::client::app_desktop {
 
+[[nodiscard]] QImage native_media_spoiler_blur(QImage image);
+[[nodiscard]] QImage native_media_spoiler_preview(const QImage& image,QSize preview,qreal dpr);
+// 0 while loading,1 ready,-1 failed; PNG decode owns bytes in a pool worker.
+[[nodiscard]] int native_media_spoiler_frame_status(qreal dpr);
+void paint_native_media_spoiler(QPainter& painter,QRect preview,int frame,qreal dpr);
+void paint_native_media_badges(QPainter& painter,QRect preview,bool high_quality,int video_quality,qint64 ttl_seconds);
+
 #ifdef DESKTOP_HAVE_AUDIO_CAPTURE
 [[nodiscard]] QImage native_video_frame_image(const QVideoFrame& frame);
 #endif

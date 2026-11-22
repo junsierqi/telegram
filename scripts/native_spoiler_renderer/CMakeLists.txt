@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.24)
+project(native_spoiler_frames LANGUAGES CXX)
+find_package(Qt6 REQUIRED COMPONENTS Core Gui)
+add_executable(native_spoiler_frames export.cpp)
+target_link_libraries(native_spoiler_frames PRIVATE Qt6::Core Qt6::Gui)
+target_compile_features(native_spoiler_frames PRIVATE cxx_std_20)

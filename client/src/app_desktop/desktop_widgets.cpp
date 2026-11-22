@@ -37,6 +37,7 @@
 #include <QTextLayout>
 #include <QTimer>
 #include <QThread>
+#include <QThreadPool>
 #include <QToolButton>
 #include <QToolTip>
 #include <QJsonArray>
@@ -5668,5 +5669,178 @@ bool NativeShortcutsPane::eventFilter(QObject*,QEvent* event) {
     return false;
 }
 void NativeShortcutsPane::hideEvent(QHideEvent* event) { cancelRecording(); QWidget::hideEvent(event); }
+
+
+// Native Images::Blur(ignoreAlpha=true), radius3 integer kernel; toolkit legal:
+// https://github.com/desktop-app/legal/blob/master/LEGAL
+namespace { using uint64=quint64;
+inline uint64 BlurGetColors(const uchar *p) {
+	return (uint64)p[0]
+		+ ((uint64)p[1] << 16)
+		+ ((uint64)p[2] << 32)
+		+ ((uint64)p[3] << 48);
+}
+}
+QImage native_media_spoiler_blur(QImage image) {
+
+	if (image.isNull()) {
+		return std::move(image);
+	}
+	const auto ratio = image.devicePixelRatio();
+	const auto format = image.format();
+	if (format != QImage::Format_RGB32
+		&& format != QImage::Format_ARGB32_Premultiplied) {
+		image = std::move(image).convertToFormat(
+			QImage::Format_ARGB32_Premultiplied);
+		image.setDevicePixelRatio(ratio);
+	}
+
+	auto pix = image.bits();
+	if (!pix) {
+		return std::move(image);
+	}
+	const auto w = image.width();
+	const auto h = image.height();
+	const auto radius = 3;
+	const auto r1 = radius + 1;
+	const auto div = radius * 2 + 1;
+	const auto stride = w * 4;
+	if (radius >= 16 || div >= w || div >= h || stride > w * 4) {
+		return std::move(image);
+	}
+	const auto buffer = std::make_unique<uint64[]>(w * h);
+	const auto rgb = buffer.get();
+
+	int x, y, i;
+
+	int yw = 0;
+	const int we = w - r1;
+	for (y = 0; y < h; y++) {
+		uint64 cur = BlurGetColors(&pix[yw]);
+		uint64 rgballsum = -radius * cur;
+		uint64 rgbsum = cur * ((r1 * (r1 + 1)) >> 1);
+
+		for (i = 1; i <= radius; i++) {
+			uint64 cur = BlurGetColors(&pix[yw + i * 4]);
+			rgbsum += cur * (r1 - i);
+			rgballsum += cur;
+		}
+
+		x = 0;
+
+#define update(start, middle, end) \
+rgb[y * w + x] = (rgbsum >> 4) & 0x00FF00FF00FF00FFLL; \
+rgballsum += BlurGetColors(&pix[yw + (start) * 4]) - 2 * BlurGetColors(&pix[yw + (middle) * 4]) + BlurGetColors(&pix[yw + (end) * 4]); \
+rgbsum += rgballsum; \
+x++;
+
+		while (x < r1) {
+			update(0, x, x + r1);
+		}
+		while (x < we) {
+			update(x - r1, x, x + r1);
+		}
+		while (x < w) {
+			update(x - r1, x, w - 1);
+		}
+
+#undef update
+
+		yw += stride;
+	}
+
+	const int he = h - r1;
+	for (x = 0; x < w; x++) {
+		uint64 rgballsum = -radius * rgb[x];
+		uint64 rgbsum = rgb[x] * ((r1 * (r1 + 1)) >> 1);
+		for (i = 1; i <= radius; i++) {
+			rgbsum += rgb[i * w + x] * (r1 - i);
+			rgballsum += rgb[i * w + x];
+		}
+
+		y = 0;
+		int yi = x * 4;
+
+#define update(start, middle, end) \
+uint64 res = rgbsum >> 4; \
+pix[yi] = res & 0xFF; \
+pix[yi + 1] = (res >> 16) & 0xFF; \
+pix[yi + 2] = (res >> 32) & 0xFF; \
+pix[yi + 3] = (res >> 48) & 0xFF; \
+rgballsum += rgb[x + (start) * w] - 2 * rgb[x + (middle) * w] + rgb[x + (end) * w]; \
+rgbsum += rgballsum; \
+y++; \
+yi += stride;
+
+		while (y < r1) {
+			update(0, y, y + r1);
+		}
+		while (y < he) {
+			update(y - r1, y, y + r1);
+		}
+		while (y < h) {
+			update(y - r1, y, h - 1);
+		}
+
+#undef update
+	}
+
+	return std::move(image);
+}
+
+namespace {
+// Desktop App Toolkit spoiler canvas; source and generated frames have separate provenance.
+struct NativeSpoilerSheet { QMutex mutex; QImage image; std::atomic<int> status{0}; };
+std::shared_ptr<NativeSpoilerSheet> native_spoiler_sheet(qreal dpr) {
+    static std::array<std::shared_ptr<NativeSpoilerSheet>,3> sheets;
+    const int scale=std::clamp(qCeil(dpr),1,3); auto& entry=sheets[scale-1]; if(entry) return entry;
+    entry=std::make_shared<NativeSpoilerSheet>(); QFile file(QString(":/native/spoiler/image_spoiler_%1.png").arg(scale));
+    if(!file.open(QIODevice::ReadOnly)) { entry->status=-1; return entry; }
+    auto bytes=file.readAll(); const auto state=entry;
+    // No QObject/widget access or GUI-dispatch dependency in the decoder worker.
+    QThreadPool::globalInstance()->start([state,bytes=std::move(bytes)] {
+        auto image=QImage::fromData(bytes,"PNG"); const bool valid=!image.isNull(); { QMutexLocker lock(&state->mutex); state->image=std::move(image); } state->status.store(valid?1:-1,std::memory_order_release);
+    });
+    return entry;
+}
+}
+
+int native_media_spoiler_frame_status(qreal dpr) { return native_spoiler_sheet(dpr)->status.load(std::memory_order_acquire); }
+void paint_native_media_spoiler(QPainter& painter,QRect preview,int frame,qreal dpr) {
+    const auto sheet=native_spoiler_sheet(dpr); if(sheet->status.load(std::memory_order_acquire)!=1 || preview.isEmpty()) return;
+    QImage image; { QMutexLocker lock(&sheet->mutex); image=sheet->image; }
+    const int scale=std::clamp(qCeil(dpr),1,3),side=128*scale,index=((frame%60)+60)%60; const QRect source((index%10)*side,(index/10)*side,side,side);
+    painter.save(); painter.setClipRect(preview,Qt::IntersectClip);
+    for(int y=preview.y();y<preview.y()+preview.height();y+=128) for(int x=preview.x();x<preview.x()+preview.width();x+=128) painter.drawImage(QRect(x,y,128,128),image,source);
+    painter.restore();
+}
+QImage native_media_spoiler_preview(const QImage& image,QSize preview,qreal dpr) {
+    if(image.isNull() || preview.isEmpty()) return {};
+    dpr=std::max(1.,dpr); const QSize pixels(std::max(1,qRound(preview.width()*dpr)),std::max(1,qRound(preview.height()*dpr)));
+    auto rendered=image.scaled(pixels,Qt::KeepAspectRatioByExpanding,Qt::SmoothTransformation); rendered=rendered.copy((rendered.width()-pixels.width())/2,(rendered.height()-pixels.height())/2,pixels.width(),pixels.height());
+    const int skip=qRound(6*dpr),x=std::min(skip,(rendered.width()-1)/2),y=std::min(skip,(rendered.height()-1)/2);
+    auto small=rendered.copy(x,y,rendered.width()-2*x,rendered.height()-2*y).scaled(40,40,Qt::KeepAspectRatioByExpanding,Qt::SmoothTransformation);
+    auto result=native_media_spoiler_blur(std::move(small)).scaled(pixels,Qt::IgnoreAspectRatio,Qt::SmoothTransformation); result.setDevicePixelRatio(dpr); return result;
+}
+
+void paint_native_media_badges(QPainter& p,QRect preview,bool high_quality,int video_quality,qint64 ttl_seconds) {
+    if(preview.isEmpty()) return; p.save(); p.setRenderHint(QPainter::Antialiasing); p.setRenderHint(QPainter::SmoothPixmapTransform);
+    if(high_quality) {
+        QFont font("Open Sans"); font.setPixelSize(11); font.setWeight(QFont::DemiBold); const QFontMetrics fm(font); const qreal dpr=p.device()?std::max(1.,p.device()->devicePixelRatioF()):1.;
+        const QSize size(fm.horizontalAdvance("HD")+5,fm.height()+1); QImage badge(QSize(qCeil(size.width()*dpr),qCeil(size.height()*dpr)),QImage::Format_ARGB32_Premultiplied); badge.setDevicePixelRatio(dpr); badge.fill(Qt::transparent);
+        { QPainter q(&badge); q.setRenderHint(QPainter::Antialiasing); q.setCompositionMode(QPainter::CompositionMode_Source); q.setPen(QPen(Qt::transparent,1)); q.setBrush(native_theme_color("roundedBg",QColor(0,0,0,80))); q.setFont(font); q.drawRoundedRect(QRectF(QPointF(),QSizeF(size)),fm.height()/3.,fm.height()/3.); q.setPen(native_theme_color("roundedFg",Qt::white)); q.drawText(QPointF(2.5,fm.ascent()+.5),"HD"); }
+        p.drawImage(QPoint(preview.x()+3,preview.y()+preview.height()-3-size.height()),badge);
+    }
+    QFont font("Open Sans"); font.setPixelSize(13); p.setFont(font); const QFontMetrics fm(font);
+    const auto pill=[&](const QString& text,bool top,bool once) {
+        const QSize size=once?QSize(28,28):QSize(fm.horizontalAdvance(text)+16,fm.height()+4); if(preview.width()<2*size.width() || preview.height()<2*size.height()) return;
+        const QRect rect(preview.x()+4,top?preview.y()+4:preview.y()+preview.height()-4-size.height(),size.width(),size.height()); p.setPen(Qt::NoPen); p.setBrush(native_theme_color("msgDateImgBg",QColor(0,0,0,100)));
+        if(once) { p.drawEllipse(rect); desktop_assets::native_icon("send_media_once",24,native_theme_color("historyFileThumbIconFg",Qt::white)).paint(&p,rect.adjusted(2,2,-2,-2)); }
+        else { p.drawRoundedRect(rect,size.height()/2.,size.height()/2.); p.setPen(native_theme_color("msgDateImgFg",Qt::white)); p.drawText(rect,Qt::AlignCenter,text); }
+    };
+    if(video_quality>0) pill(QString::number(video_quality)+"p",false,false);
+    if(ttl_seconds>0) pill(QString::number(ttl_seconds)+"s",true,ttl_seconds==0x7fffffff);
+    p.restore();
+}
 
 } // namespace telegram_like::client::app_desktop

@@ -30,6 +30,17 @@ def inspect(root: Path) -> dict:
         assert relative in provenance, f'Control override lacks provenance: {key}: {relative}'
         assert hashlib.sha256((assets / relative).read_bytes()).hexdigest() == provenance[relative], f'Control override resource differs: {key}'
         icons[key] = resource
+    spoiler_assets = root / 'client/src/app_desktop/assets/native/spoiler'
+    spoiler_manifest = json.loads((spoiler_assets / 'provenance.json').read_text(encoding='utf-8'))
+    spoiler_provenance = {item['path']: item['sha256'] for item in spoiler_manifest['source_masks']}
+    spoiler_overrides = re.findall(r'if\(key==QLatin1String\("([^"]+)"\)\) return QStringLiteral\("(:/native/spoiler/[^"]+)"\);', resolver)
+    for key, resource in spoiler_overrides:
+        relative = resource.removeprefix(':/native/spoiler/')
+        variants = [relative] if Path(relative).suffix else [relative + suffix + '.png' for suffix in ('', '@2x', '@3x')]
+        for variant in variants:
+            assert variant in spoiler_provenance, f'Spoiler override lacks provenance: {key}: {variant}'
+            assert hashlib.sha256((spoiler_assets / variant).read_bytes()).hexdigest() == spoiler_provenance[variant], f'Spoiler override resource differs: {key}: {variant}'
+        icons[key] = resource
     sites = []
     for source in sorted((root / 'client/src/app_desktop').rglob('*.cpp')):
         code = source.read_text(encoding='utf-8')
@@ -42,6 +53,7 @@ def inspect(root: Path) -> dict:
     missing = [site for site in sites if site['key'] not in icons]
     return dict(validation_type='source-only', literal_sites=len(sites),
                 control_overrides_verified=len(overrides),
+                spoiler_overrides_verified=len(spoiler_overrides),
                 unique_keys=len({site['key'] for site in sites}), unmapped=missing,
                 dynamic_keys_verified=False, pixel_parity_accepted=False)
 

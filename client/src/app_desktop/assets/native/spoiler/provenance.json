@@ -1,0 +1,121 @@
+{
+  "schema": "native-spoiler-frames/v1",
+  "lib_ui_commit": "caaa3f1eb20bab7ef838c6aea35db2397e8f3f07",
+  "source": "ui/effects/spoiler_mess.cpp",
+  "source_sha256": "287cecfef7dc1881953e48901d459e06f1a0d135020105b4fba95c21029ef639",
+  "function_sha256": [
+    "bd305ba21d8c5e04676c727fef48b79ec8cf00c72a1886207e5545a87e511c2c",
+    "d5d551185d65d84c5e6746c0cb18462b916271b2a4992acb1a69a61ae5fda283",
+    "029fb9b4f7eb273e5d03d39db8bff49269c050911b4a63b56307ea13b7800d11",
+    "edb949acf8bc5e80cd5dd94f4fad758115006d78c5d0f98e4d743ec17dc27130",
+    "f94979c69463f7e35cae9ddda92153239c62bacfaaf67f41cc2f67dec997bc91",
+    "45e3220f283e4798ae2e8f007776246ead0e5eafb0b9a389f536df79ba99412f",
+    "b8c156b27d9b777244c44bd4e6443fccd9814dbf717494b725792a90c9db1fce"
+  ],
+  "recipe_sha256": {
+    "export.cpp": "30e2b0dfb59905d9db1e7d4ca7b6ae003b9e297b71ba8b302a59ec144d4079c8",
+    "CMakeLists.txt": "784e57c0cfbee106d8a6180cba666661006723e7143abdd63774a423bd68a3dc"
+  },
+  "renderer_binary_sha256": "c8637ca18389ca9985c1081c41045f6ce5ce13b9379dd8119b0e8a26b9a8106d",
+  "qt": "6.11.3",
+  "seed": 744,
+  "rng_adapter": "mt19937 seed744, multiply-high unsigned32 bounded mapping; original BufferedRandom cache is replaced only for reproducible export",
+  "frames": 60,
+  "frame_duration_ms": 33,
+  "logical_tile": 128,
+  "particle_count": 3000,
+  "particle_fade_ms": [
+    300,
+    0,
+    300
+  ],
+  "darken_alpha": 32,
+  "files": {
+    "image_spoiler_1.png": "7fcd0a93913b46350c9dbc7f70521c33cd0720bd1fc4ad75ec151b77c43394fd",
+    "image_spoiler_2.png": "375e1bd2124d3ddf89dd76a879d707952ebe4b8b3ee52f163b68fbc726efc010",
+    "image_spoiler_3.png": "abcd97b7b991891a55f4005b6b42c2de293989cb9ba2364fde0a2f0f521a4023",
+    "audio_once.png": "5b48f580fcd285d8c9a4dcea2a200d4ed2238e891ed4c95d51bbd934319c38c5",
+    "audio_once@2x.png": "11bb3c8086eedbab99b6babf0a7955dcff18b1ac0486a9be038f060d3e6e87fb",
+    "audio_once@3x.png": "2d02198c8d2aa0d3faa453ca537cd4f1c03cb6188869cb8b0fa6366419599084",
+    "menu_spoiler.png": "def9e9c6021bfee0bf8ef298409e3a4a127ddf520b1e021b4ac9814212ffb909",
+    "menu_spoiler@2x.png": "c07b3b12268946d9ac17c760b96ba5742cc430f4ca06ba1ef0e632bd633cc9ba",
+    "menu_spoiler@3x.png": "bab72327f1abac9f3c4b1048e78f022517bb0929a126cd2b9e0f90eba66ebc86",
+    "menu_ttl.png": "c2d723b6aa811736cf84f8e65da2659019bb0430cdf07357943350882cbd272c",
+    "menu_ttl@2x.png": "4d7f67462735fdc7560ce85ff25cdaec15ccf8aaed5abb4f8ed3fd9c65b3b3e7",
+    "menu_ttl@3x.png": "2676703c90550dcc07cfeaf24b0775e5a219e35e26b110cb875da3716cd2653b",
+    "menu_check.png": "f3ad0e8dc04a96ccaf8beee8fe891d4ffb7b78fe6216f481d4dcd2c05168cd28",
+    "menu_check@2x.png": "226f5336c64fdbec1d170436e2285e48f86a5d0f6134d023b5753aa635eee58f",
+    "menu_check@3x.png": "9f0d2f5ef36ca3fd578d240122c38d3e74c7aefbcab667cbf8ef1b6bda629013",
+    "menu_quality.svg": "54599f7df104c6c4165ec932c37baa83b21abe4e9a61a4c4e16cc451677404ce"
+  },
+  "license": "https://github.com/desktop-app/legal/blob/master/LEGAL",
+  "pixel_acceptance": "source generator/style functions preserved; no original-screenshot random-frame identity claim",
+  "tdesktop_commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+  "source_masks": [
+    {
+      "path": "audio_once.png",
+      "source": "Telegram/Resources/icons/chat/audio_once.png",
+      "sha256": "5b48f580fcd285d8c9a4dcea2a200d4ed2238e891ed4c95d51bbd934319c38c5"
+    },
+    {
+      "path": "audio_once@2x.png",
+      "source": "Telegram/Resources/icons/chat/audio_once@2x.png",
+      "sha256": "11bb3c8086eedbab99b6babf0a7955dcff18b1ac0486a9be038f060d3e6e87fb"
+    },
+    {
+      "path": "audio_once@3x.png",
+      "source": "Telegram/Resources/icons/chat/audio_once@3x.png",
+      "sha256": "2d02198c8d2aa0d3faa453ca537cd4f1c03cb6188869cb8b0fa6366419599084"
+    },
+    {
+      "path": "menu_spoiler.png",
+      "source": "Telegram/Resources/icons/menu/spoiler_on.png",
+      "sha256": "def9e9c6021bfee0bf8ef298409e3a4a127ddf520b1e021b4ac9814212ffb909"
+    },
+    {
+      "path": "menu_spoiler@2x.png",
+      "source": "Telegram/Resources/icons/menu/spoiler_on@2x.png",
+      "sha256": "c07b3b12268946d9ac17c760b96ba5742cc430f4ca06ba1ef0e632bd633cc9ba"
+    },
+    {
+      "path": "menu_spoiler@3x.png",
+      "source": "Telegram/Resources/icons/menu/spoiler_on@3x.png",
+      "sha256": "bab72327f1abac9f3c4b1048e78f022517bb0929a126cd2b9e0f90eba66ebc86"
+    },
+    {
+      "path": "menu_ttl.png",
+      "source": "Telegram/Resources/icons/menu/auto_delete.png",
+      "sha256": "c2d723b6aa811736cf84f8e65da2659019bb0430cdf07357943350882cbd272c"
+    },
+    {
+      "path": "menu_ttl@2x.png",
+      "source": "Telegram/Resources/icons/menu/auto_delete@2x.png",
+      "sha256": "4d7f67462735fdc7560ce85ff25cdaec15ccf8aaed5abb4f8ed3fd9c65b3b3e7"
+    },
+    {
+      "path": "menu_ttl@3x.png",
+      "source": "Telegram/Resources/icons/menu/auto_delete@3x.png",
+      "sha256": "2676703c90550dcc07cfeaf24b0775e5a219e35e26b110cb875da3716cd2653b"
+    },
+    {
+      "path": "menu_check.png",
+      "source": "Telegram/Resources/icons/player/player_check.png",
+      "sha256": "f3ad0e8dc04a96ccaf8beee8fe891d4ffb7b78fe6216f481d4dcd2c05168cd28"
+    },
+    {
+      "path": "menu_check@2x.png",
+      "source": "Telegram/Resources/icons/player/player_check@2x.png",
+      "sha256": "226f5336c64fdbec1d170436e2285e48f86a5d0f6134d023b5753aa635eee58f"
+    },
+    {
+      "path": "menu_check@3x.png",
+      "source": "Telegram/Resources/icons/player/player_check@3x.png",
+      "sha256": "9f0d2f5ef36ca3fd578d240122c38d3e74c7aefbcab667cbf8ef1b6bda629013"
+    },
+    {
+      "path": "menu_quality.svg",
+      "source": "Telegram/Resources/icons/menu/quality_hd.svg",
+      "sha256": "54599f7df104c6c4165ec932c37baa83b21abe4e9a61a4c4e16cc451677404ce"
+    }
+  ]
+}

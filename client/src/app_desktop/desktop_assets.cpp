@@ -67,6 +67,11 @@ const QHash<QString, QString>& icon_paths() {
 
 QString icon_resource_base(const QString& key) {
     // Current source consumers override the preserved reference archive.
+    if(key==QLatin1String("send_media_once")) return QStringLiteral(":/native/spoiler/audio_once");
+    if(key==QLatin1String("send_media_spoiler")) return QStringLiteral(":/native/spoiler/menu_spoiler");
+    if(key==QLatin1String("send_media_ttl")) return QStringLiteral(":/native/spoiler/menu_ttl");
+    if(key==QLatin1String("send_media_check")) return QStringLiteral(":/native/spoiler/menu_check");
+    if(key==QLatin1String("send_media_hd")) return QStringLiteral(":/native/spoiler/menu_quality.svg");
     if(key==QLatin1String("attach")) return QStringLiteral(":/controls/input_attach");
     if(key==QLatin1String("photo_undo")) return QStringLiteral(":/controls/photo_undo.svg");
     if(key==QLatin1String("photo_redo")) return QStringLiteral(":/controls/photo_redo.svg");
