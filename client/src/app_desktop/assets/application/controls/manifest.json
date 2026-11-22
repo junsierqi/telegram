@@ -189,6 +189,54 @@
       "license": "GPL-3.0-or-later"
     },
     {
+      "path": "video_editor_gif.png",
+      "source": "Telegram/Resources/icons/photo_editor/gif.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "ea0af17659f642241825192439532cb42558f57689181a7f0c5d8a8ea933edb0",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "video_editor_gif@2x.png",
+      "source": "Telegram/Resources/icons/photo_editor/gif@2x.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "7e2aabd9ff30578beb2e7c71506b1298dbaae2e4fb19c3c5bc92942dae555f89",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "video_editor_gif@3x.png",
+      "source": "Telegram/Resources/icons/photo_editor/gif@3x.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "47a43cbe6f9d12169346b40c82d40b2f024399252c571660eb70ad427efdb5ac",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "video_editor_play.png",
+      "source": "Telegram/Resources/icons/player/player_play.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "943c5ca5787e78b6d19fb232592212e13b05c9ec3ba09f09b3fcfcda22b0de11",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "video_editor_play@2x.png",
+      "source": "Telegram/Resources/icons/player/player_play@2x.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "612346d9cca1fc2c3fd774c5ef98a23c43d0763283cb6d127b8dcf0a414d2232",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "video_editor_play@3x.png",
+      "source": "Telegram/Resources/icons/player/player_play@3x.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "89c4a15d6479bab6ad385d2209e7864c5884b6be3a5d2464581cbe130c614a6a",
+      "license": "GPL-3.0-or-later"
+    },
+    {
       "path": "drag_files.svg",
       "source": "Telegram/Resources/icons/local_storage/documents.svg",
       "repository": "tdesktop",

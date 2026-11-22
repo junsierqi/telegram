@@ -71,6 +71,8 @@ QString icon_resource_base(const QString& key) {
     if(key==QLatin1String("photo_undo")) return QStringLiteral(":/controls/photo_undo.svg");
     if(key==QLatin1String("photo_redo")) return QStringLiteral(":/controls/photo_redo.svg");
     if(key==QLatin1String("send_file_more")) return QStringLiteral(":/controls/send_media_more.svg");
+    if(key==QLatin1String("video_editor_gif")) return QStringLiteral(":/controls/video_editor_gif");
+    if(key==QLatin1String("video_editor_play")) return QStringLiteral(":/controls/video_editor_play");
     if(key==QLatin1String("send_file_remove")) return QStringLiteral(":/controls/send_media_cross.svg");
     const auto path=icon_paths().value(key);
     return path.isEmpty() ? QString() : QStringLiteral(":/native/icons/")+path;

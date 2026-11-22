@@ -55,7 +55,10 @@ def main() -> int:
     parser.add_argument('--timeout', type=int, default=360, help='bounded time for the complete multi-page Qt interaction suite')
     parser.add_argument('--qt-bin', type=Path, default=os.environ.get('TELEGRAM_QT_BIN'), help='Qt SDK bin directory; overrides the legacy default')
     parser.add_argument('--expected-qt-version', help='Require matching compiled and loaded Qt versions')
+    parser.add_argument('--video-fixture', type=Path, help='Additional local video for sustained files/editor lifecycle regression; recorded by content hash')
     args = parser.parse_args()
+    if args.video_fixture and (not args.files or not args.video_fixture.is_file()):
+        parser.error('--video-fixture requires --files and an existing local video')
     if args.qt_bin and not (args.qt_bin / 'Qt6Core.dll').is_file():
         parser.error('--qt-bin must contain Qt6Core.dll')
     if args.timeout <= 0:
@@ -81,6 +84,11 @@ def main() -> int:
     runner_before = digest(Path(__file__))
     args.output_dir.mkdir(parents=True, exist_ok=True)
     env = os.environ.copy()
+    fixture_before = digest(args.video_fixture) if args.video_fixture else None
+    fixture_record = {'path': str(args.video_fixture.resolve()), 'sha256': fixture_before} if args.video_fixture else None
+    env.pop('TELEGRAM_DESKTOP_UI_VIDEO_FIXTURE', None)
+    if args.video_fixture:
+        env['TELEGRAM_DESKTOP_UI_VIDEO_FIXTURE'] = str(args.video_fixture.resolve())
     env.update(QT_QPA_PLATFORM=args.platform, QT_QPA_FONTDIR='C:/Windows/Fonts', QT_SCALE_FACTOR=format(args.scale_factor, '.6g'), TELEGRAM_LIKE_THEME=args.theme)
     qt_bin = args.qt_bin or Path('C:/Qt/6.11.0/msvc2022_64/bin')
     if qt_bin.is_dir():
@@ -101,7 +109,7 @@ def main() -> int:
             output = error.stdout or b''
             output = output.decode('utf-8', errors='replace') if isinstance(output, bytes) else output
             (args.output_dir / 'interaction.log').write_text(output, encoding='utf-8', newline='\n')
-            (args.output_dir / 'run-result.json').write_text(json.dumps({'result': 'TIMEOUT', 'seconds': time.monotonic()-started, 'timeout_seconds': args.timeout, 'binary_sha256': binary_before, 'runner_sha256': runner_before, 'pixel_parity_accepted': False}, indent=2)+'\n', encoding='utf-8')
+            (args.output_dir / 'run-result.json').write_text(json.dumps({'result': 'TIMEOUT', 'seconds': time.monotonic()-started, 'timeout_seconds': args.timeout, 'binary_sha256': binary_before, 'runner_sha256': runner_before, 'video_fixture': fixture_record, 'pixel_parity_accepted': False}, indent=2)+'\n', encoding='utf-8')
             print(output)
             print('[FAIL] native preview interaction timed out; no UI acceptance')
             preserve_failed_capture(temporary, args.output_dir, 'TIMEOUT')
@@ -115,10 +123,12 @@ def main() -> int:
         args.output_dir.mkdir(parents=True, exist_ok=True)
         (args.output_dir / 'interaction.log').write_text(result.stdout, encoding='utf-8', newline='\n')
         coherent = digest(args.binary)==binary_before and digest(Path(__file__))==runner_before and all(digest(REPO / name)==value for name,value in source_before.items())
+        coherent = coherent and (not args.video_fixture or digest(args.video_fixture)==fixture_before)
         actual_platform = next((line[len('[qt-platform] '):].strip() for line in result.stdout.splitlines() if line.startswith('[qt-platform] ')), None)
         passed = not result.returncode and marker in result.stdout and coherent and actual_platform == args.platform and qt_verified
+        passed = passed and (not args.video_fixture or 'video-fixture lifecycle ok' in result.stdout)
         elapsed = time.monotonic()-started
-        (args.output_dir / 'run-result.json').write_text(json.dumps({'result': 'PASS' if passed else 'FAIL', 'seconds': elapsed, 'timeout_seconds': args.timeout, 'returncode': result.returncode, 'source_coherent': coherent, 'qt_versions': qt_versions, 'expected_qt_version': args.expected_qt_version, 'qt_bin': str(qt_bin.resolve()) if qt_bin.is_dir() else None, 'qt_platform': actual_platform, 'requested_qt_platform': args.platform, 'binary_sha256': binary_before, 'runner_sha256': runner_before, 'pixel_parity_accepted': False}, indent=2)+'\n', encoding='utf-8')
+        (args.output_dir / 'run-result.json').write_text(json.dumps({'result': 'PASS' if passed else 'FAIL', 'seconds': elapsed, 'timeout_seconds': args.timeout, 'returncode': result.returncode, 'source_coherent': coherent, 'qt_versions': qt_versions, 'expected_qt_version': args.expected_qt_version, 'qt_bin': str(qt_bin.resolve()) if qt_bin.is_dir() else None, 'qt_platform': actual_platform, 'requested_qt_platform': args.platform, 'binary_sha256': binary_before, 'runner_sha256': runner_before, 'video_fixture': fixture_record, 'pixel_parity_accepted': False}, indent=2)+'\n', encoding='utf-8')
         if not passed:
             preserve_failed_capture(temporary, args.output_dir, 'FAIL')
             if actual_platform != args.platform:
@@ -138,7 +148,9 @@ def main() -> int:
         manifest = {'validation_type': 'mock-only; actual Qt product controllers, in-memory provider',
                     'binary': str(args.binary.resolve()), 'binary_sha256': binary_before,
                     'source_sha256': source_before, 'runner_sha256': runner_before, 'duration_seconds': elapsed,
-                    'settings_isolated': True, 'production_provider_used': False, 'hardware_used': False,
+                    'settings_isolated': True, 'production_provider_used': False, 'capture_hardware_used': False,
+                    'video_decoder_hardware': 'runtime selected; not independently verified',
+                    'video_fixture': fixture_record,
                     'qt_versions': qt_versions, 'expected_qt_version': args.expected_qt_version, 'qt_bin': str(qt_bin.resolve()) if qt_bin.is_dir() else None, 'qt_platform': actual_platform, 'requested_qt_platform': args.platform, 'scale_factor': args.scale_factor, 'theme': args.theme, 'mode': mode,
                     'pixel_parity_accepted': False, 'screenshots': images}
         (args.output_dir / 'interaction-manifest.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')

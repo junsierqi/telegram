@@ -50,6 +50,10 @@ def main():
     for scale in (1,2,3):
         suffix='' if scale==1 else f'@{scale}x'
         add(f'history_file_play{suffix}.png',f'Telegram/Resources/icons/history_file_play{suffix}.png')
+    for name,source in [('video_editor_gif','photo_editor/gif'),('video_editor_play','player/player_play')]:
+        for scale in (1,2,3):
+            suffix='' if scale==1 else f'@{scale}x'
+            add(name+suffix+'.png',f'Telegram/Resources/icons/{source}{suffix}.png')
     for name,source in [('drag_files','local_storage/documents'),('drag_media','local_storage/photos')]:
         add(name+'.svg',f'Telegram/Resources/icons/{source}.svg')
     for scale in (1,2,3):

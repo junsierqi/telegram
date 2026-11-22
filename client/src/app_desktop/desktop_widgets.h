@@ -39,8 +39,13 @@ class QGridLayout;
 class QLineEdit;
 class QLabel;
 class QMenu;
+class QVideoFrame;
 
 namespace telegram_like::client::app_desktop {
+
+#ifdef DESKTOP_HAVE_AUDIO_CAPTURE
+[[nodiscard]] QImage native_video_frame_image(const QVideoFrame& frame);
+#endif
 
 class DesktopModalHost;
 
@@ -620,6 +625,12 @@ public:
     ~NativePhotoEditor() override;
     [[nodiscard]] static QImage prepareImage(QImage image);
     void setRectangularPhotoMode();
+    void setVideoCropMode(QImage frame,QRectF normalizedCrop={},int rotation=0,bool flipped=false);
+    void setVideoPreviewFrame(QImage frame);
+    [[nodiscard]] QRectF normalizedVideoCrop() const;
+    [[nodiscard]] int videoRotation() const;
+    [[nodiscard]] bool videoFlipped() const;
+    [[nodiscard]] QImage videoCoverImage() const;
     [[nodiscard]] QImage editedImage() const;
     [[nodiscard]] QRectF visualCrop() const;
     [[nodiscard]] QRectF sourceCrop() const;
@@ -638,6 +649,7 @@ signals:
     void cancelRequested();
     void colorEditorRequested(QColor color);
     void textMenuRequested(QPoint globalPosition);
+    void geometryChanged();
 protected:
     void paintEvent(QPaintEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
@@ -647,6 +659,74 @@ protected:
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+class PreparedFileContent;
+
+// Cached QImage playback. Decoder creation and teardown stay off the UI thread.
+class NativeCachedVideoPlayer final {
+public:
+    struct Callbacks {
+        std::function<void(QImage,qint64,qint64)> frame;
+        std::function<void(qint64)> position;
+        std::function<void(QString)> error;
+    };
+    NativeCachedVideoPlayer(PreparedFileContent content,QString filename,
+        QObject* context,Callbacks callbacks,bool loop=true,bool paused=false);
+    ~NativeCachedVideoPlayer();
+    NativeCachedVideoPlayer(const NativeCachedVideoPlayer&)=delete;
+    NativeCachedVideoPlayer& operator=(const NativeCachedVideoPlayer&)=delete;
+    void setPaused(bool paused);
+    void seek(qint64 position);
+private:
+    void start();
+    struct State;
+    std::shared_ptr<State> state_;
+    friend struct NativeCachedVideoRegistry;
+};
+
+// Frontend modification description. Encoding/upload consumes it separately.
+struct NativeVideoModifications {
+    QRectF crop;
+    int rotation=0;
+    bool flipped=false;
+    qint64 from=0,till=0,cover=0;
+    int quality=0;
+    bool gif=false;
+    [[nodiscard]] bool geometryChanged() const;
+    [[nodiscard]] bool modified(qint64 duration,bool hasAudio) const;
+};
+
+class NativeVideoEditor final : public QWidget {
+    Q_OBJECT
+public:
+    NativeVideoEditor(PreparedFileContent content,QString filename,QSize dimensions,
+        qint64 duration,bool hasAudio,QImage poster,QImage background,
+        NativeVideoModifications initial,QWidget* parent=nullptr);
+    ~NativeVideoEditor() override;
+    [[nodiscard]] NativeVideoModifications modifications() const;
+    [[nodiscard]] QImage coverImage() const;
+    [[nodiscard]] bool paused() const;
+    [[nodiscard]] qint64 position() const;
+    [[nodiscard]] QRectF cropRect() const;
+    void setTrim(qint64 from,qint64 till);
+    void setCover(qint64 position);
+    void setQuality(int shorterSide);
+    void setGif(bool gif);
+    void togglePause();
+signals:
+    void applyRequested();
+    void cancelRequested();
+protected:
+    void paintEvent(QPaintEvent*) override;
+    void resizeEvent(QResizeEvent*) override;
+    void keyPressEvent(QKeyEvent*) override;
+    bool eventFilter(QObject*,QEvent*) override;
+    void showEvent(QShowEvent*) override;
+    void hideEvent(QHideEvent*) override;
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

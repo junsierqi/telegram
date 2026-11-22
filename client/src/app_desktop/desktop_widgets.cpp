@@ -1,6 +1,7 @@
 #include "app_desktop/desktop_widgets.h"
 #include "app_desktop/design_tokens.h"
 #include "app_desktop/desktop_assets.h"
+#include "app_desktop/prepared_files.h"
 
 #include <QAbstractTextDocumentLayout>
 #include <QApplication>
@@ -35,6 +36,7 @@
 #include <QSignalBlocker>
 #include <QTextLayout>
 #include <QTimer>
+#include <QThread>
 #include <QToolButton>
 #include <QToolTip>
 #include <QJsonArray>
@@ -89,6 +91,10 @@
 #include <QtMultimedia/QAudioFormat>
 #include <QtMultimedia/QMediaDevices>
 #include <QtMultimedia/QMediaPlayer>
+#include <QtMultimedia/QMediaMetaData>
+#include <QtMultimedia/QVideoSink>
+#include <QtMultimedia/QVideoFrame>
+#include <QtMultimedia/QVideoFrameFormat>
 #include <QtMultimedia/QAudioOutput>
 #include <QtMultimedia/QCameraDevice>
 #endif
@@ -2925,7 +2931,7 @@ protected:
     void paintEvent(QPaintEvent*) override {
         QPainter p(this); p.setRenderHint(QPainter::Antialiasing);
         if(isDown()) { p.setPen(Qt::NoPen); p.setBrush(QColor(255,255,255,24)); p.drawEllipse(QRectF(4,4,40,40)); }
-        const QColor ink=property("photoActive").toBool()
+        const QColor ink=!isEnabled() ? QColor(255,255,255,38) : property("photoActive").toBool()
             ? design::colorize_theme_color(QColor(design::is_dark_theme() ? design::active_theme_variant()==design::ThemeVariant::Night ? "#79e8da" : "#6ab2f2" : "#168acd"),design::active_theme_variant())
             : QColor(255,255,255,!isEnabled() ? 38 : underMouse() ? 255 : 217);
         desktop_assets::native_icon(key_,32,ink).paint(&p,QRect(8,8,32,32));
@@ -3074,6 +3080,8 @@ struct NativePhotoEditor::Impl {
     QImage image,background;
     QRectF crop,paint;
     bool circularCrop=true;
+    bool videoCropOnly=false,videoFlipped=false;
+    int videoRotation=0;
     qreal scale=1;
     QWidget* bar=nullptr;
     QLabel* about=nullptr;
@@ -3288,6 +3296,13 @@ struct NativePhotoEditor::Impl {
     }
     void layout() {
         if(image.isNull()) return;
+        if(videoCropOnly) {
+            const QSizeF available(std::max(1,q->width()-40),std::max(1,q->height()-20));
+            scale=std::min({1.,available.width()/image.width(),available.height()/image.height()});
+            const QSizeF shown(image.width()*scale,image.height()*scale);
+            paint=QRectF(QPointF((q->width()-shown.width())/2,20+(available.height()-shown.height())/2),shown);
+            bar->hide(); paintTop->hide(); paintBottom->hide(); brushSize->hide(); if(about) about->hide(); q->update(); return;
+        }
         const QSizeF available(std::max(1,q->width()-50),std::max(1,q->height()-176));
         scale=std::min({1.,available.width()/image.width(),available.height()/image.height()});
         const QSizeF imageSize(image.width()*scale,image.height()*scale);
@@ -3381,6 +3396,22 @@ NativePhotoEditor::NativePhotoEditor(QImage image,QImage background,QString abou
 NativePhotoEditor::~NativePhotoEditor() { disconnect(impl_->text->document(),nullptr,this,nullptr); impl_->text->cancel={}; impl_->text->finish={}; impl_->textView->outsideClick={}; }
 QRectF NativePhotoEditor::visualCrop() const { return impl_->visual(); }
 void NativePhotoEditor::setRectangularPhotoMode() { impl_->finishStroke(); impl_->finishText(); impl_->circularCrop=false; impl_->crop=QRectF(impl_->image.rect()); setProperty("rectangularPhotoMode",true); update(); }
+void NativePhotoEditor::setVideoCropMode(QImage frame,QRectF crop,int rotation,bool flipped) {
+    auto& state=*impl_; state.finishStroke(); state.finishText(); state.videoCropOnly=true; state.circularCrop=false; state.painting=false; state.videoRotation=(rotation%360+360)%360; state.videoFlipped=flipped; state.strokes.clear(); state.position=0; state.layer={};
+    setAttribute(Qt::WA_NoSystemBackground); setStyleSheet("background:transparent;border:none;"); setVideoPreviewFrame(std::move(frame));
+    auto normalized=crop.isValid()?crop.intersected(QRectF(0,0,1,1)):QRectF(0,0,1,1); if(!normalized.isValid()) normalized=QRectF(0,0,1,1);
+    state.crop=QRectF(normalized.x()*state.image.width(),normalized.y()*state.image.height(),normalized.width()*state.image.width(),normalized.height()*state.image.height()); state.layout();
+}
+void NativePhotoEditor::setVideoPreviewFrame(QImage frame) {
+    auto& state=*impl_; if(!state.videoCropOnly || frame.isNull()) return;
+    auto normalized=normalizedVideoCrop(); frame.setDevicePixelRatio(1); if(state.videoRotation) frame=frame.transformed(QTransform().rotate(state.videoRotation)); if(state.videoFlipped) frame=frame.flipped(Qt::Horizontal);
+    const bool resized=state.image.size()!=frame.size(); state.image=std::move(frame);
+    if(resized) { if(!normalized.isValid()) normalized=QRectF(0,0,1,1); state.crop=QRectF(normalized.x()*state.image.width(),normalized.y()*state.image.height(),normalized.width()*state.image.width(),normalized.height()*state.image.height()); state.layout(); } else update();
+}
+QRectF NativePhotoEditor::normalizedVideoCrop() const { const auto& s=*impl_; return s.image.isNull()?QRectF():QRectF(s.crop.x()/s.image.width(),s.crop.y()/s.image.height(),s.crop.width()/s.image.width(),s.crop.height()/s.image.height()); }
+int NativePhotoEditor::videoRotation() const { return impl_->videoRotation; }
+bool NativePhotoEditor::videoFlipped() const { return impl_->videoFlipped; }
+QImage NativePhotoEditor::videoCoverImage() const { return impl_->image.copy(impl_->crop.toRect().intersected(impl_->image.rect())); }
 QRectF NativePhotoEditor::sourceCrop() const { return impl_->crop; }
 QRectF NativePhotoEditor::selectedTextBounds() const { const auto& state=*impl_; if(state.selectedText<0 || state.selectedText>=state.position) return {}; const auto rect=state.strokes[state.selectedText].transform.mapRect(state.textRect(state.selectedText)); return QRectF(state.paint.topLeft()+rect.topLeft()*state.scale,rect.size()*state.scale); }
 QColor NativePhotoEditor::brushColor() const { return impl_->text->isVisible() ? impl_->textColor : impl_->selectedText>=0 ? impl_->strokes[impl_->selectedText].color : impl_->colors[impl_->tool]; }
@@ -3399,14 +3430,15 @@ QImage NativePhotoEditor::editedImage() const {
 }
 void NativePhotoEditor::rotateCounterclockwise() {
     auto& state=*impl_; const auto matrix=QImage::trueMatrix(QTransform().rotate(-90),state.image.width(),state.image.height());
+    if(state.videoCropOnly) state.videoRotation=(state.videoRotation+(state.videoFlipped?90:270))%360;
     for(auto& stroke:state.strokes) stroke.transform=stroke.transform*matrix;
-    state.crop=matrix.mapRect(state.crop); state.image=state.image.transformed(QTransform().rotate(-90)); state.renderStrokes(); state.layout();
+    state.crop=matrix.mapRect(state.crop); state.image=state.image.transformed(QTransform().rotate(-90)); if(!state.videoCropOnly) state.renderStrokes(); state.layout(); if(state.videoCropOnly) emit geometryChanged();
 }
-void NativePhotoEditor::flipHorizontal() { auto& state=*impl_; const auto matrix=QImage::trueMatrix(QTransform::fromScale(-1,1),state.image.width(),state.image.height()); for(auto& stroke:state.strokes) stroke.transform=stroke.transform*matrix; state.crop.moveLeft(state.image.width()-state.crop.right()); state.image=state.image.flipped(Qt::Horizontal); state.renderStrokes(); state.layout(); }
+void NativePhotoEditor::flipHorizontal() { auto& state=*impl_; const auto matrix=QImage::trueMatrix(QTransform::fromScale(-1,1),state.image.width(),state.image.height()); for(auto& stroke:state.strokes) stroke.transform=stroke.transform*matrix; state.crop.moveLeft(state.image.width()-state.crop.right()); state.image=state.image.flipped(Qt::Horizontal); if(state.videoCropOnly) state.videoFlipped=!state.videoFlipped; if(!state.videoCropOnly) state.renderStrokes(); state.layout(); if(state.videoCropOnly) emit geometryChanged(); }
 void NativePhotoEditor::resizeEvent(QResizeEvent* event) { QWidget::resizeEvent(event); impl_->layout(); }
 void NativePhotoEditor::paintEvent(QPaintEvent*) {
     auto& state=*impl_; QPainter p(this); p.setRenderHint(QPainter::Antialiasing); p.setRenderHint(QPainter::SmoothPixmapTransform);
-    if(state.background.isNull()) p.fillRect(rect(),QColor(16,16,16)); else p.drawImage(rect(),state.background);
+    if(!state.videoCropOnly) { if(state.background.isNull()) p.fillRect(rect(),QColor(16,16,16)); else p.drawImage(rect(),state.background); }
     if(state.image.isNull()) return; p.drawImage(state.paint,state.image);
     // Keep source-DPR item rasters through the final viewport transform.
     // The1x composite is reserved for export/blur, never enlarged for display.
@@ -3474,9 +3506,10 @@ void NativePhotoEditor::mouseMoveEvent(QMouseEvent* event) {
     else { const bool right=state.drag==2 || state.drag==4,bottom=state.drag>=3; const QPointF anchor(right ? state.startCrop.left() : state.startCrop.right(),bottom ? state.startCrop.top() : state.startCrop.bottom()); const qreal change=(right ? delta.x() : -delta.x())+(bottom ? delta.y() : -delta.y()); const qreal maximum=std::min(right ? state.image.width()-anchor.x() : anchor.x(),bottom ? state.image.height()-anchor.y() : anchor.y()); const qreal side=std::clamp(state.startCrop.width()+change/2,std::min(20/state.scale,maximum),maximum); state.bounded(QRectF(right ? anchor.x() : anchor.x()-side,bottom ? anchor.y() : anchor.y()-side,side,side)); }
     event->accept();
 }
-void NativePhotoEditor::mouseReleaseEvent(QMouseEvent* event) { if(event->button()==Qt::LeftButton) { impl_->drag=0; impl_->textDrag=0; impl_->finishStroke(); update(); event->accept(); } }
+void NativePhotoEditor::mouseReleaseEvent(QMouseEvent* event) { if(event->button()==Qt::LeftButton) { const bool geometry=impl_->videoCropOnly && impl_->drag; impl_->drag=0; impl_->textDrag=0; impl_->finishStroke(); update(); if(geometry) emit geometryChanged(); event->accept(); } }
 void NativePhotoEditor::keyPressEvent(QKeyEvent* event) {
     auto& state=*impl_;
+    if(state.videoCropOnly) { QWidget::keyPressEvent(event); return; }
     if(state.painting) {
         if(state.selectedText>=0 && event->key()==Qt::Key_Delete) deleteSelectedText();
         else if(state.selectedText>=0 && event->key()==Qt::Key_D && event->modifiers()==Qt::ControlModifier) duplicateSelectedText();
@@ -3489,6 +3522,391 @@ void NativePhotoEditor::keyPressEvent(QKeyEvent* event) {
         event->accept(); return;
     }
     if(event->key()==Qt::Key_Escape) { emit cancelRequested(); event->accept(); } else if(event->key()==Qt::Key_Return || event->key()==Qt::Key_Enter) { if(impl_->apply->isEnabled()) emit applyRequested(editedImage()); event->accept(); } else QWidget::keyPressEvent(event); }
+
+#ifdef DESKTOP_HAVE_AUDIO_CAPTURE
+QImage native_video_frame_image(const QVideoFrame& frame) {
+    auto image=frame.toImage();
+    if(frame.rotation()!=QtVideo::Rotation::None) image=image.transformed(QTransform().rotate(int(frame.rotation())));
+    if(frame.mirrored()) image=image.flipped(Qt::Horizontal);
+    return image;
+}
+#endif
+
+struct NativeCachedVideoPlayer::State : std::enable_shared_from_this<State> {
+    PreparedFileContent content;
+    QString filename;
+    QPointer<QObject> context;
+    Callbacks callbacks;
+    bool loop=true,started=false;
+    std::atomic_bool closed=false;
+    QMutex mutex;
+    bool paused=false,framePosted=false;
+    std::optional<qint64> pendingSeek;
+    std::function<void()> wake;
+    QImage pendingFrame;
+    qint64 frameStart=0,frameSpan=0;
+    void postError(QString error) {
+        const auto state=shared_from_this();
+        QMetaObject::invokeMethod(qApp,[state,error=std::move(error)] {
+            if(!state->closed && state->context && state->callbacks.error) state->callbacks.error(error);
+        },Qt::QueuedConnection);
+    }
+    void postFrame(QImage image,qint64 start,qint64 span) {
+        {
+            QMutexLocker lock(&mutex); pendingFrame=std::move(image); frameStart=start; frameSpan=span;
+            if(framePosted) return; framePosted=true;
+        }
+        const auto state=shared_from_this();
+        QMetaObject::invokeMethod(qApp,[state] {
+            QImage image; qint64 start=0,span=0;
+            { QMutexLocker lock(&state->mutex); image=std::move(state->pendingFrame); start=state->frameStart; span=state->frameSpan; state->framePosted=false; }
+            if(!state->closed && state->context && state->callbacks.frame) state->callbacks.frame(std::move(image),start,span);
+        },Qt::QueuedConnection);
+    }
+    void run() {
+#ifdef DESKTOP_HAVE_AUDIO_CAPTURE
+        if(closed) return;
+        auto device=content.open(); if(!device) { postError("The prepared video could not be read."); return; }
+        QEventLoop events; QVideoSink sink; QMediaPlayer player; bool failed=false,appliedPause=true;
+        QObject::connect(&sink,&QVideoSink::videoFrameChanged,&events,[this](const QVideoFrame& frame) {
+            if(closed) return;
+            auto image=native_video_frame_image(frame); if(!image.isNull()) postFrame(image.copy(),frame.startTime()/1000,std::max<qint64>(0,(frame.endTime()-frame.startTime())/1000));
+        });
+        QObject::connect(&player,&QMediaPlayer::positionChanged,&events,[this](qint64 value) {
+            const auto state=shared_from_this();
+            QMetaObject::invokeMethod(qApp,[state,value] { if(!state->closed && state->context && state->callbacks.position) state->callbacks.position(value); },Qt::QueuedConnection);
+        });
+        QObject::connect(&player,&QMediaPlayer::errorOccurred,&events,[this,&events,&failed](auto,const QString& error) { failed=true; if(!closed) postError(error); events.quit(); });
+        const auto applyCommands=[this,&player,&events,&appliedPause] {
+            if(closed) { events.quit(); return; }
+            bool pause=false; std::optional<qint64> seek;
+            { QMutexLocker lock(&mutex); pause=paused; seek=std::exchange(pendingSeek,{}); }
+            if(seek) player.setPosition(*seek);
+            if(pause!=appliedPause || seek) { if(pause) player.pause(); else player.play(); appliedPause=pause; }
+        };
+        { QMutexLocker lock(&mutex); wake=[&events,applyCommands] { QMetaObject::invokeMethod(&events,applyCommands,Qt::QueuedConnection); }; }
+        player.setAudioOutput(nullptr); player.setVideoSink(&sink); player.setLoops(loop?QMediaPlayer::Infinite:1);
+        player.setSourceDevice(device.get(),QUrl::fromLocalFile(filename)); applyCommands(); if(!closed && !failed) events.exec();
+        { QMutexLocker lock(&mutex); wake={}; }
+        QObject::disconnect(&sink,nullptr,&events,nullptr); QObject::disconnect(&player,nullptr,&events,nullptr);
+        player.stop(); sink.setVideoFrame({}); player.setVideoSink(nullptr); player.setSource({});
+#else
+        postError("Video playback is unavailable.");
+#endif
+    }
+};
+
+struct NativeCachedVideoRegistry {
+    struct Entry { std::shared_ptr<NativeCachedVideoPlayer::State> state; std::unique_ptr<QThread> thread; };
+    std::vector<Entry> entries;
+    QTimer* reaper=nullptr;
+    bool closing=false;
+    static NativeCachedVideoRegistry& instance() {
+        static auto* registry=[] {
+            auto* result=new NativeCachedVideoRegistry();
+            result->reaper=new QTimer(qApp); result->reaper->setSingleShot(true);
+            QObject::connect(result->reaper,&QTimer::timeout,qApp,[result] { result->prune(); });
+            QObject::connect(qApp,&QCoreApplication::aboutToQuit,qApp,[result] { result->drain(); });
+            QObject::connect(qApp,&QObject::destroyed,[result] { delete result; });
+            return result;
+        }();
+        return *registry;
+    }
+    void prune() {
+        bool exiting=false;
+        entries.erase(std::remove_if(entries.begin(),entries.end(),[&](const auto& entry) { if(entry.thread->wait(0ul)) return true; exiting=exiting || entry.thread->isFinished(); return false; }),entries.end());
+        if(exiting) reaper->start(10);
+    }
+    void add(std::shared_ptr<NativeCachedVideoPlayer::State> state) {
+        if(closing) { state->closed=true; return; }
+        prune(); auto thread=std::unique_ptr<QThread>(QThread::create([state] { state->run(); }));
+        QObject::connect(thread.get(),&QThread::finished,qApp,[this] { reaper->start(0); });
+        thread->setObjectName("DesktopCachedVideo"); thread->start(); entries.push_back({std::move(state),std::move(thread)});
+    }
+    void drain() {
+        closing=true; for(auto& entry:entries) { entry.state->closed=true; QMutexLocker lock(&entry.state->mutex); if(entry.state->wake) entry.state->wake(); }
+        // Keep the GUI dispatcher alive while codec threads leave. In
+        // particular Windows accessibility/driver teardown may need it.
+        while(!entries.empty()) { prune(); if(!entries.empty()) { QCoreApplication::processEvents(QEventLoop::AllEvents,10); QThread::msleep(1); } }
+    }
+};
+
+NativeCachedVideoPlayer::NativeCachedVideoPlayer(PreparedFileContent content,QString filename,QObject* context,Callbacks callbacks,bool loop,bool paused)
+    :state_(std::make_shared<State>()) {
+    state_->content=std::move(content); state_->filename=std::move(filename); state_->context=context; state_->callbacks=std::move(callbacks); state_->loop=loop; state_->paused=paused;
+    if(!paused) start();
+}
+NativeCachedVideoPlayer::~NativeCachedVideoPlayer() { state_->closed=true; QMutexLocker lock(&state_->mutex); if(state_->wake) state_->wake(); }
+void NativeCachedVideoPlayer::start() { if(state_->started) return; state_->started=true; NativeCachedVideoRegistry::instance().add(state_); }
+void NativeCachedVideoPlayer::setPaused(bool paused) { { QMutexLocker lock(&state_->mutex); if(state_->paused!=paused) { state_->paused=paused; if(state_->wake) state_->wake(); } } if(!paused) start(); }
+void NativeCachedVideoPlayer::seek(qint64 position) { QMutexLocker lock(&state_->mutex); state_->pendingSeek=std::max<qint64>(0,position); if(state_->wake) state_->wake(); }
+
+bool NativeVideoModifications::geometryChanged() const {
+    return rotation%360 || flipped || (crop.isValid() && crop!=QRectF(0,0,1,1));
+}
+bool NativeVideoModifications::modified(qint64 duration,bool hasAudio) const {
+    return geometryChanged() || quality>0 || gif==hasAudio || from>0 || (till>0 && till<duration);
+}
+
+namespace {
+QString video_stamp(qint64 value,int precision=1) {
+    value=std::max<qint64>(0,value); const auto seconds=value/1000;
+    auto text=QString("%1:%2").arg(seconds/60).arg(seconds%60,2,10,QChar('0'));
+    return text+'.'+QString::number(value%1000).rightJustified(3,'0').left(precision);
+}
+std::optional<qint64> video_parse_stamp(QString text) {
+    text=text.trimmed().replace(',','.'); const auto parts=text.split(':'); if(parts.isEmpty() || parts.size()>3) return {};
+    qint64 seconds=0; for(int i=0;i+1<parts.size();++i) { bool ok=false; const auto value=parts[i].toLongLong(&ok); if(!ok || value<0 || value>999999) return {}; seconds=seconds*60+value; }
+    bool ok=false; const auto last=parts.back().toDouble(&ok); if(!ok || !std::isfinite(last) || last<0 || last>999999) return {}; return (seconds*60*1000)+qRound64(last*1000);
+}
+class VideoEditorBar final : public QWidget {
+public:
+    explicit VideoEditorBar(QWidget* parent):QWidget(parent) { setAttribute(Qt::WA_NoSystemBackground); setStyleSheet("background:transparent;border:none;"); }
+protected:
+    void paintEvent(QPaintEvent*) override { QPainter p(this); p.setRenderHint(QPainter::Antialiasing); p.setPen(Qt::NoPen); p.setBrush(native_theme_color("roundedBg",QColor(0,0,0,50))); p.drawRoundedRect(rect(),24,24); }
+};
+class VideoEditorTimeline final : public QWidget {
+public:
+    explicit VideoEditorTimeline(QWidget* parent):QWidget(parent) {
+        setObjectName("videoEditorTimeline"); setFixedHeight(95); setMouseTracking(true); setFocusPolicy(Qt::StrongFocus); setAccessibleName("Video trim, position and cover timeline"); setStyleSheet("background:transparent;border:none;");
+        edit_=new QLineEdit(this); edit_->setObjectName("videoEditorDurationInput"); edit_->setStyleSheet("QLineEdit {background:transparent;color:white;border:none;padding:0;font:600 12px 'Open Sans';}"); edit_->setAlignment(Qt::AlignCenter); edit_->hide();
+        QObject::connect(edit_,&QLineEdit::returnPressed,this,[this] { if(commitEdit() && commit) commit(); });
+        QObject::connect(edit_,&QLineEdit::editingFinished,this,[this] { if(edit_->isVisible()) commitEdit(); });
+    }
+    qint64 duration=1,from=0,till=1,cover=0,position=0;
+    QSize dimensions;
+    QVector<QImage> frames;
+    QString sizeLabel;
+    std::function<void(int,qint64)> changed;
+    std::function<void()> commit;
+    bool dragging() const { return drag_!=0; }
+    QRect strip() const { return QRect(11,35,std::max(1,width()-22),54); }
+    int xAt(qint64 value) const { return strip().x()+qRound((value-view_from_)*strip().width()/visibleSpan()); }
+    qint64 timeAt(int x) const { return std::clamp<qint64>(qRound64(view_from_+(x-strip().x())*visibleSpan()/strip().width()),0,duration); }
+    qreal visibleSpan() const { return std::max<qreal>(1,duration/zoom_); }
+    QRect labelRect() const {
+        QFont f("Open Sans"); f.setPixelSize(12); f.setWeight(QFont::DemiBold); const QFontMetrics fm(f);
+        const auto text=video_stamp(from)+QString::fromUtf8(" – ")+video_stamp(till); const int reserved=sizeLabel.isEmpty()?0:fm.horizontalAdvance(sizeLabel)+12;
+        const int w=std::min(std::max(1,width()-reserved),fm.horizontalAdvance(text)); const int x=std::clamp((xAt(from)+xAt(till)-w)/2,0,std::max(0,width()-reserved-w)); return QRect(x,0,w,18);
+    }
+    bool commitEdit() {
+        if(!edit_->isVisible()) return true;
+        const auto parts=edit_->text().split(QRegularExpression("\\s*[-\\x{2013}\\x{2014}]\\s*"));
+        const auto a=parts.size()==2?video_parse_stamp(parts[0]):std::optional<qint64>{},b=parts.size()==2?video_parse_stamp(parts[1]):std::optional<qint64>{};
+        if(!a || !b || *b-*a<std::min<qint64>(100,duration) || *b>duration) { edit_->selectAll(); edit_->setFocus(); return false; }
+        from=*a; till=*b; cover=std::clamp(cover,from,till); edit_->hide(); if(changed) changed(0,from); update(); return true;
+    }
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this); p.setRenderHint(QPainter::Antialiasing); const auto s=strip(); QPainterPath clip; clip.addRoundedRect(s,6,6); p.save(); p.setClipPath(clip); p.fillRect(s,native_theme_color("mediaviewPipPlaybackInactive",QColor(255,255,255,70)));
+        const int natural=std::max(1,dimensions.height()>0?qRound(54.*dimensions.width()/dimensions.height()):54); const int count=std::max(1,qCeil(qreal(s.width())/natural));
+        for(int i=0;i<count;++i) {
+            const QRect target(s.x()+i*natural,s.y(),std::min(natural,s.right()+1-(s.x()+i*natural)),54); const auto time=timeAt(target.center().x()); const int index=frames.empty()?-1:std::clamp(int(qreal(time)*frames.size()/std::max<qint64>(1,duration)),0,int(frames.size())-1);
+            if(index>=0 && !frames[index].isNull()) { const auto dpr=std::max(1.,devicePixelRatioF()); const auto image=frames[index].scaled(qRound(natural*dpr),qRound(54*dpr),Qt::KeepAspectRatioByExpanding,Qt::SmoothTransformation); const auto x=(image.width()-qRound(natural*dpr))/2; p.drawImage(target,image,QRect(x,0,qRound(target.width()*dpr),qRound(54*dpr))); }
+        }
+        p.fillRect(QRect(s.left(),s.top(),std::clamp(xAt(from)-s.left(),0,s.width()),s.height()),native_theme_color("mediaviewCaptionBg",QColor(0,0,0,127)));
+        p.fillRect(QRect(std::clamp(xAt(till),s.left(),s.right()+1),s.top(),std::max(0,s.right()+1-xAt(till)),s.height()),native_theme_color("mediaviewCaptionBg",QColor(0,0,0,127))); p.restore();
+        p.setBrush(Qt::NoBrush); p.setPen(QPen(Qt::white,2)); const QRect selection(xAt(from)-1,s.y(),std::max(1,xAt(till)-xAt(from)+2),54); p.drawRoundedRect(selection,6,6);
+        p.setPen(Qt::NoPen); p.setBrush(Qt::white);
+        for(int x:{xAt(from)-11,xAt(till)}) { p.drawRoundedRect(QRect(x,s.y(),11,54),5,5); p.setBrush(QColor(0,0,0,150)); p.drawRoundedRect(QRect(x+4,s.y()+19,2,16),1,1); p.setBrush(Qt::white); }
+        if(xAt(position)>=s.left() && xAt(position)<=s.right()) { const QRect head(xAt(position)-1,s.y()-5,3,64); p.setPen(QPen(QColor(0,0,0,140),1)); p.drawRoundedRect(head,1.5,1.5); }
+        const auto dot=QPointF(xAt(cover),s.y()-12); p.setPen(Qt::NoPen); p.setBrush(native_theme_color("callAnswerBg",QColor("#4cba75"))); p.drawEllipse(dot,drag_==3?4.5:2.5,drag_==3?4.5:2.5);
+        QFont f("Open Sans"); f.setPixelSize(12); f.setWeight(QFont::DemiBold); p.setFont(f); p.setPen(native_theme_color("mediaviewCaptionFg",QColor(255,255,255,217)));
+        if(!edit_->isVisible()) p.drawText(labelRect(),Qt::AlignCenter,video_stamp(from)+QString::fromUtf8(" – ")+video_stamp(till));
+        p.drawText(QRect(0,0,width(),18),Qt::AlignRight|Qt::AlignVCenter,sizeLabel);
+        if(zoom_>1.001) { p.setPen(QPen(QColor(255,255,255,46),2)); p.drawLine(s.x(),93,s.right(),93); const auto left=s.x()+qRound(view_from_*s.width()/duration),w=std::max(16,qRound(visibleSpan()*s.width()/duration)); p.setPen(QPen(QColor(255,255,255,128),2)); p.drawLine(left,93,left+w,93); }
+    }
+    void mousePressEvent(QMouseEvent* e) override {
+        if(e->button()!=Qt::LeftButton && e->button()!=Qt::MiddleButton) return; if(edit_->isVisible()) { commitEdit(); return; }
+        if(labelRect().contains(e->pos())) { edit_->setGeometry(labelRect().adjusted(-12,0,12,0).intersected(QRect(0,0,width(),18))); edit_->setText(video_stamp(from,3)+QString::fromUtf8(" – ")+video_stamp(till,3)); edit_->show(); edit_->setFocus(); edit_->selectAll(); return; }
+        if(e->button()==Qt::MiddleButton && zoom_>1) drag_=5;
+        else if(std::abs(e->position().x()-xAt(from))<=12 && e->position().y()>=30) drag_=1;
+        else if(std::abs(e->position().x()-xAt(till))<=12 && e->position().y()>=30) drag_=2;
+        else if(std::abs(e->position().x()-xAt(cover))<=12 && e->position().y()<35) drag_=3;
+        else if(strip().contains(e->pos())) drag_=4;
+        last_=e->pos(); apply(e->pos()); e->accept();
+    }
+    void mouseMoveEvent(QMouseEvent* e) override { if(drag_) { apply(e->pos()); e->accept(); } else setCursor((std::abs(e->position().x()-xAt(from))<=12 || std::abs(e->position().x()-xAt(till))<=12)?Qt::SizeHorCursor:Qt::PointingHandCursor); }
+    void mouseReleaseEvent(QMouseEvent* e) override { if(drag_) { apply(e->pos()); drag_=0; if(changed) changed(6,position); update(); e->accept(); } }
+    void wheelEvent(QWheelEvent* e) override {
+        const auto at=timeAt(qRound(e->position().x())); const auto ratio=(e->position().x()-strip().x())/strip().width(); zoom_=std::clamp(zoom_*std::pow(1.2,e->angleDelta().y()/120.),1.,std::max(1.,duration/2000.)); view_from_=std::clamp<qreal>(at-ratio*visibleSpan(),0,std::max<qreal>(0,duration-visibleSpan())); update(); e->accept();
+    }
+    void keyPressEvent(QKeyEvent* e) override { if(e->key()==Qt::Key_Left || e->key()==Qt::Key_Right) { position=std::clamp<qint64>(position+(e->key()==Qt::Key_Left?-100:100),from,till); if(changed) changed(4,position); update(); e->accept(); } else QWidget::keyPressEvent(e); }
+private:
+    void apply(QPoint point) {
+        const auto value=timeAt(point.x()); const auto minimum=std::min<qint64>(100,duration);
+        if(drag_==1) { from=std::clamp<qint64>(value,0,std::max<qint64>(0,till-minimum)); cover=std::clamp(cover,from,till); }
+        else if(drag_==2) { till=std::clamp<qint64>(value,std::min(duration,from+minimum),duration); cover=std::clamp(cover,from,till); }
+        else if(drag_==3) cover=std::clamp(value,from,till);
+        else if(drag_==4) position=std::clamp(value,from,till);
+        else if(drag_==5) view_from_=std::clamp<qreal>(view_from_-(point.x()-last_.x())*visibleSpan()/strip().width(),0,std::max<qreal>(0,duration-visibleSpan()));
+        last_=point; if(changed && drag_!=5) changed(drag_==1 || drag_==2?0:drag_,drag_==3?cover:drag_==4?position:from); update();
+    }
+    QLineEdit* edit_; int drag_=0; QPoint last_; qreal zoom_=1,view_from_=0;
+};
+
+class VideoEditorQuality final : public QWidget {
+public:
+    explicit VideoEditorQuality(QWidget* parent):QWidget(parent) { setObjectName("videoEditorQuality"); setFixedHeight(32); setFocusPolicy(Qt::StrongFocus); setAccessibleName("Video quality"); setCursor(Qt::PointingHandCursor); setStyleSheet("background:transparent;"); }
+    QVector<int> levels; int value=0; std::function<void(int)> changed;
+    void choose(int choice) { if(!levels.contains(choice)) choice=0; value=choice; update(); if(changed) changed(value); }
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this); p.setRenderHint(QPainter::Antialiasing); if(levels.size()<2) return; const int y=6;
+        for(int i=0;i<levels.size();++i) {
+            const int x=18+qRound((width()-36.)*i/(levels.size()-1)); const bool active=levels[i]==value; const qreal radius=active?5.5:3.5;
+            if(i+1<levels.size()) { const int next=18+qRound((width()-36.)*(i+1)/(levels.size()-1)); p.setPen(QPen(QColor(255,255,255,100),2)); p.drawLine(x+qRound(radius)+4,y,next-8,y); }
+            p.setPen(Qt::NoPen); p.setBrush(QColor(255,255,255,active?255:128)); p.drawEllipse(QPointF(x,y),radius,radius);
+            QFont f("Open Sans"); f.setPixelSize(12); f.setWeight(QFont::DemiBold); p.setFont(f); p.setPen(QColor(255,255,255,active?255:217)); const auto label=levels[i]?QString::number(levels[i])+"p":"Original"; const int w=QFontMetrics(f).horizontalAdvance(label); p.drawText(QRect(std::clamp(x-w/2,0,std::max(0,width()-w)),16,w,16),Qt::AlignHCenter|Qt::AlignTop,label);
+        }
+    }
+    void mousePressEvent(QMouseEvent* e) override { if(e->button()==Qt::LeftButton && levels.size()>1) { const int index=std::clamp(qRound((e->position().x()-18)*(levels.size()-1)/std::max(1,width()-36)),0,int(levels.size())-1); choose(levels[index]); e->accept(); } }
+    void keyPressEvent(QKeyEvent* e) override { if(e->key()==Qt::Key_Left || e->key()==Qt::Key_Right) { const int index=std::clamp(int(levels.indexOf(value))+(e->key()==Qt::Key_Left?-1:1),0,int(levels.size())-1); if(index>=0 && index<levels.size()) choose(levels[index]); e->accept(); } else QWidget::keyPressEvent(e); }
+};
+} // namespace
+
+struct NativeVideoEditor::Impl {
+    NativeVideoEditor* q=nullptr;
+    PreparedFileContent content;
+    QString filename;
+    QSize dimensions;
+    qint64 duration=1;
+    bool hasAudio=false,userPaused=false,gif=false,seekCover=false,failed=false;
+    QImage background,current,cover;
+    NativePhotoEditor* crop=nullptr;
+    VideoEditorTimeline* timeline=nullptr;
+    VideoEditorQuality* quality=nullptr;
+    VideoEditorBar* bar=nullptr;
+    PhotoControl *rotate=nullptr,*flip=nullptr,*gifButton=nullptr;
+    PhotoEdgeControl *cancel=nullptr,*done=nullptr;
+    std::optional<QPoint> tap;
+    bool moved=false;
+    QToolButton* play=nullptr;
+#ifdef DESKTOP_HAVE_AUDIO_CAPTURE
+    std::unique_ptr<NativeCachedVideoPlayer> player,framesPlayer;
+    std::unique_ptr<QTimer> framesTimeout;
+    int frameIndex=-1;
+    bool framePending=false;
+#endif
+    NativeVideoModifications collect() const {
+        return {crop->normalizedVideoCrop(),crop->videoRotation(),crop->videoFlipped(),timeline->from,timeline->till,timeline->cover,quality->value,gif};
+    }
+    void layout() {
+        const int w=std::max(1,std::min(422,q->width()-40)),left=(q->width()-w)/2;
+        const bool hasQuality=quality->levels.size()>1;
+        const int controls=10+95+(hasQuality?6+32:0)+12+48+16,top=std::max(20,q->height()-controls);
+        crop->setGeometry(0,0,q->width(),top); timeline->setGeometry(left,top+10,w,95);
+        quality->setVisible(hasQuality); if(hasQuality) quality->setGeometry(left,top+111,w,32);
+        bar->setGeometry(left,top+10+95+(hasQuality?38:0)+12,w,48);
+        const QVector<QWidget*> buttons={cancel,rotate,flip,gifButton,done}; int total=0; for(auto* button:buttons) total+=button->width(); const auto step=std::max(0.,(w-total)/4.); qreal x=0;
+        for(auto* button:buttons) { button->move(qRound(x),(48-button->height())/2); x+=button->width()+step; }
+        crop->lower(); timeline->raise(); quality->raise(); bar->raise();
+        play->move(crop->visualCrop().center().toPoint()-QPoint(34,34)); play->setVisible(userPaused); play->raise(); q->update();
+    }
+    void refreshQuality() {
+        auto size=QSizeF(dimensions); if(crop->videoRotation()%180) size.transpose(); const auto rect=crop->normalizedVideoCrop(); size=QSizeF(size.width()*rect.width(),size.height()*rect.height());
+        const auto shorter=std::min(size.width(),size.height()); QVector<int> levels; for(int side:{360,480,720,1080}) if(side<shorter) levels.push_back(side); levels.push_back(0);
+        const bool changed=levels!=quality->levels; quality->levels=std::move(levels); if(!quality->levels.contains(quality->value)) quality->value=0; quality->update(); if(changed) layout(); refreshEstimate();
+    }
+    void refreshEstimate() {
+        // The native editor leaves this label empty without an encoder probe.
+        // A pixel-area/file-size ratio is not a valid encoded-size estimate.
+        const auto amount=content.size();
+        const auto label=amount<1024?QString::number(amount)+" B":amount<1024*1024?QString::number(amount/1024)+" KB":QString::number(amount/(1024.*1024.),'f',1)+" MB";
+        timeline->sizeLabel=collect().modified(duration,hasAudio)?QString():label; timeline->update();
+    }
+    void seek(qint64 value,bool forCover) {
+        timeline->position=std::clamp(value,timeline->from,timeline->till); seekCover=forCover;
+#ifdef DESKTOP_HAVE_AUDIO_CAPTURE
+        if(player) { if(forCover || timeline->dragging()) player->setPaused(true); player->seek(timeline->position); }
+#endif
+        timeline->update();
+    }
+    void playback() {
+#ifdef DESKTOP_HAVE_AUDIO_CAPTURE
+        if(player) player->setPaused(userPaused || !q->isVisible() || failed);
+#endif
+        play->setVisible(userPaused); q->update();
+    }
+    void nextFrame() {
+#ifdef DESKTOP_HAVE_AUDIO_CAPTURE
+        framePending=false; framesTimeout->stop();
+        if(++frameIndex>=8) { framesPlayer.reset(); return; }
+        framePending=true; const auto target=std::min(duration-1,qRound64(qreal(duration)*frameIndex/7));
+        framesTimeout->start(); framesPlayer->seek(target); framesPlayer->setPaused(false);
+#endif
+    }
+    void loadFrames() {
+#ifdef DESKTOP_HAVE_AUDIO_CAPTURE
+        timeline->frames.resize(8); framesTimeout=std::make_unique<QTimer>(); framesTimeout->setSingleShot(true); framesTimeout->setInterval(1500);
+        QObject::connect(framesTimeout.get(),&QTimer::timeout,q,[this] { nextFrame(); });
+        NativeCachedVideoPlayer::Callbacks callbacks;
+        callbacks.error=[this](QString) { framePending=false; framesTimeout->stop(); };
+        callbacks.frame=[this](QImage image,qint64 start,qint64) {
+            if(!framePending || frameIndex<0 || frameIndex>=8) return;
+            const auto target=std::min(duration-1,qRound64(qreal(duration)*frameIndex/7)); if(start<target-300) return;
+            framePending=false; framesTimeout->stop(); timeline->frames[frameIndex]=image.scaledToHeight(162,Qt::SmoothTransformation); timeline->update(); framesPlayer->setPaused(true);
+            QTimer::singleShot(0,q,[this] { nextFrame(); });
+        };
+        framesPlayer=std::make_unique<NativeCachedVideoPlayer>(content,filename,q,std::move(callbacks),false,true); nextFrame();
+#endif
+    }
+};
+
+NativeVideoEditor::NativeVideoEditor(PreparedFileContent content,QString filename,QSize dimensions,qint64 duration,bool hasAudio,QImage poster,QImage background,NativeVideoModifications initial,QWidget* parent)
+    :QWidget(parent),impl_(std::make_unique<Impl>()) {
+    auto& s=*impl_; s.q=this; s.content=std::move(content); s.filename=std::move(filename); s.dimensions=dimensions; s.duration=std::max<qint64>(1,duration); s.hasAudio=hasAudio; s.gif=initial.gif;
+    setObjectName("nativeVideoEditor"); setFocusPolicy(Qt::StrongFocus); setAttribute(Qt::WA_NoSystemBackground); setStyleSheet("background:transparent;border:none;");
+    s.background=std::move(background); if(!s.background.isNull()) { QPainter p(&s.background); p.fillRect(s.background.rect(),QColor(16,16,16,design::is_dark_theme()?128:192)); }
+    if(poster.isNull()) { poster=QImage(dimensions.isEmpty()?QSize(1,1):dimensions,QImage::Format_RGB32); poster.fill(Qt::black); }
+    if(!dimensions.isEmpty() && poster.size()!=dimensions) poster=poster.scaled(dimensions,Qt::IgnoreAspectRatio,Qt::SmoothTransformation);
+    s.current=poster; s.cover=poster; s.crop=new NativePhotoEditor(poster,{}, {},{},true,this); s.crop->setObjectName("videoEditorCrop"); s.crop->setVideoCropMode(poster,initial.crop,initial.rotation,initial.flipped); s.crop->installEventFilter(this);
+    s.timeline=new VideoEditorTimeline(this); s.timeline->duration=s.duration; s.timeline->from=std::clamp<qint64>(initial.from,0,std::max<qint64>(0,s.duration-1)); s.timeline->till=initial.till>s.timeline->from?std::min(initial.till,s.duration):s.duration; s.timeline->cover=std::clamp(initial.cover,s.timeline->from,s.timeline->till); s.timeline->dimensions=dimensions;
+    s.quality=new VideoEditorQuality(this); s.quality->value=initial.quality; s.quality->changed=[this](int) { impl_->refreshEstimate(); };
+    s.play=new QToolButton(this); s.play->setObjectName("videoEditorPlay"); s.play->setAccessibleName("Play video"); s.play->setFixedSize(68,68); s.play->setIconSize(QSize(32,32)); s.play->setIcon(desktop_assets::native_icon("video_editor_play",32,Qt::white)); s.play->setStyleSheet("QToolButton {background:rgba(0,0,0,128);border:none;border-radius:34px;padding:0;}"); connect(s.play,&QToolButton::clicked,this,&NativeVideoEditor::togglePause);
+    s.bar=new VideoEditorBar(this); s.cancel=new PhotoEdgeControl("Cancel",false,s.bar); s.cancel->setObjectName("videoEditorCancel"); s.rotate=new PhotoControl("photo_rotate",s.bar); s.rotate->setObjectName("videoEditorRotate"); s.rotate->setAccessibleName("Rotate counterclockwise"); s.flip=new PhotoControl("photo_flip",s.bar); s.flip->setObjectName("videoEditorFlip"); s.flip->setAccessibleName("Flip horizontally"); s.gifButton=new PhotoControl("video_editor_gif",s.bar); s.gifButton->setObjectName("videoEditorGif"); s.gifButton->setAccessibleName("Send as GIF without sound"); s.gifButton->setProperty("photoActive",s.gif); s.gifButton->setEnabled(s.content.size()<=10*1024*1024); s.done=new PhotoEdgeControl("Done",true,s.bar); s.done->setObjectName("videoEditorDone");
+    if(!s.gifButton->isEnabled()) s.gifButton->setToolTip("Videos larger than 10 MB can't be converted to a GIF");
+    connect(s.cancel,&QPushButton::clicked,this,&NativeVideoEditor::cancelRequested); connect(s.done,&QPushButton::clicked,this,[this] { if(impl_->timeline->commitEdit()) emit applyRequested(); });
+    connect(s.rotate,&QToolButton::clicked,s.crop,&NativePhotoEditor::rotateCounterclockwise); connect(s.flip,&QToolButton::clicked,s.crop,&NativePhotoEditor::flipHorizontal); connect(s.gifButton,&QToolButton::clicked,this,[this] { setGif(!impl_->gif); });
+    connect(s.crop,&NativePhotoEditor::geometryChanged,this,[this] { impl_->refreshQuality(); });
+    s.timeline->commit=[this] { emit applyRequested(); };
+    s.timeline->changed=[this](int type,qint64 value) { if(type==6) impl_->playback(); else if(type==0) { impl_->refreshEstimate(); impl_->seek(std::clamp(impl_->timeline->position,impl_->timeline->from,impl_->timeline->till),false); } else impl_->seek(value,type==3); };
+#ifdef DESKTOP_HAVE_AUDIO_CAPTURE
+    {
+        NativeCachedVideoPlayer::Callbacks callbacks;
+        callbacks.frame=[this](QImage image,qint64 start,qint64 span) { auto& s=*impl_; s.current=image; if(s.seekCover && std::abs(start-s.timeline->cover)<=std::max<qint64>(100,span)) { s.cover=image; s.seekCover=false; } s.crop->setVideoPreviewFrame(std::move(image)); };
+        callbacks.position=[this](qint64 value) { auto& s=*impl_; if(!s.timeline->dragging()) s.timeline->position=std::clamp(value,s.timeline->from,s.timeline->till); if(!s.userPaused && !s.seekCover && !s.timeline->dragging() && ((s.timeline->till<s.duration && value>=s.timeline->till) || value<s.timeline->from)) s.player->seek(s.timeline->from); s.timeline->update(); };
+        callbacks.error=[this](QString) { impl_->failed=true; update(); };
+        s.seekCover=initial.cover>0; s.player=std::make_unique<NativeCachedVideoPlayer>(s.content,s.filename,this,std::move(callbacks),true,true); s.player->seek(s.seekCover?s.timeline->cover:s.timeline->from);
+    }
+#endif
+    s.refreshQuality(); s.layout(); s.loadFrames();
+    QTimer::singleShot(0,this,[this] { impl_->playback(); });
+}
+NativeVideoEditor::~NativeVideoEditor() = default;
+NativeVideoModifications NativeVideoEditor::modifications() const { return impl_->collect(); }
+QImage NativeVideoEditor::coverImage() const { return impl_->cover.isNull()?impl_->current:impl_->cover; }
+bool NativeVideoEditor::paused() const { return impl_->userPaused; }
+qint64 NativeVideoEditor::position() const { return impl_->timeline->position; }
+QRectF NativeVideoEditor::cropRect() const { return impl_->crop->visualCrop(); }
+void NativeVideoEditor::setTrim(qint64 from,qint64 till) { auto& s=*impl_; const auto minimum=std::min<qint64>(100,s.duration); s.timeline->from=std::clamp<qint64>(from,0,s.duration-minimum); s.timeline->till=std::clamp<qint64>(till,s.timeline->from+minimum,s.duration); s.timeline->cover=std::clamp(s.timeline->cover,s.timeline->from,s.timeline->till); s.refreshEstimate(); s.seek(std::clamp(s.timeline->position,s.timeline->from,s.timeline->till),false); }
+void NativeVideoEditor::setCover(qint64 position) { auto& s=*impl_; s.timeline->cover=std::clamp(position,s.timeline->from,s.timeline->till); s.seek(s.timeline->cover,true); }
+void NativeVideoEditor::setQuality(int side) { impl_->quality->choose(side); }
+void NativeVideoEditor::setGif(bool gif) { if(!impl_->gifButton->isEnabled()) return; impl_->gif=gif; impl_->gifButton->setProperty("photoActive",gif); impl_->gifButton->update(); impl_->refreshEstimate(); }
+void NativeVideoEditor::togglePause() { impl_->userPaused=!impl_->userPaused; impl_->playback(); }
+void NativeVideoEditor::resizeEvent(QResizeEvent*) { impl_->layout(); }
+void NativeVideoEditor::showEvent(QShowEvent* e) { QWidget::showEvent(e); impl_->playback(); }
+void NativeVideoEditor::hideEvent(QHideEvent* e) { QWidget::hideEvent(e); impl_->playback(); }
+void NativeVideoEditor::paintEvent(QPaintEvent*) { QPainter p(this); if(impl_->background.isNull()) p.fillRect(rect(),QColor(16,16,16)); else p.drawImage(rect(),impl_->background); }
+void NativeVideoEditor::keyPressEvent(QKeyEvent* event) { if(event->key()==Qt::Key_Escape) { emit cancelRequested(); event->accept(); } else if(event->key()==Qt::Key_Return || event->key()==Qt::Key_Enter) { if(impl_->timeline->commitEdit()) emit applyRequested(); event->accept(); } else if(event->key()==Qt::Key_Space) { togglePause(); event->accept(); } else QWidget::keyPressEvent(event); }
+bool NativeVideoEditor::eventFilter(QObject* object,QEvent* event) {
+    if(object==impl_->crop) {
+        if(event->type()==QEvent::MouseButtonPress) { const auto* e=static_cast<QMouseEvent*>(event); if(e->button()==Qt::LeftButton) { impl_->tap=e->pos(); impl_->moved=false; } }
+        else if(event->type()==QEvent::MouseMove && impl_->tap) { const auto* e=static_cast<QMouseEvent*>(event); if((e->pos()-*impl_->tap).manhattanLength()>=QApplication::startDragDistance()) impl_->moved=true; }
+        else if(event->type()==QEvent::MouseButtonRelease) { const bool tapped=impl_->tap.has_value() && !impl_->moved; impl_->tap.reset(); if(tapped) togglePause(); }
+    }
+    return QWidget::eventFilter(object,event);
+}
 
 ComposerField::ComposerField(QWidget* parent) : QPlainTextEdit(parent) {
     setAcceptDrops(true);
