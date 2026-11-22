@@ -1325,3 +1325,10 @@ Strict original comparison remains 26 failed/9 alignment-unverified states with 
 - Source large animated preview with native small-animation scaling;cached QMovie read devices support pause/resume/hide and Stash after source removal. GIF menu/option semantics differ from static photo and are preserved.
 - Original play masks imported with source provenance. Actual GIF screenshot exposed an older opaque rectangle behind media controls;transparent container plus rendered-corner regression fixes static and animated previews.
 - Qt MIME fallback repairs picker-advertised image formats;BMP confirmation checked. Normal O2 `3a00643f3f7b2244f14a0b1e9e15444c992578fb6c1c8ffd18bddb980f7db015` passes full UI,files light/dark2/Windows,GUI and TCP,including new GIF frame/lifecycle/mixed-mode cases. Qt decoder adaptation and visibility pause are not full official decoder/power integration. Video/album/HD/spoiler/drag/frontend states remain;Wallet last.
+
+
+## Pass405 ? video and gifv confirmation (partial)
+
+- Cached video frame/metadata and source audio/H.264/10MiB gifv classification;normal poster/play marker versus silent gifv loop. Qt frame transform behavior verified,not guessed.
+- Video document/media option,source titles and typed menu semantics;image-body edit dispatch. Current video editor remains an explicit unavailable frontend state and is next,not declared aligned. Raw API document-mode mismatch retains input and does not dispatch media under another mode.
+- Normal O2 `40cd417a1f3b5bf7a534cc963c1251f5fc18d145e285188f0ab998b741519522` passes full UI,files light/dark2/Windows,GUI and TCP. Generated valid MP4 samples cover audio/size/transform/pause/theme/Stash/source-removal/cache cases. Portable files run samples actual loaded Qt/codec modules to separate bundle dependencies from installed SDK. Whole UI parity remains partial;Wallet deferred.

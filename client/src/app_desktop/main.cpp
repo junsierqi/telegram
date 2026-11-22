@@ -30,6 +30,14 @@
 #include <QToolTip>
 #include <QImageReader>
 #include <QMovie>
+#ifdef DESKTOP_HAVE_AUDIO_CAPTURE
+#include <QtMultimedia/QMediaPlayer>
+#include <QtMultimedia/QMediaMetaData>
+#include <QtMultimedia/QMediaFormat>
+#include <QtMultimedia/QVideoSink>
+#include <QtMultimedia/QVideoFrame>
+#include <QtMultimedia/QVideoFrameFormat>
+#endif
 #include <QImageIOHandler>
 #include <QInputMethodEvent>
 #include <QSaveFile>
@@ -5872,7 +5880,37 @@ private:
 struct PreparedDesktopFile {
     QString path,name,mime,caption; desktop_ui::PreparedFileContent content; QImage thumbnail; QSize dimensions;
     bool animated=false,as_document=true;
+    bool video=false,video_has_audio=false,video_gifv=false;
+    qint64 video_duration=0;
 };
+
+#ifdef DESKTOP_HAVE_AUDIO_CAPTURE
+QImage desktop_video_frame_image(const QVideoFrame& frame) {
+    // Qt applies format rotation in toImage(), but not per-frame transforms.
+    auto image=frame.toImage();
+    if(frame.rotation()!=QtVideo::Rotation::None) image=image.transformed(QTransform().rotate(int(frame.rotation())));
+    if(frame.mirrored()) image=image.flipped(Qt::Horizontal);
+    return image;
+}
+
+void prepare_desktop_video_details(PreparedDesktopFile& file) {
+    auto device=file.content.open(); if(!device) return;
+    QEventLoop loop; QVideoSink sink; QMediaPlayer player; QTimer timeout;
+    timeout.setSingleShot(true); timeout.setInterval(5000);
+    QObject::connect(&timeout,&QTimer::timeout,&loop,&QEventLoop::quit);
+    QObject::connect(&player,&QMediaPlayer::errorOccurred,&loop,[&](auto,const QString&) { loop.quit(); });
+    QObject::connect(&sink,&QVideoSink::videoFrameChanged,&loop,[&](const QVideoFrame& frame) {
+        auto image=desktop_video_frame_image(frame); if(image.isNull()) return;
+        file.video=true; file.video_duration=player.duration(); file.video_has_audio=player.hasAudio();
+        const auto codec=player.metaData().value(QMediaMetaData::VideoCodec);
+        // media_clip_ffmpeg.h/.cpp: no audio,H.264,at most10MiB.
+        file.video_gifv=!file.video_has_audio && file.content.size()<=10*1024*1024 && codec.isValid() && codec.value<QMediaFormat::VideoCodec>()==QMediaFormat::VideoCodec::H264;
+        file.dimensions=image.size(); file.thumbnail=(image.width()>1024 || image.height()>1024)?image.scaled(1024,1024,Qt::KeepAspectRatio,Qt::SmoothTransformation):image; loop.quit();
+    });
+    player.setAudioOutput(nullptr); player.setVideoSink(&sink); player.setSourceDevice(device.get(),QUrl::fromLocalFile(file.path)); player.play(); timeout.start(); loop.exec();
+    player.stop(); player.setSource({});
+}
+#endif
 
 struct PreparedDesktopFileResult {
     std::optional<PreparedDesktopFile> file;
@@ -5889,6 +5927,9 @@ PreparedDesktopFileResult prepare_desktop_file_data(const QString& path,qint64 l
         if(size.isValid() && (size.width()>1024 || size.height()>1024)) reader.setScaledSize(size.scaled(1024,1024,Qt::KeepAspectRatio));
         result.thumbnail=reader.read(); result.dimensions=size; if(reader.transformation().testFlag(QImageIOHandler::TransformationRotate90)) result.dimensions.transpose();
     }
+#ifdef DESKTOP_HAVE_AUDIO_CAPTURE
+    else if(result.mime.startsWith("video/")) prepare_desktop_video_details(result);
+#endif
     return {std::move(result),desktop_ui::PreparedFileError::None};
 }
 
@@ -5905,7 +5946,13 @@ bool prepared_desktop_photo(const PreparedDesktopFile& file) {
 }
 
 bool prepared_desktop_media_preview(const PreparedDesktopFile& file) {
-    return prepared_desktop_photo(file) || (file.animated && file.mime.startsWith("image/") && !file.thumbnail.isNull());
+    const auto size=file.dimensions;
+    const bool video=file.video && !file.thumbnail.isNull() && size.width()>0 && size.height()>0 && std::max(size.width(),size.height())<=20*std::min(size.width(),size.height());
+    return prepared_desktop_photo(file) || video || (file.animated && file.mime.startsWith("image/") && !file.thumbnail.isNull());
+}
+
+bool prepared_desktop_compressible_media(const PreparedDesktopFile& file) {
+    return prepared_desktop_photo(file) || (file.video && prepared_desktop_media_preview(file));
 }
 
 class NativeSendPhotoControls final : public QWidget {
@@ -5926,14 +5973,16 @@ protected:
 class NativeSendPhotoPreview final : public QWidget {
 public:
     NativeSendPhotoPreview(PreparedDesktopFile file,QWidget* parent):QWidget(parent),file_(std::move(file)) {
-        setObjectName("sendPhotoPreview"); auto size=file_.dimensions.isValid() ? file_.dimensions : file_.thumbnail.size();
-        if(file_.animated && file_.mime!="image/webp" && size.isValid()) {
+        setMouseTracking(true);
+        setObjectName(file_.video?"sendVideoPreview":"sendPhotoPreview"); auto size=file_.dimensions.isValid() ? file_.dimensions : file_.thumbnail.size();
+        if((file_.animated || file_.video) && file_.mime!="image/webp" && size.isValid()) {
             if(qint64(size.width())*245>qint64(size.height())*308) { if(size.width()<308) size=QSize(308,size.height()*308/size.width()); }
             else if(size.height()<245) size=QSize(size.width()*245/size.height(),245);
         }
         int width=std::min(308,std::max(20,size.width())); const int maximum=std::min(qRound(1.5*width),245); int height=qRound(qreal(size.height())*width/std::max(1,size.width()));
         if(height>maximum) { width=std::max(20,qRound(qreal(width)*maximum/height)); height=maximum; }
         media_=QSize(width,std::max(1,height)); setFixedHeight(std::max(36,media_.height())); controls=new NativeSendPhotoControls(this);
+        if(file_.video || file_.animated) { controls->more->setAccessibleName(file_.video?"Video options":"Animation options"); controls->remove->setAccessibleName(file_.video?"Delete video":"Delete animation"); }
         if(file_.animated) {
             animation_device_=file_.content.open();
             if(animation_device_) {
@@ -5942,24 +5991,44 @@ public:
                 connect(movie_.get(),&QMovie::error,this,[this](QImageReader::ImageReaderError) { update(); });
             }
         }
+#ifdef DESKTOP_HAVE_AUDIO_CAPTURE
+        if(file_.video_gifv) {
+            video_device_=file_.content.open();
+            if(video_device_) {
+                video_sink_=std::make_unique<QVideoSink>(); video_player_=std::make_unique<QMediaPlayer>(); video_player_->setAudioOutput(nullptr); video_player_->setVideoSink(video_sink_.get()); video_player_->setLoops(QMediaPlayer::Infinite);
+                connect(video_sink_.get(),&QVideoSink::videoFrameChanged,this,[this](const QVideoFrame& frame) { const auto image=desktop_video_frame_image(frame); if(image.isNull()) return; video_frame_=image; ++video_frames_; if(playback_paused_ || !animationVisible()) video_player_->pause(); update(); });
+                connect(video_player_.get(),&QMediaPlayer::errorOccurred,this,[this](auto,const QString&) { video_error_=true; update(); });
+                video_player_->setSourceDevice(video_device_.get(),QUrl::fromLocalFile(file_.path));
+            }
+        }
+#endif
     }
     QRect photoRect() const { return QRect(QPoint((width()-media_.width())/2,(height()-media_.height())/2),media_); }
     int animationFrame() const { return movie_?movie_->currentFrameNumber():-1; }
     bool animationPaused() const { return movie_ && movie_->state()==QMovie::Paused; }
     void setPlaybackPaused(bool paused) { playback_paused_=paused; refreshAnimation(); }
+    int videoFrames() const { return video_frames_; }
+    std::function<void()> modifyRequested;
     NativeSendPhotoControls* controls;
 protected:
+    void mouseMoveEvent(QMouseEvent* event) override { setCursor(modifyRequested && photoRect().contains(event->position().toPoint())?Qt::PointingHandCursor:Qt::ArrowCursor); QWidget::mouseMoveEvent(event); }
+    void mousePressEvent(QMouseEvent* event) override { pressed_=event->button()==Qt::LeftButton && photoRect().contains(event->position().toPoint()); if(pressed_) { event->accept(); return; } QWidget::mousePressEvent(event); }
+    void mouseReleaseEvent(QMouseEvent* event) override { const bool pressed=std::exchange(pressed_,false); if(pressed && event->button()==Qt::LeftButton && photoRect().contains(event->position().toPoint()) && modifyRequested) { const auto callback=modifyRequested; event->accept(); callback(); return; } QWidget::mouseReleaseEvent(event); }
     void showEvent(QShowEvent* event) override { QWidget::showEvent(event); refreshAnimation(); }
-    void hideEvent(QHideEvent* event) override { if(movie_) movie_->setPaused(true); QWidget::hideEvent(event); }
+    void hideEvent(QHideEvent* event) override { pressed_=false; if(movie_) movie_->setPaused(true);
+#ifdef DESKTOP_HAVE_AUDIO_CAPTURE
+        if(video_player_) video_player_->pause();
+#endif
+        QWidget::hideEvent(event); }
     void changeEvent(QEvent* event) override { QWidget::changeEvent(event); if(event->type()==QEvent::EnabledChange) refreshAnimation(); }
     bool event(QEvent* event) override { const auto handled=QWidget::event(event); if(event->type()==QEvent::DevicePixelRatioChange) updateAnimationScale(); return handled; }
     void resizeEvent(QResizeEvent* event) override { QWidget::resizeEvent(event); controls->move(width()-28-5-48,5); }
     void paintEvent(QPaintEvent*) override {
         QPainter p(this); p.setRenderHint(QPainter::Antialiasing); p.setRenderHint(QPainter::SmoothPixmapTransform); const auto imageRect=photoRect();
         if(file_.mime!="image/webp") { QPainterPath clip; clip.addRoundedRect(QRectF(28,0,std::max(1,width()-56),height()),6,6); p.setClipPath(clip); p.fillRect(QRect(28,0,std::max(1,width()-56),height()),native_resolved_color("windowBgOver",QColor("#f1f1f1"))); }
-        refreshAnimation(); const auto frame=movie_?movie_->currentImage():QImage();
+        refreshAnimation(); const auto frame=movie_?movie_->currentImage():video_frame_;
         p.fillRect(imageRect,Qt::white); p.drawImage(imageRect,frame.isNull()?file_.thumbnail:frame);
-        if(file_.animated && frame.isNull()) {
+        if((file_.animated || file_.video) && frame.isNull()) {
             const QRect play(imageRect.x()+(imageRect.width()-44)/2,imageRect.y()+(imageRect.height()-44)/2,44,44); p.setPen(Qt::NoPen); p.setBrush(native_resolved_color("msgDateImgBg",QColor(0,0,0,100))); p.drawEllipse(play);
             desktop_assets::application_grayscale_icon(":/controls/history_file_play",Qt::white).paint(&p,play.adjusted(6,6,-6,-6));
         }
@@ -5967,11 +6036,24 @@ protected:
 private:
     bool animationVisible() const { return isVisible() && isEnabled() && !visibleRegion().isEmpty(); }
     void updateAnimationScale() { if(movie_) movie_->setScaledSize(QSize(qRound(media_.width()*devicePixelRatioF()),qRound(media_.height()*devicePixelRatioF()))); }
-    void refreshAnimation() { if(!movie_ || !movie_->isValid()) return; if(playback_paused_ || !animationVisible()) { movie_->setPaused(true); return; } if(movie_->state()==QMovie::NotRunning) movie_->start(); else if(movie_->state()==QMovie::Paused) movie_->setPaused(false); }
+    void refreshAnimation() {
+        const bool paused=playback_paused_ || !animationVisible();
+        if(movie_ && movie_->isValid()) { if(paused) movie_->setPaused(true); else if(movie_->state()==QMovie::NotRunning) movie_->start(); else if(movie_->state()==QMovie::Paused) movie_->setPaused(false); }
+#ifdef DESKTOP_HAVE_AUDIO_CAPTURE
+        if(video_player_) { if(paused) video_player_->pause(); else if(!video_error_ && video_player_->playbackState()!=QMediaPlayer::PlayingState) video_player_->play(); }
+#endif
+    }
     PreparedDesktopFile file_; QSize media_;
     std::unique_ptr<QIODevice> animation_device_;
     std::unique_ptr<QMovie> movie_;
     bool playback_paused_=false;
+    bool pressed_=false;
+    QImage video_frame_; int video_frames_=0; bool video_error_=false;
+#ifdef DESKTOP_HAVE_AUDIO_CAPTURE
+    std::unique_ptr<QIODevice> video_device_;
+    std::unique_ptr<QVideoSink> video_sink_;
+    std::unique_ptr<QMediaPlayer> video_player_;
+#endif
 };
 
 class NativeSendFilePreview final : public QWidget {
@@ -6026,7 +6108,7 @@ public:
     NativeSendFilesDialog(std::vector<PreparedDesktopFile> files,const QString& caption,QWidget* parent):QDialog(parent),files_(std::move(files)) {
         setObjectName("sendFilesModal"); setAttribute(Qt::WA_DeleteOnClose); setProperty("nativeBlockBackdropDismiss",true); setFixedWidth(364);
         root_=new QVBoxLayout(this); root_->setContentsMargins(0,0,0,0); root_->setSpacing(0);
-        auto* header=new QWidget(this); header->setFixedHeight(48); title_=new NativeSettingsTitle("Send file",header); title_->setGeometry(28,13,308,24); root_->addWidget(header);
+        auto* header=new QWidget(this); header->setFixedHeight(48); title_=new NativeSettingsTitle("Send as a file",header); title_->setObjectName("sendFilesTitle"); title_->setGeometry(28,13,308,24); root_->addWidget(header);
         scroll_=new NativeSendFilesScrollArea(this); scroll_->setObjectName("sendFilesScrollArea"); scroll_->setMinimumHeight(44); scroll_->setMaximumHeight(1280); scroll_->setWidgetResizable(true); scroll_->setFrameShape(QFrame::NoFrame); scroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff); root_->addWidget(scroll_);
         sendWay_=new QWidget(this); auto* sendWayLayout=new QVBoxLayout(sendWay_); sendWayLayout->setContentsMargins(28,20,28,0); sendWayLayout->setSpacing(0);
         asDocuments_=new NativeCheckBox("Send as a document",sendWay_); asDocuments_->setObjectName("sendFilesAsDocuments"); sendWayLayout->addWidget(asDocuments_); root_->addWidget(sendWay_);
@@ -6048,6 +6130,7 @@ public:
     std::function<bool(const std::vector<PreparedDesktopFile>&,const QString&)> commit;
     std::function<void(int)> fileOptions;
     std::function<void(int)> renameRequested;
+    std::function<void(int)> editRequested;
     std::function<bool()> stashRequested;
     std::function<void(int)> captionLimitReached;
     std::function<bool(QKeyEvent*)> shortcutHandler;
@@ -6075,15 +6158,16 @@ public:
         auto* content=new QWidget(); content->setStyleSheet(QString("background:%1;").arg(native_resolved_color("boxBg",Qt::white).name())); auto* rows=new QVBoxLayout(content); rows->setContentsMargins(0,0,0,18); rows->setSpacing(10);
         for(int i=0;i<int(files_.size());++i) {
             NativeTopBarButton *more,*remove;
-            if(prepared_desktop_media_preview(files_[i]) && !files_[i].as_document) { auto* row=new NativeSendPhotoPreview(files_[i],content); rows->addWidget(row); more=row->controls->more; remove=row->controls->remove; }
+            if(prepared_desktop_media_preview(files_[i]) && !files_[i].as_document) { auto* row=new NativeSendPhotoPreview(files_[i],content); rows->addWidget(row); more=row->controls->more; remove=row->controls->remove; if(prepared_desktop_photo(files_[i]) || files_[i].video) row->modifyRequested=[this,i] { if(!preparing_ && (!contextValid || contextValid()) && editRequested) editRequested(i); }; }
             else { auto* row=new NativeSendFilePreview(files_[i],content); rows->addWidget(row); more=row->more; remove=row->remove; row->renameRequested=[this,i] { if(!preparing_ && (!contextValid || contextValid()) && renameRequested) renameRequested(i); }; }
             connect(remove,&QToolButton::clicked,this,[this,i] { if(contextValid && !contextValid()) { reject(); return; } files_.erase(files_.begin()+i); if(files_.empty()) reject(); else { if(i==int(files_.size())) { if(caption_->editor()->toPlainText().isEmpty()) caption_->editor()->setPlainText(files_.back().caption); files_.back().caption.clear(); } refreshFiles(); } });
             connect(more,&QToolButton::clicked,this,[this,i] { if((!contextValid || contextValid()) && fileOptions) fileOptions(i); });
         }
         if(auto* old=scroll_->takeWidget()) old->deleteLater(); scroll_->setWidget(content); content->adjustSize();
-        const auto photo=std::find_if(files_.begin(),files_.end(),prepared_desktop_photo); const bool hasPhoto=photo!=files_.end(); sendWay_->setVisible(hasPhoto);
-        { const QSignalBlocker blocker(asDocuments_); asDocuments_->setChecked(hasPhoto && photo->as_document); asDocuments_->setText(files_.size()==1 ? "Send as a document" : "Send as documents"); }
-        title_->setText(files_.size()==1 ? (hasPhoto ? "Send image" : "Send file") : QString::number(files_.size())+" files selected"); setPreparing(preparing_); fit();
+        const auto media=std::find_if(files_.begin(),files_.end(),prepared_desktop_compressible_media); const bool hasMedia=media!=files_.end(); sendWay_->setVisible(hasMedia);
+        { const QSignalBlocker blocker(asDocuments_); asDocuments_->setChecked(hasMedia && media->as_document); asDocuments_->setText(files_.size()==1 ? "Send as a document" : "Send as documents"); }
+        const auto photos=std::count_if(files_.begin(),files_.end(),prepared_desktop_photo);
+        title_->setText(files_.size()==1 ? (photos==1?"Send an image":files_[0].video?"Send a video file":"Send as a file") : QString::number(files_.size())+(photos==int(files_.size())?" images selected":" files selected")); setPreparing(preparing_); fit();
     }
 protected:
     bool eventFilter(QObject* watched,QEvent* event) override { if(watched==caption_->editor() && event->type()==QEvent::KeyPress) { auto* key=static_cast<QKeyEvent*>(event); if(shortcutHandler && shortcutHandler(key)) { key->accept(); return true; } if(key->matches(QKeySequence::Open)) { if(!contextValid || contextValid()) add->click(); key->accept(); return true; } } return QDialog::eventFilter(watched,event); }
@@ -17442,6 +17526,26 @@ protected:
             auto photo=prepare_desktop_file(imagePath); require(bool(photo),"mixed GIF photo preparation failed"); photo->as_document=false; page->appendFiles({*photo}); settle(); auto* mode=page->findChild<QCheckBox*>("sendFilesAsDocuments"); require(mode && mode->isVisible(),"mixed photo compression option missing"); mode->click(); settle(); require(page->files()[0].as_document && page->files()[1].as_document && !page->findChild<QWidget*>("sendPhotoPreview"),"document mode did not include GIF"); mode->click(); settle(); require(!page->files()[0].as_document && !page->files()[1].as_document && page->findChildren<QWidget*>("sendPhotoPreview").size()==2,"media mode did not restore GIF/photo previews");
             require(page->stash(),"animated Stash failed"); settle(); require(QFile::remove(gifPath),"GIF original removal failed"); require(exchange_compose_stash(),"animated Stash restore failed"); settle(); page=dynamic_cast<NativeSendFilesDialog*>(first_top_level("sendFilesModal")); require(page && page->files()[0].animated && page->captionField()->editor()->toPlainText()=="Animated GIF retained caption","restored GIF lost animation metadata or caption"); animated=dynamic_cast<NativeSendPhotoPreview*>(page->findChild<QWidget*>("sendPhotoPreview")); require(animated && wait([&] { return animated->animationFrame()==1; }),"restored GIF reread removed original or failed playback"); page->reject(); settle(); compose_stashes_.clear(); refresh_compose_stash(); require(count()==baseline,"GIF preparation/Cancel uploaded media");
         }
+#ifdef DESKTOP_HAVE_AUDIO_CAPTURE
+        {
+            const auto baseline=count();
+            QImage raw(64,32,QImage::Format_RGB32); raw.fill(Qt::red); { QPainter p(&raw); p.fillRect(QRect(0,0,32,32),Qt::blue); } QVideoFrame rotated(raw); rotated.setRotation(QtVideo::Rotation::Clockwise90); require(desktop_video_frame_image(rotated).size()==QSize(32,64),"per-frame video rotation ignored"); QVideoFrame mirrored(raw); mirrored.setMirrored(true); require(desktop_video_frame_image(mirrored).pixelColor(0,0)==raw.pixelColor(63,0),"per-frame video mirror ignored");
+            QVideoFrameFormat format(QSize(64,32),QVideoFrameFormat::Format_BGRA8888); format.setRotation(QtVideo::Rotation::Clockwise90); QVideoFrame streamFrame(format); require(streamFrame.map(QVideoFrame::WriteOnly),"video format fixture map failed"); memset(streamFrame.bits(0),255,streamFrame.mappedBytes(0)); streamFrame.unmap(); require(desktop_video_frame_image(streamFrame).size()==QSize(32,64),"format video rotation applied twice");
+            const auto writeVideo=[&](const QString& name,const QByteArray& bytes,int padding=0) { const auto path=temporary.filePath(name); QFile file(path); require(file.open(QIODevice::WriteOnly),"video fixture open failed"); file.write(bytes); if(padding) { QByteArray free(padding+8,'\0'); const auto size=quint32(free.size()); for(int i=0;i<4;++i) free[i]=char(size>>(24-8*i)); free.replace(4,4,"free"); file.write(free); } return path; };
+            const auto silentBytes=QByteArray::fromBase64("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");
+            const auto audioBytes=QByteArray::fromBase64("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");
+            const auto audioPath=writeVideo("video-with-audio.mp4",audioBytes); composer_->setText("Video caption retained"); send_attachment(audioPath,true); settle(); page=dynamic_cast<NativeSendFilesDialog*>(first_top_level("sendFilesModal")); require(page && page->files()[0].video && page->files()[0].video_has_audio && !page->files()[0].video_gifv && page->files()[0].video_duration==1000 && page->findChild<QLabel*>("sendFilesTitle")->text()=="Send a video file","source video metadata/title classification failed");
+            auto* video=dynamic_cast<NativeSendPhotoPreview*>(page->findChild<QWidget*>("sendVideoPreview")); require(video && video->photoRect().size()==QSize(308,154) && video->videoFrames()==0,"normal video autoplayed or lost native preview geometry"); auto* mode=page->findChild<QCheckBox*>("sendFilesAsDocuments"); require(mode && mode->isVisible() && !mode->isChecked(),"video document-mode option missing"); { QElapsedTimer focus; focus.start(); while(focus.elapsed()<160) { settle(); QThread::msleep(5); } } require(save_gui_smoke_capture(page,"send-video-preview"),"video preview capture failed");
+            page->fileOptions(0); settle(); auto* menu=page->findChild<QMenu*>("sendFileOptionsMenu"); require(menu && menu->actions().size()==2 && menu->actions()[1]->text()=="Edit Video","video source menu offered file-data edits"); menu->close(); menu->actions()[1]->trigger(); settle(); auto* unavailable=qobject_cast<QDialog*>(first_top_level("videoEditUnavailableModal")); require(unavailable && page->isVisible() && count()==baseline,"unfinished video edit discarded/sent media"); unavailable->accept(); settle();
+            { const auto local=video->photoRect().center(); QMouseEvent press(QEvent::MouseButtonPress,QPointF(local),QPointF(video->mapToGlobal(local)),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier),release(QEvent::MouseButtonRelease,QPointF(local),QPointF(video->mapToGlobal(local)),Qt::LeftButton,Qt::NoButton,Qt::NoModifier); qApp->sendEvent(video,&press); qApp->sendEvent(video,&release); settle(); auto* feedback=qobject_cast<QDialog*>(first_top_level("videoEditUnavailableModal")); require(feedback && page->isVisible(),"video preview click did not dispatch its source edit action"); feedback->accept(); settle(); }
+            mode->click(); settle(); require(page->files()[0].as_document && page->findChild<QWidget*>("sendFilePreview") && !page->findChild<QWidget*>("sendVideoPreview"),"video document-mode preview did not change"); page->send->click(); settle(); require(page->isVisible() && count()==baseline && page->captionField()->editor()->toPlainText()=="Video caption retained","unsupported video-document route sent or discarded draft"); if(native_toast_) native_toast_->hide(); page->reject(); settle();
+            const auto largePath=writeVideo("large-silent.mp4",silentBytes,10*1024*1024); auto large=prepare_desktop_file(largePath); require(large && large->video && !large->video_has_audio && !large->video_gifv,"source10MiB gifv boundary ignored"); large.reset();
+            const auto silentPath=writeVideo("silent-loop.mp4",silentBytes,300*1024); composer_->setText("Looping video cached caption"); send_attachment(silentPath,true); settle(); page=dynamic_cast<NativeSendFilesDialog*>(first_top_level("sendFilesModal")); require(page && page->files()[0].video_gifv && !page->files()[0].video_has_audio && page->files()[0].content.memoryUsage()==0,"source H264 gifv qualification or snapshot storage failed"); const auto snapshot=page->files()[0].content.backingPath(); video=dynamic_cast<NativeSendPhotoPreview*>(page->findChild<QWidget*>("sendVideoPreview")); require(video && wait([&] { return video->videoFrames()>=2; }),"cached gifv did not play");
+            video->setPlaybackPaused(true); { QElapsedTimer drain; drain.start(); while(drain.elapsed()<220) { settle(); QThread::msleep(5); } } const auto frames=video->videoFrames(); { QElapsedTimer pause; pause.start(); while(pause.elapsed()<300) { settle(); QThread::msleep(5); } } require(video->videoFrames()==frames,"paused gifv kept decoding frames"); require(save_gui_smoke_capture(page,"send-gifv-preview-paused"),"gifv capture failed"); video->setPlaybackPaused(false); require(wait([&] { return video->videoFrames()>frames; }),"gifv did not resume");
+            const auto theme=desktop_ui::design::active_theme_variant(); const auto previousPending=pending_variant_; const bool previousDark=pending_dark_theme_; const auto applyVideoTheme=[&](desktop_ui::design::ThemeVariant value) { pending_variant_=value; pending_dark_theme_=value==desktop_ui::design::ThemeVariant::Night || value==desktop_ui::design::ThemeVariant::Tinted; apply_pending_theme(); settle(); }; const auto restoreVideoTheme=qScopeGuard([&] { applyVideoTheme(theme); pending_variant_=previousPending; pending_dark_theme_=previousDark; }); applyVideoTheme(theme==desktop_ui::design::ThemeVariant::Classic?desktop_ui::design::ThemeVariant::Night:desktop_ui::design::ThemeVariant::Classic); require(page->findChild<QWidget*>("sendVideoPreview")==video && page->files()[0].content.backingPath()==snapshot && page->captionField()->editor()->toPlainText()=="Looping video cached caption","video live theme rebuilt decoder or lost state"); applyVideoTheme(theme);
+            require(page->stash(),"video Stash failed"); settle(); require(QFile::remove(silentPath),"video original removal failed"); require(exchange_compose_stash(),"video Stash restore failed"); settle(); page=dynamic_cast<NativeSendFilesDialog*>(first_top_level("sendFilesModal")); require(page && page->files()[0].video_gifv && page->files()[0].content.backingPath()==snapshot,"video Stash lost cached metadata/content"); video=dynamic_cast<NativeSendPhotoPreview*>(page->findChild<QWidget*>("sendVideoPreview")); require(video && wait([&] { return video->videoFrames()>=2; }),"video restore reread deleted original"); page->reject(); settle(); compose_stashes_.clear(); refresh_compose_stash(); require(wait([&] { return !QFile::exists(snapshot); }) && count()==baseline,"video Cancel leaked cache or uploaded media");
+        }
+#endif
         std::cout << "[ok ] source document confirmation geometry/caption/Cancel,filename hit/CtrlO/per-file caption Cancel+Save/rename/Add/batch ACK,kept newer draft,peer/scope rejection,thumbnail/backdrop/Escape,order delete-last,file Stash/swap/restore/partial retry/request token/100limit and existing chunk route\n";
     }
 
@@ -23594,7 +23698,7 @@ protected:
         const auto draft=it->draft; const auto scope=store_.account_scope(); const auto request=++compose_stash_request_; it->request=request;
         if(!it->files.empty()) {
             if(silent || scheduledAt>0 || scheduledView || !draft.mode.isEmpty()) { show_native_toast("These attachment send options aren't available for this account yet. Your stash has been kept."); return false; }
-            const auto files=it->files; if(std::any_of(files.begin(),files.end(),[](const auto& file) { return prepared_desktop_photo(file) && file.as_document; })) { show_native_toast("Sending images as documents isn't available for this account yet. Your stash has been kept."); return false; } it->sending=true; refresh_compose_stash();
+            const auto files=it->files; if(std::any_of(files.begin(),files.end(),[](const auto& file) { return prepared_desktop_compressible_media(file) && file.as_document; })) { show_native_toast("Sending media as documents isn't available for this account yet. Your stash has been kept."); return false; } it->sending=true; refresh_compose_stash();
             upload_prepared_attachments(files,draft.text,peer,[this,key,scope,request,draft](std::vector<PreparedDesktopFile> remaining,QString caption) {
                 if(scope!=store_.account_scope()) return; auto item=compose_stashes_.find(key); if(item==compose_stashes_.end() || item->request!=request) return;
                 if(remaining.empty()) compose_stashes_.erase(item); else { auto retained=draft; retained.text=caption; *item=ComposeStash{retained,false,std::move(remaining)}; }
@@ -24831,7 +24935,7 @@ protected:
             if(!page || !valid()) return false;
             if(!reply->mode.isEmpty()) { show_native_toast("Replying or forwarding with attachments isn't available for this account yet.",page); return false; }
             if(files.empty()) return false;
-            if(std::any_of(files.begin(),files.end(),[](const auto& file) { return prepared_desktop_photo(file) && file.as_document; })) { show_native_toast("Sending images as documents isn't available for this account yet. Your files have been kept.",page); return false; }
+            if(std::any_of(files.begin(),files.end(),[](const auto& file) { return prepared_desktop_compressible_media(file) && file.as_document; })) { show_native_toast("Sending media as documents isn't available for this account yet. Your files have been kept.",page); return false; }
             upload_prepared_attachments(files,caption,peer);
             if(unchanged()) { composer_->clear(); hide_composer_reply_bar(); } save_cache(); render_store(); return true;
         };
@@ -24841,6 +24945,15 @@ protected:
                 if(!page || !valid() || index>=int(page->files().size())) return;
                 auto* box=new QDialog(this); box->setObjectName("renameSendFileModal"); box->setAttribute(Qt::WA_DeleteOnClose); box->setFixedWidth(320); auto* layout=new QVBoxLayout(box); layout->setContentsMargins(24,18,24,10); layout->setSpacing(8); auto* title=new NativeSettingsTitle("Rename file"); layout->addWidget(title); auto* field=new NativeFloatingLineEdit(); const auto current=page->files()[index].name; const int dot=int(current.lastIndexOf('.')); const auto extension=dot>=0 ? current.mid(dot) : QString(); field->setMaxLength(std::max(0,64-int(extension.size()))); field->setFixedHeight(36); field->setObjectName("renameSendFileInput"); refresh_send_file_name_palette(field); field->setText(extension.isEmpty() ? current : current.left(dot)); layout->addWidget(field); auto* actions=new QHBoxLayout(); actions->addStretch(); auto* cancel=new NativeBoxButton("Cancel"); auto* save=new NativeBoxButton("Save"); for(auto* button:{cancel,save}) { button->setProperty("nativeCallFooter",true); style_native_box_button(button); button->setFixedHeight(34); actions->addWidget(button); } layout->addLayout(actions); connect(cancel,&QPushButton::clicked,box,&QDialog::reject); connect(save,&QPushButton::clicked,box,[page,index,valid,box,field,extension] { if(!page || !valid()) { box->reject(); return; } auto name=field->text().trimmed(); if(!extension.isEmpty() && name.endsWith(extension,Qt::CaseInsensitive)) name.chop(extension.size()); if(name.isEmpty() || name.contains('/') || name.contains(QChar(92))) { field->showError(); return; } page->renameFile(index,name+extension); box->accept(); }); connect(page,&QDialog::finished,box,&QDialog::reject); present_dialog(box); field->setFocus(); field->selectAll();
         };
+        page->editRequested=[this,page=QPointer<NativeSendFilesDialog>(page),valid](int index) {
+            if(!page || !valid() || index<0 || index>=int(page->files().size()) || page->files()[index].as_document) return;
+            if(page->files()[index].video) {
+                auto* box=new NativeMessageDialog(this,{},"Video editing isn't available yet. Your file has been kept.",QMessageBox::Ok,QMessageBox::Ok); box->setObjectName("videoEditUnavailableModal"); box->setAttribute(Qt::WA_DeleteOnClose); connect(page,&QDialog::finished,box,&QDialog::reject); present_dialog(box); return;
+            }
+            if(!prepared_desktop_photo(page->files()[index])) return;
+            auto device=page->files()[index].content.open(); if(!device) { show_native_toast("The prepared file could not be read.",page); return; } QImageReader reader(device.get()); reader.setAutoTransform(true); auto image=reader.read(); if(image.isNull()) return;
+            open_native_photo_editor(page,image,{},"Done",true,[page,index,valid](QImage edited) { if(page && valid()) page->replacePhoto(index,std::move(edited)); },false,true);
+        };
         page->fileOptions=[this,page=QPointer<NativeSendFilesDialog>(page),valid](int index) {
             if(!page || !valid() || index<0 || index>=int(page->files().size())) return;
             auto* menu=new QMenu(page); menu->setObjectName("sendFileOptionsMenu"); menu->setAttribute(Qt::WA_DeleteOnClose); configure_telegram_menu(menu);
@@ -24848,12 +24961,10 @@ protected:
                 if(!page || !valid()) return; const auto injected=page->property("previewReplacePath"); page->setProperty("previewReplacePath",QVariant()); const auto path=args_.preview_smoke && injected.isValid() ? injected.toString() : QFileDialog::getOpenFileName(this,"Choose file",{},desktop_attachment_filter(index<int(page->files().size()) && !page->files()[index].as_document)); if(path.isEmpty() || !page || !valid()) return; auto prepared=prepare_desktop_file(path); if(prepared && page && valid()) page->replaceFile(index,std::move(*prepared));
             });
             const bool photoMode=prepared_desktop_photo(page->files()[index]) && !page->files()[index].as_document;
-            if(photoMode) add_peer_menu_action(menu,"Edit Image","poll_media_edit",[this,page,index,valid] {
-                if(!page || !valid() || index>=int(page->files().size())) return; auto device=page->files()[index].content.open(); if(!device) { show_native_toast("The prepared file could not be read.",page); return; } QImageReader reader(device.get()); reader.setAutoTransform(true); auto image=reader.read(); if(image.isNull()) return;
-                open_native_photo_editor(page,image,{},"Done",true,[page,index,valid](QImage edited) { if(page && valid()) page->replacePhoto(index,std::move(edited)); },false,true);
-            });
-            if(!photoMode) add_peer_menu_action(menu,"Rename file","edit",[page,index] { if(page && page->renameRequested) page->renameRequested(index); });
-            if(!photoMode) add_peer_menu_action(menu,"Edit caption","forward_caption_show",[this,page,index,valid] {
+            const bool videoMode=page->files()[index].video && prepared_desktop_media_preview(page->files()[index]) && !page->files()[index].as_document;
+            if(photoMode || videoMode) add_peer_menu_action(menu,videoMode?"Edit Video":"Edit Image","poll_media_edit",[page,index,valid] { if(page && valid() && page->editRequested) page->editRequested(index); });
+            if(!photoMode && !videoMode) add_peer_menu_action(menu,"Rename file","edit",[page,index] { if(page && page->renameRequested) page->renameRequested(index); });
+            if(!photoMode && !videoMode) add_peer_menu_action(menu,"Edit caption","forward_caption_show",[this,page,index,valid] {
                 if(!page || !valid() || index>=int(page->files().size())) return;
                 auto* box=new QDialog(this); box->setObjectName("editFileCaptionModal"); box->setAttribute(Qt::WA_DeleteOnClose); box->setFixedWidth(320);
                 auto* layout=new QVBoxLayout(box); layout->setContentsMargins(0,0,0,0); layout->setSpacing(0); auto* header=new QWidget(); header->setFixedHeight(48); auto* title=new NativeSettingsTitle("Edit caption",header); title->setGeometry(24,13,272,24); layout->addWidget(header);
