@@ -27,6 +27,7 @@ def main():
     for path,needles in {
         'Telegram/SourceFiles/chat_helpers/chat_helpers.style':['"chat/input_attach"','"history_down_arrow"','"history_down_circle"','"history_down_shadow"','"history_stash_bubble-40x40"','"history_stash_arrow-40x40"'],
         'Telegram/SourceFiles/editor/editor.style':['"photo_editor/rotate-flip_horizontal"','"menu/tabs_undo-24x24"','"menu/tabs_redo-24x24"'],
+        'Telegram/SourceFiles/ui/effects/premium.style':['"limits/chats"','premiumInfographicPadding: margins(0px, 10px, 0px, 15px)','defaultPremiumBubble: PremiumBubble'],
     }.items():
         data=subprocess.check_output(['git','-C',str(args.reference_root),'show',PIN+':'+path])
         subprocess.run(['git','-C',str(args.reference_root),'diff','--quiet','--',path],check=True)
@@ -45,6 +46,9 @@ def main():
         for scale in (1,2,3):
             suffix='' if scale==1 else f'@{scale}x'
             add(f'history_file_{name}{suffix}.png',f'Telegram/Resources/icons/history_file_{name}{suffix}.png')
+    for scale in (1,2,3):
+        suffix='' if scale==1 else f'@{scale}x'
+        add(f'premium_limit_chats{suffix}.png',f'Telegram/Resources/icons/limits/chats{suffix}.png')
     for name in ('more','cross'):
         add(f'send_media_{name}.svg',f'Telegram/Resources/icons/send_media/send_media_{name}.svg')
     for name in ('undo','redo'):

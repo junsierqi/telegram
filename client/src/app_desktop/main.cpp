@@ -4369,9 +4369,22 @@ private:
     QWidget* child_; int gap_; bool expanded_=false; QVariantAnimation animation_;
 };
 
+bool native_button_key_event(QPointer<QPushButton>& held,QObject* watched,QEvent* event) {
+    auto* button=qobject_cast<QPushButton*>(watched); if(!button) return false;
+    if(event->type()==QEvent::FocusOut || event->type()==QEvent::Hide || (event->type()==QEvent::EnabledChange && !button->isEnabled())) { if(held==button) { held.clear(); button->setDown(false); } }
+    if(event->type()==QEvent::KeyPress || event->type()==QEvent::KeyRelease) {
+        auto* key=static_cast<QKeyEvent*>(event); if(key->key()==Qt::Key_Return || key->key()==Qt::Key_Enter) {
+            if(event->type()==QEvent::KeyPress) { if(!key->isAutoRepeat() && button->isEnabled()) { held=button; button->setDown(true); } }
+            else if(!key->isAutoRepeat()) { const bool invoke=held==button && button->isDown() && button->isEnabled(); held.clear(); button->setDown(false); if(invoke) button->click(); }
+            key->accept(); return true;
+        }
+    }
+    return false;
+}
+
 class NativeMessageDialog final : public QDialog {
 public:
-    NativeMessageDialog(QWidget* parent,const QString& title,const QString& text,QMessageBox::StandardButtons options,QMessageBox::StandardButton requestedDefault,const QString& affirmative={},const QString& negative={},bool attention=false,const QString& headerTitle={},const QPixmap& avatar={},bool trustedMarkup=false):QDialog(parent) {
+    NativeMessageDialog(QWidget* parent,const QString& title,const QString& text,QMessageBox::StandardButtons options,QMessageBox::StandardButton requestedDefault,const QString& affirmative={},const QString& negative={},bool attention=false,const QString& headerTitle={},const QPixmap& avatar={},bool trustedMarkup=false,int paragraphLineHeight=0,int bodyWidth=272):QDialog(parent),body_width_(bodyWidth) {
         setObjectName("nativeMessageModal"); setWindowTitle(title);
         if(options==QMessageBox::NoButton) options=QMessageBox::Ok;
         auto* root=new QVBoxLayout(this); root->setContentsMargins(0,0,0,0); root->setSpacing(0);
@@ -4387,7 +4400,7 @@ public:
             content_->addWidget(header); content_->addSpacing(14);
         }
         auto html=trustedMarkup ? text : text.toHtmlEscaped(); html.replace("\r\n","\n"); html.replace("\n","<br>");
-        text_=new NativeRichTextParagraph(html,272,14,0); text_->setProperty("nativeRichSourceColor","boxTextFg"); text_->setObjectName("nativeMessageText"); text_->setFocusPolicy(Qt::NoFocus); content_->addWidget(text_);
+        text_=new NativeRichTextParagraph(html,body_width_,14,paragraphLineHeight); text_->setProperty("nativeRichSourceColor","boxTextFg"); text_->setObjectName("nativeMessageText"); text_->setFocusPolicy(Qt::NoFocus); content_->addWidget(text_);
         scroll_->setWidget(body); root->addWidget(scroll_,1);
         auto* footer=new QWidget(); footer->setFixedHeight(54); auto* buttons=new QHBoxLayout(footer); buttons->setContentsMargins(6,10,10,10); buttons->setSpacing(6); buttons->addStretch();
         const auto defaultId=options.testFlag(requestedDefault) && requestedDefault!=QMessageBox::NoButton ? requestedDefault : options.testFlag(QMessageBox::Ok) ? QMessageBox::Ok : options.testFlag(QMessageBox::Yes) ? QMessageBox::Yes : options.testFlag(QMessageBox::Save) ? QMessageBox::Save : QMessageBox::NoButton;
@@ -4395,7 +4408,7 @@ public:
         for(const auto& [id,label]:{std::pair{QMessageBox::Cancel,"Cancel"},std::pair{QMessageBox::NoToAll,"No to All"},std::pair{QMessageBox::No,"No"},std::pair{QMessageBox::Abort,"Abort"},std::pair{QMessageBox::Ignore,"Ignore"},std::pair{QMessageBox::Discard,"Discard"},std::pair{QMessageBox::Reset,"Reset"},std::pair{QMessageBox::RestoreDefaults,"Restore Defaults"},std::pair{QMessageBox::Help,"Help"},std::pair{QMessageBox::Apply,"Apply"},std::pair{QMessageBox::Retry,"Retry"},std::pair{QMessageBox::YesToAll,"Yes to All"},std::pair{QMessageBox::Yes,"Yes"},std::pair{QMessageBox::SaveAll,"Save All"},std::pair{QMessageBox::Save,"Save"},std::pair{QMessageBox::Open,"Open"},std::pair{QMessageBox::Ok,"OK"},std::pair{QMessageBox::Close,"Close"}}) {
             if(!options.testFlag(id)) continue;
             const auto textLabel=id==QMessageBox::Yes && !affirmative.isEmpty() ? affirmative : (id==QMessageBox::No || id==QMessageBox::Cancel) && !negative.isEmpty() ? negative : QString::fromUtf8(label);
-            auto* button=new NativeBoxButton(textLabel); button->setProperty("nativeMessageAttention",attention && id==QMessageBox::Yes); button->setObjectName("nativeMessageButton"); button->setProperty("nativeStandardButton",int(id)); button->setAutoDefault(false);
+            auto* button=new NativeBoxButton(textLabel); button->setProperty("nativeMessageAttention",attention && id==QMessageBox::Yes); button->setObjectName("nativeMessageButton"); button->setProperty("nativeStandardButton",int(id)); button->setAutoDefault(false); button->installEventFilter(this);
             QFont font("Open Sans"); font.setPixelSize(14); font.setWeight(QFont::DemiBold); button->setFont(font); button->setFixedSize(qCeil(QFontMetricsF(font).horizontalAdvance(button->text()))+30,34); buttons->addWidget(button);
             if(id==defaultId || !default_) { if(default_) default_->setDefault(false); default_=button; default_->setDefault(true); }
             connect(button,&QPushButton::clicked,this,[this,id] {
@@ -4405,9 +4418,15 @@ public:
         }
         root->addWidget(footer); refreshNativePalette(); resize(sizeHint());
     }
-    QSize sizeHint() const override { return QSize(320,content_ ? content_->sizeHint().height()+54+heading_height_ : 106); }
+    QSize sizeHint() const override { return QSize(body_width_+48,content_ ? content_->sizeHint().height()+54+heading_height_ : 106); }
     QPushButton* standardButton(QMessageBox::StandardButton id) const { for(auto* button:findChildren<QPushButton*>()) if(button->property("nativeStandardButton").isValid() && button->property("nativeStandardButton").toInt()==int(id)) return button; return nullptr; }
     void setConfirmationHandler(std::function<void()> handler) { confirm_=std::move(handler); }
+    NativeBoxButton* addLeftAction(const QString& text,std::function<void()> callback) {
+        if(!default_) return nullptr; auto* footer=default_->parentWidget(); auto* layout=qobject_cast<QHBoxLayout*>(footer->layout()); if(!layout) return nullptr;
+        auto* button=new NativeBoxButton(text,footer); button->setProperty("nativeMessageFooterAction",true); button->setAutoDefault(false); button->installEventFilter(this); QFont font("Open Sans"); font.setPixelSize(14); font.setWeight(QFont::DemiBold); button->setFont(font); button->setFixedSize(qCeil(QFontMetricsF(font).horizontalAdvance(text))+30,34); layout->insertWidget(0,button); connect(button,&QPushButton::clicked,this,std::move(callback)); refreshNativePalette(); return button;
+    }
+    void prependContent(QWidget* widget,int topSpacing,int bottomSpacing) { if(!content_ || !widget) return; content_->insertSpacing(0,topSpacing); content_->insertWidget(1,widget); content_->insertSpacing(2,bottomSpacing); refreshContentGeometry(); }
+
     void setAvatarHeaderSpacing(int top,int below,int bottom) {
         if(!content_ || !findChild<QLabel*>("nativeMessageAvatar") || content_->count()<2) return;
         content_->setContentsMargins(24,top,24,bottom);
@@ -4423,7 +4442,7 @@ public:
         content_->addSpacing(topSpacing); content_->addWidget(widget,0,Qt::AlignLeft); if(bottomSpacing) content_->addSpacing(bottomSpacing); content_->invalidate(); content_->activate(); resize(sizeHint());
     }
     void setErrorMessage(const QString& message) {
-        if(!error_ && !message.isEmpty()) { error_=new QLabel(); error_->setObjectName("nativeMessageError"); error_->setTextFormat(Qt::PlainText); error_->setWordWrap(true); error_->setFixedWidth(272); error_->setContentsMargins(0,8,0,0); content_->addWidget(error_); }
+        if(!error_ && !message.isEmpty()) { error_=new QLabel(); error_->setObjectName("nativeMessageError"); error_->setTextFormat(Qt::PlainText); error_->setWordWrap(true); error_->setFixedWidth(body_width_); error_->setContentsMargins(0,8,0,0); content_->addWidget(error_); }
         if(!error_) return;
         error_->setText(message); error_->setVisible(!message.isEmpty());
         content_->invalidate(); content_->activate(); refreshNativePalette();
@@ -4437,7 +4456,7 @@ public:
         setStyleSheet(QString("QDialog#%1 {background:%2;border-radius:0;}").arg(objectName(),background));
         for(auto* button:findChildren<QPushButton*>()) {
             if(button->property("nativeMessageLink").toBool()) { button->setStyleSheet(QString("QPushButton {background:transparent;border:none;border-radius:0;padding:0;text-align:left;font-size:14px;color:%1;} QPushButton:hover {text-decoration:underline;}").arg(desktop_ui::design::native_settings_colors().active_text)); continue; }
-            if(!button->property("nativeStandardButton").isValid()) continue;
+            if(!button->property("nativeStandardButton").isValid() && !button->property("nativeMessageFooterAction").toBool()) continue;
             auto ink=QColor(desktop_ui::design::native_settings_colors().active_text),overInk=ink;
             auto over=desktop_ui::design::colorize_theme_color(QColor(hover[int(variant)]),variant); QColor ripple;
             if(button->property("nativeMessageAttention").toBool()) {
@@ -4450,11 +4469,12 @@ public:
             button->setProperty("nativeRoundRippleColor",ripple); button->setProperty("nativeRoundForegroundOver",overInk);
             button->setStyleSheet(QString("QPushButton {background:%1;color:%2;border:none;border-radius:4px;padding:0;font-size:14px;font-weight:600;} QPushButton:hover {background:%3;color:%4;}").arg(background,cssColor(ink),cssColor(over),cssColor(overInk)));
         }
-        if(text_) text_->refreshNativePalette();
+        if(text_) text_->refreshNativePalette(); for(auto* widget:findChildren<QWidget*>("captionLimitBadge")) widget->update();
         if(error_) error_->setStyleSheet(QString("color:%1;font-size:14px;background:transparent;").arg(cssColor(sourceColor(attentionPalette(int(variant)).value("attentionButtonFg").toString("#d14e4e"),variant))));
         update();
     }
 protected:
+    bool eventFilter(QObject* watched,QEvent* event) override { return native_button_key_event(keyboard_button_,watched,event) || QDialog::eventFilter(watched,event); }
     void showEvent(QShowEvent* event) override { QDialog::showEvent(event); if(default_) default_->setFocus(); }
 private:
     static QJsonObject attentionPalette(int scheme) {
@@ -4469,7 +4489,7 @@ private:
     }
     static QString cssColor(const QColor& color) { return QString("rgba(%1,%2,%3,%4)").arg(color.red()).arg(color.green()).arg(color.blue()).arg(color.alpha()); }
     NativeSettingsScrollArea* scroll_=nullptr; NativeRichTextParagraph* text_=nullptr; QPushButton* default_=nullptr;
-    QVBoxLayout* content_=nullptr; QLabel* error_=nullptr; std::function<void()> confirm_; int heading_height_=0; QMessageBox::StandardButton selected_=QMessageBox::NoButton,escape_=QMessageBox::NoButton;
+    QPointer<QPushButton> keyboard_button_; QVBoxLayout* content_=nullptr; QLabel* error_=nullptr; std::function<void()> confirm_; int body_width_=272; int heading_height_=0; QMessageBox::StandardButton selected_=QMessageBox::NoButton,escape_=QMessageBox::NoButton;
 };
 
 
@@ -5657,7 +5677,7 @@ public:
     void setTyping(bool nonempty) { if(typing_==nonempty) return; typing_=nonempty; playTo(nonempty ? count_/2-1 : 0); }
 protected:
     void showEvent(QShowEvent* event) override { QWidget::showEvent(event); if(key_=="cloud_password_password_input") { frame_=typing_ ? count_/2 : 0; target_=from_=frame_; update(); } else { frame_=0; playTo(count_-1); } }
-    void hideEvent(QHideEvent* event) override { timer_.stop(); QWidget::hideEvent(event); }
+    void hideEvent(QHideEvent* event) override { timer_.stop(); atlas_=QImage(); scale_=0; QWidget::hideEvent(event); }
     void paintEvent(QPaintEvent*) override {
         const int scale=std::clamp(qCeil(devicePixelRatioF()),1,3); if(scale_!=scale) { atlas_=QImage(QString(":/application/security/%1@%2x.png").arg(key_).arg(scale)); scale_=scale; }
         const int frame=std::clamp(property("nativeSecurityFrameOverride").isValid() ? property("nativeSecurityFrameOverride").toInt() : frame_,0,count_-1),side=100*scale;
@@ -5716,18 +5736,7 @@ public:
     }
 protected:
     void resizeEvent(QResizeEvent* event) override { QWidget::resizeEvent(event); layoutDescriptions(); }
-    bool eventFilter(QObject* watched,QEvent* event) override {
-        auto* button=qobject_cast<QPushButton*>(watched); if(!button) return QWidget::eventFilter(watched,event);
-        if(event->type()==QEvent::FocusOut || event->type()==QEvent::Hide || (event->type()==QEvent::EnabledChange && !button->isEnabled())) { if(keyboardButton_==button) { keyboardButton_.clear(); button->setDown(false); } }
-        if(event->type()==QEvent::KeyPress || event->type()==QEvent::KeyRelease) {
-            auto* key=static_cast<QKeyEvent*>(event); if(key->key()==Qt::Key_Return || key->key()==Qt::Key_Enter) {
-                if(event->type()==QEvent::KeyPress) { if(!key->isAutoRepeat() && button->isEnabled()) { keyboardButton_=button; button->setDown(true); } }
-                else if(!key->isAutoRepeat()) { const bool invoke=keyboardButton_==button && button->isDown() && button->isEnabled(); keyboardButton_.clear(); button->setDown(false); if(invoke) button->click(); }
-                key->accept(); return true;
-            }
-        }
-        return QWidget::eventFilter(watched,event);
-    }
+    bool eventFilter(QObject* watched,QEvent* event) override { return native_button_key_event(keyboardButton_,watched,event) || QWidget::eventFilter(watched,event); }
 private:
     void layoutDescriptions() {
         if(sizingDescriptions_) return; const QScopedValueRollback guard(sizingDescriptions_,true);
@@ -5759,6 +5768,34 @@ private:
         auto* button=new NativeRoundButton(index==0 ? "Create Password" : local_ ? "Save Passcode" : index==3 ? "Save and Finish" : "Continue",8,4,true,page); button->setObjectName(QString("securityContinue%1").arg(index)); button->setFixedSize(256,34); button->setAutoDefault(false); button->setCursor(Qt::PointingHandCursor); buttons_[index]=button; button->installEventFilter(this); layout->addWidget(button,0,Qt::AlignHCenter); connect(button,&QPushButton::clicked,this,[this] { submit(); }); root_->addWidget(page);
     }
     bool sizingDescriptions_=false; QPointer<QPushButton> keyboardButton_; bool local_; int stage_=0; QVBoxLayout* root_; std::array<QWidget*,4> pages_{}; std::array<QLabel*,4> errors_{}; std::array<NativeRoundButton*,4> buttons_{}; std::vector<QPushButton*> links_; NativeFloatingLineEdit *password_=nullptr,*confirm_=nullptr,*hint_=nullptr,*email_=nullptr;
+};
+
+// Source SimpleLimitBox with premiumPossible=false uses a plain active-color
+// BubbleType::NoPremium, without a tail or the premium limit comparison row.
+class NativeCaptionLimitBadge final : public QWidget {
+public:
+    NativeCaptionLimitBadge(int counter,QWidget* parent):QWidget(parent),counter_(counter),motion_(this) {
+        setObjectName("captionLimitBadge"); setFixedHeight(63); setAccessibleName(QString::number(counter)+" caption characters");
+        motion_.setObjectName("captionLimitAnimation"); motion_.setDuration(1000); motion_.setEasingCurve(QEasingCurve::OutCirc);
+        connect(&motion_,&QVariantAnimation::valueChanged,this,[this](const QVariant& value) { progress_=value.toReal(); update(); });
+    }
+    int counter() const { return counter_; }
+protected:
+    void showEvent(QShowEvent* event) override { QWidget::showEvent(event); motion_.stop(); progress_=0.; motion_.setStartValue(0.); motion_.setEndValue(1.); motion_.start(); }
+    void hideEvent(QHideEvent* event) override { motion_.stop(); QWidget::hideEvent(event); }
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this); p.setRenderHint(QPainter::Antialiasing); QFont font("Open Sans"); font.setPixelSize(19); font.setWeight(QFont::Normal); p.setFont(font);
+        const auto text=QString::number(qRound(counter_*std::clamp(progress_/.875,0.,1.))); const QFontMetricsF metrics(font);
+        const int targetWidth=55+qCeil(metrics.horizontalAdvance(QString::number(counter_))),bubbleWidth=55+qCeil(metrics.horizontalAdvance(text));
+        const auto movement=std::clamp(progress_/.75,0.,1.); const qreal left=std::max(0.,qreal(qRound(width()*.5*movement-targetWidth/2.)));
+        p.translate(left+bubbleWidth/2.,48); p.scale(movement,movement);
+        const auto rotate=std::clamp((progress_-.75)/.25,0.,1.)-std::clamp((progress_-.875)/.125,0.,1.); p.rotate(rotate*(targetWidth>80 ? 20. : 30.)); p.translate(-bubbleWidth/2.,-48);
+        p.setPen(Qt::NoPen); p.setBrush(native_resolved_color("windowBgActive",QColor("#40a7e3"))); p.drawRoundedRect(QRectF(0,8,bubbleWidth,40),20,20);
+        desktop_assets::application_grayscale_icon(":/controls/premium_limit_chats",native_resolved_color("settingsIconFg",Qt::white)).paint(&p,QRect(14,16,24,24));
+        p.setPen(native_resolved_color("activeButtonFg",Qt::white)); p.drawText(QPointF(41,8+(40-qRound(metrics.height()))/2.+qRound(metrics.ascent())),text);
+    }
+private:
+    int counter_; qreal progress_=0.; QVariantAnimation motion_;
 };
 
 struct PreparedDesktopFile {
@@ -5881,6 +5918,7 @@ public:
     std::function<void(int)> fileOptions;
     std::function<void(int)> renameRequested;
     std::function<bool()> stashRequested;
+    std::function<void(int)> captionLimitReached;
     std::function<bool(QKeyEvent*)> shortcutHandler;
     bool stash() { return (!contextValid || contextValid()) && stashRequested && stashRequested(); }
     NativeBoxButton *add,*cancel,*send;
@@ -5910,7 +5948,7 @@ protected:
     bool eventFilter(QObject* watched,QEvent* event) override { if(watched==caption_->editor() && event->type()==QEvent::KeyPress) { auto* key=static_cast<QKeyEvent*>(event); if(shortcutHandler && shortcutHandler(key)) { key->accept(); return true; } if(key->matches(QKeySequence::Open)) { if(!contextValid || contextValid()) add->click(); key->accept(); return true; } } return QDialog::eventFilter(watched,event); }
     void keyPressEvent(QKeyEvent* event) override { if(shortcutHandler && shortcutHandler(event)) { event->accept(); return; } if(event->matches(QKeySequence::Open)) { if(!contextValid || contextValid()) add->click(); event->accept(); return; } QDialog::keyPressEvent(event); }
 private:
-    void submit() { if(contextValid && !contextValid()) { reject(); return; } if(caption_->remainingCharacters()<0) { caption_->setError(true); caption_->editor()->setFocus(); return; } const QPointer<NativeSendFilesDialog> guard(this); const auto callback=commit; const bool accepted=callback && callback(files_,caption_->editor()->toPlainText()); if(guard && accepted) guard->accept(); }
+    void submit() { if(contextValid && !contextValid()) { reject(); return; } if(caption_->remainingCharacters()<0) { caption_->setError(true); caption_->editor()->setFocus(); if(captionLimitReached) captionLimitReached(-caption_->remainingCharacters()); return; } const QPointer<NativeSendFilesDialog> guard(this); const auto callback=commit; const bool accepted=callback && callback(files_,caption_->editor()->toPlainText()); if(guard && accepted) guard->accept(); }
     void fit() { if(fitting_ || !scroll_ || !scroll_->widget() || !caption_) return; const QScopedValueRollback guard(fitting_,true); scroll_->updateGeometry(); root_->invalidate(); root_->activate(); resize(364,std::min(1280+54,root_->sizeHint().height())); }
     QWidget* sendWay_=nullptr; NativeCheckBox* asDocuments_=nullptr; bool fitting_=false; std::vector<PreparedDesktopFile> files_; QVBoxLayout* root_; NativeSettingsTitle* title_; QScrollArea* scroll_; NativeContactNoteField* caption_;
 };
@@ -17130,7 +17168,17 @@ protected:
         { auto* row=page->findChild<QWidget*>("sendFilePreview"); const QPointF point(92,12),global=row->mapToGlobal(QPoint(92,12)); QMouseEvent press(QEvent::MouseButtonPress,point,global,Qt::LeftButton,Qt::LeftButton,Qt::NoModifier),release(QEvent::MouseButtonRelease,point,global,Qt::LeftButton,Qt::NoButton,Qt::NoModifier); qApp->sendEvent(row,&press); qApp->sendEvent(row,&release); settle(); auto* box=qobject_cast<QDialog*>(first_top_level("renameSendFileModal")); require(box,"filename hit target did not open rename directly"); box->reject(); settle(); }
         page->setProperty("previewAddPaths",QStringList{path}); page->captionField()->editor()->setFocus(); settle(); { QKeyEvent press(QEvent::KeyPress,Qt::Key_O,Qt::ControlModifier),release(QEvent::KeyRelease,Qt::Key_O,Qt::ControlModifier); qApp->sendEvent(page->captionField()->editor(),&press); qApp->sendEvent(page->captionField()->editor(),&release); } settle(); require(page->width()==364 && page->files().size()==2 && count()==before,"adding prepared file uploaded or replaced first item"); require(save_gui_smoke_capture(page,"send-files-multiple"),"multiple document capture failed");
         const auto editCaption=[&](int index,const QString& text,bool save) { page->fileOptions(index); settle(); auto* options=page->findChild<QMenu*>("sendFileOptionsMenu"); require(options,"caption options absent"); options->actions()[2]->trigger(); options->close(); settle(); auto* box=qobject_cast<QDialog*>(first_top_level("editFileCaptionModal")); require(box,"selected-item caption dialog missing"); auto* input=box->findChild<QPlainTextEdit*>("editFileCaption"); require(input,"selected-item caption field missing"); input->setPlainText(text); if(save) box->findChild<QPushButton*>("editFileCaptionSave")->click(); else box->reject(); settle(); };
-        { const auto savedCaption=page->captionField()->editor()->toPlainText(); const auto emoji=QString::fromUcs4(U"\U0001F600"); page->captionField()->editor()->setPlainText(QString(1023,'a')+emoji); require(page->captionField()->remainingCharacters()==-1,"caption limit counted scalar characters instead of source UTF16 units"); page->send->click(); require(page->isVisible() && count()==before,"over-limit caption was dispatched"); page->captionField()->editor()->setPlainText(savedCaption); }
+        {
+            const auto savedCaption=page->captionField()->editor()->toPlainText(); const auto oldPremium=header_premium_; const auto restorePremium=qScopeGuard([&] { header_premium_=oldPremium; }); header_premium_=false;
+            const auto emoji=QString::fromUcs4(U"\U0001F600"); const auto over=QString(1023,'a')+emoji; page->captionField()->editor()->setPlainText(over); auto selection=page->captionField()->editor()->textCursor(); selection.setPosition(2); selection.setPosition(9,QTextCursor::KeepAnchor); page->captionField()->editor()->setTextCursor(selection);
+            require(page->captionField()->remainingCharacters()==-1,"caption limit counted scalar characters instead of source UTF16 units"); page->send->click(); settle();
+            auto* warning=dynamic_cast<NativeMessageDialog*>(first_top_level("captionLimitReachedModal")); require(warning && warning->width()==320 && warning->findChild<QTextBrowser*>("nativeMessageText")->toPlainText().endsWith("1 character.") && page->isVisible() && count()==before,"source caption warning missing or over-limit caption sent"); require(save_gui_smoke_capture(warning,"caption-limit-reached"),"caption warning capture failed");
+            auto* increase=warning->findChild<QPushButton*>("captionIncreaseLimit"); require(increase && increase->x()==6 && increase->height()==34,"source caption left action missing"); increase->setFocus(); { QKeyEvent press(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier),repeat(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier,QString(),true),release(QEvent::KeyRelease,Qt::Key_Return,Qt::NoModifier); qApp->sendEvent(increase,&press); qApp->sendEvent(increase,&repeat); require(warning->isVisible() && !first_top_level("captionLimitInfoModal"),"caption action activated on press/repeat or invoked default OK"); qApp->sendEvent(increase,&release); } settle();
+            auto* info=dynamic_cast<NativeMessageDialog*>(first_top_level("captionLimitInfoModal")); require(info && info->width()==364 && !first_top_level("captionLimitReachedModal"),"caption info did not replace warning"); auto* badge=dynamic_cast<NativeCaptionLimitBadge*>(info->findChild<QWidget*>("captionLimitBadge")); require(badge && badge->height()==63 && badge->counter()==1025,"source caption infographic counter/height changed");
+            auto* animation=info->findChild<QVariantAnimation*>("captionLimitAnimation"); require(animation && animation->duration()==1000,"source caption infographic animation missing"); require(wait([&] { return animation->state()==QAbstractAnimation::Stopped; }),"caption infographic animation did not finish"); require(info->findChild<QTextBrowser*>("nativeMessageText")->toPlainText().contains("1024 characters") && info->findChildren<QPushButton*>().size()==1,"unavailable subscription capability added purchase actions"); require(save_gui_smoke_capture(info,"caption-limit-info"),"caption info capture failed"); info->standardButton(QMessageBox::Ok)->click(); settle();
+            require(page->isVisible() && page->captionField()->editor()->toPlainText()==over && page->captionField()->editor()->textCursor().anchor()==2 && page->captionField()->editor()->textCursor().position()==9 && count()==before,"caption limit OK discarded files/text/selection");
+            header_premium_=true; page->captionField()->editor()->setPlainText(QString(1026,'a')); page->send->click(); settle(); warning=dynamic_cast<NativeMessageDialog*>(first_top_level("captionLimitReachedModal")); require(warning && !warning->findChild<QPushButton*>("captionIncreaseLimit") && warning->findChild<QTextBrowser*>("nativeMessageText")->toPlainText().endsWith("2 characters."),"premium warning offered increase or lost plural count"); warning->standardButton(QMessageBox::Ok)->click(); settle(); page->captionField()->editor()->setPlainText(savedCaption);
+        }
         const auto mainCaption=page->captionField()->editor()->toPlainText(); editCaption(0,"First document caption",true); require(page->files()[0].caption=="First document caption" && page->captionField()->editor()->toPlainText()==mainCaption,"first-file caption changed shared last-file field"); editCaption(1,"Cancelled last caption",false); require(page->captionField()->editor()->toPlainText()==mainCaption,"caption Cancel changed last-file field"); editCaption(1,"Confirmed files caption",true); require(page->files()[1].caption.isEmpty() && page->captionField()->editor()->toPlainText()=="Confirmed files caption","last-file caption did not synchronize main field"); require(save_gui_smoke_capture(page,"send-files-item-captions"),"per-file caption capture failed");
         {
             const auto originalTheme=desktop_ui::design::active_theme_variant(),oldPending=pending_variant_; const bool oldPendingDark=pending_dark_theme_;
@@ -17184,6 +17232,12 @@ protected:
             const auto largePath=temporary.filePath("chunked.bin"); { QFile file(largePath); require(file.open(QIODevice::WriteOnly),"chunk source creation failed"); file.write(QByteArray(2*1024*1024,'x')); } const auto chunkBefore=count(); composer_->setText("Chunked caption"); send_attachment(largePath); settle(); page=dynamic_cast<NativeSendFilesDialog*>(first_top_level("sendFilesModal")); require(page && page->files()[0].bytes.size()==2*1024*1024,"old1MiB UI cap blocked existing chunk path"); page->send->click(); settle(); require(wait([&] { return attachment_uploads_==0 && count()==chunkBefore+1; }),"existing chunked preview route did not complete");
         }
         { const auto photoBefore=count(); composer_->setText("Photo acknowledgement caption"); send_attachment(imagePath,true); settle(); page=dynamic_cast<NativeSendFilesDialog*>(first_top_level("sendFilesModal")); require(page && page->stash(),"prepared photo stash failed"); settle(); require(exchange_compose_stash(),"prepared photo restore failed"); settle(); page=dynamic_cast<NativeSendFilesDialog*>(first_top_level("sendFilesModal")); require(page && page->findChild<QWidget*>("sendPhotoPreview") && !page->files()[0].as_document && page->captionField()->editor()->toPlainText()=="Photo acknowledgement caption","photo stash lost send mode or caption"); page->send->click(); settle(); require(wait([&] { return attachment_uploads_==0 && count()==photoBefore+1; }),"prepared photo was not acknowledged"); bool received=false; for(const auto& conversation:client_->conversation_sync().conversations) if(conversation.conversation_id==peer) for(const auto& message:conversation.messages) received|=message.filename=="image.png" && message.mime_type=="image/png" && message.text=="Photo acknowledgement caption"; require(received,"photo MIME/caption did not reach existing provider"); }
+        {
+            const auto oldPremium=header_premium_; const auto restorePremium=qScopeGuard([&] { header_premium_=oldPremium; }); header_premium_=false; const auto unchangedCount=count(); auto prepared=prepare_desktop_file(imagePath); require(bool(prepared),"caption ownership image preparation failed");
+            const auto limitPage=[&] { show_prepared_files({*prepared}); settle(); auto* result=dynamic_cast<NativeSendFilesDialog*>(first_top_level("sendFilesModal")); require(result,"caption ownership page missing"); result->captionField()->editor()->setPlainText(QString(1025,'x')); result->send->click(); settle(); return result; };
+            page=limitPage(); auto* warning=dynamic_cast<NativeMessageDialog*>(first_top_level("captionLimitReachedModal")); require(warning,"stale caption warning missing"); auto* action=warning->findChild<QPushButton*>("captionIncreaseLimit"); const auto generation=session_generation_; ++session_generation_; composer_->setText("Kept newer caption owner"); action->click(); session_generation_=generation; settle(); require(!first_top_level("captionLimitReachedModal") && !first_top_level("sendFilesModal") && composer_->text()=="Kept newer caption owner" && count()==unchangedCount,"stale caption action retained owner or changed newer draft");
+            page=limitPage(); warning=dynamic_cast<NativeMessageDialog*>(first_top_level("captionLimitReachedModal")); warning->findChild<QPushButton*>("captionIncreaseLimit")->click(); settle(); require(first_top_level("captionLimitInfoModal"),"caption owner info page missing"); page->reject(); settle(); require(!first_top_level("captionLimitInfoModal") && !first_top_level("sendFilesModal") && count()==unchangedCount,"closing prepared owner left a limit dialog or sent files");
+        }
         std::cout << "[ok ] source document confirmation geometry/caption/Cancel,filename hit/CtrlO/per-file caption Cancel+Save/rename/Add/batch ACK,kept newer draft,peer/scope rejection,thumbnail/backdrop/Escape,order delete-last,file Stash/swap/restore/partial retry/request token/100limit and existing chunk route\n";
     }
 
@@ -17419,6 +17473,9 @@ protected:
         require(run("Continue?",QMessageBox::Yes|QMessageBox::No,QMessageBox::No,[&](QDialog* dialog) { auto* no=findButton(dialog,QMessageBox::No); require(no && no->isDefault(),"explicit No default was replaced"); QKeyEvent enter(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier); QApplication::sendEvent(dialog,&enter); })==QMessageBox::No,"Enter accepted a negative-default question");
         require(run("Continue?",QMessageBox::Yes|QMessageBox::No,QMessageBox::Yes,[](QDialog* dialog) { QKeyEvent escape(QEvent::KeyPress,Qt::Key_Escape,Qt::NoModifier); QApplication::sendEvent(dialog,&escape); })==QMessageBox::No,"Escape accepted a confirmation");
         require(run("Continue?",QMessageBox::Yes|QMessageBox::No,QMessageBox::No,[&](QDialog* dialog) { findButton(dialog,QMessageBox::Yes)->click(); })==QMessageBox::Yes,"explicit Yes result changed");
+        require(run("Focused Cancel must stay negative.",QMessageBox::Yes|QMessageBox::No,QMessageBox::Yes,[&](QDialog* dialog) { auto* cancel=findButton(dialog,QMessageBox::No); cancel->setFocus(); QKeyEvent press(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier),release(QEvent::KeyRelease,Qt::Key_Return,Qt::NoModifier); qApp->sendEvent(cancel,&press); require(dialog->isVisible(),"focused Cancel triggered default Yes on key press"); qApp->sendEvent(cancel,&release); })==QMessageBox::No,"focused Cancel Enter invoked default confirmation");
+        require(run("Focus-out cancels a held key.",QMessageBox::Yes|QMessageBox::No,QMessageBox::Yes,[&](QDialog* dialog) { auto* cancel=findButton(dialog,QMessageBox::No); cancel->setFocus(); QKeyEvent press(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier),release(QEvent::KeyRelease,Qt::Key_Return,Qt::NoModifier); qApp->sendEvent(cancel,&press); findButton(dialog,QMessageBox::Yes)->setFocus(); qApp->sendEvent(cancel,&release); require(dialog->isVisible() && static_cast<NativeMessageDialog*>(dialog)->selectedButton()==QMessageBox::NoButton,"focus-out released a stale confirmation key"); dialog->reject(); })==QMessageBox::No,"canceled keyboard hold returned confirmation");
+
         require(run("Delete this item?",QMessageBox::Yes|QMessageBox::No,QMessageBox::No,[&](QDialog* dialog) {
             auto* remove=findButton(dialog,QMessageBox::Yes); auto* cancel=findButton(dialog,QMessageBox::No);
             require(remove && cancel && remove->text()=="Delete" && cancel->text()=="Cancel" && cancel->isDefault(),"operation labels changed result IDs or default");
@@ -24450,11 +24507,28 @@ protected:
         if(auto* existing=dynamic_cast<NativeSendFilesDialog*>(first_top_level("sendFilesModal"))) { if(existing->contextValid && existing->contextValid()) existing->appendFiles(std::move(files)); return; }
         show_prepared_files(std::move(files));
     }
+    void show_caption_limit_warning(QDialog* owner,int remove,int limit,const std::function<bool()>& valid) {
+        if(!owner || !valid() || remove<=0) return;
+        const auto text=QString("You've reached the media caption limit. Please make the caption shorter by %1 %2.").arg(remove).arg(remove==1 ? "character" : "characters");
+        auto* box=new NativeMessageDialog(this,{},text,QMessageBox::Ok,QMessageBox::Ok,{},{},false,{},{},false,22); box->setObjectName("captionLimitReachedModal"); box->setAttribute(Qt::WA_DeleteOnClose);
+        connect(owner,&QDialog::finished,box,&QDialog::reject);
+        if(!header_premium_.value_or(false)) {
+            auto* increase=box->addLeftAction("Increase Limit",[this,page=QPointer<QDialog>(owner),box=QPointer<NativeMessageDialog>(box),remove,limit,valid] {
+                if(!page || !box) return; if(!valid()) { page->reject(); return; } box->accept();
+                const auto content=QString("Sorry, you can't use more than <b>%1</b> characters in media captions.").arg(limit);
+                auto* info=new NativeMessageDialog(this,{},content,QMessageBox::Ok,QMessageBox::Ok,{},{},false,"Limit Reached",{},true,22,316); info->setObjectName("captionLimitInfoModal"); info->setAttribute(Qt::WA_DeleteOnClose);
+                info->prependContent(new NativeCaptionLimitBadge(int(std::clamp(qint64(limit)+remove,qint64(limit),qint64(2)*limit)),info),10,11+8);
+                connect(page,&QDialog::finished,info,&QDialog::reject); present_dialog(info);
+            }); if(increase) increase->setObjectName("captionIncreaseLimit");
+        }
+        present_dialog(box);
+    }
     void show_prepared_files(std::vector<PreparedDesktopFile> files) {
         if(files.empty() || !client_ || !store_.selected_conversation() || selected_peer_read_only() || scheduled_history_active()) return;
         const auto owner=client_; const auto generation=session_generation_; const auto scope=store_.account_scope(),user=store_.current_user_id(),peer=store_.selected_conversation_id();
         const auto valid=[this,owner,generation,scope,user,peer] { return owner==client_ && generation==session_generation_ && scope==store_.account_scope() && user==store_.current_user_id() && peer==store_.selected_conversation_id() && !scheduled_history_active() && !selected_peer_read_only(); };
         const auto original=composer_snapshot(); auto* page=new NativeSendFilesDialog(std::move(files),original.text,this); page->contextValid=valid;
+        page->captionLimitReached=[this,page=QPointer<NativeSendFilesDialog>(page),valid](int remove) { if(page && valid()) { const int limit=int(page->captionField()->editor()->toPlainText().size())+page->captionField()->remainingCharacters(); show_caption_limit_warning(page,remove,limit,valid); } };
         const auto unchanged=[this,original] { const auto now=composer_snapshot(); return now.text==original.text && now.target==original.target && now.mode==original.mode && now.forward_token==original.forward_token; };
         const auto reply=std::make_shared<ComposerSnapshot>(original);
         if(!original.mode.isEmpty()) {
