@@ -136,6 +136,8 @@ def main() -> int:
                             or '[ok ] native archive title/context/' in result.stdout)
         if passed and archive_expected:
             try:
+                if mode == '--ui-preview-files-smoke' and not (Path(temporary) / 'folder-archive-fixtures.json').is_file():
+                    raise ValueError('Mandatory folder-drop archive fixture missing')
                 archive_validation = verify_archive_fixtures(Path(temporary))
                 print('[ok] independent ZIP/CRC/content parser:', archive_validation)
             except Exception as error:
@@ -150,7 +152,7 @@ def main() -> int:
             if not coherent:
                 print('[FAIL] source, binary or runner changed during capture')
             return 1
-        for pattern in ("invite-qr-*.txt", "profile-qr-*.txt", "*.zip", "archive-fixtures.json"):
+        for pattern in ("invite-qr-*.txt", "profile-qr-*.txt", "*.zip", "archive-fixtures.json", "folder-archive-fixtures.json"):
             for payload in Path(temporary).glob(pattern):
                 shutil.copy2(payload, args.output_dir / payload.name)
         images = {}
