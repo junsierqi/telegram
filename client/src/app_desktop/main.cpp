@@ -160,6 +160,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <chrono>
 #include <cstdlib>
 #include <functional>
@@ -1293,6 +1294,7 @@ protected:
     void hideEvent(QHideEvent* event) override { right_pressed_=false; setDown(false); ripple_.clear(); QToolButton::hideEvent(event); }
     void paintEvent(QPaintEvent*) override {
         QPainter painter(this); painter.setRenderHint(QPainter::Antialiasing);
+        if(property("nativePhotoPreviewControl").toBool() && parentWidget() && parentWidget()->property("nativeMediaOpacity").isValid()) painter.setOpacity(parentWidget()->property("nativeMediaOpacity").toDouble());
         const int scheme=static_cast<int>(desktop_ui::design::active_theme_variant()); const bool active=nativeActive(); const auto circle=rippleBounds();
         const bool info=property("nativeInfoTopBarAction").toBool(),infoCancel=property("nativeInfoSearchCancel").toBool();
         const bool profileInfo=info && property("nativeInfoProfileControl").toBool();
@@ -5998,7 +6000,7 @@ public:
     NativeTopBarButton *more,*remove;
     void setVertical(bool vertical) { setFixedSize(vertical?QSize(30,50):QSize(48,26)); more->setGeometry(vertical?QRect(3,0,24,25):QRect(0,0,24,26)); remove->setGeometry(vertical?QRect(3,25,24,25):QRect(24,0,24,26)); }
 protected:
-    void paintEvent(QPaintEvent*) override { QPainter p(this); p.setRenderHint(QPainter::Antialiasing); p.setPen(Qt::NoPen); p.setBrush(native_resolved_color("roundedBg",QColor(0,0,0,80))); p.drawRoundedRect(rect(),13,13); }
+    void paintEvent(QPaintEvent*) override { QPainter p(this); p.setRenderHint(QPainter::Antialiasing); if(property("nativeMediaOpacity").isValid()) p.setOpacity(property("nativeMediaOpacity").toDouble()); p.setPen(Qt::NoPen); p.setBrush(native_resolved_color("roundedBg",QColor(0,0,0,80))); p.drawRoundedRect(rect(),13,13); }
 };
 
 class NativeSendPhotoPreview final : public QWidget {
@@ -6129,52 +6131,122 @@ public:
     QSize minimumSizeHint() const override { return QSize(1,44); }
 };
 
+class NativeAlbumDragSurface final : public QWidget {
+public:
+    explicit NativeAlbumDragSurface(QWidget* parent):QWidget(parent) { setObjectName("sendAlbumDragSurface"); setAttribute(Qt::WA_TransparentForMouseEvents); setAttribute(Qt::WA_NoSystemBackground); setStyleSheet("background:transparent;border:none;"); }
+    std::function<void(QPainter&)> paint;
+protected:
+    void paintEvent(QPaintEvent*) override { QPainter painter(this); painter.setRenderHint(QPainter::Antialiasing); painter.setRenderHint(QPainter::SmoothPixmapTransform); if(paint) paint(painter); }
+};
+
 class NativeSendAlbumPreview final : public QWidget {
 public:
-    NativeSendAlbumPreview(const std::vector<PreparedDesktopFile>& files,int first,int till,QWidget* parent):QWidget(parent),first_(first),files_(files.begin()+first,files.begin()+till) {
+    NativeSendAlbumPreview(const std::vector<PreparedDesktopFile>& files,int first,int till,QWidget* parent)
+        :QWidget(parent),first_(first),files_(files.begin()+first,files.begin()+till),hold_(this),shrink_(this),suggest_(this),drop_(this) {
         setObjectName("sendAlbumPreview"); setMouseTracking(true); setAccessibleName("Grouped media preview"); setAccessibleDescription(QString::number(files_.size())+" media items; drag to reorder");
         std::vector<QSize> sizes; for(const auto& file:files_) sizes.push_back(file.dimensions.isValid()?file.dimensions:file.thumbnail.size());
-        slots_=desktop_ui::native_media_group_layout(sizes,308,50,2); int height=1;
+        slots_=desktop_ui::native_media_group_layout(sizes,308,50,2); suggestions_.resize(slots_.size());
         for(int i=0;i<int(slots_.size());++i) {
-            height=std::max(height,slots_[i].y()+slots_[i].height());
             auto* controls=new NativeSendPhotoControls(this); controls_.push_back(controls); controls->setProperty("preparedFileIndex",first+i);
             controls->more->setAccessibleName("Media options "+QString::number(first+i+1)); controls->remove->setAccessibleName("Delete media "+QString::number(first+i+1));
-            connect(controls->more,&QToolButton::clicked,this,[this,i] { if(optionsRequested) optionsRequested(first_+i); }); connect(controls->remove,&QToolButton::clicked,this,[this,i] { if(removeRequested) removeRequested(first_+i); });
+            connect(controls->more,&QToolButton::clicked,this,[this,i] { if(!moving_ && !finishing_ && optionsRequested) optionsRequested(first_+i); });
+            connect(controls->remove,&QToolButton::clicked,this,[this,i] { if(!moving_ && !finishing_ && removeRequested) removeRequested(first_+i); });
         }
-        setFixedHeight(height);
+        dragSurface_=new NativeAlbumDragSurface(this); dragSurface_->paint=[this](QPainter& painter) { if(paintedAbove_>=0) paintTile(painter,paintedAbove_); }; dragSurface_->hide();
+        setFixedHeight(layoutHeight(slots_)); hold_.setSingleShot(true); connect(&hold_,&QTimer::timeout,this,[this] { beginDrag(); });
+        shrink_.setObjectName("albumShrinkAnimation"); shrink_.setDuration(150);
+        connect(&shrink_,&QVariantAnimation::valueChanged,this,[this](const QVariant& value) { shrinkValue_=value.toDouble(); positionControls(); update(); });
+        suggest_.setDuration(150); suggest_.setObjectName("albumSuggestionAnimation");
+        connect(&suggest_,&QVariantAnimation::valueChanged,this,[this](const QVariant& value) { const auto t=value.toDouble(); for(int i=0;i<int(suggestions_.size());++i) suggestions_[i]=suggestFrom_[i]+(suggestTo_[i]-suggestFrom_[i])*t; positionControls(); update(); });
+        drop_.setDuration(200); drop_.setObjectName("albumDropAnimation");
+        connect(&drop_,&QVariantAnimation::valueChanged,this,[this](const QVariant& value) { dropValue_=value.toDouble(); const int h=qRound(startHeight_+(endHeight_-startHeight_)*dropValue_); if(h!=height()) { setFixedHeight(h); if(sizeChanged) sizeChanged(); } positionControls(); update(); });
+        connect(&drop_,&QVariantAnimation::finished,this,[this] { finishing_=false; paintedAbove_=-1; if(layoutFinished) layoutFinished(); });
     }
     std::function<void(int)> optionsRequested,removeRequested,editRequested;
-    std::function<void(int,int)> reorderRequested;
+    std::function<bool(int,int)> reorderRequested;
+    std::function<void()> layoutFinished,sizeChanged;
+    bool dragging() const { return moving_; }
+    int suggestedIndex() const { return target_; }
+    int firstIndex() const { return first_; }
     QRect tileRect(int local) const { return local>=0 && local<int(slots_.size())?slots_[local].translated(28,0):QRect(); }
 protected:
-    void resizeEvent(QResizeEvent*) override {
-        for(int i=0;i<int(slots_.size());++i) {
-            const auto rect=tileRect(i); auto* controls=controls_[i];
-            if(rect.width()>=48) controls->setVertical(false); else if(rect.height()>=26) controls->setVertical(true); else { controls->hide(); continue; }
-            const int w=controls->width(),h=controls->height(); controls->move(rect.x()+(w+10>rect.width()?(rect.width()-w)/2:rect.width()-5-w),rect.y()+(h+10>rect.height()?(rect.height()-h)/2:5)); controls->show();
-        }
+    void resizeEvent(QResizeEvent*) override { positionControls(); }
+    void paintTile(QPainter& p,int i) {
+        const auto geometry=currentRect(i); const int skip=qRound(5*shrinkValue_); const auto target=geometry.adjusted(skip,skip,-skip,-skip); if(target.isEmpty()) return;
+        p.save(); if(shrinkValue_>0 || finishing_) { QPainterPath clip; clip.addRoundedRect(target,6,6); p.setClipPath(clip,Qt::IntersectClip); }
+        const auto& file=files_[i]; const auto& image=file.thumbnail; p.fillRect(target,native_resolved_color("windowBgOver",QColor("#f1f1f1")));
+        if(!image.isNull()) { const QSizeF shown=QSizeF(image.size()).scaled(QSizeF(target.size()),Qt::KeepAspectRatioByExpanding); const auto scale=shown.width()/image.width(); const QSizeF source(target.width()/scale,target.height()/scale); p.drawImage(target,image,QRectF((image.width()-source.width())/2,(image.height()-source.height())/2,source.width(),source.height())); }
+        if(file.video) { const QRect play(geometry.center()-QPoint(22,22),QSize(44,44)); p.setPen(Qt::NoPen); p.setBrush(native_resolved_color("msgDateImgBg",QColor(0,0,0,100))); p.drawEllipse(play); desktop_assets::application_grayscale_icon(":/controls/history_file_play",Qt::white).paint(&p,play.adjusted(6,6,-6,-6)); }
+        p.restore();
     }
     void paintEvent(QPaintEvent*) override {
-        QPainter p(this); p.setRenderHint(QPainter::Antialiasing); p.setRenderHint(QPainter::SmoothPixmapTransform); QPainterPath clip; clip.addRoundedRect(QRectF(28,0,308,height()),6,6); p.setClipPath(clip);
-        const auto paint=[&](int i,QRect target) {
-            const auto& file=files_[i]; const auto& image=file.thumbnail; p.fillRect(target,native_resolved_color("windowBgOver",QColor("#f1f1f1")));
-            if(!image.isNull()) { const QSizeF shown=QSizeF(image.size()).scaled(QSizeF(target.size()),Qt::KeepAspectRatioByExpanding); const auto scale=shown.width()/image.width(); const QSizeF source(target.width()/scale,target.height()/scale); p.drawImage(target,image,QRectF((image.width()-source.width())/2,(image.height()-source.height())/2,source.width(),source.height())); }
-            if(file.video) { const QRect play(target.center()-QPoint(22,22),QSize(44,44)); p.setPen(Qt::NoPen); p.setBrush(native_resolved_color("msgDateImgBg",QColor(0,0,0,100))); p.drawEllipse(play); desktop_assets::application_grayscale_icon(":/controls/history_file_play",Qt::white).paint(&p,play.adjusted(6,6,-6,-6)); }
-        };
-        for(int i=0;i<int(slots_.size());++i) if(!moving_ || i!=pressed_) paint(i,tileRect(i));
-        if(moving_ && pressed_>=0) { if(target_>=0) { p.setPen(QPen(native_resolved_color("windowBgActive",QColor("#168acd")),2)); p.setBrush(Qt::NoBrush); p.drawRect(tileRect(target_).adjusted(1,1,-1,-1)); } p.setOpacity(.8); paint(pressed_,tileRect(pressed_).translated(last_-press_)); }
+        QPainter p(this); p.setRenderHint(QPainter::Antialiasing); p.setRenderHint(QPainter::SmoothPixmapTransform);
+        if(shrinkValue_==0 && !finishing_) { QPainterPath clip; clip.addRoundedRect(QRectF(28,0,308,height()),6,6); p.setClipPath(clip); }
+        for(int i=0;i<int(slots_.size());++i) if(i!=paintedAbove_) paintTile(p,i);
     }
-    void mousePressEvent(QMouseEvent* e) override { if(e->button()==Qt::LeftButton && isEnabled()) { pressed_=at(e->pos()); press_=last_=e->pos(); moving_=false; if(pressed_>=0) { e->accept(); return; } } QWidget::mousePressEvent(e); }
-    void mouseMoveEvent(QMouseEvent* e) override { if(pressed_>=0) { last_=e->pos(); if((last_-press_).manhattanLength()>=QApplication::startDragDistance()) moving_=true; target_=at(last_); setCursor(moving_?Qt::ClosedHandCursor:Qt::PointingHandCursor); update(); e->accept(); } else setCursor(at(e->pos())>=0?Qt::PointingHandCursor:Qt::ArrowCursor); }
+    void mousePressEvent(QMouseEvent* e) override {
+        if(finishing_) { e->accept(); return; }
+        if(e->button()==Qt::LeftButton && isEnabled()) { cancelDrag(); pressed_=at(e->pos()); press_=last_=e->pos(); if(pressed_>=0) { hold_.start(QApplication::startDragTime()); e->accept(); return; } }
+        QWidget::mousePressEvent(e);
+    }
+    void mouseMoveEvent(QMouseEvent* e) override {
+        if(finishing_) { e->accept(); return; }
+        if(pressed_>=0) { last_=e->pos(); if(!moving_) beginDrag(); updateSuggestion(); positionControls(); update(); e->accept(); }
+        else setCursor(at(e->pos())>=0?Qt::PointingHandCursor:Qt::ArrowCursor);
+    }
     void mouseReleaseEvent(QMouseEvent* e) override {
-        const auto pressed=std::exchange(pressed_,-1),target=at(e->pos()); const bool moved=std::exchange(moving_,false); target_=-1; update();
-        if(e->button()!=Qt::LeftButton || pressed<0) return;
-        e->accept(); if(moved && target>=0 && target!=pressed) { if(reorderRequested) reorderRequested(first_+pressed,first_+target); } else if(!moved && target==pressed && editRequested) editRequested(first_+pressed);
+        if(finishing_) { e->accept(); return; }
+        hold_.stop(); if(e->button()!=Qt::LeftButton || pressed_<0) return; e->accept();
+        if(moving_) { last_=e->pos(); updateSuggestion(); finishDrag(); }
+        else { const auto pressed=std::exchange(pressed_,-1); if(at(e->pos())==pressed && editRequested) editRequested(first_+pressed); }
     }
-    void hideEvent(QHideEvent* event) override { pressed_=-1; target_=-1; moving_=false; QWidget::hideEvent(event); }
+    void hideEvent(QHideEvent* event) override { cancelDrag(); QWidget::hideEvent(event); }
+    void changeEvent(QEvent* event) override { if(event->type()==QEvent::EnabledChange && !isEnabled()) cancelDrag(); QWidget::changeEvent(event); }
 private:
+    static int layoutHeight(const std::vector<QRect>& rects) { int result=1; for(const auto& rect:rects) result=std::max(result,rect.y()+rect.height()); return result; }
     int at(QPoint point) const { for(int i=0;i<int(slots_.size());++i) if(tileRect(i).contains(point)) return i; return -1; }
-    int first_=0,pressed_=-1,target_=-1; bool moving_=false; QPoint press_,last_; std::vector<PreparedDesktopFile> files_; std::vector<QRect> slots_; std::vector<NativeSendPhotoControls*> controls_;
+    QRect realRect(int i) const { auto rect=tileRect(i); rect.translate(qRound(suggestions_[i]*5*shrinkValue_),0); if(moving_ && i==pressed_) rect.translate(last_-press_); return rect; }
+    QRect currentRect(int i) const {
+        if(!finishing_) return realRect(i);
+        const auto a=dropFrom_[i],b=dropTo_[i]; const auto t=dropValue_; return QRect(qRound(a.x()+(b.x()-a.x())*t),qRound(a.y()+(b.y()-a.y())*t),qRound(a.width()+(b.width()-a.width())*t),qRound(a.height()+(b.height()-a.height())*t));
+    }
+    void positionControls() {
+        for(int i=0;i<int(slots_.size());++i) {
+            const auto rect=currentRect(i); auto* controls=controls_[i]; controls->setProperty("nativeMediaOpacity",1-shrinkValue_); controls->setAttribute(Qt::WA_TransparentForMouseEvents,moving_ || finishing_);
+            if(rect.width()>=48) controls->setVertical(false); else if(rect.height()>=26) controls->setVertical(true); else { controls->hide(); continue; }
+            const int w=controls->width(),h=controls->height(); controls->move(rect.x()+(w+10>rect.width()?(rect.width()-w)/2:rect.width()-5-w),rect.y()+(h+10>rect.height()?(rect.height()-h)/2:5)); controls->show(); controls->update(); controls->more->update(); controls->remove->update();
+        }
+        if(dragSurface_) {
+            dragSurface_->setGeometry(rect());
+            if(paintedAbove_>=0) { dragSurface_->show(); dragSurface_->raise(); controls_[paintedAbove_]->raise(); } else dragSurface_->hide();
+            dragSurface_->update();
+        }
+    }
+    void beginDrag() {
+        hold_.stop(); if(pressed_<0 || finishing_ || !isEnabled() || !isVisible()) return;
+        moving_=true; paintedAbove_=target_=pressed_; shrink_.stop(); shrink_.setStartValue(shrinkValue_); shrink_.setEndValue(1.); shrink_.start(); setCursor(Qt::ClosedHandCursor); positionControls(); update();
+    }
+    void updateSuggestion() {
+        if(!moving_) return; const auto point=tileRect(pressed_).center()+last_-press_; int closest=at(point);
+        if(closest<0) { closest=pressed_; qint64 distance=std::numeric_limits<qint64>::max(); for(int i=0;i<int(slots_.size());++i) { const auto delta=tileRect(i).center()-point; const qint64 next=qint64(delta.x())*delta.x()+qint64(delta.y())*delta.y(); if(next<distance) { distance=next; closest=i; } } }
+        if(closest<pressed_ && point.x()>tileRect(closest).center().x()) ++closest; else if(closest>pressed_ && point.x()<=tileRect(closest).center().x()) --closest;
+        if(target_==closest) return; target_=closest; suggest_.stop(); suggestFrom_=suggestions_; suggestTo_.assign(slots_.size(),0.);
+        if(target_!=pressed_) { const auto delta=target_<pressed_?1.:-1.; suggestTo_[target_]=delta; const int neighbor=target_<pressed_?target_-1:target_+1; if(neighbor>=0 && neighbor<int(slots_.size())) suggestTo_[neighbor]=-delta; }
+        suggest_.setStartValue(0.); suggest_.setEndValue(1.); suggest_.start();
+    }
+    void finishDrag() {
+        suggest_.stop(); dropFrom_.clear(); for(int i=0;i<int(slots_.size());++i) dropFrom_.push_back(realRect(i));
+        const int dragged=pressed_,target=target_; std::vector<int> order; for(int i=0;i<int(slots_.size());++i) order.push_back(i);
+        if(target!=dragged && reorderRequested && reorderRequested(first_+dragged,first_+target)) { order.erase(order.begin()+dragged); order.insert(order.begin()+target,dragged); }
+        std::vector<QSize> sizes; for(int i:order) sizes.push_back(files_[i].dimensions.isValid()?files_[i].dimensions:files_[i].thumbnail.size()); const auto layout=desktop_ui::native_media_group_layout(sizes,308,50,2);
+        dropTo_.resize(slots_.size()); for(int i=0;i<int(order.size());++i) dropTo_[order[i]]=layout[i].translated(28,0);
+        startHeight_=height(); endHeight_=layoutHeight(layout); moving_=false; pressed_=-1; target_=-1; finishing_=true; dropValue_=0;
+        shrink_.stop(); shrink_.setStartValue(shrinkValue_); shrink_.setEndValue(0.); shrink_.start(); drop_.setStartValue(0.); drop_.setEndValue(1.); drop_.start(); positionControls(); update();
+    }
+    void cancelDrag() { const bool committed=finishing_; hold_.stop(); shrink_.stop(); suggest_.stop(); drop_.stop(); pressed_=target_=paintedAbove_=-1; moving_=finishing_=false; shrinkValue_=0; suggestions_.assign(slots_.size(),0.); setCursor(Qt::ArrowCursor); positionControls(); update(); if(committed) QTimer::singleShot(0,this,[this] { if(layoutFinished) layoutFinished(); }); }
+    int first_=0,pressed_=-1,target_=-1,paintedAbove_=-1,startHeight_=1,endHeight_=1; bool moving_=false,finishing_=false;
+    qreal shrinkValue_=0,dropValue_=1; QPoint press_,last_; std::vector<PreparedDesktopFile> files_; std::vector<QRect> slots_,dropFrom_,dropTo_;
+    std::vector<qreal> suggestions_,suggestFrom_,suggestTo_; std::vector<NativeSendPhotoControls*> controls_; NativeAlbumDragSurface* dragSurface_=nullptr; QTimer hold_; QVariantAnimation shrink_,suggest_,drop_;
 };
 
 class NativeSendFilesDialog final : public QDialog {
@@ -6195,6 +6267,7 @@ public:
         connect(asDocuments_,&QCheckBox::toggled,this,[this](bool checked) { for(auto& file:files_) if(prepared_desktop_media_preview(file)) file.as_document=checked; refreshFiles(); });
         auto* wrap=new QWidget(this); auto* body=new QVBoxLayout(wrap); body->setContentsMargins(28,8,28,0); body->setSpacing(0);
         caption_=new NativeContactNoteField(wrap); caption_->setCaptionMode(); body->addWidget(caption_); caption_->editor()->setPlainText(caption); caption_->setHeightChangedCallback([this] { fit(); }); root_->addWidget(wrap);
+        cancelCaption_=caption_->editor()->toPlainText(); connect(caption_->editor(),&QPlainTextEdit::textChanged,this,[this] { if(!changingCaptionAnchor_) cancelCaption_=caption_->editor()->toPlainText(); });
         auto* actions=new QHBoxLayout(); actions->setContentsMargins(6,10,10,10); actions->setSpacing(0);
         add=new NativeBoxButton("Add",this); cancel=new NativeBoxButton("Cancel",this); send=new NativeBoxButton("Send",this);
         add->setObjectName("sendFilesAdd"); cancel->setObjectName("sendFilesCancel"); send->setObjectName("sendFilesSend");
@@ -6228,13 +6301,14 @@ public:
     }
     NativeBoxButton *add,*cancel,*send;
     NativeContactNoteField* captionField() const { return caption_; }
+    QString captionForCancel() const { return cancelCaption_; }
     const std::vector<PreparedDesktopFile>& files() const { return files_; }
     void appendFiles(std::vector<PreparedDesktopFile> files) { const auto first=std::find_if(files_.begin(),files_.end(),prepared_desktop_media_preview); const bool hasMedia=first!=files_.end(),documents=hasMedia?first->as_document:asDocuments_->isChecked(); for(auto& file:files) { if(hasMedia && prepared_desktop_media_preview(file)) file.as_document=documents; file.group_files=groupFiles_->isChecked(); files_.push_back(std::move(file)); } refreshFiles(); }
     void replaceFile(int index,PreparedDesktopFile file) { if(index<0 || index>=int(files_.size())) return; file.as_document=files_[index].as_document; file.caption=files_[index].caption; file.group_files=groupFiles_->isChecked(); files_[index]=std::move(file); refreshFiles(); }
     void removeFile(int index) { if(preparing_ || index<0 || index>=int(files_.size())) return; if(contextValid && !contextValid()) { reject(); return; } files_.erase(files_.begin()+index); if(files_.empty()) reject(); else { if(index==int(files_.size())) { if(caption_->editor()->toPlainText().isEmpty()) caption_->editor()->setPlainText(files_.back().caption); files_.back().caption.clear(); } refreshFiles(); } }
-    void reorderFiles(int from,int to) {
-        if(preparing_ || from<0 || to<0 || from>=int(files_.size()) || to>=int(files_.size()) || from==to || (contextValid && !contextValid())) return;
-        files_.back().caption=caption_->editor()->toPlainText(); auto file=std::move(files_[from]); files_.erase(files_.begin()+from); files_.insert(files_.begin()+to,std::move(file)); caption_->editor()->setPlainText(files_.back().caption); files_.back().caption.clear(); refreshFiles();
+    bool reorderFiles(int from,int to,bool refresh=true) {
+        if(preparing_ || from<0 || to<0 || from>=int(files_.size()) || to>=int(files_.size()) || from==to || (contextValid && !contextValid())) return false;
+        files_.back().caption=caption_->editor()->toPlainText(); auto file=std::move(files_[from]); files_.erase(files_.begin()+from); files_.insert(files_.begin()+to,std::move(file)); { const QScopedValueRollback guard(changingCaptionAnchor_,true); caption_->editor()->setPlainText(files_.back().caption); } files_.back().caption.clear(); if(refresh) refreshFiles(); return true;
     }
     void replaceVideo(int index,desktop_ui::NativeVideoModifications edits,QImage cover) {
         if(index<0 || index>=int(files_.size()) || !files_[index].video) return;
@@ -6257,7 +6331,7 @@ public:
             if(groupFiles_->isChecked() && prepared_desktop_album_media(files_[i])) {
                 int till=i+1; while(till<int(files_.size()) && till<i+10 && prepared_desktop_album_media(files_[till])) ++till;
                 if(till-i>1) { auto* album=new NativeSendAlbumPreview(files_,i,till,content); rows->addWidget(album);
-                    album->removeRequested=[this](int index) { removeFile(index); }; album->optionsRequested=[this](int index) { if(!preparing_ && (!contextValid || contextValid()) && fileOptions) fileOptions(index); }; album->editRequested=[this](int index) { if(!preparing_ && (!contextValid || contextValid()) && editRequested) editRequested(index); }; album->reorderRequested=[this](int from,int to) { reorderFiles(from,to); }; i=till-1; continue;
+                    album->removeRequested=[this](int index) { removeFile(index); }; album->optionsRequested=[this](int index) { if(!preparing_ && (!contextValid || contextValid()) && fileOptions) fileOptions(index); }; album->editRequested=[this](int index) { if(!preparing_ && (!contextValid || contextValid()) && editRequested) editRequested(index); }; album->reorderRequested=[this](int from,int to) { return reorderFiles(from,to,false); }; album->layoutFinished=[this] { refreshFiles(); }; album->sizeChanged=[this] { fit(); }; i=till-1; continue;
                 }
             }
             NativeTopBarButton *more,*remove;
@@ -6282,7 +6356,7 @@ private:
     Deferred deferred_=Deferred::None;
     bool preparing_=false;
     void fit() { if(fitting_ || !scroll_ || !scroll_->widget() || !caption_) return; const QScopedValueRollback guard(fitting_,true); scroll_->updateGeometry(); root_->invalidate(); root_->activate(); resize(364,std::min(1280+54,root_->sizeHint().height())); }
-    QWidget* sendWay_=nullptr; NativeCheckBox *asDocuments_=nullptr,*groupFiles_=nullptr,*remember_=nullptr; bool fitting_=false,initialGroup_=true,initialDocuments_=false; std::vector<PreparedDesktopFile> files_; QVBoxLayout* root_; NativeSettingsTitle* title_; QScrollArea* scroll_; NativeContactNoteField* caption_;
+    QWidget* sendWay_=nullptr; NativeCheckBox *asDocuments_=nullptr,*groupFiles_=nullptr,*remember_=nullptr; bool fitting_=false,initialGroup_=true,initialDocuments_=false,changingCaptionAnchor_=false; QString cancelCaption_; std::vector<PreparedDesktopFile> files_; QVBoxLayout* root_; NativeSettingsTitle* title_; QScrollArea* scroll_; NativeContactNoteField* caption_;
 };
 
 class DesktopWindow final : public QMainWindow {
@@ -17567,7 +17641,24 @@ protected:
             composer_->setText("Album final item caption"); show_prepared_files(albumFiles); settle(); page=dynamic_cast<NativeSendFilesDialog*>(first_top_level("sendFilesModal")); require(page,"album confirmation missing"); auto albums=page->findChildren<QWidget*>("sendAlbumPreview"); require(albums.size()==2 && albums[0]->accessibleDescription().startsWith("10 ") && albums[1]->accessibleDescription().startsWith("2 "),"source max10 album splitting missing"); require(save_gui_smoke_capture(page,"send-album-twelve"),"album twelve capture failed");
             { auto document=prepare_desktop_file(path); require(bool(document),"mixed group document missing"); require(prepared_desktop_has_group_option({albumFiles[0],*document}) && !prepared_desktop_grouped({albumFiles[0],*document}),"group-option visibility was confused with actual album compatibility"); }
             page->send->click(); settle(); require(page->isVisible() && count()==baseline && page->files().size()==12,"unsupported album was silently dispatched or discarded"); if(native_toast_) native_toast_->hide();
-            const auto drag=[&](NativeSendAlbumPreview* album,int from,int to) { const auto first=album->tileRect(from).center(),last=album->tileRect(to).center(); const auto send=[&](QEvent::Type type,QPoint point,Qt::MouseButton button,Qt::MouseButtons held) { QMouseEvent event(type,QPointF(point),QPointF(album->mapToGlobal(point)),button,held,Qt::NoModifier); qApp->sendEvent(album,&event); }; send(QEvent::MouseButtonPress,first,Qt::LeftButton,Qt::LeftButton); send(QEvent::MouseMove,last,Qt::NoButton,Qt::LeftButton); send(QEvent::MouseButtonRelease,last,Qt::LeftButton,Qt::NoButton); settle(); };
+            const auto pump=[&](int milliseconds) { QElapsedTimer timer; timer.start(); while(timer.elapsed()<milliseconds) { settle(); QThread::msleep(5); } };
+            const auto waitDrop=[&] { require(wait([&] { for(auto* animation:page->findChildren<QVariantAnimation*>("albumDropAnimation")) if(animation->state()==QAbstractAnimation::Running) return false; return true; }),"album drop animation did not finish"); settle(); };
+            const auto drag=[&](NativeSendAlbumPreview* album,int from,int to) {
+                const auto identity=page->files()[from+album->firstIndex()].identity;
+                const auto first=album->tileRect(from).center(),last=album->tileRect(to).center()+QPoint(to>from?8:-8,0); const auto send=[&](QEvent::Type type,QPoint point,Qt::MouseButton button,Qt::MouseButtons held) { QMouseEvent event(type,QPointF(point),QPointF(album->mapToGlobal(point)),button,held,Qt::NoModifier); qApp->sendEvent(album,&event); };
+                send(QEvent::MouseButtonPress,first,Qt::LeftButton,Qt::LeftButton); send(QEvent::MouseMove,last,Qt::NoButton,Qt::LeftButton); pump(70);
+                auto* surface=album->findChild<QWidget*>("sendAlbumDragSurface"); require(surface && surface->parentWidget()==album && !surface->isWindow() && surface->testAttribute(Qt::WA_TransparentForMouseEvents),"album drag surface became an independent or input-blocking window");
+                const auto children=album->children(); const auto surfaceIndex=children.indexOf(surface); for(auto* controls:album->findChildren<QWidget*>("sendPhotoControls")) { const int index=controls->property("preparedFileIndex").toInt(); require(index==album->firstIndex()+from?children.indexOf(controls)>surfaceIndex:children.indexOf(controls)<surfaceIndex,"neighbor controls painted above floating album item"); }
+                require(save_gui_smoke_capture(page,QString("send-album-drag-shrink-%1-%2").arg(from).arg(to)),"album shrink capture failed");
+                const int base=album->firstIndex(); require(album->dragging() && album->suggestedIndex()==to,"album did not suggest source drag-center target"); send(QEvent::MouseButtonRelease,last,Qt::LeftButton,Qt::NoButton); require(page->files()[base+to].identity==identity,"album order was not committed before drop animation"); pump(45); require(save_gui_smoke_capture(page,QString("send-album-drop-%1-%2").arg(from).arg(to)),"album drop capture failed"); waitDrop();
+            };
+            {
+                auto* album=dynamic_cast<NativeSendAlbumPreview*>(albums[0]); const auto center=album->tileRect(0).center(); const auto identity=page->files()[0].identity;
+                const auto send=[&](QEvent::Type type,Qt::MouseButtons held) { QMouseEvent event(type,QPointF(center),QPointF(album->mapToGlobal(center)),Qt::LeftButton,held,Qt::NoModifier); qApp->sendEvent(album,&event); };
+                send(QEvent::MouseButtonPress,Qt::LeftButton); pump(QApplication::startDragTime()+30); auto* shrink=album->findChild<QVariantAnimation*>("albumShrinkAnimation"); const bool held=shrink && wait([&] { return album->dragging() && shrink->currentValue().toDouble()==1; }); if(!held) std::cerr<<"[album-hold] moving="<<album->dragging()<<" shrink="<<(shrink?shrink->currentValue().toDouble():-1)<<" visible="<<album->isVisible()<<" enabled="<<album->isEnabled()<<std::endl; require(held && !first_top_level("photoEditorModal"),"native hold did not start album drag"); require(save_gui_smoke_capture(page,"send-album-hold-drag"),"held album capture failed"); send(QEvent::MouseButtonRelease,Qt::NoButton); require(page->files()[0].identity==identity,"same-target album drop reordered files"); waitDrop();
+                album=dynamic_cast<NativeSendAlbumPreview*>(page->findChild<QWidget*>("sendAlbumPreview")); const auto point=album->tileRect(0).center(); QMouseEvent press(QEvent::MouseButtonPress,QPointF(point),QPointF(album->mapToGlobal(point)),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier); qApp->sendEvent(album,&press); pump(QApplication::startDragTime()+20); album->setEnabled(false); settle(); require(album->findChild<QVariantAnimation*>("albumShrinkAnimation")->state()!=QAbstractAnimation::Running && page->files()[0].identity==identity,"disabled album retained drag or changed model"); album->setEnabled(true); settle();
+            }
+            albums=page->findChildren<QWidget*>("sendAlbumPreview");
             const auto identity=page->files()[0].identity; drag(dynamic_cast<NativeSendAlbumPreview*>(albums[0]),0,1); require(page->files()[1].identity==identity && page->files()[1].content.read()==albumFiles[0].content.read(),"album drag changed content or wrong file identity");
             albums=page->findChildren<QWidget*>("sendAlbumPreview"); const auto captionIdentity=page->files().back().identity; drag(dynamic_cast<NativeSendAlbumPreview*>(albums[1]),1,0); require(page->files()[10].identity==captionIdentity && page->files()[10].caption=="Album final item caption" && page->captionField()->editor()->toPlainText().isEmpty(),"album reorder detached per-file caption"); require(save_gui_smoke_capture(page,"send-album-reordered"),"reordered album capture failed");
             auto* grouped=page->findChild<QCheckBox*>("sendFilesGroupItems"); grouped->click(); settle(); require(page->findChildren<QWidget*>("sendAlbumPreview").isEmpty() && page->findChildren<QWidget*>("sendPhotoPreview").size()==12 && page->findChild<QCheckBox*>("sendFilesRememberChoice")->isVisible(),"ungrouped photo list or remember choice missing"); require(save_gui_smoke_capture(page,"send-album-ungrouped"),"ungrouped album capture failed"); grouped->click(); settle(); require(page->findChildren<QWidget*>("sendAlbumPreview").size()==2 && !page->findChild<QCheckBox*>("sendFilesRememberChoice")->isVisible(),"restored send way retained remember choice");
@@ -17575,6 +17666,13 @@ protected:
             albums=page->findChildren<QWidget*>("sendAlbumPreview"); auto* album=dynamic_cast<NativeSendAlbumPreview*>(albums[0]); const auto center=album->tileRect(0).center(); QMouseEvent press(QEvent::MouseButtonPress,QPointF(center),QPointF(album->mapToGlobal(center)),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier),release(QEvent::MouseButtonRelease,QPointF(center),QPointF(album->mapToGlobal(center)),Qt::LeftButton,Qt::NoButton,Qt::NoModifier); qApp->sendEvent(album,&press); qApp->sendEvent(album,&release); settle(); auto* photoBox=qobject_cast<QDialog*>(first_top_level("photoEditorModal")); require(photoBox,"album tile did not open actual photo editor"); photoBox->reject(); settle(); require(page->files().size()==12 && page->files()[1].identity==identity,"album edit Cancel changed order");
             const auto removedIdentity=page->files()[0].identity; auto* controls=page->findChildren<QWidget*>("sendPhotoControls").front(); auto* remove=controls->findChild<QToolButton*>("sendPhotoRemove"); require(remove,"album delete control missing"); remove->click(); settle(); require(page->files().size()==11 && std::none_of(page->files().begin(),page->files().end(),[&](const auto& file) { return file.identity==removedIdentity; }),"album delete removed wrong identity");
             const auto retained=page->files(); require(page->stash(),"album Stash failed"); settle(); require(!send_compose_stash() && compose_stashes_.value(qstr(peer)).files.size()==11 && count()==baseline,"direct grouped Stash silently uploaded or discarded media"); for(const auto& path:originals) require(QFile::remove(path),"album original cleanup failed"); require(exchange_compose_stash(),"album restore failed"); settle(); page=dynamic_cast<NativeSendFilesDialog*>(first_top_level("sendFilesModal")); require(page && page->findChildren<QWidget*>("sendAlbumPreview").size()==1 && page->files().size()==11 && page->findChild<QCheckBox*>("sendFilesGroupItems")->isChecked(),"album restore lost grouping or split"); for(int i=0;i<11;++i) require(page->files()[i].identity==retained[i].identity && page->files()[i].content.read()==retained[i].content.read() && page->files()[i].caption==retained[i].caption,"album restore changed cached bytes/order/caption"); require(save_gui_smoke_capture(page,"send-album-stash-restored"),"album restore capture failed"); page->reject(); settle(); compose_stashes_.clear(); refresh_compose_stash(); require(count()==baseline,"album fixture uploaded media");
+            for(bool cancelDuringDrop:{false,true}) {
+                composer_->setText("Drop lifecycle caption"); show_prepared_files({albumFiles[0],albumFiles[1]}); settle(); page=dynamic_cast<NativeSendFilesDialog*>(first_top_level("sendFilesModal")); require(page,"drop lifecycle page missing"); auto* album=dynamic_cast<NativeSendAlbumPreview*>(page->findChild<QWidget*>("sendAlbumPreview")); const auto identity=page->files()[0].identity;
+                const auto first=album->tileRect(0).center(),last=album->tileRect(1).center()+QPoint(8,0); const auto send=[&](QEvent::Type type,QPoint point,Qt::MouseButton button,Qt::MouseButtons held) { QMouseEvent event(type,QPointF(point),QPointF(album->mapToGlobal(point)),button,held,Qt::NoModifier); qApp->sendEvent(album,&event); }; send(QEvent::MouseButtonPress,first,Qt::LeftButton,Qt::LeftButton); send(QEvent::MouseMove,last,Qt::NoButton,Qt::LeftButton); send(QEvent::MouseButtonRelease,last,Qt::LeftButton,Qt::NoButton); require(page->files()[1].identity==identity,"lifecycle gesture did not immediately commit order");
+                if(cancelDuringDrop) { QPointer<NativeSendFilesDialog> guard=page; page->reject(); settle(); pump(250); require(!guard && !first_top_level("sendFilesModal") && composer_->text()=="Drop lifecycle caption" && count()==baseline,"Cancel during drop reopened UI, uploaded files or lost caption"); }
+                else { QPointer<NativeSendAlbumPreview> old=album; album->hide(); require(wait([&] { return !old; }),"hidden committed drop did not refresh owned layout"); require(page->files()[1].identity==identity && page->files()[1].content.read()==albumFiles[0].content.read(),"hide during drop lost committed model"); require(save_gui_smoke_capture(page,"send-album-hidden-drop-recovered"),"hidden drop capture failed"); page->captionField()->editor()->setPlainText("Edited after drop"); page->reject(); settle(); require(composer_->text()=="Edited after drop","Cancel ignored caption edited after reordering"); }
+            }
+
         }
         {
             const auto draft=composer_->text(); const auto baseline=count();
@@ -25148,7 +25246,7 @@ protected:
             upload_prepared_attachments(files,caption,peer);
             if(unchanged()) { composer_->clear(); hide_composer_reply_bar(); } save_cache(); render_store(); return true;
         };
-        connect(page,&QDialog::finished,this,[this,page,valid,unchanged,original,reply](int code) { if(code==QDialog::Rejected && valid() && unchanged()) { auto restored=original; restored.mode=reply->mode; restored.target=reply->target; restored.text=page->captionField()->editor()->toPlainText(); restored.position=restored.anchor=restored.text.size(); apply_composer_snapshot(restored); } });
+        connect(page,&QDialog::finished,this,[this,page,valid,unchanged,original,reply](int code) { if(code==QDialog::Rejected && valid() && unchanged()) { auto restored=original; restored.mode=reply->mode; restored.target=reply->target; restored.text=page->captionForCancel(); restored.position=restored.anchor=restored.text.size(); apply_composer_snapshot(restored); } });
         connect(page->add,&QPushButton::clicked,page,[this,page=QPointer<NativeSendFilesDialog>(page),valid] { if(!page || !valid()) { if(page) page->reject(); return; } const auto injected=page->property("previewAddPaths"); page->setProperty("previewAddPaths",QVariant()); const auto paths=args_.preview_smoke && injected.isValid() ? injected.toStringList() : QFileDialog::getOpenFileNames(this,"Choose files",{},desktop_attachment_filter(false)); if(!page || !valid()) return; append_prepared_paths(page,paths,false); });
         page->renameRequested=[this,page=QPointer<NativeSendFilesDialog>(page),valid](int index) {
                 if(!page || !valid() || index>=int(page->files().size())) return;
