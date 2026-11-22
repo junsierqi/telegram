@@ -1,18 +1,7 @@
 #pragma once
 
-// M140: animated three-dot "typing..." indicator for the chat header.
-//
-// Pure UI primitive — paints three pulsing dots beside an optional label
-// ("X is typing"). Activated via setActive(...) and stays visible until
-// setActive() is called with active=false. The animation runs on a
-// QTimer; widget hides itself when inactive so the chat header layout
-// reclaims space.
-//
-// Real protocol integration (TYPING_START / TYPING_STOP fanout) is a
-// separate milestone — this primitive is the UI half, designed so the
-// fanout can hook in by simply calling setActive(peer, true|false) when
-// the next backend pulse arrives. For visual development the env var
-// TELEGRAM_LIKE_DEMO_TYPING=1 activates a self-cycling demo at startup.
+// Native send-action presentation. Membership, expiry and actor ownership are
+// maintained by the controller; this widget only paints the current action.
 
 #include <QString>
 #include <QWidget>
@@ -26,29 +15,32 @@ class TypingIndicator : public QWidget {
 public:
     explicit TypingIndicator(QWidget* parent = nullptr);
 
-    // Show "X is typing" with the pulsing dots. Pass an empty QString
-    // to drop the label and just paint the dots (e.g. group chat
-    // "Several people typing" without naming them).
+    // Convenience for a known display name; empty metadata uses "typing".
     void setActive(const QString& peer_name, bool active);
+    void setTypingText(const QString& text, qint64 started_at = -1);
     [[nodiscard]] bool active() const { return active_; }
     [[nodiscard]] QString peerName() const { return peer_name_; }
+    [[nodiscard]] QString text() const { return text_; }
+    [[nodiscard]] qint64 startedAt() const { return started_at_; }
+    [[nodiscard]] int animationFrame() const;
 
     // Color overrides driven by the theme; called from render_store()
     // on every repaint pass so dark/light flips immediately.
     void setDotColor(const QColor& color);
     void setLabelColor(const QColor& color);
+    QSize sizeHint() const override;
+    QSize minimumSizeHint() const override;
 
 protected:
     void paintEvent(QPaintEvent* event) override;
-    QSize sizeHint() const override;
-    QSize minimumSizeHint() const override;
 
 private:
     void onTick();
 
     bool active_ {false};
     QString peer_name_;
-    int phase_ {0};               // 0..2 — which dot peaks this frame
+    QString text_;
+    qint64 started_at_ = 0;
     QTimer* timer_ {nullptr};
     QColor dot_color_;
     QColor label_color_;

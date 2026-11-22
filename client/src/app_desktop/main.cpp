@@ -10,6 +10,7 @@
 #include "app_desktop/native_media_layout.h"
 #include "app_desktop/desktop_chat_store.h"
 #include "app_desktop/typing_indicator.h"
+#include "app_desktop/native_typing.h"
 #include "transport/control_plane_client.h"
 
 #include <QItemSelectionModel>
@@ -253,6 +254,7 @@ struct Args {
     bool preview_profile = false;
     bool preview_contacts = false;
     bool preview_power = false;
+    bool preview_typing = false;
     bool preview_media = false;
     bool preview_birthday = false;
     bool preview_group = false;
@@ -2947,9 +2949,9 @@ bool parse_args(int argc, char** argv, Args& out) {
             const auto* value = next("--backend");
             if (!value) return false;
             out.backend_provider = value;
-        } else if (arg == "--ui-preview" || arg == "--ui-preview-smoke" || arg == "--ui-preview-login" || arg == "--ui-preview-login-smoke" || arg == "--ui-preview-profile-smoke" || arg == "--ui-preview-contacts-smoke" || arg == "--ui-preview-power-smoke" || arg == "--ui-preview-media-smoke" || arg == "--ui-preview-birthday-smoke" || arg == "--ui-preview-group-smoke" || arg == "--ui-preview-channel-smoke" || arg == "--ui-preview-language-smoke" || arg == "--ui-preview-photo-smoke" || arg == "--ui-preview-proxy-smoke" || arg == "--ui-preview-colors-smoke" || arg == "--ui-preview-security-smoke" || arg == "--ui-preview-files-smoke" || arg == "--ui-preview-stash-smoke" || arg == "--ui-preview-timeline-smoke" || arg == "--ui-preview-shortcuts-smoke" || arg == "--ui-preview-menus-smoke" || arg == "--ui-preview-calls-smoke" || arg == "--ui-preview-notifications-smoke" || arg == "--ui-preview-tray-smoke" || arg == "--ui-preview-boost-smoke" || arg == "--ui-preview-checklist-smoke" || arg == "--ui-preview-manage-smoke" || arg == "--ui-preview-sharing-smoke") {
+        } else if (arg == "--ui-preview" || arg == "--ui-preview-smoke" || arg == "--ui-preview-login" || arg == "--ui-preview-login-smoke" || arg == "--ui-preview-profile-smoke" || arg == "--ui-preview-contacts-smoke" || arg == "--ui-preview-power-smoke" || arg == "--ui-preview-typing-smoke" || arg == "--ui-preview-media-smoke" || arg == "--ui-preview-birthday-smoke" || arg == "--ui-preview-group-smoke" || arg == "--ui-preview-channel-smoke" || arg == "--ui-preview-language-smoke" || arg == "--ui-preview-photo-smoke" || arg == "--ui-preview-proxy-smoke" || arg == "--ui-preview-colors-smoke" || arg == "--ui-preview-security-smoke" || arg == "--ui-preview-files-smoke" || arg == "--ui-preview-stash-smoke" || arg == "--ui-preview-timeline-smoke" || arg == "--ui-preview-shortcuts-smoke" || arg == "--ui-preview-menus-smoke" || arg == "--ui-preview-calls-smoke" || arg == "--ui-preview-notifications-smoke" || arg == "--ui-preview-tray-smoke" || arg == "--ui-preview-boost-smoke" || arg == "--ui-preview-checklist-smoke" || arg == "--ui-preview-manage-smoke" || arg == "--ui-preview-sharing-smoke") {
             out.ui_preview = true;
-            out.preview_smoke = arg == "--ui-preview-tray-smoke" || arg == "--ui-preview-boost-smoke" || arg == "--ui-preview-checklist-smoke" || arg == "--ui-preview-manage-smoke" || arg == "--ui-preview-sharing-smoke" || arg == "--ui-preview-notifications-smoke" || arg == "--ui-preview-security-smoke" || arg == "--ui-preview-files-smoke" || arg == "--ui-preview-stash-smoke" || arg == "--ui-preview-timeline-smoke" || arg == "--ui-preview-shortcuts-smoke" || arg == "--ui-preview-menus-smoke" || arg == "--ui-preview-calls-smoke" || arg == "--ui-preview-colors-smoke" || arg == "--ui-preview-proxy-smoke" || arg == "--ui-preview-photo-smoke" || arg == "--ui-preview-language-smoke" || arg == "--ui-preview-channel-smoke" || arg == "--ui-preview-group-smoke" || arg == "--ui-preview-birthday-smoke" || arg == "--ui-preview-media-smoke" || arg == "--ui-preview-power-smoke" || arg == "--ui-preview-smoke" || arg == "--ui-preview-login-smoke" || arg == "--ui-preview-profile-smoke" || arg == "--ui-preview-contacts-smoke";
+            out.preview_smoke = arg.ends_with("-smoke");
             out.preview_profile = arg == "--ui-preview-profile-smoke";
             out.preview_contacts = arg == "--ui-preview-contacts-smoke";
             out.preview_menus = arg == "--ui-preview-menus-smoke";
@@ -2966,6 +2968,7 @@ bool parse_args(int argc, char** argv, Args& out) {
             out.preview_sharing = arg == "--ui-preview-sharing-smoke";
             out.preview_notifications = arg == "--ui-preview-notifications-smoke";
             out.preview_power = arg == "--ui-preview-power-smoke";
+            out.preview_typing = arg == "--ui-preview-typing-smoke";
             out.preview_media = arg == "--ui-preview-media-smoke";
             out.preview_birthday = arg == "--ui-preview-birthday-smoke";
             out.preview_group = arg == "--ui-preview-group-smoke";
@@ -3076,6 +3079,10 @@ enum ChatListRole {
     ChatDeliveryRole,
     ChatSavedMessagesRole,
     ChatBirthdaySuggestionRole,
+    ChatTypingTextRole,
+    ChatTypingStartedRole,
+    ChatTypingGroupRole,
+    ChatTypingAllowedRole,
 };
 
 enum DetailRowRole {
@@ -3192,8 +3199,18 @@ public:
             p->setPen(Qt::NoPen); p->setBrush(color(selected ? muted ? Role::UnreadMutedActiveBackground : Role::UnreadActiveBackground : muted ? hovered ? Role::UnreadMutedHoverBackground : Role::UnreadMutedBackground : Role::UnreadBackground));
             p->drawRoundedRect(rect,9.5,9.5); p->setFont(count); p->setPen(color(selected ? Role::UnreadActiveForeground : Role::UnreadForeground)); p->drawText(rect,Qt::AlignCenter,badge); snippet_right-=width+5;
         } else if(pinned) { desktop_assets::native_icon("dialog_pin",20,muted_ink).paint(p,QRect(right-20,row.top()+34,20,20)); snippet_right-=25; }
-        p->setFont(text); p->setPen(selected ? QColor(Qt::white) : color(hovered ? Role::TextHover : Role::Text));
-        p->drawText(QRect(left,row.top()+34,std::max(0,snippet_right-left),text_metrics.height()),Qt::AlignLeft|Qt::AlignTop,text_metrics.elidedText(snippet,Qt::ElideRight,std::max(0,snippet_right-left)));
+        p->setFont(text);
+        const auto typing=index.data(ChatTypingTextRole).toString();
+        if(!typing.isEmpty()) {
+            const auto ink=dt::native_dialog_typing_color(selected,hovered);
+            const auto frame=desktop_ui::native_typing_frame_time(desktop_ui::native_typing_now(),index.data(ChatTypingStartedRole).toLongLong(),!desktop_ui::native_animation_allowed(desktop_ui::NativeAnimationCategory::Interface));
+            desktop_ui::paint_native_typing_dots(*p,QPoint(left,row.top()+34+text_metrics.ascent()),frame,ink);
+            p->setPen(ink); const int available=std::max(0,snippet_right-left-desktop_ui::kNativeTypingWidth);
+            p->drawText(QRect(left+desktop_ui::kNativeTypingWidth,row.top()+34,available,text_metrics.height()),Qt::AlignLeft|Qt::AlignTop,text_metrics.elidedText(typing,Qt::ElideRight,available));
+        } else {
+            p->setPen(selected ? QColor(Qt::white) : color(hovered ? Role::TextHover : Role::Text));
+            p->drawText(QRect(left,row.top()+34,std::max(0,snippet_right-left),text_metrics.height()),Qt::AlignLeft|Qt::AlignTop,text_metrics.elidedText(snippet,Qt::ElideRight,std::max(0,snippet_right-left)));
+        }
         p->restore();
     }
 };
@@ -6921,12 +6938,11 @@ public:
         auto* header_titles = new QVBoxLayout();
         header_titles->setSpacing(0);
         header_titles->addWidget(chat_header_title_);
-        // M140: subtitle row carries the static "online · participants"
-        // text + the animated typing indicator. The indicator hides itself
-        // when inactive so the subtitle reflows seamlessly.
+        // A send action replaces the ordinary status, sharing its baseline.
+        // Both widgets can shrink within the native header's available width.
         auto* subtitle_wrap=new QWidget(chat_header); chat_header_subtitle_wrap_=subtitle_wrap;
         auto* subtitle_row = new QHBoxLayout(subtitle_wrap);
-        subtitle_row->setSpacing(8);
+        subtitle_row->setSpacing(0);
         subtitle_row->setContentsMargins(0, 0, 0, 0);
         subtitle_row->addWidget(chat_header_subtitle_);
         typing_indicator_ = new telegram_like::client::app_desktop::TypingIndicator();
@@ -8090,7 +8106,7 @@ public:
         if (args_.ui_preview) {
             if(args_.preview_login) QTimer::singleShot(0,this,[this] { show_login_dialog(); });
             else QTimer::singleShot(0, this, [this] { connect_and_sync(); });
-            if(args_.preview_smoke) QTimer::singleShot(250,this,[this] { if(args_.preview_login) run_preview_login_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_security || args_.preview_files || args_.preview_stash || args_.preview_timeline || args_.preview_shortcuts || args_.preview_tray || args_.preview_boost || args_.preview_checklist || args_.preview_manage || args_.preview_sharing || args_.preview_notifications || args_.preview_menus || args_.preview_calls || args_.preview_contacts || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
+            if(args_.preview_smoke) QTimer::singleShot(250,this,[this] { if(args_.preview_login) run_preview_login_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_security || args_.preview_files || args_.preview_stash || args_.preview_timeline || args_.preview_shortcuts || args_.preview_tray || args_.preview_boost || args_.preview_checklist || args_.preview_manage || args_.preview_sharing || args_.preview_notifications || args_.preview_menus || args_.preview_calls || args_.preview_contacts || args_.preview_typing || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
         } else if (args_.ui_workflow_smoke) {
             QTimer::singleShot(250, this, [this] { run_ui_workflow_smoke(); });
         } else if (has_remembered_login_ && !args_.gui_smoke && !password_->text().isEmpty()) {
@@ -8102,15 +8118,15 @@ public:
             QTimer::singleShot(250, this, [this] { run_gui_interaction_smoke(); });
         }
 
-        // M140 demo hook: TELEGRAM_LIKE_DEMO_TYPING=1 spins up the typing
-        // indicator with a fake peer so the animation is visible without
-        // a real backend pulse. Real fanout (TYPING_START/TYPING_STOP) is
-        // a separate milestone — this primitive is the UI half.
-        if (typing_indicator_ != nullptr) {
-            const char* demo = std::getenv("TELEGRAM_LIKE_DEMO_TYPING");
-            if (demo != nullptr && demo[0] == '1') {
-                typing_indicator_->setActive(QStringLiteral("u_bob"), true);
-            }
+        // Optional local demo follows the same peer identity and expiry path.
+        if (const char* demo=std::getenv("TELEGRAM_LIKE_DEMO_TYPING"); demo && demo[0]=='1') {
+            QTimer::singleShot(0,this,[this] {
+                const auto* peer=store_.selected_conversation(); if(!peer) return;
+                const auto sender=std::find_if(peer->participant_user_ids.begin(),peer->participant_user_ids.end(),[this](const auto& id) { return id!=store_.current_user_id(); });
+                if(sender==peer->participant_user_ids.end()) return;
+                const QJsonObject payload{{"conversation_id",qstr(peer->conversation_id)},{"sender_user_id",qstr(*sender)},{"is_typing",true}};
+                handle_typing_pulse_push(QJsonDocument(QJsonObject{{"payload",payload}}).toJson(QJsonDocument::Compact).toStdString());
+            });
         }
 
         // M139: appearance toggle — persist immediately, then coalesce the
@@ -8133,16 +8149,16 @@ public:
         });
         // M147: composer typing → debounced TYPING_PULSE(true). Only fires
         // once every 2s so a fast typist doesn't generate a flood; the
-        // indicator on the receiving side decays 5s after the last
-        // inbound pulse via typing_decay_timer_.
+        // receiving side expires each user independently after six seconds.
         typing_decay_timer_ = new QTimer(this);
-        typing_decay_timer_->setInterval(5000);
+        typing_decay_timer_->setObjectName("typingExpiryTimer");
+        typing_decay_timer_->setTimerType(Qt::PreciseTimer);
         typing_decay_timer_->setSingleShot(true);
-        QObject::connect(typing_decay_timer_, &QTimer::timeout, [this] {
-            if (typing_indicator_ != nullptr) {
-                typing_indicator_->setActive(QString(), false);
-            }
-        });
+        QObject::connect(typing_decay_timer_,&QTimer::timeout,this,[this] { refresh_typing_ui(); });
+        typing_list_timer_=new QTimer(this); typing_list_timer_->setObjectName("typingSidebarAnimationTimer"); typing_list_timer_->setInterval(16);
+        QObject::connect(typing_list_timer_,&QTimer::timeout,conversations_->viewport(),qOverload<>(&QWidget::update));
+        desktop_ui::native_animation_bind_timer(typing_list_timer_,conversations_,[this] { return !shutting_down_ && typing_sidebar_has_actions_ && conversations_->isVisible() && !isMinimized(); },desktop_ui::NativeAnimationCategory::Interface,[this] { conversations_->viewport()->update(); });
+        sync_typing_timers();
         QObject::connect(composer_, &ComposerField::textEdited, [this](const QString& text) {
             if (!client_ || text.isEmpty()) return;
             const auto conv = store_.selected_conversation_id();
@@ -10063,32 +10079,93 @@ private:
         }
     }
 
-    void handle_typing_pulse_push(const std::string& envelope) {
-        // M147: parse the JSON envelope sent by the server (shape:
-        // {type:"typing_pulse", payload:{conversation_id, is_typing,
-        // sender_user_id}, ...}) and flip the indicator. Self-pulses are
-        // suppressed — server filters by `_fanout_to_conversation`'s
-        // origin_session_id but a defensive check costs nothing here.
-        if (typing_indicator_ == nullptr) return;
-        const QJsonDocument doc = QJsonDocument::fromJson(
-            QByteArray::fromStdString(envelope));
-        if (!doc.isObject()) return;
-        const QJsonObject root = doc.object();
-        const QJsonObject payload = root.value("payload").toObject();
-        const QString sender = payload.value("sender_user_id").toString();
-        const QString conv = payload.value("conversation_id").toString();
-        const bool is_typing = payload.value("is_typing").toBool(true);
-        if (sender.isEmpty() || sender == qstr(store_.current_user_id())) return;
-        // Only show typing for the currently-open conversation; pulses
-        // from other rooms would be confusing in the header subtitle.
-        if (conv != qstr(store_.selected_conversation_id())) return;
-        if (is_typing) {
-            typing_indicator_->setActive(sender, true);
-            if (typing_decay_timer_ != nullptr) typing_decay_timer_->start();
-        } else {
-            typing_indicator_->setActive(QString(), false);
-            if (typing_decay_timer_ != nullptr) typing_decay_timer_->stop();
+    desktop_ui::NativeTypingScope current_typing_scope() const {
+        return {reinterpret_cast<quintptr>(client_.get()),session_generation_,qstr(store_.account_scope()),qstr(store_.current_user_id())};
+    }
+
+    void sync_typing_scope() {
+        if(!typing_state_.setScope(current_typing_scope())) return;
+        typing_names_.clear(); typing_sidebar_has_actions_=false;
+        if(typing_decay_timer_) typing_decay_timer_->stop();
+        if(typing_list_timer_) typing_list_timer_->stop();
+        if(typing_indicator_) typing_indicator_->setTypingText({});
+    }
+
+    bool typing_peer_allowed(const desktop_ui::DesktopConversation& peer) const {
+        return peer.peer_kind!="channel" && !is_saved_messages_peer(peer);
+    }
+
+    QString typing_text_for_peer(const QString& peer,bool group) const {
+        QStringList names;
+        for(const auto& user:typing_state_.users(peer)) names.push_back(typing_names_.value(user));
+        return desktop_ui::native_typing_label(!group,names);
+    }
+
+    void set_typing_item_state(QListWidgetItem* item) {
+        const auto peer=item->data(Qt::UserRole).toString();
+        const auto text=item->data(ChatTypingAllowedRole).toBool()
+            ? typing_text_for_peer(peer,item->data(ChatTypingGroupRole).toBool()) : QString();
+        item->setData(ChatTypingTextRole,text);
+        item->setData(ChatTypingStartedRole,typing_state_.startedAt(peer));
+        item->setData(Qt::AccessibleDescriptionRole,text.isEmpty()?item->data(ChatSnippetRole).toString():text);
+        typing_sidebar_has_actions_|=!text.isEmpty();
+    }
+
+    void sync_typing_timers() {
+        if(!typing_decay_timer_ || !typing_list_timer_) return;
+        const auto next=typing_state_.nextExpiry();
+        if(!shutting_down_ && next) typing_decay_timer_->start(int(std::clamp<qint64>(next-desktop_ui::native_typing_now(),1,desktop_ui::kNativeTypingLifetime)));
+        else typing_decay_timer_->stop();
+        const bool animate=!shutting_down_ && typing_sidebar_has_actions_ && conversations_->isVisible() && !isMinimized()
+            && desktop_ui::native_animation_allowed(desktop_ui::NativeAnimationCategory::Interface);
+        if(animate) { if(!typing_list_timer_->isActive()) typing_list_timer_->start(); }
+        else typing_list_timer_->stop();
+    }
+
+    void refresh_typing_ui() {
+        if(shutting_down_) return;
+        sync_typing_scope(); typing_state_.removeExpired(desktop_ui::native_typing_now());
+        typing_sidebar_has_actions_=false;
+        for(int row=0;row<conversations_->count();++row) {
+            auto* item=conversations_->item(row);
+            if(!item->data(ChatBirthdaySuggestionRole).toBool()) set_typing_item_state(item);
         }
+        update_chat_header(); sync_typing_timers(); conversations_->viewport()->update();
+    }
+
+    void clear_typing_for_delivered_message(const std::string& type,const std::string& envelope) {
+        if(type!="message_deliver") return;
+        sync_typing_scope(); if(typing_state_.empty()) return;
+        const auto payload=QJsonDocument::fromJson(QByteArray::fromStdString(envelope)).object().value("payload").toObject();
+        const auto peer=payload.value("conversation_id").toString(),sender=payload.value("sender_user_id").toString(),id=payload.value("message_id").toString();
+        if(peer.isEmpty() || sender.isEmpty() || id.isEmpty() || !typing_state_.users(peer).contains(sender)) return;
+        for(const auto& known:store_.conversation_view()) if(qstr(known.conversation_id)==peer) {
+            if(std::any_of(known.messages.begin(),known.messages.end(),[&](const auto& message) { return qstr(message.message_id)==id; })) return;
+            typing_state_.applyPulse(current_typing_scope(),peer,sender,false,desktop_ui::native_typing_now()); return;
+        }
+    }
+
+    void apply_frontend_push(const std::string& type,const std::string& envelope,bool update=true) {
+        if(type=="typing_pulse") { handle_typing_pulse_push(envelope); return; }
+        clear_typing_for_delivered_message(type,envelope);
+        store_.apply_push(type,envelope);
+        if(update) { save_cache(); render_store(); }
+    }
+
+    void handle_typing_pulse_push(const std::string& envelope) {
+        if(!client_ || !typing_indicator_) return;
+        const auto doc=QJsonDocument::fromJson(QByteArray::fromStdString(envelope));
+        if(!doc.isObject()) return;
+        const auto payload=doc.object().value("payload").toObject();
+        const auto sender=payload.value("sender_user_id").toString(),peer=payload.value("conversation_id").toString();
+        if(sender.isEmpty() || peer.isEmpty() || sender==qstr(store_.current_user_id())
+            || (payload.contains("is_typing") && !payload.value("is_typing").isBool())) return;
+        const auto& peers=store_.conversation_view();
+        const auto found=std::find_if(peers.begin(),peers.end(),[&](const auto& value) { return qstr(value.conversation_id)==peer; });
+        if(found==peers.end() || !typing_peer_allowed(*found)) return;
+        sync_typing_scope();
+        typing_state_.applyPulse(current_typing_scope(),peer,sender,payload.value("is_typing").toBool(true),desktop_ui::native_typing_now());
+        refresh_typing_ui();
     }
 
     void show_chat_info_dialog() {
@@ -15760,6 +15837,140 @@ protected:
 
     }
 
+    void check_preview_typing() {
+        const auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
+        const auto wait=[](const std::function<bool()>& ready,int timeout=5000) { if(ready()) return true; QEventLoop loop; QTimer poll,deadline; poll.setInterval(10); deadline.setSingleShot(true); QObject::connect(&poll,&QTimer::timeout,&loop,[&] { if(ready()) loop.quit(); }); QObject::connect(&deadline,&QTimer::timeout,&loop,&QEventLoop::quit); poll.start(); deadline.start(timeout); loop.exec(); return ready(); };
+        const auto oldOwner=client_; const auto oldStore=store_; const auto oldGeneration=session_generation_;
+        const auto oldTyping=typing_state_; const auto oldNames=typing_names_; const auto oldSenderNames=sender_names_;
+        const auto oldGeometry=geometry(); const auto oldTheme=desktop_ui::design::active_theme_variant();
+        const bool oldLogged=logged_in_,oldConnecting=connecting_; const auto oldFolder=sidebar_folder_;
+        const auto oldNativeFolder=selected_native_folder_,oldFilter=chat_filter_->text();
+        const auto interfaceKey=QStringLiteral("preview/power/interface"); const auto oldInterface=QSettings().value(interfaceKey);
+        const auto restore=qScopeGuard([&] {
+            if(modal_host_) modal_host_->dismissAll();
+            client_=oldOwner; store_=oldStore; session_generation_=oldGeneration;
+            typing_state_=oldTyping; typing_names_=oldNames; sender_names_=oldSenderNames;
+            logged_in_=oldLogged; connecting_=oldConnecting; sidebar_folder_=oldFolder; selected_native_folder_=oldNativeFolder;
+            { const QSignalBlocker guard(chat_filter_); chat_filter_->setText(oldFilter); }
+            if(oldInterface.isValid()) QSettings().setValue(interfaceKey,oldInterface); else QSettings().remove(interfaceKey);
+            desktop_ui::native_animation_reload(); schedule_theme_scheme(oldTheme);
+            conversation_->setText(qstr(store_.selected_conversation_id())); setGeometry(oldGeometry); render_store(); refresh_typing_ui();
+        });
+        if(modal_host_) modal_host_->dismissAll();
+        auto fixture=gui_smoke_reference_sync();
+        auto saved=gui_smoke_conversation("typing_saved","Saved Messages",{"alice"},{},0); saved.peer_kind="user"; fixture.conversations.push_back(saved);
+        client_=desktop_ui::make_preview_backend(fixture,"alice"); ++session_generation_;
+        store_.clear(); store_.set_account_scope("typing-fixture"); store_.set_current_user("alice"); store_.apply_sync(client_->conversation_sync());
+        logged_in_=true; connecting_=false; sidebar_folder_=SidebarFolder::All; selected_native_folder_.clear();
+        { const QSignalBlocker guard(chat_filter_); chat_filter_->clear(); }
+        QSettings().setValue(interfaceKey,true); desktop_ui::native_animation_reload(); resize(980,720);
+        const auto contacts=client_->list_contacts(); require(contacts.ok,"typing metadata fixture unavailable");
+        QString secondId,secondName,blakeName;
+        for(const auto& contact:contacts.contacts) {
+            if(contact.user_id=="blake") blakeName=qstr(contact.display_name);
+            else if(secondId.isEmpty() && contact.user_id!="alice" && !contact.display_name.empty()) { secondId=qstr(contact.user_id); secondName=qstr(contact.display_name); }
+        }
+        require(!blakeName.isEmpty() && !secondId.isEmpty(),"typing known display metadata missing");
+        const QString user="ref_user_hello_blake",group="ref_group_three",channel="ref_channel_m_team",self="typing_saved";
+        const auto choose=[&](const QString& peer) { store_.set_selected_conversation(str(peer)); conversation_->setText(peer); render_store(); };
+        const auto rowFor=[&](const QString& peer)->QListWidgetItem* { for(int row=0;row<conversations_->count();++row) { auto* item=conversations_->item(row); if(item->data(Qt::UserRole).toString()==peer) return item; } return nullptr; };
+        const auto pulse=[&](const QString& peer,const QString& sender,bool typing) {
+            const QJsonObject payload{{"conversation_id",peer},{"sender_user_id",sender},{"is_typing",typing}};
+            apply_frontend_push("typing_pulse",QJsonDocument(QJsonObject{{"payload",payload}}).toJson(QJsonDocument::Compact).toStdString());
+        };
+        const auto capture=[&](const std::string& name) {
+            // Visibility changes enqueue a LayoutRequest. Capture the rendered
+            // state after that request, with the source's shared status anchor.
+            qApp->processEvents();
+            if(typing_indicator_->active()) require(typing_indicator_->mapTo(this,QPoint()).x()==chat_header_title_->mapTo(this,QPoint()).x(),
+                "typing action did not share the native title/status left anchor");
+            require(save_gui_smoke_capture(this,qstr(name)),"typing capture failed");
+        };
+        const auto messageCount=[&] { size_t count=0; for(const auto& peer:store_.conversations()) count+=peer.messages.size(); return count; };
+        choose(user); const auto initialMessages=messageCount(); const int initialRows=conversations_->count();
+        const auto userSubtitle=chat_header_subtitle_->text(); const auto userSnippet=rowFor(user)->data(ChatSnippetRole).toString(); const auto userUnread=rowFor(user)->data(ChatUnreadRole);
+        pulse(user,"blake",true);
+        require(typing_indicator_->active() && typing_indicator_->text()=="typing" && chat_header_subtitle_->isHidden(),"direct typing did not replace ordinary status");
+        require(rowFor(user)->data(ChatTypingTextRole).toString()=="typing" && rowFor(user)->data(ChatSnippetRole).toString()==userSnippet
+            && rowFor(user)->data(ChatUnreadRole)==userUnread && messageCount()==initialMessages,"typing mutated history/sidebar snippet/unread");
+        require(typing_indicator_->font().family()=="Open Sans" && typing_indicator_->font().pixelSize()==13,"header typing font differs");
+        require(typing_indicator_->startedAt()==typing_state_.startedAt(user) && rowFor(user)->data(ChatTypingStartedRole).toLongLong()==typing_indicator_->startedAt(),"header/sidebar action clocks diverged");
+        capture("typing-user-state");
+        pulse(user,"blake",true); pulse(user,"alice",true); pulse(user,"unknown-stop",false);
+        require(typing_state_.users(user)==QStringList({"blake"}),"self or unrelated Stop changed direct typing");
+        pulse(user,"blake",false);
+        require(!typing_indicator_->active() && !chat_header_subtitle_->isHidden() && chat_header_subtitle_->text()==userSubtitle
+            && rowFor(user)->data(ChatTypingTextRole).toString().isEmpty(),"direct Stop did not restore native status");
+
+        choose(group); const auto groupSubtitle=chat_header_subtitle_->text(); const auto groupSnippet=rowFor(group)->data(ChatSnippetRole).toString();
+        pulse(group,"blake",true); require(typing_indicator_->text()==blakeName+" is typing","group used protocol identity instead of known display name");
+        pulse(group,secondId,true); require(typing_indicator_->text()==blakeName+" and "+secondName+" are typing","two-user action did not preserve both members");
+        capture("typing-group-two");
+        pulse(group,"blake",false); require(typing_indicator_->text()==secondName+" is typing","one Stop cleared another group typer");
+        pulse(group,"wire-name-unavailable",true);
+        require(typing_indicator_->text()=="2 people are typing" && !typing_indicator_->text().contains("wire-name-unavailable"),"missing metadata exposed a raw identity");
+        pulse(group,"another-unmapped-user",true); require(typing_indicator_->text()=="3 people are typing","native many-user count differs");
+        require(rowFor(group)->data(ChatSnippetRole).toString()==groupSnippet && messageCount()==initialMessages,"group actions changed stored message data");
+        capture("typing-group-many");
+        pulse(group,secondId,false); pulse(group,"wire-name-unavailable",false); pulse(group,"another-unmapped-user",false);
+        require(!typing_indicator_->active() && chat_header_subtitle_->text()==groupSubtitle,"last group Stop did not restore status");
+
+        // Test elision using explicit display metadata through the same shared
+        // contact-result path; no protocol IDs are split into guessed names.
+        auto longContacts=contacts;
+        for(auto& contact:longContacts.contacts) if(contact.user_id=="blake" || qstr(contact.user_id)==secondId)
+            contact.display_name=std::string(40,'W')+" Name";
+        remember_contacts(longContacts); pulse(group,"blake",true); pulse(group,secondId,true);
+        require(typing_indicator_->minimumSizeHint().width()==0 && typing_indicator_->sizeHint().width()>typing_indicator_->width(),"long native action forced header wider instead of eliding");
+        require(typing_indicator_->geometry().right()<=typing_indicator_->parentWidget()->width(),"typing text escaped header bounds");
+        capture("typing-header-elided");
+        pulse(group,"blake",false); pulse(group,secondId,false); remember_contacts(contacts);
+
+        for(const auto variant:{desktop_ui::design::ThemeVariant::Classic,desktop_ui::design::ThemeVariant::Day,desktop_ui::design::ThemeVariant::Tinted,desktop_ui::design::ThemeVariant::Night}) {
+            schedule_theme_scheme(variant); require(wait([&] { return stylesheet_variant_==variant; }),"typing theme did not apply");
+            pulse(group,"blake",true); capture("typing-theme-"+str(desktop_ui::design::theme_name(variant).toLower())); pulse(group,"blake",false);
+        }
+        schedule_theme_scheme(oldTheme); require(wait([&] { return stylesheet_variant_==oldTheme; }),"typing theme restore failed");
+
+        // A real new message clears that author only; replaying an existing
+        // message does not cancel a later action from the same person.
+        pulse(group,"blake",true); pulse(group,secondId,true);
+        const QJsonObject delivered{{"conversation_id",group},{"sender_user_id",secondId},{"message_id","typing-new-receipt"},{"text","Finished typing"},{"created_at_ms",QDateTime::currentMSecsSinceEpoch()}};
+        const auto deliveredEnvelope=QJsonDocument(QJsonObject{{"payload",delivered}}).toJson(QJsonDocument::Compact).toStdString();
+        apply_frontend_push("message_deliver",deliveredEnvelope);
+        require(typing_indicator_->text()==blakeName+" is typing" && typing_state_.users(group)==QStringList({"blake"}),"new message failed to clear only its author");
+        pulse(group,secondId,true); apply_frontend_push("message_deliver",deliveredEnvelope);
+        require(typing_state_.users(group).size()==2,"duplicate receipt cancelled a later action");
+        pulse(group,"blake",false); pulse(group,secondId,false);
+
+        choose(group); pulse(user,"blake",true);
+        require(!typing_indicator_->active() && rowFor(user)->data(ChatTypingTextRole).toString()=="typing","background peer action leaked into selected header");
+        choose(user); require(typing_indicator_->text()=="typing","peer navigation lost its own live action"); pulse(user,"blake",false);
+        choose(channel); pulse(channel,"blake",true);
+        require(!typing_indicator_->active() && typing_state_.users(channel).isEmpty(),"broadcast channel acquired unsupported typing status");
+        choose(self); require(is_saved_messages_peer(*store_.selected_conversation()),"Saved Messages fixture is not a self peer"); pulse(self,"blake",true);
+        require(!typing_indicator_->active() && chat_header_subtitle_wrap_->isHidden(),"Saved Messages exposed a send-action status");
+        pulse("unknown-typing-peer","blake",true); require(conversations_->count()==initialRows && typing_state_.users("unknown-typing-peer").isEmpty(),"unknown action invented a chat");
+
+        choose(group); QSettings().setValue(interfaceKey,false); desktop_ui::native_animation_reload(); pulse(group,"blake",true);
+        auto* headerClock=typing_indicator_->findChild<QTimer*>("typingAnimationTimer");
+        require(headerClock && !headerClock->isActive() && !typing_list_timer_->isActive() && typing_decay_timer_->isActive()
+            && typing_indicator_->animationFrame()==0,"power saving stopped expiry or kept decorative typing motion");
+        capture("typing-power-static");
+        require(wait([&] { return !typing_indicator_->active(); },8500),"power-disabled typing did not expire through actual functional timer");
+        require(typing_state_.users(group).isEmpty() && !chat_header_subtitle_->isHidden() && !typing_decay_timer_->isActive()
+            && rowFor(group)->data(ChatTypingTextRole).toString().isEmpty(),"expiry left header/sidebar state behind");
+        capture("typing-expired-restored"); QSettings().setValue(interfaceKey,true); desktop_ui::native_animation_reload();
+
+        pulse(group,"blake",true); const auto staleScope=current_typing_scope(); ++session_generation_; render_store();
+        require(typing_state_.empty() && !typing_indicator_->active() && !typing_list_timer_->isActive(),"generation change retained old action");
+        require(!typing_state_.applyPulse(staleScope,group,"blake",true,desktop_ui::native_typing_now()),"old actor revived typing after generation change");
+        pulse(group,"blake",true); client_=desktop_ui::make_preview_backend(fixture,"alice"); render_store();
+        require(typing_state_.empty() && !typing_indicator_->active(),"provider replacement retained old typing");
+        capture("typing-scope-cleared");
+        std::cout<<"[ok ] native typing header/sidebar/font/22px source dots/shared clock/group names+count/independent Stop/message receipt+duplicate/metadata fallback/elision/four themes/background peer/Saved/channel/actor/power and actual6sec expiry;remote push delivery and first-name metadata unverified\n";
+    }
+
     void check_preview_contact_note_limit() {
         auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
         auto wait=[](const std::function<bool()>& predicate,int timeout=5000) { QElapsedTimer timer; timer.start(); while(!predicate() && timer.elapsed()<timeout) { QEventLoop loop; QTimer::singleShot(20,&loop,&QEventLoop::quit); loop.exec(); } return predicate(); };
@@ -18353,7 +18564,7 @@ protected:
         try {
             QElapsedTimer timer; timer.start(); while((!logged_in_ || !client_) && timer.elapsed()<5000) { QEventLoop loop; QTimer::singleShot(20,&loop,&QEventLoop::quit); loop.exec(); }
             if(!client_ || !desktop_ui::is_preview_backend(*client_) || !active_cache_file_.empty()) throw std::runtime_error("focused checks require isolated preview backend");
-            if(args_.preview_security) check_preview_security(); else if(args_.preview_files) check_preview_files(); else if(args_.preview_stash) check_preview_stash(); else if(args_.preview_timeline) check_preview_timeline_navigation(); else if(args_.preview_shortcuts) check_preview_shortcuts(); else if(args_.preview_tray) check_preview_tray_badge(); else if(args_.preview_boost) check_preview_boost(); else if(args_.preview_checklist) check_preview_checklist(); else if(args_.preview_manage) check_preview_management(); else if(args_.preview_sharing) check_preview_sharing(); else if(args_.preview_notifications) check_preview_notifications(); else if(args_.preview_menus) check_preview_header_peer_menus(true); else if(args_.preview_calls) check_preview_calls(); else if(args_.preview_colors) check_preview_peer_colors(); else if(args_.preview_proxy) check_preview_proxy(); else if(args_.preview_photo) check_preview_photo_editor(); else if(args_.preview_language) check_preview_language(); else if(args_.preview_channel) check_preview_channel_description(); else if(args_.preview_group) check_preview_group_options(); else if(args_.preview_birthday) check_preview_birthday(); else if(args_.preview_media) check_preview_media_preferences(); else if(args_.preview_power) check_preview_power_usage(); else check_preview_contact_note_limit(); if(modal_host_) modal_host_->dismissAll(); std::cout << (args_.preview_security ? "desktop preview security frontend smoke ok\n" : args_.preview_files ? "desktop preview files frontend smoke ok\n" : args_.preview_stash ? "desktop preview stash frontend smoke ok\n" : args_.preview_timeline ? "desktop preview timeline frontend smoke ok\n" : args_.preview_shortcuts ? "desktop preview shortcuts frontend smoke ok\n" : args_.preview_tray ? "desktop preview tray frontend smoke ok\n" : args_.preview_boost ? "desktop preview boost frontend smoke ok\n" : args_.preview_checklist ? "desktop preview checklist frontend smoke ok\n" : args_.preview_manage ? "desktop preview management frontend smoke ok\n" : args_.preview_sharing ? "desktop preview sharing frontend smoke ok\n" : args_.preview_notifications ? "desktop preview notifications frontend smoke ok\n" : args_.preview_menus ? "desktop preview menus frontend smoke ok\n" : args_.preview_calls ? "desktop preview calls frontend smoke ok\n" : args_.preview_colors ? "desktop preview colors frontend smoke ok\n" : args_.preview_proxy ? "desktop preview proxy frontend smoke ok\n" : args_.preview_photo ? "desktop preview photo frontend smoke ok\n" : args_.preview_language ? "desktop preview language frontend smoke ok\n" : args_.preview_channel ? "desktop preview channel frontend smoke ok\n" : args_.preview_group ? "desktop preview group frontend smoke ok\n" : args_.preview_birthday ? "desktop preview birthday frontend smoke ok\n" : args_.preview_media ? "desktop preview media frontend smoke ok\n" : args_.preview_power ? "desktop preview power frontend smoke ok\n" : "desktop preview contacts frontend smoke ok\n"); qApp->exit(0);
+            if(args_.preview_security) check_preview_security(); else if(args_.preview_files) check_preview_files(); else if(args_.preview_stash) check_preview_stash(); else if(args_.preview_timeline) check_preview_timeline_navigation(); else if(args_.preview_shortcuts) check_preview_shortcuts(); else if(args_.preview_tray) check_preview_tray_badge(); else if(args_.preview_boost) check_preview_boost(); else if(args_.preview_checklist) check_preview_checklist(); else if(args_.preview_manage) check_preview_management(); else if(args_.preview_sharing) check_preview_sharing(); else if(args_.preview_notifications) check_preview_notifications(); else if(args_.preview_menus) check_preview_header_peer_menus(true); else if(args_.preview_calls) check_preview_calls(); else if(args_.preview_colors) check_preview_peer_colors(); else if(args_.preview_proxy) check_preview_proxy(); else if(args_.preview_photo) check_preview_photo_editor(); else if(args_.preview_language) check_preview_language(); else if(args_.preview_channel) check_preview_channel_description(); else if(args_.preview_group) check_preview_group_options(); else if(args_.preview_birthday) check_preview_birthday(); else if(args_.preview_media) check_preview_media_preferences(); else if(args_.preview_power) check_preview_power_usage(); else if(args_.preview_typing) check_preview_typing(); else check_preview_contact_note_limit(); if(modal_host_) modal_host_->dismissAll(); std::cout << (args_.preview_security ? "desktop preview security frontend smoke ok\n" : args_.preview_files ? "desktop preview files frontend smoke ok\n" : args_.preview_stash ? "desktop preview stash frontend smoke ok\n" : args_.preview_timeline ? "desktop preview timeline frontend smoke ok\n" : args_.preview_shortcuts ? "desktop preview shortcuts frontend smoke ok\n" : args_.preview_tray ? "desktop preview tray frontend smoke ok\n" : args_.preview_boost ? "desktop preview boost frontend smoke ok\n" : args_.preview_checklist ? "desktop preview checklist frontend smoke ok\n" : args_.preview_manage ? "desktop preview management frontend smoke ok\n" : args_.preview_sharing ? "desktop preview sharing frontend smoke ok\n" : args_.preview_notifications ? "desktop preview notifications frontend smoke ok\n" : args_.preview_menus ? "desktop preview menus frontend smoke ok\n" : args_.preview_calls ? "desktop preview calls frontend smoke ok\n" : args_.preview_colors ? "desktop preview colors frontend smoke ok\n" : args_.preview_proxy ? "desktop preview proxy frontend smoke ok\n" : args_.preview_photo ? "desktop preview photo frontend smoke ok\n" : args_.preview_language ? "desktop preview language frontend smoke ok\n" : args_.preview_channel ? "desktop preview channel frontend smoke ok\n" : args_.preview_group ? "desktop preview group frontend smoke ok\n" : args_.preview_birthday ? "desktop preview birthday frontend smoke ok\n" : args_.preview_media ? "desktop preview media frontend smoke ok\n" : args_.preview_power ? "desktop preview power frontend smoke ok\n" : args_.preview_typing ? "desktop preview typing frontend smoke ok\n" : "desktop preview contacts frontend smoke ok\n"); qApp->exit(0);
         } catch(const std::exception& error) { std::cerr << "desktop preview focused frontend smoke failed: " << error.what() << "\n"; qApp->exit(1); }
     }
 
@@ -20152,6 +20363,7 @@ protected:
             std::cerr << "[stage] power preferences returned" << std::endl;
             check_preview_media_preferences();
             std::cerr << "[stage] media preferences returned" << std::endl;
+            check_preview_typing();
             namespace dt=desktop_ui::design;
             const auto original_variant=dt::active_theme_variant();
             show_settings_hub(); auto* chat_hub=first_top_level("settingsHubModal"); settings_row(chat_hub,"Chat Settings")->click();
@@ -23135,7 +23347,12 @@ protected:
     void remember_contacts(const transport::ContactListResult& result) {
         if(!result.ok || !client_) return;
         contact_cache_owner_=client_; contact_cache_loaded_=true; contact_cache_attempted_=true;
-        contact_ids_.clear(); for(const auto& entry:result.contacts) { contact_ids_.insert(qstr(entry.user_id)); sender_names_[qstr(entry.user_id)]=qstr(entry.display_name.empty() ? entry.user_id : entry.display_name); }
+        sync_typing_scope();
+        contact_ids_.clear(); for(const auto& entry:result.contacts) {
+            const auto id=qstr(entry.user_id),name=qstr(entry.display_name);
+            contact_ids_.insert(id); sender_names_[id]=name.isEmpty()?id:name;
+            if(name.trimmed().isEmpty()) typing_names_.remove(id); else typing_names_[id]=name;
+        }
         messages_->setSenderNames(sender_names_); render_conversation_list();
         refresh_composer_reply_preview(); update_chat_header(); update_details_profile_panel();
     }
@@ -23180,7 +23397,11 @@ protected:
         auto* back=static_cast<NativeTopBarButton*>(narrow_back_); back->setNativeIconKey(scheduled ? "settings_back" : "back"); back->setProperty("nativeHistoryBack",scheduled); back->setFixedWidth(scheduled ? 52 : 36); back->setAccessibleName(scheduled ? "Back to chat" : "Back to chats");
         if(auto* header=findChild<QWidget*>("chatHeader")) header->layout()->setContentsMargins(scheduled ? 0 : 17,0,0,0);
         const bool saved_messages=selected && is_saved_messages_peer(*conversation);
-        chat_header_subtitle_->setVisible(!saved_messages);
+        sync_typing_scope();
+        const auto typingText=selected && !saved_messages && !scheduled && typing_peer_allowed(*conversation)
+            ? typing_text_for_peer(qstr(conversation->conversation_id),conversation->peer_kind=="group" || conversation->peer_kind=="supergroup") : QString();
+        typing_indicator_->setTypingText(typingText,selected?typing_state_.startedAt(qstr(conversation->conversation_id)):0);
+        chat_header_subtitle_->setVisible(!saved_messages && typingText.isEmpty());
         if(chat_header_subtitle_wrap_) chat_header_subtitle_wrap_->setVisible(!saved_messages);
         const auto contact=selected_peer_contact();
         const QString target=conversation ? peer_user_id_for(*conversation) : QString();
@@ -23493,8 +23714,8 @@ protected:
             messages_->refresh();
         }
         if (typing_indicator_ != nullptr) {
-            typing_indicator_->setDotColor(QColor(t.text_muted));
-            typing_indicator_->setLabelColor(QColor(t.text_muted));
+            typing_indicator_->setDotColor(QColor(desktop_ui::design::native_settings_colors().active_text));
+            typing_indicator_->setLabelColor(QColor(desktop_ui::design::native_settings_colors().active_text));
         }
         if (conversations_ != nullptr && conversations_->viewport() != nullptr) {
             conversations_->refreshStatusPalette(); conversations_->viewport()->update();
@@ -23566,6 +23787,7 @@ protected:
 
     void render_store() {
         desktop_ui::native_animation_set_preview(client_ && desktop_ui::is_preview_backend(*client_));
+        sync_typing_scope();
         update_tray_unread_icon();
         if(message_selection_owner_.lock()!=client_ || message_selection_generation_!=session_generation_ || message_selection_user_!=store_.current_user_id()) { message_selection_owner_=client_; message_selection_generation_=session_generation_; message_selection_user_=store_.current_user_id(); scheduled_delete_inflight_=false; ordinary_delete_inflight_=false; if(message_header_animation_) message_header_animation_->stop(); message_header_progress_=0.; message_header_selected_=false; messages_->clearMessageSelection(false); }
         if(scheduled_history_active() && (scheduled_owner_.lock()!=client_ || scheduled_generation_!=session_generation_ || scheduled_user_!=store_.current_user_id() || scheduled_peer_!=store_.selected_conversation_id())) leave_scheduled_history(false);
@@ -23621,7 +23843,11 @@ protected:
             }
         }
         if(client_ && desktop_ui::is_preview_backend(*client_)) {
-            for(const auto& contact:client_->list_contacts().contacts) sender_names_[qstr(contact.user_id)]=qstr(contact.display_name);
+            for(const auto& contact:client_->list_contacts().contacts) {
+                const auto id=qstr(contact.user_id),name=qstr(contact.display_name);
+                sender_names_[id]=name;
+                if(name.trimmed().isEmpty()) typing_names_.remove(id); else typing_names_[id]=name;
+            }
         }
         const auto self_id=qstr(store_.current_user_id());
         const auto self_name=display_name_->text().trimmed();
@@ -23646,11 +23872,10 @@ protected:
         messages_->refresh();
         if(!composer_reply_target_id_.isEmpty()) { if(composer_target_loaded(composer_snapshot())) refresh_composer_reply_preview(); else hide_composer_reply_bar(); }
         request_thumbnails_for_visible_messages();
-        // M140: theme the typing indicator from the same palette so the
-        // dots flip to the dark dot color when the user toggles theme.
+        // Header send actions use historyStatusFgTyping/windowActiveTextFg.
         if (typing_indicator_ != nullptr) {
-            typing_indicator_->setDotColor(QColor(t.text_muted));
-            typing_indicator_->setLabelColor(QColor(t.text_muted));
+            typing_indicator_->setDotColor(QColor(desktop_ui::design::native_settings_colors().active_text));
+            typing_indicator_->setLabelColor(QColor(desktop_ui::design::native_settings_colors().active_text));
         }
         // M144: refresh the pin bar — show the first (oldest) pinned
         // message in the conversation, hide the bar when nothing is pinned.
@@ -23698,6 +23923,8 @@ protected:
     }
 
     void render_conversation_list() {
+        sync_typing_scope(); typing_state_.removeExpired(desktop_ui::native_typing_now()); typing_sidebar_has_actions_=false;
+        const auto typingTimers=qScopeGuard([this] { sync_typing_timers(); });
         const QSignalBlocker selection_guard(conversations_);
         refresh_custom_folder_tabs();
         conversations_->clear();
@@ -23763,6 +23990,9 @@ protected:
             item->setData(ChatDeliveryRole,historyLast!=conversation.messages.rend() && historyLast->sender_user_id==store_.current_user_id() ? qstr(store_.delivery_tick(conversation.conversation_id,historyLast->message_id)) : QString());
             item->setData(ChatVerifiedRole,(args_.gui_smoke || args_.ui_preview) && conversation.conversation_id=="ref_service_telegram" && conversation.peer_kind=="service");
             item->setData(Qt::UserRole, qstr(conversation.conversation_id));
+            item->setData(ChatTypingGroupRole,conversation.peer_kind=="group" || conversation.peer_kind=="supergroup");
+            item->setData(ChatTypingAllowedRole,typing_peer_allowed(conversation));
+            set_typing_item_state(item);
             conversations_->addItem(item);
             if (conversation.conversation_id == selected) selected_row = row;
             ++row;
@@ -24100,16 +24330,9 @@ protected:
                         pending_updates->emplace_back(type, envelope);
                         return;
                     }
-                    // M147: typing pulses are UI-only; they don't go through
-                    // the chat store at all. Parse the envelope, flip the
-                    // indicator with the (re)started 5s decay, return.
-                    if (type == "typing_pulse") {
-                        handle_typing_pulse_push(envelope);
-                        return;
-                    }
-                    store_.apply_push(type, envelope);
-                    save_cache();
-                    render_store();
+                    // Ephemeral actions and message receipt share the frontend
+                    // path; the surrounding owner/generation guards stay intact.
+                    apply_frontend_push(type,envelope);
                 }, Qt::QueuedConnection);
             });
             next_client->start_heartbeat(10000);
@@ -24137,8 +24360,7 @@ protected:
                     store_.apply_incremental_sync(sync);
                 }
                 for (const auto& [type, envelope] : *pending_updates) {
-                    if (type == "typing_pulse") handle_typing_pulse_push(envelope);
-                    else store_.apply_push(type, envelope);
+                    apply_frontend_push(type,envelope,false);
                 }
                 pending_updates->clear();
                 if (selected_conversation.empty()) {
@@ -27000,13 +27222,14 @@ protected:
     NativeTopBarButton* header_call_ {nullptr};
     NativeHeaderActions* header_actions_ {nullptr};
     QToolButton* details_toggle_btn_ {nullptr};
-    // M147: client-side TYPING_PULSE state. last_typing_sent_ms_ debounces
-    // outgoing pulses to ~one every 2s while the composer is non-empty;
-    // typing_decay_timer_ clears the local indicator 5s after the most
-    // recent inbound pulse so a missed STOP doesn't leave the dots
-    // spinning forever.
+    // Incoming actions expire independently; only the cosmetic clocks obey
+    // interface power saving. Outgoing pulses retain the existing debounce.
+    desktop_ui::NativeTypingState typing_state_;
+    QHash<QString,QString> typing_names_;
+    bool typing_sidebar_has_actions_=false;
     qint64 last_typing_sent_ms_ {0};
     QTimer* typing_decay_timer_ {nullptr};
+    QTimer* typing_list_timer_ {nullptr};
     // M148: image thumbnail cache keyed by attachment_id. Populated lazily
     // by request_thumbnails_for_visible_messages — render_store iterates
     // image attachments and kicks a worker per cache miss; on success the

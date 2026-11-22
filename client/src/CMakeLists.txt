@@ -115,6 +115,7 @@ if(Qt6_FOUND)
         app_desktop/prepared_files.cpp app_desktop/prepared_files.h
         app_desktop/prepared_archive.cpp app_desktop/prepared_archive.h
         app_desktop/desktop_animation_policy.cpp app_desktop/desktop_animation_policy.h
+        app_desktop/native_typing.cpp app_desktop/native_typing.h
         app_desktop/native_media_layout.cpp app_desktop/native_media_layout.h
         app_desktop/desktop_assets.cpp app_desktop/desktop_assets.h
         app_desktop/desktop_widgets.cpp app_desktop/desktop_widgets.h
@@ -128,6 +129,15 @@ if(Qt6_FOUND)
     set_target_properties(app_desktop_animation_policy_test PROPERTIES AUTOMOC ON)
     target_link_libraries(app_desktop_animation_policy_test PRIVATE Qt6::Core)
     target_compile_features(app_desktop_animation_policy_test PRIVATE cxx_std_20)
+    add_executable(app_desktop_native_typing_test
+        app_desktop/native_typing.cpp app_desktop/native_typing.h
+        app_desktop/native_typing_test.cpp app_desktop/native_typing_reference_cases.h
+        app_desktop/typing_indicator.cpp app_desktop/typing_indicator.h
+        app_desktop/desktop_animation_policy.cpp app_desktop/desktop_animation_policy.h)
+    set_target_properties(app_desktop_native_typing_test PROPERTIES AUTOMOC ON)
+    target_include_directories(app_desktop_native_typing_test PRIVATE "${PROJECT_SOURCE_DIR}/client/src")
+    target_link_libraries(app_desktop_native_typing_test PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets)
+    target_compile_features(app_desktop_native_typing_test PRIVATE cxx_std_20)
     add_executable(app_desktop_prepared_archive_test
         app_desktop/prepared_archive.cpp app_desktop/prepared_files.cpp
         app_desktop/prepared_archive_test.cpp)

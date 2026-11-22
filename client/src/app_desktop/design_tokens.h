@@ -420,6 +420,15 @@ inline QColor native_image_info_color(NativeImageInfoColor role) {
 
 // Pinned dialogs.style colors, including native selected and muted states.
 enum class NativeDialogColor { Background,HoverBackground,ActiveBackground,Name,Date,DateHover,Text,TextHover,UnreadBackground,UnreadMutedBackground,UnreadMutedHoverBackground,UnreadForeground,UnreadActiveBackground,UnreadActiveForeground,UnreadMutedActiveBackground,Sent,Sending };
+inline QColor native_dialog_typing_color(bool active,bool hovered,ThemeVariant variant=active_theme_variant()) {
+    // dialogsTextFgService/Over/Active from the original four palettes.
+    static constexpr const char* values[4][3]={
+        {"#168acd","#168acd","#ffffff"},
+        {"#168acd","#168acd","#ffffff"},
+        {"#73b9f5","#73b9f5","#ffffff"},
+        {"#ebebeb","#f0f0f0","#ffffff"}};
+    return colorize_theme_color(QColor(values[static_cast<int>(variant)][active?2:hovered?1:0]),variant);
+}
 inline QColor native_dialog_color(NativeDialogColor role) {
     static constexpr const char* values[4][17]={{"#ffffff","#f1f1f1","#419fd9","#222222","#999999","#919191","#999999","#919191","#40a7e3","#bbbbbb","#bbbbbb","#ffffff","#ffffff","#419fd9","#c6e1f7","#5dc452","#c1c1c1"},
         {"#ffffff","#f1f1f1","#419fd9","#222222","#999999","#919191","#999999","#919191","#40a7e3","#bbbbbb","#bbbbbb","#ffffff","#ffffff","#419fd9","#c6e1f7","#2ca6e8","#c1c1c1"},

@@ -11,16 +11,15 @@ ships the UI half):
      is_typing.
   3. app_desktop/main.cpp:
      - includes <QTimer> + <QJsonDocument>;
-     - has a `QTimer* typing_decay_timer_` member with a 5s single-shot
-       interval;
+     - has a functional single-shot expiry timer for independently expiring
+       six-second per-user actions;
      - the composer_'s textEdited signal is wired to a debounced send
        that fires send_typing_pulse(true) at most once every 2s;
      - the push handler intercepts type=="typing_pulse" and calls
        handle_typing_pulse_push BEFORE the store_.apply_push path;
-     - handle_typing_pulse_push parses the envelope, suppresses
-       self-pulses (sender == current_user_id), gates by selected
-       conversation, and toggles typing_indicator_->setActive plus
-       restarts the decay timer.
+     - handle_typing_pulse_push parses the envelope, suppresses self-pulses,
+       accepts known eligible peers independently of the selected chat,
+       updates scoped ephemeral state and refreshes header/list presentation.
 
 Pure static — runs without Qt.
 """
@@ -35,10 +34,12 @@ REPO = Path(__file__).resolve().parent.parent
 CP_H = REPO / "client" / "src" / "transport" / "control_plane_client.h"
 CP_CPP = REPO / "client" / "src" / "transport" / "control_plane_client.cpp"
 MAIN = REPO / "client" / "src" / "app_desktop" / "main.cpp"
+STATE_H = MAIN.with_name("native_typing.h")
+STATE_CPP = MAIN.with_name("native_typing.cpp")
 
 
 def main() -> int:
-    for p in (CP_H, CP_CPP, MAIN):
+    for p in (CP_H, CP_CPP, MAIN, STATE_H, STATE_CPP):
         if not p.exists():
             print(f"[FAIL] missing {p}")
             return 1
@@ -64,7 +65,13 @@ def main() -> int:
     print("[scenario] desktop main.cpp has the typing decay timer + debounce state")
     assert "QTimer* typing_decay_timer_" in m, "typing_decay_timer_ member missing"
     assert "qint64 last_typing_sent_ms_" in m, "last_typing_sent_ms_ member missing"
-    assert "typing_decay_timer_->setInterval(5000)" in m, "decay timer must be 5s"
+    state_h = STATE_H.read_text(encoding="utf-8")
+    state = STATE_CPP.read_text(encoding="utf-8")
+    assert "kNativeTypingLifetime = 6000" in state_h, "native per-user lifetime must be 6s"
+    assert "typing_state_.nextExpiry()" in m and "next-desktop_ui::native_typing_now()" in m, \
+        "functional timer must target the nearest individual expiry"
+    assert "user.until = until" in state and "now >= user.until" in state, \
+        "refresh and expiry must operate on each user's lifetime"
     assert "typing_decay_timer_->setSingleShot(true)" in m, \
         "decay timer must be single-shot"
     print("[ok ] timer + debounce state in place")
@@ -89,16 +96,19 @@ def main() -> int:
     push_end = m.find("next_client->start_heartbeat(", push_start)
     assert push_end > push_start, "push handler boundary missing"
     push_block = m[push_start:push_end]
-    typing_check = push_block.find('if (type == "typing_pulse")')
-    typing_dispatch = push_block.find("handle_typing_pulse_push(envelope)")
-    store_dispatch = push_block.find("store_.apply_push(type, envelope)")
+    assert "apply_frontend_push(type,envelope)" in push_block, \
+        "real push handler must enter the shared frontend dispatch"
+    normalized = m[m.index("void apply_frontend_push("):m.index("void handle_typing_pulse_push(")]
+    typing_check = normalized.find('if(type=="typing_pulse")')
+    typing_dispatch = normalized.find("handle_typing_pulse_push(envelope)")
+    store_dispatch = normalized.find("store_.apply_push(type,envelope)")
     assert 0 <= typing_check < typing_dispatch < store_dispatch, \
-        "push handler must intercept typing_pulse before store_.apply_push"
-    assert "return;" in push_block[typing_dispatch:store_dispatch], \
+        "shared push route must intercept typing_pulse before store_.apply_push"
+    assert "return;" in normalized[typing_dispatch:store_dispatch], \
         "typing updates must return before mutating the chat store"
     print("[ok ] push handler routes typing_pulse to handle_typing_pulse_push")
 
-    print("[scenario] handle_typing_pulse_push parses + activates the indicator")
+    print("[scenario] handle_typing_pulse_push parses + updates scoped peer actions")
     body_match = re.search(
         r"void\s+handle_typing_pulse_push\s*\([^)]*\)\s*\{(?P<b>.*?)\n\s{4}\}",
         m, re.DOTALL,
@@ -110,13 +120,19 @@ def main() -> int:
         "must read sender_user_id + is_typing from the envelope"
     assert "current_user_id()" in body, \
         "must suppress self-pulses by comparing to current_user_id()"
-    assert "selected_conversation_id()" in body, \
-        "must gate by the selected conversation"
-    assert "typing_indicator_->setActive" in body, \
-        "must call typing_indicator_->setActive(...)"
-    assert "typing_decay_timer_->start" in body, \
-        "must restart the decay timer on incoming TRUE pulses"
-    print("[ok ] envelope parser + indicator activation + decay restart all wired")
+    assert "conversation_view()" in body and "typing_peer_allowed(*found)" in body, \
+        "must gate by known eligible peer without copying history"
+    assert "selected_conversation_id()" not in body, "background peer actions must remain live"
+    assert "sync_typing_scope()" in body and "typing_state_.applyPulse(current_typing_scope()" in body, \
+        "incoming action must use the current actor/provider scope"
+    assert "refresh_typing_ui()" in body, "must refresh list/header and nearest expiry"
+    assert "store_.apply_push" not in body and "save_cache" not in body, \
+        "ephemeral actions must not mutate or persist message history"
+    assert "value.id == sender" in state, "Stop must remove only its sender"
+    for field in ("client_.get()", "session_generation_", "store_.account_scope()", "store_.current_user_id()"):
+        scope = m[m.index("desktop_ui::NativeTypingScope current_typing_scope()"):m.index("void sync_typing_scope()")]
+        assert field in scope, f"typing scope must include {field}"
+    print("[ok ] envelope parser, per-user lifetime, actor scope and ephemeral UI route wired")
 
     print("\nAll 5/5 scenarios passed.")
     return 0

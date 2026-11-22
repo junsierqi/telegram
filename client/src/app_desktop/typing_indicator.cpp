@@ -1,49 +1,55 @@
 #include "app_desktop/typing_indicator.h"
 #include "app_desktop/desktop_animation_policy.h"
+#include "app_desktop/native_typing.h"
 
 #include <QFont>
 #include <QFontMetrics>
 #include <QPainter>
 #include <QTimer>
+#include <algorithm>
 
 namespace telegram_like::client::app_desktop {
-
-namespace {
-constexpr int kDotRadius = 3;     // px
-constexpr int kDotGap    = 4;     // px between dots
-constexpr int kLabelGap  = 8;     // px between label and dots
-constexpr int kFrameMs   = 220;   // animation step
-constexpr int kPhases    = 3;     // 3 dots
-}  // namespace
 
 TypingIndicator::TypingIndicator(QWidget* parent)
     : QWidget(parent),
       timer_(new QTimer(this)),
-      dot_color_(QStringLiteral("#7c8a96")),
-      label_color_(QStringLiteral("#7c8a96")) {
-    timer_->setInterval(kFrameMs);
-    timer_->setObjectName("typingAnimationTimer"); native_animation_bind_timer(timer_,this,[this] { return active_ && isVisible() && !window()->isMinimized(); },NativeAnimationCategory::Interface,[this] { phase_=0; update(); });
+      dot_color_(QStringLiteral("#168acd")),
+      label_color_(QStringLiteral("#168acd")) {
+    QFont textFont(QStringLiteral("Open Sans")); textFont.setPixelSize(13); setFont(textFont);
+    setObjectName("typingIndicator");
+    setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Fixed);
+    setAttribute(Qt::WA_TransparentForMouseEvents);
+    timer_->setInterval(16);
+    timer_->setObjectName("typingAnimationTimer"); native_animation_bind_timer(timer_,this,[this] { return active_ && isVisible() && !window()->isMinimized(); },NativeAnimationCategory::Interface,[this] { update(); });
     QObject::connect(timer_, &QTimer::timeout, this, &TypingIndicator::onTick);
     setAttribute(Qt::WA_TranslucentBackground);
     setVisible(false);
 }
 
 void TypingIndicator::setActive(const QString& peer_name, bool active) {
-    if (peer_name_ != peer_name) peer_name_ = peer_name;
-    if (active_ == active) {
-        update();
-        return;
-    }
-    active_ = active;
-    if (active_) {
-        phase_ = 0;
-        if(native_animation_allowed(NativeAnimationCategory::Interface)) timer_->start();
-    } else {
-        timer_->stop();
-    }
+    peer_name_ = peer_name;
+    setTypingText(active ? native_typing_label(false,{peer_name}) : QString());
+}
+
+void TypingIndicator::setTypingText(const QString& text, qint64 started_at) {
+    const bool changed = text_ != text;
+    const bool wasActive = active_;
+    text_ = text;
+    active_ = !text.isEmpty();
+    if (started_at >= 0) started_at_ = started_at;
+    else if (active_ && !wasActive) started_at_ = native_typing_now();
     setVisible(active_);
-    updateGeometry();
+    if (active_ && isVisible() && !window()->isMinimized()
+        && native_animation_allowed(NativeAnimationCategory::Interface)) {
+        if (!timer_->isActive()) timer_->start();
+    } else timer_->stop();
+    if (changed) { setAccessibleName(text_); updateGeometry(); }
     update();
+}
+
+int TypingIndicator::animationFrame() const {
+    return active_ ? native_typing_frame_time(native_typing_now(),started_at_,
+        !native_animation_allowed(NativeAnimationCategory::Interface)) : 0;
 }
 
 void TypingIndicator::setDotColor(const QColor& color) {
@@ -61,55 +67,28 @@ void TypingIndicator::setLabelColor(const QColor& color) {
 }
 
 void TypingIndicator::onTick() {
-    phase_ = (phase_ + 1) % kPhases;
     update();
 }
 
 QSize TypingIndicator::sizeHint() const {
-    QFont f(QStringLiteral("Segoe UI"));
-    f.setPixelSize(11);
-    QFontMetrics fm(f);
-    const int label_w = peer_name_.isEmpty()
-        ? 0
-        : fm.horizontalAdvance(QStringLiteral("%1 is typing").arg(peer_name_)) + kLabelGap;
-    const int dots_w = kPhases * (kDotRadius * 2) + (kPhases - 1) * kDotGap;
-    const int h = std::max(static_cast<int>(fm.height()), kDotRadius * 2 + 2);
-    return QSize(label_w + dots_w + 4, h);
+    const QFontMetrics metrics(font());
+    return QSize(active_ ? kNativeTypingWidth+metrics.horizontalAdvance(text_) : 0,metrics.height());
 }
 
 QSize TypingIndicator::minimumSizeHint() const {
-    return sizeHint();
+    return QSize(0,QFontMetrics(font()).height());
 }
 
 void TypingIndicator::paintEvent(QPaintEvent*) {
     if (!active_) return;
     QPainter p(this);
-    p.setRenderHint(QPainter::Antialiasing, true);
-
-    int x = 0;
-    if (!peer_name_.isEmpty()) {
-        QFont f(QStringLiteral("Segoe UI"));
-        f.setPixelSize(11);
-        p.setFont(f);
-        p.setPen(label_color_);
-        const QString text = QStringLiteral("%1 is typing").arg(peer_name_);
-        QFontMetrics fm(f);
-        p.drawText(0, fm.ascent(), text);
-        x = fm.horizontalAdvance(text) + kLabelGap;
-    }
-
-    const int cy = height() / 2;
-    p.setPen(Qt::NoPen);
-    for (int i = 0; i < kPhases; ++i) {
-        // Dot at index `phase_` peaks (full opacity); the others fade.
-        const int dist = std::abs(i - phase_);
-        const int alpha = dist == 0 ? 230 : (dist == 1 ? 140 : 80);
-        QColor c = dot_color_;
-        c.setAlpha(alpha);
-        p.setBrush(c);
-        const int cx = x + kDotRadius + i * (kDotRadius * 2 + kDotGap);
-        p.drawEllipse(QPoint(cx, cy), kDotRadius, kDotRadius);
-    }
+    p.setClipRect(rect());
+    p.setFont(font());
+    const auto metrics = p.fontMetrics();
+    paint_native_typing_dots(p,QPoint(0,metrics.ascent()),animationFrame(),dot_color_);
+    p.setPen(label_color_);
+    p.drawText(QPoint(kNativeTypingWidth,metrics.ascent()),
+        metrics.elidedText(text_,Qt::ElideRight,std::max(0,width()-kNativeTypingWidth)));
 }
 
 }  // namespace telegram_like::client::app_desktop
