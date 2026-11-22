@@ -7,6 +7,7 @@
 #include <QLineEdit>
 #include <QFrame>
 #include <QDialog>
+#include <QMenu>
 #include <QMap>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -624,14 +625,26 @@ private:
 };
 
 // Source profile-photo preparation and ellipse crop, independent of upload API.
+class NativePhotoMenu final : public QMenu {
+public:
+    explicit NativePhotoMenu(QWidget* parent=nullptr);
+    QSize sizeHint() const override;
+protected:
+    void paintEvent(QPaintEvent*) override;
+};
+
 class NativePhotoEditor final : public QWidget {
     Q_OBJECT
 public:
     explicit NativePhotoEditor(QImage image,QImage background,QString about={},
-        QString confirmText={},bool canApply=true,QWidget* parent=nullptr);
+        QString confirmText={},bool canApply=true,QWidget* parent=nullptr,bool rectangular=false);
     ~NativePhotoEditor() override;
     [[nodiscard]] static QImage prepareImage(QImage image);
+    [[nodiscard]] static QImage prepareMediaImage(QImage image);
     void setRectangularPhotoMode();
+    void setCoverCropSize(QSize exactSize);
+    void setCropAspectRatio(qreal ratio);
+    [[nodiscard]] qreal cropAspectRatio() const;
     void setVideoCropMode(QImage frame,QRectF normalizedCrop={},int rotation=0,bool flipped=false);
     void setVideoPreviewFrame(QImage frame);
     [[nodiscard]] QRectF normalizedVideoCrop() const;

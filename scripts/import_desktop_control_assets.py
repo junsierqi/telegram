@@ -26,7 +26,13 @@ def main():
     args=parser.parse_args();payload={};assets=[];styles=[]
     for path,needles in {
         'Telegram/SourceFiles/chat_helpers/chat_helpers.style':['"chat/input_attach"','"history_down_arrow"','"history_down_circle"','"history_down_shadow"','"history_stash_bubble-40x40"','"history_stash_arrow-40x40"','"local_storage/photos-64x64"','"local_storage/documents-64x64"'],
-        'Telegram/SourceFiles/editor/editor.style':['"photo_editor/rotate-flip_horizontal"','"menu/tabs_undo-24x24"','"menu/tabs_redo-24x24"'],
+        'Telegram/SourceFiles/editor/editor.style':['"photo_editor/rotate-flip_horizontal"','"menu/tabs_undo-24x24"','"menu/tabs_redo-24x24"','"photo_editor/ratio-23x23"'],
+        'Telegram/SourceFiles/editor/photo_editor_controls.cpp':['_cropRatioButton(data.keepAspectRatio','add(tr::lng_photo_editor_crop_original','add(u"16:9"_q','add(tr::lng_photo_editor_crop_free'],
+        'Telegram/SourceFiles/editor/editor_crop.cpp':['QRectF OriginalCrop','void Crop::performCrop','void Crop::setAspectRatio'],
+        'Telegram/SourceFiles/media/view/media_view.style':['mediaviewMenu: Menu(menuWithIcons)','itemBg: groupCallMenuBg','mediaviewPopupMenu: PopupMenu(defaultPopupMenu)'],
+        'Telegram/SourceFiles/media/player/media_player.style':['mediaPlayerMenuCheck: icon {{ "player/player_check", mediaPlayerActiveFg }}'],
+        'Telegram/SourceFiles/ui/menu_icons.style':['menuIconCancel: icon {{ "menu/cancel", menuIconColor }}','menuIconEdit: icon {{ "menu/edit", menuIconColor }}'],
+        'Telegram/SourceFiles/ui/chat/attach/attach_prepare.cpp':['bool PreparedFile::isVideoFile() const','&& !v::get<Video>(information->media).isGifv'],
         'Telegram/SourceFiles/ui/effects/premium.style':['"limits/chats"','premiumInfographicPadding: margins(0px, 10px, 0px, 15px)','defaultPremiumBubble: PremiumBubble'],
         'Telegram/SourceFiles/ui/chat/chat_style.style':['historyFileInPlay: icon {{ "history_file_play", historyFileInIconFg }}'],
     }.items():
@@ -35,6 +41,13 @@ def main():
         assert (args.reference_root/path).read_text(encoding='utf-8-sig')==data.decode('utf-8-sig').replace('\r\n','\n')
         assert all(needle in data.decode() for needle in needles),path
         styles.append(dict(path=path,sha256=hashlib.sha256(data).hexdigest()))
+    for path,needles in {
+        'ui/widgets/widgets.style':['menuWithIcons: Menu(defaultMenu)','itemPadding: margins(54px, 8px, 17px, 8px)','scrollPadding: margins(0px, 8px, 0px, 8px)'],
+        'ui/colors.palette':['groupCallMenuBg: #292d33','groupCallMenuBgOver: #343940','groupCallMembersFg: #ffffff'],
+    }.items():
+        data=read(args.lib_ui_root,UI_PIN,path)
+        assert all(needle in data.decode() for needle in needles),path
+        styles.append(dict(path=path,repository='lib_ui',commit=UI_PIN,sha256=hashlib.sha256(data).hexdigest()))
     def add(name,source,lib=False):
         data=read(args.lib_ui_root if lib else args.reference_root,UI_PIN if lib else PIN,source)
         payload[name]=data
@@ -63,6 +76,10 @@ def main():
         add(f'send_media_{name}.svg',f'Telegram/Resources/icons/send_media/send_media_{name}.svg')
     for name in ('undo','redo'):
         add(f'photo_{name}.svg',f'Telegram/Resources/icons/menu/tabs_{name}.svg')
+    add('photo_crop_ratio.svg','Telegram/Resources/icons/photo_editor/ratio.svg')
+    for scale in (1,2,3):
+        suffix='' if scale==1 else f'@{scale}x'
+        add(f'photo_cover_clear{suffix}.png',f'Telegram/Resources/icons/menu/cancel{suffix}.png')
     for name in ('bubble','arrow'):
         add(f'history_stash_{name}.svg',f'Telegram/Resources/icons/history_stash_{name}.svg')
     for name in ('Regular','Italic','SemiBold','SemiBoldItalic'):

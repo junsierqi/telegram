@@ -74,6 +74,8 @@ QString icon_resource_base(const QString& key) {
     if(key==QLatin1String("send_media_hd")) return QStringLiteral(":/native/spoiler/menu_quality.svg");
     if(key==QLatin1String("attach")) return QStringLiteral(":/controls/input_attach");
     if(key==QLatin1String("photo_undo")) return QStringLiteral(":/controls/photo_undo.svg");
+    if(key==QLatin1String("photo_crop_ratio")) return QStringLiteral(":/controls/photo_crop_ratio.svg");
+    if(key==QLatin1String("photo_cover_clear")) return QStringLiteral(":/controls/photo_cover_clear");
     if(key==QLatin1String("photo_redo")) return QStringLiteral(":/controls/photo_redo.svg");
     if(key==QLatin1String("send_file_more")) return QStringLiteral(":/controls/send_media_more.svg");
     if(key==QLatin1String("video_editor_gif")) return QStringLiteral(":/controls/video_editor_gif");

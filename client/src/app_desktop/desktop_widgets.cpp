@@ -2936,7 +2936,8 @@ protected:
         const QColor ink=!isEnabled() ? QColor(255,255,255,38) : property("photoActive").toBool()
             ? design::colorize_theme_color(QColor(design::is_dark_theme() ? design::active_theme_variant()==design::ThemeVariant::Night ? "#79e8da" : "#6ab2f2" : "#168acd"),design::active_theme_variant())
             : QColor(255,255,255,!isEnabled() ? 38 : underMouse() ? 255 : 217);
-        desktop_assets::native_icon(key_,32,ink).paint(&p,QRect(8,8,32,32));
+        if(key_=="photo_crop_ratio") desktop_assets::native_icon(key_,23,ink).paint(&p,QRect(12,13,23,23));
+        else desktop_assets::native_icon(key_,32,ink).paint(&p,QRect(8,8,32,32));
         if(hasFocus()) { p.setBrush(Qt::NoBrush); p.setPen(QPen(QColor(255,255,255,150),1,Qt::DotLine)); p.drawEllipse(QRectF(5,5,38,38)); }
     }
 private:
@@ -3077,11 +3078,37 @@ protected:
 };
 }
 
+NativePhotoMenu::NativePhotoMenu(QWidget* parent):QMenu(parent) {
+    setProperty("nativeWidgetMenu",true); setObjectName("photoTextMenu"); setAttribute(Qt::WA_TranslucentBackground); setWindowFlag(Qt::FramelessWindowHint);
+    QFont f("Open Sans"); f.setPixelSize(13); setFont(f);
+    setStyleSheet("QMenu {background:transparent;border:none;padding:8px 0;font-size:13px;} QMenu::item {min-height:18px;padding:8px 17px 8px 34px;} QMenu::separator {height:1px;margin:4px 0;}");
+}
+QSize NativePhotoMenu::sizeHint() const {
+    int width=minimumWidth(),height=16;
+    for(auto* action:actions()) { if(!action->isVisible()) continue; if(action->isSeparator()) height+=9; else { width=std::max(width,fontMetrics().horizontalAdvance(action->text())+71); height+=fontMetrics().height()+16; } }
+    return QSize(width,height);
+}
+void NativePhotoMenu::paintEvent(QPaintEvent*) {
+    QPainter p(this); p.setRenderHint(QPainter::Antialiasing); QPainterPath clip; clip.addRoundedRect(QRectF(rect()),8,8); p.setClipPath(clip);
+    const auto bg=native_theme_color("groupCallMenuBg",QColor("#292d33")),over=native_theme_color("groupCallMenuBgOver",QColor("#343940"));
+    p.fillRect(rect(),bg); p.setFont(font());
+    for(auto* action:actions()) {
+        if(!action->isVisible()) continue; auto row=actionGeometry(action); row.setLeft(0); row.setRight(width()-1);
+        if(action->isSeparator()) { p.fillRect(0,row.center().y(),width(),1,over); continue; }
+        if(action==activeAction()) p.fillRect(row,over);
+        action->icon().paint(&p,QRect(15,row.y()+5,24,24)); p.setPen(native_theme_color(action->isEnabled()?"groupCallMembersFg":"groupCallMemberNotJoinedStatus",action->isEnabled()?QColor(Qt::white):QColor("#91979e")));
+        p.drawText(QRect(54,row.y()+8,std::max(0,width()-71),fontMetrics().height()),Qt::AlignLeft|Qt::AlignVCenter,action->text());
+    }
+}
+
 struct NativePhotoEditor::Impl {
     NativePhotoEditor* q;
     QImage image,background;
     QRectF crop,paint;
     bool circularCrop=true;
+    bool fixedAspect=false;
+    qreal cropRatio=0,originalRatio=1;
+    int mediaQuarterTurns=0;
     bool videoCropOnly=false,videoFlipped=false;
     int videoRotation=0;
     qreal scale=1;
@@ -3092,6 +3119,7 @@ struct NativePhotoEditor::Impl {
     PhotoControl* flip=nullptr;
     PhotoControl* rotate=nullptr;
     PhotoControl* drawing=nullptr;
+    PhotoControl* ratio=nullptr;
     QWidget* paintTop=nullptr;
     QWidget* paintBottom=nullptr;
     QWidget* tools=nullptr;
@@ -3289,6 +3317,7 @@ struct NativePhotoEditor::Impl {
         q->setProperty("painting",value); q->setCursor(value ? Qt::CrossCursor : Qt::ArrowCursor); q->setFocus(); layout();
     }
     QRectF visual() const { return QRectF(paint.topLeft()+crop.topLeft()*scale,crop.size()*scale); }
+    qreal effectiveRatio() const { return mediaQuarterTurns%2 && cropRatio>0 ? 1/cropRatio : cropRatio; }
     void bounded(QRectF value) {
         const qreal minimum=std::min<qreal>(20/std::max<qreal>(.001,scale),std::min(image.width(),image.height()));
         if(!circularCrop) { const qreal width=std::clamp(value.width(),minimum,qreal(image.width())),height=std::clamp(value.height(),minimum,qreal(image.height())); crop=QRectF(std::clamp(value.x(),0.,image.width()-width),std::clamp(value.y(),0.,image.height()-height),width,height); q->update(); return; }
@@ -3310,12 +3339,13 @@ struct NativePhotoEditor::Impl {
         const QSizeF imageSize(image.width()*scale,image.height()*scale);
         paint=QRectF(QPointF((q->width()-imageSize.width())/2,20+(q->height()-166-imageSize.height())/2),imageSize);
         const int width=std::max(1,std::min(422,q->width())-4); bar->setGeometry((q->width()-width)/2,q->height()-68,width,48);
-        QVector<QWidget*> controls{cancel,flip,rotate,drawing,apply};
+        ratio->setVisible(!circularCrop && !fixedAspect); ratio->setProperty("photoActive",cropRatio>0); ratio->update();
+        QVector<QWidget*> controls{cancel,flip,rotate,drawing}; if(!ratio->isHidden()) controls.push_back(ratio); controls.push_back(apply);
         QVector<int> widths; for(auto* control:controls) widths.push_back(control->width());
         const int edge=std::max(widths.front(),widths.back());
-        if(2*edge+144<=width) { widths.front()=edge; widths.back()=edge; }
+        if(2*edge+(controls.size()-2)*48<=width) { widths.front()=edge; widths.back()=edge; }
         int total=0; for(int value:widths) total+=value;
-        const qreal step=qreal(width-total)/4; qreal left=0;
+        const qreal step=qreal(width-total)/std::max<qsizetype>(1,controls.size()-1); qreal left=0;
         for(int i=0;i<controls.size();++i) { controls[i]->move(int(left+(i>=2 ? widths[i]-controls[i]->width() : 0)),0); left+=widths[i]+step; }
         if(paintTop) {
             paintTop->setGeometry(bar->x(),bar->y()-54,width,48); paintBottom->setGeometry(bar->geometry());
@@ -3341,21 +3371,38 @@ QImage NativePhotoEditor::prepareImage(QImage image) {
     return image;
 }
 
-NativePhotoEditor::NativePhotoEditor(QImage image,QImage background,QString about,QString confirmText,bool canApply,QWidget* parent)
+QImage NativePhotoEditor::prepareMediaImage(QImage image) {
+    if(image.isNull() || qint64(image.width())>qint64(image.height())*20 || qint64(image.height())>qint64(image.width())*20) return {};
+    image.setDevicePixelRatio(1); return image;
+}
+
+NativePhotoEditor::NativePhotoEditor(QImage image,QImage background,QString about,QString confirmText,bool canApply,QWidget* parent,bool rectangular)
     :QWidget(parent),impl_(std::make_unique<Impl>()) {
-    auto& state=*impl_; state.q=this; state.image=prepareImage(std::move(image)); setObjectName("nativePhotoEditor"); setFocusPolicy(Qt::StrongFocus); setMouseTracking(true);
+    auto& state=*impl_; state.q=this; state.image=rectangular?prepareMediaImage(std::move(image)):prepareImage(std::move(image)); state.circularCrop=!rectangular; state.originalRatio=state.image.height()>0?qreal(state.image.width())/state.image.height():1; setObjectName("nativePhotoEditor"); setFocusPolicy(Qt::StrongFocus); setMouseTracking(true);
     if(!background.isNull()) {
         const auto size=background.size(); const qreal ratio=background.devicePixelRatio();
         { QPainter p(&background); p.fillRect(QRectF(QPointF(),QSizeF(size)/ratio),QColor(16,16,16,design::is_dark_theme() ? 128 : 192)); }
         state.background=photoBlur(background.scaled(std::max(1,size.width()/4),std::max(1,size.height()/4),Qt::IgnoreAspectRatio,Qt::SmoothTransformation),24).scaled(size,Qt::IgnoreAspectRatio,Qt::SmoothTransformation);
     }
     const int side=std::min(state.image.width(),state.image.height()); state.crop=QRectF((state.image.width()-side)/2.,(state.image.height()-side)/2.,side,side);
+    if(rectangular) { state.crop=QRectF(state.image.rect()); setProperty("rectangularPhotoMode",true); }
     state.bar=new QWidget(this); state.bar->setObjectName("photoEditorBar"); state.bar->setStyleSheet("QWidget#photoEditorBar {background:rgba(0,0,0,86);border-radius:24px;}");
     const auto edge=[&](QString text,QString name,bool confirm) { auto* button=new PhotoEdgeControl(text,confirm,state.bar); button->setObjectName(name); return button; };
     state.cancel=edge("Cancel","photoEditorCancel",false); state.apply=edge(confirmText.isEmpty() ? "Done" : confirmText,"photoEditorApply",true);
     state.apply->setEnabled(canApply && !state.image.isNull()); if(!canApply) state.apply->setToolTip("Saving contact photos is not supported by this account service.");
     const auto icon=[&](QString key,QString name,QString label) { auto* button=new PhotoControl(key,state.bar); button->setObjectName(name); button->setAccessibleName(label); button->setToolTip(label); return button; };
     state.flip=icon("photo_flip","photoEditorFlip","Flip horizontally"); state.rotate=icon("photo_rotate","photoEditorRotate","Rotate counterclockwise"); state.drawing=icon("photo_paint","photoEditorPaint","Paint");
+    state.ratio=icon("photo_crop_ratio","photoEditorCropRatio","Crop aspect ratio"); state.ratio->hide();
+    connect(state.ratio,&QToolButton::clicked,this,[this] {
+        auto& s=*impl_; if(s.circularCrop || s.fixedAspect || s.videoCropOnly) return;
+        auto* menu=new NativePhotoMenu(this); menu->setObjectName("photoEditorCropRatioMenu"); menu->setMinimumWidth(108); menu->setAttribute(Qt::WA_DeleteOnClose);
+        const QList<QPair<QString,qreal>> options{{"Original",s.originalRatio},{"Square",1},{"3:2",3./2},{"16:9",16./9},{"3:4",3./4},{"9:16",9./16},{"Free",0}};
+        for(const auto& option:options) {
+            auto* action=menu->addAction(option.first); const bool selected=std::abs(s.cropRatio-option.second)<.01; action->setProperty("cropRatioSelected",selected); if(selected) action->setIcon(desktop_assets::native_icon("send_media_check",24,native_theme_color("mediaPlayerActiveFg",QColor("#168acd"))));
+            connect(action,&QAction::triggered,this,[this,value=option.second] { setCropAspectRatio(value); });
+        }
+        menu->popup(s.ratio->mapToGlobal(QPoint(s.ratio->width(),0))-QPoint(menu->sizeHint().width(),menu->sizeHint().height()));
+    });
     const auto makeBar=[&](const char* name) { auto* bar=new QWidget(this); bar->setObjectName(name); bar->setStyleSheet(QString("QWidget#%1 {background:rgba(0,0,0,86);border-radius:24px;}").arg(name)); bar->hide(); return bar; };
     state.paintTop=makeBar("photoEditorPaintTop"); state.paintBottom=makeBar("photoEditorPaintBottom");
     state.undo=new PhotoControl("photo_undo",state.paintTop); state.undo->setObjectName("photoEditorUndo"); state.undo->setAccessibleName("Undo"); state.undo->setToolTip("Undo"); state.undo->setEnabled(false);
@@ -3397,9 +3444,28 @@ NativePhotoEditor::NativePhotoEditor(QImage image,QImage background,QString abou
 }
 NativePhotoEditor::~NativePhotoEditor() { disconnect(impl_->text->document(),nullptr,this,nullptr); impl_->text->cancel={}; impl_->text->finish={}; impl_->textView->outsideClick={}; }
 QRectF NativePhotoEditor::visualCrop() const { return impl_->visual(); }
-void NativePhotoEditor::setRectangularPhotoMode() { impl_->finishStroke(); impl_->finishText(); impl_->circularCrop=false; impl_->crop=QRectF(impl_->image.rect()); setProperty("rectangularPhotoMode",true); update(); }
+void NativePhotoEditor::setRectangularPhotoMode() { impl_->finishStroke(); impl_->finishText(); impl_->circularCrop=false; impl_->fixedAspect=false; impl_->cropRatio=0; impl_->crop=QRectF(impl_->image.rect()); setProperty("rectangularPhotoMode",true); impl_->layout(); }
+void NativePhotoEditor::setCoverCropSize(QSize exactSize) {
+    auto& s=*impl_; if(exactSize.isEmpty() || s.image.isNull()) return;
+    s.finishStroke(); s.finishText(); s.circularCrop=false; s.fixedAspect=true; s.cropRatio=qreal(exactSize.width())/exactSize.height(); s.mediaQuarterTurns=0;
+    const auto fitted=exactSize.scaled(s.image.size(),Qt::KeepAspectRatio);
+    s.crop=QRectF((s.image.width()-fitted.width())/2,(s.image.height()-fitted.height())/2,fitted.width(),fitted.height());
+    setProperty("rectangularPhotoMode",true); setProperty("fixedCoverCrop",true); s.layout();
+}
+qreal NativePhotoEditor::cropAspectRatio() const { return impl_->cropRatio; }
+void NativePhotoEditor::setCropAspectRatio(qreal ratio) {
+    auto& s=*impl_; if(s.circularCrop || s.fixedAspect || s.videoCropOnly || s.image.isNull() || !std::isfinite(ratio)) return;
+    s.finishStroke(); s.finishText(); s.cropRatio=std::max<qreal>(0,ratio);
+    if(s.cropRatio>0) {
+        const auto effective=s.effectiveRatio(); qreal width=s.image.width(),height=width/effective;
+        if(height>s.image.height()) { height=s.image.height(); width=height*effective; }
+        const auto center=s.crop.center();
+        s.crop=QRectF(std::clamp(center.x()-width/2,0.,std::max(0.,s.image.width()-width)),std::clamp(center.y()-height/2,0.,std::max(0.,s.image.height()-height)),width,height);
+    }
+    s.layout();
+}
 void NativePhotoEditor::setVideoCropMode(QImage frame,QRectF crop,int rotation,bool flipped) {
-    auto& state=*impl_; state.finishStroke(); state.finishText(); state.videoCropOnly=true; state.circularCrop=false; state.painting=false; state.videoRotation=(rotation%360+360)%360; state.videoFlipped=flipped; state.strokes.clear(); state.position=0; state.layer={};
+    auto& state=*impl_; state.finishStroke(); state.finishText(); state.videoCropOnly=true; state.circularCrop=false; state.fixedAspect=false; state.cropRatio=0; state.painting=false; state.videoRotation=(rotation%360+360)%360; state.videoFlipped=flipped; state.strokes.clear(); state.position=0; state.layer={};
     setAttribute(Qt::WA_NoSystemBackground); setStyleSheet("background:transparent;border:none;"); setVideoPreviewFrame(std::move(frame));
     auto normalized=crop.isValid()?crop.intersected(QRectF(0,0,1,1)):QRectF(0,0,1,1); if(!normalized.isValid()) normalized=QRectF(0,0,1,1);
     state.crop=QRectF(normalized.x()*state.image.width(),normalized.y()*state.image.height(),normalized.width()*state.image.width(),normalized.height()*state.image.height()); state.layout();
@@ -3427,12 +3493,13 @@ QImage NativePhotoEditor::editedImage() const {
     const auto& state=*impl_; auto image=state.image;
     if(!state.layer.isNull()) { QPainter p(&image); p.drawImage(0,0,state.layer); }
     auto result=image.copy(state.crop.toRect().intersected(image.rect()));
-    if(!result.isNull() && (result.width()<640 || result.height()<640)) result=result.scaled(640,640,Qt::KeepAspectRatio,Qt::SmoothTransformation);
+    if(state.circularCrop && !result.isNull() && (result.width()<640 || result.height()<640)) result=result.scaled(640,640,Qt::KeepAspectRatio,Qt::SmoothTransformation);
     return result;
 }
 void NativePhotoEditor::rotateCounterclockwise() {
     auto& state=*impl_; const auto matrix=QImage::trueMatrix(QTransform().rotate(-90),state.image.width(),state.image.height());
     if(state.videoCropOnly) state.videoRotation=(state.videoRotation+(state.videoFlipped?90:270))%360;
+    else state.mediaQuarterTurns=(state.mediaQuarterTurns+3)%4;
     for(auto& stroke:state.strokes) stroke.transform=stroke.transform*matrix;
     state.crop=matrix.mapRect(state.crop); state.image=state.image.transformed(QTransform().rotate(-90)); if(!state.videoCropOnly) state.renderStrokes(); state.layout(); if(state.videoCropOnly) emit geometryChanged();
 }
@@ -3501,11 +3568,24 @@ void NativePhotoEditor::mouseMoveEvent(QMouseEvent* event) {
             state.renderStrokes(); event->accept(); return;
         }
         if(!state.stroking) setCursor(state.textHandle(point) ? Qt::OpenHandCursor : Qt::ArrowCursor);
-        if(state.stroking && state.paint.contains(event->position())) { state.strokes[state.position-1].points.push_back((event->position()-state.paint.topLeft())/state.scale); state.rasterize(state.strokes[state.position-1]); state.renderStrokes(); } event->accept(); return; } if(!state.drag) { const auto crop=state.visual(); bool corner=false; for(const auto point:{crop.topLeft(),crop.topRight(),crop.bottomLeft(),crop.bottomRight()}) corner|=QRectF(point-QPointF(10,10),QSizeF(20,20)).contains(event->position()); setCursor(corner ? Qt::SizeFDiagCursor : crop.contains(event->position()) ? Qt::SizeAllCursor : Qt::ArrowCursor); return; }
+        if(state.stroking && state.paint.contains(event->position())) { state.strokes[state.position-1].points.push_back((event->position()-state.paint.topLeft())/state.scale); state.rasterize(state.strokes[state.position-1]); state.renderStrokes(); } event->accept(); return; } if(!state.drag) { const auto crop=state.visual(); int corner=0,index=0; for(const auto point:{crop.topLeft(),crop.topRight(),crop.bottomLeft(),crop.bottomRight()}) { ++index; if(QRectF(point-QPointF(10,10),QSizeF(20,20)).contains(event->position())) corner=index; } setCursor(corner ? (corner==2 || corner==3 ? Qt::SizeBDiagCursor : Qt::SizeFDiagCursor) : crop.contains(event->position()) ? Qt::SizeAllCursor : Qt::ArrowCursor); return; }
     const auto delta=(event->position()-state.paint.topLeft())/state.scale-state.origin;
     if(state.drag==5) state.bounded(state.startCrop.translated(delta));
-    else if(!state.circularCrop) { const bool right=state.drag==2 || state.drag==4,bottom=state.drag>=3; const QPointF anchor(right ? state.startCrop.left() : state.startCrop.right(),bottom ? state.startCrop.top() : state.startCrop.bottom()); const qreal maxWidth=right ? state.image.width()-anchor.x() : anchor.x(),maxHeight=bottom ? state.image.height()-anchor.y() : anchor.y(); const qreal width=std::clamp(state.startCrop.width()+(right ? delta.x() : -delta.x()),std::min(20/state.scale,maxWidth),maxWidth),height=std::clamp(state.startCrop.height()+(bottom ? delta.y() : -delta.y()),std::min(20/state.scale,maxHeight),maxHeight); state.bounded(QRectF(right ? anchor.x() : anchor.x()-width,bottom ? anchor.y() : anchor.y()-height,width,height)); }
-    else { const bool right=state.drag==2 || state.drag==4,bottom=state.drag>=3; const QPointF anchor(right ? state.startCrop.left() : state.startCrop.right(),bottom ? state.startCrop.top() : state.startCrop.bottom()); const qreal change=(right ? delta.x() : -delta.x())+(bottom ? delta.y() : -delta.y()); const qreal maximum=std::min(right ? state.image.width()-anchor.x() : anchor.x(),bottom ? state.image.height()-anchor.y() : anchor.y()); const qreal side=std::clamp(state.startCrop.width()+change/2,std::min(20/state.scale,maximum),maximum); state.bounded(QRectF(right ? anchor.x() : anchor.x()-side,bottom ? anchor.y() : anchor.y()-side,side,side)); }
+    else if(!state.circularCrop) {
+        const bool right=state.drag==2 || state.drag==4,bottom=state.drag>=3; const QPointF anchor(right ? state.startCrop.left() : state.startCrop.right(),bottom ? state.startCrop.top() : state.startCrop.bottom());
+        const qreal maxWidth=right ? state.image.width()-anchor.x() : anchor.x(),maxHeight=bottom ? state.image.height()-anchor.y() : anchor.y();
+        qreal width=std::clamp(state.startCrop.width()+(right ? delta.x() : -delta.x()),std::min(20/state.scale,maxWidth),maxWidth),height=std::clamp(state.startCrop.height()+(bottom ? delta.y() : -delta.y()),std::min(20/state.scale,maxHeight),maxHeight);
+        if(state.cropRatio>0) {
+            const auto ratio=state.startCrop.width()/state.startCrop.height(); const auto maximum=std::min(maxWidth,maxHeight*ratio),minimum=std::min(20/state.scale*std::max<qreal>(1,ratio),maximum);
+            // Native performCrop uses horizontal movement for non-square
+            // locked ratios; square/circle uses the larger outward change.
+            const auto change=qFuzzyCompare(ratio,1.)?std::max(right?delta.x():-delta.x(),bottom?delta.y():-delta.y()):(right?delta.x():-delta.x());
+            width=std::clamp(state.startCrop.width()+change,minimum,maximum); height=width/ratio;
+        }
+        const QRectF next(right ? anchor.x() : anchor.x()-width,bottom ? anchor.y() : anchor.y()-height,width,height);
+        if(state.cropRatio>0) { state.crop=next; update(); } else state.bounded(next);
+    }
+    else { const bool right=state.drag==2 || state.drag==4,bottom=state.drag>=3; const QPointF anchor(right ? state.startCrop.left() : state.startCrop.right(),bottom ? state.startCrop.top() : state.startCrop.bottom()); const qreal change=std::max(right ? delta.x() : -delta.x(),bottom ? delta.y() : -delta.y()); const qreal maximum=std::min(right ? state.image.width()-anchor.x() : anchor.x(),bottom ? state.image.height()-anchor.y() : anchor.y()); const qreal side=std::clamp(state.startCrop.width()+change,std::min(20/state.scale,maximum),maximum); state.bounded(QRectF(right ? anchor.x() : anchor.x()-side,bottom ? anchor.y() : anchor.y()-side,side,side)); }
     event->accept();
 }
 void NativePhotoEditor::mouseReleaseEvent(QMouseEvent* event) { if(event->button()==Qt::LeftButton) { const bool geometry=impl_->videoCropOnly && impl_->drag; impl_->drag=0; impl_->textDrag=0; impl_->finishStroke(); update(); if(geometry) emit geometryChanged(); event->accept(); } }
