@@ -119,6 +119,8 @@ if(Qt6_FOUND)
         app_desktop/native_media_layout.cpp app_desktop/native_media_layout.h
         app_desktop/desktop_assets.cpp app_desktop/desktop_assets.h
         app_desktop/desktop_widgets.cpp app_desktop/desktop_widgets.h
+        app_desktop/desktop_rich_text.h
+        app_desktop/desktop_rich_markdown.cpp app_desktop/desktop_rich_html.cpp
         app_desktop/preview_backend.cpp app_desktop/preview_backend.h)
     target_link_libraries(app_desktop PRIVATE Qt6::Svg)
     find_package(Qt6 REQUIRED COMPONENTS ZlibPrivate)
@@ -138,6 +140,12 @@ if(Qt6_FOUND)
     target_include_directories(app_desktop_native_typing_test PRIVATE "${PROJECT_SOURCE_DIR}/client/src")
     target_link_libraries(app_desktop_native_typing_test PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets)
     target_compile_features(app_desktop_native_typing_test PRIVATE cxx_std_20)
+    add_executable(app_desktop_rich_text_test
+        app_desktop/desktop_rich_text.h app_desktop/desktop_rich_text_test.cpp
+        app_desktop/desktop_rich_markdown.cpp app_desktop/desktop_rich_html.cpp)
+    target_include_directories(app_desktop_rich_text_test PRIVATE "${PROJECT_SOURCE_DIR}/client/src")
+    target_link_libraries(app_desktop_rich_text_test PRIVATE Qt6::Core Qt6::Gui)
+    target_compile_features(app_desktop_rich_text_test PRIVATE cxx_std_20)
     add_executable(app_desktop_prepared_archive_test
         app_desktop/prepared_archive.cpp app_desktop/prepared_files.cpp
         app_desktop/prepared_archive_test.cpp)

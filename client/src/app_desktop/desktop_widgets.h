@@ -1,5 +1,7 @@
 #pragma once
 
+#include "app_desktop/desktop_rich_text.h"
+
 #include <QPlainTextEdit>
 #include <QTextEdit>
 #include <QCheckBox>
@@ -760,29 +762,6 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
-struct NativeRichSpan {
-    int offset=0,length=0;
-    QString tags;
-    bool operator==(const NativeRichSpan& other) const { return offset==other.offset && length==other.length && tags==other.tags; }
-};
-struct NativeRichBlock {
-    int position=0,length=0,quoteId=0;
-    QString tag;
-    bool operator==(const NativeRichBlock& other) const { return position==other.position && length==other.length && quoteId==other.quoteId && tag==other.tag; }
-};
-// Native tag ids and UTF-16 offsets survive snapshots without HTML roundtrips.
-struct NativeRichTextState {
-    QString text;
-    QString rawText;
-    QVector<NativeRichSpan> spans;
-    QVector<NativeRichBlock> blocks;
-    bool hasFormatting() const { return !spans.empty() || !blocks.empty(); }
-    bool operator==(const NativeRichTextState& other) const { return text==other.text && rawText==other.rawText && spans==other.spans && blocks==other.blocks; }
-};
-// Nonmutating submit/save view; snapshots continue to contain the raw draft.
-NativeRichTextState native_apply_typed_markdown(const NativeRichTextState& state);
-bool native_requires_rich_submission(const NativeRichTextState& state);
-
 enum class NativeFormattingAction { Bold,Italic,Underline,Strikeout,Blockquote,Monospace,Spoiler,Link,Date,Clear,CodeLanguage };
 
 // InputField uses QTextEdit with rich HTML acceptance disabled. Formatting is
@@ -794,6 +773,8 @@ public:
     ~NativeTaggedTextEdit() override;
     void setFormattingEnabled(bool enabled,bool notes=false);
     bool formattingEnabled() const;
+    void setPrivateMimeFormattingEnabled(bool enabled);
+    bool privateMimeFormattingEnabled() const;
     NativeRichTextState richState() const;
     NativeRichTextState selectedRichState() const;
     NativeRichTextState appliedRichState() const;
