@@ -2303,7 +2303,7 @@ public:
                 const auto text=editor->document()->toPlainText();for(int i=int(text.size())-1;i>=0;--i) if(text[i]=='\n' || text[i]=='\r' || text[i]==QChar::LineSeparator || text[i]==QChar::ParagraphSeparator) { auto one=QTextCursor(editor->document());one.setPosition(i);one.setPosition(i+1,QTextCursor::KeepAnchor);one.insertText(" ",one.charFormat()); }
                 cursor.endEditBlock();
             }
-            if(error_) {error_=false;editor->setAccessibleDescription({});editor->setToolTip({});animateValue(errorAnimation_,errorValue_,0.);}refreshHeight();animate();update();
+            clearError();refreshHeight();animate();update();
         });
         connect(editor->document()->documentLayout(),&QAbstractTextDocumentLayout::documentSizeChanged,this,[this] { refreshHeight(); });
         refreshNativePalette();setFixedHeight(55);
@@ -2316,6 +2316,7 @@ public:
         if(!error_) {error_=true;animateValue(errorAnimation_,errorValue_,1.);if(focusValue_<=0.) {borderStart_=width()/2;animateValue(borderAnimation_,0.,1.);}}
         editor->setFocus();update();
     }
+    void clearError() {if(!error_) return;error_=false;editor->setAccessibleDescription({});editor->setToolTip({});animateValue(errorAnimation_,errorValue_,0.);update();}
     bool errorShown() const { return error_; }
     void refreshNativePalette() { editor->setStyleSheet(QString("QTextEdit {background:transparent;border:0;padding:0;font-family:'Open Sans';font-size:14px;color:%1;selection-background-color:%2;selection-color:%3;}").arg(native_settings_body_ink().name(),native_resolved_color("msgInBgSelected",QColor("#c2dcf2")).name(),native_resolved_color("historyTextInFgSelected",Qt::black).name()));editor->refreshRichPalette();update(); }
 protected:
@@ -9857,7 +9858,7 @@ private:
         auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0); auto* heading=new NativeSettingsTitle(dialog->windowTitle()); heading->setContentsMargins(22,0,22,0); heading->setFixedHeight(56); heading->setStyleSheet("font-size:16px;font-weight:600;background:transparent;"); root->addWidget(heading);
         auto* scroll=new NativeSettingsScrollArea(); scroll->setWidgetResizable(true); scroll->setFrameShape(QFrame::NoFrame); scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff); auto* content=new QWidget(); auto* body=new QVBoxLayout(content); body->setContentsMargins(0,0,0,0); body->setSpacing(0); scroll->setWidget(content); root->addWidget(scroll,1);
         auto expires=std::make_shared<qint64>(link.expires_at_ms); auto limit=std::make_shared<int>(link.usage_limit); auto* approval=new NativeSettingsToggleRow("Request admin approval"); approval->setObjectName("inviteApproval"); approval->toggleButton()->setChecked(link.request_approval); body->addWidget(approval); body->addWidget(new NativeSettingsHelpDivider("Turn this on if you want users to join only after they are approved by an admin."));
-        auto* nameWrap=new QWidget(); auto* nameLayout=new QVBoxLayout(nameWrap); nameLayout->setContentsMargins(22,8,22,16); auto* name=new NativeFloatingLineEdit(); name->setObjectName("inviteLinkName"); name->setPlaceholderText("Link Name (optional)"); name->setMaxLength(32); name->setText(qstr(link.title)); name->setStyleSheet(QString("QLineEdit {background:transparent;border:0;border-bottom:1px solid %1;border-radius:0;padding:28px 0 4px;font-size:14px;color:%2;}").arg(desktop_ui::design::active_theme().border_input,desktop_ui::design::active_theme().text_primary)); nameLayout->addWidget(name); body->addWidget(nameWrap); body->addWidget(new NativeSettingsHelpDivider("Only admins will see this name.")); native_settings_section(body,"Limit by time period");
+        auto* nameWrap=new QWidget();auto* nameLayout=new QVBoxLayout(nameWrap);nameLayout->setContentsMargins(22,8,22,16);auto* nameField=new NativeRichDialogField("Link Name (optional)",true,nameWrap);nameField->setObjectName("inviteLinkNameField");auto* name=nameField->editor;name->setObjectName("inviteLinkName");name->setHardLimit(32);name->setPlainText(qstr(link.title));name->setProperty("nativeSingleLineSubmit",true);nameLayout->addWidget(nameField);body->addWidget(nameWrap);body->addWidget(new NativeSettingsHelpDivider("Only admins will see this name."));native_settings_section(body,"Limit by time period");
         auto* times=new QWidget(); auto* timesLayout=new QVBoxLayout(times); timesLayout->setContentsMargins(22,0,22,0); timesLayout->setSpacing(0); auto timeRadios=std::make_shared<QVector<QPair<qint64,QPointer<NativeRadioButton>>>>(); auto* timeGroup=new QButtonGroup(dialog); const QList<qint64> values={0,-3600,-86400,-604800}; const QStringList labels={"No limit","1 hour","1 day","1 week"};
         for(int i=0;i<values.size();++i) { auto* radio=new NativeRadioButton(labels[i]); radio->setObjectName("inviteExpire"+QString::number(i)); radio->setFixedHeight(38); radio->setProperty("nativeIndicatorTop",0); radio->setProperty("nativeIndicatorTextTop",1); radio->setProperty("nativeIndicatorTextSkip",12); radio->setStyleSheet("background:transparent;font-size:14px;"); timeGroup->addButton(radio); timesLayout->addWidget(radio); timeRadios->push_back({values[i],radio}); radio->setChecked(*expires==values[i]); QObject::connect(radio,&QRadioButton::toggled,dialog,[expires,value=values[i]](bool on) { if(on) *expires=value; }); }
         auto* customTime=new NativeRadioButton(link.expires_at_ms ? QDateTime::fromMSecsSinceEpoch(link.expires_at_ms).toString("MMM d, yyyy HH:mm") : "Custom"); customTime->setObjectName("inviteExpireCustom"); customTime->setFixedHeight(38); customTime->setStyleSheet("background:transparent;font-size:14px;"); timeGroup->addButton(customTime); timesLayout->addWidget(customTime); customTime->setChecked(*expires>0); body->addWidget(times); body->addWidget(new NativeSettingsHelpDivider("You can make the link expire after a certain time."));
@@ -9869,7 +9870,7 @@ private:
         QObject::connect(customUsage,&QRadioButton::clicked,dialog,[this,dialog,limit,usageRadios,customUsage,editorValid] { for(const auto& radio:*usageRadios) if(radio.first==*limit && radio.second) radio.second->setChecked(true); auto* box=new QDialog(this); box->setObjectName("inviteUsageLimitModal"); box->setAttribute(Qt::WA_DeleteOnClose); box->setWindowTitle("User limit"); auto* layout=new QVBoxLayout(box); layout->setContentsMargins(22,18,22,10); auto* title=new NativeSettingsTitle("User limit"); title->setFixedHeight(30); layout->addWidget(title); auto* input=new NativeFloatingLineEdit(); input->setObjectName("inviteUsageLimit"); input->setPlaceholderText("Enter custom limit"); input->setValidator(new QIntValidator(1,200000,input)); if(*limit) input->setText(QString::number(*limit)); layout->addWidget(input); auto* actions=new QHBoxLayout(); actions->addStretch(); auto* cancel=new NativeBoxButton("Cancel"); auto* save=new NativeBoxButton("Save"); save->setObjectName("inviteUsageLimitSave"); for(auto* button:{cancel,save}) { button->setProperty("nativeCallFooter",true); style_native_box_button(button); button->setFixedHeight(34); actions->addWidget(button); } layout->addLayout(actions); QObject::connect(cancel,&QPushButton::clicked,box,&QDialog::reject); QObject::connect(save,&QPushButton::clicked,box,[box,input,limit,customUsage=QPointer<NativeRadioButton>(customUsage),editorValid] { if(!editorValid() || !customUsage) { box->reject(); return; } if(!input->hasAcceptableInput()) { input->showError("Enter a limit from 1 to 200000"); return; } *limit=input->text().toInt(); customUsage->setText(QString::number(*limit)); customUsage->setChecked(true); box->accept(); }); QObject::connect(dialog,&QDialog::finished,box,&QDialog::reject); box->resize(320,layout->sizeHint().height()); present_dialog(box); input->setFocus(); });
         auto* error=new QLabel(); error->setObjectName("inviteLinkError"); error->setWordWrap(true); error->setContentsMargins(22,0,22,0); error->setStyleSheet("color:#d14e4e;background:transparent;font-size:13px;"); error->hide(); root->addWidget(error);
         auto* actions=new QHBoxLayout(); actions->setContentsMargins(12,8,12,8); actions->addStretch(); auto* cancel=new NativeBoxButton("Cancel"); cancel->setObjectName("inviteEditorCancel"); auto* save=new NativeBoxButton(link.id.empty() ? "Create" : "Save"); save->setObjectName("inviteEditorSave"); for(auto* button:{cancel,save}) { button->setProperty("nativeCallFooter",true); style_native_box_button(button); button->setAutoDefault(false); button->setFixedHeight(34); actions->addWidget(button); } root->addLayout(actions); QObject::connect(cancel,&QPushButton::clicked,dialog,&QDialog::reject);
-        QObject::connect(save,&QPushButton::clicked,dialog,[this,state,dialog,link,name,expires,limit,approval,error,editorValid] { if(!editorValid()) { dialog->reject(); return; } const auto expiry=*expires<0 ? QDateTime::currentMSecsSinceEpoch()-*expires*1000 : *expires; const auto result=desktop_ui::preview_save_invite_link(*state->provider,state->peer,link.id,str(name->text()),expiry,*limit,approval->toggleButton()->isChecked()); if(!result.ok) { error->setText(qstr(result.error_message)); error->show(); return; } dialog->accept(); finish_invite_mutation(state); if(link.id.empty()) show_invite_link_details(state,result.link.id); });
+        QObject::connect(save,&QPushButton::clicked,dialog,[this,state,dialog,link,name,expires,limit,approval,error,editorValid] { if(!editorValid()) { dialog->reject(); return; } const auto expiry=*expires<0 ? QDateTime::currentMSecsSinceEpoch()-*expires*1000 : *expires; const auto result=desktop_ui::preview_save_invite_link(*state->provider,state->peer,link.id,str(name->toPlainText()),expiry,*limit,approval->toggleButton()->isChecked()); if(!result.ok) { error->setText(qstr(result.error_message)); error->show(); return; } dialog->accept(); finish_invite_mutation(state); if(link.id.empty()) show_invite_link_details(state,result.link.id); });
         present_dialog(dialog); name->setFocus();
     }
 
@@ -11590,26 +11591,26 @@ protected:
         auto* header=new QWidget(); header->setFixedHeight(48); auto* title_layout=new QHBoxLayout(header);
         title_layout->setContentsMargins(24,0,24,0); title_layout->addWidget(new NativeSettingsTitle("New Contact")); root->addWidget(header);
         auto* fields=new QWidget(); fields->setObjectName("contactFields"); fields->setFixedHeight(228);
-        auto* first=new NativeFloatingLineEdit(fields); first->setObjectName("contactFirstName"); first->setMaxLength(64); first->setPlaceholderText("First name");
-        auto* last=new NativeFloatingLineEdit(fields); last->setObjectName("contactLastName"); last->setMaxLength(64); last->setPlaceholderText("Last name");
+        auto* firstField=new NativeRichDialogField("First name",true,fields);firstField->setObjectName("contactFirstNameField");auto* first=firstField->editor;first->setObjectName("contactFirstName");first->setHardLimit(64);first->setPlainText(QString());first->setProperty("nativeSingleLineSubmit",true);
+        auto* lastField=new NativeRichDialogField("Last name",true,fields);lastField->setObjectName("contactLastNameField");auto* last=lastField->editor;last->setObjectName("contactLastName");last->setHardLimit(64);last->setPlainText(QString());last->setProperty("nativeSingleLineSubmit",true);
         auto* phone=new NativeFloatingLineEdit(fields); phone->setObjectName("contactPhone"); phone->setPlaceholderText("Phone number or username");
         // AddContactBox: boxPadding.left24 + contactPadding.left49;
         //55px fields,9px name skip and30px phone skip; box content starts2px down.
-        first->setGeometry(73,2,267,55); last->setGeometry(73,66,267,55); phone->setGeometry(73,151,267,55);
+        firstField->setGeometry(73,2,267,55); lastField->setGeometry(73,66,267,55); phone->setGeometry(73,151,267,55);
         const auto& theme=desktop_ui::design::active_theme();
         const auto field_style=QString("QLineEdit {background:%1;border:none;border-bottom:1px solid %2;border-radius:0;padding:28px 0 4px;font-size:14px;color:%3;}").arg(theme.surface,theme.border_input,theme.text_primary);
-        for(auto* field:{first,last,phone}) field->setStyleSheet(field_style);
+        phone->setStyleSheet(field_style);
         auto* name_icon=new QLabel(fields); name_icon->setObjectName("contactNameIcon"); name_icon->setGeometry(19,25,28,28); name_icon->setPixmap(line_icon("name",28,QColor(desktop_ui::design::native_settings_colors().muted_icon)).pixmap(28,28));
         auto* phone_icon=new QLabel(fields); phone_icon->setObjectName("contactPhoneIcon"); phone_icon->setGeometry(19,174,28,28); phone_icon->setPixmap(line_icon("phone",28,QColor(desktop_ui::design::native_settings_colors().muted_icon)).pixmap(28,28)); root->addWidget(fields);
         auto* footer=new QWidget(); footer->setFixedHeight(54); auto* actions=new QHBoxLayout(footer); actions->setContentsMargins(6,10,10,10); actions->setSpacing(0); actions->addStretch();
         auto* cancel=new QPushButton("Cancel"); auto* create=new QPushButton("Add Contact"); create->setObjectName("contactCreateAction");
         for(auto* action:{cancel,create}) { action->setAutoDefault(false); action->setFixedHeight(34); action->setStyleSheet(QString("QPushButton {background:transparent;border:none;border-radius:3px;padding:0 12px;min-height:0;font-size:13px;font-weight:600;color:%1;} QPushButton:hover {background:%2;}").arg(desktop_ui::design::native_settings_colors().active_text,theme.hover)); actions->addWidget(action); } root->addWidget(footer);
         QObject::connect(cancel,&QPushButton::clicked,dialog,&QDialog::reject);
-        QObject::connect(create,&QPushButton::clicked,dialog,[dialog,first,last,phone,create,submit] {
-            if(first->text().trimmed().isEmpty() && last->text().trimmed().isEmpty()) { first->showError("Enter a name"); return; }
+        QObject::connect(create,&QPushButton::clicked,dialog,[dialog,first,last,firstField,phone,create,submit] {
+            if(first->toPlainText().trimmed().isEmpty() && last->toPlainText().trimmed().isEmpty()) { firstField->showError("Enter a name"); return; }
             const auto value=phone->text().trimmed();
             if(value.isEmpty()) { phone->showError("Enter a phone number or username"); return; }
-            const auto alias=(first->text().trimmed()+" "+last->text().trimmed()).trimmed();
+            const auto alias=(first->toPlainText().trimmed()+" "+last->toPlainText().trimmed()).trimmed();
             create->setEnabled(false);
             submit(value,alias,[dialog=QPointer<QDialog>(dialog),create=QPointer<QPushButton>(create),phone=QPointer<NativeFloatingLineEdit>(phone),value](QString error) {
                 if(!dialog) return;
@@ -11619,10 +11620,10 @@ protected:
                 else if(phone) { phone->setAccessibleDescription(error); phone->setToolTip(error); }
             });
         });
-        QObject::connect(first,&QLineEdit::returnPressed,dialog,[last] { last->setFocus(); });
-        QObject::connect(last,&QLineEdit::returnPressed,dialog,[phone] { phone->setFocus(); });
+        firstField->submit=[last] {last->setFocus();};
+        lastField->submit=[phone] {phone->setFocus();};
         QObject::connect(phone,&QLineEdit::returnPressed,create,&QPushButton::click);
-        QObject::connect(last,&QLineEdit::textChanged,first,[first](const QString& value) { if(!value.trimmed().isEmpty()) first->clearError(); });
+        QObject::connect(last,&NativeTaggedTextEdit::textChanged,firstField,[last,firstField] {if(!last->toPlainText().trimmed().isEmpty()) firstField->clearError();});
         QWidget::setTabOrder(first,last); QWidget::setTabOrder(last,phone); QWidget::setTabOrder(phone,cancel); QWidget::setTabOrder(cancel,create);
         present_dialog(dialog); first->setFocus();
     }
@@ -11645,9 +11646,9 @@ protected:
         const auto metadata=client_ ? desktop_ui::preview_peer_details(*client_,same_person ? conversation->conversation_id : str(target)) : desktop_ui::PreviewPeerDetails{};
         auto* phone_label=new QLabel(metadata.phone.empty() ? QStringLiteral("Mobile hidden") : qstr(metadata.phone),cover); phone_label->setObjectName("peerContactPhone"); phone_label->setTextFormat(Qt::PlainText); phone_label->setStyleSheet(QString("color:%1;font-size:13px;").arg(native_settings_muted_ink().name())); phone_label->setGeometry(109,57,235,18); content->addWidget(cover);
         auto* names=new QWidget(); names->setObjectName("peerContactNames"); auto* fields=new QVBoxLayout(names); fields->setContentsMargins(19,0,19,10); fields->setSpacing(10);
-        auto* first=new NativeFloatingLineEdit(names); first->setObjectName("peerContactFirstName"); first->setMaxLength(64); first->setPlaceholderText("First name"); first->setText(known_name.section(' ',0,0)); fields->addWidget(first);
-        auto* last=new NativeFloatingLineEdit(names); last->setObjectName("peerContactLastName"); last->setMaxLength(64); last->setPlaceholderText("Last name"); last->setText(known_name.section(' ',1)); fields->addWidget(last);
-        QObject::connect(last,&QLineEdit::textChanged,dialog,[first,last] { if(!last->text().trimmed().isEmpty()) first->clearError(); });
+        auto* firstField=new NativeRichDialogField("First name",true,names);firstField->setObjectName("peerContactFirstNameField");auto* first=firstField->editor;first->setObjectName("peerContactFirstName");first->setHardLimit(64);first->setPlainText(known_name.section(' ',0,0));first->setProperty("nativeSingleLineSubmit",true);fields->addWidget(firstField);
+        auto* lastField=new NativeRichDialogField("Last name",true,names);lastField->setObjectName("peerContactLastNameField");auto* last=lastField->editor;last->setObjectName("peerContactLastName");last->setHardLimit(64);last->setPlainText(known_name.section(' ',1));last->setProperty("nativeSingleLineSubmit",true);fields->addWidget(lastField);
+        QObject::connect(last,&NativeTaggedTextEdit::textChanged,dialog,[first,last,firstField] { if(!last->toPlainText().trimmed().isEmpty()) firstField->clearError(); });
         content->addWidget(names);
         const QString note_key=qstr(store_.account_scope())+"/"+target;
         content->addSpacing(6); auto* notes_divider=new NativeSettingsDivider(); notes_divider->setObjectName("peerContactNotesDivider"); content->addWidget(notes_divider); content->addSpacing(6);
@@ -11691,12 +11692,12 @@ protected:
             content->addSpacing(6);
             auto* photo_help=new NativeSettingsHelpDivider(); photo_help->setObjectName("peerContactPhotoHelp"); content->addWidget(photo_help); content->addSpacing(6);
             const auto refresh_photo_labels=[first,suggest_photo,set_photo,photo_help] {
-                auto name=first->text().trimmed(); if(name.isEmpty()) name=QChar(0x2026);
+                auto name=first->toPlainText().trimmed(); if(name.isEmpty()) name=QChar(0x2026);
                 suggest_photo->setText("Suggest Photo for "+name); suggest_photo->setAccessibleName(suggest_photo->text());
                 set_photo->setText("Set Photo for "+name); set_photo->setAccessibleName(set_photo->text());
                 photo_help->setText("You can replace "+name+"'s photo with another photo that only you will see.");
             };
-            QObject::connect(first,&QLineEdit::textChanged,dialog,[refresh_photo_labels] { refresh_photo_labels(); }); refresh_photo_labels();
+            QObject::connect(first,&NativeTaggedTextEdit::textChanged,dialog,[refresh_photo_labels] { refresh_photo_labels(); }); refresh_photo_labels();
         }
         NativeSettingsRow* remove_contact=nullptr;
         if(editing) { remove_contact=new NativeSettingsRow("Delete Contact"); remove_contact->setObjectName("peerContactDelete"); remove_contact->setProperty("nativeSettingsAttention",true); content->addWidget(remove_contact); }
@@ -11706,18 +11707,18 @@ protected:
         content->addStretch();
         auto* buttons=new QHBoxLayout(); buttons->setContentsMargins(18,6,18,10); buttons->addStretch(); auto* cancel=new QPushButton("Cancel"); cancel->setObjectName("ghost"); buttons->addWidget(cancel); auto* done=new QPushButton("Done"); done->setObjectName("ghost"); buttons->addWidget(done); root->addLayout(buttons);
         QObject::connect(cancel,&QPushButton::clicked,dialog,&QDialog::reject);
-        QObject::connect(done,&QPushButton::clicked,dialog,[this,dialog,first,last,note,note_field,share,done,note_key,target,editing,remove_contact,saved,owner=client_,generation=session_generation_] {
-            if(first->text().trimmed().isEmpty() && last->text().trimmed().isEmpty()) { first->showError("Enter a name"); return; }
+        QObject::connect(done,&QPushButton::clicked,dialog,[this,dialog,first,last,firstField,note,note_field,share,done,note_key,target,editing,remove_contact,saved,owner=client_,generation=session_generation_] {
+            if(first->toPlainText().trimmed().isEmpty() && last->toPlainText().trimmed().isEmpty()) { firstField->showError("Enter a name"); return; }
             const int excess=-note_field->remainingCharacters();
             if(note->isEnabled() && excess>0) {
                 show_native_toast(QString("You've reached the contact note limit. Please make the note shorter by %1 %2.").arg(excess).arg(excess==1 ? "character" : "characters")); note->setFocus(Qt::OtherFocusReason); return;
             }
             if(!owner || client_!=owner || generation!=session_generation_) { show_native_toast("Account changed. Reopen this form."); return; }
-            const auto alias=str((first->text().trimmed()+" "+last->text().trimmed()).trimmed());
+            const auto alias=str((first->toPlainText().trimmed()+" "+last->toPlainText().trimmed()).trimmed());
             const auto note_raw=note->richState(); const auto note_rich=note->appliedRichState(); const auto note_value=note_rich.text; const bool share_value=share->isChecked();
             dialog->setAccessibleDescription({}); done->setEnabled(false); if(remove_contact) remove_contact->setEnabled(false);
             run_detail_contact_list_action(editing ? "Saving contact name..." : "Adding contact...",[target=str(target),display=alias,editing](auto* client) { if(editing) return client->edit_contact(target, display); auto result=client->add_contact(target); if(result.ok) result=client->edit_contact(target, display); return result; },
-                [this,dialog=QPointer<QDialog>(dialog),done=QPointer<QPushButton>(done),note_key,note_value,note_rich,note_raw,note=QPointer<NativeTaggedTextEdit>(note),first=QPointer<QLineEdit>(first),last=QPointer<QLineEdit>(last),share=QPointer<QCheckBox>(share),alias,share_value,saved,remove_contact=QPointer<NativeSettingsRow>(remove_contact)](const auto& result) {
+                [this,dialog=QPointer<QDialog>(dialog),done=QPointer<QPushButton>(done),note_key,note_value,note_rich,note_raw,note=QPointer<NativeTaggedTextEdit>(note),first=QPointer<NativeTaggedTextEdit>(first),last=QPointer<NativeTaggedTextEdit>(last),share=QPointer<QCheckBox>(share),alias,share_value,saved,remove_contact=QPointer<NativeSettingsRow>(remove_contact)](const auto& result) {
                     if(!dialog) return;
                     if(done) done->setEnabled(true); if(remove_contact) remove_contact->setEnabled(true);
                     if(!result.ok) {
@@ -11725,7 +11726,7 @@ protected:
                         dialog->setAccessibleDescription(error); show_native_toast(error); return;
                     }
                     private_contact_notes_[note_key]=note_value; private_contact_note_formats_[note_key]=note_rich; contact_phone_preferences_[note_key]=share_value; if(saved) saved(result);
-                    const bool same=note && first && last && share && note->richState()==note_raw && str((first->text().trimmed()+" "+last->text().trimmed()).trimmed())==alias && share->isChecked()==share_value;
+                    const bool same=note && first && last && share && note->richState()==note_raw && str((first->toPlainText().trimmed()+" "+last->toPlainText().trimmed()).trimmed())==alias && share->isChecked()==share_value;
                     if(dialog && !same) {show_native_toast("Contact saved. Your newer changes have been kept.",dialog);return;}
                     if(dialog) dialog->accept();
                 });
@@ -11749,8 +11750,8 @@ protected:
             });
             confirmation->resize(confirmation->sizeHint()); present_dialog(confirmation); cancel_delete->setFocus();
         });
-        QObject::connect(first,&QLineEdit::returnPressed,dialog,[last] { last->setFocus(); });
-        QObject::connect(last,&QLineEdit::returnPressed,dialog,[done] { done->click(); });
+        const auto submitName=[first,last,done] {if(first->toPlainText().trimmed().isEmpty() && last->toPlainText().trimmed().isEmpty()) first->setFocus();else if(first->hasFocus()) last->setFocus();else done->click();};
+        firstField->submit=submitName;lastField->submit=submitName;
         auto* resize_timer=new QTimer(dialog); resize_timer->setSingleShot(true);
         QObject::connect(resize_timer,&QTimer::timeout,dialog,[dialog,root,body,content,buttons] {
             content->invalidate(); body->setMinimumHeight(content->sizeHint().height()); root->invalidate(); root->activate();
@@ -11758,11 +11759,11 @@ protected:
         });
         note_field->setHeightChangedCallback([resize_timer] { resize_timer->start(0); });
         for(auto* widget:dialog->findChildren<QWidget*>()) if(widget->property("nativeSettingsHelpDivider").toBool()) static_cast<NativeSettingsHelpDivider*>(widget)->setHeightChangedCallback([resize_timer] { resize_timer->start(0); });
-        QObject::connect(first,&QLineEdit::textChanged,resize_timer,[resize_timer] { resize_timer->start(0); });
+        QObject::connect(first,&NativeTaggedTextEdit::textChanged,resize_timer,[resize_timer] { resize_timer->start(0); });
         body->setMinimumHeight(content->sizeHint().height()); root->activate(); dialog->resize(364,std::max(532,48+content->sizeHint().height()+buttons->sizeHint().height()));
         present_dialog(dialog);
         resize_timer->start(0);
-        if(first->text().trimmed().isEmpty() && last->text().trimmed().isEmpty()) first->setFocus(); else last->setFocus();
+        if(first->toPlainText().trimmed().isEmpty() && last->toPlainText().trimmed().isEmpty()) first->setFocus(); else last->setFocus();
     }
 
     void show_contacts_dialog() {
@@ -12366,8 +12367,7 @@ protected:
         top_layout->addWidget(avatar, 0, Qt::AlignTop);
         auto* fields = new QVBoxLayout();
         fields->setSpacing(0); fields->setContentsMargins(0,5,0,12);
-        auto* name = new NativeFloatingLineEdit(); name->setObjectName("telegramCreateInput"); name->setPlaceholderText(channel_mode ? "Channel name" : "Group name"); name->setMaxLength(128);
-        name->setStyleSheet(QString("QLineEdit {background:transparent;border:none;border-bottom:1px solid %1;border-radius:0;padding:28px 0 4px;font-size:14px;color:%2;}").arg(desktop_ui::design::active_theme().border_input,desktop_ui::design::active_theme().text_primary)); fields->addWidget(name);
+        auto* nameField=new NativeRichDialogField(channel_mode ? "Channel name" : "Group name",true,dlg);nameField->setObjectName("telegramCreateInputField");auto* name=nameField->editor;name->setObjectName("telegramCreateInput");name->setHardLimit(128);name->setProperty("nativeSingleLineSubmit",true);fields->addWidget(nameField);
         auto* participants = new QLineEdit(dlg); participants->setObjectName("groupMemberIds"); participants->setPlaceholderText("Members"); participants->hide();
         NativeContactNoteField* description=nullptr;
         if(channel_mode) { description=new NativeContactNoteField(dlg); description->setChannelDescriptionMode(); }
@@ -12434,16 +12434,16 @@ protected:
         });
 
         QObject::connect(create, &QPushButton::clicked, this,
-            [this, dlg, name, participants, description, members, member_step, create, status, channel_mode,first_row,member_header,member_search_wrap,member_search,more,root,member_spacer_index,actions] {
+            [this, dlg, name, nameField, participants, description, members, member_step, create, status, channel_mode,first_row,member_header,member_search_wrap,member_search,more,root,member_spacer_index,actions] {
                 if (channel_mode) {
-                    if (name->text().trimmed().isEmpty()) { name->showError("Enter a channel name"); status->hide(); name->setFocus(); return; }
-                    show_channel_type_dialog(name->text().trimmed(), description->editor()->toPlainText().trimmed(), dlg);
+                    if (name->toPlainText().trimmed().isEmpty()) { nameField->showError("Enter a channel name"); status->hide(); name->setFocus(); return; }
+                    show_channel_type_dialog(name->toPlainText().trimmed(), description->editor()->toPlainText().trimmed(), dlg);
                     return;
                 }
                 if (!client_) return;
-                const QString typed_title = name->text().trimmed();
+                const QString typed_title = name->toPlainText().trimmed();
                 if (typed_title.isEmpty()) {
-                    name->showError("Enter a name");
+                    nameField->showError("Enter a name");
                     status->clear(); status->hide();
                     name->setFocus();
                     return;
@@ -12537,6 +12537,7 @@ protected:
             description->setHeightChangedCallback([resize_timer] { resize_timer->start(0); });
             description->setSubmitHandler([create=QPointer<QPushButton>(create)] { if(create && create->isEnabled()) create->click(); }); resize_timer->start(0);
         }
+        nameField->submit=[name,nameField,description,create] {if(name->toPlainText().trimmed().isEmpty()) nameField->showError();else if(description) description->editor()->setFocus();else create->click();};
         more->raise(); present_dialog(dlg); name->setFocus(Qt::OtherFocusReason);
     }
 
@@ -15764,10 +15765,10 @@ protected:
         paint->click(); form->findChild<QToolButton*>("photoEditorTool_eraser")->click(); const auto textStart=originalTextRect.topLeft()+QPointF(3,12); stroke(textStart-QPointF(30,0),textStart+QPointF(65,0)); require(editor->editedImage().convertToFormat(QImage::Format_RGBA8888)==withText,"photo eraser removed text instead of only drawing lines"); undo->click(); require(editor->editedImage().convertToFormat(QImage::Format_RGBA8888)==drawn,"photo empty eraser inserted an Undo command"); redo->click(); form->findChild<QPushButton*>("photoEditorPaintDone")->click();
         paint->click(); form->findChild<QToolButton*>("photoEditorTool_pen")->click(); stroke(b,a+QPointF(0,30)); require(editor->editedImage().convertToFormat(QImage::Format_RGBA8888)!=withText,"photo second painting session changed no pixels"); form->findChild<QPushButton*>("photoEditorPaintCancel")->click(); require(editor->editedImage().convertToFormat(QImage::Format_RGBA8888)==withText && form->isVisible(),"photo paint Cancel failed transactional restoration");
         capture(form,"photo-editor-painted-crop-runtime"); require(form->findChild<QPushButton*>("photoEditorApply")->isEnabled(),"local photo preview cannot be applied"); form->findChild<QPushButton*>("photoEditorApply")->click(); qApp->processEvents(); require(!first_top_level("photoEditorModal") && !avatar->property("selectedAvatarImage").value<QImage>().isNull() && avatar->pixmap().toImage()!=oldAvatar,"photo Done did not apply local crop preview"); capture(profile,"photo-editor-applied-runtime"); profile->close(); qApp->processEvents();
-        show_peer_contact_form("blake",true,"Hello Blake"); auto* contact=first_top_level("peerContactModal"); require(contact,"contact photo owner missing"); auto* first=contact->findChild<QLineEdit*>("peerContactFirstName"); first->setText("Photo draft"); auto* note=contact->findChild<NativeTaggedTextEdit*>("peerContactNote"); require(note,"contact photo Notes editor missing"); note->setPlainText("Preserved photo draft");
+        show_peer_contact_form("blake",true,"Hello Blake"); auto* contact=first_top_level("peerContactModal"); require(contact,"contact photo owner missing"); auto* first=contact->findChild<NativeTaggedTextEdit*>("peerContactFirstName"); first->setPlainText("Photo draft"); auto* note=contact->findChild<NativeTaggedTextEdit*>("peerContactNote"); require(note,"contact photo Notes editor missing"); note->setPlainText("Preserved photo draft");
         for(const auto& name:{QString("peerContactSuggestPhoto"),QString("peerContactSetPhoto")}) {
             auto* action=contact->findChild<NativeSettingsRow*>(name); require(action && action->isEnabled(),"contact photo entry is unavailable"); auto* scroll=contact->findChild<QScrollArea*>("peerContactScroll"); scroll->ensureWidgetVisible(action); qApp->processEvents(); form=open(action);
-            auto* apply=form->findChild<QPushButton*>("photoEditorApply"); require(apply && !apply->isEnabled(),"unsupported contact photo service exposed fake Save"); auto* about=form->findChild<QLabel*>("photoEditorAbout"); require(about && about->textFormat()==Qt::RichText && about->text().contains("Hello") && !about->text().contains("Photo draft"),"contact photo confirmation replaced actual peer identity with unsaved draft or lost native emphasis"); apply->click(); require(form->isVisible(),"disabled contact photo confirmation closed the editor"); capture(form,name=="peerContactSuggestPhoto" ? "photo-editor-suggest-runtime" : "photo-editor-private-runtime"); form->findChild<QPushButton*>("photoEditorCancel")->click(); qApp->processEvents(); require(contact->isVisible() && first->text()=="Photo draft" && note->toPlainText()=="Preserved photo draft","photo Cancel lost contact name/note draft");
+            auto* apply=form->findChild<QPushButton*>("photoEditorApply"); require(apply && !apply->isEnabled(),"unsupported contact photo service exposed fake Save"); auto* about=form->findChild<QLabel*>("photoEditorAbout"); require(about && about->textFormat()==Qt::RichText && about->text().contains("Hello") && !about->text().contains("Photo draft"),"contact photo confirmation replaced actual peer identity with unsaved draft or lost native emphasis"); apply->click(); require(form->isVisible(),"disabled contact photo confirmation closed the editor"); capture(form,name=="peerContactSuggestPhoto" ? "photo-editor-suggest-runtime" : "photo-editor-private-runtime"); form->findChild<QPushButton*>("photoEditorCancel")->click(); qApp->processEvents(); require(contact->isVisible() && first->toPlainText()=="Photo draft" && note->toPlainText()=="Preserved photo draft","photo Cancel lost contact name/note draft");
         }
         contact->close(); qApp->processEvents(); check_preview_media_crop_modes(); std::cout<<"[ok ] native photo choose/paste/crop/rotate/flip/drag/Cancel/local preview; painting tools/Undo/Redo/text/transactional Cancel; contact saving/backend unverified\n";
     }
@@ -15821,8 +15822,9 @@ protected:
         auto capture=[this](QWidget* widget,const QString& name) { if(!args_.smoke_save_dir.empty()) widget->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(name+".png")); };
         const auto mode=QSettings().value("chat/send_on_enter",true); const auto restoreMode=qScopeGuard([mode] { QSettings().setValue("chat/send_on_enter",mode); }); QSettings().setValue("chat/send_on_enter",true);
         show_conversation_create_dialog(true); auto* form=first_top_level("newChannelModal"); require(form,"channel owner missing"); qApp->processEvents();
-        auto* title=static_cast<NativeFloatingLineEdit*>(form->findChild<QLineEdit*>("telegramCreateInput")); auto* field=static_cast<NativeContactNoteField*>(form->findChild<QWidget*>("channelDescriptionField")); auto* description=form->findChild<NativeTaggedTextEdit*>("telegramCreateDescription"); require(title && field && description && title->hasFocus() && field->height()==55 && field->mapTo(form,QPoint())==QPoint(24,103),"channel description lost native55px/minimum/24x103 placement or title focus");
-        const auto initial=form->size(); button(form,"Create")->click(); require(title->errorShown() && form->size()==initial && !first_top_level("channelTypeModal"),"empty channel title did not use source field error without layout jump"); title->setText("Multiline Preview Channel");
+        auto* title=dynamic_cast<NativeContactNoteEditor*>(form->findChild<NativeTaggedTextEdit*>("telegramCreateInput")); auto* field=static_cast<NativeContactNoteField*>(form->findChild<QWidget*>("channelDescriptionField")); auto* description=form->findChild<NativeTaggedTextEdit*>("telegramCreateDescription"); require(title && field && description && title->hasFocus() && field->height()==55 && field->mapTo(form,QPoint())==QPoint(24,103),"channel description lost native55px/minimum/24x103 placement or title focus");
+        check_preview_single_line_input(title,128,"channel-title-native-input");
+        const auto initial=form->size(); button(form,"Create")->click(); require(static_cast<NativeRichDialogField*>(title->parentWidget())->errorShown() && form->size()==initial && !first_top_level("channelTypeModal"),"empty channel title did not use source field error without layout jump"); title->setPlainText("Multiline Preview Channel");QKeyEvent channelTitleEnter(QEvent::KeyPress,Qt::Key_Return,Qt::ControlModifier|Qt::ShiftModifier);QApplication::sendEvent(title,&channelTitleEnter);require(description->hasFocus() && !first_top_level("channelTypeModal"),"channel title modifier Enter did not focus description");
         description->setFocus(); description->setPlainText("First line"); auto cursor=description->textCursor(); cursor.movePosition(QTextCursor::End); description->setTextCursor(cursor);
         QKeyEvent newline(QEvent::KeyPress,Qt::Key_Return,Qt::ShiftModifier,"\n"); QApplication::sendEvent(description,&newline); description->insertPlainText("Second line");
         require(description->toPlainText()=="First line\nSecond line" && !first_top_level("channelTypeModal"),"channel Shift+Enter did not preserve newline");
@@ -15850,7 +15852,7 @@ protected:
         const auto typeSize=type->size(); publicLink->setText("bad"); button(type,"Create")->click(); require(publicLink->errorShown() && type->size()==typeSize,"invalid public link caused sheet jump or no field error");
         publicLink->setText("draft_channel"); privateType->click(); require(publicLink->isHidden() && !type->findChild<QPushButton*>("channelInviteLink")->isEnabled() && type->findChild<QLabel*>("channelLinkTitle")->text()=="Invite link","private channel exposed fake invite service"); capture(type,"channel-type-private-runtime");
         publicType->click(); require(publicLink->isVisible() && publicLink->hasFocus() && publicLink->text()=="draft_channel" && type->size()==typeSize,"privacy switch lost public link draft/focus or changed height"); capture(type,"channel-type-public-runtime");
-        button(type,"Back")->click(); qApp->processEvents(); require(form->isVisible() && title->text()=="Multiline Preview Channel" && description->toPlainText()=="First line\nSecond line","channel Back lost title or multiline description");
+        button(type,"Back")->click(); qApp->processEvents(); require(form->isVisible() && title->toPlainText()=="Multiline Preview Channel" && description->toPlainText()=="First line\nSecond line","channel Back lost title or multiline description");
         if(args_.preview_channel) {
             button(form,"Create")->click(); type=first_top_level("channelTypeModal"); type->findChild<QLineEdit*>("channelPublicLink")->setText("multiline_preview"); button(type,"Create")->click();
             require(wait([this] { return !first_top_level("newChannelModal") && composer_->hasFocus(); }) && desktop_ui::preview_peer_details(*client_,store_.selected_conversation_id()).bio=="First line\nSecond line","preview channel lost multiline description or created-chat focus"); capture(this,"channel-description-created-runtime");
@@ -15884,14 +15886,15 @@ protected:
         auto button=[](QWidget* widget,const QString& text)->QPushButton* { for(auto* value:widget->findChildren<QPushButton*>()) if(value->text()==text) return value; return nullptr; };
         auto capture=[this](QWidget* widget,const QString& name) { if(!args_.smoke_save_dir.empty()) widget->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(name+".png")); };
         show_conversation_create_dialog(false); auto* form=first_top_level("newGroupModal"); require(form,"group options owner missing");
-        auto* name=static_cast<NativeFloatingLineEdit*>(form->findChild<QLineEdit*>("telegramCreateInput")); auto* members=form->findChild<QLineEdit*>("groupMemberIds"); auto* more=form->findChild<QToolButton*>("createMoreButton"); require(name && members && more && name->height()==55 && more->geometry()==QRect(316,0,48,54),"native group field/top menu geometry missing");
-        require(name->hasFocus(),"group name did not receive source initial focus"); require(form->childAt(more->pos()+QPoint(21,27))==more,"group content covers the actual More hit target"); name->setText("Auto-delete preview group"); members->setText("blake"); require(wait([form] { for(auto* motion:form->findChildren<QAbstractAnimation*>()) if(motion->state()==QAbstractAnimation::Running) return false; return true; }),"group name field motion did not settle"); capture(form,"group-options-entry-runtime");
+        auto* name=dynamic_cast<NativeContactNoteEditor*>(form->findChild<NativeTaggedTextEdit*>("telegramCreateInput")); auto* members=form->findChild<QLineEdit*>("groupMemberIds"); auto* more=form->findChild<QToolButton*>("createMoreButton"); require(name && members && more && name->parentWidget()->height()==55 && more->geometry()==QRect(316,0,48,54),"native group field/top menu geometry missing");
+        check_preview_single_line_input(name,128,"group-title-native-input");
+        require(name->hasFocus(),"group name did not receive source initial focus"); require(form->childAt(more->pos()+QPoint(21,27))==more,"group content covers the actual More hit target"); name->setPlainText("Auto-delete preview group"); members->setText("blake"); require(wait([form] { for(auto* motion:form->findChildren<QAbstractAnimation*>()) if(motion->state()==QAbstractAnimation::Running) return false; return true; }),"group name field motion did not settle"); capture(form,"group-options-entry-runtime");
         auto open=[&] {
             bool menu_ok=false;
             QTimer::singleShot(0,form,[&] { auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget()); if(!menu) return; const auto actions=menu->actions(); const int seconds=form->property("groupDraftAutoDeleteSeconds").toInt(); menu_ok=actions.size()==1 && actions[0]->text()==QString("Auto-Delete")+(seconds ? "\t"+native_auto_delete_tiny(seconds) : QString()) && !actions[0]->icon().isNull(); capture(menu,"group-options-menu-runtime"); menu->close(); if(menu_ok) actions[0]->trigger(); });
             more->click(); qApp->processEvents(); auto* dialog=first_top_level("groupAutoDeleteModal"); require(menu_ok && dialog && dialog->size()==QSize(320,302),"source group Auto-Delete menu/time box missing"); return dialog;
         };
-        auto* dialog=open(); auto* picker=static_cast<NativeBirthdayDrum*>(dialog->findChild<QWidget*>("groupAutoDeletePicker")); capture(dialog,"group-auto-delete-initial-runtime"); require(picker && picker->height()==200,"source auto-delete200px picker missing"); require(picker->count()==16 && picker->index()==0,"source auto-delete16periods/initial value changed"); require(picker->hasFocus(),"popup stole initial auto-delete picker focus"); picker->selectIndex(6); capture(dialog,"group-auto-delete-runtime"); button(dialog,"Save")->click(); qApp->processEvents(); require(form->property("groupDraftAutoDeleteSeconds").toInt()==604800 && name->text()=="Auto-delete preview group" && members->text()=="blake","auto-delete lost group draft or week value");
+        auto* dialog=open(); auto* picker=static_cast<NativeBirthdayDrum*>(dialog->findChild<QWidget*>("groupAutoDeletePicker")); capture(dialog,"group-auto-delete-initial-runtime"); require(picker && picker->height()==200,"source auto-delete200px picker missing"); require(picker->count()==16 && picker->index()==0,"source auto-delete16periods/initial value changed"); require(picker->hasFocus(),"popup stole initial auto-delete picker focus"); picker->selectIndex(6); capture(dialog,"group-auto-delete-runtime"); button(dialog,"Save")->click(); qApp->processEvents(); require(form->property("groupDraftAutoDeleteSeconds").toInt()==604800 && name->toPlainText()=="Auto-delete preview group" && members->text()=="blake","auto-delete lost group draft or week value");
         dialog=open(); picker=static_cast<NativeBirthdayDrum*>(dialog->findChild<QWidget*>("groupAutoDeletePicker")); require(picker->index()==6 && button(dialog,"Disable"),"configured TTL did not reopen with Disable"); picker->selectIndex(15); require(picker->accessibleDescription()=="1 year","source365day maximum changed"); button(dialog,"Cancel")->click(); qApp->processEvents(); require(form->property("groupDraftAutoDeleteSeconds").toInt()==604800,"TTL Cancel mutated group draft");
         dialog=open(); button(dialog,"Disable")->click(); qApp->processEvents(); require(form->property("groupDraftAutoDeleteSeconds").toInt()==0,"Disable did not clear group draft TTL");
         form->setProperty("groupAutoDeleteSupported",false); dialog=open(); require(!button(dialog,"Save")->isEnabled(),"unavailable creation TTL service exposes Save"); button(dialog,"Save")->click(); require(dialog->isVisible() && form->property("groupDraftAutoDeleteSeconds").toInt()==0,"unsupported TTL committed a value"); button(dialog,"Cancel")->click(); qApp->processEvents(); form->setProperty("groupAutoDeleteSupported",true);
@@ -15913,11 +15916,11 @@ protected:
         auto button=[](QWidget* widget,const QString& text)->QPushButton* { for(auto* value:widget->findChildren<QPushButton*>()) if(value->text()==text) return value; return nullptr; };
         auto capture=[this](QWidget* widget,const QString& name) { if(!args_.smoke_save_dir.empty()) widget->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(name+".png")); };
         const QString modelKey="preview/contact_birthday_suggestion"; const auto oldModel=QSettings().value(modelKey); const bool existed=QSettings().contains(modelKey); const auto restore=qScopeGuard([modelKey,oldModel,existed] { if(existed) QSettings().setValue(modelKey,oldModel); else QSettings().remove(modelKey); });
-        show_peer_contact_form("blake",true,"Hello Blake"); auto* contact=first_top_level("peerContactModal"); require(contact,"birthday contact owner missing"); auto* first=contact->findChild<QLineEdit*>("peerContactFirstName"); auto* note=contact->findChild<NativeTaggedTextEdit*>("peerContactNote"); require(first && note,"birthday owner fields missing"); first->setText("Birthday draft"); note->setPlainText("Keep this note while choosing a date.");
+        show_peer_contact_form("blake",true,"Hello Blake"); auto* contact=first_top_level("peerContactModal"); require(contact,"birthday contact owner missing"); auto* first=contact->findChild<NativeTaggedTextEdit*>("peerContactFirstName"); auto* note=contact->findChild<NativeTaggedTextEdit*>("peerContactNote"); require(first && note,"birthday owner fields missing"); first->setPlainText("Birthday draft"); note->setPlainText("Keep this note while choosing a date.");
         auto* suggest_photo=contact->findChild<NativeSettingsRow*>("peerContactSuggestPhoto"); auto* set_photo=contact->findChild<NativeSettingsRow*>("peerContactSetPhoto");
         require(suggest_photo && set_photo && suggest_photo->isEnabled() && set_photo->isEnabled(),"native contact photo selection UI is unavailable");
         require(suggest_photo->text()=="Suggest Photo for Birthday draft" && set_photo->text()=="Set Photo for Birthday draft" && suggest_photo->height()==40 && suggest_photo->property("nativeSettingsIconSize").toInt()==44 && suggest_photo->property("nativeSettingsIconLeft").toInt()==9,"contact photo labels/canvas geometry differ from source");
-        first->setText("  "); require(suggest_photo->text()=="Suggest Photo for "+QString(QChar(0x2026)),"empty first name lost source ellipsis"); first->setText("Birthday draft");
+        first->setPlainText("  "); require(suggest_photo->text()=="Suggest Photo for "+QString(QChar(0x2026)),"empty first name lost source ellipsis"); first->setPlainText("Birthday draft");
         require(desktop_assets::native_contact_action_icon("unknown",0,Qt::blue).isNull() && desktop_assets::native_contact_action_icon("camera_outline",22,Qt::blue).isNull(),"contact atlas accepted unknown/out-of-range frame");
         for(const auto* name:{"photo_suggest_icon","camera_outline"}) for(int scale=1;scale<=3;++scale) {
             QImage atlas(QString(":/native/contact/%1@%2x.png").arg(name).arg(scale)); require(atlas.size()==QSize(44*22*scale,44*scale),"embedded original contact atlas missing");
@@ -15940,7 +15943,7 @@ protected:
         year->selectIndex(2020-1875); month->selectIndex(0); day->selectIndex(4); QKeyEvent down(QEvent::KeyPress,Qt::Key_Down,Qt::NoModifier); QApplication::sendEvent(year,&down); require(wait([year] { return !year->moving() && year->index()==2021-1875; }),"birthday keyboard year step failed");
         const QPointF local(day->width()/2.,100); QWheelEvent wheel(local,QPointF(day->mapToGlobal(local.toPoint())),QPoint(),QPoint(0,-120),Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false); QApplication::sendEvent(day,&wheel); require(wait([day] { return !day->moving() && day->index()==5; }),"birthday wheel step failed");
         QMouseEvent press(QEvent::MouseButtonPress,local,QPointF(day->mapToGlobal(local.toPoint())),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier); QApplication::sendEvent(day,&press); const QPointF moved(local.x(),60); QMouseEvent move(QEvent::MouseMove,moved,QPointF(day->mapToGlobal(moved.toPoint())),Qt::NoButton,Qt::LeftButton,Qt::NoModifier); QApplication::sendEvent(day,&move); QMouseEvent release(QEvent::MouseButtonRelease,moved,QPointF(day->mapToGlobal(moved.toPoint())),Qt::LeftButton,Qt::NoButton,Qt::NoModifier); QApplication::sendEvent(day,&release); require(wait([day] { return !day->moving() && day->index()==6; }),"birthday mouse drag/snap failed");
-        year->selectIndex(year->count()-1); month->selectIndex(1); day->selectIndex(28); capture(form,"birthday-no-year-leap-runtime"); button(form,"Suggest")->click(); qApp->processEvents(); const auto value=QJsonDocument::fromJson(QSettings().value(modelKey).toByteArray()).object(); require(value.value("target").toString()=="blake" && value.value("day").toInt()==29 && value.value("month").toInt()==2 && value.value("year").toInt()==0,"birthday preview suggestion lost selected date/target"); require(contact->isVisible() && first->text()=="Birthday draft" && note->toPlainText()=="Keep this note while choosing a date.","birthday modal destroyed contact owner drafts");
+        year->selectIndex(year->count()-1); month->selectIndex(1); day->selectIndex(28); capture(form,"birthday-no-year-leap-runtime"); button(form,"Suggest")->click(); qApp->processEvents(); const auto value=QJsonDocument::fromJson(QSettings().value(modelKey).toByteArray()).object(); require(value.value("target").toString()=="blake" && value.value("day").toInt()==29 && value.value("month").toInt()==2 && value.value("year").toInt()==0,"birthday preview suggestion lost selected date/target"); require(contact->isVisible() && first->toPlainText()=="Birthday draft" && note->toPlainText()=="Keep this note while choosing a date.","birthday modal destroyed contact owner drafts");
         const auto saved=QSettings().value(modelKey); entry->click(); form=first_top_level("suggestBirthdayModal"); static_cast<NativeBirthdayDrum*>(form->findChild<QWidget*>("birthdayYear"))->selectIndex(0); button(form,"Cancel")->click(); qApp->processEvents(); require(QSettings().value(modelKey)==saved && contact->isVisible(),"birthday Cancel saved a suggestion or lost owner"); button(contact,"Cancel")->click(); qApp->processEvents();
         modal_host_->dismissAll(); qApp->processEvents();
         const auto birthdayBanner=[this]() -> QPushButton* { auto* item=conversations_->item(0); return item && item->data(ChatBirthdaySuggestionRole).toBool() ? qobject_cast<QPushButton*>(conversations_->itemWidget(item)) : nullptr; };
@@ -16324,6 +16327,24 @@ protected:
         std::cout<<"[ok ] native typing header/sidebar/font/22px source dots/shared clock/group names+count/independent Stop/message receipt+duplicate/metadata fallback/elision/four themes/background peer/Saved/channel/actor/power and actual6sec expiry;remote push delivery and first-name metadata unverified\n";
     }
 
+    void check_preview_single_line_input(NativeTaggedTextEdit* field,int limit,const QString& capture) {
+        const auto require=[](bool ok,const char* text) {if(!ok) throw std::runtime_error(text);};
+        auto* frame=field?dynamic_cast<NativeRichDialogField*>(field->parentWidget()):nullptr;
+        require(frame && frame->height()==55 && field->height()==23,"standard native InputField/editor frame missing");
+        const auto original=field->richState();const auto oldCursor=field->textCursor();const int anchor=oldCursor.anchor(),position=oldCursor.position();const QPointer<QWidget> focused=QApplication::focusWidget();
+        const auto restore=qScopeGuard([field,original,anchor,position,focused] {field->setRichState(original);auto c=field->textCursor();c.setPosition(std::min(anchor,field->document()->characterCount()-1));c.setPosition(std::min(position,field->document()->characterCount()-1),QTextCursor::KeepAnchor);field->setTextCursor(c);if(focused) focused->setFocus();});
+        const auto images=[field] {int count=0;for(auto block=field->document()->begin();block.isValid();block=block.next()) for(auto it=block.begin();!it.atEnd();++it) if(it.fragment().charFormat().isImageFormat()) count+=it.fragment().length();return count;};
+        field->setPlainText(QString(limit+7,QChar('N')));require(field->toPlainText().size()==limit,"standard InputField lost its source text limit");
+        const auto emoji=QString::fromUcs4(U"\U0001FAEA");const auto text=QStringLiteral("UI ")+emoji;
+        field->setPlainText(text);require(images()==1 && field->toPlainText()==text,"standard InputField did not retain native emoji/Unicode");
+        field->selectAll();require(field->selectedRichState().text==text,"standard InputField selection leaked image marker");
+        field->moveCursor(QTextCursor::End);field->insertPlainText("!");field->undo();require(field->toPlainText()==text && images()==1,"standard InputField native emoji Undo lost data");
+        field->moveCursor(QTextCursor::End);field->insertPlainText("\nx");require(field->toPlainText()==text+" x" && images()==1,"single-line normalization lost emoji or retained newline");field->undo();require(field->toPlainText()==text && images()==1,"single-line normalization Undo lost text");
+        field->setFocus();QElapsedTimer timer;timer.start();bool running=true;while(running && timer.elapsed()<1000) {running=false;for(auto* animation:frame->findChildren<QAbstractAnimation*>()) running|=animation->state()==QAbstractAnimation::Running;if(running) {QEventLoop loop;QTimer::singleShot(10,&loop,&QEventLoop::quit);loop.exec();}}
+        require(!running,"standard InputField transitions did not settle");if(!args_.smoke_save_dir.empty()) frame->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(capture+".png"));
+        frame->showError("Input fixture error");require(frame->errorShown() && field->accessibleDescription()=="Input fixture error","standard InputField lost accessible error");field->moveCursor(QTextCursor::End);field->insertPlainText("x");require(!frame->errorShown() && field->accessibleDescription().isEmpty(),"editing standard InputField did not clear error");
+    }
+
     void check_preview_contact_note_limit() {
         auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
         auto wait=[](const std::function<bool()>& predicate,int timeout=5000) { QElapsedTimer timer; timer.start(); while(!predicate() && timer.elapsed()<timeout) { QEventLoop loop; QTimer::singleShot(20,&loop,&QEventLoop::quit); loop.exec(); } return predicate(); };
@@ -16335,6 +16356,11 @@ protected:
         auto* field=static_cast<NativeContactNoteField*>(form->findChild<QWidget*>("peerContactNoteField")); require(field,"native note field missing"); auto* note=field->editor(); auto* done=button(form,"Done");
         qApp->processEvents(); auto* emoji=field->emojiButton(); require(emoji->geometry()==QRect(field->width()-30,23,30,30),"note emoji button lost source30x30/top23 geometry");
         check_preview_input_palette(note);
+        check_preview_single_line_input(form->findChild<NativeTaggedTextEdit*>("peerContactFirstName"),64,"contact-first-native-input");
+        check_preview_single_line_input(form->findChild<NativeTaggedTextEdit*>("peerContactLastName"),64,"contact-last-native-input");
+        {auto* first=form->findChild<NativeTaggedTextEdit*>("peerContactFirstName");auto* last=form->findChild<NativeTaggedTextEdit*>("peerContactLastName");const auto oldFirst=first->richState(),oldLast=last->richState();const QPointer<QWidget> focused=QApplication::focusWidget();const auto restoreNames=qScopeGuard([first,last,oldFirst,oldLast,focused] {first->setRichState(oldFirst);last->setRichState(oldLast);if(focused) focused->setFocus();});first->setPlainText({});last->setPlainText({});last->setFocus();QKeyEvent emptyEnter(QEvent::KeyPress,Qt::Key_Return,Qt::ShiftModifier);QApplication::sendEvent(last,&emptyEnter);require(first->hasFocus() && form->isVisible() && !static_cast<NativeRichDialogField*>(first->parentWidget())->errorShown(),"empty contact Enter must focus first without saving or adding an error");QApplication::sendEvent(first,&emptyEnter);require(first->hasFocus(),"empty first-name Enter escaped its source focus");first->setPlainText("Input");QApplication::sendEvent(first,&emptyEnter);require(last->hasFocus() && form->isVisible(),"nonempty contact first-name Enter did not focus last");}
+
+
         auto* names=form->findChild<QWidget*>("peerContactNames"); auto* divider=form->findChild<QWidget*>("peerContactNotesDivider"); auto* note_container=form->findChild<QWidget*>("peerContactNoteContainer");
         require(names && divider && note_container && divider->height()==8 && divider->y()==names->y()+names->height()+6 && note_container->y()==divider->y()+14,"contact notes lost source6/8/6 divider geometry");
         const auto check_help=[form,require] {
@@ -16378,8 +16404,8 @@ protected:
             resize(width(),480); qApp->processEvents();
             QEventLoop settle; QTimer::singleShot(80,&settle,&QEventLoop::quit); settle.exec();
             if(!args_.smoke_save_dir.empty()) form->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("contact-note-small-window-runtime.png"));
-            auto* first=form->findChild<QLineEdit*>("peerContactFirstName"); auto* last=form->findChild<QLineEdit*>("peerContactLastName");
-            require(first && last && first->height()==55 && last->height()==55 && last->mapTo(form,QPoint()).y()-first->mapTo(form,QPoint()).y()==65,"small-window contact form compresses native name fields");
+            auto* first=form->findChild<NativeTaggedTextEdit*>("peerContactFirstName"); auto* last=form->findChild<NativeTaggedTextEdit*>("peerContactLastName");
+            require(first && last && first->parentWidget()->height()==55 && last->parentWidget()->height()==55 && last->mapTo(form,QPoint()).y()-first->mapTo(form,QPoint()).y()==65,"small-window contact form compresses native name fields");
             require(done->visibleRegion().contains(done->rect()),"small-window contact form clips Done button");
             auto* scroll=form->findChild<QScrollArea*>("peerContactScroll");
             require(scroll && scroll->verticalScrollBar()->maximum()>0,"small-window contact body is not scrollable");
@@ -17503,10 +17529,10 @@ protected:
                 require(linksState().size()==1 && linksState().front().permanent,"new managed chat permanent link absent"); page->findChild<QPushButton*>("peerManagementInviteLinks")->click(); settle(); auto* links=qobject_cast<QDialog*>(first_top_level("peerInviteLinksModal")); require(links && links->width()==364,"invite link list missing"); for(const auto& key:{"invite_copy","invite_share","invite_reactivate","invite_delete","invite_more","invite_create"}) for(int scale=1;scale<=3;++scale) require(desktop_assets::native_mask_image(key,scale,Qt::white).size()==QSize(32*scale,32*scale),"original invite mask missing at DPR"); links->findChild<QPushButton*>("inviteCopy")->click(); require(QApplication::clipboard()->text()==qstr(linksState().front().url),"invite copy omitted full URL");
                 const auto action=[&](const QString& label) { auto* menu=qobject_cast<QMenu*>(first_top_level("inviteLinkMenu")); if(!menu) menu=qobject_cast<QMenu*>(first_top_level("inviteShareMenu")); require(menu,"invite context menu absent"); QAction* selected=nullptr; for(auto* item:menu->actions()) if(item->text()==label) selected=item; require(selected && selected->isEnabled(),"invite menu action absent or disabled"); menu->close(); selected->trigger(); settle(); };
                 const auto editor=[&] { links->findChild<QPushButton*>("inviteCreate")->click(); settle(); auto* sub=qobject_cast<QDialog*>(first_top_level("inviteLinkEditorModal")); require(sub && sub->width()==320,"new invite editor absent"); return sub; };
-                auto* sub=editor(); sub->findChild<QLineEdit*>("inviteLinkName")->setText("Cancelled link"); sub->findChild<QPushButton*>("inviteEditorCancel")->click(); settle(); require(linksState().size()==1,"invite Cancel created data");
+                auto* sub=editor();check_preview_single_line_input(sub->findChild<NativeTaggedTextEdit*>("inviteLinkName"),32,channel ? "channel-invite-label-native-input" : "group-invite-label-native-input"); sub->findChild<NativeTaggedTextEdit*>("inviteLinkName")->setPlainText("Cancelled link"); sub->findChild<QPushButton*>("inviteEditorCancel")->click(); settle(); require(linksState().size()==1,"invite Cancel created data");
                 sub=editor(); sub->findChild<QRadioButton*>("inviteUsageCustom")->click(); settle(); auto* custom=qobject_cast<QDialog*>(first_top_level("inviteUsageLimitModal")); require(custom,"custom invite usage picker absent"); auto* customInput=custom->findChild<QLineEdit*>("inviteUsageLimit"); customInput->setText("0"); custom->findChild<QPushButton*>("inviteUsageLimitSave")->click(); require(custom->isVisible(),"invalid custom usage accepted"); customInput->setText("7"); custom->findChild<QPushButton*>("inviteUsageLimitSave")->click(); settle(); require(sub->findChild<QRadioButton*>("inviteUsageCustom")->isChecked() && sub->findChild<QRadioButton*>("inviteUsageCustom")->text()=="7","custom usage selection lost"); sub->findChild<QRadioButton*>("inviteExpireCustom")->click(); settle(); auto* expiry=dynamic_cast<NativeDateTimeDialog*>(first_top_level("inviteExpiryModal")); require(expiry,"custom invite expiry picker absent"); expiry->submitButton()->click(); settle(); require(sub->findChild<QRadioButton*>("inviteExpireCustom")->isChecked(),"custom expiry selection lost"); sub->findChild<QRadioButton*>("inviteUsageCustom")->click(); settle(); QPointer<QDialog> orphan=qobject_cast<QDialog*>(first_top_level("inviteUsageLimitModal")); sub->reject(); settle(); require(!orphan || !orphan->isVisible(),"closed invite editor left a live custom picker"); require(linksState().size()==1,"cancel custom invite editor created link");
-                sub=editor(); sub->findChild<QLineEdit*>("inviteLinkName")->setText("Guests"); sub->findChild<QRadioButton*>("inviteExpire1")->click(); sub->findChild<QRadioButton*>("inviteUsage2")->click(); for(int i=0;i<25;++i) { qApp->processEvents(); QThread::msleep(10); } if(!args_.smoke_save_dir.empty()) sub->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(channel ? "invite-editor-channel.png" : "invite-editor-group.png")); sub->findChild<QPushButton*>("inviteEditorSave")->click(); settle(); auto values=linksState(); require(values.size()==2 && values.back().title=="Guests" && values.back().usage_limit==10 && values.back().expires_at_ms>QDateTime::currentMSecsSinceEpoch(),"invite Create fields not saved"); auto* details=qobject_cast<QDialog*>(first_top_level("inviteLinkDetailsModal")); require(details && details->windowTitle()=="Guests","created invite did not open information layer"); if(!args_.smoke_save_dir.empty()) details->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(channel ? "invite-detail-channel.png" : "invite-detail-group.png")); details->findChild<QPushButton*>("inviteDetailDone")->click(); settle();
-                auto* active=links->findChild<QListWidget*>("inviteActiveList"); require(active && active->count()==1,"created invite list row missing"); require(active->visualItemRect(active->item(0)).height()==52 && active->viewport()->height()>=52,"invite list clips native row"); active->itemClicked(active->item(0)); settle(); details=qobject_cast<QDialog*>(first_top_level("inviteLinkDetailsModal")); require(details,"invite row did not open information layer"); details->findChild<QToolButton*>("inviteDetailMore")->click(); settle(); action("Edit"); sub=qobject_cast<QDialog*>(first_top_level("inviteLinkEditorModal")); require(sub,"invite edit entry absent"); sub->findChild<QLineEdit*>("inviteLinkName")->setText("Approved guests"); sub->findChild<QPushButton*>("inviteApproval")->click(); for(int i=0;i<20;++i) { qApp->processEvents(); QThread::msleep(10); } require(!sub->findChild<QWidget*>("inviteUsageWrap")->isVisible(),"approval did not hide user limit"); sub->findChild<QPushButton*>("inviteEditorSave")->click(); settle(); values=linksState(); require(values.back().request_approval && values.back().usage_limit==0 && values.back().title=="Approved guests","invite edit/approval normalization failed"); require(details->windowTitle()=="Approved guests","invite details did not refresh after edit"); details->findChild<QPushButton*>("inviteDetailDone")->click(); settle();
+                sub=editor(); sub->findChild<NativeTaggedTextEdit*>("inviteLinkName")->setPlainText("Guests"); sub->findChild<QRadioButton*>("inviteExpire1")->click(); sub->findChild<QRadioButton*>("inviteUsage2")->click(); for(int i=0;i<25;++i) { qApp->processEvents(); QThread::msleep(10); } if(!args_.smoke_save_dir.empty()) sub->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(channel ? "invite-editor-channel.png" : "invite-editor-group.png")); sub->findChild<QPushButton*>("inviteEditorSave")->click(); settle(); auto values=linksState(); require(values.size()==2 && values.back().title=="Guests" && values.back().usage_limit==10 && values.back().expires_at_ms>QDateTime::currentMSecsSinceEpoch(),"invite Create fields not saved"); auto* details=qobject_cast<QDialog*>(first_top_level("inviteLinkDetailsModal")); require(details && details->windowTitle()=="Guests","created invite did not open information layer"); if(!args_.smoke_save_dir.empty()) details->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(channel ? "invite-detail-channel.png" : "invite-detail-group.png")); details->findChild<QPushButton*>("inviteDetailDone")->click(); settle();
+                auto* active=links->findChild<QListWidget*>("inviteActiveList"); require(active && active->count()==1,"created invite list row missing"); require(active->visualItemRect(active->item(0)).height()==52 && active->viewport()->height()>=52,"invite list clips native row"); active->itemClicked(active->item(0)); settle(); details=qobject_cast<QDialog*>(first_top_level("inviteLinkDetailsModal")); require(details,"invite row did not open information layer"); details->findChild<QToolButton*>("inviteDetailMore")->click(); settle(); action("Edit"); sub=qobject_cast<QDialog*>(first_top_level("inviteLinkEditorModal")); require(sub,"invite edit entry absent"); sub->findChild<NativeTaggedTextEdit*>("inviteLinkName")->setPlainText("Approved guests"); sub->findChild<QPushButton*>("inviteApproval")->click(); for(int i=0;i<20;++i) { qApp->processEvents(); QThread::msleep(10); } require(!sub->findChild<QWidget*>("inviteUsageWrap")->isVisible(),"approval did not hide user limit"); sub->findChild<QPushButton*>("inviteEditorSave")->click(); settle(); values=linksState(); require(values.back().request_approval && values.back().usage_limit==0 && values.back().title=="Approved guests","invite edit/approval normalization failed"); require(details->windowTitle()=="Approved guests","invite details did not refresh after edit"); details->findChild<QPushButton*>("inviteDetailDone")->click(); settle();
                 const auto original=values.front(); links->findChild<QToolButton*>("invitePermanentMore")->click(); settle(); action("Revoke"); auto* confirmation=dynamic_cast<NativeMessageDialog*>(first_top_level("inviteLinkConfirm")); require(confirmation,"invite revoke confirmation missing"); confirmation->standardButton(QMessageBox::No)->click(); settle(); require(!linksState().front().revoked,"cancel revoked permanent link");
                 links->findChild<QToolButton*>("invitePermanentMore")->click(); settle(); action("Revoke"); confirmation=dynamic_cast<NativeMessageDialog*>(first_top_level("inviteLinkConfirm")); confirmation->standardButton(QMessageBox::Yes)->click(); settle(); values=linksState(); require(values.size()==3 && values.front().revoked && values.back().permanent && values.back().url!=original.url,"permanent revoke did not rotate link"); links->findChild<QPushButton*>("inviteCopy")->click(); require(QApplication::clipboard()->text()==qstr(values.back().url),"rotated permanent Copy retained old URL"); auto* revoked=links->findChild<QListWidget*>("inviteRevokedList"); require(revoked && revoked->count()==1,"revoked link row absent"); revoked->customContextMenuRequested(QPoint(20,20)); settle(); action("Delete"); confirmation=dynamic_cast<NativeMessageDialog*>(first_top_level("inviteLinkConfirm")); confirmation->standardButton(QMessageBox::Yes)->click(); settle(); require(linksState().size()==2 && !links->findChild<QListWidget*>("inviteRevokedList"),"revoked link removal did not refresh list");
                 links->findChild<QPushButton*>("inviteShare")->click(); settle(); auto* share=qobject_cast<QDialog*>(first_top_level("inviteShareModal")); require(share && share->width()==364,"native Share to box absent"); share->findChild<QPushButton*>("inviteShareSend")->click(); require(QApplication::clipboard()->text()==qstr(linksState().back().url),"share Copy Link omitted current primary URL"); auto* target=share->findChild<QAbstractButton*>("inviteShareRecipient_ref_user_hello_blake"); require(target && target->isEnabled(),"share target missing"); target->click(); share->findChild<NativeTaggedTextEdit*>("inviteShareComment")->setPlainText("Please join"); auto* hidden=share->findChild<QListWidget*>("inviteShareSelection"); require(hidden && hidden->selectedItems().size()==1 && share->findChild<QPushButton*>("inviteShareSend")->text()=="Send","share selection/chips did not update"); for(int i=0;i<25;++i) { qApp->processEvents(); QThread::msleep(10); } if(!args_.smoke_save_dir.empty()) share->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(channel ? "invite-share-channel.png" : "invite-share-group.png")); share->findChild<QPushButton*>("inviteShareCancel")->click(); settle();
@@ -19641,8 +19667,8 @@ protected:
         require(listDelete && list->currentItem() && list->currentItem()->data(Qt::UserRole).toString()==target,"contact list delete callback fixture missing");
         cancelSync([listDelete] { listDelete->click(); }); require(listDialog->isVisible(),"cancel closed contact list"); listDialog->reject();
         cancelSync([this,target] { run_detail_contact_action("delete_contact",target); });
-        show_peer_contact_form(target,true,display); auto* form=qobject_cast<QDialog*>(first_top_level("peerContactModal")); auto* first=form ? form->findChild<QLineEdit*>("peerContactFirstName") : nullptr; auto* remove=form ? form->findChild<NativeSettingsRow*>("peerContactDelete") : nullptr;
-        require(first && remove,"contact editor delete fixture missing"); first->setText("Preserved draft"); remove->click();
+        show_peer_contact_form(target,true,display); auto* form=qobject_cast<QDialog*>(first_top_level("peerContactModal")); auto* first=form ? form->findChild<NativeTaggedTextEdit*>("peerContactFirstName") : nullptr; auto* remove=form ? form->findChild<NativeSettingsRow*>("peerContactDelete") : nullptr;
+        require(first && remove,"contact editor delete fixture missing"); first->setPlainText("Preserved draft"); remove->click();
         auto* confirmation=qobject_cast<QDialog*>(first_top_level("deleteContactConfirm")); require(confirmation,"editor confirmation missing"); check_preview_contact_delete_geometry(confirmation);
         auto* native=static_cast<NativeMessageDialog*>(confirmation); require(native->standardButton(QMessageBox::No)->isDefault(),"editor delete changed cancel default");
         if(!args_.smoke_save_dir.empty()) confirmation->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("contact-delete-header-runtime.png"));
@@ -19650,7 +19676,7 @@ protected:
         require(error && error->isVisible() && confirmation->height()>originalHeight && native->standardButton(QMessageBox::No)->visibleRegion().boundingRect().height()==34,"retry error clips confirmation footer");
         native->setErrorMessage({}); qApp->processEvents(); require(confirmation->height()==originalHeight && !error->isVisible(),"clearing retry error retains extra height");
         QKeyEvent enter(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier); QApplication::sendEvent(confirmation,&enter); qApp->processEvents();
-        require(form->isVisible() && first->text()=="Preserved draft" && !first_top_level("deleteContactConfirm") && ids(client_->list_contacts())==originalIds,"contact delete Cancel/Enter changed draft or provider contacts"); form->reject();
+        require(form->isVisible() && first->toPlainText()=="Preserved draft" && !first_top_level("deleteContactConfirm") && ids(client_->list_contacts())==originalIds,"contact delete Cancel/Enter changed draft or provider contacts"); form->reject();
         std::cout << "[ok ] contact delete source avatar/header/prompt, three callbacks Cancel, editor Enter/draft/retry layout; no provider mutations\n";
     }
 
@@ -20956,6 +20982,7 @@ protected:
             show_contacts_dialog(); auto* contacts=first_top_level("contactsModal"); require(contacts,"contacts missing");
             auto* list=contacts->findChild<QListWidget*>("contactsModalList"); auto* search=contacts->findChild<QLineEdit*>("contactsSearchInput");
             require(wait([list] { return list->count()>0; }),"contacts did not load");
+            if(!search->hasFocus()) {const auto* focused=QApplication::focusWidget();const auto* local=contacts->focusWidget();std::cerr<<"[contacts-focus] rootActive="<<isActiveWindow()<<" activeRoot="<<(QApplication::activeWindow()==this)<<" focus="<<(focused?focused->objectName().toStdString():"null")<<" type="<<(focused?focused->metaObject()->className():"null")<<" local="<<(local?local->objectName().toStdString():"null")<<" searchVisible="<<search->isVisible()<<" searchEnabled="<<search->isEnabled()<<" popup="<<(QApplication::activePopupWidget()?QApplication::activePopupWidget()->objectName().toStdString():"none")<<std::endl;if(!args_.smoke_save_dir.empty()) grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("contacts-initial-focus-failure.png"));}
             require(search->hasFocus(),"contacts opened on the sort button instead of search");
             auto* sort=contacts->findChild<QToolButton*>("contactsSortButton"); require(sort && list->property("sortOnline").toBool() && sort->size()==QSize(48,54) && sort->mapTo(contacts,QPoint()).y()==0,"contacts default order or native sort-control geometry changed");
             auto* offline_fixture=new ContactListItem("AA sorting fixture",list); offline_fixture->setData(Qt::UserRole,"sort_fixture_a"); offline_fixture->setData(Qt::UserRole+2,false);
@@ -20968,21 +20995,23 @@ protected:
             require(list->item(0)->isHidden(),"contact search does not filter"); search->clear();
             auto* add=button(contacts,"Add Contact"); require(add,"Add Contact missing"); add->click();
             auto* form=first_top_level("addContactModal"); require(form,"new contact form missing");
-            auto* first_name=form->findChild<QLineEdit*>("contactFirstName"); auto* last_name=form->findChild<QLineEdit*>("contactLastName"); auto* phone_number=form->findChild<QLineEdit*>("contactPhone");
-            require(first_name && last_name && phone_number && first_name->geometry()==QRect(73,2,267,55) && last_name->geometry()==QRect(73,66,267,55) && phone_number->geometry()==QRect(73,151,267,55),"new contact fields lost pinned geometry");
+            auto* first_name=form->findChild<NativeTaggedTextEdit*>("contactFirstName"); auto* last_name=form->findChild<NativeTaggedTextEdit*>("contactLastName"); auto* phone_number=form->findChild<QLineEdit*>("contactPhone");
+            require(first_name && last_name && phone_number && first_name->parentWidget()->geometry()==QRect(73,2,267,55) && last_name->parentWidget()->geometry()==QRect(73,66,267,55) && phone_number->geometry()==QRect(73,151,267,55),"new contact fields lost pinned geometry");
+            check_preview_single_line_input(first_name,64,"new-contact-first-native-input");check_preview_single_line_input(last_name,64,"new-contact-last-native-input");
+            first_name->setFocus();QKeyEvent contactEnter(QEvent::KeyPress,Qt::Key_Return,Qt::ShiftModifier);QApplication::sendEvent(first_name,&contactEnter);require(last_name->hasFocus(),"new contact modifier Enter did not focus last name");QApplication::sendEvent(last_name,&contactEnter);require(phone_number->hasFocus(),"new contact last-name modifier Enter did not focus target");
             auto* create=button(form,"Add Contact"); require(create,"contact Add action missing"); create->click();
-            require(dynamic_cast<NativeFloatingLineEdit*>(first_name)->errorShown() && first_name->accessibleDescription()=="Enter a name" && form->height()==330,"empty contact name did not show native validation without shifting the sheet");
+            require(static_cast<NativeRichDialogField*>(first_name->parentWidget())->errorShown() && first_name->accessibleDescription()=="Enter a name" && form->height()==330,"empty contact name did not show native validation without shifting the sheet");
             require(wait([form] { for(auto* animation:form->findChildren<QAbstractAnimation*>()) if(animation->state()==QAbstractAnimation::Running) return false; return true; }),"invalid contact field animation did not settle");
             if(!args_.smoke_save_dir.empty()) grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("new-contact-invalid-runtime.png"));
-            first_name->setText("Hello"); last_name->setText("Friend"); phone_number->setText("no_such_ui_contact");
+            first_name->setPlainText("Hello"); last_name->setPlainText("Friend"); phone_number->setText("no_such_ui_contact");
             const int contact_rows_before_failure=list->count(); create->click();
-            require(form->isVisible() && !create->isEnabled() && first_name->text()=="Hello" && last_name->text()=="Friend","contact submit closed or discarded input before response");
+            require(form->isVisible() && !create->isEnabled() && first_name->toPlainText()=="Hello" && last_name->toPlainText()=="Friend","contact submit closed or discarded input before response");
             require(wait([create,phone_number] { return create->isEnabled() && dynamic_cast<NativeFloatingLineEdit*>(phone_number)->errorShown(); }),"unknown-contact rejection did not restore form action and mark target");
-            require(form->isVisible() && form->height()==330 && first_name->text()=="Hello" && last_name->text()=="Friend" && phone_number->text()=="no_such_ui_contact" && list->count()==contact_rows_before_failure,"rejected contact discarded fields or cleared existing contacts");
+            require(form->isVisible() && form->height()==330 && first_name->toPlainText()=="Hello" && last_name->toPlainText()=="Friend" && phone_number->text()=="no_such_ui_contact" && list->count()==contact_rows_before_failure,"rejected contact discarded fields or cleared existing contacts");
             require(wait([form] { for(auto* animation:form->findChildren<QAbstractAnimation*>()) if(animation->state()==QAbstractAnimation::Running) return false; return true; }),"rejected contact error motion did not settle");
             if(!args_.smoke_save_dir.empty()) grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("new-contact-rejected-runtime.png"));
             phone_number->setText("dana");
-            require(!dynamic_cast<NativeFloatingLineEdit*>(first_name)->errorShown() && first_name->accessibleDescription().isEmpty(),"editing contact input did not clear its error");
+            require(!static_cast<NativeRichDialogField*>(first_name->parentWidget())->errorShown() && first_name->accessibleDescription().isEmpty(),"editing contact input did not clear its error");
             require(wait([form] { for(auto* animation:form->findChildren<QAbstractAnimation*>()) if(animation->state()==QAbstractAnimation::Running) return false; return true; }),"contact placeholder motion did not settle");
             if(!args_.smoke_save_dir.empty()) grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("new-contact-runtime.png"));
             create->click();
@@ -21002,11 +21031,11 @@ protected:
             const bool old_list=narrow_show_list_; narrow_show_list_=true; render_store(); require(narrow_show_list_,"background row refresh left the narrow chat list"); narrow_show_list_=old_list;
             run_detail_contact_action("edit_contact","blake");
             auto* edit_peer=first_top_level("peerContactModal"); require(edit_peer,"Edit Contact did not use the native contact form");
-            auto* edit_first=edit_peer->findChild<QLineEdit*>("peerContactFirstName"); auto* edit_last=edit_peer->findChild<QLineEdit*>("peerContactLastName");
-            require(edit_first && edit_last && (edit_first->text()+" "+edit_last->text()).trimmed()==alias,"Edit Contact prefilled a user ID instead of the cached alias");
-            edit_first->clear(); edit_last->clear(); button(edit_peer,"Done")->click();
-            require(dynamic_cast<NativeFloatingLineEdit*>(edit_first)->errorShown(),"Edit Contact accepted two empty names");
-            edit_first->setText("Blake"); edit_last->setText("Edited");
+            auto* edit_first=edit_peer->findChild<NativeTaggedTextEdit*>("peerContactFirstName"); auto* edit_last=edit_peer->findChild<NativeTaggedTextEdit*>("peerContactLastName");
+            require(edit_first && edit_last && (edit_first->toPlainText()+" "+edit_last->toPlainText()).trimmed()==alias,"Edit Contact prefilled a user ID instead of the cached alias");
+            edit_first->setPlainText({}); edit_last->setPlainText({}); button(edit_peer,"Done")->click();
+            const auto* edit_first_frame=dynamic_cast<NativeRichDialogField*>(edit_first->parentWidget());require(edit_first_frame && edit_first_frame->errorShown(),"Edit Contact accepted two empty names");
+            edit_first->setPlainText("Blake"); edit_last->setPlainText("Edited");
             auto* edit_note=edit_peer->findChild<NativeTaggedTextEdit*>("peerContactNote"); auto* edit_note_field=edit_peer->findChild<QWidget*>("peerContactNoteField"); require(edit_note && edit_note_field,"native multiline note field missing");
             edit_note->setPlainText("First line"); edit_note->setFocus(); auto note_cursor=edit_note->textCursor(); note_cursor.movePosition(QTextCursor::End); edit_note->setTextCursor(note_cursor);
             QKeyEvent note_enter(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier); QApplication::sendEvent(edit_note,&note_enter); edit_note->insertPlainText("Second line");
@@ -21037,13 +21066,13 @@ protected:
             auto* reopened_note=delete_peer->findChild<NativeTaggedTextEdit*>("peerContactNote");
             require(wait([reopened_note] { return reopened_note->verticalScrollBar()->maximum()==0; }),"reopened short note does not settle without scrolling");
             require(wait([delete_peer] { for(auto* motion:delete_peer->findChildren<QAbstractAnimation*>()) if(motion->state()!=QAbstractAnimation::Stopped) return false; return true; }),"reopened contact field motion did not settle");
-            auto* delete_first=delete_peer->findChild<QLineEdit*>("peerContactFirstName"); delete_first->setText("Preserved draft");
+            auto* delete_first=delete_peer->findChild<NativeTaggedTextEdit*>("peerContactFirstName"); delete_first->setPlainText("Preserved draft");
             auto* delete_row=delete_peer->findChild<NativeSettingsRow*>("peerContactDelete"); require(delete_row,"Edit Contact lacks native Delete Contact row"); delete_row->click();
             auto* delete_confirm=first_top_level("deleteContactConfirm"); require(delete_confirm && delete_confirm->width()==320,"native contact deletion confirmation missing"); check_preview_contact_delete_geometry(qobject_cast<QDialog*>(delete_confirm));
             if(!args_.smoke_save_dir.empty()) grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("delete-contact-confirm-runtime.png"));
             button(delete_confirm,"Cancel")->click();
             const auto contacts_after_cancel=client_->list_contacts();
-            require(delete_peer->isVisible() && delete_first->text()=="Preserved draft" && private_contact_notes_.value(qstr(store_.account_scope())+"/blake")=="First line\nSecond line" && std::any_of(contacts_after_cancel.contacts.begin(),contacts_after_cancel.contacts.end(),[](const auto& contact) { return contact.user_id=="blake"; }),"cancel delete discarded input/note or removed its contact");
+            require(delete_peer->isVisible() && delete_first->toPlainText()=="Preserved draft" && private_contact_notes_.value(qstr(store_.account_scope())+"/blake")=="First line\nSecond line" && std::any_of(contacts_after_cancel.contacts.begin(),contacts_after_cancel.contacts.end(),[](const auto& contact) { return contact.user_id=="blake"; }),"cancel delete discarded input/note or removed its contact");
             delete_row->click(); delete_confirm=first_top_level("deleteContactConfirm"); auto* confirm_action=button(delete_confirm,"Delete"); confirm_action->click();
             require(delete_peer->isVisible() && !delete_row->isEnabled() && !button(delete_peer,"Done")->isEnabled(),"delete request did not guard duplicate form actions");
             require(wait([this] { return !first_top_level("deleteContactConfirm") && !first_top_level("peerContactModal") && !private_contact_notes_.contains(qstr(store_.account_scope())+"/blake"); }),"successful delete did not close contact layers and clear local note");
@@ -21062,27 +21091,27 @@ protected:
 
             contact_status_bar_->findChild<QPushButton*>("contactStatusAdd")->click(); qApp->processEvents();
             auto* peer_contact=first_top_level("peerContactModal"); require(peer_contact,"contact bar Add does not open actual contact form");
-            auto* peer_first=static_cast<NativeFloatingLineEdit*>(peer_contact->findChild<QLineEdit*>("peerContactFirstName")); auto* peer_last=static_cast<NativeFloatingLineEdit*>(peer_contact->findChild<QLineEdit*>("peerContactLastName"));
+            auto* peer_first=dynamic_cast<NativeContactNoteEditor*>(peer_contact->findChild<NativeTaggedTextEdit*>("peerContactFirstName")); auto* peer_last=dynamic_cast<NativeContactNoteEditor*>(peer_contact->findChild<NativeTaggedTextEdit*>("peerContactLastName"));
             if(peer_first && peer_last) std::cerr << "peer fields first=" << peer_first->height() << " last=" << peer_last->height() << " x=" << peer_first->mapTo(peer_contact,QPoint()).x() << " deltaY=" << peer_last->mapTo(peer_contact,QPoint()).y()-peer_first->mapTo(peer_contact,QPoint()).y() << " lastFocus=" << peer_last->hasFocus() << " focus=" << (QApplication::focusWidget() ? QApplication::focusWidget()->objectName().toStdString() : "none") << " formHeight=" << peer_contact->height() << " note=" << peer_contact->findChild<QWidget*>("peerContactNoteField")->height() << "\n";
-            require(peer_first && peer_last && peer_first->height()==55 && peer_last->height()==55 && peer_first->mapTo(peer_contact,QPoint()).x()==19 && peer_last->mapTo(peer_contact,QPoint()).y()-peer_first->mapTo(peer_contact,QPoint()).y()==65 && peer_last->hasFocus(),"peer contact fields lost native55px size/margin/spacing/focus");
+            require(peer_first && peer_last && peer_first->parentWidget()->height()==55 && peer_last->parentWidget()->height()==55 && peer_first->mapTo(peer_contact,QPoint()).x()==19 && peer_last->mapTo(peer_contact,QPoint()).y()-peer_first->mapTo(peer_contact,QPoint()).y()==65 && peer_last->hasFocus(),"peer contact fields lost native55px size/margin/spacing/focus");
             require(peer_contact->findChild<QLabel*>("peerContactAvatar")->geometry()==QRect(19,18,72,72) && peer_contact->findChild<QLabel*>("peerContactPhone")->text()!="last seen recently","peer contact cover retains guessed presence or incorrect source avatar geometry");
             require(wait([peer_contact] { for(auto* animation:peer_contact->findChildren<QAbstractAnimation*>()) if(animation->state()==QAbstractAnimation::Running) return false; return true; }),"peer contact field motion did not settle");
-            const auto peer_field_image=peer_last->grab().toImage(); const qreal peer_field_dpr=peer_last->devicePixelRatioF();
+            const auto peer_field_image=peer_last->parentWidget()->grab().toImage(); const qreal peer_field_dpr=peer_last->devicePixelRatioF();
             require(peer_field_image.pixelColor(qRound((peer_last->width()-1)*peer_field_dpr),qRound(25*peer_field_dpr))==QColor(desktop_ui::design::active_theme().surface),"native contact field inherited a rounded vertical frame");
             if(!args_.smoke_save_dir.empty()) grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("peer-contact-runtime.png"));
-            peer_first->clear(); peer_last->clear(); const auto peer_contact_height=peer_contact->height(); button(peer_contact,"Done")->click();
-            require(peer_contact->isVisible() && peer_first->errorShown() && peer_contact->height()==peer_contact_height,"empty peer contact did not mark its native field or changed sheet height");
-            peer_last->setText("Last name only"); require(!peer_first->errorShown(),"last-name-only contact did not clear missing-name error");
+            peer_first->setPlainText({}); peer_last->setPlainText({}); const auto peer_contact_height=peer_contact->height(); button(peer_contact,"Done")->click();
+            require(peer_contact->isVisible() && static_cast<NativeRichDialogField*>(peer_first->parentWidget())->errorShown() && peer_contact->height()==peer_contact_height,"empty peer contact did not mark its native field or changed sheet height");
+            peer_last->setPlainText("Last name only"); require(!static_cast<NativeRichDialogField*>(peer_first->parentWidget())->errorShown(),"last-name-only contact did not clear missing-name error");
             modal_host_->dismissTop();
             const auto notes_before_rejection=private_contact_notes_; const auto phone_before_rejection=contact_phone_preferences_;
             show_peer_contact_form(qstr(store_.current_user_id())); auto* rejected_peer=first_top_level("peerContactModal"); require(rejected_peer,"peer rejection fixture missing");
-            auto* rejected_first=rejected_peer->findChild<QLineEdit*>("peerContactFirstName"); auto* rejected_last=rejected_peer->findChild<QLineEdit*>("peerContactLastName");
-            rejected_first->setText("Keep peer"); rejected_last->setText("draft"); rejected_peer->findChild<NativeTaggedTextEdit*>("peerContactNote")->setPlainText("Rejected private note\nSecond line");
+            auto* rejected_first=rejected_peer->findChild<NativeTaggedTextEdit*>("peerContactFirstName"); auto* rejected_last=rejected_peer->findChild<NativeTaggedTextEdit*>("peerContactLastName");
+            rejected_first->setPlainText("Keep peer"); rejected_last->setPlainText("draft"); rejected_peer->findChild<NativeTaggedTextEdit*>("peerContactNote")->setPlainText("Rejected private note\nSecond line");
             rejected_peer->findChild<QCheckBox*>("peerContactSharePhone")->setChecked(false);
             auto* rejected_done=button(rejected_peer,"Done"); rejected_done->click();
             require(rejected_peer->isVisible() && !rejected_done->isEnabled(),"peer contact closed before actual response");
             require(wait([rejected_peer,rejected_done] { return rejected_done->isEnabled() && !rejected_peer->accessibleDescription().isEmpty(); }),"peer contact rejection did not restore form");
-            require(rejected_first->text()=="Keep peer" && rejected_last->text()=="draft" && private_contact_notes_==notes_before_rejection && contact_phone_preferences_==phone_before_rejection,"failed peer save lost input or committed private preferences");
+            require(rejected_first->toPlainText()=="Keep peer" && rejected_last->toPlainText()=="draft" && private_contact_notes_==notes_before_rejection && contact_phone_preferences_==phone_before_rejection,"failed peer save lost input or committed private preferences");
             require(native_toast_->isVisible() && native_toast_->text()==rejected_peer->accessibleDescription(),"peer contact failure has no visible owned error feedback");
             require(wait([this] { return native_toast_opacity_->opacity()==1.; }),"native error toast fade-in did not complete");
             require(native_toast_->width()>=native_toast_->fontMetrics().horizontalAdvance(native_toast_->text())+38 && native_toast_->height()==native_toast_->fontMetrics().height()+25,"short error toast wraps before its natural width");
@@ -21123,11 +21152,11 @@ protected:
             if(!args_.smoke_save_dir.empty()) grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("saved-messages-runtime.png"));
             store_.set_selected_conversation(saved_return); conversation_->setText(qstr(saved_return)); render_store(); require(!chat_header_subtitle_->isHidden(),"ordinary chat status did not restore after self chat");
             show_conversation_create_dialog(false); auto* group=first_top_level("newGroupModal"); require(group,"group missing"); qApp->processEvents();
-            auto* group_name_field=group->findChild<QLineEdit*>("telegramCreateInput");
-            require(group_name_field->height()==55 && group_name_field->mapTo(group,QPoint())==QPoint(123,23) && group_name_field->hasFocus(),"group input differs from source55px defaultInputField/name position/focus");
-            require(group_name_field->visibleRegion().contains(QRect(0,32,group_name_field->width(),19)),"native group editable text/caret area is clipped");
+            auto* group_name_field=group->findChild<NativeTaggedTextEdit*>("telegramCreateInput");
+            require(group_name_field->parentWidget()->height()==55 && group_name_field->parentWidget()->mapTo(group,QPoint())==QPoint(123,23) && group_name_field->hasFocus(),"group input differs from source55px defaultInputField/name position/focus");
+            require(group_name_field->visibleRegion().contains(QRect(0,0,group_name_field->width(),19)) && group_name_field->mapTo(group_name_field->parentWidget(),QPoint())==QPoint(0,28),"native group editable text/caret area is clipped");
             const QString literal_group="Preview Group <b>literal</b>";
-            group_name_field->setText(literal_group); group->findChild<QLineEdit*>("groupMemberIds")->setText("blake"); group->findChild<QPushButton*>("groupCreateAction")->click();
+            group_name_field->setPlainText(literal_group); group->findChild<QLineEdit*>("groupMemberIds")->setText("blake"); group->findChild<QPushButton*>("groupCreateAction")->click();
             auto* members=group->findChild<QListWidget*>("groupMemberSelection"); require(wait([members] { return members->count()>0; }),"member list missing");
             auto* member_search=group->findChild<QLineEdit*>("groupMemberSearch"); require(member_search && member_search->isVisible() && group->findChild<QLineEdit*>("groupMemberIds")->isHidden(),"group picker exposes internal IDs");
             require(members->selectedItems().size()==1 && members->selectedItems().front()->data(Qt::UserRole).toString()=="blake","seeded member did not enter the visible selection");
@@ -21263,7 +21292,7 @@ protected:
             require(chat_header_title_->text()==literal_group && chat_header_title_->textFormat()==Qt::PlainText,"peer name was interpreted as HTML");
             const auto& created_members=store_.selected_conversation()->participant_user_ids;
             require(std::find(created_members.begin(),created_members.end(),"blake")==created_members.end() && std::find(created_members.begin(),created_members.end(),str(chosen_id))!=created_members.end(),"deselected seed leaked into group creation");
-            show_conversation_create_dialog(true); auto* channel=first_top_level("newChannelModal"); require(channel,"channel missing"); channel->findChild<QLineEdit*>("telegramCreateInput")->setText("Preview Channel"); channel->findChild<QPushButton*>("channelCreateAction")->click();
+            show_conversation_create_dialog(true); auto* channel=first_top_level("newChannelModal"); require(channel,"channel missing"); channel->findChild<NativeTaggedTextEdit*>("telegramCreateInput")->setPlainText("Preview Channel"); channel->findChild<QPushButton*>("channelCreateAction")->click();
             auto* type=first_top_level("channelTypeModal"); require(type,"channel type missing"); type->findChild<QLineEdit*>("channelPublicLink")->setText("preview_channel"); button(type,"Create")->click();
             require(wait([this] { return store_.selected_conversation() && store_.selected_conversation()->title=="Preview Channel" && store_.selected_conversation()->peer_kind=="channel"; }),"channel must not become group");
             std::cout << "[ok ] preview group member flow and distinct channel type/create\n"; std::cout << "[timing] cumulative_ms=" << smoke_elapsed.elapsed() << std::endl;
@@ -21580,10 +21609,10 @@ protected:
             show_conversation_create_dialog(false);
             auto* group = first_top_level("newGroupModal");
             require(group, "new group dialog missing");
-            auto* name = group->findChild<QLineEdit*>("telegramCreateInput");
+            auto* name = group->findChild<NativeTaggedTextEdit*>("telegramCreateInput");
             auto* create = group->findChild<QPushButton*>("groupCreateAction");
             require(name && create, "group controls missing");
-            name->setText("Workflow Smoke Group");
+            name->setPlainText("Workflow Smoke Group");
             create->click();
             auto* members = group->findChild<QListWidget*>("groupMemberSelection");
             require(members && members->isVisible(), "group Next did not reveal member selection");
@@ -21601,7 +21630,7 @@ protected:
             require(channel, "channel dialog missing");
             auto* channel_create = channel->findChild<QPushButton*>("channelCreateAction");
             require(channel_create && channel_create->isEnabled(), "channel frontend must remain reachable without backend support");
-            auto* channel_name=channel->findChild<QLineEdit*>("telegramCreateInput"); require(channel_name,"channel name missing"); channel_name->setText("Frontend Channel"); channel_create->click();
+            auto* channel_name=channel->findChild<NativeTaggedTextEdit*>("telegramCreateInput"); require(channel_name,"channel name missing"); channel_name->setPlainText("Frontend Channel"); channel_create->click();
             require(first_top_level("channelTypeModal"),"channel type flow missing");
             close_top_levels("channelTypeModal");
             channel->close();
