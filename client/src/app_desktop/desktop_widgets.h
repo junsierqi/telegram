@@ -780,6 +780,7 @@ public:
     NativeRichTextState richState() const;
     NativeRichTextState selectedRichState() const;
     NativeRichTextState richStateForDocumentRange(int from,int till) const;
+    qreal measuredRichTextHeight(qreal textWidth) const;
     void setQuoteObjectsEnabled(bool enabled);
     bool quoteObjectsEnabled() const;
     void toggleQuoteCollapsed(int documentPosition);

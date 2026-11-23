@@ -4576,6 +4576,14 @@ void NativeTaggedTextEdit::insertPlainText(const QString& text) {auto transactio
 void NativeTaggedTextEdit::undo() {const QScopedValueRollback guard(rich_->performingUndoRedo,rich_->quoteObjects);QTextEdit::undo();rich_->colors();rich_->refreshSpoilers();}
 void NativeTaggedTextEdit::redo() {const QScopedValueRollback guard(rich_->performingUndoRedo,rich_->quoteObjects);QTextEdit::redo();rich_->colors();rich_->refreshSpoilers();}
 bool NativeTaggedTextEdit::quoteObjectsEnabled() const {return rich_->quoteObjects;}
+qreal NativeTaggedTextEdit::measuredRichTextHeight(qreal textWidth) const {
+    std::unique_ptr<QTextDocument> measure(document()->clone());
+    // QTextDocument::clone copies formats, but not QObject layout handlers.
+    measure->documentLayout()->registerHandler(kRichCollapsedObject,rich_->quoteRenderer.get());
+    measure->setTextWidth(std::max<qreal>(1,textWidth));
+    measure->markContentsDirty(0,measure->characterCount());
+    return measure->size().height();
+}
 void NativeTaggedTextEdit::setQuoteObjectsEnabled(bool enabled) {
     if(rich_->quoteObjects==enabled) return;auto state=richState();rich_->quoteObjects=enabled;
     if(enabled) rich_->normalizeObjects();else setRichState(state);rich_->refreshSpoilers();viewport()->update();
