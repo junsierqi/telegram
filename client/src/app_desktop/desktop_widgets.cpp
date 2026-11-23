@@ -6,6 +6,10 @@
 
 #include <QAbstractTextDocumentLayout>
 #include <QApplication>
+#include <QClipboard>
+#include <QInputMethod>
+#include <QAccessibleWidget>
+#include <QAccessible>
 #include <QAction>
 #include <QDataStream>
 #include <QMimeData>
@@ -129,6 +133,108 @@ QColor native_theme_color(const QString& key,QColor fallback) {
     if(color.isValid() && value.size()==9 && value.startsWith('#')) color.setAlpha(value.mid(7,2).toInt(nullptr,16));
     return design::colorize_theme_color(color.isValid() ? color : fallback,variant);
 }
+
+namespace {
+class NativeCodeAccessible final : public QAccessibleWidget {
+public:
+    explicit NativeCodeAccessible(NativeCodeInput* widget):QAccessibleWidget(widget,QAccessible::EditableText) {}
+    QString text(QAccessible::Text kind) const override {if(kind==QAccessible::Value) return static_cast<NativeCodeInput*>(widget())->code();return QAccessibleWidget::text(kind);}
+    QAccessible::State state() const override {auto result=QAccessibleWidget::state();result.editable=true;result.focusable=true;return result;}
+};
+
+class NativeCodeDigit final : public QAbstractButton {
+public:
+    explicit NativeCodeDigit(QWidget* parent):QAbstractButton(parent),valueMotion_(this),shakeMotion_(this) {
+        setObjectName("introCodeDigit");setFixedSize(40,50);setFocusPolicy(Qt::NoFocus);setCursor(Qt::ArrowCursor);
+        valueMotion_.setObjectName("introCodeDigitAnimation");valueMotion_.setDuration(120);valueMotion_.setEasingCurve(QEasingCurve::Linear);
+        shakeMotion_.setObjectName("introCodeShakeAnimation");shakeMotion_.setDuration(300);shakeMotion_.setEasingCurve(QEasingCurve::Linear);
+        connect(&valueMotion_,&QVariantAnimation::valueChanged,this,[this](const QVariant& value) {progress_=value.toReal();if(data_<0 && qFuzzyIsNull(progress_)) view_=-1;update();});
+        connect(&shakeMotion_,&QVariantAnimation::valueChanged,this,[this](const QVariant& value) {const qreal full=value.toReal()*6.;const int segment=std::clamp(int(std::floor(full)),0,5);const qreal part=full-segment;const qreal from=segment==0?0.:(segment==1||segment==3||segment==5)?1.:-1.;const qreal to=(segment==0||segment==2||segment==4)?1.:(segment==1||segment==3)?-1.:0.;move(base_+QPoint(qRound((from*(1.-part)+to*part)*4.),0));});
+        connect(&shakeMotion_,&QVariantAnimation::finished,this,[this] {move(base_);});
+        connect(&valueMotion_,&QVariantAnimation::finished,this,[this] {progress_=data_<0?0.:1.;view_=data_;update();});
+    }
+    int digit() const {return data_;}
+    void setDigit(int digit) {
+        if(data_==digit && valueMotion_.state()==QAbstractAnimation::Running) return;data_=digit;
+        if(view_==digit) return;valueMotion_.stop();
+        if(digit>=0) view_=digit;
+        valueMotion_.setStartValue(digit<0?1.:0.);valueMotion_.setEndValue(digit<0?0.:1.);
+        if(isVisible()) valueMotion_.start();else {progress_=digit<0?0.:1.;if(digit<0) view_=-1;update();}
+    }
+    void setBorder(const QString& role) {border_=role;update();}
+    void setBasePosition(QPoint point) {shakeMotion_.stop();base_=point;move(base_);}
+    void shake() {if(shakeMotion_.state()==QAbstractAnimation::Running) return;shakeMotion_.setStartValue(0.);shakeMotion_.setEndValue(1.);shakeMotion_.start();}
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this);QPainterPath clip;clip.addRoundedRect(QRectF(rect()),8,8);p.setClipPath(clip);p.fillRect(rect(),native_theme_color("windowBgOver",QColor("#f1f1f1")));p.setRenderHint(QPainter::Antialiasing);p.strokePath(clip,QPen(native_theme_color(border_,QColor("#dfdfdf")),4));
+        if(view_<0) return;
+        if(data_<0) {p.setOpacity(progress_*progress_);const auto center=rect().center();p.translate(center);p.scale(progress_,progress_);p.translate(-center);}else {p.setOpacity(progress_);p.translate(0,height()*.2*(1.-progress_));}
+        QFont font("Open Sans");font.setPixelSize(20);p.setFont(font);p.setPen(native_theme_color("windowFg",Qt::black));p.drawText(rect(),Qt::AlignCenter,QString::number(view_));
+    }
+    void mouseReleaseEvent(QMouseEvent* event) override {QGuiApplication::inputMethod()->show();QAbstractButton::mouseReleaseEvent(event);}
+    void hideEvent(QHideEvent* event) override {valueMotion_.stop();shakeMotion_.stop();progress_=data_<0?0.:1.;view_=data_;move(base_);QAbstractButton::hideEvent(event);}
+private:
+    NativeVariantAnimation valueMotion_,shakeMotion_;int data_=-1,view_=-1;qreal progress_=1.;QPoint base_;QString border_="windowBgRipple";
+};
+}
+
+struct NativeCodeInput::Impl {
+    NativeCodeInput* q=nullptr;QVector<NativeCodeDigit*> digits;int current=0;QPointer<QMenu> menu;
+    void refresh(int active) {for(int i=0;i<digits.size();++i) digits[i]->setBorder(i==active?"windowActiveTextFg":"windowBgRipple");}
+    int firstEmpty() const {for(int i=0;i<digits.size();++i) if(digits[i]->digit()<0) return i;return -1;}
+    void announce() {QAccessibleValueChangeEvent event(q,q->code());QAccessible::updateAccessibility(&event);}
+    void process(int digit) {
+        if(!q->isEnabled() || digits.isEmpty()) return;
+        digits[current]->setDigit(digit);current=(current+1)%int(digits.size());bool submit=false;
+        if(current==0) {const int empty=firstEmpty();if(empty<0) {current=int(digits.size())-1;submit=true;}else current=empty;}
+        refresh(current);announce();if(submit) emit q->codeCollected(q->code());
+    }
+    void paste(const QString& text) {
+        if(text.isEmpty() || !q->isEnabled()) return;q->setCode(text);current=firstEmpty();if(current<0) current=int(digits.size())-1;refresh(current);announce();if(firstEmpty()<0) q->requestCode();
+    }
+};
+
+NativeCodeInput::NativeCodeInput(QWidget* parent):QWidget(parent),code_(std::make_unique<Impl>()) {
+    code_->q=this;
+    static const bool registered=[] {QAccessible::installFactory([](const QString&,QObject* object)->QAccessibleInterface* {if(auto* input=qobject_cast<NativeCodeInput*>(object)) return new NativeCodeAccessible(input);return nullptr;});return true;}();Q_UNUSED(registered);
+    setFocusPolicy(Qt::StrongFocus);setAttribute(Qt::WA_InputMethodEnabled);setInputMethodHints(Qt::ImhDigitsOnly|Qt::ImhNoPredictiveText|Qt::ImhSensitiveData);setAccessibleName("Code");setDigitsCountMax(5);
+}
+NativeCodeInput::~NativeCodeInput()=default;
+void NativeCodeInput::setDigitsCountMax(int count) {
+    count=std::clamp(count,1,32);qDeleteAll(code_->digits);code_->digits.clear();code_->current=0;setFixedSize(20+40*count+10*(count-1),50);
+    for(int i=0;i<count;++i) {auto* digit=new NativeCodeDigit(this);digit->setBasePosition(QPoint(10+50*i,0));digit->setAccessibleName(QString("Code digit %1").arg(i+1));connect(digit,&QAbstractButton::clicked,this,[this,i] {code_->current=i;setFocus(Qt::MouseFocusReason);code_->refresh(i);});code_->digits.push_back(digit);digit->show();}
+    code_->refresh(hasFocus()?0:-1);code_->announce();
+}
+int NativeCodeInput::digitsCountMax() const {return int(code_->digits.size());}
+QString NativeCodeInput::code() const {QString text;for(auto* digit:code_->digits) if(digit->digit()>=0) text+=QString::number(digit->digit());return text;}
+void NativeCodeInput::setCode(QString text) {text.remove(QRegularExpression("[^\\d]"));text=text.left(digitsCountMax());for(int i=0;i<text.size();++i) code_->digits[i]->setDigit(text[i].digitValue());code_->announce();}
+void NativeCodeInput::requestCode() {if(!isEnabled()) return;const auto text=code();if(text.size()==digitsCountMax()) emit codeCollected(text);else if(const int empty=code_->firstEmpty();empty>=0) code_->digits[empty]->shake();}
+void NativeCodeInput::clear() {for(auto* digit:code_->digits) digit->setDigit(-1);code_->current=0;code_->refresh(0);code_->announce();}
+void NativeCodeInput::showError() {clear();for(auto* digit:code_->digits) {digit->shake();digit->setBorder("activeLineFgError");}}
+void NativeCodeInput::refreshNativePalette() {update();for(auto* digit:code_->digits) digit->update();}
+void NativeCodeInput::focusInEvent(QFocusEvent* event) {QWidget::focusInEvent(event);code_->refresh(code_->current);}
+void NativeCodeInput::focusOutEvent(QFocusEvent* event) {QWidget::focusOutEvent(event);code_->refresh(-1);}
+void NativeCodeInput::paintEvent(QPaintEvent*) {QPainter p(this);p.fillRect(rect(),native_theme_color("windowBg",Qt::white));}
+void NativeCodeInput::keyPressEvent(QKeyEvent* event) {
+    if(!isEnabled()) {event->ignore();return;}const int key=event->key(),count=digitsCountMax();
+    if(key==Qt::Key_Down||key==Qt::Key_Right||key==Qt::Key_Space) {code_->current=(code_->current+1)%count;code_->refresh(code_->current);}
+    else if(key==Qt::Key_Up||key==Qt::Key_Left) {code_->current=(code_->current+count-1)%count;code_->refresh(code_->current);}
+    else if(key>=Qt::Key_0&&key<=Qt::Key_9) {code_->process(key-Qt::Key_0);return;}
+    else if(key==Qt::Key_Delete) code_->digits[code_->current]->setDigit(-1);
+    else if(key==Qt::Key_Backspace) {const bool empty=code_->digits[code_->current]->digit()<0;code_->digits[code_->current]->setDigit(-1);code_->current=std::max(0,code_->current-1);if(empty) code_->digits[code_->current]->setDigit(-1);code_->refresh(code_->current);}
+    else if(key==Qt::Key_Enter||key==Qt::Key_Return) {requestCode();return;}
+    else if(event->matches(QKeySequence::Paste)) {code_->paste(QApplication::clipboard()->text());return;}
+    else if(key>=Qt::Key_A&&key<=Qt::Key_Z) code_->digits[code_->current]->shake();
+    else if(key==Qt::Key_Home||key==Qt::Key_PageUp) {code_->current=0;code_->refresh(0);}
+    else if(key==Qt::Key_End||key==Qt::Key_PageDown) {code_->current=count-1;code_->refresh(count-1);}
+    else {QWidget::keyPressEvent(event);return;}
+    code_->announce();event->accept();
+}
+void NativeCodeInput::keyReleaseEvent(QKeyEvent* event) {QGuiApplication::inputMethod()->show();event->accept();}
+void NativeCodeInput::inputMethodEvent(QInputMethodEvent* event) {const auto text=event->commitString();for(const auto ch:text) if(ch.isDigit()) {const QPointer<NativeCodeInput> guard(this);code_->process(ch.digitValue());if(!guard) return;}event->accept();}
+void NativeCodeInput::contextMenuEvent(QContextMenuEvent* event) {if(!isEnabled() || code_->menu) return;auto* menu=new QMenu(this);code_->menu=menu;menu->setObjectName("introCodeMenu");menu->setAttribute(Qt::WA_DeleteOnClose);auto* paste=menu->addAction("Paste");paste->setEnabled(!QApplication::clipboard()->text().isEmpty());connect(paste,&QAction::triggered,this,[this] {code_->paste(QApplication::clipboard()->text());});const QPointer<QMenu> guard(menu);emit menuCreated(menu);if(guard) guard->popup(event->globalPos());event->accept();}
+void NativeCodeInput::hideEvent(QHideEvent* event) {if(code_->menu) code_->menu->close();QWidget::hideEvent(event);}
+
 
 namespace {
 class WalletMenuButton final : public QPushButton {

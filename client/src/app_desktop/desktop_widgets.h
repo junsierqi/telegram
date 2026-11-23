@@ -60,6 +60,37 @@ void paint_native_media_badges(QPainter& painter,QRect preview,bool high_quality
 [[nodiscard]] QImage native_video_frame_image(const QVideoFrame& frame);
 #endif
 
+// intro_code_input.cpp: source digit geometry, input semantics and animations.
+class NativeCodeInput final : public QWidget {
+    Q_OBJECT
+public:
+    explicit NativeCodeInput(QWidget* parent=nullptr);
+    ~NativeCodeInput() override;
+    void setDigitsCountMax(int count);
+    int digitsCountMax() const;
+    QString code() const;
+    void setCode(QString code);
+    void requestCode();
+    void clear();
+    void showError();
+    void refreshNativePalette();
+signals:
+    void codeCollected(const QString& code);
+    void menuCreated(QMenu* menu);
+protected:
+    void focusInEvent(QFocusEvent* event) override;
+    void focusOutEvent(QFocusEvent* event) override;
+    void keyPressEvent(QKeyEvent* event) override;
+    void keyReleaseEvent(QKeyEvent* event) override;
+    void inputMethodEvent(QInputMethodEvent* event) override;
+    void contextMenuEvent(QContextMenuEvent* event) override;
+    void paintEvent(QPaintEvent*) override;
+    void hideEvent(QHideEvent* event) override;
+private:
+    struct Impl;
+    std::unique_ptr<Impl> code_;
+};
+
 class DesktopModalHost;
 
 // Wallet-specific capability states; the legacy account balance is not a
