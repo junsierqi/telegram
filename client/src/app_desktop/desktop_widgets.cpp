@@ -5153,7 +5153,19 @@ void NativeTaggedTextEdit::insertFromMimeData(const QMimeData* source) {
     const auto reconcile=qScopeGuard([this] {rich_->normalizeRichDocument();});const QScopedValueRollback defer(rich_->deferObjects,true);
     if(!source) return;
     if(mimeDataHook && mimeDataHook(source,true)) return;
-    if(!rich_->enabled && !(rich_->privateMimeReception && source->hasFormat("application/x-td-field-text"))) { QTextEdit::insertFromMimeData(source);return; }
+    if(!rich_->enabled && !(rich_->privateMimeReception && source->hasFormat("application/x-td-field-text"))) {
+        // Qt's plain fragment insertion can inherit the preceding emoji's
+        // ImageObject format. Give new plain text its own format so adjacent
+        // paste/IME commits normalize into separate owned emoji objects.
+        if(source->hasText()) {
+            if(const auto text=source->text();!text.isEmpty()) {
+                auto cursor=textCursor();cursor.beginEditBlock();
+                cursor.insertText(text,rich_char_format(font(),{}));
+                cursor.endEditBlock();setTextCursor(cursor);
+            }
+        } else QTextEdit::insertFromMimeData(source);
+        return;
+    }
     const bool plain=rich_->plainPaste || ((QGuiApplication::keyboardModifiers()&Qt::ControlModifier) && (QGuiApplication::keyboardModifiers()&Qt::ShiftModifier));
     auto text=source->text();QVector<NativeRichSpan> spans;
     const bool native=!plain && source->hasFormat("application/x-td-field-text") && source->hasFormat("application/x-td-field-tags");
