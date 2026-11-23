@@ -778,6 +778,9 @@ public:
     bool privateMimeFormattingEnabled() const;
     void setPrivateMimeReceptionEnabled(bool enabled);
     NativeRichTextState richState() const;
+    // Logical Unicode, including owned emoji and collapsed payloads.
+    // document()->toPlainText() remains the physical Qt cursor representation.
+    QString toPlainText() const;
     NativeRichTextState selectedRichState() const;
     NativeRichTextState richStateForDocumentRange(int from,int till) const;
     qreal measuredRichTextHeight(qreal textWidth) const;

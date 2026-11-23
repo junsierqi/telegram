@@ -4320,6 +4320,31 @@ QTextBlockFormat rich_block_format(const QFont& font,const QString& tag,int id) 
 
 constexpr int kRichQuotePayload=kRichTags+3;
 constexpr int kRichCollapsedObject=QTextFormat::UserObject+744;
+constexpr int kRichEmojiToken=kRichTags+4;
+bool rich_contains_emoji(QStringView text) {for(int i=0;i<text.size();++i) if(desktop_assets::native_emoji_length(text.mid(i))) return true;return false;}
+
+QString rich_emoji_token(const QTextCharFormat& format) {
+    if(!format.isImageFormat() || !format.toImageFormat().name().startsWith("native-input-emoji:")) return {};
+    const auto token=format.property(kRichEmojiToken).toString();return !token.isEmpty() && desktop_assets::native_emoji_length(QStringView(token))==token.size()?token:QString();
+}
+QString rich_emoji_at(QTextDocument* document,int position) {
+    if(position<0 || position>=document->characterCount()-1 || document->characterAt(position)!=QChar::ObjectReplacementCharacter) return {};
+    QTextCursor cursor(document);cursor.setPosition(position);cursor.setPosition(position+1,QTextCursor::KeepAnchor);return rich_emoji_token(cursor.charFormat());
+}
+// Retain owned image identity and Unicode while changing formatting tags.
+void rich_format_range(QTextDocument* document,int from,int till,const QFont& font,const QString& tags) {
+    struct Piece {int from,till;QTextCharFormat format;};QVector<Piece> pieces;
+    for(auto block=document->findBlock(from);block.isValid() && block.position()<till;block=block.next()) for(auto it=block.begin();!it.atEnd();++it) {
+        const auto fragment=it.fragment();if(!fragment.isValid()) continue;const int first=std::max(from,fragment.position()),last=std::min(till,fragment.position()+fragment.length());if(first>=last) continue;
+        auto format=rich_char_format(font,tags);const auto token=rich_emoji_token(fragment.charFormat());
+        if(!token.isEmpty()) {const auto image=fragment.charFormat().toImageFormat();format.setObjectType(QTextFormat::ImageObject);format.setProperty(QTextFormat::ImageName,image.name());format.setProperty(QTextFormat::ImageWidth,image.width());format.setProperty(QTextFormat::ImageHeight,image.height());format.setProperty(kRichEmojiToken,token);format.setVerticalAlignment(QTextCharFormat::AlignTop);}
+        pieces.push_back({first,last,format});
+    }
+    const auto plain=rich_char_format(font,tags);int filled=from;
+    const auto apply=[&](int start,int end,const QTextCharFormat& format) {if(start>=end) return;QTextCursor at(document);at.setPosition(start);at.setPosition(end,QTextCursor::KeepAnchor);at.setCharFormat(format);};
+    for(const auto& piece:pieces) {apply(filled,piece.from,plain);apply(piece.from,piece.till,piece.format);filled=piece.till;}
+    apply(filled,till,plain);
+}
 QByteArray rich_encode_quote(const NativeRichTextState& state) {
     QByteArray data;QDataStream stream(&data,QIODevice::WriteOnly);stream.setVersion(QDataStream::Qt_5_1);
     stream<<quint32(1)<<state.text<<state.rawText<<qint32(state.spans.size());
@@ -4336,7 +4361,7 @@ bool rich_quote_object(QTextDocument* document,int position) {
     if(position<0 || position>=document->characterCount()-1 || document->characterAt(position)!=QChar::ObjectReplacementCharacter) return false;
     QTextCursor cursor(document);cursor.setPosition(position);cursor.setPosition(position+1,QTextCursor::KeepAnchor);return cursor.charFormat().objectType()==kRichCollapsedObject;
 }
-NativeRichTextState rich_expand_state(QTextDocument* document,const NativeRichTextState& physical);
+NativeRichTextState rich_expand_state(QTextDocument* document,const NativeRichTextState& physical,bool expandQuotes=true);
 QVector<NativeRichSpan> rich_runs(QTextDocument* document,int from,int till);
 QTextCharFormat rich_object_format(const NativeRichTextState& body,int id) {
     QTextCharFormat format;format.setObjectType(kRichCollapsedObject);format.setProperty(kRichTags,">^");format.setProperty(kRichQuoteId,id);format.setProperty(kRichQuotePayload,rich_encode_quote(body));format.setVerticalAlignment(QTextCharFormat::AlignNormal);return format;
@@ -4348,16 +4373,34 @@ void rich_append_span(QVector<NativeRichSpan>& spans,int from,int length,const Q
     if(length<=0 || tags.isEmpty()) return;if(!spans.empty() && spans.back().offset+spans.back().length==from && spans.back().tags==tags) spans.back().length+=length;else spans.push_back({from,length,tags});
 }
 // QText cursors remain physical. Expansion happens only at the state boundary.
-int rich_logical_position(QTextDocument* document,int physical) {
+int rich_object_length(QTextDocument* document,int position) {
+    if(rich_quote_object(document,position)) {QTextCursor cursor(document);cursor.setPosition(position);cursor.setPosition(position+1,QTextCursor::KeepAnchor);return std::max(1,int(rich_decode_quote(cursor.charFormat()).text.size()));}
+    return std::max(1,int(rich_emoji_at(document,position).size()));
+}
+int rich_logical_position(QTextDocument* document,int physical,bool expandQuotes=true) {
     physical=std::clamp(physical,0,document->characterCount()-1);int logical=physical;
-    for(auto block=document->begin();block.isValid() && block.position()<physical;block=block.next()) for(auto it=block.begin();!it.atEnd();++it) {const auto fragment=it.fragment();if(!fragment.isValid() || fragment.position()>=physical || fragment.charFormat().objectType()!=kRichCollapsedObject) continue;for(int i=0;i<fragment.length() && fragment.position()+i<physical;++i) if(fragment.text()[i]==QChar::ObjectReplacementCharacter) logical+=rich_decode_quote(fragment.charFormat()).text.size()-1;}
+    for(int i=0;i<physical;++i) if(document->characterAt(i)==QChar::ObjectReplacementCharacter && (expandQuotes || !rich_quote_object(document,i))) logical+=rich_object_length(document,i)-1;
     return logical;
 }
 int rich_physical_position(QTextDocument* document,int logical,bool after=false) {
     int expanded=0;logical=std::max(0,logical);const int end=document->characterCount()-1;
-    for(int physical=0;physical<end;++physical) {if(logical<=expanded) return physical;int length=1;if(rich_quote_object(document,physical)) {QTextCursor cursor(document);cursor.setPosition(physical);cursor.setPosition(physical+1,QTextCursor::KeepAnchor);length=std::max(1,int(rich_decode_quote(cursor.charFormat()).text.size()));}if(logical<expanded+length) return after?physical+1:physical;expanded+=length;}
+    for(int physical=0;physical<end;++physical) {if(logical<=expanded) return physical;const int length=document->characterAt(physical)==QChar::ObjectReplacementCharacter?rich_object_length(document,physical):1;if(logical<expanded+length) return after?physical+1:physical;expanded+=length;}
     return end;
 }
+class NativeInputEmojiRenderer final : public QObject,public QTextObjectInterface {
+public:
+    explicit NativeInputEmojiRenderer(NativeTaggedTextEdit* field):QObject(field),field_(field) {}
+    void* qt_metacast(const char* iid) override {if(QLatin1String(iid)==qobject_interface_iid<QTextObjectInterface*>()) return static_cast<QTextObjectInterface*>(this);return QObject::qt_metacast(iid);}
+    QSizeF intrinsicSize(QTextDocument*,int,const QTextFormat&) override {return {20.,qreal(std::max(18,QFontMetrics(field_->font()).height()))};}
+    void drawObject(QPainter* painter,const QRectF& rect,QTextDocument*,int,const QTextFormat& format) override {
+        const auto token=rich_emoji_token(format.toCharFormat());if(token.isEmpty()) return;const auto dpr=painter->device()->devicePixelRatioF();const auto key=token+":"+QString::number(dpr,'g',17);auto* sprite=glyphs_.object(key);
+        if(!sprite) {auto glyph=desktop_assets::native_emoji_pixmap(token,18,dpr);if(glyph.isNull()) return;sprite=new QPixmap(std::move(glyph));glyphs_.insert(key,sprite);}
+        // InputField uses Qt AlignTop. SinglePixmap centers on an integer
+        // logical offset within its font-height image, unlike Ui::Text rows.
+        painter->drawPixmap(QRectF(rect.x()+1,rect.y()+int((rect.height()-18)/2),18,18),*sprite,QRectF(sprite->rect()));
+    }
+private:NativeTaggedTextEdit* field_;QCache<QString,QPixmap> glyphs_{256};
+};
 class NativeQuoteImageRenderer final : public QObject,public QTextObjectInterface {
 public:
     explicit NativeQuoteImageRenderer(QTextDocument* document):QObject(document) {}
@@ -4440,6 +4483,7 @@ struct NativeTaggedTextEdit::Impl {
     bool noNewlines=false,quoteObjects=false,deferObjects=false,normalizingObjects=false,performingUndoRedo=false;
     bool limitingLength=false,formattingChange=false;int maximumLength=0,imeInsertPosition=-1,imeInsertLength=0;
     std::unique_ptr<NativeQuoteObjectRenderer> quoteRenderer;
+    std::unique_ptr<NativeInputEmojiRenderer> emojiRenderer;
     int pressedQuote=-1;quint64 pressedQuoteRevision=0;
     bool rendersRich() const { return enabled || privateMimeReception; }
     QStringList formattingTags;
@@ -4491,7 +4535,7 @@ struct NativeTaggedTextEdit::Impl {
     }
     void stripOutsideQuoteTags(QTextBlock block) {
         const auto runs=rich_runs(q->document(),block.position(),block.position()+block.length()-1);
-        for(const auto& run:runs) {int first=run.offset;const int end=run.offset+run.length;for(int i=first;i<=end;++i) if(i==end || rich_quote_object(q->document(),i)) {if(first<i) {QTextCursor cursor(q->document());cursor.setPosition(first);cursor.setPosition(i,QTextCursor::KeepAnchor);cursor.setCharFormat(rich_char_format(q->font(),rich_without_blocks(run.tags)));}first=i+1;}}
+        for(const auto& run:runs) {int first=run.offset;const int end=run.offset+run.length;for(int i=first;i<=end;++i) if(i==end || rich_quote_object(q->document(),i)) {if(first<i) {QTextCursor cursor(q->document());cursor.setPosition(first);cursor.setPosition(i,QTextCursor::KeepAnchor);rich_format_range(q->document(),first,i,q->font(),rich_without_blocks(run.tags));}first=i+1;}}
     }
     void limitLength(int position,int added) {
         if(maximumLength<=0 || limitingLength || normalizingObjects || formattingChange || performingUndoRedo || updatingRoot) return;
@@ -4499,7 +4543,7 @@ struct NativeTaggedTextEdit::Impl {
         const int full=q->document()->characterCount()-1,excess=full-maximumLength;if(excess<=0) return;
         const QScopedValueRollback guard(limitingLength,true);QTextCursor trim(q->document());trim.joinPreviousEditBlock();
         const auto remove=[&](int start,int end) {
-            const auto text=q->toPlainText();start=std::clamp(start,0,int(text.size()));end=std::clamp(end,start,int(text.size()));
+            const auto text=q->document()->toPlainText();start=std::clamp(start,0,int(text.size()));end=std::clamp(end,start,int(text.size()));
             if(start>0 && start<text.size() && text[start].isLowSurrogate() && text[start-1].isHighSurrogate()) --start;
             if(end<text.size() && end>0 && text[end].isLowSurrogate() && text[end-1].isHighSurrogate()) ++end;
             trim.setPosition(start);trim.setPosition(end,QTextCursor::KeepAnchor);trim.removeSelectedText();
@@ -4523,7 +4567,26 @@ struct NativeTaggedTextEdit::Impl {
         }
         return result;
     }
+    void normalizeEmojiDocument() {
+        if(updating || deferObjects || normalizingObjects || limitingLength || performingUndoRedo) return;
+        struct Replacement {int position,length;QString token;QTextCharFormat format;};QVector<Replacement> replacements;
+        const auto document=q->document();
+        for(auto block=document->begin();block.isValid();block=block.next()) for(auto it=block.begin();!it.atEnd();++it) {
+            const auto fragment=it.fragment();if(!fragment.isValid() || fragment.charFormat().objectType()!=QTextFormat::NoObject) continue;
+            const auto format=fragment.charFormat();const auto tags=format.property(kRichTags).toString().split(QChar(92));
+            if(std::any_of(tags.begin(),tags.end(),[](const QString& tag) {return tag.startsWith("custom-emoji://");})) continue;
+            const auto text=fragment.text();for(int position=0;position<text.size();) {const int length=desktop_assets::native_emoji_length(QStringView(text).mid(position));if(!length) {++position;continue;}replacements.push_back({fragment.position()+position,length,text.mid(position,length),format});position+=length;}
+        }
+        if(replacements.empty()) return;
+        const QScopedValueRollback guard(normalizingObjects,true);QTextCursor edit(document);edit.joinPreviousEditBlock();
+        for(auto it=replacements.crbegin();it!=replacements.crend();++it) {
+            QTextImageFormat format;format.merge(it->format);format.setObjectType(QTextFormat::ImageObject);format.setName("native-input-emoji:"+QString::fromLatin1(it->token.toUtf8().toHex()));format.setProperty(kRichEmojiToken,it->token);format.setWidth(20);format.setHeight(std::max(18,QFontMetrics(q->font()).height()));format.setVerticalAlignment(QTextCharFormat::AlignTop);format.clearProperty(kRichQuotePayload);
+            QTextCursor cursor(document);cursor.setPosition(it->position);cursor.setPosition(it->position+it->length,QTextCursor::KeepAnchor);cursor.insertText(QString(QChar::ObjectReplacementCharacter),format);
+        }
+        edit.endEditBlock();
+    }
     void normalizeRichDocument() {
+        const auto reconcileEmoji=qScopeGuard([this] {normalizeEmojiDocument();});
         if((!quoteObjects && !noNewlines) || updating || deferObjects || normalizingObjects || limitingLength || performingUndoRedo) return;
         bool needsCorrection=false;
         for(auto block=q->document()->begin();quoteObjects && block.isValid() && !needsCorrection;block=block.next()) {
@@ -4650,6 +4713,7 @@ struct NativeTaggedTextEdit::Impl {
 
 NativeTaggedTextEdit::NativeTaggedTextEdit(QWidget* parent):QTextEdit(parent),rich_(std::make_unique<Impl>()) {
     rich_->q=this;setAcceptRichText(false);
+    rich_->emojiRenderer=std::make_unique<NativeInputEmojiRenderer>(this);document()->documentLayout()->registerHandler(QTextFormat::ImageObject,rich_->emojiRenderer.get());
     rich_->quoteRenderer=std::make_unique<NativeQuoteObjectRenderer>(this,[this] {return rich_->spoilerFrame;});document()->documentLayout()->registerHandler(kRichCollapsedObject,rich_->quoteRenderer.get());
     connect(document(),&QTextDocument::contentsChange,this,[this](int position,int,int added) {rich_->limitLength(position,added);rich_->normalizeRichDocument();});
     connect(document(),&QTextDocument::contentsChange,this,[this](int,int,int) { if(!rich_->performingUndoRedo) rich_->rootFrame(); });
@@ -4663,9 +4727,9 @@ NativeTaggedTextEdit::NativeTaggedTextEdit(QWidget* parent):QTextEdit(parent),ri
     rich_->selectionPalette();
 }
 NativeTaggedTextEdit::~NativeTaggedTextEdit() { disconnect(document(),nullptr,this,nullptr);disconnect(this,nullptr,this,nullptr);rich_->spoilerTimer.stop();rich_->spoilerFade.stop();if(rich_->menu) rich_->menu->close(); }
-void NativeTaggedTextEdit::insertPlainText(const QString& text) {auto transaction=textCursor();const bool grouped=rich_->atQuoteBoundary() || (rich_->maximumLength>0 && document()->characterCount()-1-transaction.selectedText().size()+text.size()>rich_->maximumLength);if(grouped) transaction.beginEditBlock();QTextEdit::insertPlainText(text);if(grouped) transaction.endEditBlock();}
-void NativeTaggedTextEdit::undo() {const QScopedValueRollback guard(rich_->performingUndoRedo,rich_->quoteObjects || rich_->noNewlines || rich_->maximumLength>0);QTextEdit::undo();rich_->colors();rich_->refreshSpoilers();}
-void NativeTaggedTextEdit::redo() {const QScopedValueRollback guard(rich_->performingUndoRedo,rich_->quoteObjects || rich_->noNewlines || rich_->maximumLength>0);QTextEdit::redo();rich_->colors();rich_->refreshSpoilers();}
+void NativeTaggedTextEdit::insertPlainText(const QString& text) {auto transaction=textCursor();const bool grouped=rich_contains_emoji(QStringView(text)) || rich_->atQuoteBoundary() || (rich_->maximumLength>0 && document()->characterCount()-1-transaction.selectedText().size()+text.size()>rich_->maximumLength);if(grouped) transaction.beginEditBlock();QTextEdit::insertPlainText(text);if(grouped) transaction.endEditBlock();}
+void NativeTaggedTextEdit::undo() {const QScopedValueRollback guard(rich_->performingUndoRedo,true);QTextEdit::undo();rich_->colors();rich_->refreshSpoilers();}
+void NativeTaggedTextEdit::redo() {const QScopedValueRollback guard(rich_->performingUndoRedo,true);QTextEdit::redo();rich_->colors();rich_->refreshSpoilers();}
 bool NativeTaggedTextEdit::quoteObjectsEnabled() const {return rich_->quoteObjects;}
 void NativeTaggedTextEdit::setNoNewlines(bool enabled) {if(rich_->noNewlines==enabled) return;rich_->noNewlines=enabled;rich_->normalizeRichDocument();}
 void NativeTaggedTextEdit::setMaximumLength(int maximum) {rich_->maximumLength=std::max(0,maximum);rich_->limitLength(0,0);rich_->normalizeRichDocument();}
@@ -4673,6 +4737,7 @@ qreal NativeTaggedTextEdit::measuredRichTextHeight(qreal textWidth) const {
     std::unique_ptr<QTextDocument> measure(document()->clone());
     // QTextDocument::clone copies formats, but not QObject layout handlers.
     measure->documentLayout()->registerHandler(kRichCollapsedObject,rich_->quoteRenderer.get());
+    measure->documentLayout()->registerHandler(QTextFormat::ImageObject,rich_->emojiRenderer.get());
     measure->setTextWidth(std::max<qreal>(1,textWidth));
     measure->markContentsDirty(0,measure->characterCount());
     return measure->size().height();
@@ -4735,20 +4800,24 @@ NativeRichTextState rich_document_state(QTextDocument* document) {
 }
 }
 NativeRichTextState NativeTaggedTextEdit::richState() const {return rich_expand_state(document(),rich_document_state(document()));}
+QString NativeTaggedTextEdit::toPlainText() const {return richState().text;}
 
 bool NativeTaggedTextEdit::requiresRichSubmission() const {
     const auto state=richState();return rich_->enabled ? native_requires_rich_submission(state) : state.hasFormatting();
 }
 
 NativeRichTextState NativeTaggedTextEdit::appliedRichState() const {
-    if(!rich_->enabled) return richState();const auto physical=rich_document_state(document());const auto parsed=native_apply_typed_markdown(physical);
+    if(!rich_->enabled) return richState();
+    // The native accumulator sees an emoji's Unicode, while collapsed bodies
+    // remain opaque tokens. Parsing a bare replacement character would treat
+    // an emoji as whitespace and lose **emoji** Markdown formatting.
+    const auto physical=rich_document_state(document());const auto visible=rich_expand_state(document(),physical,false);const auto parsed=native_apply_typed_markdown(visible);
     QVector<QTextCharFormat> replacements;bool objects=false;
-    for(int i=physical.text.indexOf(QChar::ObjectReplacementCharacter);i>=0;i=physical.text.indexOf(QChar::ObjectReplacementCharacter,i+1)) {QTextCursor cursor(document());cursor.setPosition(i);cursor.setPosition(i+1,QTextCursor::KeepAnchor);replacements.push_back(cursor.charFormat());objects|=cursor.charFormat().objectType()==kRichCollapsedObject;}
+    for(int i=physical.text.indexOf(QChar::ObjectReplacementCharacter);i>=0;i=physical.text.indexOf(QChar::ObjectReplacementCharacter,i+1)) {
+        QTextCursor cursor(document());cursor.setPosition(i);cursor.setPosition(i+1,QTextCursor::KeepAnchor);if(!rich_emoji_token(cursor.charFormat()).isEmpty()) continue;replacements.push_back(cursor.charFormat());objects|=cursor.charFormat().objectType()==kRichCollapsedObject;
+    }
     if(!objects) return parsed;
-    // Native Markdown scans the physical object token,while its accumulated
-    // output offsets include the full hidden payload. Reattach immutable
-    // objects after parsing the visible document,then expand the result.
-    NativeTaggedTextEdit result;result.setFont(font());result.setRichState(parsed);int index=0;
+    NativeTaggedTextEdit result;result.setFont(font());const QScopedValueRollback defer(result.rich_->deferObjects,true);result.setRichState(parsed);int index=0;
     for(int i=parsed.text.indexOf(QChar::ObjectReplacementCharacter);i>=0;i=parsed.text.indexOf(QChar::ObjectReplacementCharacter,i+1)) {if(index>=replacements.size()) break;if(replacements[index].objectType()==kRichCollapsedObject) {QTextCursor cursor(result.document());cursor.setPosition(i);cursor.setPosition(i+1,QTextCursor::KeepAnchor);cursor.setCharFormat(replacements[index]);}++index;}
     return result.richState();
 }
@@ -4800,22 +4869,23 @@ QVector<NativeRichSpan> rich_runs(QTextDocument* document,int from,int till) {
     }
     if(filled<till) result.push_back({filled,till-filled,{}});return result;
 }
-NativeRichTextState rich_expand_state(QTextDocument* document,const NativeRichTextState& physical) {
+NativeRichTextState rich_expand_state(QTextDocument* document,const NativeRichTextState& physical,bool expandQuotes) {
     if(!physical.text.contains(QChar::ObjectReplacementCharacter)) return physical;bool objects=false;
-    for(int i=physical.text.indexOf(QChar::ObjectReplacementCharacter);i>=0;i=physical.text.indexOf(QChar::ObjectReplacementCharacter,i+1)) objects|=rich_quote_object(document,i);if(!objects) return physical;
+    for(int i=physical.text.indexOf(QChar::ObjectReplacementCharacter);i>=0;i=physical.text.indexOf(QChar::ObjectReplacementCharacter,i+1)) objects|=(expandQuotes && rich_quote_object(document,i)) || !rich_emoji_at(document,i).isEmpty();if(!objects) return physical;
     NativeRichTextState result;const auto raw=physical.rawText.isEmpty()?physical.text:physical.rawText;
     for(const auto& run:rich_runs(document,0,physical.text.size())) {
         int from=run.offset;const int end=std::min(run.offset+run.length,int(physical.text.size()));
-        for(int i=from;i<end;++i) if(physical.text[i]==QChar::ObjectReplacementCharacter && rich_quote_object(document,i)) {
+        for(int i=from;i<end;++i) if(physical.text[i]==QChar::ObjectReplacementCharacter && ((expandQuotes && rich_quote_object(document,i)) || !rich_emoji_at(document,i).isEmpty())) {
             if(from<i) {const int start=result.text.size();result.text+=physical.text.mid(from,i-from);result.rawText+=raw.mid(from,i-from);rich_append_span(result.spans,start,i-from,run.tags);}
-            QTextCursor cursor(document);cursor.setPosition(i);cursor.setPosition(i+1,QTextCursor::KeepAnchor);const auto body=rich_decode_quote(cursor.charFormat());const int start=result.text.size();
-            if(body.text.isEmpty()) {result.text+=QChar::ObjectReplacementCharacter;result.rawText+=QChar::ObjectReplacementCharacter;rich_append_span(result.spans,start,1,run.tags);}
+            QTextCursor cursor(document);cursor.setPosition(i);cursor.setPosition(i+1,QTextCursor::KeepAnchor);const auto body=rich_decode_quote(cursor.charFormat());const auto emoji=rich_emoji_token(cursor.charFormat());const int start=result.text.size();
+            if(!emoji.isEmpty()) {result.text+=emoji;result.rawText+=emoji;rich_append_span(result.spans,start,emoji.size(),run.tags);}
+            else if(body.text.isEmpty()) {result.text+=QChar::ObjectReplacementCharacter;result.rawText+=QChar::ObjectReplacementCharacter;rich_append_span(result.spans,start,1,run.tags);}
             else {result.text+=body.text;result.rawText+=body.rawText.isEmpty()?body.text:body.rawText;int filled=0;for(const auto& inner:body.spans) {if(filled<inner.offset) rich_append_span(result.spans,start+filled,inner.offset-filled,">^");rich_append_span(result.spans,start+inner.offset,inner.length,rich_added(inner.tags,">^"));filled=inner.offset+inner.length;}if(filled<body.text.size()) rich_append_span(result.spans,start+filled,body.text.size()-filled,">^");}
             from=i+1;
         }
         if(from<end) {const int start=result.text.size();result.text+=physical.text.mid(from,end-from);result.rawText+=raw.mid(from,end-from);rich_append_span(result.spans,start,end-from,run.tags);}
     }
-    for(const auto& block:physical.blocks) {const int from=rich_logical_position(document,block.position),till=rich_logical_position(document,block.position+block.length);result.blocks.push_back({from,till-from,block.quoteId,block.tag});}
+    for(const auto& block:physical.blocks) {const int from=rich_logical_position(document,block.position,expandQuotes),till=rich_logical_position(document,block.position+block.length,expandQuotes);result.blocks.push_back({from,till-from,block.quoteId,block.tag});}
     if(result.rawText==result.text) result.rawText.clear();return result;
 }
 bool rich_newline(QChar ch) { return ch=='\n' || ch==QChar::ParagraphSeparator || ch==QChar::LineSeparator; }
@@ -4888,7 +4958,7 @@ void NativeTaggedTextEdit::applyFormatting(NativeFormattingAction action) {
             updated=rich_removed(run.tags,tag);
             if(action==NativeFormattingAction::Monospace) { auto parts=updated.split(QChar(92));parts.erase(std::remove_if(parts.begin(),parts.end(),[](const QString& part) { return part==rich_code() || rich_is_pre(part); }),parts.end());updated=rich_join(parts); }
         } else updated=rich_separate(tag)?tag:rich_added(run.tags,tag);
-        QTextCursor cursor(document());cursor.setPosition(run.offset);cursor.setPosition(run.offset+run.length,QTextCursor::KeepAnchor);cursor.setCharFormat(rich_char_format(font(),updated));
+        QTextCursor cursor(document());cursor.setPosition(run.offset);cursor.setPosition(run.offset+run.length,QTextCursor::KeepAnchor);rich_format_range(document(),run.offset,run.offset+run.length,font(),updated);
     }
     QVector<int> hardLines;
     if(action==NativeFormattingAction::Clear || remove || rich_separate(tag)) {
@@ -4933,7 +5003,7 @@ void NativeTaggedTextEdit::commitCodeLanguage(int position,const QString& langua
     const auto tag=rich_pre()+language;QTextCursor edit(block);edit.beginEditBlock();edit.setBlockFormat(rich_block_format(font(),tag,block.blockFormat().property(kRichQuoteId).toInt()));
     for(const auto& run:rich_runs(document(),block.position(),block.position()+block.length()-1)) {
         auto parts=run.tags.split(QChar(92));parts.erase(std::remove_if(parts.begin(),parts.end(),[](const QString& part) { return rich_is_pre(part); }),parts.end());parts.push_back(tag);
-        QTextCursor cursor(document());cursor.setPosition(run.offset);cursor.setPosition(run.offset+run.length,QTextCursor::KeepAnchor);cursor.setCharFormat(rich_char_format(font(),rich_join(parts)));
+        QTextCursor cursor(document());cursor.setPosition(run.offset);cursor.setPosition(run.offset+run.length,QTextCursor::KeepAnchor);rich_format_range(document(),run.offset,run.offset+run.length,font(),rich_join(parts));
     }
     edit.endEditBlock();rich_->colors();
 }
@@ -5001,14 +5071,32 @@ void NativeTaggedTextEdit::keyPressEvent(QKeyEvent* event) {
             cursor.endEditBlock();setTextCursor(cursor);ensureCursorVisible();event->accept();return;
         }
     }
-    auto transaction=textCursor();const bool grouped=rich_->atQuoteBoundary() || (rich_->maximumLength>0 && !event->text().isEmpty() && document()->characterCount()-1-transaction.selectedText().size()+event->text().size()>rich_->maximumLength);if(grouped) transaction.beginEditBlock();QTextEdit::keyPressEvent(event);if(grouped) transaction.endEditBlock();
+    auto transaction=textCursor();const bool grouped=rich_contains_emoji(QStringView(event->text())) || rich_->atQuoteBoundary() || (rich_->maximumLength>0 && !event->text().isEmpty() && document()->characterCount()-1-transaction.selectedText().size()+event->text().size()>rich_->maximumLength);if(grouped) transaction.beginEditBlock();QTextEdit::keyPressEvent(event);if(grouped) transaction.endEditBlock();
 }
 void NativeTaggedTextEdit::inputMethodEvent(QInputMethodEvent* event) {
+    if(isReadOnly() || !isEnabled()) {event->ignore();return;}
+    if(desktop_assets::native_emoji_length(QStringView(event->commitString()))>0) {
+        // InputField::inputMethodEventInner finalizes composition before an
+        // emoji commit (native issue29806), then inserts through plain MIME.
+        // Qt otherwise places the next preedit after the old UTF-16 length.
+        QInputMethodEvent clear;QTextEdit::inputMethodEvent(&clear);rich_->preedit=false;
+        QMimeData data;data.setText(event->commitString());insertFromMimeData(&data);event->accept();return;
+    }
+    const auto reconcile=qScopeGuard([this] {if(!rich_->preedit) rich_->normalizeRichDocument();});
     rich_->preedit=!event->preeditString().isEmpty();auto transaction=textCursor();
     const int position=event->replacementLength()?std::clamp(transaction.position()+event->replacementStart(),0,document()->characterCount()-1):transaction.selectionStart();
     const QScopedValueRollback realPosition(rich_->imeInsertPosition,position),realLength(rich_->imeInsertLength,int(event->commitString().size()));
-    const bool grouped=!event->commitString().isEmpty() && (rich_->atQuoteBoundary() || (rich_->maximumLength>0 && document()->characterCount()-1-transaction.selectedText().size()+event->commitString().size()>rich_->maximumLength));
+    const bool grouped=!event->commitString().isEmpty() && (rich_contains_emoji(QStringView(event->commitString())) || rich_->atQuoteBoundary() || (rich_->maximumLength>0 && document()->characterCount()-1-transaction.selectedText().size()+event->commitString().size()>rich_->maximumLength));
     if(grouped) transaction.beginEditBlock();QTextEdit::inputMethodEvent(event);if(grouped) transaction.endEditBlock();
+    if(!event->preeditString().isEmpty()) {
+        const auto cursor=textCursor();const auto block=cursor.block();auto* layout=block.layout();
+        // A mixed text+emoji commit remains a live composition. Qt stores its
+        // preedit position before our owned images shorten the document.
+        if(layout && layout->preeditAreaText()==event->preeditString()) {
+            const int previous=layout->preeditAreaPosition(),wanted=cursor.position()-block.position();
+            if(previous>=0 && previous!=wanted) {auto formats=layout->formats();for(auto& format:formats) if(format.start>=previous && format.start<=previous+event->preeditString().size()) format.start+=wanted-previous;layout->setPreeditArea(wanted,event->preeditString());layout->setFormats(formats);viewport()->update();}
+        }
+    }
 }
 void NativeTaggedTextEdit::changeEvent(QEvent* event) {
     QTextEdit::changeEvent(event);
