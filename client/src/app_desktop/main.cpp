@@ -8345,9 +8345,9 @@ public:
         update_chat_header();
         render_store();
         if (args_.ui_preview) {
-            if(args_.preview_login) QTimer::singleShot(0,this,[this] { show_login_dialog(); });
+            if(args_.preview_login) QTimer::singleShot(0,this,[this] { show_login_dialog(); if(args_.preview_smoke) QTimer::singleShot(250,this,[this] { run_preview_login_frontend_smoke(); }); });
             else QTimer::singleShot(0, this, [this] { connect_and_sync(); });
-            if(args_.preview_smoke) QTimer::singleShot(250,this,[this] { if(args_.preview_login) run_preview_login_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_quotes || args_.preview_polls || args_.preview_gifts || args_.preview_format || args_.preview_security || args_.preview_files || args_.preview_stash || args_.preview_timeline || args_.preview_shortcuts || args_.preview_tray || args_.preview_boost || args_.preview_checklist || args_.preview_manage || args_.preview_sharing || args_.preview_notifications || args_.preview_menus || args_.preview_calls || args_.preview_contacts || args_.preview_typing || args_.preview_covers || args_.preview_mime || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
+            if(args_.preview_smoke && !args_.preview_login) QTimer::singleShot(250,this,[this] { if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_quotes || args_.preview_polls || args_.preview_gifts || args_.preview_format || args_.preview_security || args_.preview_files || args_.preview_stash || args_.preview_timeline || args_.preview_shortcuts || args_.preview_tray || args_.preview_boost || args_.preview_checklist || args_.preview_manage || args_.preview_sharing || args_.preview_notifications || args_.preview_menus || args_.preview_calls || args_.preview_contacts || args_.preview_typing || args_.preview_covers || args_.preview_mime || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
         } else if (args_.ui_workflow_smoke) {
             QTimer::singleShot(250, this, [this] { run_ui_workflow_smoke(); });
         } else if (has_remembered_login_ && !args_.gui_smoke && !password_->text().isEmpty()) {
@@ -10090,7 +10090,7 @@ private:
             QLabel#profileIdentity { font-size:13px; color:{text_primary}; }
             QGroupBox#detailsGroup { border:1px solid {border}; border-radius:10px; margin-top:8px; padding-top:8px; background:{surface}; color:{text_primary}; }
             QGroupBox#detailsGroup::title { subcontrol-origin:margin; left:12px; padding:0 4px; color:{link}; font-weight:600; }
-            QLineEdit, QSpinBox, QPlainTextEdit { background:{surface}; color:{text_primary}; border:1px solid {border_input}; border-radius:8px; padding:6px 9px; selection-background-color:{primary}; selection-color:#ffffff; }
+            QLineEdit, QSpinBox, QPlainTextEdit { background:{surface}; color:{text_primary}; border:1px solid {border_input}; border-radius:8px; padding:6px 9px; selection-background-color:{input_selection_bg}; selection-color:{input_selection_fg}; }
             QLineEdit#sidebarSearchInput { background:{surface_muted}; border:none; border-radius:17px; padding:7px 12px; color:{text_primary}; font-size:13px; min-height:21px; max-height:21px; }
             QTextEdit#composerInput, QTextEdit#composerInput:focus { border:none; border-radius:0; padding:5px 7px; font-size:13px; }
             QPushButton#composerSend { background:transparent; border:none; padding:0; }
@@ -10224,7 +10224,11 @@ private:
         const char* profile_card = dark_chat_area ? "rgba(23,33,43,214)" : "rgba(255,255,255,214)";
         const char* chat_area_start = dark_chat_area ? t.chat_area : "#dfe79d";
         const char* chat_area_end = dark_chat_area ? t.chat_area : "#8ac5b0";
+        const auto input_selection_bg=native_resolved_color("msgInBgSelected",QColor("#c2dcf2")).name().toUtf8();
+        const auto input_selection_fg=native_resolved_color("historyTextInFgSelected",Qt::black).name().toUtf8();
         const std::pair<const char*, const char*> subs[] = {
+            {"input_selection_bg",input_selection_bg.constData()},
+            {"input_selection_fg",input_selection_fg.constData()},
             {"profile_cover",profile_cover},
             {"profile_card",profile_card},
             {"app_background",        t.app_background},
@@ -15575,12 +15579,13 @@ protected:
                 schedule_theme_scheme(variant);
                 require(wait([this,variant] { return stylesheet_variant_==variant && desktop_ui::design::active_theme_variant()==variant; }),"welcome theme did not apply");
                 require(welcome_owner && login_dialog_==welcome_owner && modes->currentIndex()==0 && !client_ && !logged_in_,"welcome theme switch lost the login surface or started authentication");
+                for(const auto* name:{"loginPhoneInput","loginPhoneCodeInput"}) {auto* input=login_dialog_->findChild<QLineEdit*>(name);require(input,"theme phone input missing");input->ensurePolished();check_preview_input_palette(input);}
                 capture(QStringLiteral("login-welcome-theme-%1-runtime").arg(static_cast<int>(variant)));
             }
             schedule_theme_scheme(welcome_variant);
             require(wait([this,welcome_variant] { return stylesheet_variant_==welcome_variant && desktop_ui::design::active_theme_variant()==welcome_variant; }),"welcome theme roundtrip failed");
             login_submit_->click(); require(modes->currentIndex()==2,"welcome did not open QR"); capture("login-qr-runtime"); auto* back=login_dialog_->findChild<QToolButton*>("loginBackButton"); require(back,"login Back missing"); auto* topSettings=login_dialog_->findChild<QPushButton*>("loginSettingsButton"); require(back->size()==QSize(56,56) && back->toolTip().isEmpty() && topSettings && topSettings->height()==34 && topSettings->font().pixelSize()==14 && back->isVisible() && topSettings->isVisible(),"source intro overlay geometry/font/visibility missing"); back->click(); require(modes->currentIndex()==0 && !back->isVisible() && !topSettings->isVisible(),"QR Back did not restore welcome and hide overlays"); login_submit_->click();
-            auto* phone_link=button(modes->widget(2),"Log in using phone number"); require(phone_link,"phone link missing"); phone_link->click(); require(modes->currentIndex()==1,"phone state missing"); auto* phone=login_dialog_->findChild<QLineEdit*>("loginPhoneInput"); auto* code=login_dialog_->findChild<QLineEdit*>("loginPhoneCodeInput"); auto* country=login_dialog_->findChild<QPushButton*>("loginCountryInput"); require(phone && code && country,"phone controls missing");
+            auto* phone_link=button(modes->widget(2),"Log in using phone number"); require(phone_link,"phone link missing"); phone_link->click(); require(modes->currentIndex()==1,"phone state missing"); auto* phone=login_dialog_->findChild<QLineEdit*>("loginPhoneInput"); auto* code=login_dialog_->findChild<QLineEdit*>("loginPhoneCodeInput"); auto* country=login_dialog_->findChild<QPushButton*>("loginCountryInput"); require(phone && code && country,"phone controls missing"); phone->ensurePolished();code->ensurePolished();check_preview_input_palette(phone);check_preview_input_palette(code);
             for(const auto& test:QVector<QPair<QString,QString>>{{"1",{}},{"86",{}},{"7","6"},{"7","9"},{"9999",{}}}) { std::cerr << "phone groups code=" << test.first.toStdString() << " tail=" << test.second.toStdString() << ":"; for(const auto group:desktop_assets::native_phone_groups(test.first,test.second)) std::cerr << group << ","; std::cerr << "\n"; }
             require(desktop_assets::native_phone_groups("1")==QVector<int>({3,3,4}) && desktop_assets::native_phone_groups("86")==QVector<int>({3,4,4}) && desktop_assets::native_phone_groups("7","6")==QVector<int>({3,3,2,2}) && desktop_assets::native_phone_groups("7","9")==QVector<int>({3,3,4}) && desktop_assets::native_phone_groups("9999").isEmpty(),"pinned phone groups or shared-code prefix rules changed");
             require(phone->property("nativePhoneMask").toString()==QString::fromUtf8(" −−− −−− −−−−"),"native minus-sign phone mask missing");
@@ -19292,11 +19297,14 @@ protected:
     void check_preview_input_palette(QWidget* field) const {
         if(!field) throw std::runtime_error("native input palette target missing");
         const auto background=native_resolved_color("msgInBgSelected",QColor("#c2dcf2")),foreground=native_resolved_color("historyTextInFgSelected",Qt::black);
-        for(const auto group:{QPalette::Active,QPalette::Inactive,QPalette::Disabled}) if(field->palette().color(group,QPalette::Highlight)!=background || field->palette().color(group,QPalette::HighlightedText)!=foreground) throw std::runtime_error("input selection retained system or unrelated theme colors");
+        for(const auto group:{QPalette::Active,QPalette::Inactive,QPalette::Disabled}) if(field->palette().color(group,QPalette::Highlight)!=background || field->palette().color(group,QPalette::HighlightedText)!=foreground) throw std::runtime_error(QString("input selection retained unrelated colors: %1 expected %2/%3 actual %4/%5").arg(field->objectName(),background.name(),foreground.name(),field->palette().color(group,QPalette::Highlight).name(),field->palette().color(group,QPalette::HighlightedText).name()).toStdString());
     }
 
     void check_preview_collapsed_emoji() {
         check_preview_input_palette(composer_);
+        for(auto* input:std::initializer_list<QWidget*>{chat_filter_,host_,port_,password_,profile_}) {input->ensurePolished();check_preview_input_palette(input);}
+        {const auto text=chat_filter_->text();const auto cursor=chat_filter_->cursorPosition();const int start=chat_filter_->selectionStart(),length=chat_filter_->selectedText().size();const QPointer<QWidget> focus=QApplication::focusWidget();const QSignalBlocker block(chat_filter_);chat_filter_->setText("Search selection");chat_filter_->setFocus();chat_filter_->selectAll();qApp->processEvents();if(!args_.smoke_save_dir.empty() && !chat_filter_->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("sidebar-input-selection.png"))) throw std::runtime_error("sidebar selection capture failed");chat_filter_->setText(text);if(start>=0) chat_filter_->setSelection(cursor==start?start+length:start,cursor==start?-length:length);else chat_filter_->setCursorPosition(cursor);if(focus) focus->setFocus();}
+
         const auto require=[](bool ok,const char* message) {if(!ok) throw std::runtime_error(message);};
         const auto settle=[] {QCoreApplication::sendPostedEvents(nullptr,QEvent::LayoutRequest);qApp->processEvents(QEventLoop::AllEvents,30);};
         QFile catalogue(":/native/emoji/catalog.json");require(catalogue.open(QIODevice::ReadOnly),"emoji matcher catalogue missing");const auto data=QJsonDocument::fromJson(catalogue.readAll()).object();
@@ -20520,7 +20528,7 @@ protected:
                 const auto original_name=client_->profile_get(); show_edit_profile_dialog({}); auto* edit_name=first_top_level("editProfileModal"); require(edit_name && edit_name->size()==QSize(320,245),"Edit name lost native320x245 box");
                 auto* first=static_cast<NativeFloatingLineEdit*>(edit_name->findChild<QLineEdit*>("profileEditFirstName")); auto* last=static_cast<NativeFloatingLineEdit*>(edit_name->findChild<QLineEdit*>("profileEditLastName"));
                 require(edit_name->findChild<QLabel*>("editProfileTitle")->text()=="Edit your name","Edit name did not use native English title");
-                require(first && last && first->height()==55 && last->height()==55 && first->mapTo(edit_name,QPoint()).x()==24 && last->y()-first->y()==64,"Edit name native field layout changed");
+                require(first && last && first->height()==55 && last->height()==55 && first->mapTo(edit_name,QPoint()).x()==24 && last->y()-first->y()==64,"Edit name native field layout changed"); first->ensurePolished();last->ensurePolished();check_preview_input_palette(first);check_preview_input_palette(last);
                 first->setText(QString(70,'N')); require(first->text().size()==64 && last->maxLength()==64,"Edit name lacks native64 limit"); first->clear(); last->clear(); button(edit_name,"Save")->click(); require(first->errorShown() && edit_name->isVisible(),"empty Edit name was accepted");
                 first->setText("Preview"); first->setFocus(); QKeyEvent name_enter(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier); QApplication::sendEvent(first,&name_enter); require(last->hasFocus() && edit_name->isVisible(),"first-name Enter saved instead of moving focus");
                 QKeyEvent name_tab(QEvent::KeyPress,Qt::Key_Tab,Qt::NoModifier); QApplication::sendEvent(last,&name_tab); require(first->hasFocus(),"native name Tab cycle escaped fields"); QApplication::sendEvent(first,&name_tab); require(last->hasFocus(),"native name forward Tab failed"); QKeyEvent name_backtab(QEvent::KeyPress,Qt::Key_Backtab,Qt::ShiftModifier); QApplication::sendEvent(last,&name_backtab); require(first->hasFocus(),"native name reverse Tab failed");
