@@ -4396,7 +4396,8 @@ struct NativeTaggedTextEdit::Impl {
     bool enabled=false,notes=false,plainPaste=false,preedit=false,updating=false,updatingRoot=false;
     bool privateMimeFormatting=true;
     bool privateMimeReception=false;
-    bool quoteObjects=false,deferObjects=false,normalizingObjects=false,performingUndoRedo=false;
+    bool noNewlines=false,quoteObjects=false,deferObjects=false,normalizingObjects=false,performingUndoRedo=false;
+    bool limitingLength=false,formattingChange=false;int maximumLength=0,imeInsertPosition=-1,imeInsertLength=0;
     std::unique_ptr<NativeQuoteObjectRenderer> quoteRenderer;
     int pressedQuote=-1;quint64 pressedQuoteRevision=0;
     bool rendersRich() const { return enabled || privateMimeReception; }
@@ -4451,10 +4452,40 @@ struct NativeTaggedTextEdit::Impl {
         const auto runs=rich_runs(q->document(),block.position(),block.position()+block.length()-1);
         for(const auto& run:runs) {int first=run.offset;const int end=run.offset+run.length;for(int i=first;i<=end;++i) if(i==end || rich_quote_object(q->document(),i)) {if(first<i) {QTextCursor cursor(q->document());cursor.setPosition(first);cursor.setPosition(i,QTextCursor::KeepAnchor);cursor.setCharFormat(rich_char_format(q->font(),rich_without_blocks(run.tags)));}first=i+1;}}
     }
-    void normalizeObjects() {
-        if(!quoteObjects || updating || deferObjects || normalizingObjects || performingUndoRedo) return;
+    void limitLength(int position,int added) {
+        if(maximumLength<=0 || limitingLength || normalizingObjects || formattingChange || performingUndoRedo || updatingRoot) return;
+        if(imeInsertPosition>=0) {position=imeInsertPosition;added=imeInsertLength;}
+        const int full=q->document()->characterCount()-1,excess=full-maximumLength;if(excess<=0) return;
+        const QScopedValueRollback guard(limitingLength,true);QTextCursor trim(q->document());trim.joinPreviousEditBlock();
+        const auto remove=[&](int start,int end) {
+            const auto text=q->toPlainText();start=std::clamp(start,0,int(text.size()));end=std::clamp(end,start,int(text.size()));
+            if(start>0 && start<text.size() && text[start].isLowSurrogate() && text[start-1].isHighSurrogate()) --start;
+            if(end<text.size() && end>0 && text[end].isLowSurrogate() && text[end-1].isHighSurrogate()) ++end;
+            trim.setPosition(start);trim.setPosition(end,QTextCursor::KeepAnchor);trim.removeSelectedText();
+        };
+        const int end=std::clamp(position+added,0,full),inserted=std::max(0,end-position);
+        if(excess<=inserted) remove(end-excess,end);
+        else {if(inserted) remove(position,end);const int size=q->document()->characterCount()-1;remove(std::max(0,size-(excess-inserted)),size);}
+        trim.endEditBlock();
+    }
+    QVector<int> unwantedNewlines() const {
+        QVector<int> result;if(!noNewlines) return result;
+        const auto document=q->document();const auto raw=document->toRawText();
+        const auto collapsed=[&](const QTextBlock& block) {return quoteObjects && block.isValid() && block.blockFormat().property(kRichBlockTag).toString()==">^";};
+        for(int i=0;i<raw.size();++i) {
+            const auto ch=raw[i];if(ch!='\r' && ch!='\n' && ch!=QChar(0xfdd0) && ch!=QChar(0xfdd1) && ch!=QChar::ParagraphSeparator && ch!=QChar::LineSeparator) continue;
+            const auto block=document->findBlock(i);
+            // Collapsed bodies and the paragraphs isolating their owned
+            // objects are structural, not ordinary NoNewlines input.
+            if(collapsed(block) || (i==block.position()+block.length()-1 && collapsed(block.next()))) continue;
+            result.push_back(i);
+        }
+        return result;
+    }
+    void normalizeRichDocument() {
+        if((!quoteObjects && !noNewlines) || updating || deferObjects || normalizingObjects || limitingLength || performingUndoRedo) return;
         bool needsCorrection=false;
-        for(auto block=q->document()->begin();block.isValid() && !needsCorrection;block=block.next()) {
+        for(auto block=q->document()->begin();quoteObjects && block.isValid() && !needsCorrection;block=block.next()) {
             const int first=block.position(),end=first+block.length()-1;int object=-1;
             for(int i=first;i<end;++i) if(rich_quote_object(q->document(),i)) {object=i;break;}
             const bool collapsed=block.blockFormat().property(kRichBlockTag).toString()==">^";
@@ -4462,15 +4493,27 @@ struct NativeTaggedTextEdit::Impl {
         }
         // Empty edit blocks still advance Qt's revision. Opening a Link/Date
         // editor must leave its captured revision valid when nothing changed.
-        if(!needsCorrection) {rootFrame();return;}
+        if(!needsCorrection && unwantedNewlines().empty()) {rootFrame();return;}
         const QScopedValueRollback correcting(normalizingObjects,true);QTextCursor edit(q->document());edit.joinPreviousEditBlock();
-        for(auto block=q->document()->begin();block.isValid();block=block.next()) {
+        for(auto block=q->document()->begin();quoteObjects && block.isValid();block=block.next()) {
             const int first=block.position(),end=first+block.length()-1;int object=-1;for(int i=first;i<end;++i) if(rich_quote_object(q->document(),i)) {object=i;break;}
             if(block.blockFormat().property(kRichBlockTag).toString()!=">^") {if(object<0) continue;QTextCursor at(q->document());at.setPosition(object);at.setPosition(object+1,QTextCursor::KeepAnchor);QTextCursor frame(block);frame.setBlockFormat(rich_block_format(q->font(),">^",at.charFormat().property(kRichQuoteId).toInt()));}
-            if(object<0) {if(end>first) collapseBlock(block);else {QTextCursor empty(block);empty.setBlockFormat(rich_block_format(q->font(),{},0));empty.setCharFormat(rich_char_format(q->font(),{}));}continue;}
+            if(object<0) {
+                bool inheritedPayload=false;
+                for(auto it=block.begin();!it.atEnd();++it) inheritedPayload|=it.fragment().charFormat().hasProperty(kRichQuotePayload);
+                // Qt drops ObjectType from typed text, but carries custom
+                // properties across an IME paragraph split beside an object.
+                // Such text is an outside prefix/suffix, not a new quote body.
+                if(inheritedPayload) {QTextCursor outside(block);outside.setBlockFormat(rich_block_format(q->font(),{},0));stripOutsideQuoteTags(block);}
+                else if(end>first) collapseBlock(block);
+                else {QTextCursor empty(block);empty.setBlockFormat(rich_block_format(q->font(),{},0));empty.setCharFormat(rich_char_format(q->font(),{}));}
+                continue;
+            }
             if(object>first) {const auto quoteFormat=block.blockFormat();QTextCursor split(q->document());split.setPosition(object);split.insertBlock(quoteFormat,rich_object_format(rich_decode_quote([&] {QTextCursor at(q->document());at.setPosition(object);at.setPosition(object+1,QTextCursor::KeepAnchor);return at.charFormat();}()),quoteFormat.property(kRichQuoteId).toInt()));QTextCursor before(block);before.setBlockFormat(rich_block_format(q->font(),{},0));stripOutsideQuoteTags(block);continue;}
             if(object+1<end) {QTextCursor split(q->document());split.setPosition(object+1);split.insertBlock(rich_block_format(q->font(),{},0),rich_char_format(q->font(),{}));const auto after=split.block();stripOutsideQuoteTags(after);}
         }
+        const auto newlines=unwantedNewlines();
+        for(auto i=newlines.crbegin();i!=newlines.crend();++i) {QTextCursor repair(q->document());repair.setPosition(*i);repair.setPosition(*i+1,QTextCursor::KeepAnchor);repair.insertText(" ",repair.charFormat());}
         rootFrame();edit.endEditBlock();
     }
     int quoteHit(QPoint point) const {
@@ -4561,7 +4604,7 @@ struct NativeTaggedTextEdit::Impl {
 NativeTaggedTextEdit::NativeTaggedTextEdit(QWidget* parent):QTextEdit(parent),rich_(std::make_unique<Impl>()) {
     rich_->q=this;setAcceptRichText(false);
     rich_->quoteRenderer=std::make_unique<NativeQuoteObjectRenderer>(this,[this] {return rich_->spoilerFrame;});document()->documentLayout()->registerHandler(kRichCollapsedObject,rich_->quoteRenderer.get());
-    connect(document(),&QTextDocument::contentsChange,this,[this](int,int,int) {rich_->normalizeObjects();});
+    connect(document(),&QTextDocument::contentsChange,this,[this](int position,int,int added) {rich_->limitLength(position,added);rich_->normalizeRichDocument();});
     connect(document(),&QTextDocument::contentsChange,this,[this](int,int,int) { if(!rich_->performingUndoRedo) rich_->rootFrame(); });
     rich_->spoilerFade.setDuration(200);rich_->spoilerFade.setNativeCategory(NativeAnimationCategory::ChatSpoiler);
     connect(&rich_->spoilerFade,&QVariantAnimation::valueChanged,this,[this](const QVariant& value) {rich_->spoilerOpacity=value.toReal();viewport()->update();});
@@ -4572,10 +4615,12 @@ NativeTaggedTextEdit::NativeTaggedTextEdit(QWidget* parent):QTextEdit(parent),ri
     connect(document(),&QTextDocument::contentsChanged,this,[this] { ++rich_->revision;if(!rich_->updating) {rich_->colors();rich_->refreshSpoilers();} });
 }
 NativeTaggedTextEdit::~NativeTaggedTextEdit() { disconnect(document(),nullptr,this,nullptr);disconnect(this,nullptr,this,nullptr);rich_->spoilerTimer.stop();rich_->spoilerFade.stop();if(rich_->menu) rich_->menu->close(); }
-void NativeTaggedTextEdit::insertPlainText(const QString& text) {auto transaction=textCursor();const bool grouped=rich_->atQuoteBoundary();if(grouped) transaction.beginEditBlock();QTextEdit::insertPlainText(text);if(grouped) transaction.endEditBlock();}
-void NativeTaggedTextEdit::undo() {const QScopedValueRollback guard(rich_->performingUndoRedo,rich_->quoteObjects);QTextEdit::undo();rich_->colors();rich_->refreshSpoilers();}
-void NativeTaggedTextEdit::redo() {const QScopedValueRollback guard(rich_->performingUndoRedo,rich_->quoteObjects);QTextEdit::redo();rich_->colors();rich_->refreshSpoilers();}
+void NativeTaggedTextEdit::insertPlainText(const QString& text) {auto transaction=textCursor();const bool grouped=rich_->atQuoteBoundary() || (rich_->maximumLength>0 && document()->characterCount()-1-transaction.selectedText().size()+text.size()>rich_->maximumLength);if(grouped) transaction.beginEditBlock();QTextEdit::insertPlainText(text);if(grouped) transaction.endEditBlock();}
+void NativeTaggedTextEdit::undo() {const QScopedValueRollback guard(rich_->performingUndoRedo,rich_->quoteObjects || rich_->noNewlines || rich_->maximumLength>0);QTextEdit::undo();rich_->colors();rich_->refreshSpoilers();}
+void NativeTaggedTextEdit::redo() {const QScopedValueRollback guard(rich_->performingUndoRedo,rich_->quoteObjects || rich_->noNewlines || rich_->maximumLength>0);QTextEdit::redo();rich_->colors();rich_->refreshSpoilers();}
 bool NativeTaggedTextEdit::quoteObjectsEnabled() const {return rich_->quoteObjects;}
+void NativeTaggedTextEdit::setNoNewlines(bool enabled) {if(rich_->noNewlines==enabled) return;rich_->noNewlines=enabled;rich_->normalizeRichDocument();}
+void NativeTaggedTextEdit::setMaximumLength(int maximum) {rich_->maximumLength=std::max(0,maximum);rich_->limitLength(0,0);rich_->normalizeRichDocument();}
 qreal NativeTaggedTextEdit::measuredRichTextHeight(qreal textWidth) const {
     std::unique_ptr<QTextDocument> measure(document()->clone());
     // QTextDocument::clone copies formats, but not QObject layout handlers.
@@ -4585,15 +4630,20 @@ qreal NativeTaggedTextEdit::measuredRichTextHeight(qreal textWidth) const {
     return measure->size().height();
 }
 void NativeTaggedTextEdit::setQuoteObjectsEnabled(bool enabled) {
+    const QScopedValueRollback formatting(rich_->formattingChange,true);
     if(rich_->quoteObjects==enabled) return;auto state=richState();rich_->quoteObjects=enabled;
-    if(enabled) rich_->normalizeObjects();else setRichState(state);rich_->refreshSpoilers();viewport()->update();
+    if(enabled) rich_->normalizeRichDocument();else setRichState(state);rich_->refreshSpoilers();viewport()->update();
 }
 void NativeTaggedTextEdit::toggleQuoteCollapsed(int position) {
+    const QScopedValueRollback formatting(rich_->formattingChange,true);
     if(!rich_->quoteObjects || !rich_->valid() || position<0 || position>=document()->characterCount()-1) return;
     const auto block=document()->findBlock(position);const auto tag=block.blockFormat().property(kRichBlockTag).toString();if(!rich_is_quote(tag)) return;
     if(tag!=">^" && document()->documentLayout()->blockBoundingRect(block).height()<=int(3.8*QFontMetrics(font()).height())) return;
-    const QScopedValueRollback guard(rich_->normalizingObjects,true);QTextCursor edit(document());edit.beginEditBlock();
-    if(tag==">^") rich_->expandBlock(block);else rich_->collapseBlock(block,true);edit.endEditBlock();rich_->rootFrame();rich_->colors();rich_->refreshSpoilers();ensureCursorVisible();
+    {
+        const QScopedValueRollback guard(rich_->normalizingObjects,true);QTextCursor edit(document());edit.beginEditBlock();
+        if(tag==">^") rich_->expandBlock(block);else rich_->collapseBlock(block,true);edit.endEditBlock();
+    }
+    rich_->normalizeRichDocument();rich_->rootFrame();rich_->colors();rich_->refreshSpoilers();ensureCursorVisible();
 }
 bool NativeTaggedTextEdit::formattingEnabled() const { return rich_->enabled; }
 void NativeTaggedTextEdit::setPrivateMimeFormattingEnabled(bool enabled) {rich_->privateMimeFormatting=enabled;}
@@ -4668,7 +4718,7 @@ NativeRichTextState NativeTaggedTextEdit::richStateForDocumentRange(int from,int
 
 void NativeTaggedTextEdit::setPlainText(const QString& text) { NativeRichTextState state;state.text=text;setRichState(state); }
 void NativeTaggedTextEdit::setRichState(const NativeRichTextState& state) {
-    const auto reconcile=qScopeGuard([this] {rich_->normalizeObjects();document()->clearUndoRedoStacks();moveCursor(QTextCursor::End);rich_->colors();rich_->refreshSpoilers();});const QScopedValueRollback defer(rich_->deferObjects,true);
+    const auto reconcile=qScopeGuard([this] {rich_->normalizeRichDocument();document()->clearUndoRedoStacks();moveCursor(QTextCursor::End);rich_->colors();rich_->refreshSpoilers();});const QScopedValueRollback defer(rich_->deferObjects,true);
     const QScopedValueRollback updating(rich_->updating,true);
     auto raw=state.rawText;auto normalized=raw;normalized.replace(QChar::LineSeparator,QLatin1Char('\n'));
     if(raw.isEmpty() || normalized!=state.text) raw=state.text;
@@ -4728,8 +4778,9 @@ QString rich_without_links(QString tags) {
 }
 
 void NativeTaggedTextEdit::applyFormatting(NativeFormattingAction action) {
+    const QScopedValueRollback formatting(rich_->formattingChange,true);
     std::optional<std::pair<int,int>> logicalSelection;
-    const auto reconcile=qScopeGuard([this,&logicalSelection] {rich_->normalizeObjects();if(logicalSelection && !rich_->deferObjects) {const auto [anchor,position]=*logicalSelection;QTextCursor cursor(document());cursor.setPosition(rich_physical_position(document(),anchor,anchor>=position));cursor.setPosition(rich_physical_position(document(),position,position>=anchor),QTextCursor::KeepAnchor);setTextCursor(cursor);}});const QScopedValueRollback defer(rich_->deferObjects,true);
+    const auto reconcile=qScopeGuard([this,&logicalSelection] {rich_->normalizeRichDocument();if(logicalSelection && !rich_->deferObjects) {const auto [anchor,position]=*logicalSelection;QTextCursor cursor(document());cursor.setPosition(rich_physical_position(document(),anchor,anchor>=position));cursor.setPosition(rich_physical_position(document(),position,position>=anchor),QTextCursor::KeepAnchor);setTextCursor(cursor);}});const QScopedValueRollback defer(rich_->deferObjects,true);
     if(!rich_->allowed(action) || rich_->preedit) return;
     const auto original=textCursor();int from=original.selectionStart(),till=original.selectionEnd();
     if(action==NativeFormattingAction::Link || action==NativeFormattingAction::Date) {
@@ -4813,7 +4864,7 @@ void NativeTaggedTextEdit::applyFormatting(NativeFormattingAction action) {
 }
 
 void NativeTaggedTextEdit::commitRichLink(int from,int till,NativeRichTextState replacement,const QString& link) {
-    const auto reconcile=qScopeGuard([this] {rich_->normalizeObjects();});const QScopedValueRollback defer(rich_->deferObjects,true);
+    const auto reconcile=qScopeGuard([this] {rich_->normalizeRichDocument();});const QScopedValueRollback defer(rich_->deferObjects,true);
     if(!rich_->valid() || from<0 || till<from || till>document()->characterCount()-1 || replacement.text.isEmpty()) return;
     QTextCursor edit(document());edit.beginEditBlock();edit.setPosition(from);edit.setPosition(till,QTextCursor::KeepAnchor);
     edit.insertText(replacement.text,rich_char_format(font(),link));const int end=from+replacement.text.size();
@@ -4827,7 +4878,8 @@ void NativeTaggedTextEdit::commitRichLink(int from,int till,NativeRichTextState 
     edit.endEditBlock();edit.setPosition(std::min(end,document()->characterCount()-1));setTextCursor(edit);ensureCursorVisible();
 }
 void NativeTaggedTextEdit::commitCodeLanguage(int position,const QString& language) {
-    const auto reconcile=qScopeGuard([this] {rich_->normalizeObjects();});const QScopedValueRollback defer(rich_->deferObjects,true);
+    const QScopedValueRollback formatting(rich_->formattingChange,true);
+    const auto reconcile=qScopeGuard([this] {rich_->normalizeRichDocument();});const QScopedValueRollback defer(rich_->deferObjects,true);
     if(!rich_->valid() || position<0 || position>=document()->characterCount()) return;
     const auto block=document()->findBlock(position);const auto old=block.blockFormat().property(kRichBlockTag).toString();if(!rich_is_pre(old)) return;
     const auto tag=rich_pre()+language;QTextCursor edit(block);edit.beginEditBlock();edit.setBlockFormat(rich_block_format(font(),tag,block.blockFormat().property(kRichQuoteId).toInt()));
@@ -4901,9 +4953,15 @@ void NativeTaggedTextEdit::keyPressEvent(QKeyEvent* event) {
             cursor.endEditBlock();setTextCursor(cursor);ensureCursorVisible();event->accept();return;
         }
     }
-    auto transaction=textCursor();const bool grouped=rich_->atQuoteBoundary();if(grouped) transaction.beginEditBlock();QTextEdit::keyPressEvent(event);if(grouped) transaction.endEditBlock();
+    auto transaction=textCursor();const bool grouped=rich_->atQuoteBoundary() || (rich_->maximumLength>0 && !event->text().isEmpty() && document()->characterCount()-1-transaction.selectedText().size()+event->text().size()>rich_->maximumLength);if(grouped) transaction.beginEditBlock();QTextEdit::keyPressEvent(event);if(grouped) transaction.endEditBlock();
 }
-void NativeTaggedTextEdit::inputMethodEvent(QInputMethodEvent* event) {rich_->preedit=!event->preeditString().isEmpty();auto transaction=textCursor();const bool grouped=rich_->atQuoteBoundary() && !event->commitString().isEmpty();if(grouped) transaction.beginEditBlock();QTextEdit::inputMethodEvent(event);if(grouped) transaction.endEditBlock();}
+void NativeTaggedTextEdit::inputMethodEvent(QInputMethodEvent* event) {
+    rich_->preedit=!event->preeditString().isEmpty();auto transaction=textCursor();
+    const int position=event->replacementLength()?std::clamp(transaction.position()+event->replacementStart(),0,document()->characterCount()-1):transaction.selectionStart();
+    const QScopedValueRollback realPosition(rich_->imeInsertPosition,position),realLength(rich_->imeInsertLength,int(event->commitString().size()));
+    const bool grouped=!event->commitString().isEmpty() && (rich_->atQuoteBoundary() || (rich_->maximumLength>0 && document()->characterCount()-1-transaction.selectedText().size()+event->commitString().size()>rich_->maximumLength));
+    if(grouped) transaction.beginEditBlock();QTextEdit::inputMethodEvent(event);if(grouped) transaction.endEditBlock();
+}
 void NativeTaggedTextEdit::changeEvent(QEvent* event) {
     QTextEdit::changeEvent(event);
     if(rich_ && (event->type()==QEvent::PaletteChange || event->type()==QEvent::FontChange || event->type()==QEvent::StyleChange)) rich_->colors();
@@ -4912,7 +4970,7 @@ bool NativeTaggedTextEdit::canInsertFromMimeData(const QMimeData* source) const 
     return (mimeDataHook && mimeDataHook(source,false)) || (rich_->rendersRich() && source && source->hasFormat("application/x-td-field-text")) || QTextEdit::canInsertFromMimeData(source);
 }
 void NativeTaggedTextEdit::insertFromMimeData(const QMimeData* source) {
-    const auto reconcile=qScopeGuard([this] {rich_->normalizeObjects();});const QScopedValueRollback defer(rich_->deferObjects,true);
+    const auto reconcile=qScopeGuard([this] {rich_->normalizeRichDocument();});const QScopedValueRollback defer(rich_->deferObjects,true);
     if(!source) return;
     if(mimeDataHook && mimeDataHook(source,true)) return;
     if(!rich_->enabled && !(rich_->privateMimeReception && source->hasFormat("application/x-td-field-text"))) { QTextEdit::insertFromMimeData(source);return; }
