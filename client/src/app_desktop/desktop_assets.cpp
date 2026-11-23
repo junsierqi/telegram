@@ -41,7 +41,7 @@ const NativeEmojiRegistry& emoji_registry() {
     static const auto result=[] {
         NativeEmojiRegistry data; QFile file(":/native/emoji/catalog.json"); if(!file.open(QIODevice::ReadOnly)) return data;
         const auto root=QJsonDocument::fromJson(file.readAll()).object(); const auto items=root.value("items").toArray();
-        if(items.size()!=3736) return data;
+        if(items.size()!=3900) return data;
         for(const auto& value:items) { const auto item=value.toObject(); if(item.value("index").toInt()!=data.texts.size()) return NativeEmojiRegistry{}; data.texts.push_back(item.value("text").toString()); data.variated.push_back(item.value("variated").toBool()); data.colored.push_back(item.value("colored").toBool()); }
         for(const auto& value:root.value("categories").toArray()) { QVector<int> category; for(const auto& index:value.toArray()) { const auto n=index.toInt(-1); if(n<0 || n>=data.texts.size()) return NativeEmojiRegistry{}; category.push_back(n); } data.categories.push_back(category); }
         for(const auto& value:root.value("aliases").toArray()) { const auto alias=value.toArray(); if(alias.size()!=2) return NativeEmojiRegistry{}; const auto index=alias[1].toInt(-1); if(index<0 || index>=data.texts.size()) return NativeEmojiRegistry{}; data.aliases.insert(alias[0].toString(),index); }

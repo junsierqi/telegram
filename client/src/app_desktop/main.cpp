@@ -16313,6 +16313,21 @@ protected:
         require(emoji_ink().rgb()==expectedNormal.rgb(),"note emoji retained light-only normal ink");
         QEnterEvent emoji_enter(QPointF(15,15),QPointF(15,15),QPointF(emoji->mapToGlobal(QPoint(15,15)))); QApplication::sendEvent(emoji,&emoji_enter); require(emoji_ink().rgb()==expectedOver.rgb(),"note emoji hover ink did not follow source palette");
         QEvent emoji_leave(QEvent::Leave); QApplication::sendEvent(emoji,&emoji_leave); require(emoji_ink().rgb()==expectedNormal.rgb(),"note emoji leave did not restore normal ink");
+        {
+            const auto beforeNote=note->richState();const auto beforeComposer=composer_->richState();
+            emoji->click();auto* selector=first_top_level("emojiPanelPopup");require(selector,"note emoji catalogue missing");
+            QPushButton* people=nullptr;for(auto* category:selector->findChildren<QPushButton*>("emojiCategory")) if(category->property("category").toInt()==1) people=category;
+            require(people,"people emoji category missing");people->click();qApp->processEvents();
+            const auto newFace=QString::fromUcs4(U"\U0001faea");QPushButton* newCell=nullptr;
+            const auto cells=selector->findChildren<QPushButton*>("emojiToken");require(cells.size()==482,"current people emoji catalogue is incomplete");
+            for(auto* cell:cells) if(cell->property("token").toString()==newFace) newCell=cell;
+            require(newCell && !newCell->icon().isNull(),"new emoji is missing its original atlas glyph");
+            auto* scroll=selector->findChild<QScrollArea*>("emojiPanelScroll");require(scroll,"note emoji scroll missing");scroll->ensureWidgetVisible(newCell);
+            require(wait([scroll,newCell] {return scroll->viewport()->rect().contains(QRect(newCell->mapTo(scroll->viewport(),QPoint()),newCell->size()));}),"new emoji capture target is not visible");
+            require(save_gui_smoke_capture(selector,"emoji-current-note-catalogue"),"current emoji catalogue capture failed");
+            newCell->click();qApp->processEvents();require(note->richState().text.endsWith(newFace) && composer_->richState()==beforeComposer && form->isVisible(),"new note emoji inserted into the wrong editor");
+            note->undo();require(note->richState()==beforeNote,"new emoji Undo did not restore note input");
+        }
         note->setPlainText(QString(129,QLatin1Char('N'))); require(wait([field] { return field->counterLabel()->isVisible(); }),"multiline contact-note counter missing");
         require(field->remainingCharacters()==-1 && field->counterLabel()->text()==QString::fromUtf8("−1") && note->toPlainText().size()==129,"over-limit note truncated or wrong native counter");
         done->click(); require(form->isVisible() && done->isEnabled() && note->hasFocus(),"over-limit contact note was saved or lost input focus");
@@ -20704,7 +20719,7 @@ protected:
             show_emoji_sticker_panel(); auto* emoji=first_top_level("emojiPanelPopup"); require(emoji,"native emoji panel missing");
             const int emoji_owner_top=mapToGlobal(QPoint()).y(); const int emoji_bottom=emoji_panel_->mapToGlobal(QPoint()).y()-std::max(emoji_owner_top,emoji->screen()->availableGeometry().top());
             require(emoji->height()==std::min(78+std::clamp(qRound(.75*(emoji_bottom-78))-20,278,640),emoji->screen()->availableGeometry().height()) && emoji->findChild<QTabBar*>("emojiPanelTabs")->height()==43,"full emoji panel lost source adaptive height or43px tabs");
-            const auto emoji_cells=emoji->findChildren<QPushButton*>("emojiToken"); require(emoji_cells.size()==480 && std::all_of(emoji_cells.begin(),emoji_cells.end(),[](auto* cell) { return !cell->icon().isNull() && cell->text().isEmpty(); }),"native full emoji category or atlas glyphs missing"); emoji_cells.first()->click(); qApp->processEvents();
+            const auto emoji_cells=emoji->findChildren<QPushButton*>("emojiToken"); require(emoji_cells.size()==482 && std::all_of(emoji_cells.begin(),emoji_cells.end(),[](auto* cell) { return !cell->icon().isNull() && cell->text().isEmpty(); }),"native full emoji category or atlas glyphs missing"); emoji_cells.first()->click(); qApp->processEvents();
             require(!composer_->text().isEmpty(),"emoji token did not reach composer");
             const auto first_emoji_text=composer_->text(); show_emoji_sticker_panel(); emoji=first_top_level("emojiPanelPopup"); require(emoji && emoji->findChild<QTabBar*>("emojiPanelTabs")->count()==3,"composer emoji panel cannot reopen with media tabs");
             const auto native_categories=emoji->findChildren<QPushButton*>("emojiCategory"); require(native_categories.size()==8,"native emoji categories are incomplete");
@@ -21857,9 +21872,9 @@ protected:
             if(target->isVisible()) { target->activateWindow(); activate_smoke_window(); QCoreApplication::processEvents(); }
         });
         const auto fonts = desktop_assets::register_native_fonts();
-        if(desktop_assets::native_emoji_count()!=3736 || desktop_assets::native_emoji_variants(QString::fromUtf8("👍")).size()!=6 || desktop_assets::native_emoji_pixmap(QString::fromUtf8("🫱🏻‍🫲🏿"),24,devicePixelRatioF()).isNull() || desktop_assets::native_emoji_pixmap(QString::fromUtf8("❤"),24,devicePixelRatioF()).toImage()!=desktop_assets::native_emoji_pixmap(QString::fromUtf8("❤️"),24,devicePixelRatioF()).toImage()) { std::cerr<<"native emoji catalogue/variant/VS16 mapping failed\n"; return false; }
-        const int emoji_counts[]={480,214,130,120,131,226,562}; for(int i=0;i<7;++i) if(desktop_assets::native_emoji_category(i).size()!=emoji_counts[i]) { std::cerr<<"native emoji category truncated\n"; return false; }
-        for(int page=1;page<=8;++page) { const QImage sheet(QString(":/native/emoji/emoji_%1.png").arg(page)); if(sheet.size()!=QSize(2304,page<8 ? 1152 : 360)) { std::cerr<<"embedded native emoji sheet failed to decode\n"; return false; } }
+        if(desktop_assets::native_emoji_count()!=3900 || desktop_assets::native_emoji_variants(QString::fromUtf8("👍")).size()!=6 || desktop_assets::native_emoji_pixmap(QString::fromUtf8("🫱🏻‍🫲🏿"),24,devicePixelRatioF()).isNull() || desktop_assets::native_emoji_pixmap(QString::fromUtf8("❤"),24,devicePixelRatioF()).toImage()!=desktop_assets::native_emoji_pixmap(QString::fromUtf8("❤️"),24,devicePixelRatioF()).toImage() || desktop_assets::native_emoji_pixmap(QString::fromUcs4(U"\U0001faea"),24,devicePixelRatioF()).isNull() || desktop_assets::native_emoji_variants(QString::fromUcs4(U"\U0001f9d1\u200d\U0001fa70")).size()!=6) { std::cerr<<"native emoji catalogue/variant/VS16 mapping failed\n"; return false; }
+        const int emoji_counts[]={482,218,130,123,131,227,562}; for(int i=0;i<7;++i) if(desktop_assets::native_emoji_category(i).size()!=emoji_counts[i]) { std::cerr<<"native emoji category truncated\n"; return false; }
+        for(int page=1;page<=8;++page) { const QImage sheet(QString(":/native/emoji/emoji_%1.png").arg(page)); if(sheet.size()!=QSize(2304,page<8 ? 1152 : 720)) { std::cerr<<"embedded native emoji sheet failed to decode\n"; return false; } }
 
         if (!fonts.complete() || fonts.family.isEmpty()) return false;
         for (const auto& key : desktop_assets::native_icon_keys()) {

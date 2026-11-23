@@ -205,12 +205,14 @@ Six chat/input_reply_settings and chat/input_edit masks at1/2/3x are unchanged b
 
 ## Emoji atlas and catalogue
 
-Original Telegram emoji atlas and category masks come from the same pinned checkout.
+Original Telegram Desktop v7.4.4 bf4f714036f21c750d535dab199c811b3f9bfdd4 emoji atlas and category masks.
 The eight WebP atlas sheets are losslessly re-encoded as PNG for the Qt build without
 a WebP plugin; decoded RGBA hashes and original hashes are retained in emoji/provenance.json.
-The 72px cells,32columns and glyph coordinates are unchanged.
-Catalogue data is the exact export of pinned desktop-app/codegen bed44322dcf4a8e3047873a9d0085f5a968f3dfa
-PrepareData,ReadData and compatibility data functions, using lib_ui 2485c73fa0d5bd387a218461467d048ba7203f6a emoji.txt.
+The 72px cells,32columns and original generator indices are unchanged.
+Catalogue data is the exact export of pinned desktop-app/codegen dbd1d53137cd581cfdbeebe93bcaf54abf55ec74
+PrepareData,ReadData and compatibility data functions, using lib_ui caaa3f1eb20bab7ef838c6aea35db2397e8f3f07 emoji.txt.
+The build-only exporter in scripts/native_emoji_catalog compiles these original sources
+and the standalone original lib_base QStringView header without source rewrites.
 Source notices and upstream resource licensing remain with their original authors;
 this project does not claim authorship of the emoji artwork or Unicode metadata.
 

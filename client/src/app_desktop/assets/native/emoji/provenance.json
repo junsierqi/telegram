@@ -1,27 +1,35 @@
 {
-  "tdesktop_commit": "690d9209eebef6b2d4efc1778b2a100b9fa6d55f",
-  "lib_ui_commit": "2485c73fa0d5bd387a218461467d048ba7203f6a",
-  "codegen_commit": "bed44322dcf4a8e3047873a9d0085f5a968f3dfa",
-  "exported_data_sha256": "f3055a4552cf01cef9d48e94a6b17bc2db3da847000420f3ea754277ce576b17",
+  "tdesktop_commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+  "lib_ui_commit": "caaa3f1eb20bab7ef838c6aea35db2397e8f3f07",
+  "codegen_commit": "dbd1d53137cd581cfdbeebe93bcaf54abf55ec74",
+  "lib_base_commit": "42a0e5dd634e638de7115e5a4cfcdd72786853a3",
+  "exported_data_sha256": "3c2175f24a0a76b3353d37237325f3dbdbd6586ecee057915c9dd11355ea0991",
   "exported_counts": {
-    "items": 3736,
-    "aliases": 3767,
+    "items": 3900,
+    "aliases": 3961,
     "static_categories": 7,
     "other": 33
   },
-  "export_method": "Original pinned PrepareData/ReadData/GetDataOld source compiled with Qt6.11 Core in isolated temporary CMake project. Only logging/basic types/QStringView adapter supplied; original data files unchanged.",
+  "export_method": "Exact pinned original PrepareData/ReadData/GetDataOld and logging.cpp compiled with Qt6.11.3 Core and original standalone lib_base QStringView header;no original source edits or replacement data parser.",
   "source_hashes": {
-    "lib_ui/emoji.txt": "2ea1c0980faeb5fb2cc4ba2c2affbb717c9a1fc52aa1b4fb24d1c293c0aa940a",
-    "lib_ui/ui/emoji_config.cpp": "1d363448f131c8f44c59ed28f6a6b6c81d15bc71ade89a0ebf0d6ff024f2ddaf",
+    "lib_ui/emoji.txt": "bb5fa4b87d0bb499dc1e1a7c2c87f2e8ad05b06e5cab79ac882825fcad1ecb62",
+    "lib_ui/ui/emoji_config.cpp": "f3ec36a47e77509f3311498f3f80dae9b0256f9e8b0f7d0924a2d08323adf1fa",
     "lib_ui/ui/emoji_config.h": "3ce2d8523b740d4f3fbe3b882a709a04cf416f54125560b2213284f86969d76b",
     "lib_ui/cmake/generate_emoji.cmake": "e342fae7c7d2307c414f829d3856e25dd999addafe926caf860e38bf42d612bf",
-    "codegen/emoji/data.cpp": "0c7cb5c08f594ce6874d5ceb8a9a376cbb318afd65a20e35c45cd88bf9c27c42",
-    "codegen/emoji/data_read.cpp": "e5eb1d243348e17367ef2ff02a99ec1129e901e0b3e75acb61c50c5536b061d7",
-    "codegen/emoji/data.h": "d69ad3b88a7970d8b941e5a510aed1aa604e4a2afd0d1c868d7a336c03ea9fbd",
-    "codegen/emoji/generator.cpp": "915cccffd06c22b7c3332b377c1262fd9221b24b624077c576b87b71d55ce2d3",
-    "codegen/emoji/data_old.cpp": "49f3fdb7789da6bf4e89d4972726ffe6dc3a3bef9315abcda9820ca29b3885ce",
-    "codegen/emoji/data_old.h": "b6931aa41ffae385728a87783853e791ca497814b64dd2382b31b0575f338bf7",
-    "codegen/emoji/data_read.h": "4e30738cd6177ef7ad5bb47ff05de1b9ffb954cf78aefb3ee68f0a9b7441369a"
+    "lib_base/base/qt/qt_string_view.h": "3d13310174141a37a94f41b1851ff347b58950f68ba4d9641870bfaef3a3c6e2",
+    "codegen/codegen/emoji/data.cpp": "7e59c1b76ad3e459494a194ca16bc24b856391d44b3e4619c4720a0b2c0220c4",
+    "codegen/codegen/emoji/data.h": "d69ad3b88a7970d8b941e5a510aed1aa604e4a2afd0d1c868d7a336c03ea9fbd",
+    "codegen/codegen/emoji/data_read.cpp": "22d6ccd56722a5186b3cbb5219141f7ebe7f78ca4d4a13a3c74957b3f62e390d",
+    "codegen/codegen/emoji/data_read.h": "f7f82f81420b4ff543b30d89395a9da7dc051522564677ac34329258622c0697",
+    "codegen/codegen/emoji/data_old.cpp": "49f3fdb7789da6bf4e89d4972726ffe6dc3a3bef9315abcda9820ca29b3885ce",
+    "codegen/codegen/emoji/data_old.h": "b6931aa41ffae385728a87783853e791ca497814b64dd2382b31b0575f338bf7",
+    "codegen/codegen/emoji/generator.cpp": "dac05289e5d63b61cb1aeb7f149eab2e0e7921b4199cf96616342572bb685aed",
+    "codegen/codegen/common/logging.cpp": "1e80b19e7e104563ca18908cc8fdbdca3fc768751f6f4e0093c489b345afc0e2",
+    "codegen/codegen/common/logging.h": "c93511db606d291d7f5fb6846f60229f91cc5d8e3e9cf08b787b9a6a3e29ee89"
+  },
+  "exporter_recipe_hashes": {
+    "scripts/native_emoji_catalog/CMakeLists.txt": "e5eb747c79b84fba77fa6670b94a777d3b6434f77093db18aa09196486f268d7",
+    "scripts/native_emoji_catalog/export.cpp": "7b53c36d76f8bb415ebc78dec930adb3ebcd72b2424dda3234fbb7756059bb45"
   },
   "columns": 32,
   "rows_per_sheet": 16,
@@ -29,9 +37,9 @@
   "atlas_images": [
     {
       "page": 0,
-      "source_sha256": "fd9ff5d677aa3ca5a57f34c8ae7617d8240b3186514947a90c679e8195b499db",
-      "png_sha256": "dfa9551450c2837d3a9933d4207314679c7cd4d33c07d981d147492eb8adbb11",
-      "decoded_rgba_sha256": "811edc665d98f444f11432aad9476812f8382550dac16d827e73a6604ceb0504",
+      "source_sha256": "4fdc6288fa0bae49d33f5e22bd2c9c5fca0068a8d6a45eea4e6964c7e5e4b587",
+      "png_sha256": "33f77a0102dbf84bb903d5952beb30032abd5e2e3007dc7fbd3725d2c9e92f83",
+      "decoded_rgba_sha256": "96cc6f5a27af9378c605c620d2cd6ea0db9dfb6af0ee905496e07d18ae17fe80",
       "size": [
         2304,
         1152
@@ -39,9 +47,9 @@
     },
     {
       "page": 1,
-      "source_sha256": "5c852fe23494e04ae57e46016507545b6d885a9c3e4b05c4ec1cc42b87543530",
-      "png_sha256": "351dcd4adc280b835d0a392d3d950f7b4c0f0920cf6bf4a68f52914a357ad5dc",
-      "decoded_rgba_sha256": "6fc734c3242f03b65ac847c411ef1af36de4543619e1473efc8ff0bd3483182f",
+      "source_sha256": "514ac69f6ec47f1f76b29cc7d4ef6773a3947fb136137275ea2f5ce914bc506c",
+      "png_sha256": "508d3ea6aa0c5c17b7ae86aaea372228218799949eff4c8a1d4cd82370bae73d",
+      "decoded_rgba_sha256": "cd2525babd7f925b559e70790fec0b32d0e79cffdd11007cd0545513d614b3cb",
       "size": [
         2304,
         1152
@@ -49,9 +57,9 @@
     },
     {
       "page": 2,
-      "source_sha256": "1dc23b58fcca5404ee78bc4f22728aaad335941ba352ca0380922bd3d07ec093",
-      "png_sha256": "8c368785859a0bdd06c08429a915f6951c79c72018a83e89e7361dcc2caed926",
-      "decoded_rgba_sha256": "425cec9babb5e9e8f6dc3bbfdd4eb5891ba606668c1754d749b3c1fb3ff1d21f",
+      "source_sha256": "5497f55a124f294dcac29afa67b01bee79a00e4f2a42d3122d4e708077212ab4",
+      "png_sha256": "0ac2ea1cc6d3cac604c67f9c49142b35b1fdb54a84dca082aa628d3185e97dc4",
+      "decoded_rgba_sha256": "79410ec656797ff43eacc94ed6b7248e294de42e3871e13ff9cdbf3b5256f823",
       "size": [
         2304,
         1152
@@ -59,9 +67,9 @@
     },
     {
       "page": 3,
-      "source_sha256": "a72f75ba85ce841101dc31699793bc3da92316834d4ffc4af60ad435951669b4",
-      "png_sha256": "7a7da303dd0603245a651783988afb5c5cb2a685afe932183fd0a7efac02a66a",
-      "decoded_rgba_sha256": "5b32b1e5b37c1fe9178c77e95a04f5908fa4492992c3dfb709b7250428dbf5e5",
+      "source_sha256": "afc6004cddb86b4a42f36b00b796233a13de672af70f272be30e632979026486",
+      "png_sha256": "2d88af4adec519182da352df423d3492d1e5901b5341af80cdd803576c0439bc",
+      "decoded_rgba_sha256": "a5dd0c8c6d8551de6b229bd5ef282a7c4f76243852755356769c08c1df16abc1",
       "size": [
         2304,
         1152
@@ -69,9 +77,9 @@
     },
     {
       "page": 4,
-      "source_sha256": "f13b2a057a15692ed1d77f87c9bcec3c3f798e729d0c38ee4a3f04a0324fa36a",
-      "png_sha256": "667083bd13dd43e56332600b5b13df6398cbcb0202b68c4f824334d02565edef",
-      "decoded_rgba_sha256": "096e683e8dca98109f5db88bbaa60d1c59da7889375268da9a67c6b74017fa40",
+      "source_sha256": "30244f93022238009ccbbf25b4b4216279a8137fbac9e37444048eea72dda422",
+      "png_sha256": "fffc75c59854e0f48f2372a389d932d1cd11d96655597c6a182dc3e45beb5108",
+      "decoded_rgba_sha256": "d86bb207f5466a92eafba2472180100d806a1ec6d8f6d09916176cd78bf50066",
       "size": [
         2304,
         1152
@@ -79,9 +87,9 @@
     },
     {
       "page": 5,
-      "source_sha256": "c39496a7227723a6bc2946e62b53e7bde606134d007f863c694b7c68b8ed9eac",
-      "png_sha256": "54b0273b4017d77ebf68b20e520251ccc5fa90874e9d5cdb45b8333730a15b98",
-      "decoded_rgba_sha256": "71a6f5cfe7590b4e30c6f1629cb2ad35a84b2c6febfa3d1ad50bb349ed06e068",
+      "source_sha256": "5efccb2328e320c7c3e6f02f6b7f5dee7d11361a0ef5cccfad6a2776a9dc68ef",
+      "png_sha256": "fac28435773e4392cfd9bb119e60e3fc333cbf895543fd27dafe3c39f47f55f3",
+      "decoded_rgba_sha256": "c37063940b9aba98edea89f5ddd6d9b68c04804ee97d306e871b739a19034912",
       "size": [
         2304,
         1152
@@ -89,9 +97,9 @@
     },
     {
       "page": 6,
-      "source_sha256": "410e7209cf8b5204aa0104d98472ac95b6d059b1251f4c1fa1c14e18854b220d",
-      "png_sha256": "2c78dfaf397d6e31d18b2e3aaf90b86dadd5ee635a8fbabe79402b1a1377c24c",
-      "decoded_rgba_sha256": "48add03a74c84171d5bdc60e1ea9e2e3d1a902898dcac3fffd7df2ce6f56b170",
+      "source_sha256": "cc59c1e9db9c72fcee9e7d200eb971f59e856558755289adca31c18433323a26",
+      "png_sha256": "c95ea439d9c7f33f47e6f09e33d0cc6a55adb21753b69d3d1ea1349333c3b4bb",
+      "decoded_rgba_sha256": "7ff996cd3507dc0be0148e6119f9b947cf396211a4997a598c93011f14806736",
       "size": [
         2304,
         1152
@@ -99,12 +107,12 @@
     },
     {
       "page": 7,
-      "source_sha256": "3cdf54e242c785d09b07e0830108ddfa8eedb368ef89aab861a8e1607ec43cb2",
-      "png_sha256": "0befddac351bd2a0f4e51a6e9ce31de8535927783d11d5cf07e7c26ba8b71b93",
-      "decoded_rgba_sha256": "9d78617c8c7c144799a313fa834127540546a518f1f398f1833f87a520c8ad4f",
+      "source_sha256": "9b8217e33c41102fdec2ee5d97274f4a6b6a2b9bef949802a431ed2098bf1866",
+      "png_sha256": "c2adb36f5865942effd040b74dde4e5b18d880239da1ee2ca7c44395f46fd92f",
+      "decoded_rgba_sha256": "3ebc24d19b14900a7a75a33f161dbec02ceac8261416cc655b9fd0457b7cb2ee",
       "size": [
         2304,
-        360
+        720
       ]
     }
   ]

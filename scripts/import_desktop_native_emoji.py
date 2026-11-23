@@ -5,10 +5,11 @@ from pathlib import Path
 from PIL import Image
 ROOT=Path(__file__).resolve().parents[1]
 TARGET=ROOT/'client/src/app_desktop/assets/native'
-TD='690d9209eebef6b2d4efc1778b2a100b9fa6d55f'
-UI='2485c73fa0d5bd387a218461467d048ba7203f6a'
-CG='bed44322dcf4a8e3047873a9d0085f5a968f3dfa'
-MAP_SHA='f3055a4552cf01cef9d48e94a6b17bc2db3da847000420f3ea754277ce576b17'
+TD='bf4f714036f21c750d535dab199c811b3f9bfdd4'
+UI='caaa3f1eb20bab7ef838c6aea35db2397e8f3f07'
+CG='dbd1d53137cd581cfdbeebe93bcaf54abf55ec74'
+MAP_SHA='3c2175f24a0a76b3353d37237325f3dbdbd6586ecee057915c9dd11355ea0991'
+GLYPHS=3900
 def digest(data): return hashlib.sha256(data).hexdigest()
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
@@ -24,16 +25,24 @@ def main():
         assert digest((target/entry['path']).read_bytes())==entry['sha256'],entry['path']
     ref=args.reference_root.resolve()
     assert subprocess.check_output(['git','-C',str(ref),'rev-parse','HEAD'],text=True).strip()==TD
+    for directory,revision in [('lib_ui',UI),('codegen',CG)]:
+        checkout=ref/'Telegram'/directory
+        assert subprocess.check_output(['git','-C',str(checkout),'rev-parse','HEAD'],text=True).strip()==revision
+        assert subprocess.run(['git','-C',str(checkout),'diff','--quiet','HEAD']).returncode==0,directory
     raw=args.mapping.read_bytes(); assert digest(raw)==MAP_SHA,'Unexpected generator export'
     data=json.loads(raw)
-    assert len(data['items'])==3736 and len(data['aliases'])==3767
-    assert [len(x) for x in data['categories']]==[480,214,130,120,131,226,562,33]
-    assert [x['index'] for x in data['items']]==list(range(3736))
-    assert all(0<=i<3736 for category in data['categories'] for i in category)
-    assert all(0<=entry[1]<3736 for entry in data['aliases'])
+    assert len(data['items'])==GLYPHS and len(data['aliases'])==3961
+    assert [len(x) for x in data['categories']]==[482,218,130,123,131,227,562,33]
+    assert [x['index'] for x in data['items']]==list(range(GLYPHS))
+    assert all(0<=i<GLYPHS for category in data['categories'] for i in category)
+    assert all(0<=entry[1]<GLYPHS for entry in data['aliases'])
     provenance=json.loads(args.provenance.read_text(encoding='utf-8'))
     assert provenance['tdesktop_commit']==TD and provenance['lib_ui_commit']==UI and provenance['codegen_commit']==CG
     assert provenance['exported_data_sha256']==MAP_SHA
+    for path,expected in provenance['source_hashes'].items():
+        assert digest((ref/'Telegram'/path).read_bytes())==expected,path
+    for path,expected in provenance['exporter_recipe_hashes'].items():
+        assert digest((ROOT/path).read_bytes())==expected,path
     names=['emoji_recent','emoji_smile','emoji_nature','emoji_food','emoji_activities','emoji_travel','emoji_objects','emoji_love']
     source_paths=[f'Telegram/Resources/emoji/emoji_{i}.webp' for i in range(1,9)]
     source_paths += [f'Telegram/Resources/icons/emoji/{name}{scale}.png' for name in names for scale in ('','@2x','@3x')]
@@ -46,11 +55,11 @@ def main():
     for page in range(8):
         source=f'Telegram/Resources/emoji/emoji_{page+1}.webp'; original=(ref/source).read_bytes()
         image=Image.open(io.BytesIO(original)).convert('RGBA')
-        assert image.size==(2304,1152 if page<7 else 360)
+        assert image.size==(2304,1152 if page<7 else 720)
         for local in range(image.height//72*32):
             glyph=page*512+local
             alpha=image.getchannel('A').crop((local%32*72,local//32*72,local%32*72+72,local//32*72+72))
-            assert bool(alpha.getbbox())==(glyph<3736),(page,local,'missing or excess glyph')
+            assert bool(alpha.getbbox())==(glyph<GLYPHS),(page,local,'missing or excess glyph')
         encoded=io.BytesIO(); image.save(encoded,format='PNG',optimize=True); png=encoded.getvalue()
         assert Image.open(io.BytesIO(png)).convert('RGBA').tobytes()==image.tobytes()
         rgba_hash=digest(image.tobytes())
@@ -65,11 +74,12 @@ def main():
     provenance['atlas_images']=image_stats
     prepared['emoji/provenance.json']=(json.dumps(provenance,indent=2)+'\n').encode()
     icons=json.loads((target/'icon-map.json').read_text(encoding='utf-8'))
-    for name in names: icons[name]='emoji/'+name
-    prepared['icon-map.json']=(json.dumps(icons,indent=2)+'\n').encode()
+    for name in names: assert icons[name]=='emoji/'+name
     notice=(target/'NOTICE.md').read_text(encoding='utf-8')
-    if '## Emoji atlas and catalogue' not in notice:
-        notice+='\n## Emoji atlas and catalogue\n\nOriginal Telegram emoji atlas and category masks come from the same pinned checkout.\nThe eight WebP atlas sheets are losslessly re-encoded as PNG for the Qt build without\na WebP plugin; decoded RGBA hashes and original hashes are retained in emoji/provenance.json.\nThe 72px cells,32columns and glyph coordinates are unchanged.\nCatalogue data is the exact export of pinned desktop-app/codegen '+CG+'\nPrepareData,ReadData and compatibility data functions, using lib_ui '+UI+' emoji.txt.\nSource notices and upstream resource licensing remain with their original authors;\nthis project does not claim authorship of the emoji artwork or Unicode metadata.\n'
+    heading='## Emoji atlas and catalogue'
+    section='\n\nOriginal Telegram Desktop v7.4.4 '+TD+' emoji atlas and category masks.\nThe eight WebP atlas sheets are losslessly re-encoded as PNG for the Qt build without\na WebP plugin; decoded RGBA hashes and original hashes are retained in emoji/provenance.json.\nThe 72px cells,32columns and original generator indices are unchanged.\nCatalogue data is the exact export of pinned desktop-app/codegen '+CG+'\nPrepareData,ReadData and compatibility data functions, using lib_ui '+UI+' emoji.txt.\nThe build-only exporter in scripts/native_emoji_catalog compiles these original sources\nand the standalone original lib_base QStringView header without source rewrites.\nSource notices and upstream resource licensing remain with their original authors;\nthis project does not claim authorship of the emoji artwork or Unicode metadata.\n'
+    start=notice.index(heading)+len(heading);end=notice.find('\n## ',start)
+    notice=notice[:start]+section+(notice[end:] if end>=0 else '')
     prepared['NOTICE.md']=notice.encode()
     replaced=set(x['path'] for x in records)
     # Rebuild this module in its existing slot. Later independent imports
@@ -79,21 +89,20 @@ def main():
     manifest['assets']=existing[:insertion]+records+[x for x in existing[insertion:] if x['path'] not in replaced]
     manifest['asset_count']=len(manifest['assets'])
     support={x['path']:x for x in manifest['support_files']}
-    for path in ('NOTICE.md','icon-map.json','emoji/provenance.json'):
+    for path in ('NOTICE.md','emoji/provenance.json'):
         support[path]=dict(path=path,sha256=digest(prepared[path]))
     manifest['support_files']=list(support.values())
-    for algorithm in manifest.get('source_algorithms',[]):
-        if 'GenerateSmallComplexGradient' in algorithm.get('scope',''):
-            algorithm['scope']='GenerateSmallComplexGradient16native phase/half-step endpoints,64to512smoothscale,DitherGeneric3 fixedseed adaptation; phase0 unchanged'
     assert len({x['path'] for x in manifest['assets']})==manifest['asset_count']==788
     if args.verify_only:
         for path,content in prepared.items(): assert (target/path).read_bytes()==content,path
         assert (target/'manifest.json').read_text(encoding='utf-8')==json.dumps(manifest,indent=2)+'\n','Manifest regeneration differs'
-        print('Verified676 assets/22support files;8lossless atlas sheets and3736glyphs; no files changed')
+        print(f'Verified{manifest["asset_count"]} assets/{len(support)} support files;8lossless atlas sheets and{GLYPHS}glyphs; no files changed')
         return 0
     for path,content in prepared.items():
-        destination=target/path; destination.parent.mkdir(parents=True,exist_ok=True); destination.write_bytes(content)
-    (target/'manifest.json').write_text(json.dumps(manifest,indent=2)+'\n',encoding='utf-8')
-    print(f'Imported8pixel-identical atlases,3736glyphs,3767aliases,7static categories and24mask files;788 assets/22support files')
+        destination=target/path
+        if destination.read_bytes()==content: continue
+        destination.write_bytes(content)
+    (target/'manifest.json').write_text(json.dumps(manifest,indent=2)+'\n',encoding='utf-8',newline='\n')
+    print(f'Imported8pixel-identical atlases,{GLYPHS}glyphs,3961aliases,7static categories;24unchanged masks verified;{manifest["asset_count"]} assets/{len(support)} support files')
     return 0
 if __name__=='__main__': raise SystemExit(main())
