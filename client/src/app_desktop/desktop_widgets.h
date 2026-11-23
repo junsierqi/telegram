@@ -779,6 +779,10 @@ public:
     void setPrivateMimeReceptionEnabled(bool enabled);
     NativeRichTextState richState() const;
     NativeRichTextState selectedRichState() const;
+    NativeRichTextState richStateForDocumentRange(int from,int till) const;
+    void setQuoteObjectsEnabled(bool enabled);
+    bool quoteObjectsEnabled() const;
+    void toggleQuoteCollapsed(int documentPosition);
     NativeRichTextState appliedRichState() const;
     bool requiresRichSubmission() const;
     void setRichState(const NativeRichTextState& state);
@@ -794,6 +798,10 @@ public:
     std::function<void(QMenu*)> configureFormattingMenu;
     std::function<bool()> formattingContextValid;
     std::function<void(NativeFormattingAction,int from,int till)> formattingEditRequested;
+public slots:
+    void undo();
+    void redo();
+    void insertPlainText(const QString& text);
 protected:
     void contextMenuEvent(QContextMenuEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;

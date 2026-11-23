@@ -108,7 +108,7 @@ def main():
             add(name+suffix+'.png',f'Telegram/Resources/icons/{source}{suffix}.png')
     for name,source in [('drag_files','local_storage/documents'),('drag_media','local_storage/photos'),('drag_archive','chat/large_zip')]:
         add(name+'.svg',f'Telegram/Resources/icons/{source}.svg')
-    for name,source in [('composer_quote','chat/mini_quote'),('composer_copy','chat/mini_copy')]:
+    for name,source in [('composer_quote','chat/mini_quote'),('composer_copy','chat/mini_copy'),('composer_quote_expand','intro_country_dropdown')]:
         for scale in (1,2,3):
             suffix='' if scale==1 else f'@{scale}x'
             add(name+suffix+'.png',f'Telegram/Resources/icons/{source}{suffix}.png')

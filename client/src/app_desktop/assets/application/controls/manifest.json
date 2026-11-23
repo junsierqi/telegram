@@ -475,6 +475,30 @@
       "license": "GPL-3.0-or-later"
     },
     {
+      "path": "composer_quote_expand.png",
+      "source": "Telegram/Resources/icons/intro_country_dropdown.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "c0183583af8d75688990c90b9f168082c304d0426ab7f3a5d38571ee48a383e7",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "composer_quote_expand@2x.png",
+      "source": "Telegram/Resources/icons/intro_country_dropdown@2x.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "5955ccd1fa8d9404027e3f93726461f76e29e18231de19df6e24e06ad683e28d",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "composer_quote_expand@3x.png",
+      "source": "Telegram/Resources/icons/intro_country_dropdown@3x.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "9d496b4f067fac88df1364598aa9681c70fbed2d69d31e48d616dd6c5dedfe78",
+      "license": "GPL-3.0-or-later"
+    },
+    {
       "path": "premium_limit_chats.png",
       "source": "Telegram/Resources/icons/limits/chats.png",
       "repository": "tdesktop",
