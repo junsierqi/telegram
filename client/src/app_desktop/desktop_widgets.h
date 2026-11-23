@@ -544,10 +544,11 @@ class NativeEmojiVariantPicker;
 class NativeEmojiPanel final : public QFrame {
     Q_OBJECT
 public:
-    enum class Mode { Full, EmojiOnly };
+    enum class Mode { Full, EmojiOnly, PeerTitle };
     explicit NativeEmojiPanel(QWidget* parent = nullptr,Mode mode=Mode::Full);
     void setRecentTokens(QStringList tokens);
     void showAt(const QRect& globalAnchor);
+    void showAt(QWidget* anchor);
 signals:
     void tokenSelected(QString token);
 protected:
@@ -560,6 +561,8 @@ private:
     void updateTab();
     const Mode mode_;
     NativeEmojiVariantPicker* variant_picker_=nullptr;
+    QPointer<QWidget> tracked_anchor_,tracked_window_;
+    bool anchor_update_pending_=false;
     QStringList recent_;
     int category_ = 1;
     QTabBar* tabs_ = nullptr;
@@ -786,6 +789,7 @@ public:
     qreal measuredRichTextHeight(qreal textWidth) const;
     void setQuoteObjectsEnabled(bool enabled);
     void setNoNewlines(bool enabled);
+    // Negative means unlimited; zero forbids committed input.
     void setMaximumLength(int maximum);
     bool quoteObjectsEnabled() const;
     void toggleQuoteCollapsed(int documentPosition);

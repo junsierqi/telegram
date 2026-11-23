@@ -2361,7 +2361,7 @@ NativeEmojiPanel::NativeEmojiPanel(QWidget* parent,Mode mode)
     setObjectName("emojiPanelPopup");
     setAttribute(Qt::WA_DeleteOnClose);
     setAttribute(Qt::WA_TranslucentBackground);
-    setAccessibleName(mode_==Mode::EmojiOnly ? tr("Emoji") : tr("Emoji, stickers and GIFs"));
+    setAccessibleName(mode_!=Mode::Full ? tr("Emoji") : tr("Emoji, stickers and GIFs"));
     setFocusPolicy(Qt::StrongFocus);
     variant_picker_=new NativeEmojiVariantPicker(this);
     resize(360, 420);
@@ -2426,6 +2426,11 @@ NativeEmojiPanel::NativeEmojiPanel(QWidget* parent,Mode mode)
         });
     }
     root->addWidget(categories_);
+    if(mode_==Mode::PeerTitle) {
+        root->setContentsMargins(0,0,0,8);root->setSpacing(0);
+        root->removeWidget(categories_);root->insertWidget(0,categories_);
+        categories_->setFixedHeight(36);grid_->setContentsMargins(7,4,7,4);
+    }
     connect(tabs_, &QTabBar::currentChanged, this, [this] { updateTab(); });
     connect(search_, &QLineEdit::textChanged, this, [this] {
         empty_->setText(tabs_->currentIndex() == 1
@@ -2506,6 +2511,7 @@ void NativeEmojiPanel::updateTab() {
 }
 
 void NativeEmojiPanel::showAt(const QRect& globalAnchor) {
+    const bool alreadyVisible=isVisible();
     const auto variant=design::active_theme_variant(); const auto index=static_cast<int>(variant);
     const auto native=[variant](const char* value) { return design::colorize_theme_color(QColor(value),variant).name(); };
     const QString text=QString::fromLatin1(design::active_theme().text_primary),hover=QString::fromLatin1(design::active_theme().hover);
@@ -2527,6 +2533,7 @@ void NativeEmojiPanel::showAt(const QRect& globalAnchor) {
         "QLineEdit#emojiPanelSearch { background:%2; color:%1; border:none; border-radius:14px; padding:7px 12px; }"
         "QLabel#emojiPanelEmpty { background:transparent; color:%3; font-size:13px; }")
         .arg(text, hover, muted, active, categories));
+    if(mode_==Mode::PeerTitle) categories_->setStyleSheet(QString("QWidget#emojiPanelCategories {background:%1;border:0;border-top-left-radius:8px;border-top-right-radius:8px;}").arg(categories));
     updateEmojiCategoryIcons(categories_);
     auto* screen = QGuiApplication::screenAt(globalAnchor.center());
     if (!screen) screen = QGuiApplication::primaryScreen();
@@ -2534,6 +2541,22 @@ void NativeEmojiPanel::showAt(const QRect& globalAnchor) {
     // TabbedPanel::updateContentHeight:43px tabs minus the shared1px line,
     //36px footer,20px outer shadow padding and source0.75/278/640 bounds.
     // This widget paints the selector surface; external shadow padding is excluded.
+    if(mode_==Mode::PeerTitle) {
+        // TabbedPanel's selector surface, excluding its10px external shadow:
+        // footer36 + radius8; content ratio1/min139/max278, parent-bounded.
+        auto owner=parentWidget()?QRect(parentWidget()->mapToGlobal(QPoint()),parentWidget()->size()).intersected(available):available;
+        if(owner.width()<21 || owner.height()<21) owner=available;
+        const int surfaceWidth=std::max(1,std::min(345,owner.width()-20));
+        const int outerWidth=surfaceWidth+20;
+        const int outerTop=globalAnchor.bottom()+1;
+        const int content=44+std::clamp(owner.bottom()+1-outerTop-44-20,139,278);
+        const int outerLeft=std::clamp(globalAnchor.left()+globalAnchor.width()*3-outerWidth,owner.left(),std::max(owner.left(),owner.right()+1-outerWidth));
+        const int top=std::clamp(outerTop+10,owner.top()+10,std::max(owner.top()+10,owner.bottom()+1-content-10));
+        resize(surfaceWidth,std::min(content,std::max(1,owner.height()-20)));
+        move(outerLeft+10,top);
+        if(!alreadyVisible) {show();raise();activateWindow();setFocus(Qt::PopupFocusReason);}
+        return;
+    }
     const auto ownerTop=parentWidget() ? parentWidget()->mapToGlobal(QPoint()).y() : available.top();
     const int bottom=std::max(0,globalAnchor.top()-std::max(ownerTop,available.top()));
     const int selectorMargins=42+36;
@@ -2559,7 +2582,28 @@ void NativeEmojiPanel::paintEvent(QPaintEvent*) {
     painter.drawRoundedRect(QRectF(rect()).adjusted(.5, .5, -.5, -.5), 8., 8.);
 }
 
-bool NativeEmojiPanel::eventFilter(QObject* watched,QEvent* event) { if(variant_picker_ && variant_picker_->active() && watched==scroll_->viewport() && event->type()==QEvent::Wheel) return true; return QFrame::eventFilter(watched,event); }
+void NativeEmojiPanel::showAt(QWidget* anchor) {
+    if(!anchor) return;
+    if(tracked_anchor_!=anchor) {
+        if(tracked_anchor_) tracked_anchor_->removeEventFilter(this);
+        if(tracked_window_) tracked_window_->removeEventFilter(this);
+        tracked_anchor_=anchor;tracked_window_=anchor->window();
+        tracked_anchor_->installEventFilter(this);
+        if(tracked_window_) tracked_window_->installEventFilter(this);
+    }
+    showAt(QRect(anchor->mapToGlobal(QPoint()),anchor->size()));
+}
+
+bool NativeEmojiPanel::eventFilter(QObject* watched,QEvent* event) {
+    if(variant_picker_ && variant_picker_->active() && watched==scroll_->viewport() && event->type()==QEvent::Wheel) return true;
+    if(mode_==Mode::PeerTitle && (watched==tracked_anchor_ || watched==tracked_window_)) {
+        if(event->type()==QEvent::Destroy || (watched==tracked_anchor_ && event->type()==QEvent::Hide)) close();
+        else if(isVisible() && !anchor_update_pending_ && (event->type()==QEvent::Move || event->type()==QEvent::Resize)) {
+            anchor_update_pending_=true;QTimer::singleShot(0,this,[this] {anchor_update_pending_=false;if(isVisible() && tracked_anchor_) showAt(QRect(tracked_anchor_->mapToGlobal(QPoint()),tracked_anchor_->size()));});
+        }
+    }
+    return QFrame::eventFilter(watched,event);
+}
 
 void NativeEmojiPanel::keyPressEvent(QKeyEvent* event) {
     if (event->key() == Qt::Key_Escape) { if(variant_picker_ && variant_picker_->active()) variant_picker_->dismiss(); else close(); event->accept(); }
@@ -4481,7 +4525,7 @@ struct NativeTaggedTextEdit::Impl {
     bool privateMimeFormatting=true;
     bool privateMimeReception=false;
     bool noNewlines=false,quoteObjects=false,deferObjects=false,normalizingObjects=false,performingUndoRedo=false;
-    bool limitingLength=false,formattingChange=false;int maximumLength=0,imeInsertPosition=-1,imeInsertLength=0;
+    bool limitingLength=false,formattingChange=false;int maximumLength=-1,imeInsertPosition=-1,imeInsertLength=0;
     std::unique_ptr<NativeQuoteObjectRenderer> quoteRenderer;
     std::unique_ptr<NativeInputEmojiRenderer> emojiRenderer;
     int pressedQuote=-1;quint64 pressedQuoteRevision=0;
@@ -4538,7 +4582,7 @@ struct NativeTaggedTextEdit::Impl {
         for(const auto& run:runs) {int first=run.offset;const int end=run.offset+run.length;for(int i=first;i<=end;++i) if(i==end || rich_quote_object(q->document(),i)) {if(first<i) {QTextCursor cursor(q->document());cursor.setPosition(first);cursor.setPosition(i,QTextCursor::KeepAnchor);rich_format_range(q->document(),first,i,q->font(),rich_without_blocks(run.tags));}first=i+1;}}
     }
     void limitLength(int position,int added) {
-        if(maximumLength<=0 || limitingLength || normalizingObjects || formattingChange || performingUndoRedo || updatingRoot) return;
+        if(maximumLength<0 || limitingLength || normalizingObjects || formattingChange || performingUndoRedo || updatingRoot) return;
         if(imeInsertPosition>=0) {position=imeInsertPosition;added=imeInsertLength;}
         const int full=q->document()->characterCount()-1,excess=full-maximumLength;if(excess<=0) return;
         const QScopedValueRollback guard(limitingLength,true);QTextCursor trim(q->document());trim.joinPreviousEditBlock();
@@ -4727,12 +4771,12 @@ NativeTaggedTextEdit::NativeTaggedTextEdit(QWidget* parent):QTextEdit(parent),ri
     rich_->selectionPalette();
 }
 NativeTaggedTextEdit::~NativeTaggedTextEdit() { disconnect(document(),nullptr,this,nullptr);disconnect(this,nullptr,this,nullptr);rich_->spoilerTimer.stop();rich_->spoilerFade.stop();if(rich_->menu) rich_->menu->close(); }
-void NativeTaggedTextEdit::insertPlainText(const QString& text) {auto transaction=textCursor();const bool grouped=rich_contains_emoji(QStringView(text)) || rich_->atQuoteBoundary() || (rich_->maximumLength>0 && document()->characterCount()-1-transaction.selectedText().size()+text.size()>rich_->maximumLength);if(grouped) transaction.beginEditBlock();QTextEdit::insertPlainText(text);if(grouped) transaction.endEditBlock();}
+void NativeTaggedTextEdit::insertPlainText(const QString& text) {auto transaction=textCursor();const bool grouped=rich_contains_emoji(QStringView(text)) || rich_->atQuoteBoundary() || (rich_->maximumLength>=0 && document()->characterCount()-1-transaction.selectedText().size()+text.size()>rich_->maximumLength);if(grouped) transaction.beginEditBlock();QTextEdit::insertPlainText(text);if(grouped) transaction.endEditBlock();}
 void NativeTaggedTextEdit::undo() {const QScopedValueRollback guard(rich_->performingUndoRedo,true);QTextEdit::undo();rich_->colors();rich_->refreshSpoilers();}
 void NativeTaggedTextEdit::redo() {const QScopedValueRollback guard(rich_->performingUndoRedo,true);QTextEdit::redo();rich_->colors();rich_->refreshSpoilers();}
 bool NativeTaggedTextEdit::quoteObjectsEnabled() const {return rich_->quoteObjects;}
 void NativeTaggedTextEdit::setNoNewlines(bool enabled) {if(rich_->noNewlines==enabled) return;rich_->noNewlines=enabled;rich_->normalizeRichDocument();}
-void NativeTaggedTextEdit::setMaximumLength(int maximum) {rich_->maximumLength=std::max(0,maximum);rich_->limitLength(0,0);rich_->normalizeRichDocument();}
+void NativeTaggedTextEdit::setMaximumLength(int maximum) {rich_->maximumLength=std::max(-1,maximum);rich_->limitLength(0,0);rich_->normalizeRichDocument();}
 qreal NativeTaggedTextEdit::measuredRichTextHeight(qreal textWidth) const {
     std::unique_ptr<QTextDocument> measure(document()->clone());
     // QTextDocument::clone copies formats, but not QObject layout handlers.
@@ -5071,7 +5115,7 @@ void NativeTaggedTextEdit::keyPressEvent(QKeyEvent* event) {
             cursor.endEditBlock();setTextCursor(cursor);ensureCursorVisible();event->accept();return;
         }
     }
-    auto transaction=textCursor();const bool grouped=rich_contains_emoji(QStringView(event->text())) || rich_->atQuoteBoundary() || (rich_->maximumLength>0 && !event->text().isEmpty() && document()->characterCount()-1-transaction.selectedText().size()+event->text().size()>rich_->maximumLength);if(grouped) transaction.beginEditBlock();QTextEdit::keyPressEvent(event);if(grouped) transaction.endEditBlock();
+    auto transaction=textCursor();const bool grouped=rich_contains_emoji(QStringView(event->text())) || rich_->atQuoteBoundary() || (rich_->maximumLength>=0 && !event->text().isEmpty() && document()->characterCount()-1-transaction.selectedText().size()+event->text().size()>rich_->maximumLength);if(grouped) transaction.beginEditBlock();QTextEdit::keyPressEvent(event);if(grouped) transaction.endEditBlock();
 }
 void NativeTaggedTextEdit::inputMethodEvent(QInputMethodEvent* event) {
     if(isReadOnly() || !isEnabled()) {event->ignore();return;}
@@ -5086,7 +5130,7 @@ void NativeTaggedTextEdit::inputMethodEvent(QInputMethodEvent* event) {
     rich_->preedit=!event->preeditString().isEmpty();auto transaction=textCursor();
     const int position=event->replacementLength()?std::clamp(transaction.position()+event->replacementStart(),0,document()->characterCount()-1):transaction.selectionStart();
     const QScopedValueRollback realPosition(rich_->imeInsertPosition,position),realLength(rich_->imeInsertLength,int(event->commitString().size()));
-    const bool grouped=!event->commitString().isEmpty() && (rich_contains_emoji(QStringView(event->commitString())) || rich_->atQuoteBoundary() || (rich_->maximumLength>0 && document()->characterCount()-1-transaction.selectedText().size()+event->commitString().size()>rich_->maximumLength));
+    const bool grouped=!event->commitString().isEmpty() && (rich_contains_emoji(QStringView(event->commitString())) || rich_->atQuoteBoundary() || (rich_->maximumLength>=0 && document()->characterCount()-1-transaction.selectedText().size()+event->commitString().size()>rich_->maximumLength));
     if(grouped) transaction.beginEditBlock();QTextEdit::inputMethodEvent(event);if(grouped) transaction.endEditBlock();
     if(!event->preeditString().isEmpty()) {
         const auto cursor=textCursor();const auto block=cursor.block();auto* layout=block.layout();
