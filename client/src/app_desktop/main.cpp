@@ -19286,6 +19286,27 @@ protected:
         std::cout<<"[ok ] Notes restored collapsed entity/codepoint limit/private MIME plain policy/save-reopen-Cancel;Poll multiline private quote/owned clone height/Undo/permissions/full logical counts and question guard\n";
     }
 
+    void check_preview_collapsed_emoji() {
+        const auto require=[](bool ok,const char* message) {if(!ok) throw std::runtime_error(message);};
+        const auto settle=[] {QCoreApplication::sendPostedEvents(nullptr,QEvent::LayoutRequest);qApp->processEvents(QEventLoop::AllEvents,30);};
+        QFile catalogue(":/native/emoji/catalog.json");require(catalogue.open(QIODevice::ReadOnly),"emoji matcher catalogue missing");const auto data=QJsonDocument::fromJson(catalogue.readAll()).object();
+        for(const auto& value:data["items"].toArray()) {const auto token=value.toObject()["text"].toString();require(desktop_assets::native_emoji_length(QStringView(token))==token.size(),"native matcher split a canonical emoji");}
+        for(const auto& value:data["aliases"].toArray()) {const auto token=value.toArray()[0].toString();const bool required=token==QString(QChar(0x00a9)) || token==QString(QChar(0x00ae)) || token==QString(QChar(0x2122));require(desktop_assets::native_emoji_length(QStringView(token))==(required?0:token.size()),"native matcher changed original alias or selector policy");}
+        require(desktop_assets::native_emoji_length(QStringView(u"plain"))==0 && desktop_assets::native_emoji_length(QStringView(u"\u00a9\ufe0f\ufe0f"))==2 && desktop_assets::native_emoji_length(QStringView(u"\u2764\ufe0fnext"))==2,"native matcher consumed plain text or repeated selector");
+        const auto old=composer_snapshot();const auto restore=qScopeGuard([&] {apply_composer_snapshot(old);});
+        const auto body=QString::fromUcs4(U"\U0001faea \U0001f600 \U0001f469\U0001f3fd\u200d\U0001f4bb \U0001f1e8\U0001f1f3 1\ufe0f\u20e3 \u2764\ufe0f\nLiteral \u00a9 \u00ae \u2122 / \u00a9\ufe0f \u00ae\ufe0f \u2122\ufe0f\nThird line\nFourth line\nFifth line");
+        composer_->setText(body);auto cursor=composer_->textCursor();cursor.setPosition(0);cursor.setPosition(2,QTextCursor::KeepAnchor);composer_->setTextCursor(cursor);composer_->applyFormatting(NativeFormattingAction::Bold);
+        cursor=composer_->textCursor();cursor.select(QTextCursor::Document);composer_->setTextCursor(cursor);composer_->applyFormatting(NativeFormattingAction::Blockquote);settle();composer_->toggleQuoteCollapsed(0);settle();const auto state=composer_->richState();const auto revision=composer_->richRevision();
+        require(save_gui_smoke_capture(composer_->viewport(),"quote-native-emoji"),"native emoji quote capture failed");
+        require(state.text.startsWith(body) && composer_->richState()==state && composer_->richRevision()==revision,"painting native emoji changed immutable quote data");
+        require(composer_->property("nativeRichCollapsedEmojiCount").toInt()>0 && composer_->property("nativeRichCollapsedPaintLines").toInt()==3 && composer_->property("nativeRichCollapsedElided").toBool(),"native quote emoji were missing or escaped three-line elision");
+        cursor=composer_->textCursor();cursor.setPosition(0);cursor.setPosition(1,QTextCursor::KeepAnchor);composer_->setTextCursor(cursor);composer_->applyFormatting(NativeFormattingAction::Spoiler);const auto spoiler=composer_->richState();
+        QElapsedTimer timer;timer.start();while(!composer_->property("nativeRichCollapsedMaskReady").toBool() && timer.elapsed()<3000) {composer_->viewport()->update();QEventLoop loop;QTimer::singleShot(20,&loop,&QEventLoop::quit);loop.exec();}
+        require(composer_->property("nativeRichCollapsedMaskReady").toBool() && spoiler.text==state.text,"native emoji spoiler mask did not decode or changed text");require(save_gui_smoke_capture(composer_->viewport(),"quote-native-emoji-spoiler"),"native emoji spoiler capture failed");
+        composer_->undo();require(composer_->richState()==state,"native emoji spoiler Undo changed quote payload");composer_->redo();require(composer_->richState()==spoiler,"native emoji spoiler Redo lost metadata");
+        std::cout<<"[ok ] native3900/3961 emoji matcher,VS16/literal policy,actual collapsed native glyphs,three-line elision,paint revision andspoiler Undo/Redo\n";
+    }
+
     void check_preview_collapsed_quotes() {
         ensure_modal_host();const auto require=[](bool ok,const char* message) {if(!ok) throw std::runtime_error(message);};
         const auto settle=[] {QCoreApplication::sendPostedEvents(nullptr,QEvent::LayoutRequest);qApp->processEvents(QEventLoop::AllEvents,30);};
@@ -19318,6 +19339,7 @@ protected:
             composer_->setRichState(collapsed);select(composer_,0,1);composer_->applyFormatting(NativeFormattingAction::Spoiler);const auto spoilerState=composer_->richState();QElapsedTimer timer;timer.start();while(!composer_->property("nativeRichCollapsedMaskReady").toBool() && timer.elapsed()<3000) {composer_->viewport()->update();QEventLoop loop;QTimer::singleShot(20,&loop,&QEventLoop::quit);loop.exec();}require(composer_->property("nativeRichCollapsedMaskReady").toBool(),"static collapsed spoiler did not decode while animation disabled");require(save_gui_smoke_capture(composer_->viewport(),"quote-collapsed-spoiler"),"collapsed spoiler capture failed");const int frame=composer_->property("nativeRichSpoilerFrame").toInt();{QEventLoop loop;QTimer::singleShot(110,&loop,&QEventLoop::quit);loop.exec();}require(frame==composer_->property("nativeRichSpoilerFrame").toInt() && composer_->richState()==spoilerState,"disabled quote spoiler changed frame or logical data");
         }
         check_preview_field_quotes(firstBody,mime.get());
+        check_preview_collapsed_emoji();
         std::cout<<"[ok ] native collapsed quote actual footer/three-line object/elision,full snapshots/clipboard/format/Undo/boundary keyboard+IME,physical editor ranges,typed outside-only Markdown,draft/Stash/caption counter/reorder/Cancel andkept unsupported rich transport\n";
     }
 

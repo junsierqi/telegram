@@ -4358,6 +4358,45 @@ int rich_physical_position(QTextDocument* document,int logical,bool after=false)
     for(int physical=0;physical<end;++physical) {if(logical<=expanded) return physical;int length=1;if(rich_quote_object(document,physical)) {QTextCursor cursor(document);cursor.setPosition(physical);cursor.setPosition(physical+1,QTextCursor::KeepAnchor);length=std::max(1,int(rich_decode_quote(cursor.charFormat()).text.size()));}if(logical<expanded+length) return after?physical+1:physical;expanded+=length;}
     return end;
 }
+class NativeQuoteImageRenderer final : public QObject,public QTextObjectInterface {
+public:
+    explicit NativeQuoteImageRenderer(QTextDocument* document):QObject(document) {}
+    void* qt_metacast(const char* iid) override {if(QLatin1String(iid)==qobject_interface_iid<QTextObjectInterface*>()) return static_cast<QTextObjectInterface*>(this);return QObject::qt_metacast(iid);}
+    QSizeF intrinsicSize(QTextDocument*,int,const QTextFormat& format) override {const auto image=format.toImageFormat();return {image.width(),image.height()};}
+    void drawObject(QPainter* painter,const QRectF& rect,QTextDocument* document,int position,const QTextFormat& format) override {
+        const auto imageFormat=format.toImageFormat();const auto image=qvariant_cast<QImage>(document->resource(QTextDocument::ImageResource,QUrl(imageFormat.name())));
+        const auto block=document->findBlock(position);const auto line=block.layout()->lineForTextPosition(position-block.position());if(image.isNull() || !line.isValid()) return;
+        // Ui::Text places emoji on its integer fixed-height line grid.
+        // Qt's generic AlignTop image rectangle includes fractional leading,
+        // visible as a one-physical-pixel drift at DPR2 with this native font.
+        const int height=QFontMetrics(document->defaultFont()).height();const auto top=document->documentLayout()->blockBoundingRect(block).top()+line.lineNumber()*height+(height-int(imageFormat.height()))/2;
+        painter->drawImage(QRectF(rect.x(),top,imageFormat.width(),imageFormat.height()),image,image.rect());
+    }
+};
+void rich_render_native_emoji(QTextDocument& document,qreal dpr) {
+    struct Replacement {int position,length;QString token;QTextCharFormat format;};QVector<Replacement> replacements;
+    const auto text=document.toRawText();
+    for(int position=0;position<text.size();) {
+        const int length=desktop_assets::native_emoji_length(QStringView(text).mid(position));
+        if(!length) {++position;continue;}
+        QTextCursor cursor(&document);cursor.setPosition(position);cursor.setPosition(position+1,QTextCursor::KeepAnchor);const auto format=cursor.charFormat();
+        const auto tags=format.property(kRichTags).toString().split(QChar(92));
+        if(std::none_of(tags.begin(),tags.end(),[](const QString& tag) {return tag.startsWith("custom-emoji://");})) replacements.push_back({position,length,text.mid(position,length),format});
+        position+=length;
+    }
+    const int height=std::max(18,QFontMetrics(document.defaultFont()).height());QSet<QString> resources;
+    for(auto it=replacements.crbegin();it!=replacements.crend();++it) {
+        const bool hidden=it->format.property(kRichTags).toString().split(QChar(92)).contains("||");const auto name=QString::fromLatin1(it->token.toUtf8().toHex())+(hidden?"-hidden":"-shown");const QUrl url("native-quote-emoji:"+name);
+        if(!resources.contains(name)) {
+            const auto sprite=desktop_assets::native_emoji_pixmap(it->token,18,dpr);if(sprite.isNull()) continue;
+            QImage image(QSize(qCeil(20*dpr),qCeil(height*dpr)),QImage::Format_ARGB32_Premultiplied);image.setDevicePixelRatio(dpr);image.fill(Qt::transparent);
+            if(!hidden) {QPainter painter(&image);painter.drawPixmap(QRectF(1,(height-18)/2,18,18),sprite,QRectF(sprite.rect()));}
+            document.addResource(QTextDocument::ImageResource,url,image);resources.insert(name);
+        }
+        QTextImageFormat format;format.setFont(it->format.font());format.setProperty(kRichTags,it->format.property(kRichTags));format.setName(url.toString());format.setWidth(20);format.setHeight(height);format.setVerticalAlignment(QTextCharFormat::AlignTop);
+        QTextCursor cursor(&document);cursor.setPosition(it->position);cursor.setPosition(it->position+it->length,QTextCursor::KeepAnchor);cursor.insertImage(format);
+    }
+}
 class NativeQuoteObjectRenderer final : public QObject,public QTextObjectInterface {
 public:
     NativeQuoteObjectRenderer(NativeTaggedTextEdit* field,std::function<int()> frame):QObject(field),field_(field),frame_(std::move(frame)) {}
@@ -4368,17 +4407,19 @@ public:
     }
     void drawObject(QPainter* painter,const QRectF& rect,QTextDocument*,int,const QTextFormat& format) override {
         const auto body=rich_decode_quote(format.toCharFormat());if(body.text.isEmpty()) return;const auto width=std::max(1,int(std::floor(rect.width())));const auto font=field_->font();const auto foreground=field_->palette().color(QPalette::Text);
-        const auto key=format.property(kRichQuotePayload).toByteArray()+font.key().toUtf8()+QByteArray::number(width)+QByteArray::number(int(design::active_theme_variant()))+foreground.name().toUtf8();
+        const auto dpr=field_->devicePixelRatioF();QByteArray key;QDataStream cacheKey(&key,QIODevice::WriteOnly);cacheKey.setVersion(QDataStream::Qt_5_1);cacheKey<<format.property(kRichQuotePayload).toByteArray()<<font.key()<<qint32(width)<<qint32(design::active_theme_variant())<<quint32(design::accent_revision())<<foreground<<dpr;
         auto* cached=cache_.object(key);if(!cached) {cached=new Layout;cache_.insert(key,cached);}auto& document_=cached->document;auto& elided_=cached->elided;
         if(!document_) {document_=std::make_unique<QTextDocument>();document_->setDefaultFont(font);document_->setDocumentMargin(0);auto raw=body.rawText.isEmpty()?body.text:body.rawText;raw.replace(QLatin1Char('\n'),QChar::LineSeparator);document_->setPlainText(raw);document_->setTextWidth(width);
             QTextCursor all(document_.get());all.select(QTextCursor::Document);QTextCharFormat base;base.setForeground(foreground);all.mergeCharFormat(base);QTextBlockFormat block;block.setLineHeight(QFontMetrics(font).height(),QTextBlockFormat::FixedHeight);all.setBlockFormat(block);
             for(const auto& span:body.spans) {if(span.offset<0 || span.length<=0 || qint64(span.offset)+span.length>body.text.size()) continue;auto chars=rich_char_format(font,rich_without_blocks(span.tags));auto color=foreground;for(const auto& tag:span.tags.split(QChar(92))) {if(rich_link(tag)) color=native_theme_color("windowActiveTextFg",foreground);else if(tag==rich_code()) color=native_theme_color("msgInMonoFg",foreground);}chars.setForeground(span.tags.split(QChar(92)).contains("||")?QColor(Qt::transparent):color);QTextCursor cursor(document_.get());cursor.setPosition(span.offset);cursor.setPosition(span.offset+span.length,QTextCursor::KeepAnchor);cursor.setCharFormat(chars);}
+            document_->documentLayout()->registerHandler(QTextFormat::ImageObject,new NativeQuoteImageRenderer(document_.get()));rich_render_native_emoji(*document_,dpr);
             (void)document_->documentLayout()->documentSize();auto* layout=document_->firstBlock().layout();elided_=layout->lineCount()>3;
             if(elided_) {const auto line=layout->lineAt(2);const int end=line.textStart()+line.textLength();QTextCursor cut(document_.get());cut.setPosition(end);cut.movePosition(QTextCursor::End,QTextCursor::KeepAnchor);cut.removeSelectedText();QTextCharFormat ellipsis;ellipsis.setFont(font);ellipsis.setForeground(foreground);cut.insertText(QString(QChar(0x2026)),ellipsis);
                 while(true) {(void)document_->documentLayout()->documentSize();if(document_->firstBlock().layout()->lineCount()<=3) break;const auto text=document_->toPlainText();QTextBoundaryFinder finder(QTextBoundaryFinder::Grapheme,text);finder.setPosition(text.size()-1);const int previous=finder.toPreviousBoundary();if(previous<0) break;QTextCursor trim(document_.get());trim.setPosition(previous);trim.setPosition(text.size()-1,QTextCursor::KeepAnchor);trim.removeSelectedText();}
             }
         }
-        (void)document_->documentLayout()->documentSize();field_->setProperty("nativeRichCollapsedPaintLines",std::min(3,document_->firstBlock().layout()->lineCount()));field_->setProperty("nativeRichCollapsedElided",elided_);painter->save();painter->setClipRect(rect,Qt::IntersectClip);painter->translate(rect.topLeft());QAbstractTextDocumentLayout::PaintContext context;context.palette=field_->palette();document_->documentLayout()->draw(painter,context);
+        int emojiCount=0;for(auto it=document_->firstBlock().begin();!it.atEnd();++it) if(it.fragment().charFormat().isImageFormat()) emojiCount+=it.fragment().length();
+        (void)document_->documentLayout()->documentSize();field_->setProperty("nativeRichCollapsedEmojiCount",emojiCount);field_->setProperty("nativeRichCollapsedPaintLines",std::min(3,document_->firstBlock().layout()->lineCount()));field_->setProperty("nativeRichCollapsedElided",elided_);painter->save();painter->setClipRect(rect,Qt::IntersectClip);painter->translate(rect.topLeft());QAbstractTextDocumentLayout::PaintContext context;context.palette=field_->palette();document_->documentLayout()->draw(painter,context);
         bool hasSpoiler=false;for(auto it=document_->firstBlock().begin();!it.atEnd();++it) hasSpoiler|=it.fragment().charFormat().property(kRichTags).toString().split(QChar(92)).contains("||");if(!hasSpoiler) {painter->restore();return;}
         const auto status=text_spoiler_frame_status(field_->devicePixelRatioF());if(status==0) QTimer::singleShot(33,field_,[field=field_] {if(field && field->isVisible()) field->viewport()->update();});field_->setProperty("nativeRichCollapsedMaskReady",status==1);const auto ink=native_theme_color("msgInDateFg",foreground);auto* layout=document_->firstBlock().layout();
         for(auto it=document_->firstBlock().begin();!it.atEnd();++it) {const auto fragment=it.fragment();if(!fragment.isValid() || !fragment.charFormat().property(kRichTags).toString().split(QChar(92)).contains("||")) continue;for(int i=0;i<layout->lineCount();++i) {const auto line=layout->lineAt(i);const int from=std::max(fragment.position(),line.textStart()),till=std::min(fragment.position()+fragment.length(),line.textStart()+line.textLength());if(from>=till) continue;const auto x=line.cursorToX(from),right=line.cursorToX(till);const auto area=QRectF(std::min(x,right),line.y(),std::abs(right-x),line.height()).toRect();if(status==1) {painter->setOpacity(.5);paint_text_spoiler(*painter,area,frame_(),field_->devicePixelRatioF(),ink,{});}}}

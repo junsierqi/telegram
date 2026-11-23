@@ -34,8 +34,10 @@
 namespace desktop_assets {
 namespace {
 
+struct NativeEmojiTrieNode {QHash<ushort,int> next;int index=-1;bool postfixRequired=false;};
 struct NativeEmojiRegistry {
     QStringList texts; QVector<bool> variated,colored; QVector<QVector<int>> categories; QHash<QString,int> aliases;
+    QVector<NativeEmojiTrieNode> trie{{}};
 };
 const NativeEmojiRegistry& emoji_registry() {
     static const auto result=[] {
@@ -45,6 +47,19 @@ const NativeEmojiRegistry& emoji_registry() {
         for(const auto& value:items) { const auto item=value.toObject(); if(item.value("index").toInt()!=data.texts.size()) return NativeEmojiRegistry{}; data.texts.push_back(item.value("text").toString()); data.variated.push_back(item.value("variated").toBool()); data.colored.push_back(item.value("colored").toBool()); }
         for(const auto& value:root.value("categories").toArray()) { QVector<int> category; for(const auto& index:value.toArray()) { const auto n=index.toInt(-1); if(n<0 || n>=data.texts.size()) return NativeEmojiRegistry{}; category.push_back(n); } data.categories.push_back(category); }
         for(const auto& value:root.value("aliases").toArray()) { const auto alias=value.toArray(); if(alias.size()!=2) return NativeEmojiRegistry{}; const auto index=alias[1].toInt(-1); if(index<0 || index>=data.texts.size()) return NativeEmojiRegistry{}; data.aliases.insert(alias[0].toString(),index); }
+        // codegen/emoji/generator.cpp writeFindFromDictionary consumes one
+        // optional FE0F after each UTF-16 unit. The three required selectors
+        // come from the pinned codegen/emoji/data.cpp PostfixRequired table.
+        const std::array<int,3> required={data.aliases.value(QString(QChar(0x2122)),-1),data.aliases.value(QString(QChar(0x00a9)),-1),data.aliases.value(QString(QChar(0x00ae)),-1)};
+        for(auto it=data.aliases.cbegin();it!=data.aliases.cend();++it) {
+            int node=0;
+            for(const auto ch:it.key()) {
+                int next=data.trie[node].next.value(ch.unicode(),-1);
+                if(next<0) {next=data.trie.size();data.trie[node].next.insert(ch.unicode(),next);data.trie.push_back({});}
+                node=next;
+            }
+            data.trie[node].index=it.value();data.trie[node].postfixRequired=std::find(required.begin(),required.end(),it.value())!=required.end();
+        }
         return data;
     }();
     return result;
@@ -493,6 +508,15 @@ const QVector<CountryChoice>& native_countries() {
 }
 
 int native_emoji_count() { return emoji_registry().texts.size(); }
+int native_emoji_length(QStringView text) {
+    const auto& nodes=emoji_registry().trie;int node=0,result=0,position=0;
+    while(position<text.size()) {
+        const int next=nodes[node].next.value(text[position].unicode(),-1);if(next<0) break;
+        node=next;++position;const bool postfix=position<text.size() && text[position]==QChar(0xfe0f);if(postfix) ++position;
+        if(nodes[node].index>=0 && (!nodes[node].postfixRequired || postfix)) result=position;
+    }
+    return result;
+}
 QStringList native_emoji_category(int category) {
     const auto& data=emoji_registry(); QStringList result;
     if(category<0 || category>=7 || category>=data.categories.size()) return result;

@@ -6,6 +6,7 @@
 #include <QRect>
 #include <QString>
 #include <QStringList>
+#include <QStringView>
 #include <QVector>
 #include <array>
 
@@ -65,6 +66,9 @@ QPixmap native_sharing_frame(int frame,qreal device_pixel_ratio=1.);
 
 // Pinned original generator catalogue and72px atlas cells; GUI thread only.
 int native_emoji_count();
+// Original generator's longest alias match, including optional VS16 units.
+// Returns consumed UTF-16 units; bare copyright/registered/trademark stay text.
+int native_emoji_length(QStringView text);
 QStringList native_emoji_category(int category);
 QStringList native_emoji_variants(const QString& token);
 QPixmap native_emoji_pixmap(const QString& token,int side=24,qreal device_pixel_ratio=0.);
