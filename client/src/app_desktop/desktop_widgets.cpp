@@ -4323,6 +4323,8 @@ struct NativeTaggedTextEdit::Impl {
     NativeTaggedTextEdit* q;
     bool enabled=false,notes=false,plainPaste=false,preedit=false,updating=false,updatingRoot=false;
     bool privateMimeFormatting=true;
+    bool privateMimeReception=false;
+    bool rendersRich() const { return enabled || privateMimeReception; }
     QStringList formattingTags;
     quint64 revision=0;
     int nextQuoteId=0;
@@ -4376,12 +4378,12 @@ struct NativeTaggedTextEdit::Impl {
             ? cursor.selectionStart()<range.offset+range.length && range.offset<cursor.selectionEnd()
             : range.offset<cursor.position() && cursor.position()<=range.offset+range.length;
         if(revealed!=spoilerRevealed) {spoilerRevealed=revealed;spoilerFade.stop();spoilerFade.setStartValue(spoilerOpacity);spoilerFade.setEndValue(revealed?0.:1.);spoilerFade.start();}
-        if(enabled && hasSpoilers && q->isVisible() && native_animation_allowed(NativeAnimationCategory::ChatSpoiler)) {if(!spoilerTimer.isActive()) spoilerTimer.start();}
+        if(rendersRich() && hasSpoilers && q->isVisible() && native_animation_allowed(NativeAnimationCategory::ChatSpoiler)) {if(!spoilerTimer.isActive()) spoilerTimer.start();}
         else spoilerTimer.stop();
         q->viewport()->update();
     }
     void paintSpoilers(QPaintEvent* event) {
-        if(!enabled || !hasSpoilers) return;
+        if(!rendersRich() || !hasSpoilers) return;
         QPainter painter(q->viewport());painter.setClipRect(event->rect());
         const auto ranges=spoilerRanges();const QPoint scroll(-q->horizontalScrollBar()->value(),-q->verticalScrollBar()->value());
         const auto fg=native_theme_color("msgInDateFg",QColor("#8c9c8c"));
@@ -4437,7 +4439,7 @@ NativeTaggedTextEdit::NativeTaggedTextEdit(QWidget* parent):QTextEdit(parent),ri
     rich_->spoilerFade.setDuration(200);rich_->spoilerFade.setNativeCategory(NativeAnimationCategory::ChatSpoiler);
     connect(&rich_->spoilerFade,&QVariantAnimation::valueChanged,this,[this](const QVariant& value) {rich_->spoilerOpacity=value.toReal();viewport()->update();});
     rich_->spoilerTimer.setInterval(33);connect(&rich_->spoilerTimer,&QTimer::timeout,this,[this] {rich_->spoilerFrame=(rich_->spoilerFrame+1)%60;viewport()->update();});
-    native_animation_bind_timer(&rich_->spoilerTimer,this,[this] {return rich_->enabled && rich_->hasSpoilers && isVisible();},NativeAnimationCategory::ChatSpoiler);
+    native_animation_bind_timer(&rich_->spoilerTimer,this,[this] {return rich_->rendersRich() && rich_->hasSpoilers && isVisible();},NativeAnimationCategory::ChatSpoiler);
     connect(this,&QTextEdit::cursorPositionChanged,this,[this] {rich_->refreshSpoilers();});
     connect(this,&QTextEdit::selectionChanged,this,[this] {rich_->refreshSpoilers();});
     connect(document(),&QTextDocument::contentsChanged,this,[this] { ++rich_->revision;if(!rich_->updating) {rich_->colors();rich_->refreshSpoilers();} });
@@ -4446,6 +4448,7 @@ NativeTaggedTextEdit::~NativeTaggedTextEdit() { disconnect(document(),nullptr,th
 bool NativeTaggedTextEdit::formattingEnabled() const { return rich_->enabled; }
 void NativeTaggedTextEdit::setPrivateMimeFormattingEnabled(bool enabled) {rich_->privateMimeFormatting=enabled;}
 bool NativeTaggedTextEdit::privateMimeFormattingEnabled() const {return rich_->privateMimeFormatting;}
+void NativeTaggedTextEdit::setPrivateMimeReceptionEnabled(bool enabled) {rich_->privateMimeReception=enabled;rich_->refreshSpoilers();viewport()->update();}
 quint64 NativeTaggedTextEdit::richRevision() const { return rich_->revision; }
 bool NativeTaggedTextEdit::hasFormatting() const { return richState().hasFormatting(); }
 void NativeTaggedTextEdit::setFormattingTagsSubset(QStringList tags) {rich_->formattingTags=std::move(tags);setFormattingEnabled(rich_->enabled,rich_->notes);}
@@ -4638,10 +4641,11 @@ void NativeTaggedTextEdit::commitCodeLanguage(int position,const QString& langua
 }
 
 void NativeTaggedTextEdit::contextMenuEvent(QContextMenuEvent* event) {
-    if(!rich_->enabled) { QTextEdit::contextMenuEvent(event);return; }
+    if(!rich_->rendersRich()) { QTextEdit::contextMenuEvent(event);return; }
     if(rich_->menu) rich_->menu->close();
     auto* menu=createStandardContextMenu();if(!menu) return;
     menu->setAttribute(Qt::WA_DeleteOnClose);menu->setObjectName("richTextContextMenu");rich_->menu=menu;
+    if(!rich_->enabled) {if(configureFormattingMenu) configureFormattingMenu(menu);menu->popup(event->globalPos());event->accept();return;}
     QAction* before=nullptr;bool seenDelete=false;
     for(auto* action:menu->actions()) { if(seenDelete) { before=action;break; } seenDelete=action->objectName()=="edit-delete"; }
     auto* formatting=new QAction("Formatting",menu);formatting->setObjectName("textFormatting");auto* submenu=new QMenu(menu);submenu->setObjectName("textFormattingMenu");formatting->setMenu(submenu);
@@ -4672,10 +4676,10 @@ void NativeTaggedTextEdit::contextMenuEvent(QContextMenuEvent* event) {
     menu->popup(event->globalPos());event->accept();
 }
 void NativeTaggedTextEdit::keyPressEvent(QKeyEvent* event) {
+    if(rich_->rendersRich() && !rich_->preedit && rich_->valid() && event->key()==Qt::Key_V && event->modifiers()==(Qt::ControlModifier|Qt::ShiftModifier)) {
+        const QScopedValueRollback plain(rich_->plainPaste,true);paste();event->accept();return;
+    }
     if(rich_->enabled && !rich_->preedit && rich_->valid()) {
-        if(event->key()==Qt::Key_V && event->modifiers()==(Qt::ControlModifier|Qt::ShiftModifier)) {
-            const QScopedValueRollback plain(rich_->plainPaste,true);paste();event->accept();return;
-        }
         for(auto action:{NativeFormattingAction::Bold,NativeFormattingAction::Italic,NativeFormattingAction::Underline,NativeFormattingAction::Strikeout,NativeFormattingAction::Blockquote,NativeFormattingAction::Monospace,NativeFormattingAction::Spoiler,NativeFormattingAction::Link,NativeFormattingAction::Date,NativeFormattingAction::Clear}) {
             if(QKeySequence(event->keyCombination())==rich_sequence(action) && rich_->allowed(action)) { applyFormatting(action);event->accept();return; }
         }
@@ -4705,12 +4709,12 @@ void NativeTaggedTextEdit::changeEvent(QEvent* event) {
     if(rich_ && (event->type()==QEvent::PaletteChange || event->type()==QEvent::FontChange || event->type()==QEvent::StyleChange)) rich_->colors();
 }
 bool NativeTaggedTextEdit::canInsertFromMimeData(const QMimeData* source) const {
-    return (mimeDataHook && mimeDataHook(source,false)) || (rich_->enabled && source && source->hasFormat("application/x-td-field-text")) || QTextEdit::canInsertFromMimeData(source);
+    return (mimeDataHook && mimeDataHook(source,false)) || (rich_->rendersRich() && source && source->hasFormat("application/x-td-field-text")) || QTextEdit::canInsertFromMimeData(source);
 }
 void NativeTaggedTextEdit::insertFromMimeData(const QMimeData* source) {
     if(!source) return;
     if(mimeDataHook && mimeDataHook(source,true)) return;
-    if(!rich_->enabled) { QTextEdit::insertFromMimeData(source);return; }
+    if(!rich_->enabled && !(rich_->privateMimeReception && source->hasFormat("application/x-td-field-text"))) { QTextEdit::insertFromMimeData(source);return; }
     const bool plain=rich_->plainPaste || ((QGuiApplication::keyboardModifiers()&Qt::ControlModifier) && (QGuiApplication::keyboardModifiers()&Qt::ShiftModifier));
     auto text=source->text();QVector<NativeRichSpan> spans;
     const bool native=!plain && source->hasFormat("application/x-td-field-text") && source->hasFormat("application/x-td-field-tags");
@@ -4724,7 +4728,7 @@ void NativeTaggedTextEdit::insertFromMimeData(const QMimeData* source) {
         }
     }
     if(!native) {
-        if(!plain && source->hasHtml()) if(auto parsed=native_parse_clipboard_html(source->html(),text)) {
+        if(rich_->enabled && !plain && source->hasHtml()) if(auto parsed=native_parse_clipboard_html(source->html(),text)) {
             // Native HTML tags are already decoded input tags;unlike private
             // Telegram MIME,they do not pass through the MIME tag processor.
             text=std::move(parsed->text);for(auto& span:parsed->spans) {
@@ -4790,7 +4794,7 @@ void NativeTaggedTextEdit::insertFromMimeData(const QMimeData* source) {
 }
 QMimeData* NativeTaggedTextEdit::createMimeDataFromSelection() const {
     const auto state=selectedRichState();auto* data=new QMimeData;data->setText(state.text);
-    if(rich_->enabled && !state.spans.empty()) {
+    if(rich_->rendersRich() && !state.spans.empty()) {
         QByteArray bytes;QDataStream stream(&bytes,QIODevice::WriteOnly);stream.setVersion(QDataStream::Qt_5_1);stream<<qint32(state.spans.size());
         for(const auto& span:state.spans) stream<<qint32(span.offset)<<qint32(span.length)<<span.tags;
         data->setData("application/x-td-field-text",state.text.toUtf8());data->setData("application/x-td-field-tags",bytes);
@@ -4799,7 +4803,7 @@ QMimeData* NativeTaggedTextEdit::createMimeDataFromSelection() const {
 }
 void NativeTaggedTextEdit::paintEvent(QPaintEvent* event) {
     rich_->languageHits.clear();
-    if(rich_->enabled) {
+    if(rich_->rendersRich()) {
         QPainter painter(viewport());painter.setRenderHint(QPainter::Antialiasing);
         const int sx=-horizontalScrollBar()->value(),sy=-verticalScrollBar()->value();
         for(auto block=document()->begin();block.isValid();block=block.next()) {

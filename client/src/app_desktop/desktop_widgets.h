@@ -776,6 +776,7 @@ public:
     bool formattingEnabled() const;
     void setPrivateMimeFormattingEnabled(bool enabled);
     bool privateMimeFormattingEnabled() const;
+    void setPrivateMimeReceptionEnabled(bool enabled);
     NativeRichTextState richState() const;
     NativeRichTextState selectedRichState() const;
     NativeRichTextState appliedRichState() const;
