@@ -4434,7 +4434,7 @@ private:
 
 struct NativeTaggedTextEdit::Impl {
     NativeTaggedTextEdit* q;
-    bool enabled=false,notes=false,plainPaste=false,preedit=false,updating=false,updatingRoot=false;
+    bool enabled=false,notes=false,plainPaste=false,preedit=false,updating=false,updatingRoot=false,updatingPalette=false;
     bool privateMimeFormatting=true;
     bool privateMimeReception=false;
     bool noNewlines=false,quoteObjects=false,deferObjects=false,normalizingObjects=false,performingUndoRedo=false;
@@ -4612,6 +4612,12 @@ struct NativeTaggedTextEdit::Impl {
             }
         }
     }
+    void selectionPalette() {
+        if(updatingPalette) return;
+        const auto background=native_theme_color("msgInBgSelected",QColor("#c2dcf2")),foreground=native_theme_color("historyTextInFgSelected",Qt::black);auto palette=q->palette();
+        if(palette.color(QPalette::Highlight)==background && palette.color(QPalette::HighlightedText)==foreground) return;
+        const QScopedValueRollback guard(updatingPalette,true);palette.setColor(QPalette::Highlight,background);palette.setColor(QPalette::HighlightedText,foreground);q->setPalette(palette);
+    }
     void colors() {
         QList<QTextEdit::ExtraSelection> selections;
         for(auto block=q->document()->begin();block.isValid();block=block.next()) for(auto it=block.begin();!it.atEnd();++it) {
@@ -4654,6 +4660,7 @@ NativeTaggedTextEdit::NativeTaggedTextEdit(QWidget* parent):QTextEdit(parent),ri
     connect(this,&QTextEdit::cursorPositionChanged,this,[this] {rich_->refreshSpoilers();});
     connect(this,&QTextEdit::selectionChanged,this,[this] {rich_->refreshSpoilers();});
     connect(document(),&QTextDocument::contentsChanged,this,[this] { ++rich_->revision;if(!rich_->updating) {rich_->colors();rich_->refreshSpoilers();} });
+    rich_->selectionPalette();
 }
 NativeTaggedTextEdit::~NativeTaggedTextEdit() { disconnect(document(),nullptr,this,nullptr);disconnect(this,nullptr,this,nullptr);rich_->spoilerTimer.stop();rich_->spoilerFade.stop();if(rich_->menu) rich_->menu->close(); }
 void NativeTaggedTextEdit::insertPlainText(const QString& text) {auto transaction=textCursor();const bool grouped=rich_->atQuoteBoundary() || (rich_->maximumLength>0 && document()->characterCount()-1-transaction.selectedText().size()+text.size()>rich_->maximumLength);if(grouped) transaction.beginEditBlock();QTextEdit::insertPlainText(text);if(grouped) transaction.endEditBlock();}
@@ -4775,7 +4782,7 @@ void NativeTaggedTextEdit::setRichState(const NativeRichTextState& state) {
     }
     document()->clearUndoRedoStacks();moveCursor(QTextCursor::End);rich_->colors();rich_->refreshSpoilers();
 }
-void NativeTaggedTextEdit::refreshRichPalette() { rich_->colors(); }
+void NativeTaggedTextEdit::refreshRichPalette() { rich_->selectionPalette();rich_->colors(); }
 void NativeTaggedTextEdit::setRichQuoteColor(const QColor& color) { rich_->quoteColor=color;viewport()->update(); }
 
 namespace {
@@ -5005,7 +5012,7 @@ void NativeTaggedTextEdit::inputMethodEvent(QInputMethodEvent* event) {
 }
 void NativeTaggedTextEdit::changeEvent(QEvent* event) {
     QTextEdit::changeEvent(event);
-    if(rich_ && (event->type()==QEvent::PaletteChange || event->type()==QEvent::FontChange || event->type()==QEvent::StyleChange)) rich_->colors();
+    if(rich_ && (event->type()==QEvent::PaletteChange || event->type()==QEvent::FontChange || event->type()==QEvent::StyleChange)) {rich_->selectionPalette();rich_->colors();}
 }
 bool NativeTaggedTextEdit::canInsertFromMimeData(const QMimeData* source) const {
     return (mimeDataHook && mimeDataHook(source,false)) || (rich_->rendersRich() && source && source->hasFormat("application/x-td-field-text")) || QTextEdit::canInsertFromMimeData(source);
