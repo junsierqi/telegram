@@ -203,6 +203,9 @@ using telegram_like::client::transport::ControlPlaneClient;
 namespace transport = telegram_like::client::transport;
 namespace backend = telegram_like::client::backend;
 using telegram_like::client::app_desktop::ComposerField;
+using telegram_like::client::app_desktop::NativeTaggedTextEdit;
+using telegram_like::client::app_desktop::NativeRichTextState;
+using telegram_like::client::app_desktop::NativeFormattingAction;
 using telegram_like::client::app_desktop::NativeCheckBox;
 using telegram_like::client::app_desktop::NativeSettingsRow;
 using telegram_like::client::app_desktop::NativeSlideWrap;
@@ -262,6 +265,7 @@ struct Args {
     bool preview_typing = false;
     bool preview_covers = false;
     bool preview_mime = false;
+    bool preview_format = false;
     bool preview_media = false;
     bool preview_birthday = false;
     bool preview_group = false;
@@ -2240,10 +2244,9 @@ private:
 
 // Source notesFieldWithEmoji: multiline, 28/4 vertical margins, 30px emoji
 // reservation, 55..148px field height and150ms floating placeholder/focus.
-class NativeContactNoteEditor final : public QPlainTextEdit {
+class NativeContactNoteEditor final : public NativeTaggedTextEdit {
 public:
-    using QPlainTextEdit::QPlainTextEdit;
-    std::function<bool(const QMimeData*,bool insert)> mimeDataHook;
+    using NativeTaggedTextEdit::NativeTaggedTextEdit;
     ~NativeContactNoteEditor() override { disconnect(document(),nullptr,this,nullptr); }
     void setSubmitHandler(std::function<void()> handler) { submit_=std::move(handler); }
     void setHardLimit(int limit) {
@@ -2271,9 +2274,7 @@ public:
         });
     }
     qreal renderedTextHeight() const {
-        qreal result=0;
-        for(auto block=document()->begin();block.isValid();block=block.next()) result+=blockBoundingRect(block).height();
-        return result;
+        return document()->documentLayout()->documentSize().height();
     }
 protected:
     void inputMethodEvent(QInputMethodEvent* event) override {
@@ -2282,7 +2283,7 @@ protected:
         const QScopedValueRollback imePosition(ime_insert_position_,grouped ? std::clamp(transaction.selectionStart()+event->replacementStart(),0,int(toPlainText().size())) : -1);
         const QScopedValueRollback imeLength(ime_insert_length_,int(event->commitString().size()));
         if(grouped) transaction.beginEditBlock();
-        QPlainTextEdit::inputMethodEvent(event);
+        NativeTaggedTextEdit::inputMethodEvent(event);
         if(grouped) transaction.endEditBlock();
     }
     void keyPressEvent(QKeyEvent* event) override {
@@ -2295,7 +2296,7 @@ protected:
                 && !event->matches(QKeySequence::Undo) && !event->matches(QKeySequence::Redo)
                 && toPlainText().size()-transaction.selectedText().size()+event->text().size()>hard_limit_;
             if(grouped) transaction.beginEditBlock();
-            QPlainTextEdit::keyPressEvent(event);
+            NativeTaggedTextEdit::keyPressEvent(event);
             if(grouped) transaction.endEditBlock();
         };
         if(property("nativeGiftNoNewlines").toBool() && (event->key()==Qt::Key_Return || event->key()==Qt::Key_Enter)) { event->accept(); return; }
@@ -2308,11 +2309,10 @@ protected:
         }
         edit();
     }
-    bool canInsertFromMimeData(const QMimeData* source) const override { return (mimeDataHook && mimeDataHook(source,false)) || QPlainTextEdit::canInsertFromMimeData(source); }
     void insertFromMimeData(const QMimeData* source) override {
-        if(mimeDataHook && mimeDataHook(source,true)) return;
-        if(property("nativeGiftNoNewlines").toBool() && source->hasText()) { auto text=source->text(); text.replace(QChar(13),QChar(' ')); text.replace(QChar(10),QChar(' ')); text.replace(QChar(0x2028),QChar(' ')); text.replace(QChar(0x2029),QChar(' ')); insertPlainText(text); return; }
-        QPlainTextEdit::insertFromMimeData(source);
+        if(property("nativeGiftNoNewlines").toBool() && source->hasText()) {
+            if(mimeDataHook && mimeDataHook(source,true)) return; auto text=source->text(); text.replace(QChar(13),QChar(' ')); text.replace(QChar(10),QChar(' ')); text.replace(QChar(0x2028),QChar(' ')); text.replace(QChar(0x2029),QChar(' ')); insertPlainText(text); return; }
+        NativeTaggedTextEdit::insertFromMimeData(source);
     }
 private:
     std::function<void()> submit_;
@@ -2321,15 +2321,65 @@ private:
     bool limit_connected_=false,correcting_=false,preedit_=false;
 };
 
+// InputField's default55px/148px floating label,14px text and28/4 margins.
+// Keep the editor separate so the placeholder and border do not clip its text.
+class NativeRichDialogField final : public QWidget {
+public:
+    NativeRichDialogField(QString placeholder,bool singleLine,QWidget* parent):QWidget(parent),placeholder_(std::move(placeholder)),singleLine_(singleLine) {
+        editor=new NativeContactNoteEditor(this);editor->setFrameShape(QFrame::NoFrame);editor->document()->setDocumentMargin(0);editor->setTabChangesFocus(true);if(singleLine_) editor->setLineWrapMode(QTextEdit::NoWrap);editor->setProperty("nativeFixedEnterSubmit",true);editor->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);editor->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);editor->setSubmitHandler([this] { if(submit) submit(); });editor->installEventFilter(this);setFocusProxy(editor);
+        animation_.setDuration(150);connect(&animation_,&QVariantAnimation::valueChanged,this,[this](const QVariant& v) { shifted_=v.toReal();update(); });
+        connect(editor,&NativeTaggedTextEdit::textChanged,this,[this] {
+            if(singleLine_ && !normalizing_) {
+                const QScopedValueRollback guard(normalizing_,true);auto cursor=editor->textCursor();cursor.joinPreviousEditBlock();
+                const auto text=editor->toPlainText();for(int i=int(text.size())-1;i>=0;--i) if(text[i]=='\n' || text[i]=='\r' || text[i]==QChar::LineSeparator || text[i]==QChar::ParagraphSeparator) { auto one=QTextCursor(editor->document());one.setPosition(i);one.setPosition(i+1,QTextCursor::KeepAnchor);one.insertText(" ",one.charFormat()); }
+                cursor.endEditBlock();
+            }
+            error_=false;refreshHeight();animate();update();
+        });
+        connect(editor->document()->documentLayout(),&QAbstractTextDocumentLayout::documentSizeChanged,this,[this] { refreshHeight(); });
+        refreshNativePalette();setFixedHeight(55);
+    }
+    NativeContactNoteEditor* editor=nullptr;
+    std::function<void()> submit,tabbed,heightChanged;
+    void setCodeLanguageMode() { compact_=true;singleLine_=false;editor->setLineWrapMode(QTextEdit::WidgetWidth);editor->setHardLimit(48);setFixedHeight(36);refreshHeight(); }
+    void showError() { error_=true;editor->setFocus();update(); }
+    bool errorShown() const { return error_; }
+    void refreshNativePalette() { editor->setStyleSheet(QString("QTextEdit {background:transparent;border:0;padding:0;font-family:'Open Sans';font-size:14px;color:%1;selection-background-color:%2;}").arg(native_settings_body_ink().name(),native_resolved_color("windowBgOver",QColor("#eeeeee")).name()));editor->refreshRichPalette();update(); }
+protected:
+    void showEvent(QShowEvent* event) override { QWidget::showEvent(event);animation_.stop();shifted_=editor->hasFocus() || !editor->toPlainText().isEmpty()?1.:0.;update(); }
+    bool eventFilter(QObject* watched,QEvent* event) override {
+        if(watched==editor) {
+            if(event->type()==QEvent::FocusIn || event->type()==QEvent::FocusOut) { animate();update(); }
+            if(event->type()==QEvent::KeyPress) { const auto* key=static_cast<QKeyEvent*>(event);if(key->key()==Qt::Key_Tab || key->key()==Qt::Key_Backtab) { if(tabbed) tabbed();return bool(tabbed); } }
+        }
+        return QWidget::eventFilter(watched,event);
+    }
+    void resizeEvent(QResizeEvent* event) override { QWidget::resizeEvent(event);editor->setGeometry(0,compact_?10:28,std::max(0,width()-(compact_?32:0)),std::max(0,height()-(compact_?12:32)));refreshHeight(); }
+    void mousePressEvent(QMouseEvent* event) override { if(event->button()==Qt::LeftButton) editor->setFocus(Qt::MouseFocusReason);QWidget::mousePressEvent(event); }
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this);const bool focused=editor->hasFocus();const auto active=native_resolved_color(error_?"activeLineFgError":"activeLineFg",QColor(error_?"#e45b5b":"#37a1de"));p.fillRect(0,height()-1,width(),1,native_resolved_color("inputBorderFg",QColor("#e0e0e0")));if(focused || error_) p.fillRect(0,height()-2,width(),2,active);
+        if(compact_) {
+            QFont font("Open Sans");font.setPixelSize(14);p.setFont(font);p.setPen(native_resolved_color("windowSubTextFg",QColor("#999999")));
+            if(editor->toPlainText().isEmpty()) p.drawText(QPoint(2,10+QFontMetrics(font).ascent()),placeholder_);
+            const int left=32-editor->toPlainText().size();if(left<9) {const int baseline=10+QFontMetrics(font).ascent();font.setPixelSize(13);p.setFont(font);const auto label=left<0?QString(QChar(0x2212))+QString::number(-left):QString::number(left);p.setPen(native_resolved_color(left<0?"attentionButtonFg":"windowSubTextFg",QColor("#999999")));p.drawText(QPoint(width()-QFontMetrics(font).horizontalAdvance(label),baseline),label);}
+        } else if(editor->toPlainText().isEmpty() || shifted_>0) { p.setRenderHint(QPainter::Antialiasing);QFont font("Open Sans");font.setPixelSize(14);font.setWeight(QFont::DemiBold);QPainterPath path;path.addText(0,QFontMetrics(font).ascent(),font,QFontMetrics(font).elidedText(placeholder_,Qt::ElideRight,width()));p.translate(0,28-20*shifted_);p.scale(1.-.1*shifted_,1.-.1*shifted_);p.setPen(Qt::NoPen);p.setBrush(native_resolved_color(error_?"attentionButtonFg":focused?"windowActiveTextFg":"windowSubTextFg",active));p.drawPath(path); }
+    }
+private:
+    void animate() { const qreal target=editor->hasFocus() || !editor->toPlainText().isEmpty()?1.:0.;animation_.stop();animation_.setStartValue(shifted_);animation_.setEndValue(target);animation_.start(); }
+    void refreshHeight() { const int desired=singleLine_?55:std::clamp(qCeil(editor->document()->documentLayout()->documentSize().height())+(compact_?12:32),compact_?36:55,148);if(height()==desired) return;setFixedHeight(desired);if(heightChanged) heightChanged(); }
+    QString placeholder_;bool singleLine_=false,normalizing_=false,error_=false,compact_=false;qreal shifted_=0;NativeVariantAnimation animation_;
+};
+
+
 class NativeContactNoteField final : public QWidget {
 public:
     explicit NativeContactNoteField(QWidget* parent=nullptr):QWidget(parent),shift_(this),focus_(this),border_(this) {
         setObjectName("peerContactNoteField"); setProperty("nativeFloatingTextArea",true); setFixedHeight(55);
         editor_=new NativeContactNoteEditor(this); editor_->setObjectName("peerContactNote"); editor_->setAccessibleName("Add notes");
         editor_->setFrameShape(QFrame::NoFrame); editor_->setTabChangesFocus(true);
-        editor_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff); editor_->setLineWrapMode(QPlainTextEdit::WidgetWidth);
+        editor_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff); editor_->setLineWrapMode(NativeTaggedTextEdit::WidgetWidth);
         editor_->document()->setDocumentMargin(0); QFont font("Open Sans"); font.setPixelSize(14); editor_->setFont(font);
-        editor_->setStyleSheet(QString("QPlainTextEdit {background:transparent;border:none;border-radius:0;padding:0;color:%1;font-size:14px;}").arg(desktop_ui::design::active_theme().text_primary));
+        editor_->setStyleSheet(QString("QTextEdit {background:transparent;border:none;border-radius:0;padding:0;color:%1;font-size:14px;}").arg(desktop_ui::design::active_theme().text_primary));
         editor_->viewport()->setAutoFillBackground(false); editor_->installEventFilter(this); setFocusProxy(editor_);
         emoji_=new QToolButton(this); emoji_->setAccessibleName("Add emoji to note"); emoji_->setIconSize(QSize(24,24));
         emoji_->setStyleSheet("QToolButton {border:none;background:transparent;padding:0;}"); emoji_->installEventFilter(this); updateEmojiIcon();
@@ -2338,7 +2388,7 @@ public:
         counter_->setAlignment(Qt::AlignCenter); counter_->setAttribute(Qt::WA_TransparentForMouseEvents); counter_->hide();
         connect(this,&QObject::destroyed,counter_,&QObject::deleteLater);
         for(auto* motion:{&shift_,&focus_,&border_}) { motion->setDuration(150); motion->setEasingCurve(QEasingCurve::Linear); connect(motion,&QVariantAnimation::valueChanged,this,[this,motion](const QVariant& value) { if(motion==&shift_) raised_=value.toReal(); else if(motion==&focus_) focused_=value.toReal(); else spread_=value.toReal(); update(); }); }
-        connect(editor_,&QPlainTextEdit::textChanged,this,[this] { if(error_ && !editor_->toPlainText().isEmpty()) setError(false); updateLabel(); fitHeight(); updateCounter(); });
+        connect(editor_,&NativeTaggedTextEdit::textChanged,this,[this] { if(error_ && !editor_->toPlainText().isEmpty()) setError(false); updateLabel(); fitHeight(); updateCounter(); });
         connect(editor_->document()->documentLayout(),&QAbstractTextDocumentLayout::documentSizeChanged,this,[this] { fitHeight(); });
     }
     ~NativeContactNoteField() override { disconnect(editor_,nullptr,this,nullptr); disconnect(editor_->document()->documentLayout(),nullptr,this,nullptr); }
@@ -2361,9 +2411,9 @@ public:
     void setSubmitHandler(std::function<void()> handler) { editor_->setSubmitHandler(std::move(handler)); }
     void setMimeDataHook(std::function<bool(const QMimeData*,bool)> hook) { editor_->mimeDataHook=std::move(hook); }
     void refreshNativePalette() {
-        editor_->setStyleSheet(QString("QPlainTextEdit {background:transparent;border:none;border-radius:0;padding:0;color:%1;font-size:14px;}").arg(desktop_ui::design::active_theme().text_primary)); updateEmojiIcon(); updateCounter(); update();
+        editor_->setStyleSheet(QString("QTextEdit {background:transparent;border:none;border-radius:0;padding:0;color:%1;font-size:14px;}").arg(desktop_ui::design::active_theme().text_primary)); updateEmojiIcon(); updateCounter(); update();
     }
-    QPlainTextEdit* editor() const { return editor_; }
+    NativeTaggedTextEdit* editor() const { return editor_; }
     QToolButton* emojiButton() const { return emoji_; }
     QLabel* counterLabel() const { return counter_.data(); }
     int remainingCharacters() const {
@@ -2461,15 +2511,15 @@ public:
         emoji_=new QToolButton(parent); emoji_->setObjectName("giftMessageEmoji"); emoji_->setAccessibleName("Choose emoji"); emoji_->setFixedSize(40,36); emoji_->setIconSize(QSize(24,24)); emoji_->setStyleSheet("background:transparent;border:0;padding:0;");
         counter_=new QLabel(parent); counter_->setObjectName("giftMessageCounter"); counter_->setAlignment(Qt::AlignRight|Qt::AlignTop); counter_->setFont(font); counter_->setAttribute(Qt::WA_TransparentForMouseEvents);
         connect(this,&QObject::destroyed,emoji_,&QObject::deleteLater); connect(this,&QObject::destroyed,counter_,&QObject::deleteLater);
-        connect(editor_,&QPlainTextEdit::textChanged,this,[this] { fit(); });
+        connect(editor_,&NativeTaggedTextEdit::textChanged,this,[this] { fit(); });
         connect(editor_->document()->documentLayout(),&QAbstractTextDocumentLayout::documentSizeChanged,this,[this] { fit(); }); refreshNativePalette();
     }
     ~NativeGiftMessageField() override { disconnect(editor_,nullptr,this,nullptr); disconnect(editor_->document()->documentLayout(),nullptr,this,nullptr); }
-    QPlainTextEdit* editor() const { return editor_; }
+    NativeTaggedTextEdit* editor() const { return editor_; }
     QToolButton* emojiButton() const { return emoji_; }
     int remainingCharacters() const { const auto text=editor_->toPlainText(); return 255-int(text.size()-std::count_if(text.begin(),text.end(),[](QChar c) { return c.isHighSurrogate(); })); }
     void refreshNativePalette() {
-        editor_->setStyleSheet(QString("QPlainTextEdit {background:transparent;border:0;padding:0;font-family:'Open Sans';font-size:13px;color:%1;}").arg(native_resolved_color("windowFg",native_settings_body_ink()).name()));
+        editor_->setStyleSheet(QString("QTextEdit {background:transparent;border:0;padding:0;font-family:'Open Sans';font-size:13px;color:%1;}").arg(native_resolved_color("windowFg",native_settings_body_ink()).name()));
         auto palette=editor_->palette(); palette.setColor(QPalette::PlaceholderText,native_resolved_color("placeholderFg",native_settings_muted_ink())); editor_->setPalette(palette);
         emoji_->setIcon(desktop_assets::native_icon("smile",24,native_settings_muted_ink()));
         counter_->setStyleSheet(QString("background:transparent;color:%1;").arg(native_resolved_color("windowSubTextFg",native_settings_muted_ink()).name())); fit(); update();
@@ -2938,7 +2988,7 @@ bool parse_args(int argc, char** argv, Args& out) {
             const auto* value = next("--backend");
             if (!value) return false;
             out.backend_provider = value;
-        } else if (arg == "--ui-preview" || arg == "--ui-preview-smoke" || arg == "--ui-preview-login" || arg == "--ui-preview-login-smoke" || arg == "--ui-preview-profile-smoke" || arg == "--ui-preview-contacts-smoke" || arg == "--ui-preview-power-smoke" || arg == "--ui-preview-typing-smoke" || arg == "--ui-preview-covers-smoke" || arg == "--ui-preview-mime-smoke" || arg == "--ui-preview-media-smoke" || arg == "--ui-preview-birthday-smoke" || arg == "--ui-preview-group-smoke" || arg == "--ui-preview-channel-smoke" || arg == "--ui-preview-language-smoke" || arg == "--ui-preview-photo-smoke" || arg == "--ui-preview-proxy-smoke" || arg == "--ui-preview-colors-smoke" || arg == "--ui-preview-security-smoke" || arg == "--ui-preview-files-smoke" || arg == "--ui-preview-stash-smoke" || arg == "--ui-preview-timeline-smoke" || arg == "--ui-preview-shortcuts-smoke" || arg == "--ui-preview-menus-smoke" || arg == "--ui-preview-calls-smoke" || arg == "--ui-preview-notifications-smoke" || arg == "--ui-preview-tray-smoke" || arg == "--ui-preview-boost-smoke" || arg == "--ui-preview-checklist-smoke" || arg == "--ui-preview-manage-smoke" || arg == "--ui-preview-sharing-smoke") {
+        } else if (arg == "--ui-preview" || arg == "--ui-preview-smoke" || arg == "--ui-preview-login" || arg == "--ui-preview-login-smoke" || arg == "--ui-preview-profile-smoke" || arg == "--ui-preview-contacts-smoke" || arg == "--ui-preview-power-smoke" || arg == "--ui-preview-typing-smoke" || arg == "--ui-preview-covers-smoke" || arg == "--ui-preview-mime-smoke" || arg == "--ui-preview-format-smoke" || arg == "--ui-preview-media-smoke" || arg == "--ui-preview-birthday-smoke" || arg == "--ui-preview-group-smoke" || arg == "--ui-preview-channel-smoke" || arg == "--ui-preview-language-smoke" || arg == "--ui-preview-photo-smoke" || arg == "--ui-preview-proxy-smoke" || arg == "--ui-preview-colors-smoke" || arg == "--ui-preview-security-smoke" || arg == "--ui-preview-files-smoke" || arg == "--ui-preview-stash-smoke" || arg == "--ui-preview-timeline-smoke" || arg == "--ui-preview-shortcuts-smoke" || arg == "--ui-preview-menus-smoke" || arg == "--ui-preview-calls-smoke" || arg == "--ui-preview-notifications-smoke" || arg == "--ui-preview-tray-smoke" || arg == "--ui-preview-boost-smoke" || arg == "--ui-preview-checklist-smoke" || arg == "--ui-preview-manage-smoke" || arg == "--ui-preview-sharing-smoke") {
             out.ui_preview = true;
             out.preview_smoke = arg.ends_with("-smoke");
             out.preview_profile = arg == "--ui-preview-profile-smoke";
@@ -2960,6 +3010,7 @@ bool parse_args(int argc, char** argv, Args& out) {
             out.preview_typing = arg == "--ui-preview-typing-smoke";
             out.preview_covers = arg == "--ui-preview-covers-smoke";
             out.preview_mime = arg == "--ui-preview-mime-smoke";
+            out.preview_format = arg == "--ui-preview-format-smoke";
             out.preview_media = arg == "--ui-preview-media-smoke";
             out.preview_birthday = arg == "--ui-preview-birthday-smoke";
             out.preview_group = arg == "--ui-preview-group-smoke";
@@ -4794,7 +4845,7 @@ public:
         auto* footer=new QHBoxLayout(); footer->setContentsMargins(6,10,10,10); footer->setSpacing(0); if(exportStyle) { reset=new NativeBoxButton("Reset"); reset->setObjectName("exportCalendarReset"); reset->setProperty("nativeCallFooter",true); reset->setAutoDefault(false); reset->setFixedHeight(34); footer->addWidget(reset); } footer->addStretch(); close_=new NativeBoxButton("Close"); close_->setObjectName("calendarClose"); close_->setProperty("nativeCallFooter",true); close_->setAutoDefault(false); close_->setFixedHeight(34); footer->addWidget(close_); root->addLayout(footer); QObject::connect(close_,&QPushButton::clicked,this,&QDialog::reject); resize(exportStyle ? 320 : 364,root->sizeHint().height()); refreshNativePalette();
     }
     desktop_ui::NativeCalendarView* view=nullptr; NativeBoxButton* reset=nullptr;
-    void refreshNativePalette() { setStyleSheet(QString("QDialog#dateTimeCalendarModal {background:%1;border-radius:0;}").arg(native_resolved_color("boxBg",QColor(desktop_ui::design::active_theme().surface)).name())); style_native_box_button(close_); if(reset) style_native_box_button(reset); for(auto* widget:view->findChildren<QWidget*>()) widget->update(); update(); }
+    void refreshNativePalette() { setStyleSheet(QString("QDialog#%1 {background:%2;border-radius:0;}").arg(objectName(),native_resolved_color("boxBg",QColor(desktop_ui::design::active_theme().surface)).name())); style_native_box_button(close_); if(reset) style_native_box_button(reset); for(auto* widget:view->findChildren<QWidget*>()) widget->update(); update(); }
 protected:
     void showEvent(QShowEvent* event) override { QDialog::showEvent(event); view->setFocus(); }
     void keyPressEvent(QKeyEvent* event) override { if(event->key()==Qt::Key_Home || event->key()==Qt::Key_End || event->key()==Qt::Key_Left || event->key()==Qt::Key_Right || event->key()==Qt::Key_Up || event->key()==Qt::Key_Down || event->key()==Qt::Key_PageUp || event->key()==Qt::Key_PageDown) { QApplication::sendEvent(view,event); return; } QDialog::keyPressEvent(event); }
@@ -5960,7 +6011,7 @@ private:
 struct PreparedDesktopArchive;
 struct PreparedDesktopFile {
     std::shared_ptr<const char> identity=std::make_shared<const char>(0);
-    QString path,name,mime,caption,source_mime; desktop_ui::PreparedFileContent content; QImage thumbnail; QSize dimensions,photo_original_dimensions;
+    QString path,name,mime,caption,source_mime; NativeRichTextState caption_rich; desktop_ui::PreparedFileContent content; QImage thumbnail; QSize dimensions,photo_original_dimensions;
     bool animated=false,as_document=true;
     std::optional<bool> group_files;
     std::shared_ptr<const PreparedDesktopArchive> archive; qint64 source_modified_ms=0;
@@ -6430,7 +6481,7 @@ private:
 
 class NativeSendFilesDialog final : public QDialog {
 public:
-    NativeSendFilesDialog(std::vector<PreparedDesktopFile> files,const QString& caption,QWidget* parent):QDialog(parent),files_(std::move(files)) {
+    NativeSendFilesDialog(std::vector<PreparedDesktopFile> files,const QString& caption,QWidget* parent,NativeRichTextState richCaption={}):QDialog(parent),files_(std::move(files)) {
         setAcceptDrops(true);
         setObjectName("sendFilesModal"); setAttribute(Qt::WA_DeleteOnClose); setProperty("nativeBlockBackdropDismiss",true); setFixedWidth(364);
         root_=new QVBoxLayout(this); root_->setContentsMargins(0,0,0,0); root_->setSpacing(0);
@@ -6448,8 +6499,8 @@ public:
         connect(groupFiles_,&QCheckBox::toggled,this,[this](bool checked) { for(auto& file:files_) file.group_files=checked; refreshFiles(); });
         connect(asDocuments_,&QCheckBox::toggled,this,[this](bool checked) { for(auto& file:files_) if(prepared_desktop_media_preview(file)) file.as_document=checked; refreshFiles(); });
         auto* wrap=new QWidget(this); auto* body=new QVBoxLayout(wrap); body->setContentsMargins(28,8,28,0); body->setSpacing(0);
-        caption_=new NativeContactNoteField(wrap); caption_->setCaptionMode(); body->addWidget(caption_); caption_->editor()->setPlainText(caption); caption_->setHeightChangedCallback([this] { fit(); }); root_->addWidget(wrap);
-        cancelCaption_=caption_->editor()->toPlainText(); connect(caption_->editor(),&QPlainTextEdit::textChanged,this,[this] { if(!changingCaptionAnchor_) cancelCaption_=caption_->editor()->toPlainText(); });
+        caption_=new NativeContactNoteField(wrap); caption_->setCaptionMode(); body->addWidget(caption_); if(richCaption.text==caption) caption_->editor()->setRichState(richCaption); else caption_->editor()->setPlainText(caption); caption_->setHeightChangedCallback([this] { fit(); }); root_->addWidget(wrap);
+        cancelCaption_=caption_->editor()->richState(); connect(caption_->editor(),&NativeTaggedTextEdit::textChanged,this,[this] { if(!changingCaptionAnchor_) cancelCaption_=caption_->editor()->richState(); });
         auto* actions=new QHBoxLayout(); actions->setContentsMargins(6,10,10,10); actions->setSpacing(0);
         add=new NativeBoxButton("Add",this); cancel=new NativeBoxButton("Cancel",this); send=new NativeBoxButton("Send",this);
         add->setObjectName("sendFilesAdd"); cancel->setObjectName("sendFilesCancel"); send->setObjectName("sendFilesSend");
@@ -6459,7 +6510,7 @@ public:
         connect(this,&QDialog::finished,this,[this] { pendingMime_.clear(); });
         caption_->editor()->installEventFilter(this);
         caption_->editor()->viewport()->installEventFilter(this);
-        if(!files_.empty()) { if(caption_->editor()->toPlainText().isEmpty()) caption_->editor()->setPlainText(files_.back().caption); files_.back().caption.clear(); }
+        if(!files_.empty()) { if(caption_->editor()->toPlainText().isEmpty()) caption_->editor()->setRichState(fileCaptionState(files_.back())); files_.back().caption.clear(); files_.back().caption_rich={}; }
         refreshFiles(); refreshNativePalette();
     }
     ~NativeSendFilesDialog() override { if(folderPreparation) folderPreparation->cancelled=true; if(archivePreparation) archivePreparation->cancelled=true; caption_->setHeightChangedCallback({}); }
@@ -6522,7 +6573,12 @@ public:
     void abandonPreparation() { deferred_=Deferred::None; setPreparing(false); }
     NativeBoxButton *add,*cancel,*send;
     NativeContactNoteField* captionField() const { return caption_; }
-    QString captionForCancel() const { return cancelCaption_; }
+    QString captionForCancel() const { return cancelCaption_.text; }
+    NativeRichTextState richCaptionForCancel() const { return cancelCaption_; }
+    static NativeRichTextState fileCaptionState(const PreparedDesktopFile& file) {
+        if(file.caption_rich.text==file.caption) return file.caption_rich;
+        NativeRichTextState state; state.text=file.caption; return state;
+    }
     int indexForIdentity(const std::shared_ptr<const char>& identity) const { for(int i=0;i<int(files_.size());++i) if(files_[i].identity==identity) return i; return -1; }
     std::vector<int> archivableIndices(bool selectedOnly=false) const { std::vector<int> result; for(int i=0;i<int(files_.size());++i) if(!files_[i].archive && !files_[i].path.isEmpty() && (!selectedOnly || files_[i].selected)) result.push_back(i); return result; }
     bool canArchiveAll() const { return !preparing_ && !files_.empty() && archivableIndices().size()==files_.size(); }
@@ -6581,11 +6637,11 @@ public:
     void setFileTtl(int index,qint64 seconds) { if(preparing_ || index<0 || index>=int(files_.size()) || (contextValid && !contextValid()) || files_[index].as_document || !prepared_desktop_compressible_media(files_[index]) || (seconds!=0x7fffffff && (seconds<0 || seconds>60))) return; files_[index].ttl_seconds=seconds; refreshFiles(); }
     const std::vector<PreparedDesktopFile>& files() const { return files_; }
     void appendFiles(std::vector<PreparedDesktopFile> files) { const auto first=std::find_if(files_.begin(),files_.end(),prepared_desktop_media_preview); const bool hasMedia=first!=files_.end(),documents=hasMedia?first->as_document:asDocuments_->isChecked(),quality=highQuality(),above=captionAbove(); for(auto& file:files) { if(hasMedia && prepared_desktop_media_preview(file)) file.as_document=documents; file.group_files=groupFiles_->isChecked(); file.high_quality=quality; file.caption_above=above; if(!files_.empty()) { file.schedule_draft_ms=files_[0].schedule_draft_ms; file.schedule_repeat=files_[0].schedule_repeat; file.silent_draft=files_[0].silent_draft; } files_.push_back(std::move(file)); } refreshFiles(); }
-    void replaceFile(int index,PreparedDesktopFile file) { if(index<0 || index>=int(files_.size())) return; file.as_document=files_[index].as_document; file.caption=files_[index].caption; file.group_files=groupFiles_->isChecked(); file.high_quality=highQuality(); file.caption_above=captionAbove(); file.schedule_draft_ms=files_[index].schedule_draft_ms; file.schedule_repeat=files_[index].schedule_repeat; file.silent_draft=files_[index].silent_draft; files_[index]=std::move(file); refreshFiles(); }
-    void removeFile(int index) { if(preparing_ || index<0 || index>=int(files_.size())) return; if(contextValid && !contextValid()) { reject(); return; } files_.erase(files_.begin()+index); if(files_.empty()) { if(pendingMime_.empty()) reject(); else refreshFiles(); } else { if(index==int(files_.size())) { if(caption_->editor()->toPlainText().isEmpty()) caption_->editor()->setPlainText(files_.back().caption); files_.back().caption.clear(); } refreshFiles(); } }
+    void replaceFile(int index,PreparedDesktopFile file) { if(index<0 || index>=int(files_.size())) return; file.as_document=files_[index].as_document; file.caption=files_[index].caption; file.caption_rich=files_[index].caption_rich; file.group_files=groupFiles_->isChecked(); file.high_quality=highQuality(); file.caption_above=captionAbove(); file.schedule_draft_ms=files_[index].schedule_draft_ms; file.schedule_repeat=files_[index].schedule_repeat; file.silent_draft=files_[index].silent_draft; files_[index]=std::move(file); refreshFiles(); }
+    void removeFile(int index) { if(preparing_ || index<0 || index>=int(files_.size())) return; if(contextValid && !contextValid()) { reject(); return; } files_.erase(files_.begin()+index); if(files_.empty()) { if(pendingMime_.empty()) reject(); else refreshFiles(); } else { if(index==int(files_.size())) { if(caption_->editor()->toPlainText().isEmpty()) caption_->editor()->setRichState(fileCaptionState(files_.back())); files_.back().caption.clear(); files_.back().caption_rich={}; } refreshFiles(); } }
     bool reorderFiles(int from,int to,bool refresh=true) {
         if(preparing_ || from<0 || to<0 || from>=int(files_.size()) || to>=int(files_.size()) || from==to || (contextValid && !contextValid())) return false;
-        files_.back().caption=caption_->editor()->toPlainText(); auto file=std::move(files_[from]); files_.erase(files_.begin()+from); files_.insert(files_.begin()+to,std::move(file)); { const QScopedValueRollback guard(changingCaptionAnchor_,true); caption_->editor()->setPlainText(files_.back().caption); } files_.back().caption.clear(); if(refresh) refreshFiles(); return true;
+        files_.back().caption=caption_->editor()->toPlainText(); files_.back().caption_rich=caption_->editor()->richState(); auto file=std::move(files_[from]); files_.erase(files_.begin()+from); files_.insert(files_.begin()+to,std::move(file)); { const QScopedValueRollback guard(changingCaptionAnchor_,true); caption_->editor()->setRichState(fileCaptionState(files_.back())); } files_.back().caption.clear(); files_.back().caption_rich={}; if(refresh) refreshFiles(); return true;
     }
     void replaceVideo(int index,desktop_ui::NativeVideoModifications edits,QImage cover) {
         if(index<0 || index>=int(files_.size()) || !files_[index].video) return;
@@ -6614,7 +6670,13 @@ public:
     }
     void replacePhoto(int index,QImage image) { if(index<0 || index>=int(files_.size()) || image.isNull()) return; QByteArray bytes; QBuffer buffer(&bytes); buffer.open(QIODevice::WriteOnly); const bool jpeg=files_[index].mime=="image/jpeg"; if(!image.save(&buffer,jpeg ? "JPEG" : "PNG")) return; auto& file=files_[index]; if(!file.photo_original_dimensions.isValid()) file.photo_original_dimensions=file.dimensions; if(file.source_mime.isEmpty()) file.source_mime=file.mime; file.content=desktop_ui::PreparedFileContent::fromBytes(std::move(bytes)); file.dimensions=image.size(); file.thumbnail=image.scaled(1024,1024,Qt::KeepAspectRatio,Qt::SmoothTransformation); file.animated=false; if(!jpeg && file.mime!="image/png") { file.mime="image/png"; file.name=QFileInfo(file.name).completeBaseName()+".png"; } refreshFiles(); }
     void renameFile(int index,const QString& name) { if(index>=0 && index<int(files_.size()) && !name.trimmed().isEmpty()) { files_[index].name=name; refreshFiles(); } }
-    void setFileCaption(int index,const QString& text) { if(index<0 || index>=int(files_.size())) return; if(index+1==int(files_.size())) { caption_->editor()->setPlainText(text); files_[index].caption.clear(); } else files_[index].caption=text; refreshFiles(); }
+    void setFileCaption(int index,const QString& text) { NativeRichTextState state; state.text=text; setFileCaption(index,state); }
+    void setFileCaption(int index,const NativeRichTextState& state) {
+        if(index<0 || index>=int(files_.size())) return;
+        if(index+1==int(files_.size())) { caption_->editor()->setRichState(state); files_[index].caption.clear(); files_[index].caption_rich={}; }
+        else { files_[index].caption=state.text; files_[index].caption_rich=state; }
+        refreshFiles();
+    }
     void refreshNativePalette() { const auto color=native_resolved_color("boxBg",Qt::white); setStyleSheet(QString("QDialog,QScrollArea {background:%1;border:0;} QScrollArea>QWidget>QWidget {background:%1;}").arg(color.name())); if(scroll_->widget()) scroll_->widget()->setStyleSheet(QString("background:%1;").arg(color.name())); caption_->refreshNativePalette(); for(auto* button:{add,cancel,send}) style_native_box_button(button); for(auto* row:findChildren<QWidget*>()) row->update(); title_->update(); update(); }
     void refreshFiles() {
         auto* content=new QWidget(); content->setStyleSheet(QString("background:%1;").arg(native_resolved_color("boxBg",Qt::white).name())); auto* rows=new QVBoxLayout(content); rows->setContentsMargins(0,0,0,18); rows->setSpacing(10);
@@ -6705,7 +6767,7 @@ private:
     bool drainingMime_=false;
     bool preparing_=false;
     void fit() { if(fitting_ || !scroll_ || !scroll_->widget() || !caption_) return; const QScopedValueRollback guard(fitting_,true); scroll_->updateGeometry(); root_->invalidate(); root_->activate(); resize(364,std::min(1280+54,root_->sizeHint().height())); }
-    QWidget* sendWay_=nullptr; NativeCheckBox *asDocuments_=nullptr,*groupFiles_=nullptr,*remember_=nullptr; bool fitting_=false,initialGroup_=true,initialDocuments_=false,changingCaptionAnchor_=false; QString cancelCaption_; std::vector<PreparedDesktopFile> files_; QVBoxLayout* root_; NativeSettingsTitle* title_; QScrollArea* scroll_; NativeContactNoteField* caption_;
+    QWidget* sendWay_=nullptr; NativeCheckBox *asDocuments_=nullptr,*groupFiles_=nullptr,*remember_=nullptr; bool fitting_=false,initialGroup_=true,initialDocuments_=false,changingCaptionAnchor_=false; NativeRichTextState cancelCaption_; std::vector<PreparedDesktopFile> files_; QVBoxLayout* root_; NativeSettingsTitle* title_; QScrollArea* scroll_; NativeContactNoteField* caption_;
 };
 
 class DesktopWindow final : public QMainWindow {
@@ -6827,6 +6889,7 @@ public:
         conversations_->setContextMenuPolicy(Qt::CustomContextMenu);
 
         composer_ = new ComposerField();
+        configure_rich_input(composer_);
         composer_->mimeDataHook=[this](const QMimeData* data,bool insert) { return handle_composer_mime(data,insert); };
         composer_->installEventFilter(this); composer_->viewport()->installEventFilter(this);
         composer_->setSendOnEnter(QSettings().value("chat/send_on_enter",true).toBool());
@@ -8276,7 +8339,7 @@ public:
         if (args_.ui_preview) {
             if(args_.preview_login) QTimer::singleShot(0,this,[this] { show_login_dialog(); });
             else QTimer::singleShot(0, this, [this] { connect_and_sync(); });
-            if(args_.preview_smoke) QTimer::singleShot(250,this,[this] { if(args_.preview_login) run_preview_login_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_security || args_.preview_files || args_.preview_stash || args_.preview_timeline || args_.preview_shortcuts || args_.preview_tray || args_.preview_boost || args_.preview_checklist || args_.preview_manage || args_.preview_sharing || args_.preview_notifications || args_.preview_menus || args_.preview_calls || args_.preview_contacts || args_.preview_typing || args_.preview_covers || args_.preview_mime || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
+            if(args_.preview_smoke) QTimer::singleShot(250,this,[this] { if(args_.preview_login) run_preview_login_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_format || args_.preview_security || args_.preview_files || args_.preview_stash || args_.preview_timeline || args_.preview_shortcuts || args_.preview_tray || args_.preview_boost || args_.preview_checklist || args_.preview_manage || args_.preview_sharing || args_.preview_notifications || args_.preview_menus || args_.preview_calls || args_.preview_contacts || args_.preview_typing || args_.preview_covers || args_.preview_mime || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
         } else if (args_.ui_workflow_smoke) {
             QTimer::singleShot(250, this, [this] { run_ui_workflow_smoke(); });
         } else if (has_remembered_login_ && !args_.gui_smoke && !password_->text().isEmpty()) {
@@ -9650,7 +9713,7 @@ private:
         for(const auto& peer:peers) { if(peer.peer_kind=="service") continue; const auto name=peer_display_title(peer); const auto id=qstr(peer.conversation_id); auto* row=new QListWidgetItem(name,selected); row->setData(Qt::UserRole,id); auto* button=new NativeShareRecipient(name,is_saved_messages_peer(peer) ? native_saved_messages_avatar(56,devicePixelRatioF()) : avatar_pixmap_for(peer_avatar_seed(peer),name,56),gridWidget); button->setObjectName("inviteShareRecipient_"+id); button->setEnabled(allowed(peer)); if(!button->isEnabled()) { button->setToolTip("You can't send messages to this chat."); button->setAccessibleDescription(button->toolTip()); } const int index=buttons->size(); button->navigate=[buttons,index](int step) { int next=index+step; while(next>=0 && next<buttons->size()) { const auto candidate=(*buttons)[next]; if(candidate && candidate->isVisible() && candidate->isEnabled()) { candidate->setFocus(); return; } next+=step>0 ? 1 : -1; } }; buttons->push_back(button); ids->push_back(id); grid->addWidget(button,index/4,index%4); QObject::connect(button,&QAbstractButton::toggled,dialog,[row](bool on) { row->setSelected(on); }); }
         auto* empty=new QLabel("No chats found"); empty->setObjectName("inviteShareEmpty"); empty->setAlignment(Qt::AlignCenter); empty->hide(); root->insertWidget(root->indexOf(scroll),empty);
         const auto filter=[buttons,ids,grid,empty,search,selected] { while(auto* item=grid->takeAt(0)) delete item; int visible=0; for(int i=0;i<buttons->size();++i) { auto button=(*buttons)[i]; if(!button) continue; const bool match=selected->item(i)->text().contains(search->text().trimmed(),Qt::CaseInsensitive) || (*ids)[i].contains(search->text().trimmed(),Qt::CaseInsensitive); button->setVisible(match); if(match) { grid->addWidget(button,visible/4,visible%4); ++visible; } } empty->setVisible(!visible); }; QObject::connect(search,&QLineEdit::textChanged,dialog,[filter](const QString&) { filter(); });
-        auto* comment=new NativeContactNoteEditor(); comment->setObjectName("inviteShareComment"); comment->setPlaceholderText("Add a comment..."); comment->setHardLimit(std::max(1,4096-int(qstr(link.url).size())-1)); comment->setFixedHeight(36); comment->setFrameShape(QFrame::NoFrame); comment->setStyleSheet("QPlainTextEdit {background:transparent;border:0;padding:8px;font-size:13px;}"); comment->setProperty("nativeFixedEnterSubmit",true); auto* commentWrap=new NativeSlideWrap(comment); commentWrap->setObjectName("inviteShareCommentWrap"); commentWrap->setShown(false,false); root->addWidget(commentWrap); QObject::connect(comment,&QPlainTextEdit::textChanged,dialog,[comment,commentWrap] { comment->setFixedHeight(std::clamp(qCeil(comment->renderedTextHeight())+14,36,72)); commentWrap->refreshContentHeight(); });
+        auto* comment=new NativeContactNoteEditor(); comment->setObjectName("inviteShareComment"); comment->setPlaceholderText("Add a comment..."); comment->setHardLimit(std::max(1,4096-int(qstr(link.url).size())-1)); comment->setFixedHeight(36); comment->setFrameShape(QFrame::NoFrame); comment->setStyleSheet("QTextEdit {background:transparent;border:0;padding:8px;font-size:13px;}"); comment->setProperty("nativeFixedEnterSubmit",true); auto* commentWrap=new NativeSlideWrap(comment); commentWrap->setObjectName("inviteShareCommentWrap"); commentWrap->setShown(false,false); root->addWidget(commentWrap); QObject::connect(comment,&NativeTaggedTextEdit::textChanged,dialog,[comment,commentWrap] { comment->setFixedHeight(std::clamp(qCeil(comment->renderedTextHeight())+14,36,72)); commentWrap->refreshContentHeight(); });
         auto* error=new QLabel(); error->setObjectName("inviteShareError"); error->setWordWrap(true); error->setContentsMargins(22,0,22,0); error->setStyleSheet("background:transparent;color:#d14e4e;font-size:13px;"); error->hide(); root->addWidget(error); auto* footer=new QHBoxLayout(); footer->setContentsMargins(12,8,12,8); footer->addStretch(); auto* cancel=new NativeBoxButton("Cancel"); cancel->setObjectName("inviteShareCancel"); auto* send=new NativeBoxButton("Copy Link"); send->setObjectName("inviteShareSend"); for(auto* button:{cancel,send}) { button->setProperty("nativeCallFooter",true); style_native_box_button(button); button->setAutoDefault(false); button->setFixedHeight(34); footer->addWidget(button); } root->addLayout(footer);
         QObject::connect(selected,&QListWidget::itemSelectionChanged,dialog,[buttons,selected,send,commentWrap] { const bool any=!selected->selectedItems().isEmpty(); for(int i=0;i<buttons->size();++i) if(auto button=(*buttons)[i]) { const QSignalBlocker blocker(button); button->setChecked(selected->item(i)->isSelected()); } send->setText(any ? "Send" : "Copy Link"); commentWrap->setShown(any); });
         const auto valid=[state,page=QPointer<QDialog>(dialog)] { return page && page->isVisible() && state->valid(); };
@@ -10021,7 +10084,7 @@ private:
             QGroupBox#detailsGroup::title { subcontrol-origin:margin; left:12px; padding:0 4px; color:{link}; font-weight:600; }
             QLineEdit, QSpinBox, QPlainTextEdit { background:{surface}; color:{text_primary}; border:1px solid {border_input}; border-radius:8px; padding:6px 9px; selection-background-color:{primary}; selection-color:#ffffff; }
             QLineEdit#sidebarSearchInput { background:{surface_muted}; border:none; border-radius:17px; padding:7px 12px; color:{text_primary}; font-size:13px; min-height:21px; max-height:21px; }
-            QPlainTextEdit#composerInput, QPlainTextEdit#composerInput:focus { border:none; border-radius:0; padding:5px 7px; font-size:13px; }
+            QTextEdit#composerInput, QTextEdit#composerInput:focus { border:none; border-radius:0; padding:5px 7px; font-size:13px; }
             QPushButton#composerSend { background:transparent; border:none; padding:0; }
             QPushButton#composerSend:hover { background:{hover}; }
             QLineEdit:focus, QSpinBox:focus, QPlainTextEdit:focus { border:1px solid {primary}; }
@@ -11554,7 +11617,8 @@ protected:
         const QString note_key=qstr(store_.account_scope())+"/"+target;
         content->addSpacing(6); auto* notes_divider=new NativeSettingsDivider(); notes_divider->setObjectName("peerContactNotesDivider"); content->addWidget(notes_divider); content->addSpacing(6);
         auto* note_row=new QWidget(); note_row->setObjectName("peerContactNoteContainer"); auto* note_layout=new QVBoxLayout(note_row); note_layout->setContentsMargins(19,0,19,10);
-        auto* note_field=new NativeContactNoteField(note_row); auto* note=note_field->editor(); auto* emoji=note_field->emojiButton(); note->setPlainText(private_contact_notes_.value(note_key)); note_layout->addWidget(note_field); content->addWidget(note_row);
+        auto* note_field=new NativeContactNoteField(note_row); auto* note=note_field->editor(); auto* emoji=note_field->emojiButton(); const auto noteState=private_contact_note_formats_.value(note_key);if(noteState.text==private_contact_notes_.value(note_key)) note->setRichState(noteState);else note->setPlainText(private_contact_notes_.value(note_key));
+        configure_rich_input(note,true,[this,dialog=QPointer<QDialog>(dialog),owner=client_,generation=session_generation_] {return dialog && dialog->isVisible() && owner==client_ && generation==session_generation_;}); note_layout->addWidget(note_field); content->addWidget(note_row);
         auto note_popup=std::make_shared<QPointer<NativeEmojiPanel>>();
         QObject::connect(emoji,&QToolButton::clicked,dialog,[this,dialog,emoji,note,note_popup] {
             if(*note_popup && (*note_popup)->isVisible()) { (*note_popup)->close(); return; }
@@ -11562,7 +11626,7 @@ protected:
             auto* panel=new NativeEmojiPanel(dialog,NativeEmojiPanel::Mode::EmojiOnly); *note_popup=panel;
             QStringList recent; for(const auto& token:recent_composer_tokens_) if(!token.startsWith('[')) recent.push_back(token); panel->setRecentTokens(recent);
             QObject::connect(dialog,&QDialog::finished,panel,&QWidget::close);
-            QObject::connect(panel,&NativeEmojiPanel::tokenSelected,dialog,[this,note=QPointer<QPlainTextEdit>(note)](const QString& token) {
+            QObject::connect(panel,&NativeEmojiPanel::tokenSelected,dialog,[this,note=QPointer<NativeTaggedTextEdit>(note)](const QString& token) {
                 if(!note) return; remember_recent_composer_token(token); note->insertPlainText(token); QTimer::singleShot(0,note,[note] { if(note) note->setFocus(); });
             });
             panel->showAt(QRect(emoji->mapToGlobal(QPoint()),emoji->size()));
@@ -11615,17 +11679,20 @@ protected:
             }
             if(!owner || client_!=owner || generation!=session_generation_) { show_native_toast("Account changed. Reopen this form."); return; }
             const auto alias=str((first->text().trimmed()+" "+last->text().trimmed()).trimmed());
-            const auto note_value=note->toPlainText(); const bool share_value=share->isChecked();
+            const auto note_value=note->toPlainText(); const auto note_rich=note->richState(); const bool share_value=share->isChecked();
             dialog->setAccessibleDescription({}); done->setEnabled(false); if(remove_contact) remove_contact->setEnabled(false);
             run_detail_contact_list_action(editing ? "Saving contact name..." : "Adding contact...",[target=str(target),display=alias,editing](auto* client) { if(editing) return client->edit_contact(target, display); auto result=client->add_contact(target); if(result.ok) result=client->edit_contact(target, display); return result; },
-                [this,dialog=QPointer<QDialog>(dialog),done=QPointer<QPushButton>(done),note_key,note_value,share_value,saved,remove_contact=QPointer<NativeSettingsRow>(remove_contact)](const auto& result) {
+                [this,dialog=QPointer<QDialog>(dialog),done=QPointer<QPushButton>(done),note_key,note_value,note_rich,note=QPointer<NativeTaggedTextEdit>(note),first=QPointer<QLineEdit>(first),last=QPointer<QLineEdit>(last),share=QPointer<QCheckBox>(share),alias,share_value,saved,remove_contact=QPointer<NativeSettingsRow>(remove_contact)](const auto& result) {
                     if(!dialog) return;
                     if(done) done->setEnabled(true); if(remove_contact) remove_contact->setEnabled(true);
                     if(!result.ok) {
                         const auto error=qstr(result.error_message.empty() ? "Could not save this contact. Please try again." : result.error_message);
                         dialog->setAccessibleDescription(error); show_native_toast(error); return;
                     }
-                    private_contact_notes_[note_key]=note_value; contact_phone_preferences_[note_key]=share_value; if(saved) saved(result); if(dialog) dialog->accept();
+                    private_contact_notes_[note_key]=note_value; private_contact_note_formats_[note_key]=note_rich; contact_phone_preferences_[note_key]=share_value; if(saved) saved(result);
+                    const bool same=note && first && last && share && note->richState()==note_rich && str((first->text().trimmed()+" "+last->text().trimmed()).trimmed())==alias && share->isChecked()==share_value;
+                    if(dialog && !same) {show_native_toast("Contact saved. Your newer changes have been kept.",dialog);return;}
+                    if(dialog) dialog->accept();
                 });
         });
         if(remove_contact) QObject::connect(remove_contact,&QPushButton::clicked,dialog,[this,dialog,done,remove_contact,target,display,note_key,saved,owner=client_,generation=session_generation_] {
@@ -11641,7 +11708,7 @@ protected:
                     [this,dialog,done,remove_contact,confirmation,confirm_delete=QPointer<QPushButton>(confirm_delete),cancel_delete=QPointer<QPushButton>(cancel_delete),note_key,saved](const auto& result) {
                         if(done) done->setEnabled(true); if(remove_contact) remove_contact->setEnabled(true);
                         if(!result.ok) { if(confirm_delete) confirm_delete->setEnabled(true); if(cancel_delete) cancel_delete->setEnabled(true); const auto message=qstr(result.error_message.empty() ? "Could not delete this contact. Please try again." : result.error_message); if(confirmation) confirmation->setErrorMessage(message); else if(dialog) { dialog->setAccessibleDescription(message); show_native_toast(message); } return; }
-                        private_contact_notes_.remove(note_key); contact_phone_preferences_.remove(note_key); if(saved) saved(result);
+                        private_contact_notes_.remove(note_key); private_contact_note_formats_.remove(note_key); contact_phone_preferences_.remove(note_key); if(saved) saved(result);
                         if(confirmation) confirmation->accept(); if(dialog) dialog->accept();
                     });
             });
@@ -12754,6 +12821,7 @@ protected:
         const QString id=QSettings().value(account_color_key(true)).toString(); for(const auto& choice:preview_profile_colors()) if(choice.id==id) return choice; return {};
     }
     void apply_message_peer_colors(desktop_ui::BubbleListView* view) {
+        for(auto* input:findChildren<NativeTaggedTextEdit*>()) input->setRichQuoteColor(account_name_color().name);
         if(!view) return;
         QHash<QString,QColor> colors;
         if(client_ && desktop_ui::is_preview_backend(*client_) && !store_.current_user_id().empty()) colors.insert(qstr(store_.current_user_id()),account_name_color().name);
@@ -14629,10 +14697,10 @@ protected:
             if(*emojiPopup) (*emojiPopup)->deleteLater();
             auto* panel=new NativeEmojiPanel(page,NativeEmojiPanel::Mode::EmojiOnly); *emojiPopup=panel;
             connect(page,&QDialog::finished,panel,&QWidget::close);
-            connect(panel,&NativeEmojiPanel::tokenSelected,page,[this,context,editor=QPointer<QPlainTextEdit>(field->editor())](const QString& token) { if(!editor || !gift_context_valid(context)) return; editor->insertPlainText(token); editor->setFocus(); });
+            connect(panel,&NativeEmojiPanel::tokenSelected,page,[this,context,editor=QPointer<NativeTaggedTextEdit>(field->editor())](const QString& token) { if(!editor || !gift_context_valid(context)) return; editor->insertPlainText(token); editor->setFocus(); });
             const auto* anchor=field->emojiButton(); panel->showAt(QRect(anchor->mapToGlobal(QPoint()),anchor->size()));
         });
-        connect(field->editor(),&QPlainTextEdit::textChanged,dialog,[field,preview] { preview->setMessage(field->editor()->toPlainText()); });
+        connect(field->editor(),&NativeTaggedTextEdit::textChanged,dialog,[field,preview] { preview->setMessage(field->editor()->toPlainText()); });
         auto* divider=new NativeSettingsDivider(); body->addWidget(divider);
         NativeSettingsToggleRow* anonymous=nullptr;
         if(offer.kind==desktop_ui::PreviewGiftKind::Stars) {
@@ -14676,7 +14744,7 @@ protected:
         });
         scroll->setMinimumHeight(0);
         const auto fitDialog=[page=QPointer<NativeGiftDialog>(dialog),body] { if(page) { const int content=body->hasHeightForWidth() ? body->totalHeightForWidth(364) : body->sizeHint().height(); page->resize(364,std::max(300,56+65+content)); } };
-        connect(field->editor(),&QPlainTextEdit::textChanged,dialog,[fitDialog] { QTimer::singleShot(0,fitDialog); });
+        connect(field->editor(),&NativeTaggedTextEdit::textChanged,dialog,[fitDialog] { QTimer::singleShot(0,fitDialog); });
         dialog->refreshNativePalette(); fitDialog(); present_dialog(dialog); QTimer::singleShot(0,dialog,fitDialog); field->editor()->setFocus();
         load_gift_artwork(context,offer.artwork_attachment_id,preview,[preview=QPointer<NativeGiftPreview>(preview)](const QImage& artwork) { if(preview) preview->setArtwork(artwork); });
     }
@@ -15654,7 +15722,7 @@ protected:
         paint->click(); form->findChild<QToolButton*>("photoEditorTool_eraser")->click(); const auto textStart=originalTextRect.topLeft()+QPointF(3,12); stroke(textStart-QPointF(30,0),textStart+QPointF(65,0)); require(editor->editedImage().convertToFormat(QImage::Format_RGBA8888)==withText,"photo eraser removed text instead of only drawing lines"); undo->click(); require(editor->editedImage().convertToFormat(QImage::Format_RGBA8888)==drawn,"photo empty eraser inserted an Undo command"); redo->click(); form->findChild<QPushButton*>("photoEditorPaintDone")->click();
         paint->click(); form->findChild<QToolButton*>("photoEditorTool_pen")->click(); stroke(b,a+QPointF(0,30)); require(editor->editedImage().convertToFormat(QImage::Format_RGBA8888)!=withText,"photo second painting session changed no pixels"); form->findChild<QPushButton*>("photoEditorPaintCancel")->click(); require(editor->editedImage().convertToFormat(QImage::Format_RGBA8888)==withText && form->isVisible(),"photo paint Cancel failed transactional restoration");
         capture(form,"photo-editor-painted-crop-runtime"); require(form->findChild<QPushButton*>("photoEditorApply")->isEnabled(),"local photo preview cannot be applied"); form->findChild<QPushButton*>("photoEditorApply")->click(); qApp->processEvents(); require(!first_top_level("photoEditorModal") && !avatar->property("selectedAvatarImage").value<QImage>().isNull() && avatar->pixmap().toImage()!=oldAvatar,"photo Done did not apply local crop preview"); capture(profile,"photo-editor-applied-runtime"); profile->close(); qApp->processEvents();
-        show_peer_contact_form("blake",true,"Hello Blake"); auto* contact=first_top_level("peerContactModal"); require(contact,"contact photo owner missing"); auto* first=contact->findChild<QLineEdit*>("peerContactFirstName"); first->setText("Photo draft"); auto* note=contact->findChild<QPlainTextEdit*>(); note->setPlainText("Preserved photo draft");
+        show_peer_contact_form("blake",true,"Hello Blake"); auto* contact=first_top_level("peerContactModal"); require(contact,"contact photo owner missing"); auto* first=contact->findChild<QLineEdit*>("peerContactFirstName"); first->setText("Photo draft"); auto* note=contact->findChild<NativeTaggedTextEdit*>("peerContactNote"); require(note,"contact photo Notes editor missing"); note->setPlainText("Preserved photo draft");
         for(const auto& name:{QString("peerContactSuggestPhoto"),QString("peerContactSetPhoto")}) {
             auto* action=contact->findChild<NativeSettingsRow*>(name); require(action && action->isEnabled(),"contact photo entry is unavailable"); auto* scroll=contact->findChild<QScrollArea*>("peerContactScroll"); scroll->ensureWidgetVisible(action); qApp->processEvents(); form=open(action);
             auto* apply=form->findChild<QPushButton*>("photoEditorApply"); require(apply && !apply->isEnabled(),"unsupported contact photo service exposed fake Save"); auto* about=form->findChild<QLabel*>("photoEditorAbout"); require(about && about->textFormat()==Qt::RichText && about->text().contains("Hello") && !about->text().contains("Photo draft"),"contact photo confirmation replaced actual peer identity with unsaved draft or lost native emphasis"); apply->click(); require(form->isVisible(),"disabled contact photo confirmation closed the editor"); capture(form,name=="peerContactSuggestPhoto" ? "photo-editor-suggest-runtime" : "photo-editor-private-runtime"); form->findChild<QPushButton*>("photoEditorCancel")->click(); qApp->processEvents(); require(contact->isVisible() && first->text()=="Photo draft" && note->toPlainText()=="Preserved photo draft","photo Cancel lost contact name/note draft");
@@ -15711,7 +15779,7 @@ protected:
         auto capture=[this](QWidget* widget,const QString& name) { if(!args_.smoke_save_dir.empty()) widget->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(name+".png")); };
         const auto mode=QSettings().value("chat/send_on_enter",true); const auto restoreMode=qScopeGuard([mode] { QSettings().setValue("chat/send_on_enter",mode); }); QSettings().setValue("chat/send_on_enter",true);
         show_conversation_create_dialog(true); auto* form=first_top_level("newChannelModal"); require(form,"channel owner missing"); qApp->processEvents();
-        auto* title=static_cast<NativeFloatingLineEdit*>(form->findChild<QLineEdit*>("telegramCreateInput")); auto* field=static_cast<NativeContactNoteField*>(form->findChild<QWidget*>("channelDescriptionField")); auto* description=form->findChild<QPlainTextEdit*>("telegramCreateDescription"); require(title && field && description && title->hasFocus() && field->height()==55 && field->mapTo(form,QPoint())==QPoint(24,103),"channel description lost native55px/minimum/24x103 placement or title focus");
+        auto* title=static_cast<NativeFloatingLineEdit*>(form->findChild<QLineEdit*>("telegramCreateInput")); auto* field=static_cast<NativeContactNoteField*>(form->findChild<QWidget*>("channelDescriptionField")); auto* description=form->findChild<NativeTaggedTextEdit*>("telegramCreateDescription"); require(title && field && description && title->hasFocus() && field->height()==55 && field->mapTo(form,QPoint())==QPoint(24,103),"channel description lost native55px/minimum/24x103 placement or title focus");
         const auto initial=form->size(); button(form,"Create")->click(); require(title->errorShown() && form->size()==initial && !first_top_level("channelTypeModal"),"empty channel title did not use source field error without layout jump"); title->setText("Multiline Preview Channel");
         description->setFocus(); description->setPlainText("First line"); auto cursor=description->textCursor(); cursor.movePosition(QTextCursor::End); description->setTextCursor(cursor);
         QKeyEvent newline(QEvent::KeyPress,Qt::Key_Return,Qt::ShiftModifier,"\n"); QApplication::sendEvent(description,&newline); description->insertPlainText("Second line");
@@ -15803,7 +15871,7 @@ protected:
         auto button=[](QWidget* widget,const QString& text)->QPushButton* { for(auto* value:widget->findChildren<QPushButton*>()) if(value->text()==text) return value; return nullptr; };
         auto capture=[this](QWidget* widget,const QString& name) { if(!args_.smoke_save_dir.empty()) widget->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(name+".png")); };
         const QString modelKey="preview/contact_birthday_suggestion"; const auto oldModel=QSettings().value(modelKey); const bool existed=QSettings().contains(modelKey); const auto restore=qScopeGuard([modelKey,oldModel,existed] { if(existed) QSettings().setValue(modelKey,oldModel); else QSettings().remove(modelKey); });
-        show_peer_contact_form("blake",true,"Hello Blake"); auto* contact=first_top_level("peerContactModal"); require(contact,"birthday contact owner missing"); auto* first=contact->findChild<QLineEdit*>("peerContactFirstName"); auto* note=contact->findChild<QPlainTextEdit*>("peerContactNoteInput"); if(!note) note=contact->findChild<QPlainTextEdit*>(); require(first && note,"birthday owner fields missing"); first->setText("Birthday draft"); note->setPlainText("Keep this note while choosing a date.");
+        show_peer_contact_form("blake",true,"Hello Blake"); auto* contact=first_top_level("peerContactModal"); require(contact,"birthday contact owner missing"); auto* first=contact->findChild<QLineEdit*>("peerContactFirstName"); auto* note=contact->findChild<NativeTaggedTextEdit*>("peerContactNote"); require(first && note,"birthday owner fields missing"); first->setText("Birthday draft"); note->setPlainText("Keep this note while choosing a date.");
         auto* suggest_photo=contact->findChild<NativeSettingsRow*>("peerContactSuggestPhoto"); auto* set_photo=contact->findChild<NativeSettingsRow*>("peerContactSetPhoto");
         require(suggest_photo && set_photo && suggest_photo->isEnabled() && set_photo->isEnabled(),"native contact photo selection UI is unavailable");
         require(suggest_photo->text()=="Suggest Photo for Birthday draft" && set_photo->text()=="Set Photo for Birthday draft" && suggest_photo->height()==40 && suggest_photo->property("nativeSettingsIconSize").toInt()==44 && suggest_photo->property("nativeSettingsIconLeft").toInt()==9,"contact photo labels/canvas geometry differ from source");
@@ -16741,7 +16809,7 @@ protected:
                 require(spam,"profile Report lost reason action"); spam->click(); qApp->processEvents();
                 QPointer<QDialog> comment=qobject_cast<QDialog*>(first_top_level("reportCommentModal"));
                 require(comment && comment->property("reportPeer").toString()==qstr(target.conversation_id),"profile Report comment lost target");
-                auto* field=comment->findChild<QPlainTextEdit*>("reportComment"); require(field,"profile Report comment missing"); field->setPlainText("Independent profile report");
+                auto* field=comment->findChild<NativeTaggedTextEdit*>("reportComment"); require(field,"profile Report comment missing"); field->setPlainText("Independent profile report");
                 if(mode=="report-stale") open_info_loaded_peer(channel.conversation_id);
                 comment->findChild<QPushButton*>("reportSubmit")->click();
                 if(mode=="report-stale") require(desktop_ui::preview_report_attempts(*client_).empty() && comment && comment->isVisible(),"stale profile Report submitted or discarded input");
@@ -17355,7 +17423,7 @@ protected:
 
             const auto open=[&] { show_header_peer_menu(); auto* menu=header_peer_menu_.data(); QAction* action=nullptr; for(auto* item:menu->actions()) if(item->text()==(channel ? "Manage Channel" : "Manage Group")) action=item; require(action && action->isEnabled(),"real header management action absent"); menu->close(); action->trigger(); settle(); auto* page=qobject_cast<QDialog*>(first_top_level("peerManagementModal")); require(page && page->width()==364,"management editor missing"); return page; };
             auto* page=open(); auto* title=page->findChild<QLineEdit*>("peerManagementTitle"); title->setText("Cancelled title"); page->findChild<QPushButton*>("peerManagementCancel")->click(); settle(); require(store_.selected_conversation()->title==created.conversation.title,"cancel changed title");
-            page=open(); title=page->findChild<QLineEdit*>("peerManagementTitle"); title->clear(); page->findChild<QPushButton*>("peerManagementSave")->click(); require(page->isVisible(),"empty title closed editor"); title->setText(channel ? "Updated channel" : "Updated group"); auto* about=page->findChild<QPlainTextEdit*>("peerManagementAbout"); about->setPlainText("Line one\nLine two\nLine three\nLine four"); settle(); auto* description=page->findChild<QWidget*>("peerManagementDescription"); require(description && description->height()>32,"management description did not expand"); about->clear(); settle(); require(description->height()<=36 && about->placeholderText()=="Description (optional)","management description did not contract to native plain input"); about->setPlainText("Updated description"); settle();
+            page=open(); title=page->findChild<QLineEdit*>("peerManagementTitle"); title->clear(); page->findChild<QPushButton*>("peerManagementSave")->click(); require(page->isVisible(),"empty title closed editor"); title->setText(channel ? "Updated channel" : "Updated group"); auto* about=page->findChild<NativeTaggedTextEdit*>("peerManagementAbout"); about->setPlainText("Line one\nLine two\nLine three\nLine four"); settle(); auto* description=page->findChild<QWidget*>("peerManagementDescription"); require(description && description->height()>32,"management description did not expand"); about->clear(); settle(); require(description->height()<=36 && about->placeholderText()=="Description (optional)","management description did not contract to native plain input"); about->setPlainText("Updated description"); settle();
             if(!channel) {
                 const auto openPermissions=[&] { page->findChild<QPushButton*>("peerManagementPermissions")->click(); settle(); auto* sub=qobject_cast<QDialog*>(first_top_level("peerPermissionsModal")); require(sub && sub->width()==364,"group permissions page missing"); return sub; };
                 auto* sub=openPermissions(); auto* text=dynamic_cast<NativeSettingsToggleRow*>(sub->findChild<QPushButton*>("groupPermission0")); require(text && text->toggleButton()->isChecked(),"initial group text permission missing"); text->click(); for(int i=0;i<20;++i) { qApp->processEvents(); QThread::msleep(10); } if(!args_.smoke_save_dir.empty()) sub->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("management-permissions-off.png")); sub->findChild<QPushButton*>("groupPermissionsCancel")->click(); settle(); require(desktop_ui::preview_peer_details(*owner,id).group_permissions->allowed==0x3fff,"permissions Cancel changed state");
@@ -17375,9 +17443,9 @@ protected:
                 auto* active=links->findChild<QListWidget*>("inviteActiveList"); require(active && active->count()==1,"created invite list row missing"); require(active->visualItemRect(active->item(0)).height()==52 && active->viewport()->height()>=52,"invite list clips native row"); active->itemClicked(active->item(0)); settle(); details=qobject_cast<QDialog*>(first_top_level("inviteLinkDetailsModal")); require(details,"invite row did not open information layer"); details->findChild<QToolButton*>("inviteDetailMore")->click(); settle(); action("Edit"); sub=qobject_cast<QDialog*>(first_top_level("inviteLinkEditorModal")); require(sub,"invite edit entry absent"); sub->findChild<QLineEdit*>("inviteLinkName")->setText("Approved guests"); sub->findChild<QPushButton*>("inviteApproval")->click(); for(int i=0;i<20;++i) { qApp->processEvents(); QThread::msleep(10); } require(!sub->findChild<QWidget*>("inviteUsageWrap")->isVisible(),"approval did not hide user limit"); sub->findChild<QPushButton*>("inviteEditorSave")->click(); settle(); values=linksState(); require(values.back().request_approval && values.back().usage_limit==0 && values.back().title=="Approved guests","invite edit/approval normalization failed"); require(details->windowTitle()=="Approved guests","invite details did not refresh after edit"); details->findChild<QPushButton*>("inviteDetailDone")->click(); settle();
                 const auto original=values.front(); links->findChild<QToolButton*>("invitePermanentMore")->click(); settle(); action("Revoke"); auto* confirmation=dynamic_cast<NativeMessageDialog*>(first_top_level("inviteLinkConfirm")); require(confirmation,"invite revoke confirmation missing"); confirmation->standardButton(QMessageBox::No)->click(); settle(); require(!linksState().front().revoked,"cancel revoked permanent link");
                 links->findChild<QToolButton*>("invitePermanentMore")->click(); settle(); action("Revoke"); confirmation=dynamic_cast<NativeMessageDialog*>(first_top_level("inviteLinkConfirm")); confirmation->standardButton(QMessageBox::Yes)->click(); settle(); values=linksState(); require(values.size()==3 && values.front().revoked && values.back().permanent && values.back().url!=original.url,"permanent revoke did not rotate link"); links->findChild<QPushButton*>("inviteCopy")->click(); require(QApplication::clipboard()->text()==qstr(values.back().url),"rotated permanent Copy retained old URL"); auto* revoked=links->findChild<QListWidget*>("inviteRevokedList"); require(revoked && revoked->count()==1,"revoked link row absent"); revoked->customContextMenuRequested(QPoint(20,20)); settle(); action("Delete"); confirmation=dynamic_cast<NativeMessageDialog*>(first_top_level("inviteLinkConfirm")); confirmation->standardButton(QMessageBox::Yes)->click(); settle(); require(linksState().size()==2 && !links->findChild<QListWidget*>("inviteRevokedList"),"revoked link removal did not refresh list");
-                links->findChild<QPushButton*>("inviteShare")->click(); settle(); auto* share=qobject_cast<QDialog*>(first_top_level("inviteShareModal")); require(share && share->width()==364,"native Share to box absent"); share->findChild<QPushButton*>("inviteShareSend")->click(); require(QApplication::clipboard()->text()==qstr(linksState().back().url),"share Copy Link omitted current primary URL"); auto* target=share->findChild<QAbstractButton*>("inviteShareRecipient_ref_user_hello_blake"); require(target && target->isEnabled(),"share target missing"); target->click(); share->findChild<QPlainTextEdit*>("inviteShareComment")->setPlainText("Please join"); auto* hidden=share->findChild<QListWidget*>("inviteShareSelection"); require(hidden && hidden->selectedItems().size()==1 && share->findChild<QPushButton*>("inviteShareSend")->text()=="Send","share selection/chips did not update"); for(int i=0;i<25;++i) { qApp->processEvents(); QThread::msleep(10); } if(!args_.smoke_save_dir.empty()) share->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(channel ? "invite-share-channel.png" : "invite-share-group.png")); share->findChild<QPushButton*>("inviteShareCancel")->click(); settle();
+                links->findChild<QPushButton*>("inviteShare")->click(); settle(); auto* share=qobject_cast<QDialog*>(first_top_level("inviteShareModal")); require(share && share->width()==364,"native Share to box absent"); share->findChild<QPushButton*>("inviteShareSend")->click(); require(QApplication::clipboard()->text()==qstr(linksState().back().url),"share Copy Link omitted current primary URL"); auto* target=share->findChild<QAbstractButton*>("inviteShareRecipient_ref_user_hello_blake"); require(target && target->isEnabled(),"share target missing"); target->click(); share->findChild<NativeTaggedTextEdit*>("inviteShareComment")->setPlainText("Please join"); auto* hidden=share->findChild<QListWidget*>("inviteShareSelection"); require(hidden && hidden->selectedItems().size()==1 && share->findChild<QPushButton*>("inviteShareSend")->text()=="Send","share selection/chips did not update"); for(int i=0;i<25;++i) { qApp->processEvents(); QThread::msleep(10); } if(!args_.smoke_save_dir.empty()) share->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(channel ? "invite-share-channel.png" : "invite-share-group.png")); share->findChild<QPushButton*>("inviteShareCancel")->click(); settle();
                 const auto sharedCount=[&](const std::string& target,const std::string& text,bool silent,bool scheduled) { int count=0; for(const auto& peer:owner->conversation_sync().conversations) if(peer.conversation_id==target) for(const auto& message:peer.messages) if(message.text==text && message.silent==silent && message.scheduled==scheduled) ++count; return count; };
-                for(int mode=0;mode<3;++mode) { links->findChild<QPushButton*>("inviteShare")->click(); settle(); share=qobject_cast<QDialog*>(first_top_level("inviteShareModal")); share->findChild<QAbstractButton*>("inviteShareRecipient_ref_user_hello_blake")->click(); const std::string comment="Invite delivery "+std::to_string(mode); share->findChild<QPlainTextEdit*>("inviteShareComment")->setPlainText(qstr(comment)); const auto text=linksState().back().url+"\n"+comment; auto* send=share->findChild<QPushButton*>("inviteShareSend");
+                for(int mode=0;mode<3;++mode) { links->findChild<QPushButton*>("inviteShare")->click(); settle(); share=qobject_cast<QDialog*>(first_top_level("inviteShareModal")); share->findChild<QAbstractButton*>("inviteShareRecipient_ref_user_hello_blake")->click(); const std::string comment="Invite delivery "+std::to_string(mode); share->findChild<NativeTaggedTextEdit*>("inviteShareComment")->setPlainText(qstr(comment)); const auto text=linksState().back().url+"\n"+comment; auto* send=share->findChild<QPushButton*>("inviteShareSend");
                     if(mode==0) { share->findChild<QAbstractButton*>("inviteShareRecipient_"+qstr(id))->click(); send->click(); }
                     else { send->customContextMenuRequested(QPoint(10,10)); settle(); action(mode==1 ? "Send Silently" : "Schedule message"); if(mode==2) { auto* picker=dynamic_cast<NativeDateTimeDialog*>(first_top_level("inviteShareScheduleModal")); require(picker,"invite schedule picker absent"); picker->submitButton()->click(); } }
                     settle(); require(sharedCount("ref_user_hello_blake",text,mode==1,mode==2)==1,"share payload/recipient/silent/scheduled mismatch"); if(mode==0) require(sharedCount(id,text,false,false)==1,"multi-recipient invite delivery missing");
@@ -17648,7 +17716,7 @@ protected:
                 NativeMessageMenu outgoing(this); populate_message_context_menu(&outgoing,qstr(second.message_id)); require(!find(outgoing,"Report"),"outgoing message exposed Report"); if(!expected) continue;
                 require(report->isEnabled() && report->property("nativeMenuIconKey")=="header_report","message Report lost original mask or action");
                 if(std::string_view(kind)=="bot" || std::string_view(kind)=="channel") { reported.popup(messages_->viewport()->mapToGlobal(QPoint(100,80))); settle(); if(!args_.smoke_save_dir.empty()) reported.grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("message-menu-incoming-"+QString::fromLatin1(kind)+"-runtime.png")); reported.close(); }
-                const auto attempts=desktop_ui::preview_report_attempts(*provider).size(); message_action_id_->setText(qstr(second.message_id)); report->trigger(); auto* options=qobject_cast<QDialog*>(first_top_level("reportOptionsModal")); require(options && options->width()==320,"message Report did not open native options"); QPushButton* spam=nullptr; for(auto* button:options->findChildren<QPushButton*>()) if(button->text()=="Spam") spam=button; require(spam,"message Report reason missing"); spam->click(); auto* comment=qobject_cast<QDialog*>(first_top_level("reportCommentModal")); require(comment,"message Report details missing"); auto* field=comment->findChild<QPlainTextEdit*>("reportComment"); require(field,"message Report input missing"); field->setPlainText("Keep selected message report"); comment->findChild<QPushButton*>("reportSubmit")->click(); require(comment->isVisible() && field->toPlainText()=="Keep selected message report" && desktop_ui::preview_report_attempts(*provider).size()==attempts,"unsupported message Report discarded input or reported the entire peer"); modal_host_->dismissAll(); if(native_toast_) native_toast_->hide();
+                const auto attempts=desktop_ui::preview_report_attempts(*provider).size(); message_action_id_->setText(qstr(second.message_id)); report->trigger(); auto* options=qobject_cast<QDialog*>(first_top_level("reportOptionsModal")); require(options && options->width()==320,"message Report did not open native options"); QPushButton* spam=nullptr; for(auto* button:options->findChildren<QPushButton*>()) if(button->text()=="Spam") spam=button; require(spam,"message Report reason missing"); spam->click(); auto* comment=qobject_cast<QDialog*>(first_top_level("reportCommentModal")); require(comment,"message Report details missing"); auto* field=comment->findChild<NativeTaggedTextEdit*>("reportComment"); require(field,"message Report input missing"); field->setPlainText("Keep selected message report"); comment->findChild<QPushButton*>("reportSubmit")->click(); require(comment->isVisible() && field->toPlainText()=="Keep selected message report" && desktop_ui::preview_report_attempts(*provider).size()==attempts,"unsupported message Report discarded input or reported the entire peer"); modal_host_->dismissAll(); if(native_toast_) native_toast_->hide();
                 ++session_generation_; report->trigger(); require(!first_top_level("reportOptionsModal") && desktop_ui::preview_report_attempts(*provider).size()==attempts,"stale message Report action opened a new-account page"); --session_generation_;
             }
         }
@@ -17679,20 +17747,20 @@ protected:
         const auto find=[&](QWidget* page,const QString& text) { for(auto* button:page->findChildren<QPushButton*>()) if(button->text()==text) return button; throw std::runtime_error("native Report action missing"); };
         const auto open=[&] { QMenu menu(this); populate_header_peer_menu(&menu,*store_.selected_conversation(),false); QAction* report=nullptr; for(auto* action:menu.actions()) if(action->text()=="Report") report=action; require(report && report->isEnabled(),"header Report is still disabled"); report->trigger(); settle(); return popup("reportOptionsModal"); };
         auto* options=open(); require(options->width()==320 && options->findChildren<QPushButton*>("reportOption").size()==6 && attempts().empty(),"Report options/native width or no-submit guard wrong"); capture("report-options");
-        find(options,"Spam")->click(); auto* details=popup("reportCommentModal"); auto* editor=details->findChild<QPlainTextEdit*>("reportComment"); auto* field=dynamic_cast<NativeContactNoteField*>(details->findChild<QWidget*>("reportCommentField")); auto* illustration=dynamic_cast<NativeReportIllustration*>(details->findChild<QWidget*>("reportDetailsIllustration")); auto* submit=details->findChild<QPushButton*>("reportSubmit");
+        find(options,"Spam")->click(); auto* details=popup("reportCommentModal"); auto* editor=details->findChild<NativeTaggedTextEdit*>("reportComment"); auto* field=dynamic_cast<NativeContactNoteField*>(details->findChild<QWidget*>("reportCommentField")); auto* illustration=dynamic_cast<NativeReportIllustration*>(details->findChild<QWidget*>("reportDetailsIllustration")); auto* submit=details->findChild<QPushButton*>("reportSubmit");
         require(editor && field && illustration && submit && illustration->size()==QSize(120,120) && wait([&] { return illustration->frame()>2; }) && details->findChild<QWidget*>("reportDetailsHelp")->height()>8,"native Report field/animation/help missing"); require(attempts().empty(),"choosing report reason submitted early");
         editor->setPlainText(QString(513,'x')); require(editor->toPlainText().size()==512,"report comment exceeded source512 limit"); editor->setPlainText("Keep comment on Back"); QKeyEvent newline(QEvent::KeyPress,Qt::Key_Return,Qt::ShiftModifier); QApplication::sendEvent(editor,&newline); require(editor->toPlainText().contains('\n') && attempts().empty(),"Shift Enter did not add report newline"); illustration->setProperty("nativeReportFrameOverride",179); capture("report-comment"); find(details,"Back")->click(); settle(); require(popup("reportOptionsModal")->isVisible() && attempts().empty() && composer_->text()=="Keep report peer draft","Report Back sent or changed composer");
-        find(options,"Other")->click(); details=popup("reportCommentModal"); editor=details->findChild<QPlainTextEdit*>("reportComment"); editor->setPlainText("Actual report comment"); QKeyEvent submitEnter(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier); QApplication::sendEvent(editor,&submitEnter); require(wait([&] { return !first_top_level("reportOptionsModal"); }),"accepted report did not close layers"); require(attempts().size()==1 && attempts().back().accepted && attempts().back().conversation_id==peer && attempts().back().reason=="Other" && attempts().back().comment=="Actual report comment" && native_toast_timer_->interval()==4000 && composer_->text()=="Keep report peer draft","report payload/success duration/draft incorrect"); capture("report-submitted"); if(native_toast_) native_toast_->hide();
+        find(options,"Other")->click(); details=popup("reportCommentModal"); editor=details->findChild<NativeTaggedTextEdit*>("reportComment"); editor->setPlainText("Actual report comment"); QKeyEvent submitEnter(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier); QApplication::sendEvent(editor,&submitEnter); require(wait([&] { return !first_top_level("reportOptionsModal"); }),"accepted report did not close layers"); require(attempts().size()==1 && attempts().back().accepted && attempts().back().conversation_id==peer && attempts().back().reason=="Other" && attempts().back().comment=="Actual report comment" && native_toast_timer_->interval()==4000 && composer_->text()=="Keep report peer draft","report payload/success duration/draft incorrect"); capture("report-submitted"); if(native_toast_) native_toast_->hide();
         // Current account API cannot report individual IDs: retain the entire form.
-        show_native_report_dialog({"selected-message-id"}); options=popup("reportOptionsModal"); find(options,"Spam")->click(); details=popup("reportCommentModal"); editor=details->findChild<QPlainTextEdit*>("reportComment"); editor->setPlainText("Keep unsupported selected-message report"); details->findChild<QPushButton*>("reportSubmit")->click(); require(attempts().size()==1 && editor->toPlainText()=="Keep unsupported selected-message report" && details->isVisible(),"message report silently discarded IDs or input"); modal_host_->dismissAll();
+        show_native_report_dialog({"selected-message-id"}); options=popup("reportOptionsModal"); find(options,"Spam")->click(); details=popup("reportCommentModal"); editor=details->findChild<NativeTaggedTextEdit*>("reportComment"); editor->setPlainText("Keep unsupported selected-message report"); details->findChild<QPushButton*>("reportSubmit")->click(); require(attempts().size()==1 && editor->toPlainText()=="Keep unsupported selected-message report" && details->isVisible(),"message report silently discarded IDs or input"); modal_host_->dismissAll();
         // Exercise the source required-comment presentation independently of legacy optional reasons.
-        options=open(); show_native_report_comment(options,peer,"Required details","Other",{},false); details=popup("reportCommentModal"); field=dynamic_cast<NativeContactNoteField*>(details->findChild<QWidget*>("reportCommentField")); editor=details->findChild<QPlainTextEdit*>("reportComment"); details->findChild<QPushButton*>("reportSubmit")->click(); require(attempts().size()==1 && editor->hasFocus() && field->isVisible(),"empty required report submitted"); capture("report-required-empty"); editor->setPlainText("Required comment"); capture("report-required-comment"); modal_host_->dismissAll();
+        options=open(); show_native_report_comment(options,peer,"Required details","Other",{},false); details=popup("reportCommentModal"); field=dynamic_cast<NativeContactNoteField*>(details->findChild<QWidget*>("reportCommentField")); editor=details->findChild<NativeTaggedTextEdit*>("reportComment"); details->findChild<QPushButton*>("reportSubmit")->click(); require(attempts().size()==1 && editor->hasFocus() && field->isVisible(),"empty required report submitted"); capture("report-required-empty"); editor->setPlainText("Required comment"); capture("report-required-comment"); modal_host_->dismissAll();
         // A UI-only peer reaches the real preview provider error and preserves input.
-        auto errorSync=provider->conversation_sync(); backend::SyncedConversation missing; missing.conversation_id="report-ui-only"; missing.title="Preview report error"; missing.participant_user_ids={"alice","blake"}; missing.peer_kind="group"; missing.full_snapshot=true; missing.version=1; errorSync.conversations.push_back(missing); store_.apply_sync(errorSync); store_.set_selected_conversation("report-ui-only"); conversation_->setText("report-ui-only"); render_store(); options=open(); find(options,"Spam")->click(); details=popup("reportCommentModal"); editor=details->findChild<QPlainTextEdit*>("reportComment"); editor->setPlainText("Keep failed report input"); submit=details->findChild<QPushButton*>("reportSubmit"); submit->click(); require(wait([&] { return submit->isEnabled(); }) && editor->toPlainText()=="Keep failed report input" && details->isVisible() && !attempts().back().accepted,"failed report discarded input or faked success"); capture("report-error-retained"); modal_host_->dismissAll();
-        store_.set_selected_conversation(peer); conversation_->setText(qstr(peer)); render_store(); options=open(); find(options,"Spam")->click(); details=popup("reportCommentModal"); details->findChild<QPlainTextEdit*>("reportComment")->setPlainText("Submitted before Back"); const auto beforeBack=attempts().size(); details->findChild<QPushButton*>("reportSubmit")->click(); find(details,"Back")->click(); require(wait([&] { return attempts().size()==beforeBack+1; }) && options->isVisible() && attempts().back().accepted,"late acknowledgement after Back closed the options page");
-        find(options,"Spam")->click(); details=popup("reportCommentModal"); details->findChild<QPlainTextEdit*>("reportComment")->setPlainText("Submitted before generation change"); const auto beforeLate=attempts().size(); details->findChild<QPushButton*>("reportSubmit")->click(); ++session_generation_; modal_host_->dismissAll(); composer_->setText("New generation report peer draft"); require(wait([&] { return attempts().size()==beforeLate+1; }) && composer_->text()=="New generation report peer draft" && (!native_toast_ || !native_toast_->isVisible()),"old-generation Report acknowledgement touched the new UI");
+        auto errorSync=provider->conversation_sync(); backend::SyncedConversation missing; missing.conversation_id="report-ui-only"; missing.title="Preview report error"; missing.participant_user_ids={"alice","blake"}; missing.peer_kind="group"; missing.full_snapshot=true; missing.version=1; errorSync.conversations.push_back(missing); store_.apply_sync(errorSync); store_.set_selected_conversation("report-ui-only"); conversation_->setText("report-ui-only"); render_store(); options=open(); find(options,"Spam")->click(); details=popup("reportCommentModal"); editor=details->findChild<NativeTaggedTextEdit*>("reportComment"); editor->setPlainText("Keep failed report input"); submit=details->findChild<QPushButton*>("reportSubmit"); submit->click(); require(wait([&] { return submit->isEnabled(); }) && editor->toPlainText()=="Keep failed report input" && details->isVisible() && !attempts().back().accepted,"failed report discarded input or faked success"); capture("report-error-retained"); modal_host_->dismissAll();
+        store_.set_selected_conversation(peer); conversation_->setText(qstr(peer)); render_store(); options=open(); find(options,"Spam")->click(); details=popup("reportCommentModal"); details->findChild<NativeTaggedTextEdit*>("reportComment")->setPlainText("Submitted before Back"); const auto beforeBack=attempts().size(); details->findChild<QPushButton*>("reportSubmit")->click(); find(details,"Back")->click(); require(wait([&] { return attempts().size()==beforeBack+1; }) && options->isVisible() && attempts().back().accepted,"late acknowledgement after Back closed the options page");
+        find(options,"Spam")->click(); details=popup("reportCommentModal"); details->findChild<NativeTaggedTextEdit*>("reportComment")->setPlainText("Submitted before generation change"); const auto beforeLate=attempts().size(); details->findChild<QPushButton*>("reportSubmit")->click(); ++session_generation_; modal_host_->dismissAll(); composer_->setText("New generation report peer draft"); require(wait([&] { return attempts().size()==beforeLate+1; }) && composer_->text()=="New generation report peer draft" && (!native_toast_ || !native_toast_->isVisible()),"old-generation Report acknowledgement touched the new UI");
         options=open(); auto* stale=find(options,"Spam"); const auto before=attempts().size(); ++session_generation_; stale->click(); settle(); require(attempts().size()==before && !first_top_level("reportCommentModal"),"stale Report reason opened another-account form"); modal_host_->dismissAll();
-        options=open(); find(options,"Spam")->click(); details=popup("reportCommentModal"); editor=details->findChild<QPlainTextEdit*>("reportComment"); editor->setPlainText("Do not submit after peer switch"); submit=details->findChild<QPushButton*>("reportSubmit"); store_.set_selected_conversation("ref_user_hello_blake"); conversation_->setText("ref_user_hello_blake"); render_store(); submit->click(); require(attempts().size()==before,"old-peer Report submitted"); modal_host_->dismissAll(); if(native_toast_) native_toast_->hide();
+        options=open(); find(options,"Spam")->click(); details=popup("reportCommentModal"); editor=details->findChild<NativeTaggedTextEdit*>("reportComment"); editor->setPlainText("Do not submit after peer switch"); submit=details->findChild<QPushButton*>("reportSubmit"); store_.set_selected_conversation("ref_user_hello_blake"); conversation_->setText("ref_user_hello_blake"); render_store(); submit->click(); require(attempts().size()==before,"old-peer Report submitted"); modal_host_->dismissAll(); if(native_toast_) native_toast_->hide();
         require(desktop_assets::native_report_frame(-1).isNull() && desktop_assets::native_report_frame(180).isNull() && !desktop_assets::native_report_frame(179,2).isNull(),"report original frame bounds/DPR wrong");
         std::cout << "[ok ] native Report header/options/wrapped rows/120px180-frame hero/comment512/newline/Back/required-mode/actual preview payload/success4000ms/failure retention/unsupported message IDs/stale peer+session;official server-driven options/IDs/rights remain unverified\n";
     }
@@ -18514,7 +18582,7 @@ protected:
         page=open(); page->fileOptions(0); settle(); auto* menu=page->findChild<QMenu*>("sendFileOptionsMenu"); require(menu && menu->actions().size()==4 && menu->actions()[0]->text()=="Replace attachment" && menu->actions()[1]->text()=="Rename file" && menu->actions()[2]->text()=="Edit caption" && menu->actions()[3]->text()=="Select","document source options menu missing"); menu->actions()[1]->trigger(); menu->close(); settle(); auto* rename=qobject_cast<QDialog*>(first_top_level("renameSendFileModal")); require(rename,"rename dialog missing"); auto* field=rename->findChild<QLineEdit*>(); require(field,"rename field missing"); field->setText("renamed_review.txt"); for(auto* button:rename->findChildren<QPushButton*>()) if(button->text()=="Save") button->click(); settle(); require(page->files().front().name=="renamed_review.txt","rename did not update prepared file");
         { auto* row=page->findChild<QWidget*>("sendFilePreview"); const QPointF point(92,12),global=row->mapToGlobal(QPoint(92,12)); QMouseEvent press(QEvent::MouseButtonPress,point,global,Qt::LeftButton,Qt::LeftButton,Qt::NoModifier),release(QEvent::MouseButtonRelease,point,global,Qt::LeftButton,Qt::NoButton,Qt::NoModifier); qApp->sendEvent(row,&press); qApp->sendEvent(row,&release); settle(); auto* box=qobject_cast<QDialog*>(first_top_level("renameSendFileModal")); require(box,"filename hit target did not open rename directly"); box->reject(); settle(); }
         page->setProperty("previewAddPaths",QStringList{path}); page->captionField()->editor()->setFocus(); settle(); { QKeyEvent press(QEvent::KeyPress,Qt::Key_O,Qt::ControlModifier),release(QEvent::KeyRelease,Qt::Key_O,Qt::ControlModifier); qApp->sendEvent(page->captionField()->editor(),&press); qApp->sendEvent(page->captionField()->editor(),&release); } settle(); require(page->width()==364 && page->files().size()==2 && count()==before,"adding prepared file uploaded or replaced first item"); require(save_gui_smoke_capture(page,"send-files-multiple"),"multiple document capture failed");
-        const auto editCaption=[&](int index,const QString& text,bool save) { page->fileOptions(index); settle(); auto* options=page->findChild<QMenu*>("sendFileOptionsMenu"); require(options,"caption options absent"); options->actions()[2]->trigger(); options->close(); settle(); auto* box=qobject_cast<QDialog*>(first_top_level("editFileCaptionModal")); require(box,"selected-item caption dialog missing"); auto* input=box->findChild<QPlainTextEdit*>("editFileCaption"); require(input,"selected-item caption field missing"); input->setPlainText(text); if(save) box->findChild<QPushButton*>("editFileCaptionSave")->click(); else box->reject(); settle(); };
+        const auto editCaption=[&](int index,const QString& text,bool save) { page->fileOptions(index); settle(); auto* options=page->findChild<QMenu*>("sendFileOptionsMenu"); require(options,"caption options absent"); options->actions()[2]->trigger(); options->close(); settle(); auto* box=qobject_cast<QDialog*>(first_top_level("editFileCaptionModal")); require(box,"selected-item caption dialog missing"); auto* input=box->findChild<NativeTaggedTextEdit*>("editFileCaption"); require(input,"selected-item caption field missing"); input->setPlainText(text); if(save) box->findChild<QPushButton*>("editFileCaptionSave")->click(); else box->reject(); settle(); };
         {
             const auto savedCaption=page->captionField()->editor()->toPlainText(); const auto oldPremium=header_premium_; const auto restorePremium=qScopeGuard([&] { header_premium_=oldPremium; }); header_premium_=false;
             const auto emoji=QString::fromUcs4(U"\U0001F600"); const auto over=QString(1023,'a')+emoji; page->captionField()->editor()->setPlainText(over); auto selection=page->captionField()->editor()->textCursor(); selection.setPosition(2); selection.setPosition(9,QTextCursor::KeepAnchor); page->captionField()->editor()->setTextCursor(selection);
@@ -18536,7 +18604,7 @@ protected:
             applyTheme(opposite); require(page->captionField()->editor()==editor && editor->toPlainText()=="Confirmed files caption" && editor->textCursor().position()==9 && editor->textCursor().anchor()==2 && page->findChild<QScrollArea*>("sendFilesScrollArea")->widget()==content,"live file theme rebuilt state or lost caption selection");
             const auto expected=native_resolved_color("boxBg",Qt::white); require(page->grab().toImage().pixelColor(12,70).rgb()==expected.rgb(),"live file content background kept previous theme"); require(save_gui_smoke_capture(page,"send-files-live-theme"),"live files theme capture failed");
             page->renameRequested(0); settle(); auto* rename=qobject_cast<QDialog*>(first_top_level("renameSendFileModal")); require(rename,"theme rename page missing"); auto* input=rename->findChild<QLineEdit*>("renameSendFileInput"); input->setText("Retained rename input"); input->setSelection(2,6); applyTheme(originalTheme); require(input->text()=="Retained rename input" && input->selectedText()=="tained" && input->styleSheet().contains(native_settings_body_ink().name()),"rename live theme lost selection or colors"); require(save_gui_smoke_capture(rename,"send-file-rename-live-theme"),"rename live theme capture failed"); rename->reject(); settle();
-            page->fileOptions(0); settle(); auto* options=page->findChild<QMenu*>("sendFileOptionsMenu"); options->actions()[2]->trigger(); options->close(); settle(); auto* box=qobject_cast<QDialog*>(first_top_level("editFileCaptionModal")); require(box,"theme caption page missing"); auto* caption=box->findChild<QPlainTextEdit*>("editFileCaption"); caption->setPlainText("Retained caption input"); auto selection=caption->textCursor(); selection.setPosition(1); selection.setPosition(8,QTextCursor::KeepAnchor); caption->setTextCursor(selection); applyTheme(opposite); require(caption->toPlainText()=="Retained caption input" && caption->textCursor().position()==8 && caption->textCursor().anchor()==1 && box->findChild<QPushButton*>("editFileCaptionSave")->styleSheet().contains(QString::fromUtf8(desktop_ui::design::native_settings_colors().active_text)),"caption live theme lost state or footer colors"); require(save_gui_smoke_capture(box,"send-file-caption-live-theme"),"caption live theme capture failed"); box->reject(); settle();
+            page->fileOptions(0); settle(); auto* options=page->findChild<QMenu*>("sendFileOptionsMenu"); options->actions()[2]->trigger(); options->close(); settle(); auto* box=qobject_cast<QDialog*>(first_top_level("editFileCaptionModal")); require(box,"theme caption page missing"); auto* caption=box->findChild<NativeTaggedTextEdit*>("editFileCaption"); caption->setPlainText("Retained caption input"); auto selection=caption->textCursor(); selection.setPosition(1); selection.setPosition(8,QTextCursor::KeepAnchor); caption->setTextCursor(selection); applyTheme(opposite); require(caption->toPlainText()=="Retained caption input" && caption->textCursor().position()==8 && caption->textCursor().anchor()==1 && box->findChild<QPushButton*>("editFileCaptionSave")->styleSheet().contains(QString::fromUtf8(desktop_ui::design::native_settings_colors().active_text)),"caption live theme lost state or footer colors"); require(save_gui_smoke_capture(box,"send-file-caption-live-theme"),"caption live theme capture failed"); box->reject(); settle();
         }
         auto* group=page->findChild<QCheckBox*>("sendFilesGroupItems"); require(group && group->isVisible() && group->isChecked(),"source default document grouping absent"); page->send->click(); settle(); require(page->isVisible() && count()==before,"unsupported grouped documents were silently split"); group->click(); settle(); auto* remember=page->findChild<QCheckBox*>("sendFilesRememberChoice"); require(remember->isVisible(),"changed send way did not show remember choice"); remember->click();
         composer_->setText("Keep newer draft"); page->captionField()->editor()->setPlainText("Confirmed files caption"); page->send->click(); settle(); require(wait([&] { return attachment_uploads_==0 && count()==before+2; }),"confirmed document batch not acknowledged"); require(composer_->text()=="Keep newer draft","attachment confirmation erased newer composer");
@@ -18624,7 +18692,7 @@ protected:
             const auto stashKey=qstr(peer); compose_stashes_.clear(); apply_composer_snapshot({});
             const auto baseline=count(); auto prepared=prepare_desktop_file(path); require(bool(prepared),"stash source file missing"); prepared->group_files=false; auto second=*prepared; second.name="second-stashed.txt"; prepared->caption="First stashed caption";
             composer_->setText("File source draft"); show_prepared_files({*prepared,second}); settle(); page=dynamic_cast<NativeSendFilesDialog*>(first_top_level("sendFilesModal")); require(page,"file stash source page missing"); page->captionField()->editor()->setPlainText("Last stashed caption");
-            { QPointer<QPlainTextEdit> editor=page->captionField()->editor(); QKeyEvent press(QEvent::KeyPress,Qt::Key_S,Qt::ControlModifier),release(QEvent::KeyRelease,Qt::Key_S,Qt::ControlModifier); qApp->sendEvent(editor,&press); if(editor) qApp->sendEvent(editor,&release); } settle();
+            { QPointer<NativeTaggedTextEdit> editor=page->captionField()->editor(); QKeyEvent press(QEvent::KeyPress,Qt::Key_S,Qt::ControlModifier),release(QEvent::KeyRelease,Qt::Key_S,Qt::ControlModifier); qApp->sendEvent(editor,&press); if(editor) qApp->sendEvent(editor,&release); } settle();
             require(!first_top_level("sendFilesModal") && compose_stashes_.contains(stashKey) && compose_stashes_.value(stashKey).files.size()==2 && composer_->text().isEmpty() && count()==baseline,"actual CtrlS did not stash files without sending");
             require(QFile::remove(path),"temporary source could not be removed"); composer_->setText("Keep exchanged text"); auto* corner=messages_->findChild<QAbstractButton*>("composeStash"); require(corner,"stash corner missing"); corner->click(); settle(); page=dynamic_cast<NativeSendFilesDialog*>(first_top_level("sendFilesModal")); require(page && page->files().size()==2 && page->files()[0].content.read()==prepared->content.read() && page->files()[0].caption=="First stashed caption" && page->captionField()->editor()->toPlainText()=="Last stashed caption","restored stash reread missing path or lost captions");
             require(compose_stashes_.value(stashKey).files.empty() && compose_stashes_.value(stashKey).draft.text=="Keep exchanged text","file restore lost exchanged ordinary draft"); require(save_gui_smoke_capture(page,"send-files-stash-restored"),"restored files capture failed");
@@ -19098,12 +19166,102 @@ protected:
         std::cout << "[ok ] source shortcut entry/catalog, recording, conflict, clearing, context reset/add/delete, cancellation and preference reload\n";
     }
 
+
+    void check_preview_rich_formatting() {
+        const auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
+        auto clipboard=snapshot_native_clipboard();quint64 clipboardSequence=0;const QByteArray clipboardToken=QByteArray::number(QDateTime::currentMSecsSinceEpoch())+"-format-fixture";
+        const auto restoreClipboard=qScopeGuard([&] {const auto* actual=QApplication::clipboard()->mimeData();if((clipboardSequence && native_clipboard_sequence()==clipboardSequence) || (!clipboardSequence && actual && actual->data("application/x-td-preview-clipboard-token")==clipboardToken)) QApplication::clipboard()->setMimeData(clipboard.release());});
+        const auto publishClipboard=[&](const QString& text) {for(int attempt=0;attempt<3;++attempt) {auto* data=new QMimeData;data->setText(text);data->setData("application/x-td-preview-clipboard-token",clipboardToken);QApplication::clipboard()->setMimeData(data);clipboardSequence=native_clipboard_sequence();const auto* actual=QApplication::clipboard()->mimeData();if(actual && actual->data("application/x-td-preview-clipboard-token")==clipboardToken) return;QEventLoop pause;QTimer::singleShot(50,&pause,&QEventLoop::quit);pause.exec();}throw std::runtime_error("Formatting clipboard fixture publication was replaced.");};
+        publishClipboard({});
+        const auto settle=[] { QCoreApplication::sendPostedEvents(nullptr,QEvent::LayoutRequest); qApp->processEvents(QEventLoop::AllEvents,30); };
+        const auto select=[](NativeTaggedTextEdit* field,int from,int till) { auto cursor=field->textCursor();cursor.setPosition(from);cursor.setPosition(till,QTextCursor::KeepAnchor);field->setTextCursor(cursor); };
+        NativeTaggedTextEdit field; field.setFormattingEnabled(true);field.resize(420,240);field.show();field.setFocus();settle();
+        field.setPlainText("alpha beta");select(&field,5,0);field.applyFormatting(NativeFormattingAction::Bold);
+        auto bold=field.richState();require(bold.spans.size()==1 && bold.spans[0].offset==0 && bold.spans[0].length==5 && bold.spans[0].tags=="**","bold UTF16 range differs");
+        require(field.textCursor().anchor()==5 && field.textCursor().position()==0,"formatting reversed backward selection");
+        require(field.textCursor().charFormat().fontWeight()==QFont::DemiBold,"native semibold weight differs");
+        field.undo();require(!field.hasFormatting() && field.toPlainText()=="alpha beta","format undo lost text");field.redo();require(field.richState()==bold,"format redo lost metadata");
+        select(&field,0,5);field.applyFormatting(NativeFormattingAction::Italic);require(field.richState().spans[0].tags=="**\\__","combined native tag ordering differs");
+        field.applyFormatting(NativeFormattingAction::Clear);require(!field.hasFormatting(),"clear formatting retained tags");
+        field.setRichState(bold);require(field.richState()==bold,"rich snapshot roundtrip differs");
+        field.setPlainText("line one\nline two");select(&field,0,field.toPlainText().size());field.applyFormatting(NativeFormattingAction::Blockquote);
+        const auto quoted=field.richState();if(!args_.smoke_save_dir.empty()) field.grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("rich-input-quote-runtime.png"));require(quoted.text=="line one\nline two" && quoted.blocks.size()==1 && quoted.blocks[0].tag==">" && quoted.rawText.contains(QChar::LineSeparator),"quote block changed logical text or lost native soft lines");
+        field.undo();require(!field.hasFormatting() && field.toPlainText()=="line one\nline two","quote undo left block formatting");field.redo();require(field.richState()==quoted,"quote redo lost state");
+        NativeTaggedTextEdit clone;clone.setFormattingEnabled(true);clone.setRichState(quoted);require(clone.richState()==quoted,"quote explicit snapshot lost block metadata");
+        select(&field,0,field.toPlainText().size());field.applyFormatting(NativeFormattingAction::Clear);require(!field.hasFormatting() && field.richState().rawText.isEmpty(),"quote clear left metadata or native soft lines");
+        field.setPlainText("line one\nline two");select(&field,0,field.toPlainText().size());field.applyFormatting(NativeFormattingAction::Monospace);
+        auto code=field.richState();if(!args_.smoke_save_dir.empty()) field.grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("rich-input-code-runtime.png"));require(code.blocks.size()==1 && code.blocks[0].tag==QString(3,QChar(96)),"bounded multiline monospace did not become native pre");
+        field.commitCodeLanguage(0,"cpp");require(field.richState().blocks[0].tag==QString(3,QChar(96))+"cpp","code language tag differs");field.undo();require(field.richState()==code,"language undo lost code");
+        field.setPlainText("select link");select(&field,0,6);NativeRichTextState replacement;replacement.text="linked";replacement.spans.push_back({0,6,"**"});
+        field.commitRichLink(0,6,replacement,"https://telegram.org");require(field.toPlainText()=="linked link" && field.richState().spans[0].tags.contains("https://telegram.org") && field.richState().spans[0].tags.contains("**"),"link replacement flattened text formatting");
+        field.undo();require(field.toPlainText()=="select link" && !field.hasFormatting(),"link replacement undo incomplete");
+        field.setRichState(quoted);field.moveCursor(QTextCursor::End);
+        const auto newline=[&] {QKeyEvent enter(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier,"\n");QApplication::sendEvent(&field,&enter);};
+        newline();newline();require(field.toPlainText()==quoted.text+"\n\n" && field.richState().blocks.size()==1,"quote Enter split native block");
+        newline();require(field.toPlainText()==quoted.text+"\n" && field.richState().blocks.size()==1 && field.textCursor().block().blockFormat().leftMargin()==0,"third Enter did not exit quote");field.undo();require(field.toPlainText()==quoted.text+"\n\n" && field.richState().blocks.size()==1,"quote exit Undo lost native block");field.redo();field.insertPlainText("after");require(field.toPlainText()==quoted.text+"\nafter" && field.richState().spans.back().offset+field.richState().spans.back().length<=quoted.text.size(),"typing after quote exit inherited tags");
+        field.setRichState(code);field.viewport()->repaint();int languageClicks=0;field.formattingEditRequested=[&](NativeFormattingAction action,int,int) {if(action==NativeFormattingAction::CodeLanguage) ++languageClicks;};
+        const auto headerMouse=[&](QEvent::Type type,QPoint point) {QMouseEvent event(type,QPointF(point),QPointF(field.viewport()->mapToGlobal(point)),Qt::LeftButton,type==QEvent::MouseButtonPress?Qt::LeftButton:Qt::NoButton,Qt::NoModifier);QApplication::sendEvent(field.viewport(),&event);};
+        headerMouse(QEvent::MouseButtonPress,QPoint(20,8));require(languageClicks==0,"code language opened on press");headerMouse(QEvent::MouseButtonRelease,QPoint(20,220));require(languageClicks==0,"code header release outside opened language");
+        headerMouse(QEvent::MouseButtonPress,QPoint(20,8));headerMouse(QEvent::MouseButtonRelease,QPoint(20,8));require(languageClicks==1,"code header release inside did not open language");
+        headerMouse(QEvent::MouseButtonPress,QPoint(20,8));field.insertPlainText("newer");headerMouse(QEvent::MouseButtonRelease,QPoint(20,8));require(languageClicks==1,"code header release applied after newer document edit");field.formattingEditRequested={};
+        field.setFormattingEnabled(true,true);field.setPlainText("private note");select(&field,0,12);field.applyFormatting(NativeFormattingAction::Blockquote);require(!field.hasFormatting(),"Notes accepted quote");field.applyFormatting(NativeFormattingAction::Bold);require(field.hasFormatting(),"Notes rejected basic format");
+        field.setReadOnly(true);const auto locked=field.richState();field.applyFormatting(NativeFormattingAction::Clear);require(field.richState()==locked,"readonly formatting mutated note");field.setReadOnly(false);
+        class MimeProbe final : public NativeTaggedTextEdit {public:using NativeTaggedTextEdit::insertFromMimeData;using NativeTaggedTextEdit::createMimeDataFromSelection;};
+        MimeProbe copied;copied.setFormattingEnabled(true);copied.setRichState(quoted);select(&copied,0,copied.toPlainText().size());std::unique_ptr<QMimeData> quoteMime(copied.createMimeDataFromSelection());
+        MimeProbe pasted;pasted.setFormattingEnabled(true);pasted.insertFromMimeData(quoteMime.get());auto pastedQuote=pasted.richState();require(pastedQuote.text==quoted.text && pastedQuote.blocks.size()==1 && pastedQuote.blocks[0].tag==">" && pastedQuote.rawText.contains(QChar::LineSeparator),"native rich MIME flattened quote block");pasted.undo();require(pasted.toPlainText().isEmpty() && !pasted.hasFormatting(),"native quote paste not one undo transaction");pasted.redo();require(pasted.richState()==pastedQuote,"native quote paste redo lost metadata");
+        pasted.setPlainText("prefix suffix");select(&pasted,7,7);pasted.insertFromMimeData(quoteMime.get());require(pasted.toPlainText()=="prefix \nline one\nline two\nsuffix" && pasted.richState().blocks.size()==1,"native block paste did not isolate surrounding text");pasted.undo();require(pasted.toPlainText()=="prefix suffix" && !pasted.hasFormatting(),"block boundary paste Undo left paragraphs");
+        field.setFormattingEnabled(true);NativeRichTextState paragraphRich;
+        for(const auto action:{NativeFormattingAction::Bold,NativeFormattingAction::Italic,NativeFormattingAction::Underline,NativeFormattingAction::Strikeout,NativeFormattingAction::Spoiler}) {
+            field.setPlainText("one\ntwo");select(&field,0,7);field.applyFormatting(action);const auto state=field.richState();require(state.spans.size()==1 && state.spans[0].offset==0 && state.spans[0].length==7,"cross-paragraph snapshot omitted separator tags");
+            if(action==NativeFormattingAction::Bold) paragraphRich=state;
+            field.setRichState(state);require(field.richState()==state,"cross-paragraph rich snapshot changed tags");select(&field,0,7);field.applyFormatting(action);require(!field.hasFormatting(),"cross-paragraph restored format did not toggle off");
+        }
+        field.setPlainText("one two");select(&field,0,3);field.applyFormatting(NativeFormattingAction::Bold);select(&field,4,7);field.applyFormatting(NativeFormattingAction::Bold);require(field.richState().spans.size()==2,"whitespace-gap fixture already covered space");select(&field,0,7);field.applyFormatting(NativeFormattingAction::Bold);require(!field.hasFormatting(),"native full-tag check did not skip untagged whitespace gap");
+        field.setPlainText(" \t ");select(&field,0,3);field.applyFormatting(NativeFormattingAction::Bold);require(!field.hasFormatting(),"plain whitespace acquired a native formatting tag");
+        field.setPlainText("a\nb");select(&field,0,1);field.applyFormatting(NativeFormattingAction::Monospace);select(&field,2,3);field.applyFormatting(NativeFormattingAction::Monospace);select(&field,0,3);field.applyFormatting(NativeFormattingAction::Monospace);require(field.richState().blocks.size()==1 && field.richState().blocks[0].tag==QString(3,QChar(96)),"native pre toggle treated inline code as full pre");field.applyFormatting(NativeFormattingAction::Monospace);require(!field.hasFormatting() && field.toPlainText()=="a\nb","native pre toggle removal lost paragraphs");
+        copied.setRichState(paragraphRich);select(&copied,0,7);std::unique_ptr<QMimeData> paragraphMime(copied.createMimeDataFromSelection());pasted.setPlainText("left right");select(&pasted,5,5);pasted.insertFromMimeData(paragraphMime.get());const auto paragraphPaste=pasted.richState();require(paragraphPaste.text=="left one\ntworight" && paragraphPaste.spans.size()==1 && paragraphPaste.spans[0].offset==5 && paragraphPaste.spans[0].length==7,"native paragraph clipboard paste lost separator formatting");pasted.undo();require(pasted.toPlainText()=="left right" && !pasted.hasFormatting(),"native paragraph paste not one undo group");
+        const auto wait=[&](const std::function<bool()>& ready,int timeout=5000) {QElapsedTimer elapsed;elapsed.start();while(!ready() && elapsed.elapsed()<timeout) {QEventLoop loop;QTimer::singleShot(20,&loop,&QEventLoop::quit);loop.exec();}return ready();};
+        field.setFormattingEnabled(true);field.setObjectName("composerInput");field.setStyleSheet(QString("QTextEdit {background:%1;color:%2;font-family:'Open Sans';font-size:13px;}").arg(native_resolved_color("historyComposeAreaBg",Qt::white).name(),native_settings_body_ink().name()));field.setPlainText("hidden spoiler after");select(&field,0,6);field.applyFormatting(NativeFormattingAction::Spoiler);select(&field,19,19);field.viewport()->update();require(wait([&] {return field.property("nativeRichSpoilerMaskReady").toBool() && field.property("nativeRichSpoilerOpacity").toDouble()>.99;}),"source text spoiler mask/obscured state did not become ready");require(save_gui_smoke_capture(&field,"rich-spoiler-obscured"),"spoiler obscured capture failed");const auto spoilerState=field.richState();const int beforeFrame=field.property("nativeRichSpoilerFrame").toInt();require(wait([&] {return field.property("nativeRichSpoilerFrame").toInt()!=beforeFrame;}),"text spoiler animation did not advance");select(&field,3,3);require(wait([&] {return field.property("nativeRichSpoilerOpacity").toDouble()<.01;}),"caret did not reveal native spoiler");require(field.richState()==spoilerState,"spoiler reveal changed document/undo state");require(save_gui_smoke_capture(&field,"rich-spoiler-revealed"),"spoiler revealed capture failed");
+        field.hide();settle();
+        ensure_modal_host(); modal_host_->dismissAll(); client_=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),"alice"); ++session_generation_; store_.clear(); store_.set_account_scope("format-fixture"); store_.set_current_user("alice"); store_.apply_sync(client_->conversation_sync()); store_.set_selected_conversation("ref_user_hello_blake"); conversation_->setText("ref_user_hello_blake"); logged_in_=true; connecting_=false; sidebar_folder_=SidebarFolder::All; selected_native_folder_.clear(); chat_filter_->clear(); compose_stashes_.clear(); apply_composer_snapshot({}); render_store(); settle();
+        composer_->setFormattingEnabled(true);composer_->setText("Keep formatted draft");select(composer_,0,4);composer_->applyFormatting(NativeFormattingAction::Bold);
+        const auto original=composer_snapshot();composer_->setText("other");apply_composer_snapshot(original);require(composer_->richState()==original.rich,"composer snapshot flattened format");
+        const auto count=store_.selected_conversation()->messages.size();send_message();require(composer_->richState()==original.rich && store_.selected_conversation()->messages.size()==count,"plain transport consumed formatted draft");
+        require(exchange_compose_stash(),"formatted Stash exchange rejected");require(!send_compose_stash() && compose_stashes_.contains(qstr(store_.selected_conversation_id())),"formatted Stash sent plain text");require(exchange_compose_stash() && composer_->richState()==original.rich,"Stash exchange flattened format");
+        PreparedDesktopFile first;first.name="first.txt";first.mime="text/plain";first.content=desktop_ui::PreparedFileContent::fromBytes(QByteArray("first"));
+        auto second=first;second.identity=std::make_shared<const char>(0);second.name="second.txt";
+        auto page=show_prepared_files({first,second});settle();require(page && page->captionField()->editor()->richState()==original.rich,"attachment transition flattened draft");
+        require(page->reorderFiles(1,0) && page->files()[0].caption_rich==original.rich,"file reorder lost rich caption");require(page->reorderFiles(0,1) && page->captionField()->editor()->richState()==original.rich,"file reorder did not restore rich caption");
+        page->reject();settle();require(composer_->richState()==original.rich,"attachment Cancel flattened draft");
+        auto newer=original;newer.text="newer";newer.rich={};apply_composer_snapshot(newer);page=show_prepared_files({first});settle();select(composer_,0,5);composer_->applyFormatting(NativeFormattingAction::Italic);const auto newerRich=composer_->richState();page->reject();settle();require(composer_->richState()==newerRich,"Cancel overwrote newer formatting-only draft");
+        show_schedule_message_dialog();settle();auto* keptSchedule=dynamic_cast<NativeDateTimeDialog*>(first_top_level("scheduleMessageModal"));require(keptSchedule,"formatted schedule picker missing");const auto keptTime=keptSchedule->collect();keptSchedule->submitButton()->click();settle();require(keptSchedule->isVisible() && keptSchedule->collect()==keptTime && composer_->richState()==newerRich && store_.selected_conversation()->messages.size()==count,"unsupported formatted schedule consumed draft/time or sent plain text");keptSchedule->reject();settle();
+        auto forwardedRich=original;forwardedRich.mode="Forward";forwardedRich.target=qstr(store_.selected_conversation()->messages.front().message_id);forwardedRich.forward_source=qstr(store_.selected_conversation_id());forwardedRich.forward_targets={forwardedRich.target};submit_forward_draft(store_.selected_conversation_id(),forwardedRich);require(!forward_inflight_ && store_.selected_conversation()->messages.size()==count && composer_->richState()==newerRich,"formatted forward comment bypassed plain transport guard");
+        const auto openLink=[&](const QString& text) {composer_->setText(text);select(composer_,0,text.size());composer_->applyFormatting(NativeFormattingAction::Link);settle();return qobject_cast<QDialog*>(first_top_level("formatLinkModal"));};
+        require(validate_rich_link("telegram.org")=="http://telegram.org" && validate_rich_link("  https://telegram.org/path  ")=="https://telegram.org/path" && validate_rich_link("tg://resolve?domain=telegram")=="tg://resolve?domain=telegram" && validate_rich_link("tonsite://test.ton")=="tonsite://test.ton","native URL normalization differs");
+        require(validate_rich_link("javascript://example.org").isEmpty() && validate_rich_link("ftp://example.org").isEmpty() && validate_rich_link("not a url").isEmpty(),"native URL rejection differs");
+        publishClipboard("https://telegram.org/fixture");auto* linkBox=openLink("Keep linked text");require(linkBox && linkBox->width()==320,"source link editor missing");auto* url=linkBox->findChild<NativeTaggedTextEdit*>("formatLinkUrl");auto* text=linkBox->findChild<NativeTaggedTextEdit*>("formatLinkText");auto* create=linkBox->findChild<QPushButton*>("formatLinkCreate");require(url && url->toPlainText()=="https://telegram.org/fixture" && text && create && text->toPlainText()=="Keep linked text" && text->parentWidget()->height()==55 && url->parentWidget()->height()>=55,"source link fields/text geometry missing");
+        url->setPlainText("javascript://example.org");create->click();require(linkBox->isVisible() && dynamic_cast<NativeRichDialogField*>(url->parentWidget())->errorShown(),"invalid link accepted");
+        url->setPlainText("telegram.org");{QEventLoop animation;QTimer::singleShot(200,&animation,&QEventLoop::quit);animation.exec();}require(save_gui_smoke_capture(linkBox,"rich-link-editor"),"link editor capture failed");create->click();settle();require(composer_->richState().spans.size()==1 && composer_->richState().spans[0].tags=="http://telegram.org","link Save did not apply normalized URL");composer_->undo();require(composer_->text()=="Keep linked text" && !composer_->hasFormatting(),"link Save not one undo action");
+        publishClipboard({});linkBox=openLink("Keep Cancel");const auto beforeCancel=composer_->richState();linkBox->reject();settle();require(composer_->richState()==beforeCancel,"link Cancel changed draft");
+        linkBox=openLink("Keep newer");url=linkBox->findChild<NativeTaggedTextEdit*>("formatLinkUrl");url->setPlainText("telegram.org");select(composer_,0,4);composer_->applyFormatting(NativeFormattingAction::Bold);const auto changedWhileOpen=composer_->richState();linkBox->findChild<QPushButton*>("formatLinkCreate")->click();settle();require(composer_->richState()==changedWhileOpen && !first_top_level("formatLinkModal"),"stale link overwrote newer formatting");
+        linkBox=openLink("Keep actor");url=linkBox->findChild<NativeTaggedTextEdit*>("formatLinkUrl");url->setPlainText("telegram.org");const auto actorBefore=composer_->richState();++session_generation_;linkBox->findChild<QPushButton*>("formatLinkCreate")->click();settle();require(composer_->richState()==actorBefore && !first_top_level("formatLinkModal"),"stale account link changed draft");
+        composer_->setText("date text");select(composer_,0,9);composer_->applyFormatting(NativeFormattingAction::Date);settle();auto* calendar=dynamic_cast<NativeCalendarDialog*>(first_top_level("formatDateCalendarModal"));require(calendar && calendar->view->minimum()==QDate(1970,1,1) && calendar->view->maximum()==QDate(2036,12,31),"source date calendar range differs");
+        QMetaObject::invokeMethod(calendar->view,"dateChosen",Qt::DirectConnection,Q_ARG(QDate,QDate(2030,6,15)));settle();auto* date=dynamic_cast<NativeDateTimeDialog*>(first_top_level("formatDateTimeModal"));require(date && date->date()==QDate(2030,6,15) && date->minimum()==1000 && date->maximum()==2114380800000,"source date-time handoff/range differs");require(save_gui_smoke_capture(date,"rich-date-time"),"date capture failed");const auto expectedDate=date->collect()/1000;date->submitButton()->click();settle();require(composer_->richState().spans.size()==1 && composer_->richState().spans[0].tags=="custom-date://"+QString::number(expectedDate),"custom date text tag differs");
+        select(composer_,4,4);composer_->applyFormatting(NativeFormattingAction::Date);settle();date=dynamic_cast<NativeDateTimeDialog*>(first_top_level("formatDateTimeModal"));require(date && !first_top_level("formatDateCalendarModal"),"editing existing date reopened calendar");date->reject();settle();
+        composer_->setText("int value;\nreturn value;");select(composer_,0,composer_->text().size());composer_->applyFormatting(NativeFormattingAction::Monospace);composer_->applyFormatting(NativeFormattingAction::CodeLanguage);settle();auto* codeBox=qobject_cast<QDialog*>(first_top_level("codeLanguageModal"));require(codeBox && codeBox->width()==320,"source code language box missing");auto* language=codeBox->findChild<NativeTaggedTextEdit*>("codeLanguageInput");require(language && language->parentWidget()->height()==36,"code language limit differs");language->setPlainText("not valid");codeBox->findChild<QPushButton*>("codeLanguageSave")->click();require(codeBox->isVisible() && dynamic_cast<NativeRichDialogField*>(language->parentWidget())->errorShown(),"invalid code language accepted");language->setPlainText(QString(50,QLatin1Char('a')));require(language->toPlainText().size()==48,"source code language soft-limit excess differs");language->setPlainText("c++");require(save_gui_smoke_capture(codeBox,"rich-code-language"),"code language capture failed");codeBox->findChild<QPushButton*>("codeLanguageSave")->click();settle();require(composer_->richState().blocks.size()==1 && composer_->richState().blocks[0].tag==QString(3,QChar(96))+"c++","code language Save lost pre");
+        composer_->setText("menu selection");select(composer_,0,4);QContextMenuEvent context(QContextMenuEvent::Mouse,QPoint(10,10),composer_->mapToGlobal(QPoint(10,10)));QApplication::sendEvent(composer_->viewport(),&context);settle();auto* menu=composer_->findChild<QMenu*>("richTextContextMenu");auto* formatting=menu?menu->findChild<QMenu*>("textFormattingMenu"):nullptr;require(menu && formatting,"native Formatting submenu missing");QStringList labels;for(auto* action:formatting->actions()) if(!action->isSeparator()) labels.push_back(action->text().section('\t',0,0));require(labels==QStringList{"Bold","Italic","Underline","Strikethrough","Quote","Monospace","Spoiler","Create link","Date","Clear formatting"},"source Formatting menu order differs");require(save_gui_smoke_capture(formatting,"rich-formatting-submenu"),"formatting menu capture failed");menu->close();settle();
+        composer_->setText("Keep note owner");show_peer_contact_form("blake",true);settle();auto* noteBox=qobject_cast<QDialog*>(first_top_level("peerContactModal"));require(noteBox,"formatted Notes form missing");auto* note=noteBox->findChild<NativeTaggedTextEdit*>("peerContactNote");require(note && note->formattingEnabled(),"Notes rich editor disabled");note->setPlainText("Private rich note");select(note,0,7);note->applyFormatting(NativeFormattingAction::Bold);const auto noteSubmitted=note->richState();QPushButton* done=nullptr;for(auto* button:noteBox->findChildren<QPushButton*>()) if(button->text()=="Done") done=button;require(done,"Notes Done missing");done->click();note->applyFormatting(NativeFormattingAction::Italic);const auto newerNote=note->richState();const auto noteKey=qstr(store_.account_scope())+"/blake";require(wait([&] {return private_contact_note_formats_.value(noteKey)==noteSubmitted;}),"Notes ACK did not preserve captured formatting");require(noteBox->isVisible() && note->richState()==newerNote && composer_->text()=="Keep note owner","Notes ACK discarded newer format or touched composer");done->click();require(wait([&] {return private_contact_note_formats_.value(noteKey)==newerNote && !first_top_level("peerContactModal");}),"second Notes save did not commit current state");show_peer_contact_form("blake",true);settle();noteBox=qobject_cast<QDialog*>(first_top_level("peerContactModal"));note=noteBox?noteBox->findChild<NativeTaggedTextEdit*>("peerContactNote"):nullptr;require(note && note->richState()==newerNote,"reopening Notes flattened saved formatting");require(save_gui_smoke_capture(noteBox,"rich-contact-note"),"formatted Notes capture failed");noteBox->reject();settle();
+        composer_->setText("Keep ACK format");const auto submittedPlain=composer_snapshot();select(composer_,0,4);composer_->applyFormatting(NativeFormattingAction::Bold);const auto afterSubmit=composer_->richState();finish_scheduled_composer(store_.selected_conversation_id(),submittedPlain,false);require(composer_->richState()==afterSubmit,"scheduled ACK cleared newer formatting-only draft");finish_submitted_composer_edit(store_.selected_conversation_id(),submittedPlain);require(composer_->richState()==afterSubmit,"edit ACK cleared newer formatting-only draft");
+        composer_->clear();
+        std::cout << "[ok ] rich formats, source tags/weights/selection, undo-redo, quote/pre snapshots, Notes rules, kept drafts/Stash/attachment Cancel and plain transport guards\n";
+    }
+
     void run_preview_focused_frontend_smoke() {
         activate_smoke_window();
         try {
             QElapsedTimer timer; timer.start(); while((!logged_in_ || !client_) && timer.elapsed()<5000) { QEventLoop loop; QTimer::singleShot(20,&loop,&QEventLoop::quit); loop.exec(); }
             if(!client_ || !desktop_ui::is_preview_backend(*client_) || !active_cache_file_.empty()) throw std::runtime_error("focused checks require isolated preview backend");
-            if(args_.preview_mime) check_preview_composer_mime(); else if(args_.preview_covers) check_preview_video_covers(); else if(args_.preview_security) check_preview_security(); else if(args_.preview_files) check_preview_files(); else if(args_.preview_stash) check_preview_stash(); else if(args_.preview_timeline) check_preview_timeline_navigation(); else if(args_.preview_shortcuts) check_preview_shortcuts(); else if(args_.preview_tray) check_preview_tray_badge(); else if(args_.preview_boost) check_preview_boost(); else if(args_.preview_checklist) check_preview_checklist(); else if(args_.preview_manage) check_preview_management(); else if(args_.preview_sharing) check_preview_sharing(); else if(args_.preview_notifications) check_preview_notifications(); else if(args_.preview_menus) check_preview_header_peer_menus(true); else if(args_.preview_calls) check_preview_calls(); else if(args_.preview_colors) check_preview_peer_colors(); else if(args_.preview_proxy) check_preview_proxy(); else if(args_.preview_photo) check_preview_photo_editor(); else if(args_.preview_language) check_preview_language(); else if(args_.preview_channel) check_preview_channel_description(); else if(args_.preview_group) check_preview_group_options(); else if(args_.preview_birthday) check_preview_birthday(); else if(args_.preview_media) check_preview_media_preferences(); else if(args_.preview_power) check_preview_power_usage(); else if(args_.preview_typing) check_preview_typing(); else check_preview_contact_note_limit(); if(modal_host_) modal_host_->dismissAll(); std::cout << (args_.preview_mime ? "desktop preview mime frontend smoke ok\n" : args_.preview_covers ? "desktop preview covers frontend smoke ok\n" : args_.preview_security ? "desktop preview security frontend smoke ok\n" : args_.preview_files ? "desktop preview files frontend smoke ok\n" : args_.preview_stash ? "desktop preview stash frontend smoke ok\n" : args_.preview_timeline ? "desktop preview timeline frontend smoke ok\n" : args_.preview_shortcuts ? "desktop preview shortcuts frontend smoke ok\n" : args_.preview_tray ? "desktop preview tray frontend smoke ok\n" : args_.preview_boost ? "desktop preview boost frontend smoke ok\n" : args_.preview_checklist ? "desktop preview checklist frontend smoke ok\n" : args_.preview_manage ? "desktop preview management frontend smoke ok\n" : args_.preview_sharing ? "desktop preview sharing frontend smoke ok\n" : args_.preview_notifications ? "desktop preview notifications frontend smoke ok\n" : args_.preview_menus ? "desktop preview menus frontend smoke ok\n" : args_.preview_calls ? "desktop preview calls frontend smoke ok\n" : args_.preview_colors ? "desktop preview colors frontend smoke ok\n" : args_.preview_proxy ? "desktop preview proxy frontend smoke ok\n" : args_.preview_photo ? "desktop preview photo frontend smoke ok\n" : args_.preview_language ? "desktop preview language frontend smoke ok\n" : args_.preview_channel ? "desktop preview channel frontend smoke ok\n" : args_.preview_group ? "desktop preview group frontend smoke ok\n" : args_.preview_birthday ? "desktop preview birthday frontend smoke ok\n" : args_.preview_media ? "desktop preview media frontend smoke ok\n" : args_.preview_power ? "desktop preview power frontend smoke ok\n" : args_.preview_typing ? "desktop preview typing frontend smoke ok\n" : "desktop preview contacts frontend smoke ok\n"); qApp->exit(0);
+            if(args_.preview_format) check_preview_rich_formatting(); else if(args_.preview_mime) check_preview_composer_mime(); else if(args_.preview_covers) check_preview_video_covers(); else if(args_.preview_security) check_preview_security(); else if(args_.preview_files) check_preview_files(); else if(args_.preview_stash) check_preview_stash(); else if(args_.preview_timeline) check_preview_timeline_navigation(); else if(args_.preview_shortcuts) check_preview_shortcuts(); else if(args_.preview_tray) check_preview_tray_badge(); else if(args_.preview_boost) check_preview_boost(); else if(args_.preview_checklist) check_preview_checklist(); else if(args_.preview_manage) check_preview_management(); else if(args_.preview_sharing) check_preview_sharing(); else if(args_.preview_notifications) check_preview_notifications(); else if(args_.preview_menus) check_preview_header_peer_menus(true); else if(args_.preview_calls) check_preview_calls(); else if(args_.preview_colors) check_preview_peer_colors(); else if(args_.preview_proxy) check_preview_proxy(); else if(args_.preview_photo) check_preview_photo_editor(); else if(args_.preview_language) check_preview_language(); else if(args_.preview_channel) check_preview_channel_description(); else if(args_.preview_group) check_preview_group_options(); else if(args_.preview_birthday) check_preview_birthday(); else if(args_.preview_media) check_preview_media_preferences(); else if(args_.preview_power) check_preview_power_usage(); else if(args_.preview_typing) check_preview_typing(); else check_preview_contact_note_limit(); if(modal_host_) modal_host_->dismissAll(); std::cout << (args_.preview_format ? "desktop preview format frontend smoke ok\n" : args_.preview_mime ? "desktop preview mime frontend smoke ok\n" : args_.preview_covers ? "desktop preview covers frontend smoke ok\n" : args_.preview_security ? "desktop preview security frontend smoke ok\n" : args_.preview_files ? "desktop preview files frontend smoke ok\n" : args_.preview_stash ? "desktop preview stash frontend smoke ok\n" : args_.preview_timeline ? "desktop preview timeline frontend smoke ok\n" : args_.preview_shortcuts ? "desktop preview shortcuts frontend smoke ok\n" : args_.preview_tray ? "desktop preview tray frontend smoke ok\n" : args_.preview_boost ? "desktop preview boost frontend smoke ok\n" : args_.preview_checklist ? "desktop preview checklist frontend smoke ok\n" : args_.preview_manage ? "desktop preview management frontend smoke ok\n" : args_.preview_sharing ? "desktop preview sharing frontend smoke ok\n" : args_.preview_notifications ? "desktop preview notifications frontend smoke ok\n" : args_.preview_menus ? "desktop preview menus frontend smoke ok\n" : args_.preview_calls ? "desktop preview calls frontend smoke ok\n" : args_.preview_colors ? "desktop preview colors frontend smoke ok\n" : args_.preview_proxy ? "desktop preview proxy frontend smoke ok\n" : args_.preview_photo ? "desktop preview photo frontend smoke ok\n" : args_.preview_language ? "desktop preview language frontend smoke ok\n" : args_.preview_channel ? "desktop preview channel frontend smoke ok\n" : args_.preview_group ? "desktop preview group frontend smoke ok\n" : args_.preview_birthday ? "desktop preview birthday frontend smoke ok\n" : args_.preview_media ? "desktop preview media frontend smoke ok\n" : args_.preview_power ? "desktop preview power frontend smoke ok\n" : args_.preview_typing ? "desktop preview typing frontend smoke ok\n" : "desktop preview contacts frontend smoke ok\n"); qApp->exit(0);
         } catch(const std::exception& error) { std::cerr << "desktop preview focused frontend smoke failed: " << error.what() << "\n"; qApp->exit(1); }
     }
 
@@ -20505,7 +20663,7 @@ protected:
             edit_first->clear(); edit_last->clear(); button(edit_peer,"Done")->click();
             require(dynamic_cast<NativeFloatingLineEdit*>(edit_first)->errorShown(),"Edit Contact accepted two empty names");
             edit_first->setText("Blake"); edit_last->setText("Edited");
-            auto* edit_note=edit_peer->findChild<QPlainTextEdit*>("peerContactNote"); auto* edit_note_field=edit_peer->findChild<QWidget*>("peerContactNoteField"); require(edit_note && edit_note_field,"native multiline note field missing");
+            auto* edit_note=edit_peer->findChild<NativeTaggedTextEdit*>("peerContactNote"); auto* edit_note_field=edit_peer->findChild<QWidget*>("peerContactNoteField"); require(edit_note && edit_note_field,"native multiline note field missing");
             edit_note->setPlainText("First line"); edit_note->setFocus(); auto note_cursor=edit_note->textCursor(); note_cursor.movePosition(QTextCursor::End); edit_note->setTextCursor(note_cursor);
             QKeyEvent note_enter(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier); QApplication::sendEvent(edit_note,&note_enter); edit_note->insertPlainText("Second line");
             require(edit_note->toPlainText()=="First line\nSecond line" && edit_peer->isVisible(),"note Enter submitted contact instead of retaining a newline");
@@ -20532,7 +20690,7 @@ protected:
             require(wait([this] { return !first_top_level("peerContactModal") && chat_header_title_->text()=="Blake Edited" && detail_title_label_->text()=="Blake Edited"; }),"Edit Contact did not save/refresh its alias and close");
             require(private_contact_notes_.value(qstr(store_.account_scope())+"/blake")=="First line\nSecond line","successful contact save lost note line breaks");
             run_detail_contact_action("edit_contact","blake"); auto* delete_peer=first_top_level("peerContactModal"); require(delete_peer,"delete contact form missing");
-            auto* reopened_note=delete_peer->findChild<QPlainTextEdit*>("peerContactNote");
+            auto* reopened_note=delete_peer->findChild<NativeTaggedTextEdit*>("peerContactNote");
             require(wait([reopened_note] { return reopened_note->verticalScrollBar()->maximum()==0; }),"reopened short note does not settle without scrolling");
             require(wait([delete_peer] { for(auto* motion:delete_peer->findChildren<QAbstractAnimation*>()) if(motion->state()!=QAbstractAnimation::Stopped) return false; return true; }),"reopened contact field motion did not settle");
             auto* delete_first=delete_peer->findChild<QLineEdit*>("peerContactFirstName"); delete_first->setText("Preserved draft");
@@ -20575,7 +20733,7 @@ protected:
             const auto notes_before_rejection=private_contact_notes_; const auto phone_before_rejection=contact_phone_preferences_;
             show_peer_contact_form(qstr(store_.current_user_id())); auto* rejected_peer=first_top_level("peerContactModal"); require(rejected_peer,"peer rejection fixture missing");
             auto* rejected_first=rejected_peer->findChild<QLineEdit*>("peerContactFirstName"); auto* rejected_last=rejected_peer->findChild<QLineEdit*>("peerContactLastName");
-            rejected_first->setText("Keep peer"); rejected_last->setText("draft"); rejected_peer->findChild<QPlainTextEdit*>("peerContactNote")->setPlainText("Rejected private note\nSecond line");
+            rejected_first->setText("Keep peer"); rejected_last->setText("draft"); rejected_peer->findChild<NativeTaggedTextEdit*>("peerContactNote")->setPlainText("Rejected private note\nSecond line");
             rejected_peer->findChild<QCheckBox*>("peerContactSharePhone")->setChecked(false);
             auto* rejected_done=button(rejected_peer,"Done"); rejected_done->click();
             require(rejected_peer->isVisible() && !rejected_done->isEnabled(),"peer contact closed before actual response");
@@ -24234,6 +24392,7 @@ protected:
         for(auto* footer:findChildren<QWidget*>("drawerFooter")) static_cast<NativeDrawerFooter*>(footer)->refreshPalette();
         for(auto* widget:findChildren<QWidget*>()) if(widget->property("nativeSettingsHelpDivider").toBool()) static_cast<NativeSettingsHelpDivider*>(widget)->refreshPalette();
         for(auto* widget:findChildren<QWidget*>()) if(widget->property("nativeFloatingTextArea").toBool()) static_cast<NativeContactNoteField*>(widget)->refreshNativePalette();
+        for(auto* widget:findChildren<QWidget*>()) if(auto* field=dynamic_cast<NativeRichDialogField*>(widget)) field->refreshNativePalette();
         for(auto* field:findChildren<QLineEdit*>("renameSendFileInput")) refresh_send_file_name_palette(field);
         for(auto* field:findChildren<QLineEdit*>()) if(field->property("nativeCompactUsername").toBool()) static_cast<NativeFloatingLineEdit*>(field)->refreshLinkPalette();
         for(auto* label:findChildren<QLabel*>()) { const auto key=label->property("nativeDrawerIcon").toString(); if(!key.isEmpty()) label->setPixmap(line_icon(key,24,native_drawer_icon_ink()).pixmap(24,24)); }
@@ -25013,9 +25172,84 @@ protected:
         auto* footer=new QWidgetAction(menu); footer->setProperty("nativeMenuDecoration",true); auto* padding=new QWidget(); padding->setStyleSheet("background:transparent;"); padding->setFixedHeight(5); padding->setMinimumWidth(0); footer->setDefaultWidget(padding); menu->addAction(footer);
     }
 
+    static QString validate_rich_link(const QString& value) {
+        // qthelp::validate_url,lib_base42a0e5d: preserve native protocols and
+        // http fallback,including its unanchored host/path matching behavior.
+        const auto text=value.trimmed();if(text.isEmpty()) return {};
+        const auto options=QRegularExpression::UseUnicodePropertiesOption;
+        const QString prefix=QString::fromUtf8(R"((?<![\w\$\-\_%=\.]))");
+        const QString label=QString::fromUtf8(R"([A-Za-zА-ЯЁа-яё0-9\-\_]+\.)");
+        const QString suffix=QString::fromUtf8(R"(([A-Za-zрф\-\d]{2,22})(\:\d+)?))");
+        const QRegularExpression domain(prefix+"(?:([a-zA-Z]+)://)?((?:"+label+"){1,10}"+suffix,options);
+        const QRegularExpression explicitDomain(prefix+"(?:([a-zA-Z]+)://)((?:"+label+"){0,10}"+suffix,options);
+        const QRegularExpression explicitIp(prefix+R"((?:([a-zA-Z]+)://)(((25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)(\:\d+)?))",options);
+        const auto host=explicitDomain.match(text),ip=explicitIp.match(text);
+        if(!host.hasMatch() && !ip.hasMatch()) { const auto match=domain.match(text);return match.hasMatch() && !match.capturedStart() ? "http://"+text : QString(); }
+        if(host.capturedStart()!=0 && ip.capturedStart()!=0) return {};
+        const auto protocol=QRegularExpression("^([a-zA-Z]+)://").match(text).captured(1).toLower();
+        return QStringList{"http","https","tg","ton","tonsite"}.contains(protocol)?text:QString();
+    }
+    void configure_rich_input(NativeTaggedTextEdit* field,bool notes=false,std::function<bool()> valid={}) {
+        field->setFormattingEnabled(true,notes);field->setRichQuoteColor(account_name_color().name);field->configureFormattingMenu=[this](QMenu* menu) { configure_telegram_menu(menu); };
+        field->formattingContextValid=valid?std::move(valid):std::function<bool()>([this,field=QPointer<NativeTaggedTextEdit>(field)] { return field && client_ && logged_in_ && store_.selected_conversation() && !selected_peer_read_only(); });
+        if(!notes) field->formattingEditRequested=[this,field=QPointer<NativeTaggedTextEdit>(field)](NativeFormattingAction action,int first,int last) { if(field) show_rich_input_editor(field,action,first,last); };
+    }
+    void show_rich_input_editor(QPointer<NativeTaggedTextEdit> field,NativeFormattingAction action,int first,int last) {
+        if(!field || first<0 || last<first || last>field->toPlainText().size() || (field->formattingContextValid && !field->formattingContextValid())) return;
+        const auto provider=client_;const auto generation=session_generation_;const auto user=store_.current_user_id(),scope=store_.account_scope(),peer=store_.selected_conversation_id();const auto revision=field->richRevision();
+        const auto valid=[this,field,provider,generation,user,scope,peer,revision] { return field && field->isVisible() && field->isEnabled() && !field->isReadOnly() && field->richRevision()==revision && provider==client_ && generation==session_generation_ && scope==store_.account_scope() && user==store_.current_user_id() && peer==store_.selected_conversation_id() && (!field->formattingContextValid || field->formattingContextValid()); };
+        auto full=field->richState();NativeRichTextState selected;selected.text=full.text.mid(first,last-first);
+        if(!full.rawText.isEmpty()) selected.rawText=full.rawText.mid(first,last-first);
+        QString link;
+        for(const auto& span:full.spans) { const int from=std::max(first,span.offset),till=std::min(last,span.offset+span.length);if(from>=till) continue;selected.spans.push_back({from-first,till-from,span.tags});for(const auto& tag:span.tags.split(QChar(92))) if(tag.contains('.') || tag.contains(':')) link=tag; }
+        const auto restoreFocus=[this,field] { QTimer::singleShot(0,this,[this,field] { if(field && field->isVisible() && (!modal_host_ || !modal_host_->activeDialog() || modal_host_->activeDialog()->isAncestorOf(field))) field->setFocus(); }); };
+        if(action==NativeFormattingAction::CodeLanguage) {
+            QString language;for(const auto& block:full.blocks) if(block.position==first && block.tag.startsWith(QString(3,QChar(96)))) language=block.tag.mid(3);
+            auto* box=new QDialog(this);box->setObjectName("codeLanguageModal");box->setAttribute(Qt::WA_DeleteOnClose);box->setFixedWidth(320);auto* root=new QVBoxLayout(box);root->setContentsMargins(24,0,24,10);root->setSpacing(8);
+            auto* title=new NativeSettingsTitle("Code Language");title->setFixedHeight(48);root->addWidget(title);auto* help=new QLabel("Language for syntax highlighting.");help->setWordWrap(true);help->setStyleSheet(QString("font-size:13px;color:%1;").arg(native_settings_body_ink().name()));root->addWidget(help);
+            auto* input=new NativeRichDialogField("Auto-Detect",false,box);input->setCodeLanguageMode();input->setObjectName("codeLanguageField");input->editor->setObjectName("codeLanguageInput");input->editor->setPlainText(language.trimmed());input->editor->setInputMethodHints(Qt::ImhLatinOnly|Qt::ImhNoAutoUppercase|Qt::ImhNoPredictiveText);root->addWidget(input);
+            auto* actions=new QHBoxLayout();actions->addStretch();auto* cancel=new NativeBoxButton("Cancel");auto* save=new NativeBoxButton("Save");save->setObjectName("codeLanguageSave");for(auto* button:{cancel,save}) {button->setProperty("nativeCallFooter",true);style_native_box_button(button);button->setFixedHeight(34);button->setAutoDefault(false);actions->addWidget(button);}root->addLayout(actions);
+            const auto commit=[field,first,valid,box,input] { if(!valid()) {box->reject();return;}const auto value=input->editor->toPlainText().trimmed();if(!QRegularExpression("^[a-zA-Z0-9+\\-]*$").match(value).hasMatch()) {input->showError();return;}field->commitCodeLanguage(first,value);box->accept(); };
+            connect(save,&QPushButton::clicked,box,commit);input->submit=commit;input->heightChanged=[box,root] {root->invalidate();root->activate();box->resize(320,root->sizeHint().height());};connect(cancel,&QPushButton::clicked,box,&QDialog::reject);connect(box,&QDialog::finished,this,[restoreFocus] {restoreFocus();});present_dialog(box);input->editor->setFocus();input->editor->selectAll();return;
+        }
+        if(action==NativeFormattingAction::Date || link.startsWith("custom-date://")) {
+            const auto showTime=[this,field,first,last,selected,valid,restoreFocus](qint64 seconds) {
+                if(!valid()) return;
+                auto* box=make_native_date_time_dialog("formatDateTimeModal","Choose date and time","Save",seconds*1000,[] {return qint64(1000);},[] {return qint64(2114380800000);});box->contextValid=valid;
+                box->commit=[field,first,last,selected,valid](qint64 ms) {if(!valid()) return false;field->commitRichLink(first,last,selected,"custom-date://"+QString::number(ms/1000));return true;};
+                connect(box,&QDialog::finished,this,[restoreFocus] {restoreFocus();});present_dialog(box);box->body()->clock->focusFast();
+            };
+            const qint64 existing=link.startsWith("custom-date://")?link.mid(14).toLongLong():0;
+            if(existing>0) {showTime(existing);return;}
+            auto* calendar=new NativeCalendarDialog(QDate::currentDate(),QDate::currentDate(),QDate(1970,1,1),QDate(2036,12,31),this);calendar->setObjectName("formatDateCalendarModal");calendar->refreshNativePalette();
+            connect(calendar->view,&desktop_ui::NativeCalendarView::dateChosen,calendar,[calendar=QPointer<NativeCalendarDialog>(calendar),valid,showTime](QDate date) { if(!calendar) return;if(!valid()) {calendar->reject();return;}calendar->accept();showTime(QDateTime(date,QTime(12,0)).toSecsSinceEpoch()); });
+            connect(calendar->view,&desktop_ui::NativeCalendarView::monthYearRequested,calendar,[this,calendar=QPointer<NativeCalendarDialog>(calendar),valid](QDate date) {if(!calendar || !valid()) return;auto* picker=new NativeCalendarMonthDialog(date,calendar->view->minimum(),calendar->view->maximum(),this);picker->chosen=[calendar,valid](QDate month) {if(calendar && valid()) calendar->view->showMonth(month);};connect(calendar,&QDialog::finished,picker,&QDialog::reject);present_dialog(picker);});
+            connect(calendar,&QDialog::finished,this,[restoreFocus] {restoreFocus();});present_dialog(calendar);return;
+        }
+        if(action!=NativeFormattingAction::Link) return;
+        QString initial=link.trimmed();if(initial.isEmpty()) {const auto clipboard=QApplication::clipboard()->text().trimmed();for(const auto& protocol:QStringList{"http://","https://","tonsite://"}) if(clipboard.startsWith(protocol)) {initial=clipboard;break;}}
+        auto* box=new QDialog(this);box->setObjectName("formatLinkModal");box->setAttribute(Qt::WA_DeleteOnClose);box->setFixedWidth(320);auto* root=new QVBoxLayout(box);root->setContentsMargins(0,0,0,0);root->setSpacing(0);
+        auto* title=new NativeSettingsTitle(initial.isEmpty()?"Create link":"Edit link");title->setContentsMargins(24,0,24,0);title->setFixedHeight(48);root->addWidget(title);
+        auto* wrap=new QWidget();auto* fields=new QVBoxLayout(wrap);fields->setContentsMargins(22,0,22,10);fields->setSpacing(10);auto* text=new NativeRichDialogField("Text",true,wrap);text->setObjectName("formatLinkTextField");text->editor->setObjectName("formatLinkText");text->editor->setRichState(selected);auto* url=new NativeRichDialogField("URL",false,wrap);url->setObjectName("formatLinkUrlField");url->editor->setObjectName("formatLinkUrl");url->editor->setPlainText(initial);url->editor->setInputMethodHints(Qt::ImhUrlCharactersOnly|Qt::ImhNoAutoUppercase|Qt::ImhNoPredictiveText);fields->addWidget(text);fields->addWidget(url);root->addWidget(wrap);
+        auto* actions=new QHBoxLayout();actions->setContentsMargins(6,10,10,10);actions->setSpacing(0);actions->addStretch();auto* cancel=new NativeBoxButton("Cancel");auto* create=new NativeBoxButton("Create");create->setObjectName("formatLinkCreate");for(auto* button:{cancel,create}) {button->setProperty("nativeCallFooter",true);style_native_box_button(button);button->setFixedHeight(34);button->setAutoDefault(false);actions->addWidget(button);}root->addLayout(actions);
+        const auto fit=[box,root] {root->invalidate();root->activate();box->resize(320,root->sizeHint().height());};text->heightChanged=fit;url->heightChanged=fit;
+        const auto commit=[field,first,last,text,url,valid,box] {if(!valid()) {box->reject();return;}const auto value=validate_rich_link(url->editor->toPlainText());if(text->editor->toPlainText().isEmpty()) {text->showError();return;}if(value.isEmpty()) {url->showError();return;}field->commitRichLink(first,last,text->editor->richState(),value);box->accept();};
+        text->submit=[url] {url->editor->setFocus();};url->submit=[text,commit] {if(text->editor->toPlainText().isEmpty()) text->editor->setFocus();else commit();};
+        const auto clearSelection=[](NativeTaggedTextEdit* input) {auto cursor=input->textCursor();if(cursor.selectionStart()==0 && cursor.selectionEnd()==input->toPlainText().size()) {cursor.clearSelection();input->setTextCursor(cursor);}};
+        text->tabbed=[text,url,clearSelection] {clearSelection(text->editor);if(!url->editor->toPlainText().isEmpty()) url->editor->selectAll();url->editor->setFocus();};url->tabbed=[text,url,clearSelection] {clearSelection(url->editor);text->editor->setFocus();};
+        connect(create,&QPushButton::clicked,box,commit);connect(cancel,&QPushButton::clicked,box,&QDialog::reject);connect(box,&QDialog::finished,this,[restoreFocus] {restoreFocus();});fit();present_dialog(box);if(selected.text.isEmpty()) text->editor->setFocus();else {url->editor->setFocus();if(!initial.isEmpty()) url->editor->selectAll();}
+    }
+
     struct ComposerSnapshot {
-        QString text,target,mode; int position=0,anchor=0; QString forward_source; quint64 forward_token=0; QStringList forward_targets; int forward_options=0;
+        QString text,target,mode; int position=0,anchor=0; QString forward_source; quint64 forward_token=0; QStringList forward_targets; int forward_options=0; NativeRichTextState rich;
     };
+    static NativeRichTextState composer_snapshot_state(const ComposerSnapshot& snapshot) {
+        if(snapshot.rich.text==snapshot.text) return snapshot.rich;
+        NativeRichTextState state; state.text=snapshot.text; return state;
+    }
+    static bool prepared_files_have_formatting(const std::vector<PreparedDesktopFile>& files) {
+        return std::any_of(files.begin(),files.end(),[](const auto& file) { return NativeSendFilesDialog::fileCaptionState(file).hasFormatting(); });
+    }
     struct ComposerDraftState { ComposerSnapshot current; std::optional<ComposerSnapshot> before_edit; };
 
     struct ComposeStash { ComposerSnapshot draft; bool sending=false; std::vector<PreparedDesktopFile> files; quint64 request=0; };
@@ -25065,7 +25299,9 @@ protected:
         if(!compose_stash_allowed()) return false;
         const bool scheduledView=scheduled_history_active(); const auto peer=store_.selected_conversation_id(),user=store_.current_user_id(); const auto key=qstr(peer);
         auto& stashes=compose_stashes(scheduledView); auto it=stashes.find(key); if(it==stashes.end() || it->sending) return false;
-        const auto draft=it->draft; const auto scope=store_.account_scope(); const auto request=++compose_stash_request_; it->request=request;
+        const auto draft=it->draft;
+        if(composer_snapshot_state(draft).hasFormatting() || prepared_files_have_formatting(it->files)) { show_native_toast("Sending formatted text isn't available for this account yet. Your stash has been kept."); return false; }
+        const auto scope=store_.account_scope(); const auto request=++compose_stash_request_; it->request=request;
         if(!it->files.empty()) {
             if(silent || scheduledAt>0 || scheduledView || !draft.mode.isEmpty()) { show_native_toast("These attachment send options aren't available for this account yet. Your stash has been kept."); return false; }
             const auto files=it->files; if((std::any_of(files.begin(),files.end(),prepared_desktop_media_options) || prepared_desktop_caption_option(files,draft.text))) { show_native_toast("Sending these media options isn't available for this account yet. Your stash has been kept."); return false; } if(prepared_desktop_grouped(files)) { show_native_toast("Sending grouped files isn't available for this account yet. Your stash has been kept."); return false; } if(std::any_of(files.begin(),files.end(),prepared_video_has_custom_cover)) { show_native_toast("Sending custom video covers isn't available for this account yet. Your stash has been kept."); return false; } if(std::any_of(files.begin(),files.end(),prepared_video_requires_encoding)) { show_native_toast("Sending edited videos isn't available for this account yet. Your stash has been kept."); return false; } if(std::any_of(files.begin(),files.end(),[](const auto& file) { return prepared_desktop_compressible_media(file) && file.as_document; })) { show_native_toast("Sending media as documents isn't available for this account yet. Your stash has been kept."); return false; } it->sending=true; refresh_compose_stash();
@@ -25107,7 +25343,7 @@ protected:
 
     ComposerSnapshot composer_snapshot() const {
         const auto cursor=composer_->textCursor();
-        return {composer_->text(),composer_reply_target_id_,composer_reply_mode_,cursor.position(),cursor.anchor(),composer_forward_source_,composer_forward_token_,composer_forward_targets_,composer_forward_options_};
+        return {composer_->text(),composer_reply_target_id_,composer_reply_mode_,cursor.position(),cursor.anchor(),composer_forward_source_,composer_forward_token_,composer_forward_targets_,composer_forward_options_,composer_->richState()};
     }
 
     bool composer_target_loaded(const ComposerSnapshot& snapshot) const {
@@ -25119,7 +25355,7 @@ protected:
 
     void apply_composer_snapshot(const ComposerSnapshot& snapshot) {
         const QScopedValueRollback guard(composer_restoring_,true);
-        composer_before_edit_.reset(); hide_composer_reply_bar(); composer_->setText(snapshot.text);
+        composer_before_edit_.reset(); hide_composer_reply_bar(); composer_->setRichState(composer_snapshot_state(snapshot));
         auto cursor=composer_->textCursor(); const int maximum=std::max(0,composer_->document()->characterCount()-1);
         cursor.setPosition(std::clamp(snapshot.anchor,0,maximum)); cursor.setPosition(std::clamp(snapshot.position,0,maximum),QTextCursor::KeepAnchor); composer_->setTextCursor(cursor);
         composer_forward_source_=snapshot.forward_source; composer_forward_token_=snapshot.forward_token; composer_forward_targets_=snapshot.forward_targets; composer_forward_options_=snapshot.forward_options;
@@ -25150,7 +25386,7 @@ protected:
     }
 
     void finish_scheduled_composer(const std::string& peer,const ComposerSnapshot& submitted,bool inScheduledView) {
-        const auto same=[&](const ComposerSnapshot& value) { return value.text==submitted.text && value.target==submitted.target && value.mode==submitted.mode; };
+        const auto same=[&](const ComposerSnapshot& value) { return composer_snapshot_state(value)==composer_snapshot_state(submitted) && value.target==submitted.target && value.mode==submitted.mode; };
         if(inScheduledView) { if(scheduled_peer_==peer) { if(same(composer_snapshot())) { composer_->clear(); hide_composer_reply_bar(); } } else if(same(scheduled_drafts_.value(qstr(peer)).current)) scheduled_drafts_.remove(qstr(peer)); }
         else if(scheduled_peer_==peer) { if(same(scheduled_regular_draft_)) { scheduled_regular_draft_={}; scheduled_regular_before_.reset(); } }
         else if(composer_draft_peer_==peer) { if(same(composer_snapshot())) { composer_->clear(); hide_composer_reply_bar(); } }
@@ -25261,7 +25497,7 @@ protected:
     }
 
     void finish_submitted_composer_edit(const std::string& peer,const ComposerSnapshot& submitted,bool scheduledEditor=false) {
-        const auto unchanged=[&submitted](const ComposerSnapshot& current) { return current.mode==submitted.mode && current.target==submitted.target && current.text==submitted.text; };
+        const auto unchanged=[&submitted](const ComposerSnapshot& current) { return current.mode==submitted.mode && current.target==submitted.target && composer_snapshot_state(current)==composer_snapshot_state(submitted); };
         if(scheduledEditor) {
             if(scheduled_peer_==peer) { if(unchanged(composer_snapshot())) { composer_->clear(); hide_composer_reply_bar(); } }
             else { auto draft=scheduled_drafts_.find(qstr(peer)); if(draft!=scheduled_drafts_.end() && unchanged(draft->current)) { draft->current=draft->before_edit.value_or(ComposerSnapshot{}); draft->before_edit.reset(); } }
@@ -25531,7 +25767,7 @@ protected:
             if(stash && (provider!=client_ || generation!=session_generation_ || scope!=store_.account_scope() || key!=qstr(store_.selected_conversation_id()) || scheduled!=scheduled_history_active() || !compose_stash_allowed())) return false;
             if(files) { const bool silent=std::exchange(*forcedSilent,false) || bool(page->submitModifiers() & Qt::ControlModifier) || bool(QApplication::keyboardModifiers() & Qt::ControlModifier); files->setScheduleDraft(time,repeat->value(),silent); show_native_toast("Scheduling attachments isn't available for this account yet. Your files and selected time have been kept.",page); return false; }
             if(repeat->value()) { show_native_toast("Repeating scheduled messages isn't available for this account yet.",page); return false; }
-            const bool silent=std::exchange(*forcedSilent,false) || bool(page->submitModifiers() & Qt::ControlModifier) || bool(QApplication::keyboardModifiers() & Qt::ControlModifier); if(stash) return send_compose_stash(silent,time); send_message(silent,time); return true;
+            const bool silent=std::exchange(*forcedSilent,false) || bool(page->submitModifiers() & Qt::ControlModifier) || bool(QApplication::keyboardModifiers() & Qt::ControlModifier); if(stash) return send_compose_stash(silent,time); if(composer_->hasFormatting()) {show_native_toast("Scheduling formatted text isn't available for this account yet. Your draft and selected time have been kept.",page);return false;} send_message(silent,time); return true;
         };
         QObject::connect(repeat,&QPushButton::clicked,dialog,[this,page=QPointer<NativeDateTimeDialog>(dialog),repeat=QPointer<NativeScheduleRepeatRow>(repeat)] {
             if(!page || !repeat || (page->contextValid && !page->contextValid())) { if(page) page->reject(); return; }
@@ -25685,6 +25921,7 @@ protected:
     }
 
     void send_message(bool silent = false, long long scheduled_at_ms = 0) {
+        if(composer_->hasFormatting()) { show_native_toast("Sending formatted text isn't available for this account yet. Your draft has been kept."); return; }
         if(composer_reply_mode_=="Forward") { send_forward_draft(silent,scheduled_at_ms); return; }
         if (!client_ || composer_->text().trimmed().isEmpty() || selected_peer_read_only()) return;
         if(scheduled_history_active() && scheduled_at_ms<=0 && composer_reply_mode_!="Edit") { show_schedule_message_dialog(); return; }
@@ -25917,6 +26154,7 @@ protected:
 
     void submit_forward_draft(const std::string& destination,const ComposerSnapshot& submitted,const std::string& previousDraftPeer={},const std::function<void(const ComposerSnapshot&)>& stashedCompletion={}) {
         if(!client_ || destination.empty() || forward_inflight_) return;
+        if(composer_snapshot_state(submitted).hasFormatting()) {show_native_toast("Sending a formatted forward comment isn't available for this account yet. Your draft has been kept.");return;}
         if(preview_content_sharing_disabled(str(submitted.forward_source))) { show_native_toast("Forwarding is disabled in this chat. Your draft has been kept."); return; }
         if(submitted.forward_options!=0) { show_native_toast("Forwarding without sender names or captions isn't available for this account yet. Your draft has been kept."); return; }
         const auto targets=submitted.forward_targets.isEmpty() ? QStringList{submitted.target} : submitted.forward_targets;
@@ -25939,7 +26177,7 @@ protected:
                 const auto finish=[&](ComposerSnapshot& draft) {
                     const auto ids=draft.forward_targets.isEmpty() ? QStringList{draft.target} : draft.forward_targets;
                     if(draft.mode!="Forward" || draft.forward_token!=submitted.forward_token || draft.forward_source!=submitted.forward_source || ids!=targets) return false;
-                    if(hasComment && comment.ok && draft.text==submitted.text) draft.text.clear();
+                    if(hasComment && comment.ok && composer_snapshot_state(draft)==composer_snapshot_state(submitted)) {draft.text.clear();draft.rich={};}
                     if(remaining.isEmpty()) { draft.mode.clear(); draft.target.clear(); draft.forward_source.clear(); draft.forward_targets.clear(); draft.forward_token=0; draft.forward_options=0; }
                     else { draft.forward_targets=remaining; draft.target=remaining.front(); }
                     return !acknowledged.isEmpty() || (hasComment && comment.ok);
@@ -26463,7 +26701,8 @@ protected:
         if(files.empty() || !client_ || !store_.selected_conversation() || selected_peer_read_only() || scheduled_history_active()) return {};
         const auto owner=client_; const auto generation=session_generation_; const auto scope=store_.account_scope(),user=store_.current_user_id(),peer=store_.selected_conversation_id();
         const auto valid=[this,owner,generation,scope,user,peer] { return owner==client_ && generation==session_generation_ && scope==store_.account_scope() && user==store_.current_user_id() && peer==store_.selected_conversation_id() && !scheduled_history_active() && !selected_peer_read_only(); };
-        const auto original=composer_snapshot(); auto* page=new NativeSendFilesDialog(std::move(files),captionOverride.value_or(original.text),this); page->contextValid=valid;
+        const auto original=composer_snapshot(); auto* page=new NativeSendFilesDialog(std::move(files),captionOverride.value_or(original.text),this,captionOverride ? NativeRichTextState{} : composer_snapshot_state(original)); page->contextValid=valid;
+        configure_rich_input(page->captionField()->editor(),false,[page=QPointer<NativeSendFilesDialog>(page),valid] {return page && page->isVisible() && valid();});
         if(mimeRestore) composer_->clear(); const auto baseline=composer_snapshot();
         page->appendMime=[this,page=QPointer<NativeSendFilesDialog>(page),valid](const QMimeData* data,std::optional<bool> photos) {
             if(!page || !page->isVisible() || page->preparing() || !valid()) return false;
@@ -26488,7 +26727,7 @@ protected:
             return page->enqueueMime(data,folder?std::nullopt:std::optional<bool>(page->sendsImagesAsPhotos()));
         });
         page->captionLimitReached=[this,page=QPointer<NativeSendFilesDialog>(page),valid](int remove) { if(page && valid()) { const int limit=int(page->captionField()->editor()->toPlainText().size())+page->captionField()->remainingCharacters(); show_caption_limit_warning(page,remove,limit,valid); } };
-        const auto unchanged=[this,baseline] { const auto now=composer_snapshot(); return now.text==baseline.text && now.target==baseline.target && now.mode==baseline.mode && now.forward_token==baseline.forward_token; };
+        const auto unchanged=[this,baseline] { const auto now=composer_snapshot(); return composer_snapshot_state(now)==composer_snapshot_state(baseline) && now.target==baseline.target && now.mode==baseline.mode && now.forward_token==baseline.forward_token; };
         const auto reply=std::make_shared<ComposerSnapshot>(original);
         if(!original.mode.isEmpty()) {
             auto* preview=new NativeComposePreview(page); preview->setObjectName("sendFilesReplyPreview"); preview->setPreview(original.mode,composer_reply_preview_->accessibleName(),composer_reply_preview_->accessibleDescription());
@@ -26501,7 +26740,7 @@ protected:
             if(files.size()>100 || memory>qint64(256)*1024*1024) { show_native_toast("Too many or too large files to stash.",page); return false; }
             auto& map=compose_stashes(false); const auto key=qstr(peer); auto it=map.find(key); if(it!=map.end() && it->sending) return false;
             const auto previous=it==map.end() ? ComposeStash{} : *it;
-            auto draft=*reply; draft.text=page->captionField()->editor()->toPlainText(); draft.position=draft.anchor=int(draft.text.size());
+            auto draft=*reply; draft.rich=page->captionField()->editor()->richState(); draft.text=draft.rich.text; draft.position=draft.anchor=int(draft.text.size());
             map.insert(key,ComposeStash{draft,false,files});
             // The host removes a finished sheet synchronously. Restore the
             // previous stash in the same UI transaction, before another peer
@@ -26521,6 +26760,7 @@ protected:
             if(!page || !valid()) return false;
             if(!reply->mode.isEmpty()) { show_native_toast("Replying or forwarding with attachments isn't available for this account yet.",page); return false; }
             if(files.empty()) return false;
+            if(page->captionField()->editor()->hasFormatting() || prepared_files_have_formatting(files)) { show_native_toast("Sending formatted captions isn't available for this account yet. Your files have been kept.",page); return false; }
             if((std::any_of(files.begin(),files.end(),prepared_desktop_media_options) || prepared_desktop_caption_option(files,caption))) { show_native_toast("Sending these media options isn't available for this account yet. Your files have been kept.",page); return false; }
             if(prepared_desktop_grouped(files)) { show_native_toast("Sending grouped files isn't available for this account yet. Your files have been kept.",page); return false; }
             if(std::any_of(files.begin(),files.end(),prepared_video_has_custom_cover)) { show_native_toast("Sending custom video covers isn't available for this account yet. Your files have been kept.",page); return false; }
@@ -26536,9 +26776,11 @@ protected:
                 if(!insertOnCancel.isEmpty() && !insertOnCancel.startsWith("data:image")) {
                     const int first=std::clamp(std::min(restored.anchor,restored.position),0,int(restored.text.size()));
                     const int last=std::clamp(std::max(restored.anchor,restored.position),first,int(restored.text.size()));
-                    restored.text.replace(first,last-first,insertOnCancel); restored.position=restored.anchor=first+insertOnCancel.size();
+                    NativeTaggedTextEdit edit; edit.setRichState(composer_snapshot_state(restored));
+                    auto cursor=edit.textCursor(); cursor.setPosition(first); cursor.setPosition(last,QTextCursor::KeepAnchor); cursor.insertText(insertOnCancel);
+                    restored.rich=edit.richState(); restored.text=restored.rich.text; restored.position=restored.anchor=cursor.position();
                 }
-            } else { restored.mode=reply->mode; restored.target=reply->target; restored.text=page->captionForCancel(); restored.position=restored.anchor=restored.text.size(); }
+            } else { restored.mode=reply->mode; restored.target=reply->target; restored.rich=page->richCaptionForCancel(); restored.text=restored.rich.text; restored.position=restored.anchor=restored.text.size(); }
             apply_composer_snapshot(restored);
         });
         connect(page->add,&QPushButton::clicked,page,[this,page=QPointer<NativeSendFilesDialog>(page),valid] { if(!page || !valid()) { if(page) page->reject(); return; } const auto injected=page->property("previewAddPaths"); page->setProperty("previewAddPaths",QVariant()); const auto paths=args_.preview_smoke && injected.isValid() ? injected.toStringList() : QFileDialog::getOpenFileNames(this,"Choose files",{},desktop_attachment_filter(false)); if(!page || !valid()) return; append_prepared_paths(page,paths,false); });
@@ -26592,9 +26834,10 @@ protected:
                 auto* box=new QDialog(this); box->setObjectName("editFileCaptionModal"); box->setAttribute(Qt::WA_DeleteOnClose); box->setFixedWidth(320);
                 auto* layout=new QVBoxLayout(box); layout->setContentsMargins(0,0,0,0); layout->setSpacing(0); auto* header=new QWidget(); header->setFixedHeight(48); auto* title=new NativeSettingsTitle("Edit caption",header); title->setGeometry(24,13,272,24); layout->addWidget(header);
                 auto* wrap=new QWidget(); auto* body=new QVBoxLayout(wrap); body->setContentsMargins(24,0,24,0); body->setSpacing(0); auto* field=new NativeContactNoteField(wrap); field->setCaptionMode(); field->setObjectName("editFileCaptionField"); static_cast<NativeContactNoteEditor*>(field->editor())->setHardLimit(1024); field->editor()->setObjectName("editFileCaption"); field->editor()->setProperty("nativeFixedEnterSubmit",false); body->addWidget(field); layout->addWidget(wrap);
-                field->editor()->setPlainText(index+1==int(page->files().size()) ? page->captionField()->editor()->toPlainText() : page->files()[index].caption);
+                configure_rich_input(field->editor(),false,[box=QPointer<QDialog>(box),page,valid] {return box && box->isVisible() && page && valid();});
+                field->editor()->setRichState(index+1==int(page->files().size()) ? page->captionField()->editor()->richState() : NativeSendFilesDialog::fileCaptionState(page->files()[index]));
                 auto* actions=new QHBoxLayout(); actions->setContentsMargins(6,10,10,10); actions->setSpacing(0); actions->addStretch(); auto* cancel=new NativeBoxButton("Cancel"); auto* save=new NativeBoxButton("Save"); save->setObjectName("editFileCaptionSave"); for(auto* button:{cancel,save}) { button->setProperty("nativeCallFooter",true); style_native_box_button(button); button->setFixedHeight(34); button->setAutoDefault(false); actions->addWidget(button); } layout->addLayout(actions);
-                const auto commit=[page,target,valid,box,field] { const int index=target(); if(index<0) { box->reject(); return; } if(!page || !valid() || index>=int(page->files().size())) { box->reject(); return; } page->setFileCaption(index,field->editor()->toPlainText()); box->accept(); };
+                const auto commit=[page,target,valid,box,field] { const int index=target(); if(index<0) { box->reject(); return; } if(!page || !valid() || index>=int(page->files().size())) { box->reject(); return; } page->setFileCaption(index,field->editor()->richState()); box->accept(); };
                 connect(save,&QPushButton::clicked,box,commit); connect(cancel,&QPushButton::clicked,box,&QDialog::reject); field->setSubmitHandler(commit); connect(page,&QDialog::finished,box,&QDialog::reject); field->setHeightChangedCallback([box,layout] { layout->invalidate(); layout->activate(); box->resize(320,layout->sizeHint().height()); });
                 auto popup=std::make_shared<QPointer<NativeEmojiPanel>>(); connect(field->emojiButton(),&QToolButton::clicked,box,[this,box,page,field,valid,popup] { if(!page || !valid()) return; if(*popup && (*popup)->isVisible()) { (*popup)->close(); return; } auto* panel=new NativeEmojiPanel(box,NativeEmojiPanel::Mode::EmojiOnly); *popup=panel; connect(box,&QDialog::finished,panel,&QWidget::close); connect(panel,&NativeEmojiPanel::tokenSelected,box,[page,valid,field](const QString& token) { if(page && valid()) field->editor()->insertPlainText(token); }); auto* emoji=field->emojiButton(); panel->showAt(QRect(emoji->mapToGlobal(QPoint()),emoji->size())); });
                 present_dialog(box); field->editor()->setFocus();
@@ -27857,6 +28100,7 @@ protected:
     QHash<QString,QString> proxy_session_credentials_;
     QHash<QString,QString> sender_names_;
     QHash<QString,QString> private_contact_notes_;
+    QHash<QString,NativeRichTextState> private_contact_note_formats_;
     QHash<QString,bool> contact_phone_preferences_;
     QToolButton* narrow_back_ = nullptr;
     bool narrow_show_list_ = false;

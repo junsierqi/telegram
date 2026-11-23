@@ -5,6 +5,7 @@ import argparse,hashlib,json,re,subprocess
 ROOT=Path(__file__).resolve().parents[1]
 PIN='bf4f714036f21c750d535dab199c811b3f9bfdd4'
 UI_PIN='caaa3f1eb20bab7ef838c6aea35db2397e8f3f07'
+BASE_PIN='42a0e5dd634e638de7115e5a4cfcdd72786853a3'
 TARGET=ROOT/'client/src/app_desktop/assets/application/controls'
 
 def read(root,pin,path):
@@ -22,6 +23,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--reference-root',required=True,type=Path)
     parser.add_argument('--lib-ui-root',required=True,type=Path)
+    parser.add_argument('--lib-base-root',type=Path,help='pinned lib_base checkout; defaults beside lib_ui')
     parser.add_argument('--verify-only',action='store_true')
     args=parser.parse_args();payload={};assets=[];styles=[]
     for path,needles in {
@@ -35,6 +37,12 @@ def main():
         'Telegram/SourceFiles/boxes/send_files_box.cpp':['void SendFilesBox::setupDragArea()','DragState::FilesArchive','return addFiles(data);','constexpr auto kStashFilesLimit = 100'],
         'Telegram/SourceFiles/storage/storage_media_prepare.cpp':['MimeDataState ComputeMimeDataState','filesize > Images::kReadBytesLimit','mime == u"image/gif"_q'],
         'Telegram/SourceFiles/data/data_premium_limits.cpp':['appConfigLimit("message_length_limit_default", 4096)','appConfigLimit("message_length_limit_premium", 8192)'],
+        'Telegram/SourceFiles/chat_helpers/message_field.cpp':['constexpr auto kCodeLanguageLimit = 32','field->setPreCache','field->setBlockquoteCache','void EditLinkBox','void EditCodeLanguageBox'],
+        'Telegram/SourceFiles/settings/settings.style':['settingsAddReplyField: InputField(defaultInputField)','textMargins: margins(0px, 10px, 32px, 2px)'],
+        'Telegram/SourceFiles/boxes/boxes.style':['markdownLinkFieldPadding: margins(22px, 0px, 22px, 10px)'],
+        'Telegram/SourceFiles/ui/chat/chat_style.cpp':['void EnsurePreCache','cache->bg.setAlpha(kDefaultBgOpacity * 255)','QColor(0, 0, 0, 192)'],
+        'Telegram/SourceFiles/ui/chat/chat_style.h':['kDefaultBgOpacity = 0.12','kDefaultOutline1Opacity = 0.9','kDefaultOutline2Opacity = 0.3','kDefaultOutline3Opacity = 0.6'],
+        'Telegram/Resources/langs/lang.strings':['"lng_menu_formatting" = "Formatting"','"lng_menu_formatting_blockquote" = "Quote"','"lng_formatting_code_auto" = "Auto-Detect"'],
         'Telegram/SourceFiles/editor/editor.style':['"photo_editor/rotate-flip_horizontal"','"menu/tabs_undo-24x24"','"menu/tabs_redo-24x24"','"photo_editor/ratio-23x23"'],
         'Telegram/SourceFiles/editor/photo_editor_controls.cpp':['_cropRatioButton(data.keepAspectRatio','add(tr::lng_photo_editor_crop_original','add(u"16:9"_q','add(tr::lng_photo_editor_crop_free'],
         'Telegram/SourceFiles/editor/editor_crop.cpp':['QRectF OriginalCrop','void Crop::performCrop','void Crop::setAspectRatio'],
@@ -55,10 +63,21 @@ def main():
         'ui/image/image_prepare.h':['kReadBytesLimit = 64 * 1024 * 1024',"kReadMaxArea = 12'032 * 9'024"],
         'ui/widgets/widgets.style':['menuWithIcons: Menu(defaultMenu)','itemPadding: margins(54px, 8px, 17px, 8px)','scrollPadding: margins(0px, 8px, 0px, 8px)'],
         'ui/colors.palette':['groupCallMenuBg: #292d33','groupCallMenuBgOver: #343940','groupCallMembersFg: #ffffff'],
+        'ui/widgets/fields/input_field.cpp':['_inner->setAcceptRichText(false)','QMimeData *InputField::createMimeDataFromSelectionInner','void InputField::addMarkdownActions','void SetBlockMargins','toggleSelectionMarkdown(action.tag)'],
+        'ui/widgets/fields/input_field.h':['kClearFormatSequence = QKeySequence("ctrl+shift+n")','kSpoilerSequence = QKeySequence("ctrl+shift+p")'],
+        'ui/widgets/fields/custom_field_object.cpp':['constexpr auto kSpoilerHiddenOpacity = 0.5','void CustomFieldObject::refreshSpoilerShown','st::fadeWrapDuration'],
+        'ui/layers/layers.style':['boxWidth: 320px','boxTitleHeight: 48px'],
+        'ui/text/text_entity.cpp':['QDataStream::Qt_5_1','application/x-td-field-tags','QString JoinTag','bool IsSeparateTag'],
+        'ui/text/text.cpp':['void ValidateQuotePaintCache','void FillQuotePaint','p.setCompositionMode(QPainter::CompositionMode_Source)'],
+        'ui/style/style_core_font.cpp':['QFont::DemiBold','Cascadia Mono','Consolas'],
     }.items():
         data=read(args.lib_ui_root,UI_PIN,path)
         assert all(needle in data.decode() for needle in needles),path
         styles.append(dict(path=path,repository='lib_ui',commit=UI_PIN,sha256=hashlib.sha256(data).hexdigest()))
+    path='base/qthelp_url.cpp'
+    data=read(args.lib_base_root or args.lib_ui_root.parent/'lib_base',BASE_PIN,path)
+    assert all(needle in data.decode() for needle in ['QString validate_url','qstr("http://") + trimmed','qstr("tg")','qstr("tonsite")'])
+    styles.append(dict(path=path,repository='lib_base',commit=BASE_PIN,sha256=hashlib.sha256(data).hexdigest()))
     def add(name,source,lib=False):
         data=read(args.lib_ui_root if lib else args.reference_root,UI_PIN if lib else PIN,source)
         payload[name]=data
@@ -89,6 +108,10 @@ def main():
             add(name+suffix+'.png',f'Telegram/Resources/icons/{source}{suffix}.png')
     for name,source in [('drag_files','local_storage/documents'),('drag_media','local_storage/photos'),('drag_archive','chat/large_zip')]:
         add(name+'.svg',f'Telegram/Resources/icons/{source}.svg')
+    for name,source in [('composer_quote','chat/mini_quote'),('composer_copy','chat/mini_copy')]:
+        for scale in (1,2,3):
+            suffix='' if scale==1 else f'@{scale}x'
+            add(name+suffix+'.png',f'Telegram/Resources/icons/{source}{suffix}.png')
     for scale in (1,2,3):
         suffix='' if scale==1 else f'@{scale}x'
         add(f'premium_limit_chats{suffix}.png',f'Telegram/Resources/icons/limits/chats{suffix}.png')

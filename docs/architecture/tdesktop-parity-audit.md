@@ -1579,3 +1579,24 @@ Preparation failure clears deferred Send/Stash before continuing accepted queued
 The preview-only cancellation-aware folder startup gate makes the concurrency checks deterministic;ordinary jobs have no gate or artificial delay. The first diagnostic compile referenced the wrong existing archive method name and failed;the fixture now calls actual packArchive. Failed compile output is retained. The first full files diagnostic then reached an older assertion requiring the whole confirmation to close after one late file failed. Pinned addFile2640+ instead removes the rejected file and retains prior files plus filesToProcess. The updated assertion requires the actual error sheet,12 retained files including the later queued file,unchanged caption and no partial upload,then explicitly cancels the retained owner. The rejected diagnostic output remains separate. Both folder and title-archive worker gates make these concurrency cases independent of host scheduling. The updated old preparing-caption assertion now requires owned pending input and actual drain instead of accepting wait-only behavior. A later Windows MIME run failed the pre-existing unrelated default-editor paste assertion before new queue checks. A standalone Qt6.11.3 Windows QPlainTextEdit/image-to-text probe reproduced19/20:the failing iteration had already lost the expected clipboard text and ownership before paste. The probe with verified fixture publication passed20/20. MIME fixtures now add a private per-publication token and require readback before the actual paste,with at most3 setup attempts separated by50ms. This affects test input publication only;actual paste is executed once with unchanged content assertions. Exhausted publication fails explicitly;post-publication paste failure logs lengths/booleans/sequence metadata without clipboard text. It is not a production clipboard workaround or a uniquely proven cause of every historical failure. Original failed logs and standalone probe evidence remain local. No screenshot threshold,crop,reference map or backend capability guard was relaxed.
 
 Normal optimized Qt6.11.3 package `4de1f8d4372ccda0867e9fa05a4495a5220b26839b347f2da016aba49abf714b` passed19 serialized suites,source-only50 checks and exact working/index/export proof for1006 compiled inputs,18 capture manifests,2 runners and8 renderer recipes. SDK-free package runtime/icons/root and dropped ZIP parsers passed separately. Source/import assets remain the same48 controls. The strict original35-state map still reports26FAIL/9alignment-unverified;different fixtures/backdrops are not26 proven bugs,and full visual parity remains unaccepted. Physical Computer Use/OS drag/device/remote delivery is unverified. Continue source-backed rich composer/context/link/date/code/draft and original visual-state audit;Wallet last. Both protected mobile edits and old user previewPID52312 remain unchanged.
+
+
+## Pass419：格式输入、编辑弹窗和草稿状态（部分完成）
+
+按照固定的7.4.4输入框源码，补齐主输入框、附件说明和Notes的格式菜单、选区快捷键、引用／代码块、链接、日期与代码语言弹窗。格式使用显式UTF-16标签和块状态保存；草稿切换、附件重排、Stash和取消恢复保留这些状态。接口仍只支持纯文本时明确提示并保留内容，不会伪装格式发送成功。Notes目前仍是独立预览状态，未宣称正式服务端或重启持久化已经实现。
+
+文字Spoiler使用原生9000粒子描述、三档缩放、33ms帧和200ms揭示规则；与原来的图片3000粒子资源分开。重新运行生成器可复现六张资源，原有16个图片遮罩文件字节保持一致。检查并修复了代码块样式被误清理、首个代码块标题裁剪、代码语言输入文字挤压，以及引用粘贴后段落属性被Qt合并丢失的问题。代码语言32是名义限制，源码长度标签允许额外16字符，实际最多48，并在剩余不足9时显示计数；已按该规则实现。
+
+新增格式测试验证菜单、反向选择、撤销重做、链接校验／保存／取消、日期日历、代码语言、文字Spoiler隐藏与光标揭示、Notes保存重开，以及账号／草稿变化后的保护。补齐只改格式但文字相同的新草稿保护；旧编辑、定时发送或Notes响应不会据此清掉新修改。诊断版浅色、深色2倍、Windows格式，以及Windows剪贴板、输入状态和完整附件／视频回归通过；50项源码资源检查通过。正式Release构建和发布前校验尚在进行。
+
+仍未认定全部UI对齐：引用折叠、HTML／直接键入Markdown的输入、接收消息的一些状态和原始参考图验收继续推进；Wallet最后处理。历史严格35状态仍26失败／9对齐未验证，不能直接当成26个已证实缺陷，也不能当成完成。后端实测按用户要求延期，旧预览窗口及两份用户移动端修改保持原样。
+
+
+首个正式候选在前20组通过后，被照片回归拒绝：测试仍用未指定名字的旧普通文本框查找Notes，随后解引用空指针。生日测试也有旧查找；两处已按真实对象名和新类型改正，照片增加明确断言。失败的候选和日志保留，未更新当前预览指针。修正版格式、照片、生日、联系人、频道专项及完整诊断界面通过，完整诊断耗时207.083秒。
+
+同时按源码补齐引用／代码块内换行和三次换行退出、单步撤销、退出后普通文字，以及代码标题释放触发／移出取消／新修改取消。格式化定时发送还会保留窗口和选定时间，转发说明增加底层保护；最后这两处保护的专项和重新构建的正式候选仍待验证。此次遗漏是共享控件迁移时未审完无名类型查找、诊断覆盖选择不足；不以放宽检查或改参考图处理。
+
+
+最终正式O2／Qt6.11.3候选SHA256：9b64c326c9fdfb0e28d05d7ecac7a907ede632bac5796040dad6566ecbf43d90。23组串行回归全部通过，含格式浅深／Windows、生日、剪贴板、封面、输入状态、完整附件、电源设置、照片、35状态截图、完整界面与本地接口；完整界面耗时204.701秒。另通过几何、压缩包、输入状态和动画策略检查，以及去掉Qt SDK路径后的附件与格式／文字Spoiler运行、运行库来源、图标和独立ZIP内容检查。22份截图清单的二进制及1015项输入一致。
+
+第二次正常编译在取消前刚好结束，未终止任何进程，也未发布该候选；独立Qt探针发现段落换行的格式在下一段上，原快照漏读。已补齐换行标签保存／恢复及原生空白覆盖、行内代码与代码块的切换规则，五种跨段落格式、恢复后再次切换、复制粘贴和撤销用例通过。首个照片失败现场仍保留。新的原图严格比较仍26失败／9对齐未验证，没有改原图、阈值或裁剪，也未认定整体完成。继续引用折叠、HTML／键入Markdown、接收消息状态和原始静态页面核对；Wallet最后处理。

@@ -43,6 +43,30 @@
       "sha256": "c6ccf7a7465127510707e5d4e1f93051795097f59d0e4cc0d920208410067dee"
     },
     {
+      "path": "Telegram/SourceFiles/chat_helpers/message_field.cpp",
+      "sha256": "377f1ca24c63aea570ba5bce6fb6dad05a1f6c81bb83eeef56fe135c270af1bd"
+    },
+    {
+      "path": "Telegram/SourceFiles/settings/settings.style",
+      "sha256": "ffbcdb21ce64c667b25771d7d7f363c98588c33d34d0db6a6c50042c4d3c79d2"
+    },
+    {
+      "path": "Telegram/SourceFiles/boxes/boxes.style",
+      "sha256": "74b5eb9e194ac132fc61c4b3c4bff23980b1fa14d473d4bd7199b6f220633735"
+    },
+    {
+      "path": "Telegram/SourceFiles/ui/chat/chat_style.cpp",
+      "sha256": "618d58df54271a74372633e691011de8a06fea94742beb2db4a41845ea9c7b48"
+    },
+    {
+      "path": "Telegram/SourceFiles/ui/chat/chat_style.h",
+      "sha256": "93aad72424176f1297df98ab26eb4a9c3b48e93e46fbe0b9e6f6ad1dcc0fccd9"
+    },
+    {
+      "path": "Telegram/Resources/langs/lang.strings",
+      "sha256": "fdbc1fba41278275a8bc901591c24098cca19fc6ac9af4de12dc4b80560f4994"
+    },
+    {
       "path": "Telegram/SourceFiles/editor/editor.style",
       "sha256": "b240166d4b7ef3e49399305d6239896603df058e72474c303ed7b46135c71e92"
     },
@@ -101,6 +125,54 @@
       "repository": "lib_ui",
       "commit": "caaa3f1eb20bab7ef838c6aea35db2397e8f3f07",
       "sha256": "e3cc71cfb37e6b0c9340d7ccf069688280ed62be73c344f02e6d75a40445bc30"
+    },
+    {
+      "path": "ui/widgets/fields/input_field.cpp",
+      "repository": "lib_ui",
+      "commit": "caaa3f1eb20bab7ef838c6aea35db2397e8f3f07",
+      "sha256": "e8a906adbe44bb7ceb2ed84ba47a9850c1e903ebc0979d332ebd393b07bf2fde"
+    },
+    {
+      "path": "ui/widgets/fields/input_field.h",
+      "repository": "lib_ui",
+      "commit": "caaa3f1eb20bab7ef838c6aea35db2397e8f3f07",
+      "sha256": "b53baa42888c71c77034e2379dc3770d2e25f1e4be8321298de4a620817ef5ba"
+    },
+    {
+      "path": "ui/widgets/fields/custom_field_object.cpp",
+      "repository": "lib_ui",
+      "commit": "caaa3f1eb20bab7ef838c6aea35db2397e8f3f07",
+      "sha256": "08080dcf13175066b9ffc96fefdb836e3857081ee2d8b6af8d8ad133ee514ac1"
+    },
+    {
+      "path": "ui/layers/layers.style",
+      "repository": "lib_ui",
+      "commit": "caaa3f1eb20bab7ef838c6aea35db2397e8f3f07",
+      "sha256": "f155478a44116e65f40fbf17522494ac16cc7729db1c38c1439a4aaa010019bd"
+    },
+    {
+      "path": "ui/text/text_entity.cpp",
+      "repository": "lib_ui",
+      "commit": "caaa3f1eb20bab7ef838c6aea35db2397e8f3f07",
+      "sha256": "0d203cfdd5b08023440bd16e2fe6963e002b2b605901121dafe3a4094592dcf3"
+    },
+    {
+      "path": "ui/text/text.cpp",
+      "repository": "lib_ui",
+      "commit": "caaa3f1eb20bab7ef838c6aea35db2397e8f3f07",
+      "sha256": "895b71437049047234df37c423387d29a47921fcf1158ad848f9bd8b258065ee"
+    },
+    {
+      "path": "ui/style/style_core_font.cpp",
+      "repository": "lib_ui",
+      "commit": "caaa3f1eb20bab7ef838c6aea35db2397e8f3f07",
+      "sha256": "3726784f34c090f6fee25a1b971ecfd464eb37ddee7111cf72ce48088da4180b"
+    },
+    {
+      "path": "base/qthelp_url.cpp",
+      "repository": "lib_base",
+      "commit": "42a0e5dd634e638de7115e5a4cfcdd72786853a3",
+      "sha256": "1f5ac516bb832d6dc6b7616c39cb72418d9bc853ccbcb76b5ae35ef890095bc9"
     }
   ],
   "assets": [
@@ -352,6 +424,54 @@
       "repository": "tdesktop",
       "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
       "sha256": "02f500466085a84abd777f07e0084a22492067449240acc76a00dc66b6df38c8",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "composer_quote.png",
+      "source": "Telegram/Resources/icons/chat/mini_quote.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "7df2cbc3dfca83b435d4edc4171af1b04e102acb44cec385165d05624996f086",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "composer_quote@2x.png",
+      "source": "Telegram/Resources/icons/chat/mini_quote@2x.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "7d43af2cad8cd242895aa1e51a37bcd948c108dd47c7fac25804c4b821138e99",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "composer_quote@3x.png",
+      "source": "Telegram/Resources/icons/chat/mini_quote@3x.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "af3fd9d7a7a18fee7ba362d2bc29a89c142e092c254016bc8743258216284699",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "composer_copy.png",
+      "source": "Telegram/Resources/icons/chat/mini_copy.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "51f6044690958752ebceb44f226aaa557afdde4144f34e0f93344f6ca795e529",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "composer_copy@2x.png",
+      "source": "Telegram/Resources/icons/chat/mini_copy@2x.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "191fb3f24dfd7c6d4a9453ea68e843f1695264f0d6c0e4ce1daf159f0d66b427",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "composer_copy@3x.png",
+      "source": "Telegram/Resources/icons/chat/mini_copy@3x.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "8b189d5581172d5ceb973a69fb8198ffffa652cbecd55e6559b73e151e2e679a",
       "license": "GPL-3.0-or-later"
     },
     {

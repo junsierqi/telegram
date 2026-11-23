@@ -9,7 +9,7 @@ RECIPE=REPO/'scripts/native_spoiler_renderer'
 PIN='caaa3f1eb20bab7ef838c6aea35db2397e8f3f07'
 TD_PIN='bf4f714036f21c750d535dab199c811b3f9bfdd4'
 SOURCE='ui/effects/spoiler_mess.cpp'
-MARKERS=['struct SpoilerMessDescriptor','struct Particle','[[nodiscard]] SpoilerMessDescriptor DefaultDescriptorImage()','[[nodiscard]] std::pair<float64, float64> RandomSpeed(','[[nodiscard]] Particle GenerateParticle(','[[nodiscard]] QImage GenerateSprite(','SpoilerMessCached GenerateSpoilerMess(']
+MARKERS=['struct SpoilerMessDescriptor','struct Particle','[[nodiscard]] SpoilerMessDescriptor DefaultDescriptorImage()','[[nodiscard]] SpoilerMessDescriptor DefaultDescriptorText()','[[nodiscard]] std::pair<float64, float64> RandomSpeed(','[[nodiscard]] Particle GenerateParticle(','[[nodiscard]] QImage GenerateSprite(','SpoilerMessCached GenerateSpoilerMess(']
 
 def digest(path): return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -50,7 +50,7 @@ def main():
     if any(value not in recipe for value in fragments):raise ValueError('native generator functions changed in renderer')
     source_hash=hashlib.sha256(text.encode()).hexdigest()
     recipe_hashes={n:digest(RECIPE/n) for n in ['export.cpp','CMakeLists.txt']}
-    expected={f'image_spoiler_{dpr}.png':[1280*dpr,768*dpr] for dpr in range(1,4)}
+    expected={f'{kind}_spoiler_{dpr}.png':[1280*dpr,768*dpr] for kind in ('image','text') for dpr in range(1,4)}
     masks={};mask_provenance=[]
     for name,path in [('audio_once','chat/audio_once'),('menu_spoiler','menu/spoiler_on'),('menu_ttl','menu/auto_delete'),('menu_check','player/player_check')]:
         for suffix in ['', '@2x','@3x']:
@@ -82,9 +82,9 @@ def main():
                 for name in expected:shutil.copyfile(generated/name,OUTPUT/name)
                 for name,data in masks.items():(OUTPUT/name).write_bytes(data)
                 manifest=dict(schema='native-spoiler-frames/v1',lib_ui_commit=PIN,source=SOURCE,source_sha256=source_hash,function_sha256=[hashlib.sha256(v.encode()).hexdigest() for v in fragments],recipe_sha256=recipe_hashes,renderer_binary_sha256=digest(args.renderer),qt='6.11.3',seed=744,rng_adapter='mt19937 seed744, multiply-high unsigned32 bounded mapping; original BufferedRandom cache is replaced only for reproducible export',frames=60,frame_duration_ms=33,logical_tile=128,particle_count=3000,particle_fade_ms=[300,0,300],darken_alpha=32,files={n:digest(OUTPUT/n) for n in expected},license='https://github.com/desktop-app/legal/blob/master/LEGAL',pixel_acceptance='source generator/style functions preserved; no original-screenshot random-frame identity claim')
-                manifest.update(tdesktop_commit=TD_PIN,source_masks=mask_provenance);manifest['files'].update({n:digest(OUTPUT/n) for n in masks})
+                manifest.update(text_particle_count=9000,text_particle_fade_ms=[200,200,200],text_particle_speed=[4,8],text_mask_darken_alpha=0);manifest.update(tdesktop_commit=TD_PIN,source_masks=mask_provenance);manifest['files'].update({n:digest(OUTPUT/n) for n in masks})
                 (OUTPUT/'provenance.json').write_bytes((json.dumps(manifest,indent=2)+'\n').encode())
-    print('[ok] native image spoiler source, recipe,3 DPR sheets and provenance'+(' (fresh renderer matched)' if args.renderer else ''))
+    print('[ok] native image/text spoiler source, recipe,6 DPR sheets and provenance'+(' (fresh renderer matched)' if args.renderer else ''))
     return 0
 
 if __name__=='__main__':

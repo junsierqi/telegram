@@ -7,16 +7,17 @@
     "bd305ba21d8c5e04676c727fef48b79ec8cf00c72a1886207e5545a87e511c2c",
     "d5d551185d65d84c5e6746c0cb18462b916271b2a4992acb1a69a61ae5fda283",
     "029fb9b4f7eb273e5d03d39db8bff49269c050911b4a63b56307ea13b7800d11",
+    "5540e08e75134fa5c2c5f407a4b133b7baf47d65521ab841a201286f1b1474bc",
     "edb949acf8bc5e80cd5dd94f4fad758115006d78c5d0f98e4d743ec17dc27130",
     "f94979c69463f7e35cae9ddda92153239c62bacfaaf67f41cc2f67dec997bc91",
     "45e3220f283e4798ae2e8f007776246ead0e5eafb0b9a389f536df79ba99412f",
     "b8c156b27d9b777244c44bd4e6443fccd9814dbf717494b725792a90c9db1fce"
   ],
   "recipe_sha256": {
-    "export.cpp": "30e2b0dfb59905d9db1e7d4ca7b6ae003b9e297b71ba8b302a59ec144d4079c8",
+    "export.cpp": "d824371a0c342c4af1e132600204393af118f09ffe9c95e1983125b107638dfd",
     "CMakeLists.txt": "784e57c0cfbee106d8a6180cba666661006723e7143abdd63774a423bd68a3dc"
   },
-  "renderer_binary_sha256": "c8637ca18389ca9985c1081c41045f6ce5ce13b9379dd8119b0e8a26b9a8106d",
+  "renderer_binary_sha256": "e506f6147b1b16cc0ab190ecc9e4485855af2fd4a67c0d3feb2e28ecef96dd2b",
   "qt": "6.11.3",
   "seed": 744,
   "rng_adapter": "mt19937 seed744, multiply-high unsigned32 bounded mapping; original BufferedRandom cache is replaced only for reproducible export",
@@ -34,6 +35,9 @@
     "image_spoiler_1.png": "7fcd0a93913b46350c9dbc7f70521c33cd0720bd1fc4ad75ec151b77c43394fd",
     "image_spoiler_2.png": "375e1bd2124d3ddf89dd76a879d707952ebe4b8b3ee52f163b68fbc726efc010",
     "image_spoiler_3.png": "abcd97b7b991891a55f4005b6b42c2de293989cb9ba2364fde0a2f0f521a4023",
+    "text_spoiler_1.png": "7c372416e74e4cff4243a8948a083b82c34275913097720dba601310dd592a0c",
+    "text_spoiler_2.png": "29c680cd47a139c746fcfd6e2004eee9e00891dac647090974dc77e26ce87fe5",
+    "text_spoiler_3.png": "6cc5d2653dc74c26e4340c1f202a360e9ab1a495dda2df735f8298d7bc444bde",
     "audio_once.png": "5b48f580fcd285d8c9a4dcea2a200d4ed2238e891ed4c95d51bbd934319c38c5",
     "audio_once@2x.png": "11bb3c8086eedbab99b6babf0a7955dcff18b1ac0486a9be038f060d3e6e87fb",
     "audio_once@3x.png": "2d02198c8d2aa0d3faa453ca537cd4f1c03cb6188869cb8b0fa6366419599084",
@@ -50,6 +54,17 @@
   },
   "license": "https://github.com/desktop-app/legal/blob/master/LEGAL",
   "pixel_acceptance": "source generator/style functions preserved; no original-screenshot random-frame identity claim",
+  "text_particle_count": 9000,
+  "text_particle_fade_ms": [
+    200,
+    200,
+    200
+  ],
+  "text_particle_speed": [
+    4,
+    8
+  ],
+  "text_mask_darken_alpha": 0,
   "tdesktop_commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
   "source_masks": [
     {

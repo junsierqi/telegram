@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QPlainTextEdit>
+#include <QTextEdit>
 #include <QCheckBox>
 #include <QRadioButton>
 #include <QSlider>
@@ -759,9 +760,72 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
-// Plain-text message input with the small compatibility surface used by the
-// desktop controller. Programmatic updates do not announce typing activity.
-class ComposerField final : public QPlainTextEdit {
+struct NativeRichSpan {
+    int offset=0,length=0;
+    QString tags;
+    bool operator==(const NativeRichSpan& other) const { return offset==other.offset && length==other.length && tags==other.tags; }
+};
+struct NativeRichBlock {
+    int position=0,length=0,quoteId=0;
+    QString tag;
+    bool operator==(const NativeRichBlock& other) const { return position==other.position && length==other.length && quoteId==other.quoteId && tag==other.tag; }
+};
+// Native tag ids and UTF-16 offsets survive snapshots without HTML roundtrips.
+struct NativeRichTextState {
+    QString text;
+    QString rawText;
+    QVector<NativeRichSpan> spans;
+    QVector<NativeRichBlock> blocks;
+    bool hasFormatting() const { return !spans.empty() || !blocks.empty(); }
+    bool operator==(const NativeRichTextState& other) const { return text==other.text && rawText==other.rawText && spans==other.spans && blocks==other.blocks; }
+};
+enum class NativeFormattingAction { Bold,Italic,Underline,Strikeout,Blockquote,Monospace,Spoiler,Link,Date,Clear,CodeLanguage };
+
+// InputField uses QTextEdit with rich HTML acceptance disabled. Formatting is
+// enabled per instance; unrelated editors retain their ordinary plain behavior.
+class NativeTaggedTextEdit : public QTextEdit {
+    Q_OBJECT
+public:
+    explicit NativeTaggedTextEdit(QWidget* parent=nullptr);
+    ~NativeTaggedTextEdit() override;
+    void setFormattingEnabled(bool enabled,bool notes=false);
+    bool formattingEnabled() const;
+    NativeRichTextState richState() const;
+    NativeRichTextState selectedRichState() const;
+    void setRichState(const NativeRichTextState& state);
+    void setPlainText(const QString& text);
+    bool hasFormatting() const;
+    quint64 richRevision() const;
+    void applyFormatting(NativeFormattingAction action);
+    void commitRichLink(int from,int till,NativeRichTextState replacement,const QString& link);
+    void commitCodeLanguage(int position,const QString& language);
+    void refreshRichPalette();
+    void setRichQuoteColor(const QColor& color);
+    std::function<bool(const QMimeData*,bool insert)> mimeDataHook;
+    std::function<void(QMenu*)> configureFormattingMenu;
+    std::function<bool()> formattingContextValid;
+    std::function<void(NativeFormattingAction,int from,int till)> formattingEditRequested;
+protected:
+    void contextMenuEvent(QContextMenuEvent* event) override;
+    void keyPressEvent(QKeyEvent* event) override;
+    void paintEvent(QPaintEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
+    void leaveEvent(QEvent* event) override;
+    void changeEvent(QEvent* event) override;
+    void inputMethodEvent(QInputMethodEvent* event) override;
+    bool canInsertFromMimeData(const QMimeData* source) const override;
+    void insertFromMimeData(const QMimeData* source) override;
+    QMimeData* createMimeDataFromSelection() const override;
+private:
+    struct Impl;
+    std::unique_ptr<Impl> rich_;
+};
+
+// Compatibility surface used by the desktop controller. Programmatic updates
+// do not announce typing activity.
+class ComposerField final : public NativeTaggedTextEdit {
     Q_OBJECT
     Q_PROPERTY(bool sendOnEnter READ sendOnEnter WRITE setSendOnEnter)
 public:
@@ -771,8 +835,7 @@ public:
     [[nodiscard]] bool sendOnEnter() const { return send_on_enter_; }
     void setSendOnEnter(bool enabled);
     void setSubmitBoth(bool enabled) { submit_both_ = enabled; }
-    // A controller may consume attachment MIME; other editors keep plain paste.
-    std::function<bool(const QMimeData*,bool insert)> mimeDataHook;
+    void setRichState(const NativeRichTextState& state);
     QSize sizeHint() const override;
     QSize minimumSizeHint() const override;
 

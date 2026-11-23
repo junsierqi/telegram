@@ -54,6 +54,25 @@ struct Particle {
 	float64 dy = 0.;
 };
 
+[[nodiscard]] SpoilerMessDescriptor DefaultDescriptorText() {
+	const auto ratio = style::DevicePixelRatio();
+	const auto size = style::ConvertScale(128) * ratio;
+	return {
+		.particleFadeInDuration = crl::time(200),
+		.particleShownDuration = crl::time(200),
+		.particleFadeOutDuration = crl::time(200),
+		.particleSizeMin = style::ConvertScaleExact(1.5) * ratio,
+		.particleSizeMax = style::ConvertScaleExact(2.) * ratio,
+		.particleSpeedMin = style::ConvertScaleExact(4.),
+		.particleSpeedMax = style::ConvertScaleExact(8.),
+		.particleSpritesCount = 5,
+		.particlesCount = 9000,
+		.canvasSize = size,
+		.framesCount = kDefaultFramesCount,
+		.frameDuration = kDefaultFrameDuration,
+	};
+}
+
 [[nodiscard]] SpoilerMessDescriptor DefaultDescriptorImage() {
 	const auto ratio = style::DevicePixelRatio();
 	const auto size = style::ConvertScale(128) * ratio;
@@ -244,5 +263,6 @@ SpoilerMessCached GenerateSpoilerMess(
 int main(int argc,char** argv) {
  QCoreApplication app(argc,argv); if(argc!=2)return 2; if(QString::fromLatin1(QT_VERSION_STR)!=QString::fromLatin1(qVersion()))return 4; QDir().mkpath(app.arguments().at(1));
  for(exportDpr=1;exportDpr<=3;++exportDpr){auto result=GenerateSpoilerMess(DefaultDescriptorImage());QImage image(result.image.size(),QImage::Format_ARGB32_Premultiplied);image.fill(QColor(0,0,0,32));{QPainter p(&image);p.drawImage(0,0,result.image);}const auto path=app.arguments().at(1)+QString("/image_spoiler_%1.png").arg(exportDpr);if(!image.save(path,"PNG"))return 3;}
+ for(exportDpr=1;exportDpr<=3;++exportDpr){auto result=GenerateSpoilerMess(DefaultDescriptorText());const auto path=app.arguments().at(1)+QString("/text_spoiler_%1.png").arg(exportDpr);if(!result.image.save(path,"PNG"))return 3;}
  std::cout<<"qt compiled="<<QT_VERSION_STR<<" runtime="<<qVersion()<<std::endl; return 0;
 }
