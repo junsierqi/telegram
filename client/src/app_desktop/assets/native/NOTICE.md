@@ -396,3 +396,10 @@ Original Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f limits/boost 
 ## Photo viewer masks
 
 Original Telegram Desktop 690d9209eebef6b2d4efc1778b2a100b9fa6d55f media/view/media_view.style navigation and Windows title masks retain their24px and44x32px canvases and complete PNG bytes at1x/2x/3x, including original shadow layers. See upstream GPL license above.
+
+## Notification artwork source refresh
+
+The notification resource group is now pinned to Telegram Desktop v7.4.4 (bf4f714036f21c750d535dab199c811b3f9bfdd4).
+The original Dino SVG removes the former SVG mask, allowing Qt 6.11.3 to render the vector paths sharply at high DPI.
+The other 37 notification masks and anonymous-logo resource retain identical bytes. The 126px viewBox and 36px display size are unchanged.
+Per-resource manifest entries identify this source; unrelated resource groups retain their existing provenance.

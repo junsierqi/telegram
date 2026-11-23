@@ -3672,3 +3672,20 @@ Generic selection defaults are now corrected; this does not establish whole-appl
 | C-root-selection | REQ-5 TASK-5 | MaskedInputField108-114;InputField palette | two root native selection placeholders | actual baseline failure,7diagnostic12normal,allpalettegroups,fourthemephone | pass for scoped controls |
 | I-selected-sidebar | REQ-5 TASK-5 | native selected BG/FG roles | actual search capture withblocked signals/restored state | raw3diagnostic+3optimized,same-source proof | pass for scoped capture |
 | S-ordinary-editor-emoji | REQ-5 TASK-5 | InputField1038/1797/3795 | currently still fontfallback inreal ordinary editor | actual component image showsboxes,0objects | confirmed open followup |
+
+
+### Pass432 ? notification Dino high-DPI vector artwork
+
+The actual NativeNotificationPreview 36px avatar differs from pinned744 source rendering by87/1778/3765 pixels at DPR1/2/3. Qt6.11.3 renders the legacy masked SVG with a visibly low-resolution intermediate at high DPI. The744 original SVG removes that mask and retains the colored vector paths,126px viewBox and36px display target. This is confirmed on actual widget crops,not only a file-difference inference.
+
+The existing notification importer now pins38 resources to744;only Dino SVG bytes change andthe other37 masks/logo are verified byte-identical. Per-resource manifest provenance andNOTICE reflect the migration;global legacy provenance for unrelated resource groups is retained. NoCPP,layout,tint,interaction,backend orWallet changes. Post-import actualwidget/source pixels,application paths,normalpackage andsource/index evidence are pending.
+
+
+Pass432 verified normalO2 Qt6.11.3 SHA256 3ef2f0ef8b7b288084c2fc50677ccb66ea8e537052653098bb5fdf4033c4db53:actualNativeNotificationPreview avatar crop nowmatches pinned744 source rendering exactly atDPR1/2/3 (0differingpixels each),versus87/1778/3765 beforeimport. Directrawbaseline/fixed3andfullcomponent,diagnosticdark2/Windows andfinal3applicationpage captures inspected. Three diagnostic notifications groups andsixnormal groups pass (notifications light/dark2/Windows,Windows menus,35captures,TCP7/7). SDK-free notifications usespackage-only Qt/plugins;32runtime files/staticlibrarymatch431-final andbothicons pass. Source50working50export/provenance andexactinput proof follow. Main/Widgets andbehavior code areunchanged;onlyRCCresourcesrebuilt usingnormalO2,soexisting431unitbehavior evidence isretained ratherthanclaimingnewunitruns.
+
+The38notification source records arepinned744;onlyDino byteschange,other37originalresourcebytesmatch431. Globalmanifestlegacy metadata forunrelated modules remainsunchanged. No redraw,tint,layout,backend,Wallet,mobile,reference,oracle orpush changes. Overall feasible nonWallet acceptance remains partial;ordinary real-editor emoji remainsconfirmednextwork,thenremainingreceiving/Gift/call/originalcomparisons.
+
+| Trace | Requirement | Source | Implementation | Verification | Status |
+| C-notification-dino | REQ-5 TASK-5 | original744 settings/dino.svg andnative36pxpreview | byte-exactsourceSVG through existingQSvgRenderer | actualwidgetcroppixels DPR1/2/3zero;rawbefore/after | pass foravatarcomponent |
+| S-notification-dino-DPI | REQ-5 TASK-5 |126viewBox/36display | sourceunmaskedvector paths | actualnotifications light/dark2/Windows andSDKfree | scoped pass |
+| C-notification-provenance | REQ-5 TASK-5 | pinned74438resources | existingimporter/manifest/NOTICE | other37bytesunchanged,source50/index proof | scoped pass |

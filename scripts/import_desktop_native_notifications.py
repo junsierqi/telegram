@@ -11,7 +11,7 @@ from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = ROOT / 'client/src/app_desktop/assets/native'
-TD = '690d9209eebef6b2d4efc1778b2a100b9fa6d55f'
+TD = 'bf4f714036f21c750d535dab199c811b3f9bfdd4'
 
 
 def digest(data):
@@ -97,6 +97,11 @@ def main():
         notice += f'\n## Ringtone upload add masks\n\nOriginal Telegram Desktop {TD} settings/add PNGs retain their20px canvas at1x/2x/3x and original bytes. settings_common.cpp paints them on a20px round windowBgActive background.\n'
     if '## Notification title type masks' not in notice:
         notice += f'\n## Notification title type masks\n\nOriginal Telegram Desktop {TD} dialogs/dialogs_chat (16x10) and dialogs/dialogs_channel (12x11) retain their non-square canvases and original bytes at1x/2x/3x. dialogs.style applies1,4 /3,4 offsets and3px skip in notification titles.\n'
+    if '## Notification artwork source refresh' not in notice:
+        notice += (f'\n## Notification artwork source refresh\n\nThe notification resource group is now pinned to Telegram Desktop v7.4.4 ({TD}).\n'
+                   'The original Dino SVG removes the former SVG mask, allowing Qt 6.11.3 to render the vector paths sharply at high DPI.\n'
+                   'The other 37 notification masks and anonymous-logo resource retain identical bytes. The 126px viewBox and 36px display size are unchanged.\n'
+                   'Per-resource manifest entries identify this source; unrelated resource groups retain their existing provenance.\n')
     prepared['NOTICE.md'] = notice.encode()
     for entry in manifest['support_files']:
         if entry['path'] in prepared:
