@@ -3614,12 +3614,16 @@ QImage native_video_frame_image(const QVideoFrame& frame) {
 }
 #endif
 
+// Local decoder liveness,not an animation duration or native UI style token.
+constexpr auto kNativeLocalVideoWatchdogMs=10000;
+
 struct NativeCachedVideoPlayer::State : std::enable_shared_from_this<State> {
     PreparedFileContent content;
     QString filename;
     QPointer<QObject> context;
     Callbacks callbacks;
     bool loop=true,started=false;
+    std::shared_ptr<std::atomic_bool> previewStartGate;
     std::atomic_bool closed=false;
     QMutex mutex;
     bool paused=false,framePosted=false;
@@ -3632,6 +3636,10 @@ struct NativeCachedVideoPlayer::State : std::enable_shared_from_this<State> {
         QMetaObject::invokeMethod(qApp,[state,error=std::move(error)] {
             if(!state->closed && state->context && state->callbacks.error) state->callbacks.error(error);
         },Qt::QueuedConnection);
+    }
+    void postReady() {
+        if(!callbacks.ready) return; const auto state=shared_from_this();
+        QMetaObject::invokeMethod(qApp,[state] { if(!state->closed && state->context && state->callbacks.ready) state->callbacks.ready(); },Qt::QueuedConnection);
     }
     void postFrame(QImage image,qint64 start,qint64 span) {
         {
@@ -3647,6 +3655,7 @@ struct NativeCachedVideoPlayer::State : std::enable_shared_from_this<State> {
     }
     void run() {
 #ifdef DESKTOP_HAVE_AUDIO_CAPTURE
+        while(previewStartGate && !previewStartGate->load(std::memory_order_acquire)) { if(closed) return; QThread::msleep(10); }
         if(closed) return;
         auto device=content.open(); if(!device) { postError("The prepared video could not be read."); return; }
         QEventLoop events; QVideoSink sink; QMediaPlayer player; bool failed=false,appliedPause=true;
@@ -3667,7 +3676,11 @@ struct NativeCachedVideoPlayer::State : std::enable_shared_from_this<State> {
             if(seek) player.setPosition(*seek);
             if(pause!=appliedPause || seek) { appliedPause=pause; if(pause) player.pause(); else player.play(); }
         };
-        QObject::connect(&player,&QMediaPlayer::mediaStatusChanged,&events,[applyCommands](auto) { applyCommands(); });
+        bool readyPosted=false;
+        QObject::connect(&player,&QMediaPlayer::mediaStatusChanged,&events,[this,applyCommands,&readyPosted](auto status) {
+            if(!readyPosted && (status==QMediaPlayer::LoadedMedia || status==QMediaPlayer::BufferingMedia || status==QMediaPlayer::BufferedMedia)) { readyPosted=true; postReady(); }
+            applyCommands();
+        });
         { QMutexLocker lock(&mutex); wake=[&events,applyCommands] { QMetaObject::invokeMethod(&events,applyCommands,Qt::QueuedConnection); }; }
         player.setAudioOutput(nullptr); player.setVideoSink(&sink); player.setLoops(loop?QMediaPlayer::Infinite:1);
         player.setSourceDevice(device.get(),QUrl::fromLocalFile(filename)); applyCommands(); if(!closed && !failed) events.exec();
@@ -3715,9 +3728,9 @@ struct NativeCachedVideoRegistry {
     }
 };
 
-NativeCachedVideoPlayer::NativeCachedVideoPlayer(PreparedFileContent content,QString filename,QObject* context,Callbacks callbacks,bool loop,bool paused)
+NativeCachedVideoPlayer::NativeCachedVideoPlayer(PreparedFileContent content,QString filename,QObject* context,Callbacks callbacks,bool loop,bool paused,std::shared_ptr<std::atomic_bool> preview_start_gate)
     :state_(std::make_shared<State>()) {
-    state_->content=std::move(content); state_->filename=std::move(filename); state_->context=context; state_->callbacks=std::move(callbacks); state_->loop=loop; state_->paused=paused;
+    state_->content=std::move(content); state_->filename=std::move(filename); state_->context=context; state_->callbacks=std::move(callbacks); state_->loop=loop; state_->paused=paused; state_->previewStartGate=std::move(preview_start_gate);
     if(!paused) start();
 }
 NativeCachedVideoPlayer::~NativeCachedVideoPlayer() { state_->closed=true; QMutexLocker lock(&state_->mutex); if(state_->wake) state_->wake(); }
@@ -3962,6 +3975,7 @@ struct NativeVideoEditor::Impl {
     qint64 coverReadyFor=0,coverFailedFor=-1;
     int coverGeneration=0;
     QTimer coverTimeout;
+    std::shared_ptr<std::atomic_bool> previewCoverStartGate;
     std::optional<qint64> pendingSeek;
 #ifdef DESKTOP_HAVE_AUDIO_CAPTURE
     std::unique_ptr<NativeCachedVideoPlayer> player,framesPlayer,coverPlayer;
@@ -4014,28 +4028,41 @@ struct NativeVideoEditor::Impl {
         pendingSeek.reset();
     }
     void finishIfReady() {
-        if(!finishing || (coverReadyFor!=timeline->cover && coverFailedFor!=timeline->cover)) return;
-        finishing=false; applied=true; emit q->applyRequested();
+        if(!finishing) return;
+        if(coverFailedFor==timeline->cover) { finishing=false; done->setEnabled(true); return; }
+        if(coverReadyFor!=timeline->cover) return;
+        finishing=false; done->setEnabled(true); applied=true; emit q->applyRequested();
     }
     void requestCover() {
 #ifdef DESKTOP_HAVE_AUDIO_CAPTURE
         if(coverReadyFor==timeline->cover || coverFailedFor==timeline->cover || coverPlayer) return;
         const auto requested=timeline->cover; const auto generation=++coverGeneration;
+        q->setProperty("videoCoverPending",true); q->setProperty("videoCoverDecoderReady",false); q->setProperty("videoCoverFailure",QString());
         NativeCachedVideoPlayer::Callbacks callbacks;
-        const auto failed=[this,generation,requested](QString) { if(generation!=coverGeneration) return; coverTimeout.stop(); coverPlayer.reset(); coverFailedFor=requested; if(requested!=timeline->cover) requestCover(); finishIfReady(); };
+        const auto failed=[this,generation,requested](QString reason) {
+            if(generation!=coverGeneration) return; coverTimeout.stop(); coverPlayer.reset(); coverFailedFor=requested;
+            if(requested!=timeline->cover) requestCover();
+            else { if(reason.isEmpty()) reason="The video frame could not be loaded."; q->setProperty("videoCoverPending",false); q->setProperty("videoCoverFailure",reason); finishIfReady(); emit q->coverLoadFailed(reason); }
+        };
         callbacks.error=failed;
+        callbacks.ready=[this,generation] { if(generation==coverGeneration) { q->setProperty("videoCoverDecoderReady",true); coverTimeout.start(kNativeLocalVideoWatchdogMs); } };
         callbacks.frame=[this,generation,requested](QImage image,qint64 start,qint64 span) {
             if(generation!=coverGeneration || start+std::max<qint64>(1,span)<requested) return;
             coverTimeout.stop(); coverPlayer.reset();
-            if(requested==timeline->cover) { cover=std::move(image); coverReadyFor=requested; refreshBubble(); }
+            if(requested==timeline->cover) { cover=std::move(image); coverReadyFor=requested; q->setProperty("videoCoverPending",false); q->setProperty("videoCoverReadyFor",requested); refreshBubble(); }
             else requestCover();
             finishIfReady();
         };
-        QObject::disconnect(&coverTimeout,nullptr,q,nullptr); QObject::connect(&coverTimeout,&QTimer::timeout,q,[failed] { failed({}); }); coverTimeout.start(1500);
-        coverPlayer=std::make_unique<NativeCachedVideoPlayer>(content,filename,q,std::move(callbacks),false,true); coverPlayer->seek(requested); coverPlayer->setPaused(false);
+        QObject::disconnect(&coverTimeout,nullptr,q,nullptr); QObject::connect(&coverTimeout,&QTimer::timeout,q,[failed] { failed("Timed out waiting for the local video decoder."); }); coverTimeout.start(kNativeLocalVideoWatchdogMs);
+        coverPlayer=std::make_unique<NativeCachedVideoPlayer>(content,filename,q,std::move(callbacks),false,true,previewCoverStartGate); coverPlayer->seek(requested); coverPlayer->setPaused(false);
 #endif
     }
-    void requestDone() { if(applied || finishing || !timeline->commitEdit()) return; flushSeek(); finishing=true; requestCover(); finishIfReady(); }
+    void requestDone() {
+        if(applied || finishing || !timeline->commitEdit()) return;
+        // A failed decode can be retried;it must never commit the old poster.
+        if(coverFailedFor==timeline->cover) coverFailedFor=-1;
+        flushSeek(); finishing=true; done->setEnabled(false); requestCover(); finishIfReady();
+    }
     QRectF bubbleRect() const {
         const auto size=bubbleImage.size().scaled(62,62,Qt::KeepAspectRatio); const auto dot=timeline->mapTo(q,timeline->coverDot()); const int top=timeline->y()-8-size.height();
         return QRectF(std::clamp(dot.x()-size.width()/2,0,std::max(0,q->width()-size.width())),top,std::max(1,size.width()),std::max(1,size.height()));
@@ -4101,12 +4128,13 @@ struct NativeVideoEditor::Impl {
             const QSize pixels(std::max(1,qRound(set.boxWidth*set.dpr)),std::max(1,qRound(54*set.dpr))); auto frame=image.scaled(pixels,Qt::KeepAspectRatioByExpanding,Qt::SmoothTransformation); frame=frame.copy(QRect(QPoint((frame.width()-pixels.width())/2,(frame.height()-pixels.height())/2),pixels)); frame.setDevicePixelRatio(set.dpr);
             framePending=false; framesTimeout->stop(); set.images[frameIndex]=std::move(frame); timeline->update(); framesPlayer->setPaused(true); QTimer::singleShot(0,q,[this,generation] { if(generation==framesGeneration) nextFrame(); });
         };
+        callbacks.ready=[this,generation] { if(generation==framesGeneration && framePending) framesTimeout->start(); };
         framesPlayer=std::make_unique<NativeCachedVideoPlayer>(content,filename,q,std::move(callbacks),false,true); nextFrame(); timeline->update();
 #endif
     }
     void loadFrames() {
 #ifdef DESKTOP_HAVE_AUDIO_CAPTURE
-        framesTimeout=std::make_unique<QTimer>(); framesTimeout->setSingleShot(true); framesTimeout->setInterval(1500); framesReload=std::make_unique<QTimer>(); framesReload->setSingleShot(true); framesReload->setInterval(150);
+        framesTimeout=std::make_unique<QTimer>(); framesTimeout->setSingleShot(true); framesTimeout->setInterval(kNativeLocalVideoWatchdogMs); framesReload=std::make_unique<QTimer>(); framesReload->setSingleShot(true); framesReload->setInterval(150);
         QObject::connect(framesTimeout.get(),&QTimer::timeout,q,[this] { nextFrame(); }); QObject::connect(framesReload.get(),&QTimer::timeout,q,[this] { reloadFrames(); });
         timeline->rangeChanged=[this] { framesReload->start(); if(coverOverlay) coverOverlay->update(); }; reloadFrames();
 #endif
@@ -4162,12 +4190,13 @@ qint64 NativeVideoEditor::position() const { return impl_->timeline->position; }
 QRectF NativeVideoEditor::cropRect() const { return impl_->crop->visualCrop(); }
 void NativeVideoEditor::setTrim(qint64 from,qint64 till) { auto& s=*impl_; const auto minimum=std::min<qint64>(100,s.duration); s.timeline->from=std::clamp<qint64>(from,0,s.duration-minimum); s.timeline->till=std::clamp<qint64>(till,s.timeline->from+minimum,s.duration); s.timeline->cover=std::clamp(s.timeline->cover,s.timeline->from,s.timeline->till); s.refreshEstimate(); s.timeline->rangeUpdated(); s.seek(std::clamp(s.timeline->position,s.timeline->from,s.timeline->till),false); s.requestCover(); }
 void NativeVideoEditor::setCover(qint64 position) { auto& s=*impl_; s.timeline->cover=std::clamp(position,s.timeline->from,s.timeline->till); s.timeline->rangeUpdated(); s.seek(s.timeline->cover,true); s.requestCover(); }
+void NativeVideoEditor::setPreviewCoverStartGate(std::shared_ptr<std::atomic_bool> gate) { impl_->previewCoverStartGate=std::move(gate); }
 void NativeVideoEditor::setQuality(int side) { impl_->quality->choose(side); }
 void NativeVideoEditor::setGif(bool gif) { if(!impl_->gifButton->isEnabled()) return; impl_->gif=gif; impl_->gifButton->setProperty("photoActive",gif); impl_->gifButton->update(); impl_->refreshEstimate(); }
 void NativeVideoEditor::togglePause() { impl_->userPaused=!impl_->userPaused; impl_->playback(); }
 void NativeVideoEditor::resizeEvent(QResizeEvent*) { impl_->layout(); }
 void NativeVideoEditor::showEvent(QShowEvent* e) { QWidget::showEvent(e); impl_->playback(); impl_->requestCover(); }
-void NativeVideoEditor::hideEvent(QHideEvent* e) { QWidget::hideEvent(e); impl_->seekTimer.stop(); impl_->pendingSeek.reset(); impl_->captureAnimation.stop(); impl_->bubbleAnimation.stop(); impl_->bubbleHide.stop(); impl_->captureActive=false; impl_->bubbleVisible=false; impl_->bubbleShown=0; impl_->finishing=false; ++impl_->coverGeneration; impl_->coverTimeout.stop();
+void NativeVideoEditor::hideEvent(QHideEvent* e) { QWidget::hideEvent(e); impl_->seekTimer.stop(); impl_->pendingSeek.reset(); impl_->captureAnimation.stop(); impl_->bubbleAnimation.stop(); impl_->bubbleHide.stop(); impl_->captureActive=false; impl_->bubbleVisible=false; impl_->bubbleShown=0; impl_->finishing=false; impl_->done->setEnabled(true); setProperty("videoCoverPending",false); ++impl_->coverGeneration; impl_->coverTimeout.stop();
 #ifdef DESKTOP_HAVE_AUDIO_CAPTURE
     if(impl_->player) impl_->player->setPaused(true); impl_->coverPlayer.reset();
 #endif
@@ -4226,6 +4255,12 @@ void ComposerField::setHeightRange(int minimum, int maximum) {
     updateHeight();
 }
 
+bool ComposerField::canInsertFromMimeData(const QMimeData* source) const {
+    return (mimeDataHook && mimeDataHook(source,false)) || QPlainTextEdit::canInsertFromMimeData(source);
+}
+void ComposerField::insertFromMimeData(const QMimeData* source) {
+    if(!mimeDataHook || !mimeDataHook(source,true)) QPlainTextEdit::insertFromMimeData(source);
+}
 QSize ComposerField::sizeHint() const { return QSize(240, height()); }
 QSize ComposerField::minimumSizeHint() const { return QSize(40, minimum_height_); }
 

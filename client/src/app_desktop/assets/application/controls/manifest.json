@@ -7,6 +7,42 @@
       "sha256": "c2575fc51cdca7254e6696af40cc9657eb8231ae8204313bafc5831e45067b54"
     },
     {
+      "path": "Telegram/SourceFiles/history/history_drag_area.cpp",
+      "sha256": "6c06cff04262ba6bede53cfa4e3d2c32819dc7f4bfe6498d810b37b1d24462f5"
+    },
+    {
+      "path": "Telegram/SourceFiles/history/view/history_view_top_bar_widget.cpp",
+      "sha256": "9815ac13b0398cf78c23eba45a453daf25c4fb335e07509cdd9264ccfa6dfb32"
+    },
+    {
+      "path": "Telegram/SourceFiles/info/info.style",
+      "sha256": "1e0ae7ca950181092bf1f6d5f8bb59d1e010b667cbd0855276f963de501637e9"
+    },
+    {
+      "path": "Telegram/SourceFiles/ui/chat/chat.style",
+      "sha256": "d00347c921533af0790b326cd59c6033fef604f44cc40f83855e4c0e23852504"
+    },
+    {
+      "path": "Telegram/SourceFiles/ui/controls/compose_ai_button_factory.cpp",
+      "sha256": "112e9000844ec1a96f268c3742a310203d68b7f8c626caa2fdc72619658be4df"
+    },
+    {
+      "path": "Telegram/SourceFiles/core/mime_type.cpp",
+      "sha256": "180be4eb5c0d7109218e5faecb2fb1b6a3749c44713ec69f1f555927d98b19c9"
+    },
+    {
+      "path": "Telegram/SourceFiles/boxes/send_files_box.cpp",
+      "sha256": "40a8b61daf083b4f1d23cebd8baa15a445596c047f5d61ee2e2016702b6663cf"
+    },
+    {
+      "path": "Telegram/SourceFiles/storage/storage_media_prepare.cpp",
+      "sha256": "ce5e74f35c1111573c7c3161121a4f3a35b2de14e9fd4b58ae66e28a562bb633"
+    },
+    {
+      "path": "Telegram/SourceFiles/data/data_premium_limits.cpp",
+      "sha256": "c6ccf7a7465127510707e5d4e1f93051795097f59d0e4cc0d920208410067dee"
+    },
+    {
       "path": "Telegram/SourceFiles/editor/editor.style",
       "sha256": "b240166d4b7ef3e49399305d6239896603df058e72474c303ed7b46135c71e92"
     },
@@ -43,6 +79,18 @@
       "sha256": "3220117048dc7c04585d0770f3f3daace95aa9ea3e679630eba77746d099899b"
     },
     {
+      "path": "ui/basic.style",
+      "repository": "lib_ui",
+      "commit": "caaa3f1eb20bab7ef838c6aea35db2397e8f3f07",
+      "sha256": "d895132207764e8aa2749fbefe0ac33d0bf8fda3872e50f327ac2787f57601d6"
+    },
+    {
+      "path": "ui/image/image_prepare.h",
+      "repository": "lib_ui",
+      "commit": "caaa3f1eb20bab7ef838c6aea35db2397e8f3f07",
+      "sha256": "fd92047aaa02b901762a769b3285c8cc3515640410df97395bea02db341be5dd"
+    },
+    {
       "path": "ui/widgets/widgets.style",
       "repository": "lib_ui",
       "commit": "caaa3f1eb20bab7ef838c6aea35db2397e8f3f07",
@@ -56,6 +104,16 @@
     }
   ],
   "assets": [
+    {
+      "path": "drag_types.json",
+      "source": "Telegram/SourceFiles/core/mime_type.cpp",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "e8193ce37fbe34f84e5b96fd361d5fae358ebd99fa39eefb9d16b7c3498de3ea",
+      "source_sha256": "180be4eb5c0d7109218e5faecb2fb1b6a3749c44713ec69f1f555927d98b19c9",
+      "derivation": "SplitExtensions kImage/kVideo verbatim token lists",
+      "license": "GPL-3.0-or-later"
+    },
     {
       "path": "input_attach.png",
       "source": "Telegram/Resources/icons/chat/input_attach.png",
@@ -286,6 +344,14 @@
       "repository": "tdesktop",
       "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
       "sha256": "80cfdaf17431e308361294b1ff4ec7db933a44eca2b357bacbd48927129046fd",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "drag_archive.svg",
+      "source": "Telegram/Resources/icons/chat/large_zip.svg",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "02f500466085a84abd777f07e0084a22492067449240acc76a00dc66b6df38c8",
       "license": "GPL-3.0-or-later"
     },
     {

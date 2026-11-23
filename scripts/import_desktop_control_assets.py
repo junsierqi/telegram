@@ -1,6 +1,6 @@
 """Import source-consumed shared control masks and fonts with separate provenance."""
 from pathlib import Path
-import argparse,hashlib,json,subprocess
+import argparse,hashlib,json,re,subprocess
 
 ROOT=Path(__file__).resolve().parents[1]
 PIN='bf4f714036f21c750d535dab199c811b3f9bfdd4'
@@ -25,7 +25,16 @@ def main():
     parser.add_argument('--verify-only',action='store_true')
     args=parser.parse_args();payload={};assets=[];styles=[]
     for path,needles in {
-        'Telegram/SourceFiles/chat_helpers/chat_helpers.style':['"chat/input_attach"','"history_down_arrow"','"history_down_circle"','"history_down_shadow"','"history_stash_bubble-40x40"','"history_stash_arrow-40x40"','"local_storage/photos-64x64"','"local_storage/documents-64x64"'],
+        'Telegram/SourceFiles/chat_helpers/chat_helpers.style':['"chat/input_attach"','"history_down_arrow"','"history_down_circle"','"history_down_shadow"','"history_stash_bubble-40x40"','"history_stash_arrow-40x40"','"local_storage/photos-64x64"','"local_storage/documents-64x64"','"chat/large_zip-64x64"'],
+        'Telegram/SourceFiles/history/history_drag_area.cpp':['ArchiveDragState','PhotoAreaSendsMedia(*attachDragState)','&st::dragIconArchive'],
+        'Telegram/SourceFiles/history/view/history_view_top_bar_widget.cpp':['auto nametop = st::topBarArrowPadding.top()','st::msgNameStyle','st::historySavedFont'],
+        'Telegram/SourceFiles/info/info.style':['topBarHeight: 54px','topBarArrowPadding: margins(39px, 8px, 17px, 8px)'],
+        'Telegram/SourceFiles/ui/chat/chat.style':['msgNameStyle: semiboldTextStyle','historySavedFont: font(semibold 14px)'],
+        'Telegram/SourceFiles/ui/controls/compose_ai_button_factory.cpp':['PreparedList PrepareTextAsFile','kSendAsFilePasteMultiplier = 8','u"message.txt"_q'],
+        'Telegram/SourceFiles/core/mime_type.cpp':['NameType DetectNameType','static const auto kImage = SplitExtensions','static const auto kVideo = SplitExtensions','application/x-moz-nativeimage','application/x-td-use-jpeg'],
+        'Telegram/SourceFiles/boxes/send_files_box.cpp':['void SendFilesBox::setupDragArea()','DragState::FilesArchive','return addFiles(data);','constexpr auto kStashFilesLimit = 100'],
+        'Telegram/SourceFiles/storage/storage_media_prepare.cpp':['MimeDataState ComputeMimeDataState','filesize > Images::kReadBytesLimit','mime == u"image/gif"_q'],
+        'Telegram/SourceFiles/data/data_premium_limits.cpp':['appConfigLimit("message_length_limit_default", 4096)','appConfigLimit("message_length_limit_premium", 8192)'],
         'Telegram/SourceFiles/editor/editor.style':['"photo_editor/rotate-flip_horizontal"','"menu/tabs_undo-24x24"','"menu/tabs_redo-24x24"','"photo_editor/ratio-23x23"'],
         'Telegram/SourceFiles/editor/photo_editor_controls.cpp':['_cropRatioButton(data.keepAspectRatio','add(tr::lng_photo_editor_crop_original','add(u"16:9"_q','add(tr::lng_photo_editor_crop_free'],
         'Telegram/SourceFiles/editor/editor_crop.cpp':['QRectF OriginalCrop','void Crop::performCrop','void Crop::setAspectRatio'],
@@ -42,6 +51,8 @@ def main():
         assert all(needle in data.decode() for needle in needles),path
         styles.append(dict(path=path,sha256=hashlib.sha256(data).hexdigest()))
     for path,needles in {
+        'ui/basic.style':['fsize: 13px','semiboldFont: font(fsize semibold)','semiboldTextStyle: TextStyle(defaultTextStyle)'],
+        'ui/image/image_prepare.h':['kReadBytesLimit = 64 * 1024 * 1024',"kReadMaxArea = 12'032 * 9'024"],
         'ui/widgets/widgets.style':['menuWithIcons: Menu(defaultMenu)','itemPadding: margins(54px, 8px, 17px, 8px)','scrollPadding: margins(0px, 8px, 0px, 8px)'],
         'ui/colors.palette':['groupCallMenuBg: #292d33','groupCallMenuBgOver: #343940','groupCallMembersFg: #ffffff'],
     }.items():
@@ -52,6 +63,15 @@ def main():
         data=read(args.lib_ui_root if lib else args.reference_root,UI_PIN if lib else PIN,source)
         payload[name]=data
         assets.append(dict(path=name,source=source,repository='lib_ui' if lib else 'tdesktop',commit=UI_PIN if lib else PIN,sha256=hashlib.sha256(data).hexdigest(),license='Apache-2.0' if lib else 'GPL-3.0-or-later'))
+    mime_source='Telegram/SourceFiles/core/mime_type.cpp'
+    mime_data=subprocess.check_output(['git','-C',str(args.reference_root),'show',PIN+':'+mime_source]);mime_text=mime_data.decode()
+    types={}
+    for name in ('Image','Video'):
+        raw=mime_text.split('static const auto k'+name+' = SplitExtensions(',1)[1].split('"_q);',1)[0].split('u"',1)[1]
+        values=raw.replace('\\',' ').split();assert values and all(re.fullmatch(r'[a-z0-9-]+',v) for v in values)
+        types[name.lower()]=values
+    data=(json.dumps(types,indent=2)+'\n').encode();payload['drag_types.json']=data
+    assets.append(dict(path='drag_types.json',source=mime_source,repository='tdesktop',commit=PIN,sha256=hashlib.sha256(data).hexdigest(),source_sha256=hashlib.sha256(mime_data).hexdigest(),derivation='SplitExtensions kImage/kVideo verbatim token lists',license='GPL-3.0-or-later'))
     for source,name in [('chat/input_attach','input_attach'),('history_down_arrow','history_down_arrow'),('history_down_circle','history_down_circle'),('history_down_shadow','history_down_shadow')]:
         for scale in (1,2,3):
             suffix='' if scale==1 else f'@{scale}x'
@@ -67,7 +87,7 @@ def main():
         for scale in (1,2,3):
             suffix='' if scale==1 else f'@{scale}x'
             add(name+suffix+'.png',f'Telegram/Resources/icons/{source}{suffix}.png')
-    for name,source in [('drag_files','local_storage/documents'),('drag_media','local_storage/photos')]:
+    for name,source in [('drag_files','local_storage/documents'),('drag_media','local_storage/photos'),('drag_archive','chat/large_zip')]:
         add(name+'.svg',f'Telegram/Resources/icons/{source}.svg')
     for scale in (1,2,3):
         suffix='' if scale==1 else f'@{scale}x'

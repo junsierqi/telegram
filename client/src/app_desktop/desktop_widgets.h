@@ -26,10 +26,12 @@
 #include <QDate>
 #include <QTime>
 #include <memory>
+#include <atomic>
 #include <functional>
 #include <optional>
 
 class QPainter;
+class QMimeData;
 class QDialog;
 class QMainWindow;
 class QInputMethodEvent;
@@ -693,9 +695,11 @@ public:
         std::function<void(QImage,qint64,qint64)> frame;
         std::function<void(qint64)> position;
         std::function<void(QString)> error;
+        std::function<void()> ready;
     };
     NativeCachedVideoPlayer(PreparedFileContent content,QString filename,
-        QObject* context,Callbacks callbacks,bool loop=true,bool paused=false);
+        QObject* context,Callbacks callbacks,bool loop=true,bool paused=false,
+        std::shared_ptr<std::atomic_bool> preview_start_gate={});
     ~NativeCachedVideoPlayer();
     NativeCachedVideoPlayer(const NativeCachedVideoPlayer&)=delete;
     NativeCachedVideoPlayer& operator=(const NativeCachedVideoPlayer&)=delete;
@@ -734,12 +738,15 @@ public:
     [[nodiscard]] QRectF cropRect() const;
     void setTrim(qint64 from,qint64 till);
     void setCover(qint64 position);
+    // Optional deterministic cold-start barrier used only by the local preview.
+    void setPreviewCoverStartGate(std::shared_ptr<std::atomic_bool> gate);
     void setQuality(int shorterSide);
     void setGif(bool gif);
     void togglePause();
 signals:
     void applyRequested();
     void cancelRequested();
+    void coverLoadFailed(QString reason);
 protected:
     void paintEvent(QPaintEvent*) override;
     void resizeEvent(QResizeEvent*) override;
@@ -764,6 +771,8 @@ public:
     [[nodiscard]] bool sendOnEnter() const { return send_on_enter_; }
     void setSendOnEnter(bool enabled);
     void setSubmitBoth(bool enabled) { submit_both_ = enabled; }
+    // A controller may consume attachment MIME; other editors keep plain paste.
+    std::function<bool(const QMimeData*,bool insert)> mimeDataHook;
     QSize sizeHint() const override;
     QSize minimumSizeHint() const override;
 
@@ -785,6 +794,8 @@ protected:
     void resizeEvent(QResizeEvent* event) override;
     void changeEvent(QEvent* event) override;
     void inputMethodEvent(QInputMethodEvent* event) override;
+    bool canInsertFromMimeData(const QMimeData* source) const override;
+    void insertFromMimeData(const QMimeData* source) override;
 
 private:
     void updateHeight();
