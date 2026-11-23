@@ -11679,10 +11679,10 @@ protected:
             }
             if(!owner || client_!=owner || generation!=session_generation_) { show_native_toast("Account changed. Reopen this form."); return; }
             const auto alias=str((first->text().trimmed()+" "+last->text().trimmed()).trimmed());
-            const auto note_value=note->toPlainText(); const auto note_rich=note->richState(); const bool share_value=share->isChecked();
+            const auto note_raw=note->richState(); const auto note_rich=note->appliedRichState(); const auto note_value=note_rich.text; const bool share_value=share->isChecked();
             dialog->setAccessibleDescription({}); done->setEnabled(false); if(remove_contact) remove_contact->setEnabled(false);
             run_detail_contact_list_action(editing ? "Saving contact name..." : "Adding contact...",[target=str(target),display=alias,editing](auto* client) { if(editing) return client->edit_contact(target, display); auto result=client->add_contact(target); if(result.ok) result=client->edit_contact(target, display); return result; },
-                [this,dialog=QPointer<QDialog>(dialog),done=QPointer<QPushButton>(done),note_key,note_value,note_rich,note=QPointer<NativeTaggedTextEdit>(note),first=QPointer<QLineEdit>(first),last=QPointer<QLineEdit>(last),share=QPointer<QCheckBox>(share),alias,share_value,saved,remove_contact=QPointer<NativeSettingsRow>(remove_contact)](const auto& result) {
+                [this,dialog=QPointer<QDialog>(dialog),done=QPointer<QPushButton>(done),note_key,note_value,note_rich,note_raw,note=QPointer<NativeTaggedTextEdit>(note),first=QPointer<QLineEdit>(first),last=QPointer<QLineEdit>(last),share=QPointer<QCheckBox>(share),alias,share_value,saved,remove_contact=QPointer<NativeSettingsRow>(remove_contact)](const auto& result) {
                     if(!dialog) return;
                     if(done) done->setEnabled(true); if(remove_contact) remove_contact->setEnabled(true);
                     if(!result.ok) {
@@ -11690,7 +11690,7 @@ protected:
                         dialog->setAccessibleDescription(error); show_native_toast(error); return;
                     }
                     private_contact_notes_[note_key]=note_value; private_contact_note_formats_[note_key]=note_rich; contact_phone_preferences_[note_key]=share_value; if(saved) saved(result);
-                    const bool same=note && first && last && share && note->richState()==note_rich && str((first->text().trimmed()+" "+last->text().trimmed()).trimmed())==alias && share->isChecked()==share_value;
+                    const bool same=note && first && last && share && note->richState()==note_raw && str((first->text().trimmed()+" "+last->text().trimmed()).trimmed())==alias && share->isChecked()==share_value;
                     if(dialog && !same) {show_native_toast("Contact saved. Your newer changes have been kept.",dialog);return;}
                     if(dialog) dialog->accept();
                 });
@@ -19175,6 +19175,46 @@ protected:
         publishClipboard({});
         const auto settle=[] { QCoreApplication::sendPostedEvents(nullptr,QEvent::LayoutRequest); qApp->processEvents(QEventLoop::AllEvents,30); };
         const auto select=[](NativeTaggedTextEdit* field,int from,int till) { auto cursor=field->textCursor();cursor.setPosition(from);cursor.setPosition(till,QTextCursor::KeepAnchor);field->setTextCursor(cursor); };
+
+        // Native defaults parse at submission,without modifying visible text,
+        // selection,revision or Undo. These include source URL counterexamples.
+        const auto parsedCase=[&](const QString& input,const QString& output,const QString& tag) {
+            NativeTaggedTextEdit edit;edit.setFormattingEnabled(true);edit.setPlainText(input);select(&edit,input.size(),0);
+            const auto raw=edit.richState();const auto revision=edit.richRevision();const bool undo=edit.document()->isUndoAvailable();
+            const auto parsed=edit.appliedRichState();
+            require(parsed.text==output,"typed Markdown text differs from native submit semantics");
+            require((tag.isEmpty() && parsed.spans.empty()) || (parsed.spans.size()==1 && parsed.spans[0].tags==tag),"typed Markdown tag differs from native submit semantics");
+            require(edit.richState()==raw && edit.richRevision()==revision && edit.textCursor().anchor()==input.size() && edit.textCursor().position()==0 && edit.document()->isUndoAvailable()==undo,"typed Markdown parsing mutated raw draft/cursor/Undo");
+        };
+        parsedCase("**bold**","bold","**");parsedCase("__italic__","italic","__");parsedCase("~~strike~~","strike","~~");parsedCase("||hidden||","hidden","||");
+        parsedCase("^^underline^^","^^underline^^",{});parsedCase("word**inner**","word**inner**",{});parsedCase("**unfinished","**unfinished",{});
+        const QString tick(1,QChar(96)),pre(3,QChar(96));
+        parsedCase(tick+"code"+tick,"code",tick);parsedCase(tick+"two\nlines"+tick,tick+"two\nlines"+tick,{});
+        parsedCase(pre+"CPP\nline\n"+pre,"line",pre+"cpp");parsedCase(pre+"\none\ntwo\n"+pre,"one\ntwo",pre);
+        parsedCase(pre+"\n\n"+pre,"",{});
+        {
+            NativeTaggedTextEdit edit;edit.setFormattingEnabled(true);edit.setPlainText(pre+"\n\n"+pre);
+            require(edit.requiresRichSubmission(),"empty typed code leaked raw delimiters through plain transport");
+            edit.setPlainText(pre+"cpp\none\ntwo\n"+pre);const auto applied=edit.appliedRichState();
+            require(applied.blocks.size()==1 && applied.blocks[0].tag==pre+"cpp" && applied.rawText.contains(QChar::LineSeparator),"applied pre missing owned native block metadata");
+            edit.setFormattingEnabled(true,true);edit.setRichState(applied);require(edit.richState()==applied,"Notes programmatic restore discarded source typed pre metadata");
+        }
+        parsedCase("http://test.com/__test__/test","http://test.com/__test__/test",{});
+        parsedCase("telegram.org/__test__/test","telegram.org/__test__/test",{});
+        parsedCase("http://localhost/__test__/test","http://localhost/__test__/test",{});
+        parsedCase("https://example.com/(a/__test__/tail)","https://example.com/(a/__test__/tail)",{});
+        parsedCase("**https://telegram.org/path**","https://telegram.org/path","**");
+        parsedCase(QString::fromUtf8("😀 **格式**"),QString::fromUtf8("😀 格式"),"**");
+        {
+            NativeTaggedTextEdit edit;edit.setFormattingEnabled(true);edit.setPlainText("**typed** tail");select(&edit,10,14);edit.applyFormatting(NativeFormattingAction::Italic);
+            const auto result=edit.appliedRichState();require(result.text=="typed tail" && result.spans.size()==2 && result.spans[0].offset==0 && result.spans[0].length==5 && result.spans[1].offset==6 && result.spans[1].length==4 && result.spans[1].tags=="__","typed parsing shifted existing explicit tags incorrectly");
+            edit.setPlainText("**styled**");select(&edit,2,8);edit.applyFormatting(NativeFormattingAction::Italic);require(edit.appliedRichState()==edit.richState(),"typed parser consumed delimiters overlapping explicit formatting");
+            edit.setPlainText("**one\ntwo**");const auto multiline=edit.appliedRichState();require(multiline.text=="one\ntwo" && multiline.spans.size()==1 && multiline.spans[0].length==7,"typed cross-paragraph range differs");
+            edit.setFormattingEnabled(false);edit.setPlainText("**plain**");require(edit.appliedRichState().text=="**plain**" && !edit.appliedRichState().hasFormatting(),"plain field parsed Markdown");
+            edit.setFormattingEnabled(true,true);require(edit.appliedRichState().text=="plain" && edit.appliedRichState().hasFormatting(),"Notes typed Markdown not applied at Save");
+        }
+        std::cout<<"[ok ] native typed Markdown submit view,delimiter/pre/URL/UTF16/explicit-tag rules and unchanged raw draft/selection/Undo\n";
+
         NativeTaggedTextEdit field; field.setFormattingEnabled(true);field.resize(420,240);field.show();field.setFocus();settle();
         field.setPlainText("alpha beta");select(&field,5,0);field.applyFormatting(NativeFormattingAction::Bold);
         auto bold=field.richState();require(bold.spans.size()==1 && bold.spans[0].offset==0 && bold.spans[0].length==5 && bold.spans[0].tags=="**","bold UTF16 range differs");
@@ -19251,6 +19291,13 @@ protected:
         composer_->setText("int value;\nreturn value;");select(composer_,0,composer_->text().size());composer_->applyFormatting(NativeFormattingAction::Monospace);composer_->applyFormatting(NativeFormattingAction::CodeLanguage);settle();auto* codeBox=qobject_cast<QDialog*>(first_top_level("codeLanguageModal"));require(codeBox && codeBox->width()==320,"source code language box missing");auto* language=codeBox->findChild<NativeTaggedTextEdit*>("codeLanguageInput");require(language && language->parentWidget()->height()==36,"code language limit differs");language->setPlainText("not valid");codeBox->findChild<QPushButton*>("codeLanguageSave")->click();require(codeBox->isVisible() && dynamic_cast<NativeRichDialogField*>(language->parentWidget())->errorShown(),"invalid code language accepted");language->setPlainText(QString(50,QLatin1Char('a')));require(language->toPlainText().size()==48,"source code language soft-limit excess differs");language->setPlainText("c++");require(save_gui_smoke_capture(codeBox,"rich-code-language"),"code language capture failed");codeBox->findChild<QPushButton*>("codeLanguageSave")->click();settle();require(composer_->richState().blocks.size()==1 && composer_->richState().blocks[0].tag==QString(3,QChar(96))+"c++","code language Save lost pre");
         composer_->setText("menu selection");select(composer_,0,4);QContextMenuEvent context(QContextMenuEvent::Mouse,QPoint(10,10),composer_->mapToGlobal(QPoint(10,10)));QApplication::sendEvent(composer_->viewport(),&context);settle();auto* menu=composer_->findChild<QMenu*>("richTextContextMenu");auto* formatting=menu?menu->findChild<QMenu*>("textFormattingMenu"):nullptr;require(menu && formatting,"native Formatting submenu missing");QStringList labels;for(auto* action:formatting->actions()) if(!action->isSeparator()) labels.push_back(action->text().section('\t',0,0));require(labels==QStringList{"Bold","Italic","Underline","Strikethrough","Quote","Monospace","Spoiler","Create link","Date","Clear formatting"},"source Formatting menu order differs");require(save_gui_smoke_capture(formatting,"rich-formatting-submenu"),"formatting menu capture failed");menu->close();settle();
         composer_->setText("Keep note owner");show_peer_contact_form("blake",true);settle();auto* noteBox=qobject_cast<QDialog*>(first_top_level("peerContactModal"));require(noteBox,"formatted Notes form missing");auto* note=noteBox->findChild<NativeTaggedTextEdit*>("peerContactNote");require(note && note->formattingEnabled(),"Notes rich editor disabled");note->setPlainText("Private rich note");select(note,0,7);note->applyFormatting(NativeFormattingAction::Bold);const auto noteSubmitted=note->richState();QPushButton* done=nullptr;for(auto* button:noteBox->findChildren<QPushButton*>()) if(button->text()=="Done") done=button;require(done,"Notes Done missing");done->click();note->applyFormatting(NativeFormattingAction::Italic);const auto newerNote=note->richState();const auto noteKey=qstr(store_.account_scope())+"/blake";require(wait([&] {return private_contact_note_formats_.value(noteKey)==noteSubmitted;}),"Notes ACK did not preserve captured formatting");require(noteBox->isVisible() && note->richState()==newerNote && composer_->text()=="Keep note owner","Notes ACK discarded newer format or touched composer");done->click();require(wait([&] {return private_contact_note_formats_.value(noteKey)==newerNote && !first_top_level("peerContactModal");}),"second Notes save did not commit current state");show_peer_contact_form("blake",true);settle();noteBox=qobject_cast<QDialog*>(first_top_level("peerContactModal"));note=noteBox?noteBox->findChild<NativeTaggedTextEdit*>("peerContactNote"):nullptr;require(note && note->richState()==newerNote,"reopening Notes flattened saved formatting");require(save_gui_smoke_capture(noteBox,"rich-contact-note"),"formatted Notes capture failed");noteBox->reject();settle();
+        composer_->setText("**typed draft**");const auto typedRaw=composer_->richState();const auto typedCount=store_.selected_conversation()->messages.size();
+        send_message();require(composer_->richState()==typedRaw && store_.selected_conversation()->messages.size()==typedCount,"typed draft bypassed plain send guard");
+        require(exchange_compose_stash() && !send_compose_stash() && exchange_compose_stash() && composer_->richState()==typedRaw,"typed Stash consumed raw formatting intent");
+        show_schedule_message_dialog();settle();auto* typedSchedule=dynamic_cast<NativeDateTimeDialog*>(first_top_level("scheduleMessageModal"));require(typedSchedule,"typed schedule picker missing");const auto typedTime=typedSchedule->collect();typedSchedule->submitButton()->click();settle();require(typedSchedule->isVisible() && typedSchedule->collect()==typedTime && composer_->richState()==typedRaw && store_.selected_conversation()->messages.size()==typedCount,"typed schedule consumed raw draft/time");typedSchedule->reject();settle();
+        auto typedForward=composer_snapshot();typedForward.mode="Forward";typedForward.target=qstr(store_.selected_conversation()->messages.front().message_id);typedForward.forward_source=qstr(store_.selected_conversation_id());typedForward.forward_targets={typedForward.target};submit_forward_draft(store_.selected_conversation_id(),typedForward);require(!forward_inflight_ && store_.selected_conversation()->messages.size()==typedCount,"typed forward comment bypassed rich guard");
+        page=show_prepared_files({first,second});settle();require(page && page->captionField()->editor()->requiresRichSubmission(),"typed attachment caption lost intent");require(page->reorderFiles(1,0) && prepared_files_have_formatting(page->files()),"typed per-file caption bypassed rich guard");page->reject();settle();require(composer_->richState()==typedRaw,"typed attachment Cancel consumed draft");
+        show_peer_contact_form("blake",true);settle();noteBox=qobject_cast<QDialog*>(first_top_level("peerContactModal"));note=noteBox?noteBox->findChild<NativeTaggedTextEdit*>("peerContactNote"):nullptr;require(note,"typed Notes form missing");note->setPlainText("**Saved note**");const auto typedNoteRaw=note->richState(),typedNoteApplied=note->appliedRichState();done=nullptr;for(auto* button:noteBox->findChildren<QPushButton*>()) if(button->text()=="Done") done=button;require(done,"typed Notes Done missing");done->click();note->setPlainText("__newer note__");const auto typedNewerRaw=note->richState();require(wait([&] {return private_contact_note_formats_.value(noteKey)==typedNoteApplied;}),"typed Notes Save retained literal delimiters");require(noteBox->isVisible() && note->richState()==typedNewerRaw && typedNoteRaw.text=="**Saved note**","typed Notes ACK discarded newer raw draft");done->click();const auto typedNewerApplied=note->appliedRichState();require(wait([&] {return private_contact_note_formats_.value(noteKey)==typedNewerApplied && !first_top_level("peerContactModal");}),"typed Notes second Save failed");show_peer_contact_form("blake",true);settle();noteBox=qobject_cast<QDialog*>(first_top_level("peerContactModal"));note=noteBox?noteBox->findChild<NativeTaggedTextEdit*>("peerContactNote"):nullptr;require(note && note->richState()==typedNewerApplied,"typed Notes reopen lost parsed format");noteBox->reject();settle();
         composer_->setText("Keep ACK format");const auto submittedPlain=composer_snapshot();select(composer_,0,4);composer_->applyFormatting(NativeFormattingAction::Bold);const auto afterSubmit=composer_->richState();finish_scheduled_composer(store_.selected_conversation_id(),submittedPlain,false);require(composer_->richState()==afterSubmit,"scheduled ACK cleared newer formatting-only draft");finish_submitted_composer_edit(store_.selected_conversation_id(),submittedPlain);require(composer_->richState()==afterSubmit,"edit ACK cleared newer formatting-only draft");
         composer_->clear();
         std::cout << "[ok ] rich formats, source tags/weights/selection, undo-redo, quote/pre snapshots, Notes rules, kept drafts/Stash/attachment Cancel and plain transport guards\n";
@@ -25248,7 +25295,7 @@ protected:
         NativeRichTextState state; state.text=snapshot.text; return state;
     }
     static bool prepared_files_have_formatting(const std::vector<PreparedDesktopFile>& files) {
-        return std::any_of(files.begin(),files.end(),[](const auto& file) { return NativeSendFilesDialog::fileCaptionState(file).hasFormatting(); });
+        return std::any_of(files.begin(),files.end(),[](const auto& file) { return native_requires_rich_submission(NativeSendFilesDialog::fileCaptionState(file)); });
     }
     struct ComposerDraftState { ComposerSnapshot current; std::optional<ComposerSnapshot> before_edit; };
 
@@ -25300,7 +25347,7 @@ protected:
         const bool scheduledView=scheduled_history_active(); const auto peer=store_.selected_conversation_id(),user=store_.current_user_id(); const auto key=qstr(peer);
         auto& stashes=compose_stashes(scheduledView); auto it=stashes.find(key); if(it==stashes.end() || it->sending) return false;
         const auto draft=it->draft;
-        if(composer_snapshot_state(draft).hasFormatting() || prepared_files_have_formatting(it->files)) { show_native_toast("Sending formatted text isn't available for this account yet. Your stash has been kept."); return false; }
+        if(native_requires_rich_submission(composer_snapshot_state(draft)) || prepared_files_have_formatting(it->files)) { show_native_toast("Sending formatted text isn't available for this account yet. Your stash has been kept."); return false; }
         const auto scope=store_.account_scope(); const auto request=++compose_stash_request_; it->request=request;
         if(!it->files.empty()) {
             if(silent || scheduledAt>0 || scheduledView || !draft.mode.isEmpty()) { show_native_toast("These attachment send options aren't available for this account yet. Your stash has been kept."); return false; }
@@ -25767,7 +25814,7 @@ protected:
             if(stash && (provider!=client_ || generation!=session_generation_ || scope!=store_.account_scope() || key!=qstr(store_.selected_conversation_id()) || scheduled!=scheduled_history_active() || !compose_stash_allowed())) return false;
             if(files) { const bool silent=std::exchange(*forcedSilent,false) || bool(page->submitModifiers() & Qt::ControlModifier) || bool(QApplication::keyboardModifiers() & Qt::ControlModifier); files->setScheduleDraft(time,repeat->value(),silent); show_native_toast("Scheduling attachments isn't available for this account yet. Your files and selected time have been kept.",page); return false; }
             if(repeat->value()) { show_native_toast("Repeating scheduled messages isn't available for this account yet.",page); return false; }
-            const bool silent=std::exchange(*forcedSilent,false) || bool(page->submitModifiers() & Qt::ControlModifier) || bool(QApplication::keyboardModifiers() & Qt::ControlModifier); if(stash) return send_compose_stash(silent,time); if(composer_->hasFormatting()) {show_native_toast("Scheduling formatted text isn't available for this account yet. Your draft and selected time have been kept.",page);return false;} send_message(silent,time); return true;
+            const bool silent=std::exchange(*forcedSilent,false) || bool(page->submitModifiers() & Qt::ControlModifier) || bool(QApplication::keyboardModifiers() & Qt::ControlModifier); if(stash) return send_compose_stash(silent,time); if(composer_->requiresRichSubmission()) {show_native_toast("Scheduling formatted text isn't available for this account yet. Your draft and selected time have been kept.",page);return false;} send_message(silent,time); return true;
         };
         QObject::connect(repeat,&QPushButton::clicked,dialog,[this,page=QPointer<NativeDateTimeDialog>(dialog),repeat=QPointer<NativeScheduleRepeatRow>(repeat)] {
             if(!page || !repeat || (page->contextValid && !page->contextValid())) { if(page) page->reject(); return; }
@@ -25921,7 +25968,7 @@ protected:
     }
 
     void send_message(bool silent = false, long long scheduled_at_ms = 0) {
-        if(composer_->hasFormatting()) { show_native_toast("Sending formatted text isn't available for this account yet. Your draft has been kept."); return; }
+        if(composer_->requiresRichSubmission()) { show_native_toast("Sending formatted text isn't available for this account yet. Your draft has been kept."); return; }
         if(composer_reply_mode_=="Forward") { send_forward_draft(silent,scheduled_at_ms); return; }
         if (!client_ || composer_->text().trimmed().isEmpty() || selected_peer_read_only()) return;
         if(scheduled_history_active() && scheduled_at_ms<=0 && composer_reply_mode_!="Edit") { show_schedule_message_dialog(); return; }
@@ -26154,7 +26201,7 @@ protected:
 
     void submit_forward_draft(const std::string& destination,const ComposerSnapshot& submitted,const std::string& previousDraftPeer={},const std::function<void(const ComposerSnapshot&)>& stashedCompletion={}) {
         if(!client_ || destination.empty() || forward_inflight_) return;
-        if(composer_snapshot_state(submitted).hasFormatting()) {show_native_toast("Sending a formatted forward comment isn't available for this account yet. Your draft has been kept.");return;}
+        if(native_requires_rich_submission(composer_snapshot_state(submitted))) {show_native_toast("Sending a formatted forward comment isn't available for this account yet. Your draft has been kept.");return;}
         if(preview_content_sharing_disabled(str(submitted.forward_source))) { show_native_toast("Forwarding is disabled in this chat. Your draft has been kept."); return; }
         if(submitted.forward_options!=0) { show_native_toast("Forwarding without sender names or captions isn't available for this account yet. Your draft has been kept."); return; }
         const auto targets=submitted.forward_targets.isEmpty() ? QStringList{submitted.target} : submitted.forward_targets;
@@ -26760,7 +26807,7 @@ protected:
             if(!page || !valid()) return false;
             if(!reply->mode.isEmpty()) { show_native_toast("Replying or forwarding with attachments isn't available for this account yet.",page); return false; }
             if(files.empty()) return false;
-            if(page->captionField()->editor()->hasFormatting() || prepared_files_have_formatting(files)) { show_native_toast("Sending formatted captions isn't available for this account yet. Your files have been kept.",page); return false; }
+            if(page->captionField()->editor()->requiresRichSubmission() || prepared_files_have_formatting(files)) { show_native_toast("Sending formatted captions isn't available for this account yet. Your files have been kept.",page); return false; }
             if((std::any_of(files.begin(),files.end(),prepared_desktop_media_options) || prepared_desktop_caption_option(files,caption))) { show_native_toast("Sending these media options isn't available for this account yet. Your files have been kept.",page); return false; }
             if(prepared_desktop_grouped(files)) { show_native_toast("Sending grouped files isn't available for this account yet. Your files have been kept.",page); return false; }
             if(std::any_of(files.begin(),files.end(),prepared_video_has_custom_cover)) { show_native_toast("Sending custom video covers isn't available for this account yet. Your files have been kept.",page); return false; }
