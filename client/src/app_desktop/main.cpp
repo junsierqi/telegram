@@ -181,9 +181,9 @@
 
 namespace {
 
-std::unique_ptr<QMimeData> snapshot_native_clipboard() {
+std::unique_ptr<QMimeData> snapshot_native_mime(const QMimeData* previous) {
     auto result=std::make_unique<QMimeData>();
-    if(const auto* previous=QApplication::clipboard()->mimeData()) {
+    if(previous) {
         for(const auto& format:previous->formats()) result->setData(format,previous->data(format));
         if(previous->hasImage()) result->setImageData(previous->imageData());
         if(previous->hasColor()) result->setColorData(previous->colorData());
@@ -192,6 +192,10 @@ std::unique_ptr<QMimeData> snapshot_native_clipboard() {
         if(previous->hasUrls()) result->setUrls(previous->urls());
     }
     return result;
+}
+
+std::unique_ptr<QMimeData> snapshot_native_clipboard() {
+    return snapshot_native_mime(QApplication::clipboard()->mimeData());
 }
 
 
@@ -5999,8 +6003,8 @@ void prepare_desktop_video_details(PreparedDesktopFile& file) {
 #endif
 
 struct PreparedDesktopArchive { std::vector<PreparedDesktopFile> files; };
-struct PreparedDesktopFolderJob { std::atomic<bool> cancelled{false},done{false}; desktop_ui::PreparedFolderResult result; std::vector<PreparedDesktopFile> unpacked; };
-struct PreparedDesktopArchiveJob { std::atomic<bool> cancelled{false},done{false}; desktop_ui::PreparedArchiveResult result; };
+struct PreparedDesktopFolderJob { std::atomic<bool> cancelled{false},done{false}; std::shared_ptr<std::atomic_bool> previewStartGate; desktop_ui::PreparedFolderResult result; std::vector<PreparedDesktopFile> unpacked; };
+struct PreparedDesktopArchiveJob { std::atomic<bool> cancelled{false},done{false}; std::shared_ptr<std::atomic_bool> previewStartGate; desktop_ui::PreparedArchiveResult result; };
 
 struct PreparedDesktopFileResult {
     std::optional<PreparedDesktopFile> file;
@@ -6452,6 +6456,7 @@ public:
         for(auto* button:{add,cancel,send}) { button->setProperty("nativeCallFooter",true); style_native_box_button(button); button->setFixedHeight(34); button->setAutoDefault(false); }
         actions->addWidget(add); actions->addStretch(); actions->addWidget(cancel); actions->addWidget(send); root_->addLayout(actions);
         connect(cancel,&QPushButton::clicked,this,&QDialog::reject); connect(send,&QPushButton::clicked,this,[this] { submit(); }); caption_->setSubmitHandler([this] { submit(); });
+        connect(this,&QDialog::finished,this,[this] { pendingMime_.clear(); });
         caption_->editor()->installEventFilter(this);
         caption_->editor()->viewport()->installEventFilter(this);
         if(!files_.empty()) { if(caption_->editor()->toPlainText().isEmpty()) caption_->editor()->setPlainText(files_.back().caption); files_.back().caption.clear(); }
@@ -6462,8 +6467,17 @@ public:
     std::function<bool()> titleMenuAvailable;
     std::function<void()> archiveFailed,archiveEncodingRequired,archiveUnpackFailed;
     std::shared_ptr<PreparedDesktopFolderJob> folderPreparation;
+    std::shared_ptr<std::atomic_bool> previewPreparationStartGate;
     std::shared_ptr<PreparedDesktopArchiveJob> archivePreparation;
     std::function<bool()> contextValid;
+    std::function<bool(const QMimeData*,std::optional<bool>)> appendMime;
+    bool enqueueMime(const QMimeData* data,std::optional<bool> photos) {
+        if(!data || !appendMime || !isVisible() || (contextValid && !contextValid())) return false;
+        pendingMime_.emplace_back(snapshot_native_mime(data),photos);
+        if(!preparing_ && !drainingMime_) finishPreparation();
+        return true;
+    }
+    int pendingMimeCount() const { return int(pendingMime_.size()); }
     std::function<void(const QStringList&,bool)> pathsDropped;
     std::function<bool(const QMimeData*,bool)> imageMimeDropped;
     bool sendsImagesAsPhotos() const { return !asDocuments_->isChecked(); }
@@ -6482,8 +6496,27 @@ public:
         if(auto* content=scroll_->widget()) for(auto* button:content->findChildren<QToolButton*>()) button->setEnabled(!value);
         if(auto* content=scroll_->widget()) for(auto* album:content->findChildren<QWidget*>("sendAlbumPreview")) album->setEnabled(!value);
     }
-    void finishPreparation() {
-        setPreparing(false); const auto action=std::exchange(deferred_,Deferred::None);
+    void cancelDeferredPreparation() { deferred_=Deferred::None; }
+    void finishPreparation(bool successful=true) {
+        if(!successful) cancelDeferredPreparation();
+        setPreparing(false);
+        if(drainingMime_) return;
+        if(!isVisible() || (contextValid && !contextValid())) { pendingMime_.clear(); cancelDeferredPreparation(); if(isVisible()) reject(); return; }
+        // Native addFiles queues owned input while detail work runs. Drain it
+        // before releasing deferred Send/Stash,including after folder/ZIP work.
+        const QPointer<NativeSendFilesDialog> guard(this); drainingMime_=true;
+        while(!pendingMime_.empty() && !preparing_) {
+            auto item=std::move(pendingMime_.front()); pendingMime_.pop_front();
+            const auto callback=appendMime;
+            const bool accepted=callback && callback(item.first.get(),item.second);
+            if(!guard) return;
+            if(!accepted) cancelDeferredPreparation();
+            if(!isVisible() || (contextValid && !contextValid())) { pendingMime_.clear(); cancelDeferredPreparation(); drainingMime_=false; if(isVisible()) reject(); return; }
+        }
+        drainingMime_=false;
+        if(preparing_) return;
+        if(files_.empty()) { cancelDeferredPreparation(); reject(); return; }
+        const auto action=std::exchange(deferred_,Deferred::None);
         if(action==Deferred::Send) submit(); else if(action==Deferred::Stash) stash();
     }
     void abandonPreparation() { deferred_=Deferred::None; setPreparing(false); }
@@ -6514,7 +6547,7 @@ public:
         }
         const auto before=files_; PreparedDesktopFile packed; const auto parentName=parent.isEmpty() || parent.contains(QChar(0))?QString():QDir(parent).dirName(); packed.name=(parentName.isEmpty()?QString("Archive"):parentName)+".zip"; packed.mime=packed.source_mime="application/zip"; packed.archive=archive; packed.group_files=groupFiles_->isChecked(); packed.high_quality=highQuality(); packed.caption_above=captionAbove(); if(!files_.empty()) { packed.schedule_draft_ms=files_[0].schedule_draft_ms; packed.schedule_repeat=files_[0].schedule_repeat; packed.silent_draft=files_[0].silent_draft; }
         const auto identity=packed.identity; for(auto i=indices.rbegin();i!=indices.rend();++i) files_.erase(files_.begin()+*i); files_.insert(files_.begin()+indices.front(),std::move(packed));
-        auto job=std::make_shared<PreparedDesktopArchiveJob>(); archivePreparation=job; deferred_=Deferred::None; setPreparing(true); add->setEnabled(false); refreshFiles();
+        auto job=std::make_shared<PreparedDesktopArchiveJob>(); job->previewStartGate=std::exchange(previewPreparationStartGate,{}); archivePreparation=job; deferred_=Deferred::None; setPreparing(true); add->setEnabled(false); refreshFiles();
         connect(this,&QDialog::finished,this,[job] { job->cancelled=true; }); connect(qApp,&QCoreApplication::aboutToQuit,this,[job] { job->cancelled=true; });
         auto* poll=new QTimer(this); poll->setInterval(16);
         connect(poll,&QTimer::timeout,this,[this,poll,job,identity,before] {
@@ -6524,10 +6557,10 @@ public:
             poll->stop(); poll->deleteLater(); archivePreparation.reset(); add->setEnabled(true);
             if(!isVisible() || (contextValid && !contextValid())) { job->cancelled=true; deferred_=Deferred::None; setPreparing(false); if(isVisible()) reject(); return; }
             const int index=indexForIdentity(identity);
-            if(index<0 || !job->result.content) { files_=before; deferred_=Deferred::None; setPreparing(false); refreshFiles(); if(archiveFailed) archiveFailed(); return; }
+            if(index<0 || !job->result.content) { files_=before; cancelDeferredPreparation(); setPreparing(false); refreshFiles(); if(archiveFailed) archiveFailed(); finishPreparation(false); return; }
             files_[index].content=std::move(*job->result.content); refreshFiles(); finishPreparation();
         });
-        poll->start(); QThreadPool::globalInstance()->start([job,entries=std::move(entries),limit] { job->result=desktop_ui::prepare_archive_content(entries,limit,[job](qint64,qint64) { return !job->cancelled.load(std::memory_order_relaxed); }); job->done.store(true,std::memory_order_release); }); return true;
+        poll->start(); QThreadPool::globalInstance()->start([job,entries=std::move(entries),limit] { while(job->previewStartGate && !job->previewStartGate->load(std::memory_order_acquire)) { if(job->cancelled.load()) { job->done.store(true,std::memory_order_release); return; } QThread::msleep(10); } job->result=desktop_ui::prepare_archive_content(entries,limit,[job](qint64,qint64) { return !job->cancelled.load(std::memory_order_relaxed); }); job->done.store(true,std::memory_order_release); }); return true;
     }
     bool hasSelection() const { return std::any_of(files_.begin(),files_.end(),[](const auto& file) { return file.selected; }); }
     void updateSelection() { const bool mode=hasSelection(); for(auto* widget:findChildren<QWidget*>("sendFilePreview")) if(auto* row=dynamic_cast<NativeSendFilePreview*>(widget)) { const int index=indexForIdentity(row->identity()); row->setSelectionMode(mode); if(index>=0) row->setSelected(files_[index].selected); } }
@@ -6549,7 +6582,7 @@ public:
     const std::vector<PreparedDesktopFile>& files() const { return files_; }
     void appendFiles(std::vector<PreparedDesktopFile> files) { const auto first=std::find_if(files_.begin(),files_.end(),prepared_desktop_media_preview); const bool hasMedia=first!=files_.end(),documents=hasMedia?first->as_document:asDocuments_->isChecked(),quality=highQuality(),above=captionAbove(); for(auto& file:files) { if(hasMedia && prepared_desktop_media_preview(file)) file.as_document=documents; file.group_files=groupFiles_->isChecked(); file.high_quality=quality; file.caption_above=above; if(!files_.empty()) { file.schedule_draft_ms=files_[0].schedule_draft_ms; file.schedule_repeat=files_[0].schedule_repeat; file.silent_draft=files_[0].silent_draft; } files_.push_back(std::move(file)); } refreshFiles(); }
     void replaceFile(int index,PreparedDesktopFile file) { if(index<0 || index>=int(files_.size())) return; file.as_document=files_[index].as_document; file.caption=files_[index].caption; file.group_files=groupFiles_->isChecked(); file.high_quality=highQuality(); file.caption_above=captionAbove(); file.schedule_draft_ms=files_[index].schedule_draft_ms; file.schedule_repeat=files_[index].schedule_repeat; file.silent_draft=files_[index].silent_draft; files_[index]=std::move(file); refreshFiles(); }
-    void removeFile(int index) { if(preparing_ || index<0 || index>=int(files_.size())) return; if(contextValid && !contextValid()) { reject(); return; } files_.erase(files_.begin()+index); if(files_.empty()) reject(); else { if(index==int(files_.size())) { if(caption_->editor()->toPlainText().isEmpty()) caption_->editor()->setPlainText(files_.back().caption); files_.back().caption.clear(); } refreshFiles(); } }
+    void removeFile(int index) { if(preparing_ || index<0 || index>=int(files_.size())) return; if(contextValid && !contextValid()) { reject(); return; } files_.erase(files_.begin()+index); if(files_.empty()) { if(pendingMime_.empty()) reject(); else refreshFiles(); } else { if(index==int(files_.size())) { if(caption_->editor()->toPlainText().isEmpty()) caption_->editor()->setPlainText(files_.back().caption); files_.back().caption.clear(); } refreshFiles(); } }
     bool reorderFiles(int from,int to,bool refresh=true) {
         if(preparing_ || from<0 || to<0 || from>=int(files_.size()) || to>=int(files_.size()) || from==to || (contextValid && !contextValid())) return false;
         files_.back().caption=caption_->editor()->toPlainText(); auto file=std::move(files_[from]); files_.erase(files_.begin()+from); files_.insert(files_.begin()+to,std::move(file)); { const QScopedValueRollback guard(changingCaptionAnchor_,true); caption_->editor()->setPlainText(files_.back().caption); } files_.back().caption.clear(); if(refresh) refreshFiles(); return true;
@@ -6618,11 +6651,11 @@ protected:
     }
     void dragEnterEvent(QDragEnterEvent* event) override {
         const auto state=NativeAttachmentDrag::fromMime(event->mimeData()).forConfirmation(sendsImagesAsPhotos());
-        if(!state.valid() || preparing_ || (contextValid && !contextValid())) { if(dropOverlay_) dropOverlay_->hide(); event->ignore(); return; }
+        if(!state.valid() || (contextValid && !contextValid())) { if(dropOverlay_) dropOverlay_->hide(); event->ignore(); return; }
         configureDropAreas(state); event->setDropAction(Qt::CopyAction); event->accept();
     }
     void dragMoveEvent(QDragMoveEvent* event) override {
-        if(!dropOverlay_ || !dropOverlay_->isVisible() || preparing_ || (contextValid && !contextValid())) { event->ignore(); return; }
+        if(!dropOverlay_ || !dropOverlay_->isVisible() || (contextValid && !contextValid())) { event->ignore(); return; }
         bool target=false; for(auto* zone:{dropDocuments_,dropMedia_}) { const bool inside=zone->containsDrop(zone->mapFrom(this,event->position().toPoint())); zone->setActive(inside); target|=inside; }
         event->setDropAction(target?Qt::CopyAction:Qt::IgnoreAction); event->accept();
     }
@@ -6631,7 +6664,7 @@ protected:
         const auto paths=dropPaths(event->mimeData()); bool target=false,media=false;
         if(dropOverlay_ && dropOverlay_->isVisible()) for(auto* zone:{dropDocuments_,dropMedia_}) if(zone->containsDrop(zone->mapFrom(this,event->position().toPoint()))) { target=true; media=zone==dropMedia_; }
         if(dropOverlay_) dropOverlay_->hide();
-        if(!target || preparing_ || (contextValid && !contextValid())) { event->ignore(); return; }
+        if(!target || (contextValid && !contextValid())) { event->ignore(); return; }
         if(!paths.empty() && pathsDropped) { event->setDropAction(Qt::CopyAction); event->accept(); const auto callback=pathsDropped; callback(paths,media); return; }
         if(event->mimeData()->hasImage() && imageMimeDropped) { const auto callback=imageMimeDropped; if(callback(event->mimeData(),media)) { event->setDropAction(Qt::CopyAction); event->accept(); return; } }
         event->ignore();
@@ -6668,6 +6701,8 @@ private:
     void submit() { if(!isVisible()) return; if(contextValid && !contextValid()) { reject(); return; } if(preparing_) { deferred_=Deferred::Send; return; } if(caption_->remainingCharacters()<0) { caption_->setError(true); caption_->editor()->setFocus(); if(captionLimitReached) captionLimitReached(-caption_->remainingCharacters()); return; } QSettings().setValue("desktop/send_files/high_quality",highQuality()); const QPointer<NativeSendFilesDialog> guard(this); const auto callback=commit; const bool accepted=callback && callback(files_,caption_->editor()->toPlainText()); if(guard && accepted) { if(remember_->isVisible() && remember_->isChecked()) { QSettings settings; settings.setValue("desktop/send_files/group",groupFiles_->isChecked()); if(!asDocuments_->isHidden()) settings.setValue("desktop/send_files/as_documents",asDocuments_->isChecked()); } guard->accept(); } }
     enum class Deferred { None,Send,Stash };
     Deferred deferred_=Deferred::None;
+    std::deque<std::pair<std::unique_ptr<QMimeData>,std::optional<bool>>> pendingMime_;
+    bool drainingMime_=false;
     bool preparing_=false;
     void fit() { if(fitting_ || !scroll_ || !scroll_->widget() || !caption_) return; const QScopedValueRollback guard(fitting_,true); scroll_->updateGeometry(); root_->invalidate(); root_->activate(); resize(364,std::min(1280+54,root_->sizeHint().height())); }
     QWidget* sendWay_=nullptr; NativeCheckBox *asDocuments_=nullptr,*groupFiles_=nullptr,*remember_=nullptr; bool fitting_=false,initialGroup_=true,initialDocuments_=false,changingCaptionAnchor_=false; QString cancelCaption_; std::vector<PreparedDesktopFile> files_; QVBoxLayout* root_; NativeSettingsTitle* title_; QScrollArea* scroll_; NativeContactNoteField* caption_;
@@ -18294,6 +18329,54 @@ protected:
         std::cout<<"external-video-cover lifecycle ok\n[ok ] native regular-video peer/GIFv eligibility,chooser/image/editor Cancel,locked cover Apply/Clear,cached bytes/identity/reorder/replacement/stale actor/ZIP/Stash/unsupported-send guards and timeline poster restoration\n";
     }
 
+    void check_preview_queued_attachment_mime(const std::function<void(std::unique_ptr<QMimeData>)>& clipboard) {
+        const auto require=[](bool ok,const char* text) { if(!ok) throw std::runtime_error(text); };
+        const auto settle=[] { qApp->processEvents(QEventLoop::AllEvents,30); QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete); };
+        const auto wait=[](const std::function<bool()>& ready) { if(ready()) return true; QEventLoop loop; QTimer tick,deadline; tick.setInterval(10); deadline.setSingleShot(true); connect(&tick,&QTimer::timeout,&loop,[&] { if(ready()) loop.quit(); }); connect(&deadline,&QTimer::timeout,&loop,&QEventLoop::quit); tick.start(); deadline.start(15000); loop.exec(); return ready(); };
+        const auto draft=composer_snapshot(); const auto stashes=compose_stashes_; const auto generation=session_generation_;
+        QSettings settings; const auto group=settings.value("desktop/send_files/group"),documents=settings.value("desktop/send_files/as_documents"); settings.setValue("desktop/send_files/group",false); settings.setValue("desktop/send_files/as_documents",true);
+        const auto restore=qScopeGuard([&] { if(modal_host_) modal_host_->dismissAll(); session_generation_=generation; compose_stashes_=stashes; apply_composer_snapshot(draft); refresh_compose_stash(); if(group.isValid()) settings.setValue("desktop/send_files/group",group); else settings.remove("desktop/send_files/group"); if(documents.isValid()) settings.setValue("desktop/send_files/as_documents",documents); else settings.remove("desktop/send_files/as_documents"); });
+        QTemporaryDir temporary; require(temporary.isValid(),"queued MIME fixture directory missing");
+        const auto base=temporary.filePath("base.txt"),added=temporary.filePath("added.txt"),folder=temporary.filePath("first-folder"),later=temporary.filePath("later-folder");
+        const auto write=[&](const QString& path,const QByteArray& bytes) { QFile file(path); require(file.open(QIODevice::WriteOnly) && file.write(bytes)==bytes.size(),"queued MIME file write failed"); };
+        require(QDir().mkpath(folder) && QDir().mkpath(later),"queued MIME folders missing"); write(base,"base cached bytes"); write(added,"queued file bytes"); write(folder+"/first.txt","first folder bytes"); write(later+"/later.txt","later folder bytes");
+        QImage green(80,60,QImage::Format_RGB32),blue(80,60,QImage::Format_RGB32); green.fill(Qt::green); blue.fill(Qt::blue);
+        const auto urls=[](const QStringList& paths) { auto data=std::make_unique<QMimeData>(); QList<QUrl> list; for(const auto& path:paths) list.push_back(QUrl::fromLocalFile(path)); data->setUrls(list); return data; };
+        const auto image=[](const QImage& value) { auto data=std::make_unique<QMimeData>(); data->setImageData(value); return data; };
+        const auto open=[&] { auto prepared=prepare_desktop_file_data(base,desktop_attachment_limit()); require(prepared.file.has_value(),"queued MIME base cache missing"); prepared.file->as_document=true; prepared.file->group_files=false; auto page=show_prepared_files({std::move(*prepared.file)}); require(page,"queued MIME confirmation missing"); page->captionField()->editor()->setPlainText("Queue caption retained"); return page; };
+        const auto paste=[&](QPointer<NativeSendFilesDialog> page,std::unique_ptr<QMimeData> data) { clipboard(std::move(data)); page->captionField()->editor()->paste(); };
+        const auto count=[&] { size_t n=0; for(const auto& peer:client_->conversation_sync().conversations) n+=peer.messages.size(); return n; };
+        auto box=open(); auto gate=std::make_shared<std::atomic_bool>(false); box->previewPreparationStartGate=gate; prepare_folder_for_sending(folder); require(box->preparing() && box->folderPreparation,"actual queued folder worker did not start");
+        paste(box,image(green)); paste(box,urls({added}));
+        auto raw=image(blue); QDragEnterEvent entered(QPoint(20,20),Qt::CopyAction,raw.get(),Qt::LeftButton,Qt::NoModifier); QApplication::sendEvent(box,&entered); require(entered.isAccepted(),"preparing modal rejected source-valid drag");
+        auto* target=box->findChild<QWidget*>("sendFilesDropMedia"); if(!target || !target->isVisible()) target=box->findChild<QWidget*>("sendFilesDropDocuments"); require(target && target->isVisible(),"preparing modal drop target missing");
+        const auto point=target->mapTo(box,target->rect().center()); QDragMoveEvent moving(point,Qt::CopyAction,raw.get(),Qt::LeftButton,Qt::NoModifier); QApplication::sendEvent(box,&moving); QDropEvent dropped(point,Qt::CopyAction,raw.get(),Qt::LeftButton,Qt::NoModifier); QApplication::sendEvent(box,&dropped); require(dropped.isAccepted(),"preparing modal valid drop was not queued"); raw.reset();
+        paste(box,urls({later})); clipboard(image(blue));
+        require(box->pendingMimeCount()==4 && box->files().size()==2 && box->captionField()->editor()->toPlainText()=="Queue caption retained","preparing MIME was not owned/ordered or changed caption");
+        auto committed=std::make_shared<std::vector<PreparedDesktopFile>>(); const auto originalCommit=box->commit; const auto before=count();
+        box->commit=[committed,originalCommit,added](const std::vector<PreparedDesktopFile>& files,const QString& caption) { *committed=files; QFile::remove(added); return originalCommit(files,caption); };
+        box->send->click(); settle(); require(box && box->isVisible() && committed->empty() && count()==before,"deferred Send escaped active preparation"); gate->store(true,std::memory_order_release);
+        require(wait([&] { return !first_top_level("sendFilesModal") && attachment_uploads_==0 && count()==before+6; }),"deferred Send did not wait for all mixed queued MIME");
+        require(committed->size()==6 && (*committed)[0].name=="base.txt" && (*committed)[1].name=="first-folder.zip" && (*committed)[2].name=="image.png" && (*committed)[3].name=="added.txt" && (*committed)[4].name=="image.png" && (*committed)[5].name=="later-folder.zip","queued image/file/drop/folder FIFO order changed");
+        require(QImage::fromData((*committed)[2].content.read()).pixelColor(0,0)==QColor(Qt::green) && QImage::fromData((*committed)[4].content.read()).pixelColor(0,0)==QColor(Qt::blue) && (*committed)[3].content.read()=="queued file bytes","queued MIME borrowed replaced clipboard/drop or reopened deleted path"); committed->clear();
+        box=open(); gate=std::make_shared<std::atomic_bool>(false); box->previewPreparationStartGate=gate; prepare_folder_for_sending(folder); paste(box,image(green)); require(box->stash(),"queued Stash request rejected"); gate->store(true,std::memory_order_release);
+        require(wait([&] { return !first_top_level("sendFilesModal"); }) && exchange_compose_stash(),"deferred Stash did not drain queue"); settle(); box=dynamic_cast<NativeSendFilesDialog*>(first_top_level("sendFilesModal")); require(box && box->files().size()==3 && box->files()[2].name=="image.png" && box->captionField()->editor()->toPlainText()=="Queue caption retained","queued Stash lost image/order/caption"); box->reject(); settle();
+        box=open(); gate=std::make_shared<std::atomic_bool>(false); box->previewPreparationStartGate=gate; prepare_folder_for_sending(folder); auto cancelledJob=box->folderPreparation; paste(box,image(green)); auto pendingAtFinish=std::make_shared<int>(-1); connect(box,&QDialog::finished,this,[box,pendingAtFinish](int) { if(box) *pendingAtFinish=box->pendingMimeCount(); }); box->cancel->click(); settle(); require(*pendingAtFinish==0 && cancelledJob->cancelled.load() && !first_top_level("sendFilesModal"),"Cancel retained queued MIME or blocked worker"); cancelledJob.reset();
+        box=open(); box->setPreparing(true); paste(box,image(green)); ++session_generation_; box->finishPreparation(); settle(); require(!first_top_level("sendFilesModal"),"queued MIME restored another actor's dialog"); session_generation_=generation;
+        box=open(); gate=std::make_shared<std::atomic_bool>(false); box->previewPreparationStartGate=gate; prepare_folder_for_sending(later); paste(box,image(green)); const auto failuresBefore=count(); box->send->click(); require(QFile::remove(later+"/later.txt") && QDir().rmdir(later),"queued folder error fixture removal failed"); gate->store(true,std::memory_order_release);
+        require(wait([&] { return box && !box->preparing(); }) && box->isVisible() && box->files().size()==2 && box->files()[0].name=="base.txt" && box->files()[1].name=="image.png" && box->pendingMimeCount()==0 && attachment_uploads_==0 && count()==failuresBefore,"folder failure discarded queued image/original or released deferred partial Send"); if(native_toast_) native_toast_->hide(); box->reject(); settle();
+        const auto onlyFolder=temporary.filePath("only-failing-folder"); require(QDir().mkpath(onlyFolder),"single-folder failure fixture missing"); write(onlyFolder+"/payload.txt","single folder bytes");
+        box=open(); gate=std::make_shared<std::atomic_bool>(false); box->previewPreparationStartGate=gate; prepare_folder_for_sending(onlyFolder);
+        // Arrange the same single-placeholder state as an initial folder drop.
+        // The actual worker stays blocked;this is fixture setup,not a user removal.
+        box->setPreparing(false); box->removeFile(0); box->setPreparing(true); paste(box,image(green)); box->send->click(); require(QFile::remove(onlyFolder+"/payload.txt") && QDir().rmdir(onlyFolder),"single-folder failure removal failed"); gate->store(true,std::memory_order_release);
+        require(wait([&] { return box && !box->preparing(); }) && box->isVisible() && box->files().size()==1 && box->files()[0].name=="image.png" && box->captionField()->editor()->toPlainText()=="Queue caption retained" && count()==failuresBefore,"last failed placeholder closed a still-owned queued image or dispatched partial send"); if(native_toast_) native_toast_->hide(); box->reject(); settle();
+        box=open(); gate=std::make_shared<std::atomic_bool>(false); box->previewPreparationStartGate=gate; require(box->packArchive({0},1),"actual failing title archive did not start"); paste(box,image(green)); box->send->click(); gate->store(true,std::memory_order_release); require(wait([&] { return box && !box->preparing(); }) && box->isVisible() && box->files().size()==2 && box->files()[0].name=="base.txt" && box->files()[1].name=="image.png" && count()==failuresBefore,"title archive rollback overwrote queued image or dispatched partial send"); if(native_toast_) native_toast_->hide(); box->reject(); settle();
+        write(added,"queued file bytes"); box=open(); box->preparation=std::make_shared<PreparedDesktopFileQueue>(); box->preparation->limit=desktop_attachment_limit(); box->preparation->paths.emplace_back(temporary.filePath("missing.txt"),false); box->preparation->paths.emplace_back(added,false); box->setPreparing(true); paste(box,image(green)); box->send->click(); prepare_next_desktop_file(box);
+        require(wait([&] { return box && !box->preparing(); }) && box->isVisible() && box->files().size()==3 && box->files()[0].name=="base.txt" && box->files()[1].name=="added.txt" && box->files()[2].name=="image.png" && count()==failuresBefore,"file prepare failure discarded remaining queue/original or dispatched partial send"); if(native_toast_) native_toast_->hide(); box->reject(); settle();
+        std::cout<<"[ok ] actual preparing caption/drop owned mixed FIFO,clipboard replacement,folder workers,deferred full Send/Stash,Cancel/stale actor,folder/title-ZIP/file failure retention without partial upload"<<std::endl;
+    }
+
     void check_preview_attachment_drag(const std::function<void(std::unique_ptr<QMimeData>)>& clipboard) {
         const auto require=[](bool ok,const char* text) { if(!ok) throw std::runtime_error(text); };
         const auto settle=[] { qApp->processEvents(QEventLoop::AllEvents,30); QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete); };
@@ -18334,8 +18417,8 @@ protected:
         QDragEnterEvent modalEnter(QPoint(20,20),Qt::CopyAction,raw.get(),Qt::LeftButton,Qt::ControlModifier); QApplication::sendEvent(box,&modalEnter); settle(); auto* overlay=box->findChild<QWidget*>("sendFilesDropOverlay"); auto* documents=box->findChild<QWidget*>("sendFilesDropDocuments"); auto* media=dynamic_cast<NativeAttachmentDropZone*>(box->findChild<QWidget*>("sendFilesDropMedia")); require(modalEnter.isAccepted() && overlay && media && documents->isHidden() && media->isVisible() && !media->property("nativeArchiveDrop").toBool(),"confirmation modal invented modifier ZIP or two ordinary image zones"); require(save_gui_smoke_capture(box,"drop-confirmation-single-image-zone"),"single modal zone capture failed");
         const auto point=media->mapTo(box,media->rect().center()); QDragMoveEvent modalMove(point,Qt::CopyAction,raw.get(),Qt::LeftButton,Qt::ControlModifier); QApplication::sendEvent(box,&modalMove); QDropEvent modalDrop(point,Qt::CopyAction,raw.get(),Qt::LeftButton,Qt::ControlModifier); QApplication::sendEvent(box,&modalDrop); settle(); require(modalDrop.isAccepted() && box->files().size()==2 && caption->toPlainText()=="Kept caption","confirmation raw-image drop did not append/retain caption");
         const auto added=temporary.filePath("caption-added.txt"); write(added,"caption bytes"); clipboard(urls({added})); caption->paste(); settle(); require(box->files().size()==3 && box->files().back().content.read()=="caption bytes" && caption->toPlainText()=="Kept caption","caption local-file paste inserted URL text instead of append");
-        const auto current=box->files().size(); box->setPreparing(true); auto clipImage=std::make_unique<QMimeData>(); clipImage->setImageData(green); clipImage->setText("must-not-replace-caption"); clipboard(std::move(clipImage)); caption->paste(); settle(); require(box->files().size()==current && caption->toPlainText()=="Kept caption","preparing caption paste changed retained intent"); box->setPreparing(false); if(native_toast_) native_toast_->hide();
-        auto clipImage2=std::make_unique<QMimeData>(); clipImage2->setImageData(green); clipboard(std::move(clipImage2)); caption->paste(); settle(); require(box->files().size()==current+1 && caption->toPlainText()=="Kept caption","caption image paste failed to append"); box->contextValid=[] { return false; }; caption->paste(); settle(); require(box->files().size()==current+1,"stale caption callback appended to a different actor"); box->reject(); settle();
+        const auto current=box->files().size(); box->setPreparing(true); auto clipImage=std::make_unique<QMimeData>(); clipImage->setImageData(green); clipImage->setText("must-not-replace-caption"); clipboard(std::move(clipImage)); caption->paste(); settle(); require(box->files().size()==current && box->pendingMimeCount()==1 && caption->toPlainText()=="Kept caption","preparing caption paste changed retained intent"); box->finishPreparation(); require(box->files().size()==current+1 && box->pendingMimeCount()==0,"preparing caption paste did not drain owned image");
+        auto clipImage2=std::make_unique<QMimeData>(); clipImage2->setImageData(green); clipboard(std::move(clipImage2)); caption->paste(); settle(); require(box->files().size()==current+2 && caption->toPlainText()=="Kept caption","caption image paste failed to append"); box->contextValid=[] { return false; }; caption->paste(); settle(); require(box->files().size()==current+2,"stale caption callback appended to a different actor"); box->reject(); settle();
         auto single=urls({added}); enter(single.get(),Qt::ControlModifier); require(!rootZone(true)->isVisible(),"single ordinary document invented a modifier ZIP target"); leave();
         auto invalid=std::make_unique<QMimeData>(); invalid->setUrls({QUrl("https://example.invalid/file")}); QDragEnterEvent invalidEnter(QPoint(100,100),Qt::CopyAction,invalid.get(),Qt::LeftButton,Qt::NoModifier); QApplication::sendEvent(this,&invalidEnter); require(!invalidEnter.isAccepted() && !attachment_drop_overlay_->isVisible(),"nonlocal non-image drop exposed attachment targets");
         store_.set_selected_conversation("ref_channel_m_team"); conversation_->setText("ref_channel_m_team"); render_store(); QDragEnterEvent readonly(QPoint(100,100),Qt::CopyAction,raw.get(),Qt::LeftButton,Qt::NoModifier); QApplication::sendEvent(this,&readonly); require(!readonly.isAccepted() && !first_top_level("sendFilesModal"),"read-only channel accepted image drop"); store_.set_selected_conversation("ref_user_hello_blake"); conversation_->setText("ref_user_hello_blake"); render_store();
@@ -18359,7 +18442,21 @@ protected:
             if(!clipboardSequence || native_clipboard_sequence()==clipboardSequence) QApplication::clipboard()->setMimeData(clipboard.release());
         });
         ensure_modal_host(); modal_host_->dismissAll(); auto fixture=gui_smoke_reference_sync(); auto saved=gui_smoke_conversation("mime_saved","Saved Messages",{"alice"},{},0); saved.peer_kind="user"; fixture.conversations.push_back(saved); client_=desktop_ui::make_preview_backend(fixture,"alice"); ++session_generation_; store_.clear(); store_.set_account_scope("mime-fixture"); store_.set_current_user("alice"); store_.apply_sync(client_->conversation_sync()); store_.set_selected_conversation("ref_user_hello_blake"); conversation_->setText("ref_user_hello_blake"); logged_in_=true; connecting_=false; header_premium_=false; sidebar_folder_=SidebarFolder::All; selected_native_folder_.clear(); chat_filter_->clear(); compose_stashes_.clear(); apply_composer_snapshot({}); render_store(); settle();
-        const auto paste=[&](std::unique_ptr<QMimeData> data) { QApplication::clipboard()->setMimeData(data.release()); clipboardSequence=native_clipboard_sequence(); composer_->paste(); settle(); };
+        const auto publish=[&](std::unique_ptr<QMimeData> data) {
+            static quint64 serial=0;
+            const auto key=QStringLiteral("application/x-td-preview-clipboard-token");
+            const auto token=QByteArray::number(QDateTime::currentMSecsSinceEpoch())+"-"+QByteArray::number(++serial);
+            for(int attempt=0;attempt<3;++attempt) {
+                auto owned=snapshot_native_mime(data.get()); owned->setData(key,token); QApplication::clipboard()->setMimeData(owned.release()); clipboardSequence=native_clipboard_sequence();
+                const auto* actual=QApplication::clipboard()->mimeData();
+                if(actual && actual->data(key)==token) { if(attempt) std::cout<<"[clipboard fixture] publication ready after "<<attempt<<" setup retries"<<std::endl; return; }
+                // Only fixture publication retries. The ensuing actual paste
+                // and all content/ownership assertions are executed once.
+                QEventLoop pause; QTimer::singleShot(50,&pause,&QEventLoop::quit); pause.exec();
+            }
+            throw std::runtime_error("Clipboard fixture could not be published without concurrent replacement.");
+        };
+        const auto paste=[&](std::unique_ptr<QMimeData> data) { publish(std::move(data)); composer_->paste(); settle(); };
         const auto text=[](QString value) { auto data=std::make_unique<QMimeData>(); data->setText(std::move(value)); return data; };
         const auto setDraft=[&](const QString& value,int anchor,int position) { composer_->setText(value); auto cursor=composer_->textCursor(); cursor.setPosition(anchor); cursor.setPosition(position,QTextCursor::KeepAnchor); composer_->setTextCursor(cursor); };
         const auto page=[&] { auto* result=dynamic_cast<NativeSendFilesDialog*>(first_top_level("sendFilesModal")); require(result,"MIME confirmation missing"); return QPointer<NativeSendFilesDialog>(result); };
@@ -18384,8 +18481,11 @@ protected:
         setDraft("File caption",2,5); auto urls=image(); urls->setUrls({QUrl::fromLocalFile(path)}); paste(std::move(urls)); box=page(); require(box->files()[0].name=="clipboard.txt" && box->files()[0].content.read()=="cached clipboard file","valid local URL did not precede image fallback"); require(QFile::remove(path),"cached clipboard source deletion failed"); require(box->stash(),"local URL Stash failed"); settle(); require(exchange_compose_stash(),"local URL Stash restore failed"); settle(); box=page(); require(box->files()[0].content.read()=="cached clipboard file","deleted source broke clipboard file cache"); box->reject(); settle(); compose_stashes_.clear(); refresh_compose_stash();
         setDraft("Image caption",0,0); paste(image()); box=page(); const auto cached=box->files()[0].content.read(); QApplication::clipboard()->setText("changed clipboard"); clipboardSequence=native_clipboard_sequence(); require(QImage::fromData(cached).pixelColor(0,0)==QColor(Qt::red) && box->files()[0].content.read()==cached,"clipboard replacement changed prepared pixels"); require(save_gui_smoke_capture(box,"composer-clipboard-image"),"clipboard image capture failed"); const auto before=count(); box->send->click(); settle(); require(wait([&] { return !first_top_level("sendFilesModal") && attachment_uploads_==0 && count()==before+1; }),"cached clipboard image did not send through ordinary ACK path");
         setDraft("Readonly",0,0); composer_->setReadOnly(true); paste(image()); require(!first_top_level("sendFilesModal") && composer_->text()=="Readonly","readonly composer consumed an attachment"); composer_->setReadOnly(false);
-        ComposerField ordinary; require(!ordinary.mimeDataHook,"MIME hook leaked into unrelated ComposerField instances"); ordinary.setText("plain "); auto cursor=ordinary.textCursor(); cursor.movePosition(QTextCursor::End); ordinary.setTextCursor(cursor); QApplication::clipboard()->setText("reply"); clipboardSequence=native_clipboard_sequence(); ordinary.paste(); require(ordinary.text()=="plain reply","unrelated composer default paste changed");
-        check_preview_attachment_drag([&](std::unique_ptr<QMimeData> data) { QApplication::clipboard()->setMimeData(data.release()); clipboardSequence=native_clipboard_sequence(); });
+        ComposerField ordinary; require(!ordinary.mimeDataHook,"MIME hook leaked into unrelated ComposerField instances"); ordinary.setText("plain "); auto cursor=ordinary.textCursor(); cursor.movePosition(QTextCursor::End); ordinary.setTextCursor(cursor); publish(text("reply")); ordinary.paste();
+        if(ordinary.text()!="plain reply") std::cerr<<"[clipboard fixture] default paste failure: fieldLength="<<ordinary.text().size()<<" enabled="<<ordinary.isEnabled()<<" readOnly="<<ordinary.isReadOnly()<<" expectedClipboard="<<(QApplication::clipboard()->text()=="reply")<<" sequenceChanged="<<(native_clipboard_sequence()!=clipboardSequence)<<std::endl;
+        require(ordinary.text()=="plain reply","unrelated composer default paste changed");
+        check_preview_attachment_drag(publish);
+        check_preview_queued_attachment_mime(publish);
         auto* header=findChild<QWidget*>("chatHeader"); std::cout<<"[header-metrics] title="<<chat_header_title_->font().pixelSize()<<" y="<<chat_header_title_->mapTo(header,QPoint()).y()<<" h="<<chat_header_title_->height()<<" ascent="<<chat_header_title_->fontMetrics().ascent()<<" status="<<chat_header_subtitle_->font().pixelSize()<<" y="<<chat_header_subtitle_->mapTo(header,QPoint()).y()<<" h="<<chat_header_subtitle_->height()<<" ascent="<<chat_header_subtitle_->fontMetrics().ascent()<<"\n";
         settle(); require(chat_header_title_->font().pixelSize()==13 && chat_header_title_->mapTo(header,QPoint()).y()==8 && chat_header_title_->height()==chat_header_title_->fontMetrics().height(),"ordinary title lost native13px/font-height/top8 geometry");
         require(chat_header_subtitle_->mapTo(header,QPoint()).y()==54-8-chat_header_subtitle_->fontMetrics().height() && chat_header_subtitle_->height()==chat_header_subtitle_->fontMetrics().height(),"ordinary status lost native bottom8/font-height geometry");
@@ -18560,7 +18660,7 @@ protected:
             bool lastCaption=false; for(const auto& conversation:client_->conversation_sync().conversations) if(conversation.conversation_id==peer) for(const auto& message:conversation.messages) lastCaption|=message.filename=="queued-12.bin" && message.text=="Deferred batch caption"; require(lastCaption,"queued batch lost final caption/order");
             queued=openQueued(); std::weak_ptr<PreparedDesktopFileQueue> cancelled=queued->preparation; queued->reject(); settle(); require(wait([&] { return cancelled.expired(); }) && count()==baseline+13,"Cancel retained queue ownership or uploaded files");
             queued=openQueued(); const auto generation=session_generation_; std::weak_ptr<PreparedDesktopFileQueue> stale=queued->preparation; ++session_generation_; queued->send->click(); settle(); require(wait([&] { return stale.expired(); }) && count()==baseline+13 && !queued,"stale generation appended or sent queued files"); session_generation_=generation;
-            queued=openQueued(); { QFile invalid(paths[11]); require(invalid.open(QIODevice::WriteOnly|QIODevice::Truncate),"late invalid fixture failed"); } queued->send->click(); require(wait([&] { return first_top_level("emptyAttachmentModal")!=nullptr && !queued; }),"late queued file error was ignored"); require(count()==baseline+13 && attachment_uploads_==0,"late queued error sent a partial batch"); qobject_cast<QDialog*>(first_top_level("emptyAttachmentModal"))->accept(); settle(); { QFile fixed(paths[11]); require(fixed.open(QIODevice::WriteOnly),"late fixture restore failed"); fixed.write("Restored queued fixture"); }
+            queued=openQueued(); const auto errorCaption=queued->captionField()->editor()->toPlainText(); { QFile invalid(paths[11]); require(invalid.open(QIODevice::WriteOnly|QIODevice::Truncate),"late invalid fixture failed"); } queued->send->click(); require(wait([&] { return first_top_level("emptyAttachmentModal")!=nullptr && queued && !queued->preparing(); }),"late queued error did not report failure and retain prepared files"); require(queued->isVisible() && queued->files().size()==12 && queued->files().back().name=="queued-12.bin" && queued->captionField()->editor()->toPlainText()==errorCaption && count()==baseline+13 && attachment_uploads_==0,"late queued error lost caption/remaining files or sent a partial batch"); qobject_cast<QDialog*>(first_top_level("emptyAttachmentModal"))->accept(); settle(); queued->reject(); settle(); { QFile fixed(paths[11]); require(fixed.open(QIODevice::WriteOnly),"late fixture restore failed"); fixed.write("Restored queued fixture"); }
             composer_->setText("Queued Stash caption"); queued=openQueued(); const auto extra=temporary.filePath("queued-extra.txt"); { QFile file(extra); require(file.open(QIODevice::WriteOnly),"extra queued fixture failed"); file.write("Added while preparing"); } append_prepared_paths(queued,{extra},false); queued->captionField()->editor()->setPlainText("Retained deferred Stash caption"); queued->send->click(); require(queued->stash(),"queued Stash was not deferred"); require(queued && queued->isVisible() && compose_stashes_.isEmpty() && count()==baseline+13,"deferred Stash closed early or failed to supersede Send");
             require(wait([&] { return !queued && !compose_stashes_.isEmpty(); }),"queued Stash did not finish"); const auto key=qstr(peer); require(compose_stashes_.contains(key) && compose_stashes_[key].files.size()==14 && compose_stashes_[key].files.back().name=="queued-extra.txt","queued Add/Stash lost order or files"); const auto snapshot=compose_stashes_[key].files[10].content.backingPath(); require(QFile::exists(snapshot),"queued large payload lost snapshot"); for(const auto& path:paths) require(QFile::remove(path),"queued original cleanup failed"); require(QFile::remove(extra),"extra original cleanup failed");
             require(exchange_compose_stash(),"queued whole batch restore failed"); settle(); queued=dynamic_cast<NativeSendFilesDialog*>(first_top_level("sendFilesModal")); require(queued && !queued->preparing() && queued->files().size()==14 && queued->captionField()->editor()->toPlainText()=="Retained deferred Stash caption" && queued->files()[10].content.size()==2*1024*1024,"queued restore reread removed inputs or lost captions"); queued->reject(); settle(); compose_stashes_.clear(); refresh_compose_stash(); require(wait([&] { return !QFile::exists(snapshot); }) && count()==baseline+13,"queued restored Cancel leaked cache or sent files");
@@ -26163,10 +26263,10 @@ protected:
             QMetaObject::invokeMethod(qApp,[window,page,state,item,result=std::move(result)]() mutable {
                 if(!window || !page || state->cancelled) return; state->working=false;
                 if(!page->contextValid || !page->contextValid()) { page->reject(); return; }
-                if(!result.file) { page->reject(); window->show_prepared_file_error(item.first,result.error,state->limit); return; }
+                if(!result.file) { page->cancelDeferredPreparation(); window->show_prepared_file_error(item.first,result.error,state->limit); window->prepare_next_desktop_file(page); return; }
                 result.file->as_document=!item.second; page->appendFiles({std::move(*result.file)}); window->prepare_next_desktop_file(page);
             },Qt::QueuedConnection);
-        }).detach(); } catch(const std::exception&) { state->working=false; page->reject(); show_native_toast("The files could not be prepared. Your draft has been kept."); }
+        }).detach(); } catch(const std::exception&) { state->working=false; state->paths.clear(); show_native_toast("The files could not be prepared. Your draft has been kept."); page->finishPreparation(false); }
     }
     void queue_prepared_files(QPointer<NativeSendFilesDialog> page,const QStringList& paths,bool asPhotos) {
         if(!page || paths.empty() || !page->contextValid || !page->contextValid()) return;
@@ -26199,7 +26299,7 @@ protected:
         const auto identity=packed.identity;
         if(page) page->appendFiles({packed}); else page=show_prepared_files({packed},std::move(mimeRestore));
         if(!page) return;
-        auto job=std::make_shared<PreparedDesktopFolderJob>(); page->folderPreparation=job;
+        auto job=std::make_shared<PreparedDesktopFolderJob>(); job->previewStartGate=std::exchange(page->previewPreparationStartGate,{}); page->folderPreparation=job;
         page->setPreparing(true); page->add->setEnabled(false); page->refreshFiles();
         connect(page,&QDialog::finished,page,[job] { job->cancelled=true; });
         connect(qApp,&QCoreApplication::aboutToQuit,page,[job] { job->cancelled=true; });
@@ -26214,6 +26314,7 @@ protected:
                 page->abandonPreparation(); page->removeFile(index);
                 if(job->result.archive.error==desktop_ui::PreparedArchiveError::TooLarge) show_native_toast(folder?"The folder archive is too large to send with this account.":"The archive is too large to send with this account.");
                 else if(job->result.archive.error!=desktop_ui::PreparedArchiveError::Cancelled) show_native_toast("Failed to create archive. Your draft has been kept.");
+                page->finishPreparation(false);
                 return;
             }
             auto archive=std::make_shared<PreparedDesktopArchive>(); archive->files=std::move(job->unpacked);
@@ -26222,6 +26323,7 @@ protected:
         });
         poll->start(); const auto limit=desktop_attachment_limit(); const bool asDocuments=QSettings().value("desktop/send_files/as_documents",true).toBool();
         QThreadPool::globalInstance()->start([job,path,paths,name=packed.name,limit,asDocuments] {
+            while(job->previewStartGate && !job->previewStartGate->load(std::memory_order_acquire)) { if(job->cancelled.load()) { job->done.store(true,std::memory_order_release); return; } QThread::msleep(10); }
             try {
                 if(path.isEmpty()) {
                     std::vector<desktop_ui::PreparedArchiveEntry> entries; job->result.name=name;
@@ -26363,18 +26465,27 @@ protected:
         const auto valid=[this,owner,generation,scope,user,peer] { return owner==client_ && generation==session_generation_ && scope==store_.account_scope() && user==store_.current_user_id() && peer==store_.selected_conversation_id() && !scheduled_history_active() && !selected_peer_read_only(); };
         const auto original=composer_snapshot(); auto* page=new NativeSendFilesDialog(std::move(files),captionOverride.value_or(original.text),this); page->contextValid=valid;
         if(mimeRestore) composer_->clear(); const auto baseline=composer_snapshot();
-        page->pathsDropped=[this,page=QPointer<NativeSendFilesDialog>(page),valid](const QStringList& paths,bool media) { if(page && page->isVisible() && !page->preparing() && valid()) send_attachments(paths,media); };
-        page->imageMimeDropped=[this,page=QPointer<NativeSendFilesDialog>(page),valid](const QMimeData* data,bool media) { return page && page->isVisible() && !page->preparing() && valid() && show_mime_media(data,{},media); };
+        page->appendMime=[this,page=QPointer<NativeSendFilesDialog>(page),valid](const QMimeData* data,std::optional<bool> photos) {
+            if(!page || !page->isVisible() || page->preparing() || !valid()) return false;
+            const auto before=page->files().size(); const auto paths=attachment_drop_paths(data);
+            if(!paths.empty()) send_attachments(paths,photos);
+            else if(data->hasImage()) show_mime_media(data,{},photos);
+            else show_native_toast("The files could not be opened.",page);
+            return page && page->isVisible() && valid() && (page->preparing() || page->files().size()>before);
+        };
+        page->pathsDropped=[page=QPointer<NativeSendFilesDialog>(page),valid](const QStringList& paths,bool media) {
+            if(!page || !page->isVisible() || !valid()) return;
+            QMimeData data; QList<QUrl> urls; for(const auto& path:paths) urls.push_back(QUrl::fromLocalFile(path)); data.setUrls(urls); page->enqueueMime(&data,media);
+        };
+        page->imageMimeDropped=[page=QPointer<NativeSendFilesDialog>(page),valid](const QMimeData* data,bool media) { return page && valid() && page->enqueueMime(data,media); };
         page->captionField()->setMimeDataHook([this,page=QPointer<NativeSendFilesDialog>(page),valid](const QMimeData* data,bool insert) {
             if(!page || !data || data->hasFormat("application/x-td-forward")) return false;
             const auto urls=native_mime_urls(data); const bool local=!urls.empty() && std::all_of(urls.begin(),urls.end(),[](const QUrl& url) { return url.isLocalFile(); });
             if(!data->hasImage() && !local) return false;
             if(!insert) return true; if(!page->isVisible() || !valid()) return true;
-            if(page->preparing()) { show_native_toast("Wait until the files are prepared.",page); return true; }
             const auto paths=attachment_drop_paths(data);
-            if(!paths.empty()) { const bool folder=paths.size()==1 && QFileInfo(paths.front()).isDir(); send_attachments(paths,folder?std::nullopt:std::optional<bool>(page->sendsImagesAsPhotos())); return true; }
-            if(data->hasImage()) return show_mime_media(data,{},page->sendsImagesAsPhotos());
-            show_native_toast("The files could not be opened.",page); return true;
+            const bool folder=paths.size()==1 && QFileInfo(paths.front()).isDir();
+            return page->enqueueMime(data,folder?std::nullopt:std::optional<bool>(page->sendsImagesAsPhotos()));
         });
         page->captionLimitReached=[this,page=QPointer<NativeSendFilesDialog>(page),valid](int remove) { if(page && valid()) { const int limit=int(page->captionField()->editor()->toPlainText().size())+page->captionField()->remainingCharacters(); show_caption_limit_warning(page,remove,limit,valid); } };
         const auto unchanged=[this,baseline] { const auto now=composer_snapshot(); return now.text==baseline.text && now.target==baseline.target && now.mode==baseline.mode && now.forward_token==baseline.forward_token; };
