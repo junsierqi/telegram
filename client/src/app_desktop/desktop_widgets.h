@@ -772,6 +772,7 @@ public:
     explicit NativeTaggedTextEdit(QWidget* parent=nullptr);
     ~NativeTaggedTextEdit() override;
     void setFormattingEnabled(bool enabled,bool notes=false);
+    void setFormattingTagsSubset(QStringList tags);
     bool formattingEnabled() const;
     void setPrivateMimeFormattingEnabled(bool enabled);
     bool privateMimeFormattingEnabled() const;
@@ -809,6 +810,11 @@ private:
     struct Impl;
     std::unique_ptr<Impl> rich_;
 };
+
+// Shared native typography and text-spoiler sheets for read-only previews.
+QTextCharFormat native_rich_character_format(const QFont& font,const QString& tags);
+int native_text_spoiler_frame_status(qreal dpr);
+void paint_native_text_spoiler(QPainter& painter,QRect rect,int frame,qreal dpr,const QColor& color,QPoint origin);
 
 // Compatibility surface used by the desktop controller. Programmatic updates
 // do not announce typing activity.

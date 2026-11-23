@@ -4323,6 +4323,7 @@ struct NativeTaggedTextEdit::Impl {
     NativeTaggedTextEdit* q;
     bool enabled=false,notes=false,plainPaste=false,preedit=false,updating=false,updatingRoot=false;
     bool privateMimeFormatting=true;
+    QStringList formattingTags;
     quint64 revision=0;
     int nextQuoteId=0;
     QColor quoteColor;
@@ -4338,8 +4339,14 @@ struct NativeTaggedTextEdit::Impl {
     int spoilerFrame=0;
     bool spoilerRevealed=false,hasSpoilers=false;
     bool valid() const { return q->isEnabled() && !q->isReadOnly() && (!q->formattingContextValid || q->formattingContextValid()); }
+    bool supports(NativeFormattingAction action) const {
+        if(!enabled) return false;
+        const auto tag=rich_action_tag(action);
+        if(!tag.isEmpty() && !formattingTags.isEmpty() && !formattingTags.contains(tag)) return false;
+        return !(notes && (action==NativeFormattingAction::Blockquote || action==NativeFormattingAction::Monospace || action==NativeFormattingAction::Link || action==NativeFormattingAction::Date || action==NativeFormattingAction::CodeLanguage));
+    }
     bool allowed(NativeFormattingAction action) const {
-        if(!enabled || !valid()) return false;
+        if(!supports(action) || !valid()) return false;
         if(notes && (action==NativeFormattingAction::Blockquote || action==NativeFormattingAction::Monospace || action==NativeFormattingAction::Link || action==NativeFormattingAction::Date || action==NativeFormattingAction::CodeLanguage)) return false;
         if((action==NativeFormattingAction::Link || action==NativeFormattingAction::Date || action==NativeFormattingAction::CodeLanguage) && !q->formattingEditRequested) return false;
         return true;
@@ -4441,10 +4448,11 @@ void NativeTaggedTextEdit::setPrivateMimeFormattingEnabled(bool enabled) {rich_-
 bool NativeTaggedTextEdit::privateMimeFormattingEnabled() const {return rich_->privateMimeFormatting;}
 quint64 NativeTaggedTextEdit::richRevision() const { return rich_->revision; }
 bool NativeTaggedTextEdit::hasFormatting() const { return richState().hasFormatting(); }
+void NativeTaggedTextEdit::setFormattingTagsSubset(QStringList tags) {rich_->formattingTags=std::move(tags);setFormattingEnabled(rich_->enabled,rich_->notes);}
 void NativeTaggedTextEdit::setFormattingEnabled(bool enabled,bool notes) {
     for(auto* shortcut:rich_->shortcuts) delete shortcut;rich_->shortcuts.clear();rich_->enabled=enabled;rich_->notes=notes;
     if(enabled) for(auto action:{NativeFormattingAction::Bold,NativeFormattingAction::Italic,NativeFormattingAction::Underline,NativeFormattingAction::Strikeout,NativeFormattingAction::Blockquote,NativeFormattingAction::Monospace,NativeFormattingAction::Spoiler,NativeFormattingAction::Link,NativeFormattingAction::Date,NativeFormattingAction::Clear}) {
-        if(notes && (action==NativeFormattingAction::Blockquote || action==NativeFormattingAction::Monospace || action==NativeFormattingAction::Link || action==NativeFormattingAction::Date)) continue;
+        if(!rich_->supports(action)) continue;
         auto* shortcut=new QShortcut(rich_sequence(action),this);shortcut->setContext(Qt::WidgetShortcut);connect(shortcut,&QShortcut::activated,this,[this,action] { applyFormatting(action); });rich_->shortcuts.push_back(shortcut);
     }
     rich_->refreshSpoilers();
@@ -4646,6 +4654,7 @@ void NativeTaggedTextEdit::contextMenuEvent(QContextMenuEvent* event) {
     const bool links=!rich_->notes && bool(formattingEditRequested);
     formatting->setEnabled(rich_->valid() && (hasText || links));
     const auto add=[&](const QString& text,NativeFormattingAction action,bool enabled) {
+        if(!rich_->supports(action)) return;
         const auto sequence=rich_sequence(action);auto label=text;if(!sequence.isEmpty()) label+='\t'+sequence.toString(QKeySequence::NativeText);
         auto* item=submenu->addAction(label);item->setData(int(action));item->setEnabled(enabled && rich_->allowed(action));
         connect(item,&QAction::triggered,this,[this,action,linkRange] {
@@ -6559,6 +6568,10 @@ void paint_text_spoiler(QPainter& painter,QRect rect,int frame,qreal dpr,const Q
     painter.save();painter.setClipRect(rect,Qt::IntersectClip);for(int y=top;y<rect.y()+rect.height();y+=128) for(int x=left;x<rect.x()+rect.width();x+=128) painter.drawImage(QRect(x,y,128,128),sheet->tinted,source);painter.restore();
 }
 }
+
+QTextCharFormat native_rich_character_format(const QFont& font,const QString& tags) {return rich_char_format(font,tags);}
+int native_text_spoiler_frame_status(qreal dpr) {return text_spoiler_frame_status(dpr);}
+void paint_native_text_spoiler(QPainter& painter,QRect rect,int frame,qreal dpr,const QColor& color,QPoint origin) {paint_text_spoiler(painter,rect,frame,dpr,color,origin);}
 
 int native_media_spoiler_frame_status(qreal dpr) { return native_spoiler_sheet(dpr)->status.load(std::memory_order_acquire); }
 void paint_native_media_spoiler(QPainter& painter,QRect preview,int frame,qreal dpr) {

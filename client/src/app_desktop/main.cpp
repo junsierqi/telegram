@@ -266,6 +266,7 @@ struct Args {
     bool preview_covers = false;
     bool preview_mime = false;
     bool preview_format = false;
+    bool preview_gifts = false;
     bool preview_media = false;
     bool preview_birthday = false;
     bool preview_group = false;
@@ -2254,6 +2255,15 @@ public:
         if(limit_connected_) return; limit_connected_=true;
         connect(document(),&QTextDocument::contentsChange,this,[this](int position,int,int added) {
             if(correcting_ || hard_limit_<=0) return;
+            if(property("nativeGiftNoNewlines").toBool()) {
+                const auto raw=document()->toRawText();QVector<int> newlines;
+                for(int i=0;i<raw.size();++i) {const auto c=raw[i];if(c=='\r' || c=='\n' || c==QChar(0xfdd0) || c==QChar(0xfdd1) || c==QChar::ParagraphSeparator || c==QChar::LineSeparator) newlines.push_back(i);}
+                if(!newlines.empty()) {
+                    const QScopedValueRollback repairing(correcting_,true);QTextCursor repair(document());repair.joinPreviousEditBlock();
+                    for(auto it=newlines.crbegin();it!=newlines.crend();++it) {repair.setPosition(*it);repair.setPosition(*it+1,QTextCursor::KeepAnchor);repair.insertText(" ",repair.charFormat());}
+                    repair.endEditBlock();
+                }
+            }
             // Qt reports an entire block for IME commits. Use the actual
             // insertion interval, as native InputField does, to retain its tail.
             if(ime_insert_position_>=0) { position=ime_insert_position_; added=ime_insert_length_; }
@@ -2310,8 +2320,8 @@ protected:
         edit();
     }
     void insertFromMimeData(const QMimeData* source) override {
-        if(property("nativeGiftNoNewlines").toBool() && source->hasText()) {
-            if(mimeDataHook && mimeDataHook(source,true)) return; auto text=source->text(); text.replace(QChar(13),QChar(' ')); text.replace(QChar(10),QChar(' ')); text.replace(QChar(0x2028),QChar(' ')); text.replace(QChar(0x2029),QChar(' ')); insertPlainText(text); return; }
+        if(property("nativeGiftNoNewlines").toBool() && !formattingEnabled() && source->hasText()) {
+            if(mimeDataHook && mimeDataHook(source,true)) return; auto text=source->text(); text.replace("\r\n","\n");text.replace(QChar(13),QChar(' ')); text.replace(QChar(10),QChar(' ')); text.replace(QChar(0x2028),QChar(' ')); text.replace(QChar(0x2029),QChar(' ')); insertPlainText(text); return; }
         NativeTaggedTextEdit::insertFromMimeData(source);
     }
 private:
@@ -2542,13 +2552,26 @@ private:
 
 class NativeGiftPreview final : public QWidget {
 public:
-    NativeGiftPreview(QString service,QString title,QString fallback,QWidget* parent=nullptr):QWidget(parent),service_(std::move(service)),title_(std::move(title)),fallback_(std::move(fallback)) { setObjectName("giftSendPreview"); fit(); }
-    void setMessage(const QString& value) { message_=value; fit(); update(); }
+    NativeGiftPreview(QString service,QString title,QString fallback,QWidget* parent=nullptr):QWidget(parent),service_(std::move(service)),title_(std::move(title)),fallback_(std::move(fallback)) {
+        setObjectName("giftSendPreview");spoiler_timer_.setInterval(33);
+        connect(&spoiler_timer_,&QTimer::timeout,this,[this] {if(desktop_ui::native_animation_allowed(desktop_ui::NativeAnimationCategory::ChatSpoiler) && window()->isActiveWindow()) spoiler_frame_=(spoiler_frame_+1)%60;update();syncSpoilerTimer();});
+        desktop_ui::native_animation_watch(this,[this] {syncSpoilerTimer();update();});
+        connect(qApp,&QGuiApplication::applicationStateChanged,this,[this] {syncSpoilerTimer();update();});fit();
+    }
+    ~NativeGiftPreview() override {spoiler_timer_.stop();}
+    void setMessage(const QString& value) {NativeRichTextState state;state.text=value;setMessage(std::move(state));}
+    void setMessage(NativeRichTextState value) {message_rich_=std::move(value);message_=message_rich_.text;fit();syncSpoilerTimer();update();}
+    NativeRichTextState messageState() const {return message_rich_;}
     void setSender(QString name,QImage avatar) { sender_=std::move(name); sender_avatar_=std::move(avatar); fit(); update(); }
     void setConversionCount(QString count) { conversion_count_=std::move(count); fit(); update(); }
     void setArtwork(QImage image) { artwork_=std::move(image); update(); }
     void refreshNativePalette() { update(); }
 protected:
+    void showEvent(QShowEvent* event) override {QWidget::showEvent(event);window()->installEventFilter(this);syncSpoilerTimer();}
+    void hideEvent(QHideEvent* event) override {spoiler_timer_.stop();QWidget::hideEvent(event);}
+    bool eventFilter(QObject*,QEvent* event) override {
+        if(event->type()==QEvent::WindowActivate || event->type()==QEvent::WindowDeactivate) QTimer::singleShot(0,this,[this] {syncSpoilerTimer();update();});return false;
+    }
     void resizeEvent(QResizeEvent* event) override { QWidget::resizeEvent(event); fit(); }
     void paintEvent(QPaintEvent*) override {
         QPainter p(this); p.setRenderHint(QPainter::Antialiasing);
@@ -2580,17 +2603,49 @@ private:
             html=(message_.isEmpty() ? fallback_ : message_).toHtmlEscaped();
             if(message_.isEmpty() && !conversion_count_.isEmpty()) html.replace(conversion_count_.toHtmlEscaped()+" Star","<span style='font-weight:600'>"+conversion_count_.toHtmlEscaped()+"</span> Star");
         }
-        if(!title && !message_.isEmpty()) document.setPlainText(message_); else document.setHtml(html);
+        if(!title && !message_.isEmpty()) {
+            document.setPlainText(message_);
+            for(const auto& span:message_rich_.spans) {
+                if(span.offset<0 || span.length<=0 || span.offset>=message_.size()) continue;
+                auto format=desktop_ui::native_rich_character_format(font,span.tags);
+                if(span.tags.split(QChar(92)).contains("||")) format.setForeground(Qt::transparent);
+                QTextCursor part(&document);part.setPosition(span.offset);part.setPosition(std::min(span.offset+span.length,int(message_.size())),QTextCursor::KeepAnchor);part.mergeCharFormat(format);
+            }
+        } else document.setHtml(html);
         QTextCursor cursor(&document); cursor.select(QTextCursor::Document);
         QTextBlockFormat block; block.setAlignment(Qt::AlignHCenter); block.setTopMargin(0); block.setBottomMargin(0);
         block.setLineHeight(title ? 20 : QFontMetrics(font).height(),QTextBlockFormat::FixedHeight); cursor.mergeBlockFormat(block);
         if(title) { QTextCharFormat format; format.setFontWeight(QFont::DemiBold); cursor.mergeCharFormat(format); }
     }
     int richHeight(bool title) const { QTextDocument document; prepareRich(document,title); return std::max(20,qCeil(document.size().height())); }
-    void drawRich(QPainter& painter,const QRect& rect,bool title,QColor ink) const {
+    void drawRich(QPainter& painter,const QRect& rect,bool title,QColor ink) {
         QTextDocument document; prepareRich(document,title);
         QAbstractTextDocumentLayout::PaintContext context; context.palette.setColor(QPalette::Text,ink);
-        painter.save(); painter.translate(rect.topLeft()); document.documentLayout()->draw(&painter,context); painter.restore();
+        painter.save(); painter.translate(rect.topLeft()); document.documentLayout()->draw(&painter,context);
+        if(!title && hasSpoilers()) {
+            const auto dpr=devicePixelRatioF();const int status=desktop_ui::native_text_spoiler_frame_status(dpr);
+            setProperty("nativeGiftSpoilerMaskReady",status==1);
+            setProperty("nativeGiftSpoilerFrame",spoiler_frame_);
+            for(auto block=document.begin();block.isValid();block=block.next()) {
+                const auto blockRect=document.documentLayout()->blockBoundingRect(block);auto* layout=block.layout();
+                for(int i=0;i<layout->lineCount();++i) {const auto line=layout->lineAt(i);const int first=block.position()+line.textStart(),last=first+line.textLength();
+                    for(const auto& span:message_rich_.spans) if(span.tags.split(QChar(92)).contains("||")) {
+                        const int from=std::max(first,span.offset),till=std::min(last,span.offset+span.length);if(from>=till) continue;
+                        const auto left=line.cursorToX(from-block.position()),right=line.cursorToX(till-block.position());
+                        const auto area=QRectF(blockRect.x()+std::min(left,right),blockRect.y()+line.y(),std::abs(right-left),line.height()).toRect();
+                        if(status==1) desktop_ui::paint_native_text_spoiler(painter,area,spoiler_frame_,dpr,ink,QPoint());
+                    }
+                }
+            }
+        }
+        painter.restore();
+    }
+    bool hasSpoilers() const {return std::any_of(message_rich_.spans.begin(),message_rich_.spans.end(),[](const auto& span) {return span.tags.split(QChar(92)).contains("||");});}
+    void syncSpoilerTimer() {
+        if(!hasSpoilers() || !isVisible()) {spoiler_timer_.stop();return;}
+        const int status=desktop_ui::native_text_spoiler_frame_status(devicePixelRatioF());
+        const bool animate=desktop_ui::native_animation_allowed(desktop_ui::NativeAnimationCategory::ChatSpoiler) && window()->isActiveWindow();
+        if(status==0 || animate) {if(!spoiler_timer_.isActive()) spoiler_timer_.start();} else spoiler_timer_.stop();
     }
     static int textHeight(const QString& value,int width,bool bold) { QFont font("Open Sans"); font.setPixelSize(13); font.setWeight(bold ? QFont::DemiBold : QFont::Normal); return std::max(20,QFontMetrics(font).boundingRect(QRect(0,0,width,2000),Qt::TextWordWrap|Qt::AlignHCenter,value).height()); }
     static void drawText(QPainter& p,const QRect& rect,const QString& value,bool bold,QColor ink) { QFont font("Open Sans"); font.setPixelSize(13); font.setWeight(bold ? QFont::DemiBold : QFont::Normal); p.setFont(font); p.setPen(ink); p.drawText(rect,Qt::TextWordWrap|Qt::AlignHCenter|Qt::AlignTop,value); }
@@ -2599,6 +2654,7 @@ private:
         QTextDocument description; prepareRich(description,false); setAccessibleName(title_); setAccessibleDescription(description.toPlainText());
     }
     QString service_,title_,fallback_,message_,sender_,conversion_count_; QImage artwork_,sender_avatar_;
+    NativeRichTextState message_rich_;QTimer spoiler_timer_;int spoiler_frame_=0;
 };
 
 class NativePhonePartInput final : public QLineEdit {
@@ -2988,7 +3044,7 @@ bool parse_args(int argc, char** argv, Args& out) {
             const auto* value = next("--backend");
             if (!value) return false;
             out.backend_provider = value;
-        } else if (arg == "--ui-preview" || arg == "--ui-preview-smoke" || arg == "--ui-preview-login" || arg == "--ui-preview-login-smoke" || arg == "--ui-preview-profile-smoke" || arg == "--ui-preview-contacts-smoke" || arg == "--ui-preview-power-smoke" || arg == "--ui-preview-typing-smoke" || arg == "--ui-preview-covers-smoke" || arg == "--ui-preview-mime-smoke" || arg == "--ui-preview-format-smoke" || arg == "--ui-preview-media-smoke" || arg == "--ui-preview-birthday-smoke" || arg == "--ui-preview-group-smoke" || arg == "--ui-preview-channel-smoke" || arg == "--ui-preview-language-smoke" || arg == "--ui-preview-photo-smoke" || arg == "--ui-preview-proxy-smoke" || arg == "--ui-preview-colors-smoke" || arg == "--ui-preview-security-smoke" || arg == "--ui-preview-files-smoke" || arg == "--ui-preview-stash-smoke" || arg == "--ui-preview-timeline-smoke" || arg == "--ui-preview-shortcuts-smoke" || arg == "--ui-preview-menus-smoke" || arg == "--ui-preview-calls-smoke" || arg == "--ui-preview-notifications-smoke" || arg == "--ui-preview-tray-smoke" || arg == "--ui-preview-boost-smoke" || arg == "--ui-preview-checklist-smoke" || arg == "--ui-preview-manage-smoke" || arg == "--ui-preview-sharing-smoke") {
+        } else if (arg == "--ui-preview" || arg == "--ui-preview-smoke" || arg == "--ui-preview-login" || arg == "--ui-preview-login-smoke" || arg == "--ui-preview-profile-smoke" || arg == "--ui-preview-contacts-smoke" || arg == "--ui-preview-power-smoke" || arg == "--ui-preview-typing-smoke" || arg == "--ui-preview-covers-smoke" || arg == "--ui-preview-mime-smoke" || arg == "--ui-preview-format-smoke" || arg == "--ui-preview-gifts-smoke" || arg == "--ui-preview-media-smoke" || arg == "--ui-preview-birthday-smoke" || arg == "--ui-preview-group-smoke" || arg == "--ui-preview-channel-smoke" || arg == "--ui-preview-language-smoke" || arg == "--ui-preview-photo-smoke" || arg == "--ui-preview-proxy-smoke" || arg == "--ui-preview-colors-smoke" || arg == "--ui-preview-security-smoke" || arg == "--ui-preview-files-smoke" || arg == "--ui-preview-stash-smoke" || arg == "--ui-preview-timeline-smoke" || arg == "--ui-preview-shortcuts-smoke" || arg == "--ui-preview-menus-smoke" || arg == "--ui-preview-calls-smoke" || arg == "--ui-preview-notifications-smoke" || arg == "--ui-preview-tray-smoke" || arg == "--ui-preview-boost-smoke" || arg == "--ui-preview-checklist-smoke" || arg == "--ui-preview-manage-smoke" || arg == "--ui-preview-sharing-smoke") {
             out.ui_preview = true;
             out.preview_smoke = arg.ends_with("-smoke");
             out.preview_profile = arg == "--ui-preview-profile-smoke";
@@ -3011,6 +3067,7 @@ bool parse_args(int argc, char** argv, Args& out) {
             out.preview_covers = arg == "--ui-preview-covers-smoke";
             out.preview_mime = arg == "--ui-preview-mime-smoke";
             out.preview_format = arg == "--ui-preview-format-smoke";
+            out.preview_gifts = arg == "--ui-preview-gifts-smoke";
             out.preview_media = arg == "--ui-preview-media-smoke";
             out.preview_birthday = arg == "--ui-preview-birthday-smoke";
             out.preview_group = arg == "--ui-preview-group-smoke";
@@ -8339,7 +8396,7 @@ public:
         if (args_.ui_preview) {
             if(args_.preview_login) QTimer::singleShot(0,this,[this] { show_login_dialog(); });
             else QTimer::singleShot(0, this, [this] { connect_and_sync(); });
-            if(args_.preview_smoke) QTimer::singleShot(250,this,[this] { if(args_.preview_login) run_preview_login_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_format || args_.preview_security || args_.preview_files || args_.preview_stash || args_.preview_timeline || args_.preview_shortcuts || args_.preview_tray || args_.preview_boost || args_.preview_checklist || args_.preview_manage || args_.preview_sharing || args_.preview_notifications || args_.preview_menus || args_.preview_calls || args_.preview_contacts || args_.preview_typing || args_.preview_covers || args_.preview_mime || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
+            if(args_.preview_smoke) QTimer::singleShot(250,this,[this] { if(args_.preview_login) run_preview_login_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_gifts || args_.preview_format || args_.preview_security || args_.preview_files || args_.preview_stash || args_.preview_timeline || args_.preview_shortcuts || args_.preview_tray || args_.preview_boost || args_.preview_checklist || args_.preview_manage || args_.preview_sharing || args_.preview_notifications || args_.preview_menus || args_.preview_calls || args_.preview_contacts || args_.preview_typing || args_.preview_covers || args_.preview_mime || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
         } else if (args_.ui_workflow_smoke) {
             QTimer::singleShot(250, this, [this] { run_ui_workflow_smoke(); });
         } else if (has_remembered_login_ && !args_.gui_smoke && !password_->text().isEmpty()) {
@@ -14690,6 +14747,8 @@ protected:
         }
         body->addWidget(preview);
         auto* fieldWrap=new QWidget(); fieldWrap->setProperty("nativeGiftBackground","transparent"); auto* fieldLayout=new QVBoxLayout(fieldWrap); fieldLayout->setContentsMargins(20,15,20,11); auto* field=new NativeGiftMessageField(fieldWrap); fieldLayout->addWidget(field); body->addWidget(fieldWrap);
+        configure_rich_input(field->editor(),false,[this,context,page=QPointer<NativeGiftDialog>(dialog)] {return page && page->isVisible() && gift_context_valid(context);});
+        field->editor()->setFormattingTagsSubset({"**","__","^^","~~","||"});
         auto emojiPopup=std::make_shared<QPointer<NativeEmojiPanel>>();
         connect(field->emojiButton(),&QToolButton::clicked,dialog,[this,context,page=QPointer<NativeGiftDialog>(dialog),field,emojiPopup] {
             if(!page || !gift_context_valid(context)) { if(page) page->reject(); return; }
@@ -14700,7 +14759,7 @@ protected:
             connect(panel,&NativeEmojiPanel::tokenSelected,page,[this,context,editor=QPointer<NativeTaggedTextEdit>(field->editor())](const QString& token) { if(!editor || !gift_context_valid(context)) return; editor->insertPlainText(token); editor->setFocus(); });
             const auto* anchor=field->emojiButton(); panel->showAt(QRect(anchor->mapToGlobal(QPoint()),anchor->size()));
         });
-        connect(field->editor(),&NativeTaggedTextEdit::textChanged,dialog,[field,preview] { preview->setMessage(field->editor()->toPlainText()); });
+        connect(field->editor(),&NativeTaggedTextEdit::textChanged,dialog,[field,preview] { preview->setMessage(field->editor()->appliedRichState()); });
         auto* divider=new NativeSettingsDivider(); body->addWidget(divider);
         NativeSettingsToggleRow* anonymous=nullptr;
         if(offer.kind==desktop_ui::PreviewGiftKind::Stars) {
@@ -14710,6 +14769,7 @@ protected:
             : context.self ? "Hide my name and message from visitors to my profile." : context.channel ? "Your name will be hidden from visitors to the channel."
             : "Your name and message will only be visible to "+context.name+".","muted"); about->setContentsMargins(20,10,20,12); body->addStretch(1);
         auto* error=gift_label(root,QString(),"muted"); error->setObjectName("giftSendError"); error->setContentsMargins(22,4,22,4); error->hide();
+        connect(field->editor(),&NativeTaggedTextEdit::textChanged,error,&QWidget::hide);
         auto* footer=new QWidget(); footer->setProperty("nativeGiftBackground","box"); auto* footerLayout=new QVBoxLayout(footer); footerLayout->setContentsMargins(22,11,22,12);
         const auto price=qstr(offer.price_label);
         auto* submit=new NativeRoundButton((context.self ? "Buy a Gift for " : "Send a Gift for ")+price,12,4,true); submit->setObjectName("giftSendSubmit"); submit->setFixedHeight(42); submit->setAutoDefault(false); submit->setDefault(true); footer->setFixedHeight(65); footerLayout->addWidget(submit); root->addWidget(footer);
@@ -14729,6 +14789,7 @@ protected:
         connect(submit,&QPushButton::clicked,dialog,[this,context,offer,page=QPointer<NativeGiftDialog>(dialog),catalog,field,anonymous,submit,error,submitting] {
             if(!page || *submitting) return;
             if(!gift_context_valid(context)) { page->reject(); return; }
+            if(field->editor()->requiresRichSubmission()) {error->setText("Sending formatted gift messages is not available for this account yet. Your message has been kept.");error->show();return;}
             *submitting=true; submit->setEnabled(false); error->hide();
             const auto message=str(field->editor()->toPlainText()); const bool hideName=anonymous && anonymous->toggleButton()->isChecked();
             std::thread([guard=QPointer<DesktopWindow>(this),context,offer,page,catalog,submit=QPointer<QPushButton>(submit),error=QPointer<QLabel>(error),submitting,message,hideName] {
@@ -19332,7 +19393,7 @@ protected:
         try {
             QElapsedTimer timer; timer.start(); while((!logged_in_ || !client_) && timer.elapsed()<5000) { QEventLoop loop; QTimer::singleShot(20,&loop,&QEventLoop::quit); loop.exec(); }
             if(!client_ || !desktop_ui::is_preview_backend(*client_) || !active_cache_file_.empty()) throw std::runtime_error("focused checks require isolated preview backend");
-            if(args_.preview_format) check_preview_rich_formatting(); else if(args_.preview_mime) check_preview_composer_mime(); else if(args_.preview_covers) check_preview_video_covers(); else if(args_.preview_security) check_preview_security(); else if(args_.preview_files) check_preview_files(); else if(args_.preview_stash) check_preview_stash(); else if(args_.preview_timeline) check_preview_timeline_navigation(); else if(args_.preview_shortcuts) check_preview_shortcuts(); else if(args_.preview_tray) check_preview_tray_badge(); else if(args_.preview_boost) check_preview_boost(); else if(args_.preview_checklist) check_preview_checklist(); else if(args_.preview_manage) check_preview_management(); else if(args_.preview_sharing) check_preview_sharing(); else if(args_.preview_notifications) check_preview_notifications(); else if(args_.preview_menus) check_preview_header_peer_menus(true); else if(args_.preview_calls) check_preview_calls(); else if(args_.preview_colors) check_preview_peer_colors(); else if(args_.preview_proxy) check_preview_proxy(); else if(args_.preview_photo) check_preview_photo_editor(); else if(args_.preview_language) check_preview_language(); else if(args_.preview_channel) check_preview_channel_description(); else if(args_.preview_group) check_preview_group_options(); else if(args_.preview_birthday) check_preview_birthday(); else if(args_.preview_media) check_preview_media_preferences(); else if(args_.preview_power) check_preview_power_usage(); else if(args_.preview_typing) check_preview_typing(); else check_preview_contact_note_limit(); if(modal_host_) modal_host_->dismissAll(); std::cout << (args_.preview_format ? "desktop preview format frontend smoke ok\n" : args_.preview_mime ? "desktop preview mime frontend smoke ok\n" : args_.preview_covers ? "desktop preview covers frontend smoke ok\n" : args_.preview_security ? "desktop preview security frontend smoke ok\n" : args_.preview_files ? "desktop preview files frontend smoke ok\n" : args_.preview_stash ? "desktop preview stash frontend smoke ok\n" : args_.preview_timeline ? "desktop preview timeline frontend smoke ok\n" : args_.preview_shortcuts ? "desktop preview shortcuts frontend smoke ok\n" : args_.preview_tray ? "desktop preview tray frontend smoke ok\n" : args_.preview_boost ? "desktop preview boost frontend smoke ok\n" : args_.preview_checklist ? "desktop preview checklist frontend smoke ok\n" : args_.preview_manage ? "desktop preview management frontend smoke ok\n" : args_.preview_sharing ? "desktop preview sharing frontend smoke ok\n" : args_.preview_notifications ? "desktop preview notifications frontend smoke ok\n" : args_.preview_menus ? "desktop preview menus frontend smoke ok\n" : args_.preview_calls ? "desktop preview calls frontend smoke ok\n" : args_.preview_colors ? "desktop preview colors frontend smoke ok\n" : args_.preview_proxy ? "desktop preview proxy frontend smoke ok\n" : args_.preview_photo ? "desktop preview photo frontend smoke ok\n" : args_.preview_language ? "desktop preview language frontend smoke ok\n" : args_.preview_channel ? "desktop preview channel frontend smoke ok\n" : args_.preview_group ? "desktop preview group frontend smoke ok\n" : args_.preview_birthday ? "desktop preview birthday frontend smoke ok\n" : args_.preview_media ? "desktop preview media frontend smoke ok\n" : args_.preview_power ? "desktop preview power frontend smoke ok\n" : args_.preview_typing ? "desktop preview typing frontend smoke ok\n" : "desktop preview contacts frontend smoke ok\n"); qApp->exit(0);
+            if(args_.preview_gifts) check_preview_gift(); else if(args_.preview_format) check_preview_rich_formatting(); else if(args_.preview_mime) check_preview_composer_mime(); else if(args_.preview_covers) check_preview_video_covers(); else if(args_.preview_security) check_preview_security(); else if(args_.preview_files) check_preview_files(); else if(args_.preview_stash) check_preview_stash(); else if(args_.preview_timeline) check_preview_timeline_navigation(); else if(args_.preview_shortcuts) check_preview_shortcuts(); else if(args_.preview_tray) check_preview_tray_badge(); else if(args_.preview_boost) check_preview_boost(); else if(args_.preview_checklist) check_preview_checklist(); else if(args_.preview_manage) check_preview_management(); else if(args_.preview_sharing) check_preview_sharing(); else if(args_.preview_notifications) check_preview_notifications(); else if(args_.preview_menus) check_preview_header_peer_menus(true); else if(args_.preview_calls) check_preview_calls(); else if(args_.preview_colors) check_preview_peer_colors(); else if(args_.preview_proxy) check_preview_proxy(); else if(args_.preview_photo) check_preview_photo_editor(); else if(args_.preview_language) check_preview_language(); else if(args_.preview_channel) check_preview_channel_description(); else if(args_.preview_group) check_preview_group_options(); else if(args_.preview_birthday) check_preview_birthday(); else if(args_.preview_media) check_preview_media_preferences(); else if(args_.preview_power) check_preview_power_usage(); else if(args_.preview_typing) check_preview_typing(); else check_preview_contact_note_limit(); if(modal_host_) modal_host_->dismissAll(); std::cout << (args_.preview_gifts ? "desktop preview gifts frontend smoke ok\n" : args_.preview_format ? "desktop preview format frontend smoke ok\n" : args_.preview_mime ? "desktop preview mime frontend smoke ok\n" : args_.preview_covers ? "desktop preview covers frontend smoke ok\n" : args_.preview_security ? "desktop preview security frontend smoke ok\n" : args_.preview_files ? "desktop preview files frontend smoke ok\n" : args_.preview_stash ? "desktop preview stash frontend smoke ok\n" : args_.preview_timeline ? "desktop preview timeline frontend smoke ok\n" : args_.preview_shortcuts ? "desktop preview shortcuts frontend smoke ok\n" : args_.preview_tray ? "desktop preview tray frontend smoke ok\n" : args_.preview_boost ? "desktop preview boost frontend smoke ok\n" : args_.preview_checklist ? "desktop preview checklist frontend smoke ok\n" : args_.preview_manage ? "desktop preview management frontend smoke ok\n" : args_.preview_sharing ? "desktop preview sharing frontend smoke ok\n" : args_.preview_notifications ? "desktop preview notifications frontend smoke ok\n" : args_.preview_menus ? "desktop preview menus frontend smoke ok\n" : args_.preview_calls ? "desktop preview calls frontend smoke ok\n" : args_.preview_colors ? "desktop preview colors frontend smoke ok\n" : args_.preview_proxy ? "desktop preview proxy frontend smoke ok\n" : args_.preview_photo ? "desktop preview photo frontend smoke ok\n" : args_.preview_language ? "desktop preview language frontend smoke ok\n" : args_.preview_channel ? "desktop preview channel frontend smoke ok\n" : args_.preview_group ? "desktop preview group frontend smoke ok\n" : args_.preview_birthday ? "desktop preview birthday frontend smoke ok\n" : args_.preview_media ? "desktop preview media frontend smoke ok\n" : args_.preview_power ? "desktop preview power frontend smoke ok\n" : args_.preview_typing ? "desktop preview typing frontend smoke ok\n" : "desktop preview contacts frontend smoke ok\n"); qApp->exit(0);
         } catch(const std::exception& error) { std::cerr << "desktop preview focused frontend smoke failed: " << error.what() << "\n"; qApp->exit(1); }
     }
 
@@ -19901,6 +19962,7 @@ protected:
 
 
     void check_preview_gift() {
+        ensure_modal_host();
         const auto require=[](bool value,const char* message) { if(!value) throw std::runtime_error(message); };
         const auto wait=[](const std::function<bool()>& predicate) { QElapsedTimer timer; timer.start(); while(!predicate() && timer.elapsed()<5000) { QEventLoop loop; QTimer::singleShot(10,&loop,&QEventLoop::quit); loop.exec(); } return predicate(); };
         const auto oldClient=client_; const auto oldStore=store_; const auto oldNames=sender_names_;
@@ -19952,6 +20014,29 @@ protected:
         capture(page,"gift-catalog-user"); first->click(); qApp->processEvents(); auto* send=form(); require(send && send->width()==364,"gift card did not open native send layer");
         auto* field=dynamic_cast<NativeGiftMessageField*>(send->findChild<QWidget*>("giftMessageField")); auto* submit=send->findChild<QPushButton*>("giftSendSubmit");
         require(field && submit && !send->findChild<QPushButton*>("giftAnonymous"),"Premium gift message/options missing");
+        require(field->editor()->formattingEnabled(),"gift source formatting not enabled");
+        auto* richPreview=dynamic_cast<NativeGiftPreview*>(send->findChild<QWidget*>("giftSendPreview"));require(richPreview,"gift rich preview missing");
+        const auto selectGift=[&](int from,int till) {auto cursor=field->editor()->textCursor();cursor.setPosition(from);cursor.setPosition(till,QTextCursor::KeepAnchor);field->editor()->setTextCursor(cursor);};
+        field->editor()->setPlainText("**Bold** gift");qApp->processEvents();require(field->editor()->toPlainText()=="**Bold** gift" && richPreview->messageState().text=="Bold gift" && richPreview->messageState().spans.size()==1 && richPreview->messageState().spans[0].tags=="**","gift live preview did not apply typed Markdown independently of raw field");
+        const auto typedGift=field->editor()->richState();const auto attemptCount=attempts().size();submit->click();qApp->processEvents();require(form()==send && field->editor()->richState()==typedGift && attempts().size()==attemptCount,"formatted gift was flattened/consumed by plain adapter");capture(send,"gift-send-rich-bold");
+        field->editor()->setPlainText("Gift formatting");require(!send->findChild<QLabel*>("giftSendError")->isVisible(),"editing gift message left stale send feedback");selectGift(0,4);field->editor()->applyFormatting(NativeFormattingAction::Bold);require(richPreview->messageState()==field->editor()->appliedRichState(),"explicit gift format did not update actual live preview");
+        const auto beforeUnsupported=field->editor()->richState();field->editor()->applyFormatting(NativeFormattingAction::Blockquote);require(field->editor()->richState()==beforeUnsupported,"gift basic subset allowed Quote");field->editor()->applyFormatting(NativeFormattingAction::Monospace);require(field->editor()->richState()==beforeUnsupported,"gift basic subset allowed Monospace");
+        QContextMenuEvent giftContext(QContextMenuEvent::Mouse,QPoint(4,4),field->editor()->viewport()->mapToGlobal(QPoint(4,4)));QApplication::sendEvent(field->editor()->viewport(),&giftContext);qApp->processEvents();
+        auto* giftMenu=field->editor()->findChild<QMenu*>("richTextContextMenu");auto* giftFormatting=giftMenu?giftMenu->findChild<QMenu*>("textFormattingMenu"):nullptr;require(giftFormatting,"gift formatting submenu missing");QStringList giftLabels;for(auto* action:giftFormatting->actions()) if(!action->isSeparator()) giftLabels.push_back(action->text().section('\t',0,0));
+        require(giftLabels==QStringList{"Bold","Italic","Underline","Strikethrough","Spoiler","Create link","Date","Clear formatting"},"gift source per-tag menu subset differs");capture(giftFormatting,"gift-message-formatting");giftMenu->close();qApp->processEvents();
+        {
+            auto saved=snapshot_native_clipboard();quint64 sequence=0;const QByteArray token=QByteArray::number(QDateTime::currentMSecsSinceEpoch())+"-gift-format";
+            const auto restoreClipboard=qScopeGuard([&] {const auto* actual=QApplication::clipboard()->mimeData();if((sequence && native_clipboard_sequence()==sequence) || (!sequence && actual && actual->data("application/x-td-preview-clipboard-token")==token)) QApplication::clipboard()->setMimeData(saved.release());});
+            struct GiftMimeSource final:NativeTaggedTextEdit {using NativeTaggedTextEdit::createMimeDataFromSelection;};GiftMimeSource source;source.setFormattingEnabled(true);source.setPlainText("One\nTwo");auto cursor=source.textCursor();cursor.select(QTextCursor::Document);source.setTextCursor(cursor);source.applyFormatting(NativeFormattingAction::Bold);
+            const auto publish=[&](bool native) {for(int i=0;i<3;++i) {auto* data=native?source.createMimeDataFromSelection():new QMimeData;if(!native) data->setText("One\r\nTwo");data->setData("application/x-td-preview-clipboard-token",token);QApplication::clipboard()->setMimeData(data);sequence=native_clipboard_sequence();const auto* actual=QApplication::clipboard()->mimeData();if(actual && actual->data("application/x-td-preview-clipboard-token")==token) return;QEventLoop loop;QTimer::singleShot(50,&loop,&QEventLoop::quit);loop.exec();}throw std::runtime_error("Gift clipboard fixture was replaced");};
+            publish(true);field->editor()->clear();field->editor()->paste();require(field->editor()->toPlainText()=="One Two" && field->editor()->richState().spans.size()==1 && field->editor()->richState().spans[0].tags=="**" && field->editor()->richState().spans[0].length==7,"gift native paste lost formatting or retained newline");field->editor()->undo();require(field->editor()->toPlainText().isEmpty() && !field->editor()->hasFormatting(),"gift NoNewlines repair split paste Undo");
+            publish(false);field->editor()->paste();require(field->editor()->toPlainText()=="One Two","gift CRLF plain paste produced two spaces/newline");
+        }
+        field->editor()->setPlainText("Secret gift");selectGift(0,6);field->editor()->applyFormatting(NativeFormattingAction::Spoiler);selectGift(11,11);qApp->processEvents();require(richPreview->messageState().spans.size()==1 && richPreview->messageState().spans[0].tags=="||","gift preview lost spoiler metadata");
+        require(wait([&] {richPreview->update();return richPreview->property("nativeGiftSpoilerMaskReady").toBool();}),"gift native text-spoiler mask did not become ready");capture(send,"gift-send-rich-spoiler");
+        {const auto powerKey=desktop_ui::native_animation_settings_prefix()+"chat_spoiler";const bool hadPower=QSettings().contains(powerKey);const auto oldPower=QSettings().value(powerKey,true);const auto restorePower=qScopeGuard([&] {if(hadPower) QSettings().setValue(powerKey,oldPower);else QSettings().remove(powerKey);desktop_ui::native_animation_reload();});QSettings().setValue(powerKey,false);desktop_ui::native_animation_reload();qApp->processEvents();require(!desktop_ui::native_animation_allowed(desktop_ui::NativeAnimationCategory::ChatSpoiler),"gift power fixture did not change actual animation category");const int pausedFrame=richPreview->property("nativeGiftSpoilerFrame").toInt();{QEventLoop loop;QTimer::singleShot(100,&loop,&QEventLoop::quit);loop.exec();}require(richPreview->property("nativeGiftSpoilerFrame").toInt()==pausedFrame,"gift spoiler ignored power setting");}
+        field->editor()->setPlainText("Reset gift formatting");selectGift(0,5);field->editor()->applyFormatting(NativeFormattingAction::Italic);field->editor()->undo();require(!field->editor()->hasFormatting() && richPreview->messageState()==field->editor()->appliedRichState(),"gift format Undo did not restore live preview");
+        std::cout<<"[ok ] gift per-tag formatting menu,raw/applied live preview,owned rich/CRLF NoNewlines paste+Undo,source text spoiler/power and kept unsupported formatted intent\n";
         field->editor()->setPlainText(QString(300,QChar('a'))); require(field->remainingCharacters()==0 && field->editor()->toPlainText().size()==255,"gift message did not enforce native255 limit");
         field->editor()->setPlainText("Enjoy it"); field->editor()->setFocus(); QKeyEvent enter(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier); QApplication::sendEvent(field->editor(),&enter); require(!field->editor()->toPlainText().contains('\n') && attempts().empty(),"gift NoNewlines input accepted Enter/submitted unexpectedly");
         { auto saved=snapshot_native_clipboard(); const auto restoreClipboard=qScopeGuard([saved=std::move(saved)]() mutable { QApplication::clipboard()->setMimeData(saved.release()); });
