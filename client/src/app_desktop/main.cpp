@@ -2257,14 +2257,17 @@ public:
         return document()->documentLayout()->documentSize().height();
     }
 protected:
-    void inputMethodEvent(QInputMethodEvent* event) override {preedit_=!event->preeditString().isEmpty();NativeTaggedTextEdit::inputMethodEvent(event);}
+    void inputMethodEvent(QInputMethodEvent* event) override {
+        NativeTaggedTextEdit::inputMethodEvent(event); preedit_=false;
+        for(auto block=document()->begin();block.isValid();block=block.next()) if(block.layout() && !block.layout()->preeditAreaText().isEmpty()) {preedit_=true;break;}
+    }
     void keyPressEvent(QKeyEvent* event) override {
         const auto edit=[&] { NativeTaggedTextEdit::keyPressEvent(event); };
         if(property("nativeGiftNoNewlines").toBool() && (event->key()==Qt::Key_Return || event->key()==Qt::Key_Enter)) { event->accept(); return; }
         if(submit_ && !preedit_ && (event->key()==Qt::Key_Return || event->key()==Qt::Key_Enter)) {
             const auto mods=event->modifiers(); const bool shift=mods.testFlag(Qt::ShiftModifier),ctrl=mods.testFlag(Qt::ControlModifier) || mods.testFlag(Qt::MetaModifier);
             const bool enter=property("nativeFixedEnterSubmit").toBool() || QSettings().value("chat/send_on_enter",true).toBool();
-            if((ctrl && shift) || (ctrl && !enter) || (!ctrl && !shift && enter)) { event->accept(); submit_(); return; }
+            if(property("nativeSingleLineSubmit").toBool() || (ctrl && shift) || (ctrl && !enter) || (!ctrl && !shift && enter)) { event->accept(); submit_(); return; }
             auto delegated=mods; if(ctrl) { delegated.setFlag(Qt::ControlModifier,false); delegated.setFlag(Qt::MetaModifier,false); } else if(shift) delegated.setFlag(Qt::ShiftModifier,false);
             event->setModifiers(delegated); edit(); event->setModifiers(mods); return;
         }
@@ -2284,16 +2287,23 @@ private:
 // Keep the editor separate so the placeholder and border do not clip its text.
 class NativeRichDialogField final : public QWidget {
 public:
-    NativeRichDialogField(QString placeholder,bool singleLine,QWidget* parent):QWidget(parent),placeholder_(std::move(placeholder)),singleLine_(singleLine) {
+    NativeRichDialogField(QString placeholder,bool singleLine,QWidget* parent):QWidget(parent),placeholder_(std::move(placeholder)),singleLine_(singleLine),animation_(this),focusAnimation_(this),borderAnimation_(this),errorAnimation_(this) {
         editor=new NativeContactNoteEditor(this);editor->setFrameShape(QFrame::NoFrame);editor->document()->setDocumentMargin(0);editor->setTabChangesFocus(true);if(singleLine_) editor->setLineWrapMode(QTextEdit::NoWrap);editor->setProperty("nativeFixedEnterSubmit",true);editor->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);editor->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);editor->setSubmitHandler([this] { if(submit) submit(); });editor->installEventFilter(this);setFocusProxy(editor);
-        animation_.setDuration(150);connect(&animation_,&QVariantAnimation::valueChanged,this,[this](const QVariant& v) { shifted_=v.toReal();update(); });
+        editor->setAccessibleName(placeholder_);
+        animation_.setObjectName("nativePlaceholderAnimation");focusAnimation_.setObjectName("nativeFieldFocusAnimation");borderAnimation_.setObjectName("nativeFieldBorderAnimation");errorAnimation_.setObjectName("nativeFieldErrorAnimation");
+        for(auto* animation:{&animation_,&focusAnimation_,&borderAnimation_,&errorAnimation_}) {
+            animation->setDuration(150);animation->setEasingCurve(QEasingCurve::Linear);
+            connect(animation,&QVariantAnimation::valueChanged,this,[this,animation](const QVariant& v) {
+                if(animation==&animation_) shifted_=v.toReal();else if(animation==&focusAnimation_) focusValue_=v.toReal();else if(animation==&borderAnimation_) borderValue_=v.toReal();else errorValue_=v.toReal();update();
+            });
+        }
         connect(editor,&NativeTaggedTextEdit::textChanged,this,[this] {
             if(singleLine_ && !normalizing_) {
                 const QScopedValueRollback guard(normalizing_,true);auto cursor=editor->textCursor();cursor.joinPreviousEditBlock();
                 const auto text=editor->document()->toPlainText();for(int i=int(text.size())-1;i>=0;--i) if(text[i]=='\n' || text[i]=='\r' || text[i]==QChar::LineSeparator || text[i]==QChar::ParagraphSeparator) { auto one=QTextCursor(editor->document());one.setPosition(i);one.setPosition(i+1,QTextCursor::KeepAnchor);one.insertText(" ",one.charFormat()); }
                 cursor.endEditBlock();
             }
-            error_=false;refreshHeight();animate();update();
+            if(error_) {error_=false;editor->setAccessibleDescription({});editor->setToolTip({});animateValue(errorAnimation_,errorValue_,0.);}refreshHeight();animate();update();
         });
         connect(editor->document()->documentLayout(),&QAbstractTextDocumentLayout::documentSizeChanged,this,[this] { refreshHeight(); });
         refreshNativePalette();setFixedHeight(55);
@@ -2301,14 +2311,21 @@ public:
     NativeContactNoteEditor* editor=nullptr;
     std::function<void()> submit,tabbed,heightChanged;
     void setCodeLanguageMode() { compact_=true;singleLine_=false;editor->setLineWrapMode(QTextEdit::WidgetWidth);editor->setHardLimit(48);setFixedHeight(36);refreshHeight(); }
-    void showError() { error_=true;editor->setFocus();update(); }
+    void showError(const QString& message={}) {
+        editor->setAccessibleDescription(message);editor->setToolTip(message);
+        if(!error_) {error_=true;animateValue(errorAnimation_,errorValue_,1.);if(focusValue_<=0.) {borderStart_=width()/2;animateValue(borderAnimation_,0.,1.);}}
+        editor->setFocus();update();
+    }
     bool errorShown() const { return error_; }
     void refreshNativePalette() { editor->setStyleSheet(QString("QTextEdit {background:transparent;border:0;padding:0;font-family:'Open Sans';font-size:14px;color:%1;selection-background-color:%2;selection-color:%3;}").arg(native_settings_body_ink().name(),native_resolved_color("msgInBgSelected",QColor("#c2dcf2")).name(),native_resolved_color("historyTextInFgSelected",Qt::black).name()));editor->refreshRichPalette();update(); }
 protected:
     void showEvent(QShowEvent* event) override { QWidget::showEvent(event);animation_.stop();shifted_=editor->hasFocus() || !editor->toPlainText().isEmpty()?1.:0.;update(); }
     bool eventFilter(QObject* watched,QEvent* event) override {
         if(watched==editor) {
-            if(event->type()==QEvent::FocusIn || event->type()==QEvent::FocusOut) { animate();update(); }
+            if(event->type()==QEvent::FocusIn) {
+                borderStart_=static_cast<QFocusEvent*>(event)->reason()==Qt::MouseFocusReason?std::clamp(mapFromGlobal(QCursor::pos()).x(),0,width()):width()/2;
+                animateValue(focusAnimation_,focusValue_,1.);animateValue(borderAnimation_,0.,1.);animate();update();
+            } else if(event->type()==QEvent::FocusOut) {animateValue(focusAnimation_,focusValue_,0.);animate();update();}
             if(event->type()==QEvent::KeyPress) { const auto* key=static_cast<QKeyEvent*>(event);if(key->key()==Qt::Key_Tab || key->key()==Qt::Key_Backtab) { if(tabbed) tabbed();return bool(tabbed); } }
         }
         return QWidget::eventFilter(watched,event);
@@ -2316,17 +2333,26 @@ protected:
     void resizeEvent(QResizeEvent* event) override { QWidget::resizeEvent(event);editor->setGeometry(0,compact_?10:28,std::max(0,width()-(compact_?32:0)),std::max(0,height()-(compact_?12:32)));refreshHeight(); }
     void mousePressEvent(QMouseEvent* event) override { if(event->button()==Qt::LeftButton) editor->setFocus(Qt::MouseFocusReason);QWidget::mousePressEvent(event); }
     void paintEvent(QPaintEvent*) override {
-        QPainter p(this);const bool focused=editor->hasFocus();const auto active=native_resolved_color(error_?"activeLineFgError":"activeLineFg",QColor(error_?"#e45b5b":"#37a1de"));p.fillRect(0,height()-1,width(),1,native_resolved_color("inputBorderFg",QColor("#e0e0e0")));if(focused || error_) p.fillRect(0,height()-2,width(),2,active);
+        QPainter p(this);
+        const auto mix=[](const QColor& a,const QColor& b,qreal t) {return QColor(qRound(a.red()+(b.red()-a.red())*t),qRound(a.green()+(b.green()-a.green())*t),qRound(a.blue()+(b.blue()-a.blue())*t));};
+        const auto active=mix(native_resolved_color("activeLineFg",QColor("#37a1de")),native_resolved_color("activeLineFgError",QColor("#e45b5b")),errorValue_);
+        p.fillRect(0,height()-1,width(),1,native_resolved_color("inputBorderFg",QColor("#e0e0e0")));
+        const auto opacity=std::max(focusValue_,errorValue_);
+        if(opacity>0.) {const int left=qRound(borderStart_*(1.-borderValue_));const int right=borderStart_+qRound((width()-borderStart_)*borderValue_);p.save();p.setOpacity(opacity);p.fillRect(left,height()-2,std::max(0,right-left),2,active);p.restore();}
         if(compact_) {
             QFont font("Open Sans");font.setPixelSize(14);p.setFont(font);p.setPen(native_resolved_color("windowSubTextFg",QColor("#999999")));
             if(editor->toPlainText().isEmpty()) p.drawText(QPoint(2,10+QFontMetrics(font).ascent()),placeholder_);
             const int left=32-editor->toPlainText().size();if(left<9) {const int baseline=10+QFontMetrics(font).ascent();font.setPixelSize(13);p.setFont(font);const auto label=left<0?QString(QChar(0x2212))+QString::number(-left):QString::number(left);p.setPen(native_resolved_color(left<0?"attentionButtonFg":"windowSubTextFg",QColor("#999999")));p.drawText(QPoint(width()-QFontMetrics(font).horizontalAdvance(label),baseline),label);}
-        } else if(editor->toPlainText().isEmpty() || shifted_>0) { p.setRenderHint(QPainter::Antialiasing);QFont font("Open Sans");font.setPixelSize(14);font.setWeight(QFont::DemiBold);QPainterPath path;path.addText(0,QFontMetrics(font).ascent(),font,QFontMetrics(font).elidedText(placeholder_,Qt::ElideRight,width()));p.translate(0,28-20*shifted_);p.scale(1.-.1*shifted_,1.-.1*shifted_);p.setPen(Qt::NoPen);p.setBrush(native_resolved_color(error_?"attentionButtonFg":focused?"windowActiveTextFg":"windowSubTextFg",active));p.drawPath(path); }
+        } else if(editor->toPlainText().isEmpty() || shifted_>0) { p.setRenderHint(QPainter::Antialiasing);QFont font("Open Sans");font.setPixelSize(14);font.setWeight(QFont::DemiBold);QPainterPath path;path.addText(0,QFontMetrics(font).ascent(),font,QFontMetrics(font).elidedText(placeholder_,Qt::ElideRight,width()));p.translate(0,28-20*shifted_);p.scale(1.-.1*shifted_,1.-.1*shifted_);p.setPen(Qt::NoPen);p.setBrush(mix(mix(native_resolved_color("windowSubTextFg",QColor("#999999")),native_resolved_color("windowActiveTextFg",active),focusValue_),native_resolved_color("attentionButtonFg",QColor("#d14e4e")),errorValue_));p.drawPath(path); }
     }
 private:
-    void animate() { const qreal target=editor->hasFocus() || !editor->toPlainText().isEmpty()?1.:0.;animation_.stop();animation_.setStartValue(shifted_);animation_.setEndValue(target);animation_.start(); }
+    void animateValue(NativeVariantAnimation& animation,qreal from,qreal to) {
+        animation.stop();animation.setStartValue(from);animation.setEndValue(to);
+        if(!isVisible() || qFuzzyCompare(from+1.,to+1.)) {animation.setCurrentTime(animation.duration());update();}else animation.start();
+    }
+    void animate() {animateValue(animation_,shifted_,editor->hasFocus() || !editor->toPlainText().isEmpty()?1.:0.);}
     void refreshHeight() { const int desired=singleLine_?55:std::clamp(qCeil(editor->document()->documentLayout()->documentSize().height())+(compact_?12:32),compact_?36:55,148);if(height()==desired) return;setFixedHeight(desired);if(heightChanged) heightChanged(); }
-    QString placeholder_;bool singleLine_=false,normalizing_=false,error_=false,compact_=false;qreal shifted_=0;NativeVariantAnimation animation_;
+    QString placeholder_;bool singleLine_=false,normalizing_=false,error_=false,compact_=false;qreal shifted_=0,focusValue_=0,borderValue_=1,errorValue_=0;int borderStart_=0;NativeVariantAnimation animation_,focusAnimation_,borderAnimation_,errorAnimation_;
 };
 
 
@@ -12146,21 +12172,21 @@ protected:
         auto* title=new NativeSettingsTitle("Edit your name"); title->setObjectName("editProfileTitle"); title->setFixedHeight(48); title->setContentsMargins(24,0,24,0); root->addWidget(title);
         auto* fields=new QWidget(dialog); fields->setObjectName("editProfileFields"); fields->setFixedHeight(143);
         auto* form=new QVBoxLayout(fields); form->setContentsMargins(24,2,24,22); form->setSpacing(9);
-        auto* first=new NativeFloatingLineEdit(fields); first->setText(display_name_->text().section(' ',0,0)); first->setPlaceholderText("First name"); first->setObjectName("profileEditFirstName"); first->setMaxLength(64); form->addWidget(first);
-        auto* last=new NativeFloatingLineEdit(fields); last->setText(display_name_->text().section(' ',1)); last->setPlaceholderText("Last name"); last->setObjectName("profileEditLastName"); last->setMaxLength(64); form->addWidget(last); root->addWidget(fields);
+        auto* firstField=new NativeRichDialogField("First name",true,fields);firstField->setObjectName("profileEditFirstNameField");auto* first=firstField->editor;first->setHardLimit(64);first->setPlainText(display_name_->text().section(QChar(32),0,0));first->setObjectName("profileEditFirstName");form->addWidget(firstField);
+        auto* lastField=new NativeRichDialogField("Last name",true,fields);lastField->setObjectName("profileEditLastNameField");auto* last=lastField->editor;last->setHardLimit(64);last->setPlainText(display_name_->text().section(QChar(32),1));last->setObjectName("profileEditLastName");form->addWidget(lastField);root->addWidget(fields);first->setProperty("nativeSingleLineSubmit",true);last->setProperty("nativeSingleLineSubmit",true);
         first->setProperty("nativeTabCycleTarget",QStringLiteral("profileEditLastName")); last->setProperty("nativeTabCycleTarget",QStringLiteral("profileEditFirstName"));
         auto* actions=new QHBoxLayout(); actions->setContentsMargins(6,10,10,10); actions->setSpacing(0); actions->addStretch();
         auto* cancel=new QPushButton("Cancel"); cancel->setObjectName("ghost"); auto* save=new QPushButton("Save"); save->setObjectName("ghost");
         for(auto* action:{cancel,save}) { action->setAutoDefault(false); action->setFixedHeight(34); action->setStyleSheet(QString("QPushButton {background:transparent;border:none;padding:0 10px;border-radius:4px;font-size:14px;font-weight:600;color:%1;} QPushButton:hover {background:%2;}").arg(desktop_ui::design::native_settings_colors().active_text,desktop_ui::design::active_theme().hover)); actions->addWidget(action); }
         root->addLayout(actions);
         QObject::connect(cancel,&QPushButton::clicked,dialog,&QDialog::reject);
-        QObject::connect(first,&QLineEdit::returnPressed,last,[last] { last->setFocus(); });
-        QObject::connect(last,&QLineEdit::returnPressed,dialog,[first,last,save] { if(first->text().trimmed().isEmpty()) first->showError("Enter a first name"); else if(last->text().trimmed().isEmpty()) last->showError("Enter a last name"); else save->click(); });
-        QObject::connect(save,&QPushButton::clicked,dialog,[this,dialog,first,last,save,name_label,owner,generation] {
-            if(first->text().trimmed().isEmpty() && last->text().trimmed().isEmpty()) { first->showError("Enter a name"); return; }
+        firstField->submit=[last] {last->setFocus();};
+        lastField->submit=[first,last,firstField,lastField,save] {if(first->toPlainText().trimmed().isEmpty()) firstField->showError("Enter a first name");else if(last->toPlainText().trimmed().isEmpty()) lastField->showError("Enter a last name");else save->click();};
+        QObject::connect(save,&QPushButton::clicked,dialog,[this,dialog,first,last,firstField,lastField,save,name_label,owner,generation] {
+            if(first->toPlainText().trimmed().isEmpty() && last->toPlainText().trimmed().isEmpty()) { firstField->showError("Enter a name"); return; }
             if(!owner || client_!=owner || session_generation_!=generation) { show_native_toast("Account changed. Reopen this form."); return; }
-            const auto value=str((first->text().trimmed()+" "+last->text().trimmed()).trimmed()); save->setEnabled(false); dialog->setAccessibleDescription({});
-            std::thread([this,window=QPointer<DesktopWindow>(this),owner,generation,value,dialog=QPointer<QDialog>(dialog),save=QPointer<QPushButton>(save),first=QPointer<NativeFloatingLineEdit>(first),last=QPointer<NativeFloatingLineEdit>(last),name_label] {
+            const auto value=str((first->toPlainText().trimmed()+" "+last->toPlainText().trimmed()).trimmed()); save->setEnabled(false); dialog->setAccessibleDescription({});
+            std::thread([this,window=QPointer<DesktopWindow>(this),owner,generation,value,dialog=QPointer<QDialog>(dialog),save=QPointer<QPushButton>(save),first=QPointer<NativeRichDialogField>(firstField),last=QPointer<NativeRichDialogField>(lastField),name_label] {
                 const auto result=owner->profile_update(value);
                 QMetaObject::invokeMethod(qApp,[this,window,owner,generation,value,result,dialog,save,first,last,name_label] {
                     if(!window || client_!=owner || session_generation_!=generation) return;
@@ -19649,12 +19675,19 @@ protected:
             // source-over against the actual flat parent background, including
             // thin native strokes that have no fully opaque pixels.
             const QPoint pixelOrigin(qRound(origin.x()*dpr),qRound(origin.y()*dpr));
+            // Local grabs start on a different device-pixel phase at fractional
+            // DPR. Project the unchanged source mask at its whole-window origin.
+            QImage projected(actual.size(),QImage::Format_ARGB32_Premultiplied);
+            projected.setDevicePixelRatio(dpr);projected.fill(Qt::transparent);
+            { QPainter painter(&projected);painter.setRenderHint(QPainter::Antialiasing);
+              painter.translate(QPointF(origin)-QPointF(pixelOrigin)/dpr);
+              icon.paint(&painter,QRect(sourcePosition,QSize(32,32))); }
             QImage composed(actual.size(),QImage::Format_ARGB32_Premultiplied);
-            composed.setDevicePixelRatio(actual.devicePixelRatio());
+            composed.setDevicePixelRatio(dpr);
             composed.fill(composite.pixelColor(pixelOrigin));
-            { QPainter painter(&composed); painter.drawImage(QPoint(),actual); }
+            { QPainter painter(&composed); painter.drawImage(QPoint(),projected); }
             int maskPixels=0,visiblePixels=0;
-            for(int y=0;y<actual.height();++y) for(int x=0;x<actual.width();++x) if(qAlpha(actual.pixel(x,y))>0) {
+            for(int y=0;y<projected.height();++y) for(int x=0;x<projected.width();++x) if(qAlpha(projected.pixel(x,y))>0) {
                 ++maskPixels; const QPoint point=pixelOrigin+QPoint(x,y);
                 if(composite.rect().contains(point) && composite.pixel(point)==composed.pixel(x,y)) ++visiblePixels;
             }
@@ -20533,26 +20566,39 @@ protected:
         ++session_generation_; QApplication::clipboard()->setText("Keep clipboard after stale QR"); button(qr_dialog,"Copy")->click(); qApp->processEvents(); require(QApplication::clipboard()->text()=="Keep clipboard after stale QR" && !first_top_level("profileQrModal"),"stale QR changed clipboard or remained open"); --session_generation_; require(profile->isVisible(),"profile QR close lost its owner");
             {
                 const auto original_name=client_->profile_get(); show_edit_profile_dialog({}); auto* edit_name=first_top_level("editProfileModal"); require(edit_name && edit_name->size()==QSize(320,245),"Edit name lost native320x245 box");
-                auto* first=static_cast<NativeFloatingLineEdit*>(edit_name->findChild<QLineEdit*>("profileEditFirstName")); auto* last=static_cast<NativeFloatingLineEdit*>(edit_name->findChild<QLineEdit*>("profileEditLastName"));
+                auto* first=dynamic_cast<NativeContactNoteEditor*>(edit_name->findChild<NativeTaggedTextEdit*>("profileEditFirstName")); auto* last=dynamic_cast<NativeContactNoteEditor*>(edit_name->findChild<NativeTaggedTextEdit*>("profileEditLastName"));
                 require(edit_name->findChild<QLabel*>("editProfileTitle")->text()=="Edit your name","Edit name did not use native English title");
-                require(first && last && first->height()==55 && last->height()==55 && first->mapTo(edit_name,QPoint()).x()==24 && last->y()-first->y()==64,"Edit name native field layout changed"); first->ensurePolished();last->ensurePolished();check_preview_input_palette(first);check_preview_input_palette(last);
-                first->setText(QString(70,'N')); require(first->text().size()==64 && last->maxLength()==64,"Edit name lacks native64 limit"); first->clear(); last->clear(); button(edit_name,"Save")->click(); require(first->errorShown() && edit_name->isVisible(),"empty Edit name was accepted");
-                first->setText("Preview"); first->setFocus(); QKeyEvent name_enter(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier); QApplication::sendEvent(first,&name_enter); require(last->hasFocus() && edit_name->isVisible(),"first-name Enter saved instead of moving focus");
+                require(first && last && first->parentWidget()->height()==55 && last->parentWidget()->height()==55 && first->height()==23 && last->height()==23 && first->mapTo(edit_name,QPoint()).x()==24 && last->mapTo(edit_name,QPoint()).y()-first->mapTo(edit_name,QPoint()).y()==64,"Edit name native field layout changed"); first->ensurePolished();last->ensurePolished();check_preview_input_palette(first);check_preview_input_palette(last);
+                const auto imageCount=[](NativeTaggedTextEdit* field) {int count=0;for(auto block=field->document()->begin();block.isValid();block=block.next()) for(auto it=block.begin();!it.atEnd();++it) if(it.fragment().charFormat().isImageFormat()) count+=it.fragment().length();return count;};
+                const auto emoji=QString::fromUcs4(U"\U0001FAEA");
+                first->setPlainText("Preview "+emoji);last->setPlainText(QString::fromUcs4(U"\U0001f468\u200d\U0001f469\u200d\U0001f467\u200d\U0001f466"));
+                require(imageCount(first)==1 && imageCount(last)==1 && first->toPlainText()=="Preview "+emoji,"name InputField lost native emoji or Unicode");
+                first->selectAll();require(first->selectedRichState().text==first->toPlainText(),"name rich state leaked image placeholders");
+                first->moveCursor(QTextCursor::End);first->insertPlainText("!");first->undo();require(first->toPlainText()=="Preview "+emoji && imageCount(first)==1,"name emoji Undo lost data");
+                require(wait([edit_name] {for(auto* animation:edit_name->findChildren<QAbstractAnimation*>()) if(animation->state()==QAbstractAnimation::Running) return false;return true;}),"name emoji transitions did not settle");
+                if(!args_.smoke_save_dir.empty()) edit_name->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("edit-profile-name-emoji-runtime.png"));
+                for(auto* field:{first->parentWidget(),last->parentWidget()}) for(const auto* key:{"nativePlaceholderAnimation","nativeFieldFocusAnimation","nativeFieldBorderAnimation","nativeFieldErrorAnimation"}) {auto* animation=field->findChild<QVariantAnimation*>(key);require(animation && animation->duration()==150 && animation->easingCurve().type()==QEasingCurve::Linear,"name field lost source150ms animations");}
+                first->setPlainText({});first->setFocus();QInputMethodEvent composing(QStringLiteral("x"),{});QApplication::sendEvent(first,&composing);
+                QInputMethodEvent committed(QStringLiteral("next"),{});committed.setCommitString(emoji);QApplication::sendEvent(first,&committed);
+                require(first->toPlainText()==emoji && imageCount(first)==1,"name IME emoji commit lost Unicode/image");
+                for(const auto mods:{Qt::KeyboardModifiers(Qt::NoModifier),Qt::KeyboardModifiers(Qt::ShiftModifier),Qt::KeyboardModifiers(Qt::ControlModifier),Qt::KeyboardModifiers(Qt::ControlModifier|Qt::ShiftModifier),Qt::KeyboardModifiers(Qt::AltModifier)}) {first->setFocus();QKeyEvent enter(QEvent::KeyPress,Qt::Key_Return,mods);QApplication::sendEvent(first,&enter);require(last->hasFocus() && edit_name->isVisible() && first->toPlainText()==emoji,"single-line name modifier Enter or finalized IME submit failed");}
+                first->setPlainText(QString(70,'N')); require(first->toPlainText().size()==64,"Edit name lacks native64 limit"); last->setPlainText(QString(70,QChar(76)));require(last->toPlainText().size()==64,"last name lacks native64 limit");first->setPlainText({}); last->setPlainText({}); button(edit_name,"Save")->click(); require(static_cast<NativeRichDialogField*>(first->parentWidget())->errorShown() && edit_name->isVisible(),"empty Edit name was accepted");
+                first->setPlainText("Preview"); first->setFocus(); QKeyEvent name_enter(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier); QApplication::sendEvent(first,&name_enter); require(last->hasFocus() && edit_name->isVisible(),"first-name Enter saved instead of moving focus");
                 QKeyEvent name_tab(QEvent::KeyPress,Qt::Key_Tab,Qt::NoModifier); QApplication::sendEvent(last,&name_tab); require(first->hasFocus(),"native name Tab cycle escaped fields"); QApplication::sendEvent(first,&name_tab); require(last->hasFocus(),"native name forward Tab failed"); QKeyEvent name_backtab(QEvent::KeyPress,Qt::Key_Backtab,Qt::ShiftModifier); QApplication::sendEvent(last,&name_backtab); require(first->hasFocus(),"native name reverse Tab failed");
-                last->setText("Name"); qApp->processEvents(); require(wait([edit_name] { for(auto* animation:edit_name->findChildren<QAbstractAnimation*>()) if(animation->state()==QAbstractAnimation::Running) return false; return true; }),"Edit name field transitions did not settle"); if(!args_.smoke_save_dir.empty()) edit_name->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("edit-profile-name-runtime.png"));
+                last->setPlainText("Name"); qApp->processEvents(); require(wait([edit_name] { for(auto* animation:edit_name->findChildren<QAbstractAnimation*>()) if(animation->state()==QAbstractAnimation::Running) return false; return true; }),"Edit name field transitions did not settle"); if(!args_.smoke_save_dir.empty()) edit_name->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("edit-profile-name-runtime.png"));
                 button(edit_name,"Cancel")->click(); qApp->processEvents(); require(client_->profile_get().display_name==original_name.display_name,"Edit name Cancel changed account");
-                show_edit_profile_dialog({}); edit_name=first_top_level("editProfileModal"); first=static_cast<NativeFloatingLineEdit*>(edit_name->findChild<QLineEdit*>("profileEditFirstName")); last=static_cast<NativeFloatingLineEdit*>(edit_name->findChild<QLineEdit*>("profileEditLastName")); first->clear(); last->setText("Reference Name"); auto* name_save=button(edit_name,"Save"); name_save->click(); require(!name_save->isEnabled(),"Edit name allows duplicate pending save");
+                show_edit_profile_dialog({}); edit_name=first_top_level("editProfileModal"); first=dynamic_cast<NativeContactNoteEditor*>(edit_name->findChild<NativeTaggedTextEdit*>("profileEditFirstName")); last=dynamic_cast<NativeContactNoteEditor*>(edit_name->findChild<NativeTaggedTextEdit*>("profileEditLastName")); first->setPlainText({}); last->setPlainText("Reference Name"); auto* name_save=button(edit_name,"Save"); name_save->click(); require(!name_save->isEnabled(),"Edit name allows duplicate pending save");
                 require(wait([this] { return !first_top_level("editProfileModal") && client_->profile_get().display_name=="Reference Name"; }),"last-name-only save failed native normalization");
                 const auto restored=client_->profile_update(original_name.display_name); require(restored.ok,"profile fixture restoration failed"); update_profile_identity(restored.user_id,restored.display_name);
                 require(desktop_ui::preview_plan_profile_update(*client_,"FIRSTNAME_INVALID","Enter a valid first name."),"profile failure fixture crossed provider boundary");
-                show_edit_profile_dialog({}); edit_name=first_top_level("editProfileModal"); first=static_cast<NativeFloatingLineEdit*>(edit_name->findChild<QLineEdit*>("profileEditFirstName")); last=static_cast<NativeFloatingLineEdit*>(edit_name->findChild<QLineEdit*>("profileEditLastName")); first->setText("Keep"); last->setText("Input"); name_save=button(edit_name,"Save"); name_save->click();
-                require(wait([first,name_save] { return name_save->isEnabled() && first->errorShown(); }),"profile request error did not restore field/save state"); require(first->text()=="Keep" && last->text()=="Input" && client_->profile_get().display_name==original_name.display_name,"profile request failure discarded text or mutated account");
+                show_edit_profile_dialog({}); edit_name=first_top_level("editProfileModal"); first=dynamic_cast<NativeContactNoteEditor*>(edit_name->findChild<NativeTaggedTextEdit*>("profileEditFirstName")); last=dynamic_cast<NativeContactNoteEditor*>(edit_name->findChild<NativeTaggedTextEdit*>("profileEditLastName")); first->setPlainText("Keep"); last->setPlainText("Input"); name_save=button(edit_name,"Save"); name_save->click();
+                require(wait([first,name_save] { return name_save->isEnabled() && static_cast<NativeRichDialogField*>(first->parentWidget())->errorShown(); }),"profile request error did not restore field/save state"); require(first->toPlainText()=="Keep" && last->toPlainText()=="Input" && client_->profile_get().display_name==original_name.display_name,"profile request failure discarded text or mutated account");
                 require(wait([edit_name] { for(auto* animation:edit_name->findChildren<QAbstractAnimation*>()) if(animation->state()==QAbstractAnimation::Running) return false; return true; }),"profile error transition did not settle"); if(!args_.smoke_save_dir.empty()) edit_name->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("edit-profile-name-error-runtime.png"));
                 name_save->click(); require(wait([this] { return !first_top_level("editProfileModal") && client_->profile_get().display_name=="Keep Input"; }),"profile failed save cannot retry");
                 auto restored_error=client_->profile_update(original_name.display_name); require(restored_error.ok,"error fixture identity restore failed"); update_profile_identity(restored_error.user_id,restored_error.display_name);
                 require(desktop_ui::preview_plan_profile_update(*client_,"NAME_NOT_MODIFIED","Name not modified."),"unchanged-name fixture unavailable"); show_edit_profile_dialog({}); edit_name=first_top_level("editProfileModal"); button(edit_name,"Save")->click();
                 require(wait([] { return !first_top_level("editProfileModal"); }),"native NAME_NOT_MODIFIED did not close form"); require(display_name_->text()==qstr(original_name.display_name),"unchanged-name result corrupted identity");
-                require(desktop_ui::preview_plan_profile_update(*client_,{}, {},120),"delayed profile fixture unavailable"); show_edit_profile_dialog({}); edit_name=first_top_level("editProfileModal"); edit_name->findChild<QLineEdit*>("profileEditFirstName")->setText("Delayed"); edit_name->findChild<QLineEdit*>("profileEditLastName")->setText("Name"); button(edit_name,"Save")->click(); button(edit_name,"Cancel")->click(); qApp->processEvents();
+                require(desktop_ui::preview_plan_profile_update(*client_,{}, {},120),"delayed profile fixture unavailable"); show_edit_profile_dialog({}); edit_name=first_top_level("editProfileModal"); edit_name->findChild<NativeTaggedTextEdit*>("profileEditFirstName")->setPlainText("Delayed"); edit_name->findChild<NativeTaggedTextEdit*>("profileEditLastName")->setPlainText("Name"); button(edit_name,"Save")->click(); button(edit_name,"Cancel")->click(); qApp->processEvents();
                 require(wait([this] { return !first_top_level("editProfileModal") && client_->profile_get().display_name=="Delayed Name" && display_name_->text()=="Delayed Name"; }),"closed-editor successful result left current identity stale");
                 require(findChild<QLabel*>("profileModalName") && findChild<QLabel*>("profileModalName")->text()=="Delayed Name","open profile cover retained former name");
                 const auto restored_delay=client_->profile_update(original_name.display_name); require(restored_delay.ok,"delayed fixture identity restore failed"); update_profile_identity(restored_delay.user_id,restored_delay.display_name);
