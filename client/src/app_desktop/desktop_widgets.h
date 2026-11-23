@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 
 #include "app_desktop/desktop_rich_text.h"
 
@@ -590,6 +591,9 @@ protected:
 private:
     void rebuildGrid();
     void updateTab();
+    void layoutEmojiGrid();
+    void updateCategoryFromScroll();
+    void scrollToCategory(int category);
     const Mode mode_;
     NativeEmojiVariantPicker* variant_picker_=nullptr;
     QPointer<QWidget> tracked_anchor_,tracked_window_;
@@ -598,7 +602,10 @@ private:
     int category_ = 1;
     QTabBar* tabs_ = nullptr;
     QScrollArea* scroll_ = nullptr;
-    QGridLayout* grid_ = nullptr;
+    QVector<QWidget*> emoji_cells_,emoji_headers_;
+    std::array<int,8> emoji_section_top_{},emoji_section_end_{};
+    int emoji_columns_=0;
+    bool emoji_layout_active_=false;
     QLineEdit* search_ = nullptr;
     QLabel* empty_ = nullptr;
     QWidget* categories_ = nullptr;

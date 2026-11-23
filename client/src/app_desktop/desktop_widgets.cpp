@@ -2375,12 +2375,13 @@ public:
         connect(&fade_,&QVariantAnimation::finished,this,[this] { if(hiding_) { hide(); if(return_focus_ && return_focus_->isVisible()) return_focus_->setFocus(Qt::OtherFocusReason); } });
     }
     bool active() const { return isVisible() && !hiding_; }
+    void setSingleSize(QSize size) {single_=size;if(!variants_.isEmpty())resize(20+single_.width()*variants_.size()+(variants_.size()-2)*8+1,36+single_.height());}
     void hideFast() { fade_.stop(); hiding_=false; opacity_=0; hide(); }
     void dismiss() { if(!isVisible() || hiding_) return; hiding_=true; fade_.stop(); fade_.setStartValue(opacity_); fade_.setEndValue(0.); fade_.start(); }
     void showFor(QStringList variants,QWidget* cell,QRect usable,int column,std::function<void(QString)> chosen) {
         variants_=std::move(variants); chosen_=std::move(chosen); return_focus_=cell; single_=cell->size(); selected_=pressed_=-1; hiding_=false;
         resize(20+single_.width()*variants_.size()+(variants_.size()-2)*8+1,36+single_.height());
-        const auto cell_top=cell->mapTo(parentWidget(),QPoint()); qreal coefficient=column/7.; if(layoutDirection()==Qt::RightToLeft) coefficient=1-coefficient;
+        const auto cell_top=cell->mapTo(parentWidget(),QPoint()); qreal coefficient=column/qreal(std::max(1,cell->property("emojiColumns").toInt()-1)); if(layoutDirection()==Qt::RightToLeft) coefficient=1-coefficient;
         int y=cell_top.y()-height()+8; if(y<usable.top()) y=cell_top.y()+single_.height()-8;
         move(usable.x()+qRound(std::max(0,usable.width()-width())*coefficient),std::clamp(y,usable.top(),std::max(usable.top(),usable.bottom()-height()+1)));
         fade_.stop(); opacity_=0; show(); raise(); setFocus(Qt::PopupFocusReason); fade_.setStartValue(0.); fade_.setEndValue(1.); fade_.start();
@@ -2407,7 +2408,7 @@ protected:
         int separator=10+16+single_.width(); if(layoutDirection()==Qt::RightToLeft) separator=width()-separator-1;
         painter.fillRect(separator,18,1,single_.height(),separators[scheme]);
         for(int i=0;i<variants_.size();++i) { int x=18+i*single_.width()+(i ? 17 : 0); if(layoutDirection()==Qt::RightToLeft) x=width()-x-single_.width(); const int y=18;
-            if(selected_==i) { painter.setBrush(QColor(theme.hover)); painter.drawRoundedRect(QRectF(x+(single_.width()-34)/2.,y+(single_.height()-32)/2.,34,32),8,8); }
+            if(selected_==i) { painter.setBrush(QColor(theme.hover)); painter.drawRoundedRect(QRectF(x+(single_.width()-34)/2,y+(single_.height()-32)/2,34,32),8,8); }
             painter.drawPixmap(QPoint(x+(single_.width()-24)/2,y+(single_.height()-24)/2),desktop_assets::native_emoji_pixmap(variants_[i],24,devicePixelRatioF()));
         }
     }
@@ -2437,6 +2438,12 @@ public:
     NativeEmojiCell(QString text,QWidget* parent,NativeEmojiVariantPicker* picker,bool preferred):QPushButton(text,parent),picker_(picker),preferred_(preferred),hold_(this) { hold_.setSingleShot(true); hold_.setInterval(500); connect(&hold_,&QTimer::timeout,this,[this] { openVariants(); }); }
     void setVariantCallback(std::function<void()> callback) { open_=std::move(callback); }
 protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this);p.setRenderHint(QPainter::Antialiasing);
+        if(underMouse()||isDown()) {p.setPen(Qt::NoPen);p.setBrush(native_theme_color("emojiPanHover",QColor("#f1f1f1")));p.drawRoundedRect(QRectF((width()-34)/2,(height()-32)/2,34,32),8,8);}
+        const QRect glyph((width()-24)/2,(height()-24)/2,24,24);
+        if(!icon().isNull())icon().paint(&p,glyph);else{QFont font("Segoe UI Emoji");font.setPixelSize(24);p.setFont(font);p.setPen(native_theme_color("windowFg",Qt::black));p.drawText(rect(),Qt::AlignCenter,text());}
+    }
     void mousePressEvent(QMouseEvent* event) override {
         if(event->button()!=Qt::LeftButton) { QPushButton::mousePressEvent(event); return; }
         suppressed_=false; if(picker_ && picker_->active()) { suppressed_=true; picker_->dismiss(); setDown(false); event->accept(); return; }
@@ -2471,9 +2478,7 @@ NativeEmojiPanel::NativeEmojiPanel(QWidget* parent,Mode mode)
     setFocusPolicy(Qt::StrongFocus);
     variant_picker_=new NativeEmojiVariantPicker(this);
     resize(360, 420);
-    auto* root = new QVBoxLayout(this);
-    root->setContentsMargins(8, 5, 8, 5);
-    root->setSpacing(4);
+
     tabs_ = new QTabBar(this);
     tabs_->setObjectName("emojiPanelTabs");
     tabs_->setExpanding(true);
@@ -2482,12 +2487,12 @@ NativeEmojiPanel::NativeEmojiPanel(QWidget* parent,Mode mode)
     if(mode_==Mode::Full) { tabs_->addTab(tr("Stickers")); tabs_->addTab(tr("GIFs")); }
     tabs_->setVisible(mode_==Mode::Full);
     tabs_->setFixedHeight(43);
-    root->addWidget(tabs_);
+
     search_ = new QLineEdit(this);
     search_->setObjectName("emojiPanelSearch");
     search_->setClearButtonEnabled(true);
     search_->setAccessibleName(tr("Search"));
-    root->addWidget(search_);
+
     scroll_ = new QScrollArea(this);
     scroll_->setObjectName("emojiPanelScroll");
     scroll_->setFrameShape(QFrame::NoFrame);
@@ -2496,20 +2501,18 @@ NativeEmojiPanel::NativeEmojiPanel(QWidget* parent,Mode mode)
     scroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     auto* body = new QWidget(scroll_);
     body->setObjectName("emojiPanelGrid");
-    grid_ = new QGridLayout(body);
-    grid_->setContentsMargins(0, 4, 0, 4);
-    grid_->setSpacing(0);
-    grid_->setAlignment(Qt::AlignTop | Qt::AlignHCenter);
     scroll_->setWidget(body);
     body->setAutoFillBackground(false);
     scroll_->viewport()->setAutoFillBackground(false);
-    root->addWidget(scroll_, 1);
+    scroll_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
+    scroll_->verticalScrollBar()->setStyleSheet("QScrollBar:vertical{background:transparent;width:7px;margin:0;}QScrollBar::handle:vertical{background:rgba(128,128,128,80);border-radius:3px;min-height:20px;}QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{height:0;}QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical{background:transparent;}");
+    connect(scroll_->verticalScrollBar(),&QScrollBar::valueChanged,this,[this]{updateCategoryFromScroll();});
     empty_ = new QLabel(this);
     empty_->setObjectName("emojiPanelEmpty");
     empty_->setAlignment(Qt::AlignCenter);
     empty_->setWordWrap(true);
     empty_->setMargin(20);
-    root->addWidget(empty_, 1);
+
     categories_ = new QWidget(this);
     categories_->setObjectName("emojiPanelCategories");
     auto* footer = new QHBoxLayout(categories_);
@@ -2527,16 +2530,10 @@ NativeEmojiPanel::NativeEmojiPanel(QWidget* parent,Mode mode)
         button->setFixedHeight(36);
         footer->addWidget(button, 1);
         connect(button, &QPushButton::clicked, this, [this, index] {
-            category_ = index;
-            rebuildGrid();
+            scrollToCategory(index);
         });
     }
-    root->addWidget(categories_);
-    if(mode_==Mode::PeerTitle) {
-        root->setContentsMargins(0,0,0,8);root->setSpacing(0);
-        root->removeWidget(categories_);root->insertWidget(0,categories_);
-        categories_->setFixedHeight(36);grid_->setContentsMargins(7,4,7,4);
-    }
+    categories_->setFixedHeight(36);
     connect(tabs_, &QTabBar::currentChanged, this, [this] { updateTab(); });
     connect(search_, &QLineEdit::textChanged, this, [this] {
         empty_->setText(tabs_->currentIndex() == 1
@@ -2551,69 +2548,68 @@ void NativeEmojiPanel::setRecentTokens(QStringList tokens) {
     tokens.removeAll(QString());
     tokens.removeDuplicates();
     recent_ = tokens.mid(0, 64);
-    if (category_ == 0) rebuildGrid();
+    rebuildGrid();
 }
 
 void NativeEmojiPanel::rebuildGrid() {
     if(variant_picker_) variant_picker_->hideFast();
+    qDeleteAll(emoji_cells_);emoji_cells_.clear();qDeleteAll(emoji_headers_);emoji_headers_.clear();
     const auto preferences=QSettings().value("emoji/variants").toMap();
-    while (auto* item = grid_->takeAt(0)) {
-        delete item->widget();
-        delete item;
-    }
-    QStringList tokens;
-    if (category_ == 0) tokens = recent_;
-    else tokens=desktop_assets::native_emoji_category(category_-1);
-    QFont emojiFont(QStringLiteral("Segoe UI Emoji"));
-    emojiFont.setPixelSize(24);
-    for (int index = 0; index < tokens.size(); ++index) {
-        const auto token = tokens[index];
-        const auto variants=desktop_assets::native_emoji_variants(token); const auto base=variants.isEmpty() ? token : variants.front(); const auto preferred=preferences.value(base).toString();
-        const bool has_preferred=variants.contains(preferred); const auto selection=category_==0 || !has_preferred ? token : preferred;
-        auto* cell = new NativeEmojiCell(selection,scroll_->widget(),variant_picker_,has_preferred); cell->setProperty("baseToken",base);
-        if(variants.size()>1) cell->setVariantCallback([this,cell,base,variants,index] {
-            const auto usable=QRect(scroll_->viewport()->mapTo(this,QPoint()),scroll_->viewport()->size());
-            variant_picker_->showFor(variants,cell,usable,index%8,[guard=QPointer<NativeEmojiPanel>(this),base](const QString& selected) {
-                if(!guard) return; QSettings settings; auto choices=settings.value("emoji/variants").toMap(); choices[base]=selected; settings.setValue("emoji/variants",choices); emit guard->tokenSelected(selected); if(guard) guard->close();
+    const QStringList titles{tr("Recent"),tr("Emoji & People"),tr("Nature"),tr("Food & Drink"),tr("Activity"),tr("Travel & Places"),tr("Objects"),tr("Symbols & Flags")};
+    for(int section=0;section<8;++section) {
+        auto* heading=new QLabel(titles[section],scroll_->widget());heading->setObjectName("emojiSectionHeader");heading->setProperty("emojiSection",section);heading->setAlignment(Qt::AlignLeft|Qt::AlignTop);heading->setTextFormat(Qt::PlainText);heading->setAttribute(Qt::WA_TransparentForMouseEvents);QFont headerFont("Open Sans");headerFont.setPixelSize(13);headerFont.setWeight(QFont::DemiBold);heading->setFont(headerFont);heading->setStyleSheet("background:transparent;color:"+native_theme_color("emojiPanHeaderFg",QColor("#999999")).name()+";");heading->setContentsMargins(0,10,0,0);heading->setVisible(section!=0);emoji_headers_.push_back(heading);
+        const auto tokens=section==0?recent_:desktop_assets::native_emoji_category(section-1);
+        for(int index=0;index<tokens.size();++index) {
+            const auto token=tokens[index];const auto variants=desktop_assets::native_emoji_variants(token);const auto base=variants.isEmpty()?token:variants.front();const auto preferred=preferences.value(base).toString();const bool hasPreferred=variants.contains(preferred);const auto selection=section==0||!hasPreferred?token:preferred;
+            auto* cell=new NativeEmojiCell(selection,scroll_->widget(),variant_picker_,hasPreferred);cell->setObjectName("emojiToken");cell->setProperty("token",selection);cell->setProperty("baseToken",base);cell->setProperty("emojiSection",section);cell->setProperty("emojiIndex",index);cell->setAccessibleName(selection);cell->setToolTip(selection);cell->setCursor(Qt::PointingHandCursor);
+            const auto glyph=desktop_assets::native_emoji_pixmap(selection,24,devicePixelRatioF());if(!glyph.isNull()){cell->setText({});cell->setIcon(QIcon(glyph));cell->setIconSize(QSize(24,24));}
+            if(variants.size()>1) cell->setVariantCallback([this,cell,base,variants] {
+                const auto usable=QRect(scroll_->viewport()->mapTo(this,QPoint()),scroll_->viewport()->size());
+                variant_picker_->showFor(variants,cell,usable,cell->property("emojiColumn").toInt(),[guard=QPointer<NativeEmojiPanel>(this),base](const QString& selected){if(!guard)return;QSettings settings;auto choices=settings.value("emoji/variants").toMap();choices[base]=selected;settings.setValue("emoji/variants",choices);emit guard->tokenSelected(selected);if(guard)guard->close();});
             });
-        });
-        cell->setObjectName("emojiToken");
-        cell->setProperty("token", selection);
-        cell->setAccessibleName(selection);
-        cell->setToolTip(selection);
-        cell->setFont(emojiFont);
-        const auto glyph=desktop_assets::native_emoji_pixmap(selection,24,devicePixelRatioF()); if(!glyph.isNull()) { cell->setText({}); cell->setIcon(QIcon(glyph)); cell->setIconSize(QSize(24,24)); }
-        cell->setFixedSize(40, 40);
-        cell->setCursor(Qt::PointingHandCursor);
-        grid_->addWidget(cell, index / 8, index % 8);
-        connect(cell, &QPushButton::clicked, this, [this, selection] {
-            const QPointer<NativeEmojiPanel> guard(this);
-            emit tokenSelected(selection);
-            if (guard) guard->close();
-        });
+            connect(cell,&QPushButton::clicked,this,[this,selection]{const QPointer<NativeEmojiPanel> guard(this);emit tokenSelected(selection);if(guard)guard->close();});cell->show();emoji_cells_.push_back(cell);
+        }
     }
-    // QScrollArea does not reliably propagate a rebuilt grid minimum; never
-    // compress fixed40px cells into the old viewport height.
-    scroll_->widget()->setMinimumSize(320,((tokens.size()+7)/8)*40+8);
-    updateEmojiCategoryIcons(categories_);
-    scroll_->verticalScrollBar()->setValue(0);
-    if (tokens.isEmpty()) empty_->setText(tr("No recent emoji yet."));
-    updateTab();
+    layoutEmojiGrid();scrollToCategory(category_);updateTab();
+}
+
+void NativeEmojiPanel::layoutEmojiGrid() {
+    if(!scroll_||emoji_layout_active_)return;QScopedValueRollback guard(emoji_layout_active_,true);
+    const int viewportWidth=scroll_->viewport()->width();if(viewportWidth<=0)return;
+    // EmojiListWidget::countDesiredHeight: margin7+7, padding7+4,
+    // desired37 and verticalSizeSub1. Overflow is intentional: glyphs stay
+    // within the viewport while the source hover area reaches the gutter.
+    const int innerWidth=viewportWidth+3,columns=std::max(1,innerWidth/37),cellWidth=innerWidth/columns,cellHeight=std::max(1,cellWidth-2),left=(innerWidth-columns*cellWidth)/2;
+    emoji_columns_=columns;setProperty("emojiColumns",columns);int top=0;
+    for(int section=0;section<8;++section){
+        emoji_section_top_[section]=top;
+        if(section && section<emoji_headers_.size()){emoji_headers_[section]->setGeometry(7,top,std::max(0,viewportWidth-7),33);top+=33;}
+        int count=0;for(auto* cell:emoji_cells_)if(cell->property("emojiSection").toInt()==section){const int index=cell->property("emojiIndex").toInt();cell->setProperty("emojiColumn",index%columns);cell->setProperty("emojiColumns",columns);cell->setGeometry(left+(index%columns)*cellWidth,top+(index/columns)*cellHeight,cellWidth,cellHeight);++count;}
+        top+=((count+columns-1)/columns)*cellHeight;emoji_section_end_[section]=top;
+    }
+    if(variant_picker_)variant_picker_->setSingleSize(QSize(cellWidth,cellHeight));
+    const int lastTop=emoji_section_top_[7],lastHeight=emoji_section_end_[7]-lastTop;
+    scroll_->widget()->setMinimumSize(viewportWidth,lastTop+std::max(lastHeight,std::max(0,scroll_->viewport()->height()-7))+7);
+}
+
+void NativeEmojiPanel::updateCategoryFromScroll() {
+    if(emoji_layout_active_||tabs_->currentIndex()!=0)return;const int offset=scroll_->verticalScrollBar()->value();int selected=7;for(int section=0;section<8;++section)if(offset<emoji_section_end_[section]){selected=section;break;}category_=selected;
+    for(auto* button:categories_->findChildren<QPushButton*>("emojiCategory"))button->setChecked(button->property("category").toInt()==selected);updateEmojiCategoryIcons(categories_);
+}
+
+void NativeEmojiPanel::scrollToCategory(int category) {
+    category_=std::clamp(category,0,7);if(variant_picker_)variant_picker_->hideFast();scroll_->verticalScrollBar()->setValue(emoji_section_top_[category_]);
+    for(auto* button:categories_->findChildren<QPushButton*>("emojiCategory"))button->setChecked(button->property("category").toInt()==category_);updateEmojiCategoryIcons(categories_);
 }
 
 void NativeEmojiPanel::updateTab() {
-    const bool emoji = tabs_->currentIndex() == 0;
-    search_->setVisible(!emoji);
-    categories_->setVisible(emoji);
-    const bool noRecent = emoji && category_ == 0 && recent_.isEmpty();
-    scroll_->setVisible(emoji && !noRecent);
-    empty_->setVisible(!emoji || noRecent);
-    if (!emoji) {
-        search_->setPlaceholderText(tabs_->currentIndex() == 1 ? tr("Search stickers") : tr("Search GIFs"));
-        empty_->setText(tabs_->currentIndex() == 1
-            ? tr("No sticker provider is connected. Sticker search is unavailable.")
-            : tr("No GIF provider is connected. GIF search is unavailable."));
-    } else if (noRecent) empty_->setText(tr("No recent emoji yet."));
+    const bool emoji=tabs_->currentIndex()==0;
+    search_->setVisible(!emoji);categories_->setVisible(emoji);scroll_->setVisible(emoji);empty_->setVisible(!emoji);
+    if(!emoji){search_->setPlaceholderText(tabs_->currentIndex()==1?tr("Search stickers"):tr("Search GIFs"));empty_->setText(tabs_->currentIndex()==1?tr("No sticker provider is connected. Sticker search is unavailable."):tr("No GIF provider is connected. GIF search is unavailable."));}
+    const int tabsTop=mode_==Mode::Full?42:0,top=mode_==Mode::PeerTitle?36:tabsTop,bottom=mode_==Mode::PeerTitle?0:36;
+    tabs_->setGeometry(0,0,width(),43);categories_->setGeometry(0,mode_==Mode::PeerTitle?0:height()-36,width(),36);
+    scroll_->setGeometry(8,top,std::max(1,width()-8),std::max(1,height()-top-bottom));search_->setGeometry(8,tabsTop+8,std::max(1,width()-16),33);empty_->setGeometry(8,tabsTop+49,std::max(1,width()-16),std::max(1,height()-tabsTop-49));
+    layoutEmojiGrid();
 }
 
 void NativeEmojiPanel::showAt(const QRect& globalAnchor) {
@@ -2701,6 +2697,7 @@ void NativeEmojiPanel::showAt(QWidget* anchor) {
 }
 
 bool NativeEmojiPanel::eventFilter(QObject* watched,QEvent* event) {
+    if(scroll_ && watched==scroll_->viewport() && event->type()==QEvent::Resize) layoutEmojiGrid();
     if(variant_picker_ && variant_picker_->active() && watched==scroll_->viewport() && event->type()==QEvent::Wheel) return true;
     if(mode_==Mode::PeerTitle && (watched==tracked_anchor_ || watched==tracked_window_)) {
         if(event->type()==QEvent::Destroy || (watched==tracked_anchor_ && event->type()==QEvent::Hide)) close();
@@ -2718,6 +2715,7 @@ void NativeEmojiPanel::keyPressEvent(QKeyEvent* event) {
 
 void NativeEmojiPanel::resizeEvent(QResizeEvent* event) {
     QFrame::resizeEvent(event);
+    if(scroll_) updateTab();
     QPainterPath outline;
     outline.addRoundedRect(QRectF(rect()), 8., 8.);
     setMask(QRegion(outline.toFillPolygon().toPolygon()));
