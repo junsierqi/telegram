@@ -231,6 +231,12 @@ public:
         profile_.user_id = user_id_;
         profile_.username = "xirmir";
         profile_.display_name = "XZMQ";
+        own_qr_.phone="13022768530";own_qr_.phone_label="+1 302 276 8530";own_qr_.phone_privacy=PreviewQrPrivacy::Contacts;own_qr_.added_by_phone_privacy=PreviewQrPrivacy::Everyone;own_qr_.contact_tokens_available=true;own_qr_.free_codes_available=true;own_qr_.permanent_codes_available=true;
+        // Explicit isolated visual fixtures, not an official server backdrop catalog.
+        PreviewQrAppearanceMetadata ownAppearance;ownAppearance.peer_kind=PreviewQrPeerKind::Self;ownAppearance.with_emoji=true;ownAppearance.browse_gifts=true;ownAppearance.backdrops_loaded=true;ownAppearance.gifts_loaded=true;ownAppearance.gifts_complete=true;ownAppearance.served_kept=true;
+        const std::pair<const char*,const char*> fixtureBackdrops[]={{"#0e0f0f","#363738"},{"#315b72","#80bdd8"},{"#243a77","#6b88d1"},{"#433b85","#9d8edf"},{"#724794","#c999e7"},{"#8f4774","#e49ac6"},{"#a95673","#eea3ba"},{"#9c4a45","#ef9d90"},{"#a5613d","#efba86"},{"#97743b","#e9d287"},{"#71813c","#d0de8e"},{"#467343","#91c28a"},{"#386c5e","#8bc8b1"},{"#306e78","#8bd0d9"},{"#547382","#b2d2df"},{"#686f81","#c4ccdf"},{"#6f5f7d","#d7bbdf"},{"#866567","#dfb6b6"},{"#80715d","#ddd0bb"},{"#73745d","#d0d3ba"},{"#566e67","#b1d2c5"},{"#4d636d","#accbd9"},{"#565b75","#bdc4df"},{"#654d68","#d7b3d9"}};
+        int fixtureId=1000;for(const auto& [edge,center]:fixtureBackdrops)ownAppearance.backdrops.push_back({++fixtureId,edge,center});
+        qr_appearances_[user_id_]=std::move(ownAppearance);
         settings_.ok = true;
         settings_.user_id = user_id_;
         features_.ok = true;
@@ -936,6 +942,7 @@ public:
         settings_.message_preview_enabled = preview;
         settings_.who_can_add_to_groups = groups;
         settings_.phone_number_visibility = phone;
+        own_qr_.phone_privacy=phone=="nobody"?std::optional(PreviewQrPrivacy::Nobody):phone=="contacts"?std::optional(PreviewQrPrivacy::Contacts):phone=="everybody"?std::optional(PreviewQrPrivacy::Everyone):std::nullopt;
         settings_.two_step_verification_enabled = two_step;
         settings_.passcode_lock_enabled = passcode;
         settings_.proxy_mode = proxy;
@@ -1042,6 +1049,46 @@ public:
         if(!disabled && current.sharing_disabled_by_peer) { sharing_requests_.insert(id); return accepted(); }
         sharing_disabled_[id]=disabled; if(disabled && byPeer) sharing_disabled_by_peer_.insert(id); else sharing_disabled_by_peer_.erase(id);
         sharing_requests_.erase(id); return accepted();
+    }
+
+
+    std::optional<PreviewOwnQrMetadata> own_qr_metadata(const std::string& actor)const {std::lock_guard lock(mutex_);if(actor!=user_id_)return std::nullopt;return own_qr_;}
+    bool seed_own_qr(const std::string& actor,PreviewOwnQrMetadata value){std::lock_guard lock(mutex_);if(actor!=user_id_)return false;own_qr_=std::move(value);return true;}
+    bool plan_qr_request(std::string error,std::string message,int delay){std::lock_guard lock(mutex_);next_qr_error_=std::move(error);next_qr_message_=std::move(message);next_qr_delay_=std::clamp(delay,0,5000);return true;}
+    std::vector<PreviewQrRequestAttempt> qr_attempts()const{std::lock_guard lock(mutex_);return qr_attempts_;}
+    PreviewQrTokenResult request_qr_token(const std::string& actor,PreviewQrTokenKind kind){
+        std::lock_guard lock(mutex_);PreviewQrTokenResult result;
+        const bool contact=kind==PreviewQrTokenKind::Contact,permanent=kind==PreviewQrTokenKind::Permanent||kind==PreviewQrTokenKind::ResetPermanent;
+        if(actor!=user_id_||(contact?!own_qr_.contact_tokens_available:(!own_qr_.free_codes_available||own_qr_.message_price<=0||(permanent&&!own_qr_.permanent_codes_available)))){qr_attempts_.push_back({actor,kind,false});return preview_error<PreviewQrTokenResult>("qr_unavailable","QR link unavailable");}
+        result.delay_ms=std::exchange(next_qr_delay_,0);
+        if(!next_qr_error_.empty()){result.error_code=std::exchange(next_qr_error_,{});result.error_message=std::exchange(next_qr_message_,{});qr_attempts_.push_back({actor,kind,false});return result;}
+        result.ok=true;result.link="https://preview.invalid/qr/"+qr_instance_+"/"+std::to_string(++qr_serial_);
+        if(!permanent)result.expires=std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count()+own_qr_.token_lifetime_seconds;
+        qr_attempts_.push_back({actor,kind,true});return result;
+    }
+
+    std::optional<PreviewQrAppearanceMetadata> qr_appearance(const std::string& actor,const std::string& target)const{
+        std::lock_guard lock(mutex_);if(actor!=user_id_)return std::nullopt;const auto found=qr_appearances_.find(target);return found==qr_appearances_.end()?std::nullopt:std::make_optional(found->second);
+    }
+    bool seed_qr_appearance(const std::string& actor,const std::string& target,PreviewQrAppearanceMetadata value){
+        std::lock_guard lock(mutex_);if(actor!=user_id_||target.empty()||(value.peer_kind==PreviewQrPeerKind::Self&&target!=actor))return false;qr_appearances_[target]=std::move(value);return true;
+    }
+    bool plan_qr_appearance_save(std::string error,std::string message,int delay){
+        std::lock_guard lock(mutex_);next_qr_appearance_error_=std::move(error);next_qr_appearance_message_=std::move(message);next_qr_appearance_delay_=std::clamp(delay,0,5000);return true;
+    }
+    std::vector<PreviewQrAppearanceAttempt> qr_appearance_attempts()const{std::lock_guard lock(mutex_);return qr_appearance_attempts_;}
+    PreviewQrAppearanceResult save_qr_appearance(const std::string& actor,const std::string& target,const PreviewQrThemeKey& key){
+        std::lock_guard lock(mutex_);const auto found=qr_appearances_.find(target);PreviewQrAppearanceResult result;
+        const auto unavailable=[&]{qr_appearance_attempts_.push_back({actor,target,key,false});return preview_error<PreviewQrAppearanceResult>("qr_appearance_unavailable","This QR appearance is unavailable.");};
+        if(actor!=user_id_||found==qr_appearances_.end()||!preview_can_save_qr_appearance(found->second))return unavailable();
+        auto& metadata=found->second;
+        if(key.emoji.size()>6||(!metadata.with_emoji&&!key.emoji.empty())||std::set<std::string>(key.emoji.begin(),key.emoji.end()).size()!=key.emoji.size()||std::any_of(key.emoji.begin(),key.emoji.end(),[](const auto& value){return value.empty();}))return unavailable();
+        if(key.kind==PreviewQrThemeKind::Gift){if(!key.emoji.empty()||!key.gift_id||std::none_of(metadata.gifts.begin(),metadata.gifts.end(),[&](const auto& gift){return gift.id==key.gift_id;}))return unavailable();}
+        else if(key.gift_id)return unavailable();
+        else if(key.kind==PreviewQrThemeKind::Backdrop&&std::none_of(metadata.backdrops.begin(),metadata.backdrops.end(),[&](const auto& backdrop){return backdrop.id==key.backdrop_id;}))return unavailable();
+        result.delay_ms=std::exchange(next_qr_appearance_delay_,0);
+        if(!next_qr_appearance_error_.empty()){result.error_code=std::exchange(next_qr_appearance_error_,{});result.error_message=std::exchange(next_qr_appearance_message_,{});qr_appearance_attempts_.push_back({actor,target,key,false});return result;}
+        metadata.served=key;metadata.served_kept=true;result.ok=true;qr_appearance_attempts_.push_back({actor,target,key,true});return result;
     }
 
     std::optional<PreviewGiftCatalog> gift_catalog(const std::string& id) const {
@@ -1224,6 +1271,15 @@ private:
     std::string current_device_id_ {"preview_desktop"};
     PushHandler push_handler_;
     ProfileResult profile_;
+    PreviewOwnQrMetadata own_qr_;
+    std::map<std::string,PreviewQrAppearanceMetadata> qr_appearances_;
+    std::vector<PreviewQrAppearanceAttempt> qr_appearance_attempts_;
+    std::string next_qr_appearance_error_,next_qr_appearance_message_;
+    int next_qr_appearance_delay_=0;
+    const std::string qr_instance_=preview_instance_id();
+    unsigned long long qr_serial_=0;
+    std::string next_qr_error_,next_qr_message_;int next_qr_delay_=0;
+    std::vector<PreviewQrRequestAttempt> qr_attempts_;
     std::string next_profile_error_,next_profile_message_;
     int next_profile_delay_ms_=0;
     AccountSettingsResult settings_;
@@ -1320,6 +1376,20 @@ backend::AckResult preview_set_sharing_disabled(backend::ChatBackend& backend,co
     if(auto* preview=dynamic_cast<PreviewBackend*>(&backend)) return preview->set_sharing_disabled(id,disabled,byPeer);
     return preview_error<backend::AckResult>("preview_required","Sharing simulation is only available in the local UI preview.");
 }
+
+
+bool preview_can_save_qr_appearance(const PreviewQrAppearanceMetadata& value){return value.peer_kind==PreviewQrPeerKind::Self||(value.peer_kind==PreviewQrPeerKind::Channel&&value.public_username&&value.can_edit_emoji);}
+std::optional<PreviewQrAppearanceMetadata> preview_qr_appearance_metadata(const backend::ChatBackend& backend,const std::string& actor,const std::string& target){if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend))return preview->qr_appearance(actor,target);return std::nullopt;}
+bool preview_seed_qr_appearance(backend::ChatBackend& backend,const std::string& actor,const std::string& target,PreviewQrAppearanceMetadata value){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->seed_qr_appearance(actor,target,std::move(value));return false;}
+bool preview_plan_qr_appearance_save(backend::ChatBackend& backend,std::string error,std::string message,int delay){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->plan_qr_appearance_save(std::move(error),std::move(message),delay);return false;}
+PreviewQrAppearanceResult preview_save_qr_appearance(backend::ChatBackend& backend,const std::string& actor,const std::string& target,const PreviewQrThemeKey& key){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->save_qr_appearance(actor,target,key);return preview_error<PreviewQrAppearanceResult>("qr_appearance_unavailable","This QR appearance is unavailable.");}
+std::vector<PreviewQrAppearanceAttempt> preview_qr_appearance_attempts(const backend::ChatBackend& backend){if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend))return preview->qr_appearance_attempts();return {};}
+
+std::optional<PreviewOwnQrMetadata> preview_own_qr_metadata(const backend::ChatBackend& backend,const std::string& actor){if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend))return preview->own_qr_metadata(actor);return std::nullopt;}
+bool preview_seed_own_qr(backend::ChatBackend& backend,const std::string& actor,PreviewOwnQrMetadata value){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->seed_own_qr(actor,std::move(value));return false;}
+bool preview_plan_qr_request(backend::ChatBackend& backend,std::string error,std::string message,int delay){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->plan_qr_request(std::move(error),std::move(message),delay);return false;}
+PreviewQrTokenResult preview_request_qr_token(backend::ChatBackend& backend,const std::string& actor,PreviewQrTokenKind kind){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->request_qr_token(actor,kind);return preview_error<PreviewQrTokenResult>("qr_unavailable","QR link unavailable");}
+std::vector<PreviewQrRequestAttempt> preview_qr_request_attempts(const backend::ChatBackend& backend){if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend))return preview->qr_attempts();return {};}
 
 std::optional<PreviewGiftCatalog> preview_gift_catalog(const backend::ChatBackend& backend,const std::string& recipient) {
     if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend)) return preview->gift_catalog(recipient);

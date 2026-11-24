@@ -82,6 +82,9 @@ const QHash<QString, QString>& icon_paths() {
 
 QString icon_resource_base(const QString& key) {
     // Current source consumers override the preserved reference archive.
+    if(key==QLatin1String("peer_qr_fee_star")) return QStringLiteral(":/controls/peer_qr_fee_star.svg");
+    if(key==QLatin1String("peer_qr_reset")) return QStringLiteral(":/controls/peer_qr_reset.svg");
+    if(key==QLatin1String("peer_qr_timer_off")) return QStringLiteral(":/controls/peer_qr_timer_off.svg");
     if(key==QLatin1String("send_media_once")) return QStringLiteral(":/native/spoiler/audio_once");
     if(key==QLatin1String("send_media_spoiler")) return QStringLiteral(":/native/spoiler/menu_spoiler");
     if(key==QLatin1String("send_media_ttl")) return QStringLiteral(":/native/spoiler/menu_ttl");
@@ -791,6 +794,21 @@ QImage native_peer_qr_mask(const QString& text,int scale) {
     } catch(const std::length_error&) { return {}; }
 }
 
+NativePeerQrMatrix native_peer_qr_matrix(const QString& text) {
+    const auto utf8=text.toUtf8();if(utf8.isEmpty()||utf8.size()>2953||utf8.contains('\0'))return {};
+    try {
+        const auto code=qrcodegen::QrCode::encodeText(utf8.constData(),qrcodegen::QrCode::Ecc::MEDIUM);
+        NativePeerQrMatrix result;result.size=code.getSize();result.values.reserve(result.size*result.size);for(int row=0;row<result.size;++row)for(int col=0;col<result.size;++col)result.values.push_back(code.getModule(row,col));return result;
+    }catch(const std::length_error&){return {};}
+}
+
+QImage native_peer_qr_image(const QString& text,int side,const QColor& ink,int scale) {
+    if(!ink.isValid()||side<1||side>1024||scale<1||scale>8||side*scale>4096)return {};
+    const auto encoded=native_peer_qr_matrix(text);if(encoded.size<=0)return {};
+    const NativePeerQrData data{encoded.size,encoded.values};const int physical=side*scale,pixel=(2*physical+data.size-1)/data.size;
+    auto result=native_qr_generate(data,pixel,ink,Qt::transparent).scaled(physical,physical,Qt::IgnoreAspectRatio,Qt::SmoothTransformation);result.setDevicePixelRatio(scale);return result;
+}
+
 QPixmap qr_pixmap(const QString& text, int side, const QColor& foreground,
                  const QColor& background, qreal device_pixel_ratio) {
     if (text.isEmpty() || side <= 0 || !foreground.isValid() || !background.isValid()
@@ -875,7 +893,7 @@ QIcon native_icon(const QString& key, int side, const QColor& color) {
     // AddPremiumStar uses settingsButtonNoIcon's boxTextStyle (14px),
     // rather than the13px default settings font.
     star_font.setPixelSize(14);
-    const int svg_side = key==QLatin1String("poll_outline_poll_attach") ? 26 : key==QLatin1String("photo_undo") || key==QLatin1String("photo_redo") || key.startsWith(QLatin1String("send_file_")) || key.startsWith(QLatin1String("poll_")) || key.startsWith(QLatin1String("header_")) ? 24 : settings_star ? QFontMetrics(star_font).ascent() : key==QLatin1String("contact_birthday") || key.startsWith(QLatin1String("photo_text_")) ? 22 : 23;
+    const int svg_side = key==QLatin1String("peer_qr_fee_star") ? 11 : key.startsWith(QLatin1String("peer_qr_")) ? 24 : key==QLatin1String("poll_outline_poll_attach") ? 26 : key==QLatin1String("photo_undo") || key==QLatin1String("photo_redo") || key.startsWith(QLatin1String("send_file_")) || key.startsWith(QLatin1String("poll_")) || key.startsWith(QLatin1String("header_")) ? 24 : settings_star ? QFontMetrics(star_font).ascent() : key==QLatin1String("contact_birthday") || key.startsWith(QLatin1String("photo_text_")) ? 22 : 23;
     QIcon result;
     for (int scale = 1; scale <= 3; ++scale) {
         const auto suffix = scale == 1 ? QString() : QStringLiteral("@%1x").arg(scale);
@@ -1020,6 +1038,15 @@ QPixmap native_ttl_frame(int frame,qreal ratio) {
     auto* atlas=atlases.object(scale);
     if(!atlas) { QImage image(QString(":/native/ttl/ttl@%1x.png").arg(scale)); if(image.size()!=QSize(3000*scale,600*scale)) return {}; atlas=new QImage(std::move(image)); atlases.insert(scale,atlas); }
     auto image=atlas->copy((frame%30)*100*scale,(frame/30)*100*scale,100*scale,100*scale); image.setDevicePixelRatio(scale); return QPixmap::fromImage(image);
+}
+
+QPixmap native_peer_qr_empty_frame(int frame,qreal ratio) {
+    if(frame<0||frame>=180||!std::isfinite(ratio)||ratio<=0)return {};
+    const int scale=int(std::ceil(std::clamp(ratio,qreal(1),qreal(3))));
+    static QCache<int,QImage> atlases(1);
+    auto* atlas=atlases.object(scale);
+    if(!atlas){QImage image(QString(":/peer_qr/dog_empty@%1x.png").arg(scale));if(image.size()!=QSize(2400*scale,480*scale))return {};atlas=new QImage(std::move(image));atlases.insert(scale,atlas);}
+    auto image=atlas->copy((frame%30)*80*scale,(frame/30)*80*scale,80*scale,80*scale);image.setDevicePixelRatio(scale);return QPixmap::fromImage(image);
 }
 
 QPixmap native_report_frame(int frame,qreal ratio) {

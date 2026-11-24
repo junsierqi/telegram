@@ -43,7 +43,8 @@ def main():
         'Telegram/SourceFiles/data/data_premium_limits.cpp':['appConfigLimit("message_length_limit_default", 4096)','appConfigLimit("message_length_limit_premium", 8192)'],
         'Telegram/SourceFiles/chat_helpers/message_field.cpp':['constexpr auto kCodeLanguageLimit = 32','field->setPreCache','field->setBlockquoteCache','void EditLinkBox','void EditCodeLanguageBox'],
         'Telegram/SourceFiles/settings/settings.style':['settingsAddReplyField: InputField(defaultInputField)','textMargins: margins(0px, 10px, 32px, 2px)'],
-        'Telegram/SourceFiles/boxes/boxes.style':['markdownLinkFieldPadding: margins(22px, 0px, 22px, 10px)'],
+        'Telegram/SourceFiles/boxes/boxes.style':['markdownLinkFieldPadding: margins(22px, 0px, 22px, 10px)','"premium/star-11x11"','"chat/refresh-24x24"','"menu/timer_off-24x24"','peerQrPillStarBox: 14px'],
+        'Telegram/SourceFiles/ui/boxes/peer_qr_box.cpp':['void SetupFreeCodes(','void SaveAppearance(','tr::lng_no_paid_token_menu_restore(tr::now)'],
         'Telegram/SourceFiles/ui/chat/chat_style.cpp':['void EnsurePreCache','cache->bg.setAlpha(kDefaultBgOpacity * 255)','QColor(0, 0, 0, 192)'],
         'Telegram/SourceFiles/ui/chat/chat_style.h':['kDefaultBgOpacity = 0.12','kDefaultOutline1Opacity = 0.9','kDefaultOutline2Opacity = 0.3','kDefaultOutline3Opacity = 0.6'],
         'Telegram/Resources/langs/lang.strings':['"lng_menu_formatting" = "Formatting"','"lng_menu_formatting_blockquote" = "Quote"','"lng_formatting_code_auto" = "Auto-Detect"'],
@@ -132,12 +133,15 @@ def main():
         add(f'photo_cover_clear{suffix}.png',f'Telegram/Resources/icons/menu/cancel{suffix}.png')
     for name in ('bubble','arrow'):
         add(f'history_stash_{name}.svg',f'Telegram/Resources/icons/history_stash_{name}.svg')
+    for name,source in [('peer_qr_fee_star','premium/star'),('peer_qr_reset','chat/refresh'),('peer_qr_timer_off','menu/timer_off')]:
+        add(name+'.svg',f'Telegram/Resources/icons/{source}.svg')
     for name in ('Regular','Italic','SemiBold','SemiBoldItalic'):
         add(f'fonts/OpenSans-{name}.ttf',f'fonts/OpenSans-{name}.ttf',True)
     payload['manifest.json']=(json.dumps(dict(upstream_commit=PIN,lib_ui_commit=UI_PIN,style_consumers=styles,assets=assets),indent=2)+'\n').encode()
     payload['NOTICE.md']=(f'# Shared desktop controls\n\nOriginal Telegram Desktop resources at {PIN}; GPL-3.0-or-later.\n'
         f'Original Open Sans fonts from lib_ui {UI_PIN}; Apache-2.0.\n'
         'Masks and fonts are unchanged upstream bytes. The older reference resource archive is preserved separately.\n'
+        'Peer QR fee star/reset/timer-off vectors retain original bytes; boxes.style consumes them at11px/24px, including each device pixel ratio.\n'
         f'See https://github.com/telegramdesktop/tdesktop/blob/{PIN}/LEGAL and the embedded Open Sans license records.\n').encode()
     if args.verify_only:
         assert {p.relative_to(TARGET).as_posix() for p in TARGET.rglob('*') if p.is_file()}==set(payload)

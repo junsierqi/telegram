@@ -71,6 +71,10 @@
       "sha256": "74b5eb9e194ac132fc61c4b3c4bff23980b1fa14d473d4bd7199b6f220633735"
     },
     {
+      "path": "Telegram/SourceFiles/ui/boxes/peer_qr_box.cpp",
+      "sha256": "d72eeb47c3c03dd5957f2623ca4c544bf712ad13cc5e2033b1174a08b43fea62"
+    },
+    {
       "path": "Telegram/SourceFiles/ui/chat/chat_style.cpp",
       "sha256": "618d58df54271a74372633e691011de8a06fea94742beb2db4a41845ea9c7b48"
     },
@@ -640,6 +644,30 @@
       "repository": "tdesktop",
       "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
       "sha256": "8449cc2cb479c56a612d174ac48cfc6bc968de40796e7b95193f6aef6667f1db",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "peer_qr_fee_star.svg",
+      "source": "Telegram/Resources/icons/premium/star.svg",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "38c37f622068f4051a6bea2c0f21762579d736cff9dae9fca94d4a0a3a00ccdd",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "peer_qr_reset.svg",
+      "source": "Telegram/Resources/icons/chat/refresh.svg",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "76731b1e2d6385907aa48692b925d3c14ec949c216a132752904a3026bc89b7b",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "peer_qr_timer_off.svg",
+      "source": "Telegram/Resources/icons/menu/timer_off.svg",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "e8809bb92538b6eabbeedfbc6006b85db1a41fb67b1d77cc45df2eacc61a9b48",
       "license": "GPL-3.0-or-later"
     },
     {

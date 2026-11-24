@@ -1,0 +1,58 @@
+{
+  "schema": "native-peer-qr-art/v1",
+  "tdesktop_commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+  "rlottie_commit": "8c69fc20cf2e150db304311f1233a4b55a8892d7",
+  "source": "Telegram/Resources/animations/dog_empty.tgs",
+  "source_sha256": "a5733441dc6994068f13546510cf15ed142098d614d7ff90a616ba742f175553",
+  "json_sha256": "5286595884f4456fea4f65ae37f6b512e40259916cb205c34f134ba9f7dd0674",
+  "consumer": "Telegram/SourceFiles/ui/effects/peer_qr_gifts_panel.cpp",
+  "consumer_sha256": "8d34843456d757b2d53371fde9858047ca77667fb25b5160a84215ce71827c59",
+  "frame_count": 180,
+  "first_frame": 60,
+  "last_frame_exclusive": 240,
+  "frame_rate": 60,
+  "logical_canvas": [
+    80,
+    80
+  ],
+  "atlas_grid": [
+    30,
+    6
+  ],
+  "tools": {
+    "tools/export.cpp": "9901e83f4f9498bc5235e256437d11848a7fe1a9841c9668bb952cd48284c97f",
+    "tools/CMakeLists.txt": "837b2eee350c191c07abbe187390625914146102d1a8000e49ea620411aa61ee"
+  },
+  "atlases": [
+    {
+      "path": "dog_empty@1x.png",
+      "scale": 1,
+      "sha256": "f6b9f27f8f7ec05b1f36d533fd2cc7278af565abb342d8b9ef8f4a61417bea45",
+      "rgba_sha256": "abcc1f0533bd00c32cc43096102876073c1432aea6892b0a69138664fbee569e",
+      "size": [
+        2400,
+        480
+      ]
+    },
+    {
+      "path": "dog_empty@2x.png",
+      "scale": 2,
+      "sha256": "752f4cfbb48f0c1681b1ccde0a9dc4be80ae2210dd45632a52ef10240c0b88de",
+      "rgba_sha256": "ce7712d5c218f2536870d29c7ef12cad7d811f3cfc83e8dd6cd431e835c1432d",
+      "size": [
+        4800,
+        960
+      ]
+    },
+    {
+      "path": "dog_empty@3x.png",
+      "scale": 3,
+      "sha256": "2ce2f7c6612441f44f3c1c8754d66c69f46657a3a0ee4873fe825caf8aded0cb",
+      "rgba_sha256": "f08ca904c089171aa5729a4b8e8ec4dc8b29e93528457afd07a3231a36052302",
+      "size": [
+        7200,
+        1440
+      ]
+    }
+  ]
+}

@@ -1,5 +1,6 @@
 #pragma once
 #include <array>
+#include <vector>
 
 #include "app_desktop/desktop_rich_text.h"
 
@@ -617,10 +618,15 @@ private:
     void captureFade();
 };
 
+struct NativeQrReactionItem {
+    QString key,label,group;
+    QImage image;
+    bool selectable=true;
+};
 class NativeEmojiPanel final : public QFrame {
     Q_OBJECT
 public:
-    enum class Mode { Full, EmojiOnly, PeerTitle };
+    enum class Mode { Full, EmojiOnly, PeerTitle, QrReactions };
     enum class FieldPlacement { Automatic, Above };
     explicit NativeEmojiPanel(QWidget* parent = nullptr,Mode mode=Mode::Full);
     ~NativeEmojiPanel() override;
@@ -641,6 +647,11 @@ public:
     void setRecentTokensProvider(std::function<QStringList()> provider);
     void showAt(const QRect& globalAnchor);
     void showAt(QWidget* anchor);
+    void setQrReactions(std::vector<NativeQrReactionItem> items,bool loaded=true,QString error={});
+    void setQrPicks(QStringList keys,bool animated=true);
+    void setQrColors(QColor foreground);
+    std::function<void()> qrEscape;
+    std::function<void(QString)> qrReactionChosen;
 signals:
     void tokenSelected(QString token);
 protected:
@@ -653,6 +664,8 @@ protected:
     void hideEvent(QHideEvent* event) override;
 private:
     struct Embedded;
+    struct QrReactions;
+    std::unique_ptr<QrReactions> qr_;
     std::unique_ptr<Embedded> embedded_;
     std::function<bool()> selection_guard_;
     std::function<bool()> presentation_guard_;

@@ -10,6 +10,60 @@
 namespace telegram_like::client::app_desktop {
 
 struct PreviewReportAttempt { std::string conversation_id,reason,comment; bool accepted=false; };
+enum class PreviewQrPrivacy {Nobody,Contacts,Everyone};
+enum class PreviewQrTokenKind {Contact,Temporary,Permanent,ResetTemporary,ResetPermanent};
+struct PreviewOwnQrMetadata {
+    std::string phone,phone_label;
+    std::optional<PreviewQrPrivacy> phone_privacy,added_by_phone_privacy;
+    int message_price=0,token_lifetime_seconds=60;
+    bool contact_tokens_available=false,free_codes_available=false,permanent_codes_available=false;
+};
+struct PreviewQrTokenResult : backend::AckResult {std::string link;long long expires=0;int delay_ms=0;};
+struct PreviewQrRequestAttempt {std::string actor;PreviewQrTokenKind kind=PreviewQrTokenKind::Contact;bool accepted=false;};
+enum class PreviewQrPeerKind {Self,OtherUser,Group,Channel};
+enum class PreviewQrThemeKind {Default,Backdrop,Gift};
+struct PreviewQrThemeKey {
+    PreviewQrThemeKind kind=PreviewQrThemeKind::Default;
+    int backdrop_id=0;
+    unsigned long long gift_id=0;
+    std::vector<std::string> emoji;
+    bool operator==(const PreviewQrThemeKey&)const=default;
+};
+struct PreviewQrBackdrop {int id=0;std::string edge,center;};
+struct PreviewQrCollectible {
+    unsigned long long id=0;
+    std::string edge,center,pattern_color,model_attachment,pattern_attachment;
+};
+struct PreviewQrAppearanceMetadata {
+    PreviewQrPeerKind peer_kind=PreviewQrPeerKind::OtherUser;
+    bool public_username=false,can_edit_emoji=false;
+    bool with_emoji=false,browse_gifts=false;
+    bool backdrops_loaded=false,gifts_loaded=false,gifts_complete=false;
+    std::string backdrops_error,gifts_error;
+    std::vector<PreviewQrBackdrop> backdrops;
+    std::vector<PreviewQrCollectible> gifts;
+    PreviewQrThemeKey served;
+    bool served_kept=false;
+};
+struct PreviewQrAppearanceResult : backend::AckResult {int delay_ms=0;};
+struct PreviewQrAppearanceAttempt {
+    std::string actor,target;
+    PreviewQrThemeKey key;
+    bool accepted=false;
+};
+[[nodiscard]] bool preview_can_save_qr_appearance(const PreviewQrAppearanceMetadata&);
+[[nodiscard]] std::optional<PreviewQrAppearanceMetadata> preview_qr_appearance_metadata(const backend::ChatBackend&,const std::string& actor,const std::string& target);
+[[nodiscard]] bool preview_seed_qr_appearance(backend::ChatBackend&,const std::string& actor,const std::string& target,PreviewQrAppearanceMetadata);
+[[nodiscard]] bool preview_plan_qr_appearance_save(backend::ChatBackend&,std::string error={},std::string message={},int delay_ms=0);
+[[nodiscard]] PreviewQrAppearanceResult preview_save_qr_appearance(backend::ChatBackend&,const std::string& actor,const std::string& target,const PreviewQrThemeKey&);
+[[nodiscard]] std::vector<PreviewQrAppearanceAttempt> preview_qr_appearance_attempts(const backend::ChatBackend&);
+// Isolated frontend capability fixtures. Normal providers have no authoritative
+// QR privacy/token mapping yet and return unavailable, never an invented token.
+[[nodiscard]] std::optional<PreviewOwnQrMetadata> preview_own_qr_metadata(const backend::ChatBackend&,const std::string& actor);
+[[nodiscard]] bool preview_seed_own_qr(backend::ChatBackend&,const std::string& actor,PreviewOwnQrMetadata);
+[[nodiscard]] bool preview_plan_qr_request(backend::ChatBackend&,std::string error={},std::string message={},int delay_ms=0);
+[[nodiscard]] PreviewQrTokenResult preview_request_qr_token(backend::ChatBackend&,const std::string& actor,PreviewQrTokenKind);
+[[nodiscard]] std::vector<PreviewQrRequestAttempt> preview_qr_request_attempts(const backend::ChatBackend&);
 // Isolated preview request trace; production providers always return an empty list.
 [[nodiscard]] std::vector<PreviewReportAttempt> preview_report_attempts(const backend::ChatBackend& backend);
 

@@ -2484,8 +2484,8 @@ protected:
         if(!hasThumb())return;QPainter p(this);p.setRenderHint(QPainter::Antialiasing);p.setPen(Qt::NoPen);
         // anim::color quantizes the ratio to1..256, then truncates channels.
         const auto blend=[](QColor a,QColor b,qreal level){const int weight=std::clamp(qRound(255*level),0,255)+1;const auto channel=[weight](int from,int to){return (from*(256-weight)+to*weight)>>8;};return QColor(channel(a.red(),b.red()),channel(a.green(),b.green()),channel(a.blue(),b.blue()),channel(a.alpha(),b.alpha()));};
-        p.setBrush(blend(native_theme_color("scrollBg",QColor(0,0,0,26)),native_theme_color("scrollBgOver",QColor(0,0,0,44)),background_level_));p.drawRoundedRect(QRectF(2,3,3,std::max(0,height()-6)),1.5,1.5);
-        p.setBrush(blend(native_theme_color("scrollBarBg",QColor(0,0,0,83)),native_theme_color("scrollBarBgOver",QColor(0,0,0,122)),thumb_level_));p.drawRoundedRect(thumbRect(),1.5,1.5);
+        const auto qrInk=property("qrForeground").value<QColor>();const auto palette=[&](const char* key,QColor fallback,double alpha){if(!qrInk.isValid())return native_theme_color(key,fallback);auto color=qrInk;color.setAlphaF(color.alphaF()*alpha);return color;};p.setBrush(blend(palette("scrollBg",QColor(0,0,0,26),0.),palette("scrollBgOver",QColor(0,0,0,44),.16),background_level_));p.drawRoundedRect(QRectF(2,3,3,std::max(0,height()-6)),1.5,1.5);
+        p.setBrush(blend(palette("scrollBarBg",QColor(0,0,0,83),.6),palette("scrollBarBgOver",QColor(0,0,0,122),.8),thumb_level_));p.drawRoundedRect(thumbRect(),1.5,1.5);
     }
     void enterEvent(QEnterEvent*) override{over_=true;syncHover();}
     void leaveEvent(QEvent*) override{over_=over_bar_=false;syncHover();}
@@ -2654,6 +2654,7 @@ public:
 protected:
     void resizeEvent(QResizeEvent* event) override{QWidget::resizeEvent(event);layoutChildren();}
     bool eventFilter(QObject* watched,QEvent* event) override {
+        if(watched==editor_&&(event->type()==QEvent::FocusIn||event->type()==QEvent::FocusOut)&&property("qrForeground").value<QColor>().isValid()){update();search_->update();clear_->update();}
         if(watched==editor_ && event->type()==QEvent::KeyPress){
             auto* key=static_cast<QKeyEvent*>(event);
             if(key->key()==Qt::Key_Return || key->key()==Qt::Key_Enter){key->accept();return true;}
@@ -2661,7 +2662,7 @@ protected:
         }
         if(event->type()==QEvent::Paint && (watched==search_ || watched==clear_)){
             auto* target=static_cast<QWidget*>(watched);QPainter p(target);p.setRenderHint(QPainter::Antialiasing);
-            const auto ink=native_theme_color(watched==search_?"emojiIconFg":"menuIconFg",QColor("#999999"));
+            const auto qrInk=property("qrForeground").value<QColor>();auto weak=qrInk;if(weak.isValid()&&!editor_->hasFocus())weak.setAlphaF(weak.alphaF()*.88);const auto ink=qrInk.isValid()?weak:native_theme_color(watched==search_?"emojiIconFg":"menuIconFg",QColor("#999999"));
             if(watched==search_)desktop_assets::application_grayscale_icon(":/controls/emoji_search_input",ink).paint(&p,QRect(7,-1,24,24));
             else if(clear_level_>0.){
                 p.setOpacity(clear_level_);
@@ -2677,8 +2678,8 @@ protected:
     }
     void paintEvent(QPaintEvent*) override {
         QPainter p(this);p.setRenderHint(QPainter::Antialiasing);p.setPen(Qt::NoPen);
-        p.setBrush(native_theme_color("emojiPanHover",QColor(design::active_theme().hover)));p.drawRoundedRect(rect(),16.5,16.5);
-        if(editor_->toPlainText().isEmpty()){p.setFont(editor_->font());p.setPen(native_theme_color("emojiPanHeaderFg",QColor("#999999")));p.drawText(QPoint(37,7+QFontMetrics(editor_->font()).ascent()),tr("Search"));}
+        auto qrInk=property("qrForeground").value<QColor>();auto fill=qrInk;if(fill.isValid())fill.setAlphaF(fill.alphaF()*(editor_->hasFocus()?.4:.2));p.setBrush(qrInk.isValid()?fill:native_theme_color("emojiPanHover",QColor(design::active_theme().hover)));p.drawRoundedRect(rect(),16.5,16.5);
+        if(editor_->toPlainText().isEmpty()){p.setFont(editor_->font());auto weak=qrInk;if(weak.isValid())weak.setAlphaF(weak.alphaF()*.88);p.setPen(qrInk.isValid()?weak:native_theme_color("emojiPanHeaderFg",QColor("#999999")));p.drawText(QPoint(37,7+QFontMetrics(editor_->font()).ascent()),tr("Search"));}
     }
 private:
     void layoutChildren(){const int left=filled_?31:33;editor_->setGeometry(left,0,std::max(1,width()-left-(filled_?33:0)),32);search_->setGeometry(0,0,33,33);clear_->setGeometry(width()-33,0,33,33);search_->raise();clear_->setVisible(filled_||clear_level_>0.);clear_->raise();}
@@ -2991,9 +2992,91 @@ void NativeEmojiPanel::startOpacity(bool hiding){
     state.opacity.stop();state.hiding=hiding;state.opacity.setStartValue(from);state.opacity.setEndValue(hiding?0.:1.);state.opacity.start();
 }
 
+
+// QR reaction data is supplied by the peer/session adapter. It is separate
+// from the ordinary Unicode picker catalogue and never invents custom media.
+class NativeQrReactionCell final:public QPushButton {
+public:
+    using QPushButton::QPushButton;
+    std::function<void(QPainter&)> draw;
+protected:
+    void paintEvent(QPaintEvent*)override{QPainter p(this);p.setRenderHint(QPainter::Antialiasing);if(draw)draw(p);}
+};
+class NativeQrPicksStrip final:public QWidget {
+public:
+    using QWidget::QWidget;
+    std::function<void(QPainter&)> draw;
+protected:
+    void paintEvent(QPaintEvent*)override{QPainter p(this);p.setRenderHint(QPainter::Antialiasing);if(draw)draw(p);}
+};
+struct NativeEmojiPanel::QrReactions {
+    explicit QrReactions(NativeEmojiPanel* owner):owner(owner),timer(owner),width(owner){
+        clock.start();timer.setInterval(16);timer.setTimerType(Qt::PreciseTimer);
+        scroll=new QScrollArea(owner);scroll->setObjectName("qrReactionScroll");scroll->setFrameShape(QFrame::NoFrame);scroll->setWidgetResizable(true);scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);scroll->setVerticalScrollBar(new NativeEmojiScrollBar(scroll));scroll->viewport()->setAutoFillBackground(false);scroll->viewport()->installEventFilter(owner);
+        body=new QWidget;body->setObjectName("qrReactionBody");body->setAutoFillBackground(false);scroll->setWidget(body);
+        search=new NativeEmojiSearchBar(body);search->editor()->setObjectName("qrReactionSearch");search->queryChanged=[this](QString value){query=std::move(value);rebuild();};search->escaped=[this]{if(this->owner->qrEscape)this->owner->qrEscape();};
+        status=new QLabel(body);status->setObjectName("qrReactionStatus");status->setAlignment(Qt::AlignCenter);status->setWordWrap(true);
+        footer=new QWidget(owner);footer->setObjectName("qrReactionFooter");footer->setAttribute(Qt::WA_NoSystemBackground);footer->setStyleSheet("background:transparent;border:0;");
+        strip=new NativeQrPicksStrip(owner);strip->setObjectName("qrReactionPicks");strip->setAttribute(Qt::WA_TransparentForMouseEvents);strip->draw=[this](QPainter& p){paintStrip(p);};
+        QObject::connect(&timer,&QTimer::timeout,owner,[this]{for(auto* cell:cells)cell->update();strip->update();if(clock.elapsed()-lastPick>=110&&width.state()!=QAbstractAnimation::Running)timer.stop();});
+        width.setDuration(110);width.setEasingCurve(QEasingCurve::Linear);QObject::connect(&width,&QVariantAnimation::valueChanged,owner,[this]{strip->update();});
+        refreshColors();rebuild();
+    }
+    NativeEmojiPanel* owner;QScrollArea* scroll=nullptr;QWidget* body=nullptr;NativeEmojiSearchBar* search=nullptr;QLabel* status=nullptr;NativeQrPicksStrip* strip=nullptr;QWidget* footer=nullptr;std::vector<NativeQrReactionCell*> groups;QHash<QString,int> groupTops;QString activeGroup;
+    std::vector<NativeQrReactionItem> items;std::vector<NativeQrReactionCell*> cells;std::vector<QLabel*> headers;QStringList picks;QString query,error;bool loaded=false,layingOut=false;QColor ink=Qt::white;QElapsedTimer clock;QTimer timer;QVariantAnimation width;QHash<QString,qint64> shownAt;qint64 lastPick=-110;
+    QColor alpha(double value)const{auto color=ink;color.setAlphaF(color.alphaF()*value);return color;}
+    QImage imageFor(const NativeQrReactionItem& item,int side)const{if(!item.image.isNull())return item.image;if(item.key.startsWith("default:"))return desktop_assets::native_emoji_pixmap(item.key.mid(8),side,owner->devicePixelRatioF()).toImage();return {};}
+    QImage imageFor(const QString& key,int side)const{const auto it=std::find_if(items.begin(),items.end(),[&](const auto& item){return item.key==key;});return it!=items.end()?imageFor(*it,side):key.startsWith("default:")?desktop_assets::native_emoji_pixmap(key.mid(8),side,owner->devicePixelRatioF()).toImage():QImage();}
+    double pop(const QString& key)const{if(!shownAt.contains(key)||!native_animation_allowed(NativeAnimationCategory::Interface))return 1.;const auto value=std::clamp((clock.elapsed()-shownAt.value(key))/110.,0.,1.);return 1.-std::pow(1.-value,3.);}
+    void refreshColors(){
+        owner->setAttribute(Qt::WA_NoSystemBackground);owner->setAutoFillBackground(false);owner->setStyleSheet("background:transparent;border:none;padding:0;");scroll->setStyleSheet("QScrollArea,QWidget#qrReactionBody {background:transparent;border:0;}");
+        search->setProperty("qrForeground",ink);auto palette=search->editor()->palette();palette.setColor(QPalette::Text,ink);search->editor()->setPalette(palette);search->update();status->setStyleSheet(QString("background:transparent;color:%1;font-family:'Open Sans';font-size:13px;").arg(alpha(.88).name(QColor::HexArgb)));
+        for(auto* header:headers)header->setStyleSheet(QString("background:transparent;color:%1;font-family:'Open Sans';font-size:13px;").arg(ink.name()));
+        scroll->verticalScrollBar()->setProperty("qrForeground",ink);strip->update();for(auto* cell:cells)cell->update();for(auto* group:groups)group->update();
+    }
+    void badge(QPainter& p,QRect area,int order,double shown){
+        if(shown<=0.)return;const auto x=owner->layoutDirection()==Qt::RightToLeft?area.x()+6:area.x()+area.width()-6;const QRect disc(-7,-7,14,14);p.save();p.translate(x,area.y()+6);p.scale(shown,shown);p.setOpacity(p.opacity()*shown);p.setPen(Qt::NoPen);p.setBrush(QColor(0,0,0,153));p.drawEllipse(disc);p.setPen(Qt::white);QFont font("Open Sans");font.setPixelSize(11);font.setWeight(QFont::DemiBold);p.setFont(font);p.drawText(disc,Qt::AlignCenter,QString::number(order));p.restore();
+    }
+    void rebuild(){
+        for(auto* cell:cells)delete cell;cells.clear();for(auto* label:headers)delete label;headers.clear();
+        for(const auto& item:items){if(!query.isEmpty()&&!item.label.contains(query,Qt::CaseInsensitive)&&!item.key.contains(query,Qt::CaseInsensitive))continue;
+            auto* cell=new NativeQrReactionCell(body);cell->setObjectName("qrReactionItem");cell->setProperty("reactionKey",item.key);cell->setProperty("reactionGroup",item.group);cell->setAccessibleName(item.label.isEmpty()?item.key:item.label);cell->setToolTip(cell->accessibleName());cell->setFocusPolicy(Qt::StrongFocus);cell->setCursor(Qt::PointingHandCursor);cell->setEnabled(item.selectable);cell->setStyleSheet("background:transparent;border:0;padding:0;");
+            cell->draw=[this,cell,item](QPainter& p){const auto index=picks.indexOf(item.key);if(index>=0||cell->underMouse()||cell->isDown()||cell->hasFocus()){p.setPen(Qt::NoPen);p.setBrush(alpha(index>=0?.16:.08));p.drawRoundedRect(cell->rect(),8,8);}const auto image=imageFor(item,32);if(!image.isNull())p.drawImage(QRectF((cell->width()-32)/2.,(cell->height()-32)/2.,32,32),image);if(index>=0)badge(p,cell->rect(),index+1,pop(item.key));};
+            QObject::connect(cell,&QPushButton::clicked,owner,[this,key=item.key]{if(owner->selectionContextValid()&&owner->qrReactionChosen)owner->qrReactionChosen(key);});cells.push_back(cell);cell->show();
+        }
+        for(auto* group:groups)delete group;groups.clear();QStringList names{QString()};for(const auto& item:items)if(!item.group.isEmpty()&&!names.contains(item.group))names.push_back(item.group);
+        for(const auto& name:names){auto* button=new NativeQrReactionCell(footer);button->setObjectName("qrReactionGroup");button->setProperty("reactionGroup",name);button->setAccessibleName(name.isEmpty()?QStringLiteral("Recent"):name);button->setToolTip(button->accessibleName());button->setFocusPolicy(Qt::StrongFocus);button->setCursor(Qt::PointingHandCursor);button->setStyleSheet("background:transparent;border:0;padding:0;");
+            button->draw=[this,button,name](QPainter& p){if(activeGroup==name||button->underMouse()){p.setPen(Qt::NoPen);p.setBrush(alpha(.16));p.drawRoundedRect(QRectF(1,4,28,28),8,8);}if(name.isEmpty())desktop_assets::native_icon("emoji_recent",24,ink).paint(&p,QRect(3,6,24,24));};
+            QObject::connect(button,&QPushButton::clicked,owner,[this,name]{if(!owner->selectionContextValid())return;activeGroup=name;search->cancel();scroll->verticalScrollBar()->setValue(groupTops.value(name,0));for(auto* group:groups)group->update();});groups.push_back(button);button->show();}
+        status->setText(!error.isEmpty()?error:!loaded?QStringLiteral("Loading…"):query.isEmpty()?QStringLiteral("No reactions available"):QStringLiteral("No matching emoji"));status->setVisible(cells.empty());layout();refreshColors();
+    }
+    void layout(){
+        if(layingOut)return;layingOut=true;const auto reset=qScopeGuard([this]{layingOut=false;});
+        footer->setGeometry(0,0,owner->width(),36);footer->raise();for(int i=0;i<int(groups.size());++i)groups[i]->setGeometry(3+i*30,0,30,36);scroll->setGeometry(8,36,std::max(0,owner->width()-8),std::max(0,owner->height()-36));search->setGeometry(1,11,std::max(0,body->width()-3),33);
+        // Source defaultEmojiPan desired37, padding7/4 and verticalSub1.
+        const int inner=std::max(1,body->width()+3),columns=std::max(1,inner/37),single=inner/columns,left=(inner-columns*single)/2;
+        int top=49,column=0;QString group;groupTops.clear();groupTops[QString()]=0;
+        for(auto* label:headers)delete label;headers.clear();
+        for(auto* cell:cells){const auto next=cell->property("reactionGroup").toString();if(next!=group){if(column){top+=single-2;column=0;}group=next;groupTops[group]=top;if(!group.isEmpty()){auto* title=new QLabel(group,body);title->setStyleSheet(QString("background:transparent;color:%1;font-family:'Open Sans';font-size:13px;").arg(ink.name()));title->setGeometry(14,top+10,std::max(0,body->width()-28),20);title->show();headers.push_back(title);top+=33;}}
+            cell->setGeometry(left+column*single,top,single,single-2);if(++column==columns){column=0;top+=single-2;}}
+        if(column)top+=single-2;body->setMinimumHeight(std::max(scroll->viewport()->height(),top+7));status->setGeometry(14,49,std::max(0,body->width()-28),std::max(0,owner->height()-98));strip->setGeometry(0,owner->height()-18-44,owner->width(),44);strip->raise();
+    }
+    void setPicks(QStringList keys,bool animated){
+        keys.removeAll(QString());keys.removeDuplicates();keys=keys.mid(0,6);if(picks==keys)return;const auto now=clock.elapsed();for(const auto& key:keys)if(!picks.contains(key)&&animated)shownAt[key]=now;lastPick=now;const auto from=width.state()==QAbstractAnimation::Running?width.currentValue().toDouble():18.+picks.size()*34.;picks=std::move(keys);width.stop();if(animated&&native_animation_allowed(NativeAnimationCategory::Interface)){width.setStartValue(from);width.setEndValue(18.+picks.size()*34.);width.start();timer.start();}else{shownAt.clear();timer.stop();}for(auto* cell:cells)cell->update();strip->update();
+    }
+    void paintStrip(QPainter& p){
+        if(picks.isEmpty())return;const auto capsuleWidth=width.state()==QAbstractAnimation::Running?width.currentValue().toDouble():18.+picks.size()*34.;const QRectF capsule((strip->width()-capsuleWidth)/2.,0,capsuleWidth,44);QPainterPath clip;clip.addRoundedRect(capsule,22,22);p.fillPath(clip,alpha(.2));p.setClipPath(clip);p.setRenderHint(QPainter::SmoothPixmapTransform);
+        for(int i=0;i<picks.size();++i){const auto size=26*pop(picks[i]);const auto image=imageFor(picks[i],26);if(!image.isNull())p.drawImage(QRectF(capsule.x()+9+17+i*34-size/2.,22-size/2.,size,size),image);}
+    }
+};
+
+
 NativeEmojiPanel::NativeEmojiPanel(QWidget* parent,Mode mode)
-    : QFrame(parent, Qt::Popup | Qt::FramelessWindowHint),mode_(mode) {
+    : QFrame(parent, mode==Mode::QrReactions?Qt::Widget:Qt::Popup | Qt::FramelessWindowHint),mode_(mode) {
     setObjectName("emojiPanelPopup");
+    if(mode_==Mode::QrReactions){
+        setAttribute(Qt::WA_DeleteOnClose,false);setFocusPolicy(Qt::StrongFocus);setAccessibleName(tr("QR code emoji"));qr_=std::make_unique<QrReactions>(this);return;
+    }
     setAttribute(Qt::WA_DeleteOnClose);
     setAttribute(Qt::WA_TranslucentBackground);
     setAccessibleName(mode_!=Mode::Full ? tr("Emoji") : tr("Emoji, stickers and GIFs"));
@@ -3075,8 +3158,13 @@ NativeEmojiPanel::NativeEmojiPanel(QWidget* parent,Mode mode)
 }
 
 NativeEmojiPanel::~NativeEmojiPanel(){if(qApp)qApp->removeEventFilter(this);}
+void NativeEmojiPanel::setQrReactions(std::vector<NativeQrReactionItem> items,bool loaded,QString error){if(!qr_)return;qr_->items=std::move(items);qr_->loaded=loaded;qr_->error=std::move(error);qr_->rebuild();}
+void NativeEmojiPanel::setQrPicks(QStringList keys,bool animated){if(qr_)qr_->setPicks(std::move(keys),animated&&isVisible());}
+void NativeEmojiPanel::setQrColors(QColor foreground){if(!qr_||!foreground.isValid())return;qr_->ink=foreground;qr_->refreshColors();}
+
 
 void NativeEmojiPanel::setEmbedded(bool enabled){
+    if(qr_)return;
     if(mode_==Mode::PeerTitle || enabled==bool(embedded_) || (enabled&&!parentWidget()))return;
     hide();
     if(enabled){setWindowFlags(Qt::Widget);setAttribute(Qt::WA_DeleteOnClose,false);setFocusPolicy(Qt::NoFocus);embedded_=std::make_unique<Embedded>(this);parentWidget()->installEventFilter(this);qApp->installEventFilter(this);}
@@ -3304,6 +3392,7 @@ void NativeEmojiPanel::showAt(const QRect& globalAnchor) {
 }
 
 void NativeEmojiPanel::paintEvent(QPaintEvent*) {
+    if(qr_)return;
     if(embedded_&&embedded_->renderer&&!embedded_->capturing)return;
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
@@ -3326,6 +3415,7 @@ void NativeEmojiPanel::showAt(QWidget* anchor) {
 }
 
 bool NativeEmojiPanel::eventFilter(QObject* watched,QEvent* event) {
+    if(qr_){if(watched==qr_->scroll->viewport()&&event->type()==QEvent::Resize)QTimer::singleShot(0,this,[this]{if(qr_)qr_->layout();});return QFrame::eventFilter(watched,event);}
     if(embedded_&&mode_==Mode::EmojiOnly&&embedded_->hover_enabled&&watched==tracked_anchor_){
         if(event->type()==QEvent::Enter){showAt(tracked_anchor_);hoverAnchorEntered(static_cast<QEnterEvent*>(event)->globalPosition().toPoint());}
         else if(event->type()==QEvent::Leave){
@@ -3375,11 +3465,13 @@ bool NativeEmojiPanel::eventFilter(QObject* watched,QEvent* event) {
 }
 
 void NativeEmojiPanel::keyPressEvent(QKeyEvent* event) {
+    if(qr_&&event->key()==Qt::Key_Escape){if(qrEscape)qrEscape();event->accept();return;}
     if (event->key() == Qt::Key_Escape && (!isDocked()||(variant_picker_&&variant_picker_->active()))) { if(variant_picker_ && variant_picker_->active()) variant_picker_->dismiss(); else close(); event->accept(); }
     else QFrame::keyPressEvent(event);
 }
 
 void NativeEmojiPanel::resizeEvent(QResizeEvent* event) {
+    if(qr_){QFrame::resizeEvent(event);qr_->layout();return;}
     if(embedded_&&embedded_->renderer)finishPresentation();
     QFrame::resizeEvent(event);
     if(scroll_) updateTab();

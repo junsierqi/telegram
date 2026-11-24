@@ -118,6 +118,7 @@ if(Qt6_FOUND)
         app_desktop/native_typing.cpp app_desktop/native_typing.h
         app_desktop/native_media_layout.cpp app_desktop/native_media_layout.h
         app_desktop/desktop_assets.cpp app_desktop/desktop_assets.h
+        app_desktop/desktop_peer_qr.cpp app_desktop/desktop_peer_qr.h
         app_desktop/native_panel_animation.cpp app_desktop/native_panel_animation.h
         app_desktop/desktop_widgets.cpp app_desktop/desktop_widgets.h
         app_desktop/desktop_rich_text.h
@@ -192,6 +193,12 @@ if(Qt6_FOUND)
     qt_add_resources(app_desktop desktop_control_assets PREFIX "/controls"
         BASE "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/application/controls"
         FILES ${TELEGRAM_CONTROL_ASSETS})
+    file(GLOB TELEGRAM_PEER_QR_ASSETS CONFIGURE_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/application/peer_qr/*.png"
+        "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/application/peer_qr/*.tgs")
+    qt_add_resources(app_desktop desktop_peer_qr_assets PREFIX "/peer_qr"
+        BASE "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/application/peer_qr"
+        FILES ${TELEGRAM_PEER_QR_ASSETS})
     # M138: BubbleListView / BubbleMessageModel / BubbleDelegate are
     # Q_OBJECT types — AUTOMOC must be on so the build generates the
     # moc_*.cpp glue. qt_add_executable does not flip this on by itself

@@ -9,6 +9,7 @@
 #include <QStringView>
 #include <QVector>
 #include <array>
+#include <vector>
 
 class QPainter;
 
@@ -62,6 +63,7 @@ QIcon native_photo_tool_icon(const QString& name, int frame);
 // Original100px TTL illustration,180frames at60fps; RGBA stays unchanged.
 QPixmap native_ttl_frame(int frame,qreal device_pixel_ratio=1.);
 QPixmap native_report_frame(int frame,qreal device_pixel_ratio=1.);
+QPixmap native_peer_qr_empty_frame(int frame,qreal device_pixel_ratio=1.);
 QPixmap native_sharing_frame(int frame,qreal device_pixel_ratio=1.);
 
 // Pinned original generator catalogue and72px atlas cells; GUI thread only.
@@ -80,6 +82,13 @@ QPixmap native_emoji_pixmap(const QString& token,int side=24,qreal device_pixel_
 // Native PeerQr 248px alpha mask, rounded modules and original center plane.
 // Scale1..8 is an integer physical output multiplier; no internal quiet zone.
 QImage native_peer_qr_mask(const QString& text,int scale=1);
+struct NativePeerQrMatrix {int size=0;std::vector<bool> values;};
+// Peer QR Encode follows original lib_qr's UTF-8 encodeText (no extra ECI segment).
+// Empty/oversized/NUL-containing input returns an empty matrix.
+NativePeerQrMatrix native_peer_qr_matrix(const QString& text);
+// PeerQrSurface's plain ink image: source rounded modules, oversample2/smooth scale.
+// The card renderer owns the center disk/white plane. DPR1..8, physical side<=4096.
+QImage native_peer_qr_image(const QString& text,int side,const QColor& ink,int scale=1);
 QImage native_qr_gradient(const QSize& target,const std::array<QColor,4>& colors,int half_degree_step=0);
 
 QPixmap qr_pixmap(const QString& text, int side = 240,
