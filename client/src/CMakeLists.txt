@@ -118,6 +118,7 @@ if(Qt6_FOUND)
         app_desktop/native_typing.cpp app_desktop/native_typing.h
         app_desktop/native_media_layout.cpp app_desktop/native_media_layout.h
         app_desktop/desktop_assets.cpp app_desktop/desktop_assets.h
+        app_desktop/native_panel_animation.cpp app_desktop/native_panel_animation.h
         app_desktop/desktop_widgets.cpp app_desktop/desktop_widgets.h
         app_desktop/desktop_rich_text.h
         app_desktop/desktop_rich_markdown.cpp app_desktop/desktop_rich_html.cpp

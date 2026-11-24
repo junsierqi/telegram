@@ -1,5 +1,6 @@
 #include "app_desktop/desktop_widgets.h"
 #include "app_desktop/desktop_animation_policy.h"
+#include "app_desktop/native_panel_animation.h"
 #include "app_desktop/design_tokens.h"
 #include "app_desktop/desktop_assets.h"
 #include "app_desktop/prepared_files.h"
@@ -2444,7 +2445,7 @@ protected:
         QPainter p(this);p.setRenderHint(QPainter::Antialiasing);
         if(underMouse()||isDown()) {p.setPen(Qt::NoPen);p.setBrush(native_theme_color("emojiPanHover",QColor("#f1f1f1")));p.drawRoundedRect(QRectF((width()-34)/2,(height()-32)/2,34,32),8,8);}
         const QRect glyph((width()-24)/2,(height()-24)/2,24,24);
-        if(!icon().isNull())icon().paint(&p,glyph);else{QFont font("Segoe UI Emoji");font.setPixelSize(24);p.setFont(font);p.setPen(native_theme_color("windowFg",Qt::black));p.drawText(rect(),Qt::AlignCenter,text());}
+        if(!icon().isNull())p.drawPixmap(glyph.topLeft(),desktop_assets::native_emoji_pixmap(property("token").toString(),24,p.device()->devicePixelRatioF()));else{QFont font("Segoe UI Emoji");font.setPixelSize(24);p.setFont(font);p.setPen(native_theme_color("windowFg",Qt::black));p.drawText(rect(),Qt::AlignCenter,text());}
     }
     void mousePressEvent(QMouseEvent* event) override {
         if(event->button()!=Qt::LeftButton) { QPushButton::mousePressEvent(event); return; }
@@ -2691,36 +2692,80 @@ public:
     explicit NativeEmojiPanelShadow(QWidget* parent):QWidget(parent){setObjectName("emojiPanelShadow");setAttribute(Qt::WA_TransparentForMouseEvents);setAttribute(Qt::WA_NoSystemBackground);setFocusPolicy(Qt::NoFocus);}
 protected:
     void paintEvent(QPaintEvent*) override {
+        QPainter p(this);if(paintFrame&&paintFrame(p))return;
         const int scale=std::clamp(qCeil(devicePixelRatioF()),1,3);static std::array<QImage,3> caches;
-        auto& image=caches[scale-1];if(image.isNull())image=prepare(scale);
+        auto& image=caches[scale-1];if(image.isNull())image=native_panel_shadow_cache(scale);
         const auto box=rect().adjusted(10,10,-10,-10),outer=box.marginsAdded(QMargins(5,4,5,6));const int cw=std::max(0,outer.width()-26),ch=std::max(0,outer.height()-26);
-        QPainter p(this);p.setOpacity(.25);
+        p.setOpacity(.25);
         const auto fill=[&](QRect target,QRect source){if(target.width()>0&&target.height()>0)p.drawImage(target,image,QRect(source.topLeft()*scale,source.size()*scale));};
         fill({outer.x(),outer.y(),13,12},{0,0,13,12});fill({outer.x()+13+cw,outer.y(),13,12},{15,0,13,12});
         fill({outer.x(),outer.y()+12+ch,13,14},{0,14,13,14});fill({outer.x()+13+cw,outer.y()+12+ch,13,14},{15,14,13,14});
         fill({outer.x()+13,outer.y(),cw,12},{13,0,2,12});fill({outer.x()+13,outer.y()+12+ch,cw,14},{13,14,2,14});
         fill({outer.x(),outer.y()+12,13,ch},{0,12,13,2});fill({outer.x()+13+cw,outer.y()+12,13,ch},{15,12,13,2});
     }
-private:
-    static QImage prepare(int scale){
-        QImage image(QSize(28,28)*scale,QImage::Format_ARGB32_Premultiplied);image.setDevicePixelRatio(scale);image.fill(Qt::transparent);
-        {QPainter p(&image);p.setRenderHint(QPainter::Antialiasing);p.setPen(Qt::NoPen);p.setBrush(Qt::white);p.drawRoundedRect(QRectF(5,5,18,18),8,8);}
-        const int width=image.width(),height=image.height(),radius=5*scale,divider=(radius+1)*(radius+1);QVector<int> middle(width*height);
-        for(int y=0;y<height;++y)for(int x=0;x<width;++x){int sum=0;for(int offset=-radius;offset<=radius;++offset)sum+=(radius+1-std::abs(offset))*qBlue(image.pixel(std::clamp(x+offset,0,width-1),y));middle[y*width+x]=sum/divider;}
-        for(int y=0;y<height;++y)for(int x=0;x<width;++x){int sum=0;for(int offset=-radius;offset<=radius;++offset)sum+=(radius+1-std::abs(offset))*middle[std::clamp(y+offset,0,height-1)*width+x];image.setPixel(x,y,qRgba(0,0,0,sum/divider));}
-        {QPainter p(&image);p.setRenderHint(QPainter::Antialiasing);p.setCompositionMode(QPainter::CompositionMode_DestinationOut);p.setPen(Qt::NoPen);p.setBrush(Qt::white);p.drawRoundedRect(QRectF(5,4,18,18),8,8);}
-        return image;
-    }
+public:
+    std::function<bool(QPainter&)> paintFrame;
+
 };
 
 struct NativeEmojiPanel::Embedded {
-    explicit Embedded(NativeEmojiPanel* panel):timer(panel){
+    explicit Embedded(NativeEmojiPanel* panel):timer(panel),reveal(panel),opacity(panel){
         shadow=new NativeEmojiPanelShadow(panel->parentWidget());shadow->hide();timer.setInterval(100);
+        reveal.setObjectName("emojiPanelReveal");opacity.setObjectName("emojiPanelOpacity");
+        reveal.setDuration(200);opacity.setDuration(200);reveal.setEasingCurve(QEasingCurve::Linear);opacity.setEasingCurve(QEasingCurve::Linear);
         QObject::connect(&timer,&QTimer::timeout,panel,[panel]{if(!panel->selectionContextValid())panel->hide();});
+        const auto update=[panel]{if(panel->embedded_&&panel->embedded_->shadow)panel->embedded_->shadow->update();};
+        QObject::connect(&reveal,&QVariantAnimation::valueChanged,panel,update);QObject::connect(&opacity,&QVariantAnimation::valueChanged,panel,update);
+        QObject::connect(&reveal,&QVariantAnimation::finished,panel,[panel]{if(panel->embedded_->opacity.state()==QAbstractAnimation::Stopped)panel->finishPresentation();});
+        QObject::connect(&opacity,&QVariantAnimation::finished,panel,[panel]{if(panel->embedded_->hiding)panel->hide();else if(panel->embedded_->reveal.state()==QAbstractAnimation::Stopped)panel->finishPresentation();});
+        shadow->paintFrame=[panel](QPainter& painter){auto& state=*panel->embedded_;if(state.capturing||!state.renderer)return false;
+            const auto progress=state.reveal.state()==QAbstractAnimation::Stopped?1.:state.reveal.currentValue().toDouble();
+            const auto level=state.opacity.state()==QAbstractAnimation::Stopped?1.:state.opacity.currentValue().toDouble();
+            if(state.reveal.state()!=QAbstractAnimation::Stopped)state.renderer->paintFrame(painter,0,0,state.shadow->width(),progress,level);
+            else {painter.setOpacity(level);painter.drawImage(QPoint(),state.cache);}
+            return true;};
     }
     ~Embedded(){delete shadow.data();}
-    QPointer<QWidget> shadow,return_focus;QRect anchor_in_parent;QTimer timer;
+    QPointer<NativeEmojiPanelShadow> shadow;QPointer<QWidget> return_focus,animation_focus;QRect anchor_in_parent;QTimer timer;
+    NativeVariantAnimation reveal,opacity;std::unique_ptr<NativePanelAnimation> renderer;QImage cache;
+    QVector<QPointer<QWidget>> children;bool capturing=false,hiding=false;
 };
+
+// TabbedPanel captures its final image before hiding children. The sibling
+// paints the complete animation frame, including the original shadow padding.
+void NativeEmojiPanel::startPresentation(){
+    if(!embedded_||!isVisible())return;auto& state=*embedded_;finishPresentation();
+    if(!native_animation_allowed(NativeAnimationCategory::Interface)||width()<32||height()<32)return;
+    const int ratio=std::clamp(qCeil(devicePixelRatioF()),1,3);state.capturing=true;
+    state.cache=QImage((size()+QSize(20,20))*ratio,QImage::Format_ARGB32_Premultiplied);state.cache.setDevicePixelRatio(ratio);state.cache.fill(Qt::transparent);
+    {QPainter painter(&state.cache);state.shadow->render(&painter);painter.translate(10,10);render(&painter);}
+    state.capturing=false;state.renderer=std::make_unique<NativePanelAnimation>(QColor(design::active_theme().surface),ratio,NativePanelAnimation::Origin::BottomRight,layoutDirection()==Qt::RightToLeft);
+    QImage mask(QSize(24,24)*ratio,QImage::Format_ARGB32_Premultiplied);mask.fill(Qt::transparent);
+    {QPainter painter(&mask);painter.setRenderHint(QPainter::Antialiasing);painter.setRenderHint(QPainter::SmoothPixmapTransform);painter.setPen(Qt::NoPen);painter.setBrush(Qt::white);painter.drawRoundedRect(0,0,24*ratio,24*ratio,8*ratio,8*ratio);}
+    std::array<QImage,4> corners;for(int i=0;i<4;++i){corners[i]=mask.copy((i%2)*16*ratio,(i/2)*16*ratio,8*ratio,8*ratio);corners[i].setDevicePixelRatio(ratio);}
+    state.renderer->setCornerMasks(corners);state.renderer->setFinalImage(QImage(state.cache),QRect(QPoint(10,10)*ratio,size()*ratio),8);state.renderer->start();
+    const auto focus=QApplication::focusWidget();if(focus&&isAncestorOf(focus))state.animation_focus=focus;
+    for(auto* child:findChildren<QWidget*>(QString(),Qt::FindDirectChildrenOnly))if(!child->isHidden()){state.children.push_back(child);child->hide();}
+    state.shadow->raise();state.reveal.setStartValue(0.);state.reveal.setEndValue(1.);state.reveal.start();update();
+}
+
+void NativeEmojiPanel::finishPresentation(){
+    if(!embedded_)return;auto& state=*embedded_;state.reveal.stop();state.opacity.stop();state.hiding=false;state.renderer.reset();state.cache={};
+    const auto children=std::exchange(state.children,{});for(const auto& child:children)if(child)child->show();
+    if(isVisible()&&state.animation_focus&&selectionContextValid()&&!QApplication::focusWidget())state.animation_focus->setFocus(Qt::OtherFocusReason);state.animation_focus=nullptr;
+    updateEmbeddedShadow();update();
+}
+
+bool NativeEmojiPanel::isHiding() const{return embedded_&&embedded_->hiding;}
+void NativeEmojiPanel::hideAnimated(){if(!embedded_){hide();return;}if(!isVisible()||isHiding())return;if(!selectionContextValid()){hide();return;}startOpacity(true);}
+void NativeEmojiPanel::startOpacity(bool hiding){
+    if(!embedded_||!isVisible())return;auto& state=*embedded_;
+    if(!native_animation_allowed(NativeAnimationCategory::Interface)){if(hiding)hide();else finishPresentation();return;}
+    if(!state.renderer){startPresentation();if(!state.renderer){if(hiding)hide();return;}state.reveal.stop();}
+    // anim::Simple::start restarts from the current value when interrupted.
+    const auto from=state.opacity.state()==QAbstractAnimation::Stopped?(hiding?1.:0.):state.opacity.currentValue().toDouble();
+    state.opacity.stop();state.hiding=hiding;state.opacity.setStartValue(from);state.opacity.setEndValue(hiding?0.:1.);state.opacity.start();
+}
 
 NativeEmojiPanel::NativeEmojiPanel(QWidget* parent,Mode mode)
     : QFrame(parent, Qt::Popup | Qt::FramelessWindowHint),mode_(mode) {
@@ -2843,18 +2888,19 @@ void NativeEmojiPanel::refreshVariantPreferences(){
     }
 }
 
-void NativeEmojiPanel::updateEmbeddedShadow(){if(embedded_&&embedded_->shadow){embedded_->shadow->setGeometry(geometry().adjusted(-10,-10,10,10));embedded_->shadow->stackUnder(this);embedded_->shadow->setVisible(isVisible());}}
+void NativeEmojiPanel::updateEmbeddedShadow(){if(embedded_&&embedded_->shadow){embedded_->shadow->setGeometry(geometry().adjusted(-10,-10,10,10));if(embedded_->renderer&&!embedded_->capturing)embedded_->shadow->raise();else embedded_->shadow->stackUnder(this);embedded_->shadow->setVisible(isVisible());}}
 void NativeEmojiPanel::moveEvent(QMoveEvent* event){QFrame::moveEvent(event);updateEmbeddedShadow();}
 void NativeEmojiPanel::showEvent(QShowEvent* event){QFrame::showEvent(event);if(embedded_){updateEmbeddedShadow();embedded_->timer.start();}}
 void NativeEmojiPanel::hideEvent(QHideEvent* event){
     if(variant_picker_)variant_picker_->hideFast();
-    if(embedded_){embedded_->timer.stop();if(embedded_->shadow)embedded_->shadow->hide();const auto focus=QApplication::focusWidget();if(focus&&(focus==this||isAncestorOf(focus))&&embedded_->return_focus&&selectionContextValid())embedded_->return_focus->setFocus(Qt::OtherFocusReason);}
+    if(embedded_){finishPresentation();embedded_->timer.stop();if(embedded_->shadow)embedded_->shadow->hide();const auto focus=QApplication::focusWidget();if(focus&&(focus==this||isAncestorOf(focus))&&embedded_->return_focus&&selectionContextValid())embedded_->return_focus->setFocus(Qt::OtherFocusReason);}
     QFrame::hideEvent(event);
 }
 
 void NativeEmojiPanel::setRecentTokens(QStringList tokens){
     tokens.removeAll(QString());tokens.removeDuplicates();tokens=tokens.mid(0,64);if(recent_==tokens)return;
     const int savedCategory=std::clamp(category_,0,7),savedOffset=scroll_->verticalScrollBar()->value(),savedTop=emoji_section_top_[savedCategory];
+    if(embedded_&&embedded_->renderer)finishPresentation();
     recent_=std::move(tokens);if(variant_picker_)variant_picker_->hideFast();
     for(int index=emoji_cells_.size()-1;index>=0;--index)if(emoji_cells_[index]->property("emojiSection").toInt()==0){delete emoji_cells_[index];emoji_cells_.removeAt(index);}
     const auto preferences=QSettings().value("emoji/variants").toMap();for(int index=0;index<recent_.size();++index)emoji_cells_.push_back(makeEmojiCell(recent_[index],0,index,preferences));
@@ -2971,7 +3017,7 @@ void NativeEmojiPanel::showAt(const QRect& globalAnchor) {
         const int desired=margins+std::clamp(qRound(.75*(bottom-margins))-20,278,640);
         const int h=std::min(desired,std::max(1,owner->height()-20)),w=std::min(345,std::max(1,owner->width()-20));
         resize(w,h);move(std::max(0,owner->width()-10-w),std::clamp(bottom-10-h,0,std::max(0,owner->height()-h-10)));
-        show();raise();updateEmbeddedShadow();return;
+        show();raise();updateEmbeddedShadow();if(!alreadyVisible)startPresentation();else if(isHiding())startOpacity(false);return;
     }
     // TabbedPanel::updateContentHeight:43px tabs minus the shared1px line,
     //36px footer,20px outer shadow padding and source0.75/278/640 bounds.
@@ -3010,6 +3056,7 @@ void NativeEmojiPanel::showAt(const QRect& globalAnchor) {
 }
 
 void NativeEmojiPanel::paintEvent(QPaintEvent*) {
+    if(embedded_&&embedded_->renderer&&!embedded_->capturing)return;
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
     if(embedded_){painter.setPen(Qt::NoPen);painter.setBrush(QColor(design::active_theme().surface));painter.drawRoundedRect(QRectF(rect()),8.,8.);return;}
@@ -3056,6 +3103,7 @@ void NativeEmojiPanel::keyPressEvent(QKeyEvent* event) {
 }
 
 void NativeEmojiPanel::resizeEvent(QResizeEvent* event) {
+    if(embedded_&&embedded_->renderer)finishPresentation();
     QFrame::resizeEvent(event);
     if(scroll_) updateTab();
     QPainterPath outline;

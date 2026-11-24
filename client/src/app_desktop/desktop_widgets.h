@@ -581,6 +581,8 @@ public:
     explicit NativeEmojiPanel(QWidget* parent = nullptr,Mode mode=Mode::Full);
     ~NativeEmojiPanel() override;
     void setEmbedded(bool embedded);
+    void hideAnimated();
+    [[nodiscard]] bool isHiding() const;
     void setSelectionGuard(std::function<bool()> guard);
     [[nodiscard]] bool selectionContextValid() const;
     void setRecentTokens(QStringList tokens);
@@ -604,6 +606,9 @@ private:
     void finishSelection(QString token,QString variantBase={});
     void refreshVariantPreferences();
     void updateEmbeddedShadow();
+    void startPresentation();
+    void finishPresentation();
+    void startOpacity(bool hiding);
     void rebuildGrid();
     void updateTab();
     void layoutEmojiGrid();
