@@ -1227,7 +1227,10 @@ public:
     void goBack() {if(history_.size()<2||isAnimating())return;history_.pop_back();changeIndex(history_.back(),true);}
     int previousIndex() const {return history_.size()>1?history_[history_.size()-2]:-1;}
     int historyDepth() const {return int(history_.size());}
-    bool isAnimating() const {return slide_.state()!=QAbstractAnimation::Stopped;}
+    bool isAnimating() const {return slide_.state()!=QAbstractAnimation::Stopped||(cover_busy_&&cover_busy_());}
+    void setCoverTransitionHandlers(std::function<bool(QWidget*,int)> prepare,std::function<void()> start,
+        std::function<void(bool)> finish,std::function<bool()> busy){cover_prepare_=std::move(prepare);cover_start_=std::move(start);cover_finish_=std::move(finish);cover_busy_=std::move(busy);}
+    void resumeDeferredFocus(){restoreFocus();}
     void setFocusRestoreGuard(std::function<bool()> guard){focus_guard_=std::move(guard);}
     void focusWhenReady(QWidget* target){pending_focus_=target;if(!isAnimating())restoreFocus();}
 protected:
@@ -1248,7 +1251,9 @@ private:
     }
     void changeIndex(int index,bool back){
         finishSlide(false);const auto old=QPointer<QWidget>(currentWidget());const bool ordinary=old&&currentIndex()!=0&&index!=0&&isVisible()&&desktop_ui::native_animation_allowed(desktop_ui::NativeAnimationCategory::Interface);
-        const auto was=ordinary?capturePage(old):QPixmap();const QPointer<NativeIntroHistoryTabs> alive(this);QTabWidget::setCurrentIndex(index);if(!alive||!ordinary||!old||!currentWidget())return;
+        const bool cover=old&&(currentIndex()==0||index==0)&&isVisible()&&desktop_ui::native_animation_allowed(desktop_ui::NativeAnimationCategory::Interface)&&cover_prepare_&&cover_prepare_(old,index);
+        const auto was=ordinary?capturePage(old):QPixmap();const QPointer<NativeIntroHistoryTabs> alive(this);QTabWidget::setCurrentIndex(index);if(!alive)return;
+        if(cover&&cover_start_){cover_start_();return;}if(!ordinary||!old||!currentWidget())return;
         auto* page=currentWidget();const auto now=capturePage(page);if(was.isNull()||now.isNull())return;
         if(!layer_)layer_=new NativeIntroSlideLayer(this);layer_->setGeometry(rect());layer_->departing=was;layer_->arriving=now;layer_->back=back;layer_->progress=0;layer_->origin=page->mapTo(this,snapshotRect(page).topLeft());
         slide_page_=page;hidden_children_.clear();for(auto* child:page->findChildren<QWidget*>(QString(),Qt::FindDirectChildrenOnly))if(!child->isHidden()){hidden_children_.push_back(child);child->hide();}
@@ -1256,10 +1261,11 @@ private:
     }
     void restoreFocus(){if(!pending_focus_||!currentWidget()||!isVisible()||!pending_focus_->isVisible()||!focus_guard_||!focus_guard_())return;if(pending_focus_==currentWidget()||currentWidget()->isAncestorOf(pending_focus_))pending_focus_->setFocus(Qt::OtherFocusReason);}
     void finishSlide(bool focus){
-        if(finishing_)return;const QScopedValueRollback<bool> guard(finishing_,true);slide_.stop();if(layer_)layer_->hide();
+        if(finishing_)return;const QScopedValueRollback<bool> guard(finishing_,true);if(cover_finish_)cover_finish_(focus);slide_.stop();if(layer_)layer_->hide();
         const auto children=std::exchange(hidden_children_,{});for(const auto& child:children)if(child)child->show();if(slide_page_&&slide_page_->layout())slide_page_->layout()->activate();slide_page_=nullptr;
         if(layer_){layer_->departing={};layer_->arriving={};}if(focus)restoreFocus();
     }
+    std::function<bool(QWidget*,int)> cover_prepare_;std::function<void()> cover_start_;std::function<void(bool)> cover_finish_;std::function<bool()> cover_busy_;
     QVector<int> history_{0};NativeVariantAnimation slide_;QPointer<NativeIntroSlideLayer> layer_;QPointer<QWidget> slide_page_,pending_focus_;QVector<QPointer<QWidget>> hidden_children_;std::function<bool()> focus_guard_;bool finishing_=false;
 };
 
@@ -4396,6 +4402,146 @@ private:
     }
     NativeTopBarButton* back_;
     NativeBoxButton* settings_;
+};
+
+// Intro::Step cover animation and Widget controls live in AuthSurface coordinates.
+// The QWidget remains an ordinary child; caches never create a native window.
+class NativeIntroCoverTransition final : public QWidget {
+public:
+    NativeIntroCoverTransition(QWidget* owner,NativeIntroHistoryTabs* tabs,QWidget* chrome,
+        QWidget* back,QWidget* settings,QWidget* next,std::function<bool()> focusGuard)
+    :QWidget(owner),tabs_(tabs),chrome_(chrome),back_(back),settings_(settings),welcome_next_(next),motion_(this),focus_guard_(std::move(focusGuard)){
+        setObjectName("introCoverTransitionLayer");setFocusPolicy(Qt::StrongFocus);
+        setAttribute(Qt::WA_NoSystemBackground);setStyleSheet("background:transparent;border:0;");hide();
+        motion_.setObjectName("introCoverTransitionMotion");motion_.setEasingCurve(QEasingCurve::Linear);
+        connect(&motion_,&QVariantAnimation::valueChanged,this,[this](const QVariant& value){elapsed_=value.toReal();if(elapsed_>=200&&!restored_)restoreStep(true,true);update();});
+        connect(&motion_,&QVariantAnimation::finished,this,[this]{finish(true);});
+        owner->installEventFilter(this);
+    }
+    ~NativeIntroCoverTransition() override {finish(false);}
+    bool busy()const{return preparing_||(!restored_&&motion_.state()!=QAbstractAnimation::Stopped);}
+    bool prepare(QWidget* old,int index){
+        finish(false);if(!tabs_||!parentWidget()||!old||index<0||index>=tabs_->count())return false;
+        if(parentWidget()->layout())parentWidget()->layout()->activate();
+        arriving_cover_=index==0;old_index_=tabs_->currentIndex();old_next_shown_=old_index_!=2;new_next_shown_=index!=2;
+        ratio_=std::clamp(int(std::ceil(devicePixelRatioF())),1,3);setGeometry(parentWidget()->rect());
+        background_=QColor(desktop_ui::design::active_theme().surface);
+        login_welcome_hero_pixmap(width(),208,ratio_,&artwork_);
+        before_=captureStep(old,old_index_);old_next_top_=nextTop(old,old_index_);
+        old_next_=nextWidget(old,old_index_);old_next_cache_=grab(old_next_);
+        preparing_=true;return true;
+    }
+    void start(){
+        if(!preparing_||!tabs_||!tabs_->currentWidget()){preparing_=false;return;}
+        auto* page=tabs_->currentWidget();if(parentWidget()->layout())parentWidget()->layout()->activate();if(page->layout())page->layout()->activate();
+        after_=captureStep(page,tabs_->currentIndex());new_next_top_=nextTop(page,tabs_->currentIndex());
+        live_next_=nextWidget(page,tabs_->currentIndex());next_cache_=new_next_shown_?grab(live_next_):old_next_cache_;
+        back_cache_=grab(back_);settings_cache_=grab(settings_);
+        // Incoming controls are hidden after capture. Remember only explicit
+        // visible states; hidden error labels must stay hidden at completion.
+        hidden_children_.clear();page_=page;
+        for(auto* child:page->findChildren<QWidget*>(QString(),Qt::FindDirectChildrenOnly))if(!child->isHidden()){hidden_children_.push_back(child);child->hide();}
+        if(back_)back_->hide();if(settings_)settings_->hide();
+        prepareLines(before_.title,after_.title,title_lines_);prepareLines(before_.description,after_.description,description_lines_);
+        restored_=false;preparing_=false;elapsed_=0;setAttribute(Qt::WA_TransparentForMouseEvents,false);show();raise();
+        if(focus_guard_&&focus_guard_())setFocus(Qt::OtherFocusReason);
+        motion_.setDuration(old_next_shown_==new_next_shown_?200:240);motion_.setStartValue(0.);motion_.setEndValue(qreal(motion_.duration()));motion_.start();
+    }
+    void finish(bool focus){
+        if(finishing_||preparing_)return;const QScopedValueRollback<bool> guard(finishing_,true);
+        motion_.stop();restoreStep(false,false);if(live_next_&&new_next_shown_&&page_&&tabs_&&tabs_->currentWidget()==page_)live_next_->show();
+        hide();before_={};after_={};artwork_={};next_cache_={};old_next_cache_={};back_cache_={};settings_cache_={};title_lines_.clear();description_lines_.clear();
+        if(focus&&tabs_)tabs_->resumeDeferredFocus();page_=nullptr;
+    }
+protected:
+    bool eventFilter(QObject* watched,QEvent* event) override {
+        if(watched==parentWidget()&&!preparing_&&motion_.state()!=QAbstractAnimation::Stopped){
+            if(event->type()==QEvent::Hide)finish(false);
+            else if(event->type()==QEvent::Resize||event->type()==QEvent::PaletteChange||event->type()==QEvent::StyleChange)finish(true);
+        }
+        return QWidget::eventFilter(watched,event);
+    }
+    void keyPressEvent(QKeyEvent* event) override {event->accept();}
+    void mousePressEvent(QMouseEvent* event) override {event->accept();}
+    void mouseReleaseEvent(QMouseEvent* event) override {event->accept();}
+    void wheelEvent(QWheelEvent* event) override {event->accept();}
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this);const qreal time=std::clamp(elapsed_/200.,0.,1.);
+        const qreal progress=arriving_cover_?std::sqrt(1-(time-1)*(time-1)):time;
+        const auto interpolate=[](int from,int to,qreal t){return qRound(from+(to-from)*t);};
+        const qreal shown=old_next_shown_==new_next_shown_?(new_next_shown_?1.:0.):(new_next_shown_?std::clamp(elapsed_/240.,0.,1.):1.-std::clamp(elapsed_/240.,0.,1.));
+        const int top=interpolate(old_next_top_,new_next_top_,progress),realTop=interpolate(top+200,top,shown);
+        if(!restored_){
+            p.fillRect(rect(),background_);p.save();if(shown>0)p.setClipRect(QRect(0,0,width(),realTop));
+            desktop_ui::paint_native_intro_cover(p,artwork_,width(),arriving_cover_?interpolate(-208,0,progress):interpolate(0,-208,progress),arriving_cover_);
+            for(const auto& line:title_lines_)desktop_ui::paint_native_intro_crossfade(p,line.first,line.second,background_,ratio_,progress,1-progress,progress);
+            for(const auto& line:description_lines_)desktop_ui::paint_native_intro_crossfade(p,line.first,line.second,background_,ratio_,progress,1-progress,progress);
+            desktop_ui::paint_native_intro_content(p,before_.content,(width()-300)/2,height(),1-progress,progress);
+            desktop_ui::paint_native_intro_content(p,after_.content,(width()-300)/2,height(),progress,1-progress);p.restore();
+            const int controlTop=interpolate(arriving_cover_?0:208,arriving_cover_?208:0,progress);
+            p.setOpacity(arriving_cover_?1-time:time);p.drawPixmap(0,controlTop,back_cache_);
+            const int settingsWidth=settings_cache_.width()/ratio_;p.drawPixmap(width()-10-settingsWidth,controlTop+10,settings_cache_);
+        }
+        const qreal opacity=old_next_shown_==new_next_shown_?(new_next_shown_?1.:0.):new_next_shown_?time:1-time;
+        p.setOpacity(opacity);p.drawPixmap((width()-300)/2,realTop,next_cache_);
+    }
+private:
+    struct StepCache {desktop_ui::NativeIntroCrossFadeData title,description;QPixmap content;};
+    using Line=QPair<desktop_ui::NativeIntroCrossFadePart,desktop_ui::NativeIntroCrossFadePart>;
+    QPixmap grab(QWidget* widget,QRect region={})const{
+        if(!widget)return {};widget->ensurePolished();if(region.isNull())region=widget->rect();if(region.isEmpty())return {};
+        QPixmap result(region.size()*ratio_);result.setDevicePixelRatio(ratio_);result.fill(Qt::transparent);
+        QPainter p(&result);widget->render(&p,QPoint(),QRegion(region),QWidget::DrawChildren|QWidget::IgnoreMask);return result;
+    }
+    QWidget* nextWidget(QWidget* page,int index)const{
+        if(index==0)return welcome_next_;if(index==2)return nullptr;
+        return page?page->findChild<QPushButton*>(index==1?"loginAccountNext":"loginAuthNext"):nullptr;
+    }
+    int contentTop()const{return std::max(76,(height()-406)/2);}
+    int nextTop(QWidget* page,int index)const{
+        if(auto* next=nextWidget(page,index))return next->mapTo(parentWidget(),QPoint()).y();return contentTop()+266;
+    }
+    desktop_ui::NativeIntroCrossFadeData labelData(QLabel* label,QPoint emptyPosition)const{
+        desktop_ui::NativeIntroCrossFadeData data;data.pixel_ratio=ratio_;data.position=emptyPosition;
+        if(!label||label->text().isEmpty())return data;
+        const auto font=label->font();const QFontMetricsF metrics(font);data.font_height=qRound(metrics.height());
+        data.line_height=label->objectName()=="loginWelcomeCopy"?24:label->objectName()=="loginSubtitle"?20:data.font_height;
+        data.line_height=std::max(data.line_height,data.font_height);data.line_add_top=(data.line_height-data.font_height)/2;
+        data.alignment=label->alignment();data.position=label->mapTo(parentWidget(),QPoint());data.margin=label->contentsMargins();
+        QImage image(label->size()*ratio_,QImage::Format_ARGB32_Premultiplied);image.setDevicePixelRatio(ratio_);image.fill(background_);
+        {QPainter p(&image);label->render(&p,QPoint(),QRegion(),QWidget::DrawChildren|QWidget::IgnoreMask);}
+        const auto inner=label->contentsRect();data.full=image.copy(QRect(inner.topLeft()*ratio_,inner.size()*ratio_));data.full.setDevicePixelRatio(ratio_);
+        data.position+=inner.topLeft();data.margin={};
+        const auto text=label->text().split('\n');for(const auto& line:text)data.line_widths.push_back(int(std::ceil(metrics.horizontalAdvance(line))));return data;
+    }
+    StepCache captureStep(QWidget* page,int index)const{
+        StepCache result;auto* title=index==2?nullptr:page->findChild<QLabel*>("loginTitle");auto* description=index==2?nullptr:page->findChild<QLabel*>(index==0?"loginWelcomeCopy":"loginSubtitle");
+        result.title=labelData(title,{(width()-300)/2+6,contentTop()+1});result.description=labelData(description,{(width()-300)/2+6,contentTop()+34});
+        const int start=description?description->mapTo(parentWidget(),QPoint(0,description->height())).y():contentTop()+34;
+        auto* next=nextWidget(page,index);const bool wasVisible=next&&!next->isHidden();auto* layout=page->layout();const bool enabled=layout&&layout->isEnabled();
+        if(layout)layout->setEnabled(false);if(wasVisible)next->hide();
+        const QPoint source=page->mapFrom(parentWidget(),QPoint((width()-300)/2,start));result.content=grab(page,QRect(source,QSize(380,std::max(0,height()-start))));
+        if(wasVisible)next->show();if(layout)layout->setEnabled(enabled);return result;
+    }
+    void prepareLines(const desktop_ui::NativeIntroCrossFadeData& was,const desktop_ui::NativeIntroCrossFadeData& now,QVector<Line>& lines){
+        lines.clear();for(int i=0;i<std::max(was.line_widths.size(),now.line_widths.size());++i){
+            const int oldWidth=i<was.line_widths.size()?was.line_widths[i]:-1,newWidth=i<now.line_widths.size()?now.line_widths[i]:-1;
+            lines.push_back({desktop_ui::prepare_native_intro_crossfade_part(was,i,newWidth),desktop_ui::prepare_native_intro_crossfade_part(now,i,oldWidth)});
+        }
+    }
+    void restoreStep(bool keepNext,bool focus){
+        if(restored_)return;restored_=true;
+        const auto children=std::exchange(hidden_children_,{});for(const auto& child:children)if(child)child->show();
+        if(page_&&page_->layout())page_->layout()->activate();
+        if(!arriving_cover_){if(back_)back_->show();if(settings_)settings_->show();}
+        if(keepNext&&old_next_shown_!=new_next_shown_&&live_next_)live_next_->hide();
+        setAttribute(Qt::WA_TransparentForMouseEvents);if(focus&&tabs_)tabs_->resumeDeferredFocus();
+    }
+    QPointer<NativeIntroHistoryTabs> tabs_;QPointer<QWidget> chrome_,back_,settings_,welcome_next_,old_next_,live_next_,page_;
+    NativeVariantAnimation motion_;std::function<bool()> focus_guard_;QVector<QPointer<QWidget>> hidden_children_;
+    StepCache before_,after_;desktop_ui::NativeIntroCoverArtwork artwork_;QVector<Line> title_lines_,description_lines_;
+    QPixmap next_cache_,old_next_cache_,back_cache_,settings_cache_;QColor background_;int ratio_=1,old_index_=0,old_next_top_=0,new_next_top_=0;
+    qreal elapsed_=0;bool arriving_cover_=false,old_next_shown_=true,new_next_shown_=false,preparing_=false,restored_=true,finishing_=false;
 };
 
 // The color sheet renders the same message component as the conversation UI.
@@ -11656,6 +11802,14 @@ protected:
             if(native_phone && index==1) QTimer::singleShot(0,login_modes,[login_modes,phone_input] { login_modes->focusWhenReady(phone_input); });if(preview_code && index==3) {if(auto* heading=login_modes->widget(3)->findChild<QLabel*>("loginTitle")) heading->setText(phone_code->text()+" "+phone_input->text());QTimer::singleShot(0,login_modes,[login_modes,preview_code] {login_modes->focusWhenReady(preview_code);});}else if(preview_password && index==4) QTimer::singleShot(0,login_modes,[login_modes,preview_password] {login_modes->focusWhenReady(preview_password);});
         });
         dlg->back=[login_modes,preview_code,preview_password] {if(login_modes->isAnimating())return;const int index=login_modes->currentIndex();if(preview_code && (index==3||index==4)) {preview_code->clear();preview_code->setEnabled(true);}if(preview_password && index==4) preview_password->clear();login_modes->goBack();};
+        auto* cover_transition=new NativeIntroCoverTransition(dlg,login_modes,chrome,back_btn,settings_btn,login,
+            [this,page=QPointer<AuthSurface>(dlg)]{return page&&page->isVisible()&&login_dialog_==page&&modal_host_&&modal_host_->activeDialog()==page;});
+        const QPointer<NativeIntroCoverTransition> cover_guard(cover_transition);
+        login_modes->setCoverTransitionHandlers(
+            [cover_guard](QWidget* old,int index){return cover_guard&&cover_guard->prepare(old,index);},
+            [cover_guard]{if(cover_guard)cover_guard->start();},
+            [cover_guard](bool focus){if(cover_guard)cover_guard->finish(focus);},
+            [cover_guard]{return cover_guard&&cover_guard->busy();});
         sync_login_chrome();
         QObject::connect(pass, &QLineEdit::returnPressed, login, &QPushButton::click);
         present_dialog(dlg);
@@ -15838,13 +15992,30 @@ protected:
             }
             schedule_theme_scheme(welcome_variant);
             require(wait([this,welcome_variant] { return stylesheet_variant_==welcome_variant && desktop_ui::design::active_theme_variant()==welcome_variant; }),"welcome theme roundtrip failed");
-            login_submit_->click(); require(modes->currentIndex()==2,"welcome did not open QR"); capture("login-qr-runtime"); auto* back=login_dialog_->findChild<QToolButton*>("loginBackButton"); require(back,"login Back missing"); auto* topSettings=login_dialog_->findChild<QPushButton*>("loginSettingsButton"); require(back->size()==QSize(56,56) && back->toolTip().isEmpty() && topSettings && topSettings->height()==34 && topSettings->font().pixelSize()==14 && back->isVisible() && topSettings->isVisible(),"source intro overlay geometry/font/visibility missing"); back->click();finishNavigation(); require(modes->currentIndex()==0 && !back->isVisible() && !topSettings->isVisible(),"QR Back did not restore welcome and hide overlays"); login_submit_->click();
+            capture("login-cover-before-runtime");login_submit_->click(); require(modes->currentIndex()==2,"welcome did not open QR");
+            if(desktop_ui::native_animation_allowed(desktop_ui::NativeAnimationCategory::Interface)){
+                auto* layer=login_dialog_->findChild<QWidget*>("introCoverTransitionLayer");auto* motion=login_dialog_->findChild<QVariantAnimation*>("introCoverTransitionMotion");
+                require(layer&&layer->isVisible()&&!layer->isWindow()&&motion&&motion->duration()==240&&intro->isAnimating(),"source welcome cover/Next clocks or child ownership missing");
+                const auto depth=intro->historyDepth();auto* coverBack=login_dialog_->findChild<QToolButton*>("loginBackButton");require(coverBack,"cover Back absent");coverBack->click();require(intro->historyDepth()==depth&&modes->currentIndex()==2,"Back crossed active cover animation");
+                motion->pause();motion->setCurrentTime(0);capture("login-cover-exit-0-runtime");motion->setCurrentTime(75);capture("login-cover-exit-mid-runtime");
+                motion->setCurrentTime(200);require(!intro->isAnimating()&&motion->state()!=QAbstractAnimation::Stopped,"cover200 did not release independently from Next240");
+                require(modes->widget(2)->findChild<QLabel*>("loginQrTitle")->isVisible(),"cover completion left live QR children hidden");capture("login-cover-exit-200-runtime");motion->resume();
+            }
+            finishNavigation();capture("login-qr-runtime"); auto* back=login_dialog_->findChild<QToolButton*>("loginBackButton"); require(back,"login Back missing"); auto* topSettings=login_dialog_->findChild<QPushButton*>("loginSettingsButton"); require(back->size()==QSize(56,56) && back->toolTip().isEmpty() && topSettings && topSettings->height()==34 && topSettings->font().pixelSize()==14 && back->isVisible() && topSettings->isVisible(),"source intro overlay geometry/font/visibility missing"); back->click();
+            if(desktop_ui::native_animation_allowed(desktop_ui::NativeAnimationCategory::Interface)){
+                auto* motion=login_dialog_->findChild<QVariantAnimation*>("introCoverTransitionMotion");require(motion&&motion->duration()==240&&intro->isAnimating(),"cover enter clock absent");
+                motion->pause();motion->setCurrentTime(75);capture("login-cover-enter-mid-runtime");
+                motion->setCurrentTime(200);require(!intro->isAnimating()&&motion->state()!=QAbstractAnimation::Stopped,"cover enter200 incorrectly waited Next240");
+                require(!login_submit_->isVisible(),"incoming Next was exposed before its remaining source slide");capture("login-cover-enter-200-runtime");motion->resume();
+                require(wait([&]{return motion->state()==QAbstractAnimation::Stopped;}),"Next240 tail did not finish");
+            }
+            finishNavigation(); require(modes->currentIndex()==0 && !back->isVisible() && !topSettings->isVisible()&&login_submit_->isVisible(),"QR Back did not restore welcome and hide overlays"); login_submit_->click();finishNavigation();
             auto* phone_link=button(modes->widget(2),"Log in using phone number"); require(phone_link,"phone link missing"); phone_link->click();if(desktop_ui::native_animation_allowed(desktop_ui::NativeAnimationCategory::Interface)){
                 require(intro->isAnimating(),"ordinary QRPhone transition did not start source slide");auto* motion=intro->findChild<QVariantAnimation*>("introStepSlideMotion");auto* layer=intro->findChild<QWidget*>("introStepSlideLayer");require(motion&&motion->duration()==200&&layer&&layer->isVisible()&&!layer->isWindow(),"ordinary slide clock/child ownership mismatch");const auto depth=intro->historyDepth();back->click();require(modes->currentIndex()==1&&intro->historyDepth()==depth,"Back was not ignored during source slide");motion->pause();motion->setCurrentTime(75);capture("login-slide-mid-runtime");motion->resume();}
             finishNavigation();require(modes->currentIndex()==1,"phone state missing"); auto* phone=login_dialog_->findChild<QLineEdit*>("loginPhoneInput"); auto* code=login_dialog_->findChild<QLineEdit*>("loginPhoneCodeInput"); auto* country=login_dialog_->findChild<QPushButton*>("loginCountryInput"); require(phone && code && country,"phone controls missing"); phone->ensurePolished();code->ensurePolished();check_preview_input_palette(phone);check_preview_input_palette(code);
             auto* history=dynamic_cast<NativeIntroHistoryTabs*>(modes);require(history&&history->historyDepth()==3&&history->previousIndex()==2,"QR-to-phone source history not retained");const auto keptPhone=phone->text(),keptCode=code->text();
             for(int key:{Qt::Key_Tab,Qt::Key_Backtab}){QKeyEvent press(QEvent::KeyPress,key,Qt::ControlModifier),release(QEvent::KeyRelease,key,Qt::ControlModifier);QApplication::sendEvent(modes,&press);QApplication::sendEvent(modes,&release);require(modes->currentIndex()==1&&history->historyDepth()==3,"hidden-tab shortcut bypassed auth history");}
-            back->click();finishNavigation();require(modes->currentIndex()==2&&history->historyDepth()==2,"phone Back skipped its actual QR parent");require(modes->widget(2)->hasFocus(),"QR did not restore original root focus");capture("login-phone-back-qr-runtime");back->click();finishNavigation();require(modes->currentIndex()==0&&history->historyDepth()==1,"QR Back did not finish at welcome");login_submit_->click();phone_link->click();finishNavigation();
+            back->click();finishNavigation();require(modes->currentIndex()==2&&history->historyDepth()==2,"phone Back skipped its actual QR parent");require(modes->widget(2)->hasFocus(),"QR did not restore original root focus");capture("login-phone-back-qr-runtime");back->click();finishNavigation();require(modes->currentIndex()==0&&history->historyDepth()==1,"QR Back did not finish at welcome");login_submit_->click();finishNavigation();phone_link->click();finishNavigation();
             auto* qr_link=button(modes->widget(1),"Quick log in using QR code");require(qr_link,"phone QR link absent");
             for(int i=0;i<3;++i){qr_link->click();finishNavigation();require(modes->currentIndex()==2&&history->historyDepth()==2,"reciprocal QR link duplicated source history");phone_link->click();finishNavigation();require(modes->currentIndex()==1&&history->historyDepth()==3&&phone->text()==keptPhone&&code->text()==keptCode,"reciprocal phone link lost draft or history");}
             {const auto key=desktop_ui::native_animation_settings_prefix()+"interface";QSettings settings;const bool had=settings.contains(key);const auto old=settings.value(key,true);const auto restore=qScopeGuard([&]{if(had)settings.setValue(key,old);else settings.remove(key);desktop_ui::native_animation_reload();});qr_link->click();settings.setValue(key,false);desktop_ui::native_animation_reload();finishNavigation();require(modes->currentIndex()==2&&!intro->isAnimating(),"power policy left intro slide running");phone_link->click();require(modes->currentIndex()==1&&!intro->isAnimating()&&phone->isVisible(),"reduced-motion intro did not restore current controls");}
@@ -21882,6 +22053,8 @@ protected:
             require(qr && qr->pixmap().isNull(), "custom login displays synthetic QR");
             login_submit_->click();
             require(modes && modes->currentIndex() == 1 && !connecting_, "welcome must open account form before authentication");
+            auto* intro=dynamic_cast<NativeIntroHistoryTabs*>(modes);
+            require(intro&&wait_for([intro]{return !intro->isAnimating();}),"account cover transition did not complete");
             auto* account = login_dialog_->findChild<QLineEdit*>("loginAccountUsername");
             auto* password = login_dialog_->findChild<QLineEdit*>("loginAccountPassword");
             require(account && password && password->isVisible(), "account input controls are not visible");
