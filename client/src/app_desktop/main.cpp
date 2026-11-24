@@ -11724,6 +11724,7 @@ protected:
     }
 
     void show_peer_contact_form(const QString& target, bool editing=false, const QString& name_override={}, std::function<void(const transport::ContactListResult&)> saved={}) {
+        ensure_modal_host();
         auto* dialog=new QDialog(this); dialog->setObjectName("peerContactModal"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->resize(364,532);
         auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0);
         auto* title=new NativeSettingsTitle(editing ? "Edit Contact" : "New Contact"); title->setObjectName("peerContactTitle"); title->setFixedHeight(48); title->setContentsMargins(24,0,24,0); root->addWidget(title);
@@ -11750,17 +11751,20 @@ protected:
         auto* note_row=new QWidget(); note_row->setObjectName("peerContactNoteContainer"); auto* note_layout=new QVBoxLayout(note_row); note_layout->setContentsMargins(19,0,19,10);
         auto* note_field=new NativeContactNoteField(note_row); auto* note=note_field->editor(); auto* emoji=note_field->emojiButton(); const auto noteState=private_contact_note_formats_.value(note_key);if(noteState.text==private_contact_notes_.value(note_key)) note->setRichState(noteState);else note->setPlainText(private_contact_notes_.value(note_key));
         configure_rich_input(note,true,[this,dialog=QPointer<QDialog>(dialog),owner=client_,generation=session_generation_] {return dialog && dialog->isVisible() && owner==client_ && generation==session_generation_;}); note_layout->addWidget(note_field); content->addWidget(note_row);
-        auto note_popup=std::make_shared<QPointer<NativeEmojiPanel>>();
-        QObject::connect(emoji,&QToolButton::clicked,dialog,[this,dialog,emoji,note,note_popup] {
-            if(*note_popup && (*note_popup)->isVisible()) { (*note_popup)->close(); return; }
-            if(*note_popup) (*note_popup)->deleteLater();
-            auto* panel=new NativeEmojiPanel(dialog,NativeEmojiPanel::Mode::EmojiOnly); *note_popup=panel;
-            QStringList recent; for(const auto& token:recent_composer_tokens_) if(!token.startsWith('[')) recent.push_back(token); panel->setRecentTokens(recent);
-            QObject::connect(dialog,&QDialog::finished,panel,&QWidget::close);
-            QObject::connect(panel,&NativeEmojiPanel::tokenSelected,dialog,[this,note=QPointer<NativeTaggedTextEdit>(note)](const QString& token) {
-                if(!note) return; remember_recent_composer_token(token); note->insertPlainText(token); QTimer::singleShot(0,note,[note] { if(note) note->setFocus(); });
-            });
-            panel->showAt(QRect(emoji->mapToGlobal(QPoint()),emoji->size()));
+        auto* note_panel=new NativeEmojiPanel(modal_host_,NativeEmojiPanel::Mode::EmojiOnly);
+        note_panel->setObjectName("contactNoteEmojiPanel");note_panel->setEmbedded(true);note_panel->setHoverEnabled(true);note_panel->setFieldAnchor(emoji);
+        const auto note_context=[this,page=QPointer<QDialog>(dialog),field=QPointer<NativeTaggedTextEdit>(note),owner=client_,generation=session_generation_,actor=store_.current_user_id(),scope=store_.account_scope()] {
+            return page&&field&&page->isVisible()&&field->isEnabled()&&owner==client_&&generation==session_generation_&&actor==store_.current_user_id()&&scope==store_.account_scope()&&modal_host_&&modal_host_->activeDialog()==page;
+        };
+        note_panel->setSelectionGuard(note_context);
+        QStringList note_recent;for(const auto& token:recent_composer_tokens_)if(!token.startsWith('['))note_recent.push_back(token);note_panel->setRecentTokens(note_recent);
+        QObject::connect(dialog,&QDialog::finished,note_panel,&QWidget::hide);
+        QObject::connect(dialog,&QObject::destroyed,note_panel,&QObject::deleteLater);
+        QObject::connect(emoji,&QToolButton::clicked,note_panel,[note_panel,emoji] {
+            if(note_panel->isVisible()&&!note_panel->isHiding())note_panel->hideAnimated();else note_panel->showAt(emoji);
+        });
+        QObject::connect(note_panel,&NativeEmojiPanel::tokenSelected,dialog,[this,note=QPointer<NativeTaggedTextEdit>(note),note_context](const QString& token) {
+            if(!note||!note_context())return;remember_recent_composer_token(token);note->insertPlainText(token);
         });
         const bool notes_supported=client_ && desktop_ui::is_preview_backend(*client_); note->setEnabled(notes_supported); emoji->setEnabled(notes_supported);
         auto* note_help=new NativeSettingsHelpDivider(notes_supported ? "Notes are only visible to you." : "Notes are unavailable for this account service."); note_help->setObjectName("peerContactNoteHelp"); content->addWidget(note_help);
@@ -16498,7 +16502,8 @@ protected:
         QEvent emoji_leave(QEvent::Leave); QApplication::sendEvent(emoji,&emoji_leave); require(emoji_ink().rgb()==expectedNormal.rgb(),"note emoji leave did not restore normal ink");
         {
             const auto beforeNote=note->richState();const auto beforeComposer=composer_->richState();
-            emoji->click();auto* selector=first_top_level("emojiPanelPopup");require(selector,"note emoji catalogue missing");
+            NativeEmojiPanel* selector=nullptr;for(auto* candidate:modal_host_->findChildren<NativeEmojiPanel*>("contactNoteEmojiPanel")){const bool current=candidate->selectionContextValid();std::cout<<"[note-selector] visible="<<candidate->isVisible()<<" current="<<current<<" size="<<candidate->width()<<"x"<<candidate->height()<<"\n";if(current)selector=candidate;}require(selector,"current form retained note emoji catalogue missing");
+            selector->hide();emoji->click();require(wait([selector]{return selector->findChild<QVariantAnimation*>("emojiPanelReveal")->state()==QAbstractAnimation::Stopped;}),"note catalogue reveal did not finish");
             QPushButton* people=nullptr;for(auto* category:selector->findChildren<QPushButton*>("emojiCategory")) if(category->property("category").toInt()==1) people=category;
             require(people,"people emoji category missing");people->click();qApp->processEvents();
             const auto newFace=QString::fromUcs4(U"\U0001faea");QPushButton* newCell=nullptr;
@@ -16509,7 +16514,7 @@ protected:
             require(wait([scroll,newCell] {return scroll->viewport()->rect().contains(QRect(newCell->mapTo(scroll->viewport(),QPoint()),newCell->size()));}),"new emoji capture target is not visible");
             require(save_gui_smoke_capture(selector,"emoji-current-note-catalogue"),"current emoji catalogue capture failed");
             newCell->click();qApp->processEvents();require(note->richState().text.endsWith(newFace) && composer_->richState()==beforeComposer && form->isVisible(),"new note emoji inserted into the wrong editor");
-            note->undo();require(note->richState()==beforeNote,"new emoji Undo did not restore note input");
+            note->undo();require(note->richState()==beforeNote&&selector->isVisible(),"new emoji Undo did not restore note input with selector retained");selector->hide();
         }
         note->setPlainText(QString(129,QLatin1Char('N'))); require(wait([field] { return field->counterLabel()->isVisible(); }),"multiline contact-note counter missing");
         require(field->remainingCharacters()==-1 && field->counterLabel()->text()==QString::fromUtf8("−1") && note->toPlainText().size()==129,"over-limit note truncated or wrong native counter");
@@ -21180,11 +21185,18 @@ protected:
             QKeyEvent note_enter(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier); QApplication::sendEvent(edit_note,&note_enter); edit_note->insertPlainText("Second line");
             require(edit_note->toPlainText()=="First line\nSecond line" && edit_peer->isVisible(),"note Enter submitted contact instead of retaining a newline");
             const auto compose_before_note_emoji=composer_->text();
-            static_cast<NativeContactNoteField*>(edit_note_field)->emojiButton()->click(); auto* note_emoji=first_top_level("emojiPanelPopup"); require(note_emoji,"contact note emoji selector missing");
-            auto* note_emoji_tabs=note_emoji->findChild<QTabBar*>("emojiPanelTabs"); require(note_emoji_tabs && note_emoji_tabs->count()==1 && !note_emoji_tabs->isVisible() && note_emoji->size()==QSize(345,278),"note selector lost source EmojiOnly mode or geometry");
+            auto* note_anchor=static_cast<NativeContactNoteField*>(edit_note_field)->emojiButton();note_anchor->click();
+            NativeEmojiPanel* note_emoji=nullptr;for(auto* candidate:modal_host_->findChildren<NativeEmojiPanel*>("contactNoteEmojiPanel"))if(candidate->selectionContextValid())note_emoji=candidate;require(note_emoji&&note_emoji->isVisible()&&!note_emoji->isWindow(),"current contact note retained child selector missing");
+            require(wait([note_emoji]{return note_emoji->findChild<QVariantAnimation*>("emojiPanelReveal")->state()==QAbstractAnimation::Stopped;}),"note selector reveal did not finish");
+            auto* note_emoji_tabs=note_emoji->findChild<QTabBar*>("emojiPanelTabs"); require(note_emoji_tabs && note_emoji_tabs->count()==1 && !note_emoji_tabs->isVisible() && note_emoji->width()==345 && note_emoji->height()>=183 && note_emoji->height()<=322,"note selector lost source EmojiOnly mode or bounded geometry");
             if(!args_.smoke_save_dir.empty()) note_emoji->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("contact-note-emoji-runtime.png"));
             auto* note_token=note_emoji->findChildren<QPushButton*>("emojiToken").first(); const auto selected_note_token=note_token->property("token").toString(); note_token->click(); qApp->processEvents();
             require(edit_note->toPlainText().endsWith(selected_note_token) && composer_->text()==compose_before_note_emoji && edit_peer->isVisible(),"note emoji modified chat composer or closed the contact sheet");
+            require(note_emoji->isVisible(),"note emoji selection destroyed the retained selector");
+            note_token->click();require(edit_note->toPlainText().endsWith(selected_note_token+selected_note_token),"note selector could not insert repeatedly");
+            auto* note_query=note_emoji->findChild<NativeTaggedTextEdit*>("emojiPanelSearch");note_query->setPlainText("retained note query");auto note_query_cursor=note_query->textCursor();note_query_cursor.setPosition(4);note_query->setTextCursor(note_query_cursor);
+            note_emoji->hide();note_anchor->click();require(wait([note_emoji]{return note_emoji->findChild<QVariantAnimation*>("emojiPanelReveal")->state()==QAbstractAnimation::Stopped;}),"retained note reopen reveal did not finish");
+            require(note_emoji->isVisible()&&note_query->toPlainText()=="retained note query"&&note_query->textCursor().position()==4&&note_token==note_emoji->findChildren<QPushButton*>("emojiToken").first(),"note reopen rebuilt selector or lost query/cursor/cells");note_emoji->hide();
             require(wait([edit_note_field] { return edit_note_field->height()>55 && edit_note_field->height()<=148; }),"multiline note did not grow within native bounds");
             edit_note->setPlainText(QString("Long note line\n").repeated(20));
             require(wait([edit_note_field,edit_note] { return edit_note_field->height()==148 && edit_note->verticalScrollBar()->maximum()>0; }),"long note did not cap and scroll");

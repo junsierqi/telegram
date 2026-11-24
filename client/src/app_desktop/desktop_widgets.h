@@ -585,6 +585,7 @@ public:
     [[nodiscard]] bool isDocked() const;
     void setPresentationGuard(std::function<bool()> guard);
     void setHoverEnabled(bool enabled);
+    void setFieldAnchor(QWidget* anchor);
     void hoverAnchorEntered(QPoint globalPosition);
     void hoverAnchorLeft(QPoint globalPosition);
     void hideAnimated();

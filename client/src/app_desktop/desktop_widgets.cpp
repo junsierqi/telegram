@@ -2730,10 +2730,18 @@ struct NativeEmojiPanel::Embedded {
     ~Embedded(){if(tracking_parent)tracking_parent->setMouseTracking(previous_tracking);delete shadow.data();}
     QPointer<NativeEmojiPanelShadow> shadow;QPointer<QWidget> return_focus,animation_focus,tracking_parent;QPointer<QMenu> menu;QRect anchor_in_parent;QTimer timer,hide_timer;
     NativeVariantAnimation reveal,opacity;std::unique_ptr<NativePanelAnimation> renderer;QImage cache;
-    QVector<QPointer<QWidget>> children;bool capturing=false,hiding=false,docked=false,hover_enabled=false,previous_tracking=false;int hover_region=0;QPoint hover_position;
+    QVector<QPointer<QWidget>> children;bool capturing=false,hiding=false,docked=false,hover_enabled=false,previous_tracking=false,drop_down=false;int hover_region=0;QPoint hover_position;
 };
 
 void NativeEmojiPanel::setHoverEnabled(bool enabled){if(!embedded_)return;embedded_->hover_enabled=enabled;if(!enabled){embedded_->hide_timer.stop();embedded_->hover_region=0;}syncHoverTracking();}
+void NativeEmojiPanel::setFieldAnchor(QWidget* anchor){
+    if(mode_!=Mode::EmojiOnly||!embedded_)return;
+    if(tracked_anchor_)tracked_anchor_->removeEventFilter(this);
+    if(tracked_window_)tracked_window_->removeEventFilter(this);
+    tracked_anchor_=anchor;tracked_window_=anchor?anchor->window():nullptr;
+    if(tracked_anchor_)tracked_anchor_->installEventFilter(this);
+    if(tracked_window_)tracked_window_->installEventFilter(this);
+}
 void NativeEmojiPanel::syncHoverTracking(){
     if(!embedded_)return;auto& state=*embedded_;const bool needed=state.hover_enabled&&!isDocked()&&isVisible();
     if(state.tracking_parent&&(!needed||state.tracking_parent!=parentWidget())){state.tracking_parent->setMouseTracking(state.previous_tracking);state.tracking_parent=nullptr;}
@@ -2772,7 +2780,7 @@ void NativeEmojiPanel::startPresentation(){
     const int ratio=std::clamp(qCeil(devicePixelRatioF()),1,3);state.capturing=true;
     state.cache=QImage((size()+QSize(20,20))*ratio,QImage::Format_ARGB32_Premultiplied);state.cache.setDevicePixelRatio(ratio);state.cache.fill(Qt::transparent);
     {QPainter painter(&state.cache);state.shadow->render(&painter);painter.translate(10,10);render(&painter);}
-    state.capturing=false;state.renderer=std::make_unique<NativePanelAnimation>(QColor(design::active_theme().surface),ratio,NativePanelAnimation::Origin::BottomRight,layoutDirection()==Qt::RightToLeft);
+    state.capturing=false;state.renderer=std::make_unique<NativePanelAnimation>(QColor(design::active_theme().surface),ratio,state.drop_down?NativePanelAnimation::Origin::TopRight:NativePanelAnimation::Origin::BottomRight,layoutDirection()==Qt::RightToLeft);
     QImage mask(QSize(24,24)*ratio,QImage::Format_ARGB32_Premultiplied);mask.fill(Qt::transparent);
     {QPainter painter(&mask);painter.setRenderHint(QPainter::Antialiasing);painter.setRenderHint(QPainter::SmoothPixmapTransform);painter.setPen(Qt::NoPen);painter.setBrush(Qt::white);painter.drawRoundedRect(0,0,24*ratio,24*ratio,8*ratio,8*ratio);}
     std::array<QImage,4> corners;for(int i=0;i<4;++i){corners[i]=mask.copy((i%2)*16*ratio,(i/2)*16*ratio,8*ratio,8*ratio);corners[i].setDevicePixelRatio(ratio);}
@@ -2886,7 +2894,7 @@ NativeEmojiPanel::NativeEmojiPanel(QWidget* parent,Mode mode)
 NativeEmojiPanel::~NativeEmojiPanel(){if(qApp)qApp->removeEventFilter(this);}
 
 void NativeEmojiPanel::setEmbedded(bool enabled){
-    if(mode_!=Mode::Full || enabled==bool(embedded_) || (enabled&&!parentWidget()))return;
+    if(mode_==Mode::PeerTitle || enabled==bool(embedded_) || (enabled&&!parentWidget()))return;
     hide();
     if(enabled){setWindowFlags(Qt::Widget);setAttribute(Qt::WA_DeleteOnClose,false);setFocusPolicy(Qt::NoFocus);embedded_=std::make_unique<Embedded>(this);parentWidget()->installEventFilter(this);qApp->installEventFilter(this);}
     else{qApp->removeEventFilter(this);if(parentWidget())parentWidget()->removeEventFilter(this);embedded_.reset();setWindowFlags(Qt::Popup|Qt::FramelessWindowHint);setAttribute(Qt::WA_DeleteOnClose);setFocusPolicy(Qt::StrongFocus);}
@@ -2899,7 +2907,7 @@ void NativeEmojiPanel::setPresentationGuard(std::function<bool()> guard){present
 bool NativeEmojiPanel::presentationContextValid() const{if(!isDocked()||!presentation_guard_)return selectionContextValid();const QPointer<NativeEmojiPanel> self(const_cast<NativeEmojiPanel*>(this));const auto check=presentation_guard_;const bool valid=check();return self&&valid;}
 bool NativeEmojiPanel::isDocked() const{return embedded_&&embedded_->docked;}
 void NativeEmojiPanel::setDocked(bool docked){
-    if(!embedded_||embedded_->docked==docked)return;finishPresentation();if(variant_picker_)variant_picker_->hideFast();embedded_->docked=docked;
+    if(mode_!=Mode::Full||!embedded_||embedded_->docked==docked)return;finishPresentation();if(variant_picker_)variant_picker_->hideFast();embedded_->docked=docked;
     if(docked)clearMask();else{QPainterPath outline;outline.addRoundedRect(QRectF(rect()),8.,8.);setMask(QRegion(outline.toFillPolygon().toPolygon()));}
     embedded_->hide_timer.stop();embedded_->hover_region=0;syncHoverTracking();updateEmbeddedShadow();updateTab();update();
 }
@@ -3013,8 +3021,9 @@ void NativeEmojiPanel::updateTab() {
     for(int index=0;index<emoji_headers_.size();++index)emoji_headers_[index]->setVisible(index!=0&&!searching);
     if(searching)empty_->setText(tr("Emoji keyword search is unavailable for this account service."));
     else if(!emoji)empty_->setText(tabs_->currentIndex()==1?tr("No sticker provider is connected. Sticker search is unavailable."):tr("No GIF provider is connected. GIF search is unavailable."));
-    const int tabsTop=mode_==Mode::Full?42:0,top=mode_==Mode::PeerTitle?36:tabsTop,bottom=mode_==Mode::PeerTitle?0:36;
-    tabs_->setGeometry(0,0,width(),43);categories_->setGeometry(0,mode_==Mode::PeerTitle?0:height()-36,width(),36);
+    const bool footerTop=mode_==Mode::PeerTitle||(embedded_&&mode_==Mode::EmojiOnly&&embedded_->drop_down);
+    const int tabsTop=mode_==Mode::Full?42:0,top=footerTop?36:tabsTop,bottom=footerTop?0:36;
+    tabs_->setGeometry(0,0,width(),43);categories_->setGeometry(0,footerTop?0:height()-36,width(),36);
     scroll_->setGeometry(8,top,std::max(1,width()-8),std::max(1,height()-top-bottom));
     for(int index=1;index<3;++index)if(searches_[index])searches_[index]->setGeometry(9,tabsTop+11,std::max(1,width()-19),33);
     empty_->setGeometry(8,tabsTop+49,std::max(1,width()-16),std::max(1,height()-tabsTop-49-bottom));
@@ -3056,6 +3065,17 @@ void NativeEmojiPanel::showAt(const QRect& globalAnchor) {
     if(embedded_){
         auto* owner=parentWidget();embedded_->anchor_in_parent=QRect(owner->mapFromGlobal(globalAnchor.topLeft()),globalAnchor.size());
         const auto focus=QApplication::focusWidget();if(!alreadyVisible&&focus&&focus!=this&&!isAncestorOf(focus)&&focus->window()==window())embedded_->return_focus=focus;
+        if(mode_==Mode::EmojiOnly){
+            const auto anchor=embedded_->anchor_in_parent;
+            embedded_->drop_down=anchor.top()<owner->height()/2;
+            const int edge=embedded_->drop_down?anchor.bottom()+1:anchor.top();
+            const int availableHeight=(embedded_->drop_down?owner->height()-edge:edge)-44;
+            const int h=std::min(44+std::clamp(availableHeight-20,139,278),std::max(1,owner->height()-20));
+            const int w=std::min(345,std::max(1,owner->width()-20));
+            const int outerLeft=std::clamp(anchor.left()+anchor.width()*3-w-20,0,std::max(0,owner->width()-w-20));
+            resize(w,h);move(outerLeft+10,std::clamp(embedded_->drop_down?edge+10:edge-10-h,0,std::max(0,owner->height()-h-10)));updateTab();
+            show();raise();updateEmbeddedShadow();if(!alreadyVisible)startPresentation();else if(isHiding())startOpacity(false);return;
+        }
         const int bottom=embedded_->anchor_in_parent.top(),margins=78;
         const int desired=margins+std::clamp(qRound(.75*(bottom-margins))-20,278,640);
         const int h=std::min(desired,std::max(1,owner->height()-20)),w=std::min(345,std::max(1,owner->width()-20));
@@ -3121,6 +3141,10 @@ void NativeEmojiPanel::showAt(QWidget* anchor) {
 }
 
 bool NativeEmojiPanel::eventFilter(QObject* watched,QEvent* event) {
+    if(embedded_&&mode_==Mode::EmojiOnly&&embedded_->hover_enabled&&watched==tracked_anchor_){
+        if(event->type()==QEvent::Enter){showAt(tracked_anchor_);hoverAnchorEntered(static_cast<QEnterEvent*>(event)->globalPosition().toPoint());}
+        else if(event->type()==QEvent::Leave)hoverAnchorLeft(QCursor::pos());
+    }
     if(embedded_&&isVisible()){
         if(!presentationContextValid()){hide();return false;}
         if(embedded_->hover_enabled&&!isDocked()){
