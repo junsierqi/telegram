@@ -49,7 +49,7 @@ def main() -> int:
         '"Scan From Mobile Telegram"',
         'Go to Settings > Devices > Link Desktop Device',
         '"Log in using phone number"',
-        'login_modes->setCurrentIndex(1)',
+        'login_modes->goNextOrBack(1)',
     ):
         require(token in main_cpp, f"missing QR reference token: {token}")
     print("[ok ] QR login state has back/settings chrome and phone fallback")
@@ -69,7 +69,7 @@ def main() -> int:
         'QKeySequence::Redo',
         'new NativeIntroNextButton("Next")',
         '"Quick log in using QR code"',
-        'login_modes->setCurrentIndex(2)',
+        'login_modes->goNextOrBack(2)',
     ):
         require(token in main_cpp, f"missing phone reference token: {token}")
     intro_button = main_cpp.split("class NativeRoundButton :",1)[1].split("class NativeIntroCoverLabel final",1)[0]
