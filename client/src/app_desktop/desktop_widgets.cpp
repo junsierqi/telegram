@@ -35,6 +35,7 @@
 #include <QLineF>
 #include <QHideEvent>
 #include <vector>
+#include <utility>
 #include <QMainWindow>
 #include <QMouseEvent>
 #include <QPainter>
@@ -2461,12 +2462,94 @@ private:
     QPointer<NativeEmojiVariantPicker> picker_; bool preferred_=false,suppressed_=false; QTimer hold_; std::function<void()> open_;
 };
 
+// SettingsSlider(defaultTabsSlider): retain QTabBar's keyboard/accessibility
+// contract while painting the source label range and press/release feedback.
+class NativeEmojiTabs final : public QTabBar {
+public:
+    explicit NativeEmojiTabs(QWidget* parent):QTabBar(parent),motion_(this) {
+        QFont f("Open Sans");f.setPixelSize(13);f.setWeight(QFont::DemiBold);setFont(f);setCursor(Qt::PointingHandCursor);
+        motion_.setObjectName("emojiTabsSelectionMotion");motion_.setDuration(150);motion_.setEasingCurve(QEasingCurve::Linear);
+        for(auto& ripple:ripples_)ripple=std::make_unique<NativeRippleAnimation>(this);
+        commit_.setSingleShot(true);connect(&commit_,&QTimer::timeout,this,[this]{if(pending_>=0&&pending_<count())setCurrentIndex(std::exchange(pending_,-1));});
+        connect(&motion_,&QVariantAnimation::valueChanged,this,[this](const QVariant& value){level_=value.toReal();update();});
+        connect(this,&QTabBar::currentChanged,this,[this](int index){commit_.stop();pending_=-1;select(index);});
+    }
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this);p.setRenderHint(QPainter::Antialiasing);
+        const auto range=currentRange();const auto inactive=native_theme_color("windowSubTextFg",QColor("#999999")),active=native_theme_color("lightButtonFg",QColor("#168acd"));
+        p.setFont(font());
+        for(int index=0;index<count();++index){
+            const auto section=sectionRect(index);const auto target=labelRange(index);
+            const qreal blend=1-std::clamp(std::abs(range.x()-target.x())/qreal(std::max(1,std::min(range.width(),target.width()))),0.,1.);
+            const auto mix=[blend](QColor a,QColor b){return QColor(qRound(a.red()+(b.red()-a.red())*blend),qRound(a.green()+(b.green()-a.green())*blend),qRound(a.blue()+(b.blue()-a.blue())*blend),qRound(a.alpha()+(b.alpha()-a.alpha())*blend));};
+            p.save();QPainterPath mask;mask.addRoundedRect(QRectF(0,0,width(),height()+9),8,8);p.setClipPath(mask);p.setClipRect(section.adjusted(0,0,0,-1),Qt::IntersectClip);
+            ripples_[index]->paint(p,mix(native_theme_color("windowBgOver",QColor("#f1f1f1")),native_theme_color("lightButtonBgOver",QColor("#e9f5fd"))));p.restore();
+            p.setPen(mix(inactive,active));p.drawText(QPoint(target.x(),12+QFontMetrics(font()).ascent()),tabText(index));
+        }
+        const int left=std::max(0,range.x()-3),right=std::min(width(),range.x()+range.width()+3);
+        if(right>left){p.setPen(Qt::NoPen);p.setBrush(native_theme_color("sliderBgActive",active));p.drawRoundedRect(QRectF(left,40,right-left,6),2,2);}
+    }
+    void resizeEvent(QResizeEvent* event) override{QTabBar::resizeEvent(event);motion_.stop();level_=1.;from_=to_=labelRange(selected_);update();}
+    void mousePressEvent(QMouseEvent* event) override {
+        if(event->button()!=Qt::LeftButton){QTabBar::mousePressEvent(event);return;}
+        commit_.stop();pending_=-1;pressed_=hit(event->position().toPoint());press_time_.start();
+        if(pressed_>=0){select(pressed_);ripples_[pressed_]->start(event->position(),sectionRect(pressed_));}event->accept();
+    }
+    void mouseMoveEvent(QMouseEvent* event) override{if(pressed_>=0)event->accept();else QTabBar::mouseMoveEvent(event);}
+    void mouseReleaseEvent(QMouseEvent* event) override {
+        if(event->button()!=Qt::LeftButton){QTabBar::mouseReleaseEvent(event);return;}
+        const int pressed=std::exchange(pressed_,-1);if(pressed>=0)ripples_[pressed]->stop();
+        if(pressed>=0&&hit(event->position().toPoint())==pressed){pending_=pressed;const int remaining=native_animation_allowed(NativeAnimationCategory::Interface)?std::max(0,150-int(press_time_.elapsed())):0;if(remaining)commit_.start(remaining);else{pending_=-1;setCurrentIndex(pressed);}}
+        event->accept();
+    }
+    void hideEvent(QHideEvent* event) override{commit_.stop();pending_=-1;pressed_=-1;motion_.stop();selected_=currentIndex();level_=1.;for(auto& ripple:ripples_)ripple->clear();QTabBar::hideEvent(event);}
+private:
+    QRect sectionRect(int index) const{if(index<0||index>=count())return {};const qreal step=width()/qreal(count());const int left=int(std::floor(index*step));return QRect(left,0,qRound((index+1)*step)-left,43);}
+    QRect labelRange(int index) const{const auto section=sectionRect(index);if(section.isEmpty())return {};const int length=std::min(section.width(),QFontMetrics(font()).horizontalAdvance(tabText(index)));return QRect(section.x()+(section.width()-length)/2,0,length,43);}
+    QRect currentRange() const{if(motion_.state()==QAbstractAnimation::Stopped)return labelRange(selected_);return QRect(qRound(from_.x()+(to_.x()-from_.x())*level_),0,qRound(from_.width()+(to_.width()-from_.width())*level_),43);}
+    int hit(QPoint point) const{if(!rect().contains(point))return -1;for(int index=0;index<count();++index)if(point.x()<sectionRect(index).right()+1)return index;return -1;}
+    void select(int index){if(index<0||index>=count()||index==selected_)return;from_=labelRange(selected_);selected_=index;to_=labelRange(index);motion_.stop();if(!isVisible()||from_.isEmpty()){level_=1.;update();return;}level_=0.;motion_.setStartValue(0.);motion_.setEndValue(1.);motion_.start();update();}
+    NativeVariantAnimation motion_;std::array<std::unique_ptr<NativeRippleAnimation>,3> ripples_;QTimer commit_;QElapsedTimer press_time_;QRect from_,to_;qreal level_=1.;int selected_=-1,pressed_=-1,pending_=-1;
+};
+
+class NativeEmojiCategoryButton final : public QPushButton {
+public:
+    using QPushButton::QPushButton;
+protected:
+    void paintEvent(QPaintEvent*) override{QPainter p(this);icon().paint(&p,QRect((width()-24)/2,6,24,24));}
+};
+
+class NativeEmojiFooter final : public QWidget {
+public:
+    explicit NativeEmojiFooter(QWidget* parent):QWidget(parent),motion_(this){
+        motion_.setObjectName("emojiFooterSelectionMotion");motion_.setDuration(400);motion_.setEasingCurve(QEasingCurve::OutCubic);
+        connect(&motion_,&QVariantAnimation::valueChanged,this,[this](const QVariant& value){position_=value.toReal();update();});
+    }
+    void watch(QPushButton* button){connect(button,&QPushButton::toggled,this,[this,button](bool checked){if(checked)select(button->property("category").toInt());});}
+protected:
+    void resizeEvent(QResizeEvent* event) override{
+        QWidget::resizeEvent(event);motion_.stop();const int single=std::max(1,(width()-6)/8);
+        for(auto* button:findChildren<QPushButton*>("emojiCategory")){const int index=button->property("category").toInt();button->setGeometry(3+index*single,0,single,36);if(button->isChecked())selected_=index;}
+        position_=selected_*single;update();
+    }
+    void paintEvent(QPaintEvent*) override{
+        QPainter p(this);p.fillRect(rect(),native_theme_color("emojiPanCategories",QColor("#f7f7f7")));
+        if(selected_>=0){const int single=std::max(1,(width()-6)/8);p.setRenderHint(QPainter::Antialiasing);p.setPen(Qt::NoPen);p.setBrush(native_theme_color("windowBgRipple",QColor("#e5e5e5")));p.drawRoundedRect(QRectF(3+qRound(position_)+(single-28)/2,4,28,28),8,8);}
+    }
+private:
+    void select(int index){if(index==selected_)return;selected_=index;const qreal target=index*std::max(1,(width()-6)/8);motion_.stop();if(!isVisible()){position_=target;update();return;}motion_.setStartValue(position_);motion_.setEndValue(target);motion_.start();update();}
+    NativeVariantAnimation motion_;qreal position_=0.;int selected_=-1;
+};
+
 static void updateEmojiCategoryIcons(QWidget* categories) {
     static const char* keys[]={"emoji_recent","emoji_smile","emoji_nature","emoji_food","emoji_activities","emoji_travel","emoji_objects","emoji_love"};
-    const auto variant=design::active_theme_variant(); const int scheme=static_cast<int>(variant);
-    const char* muted[]={"#999999","#999999","#6c7883","#6c7278"};
-    const auto active=scheme==2 ? QColor("#51a0e5") : scheme==3 ? QColor("#36cdb9") : QColor(design::native_settings_colors().active_text);
-    for(auto* button:categories->findChildren<QPushButton*>("emojiCategory")) { const int category=button->property("category").toInt(); if(category>=0 && category<8) button->setIcon(desktop_assets::native_icon(keys[category],24,design::colorize_theme_color(button->isChecked() ? active : QColor(muted[scheme]),variant))); }
+    // The legacy resolved map omits palette literals with a `|` fallback.
+    // palette::compute uses #666666 by default, or an explicitly loaded
+    // windowBoldFg in the bundled Day/Tinted/Night themes.
+    const int scheme=int(design::active_theme_variant());
+    const QColor selectedFallback(scheme==0?"#666666":scheme==1?"#222222":"#e9e8e8");
+    for(auto* button:categories->findChildren<QPushButton*>("emojiCategory")) { const int category=button->property("category").toInt(); if(category>=0 && category<8) button->setIcon(desktop_assets::native_icon(keys[category],24,native_theme_color(button->isChecked()?"emojiSubIconFgActive":"emojiIconFg",button->isChecked()?selectedFallback:QColor("#999999")))); }
 }
 
 // SearchWithGroups uses a plain InputField, not a line edit. Each tab owns its
@@ -2560,7 +2643,7 @@ NativeEmojiPanel::NativeEmojiPanel(QWidget* parent,Mode mode)
     variant_picker_=new NativeEmojiVariantPicker(this);
     resize(360, 420);
 
-    tabs_ = new QTabBar(this);
+    tabs_ = new NativeEmojiTabs(this);
     tabs_->setObjectName("emojiPanelTabs");
     tabs_->setExpanding(true);
     tabs_->setDrawBase(false);
@@ -2589,14 +2672,11 @@ NativeEmojiPanel::NativeEmojiPanel(QWidget* parent,Mode mode)
     empty_->setWordWrap(true);
     empty_->setMargin(20);
 
-    categories_ = new QWidget(this);
+    categories_ = new NativeEmojiFooter(this);
     categories_->setObjectName("emojiPanelCategories");
-    auto* footer = new QHBoxLayout(categories_);
-    footer->setContentsMargins(0, 0, 0, 0);
-    footer->setSpacing(0);
-    const QStringList labels {tr("Recent"),tr("Smileys and People"),tr("Animals and Nature"),tr("Food and Drink"),tr("Activity"),tr("Travel and Places"),tr("Objects"),tr("Symbols and Flags")};
+    const QStringList labels {tr("Recent"),tr("Emoji & People"),tr("Nature"),tr("Food & Drink"),tr("Activity"),tr("Travel and Places"),tr("Objects"),tr("Symbols and Flags")};
     for (int index = 0; index < labels.size(); ++index) {
-        auto* button = new QPushButton(categories_); button->setToolTip(labels[index]); button->setIconSize(QSize(24,24));
+        auto* button = new NativeEmojiCategoryButton(categories_); button->setToolTip(labels[index]); button->setIconSize(QSize(24,24));
         button->setObjectName("emojiCategory");
         button->setProperty("category", index);
         button->setAccessibleName(labels[index]);
@@ -2604,7 +2684,7 @@ NativeEmojiPanel::NativeEmojiPanel(QWidget* parent,Mode mode)
         button->setAutoExclusive(true);
         button->setChecked(index == category_);
         button->setFixedHeight(36);
-        footer->addWidget(button, 1);
+        static_cast<NativeEmojiFooter*>(categories_)->watch(button);
         connect(button, &QPushButton::clicked, this, [this, index] {
             scrollToCategory(index);
         });
@@ -2728,6 +2808,7 @@ void NativeEmojiPanel::updateTab() {
     for(int index=1;index<3;++index)if(searches_[index])searches_[index]->setGeometry(9,tabsTop+11,std::max(1,width()-19),33);
     empty_->setGeometry(8,tabsTop+49,std::max(1,width()-16),std::max(1,height()-tabsTop-49-bottom));
     layoutEmojiGrid();
+    if(mode_==Mode::Full)tabs_->raise();
 }
 
 void NativeEmojiPanel::showAt(const QRect& globalAnchor) {
