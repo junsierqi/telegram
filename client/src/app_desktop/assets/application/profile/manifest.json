@@ -48,6 +48,30 @@
       "bytes": 1580,
       "license": "GPL-3.0-or-later",
       "status": "reused"
+    },
+    {
+      "path": "upload.png",
+      "upstream_path": "Telegram/Resources/icons/upload_chat_photo.png",
+      "sha256": "549bd3c092f0c90db98026e117fa92fd23b43a38ab07d727897241c8b3228ad1",
+      "bytes": 425,
+      "license": "GPL-3.0-or-later",
+      "status": "reused"
+    },
+    {
+      "path": "upload@2x.png",
+      "upstream_path": "Telegram/Resources/icons/upload_chat_photo@2x.png",
+      "sha256": "67a64eff6faf67e965e8405c7a4612d2351f374be0f741a32b34c7d4d8920e39",
+      "bytes": 873,
+      "license": "GPL-3.0-or-later",
+      "status": "reused"
+    },
+    {
+      "path": "upload@3x.png",
+      "upstream_path": "Telegram/Resources/icons/upload_chat_photo@3x.png",
+      "sha256": "c890c405f0eb0319ce044ecbf9c62578da599c0eb8243a6ff5bc737d02d3091a",
+      "bytes": 1371,
+      "license": "GPL-3.0-or-later",
+      "status": "reused"
     }
   ]
 }
