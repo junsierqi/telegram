@@ -579,6 +579,10 @@ class NativeEmojiPanel final : public QFrame {
 public:
     enum class Mode { Full, EmojiOnly, PeerTitle };
     explicit NativeEmojiPanel(QWidget* parent = nullptr,Mode mode=Mode::Full);
+    ~NativeEmojiPanel() override;
+    void setEmbedded(bool embedded);
+    void setSelectionGuard(std::function<bool()> guard);
+    [[nodiscard]] bool selectionContextValid() const;
     void setRecentTokens(QStringList tokens);
     void showAt(const QRect& globalAnchor);
     void showAt(QWidget* anchor);
@@ -589,7 +593,17 @@ protected:
     void paintEvent(QPaintEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
+    void moveEvent(QMoveEvent* event) override;
+    void showEvent(QShowEvent* event) override;
+    void hideEvent(QHideEvent* event) override;
 private:
+    struct Embedded;
+    std::unique_ptr<Embedded> embedded_;
+    std::function<bool()> selection_guard_;
+    QWidget* makeEmojiCell(const QString& token,int section,int index,const QVariantMap& preferences);
+    void finishSelection(QString token,QString variantBase={});
+    void refreshVariantPreferences();
+    void updateEmbeddedShadow();
     void rebuildGrid();
     void updateTab();
     void layoutEmojiGrid();

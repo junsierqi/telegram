@@ -9271,12 +9271,47 @@ private:
     }
 
     void show_emoji_sticker_panel() {
-        if(native_emoji_popup_) { if(native_emoji_popup_->isVisible()) { native_emoji_popup_->close(); return; } native_emoji_popup_->deleteLater(); native_emoji_popup_=nullptr; }
-        auto* panel=new NativeEmojiPanel(this); native_emoji_popup_=panel; panel->setRecentTokens(recent_composer_tokens_);
-        QObject::connect(panel,&NativeEmojiPanel::tokenSelected,this,[this](const QString& token) {
-            insert_composer_token(token); QTimer::singleShot(0,composer_,[this] { composer_->setFocus(); });
-        });
-        panel->showAt(QRect(emoji_panel_->mapToGlobal(QPoint(0,0)),emoji_panel_->size()));
+        if(!client_ || !store_.selected_conversation() || !composer_wrap_->isVisible() || !emoji_panel_->isEnabled())return;
+        if(native_emoji_popup_ && native_emoji_actor_valid_ && !native_emoji_actor_valid_()){native_emoji_popup_->hide();native_emoji_popup_->deleteLater();native_emoji_popup_=nullptr;native_emoji_actor_valid_={};}
+        if(native_emoji_popup_ && native_emoji_popup_->isVisible()){native_emoji_popup_->hide();return;}
+        if(!native_emoji_popup_){
+            const auto provider=client_;const auto generation=session_generation_;const auto actor=store_.current_user_id(),scope=store_.account_scope();
+            native_emoji_actor_valid_=[this,life=QPointer<DesktopWindow>(this),provider,generation,actor,scope]{return life&&!shutting_down_&&client_==provider&&session_generation_==generation&&store_.current_user_id()==actor&&store_.account_scope()==scope;};
+            auto* center=findChild<QWidget*>("centerPane");if(!center)return;
+            auto* panel=new NativeEmojiPanel(center);native_emoji_popup_=panel;panel->setEmbedded(true);
+            connect(panel,&NativeEmojiPanel::tokenSelected,this,[this,panel=QPointer<NativeEmojiPanel>(panel)](const QString& token){
+                if(!panel||panel!=native_emoji_popup_||!panel->selectionContextValid())return;
+                remember_recent_composer_token(token);composer_->insert(token);
+                QTimer::singleShot(0,panel,[this,panel]{if(panel&&panel==native_emoji_popup_&&panel->selectionContextValid())panel->setRecentTokens(recent_composer_tokens_);});
+            });
+        }
+        const auto actorValid=native_emoji_actor_valid_;const auto peer=store_.selected_conversation_id();const bool scheduled=scheduled_history_active();
+        native_emoji_popup_->setSelectionGuard([this,actorValid,peer,scheduled]{return actorValid&&actorValid()&&store_.selected_conversation_id()==peer&&scheduled_history_active()==scheduled&&composer_wrap_->isVisible()&&emoji_panel_->isEnabled();});
+        native_emoji_popup_->setRecentTokens(recent_composer_tokens_);native_emoji_popup_->showAt(emoji_panel_);
+    }
+
+    void exercise_retained_emoji_preview(){
+        const auto require=[](bool ok,const char* message){if(!ok)throw std::runtime_error(message);};
+        auto* panel=native_emoji_popup_.data();require(panel&&panel->isVisible(),"retained composer fixture missing");
+        auto* tabs=panel->findChild<QTabBar*>("emojiPanelTabs");auto* emojiSearch=panel->findChild<NativeTaggedTextEdit*>("emojiPanelSearch");auto* stickerSearch=panel->findChild<NativeTaggedTextEdit*>("stickerPanelSearch");auto* gifSearch=panel->findChild<NativeTaggedTextEdit*>("gifPanelSearch");
+        const QPointer<QPushButton> stable=native_emoji_section_cells(panel,1).first();
+        emojiSearch->insertPlainText("retained emoji query");auto cursor=emojiSearch->textCursor();cursor.setPosition(5);emojiSearch->setTextCursor(cursor);
+        tabs->setCurrentIndex(1);stickerSearch->insertPlainText("retained stickers");tabs->setCurrentIndex(2);gifSearch->insertPlainText("retained GIFs");
+        panel->hide();show_emoji_sticker_panel();require(native_emoji_popup_==panel&&tabs->currentIndex()==2&&emojiSearch->toPlainText()=="retained emoji query"&&emojiSearch->textCursor().position()==5&&stickerSearch->toPlainText()=="retained stickers"&&gifSearch->toPlainText()=="retained GIFs"&&stable==native_emoji_section_cells(panel,1).first(),"reopen rebuilt static cells or lost independent documents/cursor");
+        tabs->setCurrentIndex(0);emojiSearch->undo();require(emojiSearch->toPlainText().isEmpty(),"reopen discarded emoji query undo");stickerSearch->setPlainText({});gifSearch->setPlainText({});
+        auto categories=panel->findChildren<QPushButton*>("emojiCategory");categories[7]->click();auto* scroll=panel->findChild<QScrollArea*>("emojiPanelScroll");scroll->verticalScrollBar()->setValue(scroll->verticalScrollBar()->value()+70);const int before=scroll->verticalScrollBar()->value();
+        QStringList recents;const auto catalogue=desktop_assets::native_emoji_category(0);for(int index=0;index<12;++index)recents.push_back(catalogue[index]);panel->setRecentTokens(recents);const int expanded=scroll->verticalScrollBar()->value();require(expanded>=before&&stable==native_emoji_section_cells(panel,1).first(),"recent update replaced static cells or lost section anchor");panel->setRecentTokens(recent_composer_tokens_);require(scroll->verticalScrollBar()->value()==before,"recent restore did not retain scroll anchor");
+        panel->hide();show_emoji_sticker_panel();require(native_emoji_popup_==panel&&scroll->verticalScrollBar()->value()==before&&stable==native_emoji_section_cells(panel,1).first(),"reopen reset scroll/static identity");
+        const auto savedStore=store_;const auto savedProvider=client_;const auto savedGeneration=session_generation_;const auto savedScheduled=scheduled_peer_;const auto savedText=composer_->text();
+        const auto restore=qScopeGuard([&]{store_=savedStore;client_=savedProvider;session_generation_=savedGeneration;scheduled_peer_=savedScheduled;composer_->setText(savedText);});
+        const auto stale=[&](std::function<void()> mutate){
+            mutate();const auto token=native_emoji_section_cells(panel,1).first()->property("token").toString();QMetaObject::invokeMethod(panel,"tokenSelected",Qt::DirectConnection,Q_ARG(QString,token));require(composer_->text()==savedText,"stale composer context received a raw signal");native_emoji_section_cells(panel,1).first()->click();require(composer_->text()==savedText&&!panel->isVisible(),"stale composer selection changed draft or stayed open");
+            store_=savedStore;client_=savedProvider;session_generation_=savedGeneration;scheduled_peer_=savedScheduled;show_emoji_sticker_panel();require(native_emoji_popup_==panel&&panel->selectionContextValid(),"valid restored context could not reuse panel");
+        };
+        stale([&]{++session_generation_;});stale([&]{store_.set_current_user("stale-emoji-actor");});stale([&]{store_.set_account_scope("stale-emoji-scope");});stale([&]{store_.set_selected_conversation("ref_group_three");});stale([&]{scheduled_peer_="stale-emoji-schedule";});stale([&]{client_=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),savedStore.current_user_id());});
+        emojiSearch->setPlainText("private old actor query");const QPointer<NativeEmojiPanel> old=panel;++session_generation_;show_emoji_sticker_panel();QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);require(!old&&native_emoji_popup_&&native_emoji_popup_->findChild<NativeTaggedTextEdit*>("emojiPanelSearch")->toPlainText().isEmpty(),"old generation retained private query/instance");
+        const QPointer<NativeEmojiPanel> temporary=native_emoji_popup_;session_generation_=savedGeneration;show_emoji_sticker_panel();QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);require(!temporary&&native_emoji_popup_&&native_emoji_popup_->selectionContextValid(),"actor restore reused a stale-generation panel");
+        std::cout<<"[ok ] embedded composer retained docs/Undo/cursor/scroll/static cells, recent-only updates and provider/generation/actor/scope/peer/schedule isolation\n";
     }
 
     void show_advanced_emoji_panel_menu() {
@@ -20923,12 +20958,14 @@ protected:
 
             composer_->clear(); qApp->processEvents();
             require(composer_->height()==36 && findChild<QWidget*>("composer")->height()==46,"empty composer is not native36/46");
-            show_emoji_sticker_panel(); auto* emoji=first_top_level("emojiPanelPopup"); require(emoji,"native emoji panel missing");
-            const int emoji_owner_top=mapToGlobal(QPoint()).y(); const int emoji_bottom=emoji_panel_->mapToGlobal(QPoint()).y()-std::max(emoji_owner_top,emoji->screen()->availableGeometry().top());
-            require(emoji->height()==std::min(78+std::clamp(qRound(.75*(emoji_bottom-78))-20,278,640),emoji->screen()->availableGeometry().height()) && emoji->findChild<QTabBar*>("emojiPanelTabs")->height()==43,"full emoji panel lost source adaptive height or43px tabs");
+            const int emojiWindows=QApplication::topLevelWidgets().size();const auto emojiFocus=QApplication::focusWidget();
+            show_emoji_sticker_panel(); auto* emoji=first_top_level("emojiPanelPopup"); require(emoji,"native emoji panel missing");require(!emoji->isWindow()&&emoji->parentWidget()==findChild<QWidget*>("centerPane")&&QApplication::topLevelWidgets().size()==emojiWindows&&QApplication::focusWidget()==emojiFocus,"composer selector created a native window or stole focus");
+            const int emoji_owner_top=emoji->parentWidget()->mapToGlobal(QPoint()).y(); const int emoji_bottom=emoji_panel_->mapToGlobal(QPoint()).y()-std::max(emoji_owner_top,emoji->screen()->availableGeometry().top());
+            require(emoji->height()==std::min(78+std::clamp(qRound(.75*(emoji_bottom-78))-20,278,640),std::max(1,emoji->parentWidget()->height()-20)) && emoji->findChild<QTabBar*>("emojiPanelTabs")->height()==43,"full emoji panel lost source adaptive height or43px tabs");
             const auto emoji_cells=native_emoji_section_cells(emoji,1); require(emoji_cells.size()==482 && std::all_of(emoji_cells.begin(),emoji_cells.end(),[](auto* cell) { return !cell->icon().isNull() && cell->text().isEmpty(); }),"native full emoji category or atlas glyphs missing"); emoji_cells.first()->click(); qApp->processEvents();
-            require(!composer_->text().isEmpty(),"emoji token did not reach composer");
-            const auto first_emoji_text=composer_->text(); show_emoji_sticker_panel(); emoji=first_top_level("emojiPanelPopup"); require(emoji && emoji->findChild<QTabBar*>("emojiPanelTabs")->count()==3,"composer emoji panel cannot reopen with media tabs");
+            require(!composer_->text().isEmpty()&&emoji->isVisible(),"emoji token failed or source selector closed after choice");
+            const auto first_emoji_text=composer_->text();const auto retainedEmoji=emoji;emoji->hide();show_emoji_sticker_panel(); emoji=first_top_level("emojiPanelPopup"); require(emoji==retainedEmoji && emoji->findChild<QTabBar*>("emojiPanelTabs")->count()==3,"composer emoji panel cannot reopen with media tabs");
+            exercise_retained_emoji_preview();emoji=native_emoji_popup_.data();
             const auto native_categories=emoji->findChildren<QPushButton*>("emojiCategory"); require(native_categories.size()==8,"native emoji categories are incomplete");
             QPushButton* symbols=nullptr; for(auto* category:native_categories) { require(!category->icon().isNull() && category->text().isEmpty(),"emoji footer did not use native category masks"); if(category->property("category").toInt()==7) symbols=category; }
             require(symbols,"Symbols and Flags category missing"); symbols->click(); require(native_emoji_section_cells(emoji,7).size()==562,"native Symbols/Flags category was truncated");
@@ -20948,9 +20985,9 @@ protected:
             require(wait([emoji,symbols_scroll] {const auto cells=native_emoji_section_cells(emoji,3);const int columns=std::max(1,(symbols_scroll->viewport()->width()+3)/37),height=(symbols_scroll->viewport()->width()+3)/columns-2;return cells.size()==130 && cells[columns]->y()-cells.first()->y()==height && symbols_scroll->verticalScrollBar()->value()==cells.first()->y()-33 && native_emoji_section_cells(emoji,7).size()==562;}),"category navigation did not scroll the continuous source sections");
             native_emoji_section_cells(emoji,3).first()->click(); require(composer_->text().size()>first_emoji_text.size(),"reopened emoji panel did not insert a second token"); composer_->clear();
             const auto previous_skin_choices=QSettings().value("emoji/variants"); QSettings().remove("emoji/variants");
-            show_emoji_sticker_panel(); auto* skin_panel=first_top_level("emojiPanelPopup"); require(skin_panel,"skin-test emoji panel missing");
-            QPushButton* thumb_cell=nullptr; for(auto* cell:skin_panel->findChildren<QPushButton*>("emojiToken")) if(cell->property("baseToken").toString()==QString::fromUtf8("👍")) thumb_cell=cell;
-            require(thumb_cell,"native variated emoji missing"); auto* skin_scroll=skin_panel->findChild<QScrollArea*>("emojiPanelScroll"); skin_scroll->ensureWidgetVisible(thumb_cell); qApp->processEvents();
+            emoji->hide();show_emoji_sticker_panel(); auto* skin_panel=first_top_level("emojiPanelPopup"); require(skin_panel,"skin-test emoji panel missing");
+            QPushButton* thumb_cell=nullptr; for(auto* cell:native_emoji_section_cells(skin_panel,1)) if(cell->property("baseToken").toString()==QString::fromUtf8("👍")) thumb_cell=cell;
+            require(thumb_cell&&thumb_cell->property("emojiSection").toInt()==1,"native static variated emoji missing"); auto* skin_scroll=skin_panel->findChild<QScrollArea*>("emojiPanelScroll"); skin_scroll->ensureWidgetVisible(thumb_cell); qApp->processEvents();
             auto send_skin_mouse=[](QWidget* target,QEvent::Type type,QPoint global,Qt::MouseButton button,Qt::MouseButtons buttons) { QMouseEvent event(type,QPointF(target->mapFromGlobal(global)),QPointF(global),button,buttons,Qt::NoModifier); QApplication::sendEvent(target,&event); };
             const auto thumb_global=thumb_cell->mapToGlobal(thumb_cell->rect().center()); send_skin_mouse(thumb_cell,QEvent::MouseButtonPress,thumb_global,Qt::LeftButton,Qt::LeftButton);
             auto* skin_picker=skin_panel->findChild<QWidget*>("emojiVariantsPopup"); require(skin_picker && skin_picker->isVisible() && !skin_picker->isWindow() && skin_picker->size()==QSize(21+6*thumb_cell->width()+32,36+thumb_cell->height()),"first skin selection lost native child-layer geometry");
@@ -20959,21 +20996,21 @@ protected:
             if(!args_.smoke_save_dir.empty()) skin_picker->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("emoji-skin-picker-runtime.png"));
             QKeyEvent skin_end(QEvent::KeyPress,Qt::Key_End,Qt::NoModifier); QApplication::sendEvent(skin_picker,&skin_end); QKeyEvent skin_choose(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier); QApplication::sendEvent(skin_picker,&skin_choose); qApp->processEvents();
             require(composer_->text()==QString::fromUtf8("👍🏿"),"skin picker keyboard choice did not insert the mapped variant"); composer_->clear();
-            show_emoji_sticker_panel(); skin_panel=first_top_level("emojiPanelPopup"); thumb_cell=nullptr; for(auto* cell:skin_panel->findChildren<QPushButton*>("emojiToken")) if(cell->property("baseToken").toString()==QString::fromUtf8("👍")) thumb_cell=cell;
+            skin_panel->hide();show_emoji_sticker_panel(); skin_panel=first_top_level("emojiPanelPopup"); thumb_cell=nullptr; for(auto* cell:native_emoji_section_cells(skin_panel,1)) if(cell->property("baseToken").toString()==QString::fromUtf8("👍")) thumb_cell=cell;
             require(thumb_cell && thumb_cell->property("token").toString()==QString::fromUtf8("👍🏿"),"chosen skin preference did not survive popup reopening"); skin_panel->findChild<QScrollArea*>("emojiPanelScroll")->ensureWidgetVisible(thumb_cell); qApp->processEvents();
             skin_picker=skin_panel->findChild<QWidget*>("emojiVariantsPopup"); const auto held_global=thumb_cell->mapToGlobal(thumb_cell->rect().center()); QElapsedTimer skin_hold; skin_hold.start(); send_skin_mouse(thumb_cell,QEvent::MouseButtonPress,held_global,Qt::LeftButton,Qt::LeftButton);
             require(!skin_picker->isVisible(),"chosen variant opened skin picker without long press"); require(wait([skin_picker] { return skin_picker->isVisible(); }) && skin_hold.elapsed()>=450,"remembered skin did not wait for native500ms hold");
             const auto base_choice_global=skin_picker->mapToGlobal(QPoint(38,38)); send_skin_mouse(thumb_cell,QEvent::MouseMove,base_choice_global,Qt::NoButton,Qt::LeftButton); send_skin_mouse(thumb_cell,QEvent::MouseButtonRelease,base_choice_global,Qt::LeftButton,Qt::NoButton); qApp->processEvents();
             require(composer_->text()==QString::fromUtf8("👍"),"drag-release skin selection did not reach composer"); composer_->clear();
             // Remembered choice: short click inserts without opening the layer.
-            show_emoji_sticker_panel(); skin_panel=first_top_level("emojiPanelPopup"); thumb_cell=nullptr;
-            for(auto* cell:skin_panel->findChildren<QPushButton*>("emojiToken")) if(cell->property("baseToken").toString()==QString::fromUtf8("👍")) thumb_cell=cell;
+            skin_panel->hide();show_emoji_sticker_panel(); skin_panel=first_top_level("emojiPanelPopup"); thumb_cell=nullptr;
+            for(auto* cell:native_emoji_section_cells(skin_panel,1)) if(cell->property("baseToken").toString()==QString::fromUtf8("👍")) thumb_cell=cell;
             require(thumb_cell,"preferred short-click cell missing"); skin_panel->findChild<QScrollArea*>("emojiPanelScroll")->ensureWidgetVisible(thumb_cell); qApp->processEvents();
             const auto quick_global=thumb_cell->mapToGlobal(thumb_cell->rect().center()); send_skin_mouse(thumb_cell,QEvent::MouseButtonPress,quick_global,Qt::LeftButton,Qt::LeftButton); send_skin_mouse(thumb_cell,QEvent::MouseButtonRelease,quick_global,Qt::LeftButton,Qt::NoButton); qApp->processEvents();
             require(composer_->text()==QString::fromUtf8("👍"),"remembered short click failed to insert preferred emoji"); composer_->clear();
             // Context opening and Escape cancel only the child layer, preserving the panel.
-            show_emoji_sticker_panel(); skin_panel=first_top_level("emojiPanelPopup"); thumb_cell=nullptr;
-            for(auto* cell:skin_panel->findChildren<QPushButton*>("emojiToken")) if(cell->property("baseToken").toString()==QString::fromUtf8("👍")) thumb_cell=cell;
+            skin_panel->hide();show_emoji_sticker_panel(); skin_panel=first_top_level("emojiPanelPopup"); thumb_cell=nullptr;
+            for(auto* cell:native_emoji_section_cells(skin_panel,1)) if(cell->property("baseToken").toString()==QString::fromUtf8("👍")) thumb_cell=cell;
             require(thumb_cell,"context skin cell missing"); skin_panel->findChild<QScrollArea*>("emojiPanelScroll")->ensureWidgetVisible(thumb_cell); qApp->processEvents();
             QKeyEvent skin_context(QEvent::KeyPress,Qt::Key_Menu,Qt::NoModifier); QApplication::sendEvent(thumb_cell,&skin_context); skin_picker=skin_panel->findChild<QWidget*>("emojiVariantsPopup"); require(skin_picker->isVisible(),"context key did not open skin picker");
             QKeyEvent skin_escape(QEvent::KeyPress,Qt::Key_Escape,Qt::NoModifier); QApplication::sendEvent(skin_picker,&skin_escape);
@@ -24962,6 +24999,10 @@ protected:
     }
 
     void render_store() {
+        if(native_emoji_popup_){
+            if(native_emoji_actor_valid_&&!native_emoji_actor_valid_()){native_emoji_popup_->hide();native_emoji_popup_->deleteLater();native_emoji_popup_=nullptr;native_emoji_actor_valid_={};}
+            else if(!native_emoji_popup_->selectionContextValid())native_emoji_popup_->hide();
+        }
         desktop_ui::native_animation_set_preview(client_ && desktop_ui::is_preview_backend(*client_));
         sync_typing_scope();
         update_tray_unread_icon();
@@ -28536,6 +28577,7 @@ protected:
     std::string voice_target_;
     std::shared_ptr<backend::ChatBackend> voice_client_;
     QPointer<NativeEmojiPanel> native_emoji_popup_;
+    std::function<bool()> native_emoji_actor_valid_;
     QPointer<DesktopCaption> desktop_caption_;
     QSystemTrayIcon* tray_icon_=nullptr;
     QTimer* tray_badge_timer_=nullptr;
