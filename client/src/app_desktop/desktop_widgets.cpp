@@ -2462,6 +2462,54 @@ private:
     QPointer<NativeEmojiVariantPicker> picker_; bool preferred_=false,suppressed_=false; QTimer hold_; std::function<void()> open_;
 };
 
+// emojiScroll keeps a7px reservation but paints only a3px rounded rail.
+// Its hiding override is0: overflow, not a timer, determines visibility.
+class NativeEmojiScrollBar final : public QScrollBar {
+public:
+    explicit NativeEmojiScrollBar(QWidget* parent):QScrollBar(Qt::Vertical,parent),background_(this),thumb_(this) {
+        setObjectName("emojiPanelScrollBar");setFixedWidth(7);setFocusPolicy(Qt::NoFocus);setContextMenuPolicy(Qt::NoContextMenu);setAutoFillBackground(false);setMouseTracking(true);
+        background_.setObjectName("emojiScrollBackgroundMotion");thumb_.setObjectName("emojiScrollThumbMotion");
+        for(auto* motion:{&background_,&thumb_}){motion->setDuration(150);motion->setEasingCurve(QEasingCurve::Linear);}
+        connect(&background_,&QVariantAnimation::valueChanged,this,[this](const QVariant& value){background_level_=value.toReal();update();});
+        connect(&thumb_,&QVariantAnimation::valueChanged,this,[this](const QVariant& value){thumb_level_=value.toReal();update();});
+        connect(this,&QAbstractSlider::valueChanged,this,[this]{update();});
+        connect(this,&QAbstractSlider::rangeChanged,this,[this]{if(!hasThumb()){moving_=over_=over_bar_=false;setSliderDown(false);syncHover();}update();});
+    }
+    QSize sizeHint() const override{return QSize(7,QScrollBar::sizeHint().height());}
+protected:
+    void paintEvent(QPaintEvent*) override {
+        if(!hasThumb())return;QPainter p(this);p.setRenderHint(QPainter::Antialiasing);p.setPen(Qt::NoPen);
+        // anim::color quantizes the ratio to1..256, then truncates channels.
+        const auto blend=[](QColor a,QColor b,qreal level){const int weight=std::clamp(qRound(255*level),0,255)+1;const auto channel=[weight](int from,int to){return (from*(256-weight)+to*weight)>>8;};return QColor(channel(a.red(),b.red()),channel(a.green(),b.green()),channel(a.blue(),b.blue()),channel(a.alpha(),b.alpha()));};
+        p.setBrush(blend(native_theme_color("scrollBg",QColor(0,0,0,26)),native_theme_color("scrollBgOver",QColor(0,0,0,44)),background_level_));p.drawRoundedRect(QRectF(2,3,3,std::max(0,height()-6)),1.5,1.5);
+        p.setBrush(blend(native_theme_color("scrollBarBg",QColor(0,0,0,83)),native_theme_color("scrollBarBgOver",QColor(0,0,0,122)),thumb_level_));p.drawRoundedRect(thumbRect(),1.5,1.5);
+    }
+    void enterEvent(QEnterEvent*) override{over_=true;syncHover();}
+    void leaveEvent(QEvent*) override{over_=over_bar_=false;syncHover();}
+    void mouseMoveEvent(QMouseEvent* event) override {
+        if(!hasThumb()){event->ignore();return;}over_bar_=thumbRect().contains(event->position().toPoint());syncHover();
+        if(moving_){const int denominator=height()-thumbRect().height();if(denominator>0)setValue(start_value_+int((qint64(event->globalPosition().toPoint().y()-drag_start_.y())*(maximum()-minimum()))/denominator));}event->accept();
+    }
+    void mousePressEvent(QMouseEvent* event) override {
+        if(!hasThumb()){event->ignore();return;}drag_start_=event->globalPosition().toPoint();moving_=true;setSliderDown(true);
+        if(over_bar_)start_value_=value();
+        else {
+            // Original overlay widget starts3px below the area, then applies
+            // its style's deltat once more when mapping a track press.
+            const int position=std::max(0,event->position().toPoint().y()-6),denominator=std::max(1,height()-12);
+            start_value_=minimum()+int(qint64(position)*(maximum()-minimum())/denominator);setValue(start_value_);over_bar_=true;
+        }
+        syncHover();event->accept();
+    }
+    void mouseReleaseEvent(QMouseEvent* event) override{moving_=false;setSliderDown(false);syncHover();event->accept();}
+    void hideEvent(QHideEvent* event) override{moving_=over_=over_bar_=false;setSliderDown(false);background_.stop();thumb_.stop();background_level_=thumb_level_=0.;background_target_=thumb_target_=false;QScrollBar::hideEvent(event);}
+private:
+    bool hasThumb() const{const int track=height()-6;const qint64 content=qint64(pageStep())+maximum()-minimum();return maximum()>minimum()&&track>=20&&content>0&&(qint64(track)*pageStep()/content)<track;}
+    QRect thumbRect() const{const int track=std::max(0,height()-6);const qint64 content=qint64(pageStep())+maximum()-minimum();const int length=std::max(20,content>0?int(qint64(track)*pageStep()/content):0);const int span=maximum()-minimum();const int top=span>0?int(qint64(track-length)*(value()-minimum())/span):0;return QRect(2,3+top,3,length);}
+    void syncHover(){const bool bg=over_||moving_,bar=over_bar_||moving_;const auto start=[](NativeVariantAnimation& motion,bool target){motion.stop();motion.setStartValue(target?0.:1.);motion.setEndValue(target?1.:0.);motion.start();};if(bg!=background_target_){background_target_=bg;start(background_,bg);}if(bar!=thumb_target_){thumb_target_=bar;start(thumb_,bar);}}
+    NativeVariantAnimation background_,thumb_;qreal background_level_=0.,thumb_level_=0.;bool over_=false,over_bar_=false,moving_=false,background_target_=false,thumb_target_=false;QPoint drag_start_;int start_value_=0;
+};
+
 // SettingsSlider(defaultTabsSlider): retain QTabBar's keyboard/accessibility
 // contract while painting the source label range and press/release feedback.
 class NativeEmojiTabs final : public QTabBar {
@@ -2663,8 +2711,8 @@ NativeEmojiPanel::NativeEmojiPanel(QWidget* parent,Mode mode)
     scroll_->setWidget(body);
     body->setAutoFillBackground(false);
     scroll_->viewport()->setAutoFillBackground(false);
+    scroll_->setVerticalScrollBar(new NativeEmojiScrollBar(scroll_));
     scroll_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
-    scroll_->verticalScrollBar()->setStyleSheet("QScrollBar:vertical{background:transparent;width:7px;margin:0;}QScrollBar::handle:vertical{background:rgba(128,128,128,80);border-radius:3px;min-height:20px;}QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{height:0;}QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical{background:transparent;}");
     connect(scroll_->verticalScrollBar(),&QScrollBar::valueChanged,this,[this]{updateCategoryFromScroll();});
     empty_ = new QLabel(this);
     empty_->setObjectName("emojiPanelEmpty");
