@@ -11757,7 +11757,7 @@ protected:
             return page&&field&&page->isVisible()&&field->isEnabled()&&owner==client_&&generation==session_generation_&&actor==store_.current_user_id()&&scope==store_.account_scope()&&modal_host_&&modal_host_->activeDialog()==page;
         };
         note_panel->setSelectionGuard(note_context);
-        QStringList note_recent;for(const auto& token:recent_composer_tokens_)if(!token.startsWith('['))note_recent.push_back(token);note_panel->setRecentTokens(note_recent);
+        note_panel->setRecentTokensProvider([this]{QStringList recent;for(const auto& token:recent_composer_tokens_)if(!token.startsWith('['))recent.push_back(token);return recent;});
         QObject::connect(dialog,&QDialog::finished,note_panel,&QWidget::hide);
         QObject::connect(dialog,&QObject::destroyed,note_panel,&QObject::deleteLater);
         QObject::connect(emoji,&QToolButton::clicked,note_panel,[note_panel,emoji] {
@@ -18849,6 +18849,18 @@ protected:
         const auto count=[&] { for(const auto& value:client_->conversation_sync().conversations) if(value.conversation_id==peer) return value.messages.size(); return size_t(0); };
         const auto open=[&]() -> NativeSendFilesDialog* { send_attachment(path); settle(); auto* page=dynamic_cast<NativeSendFilesDialog*>(first_top_level("sendFilesModal")); require(page,"send files confirmation missing"); return page; };
         composer_->setText("Original attachment caption"); const auto before=count(); auto* page=open(); require(page->width()==364 && page->files().size()==1 && count()==before,"selecting a file sent before confirmation"); require(page->findChild<QWidget*>("sendFilePreview")->height()==44 && page->captionField()->editor()->toPlainText()=="Original attachment caption","source document row/caption geometry missing");
+        {
+            auto* editor=page->captionField()->editor();auto* anchor=page->captionField()->emojiButton();const auto originalCaption=editor->richState(),originalComposer=composer_->richState();editor->moveCursor(QTextCursor::End);editor->setFocus();
+            QEnterEvent enter(anchor->rect().center(),anchor->window()->mapFromGlobal(anchor->mapToGlobal(anchor->rect().center())),anchor->mapToGlobal(anchor->rect().center()));QApplication::sendEvent(anchor,&enter);
+            NativeEmojiPanel* selector=nullptr;for(auto* candidate:modal_host_->findChildren<NativeEmojiPanel*>("sendFilesEmojiPanel"))if(candidate->selectionContextValid())selector=candidate;
+            require(selector&&selector->isVisible()&&!selector->isWindow(),"main caption hover did not open retained child selector");require(wait([selector]{return selector->findChild<QVariantAnimation*>("emojiPanelReveal")->state()==QAbstractAnimation::Stopped;}),"caption selector reveal did not finish");
+            require(selector->findChild<QWidget*>("emojiPanelCategories")->y()==selector->height()-36,"main caption selector changed to dropdown footer");
+            auto* cell=native_emoji_section_cells(selector,1).first();const QPointer<QPushButton> stable=cell;const auto token=cell->property("token").toString();cell->click();require(editor->toPlainText().endsWith(token)&&selector->isVisible()&&composer_->richState()==originalComposer&&count()==before,"caption emoji changed composer/sent files or closed selector");editor->undo();require(editor->richState()==originalCaption,"caption emoji Undo lost original rich state");
+            cell->click();cell->click();require(editor->toPlainText().endsWith(token+token)&&selector->isVisible(),"caption selector did not support repeated insertion");
+            if(!args_.smoke_save_dir.empty())selector->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("send-files-emoji-runtime.png"));
+            auto* query=selector->findChild<NativeTaggedTextEdit*>("emojiPanelSearch");query->setPlainText("retained caption query");auto cursor=query->textCursor();cursor.setPosition(5);query->setTextCursor(cursor);selector->hide();anchor->click();require(wait([selector]{return selector->findChild<QVariantAnimation*>("emojiPanelReveal")->state()==QAbstractAnimation::Stopped;}),"caption selector reopen reveal did not finish");require(query->toPlainText()=="retained caption query"&&query->textCursor().position()==5&&stable==native_emoji_section_cells(selector,1).first(),"caption reopen rebuilt query/cursor/static cells");query->clear();selector->hide();editor->setRichState(originalCaption);editor->setFocus();
+        }
+
         require(page->property("nativeBlockBackdropDismiss").toBool(),"attachment confirmation allows accidental backdrop close");
         require(save_gui_smoke_capture(page,"send-files-document"),"document confirmation capture failed");
         page->captionField()->editor()->setPlainText("Edited cancelled caption"); page->cancel->click(); settle(); require(count()==before && composer_->text()=="Edited cancelled caption","Cancel sent attachment or lost caption edits");
@@ -21190,13 +21202,13 @@ protected:
             require(wait([note_emoji]{return note_emoji->findChild<QVariantAnimation*>("emojiPanelReveal")->state()==QAbstractAnimation::Stopped;}),"note selector reveal did not finish");
             auto* note_emoji_tabs=note_emoji->findChild<QTabBar*>("emojiPanelTabs"); require(note_emoji_tabs && note_emoji_tabs->count()==1 && !note_emoji_tabs->isVisible() && note_emoji->width()==345 && note_emoji->height()>=183 && note_emoji->height()<=322,"note selector lost source EmojiOnly mode or bounded geometry");
             if(!args_.smoke_save_dir.empty()) note_emoji->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("contact-note-emoji-runtime.png"));
-            auto* note_token=note_emoji->findChildren<QPushButton*>("emojiToken").first(); const auto selected_note_token=note_token->property("token").toString(); note_token->click(); qApp->processEvents();
+            const QPointer<QPushButton> note_static=native_emoji_section_cells(note_emoji,1).first();auto* note_token=note_emoji->findChildren<QPushButton*>("emojiToken").first(); const auto selected_note_token=note_token->property("token").toString(); note_token->click(); qApp->processEvents();
             require(edit_note->toPlainText().endsWith(selected_note_token) && composer_->text()==compose_before_note_emoji && edit_peer->isVisible(),"note emoji modified chat composer or closed the contact sheet");
             require(note_emoji->isVisible(),"note emoji selection destroyed the retained selector");
             note_token->click();require(edit_note->toPlainText().endsWith(selected_note_token+selected_note_token),"note selector could not insert repeatedly");
             auto* note_query=note_emoji->findChild<NativeTaggedTextEdit*>("emojiPanelSearch");note_query->setPlainText("retained note query");auto note_query_cursor=note_query->textCursor();note_query_cursor.setPosition(4);note_query->setTextCursor(note_query_cursor);
             note_emoji->hide();note_anchor->click();require(wait([note_emoji]{return note_emoji->findChild<QVariantAnimation*>("emojiPanelReveal")->state()==QAbstractAnimation::Stopped;}),"retained note reopen reveal did not finish");
-            require(note_emoji->isVisible()&&note_query->toPlainText()=="retained note query"&&note_query->textCursor().position()==4&&note_token==note_emoji->findChildren<QPushButton*>("emojiToken").first(),"note reopen rebuilt selector or lost query/cursor/cells");note_emoji->hide();
+            require(note_emoji->isVisible()&&note_query->toPlainText()=="retained note query"&&note_query->textCursor().position()==4&&note_static==native_emoji_section_cells(note_emoji,1).first(),"note reopen rebuilt selector or lost query/cursor/static cells");note_emoji->hide();
             require(wait([edit_note_field] { return edit_note_field->height()>55 && edit_note_field->height()<=148; }),"multiline note did not grow within native bounds");
             edit_note->setPlainText(QString("Long note line\n").repeated(20));
             require(wait([edit_note_field,edit_note] { return edit_note_field->height()==148 && edit_note->verticalScrollBar()->maximum()>0; }),"long note did not cap and scroll");
@@ -21405,16 +21417,17 @@ protected:
             require(incoming_slide,"incoming member row copy missing");
             const auto incoming_avatar_source=avatar_pixmap_for(str(friend_chip->property("peerUserId").toString()),"Hello Friend",32);
             // The app-wide maximum DPR may differ from this window's DPR.
-            // Compare source avatar identity on the actual target raster.
-            QImage incoming_avatar(QSize(qRound(32*sliding_dpr),qRound(32*sliding_dpr)),QImage::Format_ARGB32_Premultiplied);incoming_avatar.setDevicePixelRatio(sliding_dpr);incoming_avatar.fill(Qt::transparent);
-            {QPainter reference(&incoming_avatar);reference.setRenderHint(QPainter::Antialiasing);reference.drawPixmap(0,0,incoming_avatar_source);}
+            // Paint at the actual logical copy position: rounding a translated
+            // fractional-DPR sample is not equivalent to rounding at origin.
+            QImage incoming_avatar(sliding_canvas.size(),QImage::Format_ARGB32_Premultiplied);incoming_avatar.setDevicePixelRatio(sliding_dpr);incoming_avatar.fill(Qt::transparent);
+            {QPainter reference(&incoming_avatar);reference.setRenderHint(QPainter::Antialiasing);reference.drawPixmap(qRound(incoming_slide->currentValue().toReal()),friend_chip->y(),incoming_avatar_source);}
             const auto incoming_pixel=QPoint(qRound((qRound(incoming_slide->currentValue().toReal())+16)*sliding_dpr),qRound((friend_chip->y()+26)*sliding_dpr));
-            if(sliding_canvas.pixelColor(incoming_pixel)!=incoming_avatar.pixelColor(qRound(16*sliding_dpr),qRound(26*sliding_dpr))) {
+            if(sliding_canvas.pixelColor(incoming_pixel)!=incoming_avatar.pixelColor(incoming_pixel)) {
                 auto* hover=friend_chip->findChild<QVariantAnimation*>("memberChipHover");auto* appear=friend_chip->findChild<QVariantAnimation*>("memberChipAppear");
-                std::cout<<"[member-pixel] dpr="<<sliding_dpr<<" chip="<<friend_chip->x()<<","<<friend_chip->y()<<" incoming="<<incoming_slide->currentValue().toReal()<<" time="<<incoming_slide->currentTime()<<" sample="<<incoming_pixel.x()<<","<<incoming_pixel.y()<<" actual="<<sliding_canvas.pixelColor(incoming_pixel).name().toStdString()<<" expected="<<incoming_avatar.pixelColor(qRound(16*sliding_dpr),qRound(26*sliding_dpr)).name().toStdString()<<" hover="<<(hover?hover->currentValue().toReal():-1.)<<" underMouse="<<friend_chip->underMouse()<<" focus="<<friend_chip->hasFocus()<<" appear="<<(appear?appear->currentValue().toReal():-1.)<<" canvas="<<sliding_canvas.width()<<","<<sliding_canvas.height()<<" avatar="<<incoming_avatar.width()<<","<<incoming_avatar.height()<<std::endl;
+                std::cout<<"[member-pixel] dpr="<<sliding_dpr<<" chip="<<friend_chip->x()<<","<<friend_chip->y()<<" incoming="<<incoming_slide->currentValue().toReal()<<" time="<<incoming_slide->currentTime()<<" sample="<<incoming_pixel.x()<<","<<incoming_pixel.y()<<" actual="<<sliding_canvas.pixelColor(incoming_pixel).name().toStdString()<<" expected="<<incoming_avatar.pixelColor(incoming_pixel).name().toStdString()<<" hover="<<(hover?hover->currentValue().toReal():-1.)<<" underMouse="<<friend_chip->underMouse()<<" focus="<<friend_chip->hasFocus()<<" appear="<<(appear?appear->currentValue().toReal():-1.)<<" canvas="<<sliding_canvas.width()<<","<<sliding_canvas.height()<<" avatar="<<incoming_avatar.width()<<","<<incoming_avatar.height()<<std::endl;
                 if(!args_.smoke_save_dir.empty()){sliding_canvas.save(QDir(qstr(args_.smoke_save_dir)).filePath("group-member-cross-row-failed-canvas.png"));incoming_avatar.save(QDir(qstr(args_.smoke_save_dir)).filePath("group-member-cross-row-expected-avatar.png"));friend_chip->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("group-member-cross-row-failed-chip.png"));}
             }
-            require(sliding_canvas.pixelColor(incoming_pixel)==incoming_avatar.pixelColor(qRound(16*sliding_dpr),qRound(26*sliding_dpr)),"incoming row pixel belongs to another member or lacks its source avatar");
+            require(sliding_canvas.pixelColor(incoming_pixel)==incoming_avatar.pixelColor(incoming_pixel),"incoming row pixel belongs to another member or lacks its source avatar");
             if(!args_.smoke_save_dir.empty()) friend_chip->parentWidget()->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("group-member-cross-row-slow-fixture.png"));
             for(auto* slide:all_slides) slide->resume(); if(replay_height) replay_height->resume();
             require(wait([all_slides] { for(auto* slide:all_slides) if(slide->state()!=QAbstractAnimation::Stopped) return false; return true; }),"cross-row member motion did not finish");
@@ -27242,6 +27255,7 @@ protected:
         if(files.empty() || !client_ || !store_.selected_conversation() || selected_peer_read_only() || scheduled_history_active()) return {};
         const auto owner=client_; const auto generation=session_generation_; const auto scope=store_.account_scope(),user=store_.current_user_id(),peer=store_.selected_conversation_id();
         const auto valid=[this,owner,generation,scope,user,peer] { return owner==client_ && generation==session_generation_ && scope==store_.account_scope() && user==store_.current_user_id() && peer==store_.selected_conversation_id() && !scheduled_history_active() && !selected_peer_read_only(); };
+        ensure_modal_host();
         const auto original=composer_snapshot(); auto* page=new NativeSendFilesDialog(std::move(files),captionOverride.value_or(original.text),this,captionOverride ? NativeRichTextState{} : composer_snapshot_state(original)); page->contextValid=valid;
         configure_rich_input(page->captionField()->editor(),false,[page=QPointer<NativeSendFilesDialog>(page),valid] {return page && page->isVisible() && valid();});
         if(mimeRestore) composer_->clear(); const auto baseline=composer_snapshot();
@@ -27393,7 +27407,13 @@ protected:
                 add_peer_menu_action(menu,page->files()[index].selected?"Deselect":"Select","header_checklist",[page,target] { const int current=target(); if(current>=0) page->toggleSelection(current); });
             } menu->popup(QCursor::pos());
         };
-        auto popup=std::make_shared<QPointer<NativeEmojiPanel>>(); connect(page->captionField()->emojiButton(),&QToolButton::clicked,page,[this,page=QPointer<NativeSendFilesDialog>(page),valid,popup] { if(!page || !valid()) return; if(*popup && (*popup)->isVisible()) { (*popup)->close(); return; } auto* panel=new NativeEmojiPanel(page,NativeEmojiPanel::Mode::EmojiOnly); *popup=panel; connect(page,&QDialog::finished,panel,&QWidget::close); connect(panel,&NativeEmojiPanel::tokenSelected,page,[page,valid](const QString& token) { if(page && valid()) page->captionField()->editor()->insertPlainText(token); }); auto* emoji=page->captionField()->emojiButton(); panel->showAt(QRect(emoji->mapToGlobal(QPoint()),emoji->size())); });
+        auto* caption_editor=page->captionField()->editor();auto* caption_anchor=page->captionField()->emojiButton();
+        auto* caption_panel=new NativeEmojiPanel(modal_host_,NativeEmojiPanel::Mode::EmojiOnly);caption_panel->setObjectName("sendFilesEmojiPanel");caption_panel->setEmbedded(true);caption_panel->setHoverEnabled(true);caption_panel->setFieldAnchor(caption_anchor,NativeEmojiPanel::FieldPlacement::Above);
+        const auto caption_context=[this,page=QPointer<NativeSendFilesDialog>(page),editor=QPointer<NativeTaggedTextEdit>(caption_editor),anchor=QPointer<QToolButton>(caption_anchor),valid] {return page&&editor&&anchor&&page->isVisible()&&editor->isVisible()&&editor->isEnabled()&&anchor->isVisible()&&anchor->isEnabled()&&valid()&&modal_host_&&modal_host_->activeDialog()==page;};
+        caption_panel->setSelectionGuard(caption_context);caption_panel->setRecentTokensProvider([this]{QStringList recent;for(const auto& token:recent_composer_tokens_)if(!token.startsWith('['))recent.push_back(token);return recent;});
+        connect(page,&QDialog::finished,caption_panel,&QWidget::hide);connect(page,&QObject::destroyed,caption_panel,&QObject::deleteLater);
+        connect(caption_anchor,&QToolButton::clicked,caption_panel,[caption_panel,caption_anchor] {if(caption_panel->isVisible()&&!caption_panel->isHiding())caption_panel->hideAnimated();else caption_panel->showAt(caption_anchor);});
+        connect(caption_panel,&NativeEmojiPanel::tokenSelected,page,[this,caption_context,editor=QPointer<NativeTaggedTextEdit>(caption_editor)](const QString& token) {if(!editor||!caption_context())return;remember_recent_composer_token(token);editor->insertPlainText(token);});
         page->archiveEncodingRequired=[this,page=QPointer<NativeSendFilesDialog>(page),valid] { if(page && page->isVisible() && valid()) show_native_toast("Archiving edited videos isn't available for this account yet. Your files have been kept.",page); };
         page->archiveUnpackFailed=[this,page=QPointer<NativeSendFilesDialog>(page),valid] { if(page && page->isVisible() && valid()) show_native_toast("The archive contains files that cannot be sent separately. Your archive has been kept.",page); };
         page->archiveFailed=[this,page=QPointer<NativeSendFilesDialog>(page),valid] { if(page && page->isVisible() && valid()) show_native_toast("Failed to create archive.",page); };

@@ -578,6 +578,7 @@ class NativeEmojiPanel final : public QFrame {
     Q_OBJECT
 public:
     enum class Mode { Full, EmojiOnly, PeerTitle };
+    enum class FieldPlacement { Automatic, Above };
     explicit NativeEmojiPanel(QWidget* parent = nullptr,Mode mode=Mode::Full);
     ~NativeEmojiPanel() override;
     void setEmbedded(bool embedded);
@@ -585,7 +586,7 @@ public:
     [[nodiscard]] bool isDocked() const;
     void setPresentationGuard(std::function<bool()> guard);
     void setHoverEnabled(bool enabled);
-    void setFieldAnchor(QWidget* anchor);
+    void setFieldAnchor(QWidget* anchor,FieldPlacement placement=FieldPlacement::Automatic);
     void hoverAnchorEntered(QPoint globalPosition);
     void hoverAnchorLeft(QPoint globalPosition);
     void hideAnimated();
@@ -593,6 +594,7 @@ public:
     void setSelectionGuard(std::function<bool()> guard);
     [[nodiscard]] bool selectionContextValid() const;
     void setRecentTokens(QStringList tokens);
+    void setRecentTokensProvider(std::function<QStringList()> provider);
     void showAt(const QRect& globalAnchor);
     void showAt(QWidget* anchor);
 signals:
@@ -631,6 +633,7 @@ private:
     QPointer<QWidget> tracked_anchor_,tracked_window_;
     bool anchor_update_pending_=false;
     QStringList recent_;
+    std::function<QStringList()> recent_provider_;
     int category_ = 1;
     QTabBar* tabs_ = nullptr;
     QScrollArea* scroll_ = nullptr;

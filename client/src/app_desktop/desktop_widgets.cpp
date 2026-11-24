@@ -2731,11 +2731,13 @@ struct NativeEmojiPanel::Embedded {
     QPointer<NativeEmojiPanelShadow> shadow;QPointer<QWidget> return_focus,animation_focus,tracking_parent;QPointer<QMenu> menu;QRect anchor_in_parent;QTimer timer,hide_timer;
     NativeVariantAnimation reveal,opacity;std::unique_ptr<NativePanelAnimation> renderer;QImage cache;
     QVector<QPointer<QWidget>> children;bool capturing=false,hiding=false,docked=false,hover_enabled=false,previous_tracking=false,drop_down=false;int hover_region=0;QPoint hover_position;
+    FieldPlacement field_placement=FieldPlacement::Automatic;
 };
 
 void NativeEmojiPanel::setHoverEnabled(bool enabled){if(!embedded_)return;embedded_->hover_enabled=enabled;if(!enabled){embedded_->hide_timer.stop();embedded_->hover_region=0;}syncHoverTracking();}
-void NativeEmojiPanel::setFieldAnchor(QWidget* anchor){
+void NativeEmojiPanel::setFieldAnchor(QWidget* anchor,FieldPlacement placement){
     if(mode_!=Mode::EmojiOnly||!embedded_)return;
+    embedded_->field_placement=placement;
     if(tracked_anchor_)tracked_anchor_->removeEventFilter(this);
     if(tracked_window_)tracked_window_->removeEventFilter(this);
     tracked_anchor_=anchor;tracked_window_=anchor?anchor->window():nullptr;
@@ -2947,6 +2949,7 @@ void NativeEmojiPanel::hideEvent(QHideEvent* event){
     QFrame::hideEvent(event);
 }
 
+void NativeEmojiPanel::setRecentTokensProvider(std::function<QStringList()> provider){recent_provider_=std::move(provider);}
 void NativeEmojiPanel::setRecentTokens(QStringList tokens){
     tokens.removeAll(QString());tokens.removeDuplicates();tokens=tokens.mid(0,64);if(recent_==tokens)return;
     const int savedCategory=std::clamp(category_,0,7),savedOffset=scroll_->verticalScrollBar()->value(),savedTop=emoji_section_top_[savedCategory];
@@ -3034,6 +3037,7 @@ void NativeEmojiPanel::updateTab() {
 void NativeEmojiPanel::showAt(const QRect& globalAnchor) {
     const bool alreadyVisible=isVisible();
     if(!presentationContextValid())return;
+    if(!alreadyVisible&&recent_provider_){const QPointer<NativeEmojiPanel> self(this);const auto provider=recent_provider_;const auto tokens=provider();if(!self||!selectionContextValid())return;setRecentTokens(tokens);if(!self)return;}
     refreshVariantPreferences();
     const auto variant=design::active_theme_variant(); const auto index=static_cast<int>(variant);
     const auto native=[variant](const char* value) { return design::colorize_theme_color(QColor(value),variant).name(); };
@@ -3067,7 +3071,7 @@ void NativeEmojiPanel::showAt(const QRect& globalAnchor) {
         const auto focus=QApplication::focusWidget();if(!alreadyVisible&&focus&&focus!=this&&!isAncestorOf(focus)&&focus->window()==window())embedded_->return_focus=focus;
         if(mode_==Mode::EmojiOnly){
             const auto anchor=embedded_->anchor_in_parent;
-            embedded_->drop_down=anchor.top()<owner->height()/2;
+            embedded_->drop_down=embedded_->field_placement==FieldPlacement::Automatic&&anchor.top()<owner->height()/2;
             const int edge=embedded_->drop_down?anchor.bottom()+1:anchor.top();
             const int availableHeight=(embedded_->drop_down?owner->height()-edge:edge)-44;
             const int h=std::min(44+std::clamp(availableHeight-20,139,278),std::max(1,owner->height()-20));
