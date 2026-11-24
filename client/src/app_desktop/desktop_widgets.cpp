@@ -2533,10 +2533,13 @@ protected:
         for(int index=0;index<count();++index){
             const auto section=sectionRect(index);const auto target=labelRange(index);
             const qreal blend=1-std::clamp(std::abs(range.x()-target.x())/qreal(std::max(1,std::min(range.width(),target.width()))),0.,1.);
-            const auto mix=[blend](QColor a,QColor b){return QColor(qRound(a.red()+(b.red()-a.red())*blend),qRound(a.green()+(b.green()-a.green())*blend),qRound(a.blue()+(b.blue()-a.blue())*blend),qRound(a.alpha()+(b.alpha()-a.alpha())*blend));};
+            // anim::color uses an 8-bit weight and truncates each channel.
+            const auto mix=[blend](QColor a,QColor b){const int weight=std::clamp(qRound(255.*blend),0,255)+1;const auto channel=[weight](int from,int to){return (from*(256-weight)+to*weight)>>8;};return QColor(channel(a.red(),b.red()),channel(a.green(),b.green()),channel(a.blue(),b.blue()),channel(a.alpha(),b.alpha()));};
             p.save();QPainterPath mask;mask.addRoundedRect(QRectF(0,0,width(),height()+9),8,8);p.setClipPath(mask);p.setClipRect(section.adjusted(0,0,0,-1),Qt::IntersectClip);
             ripples_[index]->paint(p,mix(native_theme_color("windowBgOver",QColor("#f1f1f1")),native_theme_color("lightButtonBgOver",QColor("#e9f5fd"))));p.restore();
-            p.setPen(mix(inactive,active));p.drawText(QPoint(target.x(),12+QFontMetrics(font()).ascent()),tabText(index));
+            // anim::pen(style::color, style::color) keeps exact endpoint inks;
+            // the ripple's direct anim::color call above has no such shortcut.
+            p.setPen(blend<=0?inactive:blend>=1?active:mix(inactive,active));p.drawText(QPoint(target.x(),12+QFontMetrics(font()).ascent()),tabText(index));
         }
         const int left=std::max(0,range.x()-3),right=std::min(width(),range.x()+range.width()+3);
         if(right>left){p.setPen(Qt::NoPen);p.setBrush(native_theme_color("sliderBgActive",active));p.drawRoundedRect(QRectF(left,40,right-left,6),2,2);}
