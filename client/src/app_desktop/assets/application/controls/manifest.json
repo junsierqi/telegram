@@ -7,6 +7,22 @@
       "sha256": "c2575fc51cdca7254e6696af40cc9657eb8231ae8204313bafc5831e45067b54"
     },
     {
+      "path": "Telegram/SourceFiles/chat_helpers/tabbed_selector.cpp",
+      "sha256": "8ebd25bceba43a1f1f88207ec9a4a4a77799ec1a808470c96e6afd5e6f772139"
+    },
+    {
+      "path": "Telegram/SourceFiles/chat_helpers/stickers_list_footer.cpp",
+      "sha256": "3c7b0b77b24abf67adcf9551e2dff53d2ed8f4a86d5874774adb02a7d8e7f3df"
+    },
+    {
+      "path": "Telegram/SourceFiles/ui/controls/tabbed_search.cpp",
+      "sha256": "d5fae301ac6f9441d74c07d7f85de32c59aa88a9f8463e2f1ec01a98fbc73d95"
+    },
+    {
+      "path": "Telegram/SourceFiles/chat_helpers/emoji_list_widget.cpp",
+      "sha256": "8df54bd9c3fa34dc3d4bd5bfe6b58cd521d5b85bf8341759bf6fc9859e856a20"
+    },
+    {
       "path": "Telegram/SourceFiles/history/history_drag_area.cpp",
       "sha256": "6c06cff04262ba6bede53cfa4e3d2c32819dc7f4bfe6498d810b37b1d24462f5"
     },
@@ -280,6 +296,30 @@
       "repository": "tdesktop",
       "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
       "sha256": "cc524f7cc89c3be712af3d652b9ea39d043d22ed5f697abe899b3c3e3d427faf",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "emoji_search_input.png",
+      "source": "Telegram/Resources/icons/emoji/emoji_search_input.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "e1a6d981c8c73098fde4484c157adb4ab828675409403af819f34a2387856640",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "emoji_search_input@2x.png",
+      "source": "Telegram/Resources/icons/emoji/emoji_search_input@2x.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "22f7a64df10ac71a7cfdc06547d890c7dca02fe8f6dc415f946474e80b6250a3",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "emoji_search_input@3x.png",
+      "source": "Telegram/Resources/icons/emoji/emoji_search_input@3x.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "f21692f62ab4f2f0f046e0c89bc24548b498f64cb4e8a1fff34d04e370d7934c",
       "license": "GPL-3.0-or-later"
     },
     {

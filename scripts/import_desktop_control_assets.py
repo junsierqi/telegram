@@ -28,6 +28,10 @@ def main():
     args=parser.parse_args();payload={};assets=[];styles=[]
     for path,needles in {
         'Telegram/SourceFiles/chat_helpers/chat_helpers.style':['"chat/input_attach"','"history_down_arrow"','"history_down_circle"','"history_down_shadow"','"history_stash_bubble-40x40"','"history_stash_arrow-40x40"','"local_storage/photos-64x64"','"local_storage/documents-64x64"','"chat/large_zip-64x64"'],
+        'Telegram/SourceFiles/chat_helpers/tabbed_selector.cpp':['std::unique_ptr<Ui::TabbedSearch> MakeSearch(', 'result->queryValue('],
+        'Telegram/SourceFiles/chat_helpers/stickers_list_footer.cpp':['std::vector<EmojiPtr> SearchEmoji(', 'Ui::Emoji::Find(entry)', 'keywords.queryMine(entry, exact)'],
+        'Telegram/SourceFiles/ui/controls/tabbed_search.cpp':['SearchWithGroups::initField()', 'kDebounceTimeout', 'SearchWithGroups::debouncedQueryValue()'],
+        'Telegram/SourceFiles/chat_helpers/emoji_list_widget.cpp':['void EmojiListWidget::setupSearch()', 'void EmojiListWidget::applyNextSearchQuery()'],
         'Telegram/SourceFiles/history/history_drag_area.cpp':['ArchiveDragState','PhotoAreaSendsMedia(*attachDragState)','&st::dragIconArchive'],
         'Telegram/SourceFiles/history/view/history_view_top_bar_widget.cpp':['auto nametop = st::topBarArrowPadding.top()','st::msgNameStyle','st::historySavedFont'],
         'Telegram/SourceFiles/info/info.style':['topBarHeight: 54px','topBarArrowPadding: margins(39px, 8px, 17px, 8px)'],
@@ -95,6 +99,9 @@ def main():
         for scale in (1,2,3):
             suffix='' if scale==1 else f'@{scale}x'
             add(name+suffix+'.png',f'Telegram/Resources/icons/{source}{suffix}.png')
+    for scale in (1,2,3):
+        suffix='' if scale==1 else f'@{scale}x'
+        add('emoji_search_input'+suffix+'.png','Telegram/Resources/icons/emoji/emoji_search_input'+suffix+'.png')
     for name in ('document','image'):
         for scale in (1,2,3):
             suffix='' if scale==1 else f'@{scale}x'

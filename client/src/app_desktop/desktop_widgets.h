@@ -572,6 +572,7 @@ private:
 };
 
 class NativeEmojiVariantPicker;
+class NativeEmojiSearchBar;
 
 class NativeEmojiPanel final : public QFrame {
     Q_OBJECT
@@ -606,7 +607,8 @@ private:
     std::array<int,8> emoji_section_top_{},emoji_section_end_{};
     int emoji_columns_=0;
     bool emoji_layout_active_=false;
-    QLineEdit* search_ = nullptr;
+    std::array<NativeEmojiSearchBar*,3> searches_{};
+    QString emoji_search_query_;
     QLabel* empty_ = nullptr;
     QWidget* categories_ = nullptr;
 };
