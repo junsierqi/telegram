@@ -12663,6 +12663,7 @@ protected:
             const auto color=current ? account_profile_color() : desktop_ui::NativePeerColorChoice{};
             const bool colored=!color.profileBackground.isEmpty(); hero->setProfileColor(color);
             for(const auto* key:{"profileModalName","profileModalOnline"}) if(auto* label=hero->findChild<QLabel*>(key)) label->setStyleSheet(colored ? QString("color:%1;").arg(color.name.name()) : QString());
+            if(auto* name=hero->findChild<QLabel*>("profileModalName")){auto palette=name->palette();const auto ink=colored?color.name:native_resolved_color("windowBoldFg",native_settings_body_ink());for(const auto group:{QPalette::Active,QPalette::Inactive,QPalette::Disabled}){palette.setColor(group,QPalette::Highlight,native_resolved_color("msgInBgSelected",QColor("#c2dcf2")));palette.setColor(group,QPalette::HighlightedText,ink);}name->setPalette(palette);}
             for(auto* button:hero->findChildren<QToolButton*>()) {
                 const auto key=button->property("nativeSettingsHeaderIcon").toString(); if(key.isEmpty()) continue;
                 button->setProperty("nativeSettingsHeaderIconColor",colored ? QVariant(color.name) : QVariant());
@@ -12676,6 +12677,8 @@ protected:
     }
 
     void show_profile_reference_dialog() {
+        const auto previous=QPointer<QDialog>(modal_host_->activeDialog());
+        const auto provider=client_;const auto generation=session_generation_;const auto actor=store_.current_user_id(),scope=store_.account_scope();
         auto* dlg = new QDialog(this);
         dlg->setObjectName("profileModal");
         dlg->setAttribute(Qt::WA_DeleteOnClose);
@@ -12690,14 +12693,16 @@ protected:
         const QString display = args_.gui_smoke ? QStringLiteral("XZMQ") : display_name_->text().isEmpty() ? user_->text() : display_name_->text();
         avatar->setPixmap(avatar_pixmap_for(str(user_->text()), display, 80));
         attach_photo_picker(avatar);
-        auto* name = new QLabel(display, hero); name->setTextFormat(Qt::PlainText); name->setObjectName("profileModalName");
-        name->setGeometry(24,110,344,24); name->setAlignment(Qt::AlignCenter);
+        auto* name = new QLabel(display,hero);name->setTextFormat(Qt::PlainText);name->setTextInteractionFlags(Qt::TextSelectableByMouse|Qt::TextSelectableByKeyboard);name->setContextMenuPolicy(Qt::CustomContextMenu);name->setObjectName("profileModalName");
+        name->setGeometry(24,113,344,20); name->setAlignment(Qt::AlignCenter);install_self_name_menu(name,dlg);
         auto* online = new QLabel("online",hero); online->setObjectName("profileModalOnline");
         online->setGeometry(24,134,344,20); online->setAlignment(Qt::AlignCenter);
         auto* edit = new QToolButton(hero); edit->setProperty("nativeSettingsHeaderIcon","edit"); edit->setProperty("nativeSettingsHeaderIconTone","body"); edit->setIcon(line_icon("edit",24,QColor("#888888")));
-        edit->setGeometry(304,8,40,40); edit->setAccessibleName("Edit profile");
+        edit->setGeometry(300,0,44,54); edit->setAccessibleName("Edit profile");
         auto* close = new QToolButton(hero); close->setProperty("nativeSettingsHeaderIcon","close"); close->setProperty("nativeSettingsHeaderIconTone","body"); close->setIcon(line_icon("close",24,QColor("#888888")));
-        close->setGeometry(344,8,40,40); close->setAccessibleName("Close profile");
+        close->setGeometry(344,0,48,56); close->setAccessibleName("Close profile");
+        const auto valid=[this,page=QPointer<QDialog>(dlg),provider,generation,actor,scope]{return page&&page->isVisible()&&modal_host_->activeDialog()==page&&client_==provider&&session_generation_==generation&&store_.current_user_id()==actor&&store_.account_scope()==scope;};
+        if(previous){auto* back=new QToolButton(hero);back->setObjectName("profileModalBack");back->setProperty("nativeSettingsHeaderIcon","back");back->setProperty("nativeSettingsHeaderIconTone","body");back->setIcon(line_icon("back",24,native_settings_body_ink()));back->setGeometry(0,0,60,56);back->setAccessibleName("Back");QObject::connect(back,&QToolButton::clicked,dlg,[page=QPointer<QDialog>(dlg),valid]{if(valid())page->reject();});}
         auto* fields_block=new QWidget(dlg); fields_block->setObjectName("profileModalFields"); fields_block->setFixedHeight(132);
         auto* fields_layout=new QVBoxLayout(fields_block); fields_layout->setContentsMargins(0,7,0,13); fields_layout->setSpacing(0); root->addWidget(fields_block);
         auto add_field = [&](QString primary,QString secondary,bool link) {
@@ -12724,7 +12729,7 @@ protected:
             "QWidget#profileModalHero { background:#f1f1f1; }"
             "QWidget#profileModalRow { background:#ffffff; }"
             "QLabel { background:transparent; }"
-            "QLabel#profileModalName { font-size:14px; font-weight:400; color:#000000; }"
+            "QLabel#profileModalName { font-size:14px; font-weight:600; color:#000000; }"
             "QLabel#profileModalOnline, QLabel#profileLink { color:#168acd; font-size:13px; }"
             "QLabel#profileValue { color:#000000; font-size:13px; }"
             "QLabel#profileSecondary { color:#999999; font-size:13px; }"
@@ -12733,8 +12738,13 @@ protected:
             "QLabel#profileModalStoriesEmpty { color:#999999; font-size:14px; }"
             "QToolButton { background:transparent; border:none; }"));
         QObject::connect(close,&QToolButton::clicked,dlg,&QDialog::reject);
-        QObject::connect(edit,&QToolButton::clicked,dlg,[this,name] {
-            show_edit_profile_dialog(name);
+        QObject::connect(edit,&QToolButton::clicked,dlg,[this,valid,page=QPointer<QDialog>(dlg),name=QPointer<QLabel>(name),provider,generation,actor,scope] {
+            if(!valid())return;show_account_information_dialog();
+            if(auto* information=qobject_cast<QDialog*>(first_top_level("accountInformationModal")))QObject::connect(information,&QDialog::finished,page.data(),[this,page,name,provider,generation,actor,scope]{
+                if(!page||!name||client_!=provider||session_generation_!=generation||store_.current_user_id()!=actor||store_.account_scope()!=scope)return;
+                name->setText(display_name_->text().isEmpty()?user_->text():display_name_->text());
+                if(auto* username=page->findChild<QLabel*>("profileLink"))username->setText(account_username().isEmpty()?QString():"@"+account_username());
+            });
         });
         dlg->setProperty("nativeProfileStyleTemplate",dlg->styleSheet()); refresh_native_profile_palette(dlg);
         present_dialog(dlg);
@@ -14010,7 +14020,7 @@ protected:
             auto* button=new NativeSettingsRow(label,label=="Language" ? QStringLiteral("English") : QString(),line_icon(key,24,native_settings_body_ink())); button->setObjectName("settingsHubRow"); button->setProperty("nativeSettingsIcon",key); button->setProperty("nativeSettingsIconTone","body"); layout->addWidget(button);
             QObject::connect(search,&QLineEdit::textChanged,button,[button,label](const QString& text) { button->setVisible(label.contains(text,Qt::CaseInsensitive)); });
             QObject::connect(button,&QPushButton::clicked,dialog,[this,label] {
-                if(label=="My Account") show_account_information_dialog();
+                if(label=="My Account") show_profile_reference_dialog();
                 else if(label=="Language") show_language_dialog();
                 else if(label=="Chat Settings") show_chat_settings_dialog();
                 else if(label=="Battery and Animations") show_power_usage_dialog();
@@ -16544,7 +16554,14 @@ protected:
         const QString bioModelKey="preview/account_bio/"+qstr(store_.current_user_id()); const auto previousBio=QSettings().value(bioModelKey); const auto restoreBio=qScopeGuard([bioModelKey,previousBio] { if(previousBio.isValid()) QSettings().setValue(bioModelKey,previousBio); else QSettings().remove(bioModelKey); });
         const auto usernameModelKey=account_username_key(); const auto previousUsername=QSettings().value(usernameModelKey); const auto restoreUsername=qScopeGuard([usernameModelKey,previousUsername] { if(previousUsername.isValid()) QSettings().setValue(usernameModelKey,previousUsername); else QSettings().remove(usernameModelKey); }); QSettings().remove(usernameModelKey);
         show_settings_hub(); auto* hub=first_top_level("settingsHubModal"); require(hub,"account information settings owner missing"); NativeSettingsRow* accountEntry=nullptr; for(auto* candidate:hub->findChildren<NativeSettingsRow*>()) if(candidate->label()=="My Account") accountEntry=candidate; require(accountEntry,"My Account route missing"); accountEntry->click();
-        auto* information=first_top_level("accountInformationModal"); require(information && information->width()==392,"My Account still opens legacy profile instead of information page");
+        auto* ownProfile=first_top_level("profileModal");require(ownProfile&&!first_top_level("accountInformationModal"),"My Account did not route to shared My Profile target");
+        auto* ownTitle=ownProfile->findChild<QLabel*>("profileModalName");auto* profileBack=ownProfile->findChild<QToolButton*>("profileModalBack");QToolButton* profileEdit=nullptr;QToolButton* profileClose=nullptr;
+        for(auto* action:ownProfile->findChildren<QToolButton*>()){if(action->accessibleName()=="Edit profile")profileEdit=action;if(action->accessibleName()=="Close profile")profileClose=action;}
+        require(ownTitle&&ownTitle->geometry()==QRect(24,113,344,20)&&(ownTitle->textInteractionFlags()&Qt::TextSelectableByMouse)&&ownTitle->font().weight()==QFont::DemiBold,"self profile source title geometry/selection/font missing");
+        require(profileBack&&profileBack->geometry()==QRect(0,0,60,56)&&profileEdit&&profileEdit->geometry()==QRect(300,0,44,54)&&profileClose&&profileClose->geometry()==QRect(344,0,48,56),"self profile source layer toolbar geometry missing");
+        const auto identityBefore=store_;store_.set_account_scope(identityBefore.account_scope()+"-profile-stale");profileEdit->click();require(!first_top_level("accountInformationModal"),"stale profile opened former account editor");profileBack->click();require(ownProfile->isVisible(),"stale profile changed navigation stack");store_=identityBefore;
+        capture(ownProfile,"my-account-profile-runtime");profileEdit->click();
+        auto* information=first_top_level("accountInformationModal");require(information&&information->width()==392,"profile pencil did not open complete Edit profile page");
         auto* accountAvatar=information->findChild<QLabel*>("accountInformationAvatar"); auto* accountCover=information->findChild<QWidget*>("accountInformationCover"); auto* birthEntry=information->findChild<NativeSettingsRow*>("accountInformationBirthday"); auto* bio=dynamic_cast<NativeAccountBioField*>(information->findChild<NativeTaggedTextEdit*>("accountInformationBio")); require(accountAvatar && accountAvatar->size()==QSize(100,100) && accountCover && accountCover->height()==162 && birthEntry && birthEntry->value()=="Add" && bio && bio->isEnabled(),"source account cover/birthday/bio missing"); capture(information,"account-information-runtime");
         check_preview_input_palette(bio);
         {const auto originalBio=bio->toPlainText();const auto restoreText=qScopeGuard([bio,originalBio] {bio->setPlainText(originalBio);});bio->setPlainText(QString::fromUcs4(U"\U0001f642"));auto* remaining=information->findChild<QLabel*>("accountInformationBioRemaining");require(remaining,"Bio counter missing");if(!args_.smoke_save_dir.empty()) bio->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("account-bio-emoji.png"));if(remaining->text()!=QString::number(bio->characterLimit()-1)) throw std::runtime_error("Bio native Unicode counter counted UTF16 surrogates");int images=0;for(auto block=bio->document()->begin();block.isValid();block=block.next()) for(auto it=block.begin();!it.atEnd();++it) if(it.fragment().charFormat().isImageFormat()) images+=it.fragment().length();require(images==1 && bio->toPlainText()==QString::fromUcs4(U"\U0001f642"),"Bio native emoji or Unicode projection missing");}
@@ -16580,7 +16597,7 @@ protected:
         deny->click(); exceptions=first_top_level("birthdayExceptionsModal"); peers=exceptions->findChild<QListWidget*>("birthdayExceptionPeers"); bool foundException=false; for(int i=0;i<peers->count();++i) if(peers->item(i)->data(Qt::UserRole).toString()==exceptionId) { peers->item(i)->setSelected(true); foundException=true; } require(foundException,"birthday exception peer lost between lists"); button(exceptions,"Save")->click(); qApp->processEvents(); require(allow->value()=="Add users" && deny->value()=="1 user","birthday exceptions are not mutually exclusive"); button(privacy,"Cancel")->click(); qApp->processEvents(); require(!QSettings().contains(privacyModelKey),"privacy Cancel persisted exception draft");
         privacyLink->linkActivated("privacy"); privacy=first_top_level("birthdayPrivacyModal"); NativeRadioButton* nobody=nullptr; for(auto* radio:privacy->findChildren<NativeRadioButton*>()) if(radio->property("privacyOption").toString()=="nobody") nobody=radio; require(nobody,"birthday Nobody option missing"); auto* neverSlide=privacy->findChild<NativeSlideWrap*>("birthdayPrivacyNeverWrap"); auto* alwaysSlide=privacy->findChild<NativeSlideWrap*>("birthdayPrivacyAlwaysWrap"); auto* explanation=privacy->findChild<QWidget*>("birthdayPrivacyExplanation"); require(neverSlide && alwaysSlide && explanation,"privacy source slide rows missing"); qApp->processEvents(); capture(privacy,"birthday-privacy-before-slide-runtime"); qApp->processEvents(); const auto privacySize=privacy->size(); const int explanationY=explanation->y(); QElapsedTimer slideObservation; slideObservation.start(); nobody->click(); auto* slideMotion=neverSlide->findChild<QVariantAnimation*>("nativeSlideWrapAnimation"); require(slideMotion && slideMotion->duration()==150 && slideMotion->state()==QAbstractAnimation::Running && wait([slideMotion] { return slideMotion->currentTime()>=30; }),"privacy row collapsed without source150ms transition"); std::cout<<"[slide] wall_ms="<<slideObservation.elapsed()<<" time="<<slideMotion->currentTime()<<" value="<<slideMotion->currentValue().toReal()<<" state="<<int(slideMotion->state())<<" height="<<neverSlide->height()<<" min="<<neverSlide->minimumHeight()<<" max="<<neverSlide->maximumHeight()<<" help_dy="<<explanation->y()-explanationY<<"\n"; if(neverSlide->height()<=0 || neverSlide->height()>=38) capture(privacy,"birthday-privacy-slide-diagnostic"); require(neverSlide->height()>0 && neverSlide->height()<38,"privacy collapse has no intermediate clipped row"); capture(privacy,"birthday-privacy-collapsing-runtime"); require(wait([slideMotion] { return slideMotion->state()==QAbstractAnimation::Stopped; }),"privacy row collapse did not settle"); require(!privacy->findChild<NativeSettingsRow*>("birthdayPrivacyNever")->isVisible() && privacy->findChild<NativeSettingsRow*>("birthdayPrivacyAlways")->isVisible() && explanation->y()==explanationY-38 && privacy->size()==privacySize,"privacy source collapse left a gap or changed box size");
         NativeRadioButton* everyoneOption=nullptr; NativeRadioButton* contactsOption=nullptr; for(auto* radio:privacy->findChildren<NativeRadioButton*>()) { if(radio->property("privacyOption").toString()=="everyone") everyoneOption=radio; if(radio->property("privacyOption").toString()=="contacts") contactsOption=radio; } require(everyoneOption && contactsOption,"privacy alternatives missing"); const auto settled=[&] { for(auto* motion:privacy->findChildren<QVariantAnimation*>("nativeSlideWrapAnimation")) if(motion->state()==QAbstractAnimation::Running) return false; return true; }; everyoneOption->click(); require(wait(settled) && !alwaysSlide->isVisible() && neverSlide->isVisible() && explanation->y()==explanationY-38 && privacy->size()==privacySize,"Everybody did not exchange exception rows at source position"); contactsOption->click(); require(wait(settled) && alwaysSlide->height()==38 && neverSlide->height()==38 && explanation->y()==explanationY && privacy->size()==privacySize,"Contacts did not restore both source rows"); nobody->click(); require(wait(settled),"final privacy draft collapse did not settle"); capture(privacy,"birthday-privacy-nobody-runtime"); button(privacy,"Save")->click(); qApp->processEvents(); require(QJsonDocument::fromJson(QSettings().value(privacyModelKey).toByteArray()).object().value("option").toString()=="nobody" && privacyLink->text().contains("Choose who"),"privacy preview Save or owner explanation refresh failed");
-        QToolButton* accountBack=nullptr; for(auto* action:information->findChildren<QToolButton*>()) if(action->accessibleName()=="Back") accountBack=action; require(accountBack,"account information Back missing"); accountBack->click(); qApp->processEvents(); require(hub->isVisible() && !first_top_level("accountInformationModal"),"account information Back lost settings ownership"); modal_host_->dismissAll(); qApp->processEvents();
+        QToolButton* accountBack=nullptr; for(auto* action:information->findChildren<QToolButton*>()) if(action->accessibleName()=="Back") accountBack=action; require(accountBack,"account information Back missing"); accountBack->click();qApp->processEvents();require(ownProfile->isVisible()&&!first_top_level("accountInformationModal"),"Edit profile Back lost profile ownership");profileBack->click();qApp->processEvents();require(hub->isVisible()&&!first_top_level("profileModal"),"My Profile Back lost settings ownership");modal_host_->dismissAll();qApp->processEvents();
         std::cout << "[ok ] source birthday drums/leap/date bounds/key/wheel/drag/Cancel/contact drafts; own preview list/search/folder/resize/Save/Reset/dismiss; production birthday backend and account-switch runtime unverified\n";
     }
 
