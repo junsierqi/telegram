@@ -3230,8 +3230,13 @@ bool NativeEmojiPanel::eventFilter(QObject* watched,QEvent* event) {
     }
     if(scroll_ && watched==scroll_->viewport() && event->type()==QEvent::Resize) layoutEmojiGrid();
     if(variant_picker_ && variant_picker_->active() && watched==scroll_->viewport() && event->type()==QEvent::Wheel) return true;
-    if((mode_==Mode::PeerTitle||embedded_) && (watched==tracked_anchor_ || watched==tracked_window_ || (embedded_&&watched==parentWidget()))) {
-        if(event->type()==QEvent::Destroy || (!isDocked()&&watched==tracked_anchor_ && event->type()==QEvent::Hide&&!(embedded_&&embedded_->anchor_fades))) close();
+    const auto watchedWidget=qobject_cast<QWidget*>(watched);
+    // The outer-container panel is a sibling of the box. Scrolling/reordering
+    // its field row changes global anchor geometry without moving the toggle
+    // inside that row; follow those ancestor events through our app filter.
+    const bool fieldAncestor=embedded_&&mode_==Mode::EmojiOnly&&!isDocked()&&tracked_anchor_&&watchedWidget&&watchedWidget!=tracked_anchor_&&watchedWidget->isAncestorOf(tracked_anchor_);
+    if((mode_==Mode::PeerTitle||embedded_) && (fieldAncestor || watched==tracked_anchor_ || watched==tracked_window_ || (embedded_&&watched==parentWidget()))) {
+        if(event->type()==QEvent::Destroy || (fieldAncestor&&event->type()==QEvent::Hide) || (!isDocked()&&watched==tracked_anchor_ && event->type()==QEvent::Hide&&!(embedded_&&embedded_->anchor_fades))) close();
         else if(isVisible() && !anchor_update_pending_ && (event->type()==QEvent::Move || event->type()==QEvent::Resize)) {
             anchor_update_pending_=true;QTimer::singleShot(0,this,[this] {anchor_update_pending_=false;if(isVisible() && tracked_anchor_) showAt(QRect(tracked_anchor_->mapToGlobal(QPoint()),tracked_anchor_->size()));});
         }
