@@ -2709,11 +2709,13 @@ public:
 };
 
 struct NativeEmojiPanel::Embedded {
-    explicit Embedded(NativeEmojiPanel* panel):timer(panel),reveal(panel),opacity(panel){
+    explicit Embedded(NativeEmojiPanel* panel):timer(panel),hide_timer(panel),reveal(panel),opacity(panel){
         shadow=new NativeEmojiPanelShadow(panel->parentWidget());shadow->hide();timer.setInterval(100);
         reveal.setObjectName("emojiPanelReveal");opacity.setObjectName("emojiPanelOpacity");
         reveal.setDuration(200);opacity.setDuration(200);reveal.setEasingCurve(QEasingCurve::Linear);opacity.setEasingCurve(QEasingCurve::Linear);
         QObject::connect(&timer,&QTimer::timeout,panel,[panel]{if(!panel->presentationContextValid())panel->hide();});
+        hide_timer.setObjectName("emojiPanelHoverHide");hide_timer.setSingleShot(true);
+        QObject::connect(&hide_timer,&QTimer::timeout,panel,[panel]{if(panel->embedded_&&panel->embedded_->hover_enabled&&!panel->isDocked()&&!(panel->embedded_->menu&&panel->embedded_->menu->isVisible()))panel->hideAnimated();});
         const auto update=[panel]{if(panel->embedded_&&panel->embedded_->shadow)panel->embedded_->shadow->update();};
         QObject::connect(&reveal,&QVariantAnimation::valueChanged,panel,update);QObject::connect(&opacity,&QVariantAnimation::valueChanged,panel,update);
         QObject::connect(&reveal,&QVariantAnimation::finished,panel,[panel]{if(panel->embedded_->opacity.state()==QAbstractAnimation::Stopped)panel->finishPresentation();});
@@ -2725,11 +2727,42 @@ struct NativeEmojiPanel::Embedded {
             else {painter.setOpacity(level);painter.drawImage(QPoint(),state.cache);}
             return true;};
     }
-    ~Embedded(){delete shadow.data();}
-    QPointer<NativeEmojiPanelShadow> shadow;QPointer<QWidget> return_focus,animation_focus;QRect anchor_in_parent;QTimer timer;
+    ~Embedded(){if(tracking_parent)tracking_parent->setMouseTracking(previous_tracking);delete shadow.data();}
+    QPointer<NativeEmojiPanelShadow> shadow;QPointer<QWidget> return_focus,animation_focus,tracking_parent;QPointer<QMenu> menu;QRect anchor_in_parent;QTimer timer,hide_timer;
     NativeVariantAnimation reveal,opacity;std::unique_ptr<NativePanelAnimation> renderer;QImage cache;
-    QVector<QPointer<QWidget>> children;bool capturing=false,hiding=false,docked=false;
+    QVector<QPointer<QWidget>> children;bool capturing=false,hiding=false,docked=false,hover_enabled=false,previous_tracking=false;int hover_region=0;QPoint hover_position;
 };
+
+void NativeEmojiPanel::setHoverEnabled(bool enabled){if(!embedded_)return;embedded_->hover_enabled=enabled;if(!enabled){embedded_->hide_timer.stop();embedded_->hover_region=0;}syncHoverTracking();}
+void NativeEmojiPanel::syncHoverTracking(){
+    if(!embedded_)return;auto& state=*embedded_;const bool needed=state.hover_enabled&&!isDocked()&&isVisible();
+    if(state.tracking_parent&&(!needed||state.tracking_parent!=parentWidget())){state.tracking_parent->setMouseTracking(state.previous_tracking);state.tracking_parent=nullptr;}
+    if(needed&&!state.tracking_parent&&parentWidget()){state.tracking_parent=parentWidget();state.previous_tracking=parentWidget()->hasMouseTracking();parentWidget()->setMouseTracking(true);}
+}
+void NativeEmojiPanel::hoverAnchorEntered(QPoint point){
+    if(!embedded_||!embedded_->hover_enabled||isDocked()||!isVisible())return;if(!selectionContextValid()){hide();return;}
+    embedded_->hover_position=point;embedded_->hover_region=1;embedded_->hide_timer.stop();if(isHiding())startOpacity(false);
+}
+void NativeEmojiPanel::hoverAnchorLeft(QPoint point){
+    if(!embedded_||!embedded_->hover_enabled||isDocked()||!isVisible())return;
+    embedded_->hover_position=point;
+    if(QRect(mapToGlobal(QPoint(-10,-10)),size()+QSize(20,20)).contains(point)){updateHoverPosition(point);return;}
+    embedded_->hover_region=0;scheduleHoverLeave(true);
+}
+void NativeEmojiPanel::scheduleHoverLeave(bool fromAnchor){
+    if(!embedded_||!embedded_->hover_enabled||isDocked()||!isVisible()||(embedded_->menu&&embedded_->menu->isVisible()))return;
+    if(!fromAnchor&&(embedded_->reveal.state()!=QAbstractAnimation::Stopped||embedded_->opacity.state()!=QAbstractAnimation::Stopped)){hideAnimated();return;}
+    if(fromAnchor&&embedded_->opacity.state()!=QAbstractAnimation::Stopped){hideAnimated();return;}
+    embedded_->hide_timer.start(fromAnchor&&native_animation_allowed(NativeAnimationCategory::Interface)?0:300);
+}
+void NativeEmojiPanel::updateHoverPosition(QPoint point){
+    if(!embedded_||!embedded_->hover_enabled||isDocked()||!isVisible())return;auto& state=*embedded_;state.hover_position=point;
+    const auto anchor=QRect(parentWidget()->mapToGlobal(state.anchor_in_parent.topLeft()),state.anchor_in_parent.size());
+    const int next=anchor.contains(point)?1:QRect(mapToGlobal(QPoint(-10,-10)),size()+QSize(20,20)).contains(point)?2:0;
+    const int previous=std::exchange(state.hover_region,next);
+    if(next){state.hide_timer.stop();if(isHiding())startOpacity(false);}
+    else if(previous)scheduleHoverLeave(previous==1);
+}
 
 // TabbedPanel captures its final image before hiding children. The sibling
 // paints the complete animation frame, including the original shadow padding.
@@ -2868,7 +2901,7 @@ bool NativeEmojiPanel::isDocked() const{return embedded_&&embedded_->docked;}
 void NativeEmojiPanel::setDocked(bool docked){
     if(!embedded_||embedded_->docked==docked)return;finishPresentation();if(variant_picker_)variant_picker_->hideFast();embedded_->docked=docked;
     if(docked)clearMask();else{QPainterPath outline;outline.addRoundedRect(QRectF(rect()),8.,8.);setMask(QRegion(outline.toFillPolygon().toPolygon()));}
-    updateEmbeddedShadow();updateTab();update();
+    embedded_->hide_timer.stop();embedded_->hover_region=0;syncHoverTracking();updateEmbeddedShadow();updateTab();update();
 }
 
 void NativeEmojiPanel::finishSelection(QString token,QString variantBase){
@@ -2898,10 +2931,11 @@ void NativeEmojiPanel::refreshVariantPreferences(){
 
 void NativeEmojiPanel::updateEmbeddedShadow(){if(embedded_&&embedded_->shadow){if(isDocked()){embedded_->shadow->hide();return;}embedded_->shadow->setGeometry(geometry().adjusted(-10,-10,10,10));if(embedded_->renderer&&!embedded_->capturing)embedded_->shadow->raise();else embedded_->shadow->stackUnder(this);embedded_->shadow->setVisible(isVisible());}}
 void NativeEmojiPanel::moveEvent(QMoveEvent* event){QFrame::moveEvent(event);updateEmbeddedShadow();}
-void NativeEmojiPanel::showEvent(QShowEvent* event){QFrame::showEvent(event);if(embedded_){updateEmbeddedShadow();embedded_->timer.start();}}
+void NativeEmojiPanel::showEvent(QShowEvent* event){QFrame::showEvent(event);if(embedded_){updateEmbeddedShadow();embedded_->timer.start();syncHoverTracking();}}
 void NativeEmojiPanel::hideEvent(QHideEvent* event){
     if(variant_picker_)variant_picker_->hideFast();
-    if(embedded_){finishPresentation();embedded_->timer.stop();if(embedded_->shadow)embedded_->shadow->hide();const auto focus=QApplication::focusWidget();if(focus&&(focus==this||isAncestorOf(focus))&&embedded_->return_focus&&selectionContextValid())embedded_->return_focus->setFocus(Qt::OtherFocusReason);}
+    if(embedded_&&embedded_->menu){const QPointer<NativeEmojiPanel> alive(this);const auto menu=embedded_->menu;embedded_->menu=nullptr;menu->close();if(!alive)return;}
+    if(embedded_){embedded_->hide_timer.stop();embedded_->hover_region=0;finishPresentation();embedded_->timer.stop();syncHoverTracking();if(embedded_->shadow)embedded_->shadow->hide();const auto focus=QApplication::focusWidget();if(focus&&(focus==this||isAncestorOf(focus))&&embedded_->return_focus&&selectionContextValid())embedded_->return_focus->setFocus(Qt::OtherFocusReason);}
     QFrame::hideEvent(event);
 }
 
@@ -3089,7 +3123,21 @@ void NativeEmojiPanel::showAt(QWidget* anchor) {
 bool NativeEmojiPanel::eventFilter(QObject* watched,QEvent* event) {
     if(embedded_&&isVisible()){
         if(!presentationContextValid()){hide();return false;}
+        if(embedded_->hover_enabled&&!isDocked()){
+            const auto owned=[this](QObject* object){for(auto* owner=object;owner;owner=owner->parent())if(owner==this)return true;return false;};
+            // QWidget::isAncestorOf stops at a window. QMenu is a popup window
+            // while its QObject ownership still belongs to this selector.
+            if(auto* menu=qobject_cast<QMenu*>(watched);menu&&owned(menu)){
+                if(event->type()==QEvent::Show){embedded_->menu=menu;embedded_->hide_timer.stop();}
+                else if(event->type()==QEvent::Hide){if(embedded_->menu==menu)embedded_->menu=nullptr;updateHoverPosition(QCursor::pos());if(!embedded_->hover_region)scheduleHoverLeave(false);}
+            }
+        }
         if(auto* widget=qobject_cast<QWidget*>(watched);widget&&widget->window()==window()){
+            if(embedded_->hover_enabled&&!isDocked()){
+                if(event->type()==QEvent::MouseMove)updateHoverPosition(static_cast<QMouseEvent*>(event)->globalPosition().toPoint());
+                else if(event->type()==QEvent::Enter)updateHoverPosition(static_cast<QEnterEvent*>(event)->globalPosition().toPoint());
+                else if(event->type()==QEvent::Leave&&(widget==this||widget==window()))updateHoverPosition(QCursor::pos());
+            }
             if(event->type()==QEvent::MouseButtonPress){const auto point=static_cast<QMouseEvent*>(event)->globalPosition().toPoint();const auto anchor=QRect(parentWidget()->mapToGlobal(embedded_->anchor_in_parent.topLeft()),embedded_->anchor_in_parent.size());if(!QRect(mapToGlobal(QPoint()),size()).contains(point)&&!anchor.contains(point)){if(!isDocked())hide();else if(variant_picker_)variant_picker_->dismiss();}}
             else if(event->type()==QEvent::KeyPress&&static_cast<QKeyEvent*>(event)->key()==Qt::Key_Escape){if(variant_picker_&&variant_picker_->active())variant_picker_->dismiss();else if(!isDocked())hide();else return QFrame::eventFilter(watched,event);event->accept();return true;}
             else if(event->type()==QEvent::Show&&qobject_cast<QDialog*>(widget)){if(!isDocked())hide();else if(variant_picker_)variant_picker_->dismiss();}

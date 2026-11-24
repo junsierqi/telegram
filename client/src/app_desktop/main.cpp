@@ -6975,6 +6975,7 @@ public:
         emoji_panel_->setIconSize(QSize(26, 26));
         emoji_panel_->setToolTip("Emoji and stickers");
         emoji_panel_->setContextMenuPolicy(Qt::PreventContextMenu);
+        emoji_panel_->installEventFilter(this);
         send_->setEnabled(false);
         attach_->setEnabled(false);
         emoji_panel_->setEnabled(true);
@@ -9275,16 +9276,16 @@ private:
         else if(group && !incoming) status->setText("Video chats are not available for this account.");
     }
 
-    void show_emoji_sticker_panel() {
-        if(emoji_dock_enabled_){emoji_dock_enabled_=false;detach_emoji_selector(true);return;}
+    void show_emoji_sticker_panel(bool toggle=true) {
+        if(emoji_dock_enabled_){if(toggle){emoji_dock_enabled_=false;detach_emoji_selector(true);}return;}
         if(!client_ || !store_.selected_conversation() || !composer_wrap_->isVisible() || !emoji_panel_->isEnabled())return;
         if(native_emoji_popup_ && native_emoji_actor_valid_ && !native_emoji_actor_valid_()){detach_emoji_selector(true);native_emoji_popup_->hide();native_emoji_popup_->deleteLater();native_emoji_popup_=nullptr;native_emoji_actor_valid_={};}
-        if(native_emoji_popup_ && native_emoji_popup_->isVisible()&&!native_emoji_popup_->isHiding()){if(can_dock_emoji_selector()){emoji_dock_enabled_=true;sync_emoji_dock();}else native_emoji_popup_->hideAnimated();return;}
+        if(native_emoji_popup_ && native_emoji_popup_->isVisible()&&!native_emoji_popup_->isHiding()){if(toggle){if(can_dock_emoji_selector()){emoji_dock_enabled_=true;sync_emoji_dock();}else native_emoji_popup_->hideAnimated();}return;}
         if(!native_emoji_popup_){
             const auto provider=client_;const auto generation=session_generation_;const auto actor=store_.current_user_id(),scope=store_.account_scope();
             native_emoji_actor_valid_=[this,life=QPointer<DesktopWindow>(this),provider,generation,actor,scope]{return life&&!shutting_down_&&client_==provider&&session_generation_==generation&&store_.current_user_id()==actor&&store_.account_scope()==scope;};
             auto* center=findChild<QWidget*>("centerPane");if(!center)return;
-            auto* panel=new NativeEmojiPanel(center);native_emoji_popup_=panel;panel->setEmbedded(true);panel->setPresentationGuard(native_emoji_actor_valid_);
+            auto* panel=new NativeEmojiPanel(center);native_emoji_popup_=panel;panel->setEmbedded(true);panel->setHoverEnabled(true);panel->setPresentationGuard(native_emoji_actor_valid_);
             connect(panel,&NativeEmojiPanel::tokenSelected,this,[this,panel=QPointer<NativeEmojiPanel>(panel)](const QString& token){
                 if(!panel||panel!=native_emoji_popup_||!panel->selectionContextValid())return;
                 remember_recent_composer_token(token);composer_->insert(token);
@@ -9346,6 +9347,16 @@ private:
         const auto restore=qScopeGuard([&]{emoji_dock_enabled_=false;detach_emoji_selector(true);if(native_emoji_popup_)native_emoji_popup_->hide();client_=oldProvider;session_generation_=oldGeneration;store_=oldStore;conversation_->setText(qstr(store_.selected_conversation_id()));render_store();setGeometry(oldGeometry);details_stack_->setCurrentIndex(std::clamp(oldIndex,0,1));set_right_info_mode(oldInfoMode);details_panel_->setVisible(oldInfo);details_window_extended_by_=oldExtension;responsive_info_hidden_=oldResponsive;apply_composer_snapshot(oldDraft);composer_drafts_=oldDrafts;composer_draft_peer_=oldDraftPeer;composer_before_edit_=oldBefore;if(oldWidth.isValid())QSettings().setValue(widthKey,oldWidth);else QSettings().remove(widthKey);});
         emoji_dock_enabled_=false;detach_emoji_selector(true);client_=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),"alice");++session_generation_;store_.clear();store_.set_account_scope("selector-fixture");store_.set_current_user("alice");store_.apply_sync(client_->conversation_sync());store_.set_selected_conversation("ref_user_hello_blake");conversation_->setText("ref_user_hello_blake");render_store();
         set_details_panel_visible(false);resize(1100,720);if(native_emoji_popup_)native_emoji_popup_->hide();settle();require(store_.selected_conversation()&&composer_wrap_->isVisible(),"selector fixture did not install an editable peer");
+        auto* center=findChild<QWidget*>("centerPane");const bool previousTracking=center->hasMouseTracking();const auto anchorPoint=emoji_panel_->mapToGlobal(emoji_panel_->rect().center());
+        const auto enterAnchor=[&]{QEnterEvent enter(emoji_panel_->rect().center(),emoji_panel_->rect().center(),anchorPoint);QApplication::sendEvent(emoji_panel_,&enter);};
+        const auto movePointer=[&](QPoint point){QMouseEvent move(QEvent::MouseMove,center->mapFromGlobal(point),point,Qt::NoButton,Qt::NoButton,Qt::NoModifier);QApplication::sendEvent(center,&move);};
+        enterAnchor();settle(240);auto* hoverPanel=native_emoji_popup_.data();require(hoverPanel&&hoverPanel->isVisible()&&!hoverPanel->isDocked()&&!emoji_dock_enabled_&&center->hasMouseTracking(),"actual emoji button hover did not open floating selector");
+        const auto gap=hoverPanel->mapToGlobal(QPoint(-5,hoverPanel->height()/2));hoverPanel->hoverAnchorLeft(gap);movePointer(gap);settle(16);require(hoverPanel->isVisible()&&!hoverPanel->isHiding(),"source outer shadow gap lost hover bridge");
+        movePointer(center->mapToGlobal(QPoint(1,1)));auto* hoverHide=hoverPanel->findChild<QTimer*>("emojiPanelHoverHide");require(hoverHide&&hoverHide->isActive()&&hoverHide->interval()==300,"source outer leave did not arm300ms");enterAnchor();require(!hoverHide->isActive()&&native_emoji_popup_==hoverPanel&&!emoji_dock_enabled_,"hover reentry toggled/docked selector or left hide timer");
+        hoverPanel->hoverAnchorLeft(center->mapToGlobal(QPoint(1,1)));const bool motion=desktop_ui::native_animation_allowed(desktop_ui::NativeAnimationCategory::Interface);require(hoverHide->interval()==(motion?0:300),"source anchor leave delay differs");
+        if(motion){settle(20);require(hoverPanel->isHiding(),"anchor leave did not start200ms hide");enterAnchor();settle(240);require(hoverPanel->isVisible()&&!hoverPanel->isHiding(),"button reentry did not reverse fade");}
+        hoverPanel->hide();require(!hoverHide->isActive()&&center->hasMouseTracking()==previousTracking,"hover hide did not restore parent tracking/timer");
+        std::cout<<"[selector] real button hover/outer10px bridge/0-300ms leave/reentry and tracking cleanup ready\n";
         const auto beforeRight=composer_->text();bool legacyOpened=false;QTimer::singleShot(0,this,[&]{if(auto* menu=qobject_cast<QMenu*>(first_top_level("emojiStickerPanel"))){legacyOpened=true;menu->close();}});
         QContextMenuEvent right(QContextMenuEvent::Mouse,emoji_panel_->rect().center(),emoji_panel_->mapToGlobal(emoji_panel_->rect().center()));QApplication::sendEvent(emoji_panel_,&right);settle();require(!legacyOpened&&composer_->text()==beforeRight,"legacy fake emoji/sticker right menu remains reachable");
         show_emoji_sticker_panel();settle(240);auto* panel=native_emoji_popup_.data();require(panel&&panel->isVisible()&&!panel->isDocked(),"hidden selector did not open floating");
@@ -10954,6 +10965,10 @@ private:
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override {
         if(route_composer_drag(watched,event)) return true;
+        if(watched==emoji_panel_&&!shutting_down_){
+            if(event->type()==QEvent::Enter&&!emoji_dock_enabled_){show_emoji_sticker_panel(false);if(native_emoji_popup_)native_emoji_popup_->hoverAnchorEntered(static_cast<QEnterEvent*>(event)->globalPosition().toPoint());}
+            else if(event->type()==QEvent::Leave&&native_emoji_popup_)native_emoji_popup_->hoverAnchorLeft(QCursor::pos());
+        }
         if(watched==details_panel_&&event->type()==QEvent::Resize&&native_emoji_popup_&&native_emoji_popup_->isDocked()&&!emoji_dock_switching_&&width()>=934&&native_emoji_actor_valid_&&native_emoji_actor_valid_())QSettings().setValue(args_.ui_preview?"preview/selector/third_width":"desktop/selector/third_width",std::clamp(details_panel_->width(),tdstyle::kColumnMinimalWidthThird,tdstyle::kColumnMaximalWidthThird));
         if(!shutting_down_ && attachment_drop_overlay_ && watched==attachment_drop_overlay_->parentWidget() && event->type()==QEvent::Resize && attachment_drop_overlay_->isVisible()) set_attachment_drop_overlay_visible(true);
         if(!shutting_down_ && watched==message_header_stage_ && event->type()==QEvent::Resize) sync_message_header_geometry();

@@ -584,6 +584,9 @@ public:
     void setDocked(bool docked);
     [[nodiscard]] bool isDocked() const;
     void setPresentationGuard(std::function<bool()> guard);
+    void setHoverEnabled(bool enabled);
+    void hoverAnchorEntered(QPoint globalPosition);
+    void hoverAnchorLeft(QPoint globalPosition);
     void hideAnimated();
     [[nodiscard]] bool isHiding() const;
     void setSelectionGuard(std::function<bool()> guard);
@@ -614,6 +617,9 @@ private:
     void startPresentation();
     void finishPresentation();
     void startOpacity(bool hiding);
+    void updateHoverPosition(QPoint globalPosition);
+    void scheduleHoverLeave(bool fromAnchor);
+    void syncHoverTracking();
     void rebuildGrid();
     void updateTab();
     void layoutEmojiGrid();
