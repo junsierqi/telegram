@@ -23,6 +23,7 @@
 #include <QHash>
 #include <QByteArray>
 #include <QPushButton>
+#include <QToolButton>
 #include <QIcon>
 #include <QColor>
 #include <QPixmap>
@@ -574,6 +575,23 @@ private:
 class NativeEmojiVariantPicker;
 class NativeEmojiSearchBar;
 
+// AddEmojiToggleToField:120ms focus fade, original five-wide cached painting.
+bool paint_native_emoji_toggle_fade(QPainter& painter,const QPixmap& cache,QSize size,qreal opacity);
+class NativeFieldEmojiToggle final : public QToolButton {
+public:
+    explicit NativeFieldEmojiToggle(QWidget* parent=nullptr);
+    ~NativeFieldEmojiToggle() override;
+    void setFocusFadeEnabled(bool enabled);
+    void setFieldFocused(bool focused);
+protected:
+    void paintEvent(QPaintEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
+private:
+    struct Impl;
+    std::unique_ptr<Impl> fade_;
+    void captureFade();
+};
+
 class NativeEmojiPanel final : public QFrame {
     Q_OBJECT
 public:
@@ -586,7 +604,8 @@ public:
     [[nodiscard]] bool isDocked() const;
     void setPresentationGuard(std::function<bool()> guard);
     void setHoverEnabled(bool enabled);
-    void setFieldAnchor(QWidget* anchor,FieldPlacement placement=FieldPlacement::Automatic);
+    void setFieldAnchor(QWidget* anchor,FieldPlacement placement=FieldPlacement::Automatic,bool anchorFades=false);
+    [[nodiscard]] bool belongsToFieldOwner(const QWidget* owner) const;
     void hoverAnchorEntered(QPoint globalPosition);
     void hoverAnchorLeft(QPoint globalPosition);
     void hideAnimated();

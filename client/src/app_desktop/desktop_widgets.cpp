@@ -2708,6 +2708,51 @@ public:
 
 };
 
+bool paint_native_emoji_toggle_fade(QPainter& painter,const QPixmap& cache,QSize size,qreal opacity){
+    if(cache.isNull()||size.isEmpty())return false;
+    // Ui::FadeAnimation::paint with the factory's scale=.5 and opacity=1.
+    painter.save();painter.setOpacity(opacity);painter.setRenderHints(QPainter::Antialiasing|QPainter::SmoothPixmapTransform|QPainter::TextAntialiasing);
+    const QRect target(-2*size.width(),-2*size.height(),5*size.width(),5*size.height());
+    const qreal scale=opacity+(1.-opacity)*.5;
+    const int x=qRound(-2*size.width()+(2*size.width())*scale),y=qRound(-2*size.height()+(2*size.height())*scale);
+    painter.drawPixmap(target.marginsAdded(QMargins(x,y,x,y)),cache);painter.restore();return true;
+}
+
+struct NativeFieldEmojiToggle::Impl {
+    explicit Impl(NativeFieldEmojiToggle* button):motion(button){motion.setObjectName("emojiToggleFocusFade");motion.setDuration(120);motion.setEasingCurve(QEasingCurve::Linear);}
+    NativeVariantAnimation motion;QPixmap cache;QSize captured;bool enabled=false,target=true,capturing=false; qreal level=1.;Qt::FocusPolicy previous_focus=Qt::TabFocus;
+};
+NativeFieldEmojiToggle::NativeFieldEmojiToggle(QWidget* parent):QToolButton(parent),fade_(std::make_unique<Impl>(this)){
+    setCursor(Qt::PointingHandCursor);setFocusPolicy(Qt::NoFocus);
+    connect(&fade_->motion,&QVariantAnimation::valueChanged,this,[this](const QVariant& value){fade_->level=value.toReal();update();});
+    connect(&fade_->motion,&QVariantAnimation::finished,this,[this]{fade_->cache={};if(fade_->enabled&&!fade_->target)hide();update();});
+}
+NativeFieldEmojiToggle::~NativeFieldEmojiToggle()=default;
+void NativeFieldEmojiToggle::setFocusFadeEnabled(bool enabled){
+    if(fade_->enabled==enabled)return;fade_->motion.stop();fade_->cache={};fade_->enabled=enabled;
+    if(enabled){fade_->previous_focus=focusPolicy();setFocusPolicy(Qt::NoFocus);fade_->target=false;fade_->level=0.;hide();}
+    else{setFocusPolicy(fade_->previous_focus);fade_->target=true;fade_->level=1.;show();}
+    update();
+}
+void NativeFieldEmojiToggle::captureFade(){
+    const int ratio=std::clamp(qCeil(devicePixelRatioF()),1,3);fade_->captured=size();
+    QImage content(size()*ratio,QImage::Format_ARGB32_Premultiplied);content.setDevicePixelRatio(ratio);content.fill(Qt::transparent);
+    fade_->capturing=true;{QPainter painter(&content);render(&painter,QPoint(),QRegion(),QWidget::DrawChildren|QWidget::IgnoreMask);}fade_->capturing=false;
+    QImage wide(size()*5*ratio,QImage::Format_ARGB32_Premultiplied);wide.setDevicePixelRatio(ratio);wide.fill(Qt::transparent);
+    {QPainter painter(&wide);painter.drawImage(QPoint(width()*2,height()*2),content);}fade_->cache=QPixmap::fromImage(wide);
+}
+void NativeFieldEmojiToggle::setFieldFocused(bool focused){
+    if(!fade_->enabled||fade_->target==focused)return;
+    fade_->target=focused;const qreal from=fade_->level;fade_->motion.stop();
+    if(size().isEmpty())return;if(fade_->cache.isNull()||fade_->captured!=size())captureFade();
+    show();fade_->motion.setStartValue(from);fade_->motion.setEndValue(focused?1.:0.);fade_->motion.start();update();
+}
+void NativeFieldEmojiToggle::paintEvent(QPaintEvent* event){
+    if(!fade_->enabled||fade_->capturing||fade_->cache.isNull()){QToolButton::paintEvent(event);return;}
+    QPainter painter(this);painter.fillRect(event->rect(),QColor(design::active_theme().surface));paint_native_emoji_toggle_fade(painter,fade_->cache,fade_->captured,fade_->level);
+}
+void NativeFieldEmojiToggle::resizeEvent(QResizeEvent* event){QToolButton::resizeEvent(event);if(fade_->enabled&&fade_->motion.state()!=QAbstractAnimation::Stopped&&fade_->captured!=size())captureFade();}
+
 struct NativeEmojiPanel::Embedded {
     explicit Embedded(NativeEmojiPanel* panel):timer(panel),hide_timer(panel),reveal(panel),opacity(panel){
         shadow=new NativeEmojiPanelShadow(panel->parentWidget());shadow->hide();timer.setInterval(100);
@@ -2732,17 +2777,22 @@ struct NativeEmojiPanel::Embedded {
     NativeVariantAnimation reveal,opacity;std::unique_ptr<NativePanelAnimation> renderer;QImage cache;
     QVector<QPointer<QWidget>> children;bool capturing=false,hiding=false,docked=false,hover_enabled=false,previous_tracking=false,drop_down=false;int hover_region=0;QPoint hover_position;
     FieldPlacement field_placement=FieldPlacement::Automatic;
+    bool anchor_fades=false;
 };
 
 void NativeEmojiPanel::setHoverEnabled(bool enabled){if(!embedded_)return;embedded_->hover_enabled=enabled;if(!enabled){embedded_->hide_timer.stop();embedded_->hover_region=0;}syncHoverTracking();}
-void NativeEmojiPanel::setFieldAnchor(QWidget* anchor,FieldPlacement placement){
+void NativeEmojiPanel::setFieldAnchor(QWidget* anchor,FieldPlacement placement,bool anchorFades){
     if(mode_!=Mode::EmojiOnly||!embedded_)return;
     embedded_->field_placement=placement;
+    embedded_->anchor_fades=anchorFades;
     if(tracked_anchor_)tracked_anchor_->removeEventFilter(this);
     if(tracked_window_)tracked_window_->removeEventFilter(this);
     tracked_anchor_=anchor;tracked_window_=anchor?anchor->window():nullptr;
     if(tracked_anchor_)tracked_anchor_->installEventFilter(this);
     if(tracked_window_)tracked_window_->installEventFilter(this);
+}
+bool NativeEmojiPanel::belongsToFieldOwner(const QWidget* owner) const{
+    return embedded_&&!isDocked()&&isVisible()&&owner&&tracked_anchor_&&(tracked_anchor_==owner||owner->isAncestorOf(tracked_anchor_))&&selectionContextValid();
 }
 void NativeEmojiPanel::syncHoverTracking(){
     if(!embedded_)return;auto& state=*embedded_;const bool needed=state.hover_enabled&&!isDocked()&&isVisible();
@@ -2768,7 +2818,8 @@ void NativeEmojiPanel::scheduleHoverLeave(bool fromAnchor){
 void NativeEmojiPanel::updateHoverPosition(QPoint point){
     if(!embedded_||!embedded_->hover_enabled||isDocked()||!isVisible())return;auto& state=*embedded_;state.hover_position=point;
     const auto anchor=QRect(parentWidget()->mapToGlobal(state.anchor_in_parent.topLeft()),state.anchor_in_parent.size());
-    const int next=anchor.contains(point)?1:QRect(mapToGlobal(QPoint(-10,-10)),size()+QSize(20,20)).contains(point)?2:0;
+    const bool anchorActive=!state.anchor_fades||!tracked_anchor_||tracked_anchor_->isVisible();
+    const int next=anchorActive&&anchor.contains(point)?1:QRect(mapToGlobal(QPoint(-10,-10)),size()+QSize(20,20)).contains(point)?2:0;
     const int previous=std::exchange(state.hover_region,next);
     if(next){state.hide_timer.stop();if(isHiding())startOpacity(false);}
     else if(previous)scheduleHoverLeave(previous==1);
@@ -3147,7 +3198,13 @@ void NativeEmojiPanel::showAt(QWidget* anchor) {
 bool NativeEmojiPanel::eventFilter(QObject* watched,QEvent* event) {
     if(embedded_&&mode_==Mode::EmojiOnly&&embedded_->hover_enabled&&watched==tracked_anchor_){
         if(event->type()==QEvent::Enter){showAt(tracked_anchor_);hoverAnchorEntered(static_cast<QEnterEvent*>(event)->globalPosition().toPoint());}
-        else if(event->type()==QEvent::Leave)hoverAnchorLeft(QCursor::pos());
+        else if(event->type()==QEvent::Leave){
+            // A focus-faded toggle can leave while the user is typing in its
+            // selector. Real pointer moves/window leaves still use the normal
+            // outer-frame policy; cosmetic anchor loss alone must not close it.
+            const auto focus=window()->focusWidget();const bool cosmetic=embedded_->anchor_fades&&focus&&(focus==this||isAncestorOf(focus));
+            if(!cosmetic)hoverAnchorLeft(QCursor::pos());
+        }
     }
     if(embedded_&&isVisible()){
         if(!presentationContextValid()){hide();return false;}
@@ -3174,7 +3231,7 @@ bool NativeEmojiPanel::eventFilter(QObject* watched,QEvent* event) {
     if(scroll_ && watched==scroll_->viewport() && event->type()==QEvent::Resize) layoutEmojiGrid();
     if(variant_picker_ && variant_picker_->active() && watched==scroll_->viewport() && event->type()==QEvent::Wheel) return true;
     if((mode_==Mode::PeerTitle||embedded_) && (watched==tracked_anchor_ || watched==tracked_window_ || (embedded_&&watched==parentWidget()))) {
-        if(event->type()==QEvent::Destroy || (!isDocked()&&watched==tracked_anchor_ && event->type()==QEvent::Hide)) close();
+        if(event->type()==QEvent::Destroy || (!isDocked()&&watched==tracked_anchor_ && event->type()==QEvent::Hide&&!(embedded_&&embedded_->anchor_fades))) close();
         else if(isVisible() && !anchor_update_pending_ && (event->type()==QEvent::Move || event->type()==QEvent::Resize)) {
             anchor_update_pending_=true;QTimer::singleShot(0,this,[this] {anchor_update_pending_=false;if(isVisible() && tracked_anchor_) showAt(QRect(tracked_anchor_->mapToGlobal(QPoint()),tracked_anchor_->size()));});
         }
@@ -6264,8 +6321,13 @@ bool DesktopModalHost::belongsToActive(const QWidget* widget) const {
     // menus are closed by the controller before a sheet is presented.
     const auto* popup = QApplication::activePopupWidget();
     if (widget && popup && (widget == popup || popup->isAncestorOf(widget))) return true;
-    for (auto* item = widget; item; item = item->parentWidget())
+    for (auto* item = widget; item; item = item->parentWidget()) {
         if (item == dialog) return true;
+        // Field selectors live in the outer layer, beside their sheet. Allow
+        // only a visible, currently valid selector anchored to this active
+        // dialog; a backdrop/composer or an older sheet cannot use this path.
+        if (const auto* panel=qobject_cast<const NativeEmojiPanel*>(item);panel&&panel->belongsToFieldOwner(dialog)) return true;
+    }
     return false;
 }
 
