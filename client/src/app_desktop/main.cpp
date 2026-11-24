@@ -296,6 +296,7 @@ struct Args {
     bool preview_boost = false;
     bool preview_tray = false;
     bool preview_sharing = false;
+    bool preview_selector = false;
     bool preview_notifications = false;
     bool ui_workflow_smoke = false;
 };
@@ -1254,6 +1255,7 @@ public:
         setStyleSheet("QPushButton {background:transparent;border:none;padding:0;}");
         connect(this,&QAbstractButton::released,this,[this] { ripple_.stop(); });
     }
+    void setNativeActive(bool active){if(active_==active)return;active_=active;update();}
 protected:
     void mousePressEvent(QMouseEvent* event) override {
         if(event->button()==Qt::LeftButton && isEnabled()) ripple_.start(event->position(),QRectF(2,3,40,40));
@@ -1271,16 +1273,16 @@ protected:
         const char* hover[]={"#8a8a8a","#8a8a8a","#dcdcdc","#dcdcdc"};
         const char* ripple[]={"#f1f1f1","#f1f1f1","#232e3c","#313b43"};
         const bool sending=key_=="send";
-        const auto ink=sending && isEnabled() ? native_history_send_ink() : dt::colorize_theme_color(QColor((underMouse() || isDown()) && isEnabled() ? hover[scheme] : normal[scheme]),dt::active_theme_variant());
+        const auto ink=active_ ? native_resolved_color("windowBgActive",QColor(dt::active_theme().primary)) : sending && isEnabled() ? native_history_send_ink() : dt::colorize_theme_color(QColor((underMouse() || isDown()) && isEnabled() ? hover[scheme] : normal[scheme]),dt::active_theme_variant());
         QPainter painter(this); painter.setRenderHint(QPainter::Antialiasing);
         QPainterPath clip; clip.addEllipse(QRectF(2,3,40,40)); painter.save(); painter.setClipPath(clip);
-        ripple_.paint(painter,dt::colorize_theme_color(QColor(ripple[scheme]),dt::active_theme_variant())); painter.restore();
+        ripple_.paint(painter,active_ ? native_resolved_color("lightButtonBgOver",QColor(dt::active_theme().hover)) : dt::colorize_theme_color(QColor(ripple[scheme]),dt::active_theme_variant())); painter.restore();
         const int side=sending ? 24 : 40;
         desktop_assets::native_icon(key_,side,ink).paint(&painter,QRect((44-side)/2,(46-side)/2,side,side),Qt::AlignCenter,isEnabled() || sending ? QIcon::Normal : QIcon::Disabled);
         if(hasFocus()) { painter.setBrush(Qt::NoBrush); painter.setPen(QPen(QColor(dt::active_theme().primary),1,Qt::DotLine)); painter.drawEllipse(QRectF(3,4,38,38)); }
     }
 private:
-    QString key_; NativeRippleAnimation ripple_;
+    QString key_; NativeRippleAnimation ripple_;bool active_=false;
 };
 
 class NativeTopBarButton final : public QToolButton {
@@ -3047,7 +3049,7 @@ bool parse_args(int argc, char** argv, Args& out) {
             const auto* value = next("--backend");
             if (!value) return false;
             out.backend_provider = value;
-        } else if (arg == "--ui-preview" || arg == "--ui-preview-smoke" || arg == "--ui-preview-login" || arg == "--ui-preview-login-smoke" || arg == "--ui-preview-profile-smoke" || arg == "--ui-preview-contacts-smoke" || arg == "--ui-preview-power-smoke" || arg == "--ui-preview-typing-smoke" || arg == "--ui-preview-covers-smoke" || arg == "--ui-preview-mime-smoke" || arg == "--ui-preview-format-smoke" || arg == "--ui-preview-gifts-smoke" || arg == "--ui-preview-polls-smoke" || arg == "--ui-preview-quotes-smoke" || arg == "--ui-preview-media-smoke" || arg == "--ui-preview-birthday-smoke" || arg == "--ui-preview-group-smoke" || arg == "--ui-preview-channel-smoke" || arg == "--ui-preview-language-smoke" || arg == "--ui-preview-photo-smoke" || arg == "--ui-preview-proxy-smoke" || arg == "--ui-preview-colors-smoke" || arg == "--ui-preview-security-smoke" || arg == "--ui-preview-files-smoke" || arg == "--ui-preview-stash-smoke" || arg == "--ui-preview-timeline-smoke" || arg == "--ui-preview-shortcuts-smoke" || arg == "--ui-preview-menus-smoke" || arg == "--ui-preview-calls-smoke" || arg == "--ui-preview-notifications-smoke" || arg == "--ui-preview-tray-smoke" || arg == "--ui-preview-boost-smoke" || arg == "--ui-preview-checklist-smoke" || arg == "--ui-preview-manage-smoke" || arg == "--ui-preview-sharing-smoke") {
+        } else if (arg == "--ui-preview" || arg == "--ui-preview-smoke" || arg == "--ui-preview-login" || arg == "--ui-preview-login-smoke" || arg == "--ui-preview-profile-smoke" || arg == "--ui-preview-contacts-smoke" || arg == "--ui-preview-power-smoke" || arg == "--ui-preview-typing-smoke" || arg == "--ui-preview-covers-smoke" || arg == "--ui-preview-mime-smoke" || arg == "--ui-preview-format-smoke" || arg == "--ui-preview-gifts-smoke" || arg == "--ui-preview-polls-smoke" || arg == "--ui-preview-quotes-smoke" || arg == "--ui-preview-media-smoke" || arg == "--ui-preview-birthday-smoke" || arg == "--ui-preview-group-smoke" || arg == "--ui-preview-channel-smoke" || arg == "--ui-preview-language-smoke" || arg == "--ui-preview-photo-smoke" || arg == "--ui-preview-proxy-smoke" || arg == "--ui-preview-colors-smoke" || arg == "--ui-preview-security-smoke" || arg == "--ui-preview-files-smoke" || arg == "--ui-preview-stash-smoke" || arg == "--ui-preview-timeline-smoke" || arg == "--ui-preview-shortcuts-smoke" || arg == "--ui-preview-menus-smoke" || arg == "--ui-preview-calls-smoke" || arg == "--ui-preview-notifications-smoke" || arg == "--ui-preview-tray-smoke" || arg == "--ui-preview-boost-smoke" || arg == "--ui-preview-checklist-smoke" || arg == "--ui-preview-manage-smoke" || arg == "--ui-preview-sharing-smoke" || arg == "--ui-preview-selector-smoke") {
             out.ui_preview = true;
             out.preview_smoke = arg.ends_with("-smoke");
             out.preview_profile = arg == "--ui-preview-profile-smoke";
@@ -3064,6 +3066,7 @@ bool parse_args(int argc, char** argv, Args& out) {
             out.preview_checklist = arg == "--ui-preview-checklist-smoke";
             out.preview_manage = arg == "--ui-preview-manage-smoke";
             out.preview_sharing = arg == "--ui-preview-sharing-smoke";
+            out.preview_selector = arg == "--ui-preview-selector-smoke";
             out.preview_notifications = arg == "--ui-preview-notifications-smoke";
             out.preview_power = arg == "--ui-preview-power-smoke";
             out.preview_typing = arg == "--ui-preview-typing-smoke";
@@ -6971,8 +6974,7 @@ public:
         emoji_panel_->setIcon(line_icon("smile", 26, QColor("#8a9299")));
         emoji_panel_->setIconSize(QSize(26, 26));
         emoji_panel_->setToolTip("Emoji and stickers");
-        emoji_panel_->setContextMenuPolicy(Qt::CustomContextMenu);
-        QObject::connect(emoji_panel_,&QPushButton::customContextMenuRequested,this,[this] { show_advanced_emoji_panel_menu(); });
+        emoji_panel_->setContextMenuPolicy(Qt::PreventContextMenu);
         send_->setEnabled(false);
         attach_->setEnabled(false);
         emoji_panel_->setEnabled(true);
@@ -7279,7 +7281,7 @@ public:
             show_call_window();
         });
         header_actions_=new NativeHeaderActions(header_search,header_call,details_toggle_btn_,chat_info_btn_,chat_header);
-        static_cast<NativeTopBarButton*>(details_toggle_btn_)->setActiveProvider([this] { return details_panel_ && details_panel_->isVisible(); });
+        static_cast<NativeTopBarButton*>(details_toggle_btn_)->setActiveProvider([this] { return details_panel_ && details_panel_->isVisible() && (!native_emoji_popup_||!native_emoji_popup_->isDocked()); });
         scheduled_header_more_=new NativeTopBarButton("more",chat_header); scheduled_header_more_->setObjectName("scheduledHeaderMore"); scheduled_header_more_->setFixedSize(44,54); scheduled_header_more_->setAccessibleName("More actions"); scheduled_header_more_->hide(); chat_header_layout->addWidget(scheduled_header_more_);
         scheduled_header_more_->setActiveProvider([this] { return header_peer_menu_ && header_peer_menu_->isVisible(); }); QObject::connect(scheduled_header_more_,&QToolButton::clicked,this,[this] { show_header_peer_menu(); });
         chat_header_layout->addWidget(header_actions_);
@@ -8330,7 +8332,10 @@ public:
         details_stack_->setCurrentIndex(0);
         details_panel_->setWidget(details_stack_);
         QObject::connect(details_panel_->verticalScrollBar(),&QScrollBar::valueChanged,this,[this] { position_info_header_controls(); });
-        QObject::connect(details_stack_,&QStackedWidget::currentChanged,this,[this] { apply_info_cover_layout(); });
+        QObject::connect(details_stack_,&QStackedWidget::currentChanged,this,[this] {
+            if(!emoji_dock_switching_&&emoji_dock_enabled_&&native_emoji_popup_&&details_stack_->currentWidget()!=native_emoji_popup_){emoji_dock_enabled_=false;detach_emoji_selector(false);}
+            apply_info_cover_layout();
+        });
         details_panel_->setVisible(false);
 
         // ---- compose splitter ----
@@ -8395,7 +8400,7 @@ public:
         if (args_.ui_preview) {
             if(args_.preview_login) QTimer::singleShot(0,this,[this] { show_login_dialog(); if(args_.preview_smoke) QTimer::singleShot(250,this,[this] { run_preview_login_frontend_smoke(); }); });
             else QTimer::singleShot(0, this, [this] { connect_and_sync(); });
-            if(args_.preview_smoke && !args_.preview_login) QTimer::singleShot(250,this,[this] { if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_quotes || args_.preview_polls || args_.preview_gifts || args_.preview_format || args_.preview_security || args_.preview_files || args_.preview_stash || args_.preview_timeline || args_.preview_shortcuts || args_.preview_tray || args_.preview_boost || args_.preview_checklist || args_.preview_manage || args_.preview_sharing || args_.preview_notifications || args_.preview_menus || args_.preview_calls || args_.preview_contacts || args_.preview_typing || args_.preview_covers || args_.preview_mime || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
+            if(args_.preview_smoke && !args_.preview_login) QTimer::singleShot(250,this,[this] { if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_quotes || args_.preview_polls || args_.preview_gifts || args_.preview_format || args_.preview_security || args_.preview_files || args_.preview_stash || args_.preview_timeline || args_.preview_shortcuts || args_.preview_tray || args_.preview_boost || args_.preview_checklist || args_.preview_manage || args_.preview_sharing || args_.preview_selector || args_.preview_notifications || args_.preview_menus || args_.preview_calls || args_.preview_contacts || args_.preview_typing || args_.preview_covers || args_.preview_mime || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
         } else if (args_.ui_workflow_smoke) {
             QTimer::singleShot(250, this, [this] { run_ui_workflow_smoke(); });
         } else if (has_remembered_login_ && !args_.gui_smoke && !password_->text().isEmpty()) {
@@ -9271,23 +9276,102 @@ private:
     }
 
     void show_emoji_sticker_panel() {
+        if(emoji_dock_enabled_){emoji_dock_enabled_=false;detach_emoji_selector(true);return;}
         if(!client_ || !store_.selected_conversation() || !composer_wrap_->isVisible() || !emoji_panel_->isEnabled())return;
-        if(native_emoji_popup_ && native_emoji_actor_valid_ && !native_emoji_actor_valid_()){native_emoji_popup_->hide();native_emoji_popup_->deleteLater();native_emoji_popup_=nullptr;native_emoji_actor_valid_={};}
-        if(native_emoji_popup_ && native_emoji_popup_->isVisible()&&!native_emoji_popup_->isHiding()){native_emoji_popup_->hideAnimated();return;}
+        if(native_emoji_popup_ && native_emoji_actor_valid_ && !native_emoji_actor_valid_()){detach_emoji_selector(true);native_emoji_popup_->hide();native_emoji_popup_->deleteLater();native_emoji_popup_=nullptr;native_emoji_actor_valid_={};}
+        if(native_emoji_popup_ && native_emoji_popup_->isVisible()&&!native_emoji_popup_->isHiding()){if(can_dock_emoji_selector()){emoji_dock_enabled_=true;sync_emoji_dock();}else native_emoji_popup_->hideAnimated();return;}
         if(!native_emoji_popup_){
             const auto provider=client_;const auto generation=session_generation_;const auto actor=store_.current_user_id(),scope=store_.account_scope();
             native_emoji_actor_valid_=[this,life=QPointer<DesktopWindow>(this),provider,generation,actor,scope]{return life&&!shutting_down_&&client_==provider&&session_generation_==generation&&store_.current_user_id()==actor&&store_.account_scope()==scope;};
             auto* center=findChild<QWidget*>("centerPane");if(!center)return;
-            auto* panel=new NativeEmojiPanel(center);native_emoji_popup_=panel;panel->setEmbedded(true);
+            auto* panel=new NativeEmojiPanel(center);native_emoji_popup_=panel;panel->setEmbedded(true);panel->setPresentationGuard(native_emoji_actor_valid_);
             connect(panel,&NativeEmojiPanel::tokenSelected,this,[this,panel=QPointer<NativeEmojiPanel>(panel)](const QString& token){
                 if(!panel||panel!=native_emoji_popup_||!panel->selectionContextValid())return;
                 remember_recent_composer_token(token);composer_->insert(token);
                 QTimer::singleShot(0,panel,[this,panel]{if(panel&&panel==native_emoji_popup_&&panel->selectionContextValid())panel->setRecentTokens(recent_composer_tokens_);});
             });
         }
-        const auto actorValid=native_emoji_actor_valid_;const auto peer=store_.selected_conversation_id();const bool scheduled=scheduled_history_active();
-        native_emoji_popup_->setSelectionGuard([this,actorValid,peer,scheduled]{return actorValid&&actorValid()&&store_.selected_conversation_id()==peer&&scheduled_history_active()==scheduled&&composer_wrap_->isVisible()&&emoji_panel_->isEnabled();});
+        bind_emoji_selection_context();
         native_emoji_popup_->setRecentTokens(recent_composer_tokens_);native_emoji_popup_->showAt(emoji_panel_);
+    }
+
+    void bind_emoji_selection_context(){
+        if(!native_emoji_popup_)return;const auto actorValid=native_emoji_actor_valid_;const auto peer=store_.selected_conversation_id();const bool scheduled=scheduled_history_active();
+        native_emoji_popup_->setSelectionGuard([this,actorValid,peer,scheduled]{return actorValid&&actorValid()&&!peer.empty()&&store_.selected_conversation_id()==peer&&scheduled_history_active()==scheduled&&composer_wrap_->isVisible()&&emoji_panel_->isEnabled()&&(!modal_host_||!modal_host_->activeDialog());});
+    }
+    bool can_dock_emoji_selector() const{
+        if(width()<641)return false;const auto* target=windowHandle()&&windowHandle()->screen()?windowHandle()->screen():screen();
+        constexpr int minimum=tdstyle::kColumnMinimalWidthLeft+tdstyle::kColumnMinimalWidthMain+tdstyle::kColumnMinimalWidthThird+2;
+        return width()>=minimum||(target&&target->availableGeometry().width()>=minimum);
+    }
+    void detach_emoji_selector(bool closeColumn){
+        auto* panel=native_emoji_popup_.data();if(!panel||!panel->isDocked())return;
+        QScopedValueRollback switching(emoji_dock_switching_,true);panel->hide();details_stack_->removeWidget(panel);panel->setDocked(false);panel->setParent(findChild<QWidget*>("centerPane"));panel->hide();
+        static_cast<NativeComposerActionButton*>(emoji_panel_)->setNativeActive(false);
+        if(details_toggle_btn_)details_toggle_btn_->update();
+        if(closeColumn){const int column=details_panel_->width();responsive_info_hidden_=false;details_panel_->hide();adjust_window_for_details_panel(-column);}
+        position_info_header_controls();
+    }
+    void sync_emoji_dock(){
+        if(emoji_dock_switching_||!emoji_dock_enabled_||!native_emoji_popup_||!native_emoji_actor_valid_||!native_emoji_actor_valid_())return;
+        auto* panel=native_emoji_popup_.data();QScopedValueRollback switching(emoji_dock_switching_,true);
+        const auto refreshInfo=qScopeGuard([this]{if(details_toggle_btn_)details_toggle_btn_->update();});
+        bind_emoji_selection_context();
+        // HistoryWidget::pushTabbedSelectorToThirdSection replaces a restricted
+        // peer with Info and remembers the requested selector section.
+        if(!store_.selected_conversation()||selected_peer_read_only()){
+            detach_emoji_selector(false);details_stack_->setCurrentIndex(0);set_right_info_mode(RightInfoMode::Profile);
+            details_panel_->setVisible(width()>=934);responsive_info_hidden_=width()<934;return;
+        }
+        if(!panel->isDocked()){
+            const bool wasVisible=details_panel_->isVisible();const int requested=std::clamp(QSettings().value(args_.ui_preview?"preview/selector/third_width":"desktop/selector/third_width",tdstyle::kColumnMinimalWidthThird).toInt(),tdstyle::kColumnMinimalWidthThird,tdstyle::kColumnMaximalWidthThird);
+            panel->hide();panel->setDocked(true);details_stack_->addWidget(panel);details_stack_->setCurrentWidget(panel);details_panel_->verticalScrollBar()->setValue(0);
+            static_cast<NativeSettingsScrollArea*>(details_panel_)->setHeaderInset(0);if(detail_cover_controls_)detail_cover_controls_->hide();
+            details_panel_->show();if(!wasVisible)adjust_window_for_details_panel(requested);
+            if(auto* splitter=qobject_cast<QSplitter*>(centralWidget())){auto sizes=splitter->sizes();if(sizes.size()==3){const int total=sizes[1]+sizes[2];sizes[2]=std::min(requested,std::max(tdstyle::kColumnMinimalWidthThird,total-tdstyle::kColumnMinimalWidthMain));sizes[1]=std::max(tdstyle::kColumnMinimalWidthMain,total-sizes[2]);splitter->setSizes(sizes);}}
+        }
+        static_cast<NativeComposerActionButton*>(emoji_panel_)->setNativeActive(true);
+        if(width()<934){responsive_info_hidden_=true;details_panel_->hide();return;}
+        responsive_info_hidden_=false;details_panel_->show();panel->showAt(emoji_panel_);
+    }
+
+    void exercise_docked_emoji_preview(){
+        ensure_modal_host();
+        struct InfoPaintCounter final:QObject{int count=0;bool eventFilter(QObject*,QEvent* event)override{if(event->type()==QEvent::Paint)++count;return false;}} infoPaint;
+        details_toggle_btn_->installEventFilter(&infoPaint);
+        const auto require=[](bool ok,const char* text){if(!ok)throw std::runtime_error(text);};
+        const auto settle=[](int ms=0){QEventLoop loop;QTimer::singleShot(ms,&loop,&QEventLoop::quit);loop.exec();};
+        const auto oldStore=store_;const auto oldProvider=client_;const auto oldGeneration=session_generation_;const auto oldGeometry=geometry();const bool oldInfo=details_panel_->isVisible();const int oldIndex=details_stack_->currentIndex();const auto oldDraft=composer_snapshot();const auto oldDrafts=composer_drafts_;const auto oldDraftPeer=composer_draft_peer_;const auto oldBefore=composer_before_edit_;const auto oldInfoMode=right_info_mode_;const int oldExtension=details_window_extended_by_;const bool oldResponsive=responsive_info_hidden_;
+        const auto widthKey=args_.ui_preview?"preview/selector/third_width":"desktop/selector/third_width";const auto oldWidth=QSettings().value(widthKey);
+        const auto restore=qScopeGuard([&]{emoji_dock_enabled_=false;detach_emoji_selector(true);if(native_emoji_popup_)native_emoji_popup_->hide();client_=oldProvider;session_generation_=oldGeneration;store_=oldStore;conversation_->setText(qstr(store_.selected_conversation_id()));render_store();setGeometry(oldGeometry);details_stack_->setCurrentIndex(std::clamp(oldIndex,0,1));set_right_info_mode(oldInfoMode);details_panel_->setVisible(oldInfo);details_window_extended_by_=oldExtension;responsive_info_hidden_=oldResponsive;apply_composer_snapshot(oldDraft);composer_drafts_=oldDrafts;composer_draft_peer_=oldDraftPeer;composer_before_edit_=oldBefore;if(oldWidth.isValid())QSettings().setValue(widthKey,oldWidth);else QSettings().remove(widthKey);});
+        emoji_dock_enabled_=false;detach_emoji_selector(true);client_=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),"alice");++session_generation_;store_.clear();store_.set_account_scope("selector-fixture");store_.set_current_user("alice");store_.apply_sync(client_->conversation_sync());store_.set_selected_conversation("ref_user_hello_blake");conversation_->setText("ref_user_hello_blake");render_store();
+        set_details_panel_visible(false);resize(1100,720);if(native_emoji_popup_)native_emoji_popup_->hide();settle();require(store_.selected_conversation()&&composer_wrap_->isVisible(),"selector fixture did not install an editable peer");
+        const auto beforeRight=composer_->text();bool legacyOpened=false;QTimer::singleShot(0,this,[&]{if(auto* menu=qobject_cast<QMenu*>(first_top_level("emojiStickerPanel"))){legacyOpened=true;menu->close();}});
+        QContextMenuEvent right(QContextMenuEvent::Mouse,emoji_panel_->rect().center(),emoji_panel_->mapToGlobal(emoji_panel_->rect().center()));QApplication::sendEvent(emoji_panel_,&right);settle();require(!legacyOpened&&composer_->text()==beforeRight,"legacy fake emoji/sticker right menu remains reachable");
+        show_emoji_sticker_panel();settle(240);auto* panel=native_emoji_popup_.data();require(panel&&panel->isVisible()&&!panel->isDocked(),"hidden selector did not open floating");
+        auto* query=panel->findChild<NativeTaggedTextEdit*>("emojiPanelSearch");auto* tabs=panel->findChild<QTabBar*>("emojiPanelTabs");auto* scroll=panel->findChild<QScrollArea*>("emojiPanelScroll");const QPointer<QPushButton> stable=native_emoji_section_cells(panel,1).first();
+        query->setPlainText("retained dock query");auto cursor=query->textCursor();cursor.setPosition(6);query->setTextCursor(cursor);show_emoji_sticker_panel();settle();
+        require(emoji_dock_enabled_&&native_emoji_popup_==panel&&panel->isDocked()&&panel->parentWidget()==details_stack_&&details_stack_->currentWidget()==panel&&details_panel_->isVisible(),"wide second click did not dock same selector in shared column");
+        require(panel->geometry()==details_stack_->contentsRect()&&panel->mask().isEmpty()&&tabs->isVisible()&&query->toPlainText()=="retained dock query"&&query->textCursor().position()==6&&stable==native_emoji_section_cells(panel,1).first(),"dock changed source square geometry/documents/static cells");
+        std::cout<<"[selector] retained square dock ready\n";
+        auto* shadow=findChild<QWidget*>("emojiPanelShadow");require(shadow&&!shadow->isVisible()&&details_panel_->verticalScrollBar()->maximum()==0,"dock exposes popup shadow or second outer scrollbar");
+        query->clear();panel->findChildren<QPushButton*>("emojiCategory")[7]->click();const int offset=scroll->verticalScrollBar()->value();
+        const auto group=std::string("ref_group_three");store_.set_selected_conversation(group);conversation_->setText(qstr(group));render_store();settle();require(panel->isDocked()&&panel->isVisible()&&panel->selectionContextValid()&&scroll->verticalScrollBar()->value()==offset,"peer switch lost dock or retained scroll/context");
+        const auto groupText=composer_->text();stable->click();require(composer_->text()!=groupText&&panel->isVisible(),"docked choice did not insert into current peer");
+        const auto beforeVoice=composer_->text();start_voice_capture();render_store();settle(130);require(voice_recording_bar_->isVisible()&&panel->isDocked()&&panel->isVisible(),"recording/composer hide was mistaken for a readonly peer");finish_voice_capture(false);render_store();settle();require(composer_->text()==beforeVoice&&panel->isVisible(),"cancel recording changed draft or dock");
+        std::cout<<"[selector] current-peer insertion and recording isolation ready\n";
+        store_.set_selected_conversation("ref_channel_m_team");conversation_->setText("ref_channel_m_team");render_store();settle();require(selected_peer_read_only()&&emoji_dock_enabled_&&!panel->isDocked()&&details_stack_->currentIndex()==0,"readonly peer did not temporarily replace requested dock with Info");
+        const auto readonlyText=composer_->text();QMetaObject::invokeMethod(panel,"tokenSelected",Qt::DirectConnection,Q_ARG(QString,QString::fromUtf8("😀")));require(composer_->text()==readonlyText,"readonly fallback accepted raw old selector signal");
+        store_.set_selected_conversation(group);conversation_->setText(qstr(group));render_store();settle();require(panel->isDocked()&&panel->isVisible()&&native_emoji_popup_==panel&&stable==native_emoji_section_cells(panel,1).first(),"editable peer did not restore same remembered selector");
+        std::cout<<"[selector] readonly Info fallback and editable restore ready\n";
+        QDialog blocker(this);blocker.setObjectName("emojiDockModalGuard");modal_host_->present(&blocker,QSize(320,180));settle();const auto modalText=composer_->text();QMetaObject::invokeMethod(panel,"tokenSelected",Qt::DirectConnection,Q_ARG(QString,QString::fromUtf8("😀")));require(panel->isVisible()&&composer_->text()==modalText,"modal hid persistent dock or accepted its raw insertion");blocker.reject();settle();
+        resize(800,720);apply_responsive_layout();settle();require(emoji_dock_enabled_&&panel->isDocked()&&!details_panel_->isVisible(),"narrow width did not hide/preserve dock request");resize(1100,720);apply_responsive_layout();settle();require(panel->isDocked()&&details_panel_->isVisible()&&panel->isVisible(),"wide width did not restore dock");
+        require(!static_cast<NativeTopBarButton*>(details_toggle_btn_)->nativeActive(),"Info button treats emoji dock as active Info");
+        if(!args_.smoke_save_dir.empty()){panel->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("emoji-docked-runtime.png"));grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("emoji-docked-window-runtime.png"));}
+        details_toggle_btn_->click();settle();require(!emoji_dock_enabled_&&!panel->isDocked()&&details_stack_->currentIndex()==0&&details_panel_->isVisible()&&static_cast<NativeTopBarButton*>(details_toggle_btn_)->nativeActive(),"real Info button did not replace dock with active Info");
+        show_emoji_sticker_panel();settle(240);const int beforeInfoPaint=infoPaint.count;show_emoji_sticker_panel();QElapsedTimer paintWait;paintWait.start();while(infoPaint.count==beforeInfoPaint&&paintWait.elapsed()<1000)settle(16);require(panel->isDocked()&&!static_cast<NativeTopBarButton*>(details_toggle_btn_)->nativeActive()&&infoPaint.count>beforeInfoPaint,"same-width Info-to-selector transition did not repaint inactive Info icon");show_emoji_sticker_panel();settle();require(!emoji_dock_enabled_&&!panel->isDocked()&&!panel->isVisible()&&!details_panel_->isVisible(),"docked toggle did not close third section");
+        show_emoji_sticker_panel();settle(240);show_emoji_sticker_panel();settle();const QPointer<NativeEmojiPanel> oldPanel=panel;++session_generation_;render_store();QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);require(!oldPanel&&!native_emoji_popup_&&!emoji_dock_enabled_,"generation change retained private dock instance");session_generation_=oldGeneration;render_store();
+        std::cout<<"[ok ] source selector dock/undock/Info/readonly restore/current peer/modal/narrow/actor isolation and no fake right menu\n";
     }
 
     void exercise_retained_emoji_preview(){
@@ -9314,82 +9398,6 @@ private:
         std::cout<<"[ok ] embedded composer retained docs/Undo/cursor/scroll/static cells, recent-only updates and provider/generation/actor/scope/peer/schedule isolation\n";
     }
 
-    void show_advanced_emoji_panel_menu() {
-        if (emoji_panel_ == nullptr || composer_ == nullptr) return;
-        QMenu panel(this);
-        panel.setObjectName("emojiStickerPanel");
-        configure_telegram_menu(&panel);
-        auto* preview_action = new QWidgetAction(&panel);
-        auto* preview = new QLabel("Select emoji or sticker");
-        preview->setObjectName("emojiStickerPreview");
-        preview->setMinimumWidth(250);
-        preview->setContentsMargins(12, 8, 12, 8);
-        preview_action->setDefaultWidget(preview);
-        panel.addAction(preview_action);
-        auto insert_text = [this](const QString& token) {
-            insert_composer_token(token);
-        };
-        auto add_grid = [&](const QString& objectName,
-                            const QString& title,
-                            const QVector<QPair<QString, QString>>& entries) {
-            auto* action = new QWidgetAction(&panel);
-            auto* wrap = new QWidget();
-            wrap->setObjectName(objectName);
-            auto* root = new QVBoxLayout(wrap);
-            root->setContentsMargins(12, 10, 12, 10);
-            root->setSpacing(8);
-            auto* label = new QLabel(title);
-            label->setObjectName("emojiPanelTitle");
-            root->addWidget(label);
-            auto* grid = new QGridLayout();
-            grid->setContentsMargins(0, 0, 0, 0);
-            grid->setHorizontalSpacing(6);
-            grid->setVerticalSpacing(6);
-            int i = 0;
-            for (const auto& entry : entries) {
-                auto* btn = new QPushButton(entry.first);
-                btn->setObjectName("emojiGridButton");
-                btn->setFixedSize(42, 36);
-                btn->setCursor(Qt::PointingHandCursor);
-                btn->setToolTip(entry.second);
-                QObject::connect(btn, &QPushButton::pressed, &panel, [preview, title, token = entry.second] {
-                    preview->setText(title + QStringLiteral("  ") + token);
-                });
-                QObject::connect(btn, &QPushButton::clicked, &panel, [&, token = entry.second] {
-                    insert_text(token);
-                    panel.close();
-                });
-                grid->addWidget(btn, i / 5, i % 5);
-                ++i;
-            }
-            root->addLayout(grid);
-            action->setDefaultWidget(wrap);
-            panel.addAction(action);
-        };
-        if (!recent_composer_tokens_.isEmpty()) {
-            QVector<QPair<QString, QString>> recent;
-            for (const QString& token : recent_composer_tokens_) {
-                recent.push_back({token.left(6), token});
-            }
-            add_grid("emojiRecentGrid", "Recent", recent);
-            panel.addSeparator();
-        }
-        add_grid("emojiGrid", "Emoji", {
-            {QString::fromUtf8("\xf0\x9f\x91\x8d"), QStringLiteral("+1")},
-            {QString::fromUtf8("\xe2\x9d\xa4"), QStringLiteral("<3")},
-            {QString::fromUtf8("\xf0\x9f\x98\x82"), QStringLiteral(":joy:")},
-            {QString::fromUtf8("\xf0\x9f\x94\xa5"), QStringLiteral(":fire:")},
-            {QString::fromUtf8("\xf0\x9f\x8e\x89"), QStringLiteral(":party:")},
-        });
-        panel.addSeparator();
-        add_grid("stickerGrid", "Stickers", {
-            {QStringLiteral("Wave"), QStringLiteral("[sticker:wave]")},
-            {QStringLiteral("OK"), QStringLiteral("[sticker:ok]")},
-            {QStringLiteral("Party"), QStringLiteral("[sticker:party]")},
-        });
-        panel.exec(emoji_panel_->mapToGlobal(QPoint(0, -panel.sizeHint().height())));
-    }
-
     void remember_recent_composer_token(const QString& token) {
         if (token.trimmed().isEmpty()) return;
         recent_composer_tokens_.removeAll(token);
@@ -9397,12 +9405,6 @@ private:
         while (recent_composer_tokens_.size() > 10) {
             recent_composer_tokens_.removeLast();
         }
-    }
-
-    void insert_composer_token(const QString& token) {
-        remember_recent_composer_token(token);
-        composer_->insert(token);
-        composer_->setFocus();
     }
 
     bool preview_content_sharing_disabled(const std::string& peer) const {
@@ -10063,10 +10065,7 @@ private:
         menu->setAttribute(Qt::WA_TranslucentBackground, true);
         menu->setWindowFlag(Qt::NoDropShadowWindowHint, false);
         menu->setStyleSheet(QString::fromUtf8(R"(
-            QLabel#emojiPanelTitle { color:%4; font-size:12px; font-weight:600; background:transparent; }
             QWidget#emojiGrid, QWidget#stickerGrid { background:%1; }
-            QPushButton#emojiGridButton { border:none; border-radius:8px; background:transparent; color:%2; font-size:16px; padding:0; }
-            QPushButton#emojiGridButton:hover { background:%3; }
         )")
             .arg(QString::fromUtf8(t.surface),
                  QString::fromUtf8(t.text_primary),
@@ -10955,6 +10954,7 @@ private:
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override {
         if(route_composer_drag(watched,event)) return true;
+        if(watched==details_panel_&&event->type()==QEvent::Resize&&native_emoji_popup_&&native_emoji_popup_->isDocked()&&!emoji_dock_switching_&&width()>=934&&native_emoji_actor_valid_&&native_emoji_actor_valid_())QSettings().setValue(args_.ui_preview?"preview/selector/third_width":"desktop/selector/third_width",std::clamp(details_panel_->width(),tdstyle::kColumnMinimalWidthThird,tdstyle::kColumnMaximalWidthThird));
         if(!shutting_down_ && attachment_drop_overlay_ && watched==attachment_drop_overlay_->parentWidget() && event->type()==QEvent::Resize && attachment_drop_overlay_->isVisible()) set_attachment_drop_overlay_visible(true);
         if(!shutting_down_ && watched==message_header_stage_ && event->type()==QEvent::Resize) sync_message_header_geometry();
         if(event->type()==QEvent::Resize && watched->property("nativeGroupBox").toBool()) {
@@ -19708,7 +19708,7 @@ protected:
         try {
             QElapsedTimer timer; timer.start(); while((!logged_in_ || !client_) && timer.elapsed()<5000) { QEventLoop loop; QTimer::singleShot(20,&loop,&QEventLoop::quit); loop.exec(); }
             if(!client_ || !desktop_ui::is_preview_backend(*client_) || !active_cache_file_.empty()) throw std::runtime_error("focused checks require isolated preview backend");
-            if(args_.preview_quotes) check_preview_collapsed_quotes(); else if(args_.preview_polls) {check_preview_poll();check_preview_poll_media();} else if(args_.preview_gifts) check_preview_gift(); else if(args_.preview_format) check_preview_rich_formatting(); else if(args_.preview_mime) check_preview_composer_mime(); else if(args_.preview_covers) check_preview_video_covers(); else if(args_.preview_security) check_preview_security(); else if(args_.preview_files) check_preview_files(); else if(args_.preview_stash) check_preview_stash(); else if(args_.preview_timeline) check_preview_timeline_navigation(); else if(args_.preview_shortcuts) check_preview_shortcuts(); else if(args_.preview_tray) check_preview_tray_badge(); else if(args_.preview_boost) check_preview_boost(); else if(args_.preview_checklist) check_preview_checklist(); else if(args_.preview_manage) check_preview_management(); else if(args_.preview_sharing) check_preview_sharing(); else if(args_.preview_notifications) check_preview_notifications(); else if(args_.preview_menus) check_preview_header_peer_menus(true); else if(args_.preview_calls) check_preview_calls(); else if(args_.preview_colors) check_preview_peer_colors(); else if(args_.preview_proxy) check_preview_proxy(); else if(args_.preview_photo) check_preview_photo_editor(); else if(args_.preview_language) check_preview_language(); else if(args_.preview_channel) check_preview_channel_description(); else if(args_.preview_group) check_preview_group_options(); else if(args_.preview_birthday) check_preview_birthday(); else if(args_.preview_media) check_preview_media_preferences(); else if(args_.preview_power) check_preview_power_usage(); else if(args_.preview_typing) check_preview_typing(); else check_preview_contact_note_limit(); if(modal_host_) modal_host_->dismissAll(); std::cout << (args_.preview_quotes ? "desktop preview quotes frontend smoke ok\n" : args_.preview_polls ? "desktop preview polls frontend smoke ok\n" : args_.preview_gifts ? "desktop preview gifts frontend smoke ok\n" : args_.preview_format ? "desktop preview format frontend smoke ok\n" : args_.preview_mime ? "desktop preview mime frontend smoke ok\n" : args_.preview_covers ? "desktop preview covers frontend smoke ok\n" : args_.preview_security ? "desktop preview security frontend smoke ok\n" : args_.preview_files ? "desktop preview files frontend smoke ok\n" : args_.preview_stash ? "desktop preview stash frontend smoke ok\n" : args_.preview_timeline ? "desktop preview timeline frontend smoke ok\n" : args_.preview_shortcuts ? "desktop preview shortcuts frontend smoke ok\n" : args_.preview_tray ? "desktop preview tray frontend smoke ok\n" : args_.preview_boost ? "desktop preview boost frontend smoke ok\n" : args_.preview_checklist ? "desktop preview checklist frontend smoke ok\n" : args_.preview_manage ? "desktop preview management frontend smoke ok\n" : args_.preview_sharing ? "desktop preview sharing frontend smoke ok\n" : args_.preview_notifications ? "desktop preview notifications frontend smoke ok\n" : args_.preview_menus ? "desktop preview menus frontend smoke ok\n" : args_.preview_calls ? "desktop preview calls frontend smoke ok\n" : args_.preview_colors ? "desktop preview colors frontend smoke ok\n" : args_.preview_proxy ? "desktop preview proxy frontend smoke ok\n" : args_.preview_photo ? "desktop preview photo frontend smoke ok\n" : args_.preview_language ? "desktop preview language frontend smoke ok\n" : args_.preview_channel ? "desktop preview channel frontend smoke ok\n" : args_.preview_group ? "desktop preview group frontend smoke ok\n" : args_.preview_birthday ? "desktop preview birthday frontend smoke ok\n" : args_.preview_media ? "desktop preview media frontend smoke ok\n" : args_.preview_power ? "desktop preview power frontend smoke ok\n" : args_.preview_typing ? "desktop preview typing frontend smoke ok\n" : "desktop preview contacts frontend smoke ok\n"); qApp->exit(0);
+            if(args_.preview_quotes) check_preview_collapsed_quotes(); else if(args_.preview_polls) {check_preview_poll();check_preview_poll_media();} else if(args_.preview_gifts) check_preview_gift(); else if(args_.preview_format) check_preview_rich_formatting(); else if(args_.preview_mime) check_preview_composer_mime(); else if(args_.preview_covers) check_preview_video_covers(); else if(args_.preview_security) check_preview_security(); else if(args_.preview_files) check_preview_files(); else if(args_.preview_stash) check_preview_stash(); else if(args_.preview_timeline) check_preview_timeline_navigation(); else if(args_.preview_shortcuts) check_preview_shortcuts(); else if(args_.preview_tray) check_preview_tray_badge(); else if(args_.preview_boost) check_preview_boost(); else if(args_.preview_checklist) check_preview_checklist(); else if(args_.preview_manage) check_preview_management(); else if(args_.preview_sharing) check_preview_sharing(); else if(args_.preview_selector) exercise_docked_emoji_preview(); else if(args_.preview_notifications) check_preview_notifications(); else if(args_.preview_menus) check_preview_header_peer_menus(true); else if(args_.preview_calls) check_preview_calls(); else if(args_.preview_colors) check_preview_peer_colors(); else if(args_.preview_proxy) check_preview_proxy(); else if(args_.preview_photo) check_preview_photo_editor(); else if(args_.preview_language) check_preview_language(); else if(args_.preview_channel) check_preview_channel_description(); else if(args_.preview_group) check_preview_group_options(); else if(args_.preview_birthday) check_preview_birthday(); else if(args_.preview_media) check_preview_media_preferences(); else if(args_.preview_power) check_preview_power_usage(); else if(args_.preview_typing) check_preview_typing(); else check_preview_contact_note_limit(); if(modal_host_) modal_host_->dismissAll(); std::cout << (args_.preview_quotes ? "desktop preview quotes frontend smoke ok\n" : args_.preview_polls ? "desktop preview polls frontend smoke ok\n" : args_.preview_gifts ? "desktop preview gifts frontend smoke ok\n" : args_.preview_format ? "desktop preview format frontend smoke ok\n" : args_.preview_mime ? "desktop preview mime frontend smoke ok\n" : args_.preview_covers ? "desktop preview covers frontend smoke ok\n" : args_.preview_security ? "desktop preview security frontend smoke ok\n" : args_.preview_files ? "desktop preview files frontend smoke ok\n" : args_.preview_stash ? "desktop preview stash frontend smoke ok\n" : args_.preview_timeline ? "desktop preview timeline frontend smoke ok\n" : args_.preview_shortcuts ? "desktop preview shortcuts frontend smoke ok\n" : args_.preview_tray ? "desktop preview tray frontend smoke ok\n" : args_.preview_boost ? "desktop preview boost frontend smoke ok\n" : args_.preview_checklist ? "desktop preview checklist frontend smoke ok\n" : args_.preview_manage ? "desktop preview management frontend smoke ok\n" : args_.preview_sharing ? "desktop preview sharing frontend smoke ok\n" : args_.preview_selector ? "desktop preview selector frontend smoke ok\n" : args_.preview_notifications ? "desktop preview notifications frontend smoke ok\n" : args_.preview_menus ? "desktop preview menus frontend smoke ok\n" : args_.preview_calls ? "desktop preview calls frontend smoke ok\n" : args_.preview_colors ? "desktop preview colors frontend smoke ok\n" : args_.preview_proxy ? "desktop preview proxy frontend smoke ok\n" : args_.preview_photo ? "desktop preview photo frontend smoke ok\n" : args_.preview_language ? "desktop preview language frontend smoke ok\n" : args_.preview_channel ? "desktop preview channel frontend smoke ok\n" : args_.preview_group ? "desktop preview group frontend smoke ok\n" : args_.preview_birthday ? "desktop preview birthday frontend smoke ok\n" : args_.preview_media ? "desktop preview media frontend smoke ok\n" : args_.preview_power ? "desktop preview power frontend smoke ok\n" : args_.preview_typing ? "desktop preview typing frontend smoke ok\n" : "desktop preview contacts frontend smoke ok\n"); qApp->exit(0);
         } catch(const std::exception& error) { std::cerr << "desktop preview focused frontend smoke failed: " << error.what() << "\n"; qApp->exit(1); }
     }
 
@@ -21016,6 +21016,7 @@ protected:
             QKeyEvent skin_escape(QEvent::KeyPress,Qt::Key_Escape,Qt::NoModifier); QApplication::sendEvent(skin_picker,&skin_escape);
             require(wait([skin_picker] { return !skin_picker->isVisible(); }) && skin_panel->isVisible() && composer_->text().isEmpty(),"Escape closed the emoji panel or inserted a cancelled skin"); skin_panel->close(); qApp->processEvents();
             if(previous_skin_choices.isValid()) QSettings().setValue("emoji/variants",previous_skin_choices); else QSettings().remove("emoji/variants");
+            exercise_docked_emoji_preview();
             const auto voice_before=store_.selected_conversation()->messages.size(); start_voice_capture(); require(voice_recording_bar_->isVisible(),"recording UI missing"); finish_voice_capture(false); require(store_.selected_conversation()->messages.size()==voice_before,"cancelled recording sent data");
             start_voice_capture(); finish_voice_capture(true); require(wait([this,voice_before] { return store_.selected_conversation()->messages.size()==voice_before+1 && !store_.selected_conversation()->messages.back().attachment_id.empty(); }),"preview WAV did not reach attachment path");
             const auto voice_id=qstr(store_.selected_conversation()->messages.back().message_id);
@@ -22840,6 +22841,7 @@ protected:
     }
 
     void position_info_header_controls() {
+        if(native_emoji_popup_&&native_emoji_popup_->isDocked()){if(detail_cover_controls_)detail_cover_controls_->hide();return;}
         if(!detail_cover_controls_ || !detail_header_layout_ || !details_panel_) return;
         position_flexible_info_header();
         const bool profile=right_info_mode_==RightInfoMode::Profile;
@@ -24682,10 +24684,11 @@ protected:
 
     void toggle_details_panel() {
         if (details_panel_ == nullptr) return;
-        set_details_panel_visible(!details_panel_->isVisible());
+        set_details_panel_visible((native_emoji_popup_&&native_emoji_popup_->isDocked())||!details_panel_->isVisible());
     }
 
     void set_details_panel_visible(bool visible) {
+        if(!emoji_dock_switching_&&emoji_dock_enabled_){emoji_dock_enabled_=false;detach_emoji_selector(false);}
         if (details_panel_ == nullptr) return;
         reset_info_navigation();
         if(responsive_info_hidden_ && !visible) { responsive_info_hidden_=false; details_window_extended_by_=0; }
@@ -24999,9 +25002,10 @@ protected:
     }
 
     void render_store() {
+        const auto restoreEmojiDock=qScopeGuard([this]{sync_emoji_dock();});
         if(native_emoji_popup_){
-            if(native_emoji_actor_valid_&&!native_emoji_actor_valid_()){native_emoji_popup_->hide();native_emoji_popup_->deleteLater();native_emoji_popup_=nullptr;native_emoji_actor_valid_={};}
-            else if(!native_emoji_popup_->selectionContextValid())native_emoji_popup_->hide();
+            if(native_emoji_actor_valid_&&!native_emoji_actor_valid_()){emoji_dock_enabled_=false;detach_emoji_selector(true);native_emoji_popup_->hide();native_emoji_popup_->deleteLater();native_emoji_popup_=nullptr;native_emoji_actor_valid_={};}
+            else if(!native_emoji_popup_->selectionContextValid()&&!native_emoji_popup_->isDocked())native_emoji_popup_->hide();
         }
         desktop_ui::native_animation_set_preview(client_ && desktop_ui::is_preview_backend(*client_));
         sync_typing_scope();
@@ -28578,6 +28582,7 @@ protected:
     std::shared_ptr<backend::ChatBackend> voice_client_;
     QPointer<NativeEmojiPanel> native_emoji_popup_;
     std::function<bool()> native_emoji_actor_valid_;
+    bool emoji_dock_enabled_=false,emoji_dock_switching_=false;
     QPointer<DesktopCaption> desktop_caption_;
     QSystemTrayIcon* tray_icon_=nullptr;
     QTimer* tray_badge_timer_=nullptr;

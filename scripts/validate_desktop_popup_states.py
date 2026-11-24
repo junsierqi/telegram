@@ -60,15 +60,23 @@ def main() -> int:
         require(token in m, f"attachment menu missing {token}")
     print("[ok ] attachment menu covers media, file and save")
 
-    print("[scenario] emoji/sticker panel")
-    require("emoji_panel_" in m and 'setObjectName("emojiStickerPanel")' in m,
-            "emoji/sticker popup panel missing")
-    require("show_emoji_sticker_panel()" in m, "emoji/sticker popup function missing")
-    for token in ("QWidgetAction", "Emoji", "Stickers", "emojiGrid", "stickerGrid",
-                  "[sticker:wave]", "[sticker:party]", "emojiGridButton",
-                  "composer_->insert(token)"):
-        require(token in m, f"emoji/sticker panel missing {token}")
-    print("[ok ] emoji/sticker panel inserts composer tokens")
+    print("[scenario] native floating/docked emoji, sticker and GIF selector")
+    widgets = (MAIN.parent / "desktop_widgets.cpp").read_text(encoding="utf-8")
+    for token in ("show_emoji_sticker_panel()", "new NativeEmojiPanel(center)",
+                  "can_dock_emoji_selector()", "sync_emoji_dock()",
+                  "detach_emoji_selector", "panel->setDocked(true)",
+                  "native_emoji_actor_valid_", "panel->selectionContextValid()",
+                  "composer_->insert(token)", "Qt::PreventContextMenu"):
+        require(token in m, f"native selector controller missing {token}")
+    for token in ('setObjectName("emojiPanelPopup")', 'tabs_->addTab(tr("Emoji"))',
+                  'tabs_->addTab(tr("Stickers"))', 'tabs_->addTab(tr("GIFs"))',
+                  "NativeEmojiPanel::setDocked", "NativeEmojiPanel::hideAnimated",
+                  "NativeEmojiPanel::presentationContextValid"):
+        require(token in widgets, f"native selector surface/lifecycle missing {token}")
+    require("show_advanced_emoji_panel_menu" not in m and "[sticker:wave]" not in m
+            and "emojiGridButton" not in m,
+            "unsupported prototype right menu/fake sticker text returned")
+    print("[ok ] native selector preserves owner/context and source dock/click behavior")
 
     print("[scenario] message context menu")
     body = re.search(r"messageContextMenuRequested(?P<body>.*?)menu\.exec\(globalPos\);", m, re.DOTALL)

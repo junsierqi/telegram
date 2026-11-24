@@ -52,19 +52,27 @@ def main() -> int:
             "non-native duplicate composer status row returned")
     print("[ok ] native preview and per-peer state replace the former diagnostic line")
 
-    print("[scenario] emoji/sticker panel has preview and recent tokens")
+    print("[scenario] retained native selector owns recent tokens and composer context")
+    widgets_cpp = (MAIN.parent / "desktop_widgets.cpp").read_text(encoding="utf-8")
     for token in (
-        'setObjectName("emojiStickerPanel")',
-        'setObjectName("emojiStickerPreview")',
-        '"emojiRecentGrid"',
+        "new NativeEmojiPanel(center)",
+        "panel->setEmbedded(true)",
+        "bind_emoji_selection_context()",
+        "native_emoji_popup_->setRecentTokens(recent_composer_tokens_)",
+        "panel->selectionContextValid()",
         "recent_composer_tokens_",
         "remember_recent_composer_token",
-        "insert_composer_token",
         "composer_->insert(token)",
         "while (recent_composer_tokens_.size() > 10)",
     ):
         require(token in main_cpp, f"missing emoji/recent token: {token}")
-    print("[ok ] emoji/sticker panel tracks recent selections")
+    for token in ('setObjectName("emojiPanelPopup")', "NativeEmojiPanel::setRecentTokens",
+                  'cell->property("emojiSection").toInt()', "NativeEmojiPanel::finishSelection",
+                  "if(!selectionContextValid())", "if(self&&!embedded_)close()"):
+        require(token in widgets_cpp, f"missing native selector/recent lifecycle: {token}")
+    require("show_advanced_emoji_panel_menu" not in main_cpp and "[sticker:wave]" not in main_cpp,
+            "unsupported prototype menu must not insert fake sticker text")
+    print("[ok ] retained selector tracks real selections and rejects stale composer context")
 
     print("[scenario] send options remain real send paths")
     for token in (

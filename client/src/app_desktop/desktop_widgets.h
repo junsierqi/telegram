@@ -581,6 +581,9 @@ public:
     explicit NativeEmojiPanel(QWidget* parent = nullptr,Mode mode=Mode::Full);
     ~NativeEmojiPanel() override;
     void setEmbedded(bool embedded);
+    void setDocked(bool docked);
+    [[nodiscard]] bool isDocked() const;
+    void setPresentationGuard(std::function<bool()> guard);
     void hideAnimated();
     [[nodiscard]] bool isHiding() const;
     void setSelectionGuard(std::function<bool()> guard);
@@ -602,6 +605,8 @@ private:
     struct Embedded;
     std::unique_ptr<Embedded> embedded_;
     std::function<bool()> selection_guard_;
+    std::function<bool()> presentation_guard_;
+    [[nodiscard]] bool presentationContextValid() const;
     QWidget* makeEmojiCell(const QString& token,int section,int index,const QVariantMap& preferences);
     void finishSelection(QString token,QString variantBase={});
     void refreshVariantPreferences();
