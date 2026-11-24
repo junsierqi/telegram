@@ -25,6 +25,17 @@ struct NativeRichTextState {
     bool hasFormatting() const { return !spans.empty() || !blocks.empty(); }
     bool operator==(const NativeRichTextState& other) const { return text==other.text && rawText==other.rawText && spans==other.spans && blocks==other.blocks; }
 };
+enum class NativeTextLinkKind { Url, Email, Mention };
+struct NativeTextLinkRange {
+    int offset=0,length=0;
+    NativeTextLinkKind kind=NativeTextLinkKind::Url;
+    bool operator==(const NativeTextLinkRange& other)const{return offset==other.offset&&length==other.length&&kind==other.kind;}
+};
+// Source Links/Mentions only; offsets refer to the supplied QString (UTF-16).
+QVector<NativeTextLinkRange> native_detect_text_links(const QString& text,bool mentions=true);
+
+QString native_text_link_target(NativeTextLinkKind kind,const QString& originalUrl);
+
 // Nonmutating submit/save view; snapshots continue to contain the raw draft.
 NativeRichTextState native_apply_typed_markdown(const NativeRichTextState& state);
 bool native_requires_rich_submission(const NativeRichTextState& state);

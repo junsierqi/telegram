@@ -148,6 +148,7 @@
 #include <QStyleOptionButton>
 #include <QToolButton>
 #include <QUrl>
+#include <QUrlQuery>
 #include <QWheelEvent>
 #include <QDesktopServices>
 #include <QUuid>
@@ -4319,6 +4320,78 @@ private:
     int text_top_;
     int radius_;
     bool primary_;
+};
+
+class NativeProfileInfoText final : public NativeTaggedTextEdit {
+public:
+    explicit NativeProfileInfoText(QWidget* parent=nullptr):NativeTaggedTextEdit(parent){setReadOnly(true);setMouseTracking(true);viewport()->setMouseTracking(true);setTextInteractionFlags(Qt::TextSelectableByMouse|Qt::TextSelectableByKeyboard);}
+    std::function<bool()> contextValid;
+    std::function<bool(desktop_ui::NativeTextLinkKind,const QString&)> linkAllowed;
+    std::function<void(desktop_ui::NativeTextLinkKind,const QString&)> activateLink;
+    std::function<void(QMenu*)> configureMenu;
+    QPointer<QWidget> menuParent;
+    void refreshLinks(){
+        const auto saved=textCursor();QTextCursor all(document());all.select(QTextCursor::Document);QTextCharFormat plain;plain.setAnchor(false);plain.setAnchorHref({});plain.setForeground(native_settings_body_ink());all.mergeCharFormat(plain);
+        links_.clear();const auto physical=document()->toPlainText();
+        for(const auto& range:desktop_ui::native_detect_text_links(physical)){
+            const auto token=physical.mid(range.offset,range.length);if(linkAllowed&&!linkAllowed(range.kind,token))continue;
+            QTextCursor cursor(document());cursor.setPosition(range.offset);cursor.setPosition(range.offset+range.length,QTextCursor::KeepAnchor);QTextCharFormat format;format.setAnchor(true);format.setAnchorHref(token);format.setForeground(native_resolved_color("windowActiveTextFg",QColor("#168acd")));format.setFontUnderline(false);cursor.mergeCharFormat(format);links_.insert(token,range.kind);
+        }
+        setTextCursor(saved);viewport()->update();
+    }
+protected:
+    void contextMenuEvent(QContextMenuEvent* event)override{
+        if(!valid()){event->accept();return;}
+        const auto cursor=textCursor();const bool selected=cursor.hasSelection(),full=selected&&cursor.selectionStart()==0&&cursor.selectionEnd()==document()->characterCount()-1;
+        const auto copyText=selected?selectedRichState().text:toPlainText();
+        const auto point=event->reason()==QContextMenuEvent::Keyboard?cursorRect().center():event->pos();const auto target=anchorAt(point);const auto kind=links_.value(target,desktop_ui::NativeTextLinkKind::Url);
+        if(openMenu_)openMenu_->close();auto* menu=new QMenu(menuParent?menuParent.data():window());openMenu_=menu;connect(this,&QObject::destroyed,menu,&QMenu::close);menu->setObjectName("profileBioContextMenu");if(configureMenu)configureMenu(menu);const auto self=QPointer<NativeProfileInfoText>(this);
+        menu->addAction(selected&&!full?"Copy Selected Text":"Copy Text",menu,[self,copyText]{if(self&&self->valid())QApplication::clipboard()->setText(copyText);});
+        if(!target.isEmpty())menu->addAction(kind==desktop_ui::NativeTextLinkKind::Email?"Copy Email Address":kind==desktop_ui::NativeTextLinkKind::Mention?"Copy Username":"Copy Link",menu,[self,target,kind]{if(self&&self->valid())QApplication::clipboard()->setText(desktop_ui::native_text_link_target(kind,target));});
+        const auto live=QPointer<QMenu>(menu);menu->exec(event->globalPos());if(live)live->deleteLater();event->accept();
+    }
+    void mousePressEvent(QMouseEvent* event)override{
+        pressed_.clear();if(!valid()){event->accept();return;}
+        if(event->button()==Qt::LeftButton){pressed_=anchorAt(event->position().toPoint());pressPoint_=event->position().toPoint();}
+        NativeTaggedTextEdit::mousePressEvent(event);
+    }
+    void mouseMoveEvent(QMouseEvent* event)override{NativeTaggedTextEdit::mouseMoveEvent(event);if((event->position().toPoint()-pressPoint_).manhattanLength()>QApplication::startDragDistance())pressed_.clear();viewport()->setCursor(!anchorAt(event->position().toPoint()).isEmpty()&&event->buttons()==Qt::NoButton?Qt::PointingHandCursor:Qt::IBeamCursor);}
+    void mouseReleaseEvent(QMouseEvent* event)override{
+        const auto target=pressed_;pressed_.clear();NativeTaggedTextEdit::mouseReleaseEvent(event);
+        if(valid()&&event->button()==Qt::LeftButton&&!target.isEmpty()&&target==anchorAt(event->position().toPoint())&&!textCursor().hasSelection()&&(event->position().toPoint()-pressPoint_).manhattanLength()<=QApplication::startDragDistance()&&activateLink)activateLink(links_.value(target),target);
+    }
+    void hideEvent(QHideEvent* event)override{if(openMenu_)openMenu_->close();NativeTaggedTextEdit::hideEvent(event);}
+    void keyPressEvent(QKeyEvent* event)override{if(event->matches(QKeySequence::Copy)&&!valid()){event->accept();return;}NativeTaggedTextEdit::keyPressEvent(event);}
+private:
+    bool valid()const{return !contextValid||contextValid();}
+    QHash<QString,desktop_ui::NativeTextLinkKind> links_;QString pressed_;QPoint pressPoint_;QPointer<QMenu> openMenu_;
+};
+
+class NativeProfileBirthdayRow final : public QWidget {
+public:
+    explicit NativeProfileBirthdayRow(QWidget* parent=nullptr):QWidget(parent),button_(new NativeRoundButton({},0,4,false,this)){
+        button_->setObjectName("profileBirthdayButton");button_->setAutoDefault(false);button_->setDefault(false);button_->setCursor(Qt::PointingHandCursor);button_->setStyleSheet("QPushButton {background:transparent;border:none;padding:0;}");refreshPalette();
+    }
+    QPushButton* button()const{return button_;}
+    void setGiftAvailability(bool today,bool premiumCanBuy){const bool enabled=today||!premiumCanBuy;setProperty("profileBirthdayEligible",enabled);button_->setEnabled(enabled);button_->setAttribute(Qt::WA_TransparentForMouseEvents,!enabled);button_->setDown(false);if(auto* gift=findChild<QLabel*>("profileBirthdayGift"))gift->setVisible(enabled);}
+    void refreshPalette(){button_->setProperty("nativeRoundRippleColor",native_resolved_color("windowBgOver",QColor("#f1f1f1")));button_->update();}
+protected:
+    void resizeEvent(QResizeEvent* event)override{QWidget::resizeEvent(event);button_->setGeometry(15,5,std::max(0,width()-27),std::max(0,height()-8));button_->lower();if(auto* gift=findChild<QLabel*>("profileBirthdayGift"))gift->setGeometry(width()-44,9+std::max(0,height()-40)/2,24,24);}
+private:
+    NativeRoundButton* button_;
+};
+class NativeProfileBirthdayClock final : public QObject {
+public:
+    NativeProfileBirthdayClock(QObject* owner,std::function<bool()> valid,std::function<QString(QDate)> signature,std::function<void(QDate)> changed,std::function<QDate()> date=[] {return QDate::currentDate();})
+    :QObject(owner),valid_(std::move(valid)),signature_(std::move(signature)),changed_(std::move(changed)),date_(std::move(date)){
+        last_=signature_(date_());timer_.setParent(this);timer_.setObjectName("profileBirthdayDateTimer");timer_.setInterval(60000);connect(&timer_,&QTimer::timeout,this,[this]{poll();});timer_.start();
+    }
+    void poll(){poll(date_());}
+    void poll(QDate now){if(!valid_()){timer_.stop();return;}const auto next=signature_(now);if(next==last_)return;last_=next;changed_(now);}
+    bool running()const{return timer_.isActive();}
+    int interval()const{return timer_.interval();}
+private:
+    QTimer timer_;std::function<bool()> valid_;std::function<QString(QDate)> signature_;std::function<void(QDate)> changed_;std::function<QDate()> date_;QString last_;
 };
 
 class NativeIntroNextButton final : public NativeRoundButton {
@@ -9898,6 +9971,7 @@ private:
             QMetaObject::invokeMethod(qApp,[this,guard,provider,generation,user,result] {
                 if(!guard || shutting_down_ || client_!=provider || session_generation_!=generation || store_.current_user_id()!=user || header_features_owner_.lock()!=provider || header_features_generation_!=generation || header_features_user_!=user) return;
                 if(result.ok && result.user_id==user) header_premium_=result.premium;
+                for(auto* field:findChildren<NativeTaggedTextEdit*>("profileModalBio"))if(auto* info=dynamic_cast<NativeProfileInfoText*>(field))info->refreshLinks();
             },Qt::QueuedConnection);
         }).detach();
     }
@@ -12659,7 +12733,9 @@ protected:
         for(const auto& pair:{std::pair{"#ffffff",theme.surface},std::pair{"#f0f0f0",dt::is_dark_theme() ? theme.surface_muted : "#f0f0f0"},std::pair{"#000000",theme.text_primary},std::pair{"#168acd",roles.active_text},std::pair{"#999999",theme.text_muted},std::pair{"#f1f1f1",roles.divider}}) style.replace(QString::fromUtf8(pair.first),QString::fromUtf8(pair.second));
         dialog->setStyleSheet(style);
         for(auto* label:dialog->findChildren<QLabel*>())if(label->property("nativeProfileLinkTarget").isValid()){label->setText(QString("<a href='%1' style='color:%2;text-decoration:none'>%3</a>").arg(label->property("nativeProfileLinkTarget").toString(),QString::fromUtf8(roles.active_text),label->property("nativeProfileLinkText").toString().toHtmlEscaped()));auto colors=label->palette();colors.setColor(QPalette::Highlight,native_resolved_color("msgInBgSelected",QColor("#c2dcf2")));colors.setColor(QPalette::HighlightedText,QColor(roles.active_text));label->setPalette(colors);}
-        for(auto* value:dialog->findChildren<NativeTaggedTextEdit*>())if(value->objectName()=="profileModalBio"||value->objectName()=="profileModalBirthday"){value->setStyleSheet(QString("QTextEdit {background:transparent;border:none;padding:0;color:%1;font-size:13px;}").arg(native_settings_body_ink().name()));value->refreshRichPalette();}
+        for(auto* value:dialog->findChildren<NativeTaggedTextEdit*>())if(value->objectName()=="profileModalBio"||value->objectName()=="profileModalBirthday"){value->setStyleSheet(QString("QTextEdit {background:transparent;border:none;padding:0;color:%1;font-size:13px;}").arg(native_settings_body_ink().name()));value->refreshRichPalette();if(auto* info=dynamic_cast<NativeProfileInfoText*>(value))info->refreshLinks();}
+        for(auto* widget:dialog->findChildren<QWidget*>())if(auto* birthday=dynamic_cast<NativeProfileBirthdayRow*>(widget))birthday->refreshPalette();
+        for(auto* gift:dialog->findChildren<QLabel*>("profileBirthdayGift"))gift->setPixmap(line_icon("gift",24,QColor(roles.active_text)).pixmap(24,24));
         if(auto* hero=dialog->findChild<desktop_ui::NativePeerColorBackground*>("profileModalHero")) {
             const bool current=dialog->property("nativeProfileAccountId").toString()==qstr(store_.current_user_id()) && dialog->property("nativeProfileAccountGeneration").toULongLong()==session_generation_;
             const auto color=current ? account_profile_color() : desktop_ui::NativePeerColorChoice{};
@@ -12678,16 +12754,54 @@ protected:
         for(auto* dialog:findChildren<QDialog*>()) if(dialog->objectName()=="profileModal") refresh_native_profile_palette(dialog);
     }
 
+    bool self_profile_bio_link_allowed(desktop_ui::NativeTextLinkKind kind,const QString& token)const {
+        if(kind!=desktop_ui::NativeTextLinkKind::Url)return true;
+        if(header_features_owner_.lock()==client_&&header_features_generation_==session_generation_&&header_features_user_==store_.current_user_id()&&header_premium_.value_or(false))return true;
+        // Pinned DefaultWhitelistedDomains; custom app-config lists are not mapped.
+        static const QStringList domains={"telegram.dog","telegram.me","telegram.org","t.me","telegra.ph","te.legra.ph","graph.org","telesco.pe","fragment.com"};
+        const auto host=QUrl::fromUserInput(desktop_ui::native_text_link_target(kind,token)).host();
+        return std::any_of(domains.begin(),domains.end(),[&](const QString& domain){return host.endsWith(domain,Qt::CaseInsensitive)&&(host.size()==domain.size()||host[host.size()-domain.size()-1]=='.');});
+    }
+
+    void activate_self_profile_link(desktop_ui::NativeTextLinkKind kind,const QString& token,QDialog* page) {
+        QString mention;
+        if(kind==desktop_ui::NativeTextLinkKind::Mention)mention=token.mid(1);
+        const auto encoded=desktop_ui::native_text_link_target(kind,token);const auto url=QUrl::fromUserInput(encoded);
+        if(url.scheme()=="tg"&&url.host()=="resolve")mention=QUrlQuery(url).queryItemValue("domain");
+        if((url.host().compare("t.me",Qt::CaseInsensitive)==0||url.host().compare("telegram.me",Qt::CaseInsensitive)==0)&&QRegularExpression("^/[A-Za-z][A-Za-z_0-9]{0,31}/?$").match(url.path()).hasMatch())mention=url.path().section('/',1,1);
+        if(!mention.isEmpty()){
+            if(mention.compare(account_username(),Qt::CaseInsensitive)==0)return;
+            for(const auto& peer:store_.conversations())if(client_){const auto details=desktop_ui::preview_peer_details(*client_,peer.conversation_id);if(!details.username.empty()&&mention.compare(qstr(details.username),Qt::CaseInsensitive)==0){const auto id=peer.conversation_id;modal_host_->dismissAll();open_info_loaded_peer(id);return;}}
+            show_native_toast("Opening this username isn't available for this account yet.",page);return;
+        }
+        if(url.scheme()=="tg"){show_native_toast("This Telegram link isn't supported by this account yet.",page);return;}
+        if(!QDesktopServices::openUrl(kind==desktop_ui::NativeTextLinkKind::Email?QUrl("mailto:"+token):url))show_native_toast("Couldn't open this link.",page);
+    }
+
+    void update_self_profile_birthday(QDialog* page,QDate now) {
+        if(!self_profile_owner_current(page))return;
+        const bool preview=client_&&desktop_ui::is_preview_backend(*client_);const auto value=preview?QJsonDocument::fromJson(QSettings().value(own_birthday_key()).toByteArray()).object():QJsonObject();
+        auto* field=page->findChild<NativeTaggedTextEdit*>("profileModalBirthday");auto* row=field?dynamic_cast<NativeProfileBirthdayRow*>(field->parentWidget()):nullptr;if(!row)return;
+        const auto text=self_profile_birthday_text(value,now);if(text.isEmpty())return;
+        const bool today=value.value("month").toInt()==now.month()&&value.value("day").toInt()==now.day();const int oldHeight=row->height();
+        field->setPlainText(text);QTextCursor cursor(field->document());cursor.select(QTextCursor::Document);QTextBlockFormat block;block.setLineHeight(19,QTextBlockFormat::FixedHeight);cursor.mergeBlockFormat(block);field->document()->setTextWidth(349);field->setFixedHeight(qCeil(field->measuredRichTextHeight(349)));field->setAttribute(Qt::WA_TransparentForMouseEvents);field->setFocusPolicy(Qt::NoFocus);field->setTextInteractionFlags(Qt::NoTextInteraction);
+        if(auto* label=row->findChild<QLabel*>("profileSecondary")){label->setText(today?"Birthday today":"Date of birth");label->setAttribute(Qt::WA_TransparentForMouseEvents);}
+        if(auto* gift=row->findChild<QLabel*>("profileBirthdayGift")){gift->setVisible(today);gift->setGeometry(row->width()-44,9+std::max(0,field->height()+37-40)/2,24,24);}
+        row->setFixedHeight(field->height()+37);row->setGiftAvailability(today,true); // Explicit preview purchase-availability fixture; production birthday metadata is not mapped.
+        row->button()->setAccessibleName("Date of birth: "+self_profile_birthday_text(value,now,true));row->refreshPalette();
+        if(auto* fields=page->findChild<QWidget*>("profileModalFields")){fields->setFixedHeight(fields->height()+row->height()-oldHeight);if(fields->layout())fields->layout()->activate();if(auto* content=page->findChild<QWidget*>("profileModalContent"))content->setMinimumHeight(fields->height()+85);const QSize preferred(392,fields->height()+269);page->resize(preferred);if(modal_host_->activeDialog()==page)modal_host_->present(page,preferred,20);}
+    }
+
     bool self_profile_owner_current(QDialog* page) const {
         return page&&page->property("nativeProfileAccountId").toString()==qstr(store_.current_user_id())
             &&page->property("nativeProfileAccountGeneration").toULongLong()==session_generation_
             &&page->property("nativeProfileAccountScope").toString()==qstr(store_.account_scope());
     }
 
-    static QString self_profile_birthday_text(const QJsonObject& value,const QDate& now=QDate::currentDate()) {
+    static QString self_profile_birthday_text(const QJsonObject& value,const QDate& now=QDate::currentDate(),bool fullMonth=false) {
         const int year=value.value("year").toInt(),month=value.value("month").toInt(),day=value.value("day").toInt();
         const QDate date(year?year:2000,month,day);if(!date.isValid())return {};
-        QString text=QLocale::c().toString(date,year?"MMM d, yyyy":"MMM d");
+        QString text=QLocale::c().toString(date,year?(fullMonth?"MMMM d, yyyy":"MMM d, yyyy"):(fullMonth?"MMMM d":"MMM d"));
         const bool today=month==now.month()&&day==now.day();int age=0;
         if(year&&date<now){age=now.year()-year;if(now<QDate(year+age,month,day))--age;}
         if(age>0)text+=(today?"\n":" ")+QString("(%1 %2 old)").arg(age).arg(age==1?"year":"years");
@@ -12707,12 +12821,14 @@ protected:
         const auto birthday=preview?QJsonDocument::fromJson(QSettings().value(own_birthday_key()).toByteArray()).object():QJsonObject();
         const auto channel=preview?QJsonDocument::fromJson(QSettings().value(personal_channel_key()).toByteArray()).object():QJsonObject();
         int total=20;
-        const auto row=[&](const QString& object,int left=23,int right=20){auto* result=new QWidget(fields);result->setObjectName("profileModalRow");result->setProperty("profileField",object);auto* layout=new QVBoxLayout(result);layout->setContentsMargins(left,9,right,7);layout->setSpacing(2);body->addWidget(result);return result;};
+        const auto row=[&](const QString& object,int left=23,int right=20){QWidget* result=object=="birthday"?static_cast<QWidget*>(new NativeProfileBirthdayRow(fields)):new QWidget(fields);result->setObjectName("profileModalRow");result->setProperty("profileField",object);auto* layout=new QVBoxLayout(result);layout->setContentsMargins(left,9,right,7);layout->setSpacing(2);body->addWidget(result);return result;};
         const auto subtext=[](QWidget* parent,const QString& text){auto* result=new QLabel(text,parent);result->setTextFormat(Qt::PlainText);result->setObjectName("profileSecondary");result->setFixedHeight(19);qobject_cast<QVBoxLayout*>(parent->layout())->addWidget(result);};
         const auto addQr=[&](QWidget* parent){auto* qr=new QToolButton(parent);qr->setObjectName("profileModalQr");qr->setGeometry(343,12,34,34);qr->setProperty("nativeAccentIcon","qr");qr->setIcon(line_icon("qr",24,QColor(desktop_ui::design::native_settings_colors().active_text)));qr->setIconSize(QSize(24,24));qr->setAccessibleName("Show profile QR code");qr->setCursor(Qt::PointingHandCursor);qr->setStyleSheet("QToolButton {background:transparent;border:none;padding:0;min-width:34px;max-width:34px;min-height:34px;max-height:34px;}");QObject::connect(qr,&QToolButton::clicked,page,[this,valid]{if(valid())show_profile_qr_dialog();});};
         const auto richValue=[&](QWidget* parent,const QString& text,const QString& object,int width){
-            auto* result=new NativeTaggedTextEdit(parent);result->setObjectName(object);QFont font("Open Sans");font.setPixelSize(13);result->setFont(font);result->setFrameShape(QFrame::NoFrame);result->setContentsMargins(0,0,0,0);result->document()->setDocumentMargin(0);result->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);result->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);result->setPlainText(text);result->setReadOnly(true);result->setTextInteractionFlags(Qt::TextSelectableByMouse|Qt::TextSelectableByKeyboard);result->setStyleSheet(QString("QTextEdit {background:transparent;border:none;padding:0;color:%1;font-size:13px;}").arg(native_settings_body_ink().name()));
-            QTextCursor cursor(result->document());cursor.select(QTextCursor::Document);QTextBlockFormat block;block.setLineHeight(19,QTextBlockFormat::FixedHeight);cursor.mergeBlockFormat(block);result->document()->setTextWidth(width);result->setFixedHeight(qCeil(result->measuredRichTextHeight(width)));qobject_cast<QVBoxLayout*>(parent->layout())->addWidget(result);return result;
+            NativeTaggedTextEdit* result=object=="profileModalBio"?static_cast<NativeTaggedTextEdit*>(new NativeProfileInfoText(parent)):new NativeTaggedTextEdit(parent);result->setObjectName(object);QFont font("Open Sans");font.setPixelSize(13);result->setFont(font);result->setFrameShape(QFrame::NoFrame);result->setContentsMargins(0,0,0,0);result->document()->setDocumentMargin(0);result->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);result->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);result->setPlainText(text);result->setReadOnly(true);result->setTextInteractionFlags(Qt::TextSelectableByMouse|Qt::TextSelectableByKeyboard);result->setStyleSheet(QString("QTextEdit {background:transparent;border:none;padding:0;color:%1;font-size:13px;}").arg(native_settings_body_ink().name()));
+            QTextCursor cursor(result->document());cursor.select(QTextCursor::Document);QTextBlockFormat block;block.setLineHeight(19,QTextBlockFormat::FixedHeight);cursor.mergeBlockFormat(block);result->document()->setTextWidth(width);result->setFixedHeight(qCeil(result->measuredRichTextHeight(width)));
+            if(auto* info=dynamic_cast<NativeProfileInfoText*>(result)){info->menuParent=this;info->contextValid=valid;info->configureMenu=[this](QMenu* menu){configure_telegram_menu(menu);};info->linkAllowed=[this](desktop_ui::NativeTextLinkKind kind,const QString& token){return self_profile_bio_link_allowed(kind,token);};info->activateLink=[this,valid,owner=QPointer<QDialog>(page)](desktop_ui::NativeTextLinkKind kind,const QString& token){if(valid())activate_self_profile_link(kind,token,owner);};info->refreshLinks();}
+            qobject_cast<QVBoxLayout*>(parent->layout())->addWidget(result);return result;
         };
         if(!channel.isEmpty()&&!channel.value("id").toString().isEmpty()){
             auto* item=row("personalChannel",79);item->setObjectName("profilePersonalChannel");item->setFixedHeight(56);total+=56;
@@ -12738,8 +12854,10 @@ protected:
         }
         const auto birthText=self_profile_birthday_text(birthday);
         if(!birthText.isEmpty()){
-            const auto now=QDate::currentDate();const bool today=birthday.value("day").toInt()==now.day()&&birthday.value("month").toInt()==now.month();auto* item=row("birthday",23,today?54:20);auto* value=richValue(item,birthText,"profileModalBirthday",today?315:349);subtext(item,today?"Birthday today":"Date of birth");item->setFixedHeight(value->height()+37);total+=item->height();
-            if(today){auto* gift=new QToolButton(item);gift->setObjectName("profileBirthdayGift");gift->setAccessibleName("Send a Gift");gift->setIcon(line_icon("gift",24,QColor(desktop_ui::design::native_settings_colors().active_text)));gift->setIconSize(QSize(24,24));gift->setGeometry(343,(item->height()-34)/2,34,34);QObject::connect(gift,&QToolButton::clicked,page,[this,valid,actor]{if(!valid())return;desktop_ui::DesktopConversation self;self.conversation_id="self-profile-"+actor;self.peer_kind="user";self.title=str(display_name_->text());self.participant_user_ids={actor};send_gift_to_peer(self);});}
+            const auto now=QDate::currentDate();const bool today=birthday.value("day").toInt()==now.day()&&birthday.value("month").toInt()==now.month();auto* item=row("birthday",23,20);auto* value=richValue(item,birthText,"profileModalBirthday",349);subtext(item,today?"Birthday today":"Date of birth");item->setFixedHeight(value->height()+37);total+=item->height();
+            auto* birthdayRow=dynamic_cast<NativeProfileBirthdayRow*>(item);value->setAttribute(Qt::WA_TransparentForMouseEvents);value->setFocusPolicy(Qt::NoFocus);value->setTextInteractionFlags(Qt::NoTextInteraction);item->findChild<QLabel*>("profileSecondary")->setAttribute(Qt::WA_TransparentForMouseEvents);
+            auto* gift=new QLabel(item);gift->setObjectName("profileBirthdayGift");gift->setAttribute(Qt::WA_TransparentForMouseEvents);gift->setPixmap(line_icon("gift",24,QColor(desktop_ui::design::native_settings_colors().active_text)).pixmap(24,24));gift->setGeometry(item->width()-44,9+std::max(0,item->height()-40)/2,24,24);birthdayRow->setGiftAvailability(today,true);birthdayRow->button()->setAccessibleName("Date of birth: "+self_profile_birthday_text(birthday,QDate::currentDate(),true));
+            QObject::connect(birthdayRow->button(),&QPushButton::clicked,page,[this,valid,actor,row=QPointer<QWidget>(item)]{if(!valid()||!row||!row->property("profileBirthdayEligible").toBool())return;desktop_ui::DesktopConversation self;self.conversation_id="self-profile-"+actor;self.peer_kind="user";self.title=str(display_name_->text());self.participant_user_ids={actor};send_gift_to_peer(self);});
         }
         fields->setFixedHeight(total);body->activate();
         if(auto* content=page->findChild<QWidget*>("profileModalContent"))content->setMinimumHeight(total+85);
@@ -12749,6 +12867,7 @@ protected:
     }
 
     void show_profile_reference_dialog() {
+        request_header_account_features();
         const auto previous=QPointer<QDialog>(modal_host_->activeDialog());
         const auto provider=client_;const auto generation=session_generation_;const auto actor=store_.current_user_id(),scope=store_.account_scope();
         auto* dlg = new QDialog(this);
@@ -12806,6 +12925,8 @@ protected:
             });
         });
         dlg->setProperty("nativeProfileStyleTemplate",dlg->styleSheet());refresh_self_profile_details(dlg);
+        auto* clock=new NativeProfileBirthdayClock(dlg,[this,page=QPointer<QDialog>(dlg),provider,generation,actor,scope]{return page&&provider==client_&&generation==session_generation_&&actor==store_.current_user_id()&&scope==store_.account_scope();},[this,key=own_birthday_key()](QDate now){return client_&&desktop_ui::is_preview_backend(*client_)?self_profile_birthday_text(QJsonDocument::fromJson(QSettings().value(key).toByteArray()).object(),now):QString();},[this,page=QPointer<QDialog>(dlg)](QDate now){if(page)update_self_profile_birthday(page,now);});clock->setObjectName("profileBirthdayClock");
+        QObject::connect(qApp,&QGuiApplication::applicationStateChanged,clock,[clock](Qt::ApplicationState state){if(state==Qt::ApplicationActive)clock->poll();});
         present_dialog(dlg);
     }
 
@@ -14010,7 +14131,7 @@ protected:
         QObject::connect(label,&QWidget::customContextMenuRequested,owner,[this,label=QPointer<QLabel>(label),valid](QPoint position){
             if(!label||!valid())return;const auto selected=label->selectedText();const auto text=selected.isEmpty()?label->text():selected;
             QMenu menu(this);menu.setObjectName("selfNameContextMenu");configure_telegram_menu(&menu);
-            menu.addAction(line_icon("copy",24,native_settings_body_ink()),selected.isEmpty()?"Copy Name":"Copy",&menu,[text,valid]{if(valid())QApplication::clipboard()->setText(text);});
+            const bool full=!selected.isEmpty()&&selected==label->text();menu.addAction(selected.isEmpty()||full?"Copy Name":"Copy Selected Text",&menu,[text,valid]{if(valid())QApplication::clipboard()->setText(text);});
             if(position.x()<0||position.y()<0)position=label->rect().center();menu.exec(label->mapToGlobal(position));
         });
     }
@@ -14023,7 +14144,7 @@ protected:
             if(!phone||!valid())return;auto* label=phone->label();const auto selected=label->selectedText();auto text=selected.isEmpty()?label->text():selected;
             if(selected.isEmpty())text.remove(' ').remove('-');
             QMenu menu(this);menu.setObjectName("selfPhoneContextMenu");configure_telegram_menu(&menu);
-            menu.addAction(line_icon("copy",24,native_settings_body_ink()),selected.isEmpty()?"Copy Phone Number":"Copy",&menu,[text,valid]{if(valid())QApplication::clipboard()->setText(text);});
+            const bool full=!selected.isEmpty()&&selected==label->text();menu.addAction(selected.isEmpty()?line_icon("copy",24,native_settings_body_ink()):QIcon(),selected.isEmpty()||full?"Copy Phone Number":"Copy Selected Text",&menu,[text,valid]{if(valid())QApplication::clipboard()->setText(text);});
             auto* hide=menu.addAction(line_icon("send_media_spoiler",24,native_settings_body_ink()),"Hide with Spoiler");hide->setCheckable(true);hide->setChecked(QSettings().value(key,false).toBool());
             QObject::connect(hide,&QAction::triggered,&menu,[this,key,valid]{
                 if(!valid())return;QSettings settings;const bool hidden=!settings.value(key,false).toBool();settings.setValue(key,hidden);
@@ -16525,13 +16646,15 @@ protected:
         const auto menuAction=[&](QLabel* target,const QString& menuName,const QString& title,bool stale){
             bool acted=false;const auto savedStore=store_;QTimer timer;timer.setSingleShot(true);QObject::connect(&timer,&QTimer::timeout,this,[&,menuName,title,stale]{
                 QMenu* menu=nullptr;for(auto* candidate:findChildren<QMenu*>(menuName))if(candidate->isVisible())menu=candidate;
-                if(!menu)return;if(stale)store_.set_account_scope(savedStore.account_scope()+"-cover-stale");
+                if(!menu)return;if(menuName=="selfNameContextMenu"){require(menu->actions().front()->icon().isNull()&&menu->actionGeometry(menu->actions().front()).top()==8,"source name context unexpectedly has icon padding");}else if(target->hasSelectedText())require(menu->actions().front()->icon().isNull(),"selected phone Copy gained a source-absent icon");if(stale)store_.set_account_scope(savedStore.account_scope()+"-cover-stale");
                 for(auto* action:menu->actions())if(action->text()==title){action->trigger();acted=true;break;}menu->close();
             });timer.start(0);
             QContextMenuEvent context(QContextMenuEvent::Mouse,QPoint(5,10),target->mapToGlobal(QPoint(5,10)));QApplication::sendEvent(target,&context);store_=savedStore;require(acted,"self cover native context action missing");
         };
         name->setSelection(0,0);menuAction(name,"selfNameContextMenu","Copy Name",false);require(QApplication::clipboard()->text()==name->text(),"Copy Name did not copy whole name");
+        name->setSelection(0,1);menuAction(name,"selfNameContextMenu","Copy Selected Text",false);require(QApplication::clipboard()->text()==name->text().left(1),"source name selected-copy label/text missing");name->setSelection(0,name->text().size());menuAction(name,"selfNameContextMenu","Copy Name",false);require(QApplication::clipboard()->text()==name->text(),"source fully selected name lost Copy Name");name->setSelection(0,0);
         phoneText->setSelection(0,0);menuAction(phoneText,"selfPhoneContextMenu","Copy Phone Number",false);require(QApplication::clipboard()->text()==QString(phoneText->text()).remove(' ').remove('-'),"Copy Phone Number lost source normalization");
+        phoneText->setSelection(0,2);menuAction(phoneText,"selfPhoneContextMenu","Copy Selected Text",false);require(QApplication::clipboard()->text()==phoneText->text().left(2),"source phone partial copy label/text missing");phoneText->setSelection(0,phoneText->text().size());menuAction(phoneText,"selfPhoneContextMenu","Copy Phone Number",false);require(QApplication::clipboard()->text()==phoneText->text(),"source fully selected phone must preserve displayed formatting");phoneText->setSelection(0,0);
         menuAction(phoneText,"selfPhoneContextMenu","Hide with Spoiler",false);require(phone->phoneHidden()&&QSettings().value(phoneKey).toBool(),"self phone spoiler did not persist local preference");require(wait([&]{phone->update();return phone->property("selfPhoneSpoilerReady").toBool();}),"self phone native grain cache never became ready");
         if(!args_.smoke_save_dir.empty())hub->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("self-cover-phone-hidden-runtime.png"));
         QMouseEvent press(QEvent::MouseButtonPress,QPointF(30,10),QPointF(phoneText->mapToGlobal(QPoint(30,10))),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);QApplication::sendEvent(phoneText,&press);
@@ -16579,15 +16702,34 @@ protected:
         QSettings().setValue(usernameKey,QString());refresh_self_profile_details(profile);qApp->processEvents();require(!profile->findChild<QLabel*>("profileLink"),"empty username retained a blank profile row");auto* qr=profile->findChild<QToolButton*>("profileModalQr");require(qr&&qr->parentWidget()->property("profileField").toString()=="mobile","empty username did not move QR to mobile row");capture(profile,"self-profile-no-username-runtime");
         show_suggest_birthday_dialog({}, {},true);auto* birthdayForm=first_top_level("editBirthdayModal");require(birthdayForm,"profile birthday stale editor missing");const auto savedBirthday=QSettings().value(birthKey);store_.set_account_scope(savedStore.account_scope()+"-birthday-stale");for(auto* action:birthdayForm->findChildren<QPushButton*>())if(action->text()=="Save"||action->text()=="Remove")action->click();require(QSettings().value(birthKey)==savedBirthday&&birthdayForm->isVisible(),"profile birthday Save/Remove crossed account scope");store_=savedStore;dynamic_cast<NativeBirthdayDrum*>(birthdayForm->findChild<QWidget*>("birthdayDay"))->selectIndex(1);for(auto* action:birthdayForm->findChildren<QPushButton*>())if(action->text()=="Save")action->click();require(wait([&]{auto* current=profile->findChild<NativeTaggedTextEdit*>("profileModalBirthday");return current&&current->toPlainText().startsWith("Jan 2, 2000");}),"birthday Save did not refresh visible profile");
         show_suggest_birthday_dialog({}, {},true);birthdayForm=first_top_level("editBirthdayModal");for(auto* action:birthdayForm->findChildren<QPushButton*>())if(action->text()=="Remove")action->click();require(wait([&]{return !profile->findChild<NativeTaggedTextEdit*>("profileModalBirthday");}),"birthday Remove left former profile date");
-        const auto now=QDate::currentDate();QSettings().setValue(birthKey,QJsonDocument(QJsonObject{{"year",2000},{"month",now.month()},{"day",now.day()}}).toJson(QJsonDocument::Compact));refresh_self_profile_details(profile);qApp->processEvents();require(profile->findChild<QToolButton*>("profileBirthdayGift")&&profile->findChild<NativeTaggedTextEdit*>("profileModalBirthday")->toPlainText().startsWith(QString::fromUcs4(U"\U0001f382")),"today profile birthday gift/cake state missing");capture(profile,"self-profile-birthday-today-runtime");
-        profile->findChild<QToolButton*>("profileBirthdayGift")->click();auto* gift=first_top_level("giftCatalogModal");require(gift&&gift->property("giftRecipient").toString()==qstr(store_.current_user_id()),"today birthday gift routed to a different peer");modal_host_->dismissTop();qApp->processEvents();
+        const auto now=QDate::currentDate();QSettings().setValue(birthKey,QJsonDocument(QJsonObject{{"year",2000},{"month",now.month()},{"day",now.day()}}).toJson(QJsonDocument::Compact));refresh_self_profile_details(profile);qApp->processEvents();require(profile->findChild<QLabel*>("profileBirthdayGift")&&profile->findChild<NativeTaggedTextEdit*>("profileModalBirthday")->toPlainText().startsWith(QString::fromUcs4(U"\U0001f382")),"today profile birthday gift/cake state missing");capture(profile,"self-profile-birthday-today-runtime");
+        profile->findChild<QPushButton*>("profileBirthdayButton")->click();auto* gift=first_top_level("giftCatalogModal");require(gift&&gift->property("giftRecipient").toString()==qstr(store_.current_user_id()),"today birthday gift routed to a different peer");modal_host_->dismissTop();qApp->processEvents();
         QToolButton* profilePencil=nullptr;for(auto* action:profile->findChildren<QToolButton*>())if(action->accessibleName()=="Edit profile")profilePencil=action;require(profilePencil,"conditional profile editor entry missing");profilePencil->click();auto* information=first_top_level("accountInformationModal");require(information,"profile pencil did not route account editor");auto* field=information->findChild<NativeTaggedTextEdit*>("accountInformationBio");field->setPlainText("stale account biography");const auto before=QSettings().value(bioKey);store_.set_account_scope(savedStore.account_scope()+"-bio-stale");auto* saveTimer=information->findChild<QTimer*>("accountBioSaveTimer");require(saveTimer,"Bio save timer missing");QMetaObject::invokeMethod(saveTimer,"timeout",Qt::DirectConnection);require(QSettings().value(bioKey)==before,"delayed Bio save crossed account scope");store_=savedStore;field->setPlainText("Updated through the actual profile editor");const auto pendingBioSave=QPointer<QTimer>(saveTimer);modal_host_->dismissTop();require(!pendingBioSave||!pendingBioSave->isActive(),"closed Bio editor retained a pending save timer");qApp->processEvents();require(profile->findChild<NativeTaggedTextEdit*>("profileModalBio")&&profile->findChild<NativeTaggedTextEdit*>("profileModalBio")->toPlainText()=="Updated through the actual profile editor","profile editor completion did not refresh persisted Bio");
         QSettings().setValue(channelKey,QJsonDocument(QJsonObject{{"id","ref_channel_m_team"},{"title","My public channel"},{"username","m_team"}}).toJson(QJsonDocument::Compact));refresh_self_profile_details(profile);const auto selectedPeer=store_.selected_conversation_id();profile->findChild<QLabel*>("profilePersonalChannelLink")->linkActivated("channel");require(right_info_peer_id()=="ref_channel_m_team"&&store_.selected_conversation_id()==selectedPeer,"personal channel profile link changed chat or wrong info target");go_info_back();qApp->processEvents();
         std::cout<<"[ok ] conditional self-profile native Bio/copy/username/empty rows/birthday/channel Remove/short scroll and stale account guards\n";
     }
 
+    void check_preview_self_profile_interactions() {
+        const auto require=[](bool ok,const char* message){if(!ok)throw std::runtime_error(message);};
+        request_header_account_features();const auto premiumBefore=header_premium_;const auto bioKey="preview/account_bio/"+qstr(store_.current_user_id()),birthdayKey=own_birthday_key();const auto bioBefore=QSettings().value(bioKey),birthdayBefore=QSettings().value(birthdayKey);auto clipboard=snapshot_native_clipboard();
+        const auto restore=qScopeGuard([&,saved=std::move(clipboard)]()mutable{modal_host_->dismissAll();header_premium_=premiumBefore;for(const auto& pair:{std::pair{bioKey,bioBefore},std::pair{birthdayKey,birthdayBefore}}){if(pair.second.isValid())QSettings().setValue(pair.first,pair.second);else QSettings().remove(pair.first);}QApplication::clipboard()->setMimeData(saved.release());});
+        const auto text=QString::fromUcs4(U"\U0001f642 ")+"t.me/heyblake @heyblake https://example.com/a(b)";const auto today=QDate::currentDate();QSettings().setValue(bioKey,text);QSettings().setValue(birthdayKey,QJsonDocument(QJsonObject{{"year",2000},{"month",today.month()},{"day",today.day()}}).toJson(QJsonDocument::Compact));header_premium_=false;
+        show_profile_reference_dialog();auto* profile=qobject_cast<QDialog*>(first_top_level("profileModal"));auto* field=profile?dynamic_cast<NativeProfileInfoText*>(profile->findChild<NativeTaggedTextEdit*>("profileModalBio")):nullptr;require(field,"profile native read-only Bio adapter missing");
+        const auto anchorPoint=[&](QString token){const auto physical=field->document()->toPlainText();const int offset=physical.indexOf(token);require(offset>=0,"Bio link fixture token missing");QTextCursor cursor(field->document());cursor.setPosition(offset+2);field->setTextCursor(cursor);qApp->processEvents();return field->cursorRect().center();};
+        auto external=anchorPoint("https://example.com");require(field->anchorAt(external).isEmpty(),"non-Premium Bio activated external URL contrary to source");const auto local=anchorPoint("t.me/heyblake");require(field->anchorAt(local)=="t.me/heyblake","source default whitelisted Bio URL was stripped");header_premium_=true;field->refreshLinks();external=anchorPoint("https://example.com");require(field->anchorAt(external)=="https://example.com/a(b)","Premium Bio external link did not restore");
+        const auto menuAction=[&](QString title,QPoint point,bool stale){bool acted=false,styled=false;const auto savedStore=store_;QTimer timer;timer.setSingleShot(true);QObject::connect(&timer,&QTimer::timeout,this,[&,title,stale]{for(auto* menu:findChildren<QMenu*>("profileBioContextMenu"))if(menu->isVisible()){if(title=="Copy Text"&&!args_.smoke_save_dir.empty())menu->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("self-profile-bio-native-menu-runtime.png"));styled=NativeMenuStyle::applies(menu)&&!menu->actions().isEmpty()&&menu->actionGeometry(menu->actions().front()).height()==QFontMetrics(NativeMenuStyle::menuFont()).height()+15&&menu->actionGeometry(menu->actions().front()).top()==8&&menu->font().pixelSize()==13;if(!styled)std::cerr<<"[bio-menu] style="<<menu->style()->metaObject()->className()<<" firstHeight="<<(menu->actions().isEmpty()?-1:menu->actionGeometry(menu->actions().front()).height())<<" firstTop="<<(menu->actions().isEmpty()?-1:menu->actionGeometry(menu->actions().front()).top())<<" font="<<menu->font().pixelSize()<<std::endl;if(stale)store_.set_account_scope(savedStore.account_scope()+"-bio-menu-stale");for(auto* action:menu->actions())if(action->text()==title){action->trigger();acted=true;}menu->close();}});timer.start(0);QContextMenuEvent event(QContextMenuEvent::Mouse,point,field->viewport()->mapToGlobal(point));QApplication::sendEvent(field->viewport(),&event);store_=savedStore;require(acted&&styled,"Bio source copy menu action/style missing");};
+        field->selectAll();menuAction("Copy Text",external,false);require(QApplication::clipboard()->text()==text,"Bio native Copy Text lost full logical emoji text");QTextCursor selection(field->document());selection.setPosition(2);selection.setPosition(8,QTextCursor::KeepAnchor);field->setTextCursor(selection);const auto selected=field->selectedRichState().text;menuAction("Copy Selected Text",field->cursorRect().center(),false);require(QApplication::clipboard()->text()==selected,"Bio native selected copy differs from source");
+        const auto localCopy=anchorPoint("t.me/heyblake");menuAction("Copy Link",localCopy,false);require(QApplication::clipboard()->text()=="https://t.me/heyblake","Bio Copy Link omitted source HTTPS normalization");QApplication::clipboard()->setText("keep old account clipboard");menuAction("Copy Link",localCopy,true);require(QApplication::clipboard()->text()=="keep old account clipboard","stale Bio native menu copied old account URL");
+        auto* clock=dynamic_cast<NativeProfileBirthdayClock*>(profile->findChild<QObject*>("profileBirthdayClock"));auto* timer=profile->findChild<QTimer*>("profileBirthdayDateTimer");auto* button=profile->findChild<QPushButton*>("profileBirthdayButton");auto* gift=profile->findChild<QLabel*>("profileBirthdayGift");require(clock&&timer&&timer->interval()==60000&&button&&gift&&button->isEnabled()&&gift->size()==QSize(24,24),"source birthday whole-row/24px icon/owned60s metadata timer missing");
+        field->selectAll();const auto cursorBefore=field->textCursor();clock->poll(today);require(field==profile->findChild<NativeTaggedTextEdit*>("profileModalBio")&&field->textCursor().anchor()==cursorBefore.anchor()&&field->textCursor().position()==cursorBefore.position(),"unchanged birthday tick reset Bio selection");clock->poll(today.addDays(1));qApp->processEvents();require(field==profile->findChild<NativeTaggedTextEdit*>("profileModalBio")&&field->selectedRichState().text==text&&!button->isEnabled()&&!gift->isVisible(),"cross-day birthday metadata lost selection or left today actions");clock->poll(today);qApp->processEvents();require(button->isEnabled()&&gift->isVisible()&&gift->geometry()==QRect(348,26,24,24),"birthday today restoration/source icon layout missing");
+        const auto capture=[this](QWidget* widget,const QString& name){if(!args_.smoke_save_dir.empty())widget->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(name+".png"));};capture(profile,"self-profile-native-bio-birthday-runtime");button->click();auto* catalog=first_top_level("giftCatalogModal");require(catalog&&catalog->property("giftRecipient").toString()==qstr(store_.current_user_id()),"birthday whole-row sent gift UI to wrong recipient");clock->poll(today.addDays(1));modal_host_->dismissTop();qApp->processEvents();require(profile->height()==profile->findChild<QWidget*>("profileModalFields")->height()+269&&field->selectedRichState().text==text,"background birthday update lost preferred profile height or Bio selection on Back");clock->poll(today);qApp->processEvents();
+        const auto savedStore=store_;store_.set_account_scope(savedStore.account_scope()+"-birthday-clock-stale");clock->poll(today.addDays(1));require(!clock->running()&&button->isEnabled(),"stale birthday metadata timer updated previous account page");store_=savedStore;
+        const auto selectedPeer=store_.selected_conversation_id();const auto point=anchorPoint("@heyblake");QMouseEvent press(QEvent::MouseButtonPress,QPointF(point),QPointF(field->viewport()->mapToGlobal(point)),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);QApplication::sendEvent(field->viewport(),&press);QMouseEvent release(QEvent::MouseButtonRelease,QPointF(point),QPointF(field->viewport()->mapToGlobal(point)),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);QApplication::sendEvent(field->viewport(),&release);require(right_info_peer_id()=="ref_user_hello_blake"&&store_.selected_conversation_id()==selectedPeer,"native Bio mention did not open known peer independently");go_info_back();qApp->processEvents();
+        std::cout<<"[ok ] source Bio Premium/local URL policy/native styled full-selected-link copy/stale menu,whole birthday row/24px icon/60s unchanged-crossday-stale metadata/Bio selection and known mention navigation\n";
+    }
+
     void check_preview_birthday() {
-        check_preview_self_cover();
+        check_preview_self_cover();check_preview_self_profile_interactions();
         const auto fixtureBioKey="preview/account_bio/"+qstr(store_.current_user_id());const auto fixtureBioBefore=QSettings().value(fixtureBioKey);check_preview_self_profile_details();qApp->processEvents();if(QSettings().value(fixtureBioKey)!=fixtureBioBefore)throw std::runtime_error("conditional profile fixture leaked restored Bio state");
         auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
         auto wait=[](const std::function<bool()>& predicate,int timeout=5000) { QElapsedTimer timer; timer.start(); while(!predicate() && timer.elapsed()<timeout) { QEventLoop loop; QTimer::singleShot(20,&loop,&QEventLoop::quit); loop.exec(); } return predicate(); };

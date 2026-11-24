@@ -1,6 +1,7 @@
 #include "app_desktop/desktop_rich_text.h"
 
 #include <QRegularExpression>
+#include <QUrl>
 #include <QScopeGuard>
 #include <QSet>
 #include <QStack>
@@ -938,6 +939,59 @@ QVector<QPair<int,int>> LinkRanges(const QString& text) {
 }
 
 } // namespace native_typed_markdown
+
+namespace native_about_text {
+using native_typed_markdown::Quotes;
+QString ExpressionSeparators(const QString &additional) {
+	static const auto quotes = Quotes();
+	return QString::fromUtf8("\\s\\.,:;<>|'\"\\[\\]\\{\\}\\~\\!\\?\\%\\^\\(\\)\\-\\+=\\x10") + quotes + additional;
+}
+
+QString ExpressionMention() {
+	return QString::fromUtf8("(^|[") + ExpressionSeparators(QString::fromUtf8("`\\*/")) + QString::fromUtf8("])@[A-Za-z_0-9]{1,32}([\\W]|$)");
+}
+
+}
+
+QVector<NativeTextLinkRange> native_detect_text_links(const QString& text,bool mentions) {
+    using namespace native_typed_markdown;
+    // Preserve source domain/email/path matching, and source mention ordering.
+    static const QRegularExpression mentionExpression(native_about_text::ExpressionMention(),QRegularExpression::UseUnicodePropertiesOption);
+    static const QRegularExpression emailExpression("^[a-zA-Z\\-_\\.0-9]{1,256}@[^/?#]+$",QRegularExpression::UseUnicodePropertiesOption);
+    QVector<NativeTextLinkRange> result;int offset=0;
+    while(offset<text.size()){
+        const auto domains=LinkRanges(text.mid(offset));
+        const int domainStart=domains.isEmpty()?std::numeric_limits<int>::max():offset+domains.front().first;
+        const int domainEnd=domains.isEmpty()?domainStart:offset+domains.front().second;
+        int mentionStart=std::numeric_limits<int>::max(),mentionEnd=mentionStart;
+        if(mentions){
+            int skip=offset;
+            while(skip<text.size()){
+                const auto match=mentionExpression.match(text,skip);if(!match.hasMatch())break;
+                const int from=match.capturedStart()+(!match.capturedView(1).isEmpty()?1:0),till=match.capturedEnd()-(!match.capturedView(2).isEmpty()?1:0);
+                if(till>from+1&&text[from+1].isLetter()&&text[till-1].isLetterOrNumber()){mentionStart=from;mentionEnd=till;break;}
+                skip=std::max(skip+1,till);if(skip<text.size()&&text[skip].isLowSurrogate())++skip;
+            }
+        }
+        if(mentionStart<domainStart){result.push_back({mentionStart,mentionEnd-mentionStart,NativeTextLinkKind::Mention});offset=mentionEnd;}
+        else if(domainStart!=std::numeric_limits<int>::max()){
+            const auto token=text.mid(domainStart,domainEnd-domainStart);
+            result.push_back({domainStart,domainEnd-domainStart,emailExpression.match(token).hasMatch()?NativeTextLinkKind::Email:NativeTextLinkKind::Url});offset=domainEnd;
+        }else break;
+    }
+    return result;
+}
+
+// UrlClickHandler::EncodeForOpening: explicit entity-kind and QString-literal adapters.
+QString native_text_link_target(NativeTextLinkKind kind,const QString& originalUrl) {
+    if(kind!=NativeTextLinkKind::Url)return originalUrl;
+    const auto at=originalUrl.indexOf('@'),slash=originalUrl.indexOf('/');if(at>0&&(slash<0||slash>at))return originalUrl;
+    static const QRegularExpression ton("^[^/@:]+\\.ton($|/)");
+    if(ton.match(originalUrl.toLower()).hasMatch())return "tonsite://"+originalUrl;
+    const auto url=QUrl(originalUrl);const auto good=QUrl(url.isValid()?url.toEncoded():QString());const auto result=good.isValid()?QString::fromUtf8(good.toEncoded()):originalUrl;
+    static const QRegularExpression protocol("^[a-zA-Z]+:");
+    return !result.isEmpty()&&!protocol.match(result).hasMatch()?"https://"+result:result;
+}
 
 NativeRichTextState native_apply_typed_markdown(const NativeRichTextState& state) {
     using namespace native_typed_markdown;
