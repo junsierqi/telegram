@@ -2130,6 +2130,76 @@ private:
     bool keyboard_focus_=false;
 };
 
+// Settings::Cover uses ordinary selectable text and a local session spoiler.
+class NativeSourceTextLabel final : public QLabel {
+public:
+    NativeSourceTextLabel(QString text,QString role,int pixels,bool bold,QWidget* parent=nullptr)
+    :QLabel(std::move(text),parent),role_(std::move(role)),pixels_(pixels),bold_(bold){
+        setTextFormat(Qt::PlainText);setAlignment(Qt::AlignLeft|Qt::AlignVCenter);
+        setTextInteractionFlags(Qt::TextSelectableByMouse|Qt::TextSelectableByKeyboard);
+        setContextMenuPolicy(Qt::CustomContextMenu);refreshColor();
+    }
+    void refreshColor(){
+        const auto color=native_resolved_color(role_,native_settings_body_ink());
+        const auto style=QString("background:transparent;font-family:'Open Sans';font-size:%1px;font-weight:%2;color:%3;").arg(pixels_).arg(bold_?600:400).arg(color.name(QColor::HexArgb));
+        if(styleSheet()!=style)setStyleSheet(style);
+        auto colors=palette();const auto selected=native_resolved_color("msgInBgSelected",QColor("#c2dcf2"));bool changed=false;
+        for(const auto group:{QPalette::Active,QPalette::Inactive,QPalette::Disabled}){if(colors.color(group,QPalette::Highlight)!=selected||colors.color(group,QPalette::HighlightedText)!=color){colors.setColor(group,QPalette::Highlight,selected);colors.setColor(group,QPalette::HighlightedText,color);changed=true;}}
+        if(changed)setPalette(colors);
+    }
+protected:
+    void paintEvent(QPaintEvent* event)override{refreshColor();QLabel::paintEvent(event);}
+private:
+    QString role_;int pixels_;bool bold_;
+};
+
+class NativeSelfPhoneLabel final : public QWidget {
+public:
+    explicit NativeSelfPhoneLabel(QString phone,QWidget* parent=nullptr)
+    :QWidget(parent),label_(new NativeSourceTextLabel(std::move(phone),"windowFg",13,false,this)),reveal_(this){
+        setStyleSheet("background:transparent;");label_->installEventFilter(this);
+        reveal_.setObjectName("selfPhoneSpoilerReveal");reveal_.setDuration(200);reveal_.setEasingCurve(QEasingCurve::Linear);
+        connect(&reveal_,&QVariantAnimation::valueChanged,this,[this](const QVariant& value){progress_=value.toReal();if(effect_)effect_->setOpacity(progress_);syncTimer();update();});
+        timer_.setObjectName("selfPhoneSpoilerGrain");timer_.setInterval(33);
+        connect(&timer_,&QTimer::timeout,this,[this]{if(desktop_ui::native_animation_allowed(desktop_ui::NativeAnimationCategory::ChatSpoiler)&&window()->isActiveWindow())frame_=(frame_+1)%60;syncTimer();update();});
+        desktop_ui::native_animation_watch(this,[this]{syncTimer();update();});
+        connect(qApp,&QGuiApplication::applicationStateChanged,this,[this]{syncTimer();update();});
+    }
+    QLabel* label()const{return label_;}
+    bool phoneHidden()const{return hidden_;}
+    bool phoneRevealed()const{return !hidden_||progress_>=1.;}
+    void setPhoneHidden(bool hidden){
+        reveal_.stop();hidden_=hidden&&!label_->text().isEmpty();progress_=hidden_?0.:1.;
+        if(hidden_){if(!effect_){effect_=new QGraphicsOpacityEffect(label_);label_->setGraphicsEffect(effect_);}effect_->setOpacity(0.);}
+        else{label_->setGraphicsEffect(nullptr);effect_=nullptr;}
+        setProperty("selfPhoneHidden",hidden_);syncTimer();update();
+    }
+    void revealPhone(){if(!hidden_||progress_>=1.)return;reveal_.stop();reveal_.setStartValue(progress_);reveal_.setEndValue(1.);reveal_.start();}
+protected:
+    void resizeEvent(QResizeEvent* event)override{QWidget::resizeEvent(event);label_->setGeometry(rect());}
+    void showEvent(QShowEvent* event)override{QWidget::showEvent(event);window()->installEventFilter(this);syncTimer();}
+    void hideEvent(QHideEvent* event)override{timer_.stop();if(reveal_.state()!=QAbstractAnimation::Stopped)reveal_.setCurrentTime(reveal_.duration());reveal_.stop();QWidget::hideEvent(event);}
+    bool eventFilter(QObject* watched,QEvent* event)override{
+        if(watched==label_&&hidden_&&progress_<1.){
+            if(event->type()==QEvent::MouseButtonPress&&static_cast<QMouseEvent*>(event)->button()==Qt::LeftButton&&textRect().contains(static_cast<QMouseEvent*>(event)->position().toPoint()))revealPhone();
+            else if(event->type()==QEvent::KeyPress){const auto key=static_cast<QKeyEvent*>(event)->key();if(key==Qt::Key_Space||key==Qt::Key_Return||key==Qt::Key_Enter){revealPhone();return true;}}
+        }
+        if(event->type()==QEvent::WindowActivate||event->type()==QEvent::WindowDeactivate)QTimer::singleShot(0,this,[this]{syncTimer();update();});
+        return QWidget::eventFilter(watched,event);
+    }
+    void paintEvent(QPaintEvent*)override{
+        if(!hidden_||progress_>=1.)return;QPainter painter(this);painter.setOpacity(1.-progress_);
+        const auto ink=native_resolved_color("msgInDateFg",native_settings_muted_ink());const auto area=textRect();
+        const int status=desktop_ui::native_text_spoiler_frame_status(devicePixelRatioF());setProperty("selfPhoneSpoilerReady",status==1);
+        if(status==1)desktop_ui::paint_native_text_spoiler(painter,area,frame_,devicePixelRatioF(),ink,QPoint());
+        else painter.fillRect(area,ink); // Keep the number hidden while the native cache loads.
+    }
+private:
+    QRect textRect()const{const QFontMetrics metrics(label_->font());return QRect(0,(height()-metrics.height())/2,std::min(width(),metrics.horizontalAdvance(label_->text())),metrics.height());}
+    void syncTimer(){const bool visible=isVisible()&&hidden_&&progress_<1.;const bool loading=visible&&desktop_ui::native_text_spoiler_frame_status(devicePixelRatioF())==0;const bool active=visible&&(loading||(window()->isActiveWindow()&&desktop_ui::native_animation_allowed(desktop_ui::NativeAnimationCategory::ChatSpoiler)));if(active&&!timer_.isActive())timer_.start();else if(!active)timer_.stop();}
+    NativeSourceTextLabel* label_;QPointer<QGraphicsOpacityEffect> effect_;NativeVariantAnimation reveal_;QTimer timer_;int frame_=0;qreal progress_=1.;bool hidden_=false;
+};
+
 class NativeFooterLink final : public QPushButton {
 public:
     explicit NativeFooterLink(const QString& text,QWidget* parent=nullptr):QPushButton(text,parent) {
@@ -2137,11 +2207,16 @@ public:
         label_=new QLabel(text,this); label_->setTextFormat(Qt::PlainText); label_->setAlignment(Qt::AlignLeft|Qt::AlignVCenter); label_->setAttribute(Qt::WA_TransparentForMouseEvents);
     }
     QLabel* label() const { return label_; }
+    void setText(const QString& text){QPushButton::setText(text);if(label_)label_->setText(text);}
+    void setSourceColorRole(QString role){source_color_=std::move(role);update();}
 protected:
     void resizeEvent(QResizeEvent* event) override { QPushButton::resizeEvent(event); label_->setGeometry(rect()); }
-    void paintEvent(QPaintEvent*) override { auto f=font(); f.setUnderline(isEnabled() && (underMouse() || hasFocus())); label_->setFont(f); }
+    void paintEvent(QPaintEvent*) override {
+        if(!source_color_.isEmpty()){const auto ink=native_resolved_color(source_color_,native_settings_muted_ink());const auto css=QString("background:transparent;color:%1;").arg(ink.name(QColor::HexArgb));if(label_->styleSheet()!=css)label_->setStyleSheet(css);}
+        auto f=font();f.setUnderline(isEnabled()&&(underMouse()||hasFocus()));label_->setFont(f);
+    }
 private:
-    QLabel* label_=nullptr;
+    QLabel* label_=nullptr;QString source_color_;
 };
 
 class NativeDrawerFooter final : public QWidget {
@@ -12628,10 +12703,11 @@ protected:
         auto add_field = [&](QString primary,QString secondary,bool link) {
             auto* row = new QWidget(fields_block); row->setObjectName("profileModalRow"); row->setFixedHeight(56);
             auto* layout = new QVBoxLayout(row); layout->setContentsMargins(23,9,link ? 54 : 20,7); layout->setSpacing(2);
-            auto* value = new QLabel(primary); value->setObjectName(link ? "profileLink" : "profileValue");
-            value->setTextInteractionFlags(Qt::TextSelectableByMouse);
+            QLabel* value=nullptr;QWidget* valueWidget=nullptr;
+            if(!link&&(args_.ui_preview||args_.gui_smoke)){auto* phone=make_self_phone_label(primary,row,dlg,"profileValue");value=phone->label();valueWidget=phone;}
+            else{value=new QLabel(primary);value->setObjectName(link?"profileLink":"profileValue");value->setTextInteractionFlags(Qt::TextSelectableByMouse|Qt::TextSelectableByKeyboard);valueWidget=value;}
             auto* label = new QLabel(secondary); label->setObjectName("profileSecondary");
-            value->setFixedHeight(19); label->setFixedHeight(19); layout->addWidget(value); layout->addWidget(label); fields_layout->addWidget(row);
+            valueWidget->setFixedHeight(19); label->setFixedHeight(19); layout->addWidget(valueWidget); layout->addWidget(label); fields_layout->addWidget(row);
             if(link) {
                 auto* qr=new QToolButton(row); qr->setObjectName("profileModalQr"); qr->setGeometry(343,12,34,34); qr->setProperty("nativeAccentIcon","qr"); qr->setIcon(line_icon("qr",24,QColor(desktop_ui::design::native_settings_colors().active_text))); qr->setIconSize(QSize(24,24)); qr->setAccessibleName("Show profile QR code"); qr->setCursor(Qt::PointingHandCursor); qr->setStyleSheet("QToolButton {background:transparent;border:none;padding:0;min-width:34px;max-width:34px;min-height:34px;max-height:34px;}");
                 QObject::connect(qr,&QToolButton::clicked,row,[this] { show_profile_qr_dialog(); });
@@ -13166,7 +13242,7 @@ protected:
     QString account_username() const { return client_ && desktop_ui::is_preview_backend(*client_) ? QSettings().value(account_username_key(),"xirmir").toString() : user_->text().trimmed(); }
 
     void show_account_username_dialog() {
-        const bool preview=client_ && desktop_ui::is_preview_backend(*client_); const auto initial=account_username(); const auto modelKey=account_username_key();
+        const bool preview=client_ && desktop_ui::is_preview_backend(*client_); const auto initial=account_username(); const auto modelKey=account_username_key();const auto actor=store_.current_user_id(),scope=store_.account_scope();
         auto* dialog=new QDialog(this); dialog->setObjectName("accountUsernameModal"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->resize(320,540);
         auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0); auto* title=new NativeSettingsTitle("Username"); title->setFixedHeight(48); title->setContentsMargins(24,0,24,0); root->addWidget(title);
         auto* scroll=new NativeSettingsScrollArea(); root->addWidget(scroll,1); auto* content=new QWidget(); auto* body=new QVBoxLayout(content); body->setContentsMargins(0,0,0,0); body->setSpacing(0); scroll->setWidget(content);
@@ -13180,12 +13256,12 @@ protected:
         const auto name=[field] { return QString(field->text()).remove('@').trimmed(); };
         const auto report=[info](const QString& message,int kind) { const auto variant=desktop_ui::design::active_theme_variant(); const int scheme=static_cast<int>(variant); const char* good[]={"#4ab44a","#4ab44a","#5598db","#56dbce"}; const char* error[]={"#d84d4d","#d84d4d","#dc3d3d","#d84d4d"}; const auto ink=kind>0 ? desktop_ui::design::colorize_theme_color(QColor(good[scheme]),variant) : kind<0 ? desktop_ui::design::colorize_theme_color(QColor(error[scheme]),variant) : QColor(desktop_ui::design::active_theme().text_muted); info->setStyleSheet(QString("font-size:13px;background:transparent;color:%1;").arg(ink.name())); info->setText(message); info->setProperty("usernameCheckKind",kind); };
         const auto localError=[name] { const auto value=name(); if(!QRegularExpression("^[A-Za-z0-9_]*$").match(value).hasMatch()) return QString("Only a-z, 0-9, and underscores allowed."); return !value.isEmpty() && value.size()<5 ? QString("This username is too short.") : QString(); };
-        QObject::connect(timer,&QTimer::timeout,dialog,[this,preview,name,checked,report,provider=client_,generation=session_generation_] { if(!preview || provider!=client_ || generation!=session_generation_) return; const auto value=name(); // Explicit isolated fixture; never a server ownership claim.
+        QObject::connect(timer,&QTimer::timeout,dialog,[this,preview,name,checked,report,provider=client_,generation=session_generation_,actor,scope] { if(!preview || provider!=client_ || generation!=session_generation_ || store_.current_user_id()!=actor || store_.account_scope()!=scope) return; const auto value=name(); // Explicit isolated fixture; never a server ownership claim.
             if(value=="occupied_preview") { checked->clear(); report("This username is already occupied.",-1); } else { *checked=value; report("This username is available.",1); } });
         const auto changed=[field,timer,name,checked,report,localError] { const auto raw=field->text(); const auto corrected=raw.trimmed().left(raw.trimmed().startsWith('@') ? 33 : 32); if(raw!=corrected) { const int cursor=field->cursorPosition(); const QSignalBlocker block(field); field->setText(corrected); field->setCursorPosition(std::min(cursor,int(corrected.size()))); } timer->stop(); checked->clear(); const auto error=localError(); if(!error.isEmpty()) report(error,-1); else if(name().isEmpty()) report({},0); else { report("Choose your username.",0); timer->start(); } };
         QObject::connect(field,&QLineEdit::textChanged,dialog,[changed](const QString&) { changed(); }); report(preview && !initial.isEmpty() ? "This username is available." : QString(),preview && !initial.isEmpty() ? 1 : 0);
         QObject::connect(cancel,&QPushButton::clicked,dialog,&QDialog::reject); QObject::connect(field,&QLineEdit::returnPressed,save,&QPushButton::click);
-        QObject::connect(save,&QPushButton::clicked,dialog,[this,dialog,field,name,localError,checked,preview,modelKey,provider=client_,generation=session_generation_] { if(!preview || !provider || provider!=client_ || generation!=session_generation_) return; if(!localError().isEmpty() || (!name().isEmpty() && *checked!=name())) { field->setFocus(); field->selectAll(); return; } QSettings().setValue(modelKey,name()); for(auto* label:findChildren<QLabel*>("settingsAccountUsername")) label->setText(name().isEmpty() ? QString() : "@"+name()); dialog->accept(); });
+        QObject::connect(save,&QPushButton::clicked,dialog,[this,dialog,field,name,localError,checked,preview,modelKey,provider=client_,generation=session_generation_,actor,scope] { if(!preview || !provider || provider!=client_ || generation!=session_generation_ || store_.current_user_id()!=actor || store_.account_scope()!=scope) return; if(!localError().isEmpty() || (!name().isEmpty() && *checked!=name())) { field->setFocus(); field->selectAll(); return; } QSettings().setValue(modelKey,name()); for(auto* label:findChildren<QLabel*>("settingsAccountUsername")){if(auto* link=dynamic_cast<NativeFooterLink*>(label->parentWidget());link&&link->property("selfUsernameKey").toString()==modelKey){link->setText(name().isEmpty()?QStringLiteral("Add username"):"@"+name());link->setProperty("selfUsernameValue",name());link->setAccessibleName(link->text());}} dialog->accept(); });
         dialog->setAccessibleDescription("Single editable username preview with explicit200ms local availability fixture. Production availability/update and collectible activation/reordering are unverified."); body->addStretch();
         // Resolve the rich description before exposing the sheet. A deferred
         // first resize let its enlarged label overlap the following heading.
@@ -13855,6 +13931,40 @@ protected:
         present_dialog(dialog);
     }
 
+    QString self_phone_hidden_key()const{
+        return "ui/self-phone-hidden/"+QString::fromLatin1(QUrl::toPercentEncoding(qstr(store_.account_scope())))+"/"+QString::fromLatin1(QUrl::toPercentEncoding(qstr(store_.current_user_id())));
+    }
+
+    void install_self_name_menu(QLabel* label,QDialog* owner){
+        label->setContextMenuPolicy(Qt::CustomContextMenu);
+        const auto valid=[this,page=QPointer<QDialog>(owner),provider=client_,generation=session_generation_,actor=store_.current_user_id(),scope=store_.account_scope()]{return page&&page->isVisible()&&modal_host_&&modal_host_->activeDialog()==page&&client_==provider&&session_generation_==generation&&store_.current_user_id()==actor&&store_.account_scope()==scope;};
+        QObject::connect(label,&QWidget::customContextMenuRequested,owner,[this,label=QPointer<QLabel>(label),valid](QPoint position){
+            if(!label||!valid())return;const auto selected=label->selectedText();const auto text=selected.isEmpty()?label->text():selected;
+            QMenu menu(this);menu.setObjectName("selfNameContextMenu");configure_telegram_menu(&menu);
+            menu.addAction(line_icon("copy",24,native_settings_body_ink()),selected.isEmpty()?"Copy Name":"Copy",&menu,[text,valid]{if(valid())QApplication::clipboard()->setText(text);});
+            if(position.x()<0||position.y()<0)position=label->rect().center();menu.exec(label->mapToGlobal(position));
+        });
+    }
+
+    NativeSelfPhoneLabel* make_self_phone_label(QString text,QWidget* parent,QDialog* owner,const QString& objectName){
+        auto* phone=new NativeSelfPhoneLabel(std::move(text),parent);phone->label()->setObjectName(objectName);
+        const auto key=self_phone_hidden_key();phone->setProperty("selfPhonePreferenceKey",key);phone->setPhoneHidden(QSettings().value(key,false).toBool());
+        const auto valid=[this,page=QPointer<QDialog>(owner),provider=client_,generation=session_generation_,actor=store_.current_user_id(),scope=store_.account_scope()]{return page&&page->isVisible()&&modal_host_&&modal_host_->activeDialog()==page&&client_==provider&&session_generation_==generation&&store_.current_user_id()==actor&&store_.account_scope()==scope;};
+        QObject::connect(phone->label(),&QWidget::customContextMenuRequested,owner,[this,phone=QPointer<NativeSelfPhoneLabel>(phone),key,valid](QPoint position){
+            if(!phone||!valid())return;auto* label=phone->label();const auto selected=label->selectedText();auto text=selected.isEmpty()?label->text():selected;
+            if(selected.isEmpty())text.remove(' ').remove('-');
+            QMenu menu(this);menu.setObjectName("selfPhoneContextMenu");configure_telegram_menu(&menu);
+            menu.addAction(line_icon("copy",24,native_settings_body_ink()),selected.isEmpty()?"Copy Phone Number":"Copy",&menu,[text,valid]{if(valid())QApplication::clipboard()->setText(text);});
+            auto* hide=menu.addAction(line_icon("send_media_spoiler",24,native_settings_body_ink()),"Hide with Spoiler");hide->setCheckable(true);hide->setChecked(QSettings().value(key,false).toBool());
+            QObject::connect(hide,&QAction::triggered,&menu,[this,key,valid]{
+                if(!valid())return;QSettings settings;const bool hidden=!settings.value(key,false).toBool();settings.setValue(key,hidden);
+                for(auto* widget:findChildren<QWidget*>())if(auto* label=dynamic_cast<NativeSelfPhoneLabel*>(widget);label&&label->property("selfPhonePreferenceKey").toString()==key)label->setPhoneHidden(hidden);
+            });
+            if(position.x()<0||position.y()<0)position=label->rect().center();menu.exec(label->mapToGlobal(position));
+        });
+        return phone;
+    }
+
     void show_settings_hub() {
         auto* dialog=new QDialog(this); dialog->setObjectName("settingsHubModal"); dialog->setAttribute(Qt::WA_DeleteOnClose);
         dialog->resize(392,std::max(260,std::min(700,centralWidget()->height()-30)));
@@ -13879,15 +13989,20 @@ protected:
         QObject::connect(more,&QToolButton::clicked,dialog,[this,more] { QMenu menu(this); configure_telegram_menu(&menu); menu.addAction("Edit profile",this,[this] { show_account_information_dialog(); }); menu.addAction("General",this,[this] { show_general_settings_dialog(); }); menu.addAction("Devices",this,[this] { show_native_devices_page(); }); menu.addAction("Data and Storage",this,[this] { show_native_storage_page(); }); menu.exec(more->mapToGlobal(QPoint(0,more->height()))); });
         auto* scroll=new NativeSettingsScrollArea(); scroll->setFrameShape(QFrame::NoFrame); scroll->setWidgetResizable(true); scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff); root->addWidget(scroll,1);
         auto* body=new QWidget(); auto* layout=new QVBoxLayout(body); layout->setContentsMargins(0,0,0,8); layout->setSpacing(0); scroll->setWidget(body);
-        auto* identity=new QPushButton(); identity->setObjectName("settingsAccountCover"); identity->setFixedHeight(96); identity->setStyleSheet("border:none;background:transparent;padding:0;"); layout->addWidget(identity);
+        auto* identity=new QWidget(); identity->setObjectName("settingsAccountCover"); identity->setFixedHeight(96); identity->setStyleSheet("border:none;background:transparent;padding:0;"); layout->addWidget(identity);
         const QString display=args_.gui_smoke ? QStringLiteral("XZMQ") : display_name_->text().isEmpty() ? user_->text() : display_name_->text();
         auto* avatar=new QLabel(identity); avatar->setObjectName("settingsAccountAvatar"); avatar->setGeometry(22,8,72,72); avatar->setPixmap(avatar_pixmap_for(str(user_->text()),display,72)); avatar->setAttribute(Qt::WA_TransparentForMouseEvents);
-        auto identity_label=[identity](const QString& text,QRect rect,const QString& style) { auto* label=new QLabel(text,identity); label->setTextFormat(Qt::PlainText); label->setGeometry(rect); label->setStyleSheet(style+";background:transparent;"); label->setAttribute(Qt::WA_TransparentForMouseEvents); return label; };
-        identity_label(display,QRect(112,12,226,24),"font-size:16px;font-weight:600")->setObjectName("settingsAccountName");
-        if(args_.gui_smoke || args_.ui_preview) identity_label("+1 302 276 8530",QRect(112,37,226,20),"font-size:13px");
-        identity_label(args_.gui_smoke ? "@xirmir" : account_username().isEmpty() ? QString() : "@"+account_username(),QRect(112,58,226,20),"font-size:13px;color:#999999")->setObjectName("settingsAccountUsername");
-        auto* qr=new QToolButton(identity); qr->setGeometry(344,28,32,32); qr->setIcon(line_icon("qr",24,QColor(theme.primary))); qr->setIconSize(QSize(24,24)); qr->setStyleSheet("QToolButton {background:transparent;border:none;padding:0;min-width:32px;min-height:32px;}"); qr->setAccessibleName("Show profile QR code"); QObject::connect(qr,&QToolButton::clicked,dialog,[this] { show_profile_qr_dialog(); });
-        QObject::connect(identity,&QPushButton::clicked,dialog,[this] { show_profile_reference_dialog(); });
+        auto* name=new NativeSourceTextLabel(display,"windowBoldFg",16,true,identity);name->setObjectName("settingsAccountName");name->setGeometry(112,12,226,24);install_self_name_menu(name,dialog);
+        if(args_.gui_smoke||args_.ui_preview){auto* phone=make_self_phone_label("+1 302 276 8530",identity,dialog,"settingsAccountPhone");phone->setGeometry(112,37,226,20);}
+        const auto handle=args_.gui_smoke?QStringLiteral("xirmir"):account_username();
+        auto* username=new NativeFooterLink(handle.isEmpty()?QStringLiteral("Add username"):"@"+handle,identity);username->setObjectName("settingsAccountUsernameLink");username->label()->setObjectName("settingsAccountUsername");username->setProperty("selfUsernameKey",account_username_key());username->setProperty("selfUsernameValue",handle);username->setGeometry(112,58,226,20);QFont usernameFont("Open Sans");usernameFont.setPixelSize(13);username->setFont(usernameFont);username->setSourceColorRole("windowSubTextFg");username->setAccessibleName(username->text());
+        QObject::connect(username,&QPushButton::clicked,dialog,[this,link=QPointer<NativeFooterLink>(username),page=QPointer<QDialog>(dialog),provider=client_,generation=session_generation_,actor=store_.current_user_id(),scope=store_.account_scope()]{
+            if(!link||!page||!modal_host_||modal_host_->activeDialog()!=page||client_!=provider||session_generation_!=generation||store_.current_user_id()!=actor||store_.account_scope()!=scope)return;
+            const auto handle=link->property("selfUsernameValue").toString();if(handle.isEmpty()){show_account_username_dialog();return;}
+            const auto url=args_.ui_preview||args_.gui_smoke?"https://t.me/"+handle:"telegram-like://user/"+QString::fromUtf8(QUrl::toPercentEncoding(handle));QApplication::clipboard()->setText(url);show_native_toast("Link copied to clipboard.",page);
+        });
+        auto* avatarAction=new QToolButton(identity);avatarAction->setObjectName("settingsAccountAvatarAction");avatarAction->setGeometry(avatar->geometry());avatarAction->setAccessibleName("Profile photo");avatarAction->setCursor(Qt::PointingHandCursor);avatarAction->setStyleSheet("background:transparent;border:none;");QObject::connect(avatarAction,&QToolButton::clicked,dialog,[this]{show_profile_reference_dialog();});
+        auto* qr=new QToolButton(identity); qr->setGeometry(343,31,34,34); qr->setFixedSize(34,34); qr->setProperty("nativeAccentIcon","qr"); qr->setIcon(line_icon("qr",24,QColor(desktop_ui::design::native_settings_colors().active_text))); qr->setIconSize(QSize(24,24)); qr->setStyleSheet("QToolButton {background:transparent;border:none;padding:0;min-width:34px;max-width:34px;min-height:34px;max-height:34px;}"); qr->setAccessibleName("Show profile QR code"); QObject::connect(qr,&QToolButton::clicked,dialog,[this] { show_profile_qr_dialog(); });
         auto divider=[layout] { layout->addWidget(new NativeSettingsDivider()); };
         divider(); layout->addSpacing(6);
         const std::vector<std::pair<QString,QString>> rows={{"profile","My Account"},{"bell","Notifications and Sounds"},{"lock","Privacy and Security"},{"chat","Chat Settings"},{"folder","Folders"},{"settings_advanced","Advanced"},{"unmute","Speakers and Camera"},{"battery","Battery and Animations"},{"language","Language"}};
@@ -16327,7 +16442,47 @@ protected:
         std::cout << "[ok ] source group options/TTL drum/draft Save Cancel Disable/capability; production creation TTL unverified\n";
     }
 
+    void check_preview_self_cover(){
+        const auto require=[](bool ok,const char* message){if(!ok)throw std::runtime_error(message);};
+        const auto wait=[](const std::function<bool()>& ready){QElapsedTimer time;time.start();while(!ready()&&time.elapsed()<5000){qApp->processEvents(QEventLoop::AllEvents,20);QThread::msleep(5);}return ready();};
+        const auto button=[](QWidget* page,const QString& text)->QPushButton*{for(auto* item:page->findChildren<QPushButton*>())if(item->text()==text)return item;return nullptr;};
+        const auto phoneKey=self_phone_hidden_key(),usernameKey=account_username_key();QSettings settings;const auto oldPhone=settings.value(phoneKey),oldUsername=settings.value(usernameKey);
+        auto clipboard=snapshot_native_clipboard();const auto restore=qScopeGuard([&,saved=std::move(clipboard)]()mutable{if(oldPhone.isValid())QSettings().setValue(phoneKey,oldPhone);else QSettings().remove(phoneKey);if(oldUsername.isValid())QSettings().setValue(usernameKey,oldUsername);else QSettings().remove(usernameKey);QApplication::clipboard()->setMimeData(saved.release());});
+        settings.setValue(phoneKey,false);settings.setValue(usernameKey,"cover_probe");show_settings_hub();auto* hub=qobject_cast<QDialog*>(first_top_level("settingsHubModal"));require(hub,"self cover owner missing");
+        auto* name=hub->findChild<QLabel*>("settingsAccountName");auto* phoneText=hub->findChild<QLabel*>("settingsAccountPhone");auto* phone=phoneText?dynamic_cast<NativeSelfPhoneLabel*>(phoneText->parentWidget()):nullptr;
+        auto* link=hub->findChild<QPushButton*>("settingsAccountUsernameLink");require(name&&phone&&link,"source self cover controls missing");QToolButton* coverQr=nullptr;for(auto* candidate:hub->findChild<QWidget*>("settingsAccountCover")->findChildren<QToolButton*>())if(candidate->accessibleName()=="Show profile QR code")coverQr=candidate;require(coverQr&&coverQr->geometry()==QRect(343,31,34,34)&&coverQr->property("nativeAccentIcon").toString()=="qr","settings cover source QR geometry/theme role missing");
+        require(!name->testAttribute(Qt::WA_TransparentForMouseEvents)&&(name->textInteractionFlags()&Qt::TextSelectableByMouse),"cover name cannot select text");require(name->palette().color(QPalette::Highlight)==native_resolved_color("msgInBgSelected",Qt::blue)&&name->palette().color(QPalette::HighlightedText)==native_resolved_color("windowBoldFg",Qt::black),"self cover selected name has unrelated palette");name->setSelection(0,1);QKeyEvent copy(QEvent::KeyPress,Qt::Key_C,Qt::ControlModifier);QApplication::sendEvent(name,&copy);require(QApplication::clipboard()->text()==name->text().left(1),"cover name keyboard Copy failed");
+        const auto menuAction=[&](QLabel* target,const QString& menuName,const QString& title,bool stale){
+            bool acted=false;const auto savedStore=store_;QTimer timer;timer.setSingleShot(true);QObject::connect(&timer,&QTimer::timeout,this,[&,menuName,title,stale]{
+                QMenu* menu=nullptr;for(auto* candidate:findChildren<QMenu*>(menuName))if(candidate->isVisible())menu=candidate;
+                if(!menu)return;if(stale)store_.set_account_scope(savedStore.account_scope()+"-cover-stale");
+                for(auto* action:menu->actions())if(action->text()==title){action->trigger();acted=true;break;}menu->close();
+            });timer.start(0);
+            QContextMenuEvent context(QContextMenuEvent::Mouse,QPoint(5,10),target->mapToGlobal(QPoint(5,10)));QApplication::sendEvent(target,&context);store_=savedStore;require(acted,"self cover native context action missing");
+        };
+        name->setSelection(0,0);menuAction(name,"selfNameContextMenu","Copy Name",false);require(QApplication::clipboard()->text()==name->text(),"Copy Name did not copy whole name");
+        phoneText->setSelection(0,0);menuAction(phoneText,"selfPhoneContextMenu","Copy Phone Number",false);require(QApplication::clipboard()->text()==QString(phoneText->text()).remove(' ').remove('-'),"Copy Phone Number lost source normalization");
+        menuAction(phoneText,"selfPhoneContextMenu","Hide with Spoiler",false);require(phone->phoneHidden()&&QSettings().value(phoneKey).toBool(),"self phone spoiler did not persist local preference");require(wait([&]{phone->update();return phone->property("selfPhoneSpoilerReady").toBool();}),"self phone native grain cache never became ready");
+        if(!args_.smoke_save_dir.empty())hub->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("self-cover-phone-hidden-runtime.png"));
+        QMouseEvent press(QEvent::MouseButtonPress,QPointF(30,10),QPointF(phoneText->mapToGlobal(QPoint(30,10))),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);QApplication::sendEvent(phoneText,&press);
+        require(wait([&]{return phone->phoneRevealed();}),"self phone spoiler did not reveal after click");require(QSettings().value(phoneKey).toBool(),"temporary reveal changed persistent hidden preference");
+        show_profile_reference_dialog();auto* profile=qobject_cast<QDialog*>(first_top_level("profileModal"));auto* profilePhone=profile?profile->findChild<QLabel*>("profileValue"):nullptr;auto* profileSpoiler=profilePhone?dynamic_cast<NativeSelfPhoneLabel*>(profilePhone->parentWidget()):nullptr;
+        require(profileSpoiler&&profileSpoiler->phoneHidden(),"self phone preference did not reach existing profile");modal_host_->dismissTop();qApp->processEvents();
+        menuAction(phoneText,"selfPhoneContextMenu","Hide with Spoiler",false);require(!phone->phoneHidden()&&!QSettings().value(phoneKey).toBool(),"self phone unhide failed");
+        QApplication::clipboard()->setText("cover-stale-marker");menuAction(phoneText,"selfPhoneContextMenu","Copy Phone Number",true);require(QApplication::clipboard()->text()=="cover-stale-marker","stale account copied former phone");menuAction(phoneText,"selfPhoneContextMenu","Hide with Spoiler",true);require(!QSettings().value(phoneKey).toBool(),"stale account changed former phone preference");
+        link->click();require(QApplication::clipboard()->text()=="https://t.me/cover_probe","cover username link copied wrong owner/scheme");require(native_toast_&&native_toast_->text()=="Link copied to clipboard.","username copy native toast missing");
+        const auto savedStore=store_;store_.set_account_scope(savedStore.account_scope()+"-cover-link-stale");QApplication::clipboard()->setText("cover-link-marker");link->click();require(QApplication::clipboard()->text()=="cover-link-marker","stale cover username copied former link");store_=savedStore;
+        show_account_username_dialog();auto* form=first_top_level("accountUsernameModal");require(form,"cover username editor missing");form->findChild<QLineEdit*>("accountUsernameInput")->clear();button(form,"Save")->click();qApp->processEvents();
+        require(link->text()=="Add username"&&link->property("selfUsernameValue").toString().isEmpty(),"empty username cover lacks Add username link");link->click();form=first_top_level("accountUsernameModal");require(form,"Add username did not route to existing editor");auto* field=form->findChild<QLineEdit*>("accountUsernameInput");field->setText("cover_new_name");
+        require(wait([&]{return form->findChild<QLabel*>("accountUsernameCheck")->property("usernameCheckKind").toInt()==1;}),"preview username local check did not finish");button(form,"Save")->click();qApp->processEvents();require(link->text()=="@cover_new_name"&&hub->findChild<QLabel*>("settingsAccountUsername")->text()==link->text(),"cover link did not refresh after username save");
+        if(!args_.smoke_save_dir.empty())hub->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("self-cover-username-updated-runtime.png"));
+        show_account_username_dialog();form=first_top_level("accountUsernameModal");field=form->findChild<QLineEdit*>("accountUsernameInput");field->setText("cover_stale_name");require(wait([&]{return form->findChild<QLabel*>("accountUsernameCheck")->property("usernameCheckKind").toInt()==1;}),"stale-save fixture local check did not finish");
+        const auto beforeStaleSave=store_;store_.set_account_scope(beforeStaleSave.account_scope()+"-cover-save-stale");button(form,"Save")->click();require(form->isVisible()&&QSettings().value(usernameKey).toString()=="cover_new_name"&&link->text()=="@cover_new_name","stale username form mutated former account or live cover");store_=beforeStaleSave;button(form,"Cancel")->click();qApp->processEvents();
+        modal_host_->dismissAll();qApp->processEvents();std::cout<<"[ok ] self cover native selection/context/normalized copy/phone spoiler/username add-edit/stale scope guards\n";
+    }
+
     void check_preview_birthday() {
+        check_preview_self_cover();
         auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
         auto wait=[](const std::function<bool()>& predicate,int timeout=5000) { QElapsedTimer timer; timer.start(); while(!predicate() && timer.elapsed()<timeout) { QEventLoop loop; QTimer::singleShot(20,&loop,&QEventLoop::quit); loop.exec(); } return predicate(); };
         auto button=[](QWidget* widget,const QString& text)->QPushButton* { for(auto* value:widget->findChildren<QPushButton*>()) if(value->text()==text) return value; return nullptr; };
