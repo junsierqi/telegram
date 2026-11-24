@@ -2708,6 +2708,24 @@ public:
 
 };
 
+bool paint_native_intro_slide(QPainter& painter,const QPixmap& departing,const QPixmap& arriving,QPoint origin,bool back,qreal progress){
+    if(departing.isNull()||arriving.isNull()||!std::isfinite(progress))return false;
+    progress=std::clamp(progress,qreal(0),qreal(1));
+    const int ratio=std::max(1,qRound(departing.devicePixelRatio()));
+    const auto& left=back?arriving:departing;const auto& right=back?departing:arriving;
+    const int leftWidth=left.width()/ratio,rightWidth=right.width()/ratio;
+    // Original animation_value.cpp easing, delta1; keep the arithmetic order.
+    const auto easeIn=-(std::sqrt(1-progress*progress)-1);
+    const auto t=progress-1;const auto easeOut=std::sqrt(1-t*t);
+    const auto leftProgress=back?easeOut:easeIn,rightProgress=back?easeIn:easeOut;
+    const auto leftAlpha=back?easeIn:1-easeOut,rightAlpha=back?1-easeOut:easeIn;
+    const auto interpolate=[](int a,int b,qreal p){return qRound(a+(b-a)*p);};
+    const int leftCoord=back?interpolate(-leftWidth,0,leftProgress):interpolate(0,-leftWidth,leftProgress);
+    const int rightCoord=back?interpolate(0,rightWidth,rightProgress):interpolate(rightWidth,0,rightProgress);
+    painter.save();painter.setOpacity(leftAlpha);painter.drawPixmap(origin+QPoint(leftCoord,0),left);
+    painter.setOpacity(rightAlpha);painter.drawPixmap(origin+QPoint(rightCoord,0),right);painter.restore();return true;
+}
+
 bool paint_native_emoji_toggle_fade(QPainter& painter,const QPixmap& cache,QSize size,qreal opacity){
     if(cache.isNull()||size.isEmpty())return false;
     // Ui::FadeAnimation::paint with the factory's scale=.5 and opacity=1.

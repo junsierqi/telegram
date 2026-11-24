@@ -62,6 +62,10 @@ void paint_native_media_badges(QPainter& painter,QRect preview,bool high_quality
 [[nodiscard]] QImage native_video_frame_image(const QVideoFrame& frame);
 #endif
 
+// lib_ui SlideAnimation: non-overflow intro snapshots and source easing.
+bool paint_native_intro_slide(QPainter& painter,const QPixmap& departing,
+    const QPixmap& arriving,QPoint origin,bool back,qreal progress);
+
 // intro_code_input.cpp: source digit geometry, input semantics and animations.
 class NativeCodeInput final : public QWidget {
     Q_OBJECT

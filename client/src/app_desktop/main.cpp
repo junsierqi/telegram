@@ -1201,23 +1201,66 @@ private:
 
 // Intro::Step::goNextOrBack and Widget::_stepHistory. Keep history local to
 // this auth surface; replacement deliberately removes the code step.
+class NativeIntroSlideLayer final : public QWidget {
+public:
+    explicit NativeIntroSlideLayer(QWidget* parent):QWidget(parent){setObjectName("introStepSlideLayer");setFocusPolicy(Qt::StrongFocus);setStyleSheet("background:transparent;border:0;");hide();}
+    QPixmap departing,arriving;QPoint origin;bool back=false;qreal progress=0;
+protected:
+    void paintEvent(QPaintEvent*) override {QPainter painter(this);desktop_ui::paint_native_intro_slide(painter,departing,arriving,origin,back,progress);}
+    void keyPressEvent(QKeyEvent* event) override {event->accept();}
+    void mousePressEvent(QMouseEvent* event) override {event->accept();}
+    void mouseReleaseEvent(QMouseEvent* event) override {event->accept();}
+    void wheelEvent(QWheelEvent* event) override {event->accept();}
+};
+
 class NativeIntroHistoryTabs final : public QTabWidget {
 public:
-    using QTabWidget::QTabWidget;
-    void goForward(int index) {if(!canGo(index))return;history_.push_back(index);QTabWidget::setCurrentIndex(index);}
+    explicit NativeIntroHistoryTabs(QWidget* parent=nullptr):QTabWidget(parent),slide_(this){
+        slide_.setObjectName("introStepSlideMotion");slide_.setDuration(200);slide_.setEasingCurve(QEasingCurve::Linear);
+        connect(&slide_,&QVariantAnimation::valueChanged,this,[this](const QVariant& value){if(layer_){layer_->progress=value.toReal();layer_->update();}});
+        connect(&slide_,&QVariantAnimation::finished,this,[this]{finishSlide(true);});
+    }
+    ~NativeIntroHistoryTabs() override {finishSlide(false);}
+    void goForward(int index) {if(!canGo(index))return;history_.push_back(index);changeIndex(index,false);}
     void goNextOrBack(int index) {if(previousIndex()==index)goBack();else goForward(index);}
-    void goReplace(int index) {if(!canGo(index))return;history_.back()=index;QTabWidget::setCurrentIndex(index);}
-    void goBack() {if(history_.size()<2)return;history_.pop_back();QTabWidget::setCurrentIndex(history_.back());}
+    void goReplace(int index) {if(!canGo(index))return;history_.back()=index;changeIndex(index,false);}
+    void goBack() {if(history_.size()<2||isAnimating())return;history_.pop_back();changeIndex(history_.back(),true);}
     int previousIndex() const {return history_.size()>1?history_[history_.size()-2]:-1;}
-    int historyDepth() const {return history_.size();}
+    int historyDepth() const {return int(history_.size());}
+    bool isAnimating() const {return slide_.state()!=QAbstractAnimation::Stopped;}
+    void setFocusRestoreGuard(std::function<bool()> guard){focus_guard_=std::move(guard);}
+    void focusWhenReady(QWidget* target){pending_focus_=target;if(!isAnimating())restoreFocus();}
 protected:
     void keyPressEvent(QKeyEvent* event) override {
-        if((event->key()==Qt::Key_Tab||event->key()==Qt::Key_Backtab)&&(event->modifiers()&Qt::ControlModifier)){event->accept();return;}
+        if(isAnimating()||((event->key()==Qt::Key_Tab||event->key()==Qt::Key_Backtab)&&(event->modifiers()&Qt::ControlModifier))){event->accept();return;}
         QTabWidget::keyPressEvent(event);
     }
+    void resizeEvent(QResizeEvent* event) override {finishSlide(true);QTabWidget::resizeEvent(event);}
+    void hideEvent(QHideEvent* event) override {finishSlide(false);QTabWidget::hideEvent(event);}
+    void changeEvent(QEvent* event) override {if(event->type()==QEvent::PaletteChange||event->type()==QEvent::StyleChange)finishSlide(true);QTabWidget::changeEvent(event);}
 private:
     bool canGo(int index) const {return index>=0&&index<count()&&index!=currentIndex();}
-    QVector<int> history_{0};
+    QRect snapshotRect(QWidget* page) const {return QRect((page->width()-380)/2,std::max(76,(page->height()+52-406)/2)-52,380,384);}
+    QPixmap capturePage(QWidget* page) const {
+        page->ensurePolished();if(page->layout())page->layout()->activate();const auto rect=snapshotRect(page);const int ratio=std::clamp(int(std::ceil(page->devicePixelRatioF())),1,3);
+        QPixmap result(rect.size()*ratio);result.setDevicePixelRatio(ratio);if(!page->testAttribute(Qt::WA_OpaquePaintEvent))result.fill(Qt::transparent);
+        QPainter painter(&result);page->render(&painter,QPoint(),QRegion(rect),QWidget::DrawChildren|QWidget::IgnoreMask);return result;
+    }
+    void changeIndex(int index,bool back){
+        finishSlide(false);const auto old=QPointer<QWidget>(currentWidget());const bool ordinary=old&&currentIndex()!=0&&index!=0&&isVisible()&&desktop_ui::native_animation_allowed(desktop_ui::NativeAnimationCategory::Interface);
+        const auto was=ordinary?capturePage(old):QPixmap();const QPointer<NativeIntroHistoryTabs> alive(this);QTabWidget::setCurrentIndex(index);if(!alive||!ordinary||!old||!currentWidget())return;
+        auto* page=currentWidget();const auto now=capturePage(page);if(was.isNull()||now.isNull())return;
+        if(!layer_)layer_=new NativeIntroSlideLayer(this);layer_->setGeometry(rect());layer_->departing=was;layer_->arriving=now;layer_->back=back;layer_->progress=0;layer_->origin=page->mapTo(this,snapshotRect(page).topLeft());
+        slide_page_=page;hidden_children_.clear();for(auto* child:page->findChildren<QWidget*>(QString(),Qt::FindDirectChildrenOnly))if(!child->isHidden()){hidden_children_.push_back(child);child->hide();}
+        layer_->show();layer_->raise();if(focus_guard_&&focus_guard_())layer_->setFocus(Qt::OtherFocusReason);slide_.setStartValue(0.);slide_.setEndValue(1.);slide_.start();
+    }
+    void restoreFocus(){if(!pending_focus_||!currentWidget()||!isVisible()||!pending_focus_->isVisible()||!focus_guard_||!focus_guard_())return;if(pending_focus_==currentWidget()||currentWidget()->isAncestorOf(pending_focus_))pending_focus_->setFocus(Qt::OtherFocusReason);}
+    void finishSlide(bool focus){
+        if(finishing_)return;const QScopedValueRollback<bool> guard(finishing_,true);slide_.stop();if(layer_)layer_->hide();
+        const auto children=std::exchange(hidden_children_,{});for(const auto& child:children)if(child)child->show();if(slide_page_&&slide_page_->layout())slide_page_->layout()->activate();slide_page_=nullptr;
+        if(layer_){layer_->departing={};layer_->arriving={};}if(focus)restoreFocus();
+    }
+    QVector<int> history_{0};NativeVariantAnimation slide_;QPointer<NativeIntroSlideLayer> layer_;QPointer<QWidget> slide_page_,pending_focus_;QVector<QPointer<QWidget>> hidden_children_;std::function<bool()> focus_guard_;bool finishing_=false;
 };
 
 // intro.style: centered step406px, minimum top76; phone fields300px.
@@ -11305,6 +11348,7 @@ protected:
 
         auto* login_modes = new NativeIntroHistoryTabs();
         login_modes->setObjectName("loginModeTabs"); login_modes->tabBar()->hide();
+        login_modes->setFocusRestoreGuard([this,page=QPointer<AuthSurface>(dlg)]{return page&&page->isVisible()&&login_dialog_==page&&modal_host_&&modal_host_->activeDialog()==page;});
         auto* welcome_page = new NativeIntroWelcomePage();
         welcome_page->setObjectName("loginWelcomePage");
         auto* welcome_layout = new QVBoxLayout(welcome_page);
@@ -11447,7 +11491,7 @@ protected:
             auto* code_page=make_step(false);auto* password_page=make_step(true);Q_UNUSED(password_page);
             connect(preview_code,&NativeCodeInput::codeCollected,dlg,[this,dlg,login_modes,preview_code,preview_password,preview_epoch,code_page](const QString& code) {
                 if(!preview_code->isEnabled() || login_modes->currentIndex()!=3) return;code_page->hideError();preview_code->setEnabled(false);const auto epoch=*preview_epoch;const auto generation=session_generation_;const auto owner=client_;
-                QTimer::singleShot(0,dlg,[this,page=QPointer<AuthSurface>(dlg),tabs=QPointer<NativeIntroHistoryTabs>(login_modes),input=QPointer<NativeCodeInput>(preview_code),password=QPointer<NativeFloatingLineEdit>(preview_password),preview_epoch,epoch,generation,owner,code] {if(!page||!tabs||!input||!password||*preview_epoch!=epoch) return;if(login_dialog_!=page || generation!=session_generation_ || client_!=owner) {page->reject();return;}if(tabs->currentIndex()!=3 || input->code()!=code || code.size()!=input->digitsCountMax()) {input->setEnabled(true);return;}input->clear();input->setEnabled(true);tabs->goReplace(4);password->setFocus();});
+                QTimer::singleShot(0,dlg,[this,page=QPointer<AuthSurface>(dlg),tabs=QPointer<NativeIntroHistoryTabs>(login_modes),input=QPointer<NativeCodeInput>(preview_code),password=QPointer<NativeFloatingLineEdit>(preview_password),preview_epoch,epoch,generation,owner,code] {if(!page||!tabs||!input||!password||*preview_epoch!=epoch) return;if(login_dialog_!=page || generation!=session_generation_ || client_!=owner) {page->reject();return;}if(tabs->currentIndex()!=3 || input->code()!=code || code.size()!=input->digitsCountMax()) {input->setEnabled(true);return;}input->clear();input->setEnabled(true);tabs->goReplace(4);tabs->focusWhenReady(password);});
             });
             connect(dlg,&QDialog::finished,dlg,[preview_code,preview_password] {preview_code->clear();preview_password->clear();});
         }
@@ -11600,11 +11644,12 @@ protected:
             login->setVisible(login_modes->currentIndex() == 0);
             register_btn->setVisible(!(args_.gui_smoke || args_.ui_preview) && login_modes->currentIndex() == 1);
         };
-        QObject::connect(login_modes, &QTabWidget::currentChanged, dlg, [sync_login_chrome,phone_input,phone_code,native_phone,preview_code,preview_password,preview_epoch,login_modes](int index) {++*preview_epoch;
+        QObject::connect(login_modes, &QTabWidget::currentChanged, dlg, [sync_login_chrome,phone_input,phone_code,native_phone,preview_code,preview_password,preview_epoch,login_modes,qr_page](int index) {++*preview_epoch;
             sync_login_chrome();
-            if(native_phone && index==1) QTimer::singleShot(0,phone_input,[phone_input] { phone_input->setFocus(Qt::OtherFocusReason); });if(preview_code && index==3) {if(auto* heading=login_modes->widget(3)->findChild<QLabel*>("loginTitle")) heading->setText(phone_code->text()+" "+phone_input->text());QTimer::singleShot(0,preview_code,[preview_code] {preview_code->setFocus(Qt::OtherFocusReason);});}else if(preview_password && index==4) QTimer::singleShot(0,preview_password,[preview_password] {preview_password->setFocus(Qt::OtherFocusReason);});
+            if(index==2)QTimer::singleShot(0,login_modes,[login_modes,qr_page]{login_modes->focusWhenReady(qr_page);});
+            if(native_phone && index==1) QTimer::singleShot(0,login_modes,[login_modes,phone_input] { login_modes->focusWhenReady(phone_input); });if(preview_code && index==3) {if(auto* heading=login_modes->widget(3)->findChild<QLabel*>("loginTitle")) heading->setText(phone_code->text()+" "+phone_input->text());QTimer::singleShot(0,login_modes,[login_modes,preview_code] {login_modes->focusWhenReady(preview_code);});}else if(preview_password && index==4) QTimer::singleShot(0,login_modes,[login_modes,preview_password] {login_modes->focusWhenReady(preview_password);});
         });
-        dlg->back=[login_modes,preview_code,preview_password] {const int index=login_modes->currentIndex();if(preview_code && (index==3||index==4)) {preview_code->clear();preview_code->setEnabled(true);}if(preview_password && index==4) preview_password->clear();login_modes->goBack();};
+        dlg->back=[login_modes,preview_code,preview_password] {if(login_modes->isAnimating())return;const int index=login_modes->currentIndex();if(preview_code && (index==3||index==4)) {preview_code->clear();preview_code->setEnabled(true);}if(preview_password && index==4) preview_password->clear();login_modes->goBack();};
         sync_login_chrome();
         QObject::connect(pass, &QLineEdit::returnPressed, login, &QPushButton::click);
         present_dialog(dlg);
@@ -15755,10 +15800,13 @@ protected:
         auto capture=[this](const QString& name) { qApp->processEvents(); if(!args_.smoke_save_dir.empty()) grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(name+".png")); };
         auto clipboard=snapshot_native_clipboard();const auto restoreClipboard=qScopeGuard([saved=std::move(clipboard)]() mutable {QApplication::clipboard()->setMimeData(saved.release());});
         try {
-            require(args_.ui_preview && !client_ && !logged_in_,"login preview touched a real provider"); require(login_dialog_,"login surface missing"); auto* modes=login_dialog_->findChild<QTabWidget*>("loginModeTabs"); require(modes && modes->currentIndex()==0,"welcome state missing"); capture("login-welcome-runtime");
+            require(args_.ui_preview && !client_ && !logged_in_,"login preview touched a real provider"); require(login_dialog_,"login surface missing"); auto* modes=login_dialog_->findChild<QTabWidget*>("loginModeTabs"); require(modes && modes->currentIndex()==0,"welcome state missing");auto* intro=dynamic_cast<NativeIntroHistoryTabs*>(modes);require(intro,"source intro history controller absent");const auto finishNavigation=[&]{qApp->processEvents();require(wait([&]{return !intro->isAnimating();}),"source intro slide did not finish");}; capture("login-welcome-runtime");
             auto* welcome_title=modes->widget(0)->findChild<QLabel*>("loginTitle");
             auto* welcome_copy=modes->widget(0)->findChild<QLabel*>("loginWelcomeCopy");
             require(welcome_title && welcome_copy,"welcome labels missing");
+            {auto* probe=new NativeIntroHistoryTabs(login_dialog_);probe->setGeometry(10,70,600,420);auto* welcome=new QWidget;auto* from=new QWidget;auto* to=new QWidget;auto* input=new QLineEdit(to);input->setGeometry(40,100,250,30);auto* hidden=new QLabel("hidden error",to);hidden->hide();probe->addTab(welcome,"Welcome");probe->addTab(from,"From");probe->addTab(to,"To");probe->tabBar()->hide();probe->setFocusRestoreGuard([this]{return login_dialog_&&modal_host_&&modal_host_->activeDialog()==login_dialog_;});probe->show();probe->goForward(1);probe->goForward(2);probe->focusWhenReady(input);
+                if(desktop_ui::native_animation_allowed(desktop_ui::NativeAnimationCategory::Interface)){require(probe->isAnimating()&&input->isHidden(),"lifecycle probe did not hide source children");probe->resize(610,430);require(!probe->isAnimating()&&input->isVisible()&&hidden->isHidden(),"resize left source controls hidden or showed old error");}
+                probe->goReplace(1);probe->hide();require(!probe->isAnimating(),"hidden intro owner retained motion");probe->show();probe->goReplace(2);QPointer<NativeIntroHistoryTabs> lifetime=probe;delete probe;qApp->processEvents();require(!lifetime,"destroyed intro owner retained controller");login_submit_->setFocus();}
             const auto welcome_size=size();
             const int welcome_title_y=welcome_title->mapTo(login_dialog_,QPoint()).y();
             resize(welcome_size.width(),welcome_size.height()+180);
@@ -15784,13 +15832,16 @@ protected:
             }
             schedule_theme_scheme(welcome_variant);
             require(wait([this,welcome_variant] { return stylesheet_variant_==welcome_variant && desktop_ui::design::active_theme_variant()==welcome_variant; }),"welcome theme roundtrip failed");
-            login_submit_->click(); require(modes->currentIndex()==2,"welcome did not open QR"); capture("login-qr-runtime"); auto* back=login_dialog_->findChild<QToolButton*>("loginBackButton"); require(back,"login Back missing"); auto* topSettings=login_dialog_->findChild<QPushButton*>("loginSettingsButton"); require(back->size()==QSize(56,56) && back->toolTip().isEmpty() && topSettings && topSettings->height()==34 && topSettings->font().pixelSize()==14 && back->isVisible() && topSettings->isVisible(),"source intro overlay geometry/font/visibility missing"); back->click(); require(modes->currentIndex()==0 && !back->isVisible() && !topSettings->isVisible(),"QR Back did not restore welcome and hide overlays"); login_submit_->click();
-            auto* phone_link=button(modes->widget(2),"Log in using phone number"); require(phone_link,"phone link missing"); phone_link->click(); require(modes->currentIndex()==1,"phone state missing"); auto* phone=login_dialog_->findChild<QLineEdit*>("loginPhoneInput"); auto* code=login_dialog_->findChild<QLineEdit*>("loginPhoneCodeInput"); auto* country=login_dialog_->findChild<QPushButton*>("loginCountryInput"); require(phone && code && country,"phone controls missing"); phone->ensurePolished();code->ensurePolished();check_preview_input_palette(phone);check_preview_input_palette(code);
+            login_submit_->click(); require(modes->currentIndex()==2,"welcome did not open QR"); capture("login-qr-runtime"); auto* back=login_dialog_->findChild<QToolButton*>("loginBackButton"); require(back,"login Back missing"); auto* topSettings=login_dialog_->findChild<QPushButton*>("loginSettingsButton"); require(back->size()==QSize(56,56) && back->toolTip().isEmpty() && topSettings && topSettings->height()==34 && topSettings->font().pixelSize()==14 && back->isVisible() && topSettings->isVisible(),"source intro overlay geometry/font/visibility missing"); back->click();finishNavigation(); require(modes->currentIndex()==0 && !back->isVisible() && !topSettings->isVisible(),"QR Back did not restore welcome and hide overlays"); login_submit_->click();
+            auto* phone_link=button(modes->widget(2),"Log in using phone number"); require(phone_link,"phone link missing"); phone_link->click();if(desktop_ui::native_animation_allowed(desktop_ui::NativeAnimationCategory::Interface)){
+                require(intro->isAnimating(),"ordinary QRPhone transition did not start source slide");auto* motion=intro->findChild<QVariantAnimation*>("introStepSlideMotion");auto* layer=intro->findChild<QWidget*>("introStepSlideLayer");require(motion&&motion->duration()==200&&layer&&layer->isVisible()&&!layer->isWindow(),"ordinary slide clock/child ownership mismatch");const auto depth=intro->historyDepth();back->click();require(modes->currentIndex()==1&&intro->historyDepth()==depth,"Back was not ignored during source slide");motion->pause();motion->setCurrentTime(75);capture("login-slide-mid-runtime");motion->resume();}
+            finishNavigation();require(modes->currentIndex()==1,"phone state missing"); auto* phone=login_dialog_->findChild<QLineEdit*>("loginPhoneInput"); auto* code=login_dialog_->findChild<QLineEdit*>("loginPhoneCodeInput"); auto* country=login_dialog_->findChild<QPushButton*>("loginCountryInput"); require(phone && code && country,"phone controls missing"); phone->ensurePolished();code->ensurePolished();check_preview_input_palette(phone);check_preview_input_palette(code);
             auto* history=dynamic_cast<NativeIntroHistoryTabs*>(modes);require(history&&history->historyDepth()==3&&history->previousIndex()==2,"QR-to-phone source history not retained");const auto keptPhone=phone->text(),keptCode=code->text();
             for(int key:{Qt::Key_Tab,Qt::Key_Backtab}){QKeyEvent press(QEvent::KeyPress,key,Qt::ControlModifier),release(QEvent::KeyRelease,key,Qt::ControlModifier);QApplication::sendEvent(modes,&press);QApplication::sendEvent(modes,&release);require(modes->currentIndex()==1&&history->historyDepth()==3,"hidden-tab shortcut bypassed auth history");}
-            back->click();require(modes->currentIndex()==2&&history->historyDepth()==2,"phone Back skipped its actual QR parent");capture("login-phone-back-qr-runtime");back->click();require(modes->currentIndex()==0&&history->historyDepth()==1,"QR Back did not finish at welcome");login_submit_->click();phone_link->click();
+            back->click();finishNavigation();require(modes->currentIndex()==2&&history->historyDepth()==2,"phone Back skipped its actual QR parent");require(modes->widget(2)->hasFocus(),"QR did not restore original root focus");capture("login-phone-back-qr-runtime");back->click();finishNavigation();require(modes->currentIndex()==0&&history->historyDepth()==1,"QR Back did not finish at welcome");login_submit_->click();phone_link->click();finishNavigation();
             auto* qr_link=button(modes->widget(1),"Quick log in using QR code");require(qr_link,"phone QR link absent");
-            for(int i=0;i<3;++i){qr_link->click();require(modes->currentIndex()==2&&history->historyDepth()==2,"reciprocal QR link duplicated source history");phone_link->click();require(modes->currentIndex()==1&&history->historyDepth()==3&&phone->text()==keptPhone&&code->text()==keptCode,"reciprocal phone link lost draft or history");}
+            for(int i=0;i<3;++i){qr_link->click();finishNavigation();require(modes->currentIndex()==2&&history->historyDepth()==2,"reciprocal QR link duplicated source history");phone_link->click();finishNavigation();require(modes->currentIndex()==1&&history->historyDepth()==3&&phone->text()==keptPhone&&code->text()==keptCode,"reciprocal phone link lost draft or history");}
+            {const auto key=desktop_ui::native_animation_settings_prefix()+"interface";QSettings settings;const bool had=settings.contains(key);const auto old=settings.value(key,true);const auto restore=qScopeGuard([&]{if(had)settings.setValue(key,old);else settings.remove(key);desktop_ui::native_animation_reload();});qr_link->click();settings.setValue(key,false);desktop_ui::native_animation_reload();finishNavigation();require(modes->currentIndex()==2&&!intro->isAnimating(),"power policy left intro slide running");phone_link->click();require(modes->currentIndex()==1&&!intro->isAnimating()&&phone->isVisible(),"reduced-motion intro did not restore current controls");}
             for(const auto& test:QVector<QPair<QString,QString>>{{"1",{}},{"86",{}},{"7","6"},{"7","9"},{"9999",{}}}) { std::cerr << "phone groups code=" << test.first.toStdString() << " tail=" << test.second.toStdString() << ":"; for(const auto group:desktop_assets::native_phone_groups(test.first,test.second)) std::cerr << group << ","; std::cerr << "\n"; }
             require(desktop_assets::native_phone_groups("1")==QVector<int>({3,3,4}) && desktop_assets::native_phone_groups("86")==QVector<int>({3,4,4}) && desktop_assets::native_phone_groups("7","6")==QVector<int>({3,3,2,2}) && desktop_assets::native_phone_groups("7","9")==QVector<int>({3,3,4}) && desktop_assets::native_phone_groups("9999").isEmpty(),"pinned phone groups or shared-code prefix rules changed");
             require(phone->property("nativePhoneMask").toString()==QString::fromUtf8(" −−− −−− −−−−"),"native minus-sign phone mask missing");
@@ -15816,7 +15867,7 @@ protected:
             qApp->processEvents(); auto* phone_page=modes->widget(1); auto* phone_heading=phone_page->findChild<QLabel*>("loginTitle");
             require(phone_heading && phone_heading->mapTo(login_dialog_,QPoint()).y()==76 && phone_heading->width()==300,"phone step is not at native76/300 geometry");
             require(country->height()==61 && login_next_->mapTo(login_dialog_,QPoint()).y()==342,"native phone field/Next geometry differs");
-            login_next_->click(); require(modes->currentIndex()==1,"empty phone was accepted");
+            login_next_->click();finishNavigation(); require(modes->currentIndex()==1,"empty phone was accepted");
             auto* phone_error=phone_page->findChild<QLabel*>("loginPhoneError"); auto* native_phone_input=dynamic_cast<NativePhonePartInput*>(phone);
             require(phone_error && native_phone_input && native_phone_input->errorShown() && phone_error->text()=="Invalid phone number. Please try again." && phone_error->mapTo(login_dialog_,QPoint())==QPoint(phone_heading->mapTo(login_dialog_,QPoint()).x()+6,311),"phone error lost source position/text/field underline");
             require(wait([phone_error] { auto* effect=qobject_cast<QGraphicsOpacityEffect*>(phone_error->graphicsEffect()); return effect && effect->opacity()==1.; }),"phone error did not fade in");
@@ -15824,17 +15875,17 @@ protected:
             capture("login-phone-error-runtime");
             for(const auto ch:QString("13800138000")) phone_key(Qt::Key_0+ch.digitValue(),Qt::NoModifier,QString(ch));
             require(wait([phone_error,native_phone_input] { return !phone_error->isVisible() && !native_phone_input->errorShown(); }) && login_status_->text().isEmpty() && login_next_->mapTo(login_dialog_,QPoint()).y()==342,"editing phone did not clear error without stale footer or layout jump");
-            capture("login-phone-runtime");login_next_->click();require(modes->currentIndex()==3,"phone Next did not open code");auto* otp=modes->widget(3)->findChild<NativeCodeInput*>("loginPreviewCode");auto* code_next=button(modes->widget(3),"Next");auto* password=modes->widget(4)->findChild<QLineEdit*>("loginPreviewPassword");auto* password_next=button(modes->widget(4),"Next");require(otp && code_next && password && password_next,"native code/password inputs missing");
+            capture("login-phone-runtime");login_next_->click();finishNavigation();require(modes->currentIndex()==3,"phone Next did not open code");auto* otp=modes->widget(3)->findChild<NativeCodeInput*>("loginPreviewCode");auto* code_next=button(modes->widget(3),"Next");auto* password=modes->widget(4)->findChild<QLineEdit*>("loginPreviewPassword");auto* password_next=button(modes->widget(4),"Next");require(otp && code_next && password && password_next,"native code/password inputs missing");
             check_preview_intro_code_component(modes->widget(3));otp->setFocus();
             const auto geometry=[&](int index,QWidget* field,int leftOffset,int topOffset) {auto* page=modes->widget(index);const int left=std::max(12,(page->width()-300)/2),top=std::max(76,(page->height()+52-406)/2)-52;auto* heading=page->findChild<QLabel*>("loginTitle");auto* next=button(page,"Next");require(heading && heading->pos()==QPoint(left+6,top+1) && field->pos()==QPoint(left+leftOffset,top+topOffset) && next && next->geometry()==QRect(left,top+266,300,42),"intro source title/field/Next geometry mismatch");};
             const auto originalSize=size();for(const auto target:QList<QSize>{QSize(760,580),QSize(1100,920)}) {resize(target);qApp->processEvents();geometry(3,otp,-5,114);}resize(originalSize);qApp->processEvents();
             button(modes->widget(3),"Send code via SMS")->click();require(dynamic_cast<NativeIntroStepPage*>(modes->widget(3))->errorShown() && modes->currentIndex()==3 && otp->code().isEmpty(),"unavailable SMS feedback changed auth state");
             geometry(3,otp,-5,114);require(otp->size()==QSize(260,50) && otp->digitsCountMax()==5,"source5digit geometry missing");require(password->size()==QSize(300,61) && password->font().pixelSize()==16 && password->echoMode()==QLineEdit::Password && password->contentsMargins()==QMargins(1,26,1,5) && password->textMargins()==QMargins(),"source masked password61/font16/Qt inset adjustment missing");
-            code_next->click();require(modes->currentIndex()==3 && otp->code().isEmpty(),"empty code was accepted");otp->setCode("12345");{QEventLoop settle;QTimer::singleShot(350,&settle,&QEventLoop::quit);settle.exec();}capture("login-code-unavailable-runtime");dynamic_cast<NativeIntroStepPage*>(modes->widget(3))->hideError();{QEventLoop settle;QTimer::singleShot(250,&settle,&QEventLoop::quit);settle.exec();}capture("login-code-runtime");code_next->click();require(wait([&] {return modes->currentIndex()==4;}),"valid preview code rejected");require(otp->code().isEmpty(),"forward password replacement retained code");require(history->historyDepth()==4&&history->previousIndex()==1,"password replacement retained code in history");geometry(4,password,0,74);
+            code_next->click();require(modes->currentIndex()==3 && otp->code().isEmpty(),"empty code was accepted");otp->setCode("12345");{QEventLoop settle;QTimer::singleShot(350,&settle,&QEventLoop::quit);settle.exec();}capture("login-code-unavailable-runtime");dynamic_cast<NativeIntroStepPage*>(modes->widget(3))->hideError();{QEventLoop settle;QTimer::singleShot(250,&settle,&QEventLoop::quit);settle.exec();}capture("login-code-runtime");code_next->click();require(wait([&] {return modes->currentIndex()==4&&!intro->isAnimating();}),"valid preview code rejected");require(otp->code().isEmpty(),"forward password replacement retained code");require(history->historyDepth()==4&&history->previousIndex()==1,"password replacement retained code in history");geometry(4,password,0,74);
             for(const auto target:QList<QSize>{QSize(760,580),QSize(1100,920)}) {resize(target);qApp->processEvents();geometry(4,password,0,74);}resize(originalSize);qApp->processEvents();password->setText("Kept preview input");button(modes->widget(4),"Forgot password?")->click();require(password->text()=="Kept preview input" && dynamic_cast<NativeIntroStepPage*>(modes->widget(4))->errorShown() && modes->currentIndex()==4,"unavailable password recovery discarded input");password->clear();
-            password_next->click();require(modes->currentIndex()==4 && !logged_in_ && dynamic_cast<NativeFloatingLineEdit*>(password)->errorShown(),"empty cloud password was accepted");{QEventLoop settle;QTimer::singleShot(350,&settle,&QEventLoop::quit);settle.exec();}capture("login-password-runtime");password->setText("Discarded preview password");back->click();require(modes->currentIndex()==1 && password->text().isEmpty() && otp->code().isEmpty(),"password replacement Back did not restore phone and clear data");
-            login_next_->click();otp->setCode("54321");code_next->click();back->click();qApp->processEvents();require(modes->currentIndex()==1 && otp->code().isEmpty(),"stale queued code advance crossed Back");
-            login_next_->click();for(const auto ch:QString("12345")) {QKeyEvent digit(QEvent::KeyPress,Qt::Key_0+ch.digitValue(),Qt::NoModifier,QString(ch));QApplication::sendEvent(otp,&digit);}require(wait([&] {return modes->currentIndex()==4;}),"complete digit entry did not auto-advance");
+            password_next->click();require(modes->currentIndex()==4 && !logged_in_ && dynamic_cast<NativeFloatingLineEdit*>(password)->errorShown(),"empty cloud password was accepted");{QEventLoop settle;QTimer::singleShot(350,&settle,&QEventLoop::quit);settle.exec();}capture("login-password-runtime");password->setText("Discarded preview password");back->click();finishNavigation();require(modes->currentIndex()==1 && password->text().isEmpty() && otp->code().isEmpty(),"password replacement Back did not restore phone and clear data");
+            login_next_->click();finishNavigation();otp->setCode("54321");code_next->click();back->click();finishNavigation();qApp->processEvents();require(modes->currentIndex()==1 && otp->code().isEmpty(),"stale queued code advance crossed Back");
+            login_next_->click();finishNavigation();for(const auto ch:QString("12345")) {QKeyEvent digit(QEvent::KeyPress,Qt::Key_0+ch.digitValue(),Qt::NoModifier,QString(ch));QApplication::sendEvent(otp,&digit);}require(wait([&] {return modes->currentIndex()==4&&!intro->isAnimating();}),"complete digit entry did not auto-advance");
             password->setText("preview-only");QKeyEvent passwordEnter(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier);QApplication::sendEvent(password,&passwordEnter);require(wait([this] {return logged_in_ && client_;}),"local preview login did not finish");require(desktop_ui::is_preview_backend(*client_) && active_cache_file_.empty(),"preview login crossed provider/cache boundary");
             std::cout << "[ok ] welcome/QR/phone231countries/code/password validation and Back navigation\n"; std::cout << "desktop preview login frontend smoke ok\n"; qApp->exit(0);
         } catch(const std::exception& error) { std::cerr << "desktop preview login frontend smoke failed: " << error.what() << "\n"; qApp->exit(1); }
