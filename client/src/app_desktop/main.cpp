@@ -4100,7 +4100,7 @@ const NativeIntroColors& native_intro_colors() {
     return colors[static_cast<int>(desktop_ui::design::active_theme_variant())];
 }
 
-QPixmap login_welcome_hero_pixmap(int width, int height, qreal dpr = 1.0) {
+QPixmap login_welcome_hero_pixmap(int width, int height, qreal dpr = 1.0, desktop_ui::NativeIntroCoverArtwork* artwork = nullptr) {
     QPixmap pixmap(qRound(width * dpr), qRound(height * dpr));
     pixmap.setDevicePixelRatio(dpr);
     pixmap.fill(Qt::transparent);
@@ -4125,6 +4125,11 @@ QPixmap login_welcome_hero_pixmap(int width, int height, qreal dpr = 1.0) {
         gradient.setPixel(0, y, qRgb(channel(top.red(), bottom.red()), channel(top.green(), bottom.green()), channel(top.blue(), bottom.blue())));
     }
     painter.drawImage(QRect(0, 0, width, height), gradient);
+    if(artwork){
+        // Retain the original packed gradient, expanded at the capture DPR.
+        auto image=gradient.scaled(std::max(1,qRound(dpr)),gradient.height());
+        image.setDevicePixelRatio(dpr);artwork->gradient=QPixmap::fromImage(image);
+    }
     const int scale = dpr >= 2.5 ? 3 : dpr >= 1.5 ? 2 : 1;
     auto mask = [scale](const QString& name, const QColor& color) {
         const auto suffix = scale == 1 ? QString() : QStringLiteral("@%1x").arg(scale);
@@ -4149,13 +4154,14 @@ QPixmap login_welcome_hero_pixmap(int width, int height, qreal dpr = 1.0) {
         right = -outside - left;
     }
     const auto icons = ink(colors.icons);
-    painter.drawPixmap(left, height - 160, mask("left", icons));
-    painter.drawPixmap(width - right - 280, height - 160, mask("right", icons));
-    const QPoint plane((width - 202) / 2 - 50, 46);
-    painter.drawPixmap(plane, mask("plane_trace", ink(colors.trace)));
-    painter.drawPixmap(plane, mask("plane_inner", ink(colors.inner)));
-    painter.drawPixmap(plane, mask("plane_outer", ink(colors.outer)));
-    painter.drawPixmap(plane, mask("plane_top", Qt::white));
+    const auto leftLayer=mask("left",icons),rightLayer=mask("right",icons);
+    const std::array<QPixmap,4> planeLayers={mask("plane_trace",ink(colors.trace)),
+        mask("plane_inner",ink(colors.inner)),mask("plane_outer",ink(colors.outer)),mask("plane_top",Qt::white)};
+    painter.drawPixmap(left,height-160,leftLayer);
+    painter.drawPixmap(width-right-280,height-160,rightLayer);
+    const QPoint plane((width-202)/2-50,46);
+    for(const auto& layer:planeLayers)painter.drawPixmap(plane,layer);
+    if(artwork){artwork->left=leftLayer;artwork->right=rightLayer;artwork->plane=planeLayers;}
     return pixmap;
 }
 

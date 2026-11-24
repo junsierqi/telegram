@@ -62,6 +62,27 @@ void paint_native_media_badges(QPainter& painter,QRect preview,bool high_quality
 [[nodiscard]] QImage native_video_frame_image(const QVideoFrame& frame);
 #endif
 
+// intro_step.cpp / CrossFadeAnimation: immutable source-scale animation caches.
+struct NativeIntroCoverArtwork {
+    QPixmap gradient, left, right;
+    std::array<QPixmap,4> plane;
+};
+struct NativeIntroCrossFadePart { QPixmap snapshot; QPoint position; };
+struct NativeIntroCrossFadeData {
+    QImage full; QVector<int> line_widths; QPoint position; QMargins margin;
+    Qt::Alignment alignment=Qt::AlignLeft;
+    int line_height=0,line_add_top=0,font_height=0,pixel_ratio=1;
+};
+NativeIntroCrossFadePart prepare_native_intro_crossfade_part(
+    const NativeIntroCrossFadeData& data,int index,int other_line_width);
+void paint_native_intro_cover(QPainter& painter,const NativeIntroCoverArtwork& artwork,
+    int width,int top,bool arriving_cover);
+void paint_native_intro_crossfade(QPainter& painter,const NativeIntroCrossFadePart& was,
+    const NativeIntroCrossFadePart& now,QColor background,int pixel_ratio,
+    qreal position_ready,qreal alpha_was,qreal alpha_now);
+void paint_native_intro_content(QPainter& painter,const QPixmap& snapshot,
+    int content_left,int height,qreal alpha,qreal hidden);
+
 // lib_ui SlideAnimation: non-overflow intro snapshots and source easing.
 bool paint_native_intro_slide(QPainter& painter,const QPixmap& departing,
     const QPixmap& arriving,QPoint origin,bool back,qreal progress);

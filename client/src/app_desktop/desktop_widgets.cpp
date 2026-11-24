@@ -2708,6 +2708,115 @@ public:
 
 };
 
+NativeIntroCrossFadePart prepare_native_intro_crossfade_part(const NativeIntroCrossFadeData& data,int index,int other_line_width){
+    NativeIntroCrossFadePart result;
+    if(index<0||data.pixel_ratio<1)return result;
+    int lineWidth=index<data.line_widths.size()?data.line_widths[index]:-1;
+    if(lineWidth<0)lineWidth=other_line_width;
+    const int ratio=data.pixel_ratio,fullWidth=data.full.width()/ratio;
+    const int top=index*data.line_height+data.line_add_top;
+    int left=0;
+    if(data.alignment&Qt::AlignHCenter)left+=(fullWidth-lineWidth)/2;
+    else if(data.alignment&Qt::AlignRight)left+=fullWidth-lineWidth;
+    const auto rect=data.full.rect().intersected(QRect(left*ratio,top*ratio,lineWidth*ratio,data.font_height*ratio));
+    if(!rect.isEmpty()){
+        result.snapshot=QPixmap::fromImage(data.full.copy(rect));
+        result.snapshot.setDevicePixelRatio(ratio);
+    }
+    result.position=data.position+QPoint(data.margin.left()+left,data.margin.top()+top);
+    return result;
+}
+
+void paint_native_intro_crossfade(QPainter& p,const NativeIntroCrossFadePart& was,
+    const NativeIntroCrossFadePart& now,QColor background,int pixel_ratio,
+    qreal positionReady,qreal alphaWas,qreal alphaNow){
+    if(pixel_ratio<1||!std::isfinite(positionReady)||!std::isfinite(alphaWas)||!std::isfinite(alphaNow))return;
+    const auto interpolate=[](int a,int b,qreal progress){return qRound(a+(b-a)*progress);};
+    auto &snapshotWas = was.snapshot;
+	auto &snapshotNow = now.snapshot;
+	if (snapshotWas.isNull() && snapshotNow.isNull()) {
+		// This can happen if both labels have an empty line or if one
+		// label has an empty line where the second one already ended.
+		// In this case lineWidth is zero and snapshot is null.
+		return;
+	}
+
+	p.save();
+	const auto pixelRatio = pixel_ratio;
+	auto positionWas = was.position;
+	auto positionNow = now.position;
+	auto left = interpolate(positionWas.x(), positionNow.x(), positionReady);
+	auto topDelta = (snapshotNow.height() / pixelRatio) - (snapshotWas.height() / pixelRatio);
+	auto widthDelta = (snapshotNow.width() / pixelRatio) - (snapshotWas.width() / pixelRatio);
+	auto topWas = interpolate(positionWas.y(), positionNow.y() + topDelta, positionReady);
+	auto topNow = topWas - topDelta;
+
+	p.setOpacity(alphaWas);
+	if (!snapshotWas.isNull()) {
+		p.drawPixmap(left, topWas, snapshotWas);
+		if (topDelta > 0) {
+			p.fillRect(left, topWas - topDelta, snapshotWas.width() / pixelRatio, topDelta, background);
+		}
+		if (widthDelta > 0) {
+			p.fillRect(left + (snapshotWas.width() / pixelRatio), topNow, widthDelta, snapshotNow.height() / pixelRatio, background);
+		}
+	}
+
+	p.setOpacity(alphaNow);
+	if (!snapshotNow.isNull()) {
+		p.drawPixmap(left, topNow, snapshotNow);
+		if (topDelta < 0) {
+			p.fillRect(left, topNow + topDelta, snapshotNow.width() / pixelRatio, -topDelta, background);
+		}
+		if (widthDelta < 0) {
+			p.fillRect(left + (snapshotNow.width() / pixelRatio), topWas, -widthDelta, snapshotWas.height() / pixelRatio, background);
+		}
+	}
+
+    p.restore();
+}
+
+void paint_native_intro_content(QPainter& p,const QPixmap& snapshot,int content_left,
+    int height,qreal alpha,qreal hidden){
+    if(snapshot.isNull()||!std::isfinite(alpha)||!std::isfinite(hidden))return;
+    const int ratio=std::max(1,qRound(snapshot.devicePixelRatio()));
+    const int top=qRound(height-snapshot.height()/ratio+(snapshot.height()/ratio)*hidden);
+    if(top>=height)return;
+    p.save();p.setOpacity(alpha);
+    p.drawPixmap(QPoint(content_left,top),snapshot,QRect(0,0,snapshot.width(),(height-top)*ratio));
+    p.restore();
+}
+
+void paint_native_intro_cover(QPainter& p,const NativeIntroCoverArtwork& art,int width,int top,bool arriving_cover){
+    const int ratio=std::max(1,qRound(art.gradient.devicePixelRatio()));
+    const int coverHeight=top+208;
+    if(width<=0||top>0||top< -208)return;
+    p.save();
+    if(coverHeight>0&&!art.gradient.isNull())p.drawPixmap(QRect(0,0,width,coverHeight),art.gradient,
+        QRect(0,-top*ratio,art.gradient.width(),coverHeight*ratio));
+    const auto logical=[](const QPixmap& pixmap){return QSize(pixmap.width()/std::max(1,qRound(pixmap.devicePixelRatio())),pixmap.height()/std::max(1,qRound(pixmap.devicePixelRatio())));};
+    const auto leftSize=logical(art.left),rightSize=logical(art.right);
+    int left=0,right=0;
+    if(width<880){
+        const int maxSkip=880-leftSize.width()-rightSize.width();
+        const int skip=120+(maxSkip-120)*(width-380)/(880-380);
+        const int outside=skip+leftSize.width()+rightSize.width()-width;
+        left=-outside/2;right=-outside-left;
+    }
+    if(top<0){
+        const qreal shown=qreal(coverHeight)/208;
+        left=qRound(shown*(left+leftSize.width()))-leftSize.width();
+        right=qRound(shown*(right+rightSize.width()))-rightSize.width();
+    }
+    p.drawPixmap(left,coverHeight-leftSize.height(),art.left);
+    p.drawPixmap(width-right-rightSize.width(),coverHeight-rightSize.height(),art.right);
+    int planeLeft=(width-202)/2-50;
+    // Source float64(int48 / int38) intentionally divides before conversion.
+    if(top<0&&!arriving_cover)planeLeft-=qRound(qreal(48/38)*top);
+    for(const auto& layer:art.plane)p.drawPixmap(planeLeft,top+46,layer);
+    p.restore();
+}
+
 bool paint_native_intro_slide(QPainter& painter,const QPixmap& departing,const QPixmap& arriving,QPoint origin,bool back,qreal progress){
     if(departing.isNull()||arriving.isNull()||!std::isfinite(progress))return false;
     progress=std::clamp(progress,qreal(0),qreal(1));
