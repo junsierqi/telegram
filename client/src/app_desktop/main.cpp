@@ -1566,7 +1566,7 @@ protected:
     QRectF boundingRectFor(const QRectF& source) const override {
         const auto expanded=source.adjusted(-source.width()*.03125-1,-source.height()*.03125-1,source.width()*.03125+1,source.height()*.03125+1);
         auto result=expanded;
-        for(const auto& copy:copies_) if(copy->motion.state()!=QAbstractAnimation::Stopped) result=result.united(expanded.translated(copy->x-target_.x(),copy->row-target_.y()));
+        for(const auto& copy:copies_) if(copy->motion.state()!=QAbstractAnimation::Stopped) result=result.united(expanded.translated(qRound(copy->x)-target_.x(),copy->row-target_.y()));
         return result;
     }
     void draw(QPainter* painter) override {
@@ -1576,7 +1576,9 @@ protected:
         painter->save(); painter->setRenderHints(QPainter::SmoothPixmapTransform|QPainter::Antialiasing); painter->setOpacity(std::min(qreal(1),factor_));
         const auto paint=[&](QPointF shift) { painter->save(); painter->translate(shift+center); painter->scale(factor_,factor_); painter->translate(-center); painter->drawPixmap(offset,image); painter->restore(); };
         bool moving=false;
-        for(const auto& copy:copies_) if(copy->motion.state()!=QAbstractAnimation::Stopped) { moving=true; paint(QPointF(copy->x-target_.x(),copy->row-target_.y())); }
+        // MultiSelect::Item::paint rounds each logical copy position before
+        // painting; rounding after DPR scaling shifts odd physical pixels.
+        for(const auto& copy:copies_) if(copy->motion.state()!=QAbstractAnimation::Stopped) { moving=true; paint(QPointF(qRound(copy->x)-target_.x(),copy->row-target_.y())); }
         if(!moving) paint({});
         painter->restore();
     }
@@ -21336,8 +21338,17 @@ protected:
             QVariantAnimation* incoming_slide=nullptr;
             for(auto* slide:active_slides) if(slide->property("sourceRowY").toInt()==friend_chip->y()) incoming_slide=slide;
             require(incoming_slide,"incoming member row copy missing");
-            const auto incoming_avatar=avatar_pixmap_for(str(friend_chip->property("peerUserId").toString()),"Hello Friend",32).toImage();
-            const auto incoming_pixel=QPoint(qRound((incoming_slide->currentValue().toReal()+16)*sliding_dpr),qRound((friend_chip->y()+26)*sliding_dpr));
+            const auto incoming_avatar_source=avatar_pixmap_for(str(friend_chip->property("peerUserId").toString()),"Hello Friend",32);
+            // The app-wide maximum DPR may differ from this window's DPR.
+            // Compare source avatar identity on the actual target raster.
+            QImage incoming_avatar(QSize(qRound(32*sliding_dpr),qRound(32*sliding_dpr)),QImage::Format_ARGB32_Premultiplied);incoming_avatar.setDevicePixelRatio(sliding_dpr);incoming_avatar.fill(Qt::transparent);
+            {QPainter reference(&incoming_avatar);reference.setRenderHint(QPainter::Antialiasing);reference.drawPixmap(0,0,incoming_avatar_source);}
+            const auto incoming_pixel=QPoint(qRound((qRound(incoming_slide->currentValue().toReal())+16)*sliding_dpr),qRound((friend_chip->y()+26)*sliding_dpr));
+            if(sliding_canvas.pixelColor(incoming_pixel)!=incoming_avatar.pixelColor(qRound(16*sliding_dpr),qRound(26*sliding_dpr))) {
+                auto* hover=friend_chip->findChild<QVariantAnimation*>("memberChipHover");auto* appear=friend_chip->findChild<QVariantAnimation*>("memberChipAppear");
+                std::cout<<"[member-pixel] dpr="<<sliding_dpr<<" chip="<<friend_chip->x()<<","<<friend_chip->y()<<" incoming="<<incoming_slide->currentValue().toReal()<<" time="<<incoming_slide->currentTime()<<" sample="<<incoming_pixel.x()<<","<<incoming_pixel.y()<<" actual="<<sliding_canvas.pixelColor(incoming_pixel).name().toStdString()<<" expected="<<incoming_avatar.pixelColor(qRound(16*sliding_dpr),qRound(26*sliding_dpr)).name().toStdString()<<" hover="<<(hover?hover->currentValue().toReal():-1.)<<" underMouse="<<friend_chip->underMouse()<<" focus="<<friend_chip->hasFocus()<<" appear="<<(appear?appear->currentValue().toReal():-1.)<<" canvas="<<sliding_canvas.width()<<","<<sliding_canvas.height()<<" avatar="<<incoming_avatar.width()<<","<<incoming_avatar.height()<<std::endl;
+                if(!args_.smoke_save_dir.empty()){sliding_canvas.save(QDir(qstr(args_.smoke_save_dir)).filePath("group-member-cross-row-failed-canvas.png"));incoming_avatar.save(QDir(qstr(args_.smoke_save_dir)).filePath("group-member-cross-row-expected-avatar.png"));friend_chip->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("group-member-cross-row-failed-chip.png"));}
+            }
             require(sliding_canvas.pixelColor(incoming_pixel)==incoming_avatar.pixelColor(qRound(16*sliding_dpr),qRound(26*sliding_dpr)),"incoming row pixel belongs to another member or lacks its source avatar");
             if(!args_.smoke_save_dir.empty()) friend_chip->parentWidget()->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("group-member-cross-row-slow-fixture.png"));
             for(auto* slide:all_slides) slide->resume(); if(replay_height) replay_height->resume();
