@@ -2526,7 +2526,7 @@ public:
         editor_=new NativeContactNoteEditor(this); editor_->setObjectName("giftMessage"); editor_->setAccessibleName("Enter Message"); editor_->setPlaceholderText("Enter Message"); editor_->setProperty("nativeGiftNoNewlines",true);editor_->setNoNewlines(true);editor_->setQuoteObjectsEnabled(true); editor_->setHardLimit(255);
         editor_->setFrameShape(QFrame::NoFrame); editor_->setTabChangesFocus(true); editor_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff); editor_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff); editor_->document()->setDocumentMargin(0); editor_->viewport()->setAutoFillBackground(false);
         QFont font("Open Sans"); font.setPixelSize(13); editor_->setFont(font); setFocusProxy(editor_);
-        emoji_=new QToolButton(parent); emoji_->setObjectName("giftMessageEmoji"); emoji_->setAccessibleName("Choose emoji"); emoji_->setFixedSize(40,36); emoji_->setIconSize(QSize(24,24)); emoji_->setStyleSheet("background:transparent;border:0;padding:0;");
+        emoji_=new NativeFieldEmojiToggle(parent); emoji_->setObjectName("giftMessageEmoji"); emoji_->setAccessibleName("Choose emoji"); emoji_->setFixedSize(30,30); emoji_->installEventFilter(this); emoji_->setIconSize(QSize(24,24)); emoji_->setStyleSheet("background:transparent;border:0;padding:0;");
         counter_=new QLabel(parent); counter_->setObjectName("giftMessageCounter"); counter_->setAlignment(Qt::AlignRight|Qt::AlignTop); counter_->setFont(font); counter_->setAttribute(Qt::WA_TransparentForMouseEvents);
         connect(this,&QObject::destroyed,emoji_,&QObject::deleteLater); connect(this,&QObject::destroyed,counter_,&QObject::deleteLater);
         connect(editor_,&NativeTaggedTextEdit::textChanged,this,[this] { fit(); });
@@ -2539,23 +2539,25 @@ public:
     void refreshNativePalette() {
         editor_->setStyleSheet(QString("QTextEdit {background:transparent;border:0;padding:0;font-family:'Open Sans';font-size:13px;color:%1;}").arg(native_resolved_color("windowFg",native_settings_body_ink()).name()));
         auto palette=editor_->palette(); palette.setColor(QPalette::PlaceholderText,native_resolved_color("placeholderFg",native_settings_muted_ink())); editor_->setPalette(palette);
-        emoji_->setIcon(desktop_assets::native_icon("smile",24,native_settings_muted_ink()));
+        refreshEmojiIcon();
         counter_->setStyleSheet(QString("background:transparent;color:%1;").arg(native_resolved_color("windowSubTextFg",native_settings_muted_ink()).name())); fit(); update();
     }
 protected:
+    bool eventFilter(QObject* watched,QEvent* event) override {if(watched==emoji_&&(event->type()==QEvent::Enter||event->type()==QEvent::Leave)){emojiHovered_=event->type()==QEvent::Enter;refreshEmojiIcon();}return QWidget::eventFilter(watched,event);}
     void resizeEvent(QResizeEvent* event) override { QWidget::resizeEvent(event); fit(); }
     void moveEvent(QMoveEvent* event) override { QWidget::moveEvent(event); fit(); }
     void paintEvent(QPaintEvent*) override { QPainter p(this); p.fillRect(rect(),native_resolved_color("boxBg",Qt::white)); }
 private:
+    void refreshEmojiIcon() {emoji_->setIcon(desktop_assets::native_icon("smile",24,native_resolved_color(emojiHovered_ ? "historyComposeIconFgOver" : "historyComposeIconFg",native_settings_muted_ink())));}
     void fit() {
         if(sizing_ || !editor_) return; const QScopedValueRollback guard(sizing_,true);
         editor_->setGeometry(2,0,std::max(1,width()-34),std::max(20,height()));
         const int desired=std::clamp(int(std::ceil(editor_->renderedTextHeight())),20,48);
         if(height()!=desired) setFixedHeight(desired); editor_->resize(std::max(1,width()-34),desired);
-        const auto offset=pos(); emoji_->move(offset+QPoint(std::max(0,width()-40),-7)); counter_->setGeometry(QRect(offset+QPoint(std::max(0,width()-40),28),QSize(40,20)));
+        const auto offset=pos(); emoji_->move(offset+QPoint(std::max(0,width()-emoji_->width()),-7)); counter_->setGeometry(QRect(offset+QPoint(std::max(0,width()-40),28),QSize(40,20)));
         const int remaining=remainingCharacters(); counter_->setText(QString::number(remaining)); counter_->setVisible(remaining<=20); emoji_->raise(); counter_->raise();
     }
-    NativeContactNoteEditor* editor_=nullptr; QToolButton* emoji_=nullptr; QLabel* counter_=nullptr; bool sizing_=false;
+    NativeContactNoteEditor* editor_=nullptr; QToolButton* emoji_=nullptr; QLabel* counter_=nullptr; bool sizing_=false,emojiHovered_=false;
 };
 
 class NativeGiftPreview final : public QWidget {
@@ -14871,16 +14873,12 @@ protected:
         auto* fieldWrap=new QWidget(); fieldWrap->setProperty("nativeGiftBackground","transparent"); auto* fieldLayout=new QVBoxLayout(fieldWrap); fieldLayout->setContentsMargins(20,15,20,11); auto* field=new NativeGiftMessageField(fieldWrap); fieldLayout->addWidget(field); body->addWidget(fieldWrap);
         configure_rich_input(field->editor(),false,[this,context,page=QPointer<NativeGiftDialog>(dialog)] {return page && page->isVisible() && gift_context_valid(context);});
         field->editor()->setFormattingTagsSubset({"**","__","^^","~~","||"});
-        auto emojiPopup=std::make_shared<QPointer<NativeEmojiPanel>>();
-        connect(field->emojiButton(),&QToolButton::clicked,dialog,[this,context,page=QPointer<NativeGiftDialog>(dialog),field,emojiPopup] {
-            if(!page || !gift_context_valid(context)) { if(page) page->reject(); return; }
-            if(*emojiPopup && (*emojiPopup)->isVisible()) { (*emojiPopup)->close(); return; }
-            if(*emojiPopup) (*emojiPopup)->deleteLater();
-            auto* panel=new NativeEmojiPanel(page,NativeEmojiPanel::Mode::EmojiOnly); *emojiPopup=panel;
-            connect(page,&QDialog::finished,panel,&QWidget::close);
-            connect(panel,&NativeEmojiPanel::tokenSelected,page,[this,context,editor=QPointer<NativeTaggedTextEdit>(field->editor())](const QString& token) { if(!editor || !gift_context_valid(context)) return; editor->insertPlainText(token); editor->setFocus(); });
-            const auto* anchor=field->emojiButton(); panel->showAt(QRect(anchor->mapToGlobal(QPoint()),anchor->size()));
-        });
+        ensure_modal_host();auto* anchor=field->emojiButton();auto* emojiPanel=new NativeEmojiPanel(modal_host_,NativeEmojiPanel::Mode::EmojiOnly);emojiPanel->setObjectName("giftMessageEmojiPanel");emojiPanel->setEmbedded(true);emojiPanel->setHoverEnabled(true);emojiPanel->setFieldAnchor(anchor,NativeEmojiPanel::FieldPlacement::Above);
+        const auto emojiValid=[this,context,page=QPointer<NativeGiftDialog>(dialog),editor=QPointer<NativeTaggedTextEdit>(field->editor()),button=QPointer<QToolButton>(anchor)] {return page&&page->isVisible()&&editor&&editor->isVisible()&&editor->isEnabled()&&button&&button->isVisible()&&page->isAncestorOf(editor)&&page->isAncestorOf(button)&&gift_context_valid(context)&&modal_host_&&modal_host_->activeDialog()==page;};
+        emojiPanel->setSelectionGuard(emojiValid);emojiPanel->setRecentTokensProvider([this]{QStringList recent;for(const auto& token:recent_composer_tokens_)if(!token.startsWith('['))recent.push_back(token);return recent;});
+        connect(dialog,&QDialog::finished,emojiPanel,&QWidget::hide);connect(dialog,&QObject::destroyed,emojiPanel,&QObject::deleteLater);
+        connect(anchor,&QToolButton::clicked,emojiPanel,[emojiPanel,anchor]{if(emojiPanel->isVisible()&&!emojiPanel->isHiding())emojiPanel->hideAnimated();else emojiPanel->showAt(anchor);});
+        connect(emojiPanel,&NativeEmojiPanel::tokenSelected,dialog,[this,emojiValid,editor=QPointer<NativeTaggedTextEdit>(field->editor())](const QString& token){if(!editor||!emojiValid())return;remember_recent_composer_token(token);if(editor&&emojiValid())editor->insertPlainText(token);});
         connect(field->editor(),&NativeTaggedTextEdit::textChanged,dialog,[field,preview] { preview->setMessage(field->editor()->appliedRichState()); });
         auto* divider=new NativeSettingsDivider(); body->addWidget(divider);
         NativeSettingsToggleRow* anonymous=nullptr;
@@ -20473,9 +20471,15 @@ protected:
         field->editor()->setPlainText("Enjoy it"); field->editor()->setFocus(); QKeyEvent enter(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier); QApplication::sendEvent(field->editor(),&enter); require(!field->editor()->toPlainText().contains('\n') && attempts().empty(),"gift NoNewlines input accepted Enter/submitted unexpectedly");
         { auto saved=snapshot_native_clipboard(); const auto restoreClipboard=qScopeGuard([saved=std::move(saved)]() mutable { QApplication::clipboard()->setMimeData(saved.release()); });
             field->editor()->clear(); QApplication::clipboard()->setText(QString("One")+QChar(10)+"Two"); field->editor()->paste(); require(field->editor()->toPlainText()=="One Two","gift paste retained a newline"); }
-        field->editor()->clear(); field->emojiButton()->click(); qApp->processEvents();
-        QPointer<NativeEmojiPanel> chooser=dynamic_cast<NativeEmojiPanel*>(first_top_level("emojiPanelPopup")); require(chooser,"gift emoji button did not open picker");
-        const char32_t smile=0x1f600; const auto token=QString::fromUcs4(&smile,1); chooser->tokenSelected(token); qApp->processEvents(); require(field->editor()->toPlainText()==token && composer_snapshot().text==draft.text,"gift emoji targeted main composer orlost token"); if(chooser) chooser->close();
+        field->editor()->clear();auto* emoji=field->emojiButton();require(emoji->size()==QSize(30,30)&&emoji->pos()==field->pos()+QPoint(field->width()-30,-7)&&emoji->focusPolicy()==Qt::NoFocus&&emoji->cursor().shape()==Qt::PointingHandCursor,"gift source button geometry/focus/cursor mismatch");field->editor()->setFocus();emoji->click();qApp->processEvents();
+        QPointer<NativeEmojiPanel> chooser;for(auto* panel:modal_host_->findChildren<NativeEmojiPanel*>("giftMessageEmojiPanel"))if(panel->selectionContextValid())chooser=panel;require(chooser&&chooser->isVisible()&&!chooser->isWindow()&&chooser->belongsToFieldOwner(send),"gift retained owned emoji panel absent");
+        require(wait([&]{return chooser->findChild<QVariantAnimation*>("emojiPanelReveal")->state()==QAbstractAnimation::Stopped;}),"gift emoji reveal did not finish");auto* footer=chooser->findChild<QWidget*>("emojiPanelCategories");require(footer->y()==chooser->height()-36,"gift source Above panel footer moved to top");
+        const char32_t smile=0x1f600;const auto token=QString::fromUcs4(&smile,1);const auto beforeChoice=field->editor()->richState();auto* search=chooser->findChild<NativeTaggedTextEdit*>("emojiPanelSearch");search->setFocus();QKeyEvent letter(QEvent::KeyPress,0,Qt::NoModifier,token);QApplication::sendEvent(search,&letter);require(search->hasFocus()&&search->toPlainText()==token&&emoji->isVisible(),"gift search routing or always-visible button policy failed");
+        QPushButton* result=nullptr;for(auto* cell:chooser->findChildren<QPushButton*>("emojiToken"))if(cell->property("emojiSearchResult").toBool()&&cell->isVisible())result=cell;require(result,"gift search literal result absent");const auto choose=[&]{const QPointF point(result->rect().center()),global(result->mapToGlobal(result->rect().center()));QMouseEvent press(QEvent::MouseButtonPress,point,global,Qt::LeftButton,Qt::LeftButton,Qt::NoModifier),release(QEvent::MouseButtonRelease,point,global,Qt::LeftButton,Qt::NoButton,Qt::NoModifier);QApplication::sendEvent(result,&press);QApplication::sendEvent(result,&release);};
+        choose();require(field->editor()->toPlainText()==token&&composer_snapshot().text==draft.text&&chooser->isVisible(),"gift actual search choice targeted main composer or closed selector");field->editor()->undo();require(field->editor()->richState()==beforeChoice,"gift emoji Undo lost rich field");choose();choose();require(field->editor()->toPlainText()==token+token&&chooser->isVisible(),"gift repeated search choice failed");field->editor()->undo();field->editor()->undo();require(field->editor()->richState()==beforeChoice,"gift repeated emoji Undo failed");
+        auto cursor=search->textCursor();cursor.setPosition(0);search->setTextCursor(cursor);const auto stableResult=QPointer<QPushButton>(result);capture(chooser,"gift-message-emoji-search");chooser->hide();field->editor()->setFocus();emoji->click();require(chooser->isVisible()&&search->toPlainText()==token&&search->textCursor().position()==0&&stableResult,"gift retained reopen lost search/cursor/result");chooser->hide();search->clear();
+        const auto savedScopeStore=store_;store_.set_account_scope(savedScopeStore.account_scope()+"-stale-gift-selector");require(!chooser->selectionContextValid(),"gift emoji selector accepted changed account scope");store_=savedScopeStore;field->editor()->insertPlainText(token);
+        std::cout<<"[ok ] gift source30px always-visible NoFocus toggle, retained Above child/search/routed key+mouse/repeated Undo/reopen/current scope and parent composer isolation\n";
         const auto literalGiftMessage=QString::fromUtf8("<b>Gift  &  message</b> ")+token;
         field->editor()->setPlainText(literalGiftMessage); qApp->processEvents();
         auto* renderedGiftPreview=send->findChild<QWidget*>("giftSendPreview");
