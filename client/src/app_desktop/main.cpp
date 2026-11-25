@@ -2105,15 +2105,14 @@ protected:
         QPainter p(this); const auto variant=desktop_ui::design::active_theme_variant(); const int scheme=int(variant);
         if(menu_) { const auto origin=mapTo(menu_,QPoint()); QPainterPath mask; mask.addRoundedRect(QRectF(-origin.x(),-origin.y(),menu_->width(),menu_->height()),8,8); p.setClipPath(mask); }
         const char* bg[]={"#ffffff","#ffffff","#17212b","#282e33"},*over[]={"#f1f1f1","#f1f1f1","#232e3c","#313b43"},*ripples[]={"#e5e5e5","#e5e5e5","#24303d","#3f4850"},*icons[]={"#999999","#999999","#6c7883","#808080"};
-        const bool selected=underMouse() || isDown() || (menu_ && menu_->activeAction()==action_);
         const bool viewerMenu=menu_ && menu_->property("nativeViewerMenu").toBool();
+        const bool selected=(!viewerMenu || isEnabled()) && (underMouse() || isDown() || (menu_ && menu_->activeAction()==action_));
         p.fillRect(rect(),viewerMenu ? native_resolved_color(selected ? "groupCallMenuBgOver" : "groupCallMenuBg",QColor("#212d3b")) : desktop_ui::design::colorize_theme_color(QColor((selected ? over : bg)[scheme]),variant));
-        ripple_.paint(p,viewerMenu ? native_resolved_color("groupCallMenuBgRipple",QColor("#314153")) : desktop_ui::design::colorize_theme_color(QColor(ripples[scheme]),variant));
-        if(viewerMenu && !isEnabled()) p.setOpacity(.45);
-        const auto custom=action_ ? action_->property("nativeMenuInk").value<QColor>() : QColor(); const auto ink=custom.isValid() ? custom : attention_ ? native_attention_ink() : viewerMenu ? native_resolved_color("groupCallMenuFg",Qt::white) : native_contact_color(NativeContactColor::Name); p.setPen(ink); p.setFont(font());
+        if(!viewerMenu || isEnabled()) ripple_.paint(p,viewerMenu ? native_resolved_color("groupCallMenuBgRipple",QColor("#3a4047")) : desktop_ui::design::colorize_theme_color(QColor(ripples[scheme]),variant));
+        const auto custom=action_ ? action_->property("nativeMenuInk").value<QColor>() : QColor(); const auto ink=custom.isValid() ? custom : attention_ ? native_attention_ink() : viewerMenu ? native_resolved_color(isEnabled() ? "groupCallMembersFg" : "groupCallMemberNotJoinedStatus",isEnabled() ? QColor(Qt::white) : QColor("#91979e")) : native_contact_color(NativeContactColor::Name); p.setPen(ink); p.setFont(font());
         p.drawText(QPointF(54,8+qRound(QFontMetricsF(font()).ascent())),fontMetrics().elidedText(text(),Qt::ElideRight,std::max(0,width()-71)));
         const auto about=action_?action_->property("nativeMenuAbout").toString():QString();if(!about.isEmpty()){QFont aboutFont=font();aboutFont.setPixelSize(12);p.setFont(aboutFont);p.setPen(native_settings_muted_ink());p.drawText(QPointF(54,8+fontMetrics().height()+QFontMetricsF(aboutFont).ascent()),QFontMetrics(aboutFont).elidedText(about,Qt::ElideRight,qMax(0,width()-71)));}
-        const auto iconInk=custom.isValid() || attention_ ? ink : viewerMenu ? native_resolved_color("groupCallMemberNotJoinedStatus",QColor("#a0a6b1")) : desktop_ui::design::colorize_theme_color(QColor(icons[scheme]),variant); const auto overrideKey=action_ ? action_->property("nativeMenuIcon").toString() : QString(); const auto iconKey=overrideKey.isEmpty() ? key_ : overrideKey; const auto icon=iconKey.startsWith(":/") ? desktop_assets::application_grayscale_icon(iconKey,iconInk) : desktop_assets::native_icon(iconKey,24,iconInk); icon.paint(&p,QRect(15,about.isEmpty()?5:(height()-24)/2,24,24));
+        const auto iconInk=custom.isValid() || attention_ ? ink : viewerMenu ? native_resolved_color("mediaviewMenuFg",Qt::white) : desktop_ui::design::colorize_theme_color(QColor(icons[scheme]),variant); const auto overrideKey=action_ ? action_->property("nativeMenuIcon").toString() : QString(); const auto iconKey=overrideKey.isEmpty() ? key_ : overrideKey; const auto icon=iconKey.startsWith(":/") ? desktop_assets::application_grayscale_icon(iconKey,iconInk) : desktop_assets::native_icon(iconKey,24,iconInk); icon.paint(&p,QRect(15,about.isEmpty()?5:(height()-24)/2,24,24));
         const auto tiny=action_ ? action_->property("nativeMenuIconText").toString() : QString(); if(!tiny.isEmpty()) { auto font=this->font(); font.setPixelSize(8); font.setWeight(QFont::DemiBold); p.setFont(font); p.setPen(iconInk); p.drawText(QPoint(29,14),tiny); }
     }
 private:
@@ -9526,6 +9525,12 @@ private:
         menu->setStyleSheet(QString("QMenu {background:%1;border:none;border-radius:8px;padding:5px 0;}").arg(desktop_ui::design::active_theme().surface));
     }
 
+    void configure_native_viewer_menu(QMenu* menu) const {
+        configure_native_icon_menu(menu);
+        menu->setProperty("nativeViewerMenu",true);
+        menu->setStyleSheet(QString("QMenu {background:%1;border:none;border-radius:8px;padding:5px 0;}").arg(native_resolved_color("groupCallMenuBg",QColor("#292d33")).name()));
+    }
+
     QAction* add_native_icon_menu_action(QMenu* menu,const QString& label,const QString& icon,std::function<void()> handler,bool attention=false,const QString& about={}) {
         auto* action=new QWidgetAction(menu); action->setText(label); action->setProperty("attention",attention);action->setProperty("nativeMenuAbout",about);
         action->setDefaultWidget(new NativeIconMenuAction(menu,action,icon,attention)); menu->addAction(action);
@@ -13014,7 +13019,17 @@ protected:
         auto* viewer=new NativePhotoViewer({{"own-profile","","Profile photo",display_name_->text(),"","",image,true,false,"",NativePhotoContext::Profile}},0,this);viewer->setObjectName("ownProfilePhotoViewer");QPointer<NativePhotoViewer> guarded(viewer);viewer->contextValid=valid;
         viewer->copyRequested=[guarded,valid](int){if(guarded&&valid())QApplication::clipboard()->setImage(guarded->currentImage());};
         viewer->saveRequested=[this,guarded,valid](int){if(!guarded||!valid())return;const auto image=guarded->currentImage();const auto path=QFileDialog::getSaveFileName(this,"Save As...","photo.png","PNG image (*.png);;JPEG image (*.jpg)");if(path.isEmpty()||!guarded||!valid())return;if(!image.save(path))show_native_toast("Could not save this image.");};
-        viewer->moreRequested=[this,guarded,valid](QPoint point){if(!guarded||!valid())return;QMenu menu(this);menu.setObjectName("ownPhotoContextMenu");configure_telegram_menu(&menu);QObject::connect(guarded.data(),&QObject::destroyed,&menu,&QMenu::close);menu.addAction(line_icon("copy",24,native_settings_body_ink()),"Copy Image",&menu,[guarded,valid]{if(guarded&&valid())guarded->copyRequested(0);});menu.addAction(line_icon("menu_save_image",24,native_settings_body_ink()),"Save As...",&menu,[guarded,valid]{if(guarded&&valid())guarded->saveRequested(0);});menu.exec(point);};
+        viewer->moreRequested=[this,guarded,valid](QPoint point){
+            if(!guarded||!valid())return;
+            QMenu menu(this);menu.setObjectName("ownPhotoContextMenu");configure_native_viewer_menu(&menu);
+            QObject::connect(guarded.data(),&QObject::destroyed,&menu,&QMenu::close);
+            const auto iconInk=native_resolved_color("mediaviewMenuFg",Qt::white);
+            auto* copy=add_native_icon_menu_action(&menu,"Copy Image","copy",[guarded,valid]{if(guarded&&valid())guarded->copyRequested(0);});
+            copy->setIcon(line_icon("copy",24,iconInk));
+            auto* save=add_native_icon_menu_action(&menu,"Save As...","menu_download",[guarded,valid]{if(guarded&&valid())guarded->saveRequested(0);});
+            save->setIcon(line_icon("menu_download",24,iconInk));
+            menu.exec(point);
+        };
         viewer->select(0);viewer->show();viewer->raise();viewer->activateWindow();viewer->setFocus();
     }
     NativeOwnPhotoAction* attach_own_photo_action(QLabel* label,QDialog* page,bool changeOverlay,const QString& name) {
@@ -16787,12 +16802,33 @@ protected:
         std::cout<<"[ok ] native media/avatar preparation separation,small and wide source pixels,ratio menu/source icon/check/keyboard,locked/free corner geometry/diagonal cursors,cover fixed crop/Cancel/rotate/flip/Apply\n";
     }
 
+    void check_preview_media_menu_pixels(QMenu* menu,const std::vector<std::pair<QString,QString>>& sources) {
+        const auto require=[](bool ok,const char* message){if(!ok)throw std::runtime_error(message);};
+        require(menu&&menu->property("nativeViewerMenu").toBool(),"media menu source style missing");
+        for(const auto& [label,key]:sources){
+            QAction* action=nullptr;for(auto* candidate:menu->actions())if(candidate->text()==label)action=candidate;
+            auto* widgetAction=qobject_cast<QWidgetAction*>(action);auto* row=widgetAction?dynamic_cast<NativeIconMenuAction*>(widgetAction->defaultWidget()):nullptr;
+            require(row,"source media menu row missing");
+            const auto actual=row->grab().toImage();const auto ratio=actual.devicePixelRatio();
+            const bool selected=row->isEnabled()&&(row->underMouse()||row->isDown()||menu->activeAction()==action);
+            const auto background=native_resolved_color(selected?"groupCallMenuBgOver":"groupCallMenuBg",QColor("#292d33"));
+            const auto foreground=native_resolved_color("mediaviewMenuFg",Qt::white);
+            const auto icon=key.startsWith(":/")?desktop_assets::application_grayscale_icon(key,foreground):desktop_assets::native_icon(key,24,foreground);
+            require(!icon.isNull(),"source media menu icon unavailable");
+            QImage expected(actual.size(),QImage::Format_ARGB32_Premultiplied);expected.setDevicePixelRatio(ratio);expected.fill(background);
+            {QPainter painter(&expected);icon.paint(&painter,QRect(15,5,24,24));}
+            const QRect area(qFloor(15*ratio),qFloor(5*ratio),qCeil(24*ratio)+1,qCeil(24*ratio)+1);
+            for(int y=area.top();y<=area.bottom();++y)for(int x=area.left();x<=area.right();++x)
+                require(actual.rect().contains(x,y)&&actual.pixelColor(x,y)==expected.pixelColor(x,y),"actual media menu icon/background differs from source mask or color");
+        }
+    }
+
     void check_preview_own_photo_roles() {
         const auto require=[](bool value,const char* text){if(!value)throw std::runtime_error(text);};const auto savedPhoto=own_photo_preview_;const auto savedStore=store_;const auto savedScope=store_.account_scope();const auto viewerGeometry=QSettings().value("media_viewer/window_geometry");auto clipboard=snapshot_native_clipboard();
         const auto restore=qScopeGuard([this,savedPhoto,savedStore,viewerGeometry,saved=std::move(clipboard)]()mutable{for(auto* widget:findChildren<QWidget*>("ownProfilePhotoViewer"))widget->close();if(modal_host_)modal_host_->dismissAll();store_=savedStore;own_photo_preview_=savedPhoto;refresh_own_photo_preview();QApplication::clipboard()->setMimeData(saved.release());if(viewerGeometry.isValid())QSettings().setValue("media_viewer/window_geometry",viewerGeometry);else QSettings().remove("media_viewer/window_geometry");});own_photo_preview_={};refresh_own_photo_preview();
         const auto capture=[this](QWidget* widget,const QString& name){if(!args_.smoke_save_dir.empty())widget->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(name+".png"));};const auto settle=[]{QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);qApp->processEvents();};
         show_profile_reference_dialog();auto* profile=qobject_cast<QDialog*>(first_top_level("profileModal"));require(profile,"own photo profile absent");auto* label=profile->findChild<QLabel*>("profileModalAvatar");auto* action=dynamic_cast<NativeOwnPhotoAction*>(profile->findChild<QToolButton*>("profileModalPhotoAction"));require(label&&action&&action->testAttribute(Qt::WA_TransparentForMouseEvents)&&action->cursor().shape()==Qt::ArrowCursor,"source empty own photo must not become Choose Photo or show pointer");action->click();require(!first_top_level("photoEditorModal")&&!findChild<QWidget*>("ownProfilePhotoViewer"),"initials were opened or changed as a real photo");capture(profile,"own-photo-empty-profile-runtime");
-        QImage image(120,80,QImage::Format_RGB32);{QPainter p(&image);p.fillRect(0,0,60,80,Qt::red);p.fillRect(60,0,60,80,Qt::blue);}own_photo_preview_={image,client_,session_generation_,store_.current_user_id(),store_.account_scope()};refresh_own_photo_preview();require(!action->testAttribute(Qt::WA_TransparentForMouseEvents)&&label->property("selectedAvatarImage").value<QImage>()==image,"local photo did not enable source open role");action->click();settle();auto* viewer=dynamic_cast<NativePhotoViewer*>(findChild<QWidget*>("ownProfilePhotoViewer"));require(viewer&&viewer->isVisible()&&viewer->currentImage()==image,"source profile photo click did not open original image");require(viewer->accessibleName()=="Profile Photo","own photo header differs from source profile-photo context");require(!viewer->findChild<QToolButton*>("viewerShare")->isVisible(),"own local photo exposed unsupported Forward action");viewer->copyRequested(0);require(QApplication::clipboard()->image()==image,"own photo viewer Copy changed source image");capture(viewer,"own-photo-viewer-runtime");bool copyMenu=false;QApplication::clipboard()->setText("before own photo menu");QTimer::singleShot(0,this,[&]{if(auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget())){capture(menu,"own-photo-menu-runtime");for(auto* item:menu->actions())if(item->text()=="Copy Image"&&!item->icon().isNull()){copyMenu=true;item->trigger();}menu->close();}});viewer->findChild<QToolButton*>("viewerMore")->click();require(copyMenu&&QApplication::clipboard()->image()==image,"actual own photo native menu Copy missing");QApplication::clipboard()->setText("retain stale photo menu");bool closedMenu=false;QTimer::singleShot(0,this,[&]{if(auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget())){auto* copy=menu->actions().front();viewer->close();QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);closedMenu=true;copy->trigger();}});viewer->findChild<QToolButton*>("viewerMore")->click();require(closedMenu&&QApplication::clipboard()->text()=="retain stale photo menu","destroyed photo owner menu copied stale image");settle();
+        QImage image(120,80,QImage::Format_RGB32);{QPainter p(&image);p.fillRect(0,0,60,80,Qt::red);p.fillRect(60,0,60,80,Qt::blue);}own_photo_preview_={image,client_,session_generation_,store_.current_user_id(),store_.account_scope()};refresh_own_photo_preview();require(!action->testAttribute(Qt::WA_TransparentForMouseEvents)&&label->property("selectedAvatarImage").value<QImage>()==image,"local photo did not enable source open role");action->click();settle();auto* viewer=dynamic_cast<NativePhotoViewer*>(findChild<QWidget*>("ownProfilePhotoViewer"));require(viewer&&viewer->isVisible()&&viewer->currentImage()==image,"source profile photo click did not open original image");require(viewer->accessibleName()=="Profile Photo","own photo header differs from source profile-photo context");require(!viewer->findChild<QToolButton*>("viewerShare")->isVisible(),"own local photo exposed unsupported Forward action");viewer->copyRequested(0);require(QApplication::clipboard()->image()==image,"own photo viewer Copy changed source image");capture(viewer,"own-photo-viewer-runtime");bool copyMenu=false;QApplication::clipboard()->setText("before own photo menu");QTimer::singleShot(0,this,[&]{if(auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget())){require(menu->property("nativeViewerMenu").toBool(),"own photo menu did not use source media popup");{const auto popup=menu->grab().toImage();const auto ratio=popup.devicePixelRatio();require(popup.pixelColor(qRound(40*ratio),qRound(2*ratio))==native_resolved_color("groupCallMenuBg",QColor("#292d33")),"own photo menu background differs from source media menu");}check_preview_media_menu_pixels(menu,{{"Copy Image","copy"},{"Save As...","menu_download"}});capture(menu,"own-photo-menu-runtime");for(auto* item:menu->actions())if(item->text()=="Copy Image"&&!item->icon().isNull()){copyMenu=true;item->trigger();}menu->close();}});viewer->findChild<QToolButton*>("viewerMore")->click();require(copyMenu&&QApplication::clipboard()->image()==image,"actual own photo native menu Copy missing");QApplication::clipboard()->setText("retain stale photo menu");bool closedMenu=false;QTimer::singleShot(0,this,[&]{if(auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget())){auto* copy=menu->actions().front();viewer->close();QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);closedMenu=true;copy->trigger();}});viewer->findChild<QToolButton*>("viewerMore")->click();require(closedMenu&&QApplication::clipboard()->text()=="retain stale photo menu","destroyed photo owner menu copied stale image");settle();
         show_settings_hub();auto* settings=qobject_cast<QDialog*>(first_top_level("settingsHubModal"));require(settings,"photo settings absent");auto* settingsLabel=settings->findChild<QLabel*>("settingsAccountAvatar");auto* settingsAction=dynamic_cast<NativeOwnPhotoAction*>(settings->findChild<QToolButton*>("settingsAccountAvatarAction"));require(settingsAction&&settingsAction->size()==QSize(72,72)&&settingsAction->changeRect()==QRect(0,48,72,24)&&settingsLabel->property("selectedAvatarImage").value<QImage>()==image,"settings own photo/overlay source geometry missing");settingsAction->setProperty("nativePhotoHoverOverride",1.);capture(settings,"own-photo-settings-overlay-runtime");settingsAction->dispatch(QPoint(36,20));settle();viewer=dynamic_cast<NativePhotoViewer*>(findChild<QWidget*>("ownProfilePhotoViewer"));require(viewer&&viewer->currentImage()==image&&modal_host_->activeDialog()==settings,"settings avatar body opened profile instead of actual photo");viewer->close();settle();
         bool chooserSeen=false;QTimer::singleShot(0,this,[&]{if(auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget())){for(auto* item:menu->actions())chooserSeen|=item->text()=="Choose Photo";menu->close();}});settingsAction->dispatch(QPoint(36,60));require(chooserSeen&&own_photo_image()==image,"settings bottom source chooser missing or Cancel changed image");
         const auto staleChoose=settingsAction->choosePhoto;store_.set_account_scope(savedScope+"-photo-stale");staleChoose();require(!first_top_level("photoEditorModal")&&own_photo_image().isNull(),"stale account scope retained photo or dispatched chooser");store_=savedStore;
@@ -21439,6 +21475,8 @@ protected:
         require(action("Copy Image") && action("Save As...") && action("Show in Chat") && action("Show All Photos"),"photo menu omitted native image actions");
         QStringList labels; for(auto* item:menu->actions()) labels.push_back(item->text());
         require(labels==QStringList({"Show in Chat","Copy Image","Forward","Delete","Save As...","Show All Photos"}),"photo More order differs from pinned supported actions");
+        {const auto popup=menu->grab().toImage();const auto ratio=popup.devicePixelRatio();require(popup.pixelColor(qRound(40*ratio),qRound(2*ratio))==native_resolved_color("groupCallMenuBg",QColor("#292d33")),"message photo menu background differs from source media menu");}
+        check_preview_media_menu_pixels(menu,{{"Show in Chat","call_show_in_chat"},{"Copy Image","copy"},{"Forward","forward"},{"Delete","delete"},{"Save As...","menu_download"},{"Show All Photos",":/controls/media_menu_all"}});
         if(!args_.smoke_save_dir.empty()) menu->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("photo-viewer-menu.png")); menu->close();
         const auto visibleFooter=[&](int minimum=200) { const auto image=viewer->grab().toImage(); const auto dpr=image.devicePixelRatio(); int count=0; const QRect region(qRound(14*dpr),qRound((viewer->height()-47)*dpr),qRound(180*dpr),qRound(40*dpr)); for(int y=region.top();y<=region.bottom();++y) for(int x=region.left();x<=region.right();++x) if(image.rect().contains(QPoint(x,y)) && image.pixelColor(x,y).red()>minimum && image.pixelColor(x,y).green()>minimum && image.pixelColor(x,y).blue()>minimum) ++count; return count; };
         viewer->setZoom(viewer->zoom()); require(wait([&] { return visibleFooter()>0; }),"photo controls were not shown");
@@ -28875,17 +28913,16 @@ protected:
         viewer->moreRequested=[this,page,valid](QPoint point) {
             if(!valid() || !page->currentItem()) return;
             auto* menu=new QMenu(page); menu->setObjectName("photoViewerMenu"); menu->setAttribute(Qt::WA_DeleteOnClose);
-            configure_native_icon_menu(menu); menu->setProperty("nativeViewerMenu",true);
-            menu->setStyleSheet(QString("QMenu {background:%1;border:none;border-radius:8px;padding:5px 0;}").arg(native_resolved_color("groupCallMenuBg",QColor("#212d3b")).name()));
+            configure_native_viewer_menu(menu);
             const auto item=*page->currentItem(); const bool ready=!page->currentImage().isNull();
             const auto add=[&](const QString& label,const QString& icon,std::function<void()> action,bool enabled=true) { auto* result=add_native_icon_menu_action(menu,label,icon,[page,valid,action=std::move(action)] { if(page && valid()) action(); }); result->setEnabled(enabled); return result; };
             add("Show in Chat","call_show_in_chat",[page] { if(page->showInChatRequested) page->showInChatRequested(page->currentIndex()); });
             if(item.canSave && ready) add("Copy Image","copy",[page] { if(page->copyRequested) page->copyRequested(page->currentIndex()); });
             if(item.canSave) add("Forward","forward",[page] { if(page->shareRequested) page->shareRequested(page->currentIndex()); });
             if(item.canDelete) add("Delete","delete",[page] { if(page->deleteRequested) page->deleteRequested(page->currentIndex()); });
-            if(item.canSave) add("Save As...","download",[page] { if(page->saveRequested) page->saveRequested(page->currentIndex()); },ready);
-            if(!ready) add("Retry","download",[page] { page->select(page->currentIndex()); });
-            add("Show All Photos","photo",[page] { if(page->showAllRequested) page->showAllRequested(page->currentIndex()); });
+            if(item.canSave) add("Save As...","menu_download",[page] { if(page->saveRequested) page->saveRequested(page->currentIndex()); },ready);
+            if(!ready) add("Retry","menu_download",[page] { page->select(page->currentIndex()); });
+            add("Show All Photos",":/controls/media_menu_all",[page] { if(page->showAllRequested) page->showAllRequested(page->currentIndex()); });
             menu->popup(QPoint(std::min(point.x(),page->mapToGlobal(page->rect().topRight()).x()-menu->sizeHint().width()),point.y()-menu->sizeHint().height()));
         };
         if(!viewer->property("viewerRestoredGeometry").toBool()) {

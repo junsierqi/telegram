@@ -52,9 +52,9 @@ def main():
         'Telegram/SourceFiles/editor/editor.style':['"photo_editor/rotate-flip_horizontal"','"menu/tabs_undo-24x24"','"menu/tabs_redo-24x24"','"photo_editor/ratio-23x23"'],
         'Telegram/SourceFiles/editor/photo_editor_controls.cpp':['_cropRatioButton(data.keepAspectRatio','add(tr::lng_photo_editor_crop_original','add(u"16:9"_q','add(tr::lng_photo_editor_crop_free'],
         'Telegram/SourceFiles/editor/editor_crop.cpp':['QRectF OriginalCrop','void Crop::performCrop','void Crop::setAspectRatio'],
-        'Telegram/SourceFiles/media/view/media_view.style':['mediaviewMenu: Menu(menuWithIcons)','itemBg: groupCallMenuBg','mediaviewPopupMenu: PopupMenu(defaultPopupMenu)'],
+        'Telegram/SourceFiles/media/view/media_view.style':['mediaviewMenu: Menu(menuWithIcons)','itemBg: groupCallMenuBg','itemFg: groupCallMembersFg','itemFgDisabled: groupCallMemberNotJoinedStatus','mediaviewPopupMenu: PopupMenu(defaultPopupMenu)'],
         'Telegram/SourceFiles/media/player/media_player.style':['mediaPlayerMenuCheck: icon {{ "player/player_check", mediaPlayerActiveFg }}'],
-        'Telegram/SourceFiles/ui/menu_icons.style':['menuIconCancel: icon {{ "menu/cancel", menuIconColor }}','menuIconEdit: icon {{ "menu/edit", menuIconColor }}','menuIconWhenOnline: icon {{ "menu/send_when_online", menuIconColor }}'],
+        'Telegram/SourceFiles/ui/menu_icons.style':['menuIconCancel: icon {{ "menu/cancel", menuIconColor }}','menuIconEdit: icon {{ "menu/edit", menuIconColor }}','menuIconWhenOnline: icon {{ "menu/send_when_online", menuIconColor }}','mediaMenuIconDownload: icon {{ "menu/download", mediaviewMenuFg }}','mediaMenuIconShowAll: icon {{ "menu/all_media", mediaviewMenuFg }}','mediaMenuIconCopy: icon {{ "menu/copy", mediaviewMenuFg }}'],
         'Telegram/SourceFiles/ui/chat/attach/attach_prepare.cpp':['bool PreparedFile::isVideoFile() const','&& !v::get<Video>(information->media).isGifv'],
         'Telegram/SourceFiles/ui/effects/premium.style':['"limits/chats"','premiumInfographicPadding: margins(0px, 10px, 0px, 15px)','defaultPremiumBubble: PremiumBubble'],
         'Telegram/SourceFiles/ui/chat/chat_style.style':['historyFileInPlay: icon {{ "history_file_play", historyFileInIconFg }}'],
@@ -76,6 +76,7 @@ def main():
         'ui/text/text_entity.cpp':['QDataStream::Qt_5_1','application/x-td-field-tags','QString JoinTag','bool IsSeparateTag'],
         'ui/text/text.cpp':['void ValidateQuotePaintCache','void FillQuotePaint','p.setCompositionMode(QPainter::CompositionMode_Source)'],
         'ui/style/style_core_font.cpp':['QFont::DemiBold','Cascadia Mono','Consolas'],
+        'ui/widgets/menu/menu_action.cpp':['icon->paint(p, _st.itemIconPosition, width());','enabled ? _st.itemFg : _st.itemFgDisabled'],
     }.items():
         data=read(args.lib_ui_root,UI_PIN,path)
         assert all(needle in data.decode() for needle in needles),path
@@ -140,6 +141,7 @@ def main():
         suffix='' if scale==1 else f'@{scale}x'
         add(f'qr_share_when_online{suffix}.png',f'Telegram/Resources/icons/menu/send_when_online{suffix}.png')
         add(f'qr_share_paid_star{suffix}.png',f'Telegram/Resources/icons/payments/premium_emoji{suffix}.png')
+        add(f'media_menu_all{suffix}.png',f'Telegram/Resources/icons/menu/all_media{suffix}.png')
     for name in ('Regular','Italic','SemiBold','SemiBoldItalic'):
         add(f'fonts/OpenSans-{name}.ttf',f'fonts/OpenSans-{name}.ttf',True)
     payload['manifest.json']=(json.dumps(dict(upstream_commit=PIN,lib_ui_commit=UI_PIN,style_consumers=styles,assets=assets),indent=2)+'\n').encode()
@@ -149,6 +151,7 @@ def main():
         'Peer QR fee star/reset/timer-off vectors retain original bytes; boxes.style consumes them at11px/24px, including each device pixel ratio.\n'
         'QR image sharing uses the unchanged menu/send_when_online masks at all three device pixel ratios, consumed by menuIconWhenOnline and the native ShareBox send menu.\n'
         'The paid-share label retains original payments/premium_emoji masks, consumed by starIconEmoji in ui/effects/credits.style and PaidSendButtonText; payment execution is not supplied by these resources.\n'
+        'Media viewer Show All Photos uses the unchanged menu/all_media masks at1x/2x/3x, consumed by mediaMenuIconShowAll in ui/menu_icons.style.\n'
         f'See https://github.com/telegramdesktop/tdesktop/blob/{PIN}/LEGAL and the embedded Open Sans license records.\n').encode()
     if args.verify_only:
         assert {p.relative_to(TARGET).as_posix() for p in TARGET.rglob('*') if p.is_file()}==set(payload)

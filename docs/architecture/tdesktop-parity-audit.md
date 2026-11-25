@@ -2480,3 +2480,16 @@ Further confirmed frontend follow-up: the preview login code/password pages stil
 |---|---|---|---|---|---|---|
 | S-470-stories | state | refreshEmpty and lang Loading/Stories empty | unknown stays loading; verified empty becomes source empty label | typed preview empty-list metadata and existing label | actual birthday pending/known-empty captures/checks | bounded |
 | I-470-owner | interaction | source asynchronous album state and retained owner contract | nested child permits update; closed/changed context rejects it | page-owned timer and existing account/page guard | actual nested/actor/provider/generation/scope/close cases | bounded |
+
+### Pass471: shared source media-viewer popup and icons (partial checkpoint)
+
+- Source media_view_overlay_widget8707 always constructs mediaviewPopupMenu; media_view.style174..205 consumes group-call background/hover/ripple and member text/disabled roles. The actual own-photo menu was ordinary white despite the message-gallery path already supporting a dark media menu. Reuse one media-menu configuration helper for both paths, keeping the own stack menu, destroyed-owner connection, guarded Copy/Save callbacks and QAction icon metadata.
+- Match source menu_action::paint: disabled text uses itemFgDisabled while the original icon remains unchanged, and disabled rows do not paint enabled hover/ripple. Media icons use mediaviewMenuFg rather than the unrelated non-joined status gray. Save As uses menu/download; Show All Photos uses menu/all_media rather than menu/image. Import the missing all_media PNGs at1x/2x/3x through the existing pinned control importer, including source-consumer records and licensing; the older788-resource archive remains unchanged.
+- Existing actual Photo checks retain image pixels, Copy/Save, action order and stale owner/context behavior. Added current menu background and original-icon-region comparisons at both actual callsites. Focused menu component/state/DPR, diagnostic/optimized Windows Photo, GUI/package/source and manual popup evidence are recorded separately after execution. These checks do not establish full original-window/physical/remote acceptance.
+- Overall non-Wallet alignment remains partial; cloud photo/gallery and nonempty Stories/archive/recent/received-gift states remain next. Wallet last.
+
+| ID | Type | Source Evidence | Expected UI / Behavior | Implementation | Verification | Status |
+|---|---|---|---|---|---|---|
+| C-471-menu | component | mediaviewPopupMenu and source Action::paint | own/gallery share source dark popup, enabled/disabled text and unchanged icons | shared helper and retained NativeIconMenuAction | actual Photo and menu component pixels | bounded |
+| A-471-icons | asset | menu_icons.style download/all_media/copy | source action masks at each DPR | pinned control importer all_media plus existing menu_download/copy | original bytes/importer/current icon-region comparisons | bounded |
+| I-471-owner | interaction | existing viewer owner contract | preserve Copy/Save/order and late-owner guards | same actual callbacks and connection | existing Photo native menu/copy/close cases | bounded |

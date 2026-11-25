@@ -193,6 +193,12 @@
       "sha256": "3726784f34c090f6fee25a1b971ecfd464eb37ddee7111cf72ce48088da4180b"
     },
     {
+      "path": "ui/widgets/menu/menu_action.cpp",
+      "repository": "lib_ui",
+      "commit": "caaa3f1eb20bab7ef838c6aea35db2397e8f3f07",
+      "sha256": "65e36a4eb897f062de7ec881669442a16805487b0969a5908823a4a65be02e42"
+    },
+    {
       "path": "base/qthelp_url.cpp",
       "repository": "lib_base",
       "commit": "42a0e5dd634e638de7115e5a4cfcdd72786853a3",
@@ -691,6 +697,14 @@
       "license": "GPL-3.0-or-later"
     },
     {
+      "path": "media_menu_all.png",
+      "source": "Telegram/Resources/icons/menu/all_media.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "40cbeb02dc8de1a1dfd3d90119631655da24062a739d2dc9448f25f0ba261e17",
+      "license": "GPL-3.0-or-later"
+    },
+    {
       "path": "qr_share_when_online@2x.png",
       "source": "Telegram/Resources/icons/menu/send_when_online@2x.png",
       "repository": "tdesktop",
@@ -707,6 +721,14 @@
       "license": "GPL-3.0-or-later"
     },
     {
+      "path": "media_menu_all@2x.png",
+      "source": "Telegram/Resources/icons/menu/all_media@2x.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "3e619e0248e9c2290ef51085b506774536c50b37da0dae11e36d239851517a48",
+      "license": "GPL-3.0-or-later"
+    },
+    {
       "path": "qr_share_when_online@3x.png",
       "source": "Telegram/Resources/icons/menu/send_when_online@3x.png",
       "repository": "tdesktop",
@@ -720,6 +742,14 @@
       "repository": "tdesktop",
       "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
       "sha256": "cafd575ee22cf3f4638e80f5cfd08fed9d19fe1794d237f567564c208ddeb611",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "media_menu_all@3x.png",
+      "source": "Telegram/Resources/icons/menu/all_media@3x.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "53b2ef83065cc09723f0ee855abba689256f2d3ab96f9e7d59ce7afd975d02d2",
       "license": "GPL-3.0-or-later"
     },
     {
