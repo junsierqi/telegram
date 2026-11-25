@@ -1,5 +1,7 @@
 #pragma once
 
+#include "app_desktop/desktop_rich_text.h"
+
 #include <QDateTime>
 #include <QImage>
 #include <QTimer>
@@ -19,6 +21,7 @@ struct NativeStoryPhoto {
     QImage thumbnail;
     NativeStoryLoadState load=NativeStoryLoadState::Ready;
     std::optional<double> downloadProgress;
+    NativeRichTextState caption;
 };
 struct NativeStoryRadialState {double opacity=0;int from=0,length=0;bool active=false;};
 // Ui::RadialAnimation arithmetic; photo callers apply the source350ms shift.
@@ -64,6 +67,8 @@ public:
     void setPaused(bool paused);
     void setMenuPaused(bool paused);
     void setLayerPaused(bool paused);
+    void setCaptionPaused(bool paused);
+    void setContentFade(double opacity);
     void setInactive(bool inactive);
     void replacePhotos(std::vector<NativeStoryPhoto> photos);
     void setBottomShadow(QImage shadow);
@@ -105,7 +110,8 @@ private:
     QImage preparedThumbnail_;
     qint64 thumbnailKey_=0;
     qint64 elapsed_=0,last_=0;
-    bool paused_=false,held_=false,menu_=false,layer_=false,inactive_=false,closed_=false;
+    double contentFade_=0;
+    bool paused_=false,held_=false,menu_=false,layer_=false,caption_=false,inactive_=false,closed_=false;
 };
 
 } // namespace telegram_like::client::app_desktop

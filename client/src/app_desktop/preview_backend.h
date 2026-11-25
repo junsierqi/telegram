@@ -1,6 +1,7 @@
 #pragma once
 
 #include "backend/chat_backend.h"
+#include "app_desktop/desktop_rich_text.h"
 #include <QImage>
 
 #include <memory>
@@ -45,6 +46,7 @@ struct PreviewOwnStoryPhoto {
     bool in_profile=true;
     PreviewStoryMediaState media_state=PreviewStoryMediaState::ThumbnailOnly;
     std::optional<double> download_progress;
+    NativeRichTextState caption;
 };
 struct PreviewOwnStoriesEmptyMetadata {
     PreviewOwnStoriesEmptyState state=PreviewOwnStoriesEmptyState::KnownEmpty;

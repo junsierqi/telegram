@@ -164,6 +164,7 @@
 #include <QWidgetAction>
 #include <QMoveEvent>
 #include <QMouseEvent>
+#include <QTouchEvent>
 
 #include <atomic>
 #include <deque>
@@ -4404,7 +4405,7 @@ private:
     bool changeOverlay_=false;qreal level_=0.;QPoint lastPosition_{-1,-1};NativeVariantAnimation hover_;
 };
 
-class NativeProfileInfoText final : public NativeTaggedTextEdit {
+class NativeProfileInfoText : public NativeTaggedTextEdit {
 public:
     explicit NativeProfileInfoText(QWidget* parent=nullptr):NativeTaggedTextEdit(parent){setReadOnly(true);setMouseTracking(true);viewport()->setMouseTracking(true);setTextInteractionFlags(Qt::TextSelectableByMouse|Qt::TextSelectableByKeyboard);}
     std::function<bool()> contextValid;
@@ -4413,6 +4414,7 @@ public:
     std::function<void(QMenu*)> configureMenu;
     QPointer<QWidget> menuParent;
     QColor bodyInk,linkInk;
+    bool guardDocumentRevision=false,useRichLinks=false;
     bool sourceOneLine=false;
     QColor elisionBackground;
     QString wholeFieldLink,fieldCopyLabel,fieldCopyValue;
@@ -4433,6 +4435,10 @@ public:
             const auto token=physical.mid(range.offset,range.length);if(linkAllowed&&!linkAllowed(range.kind,token))continue;
             QTextCursor cursor(document());cursor.setPosition(range.offset);cursor.setPosition(range.offset+range.length,QTextCursor::KeepAnchor);QTextCharFormat format;format.setAnchor(true);format.setAnchorHref(token);format.setForeground(linkInk.isValid()?linkInk:native_resolved_color("windowActiveTextFg",QColor("#168acd")));format.setFontUnderline(false);cursor.mergeCharFormat(format);links_.insert(token,range.kind);
         }
+        std::vector<std::tuple<int,int,QString>> entityLinks;
+        if(useRichLinks)for(auto block=document()->begin();block.isValid();block=block.next())for(auto it=block.begin();!it.atEnd();++it){const auto fragment=it.fragment();if(!fragment.isValid())continue;const auto rich=richStateForDocumentRange(fragment.position(),fragment.position()+fragment.length());for(const auto& span:rich.spans)for(const auto& tag:span.tags.split(QChar(92))){const auto url=QUrl::fromUserInput(tag);if(QStringList{"http","https","tg","mailto"}.contains(url.scheme(),Qt::CaseInsensitive)&&tag.contains(':')&&(!linkAllowed||linkAllowed(desktop_ui::NativeTextLinkKind::Url,tag)))entityLinks.emplace_back(fragment.position(),fragment.length(),tag);}}
+        for(const auto& [position,length,target]:entityLinks){QTextCursor cursor(document());cursor.setPosition(position);cursor.setPosition(position+length,QTextCursor::KeepAnchor);QTextCharFormat format;format.setAnchor(true);format.setAnchorHref(target);format.setForeground(linkInk.isValid()?linkInk:native_resolved_color("windowActiveTextFg",QColor("#168acd")));format.setFontUnderline(false);cursor.mergeCharFormat(format);links_.insert(target,desktop_ui::NativeTextLinkKind::Url);}
+
         setTextCursor(saved);viewport()->update();
     }
 protected:
@@ -4452,13 +4458,13 @@ protected:
         const auto cursor=textCursor();const bool selected=cursor.hasSelection(),full=selected&&cursor.selectionStart()==0&&cursor.selectionEnd()==document()->characterCount()-1;
         const auto copyText=selected?selectedRichState().text:toPlainText();
         const auto point=event->reason()==QContextMenuEvent::Keyboard?cursorRect().center():event->pos();const auto target=anchorAt(point);const auto kind=links_.value(target,desktop_ui::NativeTextLinkKind::Url);
-        if(openMenu_)openMenu_->close();auto* menu=new QMenu(menuParent?menuParent.data():window());openMenu_=menu;connect(this,&QObject::destroyed,menu,&QMenu::close);menu->setObjectName("profileBioContextMenu");if(configureMenu)configureMenu(menu);const auto self=QPointer<NativeProfileInfoText>(this);
+        if(openMenu_)openMenu_->close();auto* menu=new QMenu(menuParent?menuParent.data():window());openMenu_=menu;connect(this,&QObject::destroyed,menu,&QMenu::close);menu->setObjectName("profileBioContextMenu");if(configureMenu)configureMenu(menu);const auto self=QPointer<NativeProfileInfoText>(this);const auto revision=richRevision();
         if(sourceOneLine&&!fieldCopyLabel.isEmpty()){
             const auto at=cursorForPosition(point).position();const bool uponSelection=selected&&at>=cursor.selectionStart()&&at<cursor.selectionEnd();
-            if(full||!selected)menu->addAction(fieldCopyLabel,menu,[self,text=fieldCopyValue.isEmpty()?toPlainText():fieldCopyValue]{if(self&&self->valid())QApplication::clipboard()->setText(text);});
-            else if(uponSelection)menu->addAction("Copy Selected Text",menu,[self,copyText]{if(self&&self->valid())QApplication::clipboard()->setText(copyText);});
-        }else menu->addAction(selected&&!full?"Copy Selected Text":"Copy Text",menu,[self,copyText]{if(self&&self->valid())QApplication::clipboard()->setText(copyText);});
-        if(!target.isEmpty())menu->addAction(kind==desktop_ui::NativeTextLinkKind::Email?"Copy Email Address":kind==desktop_ui::NativeTextLinkKind::Mention?"Copy Username":"Copy Link",menu,[self,target,kind]{if(self&&self->valid())QApplication::clipboard()->setText(desktop_ui::native_text_link_target(kind,target));});
+            if(full||!selected)menu->addAction(fieldCopyLabel,menu,[self,revision,text=fieldCopyValue.isEmpty()?toPlainText():fieldCopyValue]{if(self&&self->valid()&&(!self->guardDocumentRevision||self->richRevision()==revision))QApplication::clipboard()->setText(text);});
+            else if(uponSelection)menu->addAction("Copy Selected Text",menu,[self,revision,copyText]{if(self&&self->valid()&&(!self->guardDocumentRevision||self->richRevision()==revision))QApplication::clipboard()->setText(copyText);});
+        }else menu->addAction(selected&&!full?"Copy Selected Text":"Copy Text",menu,[self,revision,copyText]{if(self&&self->valid()&&(!self->guardDocumentRevision||self->richRevision()==revision))QApplication::clipboard()->setText(copyText);});
+        if(!target.isEmpty())menu->addAction(kind==desktop_ui::NativeTextLinkKind::Email?"Copy Email Address":kind==desktop_ui::NativeTextLinkKind::Mention?"Copy Username":"Copy Link",menu,[self,revision,target,kind]{if(self&&self->valid()&&(!self->guardDocumentRevision||self->richRevision()==revision))QApplication::clipboard()->setText(desktop_ui::native_text_link_target(kind,target));});
         if(menu->isEmpty()){menu->deleteLater();event->accept();return;}
         const auto live=QPointer<QMenu>(menu);menu->exec(event->globalPos());if(live)live->deleteLater();event->accept();
     }
@@ -4478,6 +4484,90 @@ private:
     bool valid()const{return !contextValid||contextValid();}
     QHash<QString,desktop_ui::NativeTextLinkKind> links_;QString pressed_;QPoint pressPoint_;QPointer<QMenu> openMenu_;
 };
+
+// Photo Story captions reuse the native rich document and its emoji objects.
+// The source collapses >4 lines to2; the logical document remains complete.
+class NativeStoryCaptionText final : public NativeProfileInfoText {
+public:
+    explicit NativeStoryCaptionText(QWidget* parent):NativeProfileInfoText(parent){dots_=new QLabel("...",this);dots_->setObjectName("storyCaptionEllipsis");dots_->setAttribute(Qt::WA_TransparentForMouseEvents);dots_->setAlignment(Qt::AlignLeft|Qt::AlignTop);dots_->setMargin(0);dots_->setStyleSheet("QLabel {background:transparent;color:white;border:none;padding:0;}");dots_->hide();}
+    bool elided=false;
+    int reservedTail=0;
+    void updateElision(){
+        if(!elided){viewport()->clearMask();dots_->hide();return;}
+        (void)document()->documentLayout()->documentSize();QTextBlock last;QTextLine line;QPointF blockPosition;
+        for(auto block=document()->begin();block.isValid();block=block.next()){
+            const auto* layout=block.layout();if(!layout)continue;
+            for(int i=0;i<layout->lineCount();++i){const auto row=layout->lineAt(i);if(layout->position().y()+row.y()+row.height()<=viewport()->height()+.5){last=block;line=row;blockPosition=layout->position();}}
+        }
+        if(!line.isValid()){viewport()->clearMask();dots_->hide();return;}
+        const auto room=std::max(0.,viewport()->width()-reservedTail-QFontMetricsF(font()).horizontalAdvance("..."));
+        int position=line.xToCursor(room);QTextBoundaryFinder boundary(QTextBoundaryFinder::Grapheme,last.text());boundary.setPosition(position);if(!boundary.isAtBoundary())position=int(std::max<qsizetype>(0,boundary.toPreviousBoundary()));
+        while(position>line.textStart()&&line.cursorToX(position)>room){boundary.setPosition(position);position=int(std::max<qsizetype>(line.textStart(),boundary.toPreviousBoundary()));}
+        const QPointF dots=blockPosition+QPointF(line.cursorToX(position),line.y()+line.ascent());
+        viewport()->setMask(QRegion(viewport()->rect()).subtracted(QRect(qFloor(dots.x()),qFloor(blockPosition.y()+line.y()),viewport()->width(),qCeil(line.height()))));
+        dots_->setFont(font());dots_->setGeometry(qFloor(dots.x()),qRound(dots.y()-QFontMetricsF(font()).ascent()),qCeil(QFontMetricsF(font()).horizontalAdvance("..."))+1,QFontMetrics(font()).height());dots_->show();dots_->raise();
+    }
+private:
+    QLabel* dots_;
+};
+
+class NativeStoryCaptionView final : public QObject {
+public:
+    explicit NativeStoryCaptionView(desktop_ui::NativeStoriesPhotoViewer* viewer):QObject(viewer),viewer_(viewer){
+        setObjectName("storyCaptionController");scroll_=new QScrollArea(viewer);scroll_->setObjectName("storyCaptionScroll");scroll_->setFrameShape(QFrame::NoFrame);scroll_->setWidgetResizable(false);scroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);scroll_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);scroll_->setStyleSheet("QScrollArea {background:transparent;border:none;}");scroll_->viewport()->setAutoFillBackground(false);scroll_->setAutoFillBackground(false);
+        wrap_=new QWidget;wrap_->setObjectName("storyCaptionWrap");wrap_->setAutoFillBackground(false);scroll_->setWidget(wrap_);wrap_->setAutoFillBackground(false);wrap_->setStyleSheet("QWidget#storyCaptionWrap {background:transparent;}");scroll_->viewport()->setStyleSheet("background:transparent;");wrap_->setAttribute(Qt::WA_AcceptTouchEvents);
+        text_=new NativeStoryCaptionText(wrap_);text_->setObjectName("storyCaptionText");text_->setFrameShape(QFrame::NoFrame);text_->setContentsMargins(0,0,0,0);text_->document()->setDocumentMargin(0);text_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);text_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);text_->setStyleSheet("QTextEdit {background:transparent;border:none;padding:0;font-size:13px;color:white;} QTextEdit#storyCaptionText QWidget {background:transparent;}");QFont font("Open Sans");font.setPixelSize(13);text_->setFont(font);text_->bodyInk=Qt::white;text_->linkInk=QColor("#4db8ff");
+        more_=new QToolButton(wrap_);more_->setObjectName("storyCaptionMore");more_->setText("Show more");more_->setAccessibleName("Show full story caption");more_->setCursor(Qt::PointingHandCursor);more_->setFocusPolicy(Qt::StrongFocus);more_->setStyleSheet("QToolButton {background:transparent;border:none;color:white;padding:0;font-family:'Open Sans';font-size:13px;font-weight:600;} QToolButton:hover {text-decoration:underline;}");
+        connect(more_,&QToolButton::clicked,this,[this]{expand();});
+        animation_=new NativeVariantAnimation(this);animation_->setDuration(200);animation_->setEasingCurve(QEasingCurve::InOutSine);connect(animation_,&QVariantAnimation::valueChanged,this,[this](const QVariant& value){shown_=value.toDouble();applyGeometry();viewer_->setContentFade(shown_*.6);});connect(animation_,&QVariantAnimation::finished,this,[this]{if(!expanded_){applyGeometry();if(focused_)viewer_->setFocus(Qt::OtherFocusReason);}});
+        for(auto* target:std::vector<QObject*>{viewer,scroll_->viewport(),wrap_,text_,text_->viewport()})target->installEventFilter(this);text_->viewport()->setAttribute(Qt::WA_AcceptTouchEvents);scroll_->viewport()->setAttribute(Qt::WA_AcceptTouchEvents);scroll_->hide();
+    }
+    NativeProfileInfoText* text()const{return text_;}
+    bool expanded()const{return expanded_;}
+    void sync(){
+        if(viewer_->closed()){animation_->stop();scroll_->hide();return;}if(animation_->state()==QAbstractAnimation::Running&&viewer_->animationAllowed&&!viewer_->animationAllowed()){animation_->stop();shown_=expanded_?1.:0.;viewer_->setContentFade(shown_*.6);if(!expanded_&&focused_)viewer_->setFocus(Qt::OtherFocusReason);}
+        const auto& photo=viewer_->currentPhoto();
+        if(id_!=photo.id||caption_!=photo.caption){closeImmediately();id_=photo.id;caption_=photo.caption;auto display=caption_;
+            for(auto& span:display.spans){auto tags=span.tags.split(QChar(92));for(auto& tag:tags){if(tag==">"||tag==">^")tag.clear();else if(tag.startsWith(QString(3,QChar(96))))tag=QString(1,QChar(96));}tags.removeAll(QString());span.tags=tags.join(QChar(92));}
+            display.blocks.clear();text_->setRichState(display);text_->refreshLinks();scroll_->verticalScrollBar()->setValue(0);
+        }
+        if(caption_.text.isEmpty()){scroll_->hide();return;}
+        scroll_->show();applyGeometry();
+    }
+    void expand(){if(!valid()||caption_.text.isEmpty()||expanded_)return;const auto id=viewer_->currentPhoto().id;const auto caption=viewer_->currentPhoto().caption;viewer_->setCaptionPaused(true);if(!valid()||viewer_->currentPhoto().id!=id||viewer_->currentPhoto().caption!=caption){viewer_->setCaptionPaused(false);return;}expanded_=true;focused_=false;animate(1.);text_->setFocus(Qt::OtherFocusReason);}
+    void collapse(){if(!expanded_)return;expanded_=false;focused_=text_->hasFocus()||text_->viewport()->hasFocus();viewer_->setCaptionPaused(false);animate(0.);}
+    void closeImmediately(){const bool active=expanded_||shown_>0;animation_->stop();expanded_=false;shown_=0;pull_=0;pressed_=false;if(active)viewer_->setCaptionPaused(false);viewer_->setContentFade(0);}
+private:
+    bool valid()const{return !viewer_->closed()&&(!text_->contextValid||text_->contextValid());}
+    void animate(double target){animation_->stop();if(viewer_->animationAllowed&&!viewer_->animationAllowed()){shown_=target;viewer_->setContentFade(shown_*.6);applyGeometry();if(!expanded_&&focused_)viewer_->setFocus(Qt::OtherFocusReason);return;}animation_->setStartValue(shown_);animation_->setEndValue(target);animation_->start();}
+    void applyGeometry(){
+        if(caption_.text.isEmpty()||viewer_->closed())return;
+        const auto layout=viewer_->storyLayout();const auto content=layout.content;const int width=std::max(1,content.width()-22),line=QFontMetrics(text_->font()).height();
+        text_->setFixedWidth(width);text_->document()->setTextWidth(width);if(measuredWidth_!=width||measuredRevision_!=text_->richRevision()){measuredWidth_=width;measuredRevision_=text_->richRevision();measuredHeight_=qCeil(text_->measuredRichTextHeight(width));}const auto height=measuredHeight_;const bool longCaption=height>4*line;const int collapsed=(longCaption?2*line:height)+12;
+        const auto top=layout.header.y()+layout.header.height();const auto outer=content.adjusted(0,top-content.y(),0,0);const int expandedHeight=std::min(height+12+line,outer.height());
+        const bool moving=animation_->state()==QAbstractAnimation::Running;const int shownHeight=(expanded_&&!moving)?outer.height():qRound(collapsed+(expandedHeight-collapsed)*shown_);
+        scroll_->setGeometry(content.x(),content.y()+content.height()-shownHeight+pull_,content.width(),std::max(1,shownHeight-pull_));
+        const int extra=(expanded_&&!moving)?std::max(0,shownHeight-expandedHeight):0;
+        const int textHeight=(shown_>0||expanded_)?height:(longCaption?2*line:height);wrap_->resize(content.width(),std::max(shownHeight,extra+height+12+qRound(line*shown_)));
+        const auto beforeGeometry=text_->geometry();const auto beforeElided=text_->elided;const auto beforeTail=text_->reservedTail;text_->setGeometry(11,6+extra,width,std::max(1,textHeight));text_->elided=longCaption&&!expanded_&&shown_==0;text_->reservedTail=QFontMetrics(more_->font()).horizontalAdvance(more_->text())+1;if(beforeGeometry!=text_->geometry()||beforeElided!=text_->elided||beforeTail!=text_->reservedTail||paintRevision_!=text_->richRevision()){paintRevision_=text_->richRevision();text_->updateElision();text_->viewport()->update();}
+        const auto moreWidth=QFontMetrics(more_->font()).horizontalAdvance(more_->text());more_->setGeometry(content.width()-6-moreWidth,collapsed-4-QFontMetrics(more_->font()).height(),moreWidth,QFontMetrics(more_->font()).height());more_->setVisible(longCaption&&!expanded_&&shown_==0);more_->raise();
+        // Compact text is viewport-clipped. Expanded content scrolls naturally.
+        if(!expanded_&&shown_==0){wrap_->resize(content.width(),collapsed);scroll_->verticalScrollBar()->setValue(0);}
+    }
+    bool eventFilter(QObject* watched,QEvent* event)override{
+        const auto type=event->type();if(watched==viewer_){if(type==QEvent::Resize)applyGeometry();else if(type==QEvent::Hide||type==QEvent::Close){closeImmediately();scroll_->hide();}else if(type==QEvent::KeyPress&&expanded_&&static_cast<QKeyEvent*>(event)->key()==Qt::Key_Escape){collapse();return true;}return false;}
+        if(type==QEvent::KeyPress&&static_cast<QKeyEvent*>(event)->key()==Qt::Key_Escape&&expanded_){collapse();return true;}
+        if(type==QEvent::MouseButtonPress||type==QEvent::MouseMove||type==QEvent::MouseButtonRelease){auto* mouse=static_cast<QMouseEvent*>(event);const auto point=mouse->globalPosition().toPoint();
+            if(type==QEvent::MouseButtonPress&&mouse->button()==Qt::LeftButton){pressed_=true;press_=point;startScroll_=scroll_->verticalScrollBar()->value();const auto local=text_->viewport()->mapFromGlobal(point);pressedLink_=text_->viewport()->rect().contains(local)&&(text_->viewport()->mask().isEmpty()||text_->viewport()->mask().contains(local))&&!text_->anchorAt(local).isEmpty();if(watched==wrap_||watched==scroll_->viewport()){event->accept();return true;}}
+            else if(type==QEvent::MouseMove&&pressed_&&expanded_&&!pressedLink_){const int delta=point.y()-press_.y();if(startScroll_==0&&delta>QApplication::startDragDistance()){pull_=qRound(delta/20.);applyGeometry();return true;}if(std::abs(delta)>QApplication::startDragDistance()){scroll_->verticalScrollBar()->setValue(startScroll_-delta);return true;}}
+            else if(type==QEvent::MouseButtonRelease&&mouse->button()==Qt::LeftButton&&pressed_){pressed_=false;const auto moved=(point-press_).manhattanLength();if(pull_>0){const bool close=pull_>50;pull_=0;if(close)collapse();else applyGeometry();return true;}if(!pressedLink_&&moved<QApplication::startDragDistance()){if(expanded_)collapse();else expand();return true;}}
+        }
+        if(type==QEvent::TouchBegin||type==QEvent::TouchUpdate||type==QEvent::TouchEnd||type==QEvent::TouchCancel){auto* touch=static_cast<QTouchEvent*>(event);if(type==QEvent::TouchCancel){pressed_=false;pull_=0;applyGeometry();return true;}if(touch->points().isEmpty())return true;const auto point=touch->points().first().globalPosition().toPoint();if(type==QEvent::TouchBegin){pressed_=true;press_=point;startScroll_=scroll_->verticalScrollBar()->value();}else if(type==QEvent::TouchUpdate&&pressed_&&expanded_){const int delta=point.y()-press_.y();if(startScroll_==0&&delta>0){pull_=qRound(delta*2./20.);applyGeometry();}else scroll_->verticalScrollBar()->setValue(startScroll_-delta);}else if(type==QEvent::TouchEnd){pressed_=false;const bool close=pull_>50;pull_=0;if(close)collapse();else if((point-press_).manhattanLength()<QApplication::startDragDistance()){if(expanded_)collapse();else expand();}else applyGeometry();}event->accept();return true;}
+        return false;
+    }
+    desktop_ui::NativeStoriesPhotoViewer* viewer_;QScrollArea* scroll_;QWidget* wrap_;NativeStoryCaptionText* text_;QToolButton* more_;NativeVariantAnimation* animation_;QString id_;desktop_ui::NativeRichTextState caption_;bool expanded_=false,focused_=false,pressed_=false,pressedLink_=false;double shown_=0;QPoint press_;int startScroll_=0,pull_=0,measuredWidth_=-1,measuredHeight_=0;quint64 measuredRevision_=0,paintRevision_=0;
+};
+
 
 class NativeProfileBirthdayRow final : public QWidget {
 public:
@@ -13450,7 +13540,7 @@ protected:
         std::vector<desktop_ui::NativeStoryPhoto> items;
         for(const auto& photo:metadata.photos){
             if(!photo.in_profile)continue;if(photo.posted_at_ms<=0)return {};
-            desktop_ui::NativeStoryPhoto item{qstr(photo.id),photo.image,QDateTime::fromMSecsSinceEpoch(photo.posted_at_ms),photo.views};
+            desktop_ui::NativeStoryPhoto item{qstr(photo.id),photo.image,QDateTime::fromMSecsSinceEpoch(photo.posted_at_ms),photo.views};item.caption=photo.caption;
             if(photo.image.isNull()){
                 if(photo.media_state==desktop_ui::PreviewStoryMediaState::ThumbnailOnly)return {};
                 item.thumbnail=photo.thumbnail;item.load=photo.media_state==desktop_ui::PreviewStoryMediaState::Loading?desktop_ui::NativeStoryLoadState::Loading:desktop_ui::NativeStoryLoadState::Stopped;item.downloadProgress=photo.download_progress;
@@ -13572,11 +13662,15 @@ protected:
             close->setGeometry(guarded->width()-44,0,44,32);maximize->setGeometry(guarded->width()-88,0,44,32);minimize->setGeometry(guarded->width()-132,0,44,32);more->setGeometry(guarded->width()-46,guarded->height()-54,46,54);save->setGeometry(guarded->width()-92,guarded->height()-54,46,54);
             const auto latest=desktop_ui::preview_own_stories_empty_metadata(*provider,actor,scope);save->setVisible(latest&&latest->can_download);
         };
-        viewer->selectionChanged=layout;viewer->geometryChanged=layout;
+        auto* caption=new NativeStoryCaptionView(viewer);QPointer<NativeStoryCaptionView> guardedCaption(caption);auto* captionText=caption->text();captionText->guardDocumentRevision=true;captionText->useRichLinks=true;captionText->menuParent=viewer;
+        captionText->contextValid=[valid,guarded,provider,actor,scope]{if(!valid()||!guarded||guarded->closed())return false;const auto latest=desktop_ui::preview_own_stories_empty_metadata(*provider,actor,scope);if(!latest)return false;const auto id=guarded->currentPhoto().id;const auto found=std::find_if(latest->photos.begin(),latest->photos.end(),[&](const auto& photo){return qstr(photo.id)==id;});return found!=latest->photos.end()&&found->caption==guarded->currentPhoto().caption;};
+        captionText->configureMenu=[this,guarded](QMenu* menu){configure_telegram_menu(menu);if(guarded)guarded->setMenuPaused(true);QObject::connect(menu,&QMenu::aboutToHide,menu,[guarded]{if(guarded)guarded->setMenuPaused(false);});};captionText->linkAllowed=[](desktop_ui::NativeTextLinkKind,const QString&){return true;};captionText->activateLink=[this,text=QPointer<NativeProfileInfoText>(captionText),origin=QPointer<QDialog>(origin)](desktop_ui::NativeTextLinkKind kind,const QString& token){if(text&&text->contextValid&&text->contextValid())activate_self_profile_link(kind,token,origin);};
+        desktop_ui::native_animation_watch(caption,[guardedCaption]{if(guardedCaption)guardedCaption->sync();});
+        const auto updateLayout=[layout,guardedCaption]{layout();if(guardedCaption)guardedCaption->sync();};viewer->selectionChanged=updateLayout;viewer->geometryChanged=updateLayout;
         QObject::connect(previous,&QToolButton::clicked,viewer,[guarded]{if(guarded)guarded->step(-1);});QObject::connect(next,&QToolButton::clicked,viewer,[guarded]{if(guarded)guarded->step(1);});
         QObject::connect(close,&QToolButton::clicked,viewer,&QWidget::close);QObject::connect(minimize,&QToolButton::clicked,viewer,&QWidget::showMinimized);QObject::connect(maximize,&QToolButton::clicked,viewer,[guarded]{if(guarded){if(guarded->isMaximized())guarded->showNormal();else guarded->showMaximized();}});
         const auto refresh=std::make_shared<std::function<bool()>>();
-        *refresh=[this,guarded,valid,provider,actor,scope,revision,mediaRevision,size,layout]{
+        *refresh=[this,guarded,valid,provider,actor,scope,revision,mediaRevision,size,layout=updateLayout]{
             if(!guarded||guarded->closed()||!valid()){if(guarded&&!guarded->closed())guarded->close();return false;}
             const auto latest=desktop_ui::preview_own_stories_empty_metadata(*provider,actor,scope);if(!latest){guarded->close();return false;}
             if(*revision!=latest->revision||*mediaRevision!=latest->media_revision){auto items=own_story_player_items(*latest);*revision=latest->revision;*mediaRevision=latest->media_revision;*size=int(items.size());guarded->replacePhotos(std::move(items));}
@@ -13618,7 +13712,7 @@ protected:
         QObject::connect(more,&QToolButton::clicked,viewer,[guarded,more]{if(guarded&&guarded->contextMenuRequested)guarded->contextMenuRequested(more->mapToGlobal(QPoint(0,0)));});
         auto* watcher=new QTimer(viewer);watcher->setObjectName("ownStoryMetadataWatch");watcher->setInterval(100);QObject::connect(watcher,&QTimer::timeout,viewer,[refresh,watcher]{if(!(*refresh)())watcher->stop();});watcher->start();
         if(!restored){const auto available=screen()->availableGeometry();viewer->move(geometry().center()-QPoint(viewer->width()/2,viewer->height()/2));viewer->move(std::clamp(viewer->x(),available.left(),std::max(available.left(),available.right()-viewer->width()+1)),std::clamp(viewer->y(),available.top(),std::max(available.top(),available.bottom()-viewer->height()+1)));}
-        layout();viewer->show();viewer->raise();viewer->activateWindow();viewer->setFocus();
+        updateLayout();viewer->show();viewer->raise();viewer->activateWindow();viewer->setFocus();
     }
 
     void setup_own_profile_stories(QDialog* page){
@@ -17550,7 +17644,7 @@ protected:
         const auto button=[](QWidget* page,const QString& text)->QPushButton*{for(auto* item:page->findChildren<QPushButton*>())if(item->text()==text)return item;return nullptr;};
         const auto phoneKey=self_phone_hidden_key(),usernameKey=account_username_key();QSettings settings;const auto oldPhone=settings.value(phoneKey),oldUsername=settings.value(usernameKey);
         auto clipboard=snapshot_native_clipboard();const auto restore=qScopeGuard([&,saved=std::move(clipboard)]()mutable{if(oldPhone.isValid())QSettings().setValue(phoneKey,oldPhone);else QSettings().remove(phoneKey);if(oldUsername.isValid())QSettings().setValue(usernameKey,oldUsername);else QSettings().remove(usernameKey);QApplication::clipboard()->setMimeData(saved.release());});
-        settings.setValue(phoneKey,false);settings.setValue(usernameKey,"cover_probe");show_settings_hub();auto* hub=qobject_cast<QDialog*>(first_top_level("settingsHubModal"));require(hub,"self cover owner missing");
+        settings.setValue(phoneKey,false);settings.setValue(usernameKey,"cover_probe");show_settings_hub();auto* hub=qobject_cast<QDialog*>(first_top_level("settingsHubModal"));require(hub&&hub->isVisible(),"self cover owner missing or hidden");
         auto* name=hub->findChild<QLabel*>("settingsAccountName");auto* phoneText=hub->findChild<QLabel*>("settingsAccountPhone");auto* phone=phoneText?dynamic_cast<NativeSelfPhoneLabel*>(phoneText->parentWidget()):nullptr;
         auto* link=hub->findChild<QPushButton*>("settingsAccountUsernameLink");require(name&&phone&&link,"source self cover controls missing");QToolButton* coverQr=nullptr;for(auto* candidate:hub->findChild<QWidget*>("settingsAccountCover")->findChildren<QToolButton*>())if(candidate->accessibleName()=="Show profile QR code")coverQr=candidate;require(coverQr&&coverQr->geometry()==QRect(343,31,34,34)&&coverQr->property("nativeAccentIcon").toString()=="qr","settings cover source QR geometry/theme role missing");
         require(!name->testAttribute(Qt::WA_TransparentForMouseEvents)&&(name->textInteractionFlags()&Qt::TextSelectableByMouse),"cover name cannot select text");require(name->palette().color(QPalette::Highlight)==native_resolved_color("msgInBgSelected",Qt::blue)&&name->palette().color(QPalette::HighlightedText)==native_resolved_color("windowBoldFg",Qt::black),"self cover selected name has unrelated palette");name->setSelection(0,1);QKeyEvent copy(QEvent::KeyPress,Qt::Key_C,Qt::ControlModifier);QApplication::sendEvent(name,&copy);require(QApplication::clipboard()->text()==name->text().left(1),"cover name keyboard Copy failed");
@@ -17566,7 +17660,7 @@ protected:
         name->setSelection(0,1);menuAction(name,"selfNameContextMenu","Copy Selected Text",false);require(QApplication::clipboard()->text()==name->text().left(1),"source name selected-copy label/text missing");name->setSelection(0,name->text().size());menuAction(name,"selfNameContextMenu","Copy Name",false);require(QApplication::clipboard()->text()==name->text(),"source fully selected name lost Copy Name");name->setSelection(0,0);
         phoneText->setSelection(0,0);menuAction(phoneText,"selfPhoneContextMenu","Copy Phone Number",false);require(QApplication::clipboard()->text()==QString(phoneText->text()).remove(' ').remove('-'),"Copy Phone Number lost source normalization");
         phoneText->setSelection(0,2);menuAction(phoneText,"selfPhoneContextMenu","Copy Selected Text",false);require(QApplication::clipboard()->text()==phoneText->text().left(2),"source phone partial copy label/text missing");phoneText->setSelection(0,phoneText->text().size());menuAction(phoneText,"selfPhoneContextMenu","Copy Phone Number",false);require(QApplication::clipboard()->text()==phoneText->text(),"source fully selected phone must preserve displayed formatting");phoneText->setSelection(0,0);
-        menuAction(phoneText,"selfPhoneContextMenu","Hide with Spoiler",false);require(phone->phoneHidden()&&QSettings().value(phoneKey).toBool(),"self phone spoiler did not persist local preference");require(wait([&]{phone->update();return phone->property("selfPhoneSpoilerReady").toBool();}),"self phone native grain cache never became ready");
+        menuAction(phoneText,"selfPhoneContextMenu","Hide with Spoiler",false);require(phone->phoneHidden()&&QSettings().value(phoneKey).toBool(),"self phone spoiler did not persist local preference");require(wait([&]{(void)phone->grab();return phone->property("selfPhoneSpoilerReady").toBool();}),"self phone native grain cache never became ready");
         if(!args_.smoke_save_dir.empty())hub->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("self-cover-phone-hidden-runtime.png"));
         QMouseEvent press(QEvent::MouseButtonPress,QPointF(30,10),QPointF(phoneText->mapToGlobal(QPoint(30,10))),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);QApplication::sendEvent(phoneText,&press);
         require(wait([&]{return phone->phoneRevealed();}),"self phone spoiler did not reveal after click");require(QSettings().value(phoneKey).toBool(),"temporary reveal changed persistent hidden preference");
@@ -17714,6 +17808,28 @@ protected:
         const auto afterMediaArchive=*desktop_ui::preview_own_stories_empty_metadata(*provider,actor,scope);require(!afterMediaArchive.photos.front().in_profile&&loadingViewer->currentPhoto().id=="b","media update invalidated an already-open content action");
         require(!desktop_ui::preview_update_own_story_media(*provider,actor,scope,"z",afterMediaArchive.revision,{},desktop_ui::PreviewStoryMediaState::Stopped,1.).ok&&!desktop_ui::preview_update_own_story_media(*provider,actor,scope,"z",afterMediaArchive.revision,cyan,desktop_ui::PreviewStoryMediaState::Loading,1.).ok,"download update replaced/dropped decoded Story pixels");
         closeAll();data.photos.front()=completePhoto;
+        data.photos.front().caption.text=QString::fromUtf8("First 😀 line\nSecond line\nThird line\nFourth line");seed();auto* captionViewer=open();
+        auto* captionController=dynamic_cast<NativeStoryCaptionView*>(captionViewer->findChild<QObject*>("storyCaptionController"));auto* captionText=dynamic_cast<NativeProfileInfoText*>(captionViewer->findChild<QWidget*>("storyCaptionText"));auto* captionScroll=captionViewer->findChild<QScrollArea*>("storyCaptionScroll");auto* showMore=captionViewer->findChild<QToolButton*>("storyCaptionMore");
+        require(captionController&&captionText&&captionScroll&&showMore&&captionScroll->isVisible()&&showMore->isHidden(),"four-line Story caption missing or collapsed too early");require(captionText->toPlainText()==data.photos.front().caption.text&&captionText->font().pixelSize()==13&&captionText->geometry().x()==11,"Story caption logical emoji/source font/padding drifted");{const auto image=captionViewer->grab().toImage();const auto d=image.devicePixelRatio();const auto point=captionScroll->geometry().topLeft()+QPoint(3,3);require(image.pixelColor(qRound(point.x()*d),qRound(point.y()*d))==QColor(Qt::green),"compact caption obscured source image with opaque child surface");}capture(captionViewer,"own-story-caption-four-lines-runtime");
+        auto longCaption=desktop_ui::NativeRichTextState{};longCaption.text=QString::fromUtf8("site 😀 source caption\n");for(int row=2;row<=35;++row)longCaption.text+=QString("Caption line %1\n").arg(row);longCaption.text.chop(1);longCaption.spans={{0,4,"https://t.me/xirmir"},{8,6,"**"}};data.photos.front().caption=longCaption;seed();require(wait([&]{return captionText->toPlainText()==longCaption.text&&showMore->isVisible();}),"long Story caption did not refresh/collapse");
+        require(captionText->height()==2*QFontMetrics(captionText->font()).height()&&captionText->document()->blockCount()==35,"Story collapse destroyed logical document or used wrong line cap");QTextCursor link(captionText->document());link.setPosition(1);captionText->setTextCursor(link);require(captionText->anchorAt(captionText->cursorRect().center())=="https://t.me/xirmir","explicit caption link entity was lost");
+        const auto captionMenu=[&](const std::function<void(QMenu*)>& inspect){bool reached=false;std::exception_ptr failure;QTimer probe,watchdog;probe.setInterval(1);watchdog.setSingleShot(true);watchdog.setInterval(2000);QObject::connect(&probe,&QTimer::timeout,this,[&]{auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu||menu->objectName()!="profileBioContextMenu")return;probe.stop();reached=true;QPointer<QMenu> live(menu);try{inspect(menu);}catch(...){failure=std::current_exception();}if(live)live->close();});QObject::connect(&watchdog,&QTimer::timeout,this,[&]{if(auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget()))menu->close();});probe.start();watchdog.start();const auto point=captionText->cursorRect().center();QContextMenuEvent event(QContextMenuEvent::Mouse,point,captionText->viewport()->mapToGlobal(point));QApplication::sendEvent(captionText->viewport(),&event);probe.stop();watchdog.stop();if(failure)std::rethrow_exception(failure);require(reached,"actual caption context menu missing");};
+        captionMenu([&](QMenu* menu){action(menu,"Copy Link")->trigger();});require(QApplication::clipboard()->text()=="https://t.me/xirmir","caption link copy drifted");capture(captionViewer,"own-story-caption-collapsed-runtime");
+        captionViewer->setPaused(false);captionViewer->setInactive(false);showMore->click();require(captionController->expanded()&&!captionViewer->playbackRunning(),"Show more did not independently pause Story");pause(250);require(wait([&]{return captionScroll->geometry().top()==captionViewer->storyLayout().header.bottom()+1;}),"expanded caption exceeded source header boundary");captionViewer->setLayerPaused(true);captionViewer->setLayerPaused(false);captionViewer->setMenuPaused(true);captionViewer->setMenuPaused(false);require(!captionViewer->playbackRunning(),"another pause owner resumed expanded caption");
+        captionText->selectAll();QKeyEvent captionCopy(QEvent::KeyPress,Qt::Key_C,Qt::ControlModifier);QApplication::sendEvent(captionText,&captionCopy);require(QApplication::clipboard()->text()==longCaption.text,"full caption copy used elided text or lost emoji");{auto cursor=captionText->textCursor();cursor.clearSelection();cursor.setPosition(0);captionText->setTextCursor(cursor);}require(captionScroll->verticalScrollBar()->maximum()>0,"long expanded caption was not scrollable");captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()->maximum());require(captionScroll->verticalScrollBar()->value()>0,"expanded caption scroll did not move");{const auto image=captionViewer->grab().toImage();const auto d=image.devicePixelRatio();const auto point=captionScroll->geometry().topLeft()+QPoint(3,3);capture(captionViewer,"own-story-caption-expanded-runtime");captionScroll->hide();const auto underlying=captionViewer->grab().toImage();captionScroll->show();const auto expected=underlying.pixelColor(qRound(point.x()*d),qRound(point.y()*d));require(expected.red()==0&&expected.green()>0&&expected.green()<=102&&expected.blue()==0,"source caption underlay lost independent0.6 fade");require(image.pixelColor(qRound(point.x()*d),qRound(point.y()*d))==expected,"expanded caption obscured original shaded image with opaque child surface");}capture(captionViewer,"own-story-caption-expanded-runtime");
+        captionViewer->setPaused(true);QKeyEvent captionEscape(QEvent::KeyPress,Qt::Key_Escape,Qt::NoModifier);QApplication::sendEvent(captionText,&captionEscape);require(!captionController->expanded()&&captionViewer->isVisible()&&captionViewer->paused(),"caption Escape closed player or lost user pause");pause(250);require(showMore->isVisible()&&captionScroll->verticalScrollBar()->value()==0,"caption collapse failed to restore compact text");
+        showMore->click();pause(250);captionScroll->verticalScrollBar()->setValue(0);auto* captionWrap=captionViewer->findChild<QWidget*>("storyCaptionWrap");require(captionWrap,"caption owned scroll body absent");const QPointF pullStart(4,4),pullEnd(4,1104);QMouseEvent captionDown(QEvent::MouseButtonPress,pullStart,QPointF(captionWrap->mapToGlobal(pullStart.toPoint())),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);QApplication::sendEvent(captionWrap,&captionDown);QMouseEvent captionMove(QEvent::MouseMove,pullEnd,QPointF(captionWrap->mapToGlobal(pullEnd.toPoint())),Qt::NoButton,Qt::LeftButton,Qt::NoModifier);QApplication::sendEvent(captionWrap,&captionMove);QMouseEvent captionUp(QEvent::MouseButtonRelease,pullEnd,QPointF(captionWrap->mapToGlobal(pullEnd.toPoint())),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);QApplication::sendEvent(captionWrap,&captionUp);require(!captionController->expanded()&&captionViewer->paused(),"caption threshold pull did not close independently");pause(250);
+        showMore->click();pause(250);captionScroll->verticalScrollBar()->setValue(0);const QPointF shortEnd(4,144);QMouseEvent smallDown(QEvent::MouseButtonPress,pullStart,QPointF(captionWrap->mapToGlobal(pullStart.toPoint())),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);QApplication::sendEvent(captionWrap,&smallDown);QMouseEvent smallMove(QEvent::MouseMove,shortEnd,QPointF(captionWrap->mapToGlobal(shortEnd.toPoint())),Qt::NoButton,Qt::LeftButton,Qt::NoModifier);QApplication::sendEvent(captionWrap,&smallMove);QMouseEvent smallUp(QEvent::MouseButtonRelease,shortEnd,QPointF(captionWrap->mapToGlobal(shortEnd.toPoint())),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);QApplication::sendEvent(captionWrap,&smallUp);require(captionController->expanded()&&captionViewer->paused(),"caption below-threshold pull unexpectedly closed or resumed playback");captionController->collapse();pause(250);
+        auto quoted=longCaption;quoted.spans={{0,4,">"},{8,6,QString(3,QChar(96))+"cpp"}};quoted.blocks={{0,4,1,">"}};data.photos.front().caption=quoted;seed();require(wait([&]{return captionViewer->currentPhoto().caption==quoted&&captionText->richState().blocks.isEmpty();}),"caption snapshot/quote display transform failed");const auto display=captionText->richState();bool inlineCode=false;for(const auto& span:display.spans){require(!span.tags.contains('>')&&!span.tags.contains(QString(3,QChar(96))),"caption retained source-stripped quote/pre style");inlineCode|=span.tags.split(QChar(92)).contains(QString(1,QChar(96)));}require(inlineCode&&display.text==quoted.text&&desktop_ui::preview_own_stories_empty_metadata(*provider,actor,scope)->photos.front().caption==quoted,"caption display damaged stored rich snapshot or lost inline code");data.photos.front().caption=longCaption;seed();require(wait([&]{return captionViewer->currentPhoto().caption==longCaption&&captionText->toPlainText()==longCaption.text;}),"caption rich fixture did not restore");
+        // Replacing rich text while its menu runs must invalidate the old copy.
+        QApplication::clipboard()->setText("retain stale caption copy");captionMenu([&](QMenu* menu){auto* oldCopy=action(menu,"Copy Text");auto changed=longCaption;changed.text+="\nNew caption revision";captionText->setRichState(changed);captionText->refreshLinks();oldCopy->trigger();});require(QApplication::clipboard()->text()=="retain stale caption copy","caption stale document menu copied old data");
+        // Selecting another Story closes caption independently of the modal host.
+        data.photos.front().caption=longCaption;seed();require(wait([&]{return captionViewer->currentPhoto().caption==longCaption;}),"caption selection fixture restore failed");captionController->expand();pause(250);captionViewer->findChild<QToolButton*>("storyNext")->click();require(captionViewer->currentPhoto().id=="b"&&!captionController->expanded()&&!captionScroll->isVisible(),"Story selection left old caption layer visible");captionViewer->setInactive(false);require(captionViewer->playbackRunning(),"old caption pause leaked into next Story");captionViewer->close();captionController->expand();require(!captionController->expanded(),"closed Story owner reopened caption");
+        closeAll();data.photos.front()=completePhoto;
+        // Fixture-only: pause may poll an expired photo and select a new Story.
+        // The caption operation must recheck the identity after taking its pause.
+        {qint64 clock=1000;desktop_ui::NativeStoryPhoto timedPhoto{"caption-timed",landscape,QDateTime::fromMSecsSinceEpoch(posted),0};timedPhoto.caption=longCaption;desktop_ui::NativeStoryPhoto nextPhoto{"caption-next",cyan,QDateTime::fromMSecsSinceEpoch(posted),0};desktop_ui::NativeStoriesPhotoViewer timed({timedPhoto,nextPhoto},0,{},nullptr,[&]{return clock;});auto* timedCaption=new NativeStoryCaptionView(&timed);timed.selectionChanged=[timedCaption]{timedCaption->sync();};timedCaption->sync();timed.show();qApp->processEvents();timed.setInactive(false);clock=7000;timedCaption->expand();timed.setInactive(false);require(timed.currentPhoto().id=="caption-next"&&!timedCaption->expanded()&&timed.playbackRunning(),"expired caption click paused or expanded the newly selected Story");timed.close();}
+
         seed();auto* viewer=open();auto* origin=qobject_cast<QDialog*>(first_top_level("profileModal"));require(origin&&viewer->currentPhoto().id=="z"&&viewer->accessibleName()==QString::fromUtf8("My Story • 1/3"),"Story identity/count/order mismatch");
         auto* maximize=viewer->findChild<QToolButton*>("storyMaximize");require(maximize,"Story maximize control absent");maximize->click();qApp->processEvents();require(viewer->isMaximized()&&maximize->accessibleName()=="Restore","Story maximize did not change to source Restore state");maximize->click();qApp->processEvents();require(!viewer->isMaximized()&&maximize->accessibleName()=="Maximize","Story Restore did not recover normal title state");viewer->resize(800,600);qApp->processEvents();
         auto* previous=viewer->findChild<QToolButton*>("storyPrevious");auto* next=viewer->findChild<QToolButton*>("storyNext");const auto content=viewer->storyLayout().content;
@@ -17808,7 +17924,7 @@ protected:
         }
         seed();viewer=open();QPointer<desktop_ui::NativeStoriesPhotoViewer> closed(viewer);QApplication::clipboard()->setText("retain closed Story Copy");popup(viewer,[&](QMenu* menu){QPointer<QAction> old=action(menu,"Copy Image");viewer->close();if(old)old->trigger();QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);});require((!closed||closed->closed())&&QApplication::clipboard()->text()=="retain closed Story Copy","closed Story popup copied or retained owner");
         const auto current=desktop_ui::preview_own_stories_empty_metadata(*provider,actor,scope);require(current&&!desktop_ui::preview_change_own_story(*provider,actor,scope,"z",current->revision-1,desktop_ui::PreviewOwnStoryOperation::Delete).ok&&desktop_ui::preview_own_stories_empty_metadata(*provider,actor,scope)->photos.size()==3,"isolated stale Story revision was accepted");
-        std::cout<<"[ok ] actual MyProfile ready Story activation/source crop/shadows/header/arrows/menu/Copy/owned dark DeleteCancel-confirm/Archive/grid revision/late account-revision-owner guards;partial loading-video-caption-albums/archive routes remain unverified\n";
+        std::cout<<"[ok ] actual MyProfile ready Story activation/source crop/shadows/header/arrows/menu/Copy/owned dark DeleteCancel-confirm/Archive/grid revision/late account-revision-owner guards;photo loading verified; caption-video-albums/archive routes remain under review\n";
     }
 
     void check_preview_profile_stories_empty() {
