@@ -110,6 +110,7 @@
 #include <QTemporaryDir>
 #include <QTextBlock>
 #include <QTextLayout>
+#include <QTextBoundaryFinder>
 #include <QAbstractTextDocumentLayout>
 #include <QProgressBar>
 #include <QPushButton>
@@ -4412,9 +4413,22 @@ public:
     std::function<void(QMenu*)> configureMenu;
     QPointer<QWidget> menuParent;
     QColor bodyInk,linkInk;
+    bool sourceOneLine=false;
+    QColor elisionBackground;
+    QString wholeFieldLink,fieldCopyLabel,fieldCopyValue;
+    std::optional<QPointF> sourceElisionPoint()const{
+        if(!sourceOneLine)return std::nullopt;
+        (void)document()->documentLayout()->documentSize();const auto block=document()->begin();const auto* layout=block.layout();if(!layout||!layout->lineCount())return std::nullopt;
+        const auto line=layout->lineAt(0);if(document()->blockCount()==1&&line.naturalTextWidth()<=viewport()->width())return std::nullopt;
+        const auto available=std::max(0.,viewport()->width()-QFontMetricsF(font()).horizontalAdvance("..."));
+        int position=line.xToCursor(available);QTextBoundaryFinder grapheme(QTextBoundaryFinder::Grapheme,block.text());grapheme.setPosition(position);if(!grapheme.isAtBoundary())position=int(std::max<qsizetype>(0,grapheme.toPreviousBoundary()));
+        while(position>0&&line.cursorToX(position)>available){grapheme.setPosition(position);position=int(std::max<qsizetype>(0,grapheme.toPreviousBoundary()));}
+        return layout->position()+QPointF(line.cursorToX(position),line.y()+line.ascent());
+    }
     void refreshLinks(){
         const auto saved=textCursor();QTextCursor all(document());all.select(QTextCursor::Document);QTextCharFormat plain;plain.setAnchor(false);plain.setAnchorHref({});plain.setForeground(bodyInk.isValid()?bodyInk:native_settings_body_ink());all.mergeCharFormat(plain);
         links_.clear();const auto physical=document()->toPlainText();
+        if(!wholeFieldLink.isEmpty()){QTextCharFormat format;format.setAnchor(true);format.setAnchorHref(wholeFieldLink);format.setForeground(linkInk.isValid()?linkInk:native_resolved_color("windowActiveTextFg",QColor("#168acd")));format.setFontUnderline(false);all.mergeCharFormat(format);links_.insert(wholeFieldLink,desktop_ui::NativeTextLinkKind::Url);setTextCursor(saved);viewport()->update();return;}
         for(const auto& range:desktop_ui::native_detect_text_links(physical)){
             const auto token=physical.mid(range.offset,range.length);if(linkAllowed&&!linkAllowed(range.kind,token))continue;
             QTextCursor cursor(document());cursor.setPosition(range.offset);cursor.setPosition(range.offset+range.length,QTextCursor::KeepAnchor);QTextCharFormat format;format.setAnchor(true);format.setAnchorHref(token);format.setForeground(linkInk.isValid()?linkInk:native_resolved_color("windowActiveTextFg",QColor("#168acd")));format.setFontUnderline(false);cursor.mergeCharFormat(format);links_.insert(token,range.kind);
@@ -4422,14 +4436,30 @@ public:
         setTextCursor(saved);viewport()->update();
     }
 protected:
+    void paintEvent(QPaintEvent* event)override{
+        if(sourceOneLine){horizontalScrollBar()->setValue(0);verticalScrollBar()->setValue(0);}
+        NativeTaggedTextEdit::paintEvent(event);const auto point=sourceElisionPoint();if(!point)return;
+        QPainter painter(viewport());painter.fillRect(QRectF(point->x(),0,viewport()->width()-point->x(),viewport()->height()),elisionBackground.isValid()?elisionBackground:palette().color(QPalette::Base));
+        painter.setFont(font());painter.setPen(!wholeFieldLink.isEmpty()&&linkInk.isValid()?linkInk:bodyInk.isValid()?bodyInk:native_settings_body_ink());painter.drawText(*point,"...");
+    }
+    void mouseDoubleClickEvent(QMouseEvent* event)override{
+        if(!sourceOneLine){NativeTaggedTextEdit::mouseDoubleClickEvent(event);return;}
+        pressed_.clear();if(!valid()){event->accept();return;}NativeTaggedTextEdit::mouseDoubleClickEvent(event);
+        if(event->button()==Qt::LeftButton){auto cursor=cursorForPosition(event->position().toPoint());cursor.movePosition(QTextCursor::StartOfBlock);cursor.movePosition(QTextCursor::EndOfBlock,QTextCursor::KeepAnchor);setTextCursor(cursor);event->accept();}
+    }
     void contextMenuEvent(QContextMenuEvent* event)override{
         if(!valid()){event->accept();return;}
         const auto cursor=textCursor();const bool selected=cursor.hasSelection(),full=selected&&cursor.selectionStart()==0&&cursor.selectionEnd()==document()->characterCount()-1;
         const auto copyText=selected?selectedRichState().text:toPlainText();
         const auto point=event->reason()==QContextMenuEvent::Keyboard?cursorRect().center():event->pos();const auto target=anchorAt(point);const auto kind=links_.value(target,desktop_ui::NativeTextLinkKind::Url);
         if(openMenu_)openMenu_->close();auto* menu=new QMenu(menuParent?menuParent.data():window());openMenu_=menu;connect(this,&QObject::destroyed,menu,&QMenu::close);menu->setObjectName("profileBioContextMenu");if(configureMenu)configureMenu(menu);const auto self=QPointer<NativeProfileInfoText>(this);
-        menu->addAction(selected&&!full?"Copy Selected Text":"Copy Text",menu,[self,copyText]{if(self&&self->valid())QApplication::clipboard()->setText(copyText);});
+        if(sourceOneLine&&!fieldCopyLabel.isEmpty()){
+            const auto at=cursorForPosition(point).position();const bool uponSelection=selected&&at>=cursor.selectionStart()&&at<cursor.selectionEnd();
+            if(full||!selected)menu->addAction(fieldCopyLabel,menu,[self,text=fieldCopyValue.isEmpty()?toPlainText():fieldCopyValue]{if(self&&self->valid())QApplication::clipboard()->setText(text);});
+            else if(uponSelection)menu->addAction("Copy Selected Text",menu,[self,copyText]{if(self&&self->valid())QApplication::clipboard()->setText(copyText);});
+        }else menu->addAction(selected&&!full?"Copy Selected Text":"Copy Text",menu,[self,copyText]{if(self&&self->valid())QApplication::clipboard()->setText(copyText);});
         if(!target.isEmpty())menu->addAction(kind==desktop_ui::NativeTextLinkKind::Email?"Copy Email Address":kind==desktop_ui::NativeTextLinkKind::Mention?"Copy Username":"Copy Link",menu,[self,target,kind]{if(self&&self->valid())QApplication::clipboard()->setText(desktop_ui::native_text_link_target(kind,target));});
+        if(menu->isEmpty()){menu->deleteLater();event->accept();return;}
         const auto live=QPointer<QMenu>(menu);menu->exec(event->globalPos());if(live)live->deleteLater();event->accept();
     }
     void mousePressEvent(QMouseEvent* event)override{
@@ -13459,11 +13489,11 @@ protected:
             data.fields.push_back({"Mobile","+1 302 276 8530","Copy Phone Number",false});
             data.fields.push_back({"Bio",QSettings().value("preview/account_bio/"+qstr(actor)).toString(),{},true,{},desktop_ui::NativeShortInfoFieldKind::Bio});
         }
-        const auto username=account_username();if(!username.isEmpty())data.fields.push_back({"Username","@"+username,"Copy Mention",false,{},desktop_ui::NativeShortInfoFieldKind::Text,"https://t.me/"+username});
+        const auto username=account_username();if(!username.isEmpty())data.fields.push_back({"Username","@"+username,"Copy Username",false,{},desktop_ui::NativeShortInfoFieldKind::Text,"https://t.me/"+username});
         if(preview){
             const auto birthday=QJsonDocument::fromJson(QSettings().value(own_birthday_key()).toByteArray()).object();
             const auto now=QDate::currentDate();const bool today=birthday.value("day").toInt()==now.day()&&birthday.value("month").toInt()==now.month();
-            data.fields.push_back({today?"Birthday today":"Date of birth",self_profile_birthday_text(birthday,now),"Copy",true});
+            data.fields.push_back({today?"Birthday today":"Date of birth",self_profile_birthday_text(birthday,now),"Copy",false});
         }
         return data;
     }
@@ -13475,10 +13505,11 @@ protected:
         auto* scroll=new NativeSettingsScrollArea(dialog);scroll->setObjectName("storyShortInfoScroll");scroll->setMinimumHeight(0);scroll->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Ignored);
         const auto current=[valid,owner=QPointer<QDialog>(dialog),player=QPointer<desktop_ui::NativeStoriesPhotoViewer>(viewer),modal=QPointer<DesktopModalHost>(host)]{return valid()&&owner&&owner->isVisible()&&player&&!player->closed()&&modal&&modal->activeDialog()==owner;};
         const auto infoData=own_story_short_info_data();
-        const auto valueFactory=[this,current,owner=QPointer<QDialog>(dialog),ink=infoData.text,linkInk=infoData.linkInk](const desktop_ui::NativeShortInfoField& field,QWidget* parent)->QWidget*{
-            if(field.kind!=desktop_ui::NativeShortInfoFieldKind::Bio)return nullptr;
-            auto* text=new NativeProfileInfoText(parent);text->setObjectName("storyShortInfoBio");QFont font("Open Sans");font.setPixelSize(13);text->setFont(font);text->setFrameShape(QFrame::NoFrame);text->setContentsMargins(0,0,0,0);text->document()->setDocumentMargin(0);text->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);text->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);text->setPlainText(field.value);text->setStyleSheet(QString("QTextEdit {background:transparent;border:none;padding:0;color:%1;font-size:13px;}").arg(ink.name()));
-            QTextCursor cursor(text->document());cursor.select(QTextCursor::Document);QTextBlockFormat block;block.setLineHeight(19,QTextBlockFormat::FixedHeight);cursor.mergeBlockFormat(block);text->document()->setTextWidth(256);text->setFixedHeight(qCeil(text->measuredRichTextHeight(256)));
+        const auto valueFactory=[this,current,owner=QPointer<QDialog>(dialog),ink=infoData.text,linkInk=infoData.linkInk,background=infoData.background](const desktop_ui::NativeShortInfoField& field,QWidget* parent)->QWidget*{
+            const bool oneLine=!field.multiline;
+            auto* text=new NativeProfileInfoText(parent);text->setObjectName(oneLine?"storyShortInfoValue":"storyShortInfoBio");text->setProperty("fieldLabel",field.label);QFont font("Open Sans");font.setPixelSize(13);text->setFont(font);text->setFrameShape(QFrame::NoFrame);text->setContentsMargins(0,0,0,0);text->document()->setDocumentMargin(0);text->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);text->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);text->setPlainText(field.value);text->setStyleSheet(QString("QTextEdit {background:transparent;border:none;padding:0;color:%1;font-size:13px;}").arg(ink.name()));
+            QTextCursor cursor(text->document());cursor.select(QTextCursor::Document);QTextBlockFormat block;block.setLineHeight(19,QTextBlockFormat::FixedHeight);cursor.mergeBlockFormat(block);text->document()->setTextWidth(256);const auto measured=qCeil(text->measuredRichTextHeight(256));text->setFixedHeight(oneLine?std::min(20,measured):measured);
+            if(oneLine){text->sourceOneLine=true;text->elisionBackground=background;text->wholeFieldLink=field.linkTarget;text->fieldCopyLabel=field.copyLabel;text->fieldCopyValue=field.copyValue;text->setLineWrapMode(QTextEdit::NoWrap);}
             text->bodyInk=ink;text->linkInk=linkInk;text->menuParent=owner;text->contextValid=current;text->configureMenu=[this](QMenu* menu){configure_telegram_menu(menu);};text->linkAllowed=[this](desktop_ui::NativeTextLinkKind kind,const QString& token){return self_profile_bio_link_allowed(kind,token);};text->activateLink=[this,current,owner](desktop_ui::NativeTextLinkKind kind,const QString& token){if(current())activate_self_profile_link(kind,token,owner);};text->refreshLinks();return text;
         };
         auto* content=new desktop_ui::NativeShortInfoContent(infoData,nullptr,valueFactory);scroll->setWidget(content);root->addWidget(scroll,1);
@@ -17622,13 +17653,14 @@ protected:
         const auto provider=client_;const auto savedStore=store_;const auto generation=session_generation_;const auto actor=store_.current_user_id(),scope=store_.account_scope();
         const auto original=desktop_ui::preview_own_stories_empty_metadata(*provider,actor,scope);require(original.has_value(),"Story player fixture provider unavailable");
         auto clipboard=std::make_unique<QMimeData>();if(const auto* old=QApplication::clipboard()->mimeData())for(const auto& format:old->formats())clipboard->setData(format,old->data(format));
+        const auto compactUsernameKey=account_username_key(),compactBirthdayKey=own_birthday_key();const auto oldCompactUsername=QSettings().value(compactUsernameKey),oldCompactBirthday=QSettings().value(compactBirthdayKey);
         const auto compactBioKey="preview/account_bio/"+qstr(actor);const auto oldCompactBio=QSettings().value(compactBioKey);const QString compactBio=QString::fromUtf8("Bio 😀 t.me/heyblake");
         const auto geometry=QSettings().value("media_viewer/window_geometry");const bool hadGeometry=QSettings().contains("media_viewer/window_geometry");
         const auto pause=[](int ms){QEventLoop loop;QTimer::singleShot(ms,&loop,&QEventLoop::quit);loop.exec();};
         const auto wait=[&](const std::function<bool()>& condition){QElapsedTimer elapsed;elapsed.start();while(!condition()&&elapsed.elapsed()<3000)pause(10);return condition();};
         const auto closeAll=[&]{for(auto* widget:findChildren<QWidget*>("ownStoryPhotoViewer"))widget->close();modal_host_->dismissAll();qApp->processEvents();QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);};
-        const auto restore=qScopeGuard([&]{closeAll();client_=provider;store_=savedStore;session_generation_=generation;(void)desktop_ui::preview_seed_own_stories_empty(*provider,actor,*original);QApplication::clipboard()->setMimeData(clipboard.release());if(oldCompactBio.isValid())QSettings().setValue(compactBioKey,oldCompactBio);else QSettings().remove(compactBioKey);if(hadGeometry)QSettings().setValue("media_viewer/window_geometry",geometry);else QSettings().remove("media_viewer/window_geometry");});
-        QSettings().setValue(compactBioKey,compactBio);
+        const auto restore=qScopeGuard([&]{closeAll();client_=provider;store_=savedStore;session_generation_=generation;(void)desktop_ui::preview_seed_own_stories_empty(*provider,actor,*original);QApplication::clipboard()->setMimeData(clipboard.release());if(oldCompactUsername.isValid())QSettings().setValue(compactUsernameKey,oldCompactUsername);else QSettings().remove(compactUsernameKey);if(oldCompactBirthday.isValid())QSettings().setValue(compactBirthdayKey,oldCompactBirthday);else QSettings().remove(compactBirthdayKey);if(oldCompactBio.isValid())QSettings().setValue(compactBioKey,oldCompactBio);else QSettings().remove(compactBioKey);if(hadGeometry)QSettings().setValue("media_viewer/window_geometry",geometry);else QSettings().remove("media_viewer/window_geometry");});
+        QSettings().setValue(compactBioKey,compactBio);QSettings().setValue(compactUsernameKey,"xirmir");QSettings().remove(compactBirthdayKey);
         closeAll();desktop_ui::PreviewOwnStoriesEmptyMetadata data;data.state=desktop_ui::PreviewOwnStoriesEmptyState::KnownPhotos;data.account_scope=scope;data.can_manage_profile=data.can_delete=data.can_download=true;
         QImage landscape(200,100,QImage::Format_RGB32);landscape.fill(Qt::green);{QPainter painter(&landscape);painter.fillRect(0,0,64,100,Qt::red);painter.fillRect(136,0,64,100,Qt::blue);}
         QImage cyan(540,960,QImage::Format_RGB32);cyan.fill(Qt::cyan);QImage yellow=cyan;yellow.fill(Qt::yellow);const auto posted=QDateTime::currentMSecsSinceEpoch()-3600000;
@@ -17677,16 +17709,40 @@ protected:
         QTextCursor selected(compactText->document());selected.setPosition(0);selected.setPosition(3,QTextCursor::KeepAnchor);compactText->setTextCursor(selected);bioMenu("Copy Selected Text",QPoint(2,2));require(QApplication::clipboard()->text()=="Bio","compact native selected copy drift");
         const auto target=linkPoint("t.me/heyblake");require(compactText->anchorAt(target)=="t.me/heyblake","compact allowed Bio link not interactive");bioMenu("Copy Link",target);require(QApplication::clipboard()->text()=="https://t.me/heyblake","compact Bio copy did not normalize source link");
         QTextCursor linkFormat(compactText->document());linkFormat.setPosition(compactText->document()->toPlainText().indexOf("t.me/heyblake")+1);require(linkFormat.charFormat().foreground().color()==QColor("#4db8ff")&&!linkFormat.charFormat().fontUnderline(),"compact Bio source link format drift");
-        QLabel* compactUsername=nullptr;for(auto* label:shortInfo->findChildren<QLabel*>("shortInfoValue"))if(label->parentWidget()->property("fieldLabel")=="Username")compactUsername=label;require(compactUsername&&compactUsername->textFormat()==Qt::RichText&&!compactUsername->openExternalLinks(),"compact username lost guarded link entity");
-        const auto selectedPeer=store_.selected_conversation_id();QMetaObject::invokeMethod(compactUsername,"linkActivated",Qt::DirectConnection,Q_ARG(QString,QString("https://t.me/")+account_username()));require(store_.selected_conversation_id()==selectedPeer,"compact own username unexpectedly navigated to another peer");
+        NativeProfileInfoText* compactUsername=nullptr;for(auto* widget:shortInfo->findChildren<QWidget*>("storyShortInfoValue"))if(widget->property("fieldLabel").toString()=="Username")compactUsername=dynamic_cast<NativeProfileInfoText*>(widget);require(compactUsername&&compactUsername->wholeFieldLink=="https://t.me/"+account_username(),"compact username lost guarded link entity");
+        const auto selectedPeer=store_.selected_conversation_id();compactUsername->activateLink(desktop_ui::NativeTextLinkKind::Url,compactUsername->wholeFieldLink);require(store_.selected_conversation_id()==selectedPeer,"compact own username unexpectedly navigated to another peer");
         const auto initialHeight=shortInfo->height();QSettings().setValue(compactBioKey,compactBio+"\nAnother source-sized biography line\nA third biography line");require(wait([&]{return shortInfo->height()>initialHeight;}),"compact live native content did not grow owned modal height");
         capture(shortInfo,"own-story-short-info-rich-runtime");QSettings().setValue(compactBioKey,compactBio);require(wait([&]{return shortInfo->height()==initialHeight;}),"compact live native content did not restore owned modal height");
+
+
+        const auto field=[&](const QString& label)->NativeProfileInfoText*{for(auto* widget:shortInfo->findChildren<QWidget*>("storyShortInfoValue"))if(widget->property("fieldLabel").toString()==label)return dynamic_cast<NativeProfileInfoText*>(widget);return nullptr;};
+        const auto now=QDate::currentDate();int birthYear=now.year()-20;while(!QDate(birthYear,now.month(),now.day()).isValid())--birthYear;
+        const QJsonObject birthday{{"day",now.day()},{"month",now.month()},{"year",birthYear}};const auto fullBirthday=self_profile_birthday_text(birthday,now);const QString wideUsername(32,QChar('W'));
+        QSettings().setValue(compactUsernameKey,wideUsername);QSettings().setValue(compactBirthdayKey,QJsonDocument(birthday).toJson(QJsonDocument::Compact));
+        require(wait([&]{auto* user=field("Username");auto* birth=field("Birthday today");return user&&birth&&user->toPlainText()=="@"+wideUsername&&birth->toPlainText()==fullBirthday;}),"compact native one-line fixture did not refresh");
+        auto* wideUser=field("Username");auto* birth=field("Birthday today");require(wideUser&&birth&&wideUser->sourceOneLine&&birth->sourceOneLine&&wideUser->height()==20&&birth->height()==20,"source one-line fields exceeded maxHeight20 or lost native rendering");
+        require(wideUser->sourceElisionPoint().has_value()&&birth->sourceElisionPoint().has_value(),"source three-dot elision absent for long field/newline birthday");
+        require(!wideUser->document()->toPlainText().contains("...")&&!birth->document()->toPlainText().contains("...")&&birth->document()->blockCount()>1,"paint elision destroyed full source logical text");
+        compactText=wideUser;bioMenu("Copy Username",QPoint(2,2));require(QApplication::clipboard()->text()=="@"+wideUsername,"source Copy Username returned elided display text");
+        wideUser->selectAll();QKeyEvent copyField(QEvent::KeyPress,Qt::Key_C,Qt::ControlModifier);QApplication::sendEvent(wideUser,&copyField);require(QApplication::clipboard()->text()=="@"+wideUsername,"one-line Ctrl+C lost full native username");
+        {QTextCursor cursor(wideUser->document());cursor.setPosition(0);wideUser->setTextCursor(cursor);const QPointF point(20,9);QMouseEvent dbl(QEvent::MouseButtonDblClick,point,QPointF(wideUser->viewport()->mapToGlobal(point.toPoint())),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);QApplication::sendEvent(wideUser->viewport(),&dbl);QMouseEvent released(QEvent::MouseButtonRelease,point,QPointF(wideUser->viewport()->mapToGlobal(point.toPoint())),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);QApplication::sendEvent(wideUser->viewport(),&released);require(wideUser->selectedRichState().text=="@"+wideUsername,"source one-line double-click did not select paragraph");}
+        birth->selectAll();QApplication::sendEvent(birth,&copyField);require(QApplication::clipboard()->text()==fullBirthday,"one-line birthday copy lost native cake/date/age paragraph");
+        for(auto* text:{wideUser,birth}){QTextCursor cursor(text->document());cursor.setPosition(0);text->setTextCursor(cursor);}
+        auto* infoScroll=shortInfo->findChild<QScrollArea*>("storyShortInfoScroll");require(infoScroll,"native one-line owner scroll absent");infoScroll->verticalScrollBar()->setValue(infoScroll->verticalScrollBar()->maximum());qApp->processEvents();capture(shortInfo,"own-story-short-info-one-line-runtime");
+        QSettings().setValue(compactUsernameKey,"xirmir");QSettings().remove(compactBirthdayKey);require(wait([&]{auto* user=field("Username");return user&&user->toPlainText()=="@xirmir"&&!field("Birthday today")&&shortInfo->height()==initialHeight;}),"compact native one-line fixture did not restore owner height/data");
 
         capture(shortInfo,"own-story-short-info-runtime");pause(150);require(viewer->progress()==progress&&viewer->currentPhoto().id==storyId,"short-info layer advanced paused Story");
         infoClose->click();qApp->processEvents();QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);require(viewer->isVisible()&&viewer->paused()&&viewer->currentPhoto().id==storyId,"compact Close lost player or independent user pause");
         viewer->setPaused(false);info->click();qApp->processEvents();shortInfo=viewer->findChild<DesktopModalHost*>("storyModalHost")->activeDialog();require(shortInfo&&shortInfo->objectName()=="storyShortInfoModal","second compact info absent");
         const auto stopped=viewer->progress();pause(150);require(viewer->progress()==stopped&&!viewer->playbackRunning(),"compact layer did not pause running playback");
-        QKeyEvent escapeInfo(QEvent::KeyPress,Qt::Key_Escape,Qt::NoModifier);QApplication::sendEvent(shortInfo,&escapeInfo);qApp->processEvents();require(viewer->isVisible()&&viewer->playbackRunning(),"compact Escape did not restore running player");freeze(viewer);
+        QPointer<QDialog> closingInfo(shortInfo);QEvent inactive(QEvent::WindowDeactivate);QApplication::sendEvent(viewer,&inactive);
+        QKeyEvent escapeInfo(QEvent::KeyPress,Qt::Key_Escape,Qt::NoModifier);QApplication::sendEvent(shortInfo,&escapeInfo);qApp->processEvents();
+        require(viewer->isVisible()&&!viewer->paused()&&viewer->findChild<DesktopModalHost*>("storyModalHost")->depth()==0&&(!closingInfo||!closingInfo->isVisible()),"compact Escape retained layer or changed independent user pause");
+        require(!viewer->playbackRunning(),"compact Escape wrongly resumed an inactive window");
+        // Source Controller1156 requires _windowActive independently of layer
+        // dismissal. Feed the actual handler an activation event in this fixture;
+        // this does not claim physical foreground activation in offscreen mode.
+        QEvent active(QEvent::WindowActivate);QApplication::sendEvent(viewer,&active);require(viewer->playbackRunning(),"compact layer failed to resume after window activation");freeze(viewer);
 
         next->click();freeze(viewer);require(viewer->currentPhoto().id=="b"&&previous->isVisible(),"Story Next changed provider order");previous->click();freeze(viewer);require(viewer->currentPhoto().id=="z","Story Previous drifted");
         auto* more=viewer->findChild<QToolButton*>("storyMore");QKeyEvent space(QEvent::KeyPress,Qt::Key_Space,Qt::NoModifier);QApplication::sendEvent(more,&space);require(!viewer->paused()&&!QApplication::activePopupWidget(),"Space on media button activated it instead of pausing playback");QApplication::sendEvent(more,&space);require(viewer->paused(),"button Space did not resume pause state");
