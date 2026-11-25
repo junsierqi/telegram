@@ -5398,6 +5398,7 @@ struct NativeTaggedTextEdit::Impl {
     quint64 revision=0;
     int nextQuoteId=0;
     QColor quoteColor;
+    QColor linkColor,monoColor;
     QVector<QShortcut*> shortcuts;
     QPointer<QMenu> menu;
     struct Hit { QRect rect;int position=0; };
@@ -5594,9 +5595,10 @@ struct NativeTaggedTextEdit::Impl {
         for(auto block=q->document()->begin();block.isValid();block=block.next()) for(auto it=block.begin();!it.atEnd();++it) {
             const auto fragment=it.fragment();const auto tags=fragment.charFormat().property(kRichTags).toString();
             std::optional<QColor> color;
+            if(fragment.charFormat().isAnchor() && linkColor.isValid())color=linkColor;
             for(const auto& tag:tags.split(QChar(92))) {
-                if(rich_link(tag)) color=native_theme_color("windowActiveTextFg",QColor("#168acd"));
-                else if(tag==rich_code() || rich_is_pre(tag)) color=native_theme_color("msgInMonoFg",QColor("#4e7396"));
+                if(rich_link(tag)) color=linkColor.isValid()?linkColor:native_theme_color("windowActiveTextFg",QColor("#168acd"));
+                else if(tag==rich_code() || rich_is_pre(tag)) color=monoColor.isValid()?monoColor:native_theme_color("msgInMonoFg",QColor("#4e7396"));
             }
             if(!color || !fragment.isValid()) continue;
             QTextEdit::ExtraSelection selected;selected.cursor=QTextCursor(q->document());selected.cursor.setPosition(fragment.position());selected.cursor.setPosition(fragment.position()+fragment.length(),QTextCursor::KeepAnchor);selected.format.setForeground(*color);selections.push_back(selected);
@@ -5760,6 +5762,10 @@ void NativeTaggedTextEdit::setRichState(const NativeRichTextState& state) {
     document()->clearUndoRedoStacks();moveCursor(QTextCursor::End);rich_->colors();rich_->refreshSpoilers();
 }
 void NativeTaggedTextEdit::refreshRichPalette() { rich_->selectionPalette();rich_->colors(); }
+void NativeTaggedTextEdit::setRichPaletteColors(QColor link,QColor mono) {
+    if(rich_->linkColor==link&&rich_->monoColor==mono)return;
+    rich_->linkColor=std::move(link);rich_->monoColor=std::move(mono);rich_->colors();
+}
 void NativeTaggedTextEdit::setRichQuoteColor(const QColor& color) { rich_->quoteColor=color;viewport()->update(); }
 
 namespace {

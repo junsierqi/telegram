@@ -936,6 +936,8 @@ public:
     void commitRichLink(int from,int till,NativeRichTextState replacement,const QString& link);
     void commitCodeLanguage(int position,const QString& language);
     void refreshRichPalette();
+    // Invalid colors retain the ordinary editor palette; overlays never edit the document.
+    void setRichPaletteColors(QColor link,QColor mono);
     void setRichQuoteColor(const QColor& color);
     std::function<bool(const QMimeData*,bool insert)> mimeDataHook;
     std::function<void(QMenu*)> configureFormattingMenu;
