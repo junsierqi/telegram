@@ -4411,12 +4411,13 @@ public:
     std::function<void(desktop_ui::NativeTextLinkKind,const QString&)> activateLink;
     std::function<void(QMenu*)> configureMenu;
     QPointer<QWidget> menuParent;
+    QColor bodyInk,linkInk;
     void refreshLinks(){
-        const auto saved=textCursor();QTextCursor all(document());all.select(QTextCursor::Document);QTextCharFormat plain;plain.setAnchor(false);plain.setAnchorHref({});plain.setForeground(native_settings_body_ink());all.mergeCharFormat(plain);
+        const auto saved=textCursor();QTextCursor all(document());all.select(QTextCursor::Document);QTextCharFormat plain;plain.setAnchor(false);plain.setAnchorHref({});plain.setForeground(bodyInk.isValid()?bodyInk:native_settings_body_ink());all.mergeCharFormat(plain);
         links_.clear();const auto physical=document()->toPlainText();
         for(const auto& range:desktop_ui::native_detect_text_links(physical)){
             const auto token=physical.mid(range.offset,range.length);if(linkAllowed&&!linkAllowed(range.kind,token))continue;
-            QTextCursor cursor(document());cursor.setPosition(range.offset);cursor.setPosition(range.offset+range.length,QTextCursor::KeepAnchor);QTextCharFormat format;format.setAnchor(true);format.setAnchorHref(token);format.setForeground(native_resolved_color("windowActiveTextFg",QColor("#168acd")));format.setFontUnderline(false);cursor.mergeCharFormat(format);links_.insert(token,range.kind);
+            QTextCursor cursor(document());cursor.setPosition(range.offset);cursor.setPosition(range.offset+range.length,QTextCursor::KeepAnchor);QTextCharFormat format;format.setAnchor(true);format.setAnchorHref(token);format.setForeground(linkInk.isValid()?linkInk:native_resolved_color("windowActiveTextFg",QColor("#168acd")));format.setFontUnderline(false);cursor.mergeCharFormat(format);links_.insert(token,range.kind);
         }
         setTextCursor(saved);viewport()->update();
     }
@@ -13437,7 +13438,7 @@ protected:
     desktop_ui::NativeShortInfoData own_story_short_info_data()const{
         desktop_ui::NativeShortInfoData data;const auto actor=store_.current_user_id();
         data.name=display_name_->text().isEmpty()?user_->text():display_name_->text();data.status="online";
-        data.background=native_resolved_color("groupCallMembersBg",QColor("#2c333d"));data.text=native_resolved_color("mediaviewCaptionFg",Qt::white);data.muted=native_resolved_color("storiesComposeGrayText",QColor(255,255,255,128));data.statusInk=native_resolved_color("groupCallVideoSubTextFg",QColor(255,255,255,192));
+        data.background=native_resolved_color("groupCallMembersBg",QColor("#2c333d"));data.text=native_resolved_color("mediaviewCaptionFg",Qt::white);data.muted=native_resolved_color("storiesComposeGrayText",QColor(255,255,255,128));data.statusInk=native_resolved_color("groupCallVideoSubTextFg",QColor(255,255,255,192));data.linkInk=native_resolved_color("mediaviewTextLinkFg",QColor("#4db8ff"));
         const auto local=own_local_photo_image();if(!local.isNull())data.photos.push_back(local);
         else if(client_){
             const auto metadata=desktop_ui::preview_own_photos_metadata(*client_,actor,store_.account_scope());
@@ -13454,11 +13455,11 @@ protected:
         if(preview){
             const auto channel=QJsonDocument::fromJson(QSettings().value(personal_channel_key()).toByteArray()).object();
             const auto details=desktop_ui::preview_peer_details(*client_,str(channel.value("id").toString()));
-            if(!channel.value("title").toString().isEmpty()&&!details.username.empty())data.fields.push_back({"Channel",channel.value("title").toString(),"Copy Link",false,"https://t.me/"+qstr(details.username)});
+            if(!channel.value("title").toString().isEmpty()&&!details.username.empty())data.fields.push_back({"Channel",channel.value("title").toString(),"Copy Link",false,"https://t.me/"+qstr(details.username),desktop_ui::NativeShortInfoFieldKind::Text,"https://t.me/"+qstr(details.username)});
             data.fields.push_back({"Mobile","+1 302 276 8530","Copy Phone Number",false});
-            data.fields.push_back({"Bio",QSettings().value("preview/account_bio/"+qstr(actor)).toString(),{},true});
+            data.fields.push_back({"Bio",QSettings().value("preview/account_bio/"+qstr(actor)).toString(),{},true,{},desktop_ui::NativeShortInfoFieldKind::Bio});
         }
-        const auto username=account_username();if(!username.isEmpty())data.fields.push_back({"Username","@"+username,"Copy Mention",false});
+        const auto username=account_username();if(!username.isEmpty())data.fields.push_back({"Username","@"+username,"Copy Mention",false,{},desktop_ui::NativeShortInfoFieldKind::Text,"https://t.me/"+username});
         if(preview){
             const auto birthday=QJsonDocument::fromJson(QSettings().value(own_birthday_key()).toByteArray()).object();
             const auto now=QDate::currentDate();const bool today=birthday.value("day").toInt()==now.day()&&birthday.value("month").toInt()==now.month();
@@ -13472,9 +13473,16 @@ protected:
         auto* dialog=new QDialog(viewer);dialog->setObjectName("storyShortInfoModal");dialog->setWindowTitle("Profile");dialog->setAttribute(Qt::WA_DeleteOnClose);
         auto* root=new QVBoxLayout(dialog);root->setContentsMargins(0,0,0,0);root->setSpacing(0);
         auto* scroll=new NativeSettingsScrollArea(dialog);scroll->setObjectName("storyShortInfoScroll");scroll->setMinimumHeight(0);scroll->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Ignored);
-        auto* content=new desktop_ui::NativeShortInfoContent(own_story_short_info_data());scroll->setWidget(content);root->addWidget(scroll,1);
         const auto current=[valid,owner=QPointer<QDialog>(dialog),player=QPointer<desktop_ui::NativeStoriesPhotoViewer>(viewer),modal=QPointer<DesktopModalHost>(host)]{return valid()&&owner&&owner->isVisible()&&player&&!player->closed()&&modal&&modal->activeDialog()==owner;};
-        content->contextValid=current;content->copyRequested=[current](QString text){if(current())QApplication::clipboard()->setText(text);};content->configureMenu=[this](QMenu* menu){configure_native_viewer_menu(menu);};
+        const auto infoData=own_story_short_info_data();
+        const auto valueFactory=[this,current,owner=QPointer<QDialog>(dialog),ink=infoData.text,linkInk=infoData.linkInk](const desktop_ui::NativeShortInfoField& field,QWidget* parent)->QWidget*{
+            if(field.kind!=desktop_ui::NativeShortInfoFieldKind::Bio)return nullptr;
+            auto* text=new NativeProfileInfoText(parent);text->setObjectName("storyShortInfoBio");QFont font("Open Sans");font.setPixelSize(13);text->setFont(font);text->setFrameShape(QFrame::NoFrame);text->setContentsMargins(0,0,0,0);text->document()->setDocumentMargin(0);text->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);text->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);text->setPlainText(field.value);text->setStyleSheet(QString("QTextEdit {background:transparent;border:none;padding:0;color:%1;font-size:13px;}").arg(ink.name()));
+            QTextCursor cursor(text->document());cursor.select(QTextCursor::Document);QTextBlockFormat block;block.setLineHeight(19,QTextBlockFormat::FixedHeight);cursor.mergeBlockFormat(block);text->document()->setTextWidth(256);text->setFixedHeight(qCeil(text->measuredRichTextHeight(256)));
+            text->bodyInk=ink;text->linkInk=linkInk;text->menuParent=owner;text->contextValid=current;text->configureMenu=[this](QMenu* menu){configure_telegram_menu(menu);};text->linkAllowed=[this](desktop_ui::NativeTextLinkKind kind,const QString& token){return self_profile_bio_link_allowed(kind,token);};text->activateLink=[this,current,owner](desktop_ui::NativeTextLinkKind kind,const QString& token){if(current())activate_self_profile_link(kind,token,owner);};text->refreshLinks();return text;
+        };
+        auto* content=new desktop_ui::NativeShortInfoContent(infoData,nullptr,valueFactory);scroll->setWidget(content);root->addWidget(scroll,1);
+        content->contextValid=current;content->copyRequested=[current](QString text){if(current())QApplication::clipboard()->setText(text);};content->configureMenu=[this](QMenu* menu){configure_telegram_menu(menu);};content->linkActivated=[this,current,owner=QPointer<QDialog>(dialog)](QString target){if(current())activate_self_profile_link(desktop_ui::NativeTextLinkKind::Url,target,owner);};
         QObject::connect(scroll->verticalScrollBar(),&QScrollBar::valueChanged,content,&desktop_ui::NativeShortInfoContent::setScrollTop);
         auto* footer=new QWidget(dialog);footer->setObjectName("storyShortInfoFooter");footer->setFixedHeight(50);auto* actions=new QHBoxLayout(footer);actions->setContentsMargins(8,8,8,8);actions->addStretch();
         auto* close=new NativeBoxButton("Close",footer);close->setObjectName("storyShortInfoClose");close->setAutoDefault(false);QFont font("Open Sans");font.setPixelSize(14);font.setWeight(QFont::DemiBold);close->setFont(font);close->setFixedSize(qCeil(QFontMetricsF(font).horizontalAdvance("Close"))+30,34);
@@ -17614,11 +17622,13 @@ protected:
         const auto provider=client_;const auto savedStore=store_;const auto generation=session_generation_;const auto actor=store_.current_user_id(),scope=store_.account_scope();
         const auto original=desktop_ui::preview_own_stories_empty_metadata(*provider,actor,scope);require(original.has_value(),"Story player fixture provider unavailable");
         auto clipboard=std::make_unique<QMimeData>();if(const auto* old=QApplication::clipboard()->mimeData())for(const auto& format:old->formats())clipboard->setData(format,old->data(format));
+        const auto compactBioKey="preview/account_bio/"+qstr(actor);const auto oldCompactBio=QSettings().value(compactBioKey);const QString compactBio=QString::fromUtf8("Bio 😀 t.me/heyblake");
         const auto geometry=QSettings().value("media_viewer/window_geometry");const bool hadGeometry=QSettings().contains("media_viewer/window_geometry");
         const auto pause=[](int ms){QEventLoop loop;QTimer::singleShot(ms,&loop,&QEventLoop::quit);loop.exec();};
         const auto wait=[&](const std::function<bool()>& condition){QElapsedTimer elapsed;elapsed.start();while(!condition()&&elapsed.elapsed()<3000)pause(10);return condition();};
         const auto closeAll=[&]{for(auto* widget:findChildren<QWidget*>("ownStoryPhotoViewer"))widget->close();modal_host_->dismissAll();qApp->processEvents();QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);};
-        const auto restore=qScopeGuard([&]{closeAll();client_=provider;store_=savedStore;session_generation_=generation;(void)desktop_ui::preview_seed_own_stories_empty(*provider,actor,*original);QApplication::clipboard()->setMimeData(clipboard.release());if(hadGeometry)QSettings().setValue("media_viewer/window_geometry",geometry);else QSettings().remove("media_viewer/window_geometry");});
+        const auto restore=qScopeGuard([&]{closeAll();client_=provider;store_=savedStore;session_generation_=generation;(void)desktop_ui::preview_seed_own_stories_empty(*provider,actor,*original);QApplication::clipboard()->setMimeData(clipboard.release());if(oldCompactBio.isValid())QSettings().setValue(compactBioKey,oldCompactBio);else QSettings().remove(compactBioKey);if(hadGeometry)QSettings().setValue("media_viewer/window_geometry",geometry);else QSettings().remove("media_viewer/window_geometry");});
+        QSettings().setValue(compactBioKey,compactBio);
         closeAll();desktop_ui::PreviewOwnStoriesEmptyMetadata data;data.state=desktop_ui::PreviewOwnStoriesEmptyState::KnownPhotos;data.account_scope=scope;data.can_manage_profile=data.can_delete=data.can_download=true;
         QImage landscape(200,100,QImage::Format_RGB32);landscape.fill(Qt::green);{QPainter painter(&landscape);painter.fillRect(0,0,64,100,Qt::red);painter.fillRect(136,0,64,100,Qt::blue);}
         QImage cyan(540,960,QImage::Format_RGB32);cyan.fill(Qt::cyan);QImage yellow=cyan;yellow.fill(Qt::yellow);const auto posted=QDateTime::currentMSecsSinceEpoch()-3600000;
@@ -17654,6 +17664,24 @@ protected:
         require(infoContent&&infoClose&&shortInfo->findChildren<QPushButton*>().size()==1&&infoClose->text()=="Close","Self compact info unexpectedly has send/open action");
         require(infoContent->nameRect()==QRect(25,248,254,19)&&infoContent->statusRect()==QRect(25,272,254,18),"compact cover source label geometry drift");
         require(shortInfo->findChildren<QLabel*>("shortInfoLabel").size()>=2,"compact Self populated fields absent");
+
+        auto* compactText=dynamic_cast<NativeProfileInfoText*>(shortInfo->findChild<QWidget*>("storyShortInfoBio"));require(compactText&&compactText->toPlainText()==compactBio,"compact Bio did not reuse native logical emoji text");
+        require(compactText->bodyInk==native_resolved_color("mediaviewCaptionFg",Qt::white)&&compactText->linkInk==QColor("#4db8ff"),"compact native text palette not source media white/blue");
+        const auto linkPoint=[&](const QString& token){const auto physical=compactText->document()->toPlainText();const auto pos=physical.indexOf(token);require(pos>=0,"compact link absent from native document");QTextCursor cursor(compactText->document());cursor.setPosition(pos+1);compactText->setTextCursor(cursor);return compactText->cursorRect().center();};
+        const auto bioMenu=[&](const QString& label,QPoint point){
+            bool reached=false;std::exception_ptr failure;QTimer probe,watchdog;probe.setInterval(1);watchdog.setSingleShot(true);watchdog.setInterval(2000);
+            QObject::connect(&probe,&QTimer::timeout,this,[&]{auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu||menu->objectName()!="profileBioContextMenu")return;probe.stop();reached=true;QPointer<QMenu> live(menu);try{action(menu,label)->trigger();}catch(...){failure=std::current_exception();}if(live)live->close();});QObject::connect(&watchdog,&QTimer::timeout,this,[&]{probe.stop();if(auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget()))menu->close();});
+            probe.start();watchdog.start();QContextMenuEvent event(QContextMenuEvent::Mouse,point,compactText->viewport()->mapToGlobal(point));QApplication::sendEvent(compactText->viewport(),&event);probe.stop();watchdog.stop();if(failure)std::rethrow_exception(failure);require(reached,"compact native Bio menu not reached");
+        };
+        compactText->selectAll();bioMenu("Copy Text",QPoint(2,2));require(QApplication::clipboard()->text()==compactBio,"compact native full logical copy lost emoji");
+        QTextCursor selected(compactText->document());selected.setPosition(0);selected.setPosition(3,QTextCursor::KeepAnchor);compactText->setTextCursor(selected);bioMenu("Copy Selected Text",QPoint(2,2));require(QApplication::clipboard()->text()=="Bio","compact native selected copy drift");
+        const auto target=linkPoint("t.me/heyblake");require(compactText->anchorAt(target)=="t.me/heyblake","compact allowed Bio link not interactive");bioMenu("Copy Link",target);require(QApplication::clipboard()->text()=="https://t.me/heyblake","compact Bio copy did not normalize source link");
+        QTextCursor linkFormat(compactText->document());linkFormat.setPosition(compactText->document()->toPlainText().indexOf("t.me/heyblake")+1);require(linkFormat.charFormat().foreground().color()==QColor("#4db8ff")&&!linkFormat.charFormat().fontUnderline(),"compact Bio source link format drift");
+        QLabel* compactUsername=nullptr;for(auto* label:shortInfo->findChildren<QLabel*>("shortInfoValue"))if(label->parentWidget()->property("fieldLabel")=="Username")compactUsername=label;require(compactUsername&&compactUsername->textFormat()==Qt::RichText&&!compactUsername->openExternalLinks(),"compact username lost guarded link entity");
+        const auto selectedPeer=store_.selected_conversation_id();QMetaObject::invokeMethod(compactUsername,"linkActivated",Qt::DirectConnection,Q_ARG(QString,QString("https://t.me/")+account_username()));require(store_.selected_conversation_id()==selectedPeer,"compact own username unexpectedly navigated to another peer");
+        const auto initialHeight=shortInfo->height();QSettings().setValue(compactBioKey,compactBio+"\nAnother source-sized biography line\nA third biography line");require(wait([&]{return shortInfo->height()>initialHeight;}),"compact live native content did not grow owned modal height");
+        capture(shortInfo,"own-story-short-info-rich-runtime");QSettings().setValue(compactBioKey,compactBio);require(wait([&]{return shortInfo->height()==initialHeight;}),"compact live native content did not restore owned modal height");
+
         capture(shortInfo,"own-story-short-info-runtime");pause(150);require(viewer->progress()==progress&&viewer->currentPhoto().id==storyId,"short-info layer advanced paused Story");
         infoClose->click();qApp->processEvents();QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);require(viewer->isVisible()&&viewer->paused()&&viewer->currentPhoto().id==storyId,"compact Close lost player or independent user pause");
         viewer->setPaused(false);info->click();qApp->processEvents();shortInfo=viewer->findChild<DesktopModalHost*>("storyModalHost")->activeDialog();require(shortInfo&&shortInfo->objectName()=="storyShortInfoModal","second compact info absent");
@@ -17677,10 +17705,10 @@ protected:
         for(int reason=0;reason<4;++reason){
             seed();viewer=open();viewer->findChild<QToolButton*>("storyHeaderInfo")->click();qApp->processEvents();
             auto* sheet=viewer->findChild<DesktopModalHost*>("storyModalHost")->activeDialog();require(sheet&&sheet->objectName()=="storyShortInfoModal","compact stale-case sheet absent");
-            auto* body=dynamic_cast<desktop_ui::NativeShortInfoContent*>(sheet->findChild<QWidget*>("nativeShortInfoContent"));require(body,"compact stale body absent");const auto copy=body->copyRequested;QPointer<QDialog> guardedSheet(sheet);QPointer<desktop_ui::NativeStoriesPhotoViewer> guardedPlayer(viewer);
+            auto* body=dynamic_cast<desktop_ui::NativeShortInfoContent*>(sheet->findChild<QWidget*>("nativeShortInfoContent"));require(body,"compact stale body absent");const auto copy=body->copyRequested;const auto activate=body->linkActivated;const auto priorPeer=store_.selected_conversation_id();QPointer<QDialog> guardedSheet(sheet);QPointer<desktop_ui::NativeStoriesPhotoViewer> guardedPlayer(viewer);
             QApplication::clipboard()->setText("keep stale compact copy");
             if(reason==0)++session_generation_;else if(reason==1)store_.set_account_scope(scope+"-compact-stale");else if(reason==2)store_.set_current_user("bob");else client_=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),actor);
-            copy("must not copy old identity");require(QApplication::clipboard()->text()=="keep stale compact copy","compact stale context copied old identity");
+            activate("https://t.me/heyblake");require(store_.selected_conversation_id()==priorPeer,"stale compact link changed peer");copy("must not copy old identity");require(QApplication::clipboard()->text()=="keep stale compact copy","compact stale context copied old identity");
             require(wait([&]{return !guardedSheet||!guardedSheet->isVisible();})&&(!guardedPlayer||guardedPlayer->closed()),"compact stale layer/player retained old account");
             closeAll();client_=provider;store_=savedStore;session_generation_=generation;
         }

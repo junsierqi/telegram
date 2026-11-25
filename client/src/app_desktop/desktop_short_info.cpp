@@ -25,7 +25,7 @@ QImage shadow(int height,int first,int last,qreal dpr){
 QString css(QColor c){return QString("rgba(%1,%2,%3,%4)").arg(c.red()).arg(c.green()).arg(c.blue()).arg(c.alpha());}
 }
 
-NativeShortInfoContent::NativeShortInfoContent(NativeShortInfoData data,QWidget* parent):QWidget(parent){
+NativeShortInfoContent::NativeShortInfoContent(NativeShortInfoData data,QWidget* parent,ValueFactory factory):QWidget(parent),valueFactory_(std::move(factory)){
     setObjectName("nativeShortInfoContent");setFixedWidth(304);setMouseTracking(true);
     layout_=new QVBoxLayout(this);layout_->setContentsMargins(0,304,0,0);layout_->setSpacing(0);
     fields_=new QWidget(this);fields_->setObjectName("shortInfoFields");layout_->addWidget(fields_);setData(std::move(data));
@@ -46,19 +46,28 @@ void NativeShortInfoContent::rebuildFields(){
         if(field.value.isEmpty())continue;
         auto* row=new QWidget(fields_);row->setObjectName("shortInfoField");row->setProperty("fieldLabel",field.label);
         auto* column=new QVBoxLayout(row);column->setContentsMargins(0,16,0,0);column->setSpacing(2);
-        auto* value=new QLabel(field.value,row);value->setObjectName("shortInfoValue");value->setFont(sourceFont(13));value->setTextFormat(Qt::PlainText);value->setWordWrap(field.multiline);
-        value->setTextInteractionFlags(Qt::TextSelectableByMouse|Qt::TextSelectableByKeyboard);value->setStyleSheet("background:transparent;color:"+css(data_.text)+";");
-        const auto fm=QFontMetricsF(value->font());const int textHeight=field.multiline?std::max(19,int(std::ceil(fm.boundingRect(QRectF(0,0,256,100000),Qt::TextWordWrap,field.value).height()))):19;
-        value->setFixedSize(256,textHeight);value->setContextMenuPolicy(Qt::CustomContextMenu);
-        QObject::connect(value,&QWidget::customContextMenuRequested,this,[this,value,field](QPoint pos){
-            if(contextValid&&!contextValid())return;
-            auto* menu=new QMenu(this);QPointer<QMenu> popup(menu);if(configureMenu)configureMenu(menu);
-            const auto selected=value->selectedText();const auto copy=[this](const QString& text){if((!contextValid||contextValid())&&copyRequested)copyRequested(text);};
-            if(!selected.isEmpty())menu->addAction("Copy",this,[copy,selected]{copy(selected);});
-            if(!field.copyLabel.isEmpty())menu->addAction(field.copyLabel,this,[copy,text=field.copyValue.isEmpty()?field.value:field.copyValue]{copy(text);});
-            if(menu->isEmpty())menu->addAction("Copy",this,[copy,text=field.value]{copy(text);});
-            menu->exec(value->mapToGlobal(pos));if(popup)popup->deleteLater();
-        });
+        QWidget* value=valueFactory_?valueFactory_(field,row):nullptr;int textHeight=19;
+        if(value){value->setFixedWidth(256);textHeight=std::max(19,value->height());value->setFixedHeight(textHeight);}
+        else{
+            auto* label=new QLabel(field.value,row);value=label;label->setObjectName("shortInfoValue");label->setFont(sourceFont(13));label->setTextFormat(Qt::PlainText);label->setWordWrap(field.multiline);
+            label->setTextInteractionFlags(Qt::TextSelectableByMouse|Qt::TextSelectableByKeyboard);label->setStyleSheet("background:transparent;color:"+css(data_.text)+";");
+            if(!field.linkTarget.isEmpty()){
+                label->setTextFormat(Qt::RichText);label->setText(QString("<a href='%1' style='color:%2;text-decoration:none'>%3</a>").arg(field.linkTarget.toHtmlEscaped(),data_.linkInk.name(),field.value.toHtmlEscaped()));
+                label->setTextInteractionFlags(label->textInteractionFlags()|Qt::LinksAccessibleByMouse|Qt::LinksAccessibleByKeyboard);label->setOpenExternalLinks(false);
+                QObject::connect(label,&QLabel::linkActivated,this,[this,target=field.linkTarget](const QString&){if((!contextValid||contextValid())&&linkActivated)linkActivated(target);});
+            }
+            const auto fm=QFontMetricsF(label->font());textHeight=field.multiline?std::max(19,int(std::ceil(fm.boundingRect(QRectF(0,0,256,100000),Qt::TextWordWrap,field.value).height()))):19;
+            label->setFixedSize(256,textHeight);label->setContextMenuPolicy(Qt::CustomContextMenu);
+            QObject::connect(label,&QWidget::customContextMenuRequested,this,[this,label,field](QPoint pos){
+                if(contextValid&&!contextValid())return;
+                auto* menu=new QMenu(this);QPointer<QMenu> popup(menu);if(configureMenu)configureMenu(menu);
+                const auto selected=label->selectedText();const auto copy=[this](const QString& text){if((!contextValid||contextValid())&&copyRequested)copyRequested(text);};
+                if(!selected.isEmpty())menu->addAction("Copy",this,[copy,selected]{copy(selected);});
+                if(!field.copyLabel.isEmpty())menu->addAction(field.copyLabel,this,[copy,text=field.copyValue.isEmpty()?field.value:field.copyValue]{copy(text);});
+                if(menu->isEmpty())menu->addAction("Copy",this,[copy,text=field.value]{copy(text);});
+                menu->exec(label->mapToGlobal(pos));if(popup)popup->deleteLater();
+            });
+        }
         column->addWidget(value);auto* label=new QLabel(field.label,row);label->setObjectName("shortInfoLabel");label->setFont(sourceFont(13));label->setFixedHeight(19);label->setStyleSheet("background:transparent;color:"+css(data_.muted)+";");column->addWidget(label);
         row->setFixedHeight(16+textHeight+2+19);height+=row->height();rows->addWidget(row);
     }
