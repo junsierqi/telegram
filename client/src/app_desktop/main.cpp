@@ -5,6 +5,7 @@
 #include "app_desktop/desktop_assets.h"
 #include "app_desktop/desktop_peer_qr.h"
 #include "app_desktop/desktop_profile_header.h"
+#include "app_desktop/desktop_qr_export.h"
 #include "app_desktop/assets/native/qrcodegen/qrcodegen.hpp"
 #include "app_desktop/preview_backend.h"
 #include "app_desktop/prepared_files.h"
@@ -271,6 +272,7 @@ struct Args {
     bool preview_smoke = false;
     bool preview_login = false;
     bool preview_qr=false;
+    bool preview_qr_shutdown=false;
     bool preview_profile = false;
     bool preview_contacts = false;
     bool preview_power = false;
@@ -3235,10 +3237,11 @@ bool parse_args(int argc, char** argv, Args& out) {
             const auto* value = next("--backend");
             if (!value) return false;
             out.backend_provider = value;
-        } else if (arg == "--ui-preview-qr-smoke" || arg == "--ui-preview" || arg == "--ui-preview-smoke" || arg == "--ui-preview-login" || arg == "--ui-preview-login-smoke" || arg == "--ui-preview-profile-smoke" || arg == "--ui-preview-contacts-smoke" || arg == "--ui-preview-power-smoke" || arg == "--ui-preview-typing-smoke" || arg == "--ui-preview-covers-smoke" || arg == "--ui-preview-mime-smoke" || arg == "--ui-preview-format-smoke" || arg == "--ui-preview-gifts-smoke" || arg == "--ui-preview-polls-smoke" || arg == "--ui-preview-quotes-smoke" || arg == "--ui-preview-media-smoke" || arg == "--ui-preview-birthday-smoke" || arg == "--ui-preview-group-smoke" || arg == "--ui-preview-channel-smoke" || arg == "--ui-preview-language-smoke" || arg == "--ui-preview-photo-smoke" || arg == "--ui-preview-proxy-smoke" || arg == "--ui-preview-colors-smoke" || arg == "--ui-preview-security-smoke" || arg == "--ui-preview-files-smoke" || arg == "--ui-preview-stash-smoke" || arg == "--ui-preview-timeline-smoke" || arg == "--ui-preview-shortcuts-smoke" || arg == "--ui-preview-menus-smoke" || arg == "--ui-preview-calls-smoke" || arg == "--ui-preview-notifications-smoke" || arg == "--ui-preview-tray-smoke" || arg == "--ui-preview-boost-smoke" || arg == "--ui-preview-checklist-smoke" || arg == "--ui-preview-manage-smoke" || arg == "--ui-preview-sharing-smoke" || arg == "--ui-preview-selector-smoke") {
+        } else if (arg == "--ui-preview-qr-shutdown-smoke" || arg == "--ui-preview-qr-smoke" || arg == "--ui-preview" || arg == "--ui-preview-smoke" || arg == "--ui-preview-login" || arg == "--ui-preview-login-smoke" || arg == "--ui-preview-profile-smoke" || arg == "--ui-preview-contacts-smoke" || arg == "--ui-preview-power-smoke" || arg == "--ui-preview-typing-smoke" || arg == "--ui-preview-covers-smoke" || arg == "--ui-preview-mime-smoke" || arg == "--ui-preview-format-smoke" || arg == "--ui-preview-gifts-smoke" || arg == "--ui-preview-polls-smoke" || arg == "--ui-preview-quotes-smoke" || arg == "--ui-preview-media-smoke" || arg == "--ui-preview-birthday-smoke" || arg == "--ui-preview-group-smoke" || arg == "--ui-preview-channel-smoke" || arg == "--ui-preview-language-smoke" || arg == "--ui-preview-photo-smoke" || arg == "--ui-preview-proxy-smoke" || arg == "--ui-preview-colors-smoke" || arg == "--ui-preview-security-smoke" || arg == "--ui-preview-files-smoke" || arg == "--ui-preview-stash-smoke" || arg == "--ui-preview-timeline-smoke" || arg == "--ui-preview-shortcuts-smoke" || arg == "--ui-preview-menus-smoke" || arg == "--ui-preview-calls-smoke" || arg == "--ui-preview-notifications-smoke" || arg == "--ui-preview-tray-smoke" || arg == "--ui-preview-boost-smoke" || arg == "--ui-preview-checklist-smoke" || arg == "--ui-preview-manage-smoke" || arg == "--ui-preview-sharing-smoke" || arg == "--ui-preview-selector-smoke") {
             out.ui_preview = true;
             out.preview_smoke = arg.ends_with("-smoke");
             out.preview_qr = arg == "--ui-preview-qr-smoke";
+            out.preview_qr_shutdown = arg == "--ui-preview-qr-shutdown-smoke";
             out.preview_profile = arg == "--ui-preview-profile-smoke";
             out.preview_contacts = arg == "--ui-preview-contacts-smoke";
             out.preview_menus = arg == "--ui-preview-menus-smoke";
@@ -8920,7 +8923,7 @@ public:
         if (args_.ui_preview) {
             if(args_.preview_login) QTimer::singleShot(0,this,[this] { show_login_dialog(); if(args_.preview_smoke) QTimer::singleShot(250,this,[this] { run_preview_login_frontend_smoke(); }); });
             else QTimer::singleShot(0, this, [this] { connect_and_sync(); });
-            if(args_.preview_smoke && !args_.preview_login) QTimer::singleShot(250,this,[this] { if(args_.preview_qr) run_preview_qr_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_quotes || args_.preview_polls || args_.preview_gifts || args_.preview_format || args_.preview_security || args_.preview_files || args_.preview_stash || args_.preview_timeline || args_.preview_shortcuts || args_.preview_tray || args_.preview_boost || args_.preview_checklist || args_.preview_manage || args_.preview_sharing || args_.preview_selector || args_.preview_notifications || args_.preview_menus || args_.preview_calls || args_.preview_contacts || args_.preview_typing || args_.preview_covers || args_.preview_mime || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
+            if(args_.preview_smoke && !args_.preview_login) QTimer::singleShot(250,this,[this] { if(args_.preview_qr_shutdown) run_preview_qr_shutdown_smoke(); else if(args_.preview_qr) run_preview_qr_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_quotes || args_.preview_polls || args_.preview_gifts || args_.preview_format || args_.preview_security || args_.preview_files || args_.preview_stash || args_.preview_timeline || args_.preview_shortcuts || args_.preview_tray || args_.preview_boost || args_.preview_checklist || args_.preview_manage || args_.preview_sharing || args_.preview_selector || args_.preview_notifications || args_.preview_menus || args_.preview_calls || args_.preview_contacts || args_.preview_typing || args_.preview_covers || args_.preview_mime || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
         } else if (args_.ui_workflow_smoke) {
             QTimer::singleShot(250, this, [this] { run_ui_workflow_smoke(); });
         } else if (has_remembered_login_ && !args_.gui_smoke && !password_->text().isEmpty()) {
@@ -9170,6 +9173,7 @@ public:
 
     ~DesktopWindow() override {
         shutting_down_ = true;
+        if(auto* queue=dynamic_cast<desktop_ui::NativeQrExportQueue*>(findChild<QObject*>("peerQrExportQueue")))queue->stop();
         if(native_shortcut_bindings_) native_shortcut_bindings_->changed={};
         if(voice_playback_) voice_playback_->stop();
         if(modal_host_) modal_host_->dismissAll();
@@ -10442,14 +10446,14 @@ private:
             // Capture glyphs/media first frames on the GUI thread. Only immutable
             // QImage/QString/QFont data enter the expensive image composition.
             auto paint=surface->prepareExportImage();if(!paint)return;*rendering=true;dialog->setProperty("peerQrRendering",true);sender->setBusy(true);const auto button=QPointer<NativePeerQrControl<QPushButton>>(sender);
-            QTimer::singleShot(0,dialog,[page=QPointer<QDialog>(dialog),button,rendering,stillCurrent,paint=std::move(paint),done=std::move(done)]()mutable{
-                if(!stillCurrent()){*rendering=false;if(button)button->setBusy(false);if(page)page->setProperty("peerQrRendering",false);return;}
-                QThreadPool::globalInstance()->start([page,button,rendering,stillCurrent,paint=std::move(paint),done=std::move(done)]()mutable{
-                    auto image=paint();QMetaObject::invokeMethod(qApp,[page,button,rendering,stillCurrent,image=std::move(image),done=std::move(done)]()mutable{
+            auto* queue=dynamic_cast<desktop_ui::NativeQrExportQueue*>(findChild<QObject*>("peerQrExportQueue"));if(!queue)queue=new desktop_ui::NativeQrExportQueue(this);
+            QTimer::singleShot(0,dialog,[exports=QPointer<desktop_ui::NativeQrExportQueue>(queue),page=QPointer<QDialog>(dialog),button,rendering,stillCurrent,paint=std::move(paint),done=std::move(done)]()mutable{
+                if(!stillCurrent()||!exports){*rendering=false;if(button)button->setBusy(false);if(page)page->setProperty("peerQrRendering",false);return;}
+                const auto submitted=exports->submit(std::move(paint),[page,button,rendering,stillCurrent,done=std::move(done)](QImage image)mutable{
                         *rendering=false;if(button)button->setBusy(false);if(page)page->setProperty("peerQrRendering",false);
                         if(page&&!image.isNull()&&stillCurrent())done(std::move(image));
-                    },Qt::QueuedConnection);
                 });
+                if(!submitted){*rendering=false;if(button)button->setBusy(false);if(page)page->setProperty("peerQrRendering",false);}
             });
         };
         QObject::connect(copy,&QPushButton::clicked,dialog,[this,dialog,render,copy]{render(copy,[this,dialog](QImage image){QApplication::clipboard()->setImage(image);show_native_toast("QR Code copied to clipboard.",dialog);});});
@@ -22007,6 +22011,27 @@ protected:
         desktop_ui::preview_seed_qr_appearance(*provider,actor,actor,*original);require(wait([page]{return page->findChild<QWidget*>("peerQrAppearanceIsland")->isVisible();}),"restored authoritative appearance capability not reflected");modal_host_->dismissAll();qApp->processEvents();
     }
 
+
+    void run_preview_qr_shutdown_smoke() {
+        activate_smoke_window();
+        try {
+            const auto require=[](bool ok,const char* message){if(!ok)throw std::runtime_error(message);};
+            const auto wait=[](const std::function<bool()>& predicate){QElapsedTimer elapsed;elapsed.start();while(!predicate()&&elapsed.elapsed()<5000){QEventLoop loop;QTimer::singleShot(5,&loop,&QEventLoop::quit);loop.exec();}return predicate();};
+            require(wait([this]{return logged_in_&&client_;}),"shutdown preview did not become ready within5seconds");
+            require(desktop_ui::is_preview_backend(*client_)&&active_cache_file_.empty(),"shutdown test requires isolated preview");
+            ensure_modal_host();
+            auto clipboard=snapshot_native_clipboard();const auto restoreClipboard=qScopeGuard([saved=std::move(clipboard)]()mutable{QApplication::clipboard()->setMimeData(saved.release());});
+            const auto open=[this,require](){modal_host_->dismissAll();qApp->processEvents();show_profile_qr_dialog("shutdown_probe");qApp->processEvents();auto* page=qobject_cast<QDialog*>(first_top_level("profileQrModal"));require(page&&page->findChild<QPushButton*>("inviteQrCopy"),"shutdown actual QR page missing");return page;};
+            const auto start=[this,require](QDialog* page){QApplication::clipboard()->setText("preserve pending QR clipboard");page->findChild<QPushButton*>("inviteQrCopy")->click();qApp->processEvents();auto* queue=dynamic_cast<desktop_ui::NativeQrExportQueue*>(findChild<QObject*>("peerQrExportQueue"));require(queue&&queue->accepting()&&queue->activeCount()>0&&page->property("peerQrRendering").toBool(),"actual QR export was not observed active");return queue;};
+            auto* page=open();auto* queue=start(page);const QPointer<QDialog> closed=page;page->reject();qApp->processEvents();require(!closed||!closed->isVisible(),"closing QR page waited for image worker");require(wait([queue]{return queue->activeCount()==0;}),"owner-close worker did not finish");qApp->processEvents();require(QApplication::clipboard()->text()=="preserve pending QR clipboard","closed owner received late QR clipboard image");
+            page=open();queue=start(page);const auto generation=session_generation_;++session_generation_;require(wait([queue]{return queue->activeCount()==0;}),"stale-account worker did not finish");qApp->processEvents();require(QApplication::clipboard()->text()=="preserve pending QR clipboard","stale account received QR clipboard image");session_generation_=generation;modal_host_->dismissAll();qApp->processEvents();
+            page=open();queue=start(page);if(!args_.smoke_save_dir.empty())page->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("qr-shutdown-active-runtime.png"));
+            // Queue's earlier aboutToQuit connection drains before this observer.
+            QObject::connect(qApp,&QCoreApplication::aboutToQuit,this,[guard=QPointer<desktop_ui::NativeQrExportQueue>(queue)]{if(!guard||guard->accepting()||guard->activeCount()!=0){std::cerr<<"QR shutdown drain observer failed\n";std::exit(2);}std::cout<<"[ok ] actual Main QR pending export drained before QApplication teardown; late owner/account clipboard results suppressed\n"<<std::flush;});
+            std::cout<<"[ok ] actual Main close/stale QR cases; quitting with active rendering\n"<<std::flush;
+            QTimer::singleShot(0,qApp,[guard=QPointer<desktop_ui::NativeQrExportQueue>(queue),page=QPointer<QDialog>(page)]{if(!guard||!page||guard->activeCount()==0||!page->property("peerQrRendering").toBool()){std::cerr<<"QR export no longer active at quit request\n";qApp->exit(1);return;}qApp->quit();});
+        } catch(const std::exception& error) {std::cerr<<"desktop preview QR shutdown failed: "<<error.what()<<'\n';qApp->exit(1);}
+    }
 
     void run_preview_qr_frontend_smoke() {
         activate_smoke_window();
