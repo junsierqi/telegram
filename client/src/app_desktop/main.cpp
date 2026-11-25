@@ -6,6 +6,7 @@
 #include "app_desktop/desktop_peer_qr.h"
 #include "app_desktop/desktop_profile_header.h"
 #include "app_desktop/desktop_stories_viewer.h"
+#include "app_desktop/desktop_short_info.h"
 #include "app_desktop/desktop_qr_export.h"
 #include "app_desktop/assets/native/qrcodegen/qrcodegen.hpp"
 #include "app_desktop/preview_backend.h"
@@ -13432,6 +13433,60 @@ protected:
         }
         stories->updateGeometry();
     }
+
+    desktop_ui::NativeShortInfoData own_story_short_info_data()const{
+        desktop_ui::NativeShortInfoData data;const auto actor=store_.current_user_id();
+        data.name=display_name_->text().isEmpty()?user_->text():display_name_->text();data.status="online";
+        data.background=native_resolved_color("groupCallMembersBg",QColor("#2c333d"));data.text=native_resolved_color("mediaviewCaptionFg",Qt::white);data.muted=native_resolved_color("storiesComposeGrayText",QColor(255,255,255,128));data.statusInk=native_resolved_color("groupCallVideoSubTextFg",QColor(255,255,255,192));
+        const auto local=own_local_photo_image();if(!local.isNull())data.photos.push_back(local);
+        else if(client_){
+            const auto metadata=desktop_ui::preview_own_photos_metadata(*client_,actor,store_.account_scope());
+            const bool complete=metadata&&metadata->full_count&&metadata->skipped_before&&*metadata->full_count==int(metadata->photos.size())&&*metadata->skipped_before==0;
+            if(complete&&std::all_of(metadata->photos.begin(),metadata->photos.end(),[](const auto& photo){return !photo.image.isNull()&&photo.delay_ms==0&&photo.error.empty();})){
+                for(const auto& photo:metadata->photos){if(photo.id==metadata->current_id)data.index=int(data.photos.size());data.photos.push_back(photo.image);}
+            }else{
+                QImage image;if(metadata){const auto current=std::find_if(metadata->photos.begin(),metadata->photos.end(),[&](const auto& photo){return photo.id==metadata->current_id;});if(current!=metadata->photos.end())image=!current->image.isNull()?current->image:current->thumbnail;}
+                if(!image.isNull())data.photos.push_back(image);
+            }
+        }
+        if(data.photos.empty())data.photos.push_back(avatar_pixmap_for(actor,data.name,304,true).toImage());
+        const bool preview=client_&&desktop_ui::is_preview_backend(*client_);
+        if(preview){
+            const auto channel=QJsonDocument::fromJson(QSettings().value(personal_channel_key()).toByteArray()).object();
+            const auto details=desktop_ui::preview_peer_details(*client_,str(channel.value("id").toString()));
+            if(!channel.value("title").toString().isEmpty()&&!details.username.empty())data.fields.push_back({"Channel",channel.value("title").toString(),"Copy Link",false,"https://t.me/"+qstr(details.username)});
+            data.fields.push_back({"Mobile","+1 302 276 8530","Copy Phone Number",false});
+            data.fields.push_back({"Bio",QSettings().value("preview/account_bio/"+qstr(actor)).toString(),{},true});
+        }
+        const auto username=account_username();if(!username.isEmpty())data.fields.push_back({"Username","@"+username,"Copy Mention",false});
+        if(preview){
+            const auto birthday=QJsonDocument::fromJson(QSettings().value(own_birthday_key()).toByteArray()).object();
+            const auto now=QDate::currentDate();const bool today=birthday.value("day").toInt()==now.day()&&birthday.value("month").toInt()==now.month();
+            data.fields.push_back({today?"Birthday today":"Date of birth",self_profile_birthday_text(birthday,now),"Copy",true});
+        }
+        return data;
+    }
+    void show_story_short_info(desktop_ui::NativeStoriesPhotoViewer* viewer,DesktopModalHost* host,std::function<bool()> valid){
+        if(!viewer||!host||!valid()||viewer->closed()||host->activeDialog())return;
+        viewer->setLayerPaused(true);if(viewer->closed()||!valid())return;
+        auto* dialog=new QDialog(viewer);dialog->setObjectName("storyShortInfoModal");dialog->setWindowTitle("Profile");dialog->setAttribute(Qt::WA_DeleteOnClose);
+        auto* root=new QVBoxLayout(dialog);root->setContentsMargins(0,0,0,0);root->setSpacing(0);
+        auto* scroll=new NativeSettingsScrollArea(dialog);scroll->setObjectName("storyShortInfoScroll");scroll->setMinimumHeight(0);scroll->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Ignored);
+        auto* content=new desktop_ui::NativeShortInfoContent(own_story_short_info_data());scroll->setWidget(content);root->addWidget(scroll,1);
+        const auto current=[valid,owner=QPointer<QDialog>(dialog),player=QPointer<desktop_ui::NativeStoriesPhotoViewer>(viewer),modal=QPointer<DesktopModalHost>(host)]{return valid()&&owner&&owner->isVisible()&&player&&!player->closed()&&modal&&modal->activeDialog()==owner;};
+        content->contextValid=current;content->copyRequested=[current](QString text){if(current())QApplication::clipboard()->setText(text);};content->configureMenu=[this](QMenu* menu){configure_native_viewer_menu(menu);};
+        QObject::connect(scroll->verticalScrollBar(),&QScrollBar::valueChanged,content,&desktop_ui::NativeShortInfoContent::setScrollTop);
+        auto* footer=new QWidget(dialog);footer->setObjectName("storyShortInfoFooter");footer->setFixedHeight(50);auto* actions=new QHBoxLayout(footer);actions->setContentsMargins(8,8,8,8);actions->addStretch();
+        auto* close=new NativeBoxButton("Close",footer);close->setObjectName("storyShortInfoClose");close->setAutoDefault(false);QFont font("Open Sans");font.setPixelSize(14);font.setWeight(QFont::DemiBold);close->setFont(font);close->setFixedSize(qCeil(QFontMetricsF(font).horizontalAdvance("Close"))+30,34);
+        close->setProperty("nativeRoundRippleColor",native_resolved_color("groupCallMembersBgRipple",QColor("#39424f")));
+        close->setStyleSheet("QPushButton {background:transparent;color:#4db8ff;border:none;border-radius:4px;padding:0;font-size:14px;font-weight:600;} QPushButton:hover {background:#323a45;}");actions->addWidget(close);root->addWidget(footer);
+        const auto color=own_story_short_info_data().background;dialog->setStyleSheet(QString("QDialog#storyShortInfoModal,QWidget#storyShortInfoFooter,QWidget#shortInfoFields,QWidget#shortInfoField,QWidget#nativeShortInfoContent,QScrollArea#storyShortInfoScroll,QScrollArea#storyShortInfoScroll>QWidget>QWidget {background:%1;border:none;} QLabel {background:transparent;}").arg(color.name()));
+        QObject::connect(close,&QPushButton::clicked,dialog,&QDialog::reject);
+        auto* timer=new QTimer(dialog);timer->setInterval(100);timer->setObjectName("storyShortInfoContextWatch");
+        QObject::connect(timer,&QTimer::timeout,dialog,[this,current,dialog=QPointer<QDialog>(dialog),modal=QPointer<DesktopModalHost>(host),content]{if(!dialog)return;if(!current()){dialog->reject();return;}const auto height=content->height();content->setData(own_story_short_info_data());if(modal&&height!=content->height())modal->present(dialog,QSize(304,content->height()+50));});
+        host->present(dialog,QSize(304,content->height()+50));timer->start();close->setFocus(Qt::OtherFocusReason);
+    }
+
     void open_own_story_viewer(QDialog* origin,const QString& id){
         const auto provider=client_;const auto actor=store_.current_user_id(),scope=store_.account_scope();const auto generation=session_generation_;
         if(!origin||!provider||!own_photo_context(origin)())return;
@@ -13452,12 +13507,15 @@ protected:
         auto* save=new NativeViewerButton("viewer_save",false,{},false,viewer);save->setObjectName("storySave");save->setAccessibleName("Save As...");
         for(auto* button:std::vector<QToolButton*>{previous,next,close,maximize,minimize,more,save})button->installEventFilter(viewer);
         auto* host=new DesktopModalHost(viewer);host->setObjectName("storyModalHost");QPointer<DesktopModalHost> modal(host);
+        auto* info=new QToolButton(viewer);info->setObjectName("storyHeaderInfo");info->setAccessibleName("Open profile");info->setFocusPolicy(Qt::NoFocus);info->setCursor(Qt::PointingHandCursor);info->setStyleSheet("QToolButton {background:transparent;border:none;padding:0;}");
+        QObject::connect(info,&QToolButton::clicked,viewer,[this,guarded,modal,valid]{if(guarded&&modal&&valid())show_story_short_info(guarded,modal,valid);});
         viewer->destructionCleanup=[modal]{if(modal)modal->shutdown();};
         viewer->closedRequested=[guarded,modal]{if(guarded)QSettings().setValue("media_viewer/window_geometry",guarded->saveGeometry());if(modal)modal->dismissAll();};
         QObject::connect(host,&DesktopModalHost::depthChanged,viewer,[guarded](int depth){if(guarded)guarded->setLayerPaused(depth>0);});
         const auto revision=std::make_shared<unsigned long long>(metadata->revision);const auto size=std::make_shared<int>(visibleCount);
-        const auto layout=[guarded,previous,next,close,maximize,minimize,more,save,provider,actor,scope,size]{
+        const auto layout=[guarded,previous,next,close,maximize,minimize,more,save,info,provider,actor,scope,size]{
             if(!guarded)return;const auto rect=guarded->storyLayout().content;
+            info->setGeometry(guarded->headerInfoRect());
             const auto scale=std::clamp(qCeil(guarded->devicePixelRatioF()),1,3);if(guarded->property("storyShadowScale").toInt()!=scale){auto shadow=desktop_assets::native_mask_image("viewer_shadow_bottom",scale,Qt::black);shadow.setDevicePixelRatio(scale);guarded->setBottomShadow(std::move(shadow));guarded->setProperty("storyShadowScale",scale);}
             previous->setGeometry(rect.x()-64,47,64,std::max(0,guarded->height()-94));next->setGeometry(rect.x()+rect.width(),47,64,std::max(0,guarded->height()-94));previous->setVisible(guarded->currentIndex()>0);next->setVisible(guarded->currentIndex()+1<*size);
             maximize->setSource(guarded->isMaximized()?"viewer_title_restore":"viewer_title_maximize",guarded->isMaximized()?"viewer_title_restore_shadow":"viewer_title_maximize_shadow");maximize->setAccessibleName(guarded->isMaximized()?"Restore":"Maximize");
@@ -17587,6 +17645,21 @@ protected:
         auto* previous=viewer->findChild<QToolButton*>("storyPrevious");auto* next=viewer->findChild<QToolButton*>("storyNext");const auto content=viewer->storyLayout().content;
         require(previous&&next&&previous->isHidden()&&next->isVisible()&&next->geometry()==QRect(content.x()+content.width(),47,64,viewer->height()-94),"source Story arrow visibility/geometry drifted");
         const auto rendered=viewer->grab().toImage();const auto ratio=rendered.devicePixelRatio();const auto sample=[&](int x){return rendered.pixelColor(qRound(x*ratio),qRound(content.center().y()*ratio));};require(sample(content.x()+5)==QColor(Qt::green)&&sample(content.right()-5)==QColor(Qt::green),"Story renderer letterboxed or stretched instead of source center crop");capture(viewer,"own-story-player-runtime");
+
+        auto* info=viewer->findChild<QToolButton*>("storyHeaderInfo");require(info&&info->geometry()==viewer->headerInfoRect()&&info->accessibleName()=="Open profile","Story source header info target absent");
+        const auto storyId=viewer->currentPhoto().id;const auto progress=viewer->progress();
+        {const QPointF point(8,8);QMouseEvent press(QEvent::MouseButtonPress,point,QPointF(info->mapToGlobal(point.toPoint())),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);QApplication::sendEvent(info,&press);QMouseEvent release(QEvent::MouseButtonRelease,point,QPointF(info->mapToGlobal(point.toPoint())),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);QApplication::sendEvent(info,&release);}qApp->processEvents();auto* shortInfo=qobject_cast<QDialog*>(viewer->findChild<QWidget*>("storyShortInfoModal"));
+        require(shortInfo&&shortInfo->isVisible()&&shortInfo->width()==304&&viewer->isAncestorOf(shortInfo),"Story compact Self info not owned304px layer");
+        auto* infoContent=dynamic_cast<desktop_ui::NativeShortInfoContent*>(shortInfo->findChild<QWidget*>("nativeShortInfoContent"));auto* infoClose=shortInfo->findChild<QPushButton*>("storyShortInfoClose");
+        require(infoContent&&infoClose&&shortInfo->findChildren<QPushButton*>().size()==1&&infoClose->text()=="Close","Self compact info unexpectedly has send/open action");
+        require(infoContent->nameRect()==QRect(25,248,254,19)&&infoContent->statusRect()==QRect(25,272,254,18),"compact cover source label geometry drift");
+        require(shortInfo->findChildren<QLabel*>("shortInfoLabel").size()>=2,"compact Self populated fields absent");
+        capture(shortInfo,"own-story-short-info-runtime");pause(150);require(viewer->progress()==progress&&viewer->currentPhoto().id==storyId,"short-info layer advanced paused Story");
+        infoClose->click();qApp->processEvents();QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);require(viewer->isVisible()&&viewer->paused()&&viewer->currentPhoto().id==storyId,"compact Close lost player or independent user pause");
+        viewer->setPaused(false);info->click();qApp->processEvents();shortInfo=viewer->findChild<DesktopModalHost*>("storyModalHost")->activeDialog();require(shortInfo&&shortInfo->objectName()=="storyShortInfoModal","second compact info absent");
+        const auto stopped=viewer->progress();pause(150);require(viewer->progress()==stopped&&!viewer->playbackRunning(),"compact layer did not pause running playback");
+        QKeyEvent escapeInfo(QEvent::KeyPress,Qt::Key_Escape,Qt::NoModifier);QApplication::sendEvent(shortInfo,&escapeInfo);qApp->processEvents();require(viewer->isVisible()&&viewer->playbackRunning(),"compact Escape did not restore running player");freeze(viewer);
+
         next->click();freeze(viewer);require(viewer->currentPhoto().id=="b"&&previous->isVisible(),"Story Next changed provider order");previous->click();freeze(viewer);require(viewer->currentPhoto().id=="z","Story Previous drifted");
         auto* more=viewer->findChild<QToolButton*>("storyMore");QKeyEvent space(QEvent::KeyPress,Qt::Key_Space,Qt::NoModifier);QApplication::sendEvent(more,&space);require(!viewer->paused()&&!QApplication::activePopupWidget(),"Space on media button activated it instead of pausing playback");QApplication::sendEvent(more,&space);require(viewer->paused(),"button Space did not resume pause state");
         QApplication::clipboard()->setText("before Story Copy");popup(viewer,[&](QMenu* menu){require(menu->property("nativeViewerMenu").toBool(),"Story menu is not native media style");QStringList labels;for(auto* item:menu->actions())labels.push_back(item->text());require(labels==QStringList{"Archive Story","Copy Image","Delete","Save As..."},"Story menu source order/unsupported share drifted");check_preview_media_menu_pixels(menu,{{"Archive Story","archive"},{"Copy Image","copy"},{"Delete","delete"},{"Save As...","menu_download"}});capture(menu,"own-story-menu-runtime");action(menu,"Copy Image")->trigger();});require(QApplication::clipboard()->image()==landscape,"Story Copy did not copy complete source image");
@@ -17600,8 +17673,20 @@ protected:
         auto* grid=dynamic_cast<desktop_ui::NativeStoriesPhotoGrid*>(origin->findChild<QWidget*>("profileModalStoriesGrid"));require(wait([&]{return grid->photoCount()==2;}),"Story Delete did not refresh existing profile grid");
         popup(viewer,[&](QMenu* menu){action(menu,"Archive Story")->trigger();});freeze(viewer);const auto archived=desktop_ui::preview_own_stories_empty_metadata(*provider,actor,scope);require(archived&&archived->photos.size()==2&&archived->photos[0].id=="b"&&!archived->photos[0].in_profile&&viewer->currentPhoto().id=="a"&&wait([&]{return grid->photoCount()==1;}),"Archive deleted/reordered data or failed to advance/refresh");
         QApplication::clipboard()->setText("retain stale Story Copy");popup(viewer,[&](QMenu* menu){auto changed=*desktop_ui::preview_own_stories_empty_metadata(*provider,actor,scope);changed.photos.back().views=9;require(desktop_ui::preview_seed_own_stories_empty(*provider,actor,changed),"Story stale seed failed");action(menu,"Copy Image")->trigger();});require(QApplication::clipboard()->text()=="retain stale Story Copy","stale Story popup copied newer data");closeAll();
+
         for(int reason=0;reason<4;++reason){
-            seed();viewer=open();QPointer<desktop_ui::NativeStoriesPhotoViewer> pending(viewer);popup(viewer,[&](QMenu* menu){action(menu,"Delete")->trigger();});QPointer<NativeMessageDialog> oldConfirm=dynamic_cast<NativeMessageDialog*>(viewer->findChild<QWidget*>("ownStoryDeleteModal"));require(oldConfirm,"stale Story confirmation absent");const auto attempts=desktop_ui::preview_own_story_attempts(*provider).size();
+            seed();viewer=open();viewer->findChild<QToolButton*>("storyHeaderInfo")->click();qApp->processEvents();
+            auto* sheet=viewer->findChild<DesktopModalHost*>("storyModalHost")->activeDialog();require(sheet&&sheet->objectName()=="storyShortInfoModal","compact stale-case sheet absent");
+            auto* body=dynamic_cast<desktop_ui::NativeShortInfoContent*>(sheet->findChild<QWidget*>("nativeShortInfoContent"));require(body,"compact stale body absent");const auto copy=body->copyRequested;QPointer<QDialog> guardedSheet(sheet);QPointer<desktop_ui::NativeStoriesPhotoViewer> guardedPlayer(viewer);
+            QApplication::clipboard()->setText("keep stale compact copy");
+            if(reason==0)++session_generation_;else if(reason==1)store_.set_account_scope(scope+"-compact-stale");else if(reason==2)store_.set_current_user("bob");else client_=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),actor);
+            copy("must not copy old identity");require(QApplication::clipboard()->text()=="keep stale compact copy","compact stale context copied old identity");
+            require(wait([&]{return !guardedSheet||!guardedSheet->isVisible();})&&(!guardedPlayer||guardedPlayer->closed()),"compact stale layer/player retained old account");
+            closeAll();client_=provider;store_=savedStore;session_generation_=generation;
+        }
+
+        for(int reason=0;reason<4;++reason){
+            seed();viewer=open();viewer->findChild<QToolButton*>("storyHeaderInfo")->click();qApp->processEvents();auto* staleInfo=qobject_cast<QDialog*>(viewer->findChild<QWidget*>("storyShortInfoModal"));require(staleInfo&&staleInfo->isVisible(),"stale compact owner route absent");staleInfo->reject();qApp->processEvents();QPointer<desktop_ui::NativeStoriesPhotoViewer> pending(viewer);popup(viewer,[&](QMenu* menu){action(menu,"Delete")->trigger();});QPointer<NativeMessageDialog> oldConfirm=dynamic_cast<NativeMessageDialog*>(viewer->findChild<QWidget*>("ownStoryDeleteModal"));require(oldConfirm,"stale Story confirmation absent");const auto attempts=desktop_ui::preview_own_story_attempts(*provider).size();
             if(reason==0)++session_generation_;else if(reason==1)store_.set_account_scope(scope+"-stale");else if(reason==2)store_.set_current_user("bob");else client_=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),actor);
             oldConfirm->standardButton(QMessageBox::Yes)->click();require(desktop_ui::preview_own_story_attempts(*provider).size()==attempts,"stale Story confirmation dispatched mutation");require(wait([&]{return !pending||pending->closed();}),"stale Story owner did not close");closeAll();client_=provider;store_=savedStore;session_generation_=generation;
         }
@@ -26603,7 +26688,7 @@ protected:
 
     static QPixmap avatar_pixmap_for(const std::string& seed,
                                      const QString& label,
-                                     int side) {
+                                     int side,bool square=false) {
         QString initials;
         const auto qsource = label.trimmed().isEmpty() ? qstr(seed).trimmed() : label.trimmed();
         if (!qsource.isEmpty()) {
@@ -26621,7 +26706,7 @@ protected:
         painter.setRenderHint(QPainter::Antialiasing);
         painter.setBrush(native_avatar_gradient(qstr(seed),QRect(0,0,side,side)));
         painter.setPen(Qt::NoPen);
-        painter.drawEllipse(0, 0, side, side);
+        if(square)painter.drawRect(0,0,side,side);else painter.drawEllipse(0, 0, side, side);
         QFont f = painter.font();
         f.setWeight(QFont::DemiBold);
         f.setPixelSize(std::max(1,(side*13)/33));

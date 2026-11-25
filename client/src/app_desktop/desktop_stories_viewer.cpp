@@ -67,6 +67,14 @@ NativeStoryLayout NativeStoriesPhotoViewer::layoutFor(QSize size,int topNotch){
     return result;
 }
 NativeStoryLayout NativeStoriesPhotoViewer::storyLayout()const{return layoutFor(size());}
+QRect NativeStoriesPhotoViewer::headerInfoRect()const{
+    const auto header=storyLayout().header;auto normal=font();normal.setPixelSize(13);normal.setWeight(QFont::Normal);auto bold=normal;bold.setWeight(QFont::DemiBold);
+    const auto width=[](const QFont& f,const QString& s){return int(std::ceil(QFontMetricsF(f).horizontalAdvance(s)));};
+    const auto available=header.width()-62-width(normal,counterText())-width(normal," ");
+    const auto name=std::max(0,std::min(available,width(bold,"My Story")));
+    const auto date=std::max(0,std::min(header.width()-62,width(normal,timestamp(currentPhoto().posted,QDateTime::currentDateTime()))));
+    return QRect(header.topLeft(),QSize(std::min(header.width(),50+std::max(name,date)),40));
+}
 QString NativeStoriesPhotoViewer::timestamp(QDateTime posted,QDateTime now){
     if(!posted.isValid()||!now.isValid())return {};
     const auto seconds=std::max<qint64>(0,posted.secsTo(now)),minutes=seconds/60,hours=seconds/3600;

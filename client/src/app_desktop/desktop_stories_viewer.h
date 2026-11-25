@@ -32,6 +32,7 @@ public:
     [[nodiscard]] static NativeStoryLayout layoutFor(QSize size,int topNotch=0);
     [[nodiscard]] static QString timestamp(QDateTime posted,QDateTime now);
     [[nodiscard]] NativeStoryLayout storyLayout() const;
+    [[nodiscard]] QRect headerInfoRect() const;
     [[nodiscard]] const NativeStoryPhoto& currentPhoto() const;
     [[nodiscard]] int currentIndex() const {return index_;}
     [[nodiscard]] double progress() const;
