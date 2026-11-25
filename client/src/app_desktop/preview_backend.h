@@ -1,6 +1,7 @@
 #pragma once
 
 #include "backend/chat_backend.h"
+#include <QImage>
 
 #include <memory>
 #include <optional>
@@ -10,6 +11,28 @@
 namespace telegram_like::client::app_desktop {
 
 struct PreviewReportAttempt { std::string conversation_id,reason,comment; bool accepted=false; };
+// UI-local, isolated-provider snapshots. Order is the adapter's display order,
+// matching UserPhotosReversedViewer, never an ordering inferred from photo IDs.
+struct PreviewOwnPhoto {
+    std::string id;
+    QImage image,thumbnail;
+    long long uploaded_at_ms=0;
+    int delay_ms=0;
+    std::string error;
+};
+struct PreviewOwnPhotosMetadata {
+    std::string account_scope,current_id;
+    std::vector<PreviewOwnPhoto> photos;
+    std::optional<int> full_count=0,skipped_before=0;
+    bool can_delete=false,can_set_main=false;
+    unsigned long long revision=1;
+};
+enum class PreviewOwnPhotoOperation {Delete,SetMain};
+struct PreviewOwnPhotoAttempt {std::string id;PreviewOwnPhotoOperation operation=PreviewOwnPhotoOperation::Delete;bool accepted=false;};
+[[nodiscard]] std::optional<PreviewOwnPhotosMetadata> preview_own_photos_metadata(const backend::ChatBackend&,const std::string& actor,const std::string& scope);
+[[nodiscard]] bool preview_seed_own_photos(backend::ChatBackend&,const std::string& actor,PreviewOwnPhotosMetadata);
+[[nodiscard]] backend::AckResult preview_change_own_photo(backend::ChatBackend&,const std::string& actor,const std::string& scope,const std::string& photo,unsigned long long revision,PreviewOwnPhotoOperation);
+[[nodiscard]] std::vector<PreviewOwnPhotoAttempt> preview_own_photo_attempts(const backend::ChatBackend&);
 // Empty-list frontend states only. This is separate from the custom service's
 // story publishing counter, and does not represent nonempty albums or archives.
 enum class PreviewOwnStoriesEmptyState {Loading,KnownEmpty};

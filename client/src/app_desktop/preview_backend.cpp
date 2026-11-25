@@ -1093,6 +1093,38 @@ public:
         auto* message=find_message(recipient,image.message_id);message->silent=options.silent;message->scheduled_at_ms=when;message->scheduled=when>preview_now();
         result.ok=true;result.image_message_id=image.message_id;return result;
     }
+    std::optional<PreviewOwnPhotosMetadata> own_photos_metadata(const std::string& actor,const std::string& scope)const {std::lock_guard lock(mutex_);if(actor!=user_id_||(!own_photos_.account_scope.empty()&&scope!=own_photos_.account_scope))return std::nullopt;return own_photos_;}
+    bool seed_own_photos(const std::string& actor,PreviewOwnPhotosMetadata value){
+        std::lock_guard lock(mutex_);if(actor!=user_id_)return false;
+        if(!value.photos.empty()&&value.account_scope.empty())return false;
+        if(value.photos.size()>static_cast<std::size_t>(std::numeric_limits<int>::max()))return false;
+        if((value.full_count&&*value.full_count<0)||(value.skipped_before&&*value.skipped_before<0))return false;
+        if(value.full_count&&value.photos.size()>static_cast<std::size_t>(*value.full_count))return false;
+        if(value.full_count&&value.skipped_before&&static_cast<unsigned long long>(*value.skipped_before)+value.photos.size()>static_cast<unsigned long long>(*value.full_count))return false;
+        std::set<std::string> ids;
+        for(auto& photo:value.photos){if(photo.id.empty()||!ids.insert(photo.id).second)return false;photo.delay_ms=std::clamp(photo.delay_ms,0,5000);}
+        if((!value.current_id.empty()&&!ids.contains(value.current_id))||(!value.photos.empty()&&value.current_id.empty()))return false;
+        value.revision=own_photos_.revision+1;own_photos_=std::move(value);return true;
+    }
+    AckResult change_own_photo(const std::string& actor,const std::string& scope,const std::string& id,unsigned long long revision,PreviewOwnPhotoOperation operation){
+        std::lock_guard lock(mutex_);
+        const auto reject=[&](const std::string& code,const std::string& message){own_photo_attempts_.push_back({id,operation,false});return preview_error<AckResult>(code,message);};
+        if(actor!=user_id_)return reject("photo_actor_mismatch","This photo is unavailable for this account.");
+        if(scope!=own_photos_.account_scope)return reject("photo_scope_mismatch","This photo is unavailable in this account context.");
+        if(revision!=own_photos_.revision)return reject("photo_changed","This photo collection has changed. Open it again.");
+        auto photo=std::find_if(own_photos_.photos.begin(),own_photos_.photos.end(),[&](const auto& value){return value.id==id;});
+        if(photo==own_photos_.photos.end())return reject("photo_unavailable","This photo is no longer available.");
+        if(operation==PreviewOwnPhotoOperation::SetMain){
+            if(!own_photos_.can_set_main||id==own_photos_.current_id)return reject("photo_set_main_unavailable","Setting this photo as main is unavailable.");
+            own_photos_.current_id=id; // Preserve provider order, as source storage replacement does.
+        }else if(operation==PreviewOwnPhotoOperation::Delete){
+            if(!own_photos_.can_delete||!own_photos_.full_count||!own_photos_.skipped_before)return reject("photo_delete_unavailable","Deleting this photo is unavailable.");
+            own_photos_.photos.erase(photo);--*own_photos_.full_count;
+            if(own_photos_.current_id==id)own_photos_.current_id=own_photos_.photos.empty()?std::string():own_photos_.photos.front().id;
+        }else return reject("photo_operation_unavailable","This photo action is unavailable.");
+        ++own_photos_.revision;own_photo_attempts_.push_back({id,operation,true});AckResult result;result.ok=true;return result;
+    }
+    std::vector<PreviewOwnPhotoAttempt> own_photo_attempts()const{std::lock_guard lock(mutex_);return own_photo_attempts_;}
     std::optional<PreviewOwnStoriesEmptyMetadata> own_stories_empty_metadata(const std::string& actor)const {std::lock_guard lock(mutex_);if(actor!=user_id_)return std::nullopt;return own_stories_empty_;}
     bool seed_own_stories_empty(const std::string& actor,PreviewOwnStoriesEmptyMetadata value){std::lock_guard lock(mutex_);if(actor!=user_id_||(value.state!=PreviewOwnStoriesEmptyState::Loading&&value.state!=PreviewOwnStoriesEmptyState::KnownEmpty))return false;value.delay_ms=std::clamp(value.delay_ms,0,5000);own_stories_empty_=value;return true;}
     std::optional<PreviewOwnQrMetadata> own_qr_metadata(const std::string& actor)const {std::lock_guard lock(mutex_);if(actor!=user_id_)return std::nullopt;return own_qr_;}
@@ -1314,6 +1346,8 @@ private:
     std::string current_device_id_ {"preview_desktop"};
     PushHandler push_handler_;
     ProfileResult profile_;
+    PreviewOwnPhotosMetadata own_photos_;
+    std::vector<PreviewOwnPhotoAttempt> own_photo_attempts_;
     PreviewOwnStoriesEmptyMetadata own_stories_empty_;
     PreviewOwnQrMetadata own_qr_;
     std::map<std::string,PreviewQrShareCapabilities> qr_share_capabilities_;
@@ -1435,6 +1469,10 @@ bool preview_plan_qr_appearance_save(backend::ChatBackend& backend,std::string e
 PreviewQrAppearanceResult preview_save_qr_appearance(backend::ChatBackend& backend,const std::string& actor,const std::string& target,const PreviewQrThemeKey& key){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->save_qr_appearance(actor,target,key);return preview_error<PreviewQrAppearanceResult>("qr_appearance_unavailable","This QR appearance is unavailable.");}
 std::vector<PreviewQrAppearanceAttempt> preview_qr_appearance_attempts(const backend::ChatBackend& backend){if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend))return preview->qr_appearance_attempts();return {};}
 
+std::optional<PreviewOwnPhotosMetadata> preview_own_photos_metadata(const backend::ChatBackend& backend,const std::string& actor,const std::string& scope){if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend))return preview->own_photos_metadata(actor,scope);return std::nullopt;}
+bool preview_seed_own_photos(backend::ChatBackend& backend,const std::string& actor,PreviewOwnPhotosMetadata value){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->seed_own_photos(actor,std::move(value));return false;}
+backend::AckResult preview_change_own_photo(backend::ChatBackend& backend,const std::string& actor,const std::string& scope,const std::string& photo,unsigned long long revision,PreviewOwnPhotoOperation operation){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->change_own_photo(actor,scope,photo,revision,operation);return preview_error<backend::AckResult>("photo_provider_unavailable","Profile photo actions are unavailable for this account.");}
+std::vector<PreviewOwnPhotoAttempt> preview_own_photo_attempts(const backend::ChatBackend& backend){if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend))return preview->own_photo_attempts();return {};}
 std::optional<PreviewOwnStoriesEmptyMetadata> preview_own_stories_empty_metadata(const backend::ChatBackend& backend,const std::string& actor){if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend))return preview->own_stories_empty_metadata(actor);return std::nullopt;}
 bool preview_seed_own_stories_empty(backend::ChatBackend& backend,const std::string& actor,PreviewOwnStoriesEmptyMetadata value){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->seed_own_stories_empty(actor,value);return false;}
 std::optional<PreviewOwnQrMetadata> preview_own_qr_metadata(const backend::ChatBackend& backend,const std::string& actor){if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend))return preview->own_qr_metadata(actor);return std::nullopt;}

@@ -6130,7 +6130,7 @@ public:
         connect(&hideTimer_,&QTimer::timeout,this,[this] { animateControls(0,600); });
         controls_.setStartValue(1.); controls_.setEndValue(1.);
         connect(&controls_,&QVariantAnimation::valueChanged,this,[this](const QVariant& value) { level_=value.toReal(); for(auto* control:{previous_,next_,save_,rotate_,share_,more_}) control->setLevel(level_); update(); });
-        spinner_.setInterval(16); desktop_ui::native_animation_bind_timer(&spinner_,this,[this] { const auto* item=currentItem(); return isVisible() && !isMinimized() && item && item->image.isNull() && error_.isEmpty(); },desktop_ui::NativeAnimationCategory::Interface,[this] { phase_=0; update(); }); connect(&spinner_,&QTimer::timeout,this,[this] { phase_=(phase_+6)%360; update(); });
+        spinner_.setInterval(16); desktop_ui::native_animation_bind_timer(&spinner_,this,[this] { const auto* item=currentItem(); return loading_ && isVisible() && !isMinimized() && item && item->image.isNull() && error_.isEmpty(); },desktop_ui::NativeAnimationCategory::Interface,[this] { phase_=0; update(); }); connect(&spinner_,&QTimer::timeout,this,[this] { phase_=(phase_+6)%360; update(); });
         contextTimer_.setInterval(100); connect(&contextTimer_,&QTimer::timeout,this,[this] { if(!valid()) close(); });
         for(int i=0;i<3;++i) {
             auto* animation=new NativeVariantAnimation(this); footerHoverAnimations_[i]=animation;
@@ -6148,6 +6148,20 @@ public:
     qreal zoom() const { return zoom_; }
     const NativePhotoViewerItem* currentItem() const { return index_>=0 && index_<int(items_.size()) ? &items_[index_] : nullptr; }
     QImage currentImage() const { const auto* item=currentItem(); return item ? item->image : QImage(); }
+    void setProfileCollection(std::optional<int> count,std::optional<int> before) {
+        profileCollection_=true;profileCount_=count;profileBefore_=before;
+        setAccessibleName(headerText());update();
+    }
+    void updateProfileCollection(std::vector<NativePhotoViewerItem> items,std::optional<int> count,std::optional<int> before) {
+        if(!valid()||!currentItem())return;
+        const auto id=currentItem()->id;const auto oldImage=currentImage();
+        const auto selected=std::find_if(items.begin(),items.end(),[&](const auto& item){return item.id==id;});
+        if(selected==items.end()){close();return;}
+        const auto nextIndex=static_cast<int>(selected-items.begin());const bool keep=!oldImage.isNull()&&oldImage==selected->image;
+        items_=std::move(items);index_=nextIndex;setProfileCollection(count,before);
+        if(keep){for(int i=0;i<int(items_.size());++i)if(std::abs(i-index_)>1)items_[i].image={};updateControls();updateFooterHover(hover_);update();}
+        else select(index_);
+    }
     QRectF imageRect() const {
         const auto image=currentImage(); if(image.isNull()) return {};
         const auto size=rotation_%180 ? image.size().transposed() : image.size();
@@ -6163,16 +6177,18 @@ public:
         const auto* item=currentItem(); setWindowTitle(item ? item->filename : QString("Photo"));
         setAccessibleName(headerText());
         setAccessibleDescription(item ? item->sender+" "+item->date+" "+item->caption : QString());
-        if(item && item->image.isNull()) { if(desktop_ui::native_animation_allowed(desktop_ui::NativeAnimationCategory::Interface)) spinner_.start(); if(requestImage) requestImage(index_); }
+        loading_=item&&item->image.isNull()&&bool(requestImage);
+        if(loading_)setAccessibleDescription(accessibleDescription()+" Loading...");
+        if(loading_) { if(desktop_ui::native_animation_allowed(desktop_ui::NativeAnimationCategory::Interface)) spinner_.start();requestImage(index_); }
         else spinner_.stop();
         updateControls(); updateFooterHover(hover_); showControls(); update();
     }
     void setImage(const QString& id,QImage image) {
         if(!valid()) return;
         for(int i=0;i<int(items_.size());++i) if(items_[i].id==id) { if(std::abs(i-index_)<=1) items_[i].image=std::move(image); break; }
-        if(currentItem() && currentItem()->id==id) { spinner_.stop(); error_.clear(); fitImage(); updateControls(); update(); }
+        if(currentItem() && currentItem()->id==id) { loading_=false;spinner_.stop(); error_.clear();const auto* item=currentItem();setAccessibleDescription(item->sender+" "+item->date+" "+item->caption);fitImage(); updateControls(); update(); }
     }
-    void setError(const QString& id,QString error) { if(valid() && currentItem() && currentItem()->id==id) { spinner_.stop(); error_=std::move(error); updateControls(); update(); } }
+    void setError(const QString& id,QString error) { if(valid() && currentItem() && currentItem()->id==id) { loading_=false;spinner_.stop(); error_=std::move(error);const auto* item=currentItem();setAccessibleDescription(item->sender+" "+item->date+" "+item->caption+" "+error_);updateControls(); update(); } }
     void rotate() { if(!valid() || currentImage().isNull()) return; rotation_=(rotation_+270)%360; fitImage(); showControls(); update(); }
     void fitImage() {
         const auto image=currentImage(); const auto size=rotation_%180 ? image.size().transposed() : image.size();
@@ -6251,7 +6267,7 @@ protected:
         p.setCompositionMode(QPainter::CompositionMode_Source); p.fillRect(rect(),native_resolved_color("mediaviewBg",QColor(34,34,34,235))); p.setCompositionMode(QPainter::CompositionMode_SourceOver);
         const auto image=currentImage(); const auto target=imageRect();
         if(!image.isNull()) { p.save(); p.translate(target.center()); p.rotate(rotation_); const auto size=image.size()*zoom_; p.drawImage(QRectF(-size.width()/2.,-size.height()/2.,size.width(),size.height()),image); p.restore(); }
-        else { p.setPen(QPen(Qt::white,3,Qt::SolidLine,Qt::RoundCap)); if(spinner_.isActive()) p.drawArc(QRectF(width()/2.-20,height()/2.-20,40,40),phase_*16,240*16); else { p.setFont(font13()); p.drawText(rect().adjusted(90,40,-90,-54),Qt::AlignCenter|Qt::TextWordWrap,error_.isEmpty() ? "Photo is not available." : error_); } }
+        else { p.setPen(QPen(Qt::white,3,Qt::SolidLine,Qt::RoundCap)); if(loading_) p.drawArc(QRectF(width()/2.-20,height()/2.-20,40,40),phase_*16,240*16); else { p.setFont(font13()); p.drawText(rect().adjusted(90,40,-90,-54),Qt::AlignCenter|Qt::TextWordWrap,error_.isEmpty() ? "Photo is not available." : error_); } }
         p.setOpacity(level_); const auto* item=currentItem(); if(!item) return;
         const int scale=std::clamp(qCeil(devicePixelRatioF()),1,3);
         const auto shadowInk=native_resolved_color("windowShadowFg",Qt::black);
@@ -6296,7 +6312,15 @@ private:
         painter.save(); painter.setOpacity(level_*footerHoverLevels_[index]); painter.setPen(native_resolved_color("mediaviewControlFg",Qt::white));
         const int y=bounds.top()+QFontMetrics(font).ascent()+1; painter.drawLine(bounds.left(),y,bounds.right(),y); painter.restore();
     }
-    QString headerText() const { return items_.size()>1 ? QString("Photo %1 of %2").arg(index_+1).arg(items_.size()) : currentItem()&&currentItem()->context==NativePhotoContext::Profile ? QString("Profile Photo") : QString("Single Photo"); }
+    QString headerText() const {
+        if(profileCollection_){
+            const auto position=profileBefore_?static_cast<long long>(*profileBefore_)+index_:-1;
+            if(profileCount_&&profileBefore_&&*profileCount_>1&&position>=0&&position<*profileCount_)
+                return QString("Photo %1 of %2").arg(position+1).arg(*profileCount_);
+            return "Profile Photo";
+        }
+        return items_.size()>1 ? QString("Photo %1 of %2").arg(index_+1).arg(items_.size()) : currentItem()&&currentItem()->context==NativePhotoContext::Profile ? QString("Profile Photo") : QString("Single Photo");
+    }
     static int footerTextWidth(const QString& text,bool bold=false) { return qCeil(QFontMetricsF(font13(bold)).horizontalAdvance(text)); }
     QRect headerRect() const { const QFontMetrics metrics(font13(true)); return QRect(14,height()-47,std::min(width()/3,footerTextWidth(headerText(),true)),metrics.height()); }
     QRect senderRect() const { const auto* item=currentItem(); return QRect(14,height()-26,item ? std::min(width()/3,footerTextWidth(item->sender)) : 0,20); }
@@ -6342,6 +6366,7 @@ private:
     void animateControls(qreal end,int duration) { controls_.stop(); controls_.setDuration(duration); controls_.setStartValue(level_); controls_.setEndValue(end); controls_.start(); }
     void showControls() { if(level_<1) animateControls(1,200); hideTimer_.start(); }
     std::vector<NativePhotoViewerItem> items_; int index_=0,rotation_=0,phase_=0; qreal zoom_=1.,fit_=1.,level_=1.; QPointF pan_,last_,pressed_,hover_{-100,-100}; QString error_; bool dragging_=false,moving_=false; QPoint lastGlobal_; Qt::Edges resizeEdges_; QRect resizeStart_;
+    bool loading_=false,profileCollection_=false;std::optional<int> profileCount_,profileBefore_;
     NativeViewerButton *previous_=nullptr,*next_=nullptr,*save_=nullptr,*rotate_=nullptr,*share_=nullptr,*more_=nullptr,*close_=nullptr,*maximize_=nullptr,*minimize_=nullptr;
     std::array<NativeVariantAnimation*,3> footerHoverAnimations_{}; std::array<qreal,3> footerHoverLevels_{}; std::array<bool,3> footerHoverTargets_{};
     QTimer hideTimer_,spinner_,contextTimer_; NativeVariantAnimation controls_;
@@ -12995,8 +13020,22 @@ protected:
         QObject::connect(page,&QDialog::finished,page,[open]{*open=false;});
         return [this,page=QPointer<QDialog>(page),owner,generation,actor,scope,open]{return page&&*open&&!shutting_down_&&client_==owner&&session_generation_==generation&&store_.current_user_id()==actor&&store_.account_scope()==scope;};
     }
-    QImage own_photo_image()const {
+    QImage own_local_photo_image()const {
         const auto& state=own_photo_preview_;return state.owner.lock()==client_&&state.generation==session_generation_&&state.actor==store_.current_user_id()&&state.scope==store_.account_scope()?state.image:QImage();
+    }
+    QImage own_photo_image()const {
+        const auto local=own_local_photo_image();if(!local.isNull())return local;
+        if(!client_)return {};
+        const auto metadata=desktop_ui::preview_own_photos_metadata(*client_,store_.current_user_id(),store_.account_scope());if(!metadata)return {};
+        const auto photo=std::find_if(metadata->photos.begin(),metadata->photos.end(),[&](const auto& item){return item.id==metadata->current_id;});
+        return photo==metadata->photos.end()?QImage():!photo->thumbnail.isNull()?photo->thumbnail:photo->image;
+    }
+    bool own_photo_can_open()const {
+        if(!own_local_photo_image().isNull())return true;
+        if(!client_)return false;
+        const auto metadata=desktop_ui::preview_own_photos_metadata(*client_,store_.current_user_id(),store_.account_scope());if(!metadata)return false;
+        const auto photo=std::find_if(metadata->photos.begin(),metadata->photos.end(),[&](const auto& item){return item.id==metadata->current_id;});
+        return photo!=metadata->photos.end()&&photo->uploaded_at_ms>0;
     }
     void bind_own_photo_label(QLabel* label) {
         label->setProperty("ownPhotoActor",qstr(store_.current_user_id()));label->setProperty("ownPhotoScope",qstr(store_.account_scope()));label->setProperty("ownPhotoGeneration",QVariant::fromValue<qulonglong>(session_generation_));label->setProperty("ownPhotoProvider",QVariant::fromValue<qulonglong>(quintptr(client_.get())));label->setProperty("ownPhotoFallback",label->pixmap());update_own_photo_label(label);
@@ -13004,7 +13043,7 @@ protected:
     void update_own_photo_label(QLabel* label) {
         if(label->property("ownPhotoActor").toString()!=qstr(store_.current_user_id())||label->property("ownPhotoScope").toString()!=qstr(store_.account_scope())||label->property("ownPhotoGeneration").toULongLong()!=session_generation_||label->property("ownPhotoProvider").toULongLong()!=quintptr(client_.get()))return;
         const auto image=own_photo_image();if(image.isNull()){label->setPixmap(label->property("ownPhotoFallback").value<QPixmap>());label->setProperty("selectedAvatarImage",{});label->setProperty("selectedAvatarPath",{});return;}
-        const int side=label->width();const auto dpr=label->devicePixelRatioF();QPixmap result(qRound(side*dpr),qRound(side*dpr));result.setDevicePixelRatio(dpr);result.fill(Qt::transparent);QPainter p(&result);p.setRenderHint(QPainter::Antialiasing);QPainterPath clip;clip.addEllipse(QRectF(0,0,side,side));p.setClipPath(clip);p.drawImage(QRect(0,0,side,side),image);p.end();label->setPixmap(result);label->setProperty("selectedAvatarImage",image);label->setProperty("selectedAvatarPath","local-preview");
+        const int side=label->width();const auto dpr=label->devicePixelRatioF();QPixmap result(qRound(side*dpr),qRound(side*dpr));result.setDevicePixelRatio(dpr);result.fill(Qt::transparent);QPainter p(&result);p.setRenderHint(QPainter::Antialiasing);QPainterPath clip;clip.addEllipse(QRectF(0,0,side,side));p.setClipPath(clip);p.drawImage(QRect(0,0,side,side),image);p.end();label->setPixmap(result);label->setProperty("selectedAvatarImage",image);label->setProperty("selectedAvatarPath",own_local_photo_image().isNull()?"provider-preview":"local-preview");
     }
     void refresh_own_photo_preview() {
         for(const auto& name:{"drawerAvatar","profileModalAvatar","settingsAccountAvatar","accountInformationAvatar"})for(auto* label:findChildren<QLabel*>(QString::fromLatin1(name)))update_own_photo_label(label);
@@ -13014,7 +13053,109 @@ protected:
         if(!valid()||!page->isVisible())return;
         show_photo_selection(page,{},"Done",true,[this,valid](QImage image){if(!valid()||image.isNull())return;own_photo_preview_={std::move(image),client_,session_generation_,store_.current_user_id(),store_.account_scope()};refresh_own_photo_preview();show_native_toast(args_.ui_preview||args_.gui_smoke?"Local photo preview":"Photo preview updated. Saving profile photos is unavailable for this account.");});
     }
+    std::vector<NativePhotoViewerItem> own_photo_gallery_items(const desktop_ui::PreviewOwnPhotosMetadata& metadata,NativePhotoViewer* viewer=nullptr)const {
+        std::vector<NativePhotoViewerItem> items;items.reserve(metadata.photos.size());
+        const auto name=display_name_->text().isEmpty()?user_->text():display_name_->text();
+        const bool canDelete=metadata.can_delete&&metadata.full_count.has_value()&&metadata.skipped_before.has_value();
+        for(const auto& photo:metadata.photos){
+            QImage image=photo.error.empty()&&photo.delay_ms==0?photo.image:QImage();
+            if(viewer&&viewer->currentItem()&&viewer->currentItem()->id==qstr(photo.id)&&viewer->currentImage()==photo.image)image=viewer->currentImage();
+            items.push_back({qstr(photo.id),{},"Profile photo",name,photo.uploaded_at_ms>0?native_photo_date(QDateTime::fromMSecsSinceEpoch(photo.uploaded_at_ms)):QString(),{},image,true,canDelete,qstr(store_.current_user_id()),NativePhotoContext::Profile});
+        }
+        return items;
+    }
+    void show_own_photo_delete(const std::shared_ptr<backend::ChatBackend>& provider,const std::string& actor,const std::string& scope,const std::string& id,unsigned long long revision,std::function<bool()> accountValid) {
+        if(!accountValid())return;
+        modal_host_->dismissAll();
+        auto* dialog=new NativeMessageDialog(this,{},"Do you want to delete this photo?",QMessageBox::Yes|QMessageBox::No,QMessageBox::NoButton,"Delete","Cancel");
+        dialog->setObjectName("ownPhotoDeleteModal");dialog->setAttribute(Qt::WA_DeleteOnClose);
+        dialog->setConfirmationHandler([this,page=QPointer<NativeMessageDialog>(dialog),provider,actor,scope,id,revision,accountValid]{
+            if(!page||!page->isVisible())return;
+            if(!accountValid()){page->setErrorMessage("This photo is unavailable for this account.");return;}
+            const auto result=desktop_ui::preview_change_own_photo(*provider,actor,scope,id,revision,desktop_ui::PreviewOwnPhotoOperation::Delete);
+            if(!result.ok){page->setErrorMessage(qstr(result.error_message));return;}
+            refresh_own_photo_preview();page->accept();
+        });
+        present_dialog(dialog);
+    }
+    void open_own_photo_gallery(const desktop_ui::PreviewOwnPhotosMetadata& metadata,std::function<bool()> valid) {
+        if(!valid())return;
+        const auto current=std::find_if(metadata.photos.begin(),metadata.photos.end(),[&](const auto& photo){return photo.id==metadata.current_id;});
+        if(current==metadata.photos.end())return;
+        const auto provider=client_;const auto generation=session_generation_;const auto actor=store_.current_user_id(),scope=store_.account_scope();
+        const auto accountValid=[root=QPointer<DesktopWindow>(this),provider,generation,actor,scope]{return root&&!root->shutting_down_&&root->client_==provider&&root->session_generation_==generation&&root->store_.current_user_id()==actor&&root->store_.account_scope()==scope;};
+        auto* viewer=new NativePhotoViewer(own_photo_gallery_items(metadata),static_cast<int>(current-metadata.photos.begin()),this);
+        viewer->setObjectName("ownProfilePhotoViewer");QPointer<NativePhotoViewer> guarded(viewer);
+        auto revision=std::make_shared<unsigned long long>(metadata.revision);
+        viewer->contextValid=valid;viewer->setProfileCollection(metadata.full_count,metadata.skipped_before);
+        const auto refresh=[this,guarded,valid,provider,actor,scope,revision]{
+            if(!guarded||!guarded->isVisible()||!valid())return false;
+            const auto latest=desktop_ui::preview_own_photos_metadata(*provider,actor,scope);
+            if(!latest){refresh_own_photo_preview();guarded->close();return false;}
+            if(latest->revision!=*revision){
+                *revision=latest->revision;refresh_own_photo_preview();
+                guarded->updateProfileCollection(own_photo_gallery_items(*latest,guarded),latest->full_count,latest->skipped_before);
+            }
+            return guarded&&guarded->isVisible()&&guarded->currentItem();
+        };
+        const auto mediaValid=[refresh]{return refresh();};
+        viewer->requestImage=[guarded,valid,provider,actor,scope](int){
+            if(!guarded||!valid()||!guarded->currentItem())return;
+            const auto latest=desktop_ui::preview_own_photos_metadata(*provider,actor,scope);if(!latest)return;
+            const auto id=guarded->currentItem()->id;const auto found=std::find_if(latest->photos.begin(),latest->photos.end(),[&](const auto& photo){return qstr(photo.id)==id;});
+            if(found==latest->photos.end())return;
+            QTimer::singleShot(found->delay_ms,guarded,[guarded,valid,provider,actor,scope,id,expected=latest->revision,image=found->image,error=qstr(found->error)]{
+                if(!guarded||!guarded->isVisible()||!valid()||!guarded->currentItem()||guarded->currentItem()->id!=id)return;
+                const auto latest=desktop_ui::preview_own_photos_metadata(*provider,actor,scope);if(!latest||latest->revision!=expected)return;
+                if(image.isNull()||!error.isEmpty())guarded->setError(id,error.isEmpty()?QString("Photo is not available."):error);
+                else guarded->setImage(id,image);
+            });
+        };
+        viewer->copyRequested=[guarded,mediaValid](int){if(mediaValid()&&!guarded->currentImage().isNull())QApplication::clipboard()->setImage(guarded->currentImage());};
+        viewer->saveRequested=[this,guarded,mediaValid](int){
+            if(!mediaValid()||guarded->currentImage().isNull())return;
+            const auto id=guarded->currentItem()->id;const auto image=guarded->currentImage();
+            const auto path=QFileDialog::getSaveFileName(this,"Save As...","photo.png","PNG image (*.png);;JPEG image (*.jpg)");
+            if(path.isEmpty()||!mediaValid()||guarded->currentItem()->id!=id)return;
+            if(!image.save(path))show_native_toast("Could not save this image.");
+        };
+        viewer->profileRequested=[this,guarded,mediaValid](int){if(!mediaValid())return;guarded->close();if(!modal_host_->activeDialog()||modal_host_->activeDialog()->objectName()!="profileModal")show_profile_reference_dialog();};
+        const auto remove=[this,guarded,mediaValid,provider,actor,scope,accountValid,revision](int){
+            if(!mediaValid()||!guarded->currentItem()->canDelete)return;
+            const auto id=str(guarded->currentItem()->id);const auto expected=*revision;
+            guarded->close();show_own_photo_delete(provider,actor,scope,id,expected,accountValid);
+        };
+        viewer->deleteRequested=remove;
+        viewer->moreRequested=[this,guarded,mediaValid,provider,actor,scope,revision,remove](QPoint point){
+            if(!mediaValid())return;
+            const auto latest=desktop_ui::preview_own_photos_metadata(*provider,actor,scope);if(!latest)return;
+            const auto id=guarded->currentItem()->id;const auto expected=*revision;const bool ready=!guarded->currentImage().isNull();
+            const auto selectedValid=[guarded,mediaValid,id,expected,revision]{return mediaValid()&&*revision==expected&&guarded->currentItem()->id==id;};
+            QMenu menu(this);menu.setObjectName("ownPhotoContextMenu");configure_native_viewer_menu(&menu);
+            QObject::connect(guarded.data(),&QObject::destroyed,&menu,&QMenu::close);
+            if(ready)add_native_icon_menu_action(&menu,"Copy Image","copy",[guarded,selectedValid]{if(selectedValid())guarded->copyRequested(guarded->currentIndex());});
+            if(guarded->currentItem()->canDelete)add_native_icon_menu_action(&menu,"Delete","delete",[guarded,selectedValid,remove]{if(selectedValid())remove(guarded->currentIndex());});
+            auto* save=add_native_icon_menu_action(&menu,"Save As...","menu_download",[guarded,selectedValid]{if(selectedValid())guarded->saveRequested(guarded->currentIndex());});save->setEnabled(ready);
+            if(!ready)add_native_icon_menu_action(&menu,"Retry","menu_download",[guarded,selectedValid]{if(selectedValid())guarded->select(guarded->currentIndex());});
+            if(latest->can_set_main&&str(id)!=latest->current_id)add_native_icon_menu_action(&menu,"Set as Main","profile",[this,guarded,selectedValid,provider,actor,scope,id,expected]{
+                if(!selectedValid())return;
+                const auto result=desktop_ui::preview_change_own_photo(*provider,actor,scope,str(id),expected,desktop_ui::PreviewOwnPhotoOperation::SetMain);
+                if(!result.ok){show_native_toast(qstr(result.error_message),guarded);return;}
+                guarded->close();refresh_own_photo_preview();
+            });
+            menu.exec(point);
+        };
+        auto* changes=new QTimer(viewer);changes->setObjectName("ownPhotoMetadataTimer");changes->setInterval(100);
+        QObject::connect(changes,&QTimer::timeout,viewer,[refresh]{(void)refresh();});
+        changes->start();viewer->select(viewer->currentIndex());viewer->show();viewer->raise();viewer->activateWindow();viewer->setFocus();
+    }
+
     void open_own_photo(std::function<bool()> valid) {
+        if(!valid()||!own_photo_can_open())return;
+        if(own_local_photo_image().isNull()&&client_){
+            const auto metadata=desktop_ui::preview_own_photos_metadata(*client_,store_.current_user_id(),store_.account_scope());
+            if(metadata&&!metadata->photos.empty()){open_own_photo_gallery(*metadata,std::move(valid));return;}
+        }
         const auto image=own_photo_image();if(!valid()||image.isNull())return;
         auto* viewer=new NativePhotoViewer({{"own-profile","","Profile photo",display_name_->text(),"","",image,true,false,"",NativePhotoContext::Profile}},0,this);viewer->setObjectName("ownProfilePhotoViewer");QPointer<NativePhotoViewer> guarded(viewer);viewer->contextValid=valid;
         viewer->copyRequested=[guarded,valid](int){if(guarded&&valid())QApplication::clipboard()->setImage(guarded->currentImage());};
@@ -13033,7 +13174,7 @@ protected:
         viewer->select(0);viewer->show();viewer->raise();viewer->activateWindow();viewer->setFocus();
     }
     NativeOwnPhotoAction* attach_own_photo_action(QLabel* label,QDialog* page,bool changeOverlay,const QString& name) {
-        bind_own_photo_label(label);auto valid=own_photo_context(page);auto* action=new NativeOwnPhotoAction(changeOverlay,label);action->setObjectName(name);action->setGeometry(label->rect());action->contextValid=valid;action->hasPhoto=[this]{return !own_photo_image().isNull();};action->openPhoto=[this,valid]{open_own_photo(valid);};action->choosePhoto=[this,page=QPointer<QDialog>(page),valid]{if(page)choose_own_photo(page,valid);};action->refreshAvailability();return action;
+        bind_own_photo_label(label);auto valid=own_photo_context(page);auto* action=new NativeOwnPhotoAction(changeOverlay,label);action->setObjectName(name);action->setGeometry(label->rect());action->contextValid=valid;action->hasPhoto=[this]{return own_photo_can_open();};action->openPhoto=[this,valid]{open_own_photo(valid);};action->choosePhoto=[this,page=QPointer<QDialog>(page),valid]{if(page)choose_own_photo(page,valid);};action->refreshAvailability();return action;
     }
 
     void attach_photo_picker(QLabel* avatar) {
@@ -16802,6 +16943,104 @@ protected:
         std::cout<<"[ok ] native media/avatar preparation separation,small and wide source pixels,ratio menu/source icon/check/keyboard,locked/free corner geometry/diagonal cursors,cover fixed crop/Cancel/rotate/flip/Apply\n";
     }
 
+    void check_preview_own_photo_gallery() {
+        const auto require=[](bool ok,const char* message){if(!ok)throw std::runtime_error(message);};
+        const auto provider=client_;const auto actor=store_.current_user_id(),scope=store_.account_scope();const auto savedStore=store_;const auto generation=session_generation_;const auto savedLocal=own_photo_preview_;const auto savedGeometry=QSettings().value("media_viewer/window_geometry");
+        const auto original=desktop_ui::preview_own_photos_metadata(*provider,actor,scope);require(original.has_value(),"own history fixture provider missing");
+        auto clipboard=snapshot_native_clipboard();
+        const auto restore=qScopeGuard([&,saved=std::move(clipboard)]()mutable{
+            for(auto* widget:findChildren<QWidget*>("ownProfilePhotoViewer"))widget->close();
+            modal_host_->dismissAll();client_=provider;store_=savedStore;session_generation_=generation;own_photo_preview_=savedLocal;
+            (void)desktop_ui::preview_seed_own_photos(*provider,actor,*original);refresh_own_photo_preview();QApplication::clipboard()->setMimeData(saved.release());
+            if(savedGeometry.isValid())QSettings().setValue("media_viewer/window_geometry",savedGeometry);else QSettings().remove("media_viewer/window_geometry");
+        });
+        const auto wait=[](const std::function<bool()>& predicate){QElapsedTimer timer;timer.start();while(!predicate()&&timer.elapsed()<5000){QEventLoop loop;QTimer::singleShot(10,&loop,&QEventLoop::quit);loop.exec();}return predicate();};
+        const auto pause=[](int ms){QEventLoop loop;QTimer::singleShot(ms,&loop,&QEventLoop::quit);loop.exec();};
+        const auto capture=[this](QWidget* widget,const QString& name){if(!args_.smoke_save_dir.empty())widget->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(name+".png"));};
+        const auto metadata=[&]{auto value=desktop_ui::preview_own_photos_metadata(*provider,actor,scope);require(value.has_value(),"owned photo metadata disappeared");return *value;};
+        const auto seed=[&](desktop_ui::PreviewOwnPhotosMetadata value){require(desktop_ui::preview_seed_own_photos(*provider,actor,std::move(value)),"own photo metadata seed rejected");};
+        const auto viewer=[&]{for(auto* widget:findChildren<QWidget*>("ownProfilePhotoViewer"))if(widget->isVisible())return dynamic_cast<NativePhotoViewer*>(widget);return static_cast<NativePhotoViewer*>(nullptr);};
+        const auto open=[&]{
+            if(!modal_host_->activeDialog()||modal_host_->activeDialog()->objectName()!="profileModal")show_profile_reference_dialog();
+            auto* page=qobject_cast<QDialog*>(modal_host_->activeDialog());auto* action=page?dynamic_cast<NativeOwnPhotoAction*>(page->findChild<QToolButton*>("profileModalPhotoAction")):nullptr;
+            require(action&&!action->testAttribute(Qt::WA_TransparentForMouseEvents),"authoritative own photo did not enable source view action");action->click();qApp->processEvents();auto* result=viewer();require(result,"own history viewer missing");return result;
+        };
+        const auto menuAction=[&](const QString& trigger,const QStringList& expected,const QString& shot={}){
+            auto* image=viewer();require(image,"own history menu lost viewer");bool seen=false;
+            QTimer probe;probe.setSingleShot(true);QObject::connect(&probe,&QTimer::timeout,&probe,[&]{auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;seen=true;
+                QStringList labels;for(auto* action:menu->actions())labels.push_back(action->text());require(labels==expected,"own history menu source capability/order mismatch");
+                const QHash<QString,QString> masks={{"Copy Image","copy"},{"Delete","delete"},{"Save As...","menu_download"},{"Retry","menu_download"},{"Set as Main","profile"}};
+                std::vector<std::pair<QString,QString>> sources;for(const auto& label:expected){require(masks.contains(label),"own history menu icon oracle missing");sources.emplace_back(label,masks.value(label));}check_preview_media_menu_pixels(menu,sources);
+                if(!shot.isEmpty())capture(menu,shot);
+                if(!trigger.isEmpty())for(auto* action:menu->actions())if(action->text()==trigger){action->trigger();break;}
+                menu->close();
+            });probe.start(0);image->findChild<QToolButton*>("viewerMore")->click();probe.stop();require(seen,"actual own history native popup not reached");qApp->processEvents();
+        };
+        own_photo_preview_={};
+        QImage red(80,80,QImage::Format_RGB32),green=red,blue=red;red.fill(Qt::red);green.fill(Qt::green);blue.fill(Qt::blue);
+        desktop_ui::PreviewOwnPhotosMetadata data;data.account_scope=scope;data.current_id="history-b";data.full_count=3;data.skipped_before=0;data.can_delete=true;data.can_set_main=true;
+        data.photos={{"history-z",red,red,1700000000000,0,{}},{"history-b",green,green,1699900000000,250,{}},{"history-a",blue,blue,1699800000000,0,{}}};seed(data);
+        require(!desktop_ui::preview_own_photos_metadata(*provider,"other-actor",scope)&&!desktop_ui::preview_own_photos_metadata(*provider,actor,scope+"-other"),"own history metadata leaked actor/scope");
+        auto invalid=data;invalid.photos[2].id=invalid.photos[0].id;require(!desktop_ui::preview_seed_own_photos(*provider,actor,invalid),"duplicate photo IDs accepted");
+        invalid=data;invalid.full_count=1;require(!desktop_ui::preview_seed_own_photos(*provider,actor,invalid),"loaded slice exceeded total");
+        invalid=data;invalid.current_id="missing-photo";require(!desktop_ui::preview_seed_own_photos(*provider,actor,invalid),"unknown current photo ID accepted");
+        const auto scopedRevision=metadata().revision;
+        require(!desktop_ui::preview_change_own_photo(*provider,"other-actor",scope,"history-b",scopedRevision,desktop_ui::PreviewOwnPhotoOperation::Delete).ok&&!desktop_ui::preview_change_own_photo(*provider,actor,scope+"-other","history-b",scopedRevision,desktop_ui::PreviewOwnPhotoOperation::Delete).ok&&metadata().revision==scopedRevision&&metadata().photos.size()==3,"photo mutation crossed actor/scope boundary");
+        auto undated=data;undated.photos[1].uploaded_at_ms=0;seed(undated);show_profile_reference_dialog();
+        auto* undatedPage=modal_host_->activeDialog();auto* undatedAction=undatedPage?dynamic_cast<NativeOwnPhotoAction*>(undatedPage->findChild<QToolButton*>("profileModalPhotoAction")):nullptr;
+        require(undatedAction&&undatedAction->testAttribute(Qt::WA_TransparentForMouseEvents),"unknown photo date enabled source open action");undatedAction->click();require(!viewer(),"undated photo opened as loaded");modal_host_->dismissAll();qApp->processEvents();seed(data);
+        auto* image=open();require(image->currentIndex()==1&&image->currentItem()->id=="history-b"&&image->accessibleName()=="Photo 2 of 3","provider order/current ID/full counter changed");
+        require(image->currentImage().isNull()&&image->accessibleDescription().contains("Loading..."),"delayed own photo skipped loading state");capture(image,"own-history-loading-runtime");
+        require(wait([&]{return image->currentImage()==green;}),"delayed own photo did not deliver exact image");capture(image,"own-history-current-runtime");
+        image->rotate();image->setZoom(2.);const auto rotation=image->rotation();const auto zoom=image->zoom();
+        auto reordered=metadata();std::rotate(reordered.photos.begin(),reordered.photos.begin()+1,reordered.photos.end());seed(reordered);
+        require(wait([&]{return image->currentIndex()==0&&image->accessibleName()=="Photo 1 of 3";})&&image->currentItem()->id=="history-b"&&image->currentImage()==green&&image->rotation()==rotation&&qFuzzyCompare(image->zoom(),zoom),"collection update lost selected identity/image/transform");
+        auto partial=metadata();partial.full_count=7;partial.skipped_before=3;seed(partial);require(wait([&]{return image->accessibleName()=="Photo 4 of 7";}),"partial photo slice used loaded count or local index");
+        require(image->findChild<QToolButton*>("viewerPrevious")->isHidden()&&!image->findChild<QToolButton*>("viewerNext")->isHidden(),"source loaded-slice navigation was inferred from global counts");
+        partial=metadata();partial.skipped_before.reset();seed(partial);require(wait([&]{return image->accessibleName()=="Profile Photo";})&&!image->currentItem()->canDelete,"unknown full index fabricated photo position/Delete");
+        auto unknown=metadata();unknown.full_count.reset();unknown.skipped_before.reset();seed(unknown);
+        require(wait([&]{return image->accessibleName()=="Profile Photo";})&&!image->currentItem()->canDelete,"unknown total/index fabricated loaded count or Delete");
+        menuAction({},{"Copy Image","Save As..."},"own-history-unknown-menu-runtime");
+        auto known=metadata();known.full_count=3;known.skipped_before=0;seed(known);require(wait([&]{return image->accessibleName()=="Photo 1 of 3";}),"known photo totals did not restore source counter");
+        image->select(2);require(wait([&]{return image->currentImage()==red;}),"history cache did not reload provider-ordered photo");
+        image->copyRequested(2);require(QApplication::clipboard()->image()==red,"history Copy changed selected source pixels");
+        auto restricted=metadata();restricted.can_delete=false;restricted.can_set_main=false;seed(restricted);require(wait([&]{return !image->currentItem()->canDelete;}),"photo action capability update ignored");menuAction({},{"Copy Image","Save As..."});
+        restricted=metadata();restricted.can_delete=true;restricted.can_set_main=true;seed(restricted);require(wait([&]{return image->currentItem()->canDelete;}),"photo action capability restoration ignored");
+        menuAction("Set as Main",{"Copy Image","Delete","Save As...","Set as Main"},"own-history-main-menu-runtime");
+        require(!viewer()&&metadata().current_id=="history-z"&&metadata().photos[0].id=="history-b"&&own_photo_image()==red,"Set as Main changed wrong ID/order or lost avatar");
+        const auto attempt=desktop_ui::preview_own_photo_attempts(*provider);require(!attempt.empty()&&attempt.back().accepted&&attempt.back().id=="history-z"&&attempt.back().operation==desktop_ui::PreviewOwnPhotoOperation::SetMain,"Set as Main command target not recorded");
+        image=open();require(image->currentIndex()==2&&image->accessibleName()=="Photo 3 of 3","reopen inferred main photo is first");const auto beforeCancel=metadata();
+        menuAction("Delete",{"Copy Image","Delete","Save As..."});auto* confirmation=dynamic_cast<NativeMessageDialog*>(first_top_level("ownPhotoDeleteModal"));
+        require(confirmation&&confirmation->width()==320&&!viewer()&&!first_top_level("profileModal"),"Delete did not close viewer/layers before source confirmation");capture(confirmation,"own-history-delete-confirm-runtime");confirmation->standardButton(QMessageBox::No)->click();qApp->processEvents();
+        require(metadata().revision==beforeCancel.revision&&metadata().photos.size()==3&&metadata().current_id=="history-z","Delete Cancel mutated photo collection");
+        image=open();menuAction("Delete",{"Copy Image","Delete","Save As..."});confirmation=dynamic_cast<NativeMessageDialog*>(first_top_level("ownPhotoDeleteModal"));require(confirmation,"photo Delete reopen missing");confirmation->standardButton(QMessageBox::Yes)->click();qApp->processEvents();
+        require(metadata().photos.size()==2&&metadata().full_count==2&&metadata().current_id=="history-b"&&own_photo_image()==green,"confirmed Delete failed after intentional owner close or changed wrong image");
+        image=open();require(wait([&]{return !image->currentImage().isNull();}),"remaining delayed current photo not ready");menuAction("Delete",{"Copy Image","Delete","Save As..."});confirmation=dynamic_cast<NativeMessageDialog*>(first_top_level("ownPhotoDeleteModal"));require(confirmation,"stale photo confirmation missing");const auto changed=metadata();seed(changed);confirmation->standardButton(QMessageBox::Yes)->click();qApp->processEvents();
+        require(confirmation->isVisible()&&metadata().photos.size()==2&&!desktop_ui::preview_own_photo_attempts(*provider).back().accepted,"stale revision photo delete was accepted");confirmation->standardButton(QMessageBox::No)->click();qApp->processEvents();
+        auto failure=data;failure.photos={data.photos[1]};failure.full_count=1;failure.current_id="history-b";failure.photos[0].image={};failure.photos[0].thumbnail={};failure.photos[0].delay_ms=250;failure.photos[0].error="Photo unavailable in isolated preview.";seed(failure);image=open();
+        require(wait([&]{return image->accessibleDescription().contains("Photo unavailable in isolated preview.");})&&image->currentImage().isNull(),"photo error did not replace pending state");capture(image,"own-history-error-runtime");
+        menuAction("Retry",{"Delete","Save As...","Retry"},"own-history-error-menu-runtime");require(image->accessibleDescription().contains("Loading..."),"Retry did not request current photo again");require(wait([&]{return image->accessibleDescription().contains("Photo unavailable in isolated preview.");}),"repeated photo error lost its source state");
+        auto ready=metadata();ready.photos[0].image=green;ready.photos[0].error.clear();ready.photos[0].delay_ms=0;seed(ready);require(wait([&]{return image->currentImage()==green;})&&!image->accessibleDescription().contains("Photo unavailable"),"current photo update failed to clear error/accessibility state");
+        QApplication::clipboard()->setText("retain closed history menu");bool closedCopy=false;
+        QTimer closeProbe;closeProbe.setSingleShot(true);QObject::connect(&closeProbe,&QTimer::timeout,&closeProbe,[&]{if(auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget())){auto* copy=menu->actions().front();image->close();QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);closedCopy=true;copy->trigger();menu->close();}});
+        closeProbe.start(0);image->findChild<QToolButton*>("viewerMore")->click();closeProbe.stop();require(closedCopy&&QApplication::clipboard()->text()=="retain closed history menu","closed history menu copied stale pixels");qApp->processEvents();modal_host_->dismissAll();qApp->processEvents();
+        auto pending=data;pending.photos={data.photos[1]};pending.full_count=1;pending.current_id="history-b";pending.photos[0].delay_ms=200;seed(pending);image=open();QPointer<NativePhotoViewer> closing=image;require(image->currentImage().isNull(),"close fixture did not retain pending image");image->close();QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);require(!closing,"pending image owner did not close");pause(260);modal_host_->dismissAll();qApp->processEvents();
+        for(int reason=0;reason<4;++reason){
+            auto delayed=data;delayed.photos={data.photos[1]};delayed.full_count=1;delayed.current_id="history-b";delayed.photos[0].delay_ms=200;seed(delayed);image=open();QPointer<NativePhotoViewer> stale=image;
+            if(reason==0)++session_generation_;else if(reason==1)store_.set_account_scope(scope+"-stale");else if(reason==2)store_.set_current_user("bob");else client_=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),actor);
+            pause(260);require(!stale||!stale->isVisible(),"late own photo delivery retained stale account viewer");
+            modal_host_->dismissAll();qApp->processEvents();client_=provider;store_=savedStore;session_generation_=generation;
+        }
+        for(int reason=0;reason<4;++reason){
+            seed(pending);image=open();menuAction("Delete",image->currentImage().isNull()?QStringList{"Delete","Save As...","Retry"}:QStringList{"Copy Image","Delete","Save As..."});
+            auto* page=dynamic_cast<NativeMessageDialog*>(first_top_level("ownPhotoDeleteModal"));require(page,"own-photo Delete did not open account confirmation");const auto attempts=desktop_ui::preview_own_photo_attempts(*provider).size();
+            if(reason==0)++session_generation_;else if(reason==1)store_.set_account_scope(scope+"-confirm-stale");else if(reason==2)store_.set_current_user("bob");else client_=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),actor);
+            page->standardButton(QMessageBox::Yes)->click();qApp->processEvents();require(page->isVisible()&&metadata().photos.size()==1&&desktop_ui::preview_own_photo_attempts(*provider).size()==attempts,"stale account confirmation dispatched own-photo Delete");
+            page->standardButton(QMessageBox::No)->click();qApp->processEvents();client_=provider;store_=savedStore;session_generation_=generation;
+        }
+        std::cout<<"[ok ] actual own photo history provider order/current ID/full-unknown counters/load-error-retry/selected transform/current avatar/SetMain/Delete Cancel-confirm/stale revision and actor-provider-generation-scope image guards;remote photo service unverified\n";
+    }
+
     void check_preview_media_menu_pixels(QMenu* menu,const std::vector<std::pair<QString,QString>>& sources) {
         const auto require=[](bool ok,const char* message){if(!ok)throw std::runtime_error(message);};
         require(menu&&menu->property("nativeViewerMenu").toBool(),"media menu source style missing");
@@ -16837,6 +17076,7 @@ protected:
     }
 
     void check_preview_photo_editor() {
+        check_preview_own_photo_gallery();
         check_preview_own_photo_roles();
         check_preview_photo_viewer();
         const auto require=[](bool ok,const char* text) { if(!ok) throw std::runtime_error(text); };
