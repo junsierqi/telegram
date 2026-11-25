@@ -7948,4 +7948,27 @@ void paint_native_media_badges(QPainter& p,QRect preview,bool high_quality,int v
     p.restore();
 }
 
+NativeStoryRecentThumbnails::NativeStoryRecentThumbnails(QWidget* parent):QWidget(parent){
+    setAttribute(Qt::WA_TransparentForMouseEvents);setAttribute(Qt::WA_NoSystemBackground);setFocusPolicy(Qt::NoFocus);parent->installEventFilter(this);refreshGeometry();
+}
+void NativeStoryRecentThumbnails::setPhotos(std::vector<QImage> photos){
+    if(photos.size()>3)photos.resize(3);if(photos_==photos)return;photos_=std::move(photos);refreshGeometry();update();
+}
+void NativeStoryRecentThumbnails::refreshGeometry(){
+    const int width=photos_.empty()?0:37+16*(int(photos_.size())-1);if(parentWidget())setGeometry(parentWidget()->width()-15-width,4,width,29);setVisible(!photos_.empty());
+}
+bool NativeStoryRecentThumbnails::eventFilter(QObject* object,QEvent* event){
+    if(object==parentWidget()&&event->type()==QEvent::Resize)refreshGeometry();return QWidget::eventFilter(object,event);
+}
+void NativeStoryRecentThumbnails::paintEvent(QPaintEvent*){
+    if(photos_.empty())return;const auto dpr=devicePixelRatioF();QImage layer(QSize(qCeil(width()*dpr),qCeil(height()*dpr)),QImage::Format_ARGB32_Premultiplied);layer.setDevicePixelRatio(dpr);layer.fill(Qt::transparent);
+    QPainter painter(&layer);painter.setRenderHint(QPainter::Antialiasing);painter.setPen(Qt::NoPen);
+    for(int i=int(photos_.size())-1;i>=0;--i){
+        const QRectF rect(8+i*16,4,21,21);painter.setCompositionMode(QPainter::CompositionMode_Source);painter.setBrush(Qt::transparent);painter.drawEllipse(rect.adjusted(-1.5,-1.5,1.5,1.5));painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
+        const auto& photo=photos_[i];if(photo.isNull())continue;const int side=photo.width(),skip=std::max((photo.height()-side)/2,0);auto prepared=photo.copy(0,skip,side,side).scaled(QSize(qRound(21*dpr),qRound(21*dpr)),Qt::IgnoreAspectRatio,Qt::SmoothTransformation);prepared.setDevicePixelRatio(dpr);
+        prepared=prepared.convertToFormat(QImage::Format_ARGB32_Premultiplied);QImage mask(prepared.size(),QImage::Format_ARGB32_Premultiplied);mask.fill(Qt::transparent);{QPainter round(&mask);round.setRenderHint(QPainter::Antialiasing);round.setPen(Qt::NoPen);round.setBrush(Qt::white);round.drawEllipse(mask.rect());}{QPainter round(&prepared);round.setCompositionMode(QPainter::CompositionMode_DestinationIn);round.drawImage(QRectF(0,0,prepared.width()/dpr,prepared.height()/dpr),mask);}painter.drawImage(rect,prepared);
+    }
+    painter.end();QPainter target(this);target.drawImage(QPoint(0,0),layer);
+}
+
 } // namespace telegram_like::client::app_desktop

@@ -71,6 +71,12 @@ struct PreviewOwnStoryPhoto {
     std::optional<PreviewStoryViewsSnapshot> viewers;
     bool in_archive=false; // Independent from whether it is posted to the profile.
 };
+// Chronological current-source IDs, independent of profile/archive membership.
+// An empty first_unread_id means all read. Missing photo records remain unresolved.
+struct PreviewOwnStoriesCurrent {
+    std::vector<std::string> ids;
+    std::string first_unread_id;
+};
 struct PreviewOwnStoriesEmptyMetadata {
     PreviewOwnStoriesEmptyState state=PreviewOwnStoriesEmptyState::KnownEmpty;
     int delay_ms=0;
@@ -81,6 +87,7 @@ struct PreviewOwnStoriesEmptyMetadata {
     unsigned long long media_revision=1;
     unsigned long long views_revision=1;
     std::optional<int> archive_count; // Unknown until the archive adapter supplies a count.
+    std::optional<PreviewOwnStoriesCurrent> current;
 };
 enum class PreviewOwnStoryOperation {Archive,PostProfile,Delete};
 struct PreviewOwnStoryAttempt {std::string id;PreviewOwnStoryOperation operation=PreviewOwnStoryOperation::Archive;bool accepted=false;};

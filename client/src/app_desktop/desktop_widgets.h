@@ -1089,6 +1089,20 @@ struct NativeShortcutEntry {
 };
 // Device-local shortcut preferences. Shared defaults may deliberately belong to
 // several commands; an explicit reassignment temporarily owns that sequence.
+// Compact all-read photo strip used by the self Profile Recent Stories row.
+class NativeStoryRecentThumbnails final : public QWidget {
+public:
+    explicit NativeStoryRecentThumbnails(QWidget* parent);
+    void setPhotos(std::vector<QImage> photos);
+    int count() const { return int(photos_.size()); }
+protected:
+    bool eventFilter(QObject*,QEvent*) override;
+    void paintEvent(QPaintEvent*) override;
+private:
+    std::vector<QImage> photos_;
+    void refreshGeometry();
+};
+
 class NativeShortcutBindings {
 public:
     explicit NativeShortcutBindings(const QJsonArray& entries,const QVariantMap& saved={});
