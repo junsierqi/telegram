@@ -1611,7 +1611,7 @@ void NativeSettingsRow::paintEvent(QPaintEvent*) {
     QFont rowFont(font());
     // Pinned lib_ui basic.style boxFontSize14 -> widgets.style boxTextStyle,
     // used by both settingsButton text and defaultSettingsRightLabel.
-    rowFont.setPixelSize(14);
+    rowFont.setPixelSize(property("nativeSettingsTextFontSize").isValid() ? std::max(1,property("nativeSettingsTextFontSize").toInt()) : 14);
     rowFont.setWeight(QFont::Normal);
     painter.setFont(rowFont);
     const QFontMetrics metrics(rowFont);
@@ -1677,7 +1677,7 @@ void NativeSettingsRow::paintEvent(QPaintEvent*) {
         const auto valueRect = visual(QRect(valueRight-valueWidth, 10, valueWidth, 20));
         // FlatLabel paints at the left origin of its ceil-width widget.
         const int valueX = valueRect.left();
-        const int valueBaseline=property("nativeSettingsValueCentered").toBool() ? (height()-qRound(QFontMetricsF(valueFont).height()))/2+qRound(QFontMetricsF(valueFont).ascent()) : baseline;
+        const int valueBaseline=property("nativeSettingsValueTextTop").isValid() ? property("nativeSettingsValueTextTop").toInt()+qRound(valueMetrics.ascent()) : property("nativeSettingsValueCentered").toBool() ? (height()-qRound(QFontMetricsF(valueFont).height()))/2+qRound(QFontMetricsF(valueFont).ascent()) : baseline;
         painter.drawText(QPointF(valueX, valueBaseline), valueText);
     }
     const int iconSide=property("nativeSettingsIconSize").isValid() ? property("nativeSettingsIconSize").toInt() : 24;

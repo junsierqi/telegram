@@ -35,7 +35,10 @@ def main():
         'Telegram/SourceFiles/chat_helpers/emoji_list_widget.cpp':['void EmojiListWidget::setupSearch()', 'void EmojiListWidget::applyNextSearchQuery()'],
         'Telegram/SourceFiles/history/history_drag_area.cpp':['ArchiveDragState','PhotoAreaSendsMedia(*attachDragState)','&st::dragIconArchive'],
         'Telegram/SourceFiles/history/view/history_view_top_bar_widget.cpp':['auto nametop = st::topBarArrowPadding.top()','st::msgNameStyle','st::historySavedFont'],
-        'Telegram/SourceFiles/info/info.style':['topBarHeight: 54px','topBarArrowPadding: margins(39px, 8px, 17px, 8px)'],
+        'Telegram/SourceFiles/info/info.style':['topBarHeight: 54px','topBarArrowPadding: margins(39px, 8px, 17px, 8px)','infoIconMediaStoriesArchive: icon {{ "info/info_stories_archive", infoIconFg }}','infoStoriesAboutArchivePadding: margins(22px, 12px, 22px, 12px)'],
+        'Telegram/SourceFiles/info/stories/info_stories_inner_widget.cpp':['InnerWidget::makeArchiveButton()', 'InnerWidget::createAboutArchive()', 'rpl::mappers::_1 > 0'],
+        'Telegram/SourceFiles/data/data_stories.cpp':['Stories::savedStateChanged(', 'InsertSorted(archive->ids.list, id)'],
+        'Telegram/SourceFiles/media/stories/media_stories_controller.cpp':['Controller::toggleInProfileRequested(', '!= Data::kStoriesAlbumIdArchive)'],
         'Telegram/SourceFiles/ui/chat/chat.style':['msgNameStyle: semiboldTextStyle','historySavedFont: font(semibold 14px)'],
         'Telegram/SourceFiles/ui/controls/compose_ai_button_factory.cpp':['PreparedList PrepareTextAsFile','kSendAsFilePasteMultiplier = 8','u"message.txt"_q'],
         'Telegram/SourceFiles/core/mime_type.cpp':['NameType DetectNameType','static const auto kImage = SplitExtensions','static const auto kVideo = SplitExtensions','application/x-moz-nativeimage','application/x-td-use-jpeg'],
@@ -144,7 +147,7 @@ def main():
         add(f'media_menu_all{suffix}.png',f'Telegram/Resources/icons/menu/all_media{suffix}.png')
         add(f'story_next{suffix}.png',f'Telegram/Resources/icons/stories/next{suffix}.png')
         add(f'story_save{suffix}.png',f'Telegram/Resources/icons/menu/stories_save{suffix}.png')
-    for name,source in [('story_viewed_date','menu/read_ticks_s'),('story_reposted_date','mediaview/mini_repost'),('story_forwarded_date','statistics/mini_stats_share')]:
+    for name,source in [('story_archive','info/info_stories_archive'),('story_viewed_date','menu/read_ticks_s'),('story_reposted_date','mediaview/mini_repost'),('story_forwarded_date','statistics/mini_stats_share')]:
         for scale in (1,2,3):
             suffix='' if scale==1 else f'@{scale}x'
             add(name+suffix+'.png',f'Telegram/Resources/icons/{source}{suffix}.png')
@@ -158,6 +161,7 @@ def main():
         'QR image sharing uses the unchanged menu/send_when_online masks at all three device pixel ratios, consumed by menuIconWhenOnline and the native ShareBox send menu.\n'
         'The paid-share label retains original payments/premium_emoji masks, consumed by starIconEmoji in ui/effects/credits.style and PaidSendButtonText; payment execution is not supplied by these resources.\n'
         'Media viewer Show All Photos uses the unchanged menu/all_media masks at1x/2x/3x, consumed by mediaMenuIconShowAll in ui/menu_icons.style.\n'
+        'Story Archive uses unchanged info/info_stories_archive masks at1x/2x/3x, consumed by infoIconMediaStoriesArchive in info.style.\n'
         'Story viewer rows use unchanged menu/read_ticks_s, mediaview/mini_repost and statistics/mini_stats_share masks at1x/2x/3x, consumed by whoReadDateChecks, whoRepostedDateHeart and whoForwardedDateHeart in ui/chat/chat.style.\n'
         f'See https://github.com/telegramdesktop/tdesktop/blob/{PIN}/LEGAL and the embedded Open Sans license records.\n').encode()
     if args.verify_only:

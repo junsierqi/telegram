@@ -39,6 +39,18 @@
       "sha256": "1e0ae7ca950181092bf1f6d5f8bb59d1e010b667cbd0855276f963de501637e9"
     },
     {
+      "path": "Telegram/SourceFiles/info/stories/info_stories_inner_widget.cpp",
+      "sha256": "2b989056de91f69e69e80951bb7f1c26afad0d4f4299a7723cfd2b3796e4890f"
+    },
+    {
+      "path": "Telegram/SourceFiles/data/data_stories.cpp",
+      "sha256": "f56e3103a337de927c609b845411ec2ad48e4d89ba82281d6678c20741800e47"
+    },
+    {
+      "path": "Telegram/SourceFiles/media/stories/media_stories_controller.cpp",
+      "sha256": "c410ce32b9fc941e8d2f89df11fc80b46fd92576402c70324afde02da57e1109"
+    },
+    {
       "path": "Telegram/SourceFiles/ui/chat/chat.style",
       "sha256": "d00347c921533af0790b326cd59c6033fef604f44cc40f83855e4c0e23852504"
     },
@@ -798,6 +810,30 @@
       "repository": "tdesktop",
       "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
       "sha256": "7a6d4f1f1491a521f0e672a7ea9471d5cdbbed7731b879a492fd11abb098aceb",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "story_archive.png",
+      "source": "Telegram/Resources/icons/info/info_stories_archive.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "d9ca2f9c131e8448063ea85b1233e3de361b5e7d26715079777e1e2a4504b212",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "story_archive@2x.png",
+      "source": "Telegram/Resources/icons/info/info_stories_archive@2x.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "eb8ef58868daad69febe46295c7240241fd14ea4f09c6e61b97b1e80d3931f24",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "story_archive@3x.png",
+      "source": "Telegram/Resources/icons/info/info_stories_archive@3x.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "7d9d8867037f3debe79f9297e41c973520ac2dc360d1189d30dff8da271339c8",
       "license": "GPL-3.0-or-later"
     },
     {

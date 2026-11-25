@@ -1144,9 +1144,11 @@ public:
         ++own_photos_.revision;own_photo_attempts_.push_back({id,operation,true});AckResult result;result.ok=true;return result;
     }
     std::vector<PreviewOwnPhotoAttempt> own_photo_attempts()const{std::lock_guard lock(mutex_);return own_photo_attempts_;}
-    std::optional<PreviewOwnStoriesEmptyMetadata> own_stories_empty_metadata(const std::string& actor,const std::string& scope)const {std::lock_guard lock(mutex_);if(actor!=user_id_||(own_stories_empty_.state==PreviewOwnStoriesEmptyState::KnownPhotos&&scope!=own_stories_empty_.account_scope))return std::nullopt;return own_stories_empty_;}
+    std::optional<PreviewOwnStoriesEmptyMetadata> own_stories_empty_metadata(const std::string& actor,const std::string& scope)const {std::lock_guard lock(mutex_);if(actor!=user_id_||((own_stories_empty_.state==PreviewOwnStoriesEmptyState::KnownPhotos||own_stories_empty_.archive_count.has_value())&&scope!=own_stories_empty_.account_scope))return std::nullopt;return own_stories_empty_;}
     bool seed_own_stories_empty(const std::string& actor,PreviewOwnStoriesEmptyMetadata value){
         std::lock_guard lock(mutex_);if(actor!=user_id_)return false;
+        const auto archived=std::count_if(value.photos.begin(),value.photos.end(),[](const auto& photo){return photo.in_archive;});
+        if(value.archive_count&&(*value.archive_count<0||*value.archive_count<archived||value.account_scope.empty()))return false;
         if(value.state==PreviewOwnStoriesEmptyState::KnownPhotos){
             if(value.account_scope.empty()||value.photos.empty())return false;
             std::vector<std::string> ids;for(const auto& photo:value.photos){if(photo.id.empty()||photo.thumbnail.isNull()||!valid_story_media(photo.media_state,photo.download_progress)||!valid_story_views(photo.viewers)||((!photo.image.isNull()||photo.media_state!=PreviewStoryMediaState::ThumbnailOnly)&&photo.posted_at_ms<=0)||(photo.views&&*photo.views<0)||std::find(ids.begin(),ids.end(),photo.id)!=ids.end())return false;ids.push_back(photo.id);}
@@ -1177,7 +1179,7 @@ public:
         std::lock_guard lock(mutex_);const auto photo=std::find_if(own_stories_empty_.photos.begin(),own_stories_empty_.photos.end(),[&](const auto& item){return item.id==id;});
         const auto fail=[&](const char* text){own_story_attempts_.push_back({id,operation,false});return preview_error<AckResult>("story_unavailable",text);};
         if(actor!=user_id_||scope.empty()||scope!=own_stories_empty_.account_scope||revision!=own_stories_empty_.revision||photo==own_stories_empty_.photos.end())return fail("This story is no longer available for this account.");
-        if(operation==PreviewOwnStoryOperation::Delete){if(!own_stories_empty_.can_delete)return fail("Deleting stories is unavailable for this account.");own_stories_empty_.photos.erase(photo);}
+        if(operation==PreviewOwnStoryOperation::Delete){if(!own_stories_empty_.can_delete)return fail("Deleting stories is unavailable for this account.");if(photo->in_archive&&own_stories_empty_.archive_count&&*own_stories_empty_.archive_count>0)--*own_stories_empty_.archive_count;own_stories_empty_.photos.erase(photo);}
         else if(operation==PreviewOwnStoryOperation::Archive||operation==PreviewOwnStoryOperation::PostProfile){
             if(!own_stories_empty_.can_manage_profile)return fail("Changing profile stories is unavailable for this account.");
             const bool value=operation==PreviewOwnStoryOperation::PostProfile;if(photo->in_profile==value)return fail("This story has already changed.");photo->in_profile=value;

@@ -69,6 +69,7 @@ struct PreviewOwnStoryPhoto {
     std::optional<double> download_progress;
     NativeRichTextState caption;
     std::optional<PreviewStoryViewsSnapshot> viewers;
+    bool in_archive=false; // Independent from whether it is posted to the profile.
 };
 struct PreviewOwnStoriesEmptyMetadata {
     PreviewOwnStoriesEmptyState state=PreviewOwnStoriesEmptyState::KnownEmpty;
@@ -79,6 +80,7 @@ struct PreviewOwnStoriesEmptyMetadata {
     unsigned long long revision=1;
     unsigned long long media_revision=1;
     unsigned long long views_revision=1;
+    std::optional<int> archive_count; // Unknown until the archive adapter supplies a count.
 };
 enum class PreviewOwnStoryOperation {Archive,PostProfile,Delete};
 struct PreviewOwnStoryAttempt {std::string id;PreviewOwnStoryOperation operation=PreviewOwnStoryOperation::Archive;bool accepted=false;};
