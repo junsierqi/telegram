@@ -2458,3 +2458,13 @@ Further confirmed frontend follow-up: the preview login code/password pages stil
 |---|---|---|---|---|---|---|
 | C-468-header | component | updateHeader9090..9150 and lang6070..6076 | Profile Photo versus message Single Photo and plural counter | explicit viewer-item context/default | actual own and existing generic Photo route/footer captures | bounded |
 | I-468-continuity | interaction | existing photo/image/context guards | retain source pixels/actions/navigation and stale owner suppression | unchanged viewer/own-photo paths | existing photo checks, focused optimized Windows/GUI/package evidence | bounded |
+
+### Pass469: source-ceiling photo footer widths (partial checkpoint)
+
+- Original lib_ui style_core_font.h109..116 computes width by taking the ceiling of floating font advance. NativePhotoViewer used rounded integer advances before unconditional elision; actual Windows Profile Photo has advance81.2812, rounded81, and was visibly reduced to Profi...Photo despite a wide window. The same embedded-font probe at five Windows scale factors reproduces this; offscreen integer advances do not reproduce it.
+- Match source ceiling for existing header, sender, date and bullet widths, preserving one-third caps, positions, fonts, links, image/actions and context semantics. Focused existing Photo/Windows, actual extracted viewer component, GUI and package/source checks provide bounded evidence separately. No changed pixel oracle, remote acceptance, cloud photo history or Stories capability claim; overall parity remains partial and Wallet last.
+
+| ID | Type | Source Evidence | Expected UI / Behavior | Implementation | Verification | Status |
+|---|---|---|---|---|---|---|
+| C-469-footer | component | FontData::width and updateHeader | full fitting title; source ceiling and retained caps | NativePhotoViewer footer width helper | actual Windows footer and multi-scale component | bounded |
+| I-469-footer | interaction | source header/sender/date navigation | geometry and link targets agree; retain image actions | same footer rectangles | focused existing Photo and component checks | bounded |

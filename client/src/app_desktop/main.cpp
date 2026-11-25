@@ -6269,7 +6269,7 @@ protected:
         if(!item->sender.isEmpty()) p.drawText(senderRect(),Qt::AlignLeft|Qt::AlignTop,QFontMetrics(font13()).elidedText(item->sender,Qt::ElideRight,senderRect().width()));
         paintFooterUnderline(p,senderRect(),footerFont,1);
         footerFont.setUnderline(false); p.setFont(footerFont); p.setOpacity(level_*native_photo_control_opacity(0.,isMaximized() || isFullScreen()));
-        if(!item->sender.isEmpty()&&!item->date.isEmpty()) p.drawText(QRect(senderRect().right()+6,height()-26,QFontMetrics(font13()).horizontalAdvance(QChar(0x2022)),20),Qt::AlignLeft|Qt::AlignTop,QString(QChar(0x2022)));
+        if(!item->sender.isEmpty()&&!item->date.isEmpty()) p.drawText(QRect(senderRect().right()+6,height()-26,footerTextWidth(QString(QChar(0x2022))),20),Qt::AlignLeft|Qt::AlignTop,QString(QChar(0x2022)));
         footerFont.setUnderline(false); p.setFont(footerFont);
         p.setOpacity(level_*native_photo_control_opacity(footerHoverLevels_[2],isMaximized() || isFullScreen()));
         p.drawText(dateRect(),Qt::AlignLeft|Qt::AlignTop,QFontMetrics(font13()).elidedText(item->date,Qt::ElideRight,dateRect().width()));
@@ -6298,11 +6298,12 @@ private:
         const int y=bounds.top()+QFontMetrics(font).ascent()+1; painter.drawLine(bounds.left(),y,bounds.right(),y); painter.restore();
     }
     QString headerText() const { return items_.size()>1 ? QString("Photo %1 of %2").arg(index_+1).arg(items_.size()) : currentItem()&&currentItem()->context==NativePhotoContext::Profile ? QString("Profile Photo") : QString("Single Photo"); }
-    QRect headerRect() const { const QFontMetrics metrics(font13(true)); return QRect(14,height()-47,std::min(width()/3,metrics.horizontalAdvance(headerText())),metrics.height()); }
-    QRect senderRect() const { const auto* item=currentItem(); return QRect(14,height()-26,item ? std::min(width()/3,QFontMetrics(font13()).horizontalAdvance(item->sender)) : 0,20); }
+    static int footerTextWidth(const QString& text,bool bold=false) { return qCeil(QFontMetricsF(font13(bold)).horizontalAdvance(text)); }
+    QRect headerRect() const { const QFontMetrics metrics(font13(true)); return QRect(14,height()-47,std::min(width()/3,footerTextWidth(headerText(),true)),metrics.height()); }
+    QRect senderRect() const { const auto* item=currentItem(); return QRect(14,height()-26,item ? std::min(width()/3,footerTextWidth(item->sender)) : 0,20); }
     QRect dateRect() const {
-        const auto* item=currentItem(); const int left=item && !item->sender.isEmpty() ? senderRect().right()+1+10+QFontMetrics(font13()).horizontalAdvance(QChar(0x2022)) : 14;
-        const int natural=item ? QFontMetrics(font13()).horizontalAdvance(item->date) : 0;
+        const auto* item=currentItem(); const int left=item && !item->sender.isEmpty() ? senderRect().right()+1+10+footerTextWidth(QString(QChar(0x2022))) : 14;
+        const int natural=item ? footerTextWidth(item->date) : 0;
         return QRect(left,height()-26,std::max(0,std::min(natural,width()-200-left)),20);
     }
     bool beginResize(QPoint point,QPoint global) {
