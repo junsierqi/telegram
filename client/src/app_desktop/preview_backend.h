@@ -36,12 +36,15 @@ struct PreviewOwnPhotoAttempt {std::string id;PreviewOwnPhotoOperation operation
 // UI-local photo thumbnail states, independent of publishing counters. Playback,
 // video stories, albums and archives have separate frontend/data contracts.
 enum class PreviewOwnStoriesEmptyState {Loading,KnownEmpty,KnownPhotos};
+enum class PreviewStoryMediaState {ThumbnailOnly,Loading,Stopped};
 struct PreviewOwnStoryPhoto {
     std::string id;
     QImage thumbnail,image;
     long long posted_at_ms=0;
     std::optional<int> views;
     bool in_profile=true;
+    PreviewStoryMediaState media_state=PreviewStoryMediaState::ThumbnailOnly;
+    std::optional<double> download_progress;
 };
 struct PreviewOwnStoriesEmptyMetadata {
     PreviewOwnStoriesEmptyState state=PreviewOwnStoriesEmptyState::KnownEmpty;
@@ -50,11 +53,14 @@ struct PreviewOwnStoriesEmptyMetadata {
     std::vector<PreviewOwnStoryPhoto> photos;
     bool can_manage_profile=false,can_delete=false,can_download=false;
     unsigned long long revision=1;
+    unsigned long long media_revision=1;
 };
 enum class PreviewOwnStoryOperation {Archive,PostProfile,Delete};
 struct PreviewOwnStoryAttempt {std::string id;PreviewOwnStoryOperation operation=PreviewOwnStoryOperation::Archive;bool accepted=false;};
 [[nodiscard]] std::optional<PreviewOwnStoriesEmptyMetadata> preview_own_stories_empty_metadata(const backend::ChatBackend&,const std::string& actor,const std::string& scope={});
 [[nodiscard]] bool preview_seed_own_stories_empty(backend::ChatBackend&,const std::string& actor,PreviewOwnStoriesEmptyMetadata);
+// Download snapshots do not change the content/action revision or capabilities.
+[[nodiscard]] backend::AckResult preview_update_own_story_media(backend::ChatBackend&,const std::string& actor,const std::string& scope,const std::string& id,unsigned long long content_revision,QImage image,PreviewStoryMediaState,std::optional<double> progress={});
 [[nodiscard]] backend::AckResult preview_change_own_story(backend::ChatBackend&,const std::string& actor,const std::string& scope,const std::string& id,unsigned long long revision,PreviewOwnStoryOperation);
 [[nodiscard]] std::vector<PreviewOwnStoryAttempt> preview_own_story_attempts(const backend::ChatBackend&);
 enum class PreviewQrPrivacy {Nobody,Contacts,Everyone};

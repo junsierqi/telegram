@@ -13448,7 +13448,15 @@ protected:
 
     std::vector<desktop_ui::NativeStoryPhoto> own_story_player_items(const desktop_ui::PreviewOwnStoriesEmptyMetadata& metadata)const{
         std::vector<desktop_ui::NativeStoryPhoto> items;
-        for(const auto& photo:metadata.photos){if(!photo.in_profile)continue;if(photo.image.isNull()||photo.posted_at_ms<=0)return {};items.push_back({qstr(photo.id),photo.image,QDateTime::fromMSecsSinceEpoch(photo.posted_at_ms),photo.views});}
+        for(const auto& photo:metadata.photos){
+            if(!photo.in_profile)continue;if(photo.posted_at_ms<=0)return {};
+            desktop_ui::NativeStoryPhoto item{qstr(photo.id),photo.image,QDateTime::fromMSecsSinceEpoch(photo.posted_at_ms),photo.views};
+            if(photo.image.isNull()){
+                if(photo.media_state==desktop_ui::PreviewStoryMediaState::ThumbnailOnly)return {};
+                item.thumbnail=photo.thumbnail;item.load=photo.media_state==desktop_ui::PreviewStoryMediaState::Loading?desktop_ui::NativeStoryLoadState::Loading:desktop_ui::NativeStoryLoadState::Stopped;item.downloadProgress=photo.download_progress;
+            }
+            items.push_back(std::move(item));
+        }
         return items;
     }
     void apply_own_profile_stories(QDialog* page,const desktop_ui::PreviewOwnStoriesEmptyMetadata& metadata){
@@ -13458,9 +13466,11 @@ protected:
         const bool known=metadata.state!=desktop_ui::PreviewOwnStoriesEmptyState::Loading;
         stories->setProperty("nativeStoriesCountKnown",known);page->setProperty("nativeStoriesAppliedRevision",QVariant::fromValue<qulonglong>(metadata.revision));page->setProperty("nativeProfileStoryIds",ids);
         if(known&&!images.empty()){
-            const bool ready=own_story_player_items(metadata).size()==images.size();layout->setContentsMargins(0,0,0,0);empty->hide();grid->setPhotos(std::move(images),std::vector<bool>(ids.size(),ready));grid->show();stories->setMinimumHeight(0);stories->setMaximumHeight(QWIDGETSIZE_MAX);stories->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Minimum);
+            const bool ready=own_story_player_items(metadata).size()==images.size();layout->setContentsMargins(0,0,0,0);empty->hide();
+            QJsonArray thumbnails;for(const auto& image:images)thumbnails.push_back(QString::number(image.cacheKey()));const auto signature=QJsonDocument(QJsonObject{{"ids",QJsonArray::fromStringList(ids)},{"thumbnails",thumbnails},{"openable",ready}}).toJson(QJsonDocument::Compact);
+            if(page->property("nativeStoryGridSignature").toByteArray()!=signature){page->setProperty("nativeStoryGridSignature",signature);grid->setPhotos(std::move(images),std::vector<bool>(ids.size(),ready));}grid->show();stories->setMinimumHeight(0);stories->setMaximumHeight(QWIDGETSIZE_MAX);stories->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Minimum);
         }else{
-            grid->setPhotos({});grid->hide();empty->setText(known?"Your stories will be here.":"Loading...");empty->show();layout->setContentsMargins(12,24,12,0);stories->setFixedHeight(77);
+            page->setProperty("nativeStoryGridSignature",QByteArray());grid->setPhotos({});grid->hide();empty->setText(known?"Your stories will be here.":"Loading...");empty->show();layout->setContentsMargins(12,24,12,0);stories->setFixedHeight(77);
         }
         stories->updateGeometry();
     }
@@ -13537,6 +13547,7 @@ protected:
         auto* viewer=new desktop_ui::NativeStoriesPhotoViewer(std::move(items),initial,avatar_pixmap_for(actor,display_name_->text(),28).toImage(),this);
         viewer->setWindowFlags(Qt::Window|Qt::FramelessWindowHint);viewer->setAttribute(Qt::WA_DeleteOnClose);viewer->setObjectName("ownStoryPhotoViewer");viewer->setWindowTitle("My Story");
         const bool restored=viewer->restoreGeometry(QSettings().value("media_viewer/window_geometry").toByteArray());QPointer<desktop_ui::NativeStoriesPhotoViewer> guarded(viewer);viewer->contextValid=valid;
+        viewer->setThumbnailPrepare(desktop_ui::native_media_spoiler_blur);viewer->animationAllowed=[] {return desktop_ui::native_animation_allowed(desktop_ui::NativeAnimationCategory::Interface);};desktop_ui::native_animation_watch(viewer,[guarded]{if(guarded&&!guarded->closed())guarded->poll();});
         const auto scale=std::clamp(qCeil(viewer->devicePixelRatioF()),1,3);auto shadow=desktop_assets::native_mask_image("viewer_shadow_bottom",scale,Qt::black);shadow.setDevicePixelRatio(scale);viewer->setBottomShadow(std::move(shadow));
         auto* previous=new NativeStoryNavigationButton(true,viewer);previous->setObjectName("storyPrevious");previous->setAccessibleName("Previous story");
         auto* next=new NativeStoryNavigationButton(false,viewer);next->setObjectName("storyNext");next->setAccessibleName("Next story");
@@ -13551,7 +13562,7 @@ protected:
         viewer->destructionCleanup=[modal]{if(modal)modal->shutdown();};
         viewer->closedRequested=[guarded,modal]{if(guarded)QSettings().setValue("media_viewer/window_geometry",guarded->saveGeometry());if(modal)modal->dismissAll();};
         QObject::connect(host,&DesktopModalHost::depthChanged,viewer,[guarded](int depth){if(guarded)guarded->setLayerPaused(depth>0);});
-        const auto revision=std::make_shared<unsigned long long>(metadata->revision);const auto size=std::make_shared<int>(visibleCount);
+        const auto revision=std::make_shared<unsigned long long>(metadata->revision);const auto mediaRevision=std::make_shared<unsigned long long>(metadata->media_revision);const auto size=std::make_shared<int>(visibleCount);
         const auto layout=[guarded,previous,next,close,maximize,minimize,more,save,info,provider,actor,scope,size]{
             if(!guarded)return;const auto rect=guarded->storyLayout().content;
             info->setGeometry(guarded->headerInfoRect());
@@ -13565,15 +13576,15 @@ protected:
         QObject::connect(previous,&QToolButton::clicked,viewer,[guarded]{if(guarded)guarded->step(-1);});QObject::connect(next,&QToolButton::clicked,viewer,[guarded]{if(guarded)guarded->step(1);});
         QObject::connect(close,&QToolButton::clicked,viewer,&QWidget::close);QObject::connect(minimize,&QToolButton::clicked,viewer,&QWidget::showMinimized);QObject::connect(maximize,&QToolButton::clicked,viewer,[guarded]{if(guarded){if(guarded->isMaximized())guarded->showNormal();else guarded->showMaximized();}});
         const auto refresh=std::make_shared<std::function<bool()>>();
-        *refresh=[this,guarded,valid,provider,actor,scope,revision,size,layout]{
+        *refresh=[this,guarded,valid,provider,actor,scope,revision,mediaRevision,size,layout]{
             if(!guarded||guarded->closed()||!valid()){if(guarded&&!guarded->closed())guarded->close();return false;}
             const auto latest=desktop_ui::preview_own_stories_empty_metadata(*provider,actor,scope);if(!latest){guarded->close();return false;}
-            if(*revision!=latest->revision){auto items=own_story_player_items(*latest);*revision=latest->revision;*size=int(items.size());guarded->replacePhotos(std::move(items));}
+            if(*revision!=latest->revision||*mediaRevision!=latest->media_revision){auto items=own_story_player_items(*latest);*revision=latest->revision;*mediaRevision=latest->media_revision;*size=int(items.size());guarded->replacePhotos(std::move(items));}
             if(!guarded||guarded->closed())return false;layout();return true;
         };
-        viewer->copyRequested=[guarded,refresh,provider,actor,scope]{if(!(*refresh)())return;const auto latest=desktop_ui::preview_own_stories_empty_metadata(*provider,actor,scope);if(latest&&latest->can_download)QApplication::clipboard()->setImage(guarded->currentPhoto().image);};
+        viewer->copyRequested=[guarded,refresh,provider,actor,scope]{if(!(*refresh)())return;if(!guarded->imageReady())return;const auto latest=desktop_ui::preview_own_stories_empty_metadata(*provider,actor,scope);if(latest&&latest->can_download)QApplication::clipboard()->setImage(guarded->currentPhoto().image);};
         viewer->saveRequested=[this,guarded,refresh,provider,actor,scope,revision]{
-            if(!(*refresh)())return;guarded->setLayerPaused(true);const auto resume=qScopeGuard([guarded]{if(guarded)guarded->setLayerPaused(false);});if(!guarded||guarded->closed())return;
+            if(!(*refresh)()||!guarded->imageReady())return;guarded->setLayerPaused(true);const auto resume=qScopeGuard([guarded]{if(guarded)guarded->setLayerPaused(false);});if(!guarded||guarded->closed())return;
             const auto latest=desktop_ui::preview_own_stories_empty_metadata(*provider,actor,scope);if(!latest||!latest->can_download)return;
             const auto id=guarded->currentPhoto().id;const auto expected=*revision;const auto image=guarded->currentPhoto().image;
             const auto path=QFileDialog::getSaveFileName(guarded,"Save As...","story.png","PNG image (*.png);;JPEG image (*.jpg)");
@@ -13594,7 +13605,7 @@ protected:
                 if(!selectedValid())return;const auto result=desktop_ui::preview_change_own_story(*provider,actor,scope,str(id),expected,operation);if(!result.ok){show_native_toast(qstr(result.error_message),guarded);return;}
                 (void)(*refresh)();if(guarded&&!guarded->closed())show_native_toast(operation==desktop_ui::PreviewOwnStoryOperation::Archive?"This story is hidden from your profile.":"This story is posted to your profile.",guarded);
             });archive->setEnabled(latest->can_manage_profile);if(!latest->can_manage_profile)archive->setToolTip("Changing profile stories is unavailable for this account.");
-            if(latest->can_download)add_native_icon_menu_action(menu,"Copy Image","copy",[guarded,selectedValid]{if(selectedValid()&&guarded->copyRequested)guarded->copyRequested();});
+            if(latest->can_download&&guarded->imageReady())add_native_icon_menu_action(menu,"Copy Image","copy",[guarded,selectedValid]{if(selectedValid()&&guarded->copyRequested)guarded->copyRequested();});
             if(latest->can_delete)add_native_icon_menu_action(menu,"Delete","delete",[this,guarded,modal,selectedValid,provider,actor,scope,id,expected,refresh]{
                 if(!selectedValid()||!modal)return;guarded->setLayerPaused(true);
                 auto* dialog=new NativeMessageDialog(guarded,{},"Are you sure you want to delete this story?",QMessageBox::Yes|QMessageBox::No,QMessageBox::NoButton,"Delete","Cancel");dialog->setObjectName("ownStoryDeleteModal");dialog->setAttribute(Qt::WA_DeleteOnClose);dialog->setStoryPalette();
@@ -13613,15 +13624,15 @@ protected:
     void setup_own_profile_stories(QDialog* page){
         const auto provider=client_;const auto actor=store_.current_user_id(),scope=store_.account_scope();const auto valid=own_photo_context(page);const auto guarded=QPointer<QDialog>(page);
         const auto schedule=[this,guarded,valid,provider,actor,scope](desktop_ui::PreviewOwnStoriesEmptyMetadata metadata){
-            if(!guarded)return;guarded->setProperty("nativeStoriesPendingRevision",QVariant::fromValue<qulonglong>(metadata.revision));
-            QTimer::singleShot(metadata.delay_ms,guarded.data(),[this,guarded,valid,provider,actor,scope,metadata]{if(!guarded||!valid())return;const auto latest=desktop_ui::preview_own_stories_empty_metadata(*provider,actor,scope);if(!latest||latest->revision!=metadata.revision)return;apply_own_profile_stories(guarded,metadata);});
+            if(!guarded)return;guarded->setProperty("nativeStoriesPendingRevision",QVariant::fromValue<qulonglong>(metadata.revision));guarded->setProperty("nativeStoriesPendingMediaRevision",QVariant::fromValue<qulonglong>(metadata.media_revision));
+            QTimer::singleShot(metadata.delay_ms,guarded.data(),[this,guarded,valid,provider,actor,scope,metadata]{if(!guarded||!valid())return;const auto latest=desktop_ui::preview_own_stories_empty_metadata(*provider,actor,scope);if(!latest||latest->revision!=metadata.revision||latest->media_revision!=metadata.media_revision)return;apply_own_profile_stories(guarded,metadata);});
         };
         const auto metadata=provider?desktop_ui::preview_own_stories_empty_metadata(*provider,actor,scope):std::nullopt;
         if(!metadata){if(auto* label=page->findChild<QLabel*>("profileModalStoriesEmpty"))label->setToolTip("Stories are unavailable for this account.");return;}
         schedule(*metadata);auto* watcher=new QTimer(page);watcher->setObjectName("profileStoriesMetadataWatch");watcher->setInterval(100);
         QObject::connect(watcher,&QTimer::timeout,page,[guarded,valid,provider,actor,scope,schedule,watcher]{
             if(!guarded||!valid()){watcher->stop();return;}const auto latest=desktop_ui::preview_own_stories_empty_metadata(*provider,actor,scope);if(!latest)return;
-            if(guarded->property("nativeStoriesPendingRevision").toULongLong()!=latest->revision)schedule(*latest);
+            if(guarded->property("nativeStoriesPendingRevision").toULongLong()!=latest->revision||guarded->property("nativeStoriesPendingMediaRevision").toULongLong()!=latest->media_revision)schedule(*latest);
         });watcher->start();
         if(auto* grid=dynamic_cast<desktop_ui::NativeStoriesPhotoGrid*>(page->findChild<QWidget*>("profileModalStoriesGrid")))grid->photoActivated=[this,guarded,valid](int index){if(!guarded||!valid())return;const auto ids=guarded->property("nativeProfileStoryIds").toStringList();if(index<0||index>=ids.size())return;open_own_story_viewer(guarded,ids[index]);};
     }
@@ -17682,6 +17693,27 @@ protected:
             QObject::connect(&watchdog,&QTimer::timeout,this,[&]{probe.stop();if(auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget()))menu->close();});probe.start();watchdog.start();more->click();probe.stop();watchdog.stop();if(failure)std::rethrow_exception(failure);require(reached,"actual Story popup was not reached");qApp->processEvents();
         };
         const auto action=[&](QMenu* menu,const QString& name){for(auto* item:menu->actions())if(item->text()==name)return item;throw std::runtime_error(("Story action missing: "+name).toStdString());};
+        // Exercise download snapshots through the actual profile tile and viewer.
+        const auto completePhoto=data.photos.front();data.photos.front().image={};
+        data.photos.front().media_state=desktop_ui::PreviewStoryMediaState::Loading;data.photos.front().download_progress=.25;
+        seed();auto* loadingViewer=open();require(!loadingViewer->imageReady()&&loadingViewer->progress()==0&&!loadingViewer->playbackRunning(),"loading Story started its playback clock");
+        const auto mediaBefore=*desktop_ui::preview_own_stories_empty_metadata(*provider,actor,scope);
+        const auto updateMedia=[&](QImage image,desktop_ui::PreviewStoryMediaState state,std::optional<double> progress){return desktop_ui::preview_update_own_story_media(*provider,actor,scope,"z",mediaBefore.revision,std::move(image),state,progress).ok;};
+        for(int invalid=0;invalid<4;++invalid)require(!desktop_ui::preview_update_own_story_media(*provider,invalid==0?actor+"-other":actor,invalid==1?scope+"-other":scope,invalid==2?"missing":"z",mediaBefore.revision+(invalid==3),{},desktop_ui::PreviewStoryMediaState::Loading,.5).ok,"invalid Story media ownership/revision accepted");
+        require(!updateMedia({},desktop_ui::PreviewStoryMediaState::Loading,1.1)&&!updateMedia({},desktop_ui::PreviewStoryMediaState::Loading,-.1)&&!updateMedia({},desktop_ui::PreviewStoryMediaState::ThumbnailOnly,{}),"invalid Story progress/state accepted");
+        require(desktop_ui::preview_own_stories_empty_metadata(*provider,actor,scope)->media_revision==mediaBefore.media_revision,"rejected media update changed revision");
+        QApplication::clipboard()->setText("retain loading Story clipboard");loadingViewer->copyRequested();loadingViewer->saveRequested();require(QApplication::clipboard()->text()=="retain loading Story clipboard"&&loadingViewer->findChild<DesktopModalHost*>("storyModalHost")->depth()==0,"unready Copy/Save produced loaded-media effects");
+        capture(loadingViewer,"own-story-loading-runtime");
+        popup(loadingViewer,[&](QMenu* menu){QStringList labels;for(auto* item:menu->actions())labels.push_back(item->text());require(labels==QStringList{"Archive Story","Delete","Save As..."},"loading Story menu offered Copy or lost source Save As");action(menu,"Save As...")->trigger();require(updateMedia({},desktop_ui::PreviewStoryMediaState::Loading,.65),"Story progress update rejected");});
+        require(wait([&]{return loadingViewer->currentPhoto().downloadProgress==.65;}),"actual Story viewer ignored media-only progress revision");
+        const auto mediaProgress=*desktop_ui::preview_own_stories_empty_metadata(*provider,actor,scope);require(mediaProgress.revision==mediaBefore.revision&&mediaProgress.media_revision>mediaBefore.media_revision&&mediaProgress.can_delete==mediaBefore.can_delete&&loadingViewer->paused()&&loadingViewer->progress()==0,"media progress changed content permissions/pause/clock");
+        require(updateMedia({},desktop_ui::PreviewStoryMediaState::Stopped,.65)&&wait([&]{return loadingViewer->currentPhoto().load==desktop_ui::NativeStoryLoadState::Stopped;}),"stopped Story download ignored");capture(loadingViewer,"own-story-stopped-runtime");
+        require(updateMedia({},desktop_ui::PreviewStoryMediaState::Loading,.7),"Story download restart rejected");
+        // An open content action remains valid across progress/full-image updates.
+        popup(loadingViewer,[&](QMenu* menu){require(updateMedia(completePhoto.image,desktop_ui::PreviewStoryMediaState::Loading,1.),"decoded Story completion rejected");require(wait([&]{return loadingViewer->imageReady();}),"decoded Story did not become ready");require(loadingViewer->paused()&&loadingViewer->progress()==0,"Story completion lost independent pause");capture(loadingViewer,"own-story-ready-runtime");action(menu,"Archive Story")->trigger();});
+        const auto afterMediaArchive=*desktop_ui::preview_own_stories_empty_metadata(*provider,actor,scope);require(!afterMediaArchive.photos.front().in_profile&&loadingViewer->currentPhoto().id=="b","media update invalidated an already-open content action");
+        require(!desktop_ui::preview_update_own_story_media(*provider,actor,scope,"z",afterMediaArchive.revision,{},desktop_ui::PreviewStoryMediaState::Stopped,1.).ok&&!desktop_ui::preview_update_own_story_media(*provider,actor,scope,"z",afterMediaArchive.revision,cyan,desktop_ui::PreviewStoryMediaState::Loading,1.).ok,"download update replaced/dropped decoded Story pixels");
+        closeAll();data.photos.front()=completePhoto;
         seed();auto* viewer=open();auto* origin=qobject_cast<QDialog*>(first_top_level("profileModal"));require(origin&&viewer->currentPhoto().id=="z"&&viewer->accessibleName()==QString::fromUtf8("My Story • 1/3"),"Story identity/count/order mismatch");
         auto* maximize=viewer->findChild<QToolButton*>("storyMaximize");require(maximize,"Story maximize control absent");maximize->click();qApp->processEvents();require(viewer->isMaximized()&&maximize->accessibleName()=="Restore","Story maximize did not change to source Restore state");maximize->click();qApp->processEvents();require(!viewer->isMaximized()&&maximize->accessibleName()=="Maximize","Story Restore did not recover normal title state");viewer->resize(800,600);qApp->processEvents();
         auto* previous=viewer->findChild<QToolButton*>("storyPrevious");auto* next=viewer->findChild<QToolButton*>("storyNext");const auto content=viewer->storyLayout().content;

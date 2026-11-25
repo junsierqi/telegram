@@ -10,11 +10,28 @@
 
 namespace telegram_like::client::app_desktop {
 
+enum class NativeStoryLoadState {Ready,Loading,Stopped};
 struct NativeStoryPhoto {
     QString id;
     QImage image;
     QDateTime posted;
     std::optional<int> views;
+    QImage thumbnail;
+    NativeStoryLoadState load=NativeStoryLoadState::Ready;
+    std::optional<double> downloadProgress;
+};
+struct NativeStoryRadialState {double opacity=0;int from=0,length=0;bool active=false;};
+// Ui::RadialAnimation arithmetic; photo callers apply the source350ms shift.
+class NativeStoryRadialAnimation {
+public:
+    void start(double progress,qint64 now);
+    void update(double progress,bool finished,qint64 now,bool animations=true);
+    void stop();
+    [[nodiscard]] NativeStoryRadialState state(bool rtl=false,bool animations=true)const;
+private:
+    qint64 first_=0,lastStart_=0,lastTime_=0;
+    double from_=0,to_=0,current_=0,rotation_=0,opacity_=0;
+    bool active_=false,finished_=false;
 };
 struct NativeStoryLayout {
     QRect content,header,slider,views;
@@ -33,6 +50,9 @@ public:
     [[nodiscard]] static QString timestamp(QDateTime posted,QDateTime now);
     [[nodiscard]] NativeStoryLayout storyLayout() const;
     [[nodiscard]] QRect headerInfoRect() const;
+    [[nodiscard]] QRect radialRect()const;
+    [[nodiscard]] NativeStoryRadialState radialState()const;
+    [[nodiscard]] bool imageReady()const{return !currentPhoto().image.isNull();}
     [[nodiscard]] const NativeStoryPhoto& currentPhoto() const;
     [[nodiscard]] int currentIndex() const {return index_;}
     [[nodiscard]] double progress() const;
@@ -47,8 +67,10 @@ public:
     void setInactive(bool inactive);
     void replacePhotos(std::vector<NativeStoryPhoto> photos);
     void setBottomShadow(QImage shadow);
+    void setThumbnailPrepare(std::function<QImage(QImage)> prepare);
     void poll();
     std::function<bool()> contextValid;
+    std::function<bool()> animationAllowed;
     std::function<void()> selectionChanged,closedRequested;
     std::function<void()> geometryChanged,destructionCleanup;
     std::function<void()> copyRequested,saveRequested;
@@ -68,12 +90,20 @@ protected:
 private:
     [[nodiscard]] bool playing() const;
     void refreshIdentity();
+    void pollLoading();
+    void syncLoading();
     std::vector<NativeStoryPhoto> photos_;
     int index_=0;
     QImage avatar_;
     QImage bottomShadow_;
     Clock clock_;
     QTimer timer_;
+    QTimer loading_timer_;
+    NativeStoryRadialAnimation radial_;
+    QString radialId_;
+    std::function<QImage(QImage)> thumbnailPrepare_;
+    QImage preparedThumbnail_;
+    qint64 thumbnailKey_=0;
     qint64 elapsed_=0,last_=0;
     bool paused_=false,held_=false,menu_=false,layer_=false,inactive_=false,closed_=false;
 };

@@ -20,33 +20,77 @@ namespace telegram_like::client::app_desktop {
 namespace {
 constexpr qint64 duration=5000;
 qint64 monotonicNow(){return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();}
+
+bool validStoryPhoto(const NativeStoryPhoto& photo){
+    const bool phase=photo.load==NativeStoryLoadState::Ready||photo.load==NativeStoryLoadState::Loading||photo.load==NativeStoryLoadState::Stopped;
+    return phase&&!photo.id.isEmpty()&&photo.posted.isValid()&&(!photo.views||*photo.views>=0)
+        &&(!photo.image.isNull()||photo.load!=NativeStoryLoadState::Ready)
+        &&(!photo.downloadProgress||(std::isfinite(*photo.downloadProgress)&&*photo.downloadProgress>=0&&*photo.downloadProgress<=1));
+}
+void checkProgress(double value){if(!std::isfinite(value)||value<0||value>1)throw std::invalid_argument("Invalid photo download progress");}
+}
+void NativeStoryRadialAnimation::start(double progress,qint64 now){
+    checkProgress(progress);first_=lastStart_=lastTime_=now;from_=current_=qRound(progress*5744);to_=qRound(std::max(progress,.0001)*5744);active_=true;
+}
+void NativeStoryRadialAnimation::update(double progress,bool finished,qint64 now,bool animations){
+    checkProgress(progress);const auto target=qRound(std::max(progress,.0001)*5744);
+    if(target!=qRound(to_)||finished_!=finished){from_=current_;to_=target;finished_=finished;lastStart_=lastTime_;}
+    lastTime_=now;const double dt=now-lastStart_,full=now-first_;opacity_=std::min((finished_?double(lastStart_-first_):full)/350.,1.);
+    if(!animations){current_=to_;if(finished)stop();}
+    else if(!finished_)current_=from_+(to_-from_)*(1.-350./(350.+dt));
+    else if(dt>=350){current_=to_;stop();}
+    else{current_=from_+(to_-from_)*(dt/350.);opacity_*=1.-dt/350.;}
+    const auto phase=full/3000.;rotation_=5760*(phase-std::floor(phase));
+}
+void NativeStoryRadialAnimation::stop(){first_=lastStart_=lastTime_=0;from_=to_=current_=0;active_=false;}
+NativeStoryRadialState NativeStoryRadialAnimation::state(bool rtl,bool animations)const{
+    const auto length=16+qRound(current_);auto from=1440-length-(animations?qRound(rotation_):0);if(rtl){from=1440-(from-1440)-length;if(from<0)from+=5760;}return {opacity_,from,length,active_};
 }
 
+
 NativeStoriesPhotoViewer::NativeStoriesPhotoViewer(std::vector<NativeStoryPhoto> photos,int index,QImage avatar,QWidget* parent,Clock clock)
-:QWidget(parent),photos_(std::move(photos)),index_(index),avatar_(std::move(avatar)),clock_(clock?std::move(clock):Clock(monotonicNow)),timer_(this){
+:QWidget(parent),photos_(std::move(photos)),index_(index),avatar_(std::move(avatar)),clock_(clock?std::move(clock):Clock(monotonicNow)),timer_(this),loading_timer_(this){
     if(photos_.empty()||index<0||index>=int(photos_.size()))throw std::invalid_argument("Invalid story photo selection");
     QSet<QString> ids;
     for(const auto& photo:photos_){
-        if(photo.id.isEmpty()||ids.contains(photo.id)||photo.image.isNull()||!photo.posted.isValid()||(photo.views&&*photo.views<0))throw std::invalid_argument("Invalid ready story photo");
+        if(!validStoryPhoto(photo)||ids.contains(photo.id))throw std::invalid_argument("Invalid ready story photo");
         ids.insert(photo.id);
     }
     setObjectName("nativeStoriesPhotoViewer");setMinimumSize(480,360);resize(800,600);setFocusPolicy(Qt::StrongFocus);
     setAttribute(Qt::WA_TranslucentBackground);timer_.setObjectName("storyPhotoPlaybackTimer");timer_.setInterval(100);last_=clock_();
+    loading_timer_.setObjectName("storyPhotoLoadingTimer");loading_timer_.setInterval(16);QObject::connect(&loading_timer_,&QTimer::timeout,this,[this]{pollLoading();});
     QObject::connect(&timer_,&QTimer::timeout,this,[this]{poll();});refreshIdentity();
 }
-NativeStoriesPhotoViewer::~NativeStoriesPhotoViewer(){timer_.stop();if(destructionCleanup)destructionCleanup();}
+NativeStoriesPhotoViewer::~NativeStoriesPhotoViewer(){timer_.stop();loading_timer_.stop();if(destructionCleanup)destructionCleanup();}
 void NativeStoriesPhotoViewer::setBottomShadow(QImage shadow){bottomShadow_=std::move(shadow);update();}
+
+void NativeStoriesPhotoViewer::setThumbnailPrepare(std::function<QImage(QImage)> prepare){thumbnailPrepare_=std::move(prepare);thumbnailKey_=0;preparedThumbnail_={};update();}
+QRect NativeStoriesPhotoViewer::radialRect()const{const auto content=storyLayout().content;return QRect((width()-50)/2,content.y()+(content.height()-50)/2,50,50);}
+NativeStoryRadialState NativeStoriesPhotoViewer::radialState()const{return radial_.state(layoutDirection()==Qt::RightToLeft,!animationAllowed||animationAllowed());}
+void NativeStoriesPhotoViewer::syncLoading(){
+    const auto& photo=currentPhoto();if(radialId_!=photo.id){radial_.stop();radialId_=photo.id;}
+    const bool loading=!imageReady()&&photo.load==NativeStoryLoadState::Loading;const auto progress=imageReady()?1.:loading?photo.downloadProgress.value_or(0):0.;
+    if(loading&&!radial_.state().active)radial_.start(progress,clock_());
+    const bool animate=!animationAllowed||animationAllowed();if(radial_.state().active)radial_.update(progress,!loading,clock_()+350,animate);
+    if(radial_.state().active&&animate&&isVisible()&&!closed_){if(!loading_timer_.isActive())loading_timer_.start();}else loading_timer_.stop();
+}
+void NativeStoriesPhotoViewer::pollLoading(){
+    if(closed_){loading_timer_.stop();return;}if(contextValid&&!contextValid()){close();return;}
+    const auto before=radialState();syncLoading();const auto after=radialState();if(before.active!=after.active||before.opacity!=after.opacity||before.from!=after.from||before.length!=after.length)update(radialRect());
+}
+
 void NativeStoriesPhotoViewer::replacePhotos(std::vector<NativeStoryPhoto> photos){
     if(closed_)return;
     if(contextValid&&!contextValid()){close();return;}
     if(photos.empty()){close();return;}
     QSet<QString> ids;
-    for(const auto& photo:photos){if(photo.id.isEmpty()||ids.contains(photo.id)||photo.image.isNull()||!photo.posted.isValid()||(photo.views&&*photo.views<0))return;ids.insert(photo.id);}
+    for(const auto& photo:photos){if(!validStoryPhoto(photo)||ids.contains(photo.id))return;ids.insert(photo.id);}
     const auto now=clock_();if(playing())elapsed_+=std::max<qint64>(0,now-last_);last_=now;
     const auto old=currentPhoto();const auto found=std::find_if(photos.begin(),photos.end(),[&](const auto& photo){return photo.id==old.id;});
     const auto next=found==photos.end()?std::min(index_,int(photos.size())-1):int(found-photos.begin());
     const bool same=photos[next].id==old.id&&photos[next].image==old.image;
-    photos_=std::move(photos);index_=next;if(!same){elapsed_=0;paused_=false;}last_=clock_();refreshIdentity();if(selectionChanged)selectionChanged();
+    const bool completed=photos[next].id==old.id&&old.image.isNull()&&!photos[next].image.isNull();
+    photos_=std::move(photos);index_=next;if(!same){elapsed_=0;if(!completed)paused_=false;}last_=clock_();refreshIdentity();if(selectionChanged)selectionChanged();
 }
 
 NativeStoryLayout NativeStoriesPhotoViewer::layoutFor(QSize size,int topNotch){
@@ -88,14 +132,15 @@ QString NativeStoriesPhotoViewer::timestamp(QDateTime posted,QDateTime now){
 }
 const NativeStoryPhoto& NativeStoriesPhotoViewer::currentPhoto()const{return photos_[index_];}
 double NativeStoriesPhotoViewer::progress()const{return std::clamp(elapsed_/double(duration),0.,1.);}
-bool NativeStoriesPhotoViewer::playing()const{return isVisible()&&!closed_&&!paused_&&!held_&&!menu_&&!layer_&&!inactive_;}
+bool NativeStoriesPhotoViewer::playing()const{return imageReady()&&isVisible()&&!closed_&&!paused_&&!held_&&!menu_&&!layer_&&!inactive_;}
 bool NativeStoriesPhotoViewer::playbackRunning()const{return timer_.isActive()&&playing();}
 QString NativeStoriesPhotoViewer::counterText()const{return QString::fromUtf8(" • %1/%2").arg(index_+1).arg(photos_.size());}
-void NativeStoriesPhotoViewer::refreshIdentity(){setAccessibleName("My Story"+counterText());setAccessibleDescription(timestamp(currentPhoto().posted,QDateTime::currentDateTime()));update();}
+void NativeStoriesPhotoViewer::refreshIdentity(){syncLoading();setAccessibleName("My Story"+counterText());setAccessibleDescription(timestamp(currentPhoto().posted,QDateTime::currentDateTime()));update();}
 void NativeStoriesPhotoViewer::poll(){
     if(closed_)return;
     if(contextValid&&!contextValid()){close();return;}
     const auto previous=elapsed_;const auto now=clock_();if(playing())elapsed_+=std::max<qint64>(0,now-last_);last_=now;
+    pollLoading();if(closed_)return;
     if(elapsed_>=duration){step(1);return;}
     if(elapsed_!=previous||accessibleDescription()!=timestamp(currentPhoto().posted,QDateTime::currentDateTime()))refreshIdentity();
 }
@@ -110,14 +155,14 @@ void NativeStoriesPhotoViewer::setPaused(bool paused){poll();if(!closed_){paused
 void NativeStoriesPhotoViewer::setMenuPaused(bool paused){poll();if(!closed_){menu_=paused;last_=clock_();}}
 void NativeStoriesPhotoViewer::setLayerPaused(bool paused){poll();if(!closed_){layer_=paused;last_=clock_();}}
 void NativeStoriesPhotoViewer::setInactive(bool inactive){poll();if(!closed_){inactive_=inactive;last_=clock_();}}
-void NativeStoriesPhotoViewer::showEvent(QShowEvent* event){QWidget::showEvent(event);if(!closed_){last_=clock_();timer_.start();}}
+void NativeStoriesPhotoViewer::showEvent(QShowEvent* event){QWidget::showEvent(event);if(!closed_){last_=clock_();timer_.start();pollLoading();}}
 void NativeStoriesPhotoViewer::hideEvent(QHideEvent* event){
     const auto now=clock_();
-    if(!closed_&&!paused_&&!held_&&!menu_&&!layer_&&!inactive_)elapsed_+=std::max<qint64>(0,now-last_);
-    timer_.stop();last_=now;held_=false;QWidget::hideEvent(event);
+    if(!closed_&&imageReady()&&!paused_&&!held_&&!menu_&&!layer_&&!inactive_)elapsed_+=std::max<qint64>(0,now-last_);
+    timer_.stop();loading_timer_.stop();last_=now;held_=false;QWidget::hideEvent(event);
 }
 void NativeStoriesPhotoViewer::closeEvent(QCloseEvent* event){
-    if(closed_){event->accept();return;}closed_=true;timer_.stop();held_=false;QWidget::closeEvent(event);if(closedRequested)closedRequested();
+    if(closed_){event->accept();return;}closed_=true;timer_.stop();loading_timer_.stop();held_=false;QWidget::closeEvent(event);if(closedRequested)closedRequested();
 }
 bool NativeStoriesPhotoViewer::event(QEvent* event){
     if(event->type()==QEvent::WindowDeactivate)setInactive(true);
@@ -153,9 +198,15 @@ void NativeStoriesPhotoViewer::paintEvent(QPaintEvent*){
     QPainter painter(this);painter.setRenderHint(QPainter::Antialiasing);painter.fillRect(rect(),QColor(34,34,34,235));
     const auto layout=storyLayout();QPainterPath clip;clip.addRoundedRect(QRectF(layout.content),8,8);painter.save();painter.setClipPath(clip);painter.fillRect(layout.content,Qt::black);
     // Renderer::StoryCropTextureRect: centered crop of the wider/taller axis.
-    const auto& image=currentPhoto().image;const auto factor=std::max(layout.content.width()/double(image.width()),layout.content.height()/double(image.height()));
-    const auto cropWidth=layout.content.width()/factor,cropHeight=layout.content.height()/factor;
-    painter.setRenderHint(QPainter::SmoothPixmapTransform);painter.drawImage(QRectF(layout.content),image,QRectF((image.width()-cropWidth)/2.,(image.height()-cropHeight)/2.,cropWidth,cropHeight));
+    const auto& photo=currentPhoto();
+    if(photo.image.isNull()&&thumbnailKey_!=photo.thumbnail.cacheKey()){
+        thumbnailKey_=photo.thumbnail.cacheKey();preparedThumbnail_=photo.thumbnail.isNull()?QImage():thumbnailPrepare_?thumbnailPrepare_(photo.thumbnail):photo.thumbnail;
+    }
+    const auto& image=photo.image.isNull()?preparedThumbnail_:photo.image;
+    if(!image.isNull()){
+        const auto factor=std::max(layout.content.width()/double(image.width()),layout.content.height()/double(image.height()));const auto cropWidth=layout.content.width()/factor,cropHeight=layout.content.height()/factor;
+        painter.setRenderHint(QPainter::SmoothPixmapTransform);painter.drawImage(QRectF(layout.content),image,QRectF((image.width()-cropWidth)/2.,(image.height()-cropHeight)/2.,cropWidth,cropHeight));
+    }
     if(!bottomShadow_.isNull()){
         const auto height=qRound(bottomShadow_.height()/bottomShadow_.devicePixelRatio());
         painter.drawImage(QRect(layout.content.x(),layout.content.y()+layout.content.height()-height,layout.content.width(),height),bottomShadow_);
@@ -180,6 +231,11 @@ void NativeStoriesPhotoViewer::paintEvent(QPaintEvent*){
     const auto slider=layout.slider.adjusted(8,7,-8,-6);const auto count=std::clamp(int(photos_.size()),1,std::max(1,(slider.width()+4)/6));const auto one=(slider.width()-(count-1)*4)/double(count);painter.setPen(Qt::NoPen);painter.setBrush(Qt::white);
     for(int i=0;i<count;++i){const QRectF segment(slider.x()+i*(one+4),slider.y(),one,2);painter.setOpacity(i<index_?1.:.4);painter.drawRoundedRect(segment,1,1);if(i==index_){painter.setOpacity(1.);painter.drawRoundedRect(QRectF(segment.topLeft(),QSizeF(std::max(2.,one*progress()),2)),1,1);}}
     if(currentPhoto().views){painter.setOpacity(1.);painter.setPen(Qt::white);const auto views=*currentPhoto().views;const auto text=views?QString::number(views)+(views==1?" view":" views"):QStringLiteral("No views yet");painter.drawText(layout.views,Qt::AlignCenter,text);}
+    const auto radial=radialState();if(radial.active){
+        painter.save();painter.setOpacity(radial.opacity);painter.setPen(Qt::NoPen);painter.setBrush(QColor(0,0,0,86));const auto outer=radialRect();painter.drawEllipse(outer);
+        QPen pen(Qt::white);pen.setWidthF(3);pen.setCapStyle(Qt::RoundCap);painter.setPen(pen);painter.setBrush(Qt::NoBrush);painter.drawArc(QRectF(outer.marginsRemoved(QMargins(3,3,3,3))),radial.from,radial.length);painter.restore();
+    }
+
 }
 
 } // namespace telegram_like::client::app_desktop

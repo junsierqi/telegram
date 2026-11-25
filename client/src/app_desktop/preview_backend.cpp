@@ -6,6 +6,7 @@
 #include <limits>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cctype>
 #include <map>
 #include <mutex>
@@ -17,6 +18,13 @@ namespace telegram_like::client::app_desktop {
 namespace {
 
 using namespace backend;
+
+bool valid_story_media(PreviewStoryMediaState state,std::optional<double> progress){
+    return (state==PreviewStoryMediaState::ThumbnailOnly||state==PreviewStoryMediaState::Loading||state==PreviewStoryMediaState::Stopped)
+        &&(!progress||(std::isfinite(*progress)&&*progress>=0&&*progress<=1))
+        &&(state!=PreviewStoryMediaState::ThumbnailOnly||!progress);
+}
+
 
 std::string preview_instance_id() {
     static std::atomic<unsigned long long> counter{0};
@@ -1130,9 +1138,17 @@ public:
         std::lock_guard lock(mutex_);if(actor!=user_id_)return false;
         if(value.state==PreviewOwnStoriesEmptyState::KnownPhotos){
             if(value.account_scope.empty()||value.photos.empty())return false;
-            std::vector<std::string> ids;for(const auto& photo:value.photos){if(photo.id.empty()||photo.thumbnail.isNull()||(!photo.image.isNull()&&photo.posted_at_ms<=0)||(photo.views&&*photo.views<0)||std::find(ids.begin(),ids.end(),photo.id)!=ids.end())return false;ids.push_back(photo.id);}
+            std::vector<std::string> ids;for(const auto& photo:value.photos){if(photo.id.empty()||photo.thumbnail.isNull()||!valid_story_media(photo.media_state,photo.download_progress)||((!photo.image.isNull()||photo.media_state!=PreviewStoryMediaState::ThumbnailOnly)&&photo.posted_at_ms<=0)||(photo.views&&*photo.views<0)||std::find(ids.begin(),ids.end(),photo.id)!=ids.end())return false;ids.push_back(photo.id);}
         }else if((value.state!=PreviewOwnStoriesEmptyState::Loading&&value.state!=PreviewOwnStoriesEmptyState::KnownEmpty)||!value.photos.empty())return false;
-        value.delay_ms=std::clamp(value.delay_ms,0,5000);value.revision=own_stories_empty_.revision+1;own_stories_empty_=std::move(value);return true;
+        value.delay_ms=std::clamp(value.delay_ms,0,5000);value.revision=own_stories_empty_.revision+1;value.media_revision=own_stories_empty_.media_revision+1;own_stories_empty_=std::move(value);return true;
+    }
+    AckResult update_own_story_media(const std::string& actor,const std::string& scope,const std::string& id,unsigned long long contentRevision,QImage image,PreviewStoryMediaState state,std::optional<double> progress){
+        std::lock_guard lock(mutex_);const auto photo=std::find_if(own_stories_empty_.photos.begin(),own_stories_empty_.photos.end(),[&](const auto& item){return item.id==id;});
+        if(actor!=user_id_||scope.empty()||scope!=own_stories_empty_.account_scope||contentRevision!=own_stories_empty_.revision||photo==own_stories_empty_.photos.end())return preview_error<AckResult>("story_media_unavailable","This story is no longer available for this account.");
+        if(!valid_story_media(state,progress)||photo->posted_at_ms<=0||(image.isNull()&&state==PreviewStoryMediaState::ThumbnailOnly))return preview_error<AckResult>("story_media_invalid","Invalid story media snapshot.");
+        if(!photo->image.isNull()&&(image.isNull()||image!=photo->image))return preview_error<AckResult>("story_media_stale","Decoded story pixels cannot be replaced by a download update.");
+        if(photo->image!=image||photo->media_state!=state||photo->download_progress!=progress){photo->image=std::move(image);photo->media_state=state;photo->download_progress=progress;++own_stories_empty_.media_revision;}
+        AckResult result;result.ok=true;return result;
     }
     AckResult change_own_story(const std::string& actor,const std::string& scope,const std::string& id,unsigned long long revision,PreviewOwnStoryOperation operation){
         std::lock_guard lock(mutex_);const auto photo=std::find_if(own_stories_empty_.photos.begin(),own_stories_empty_.photos.end(),[&](const auto& item){return item.id==id;});
@@ -1496,6 +1512,7 @@ backend::AckResult preview_change_own_photo(backend::ChatBackend& backend,const 
 std::vector<PreviewOwnPhotoAttempt> preview_own_photo_attempts(const backend::ChatBackend& backend){if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend))return preview->own_photo_attempts();return {};}
 std::optional<PreviewOwnStoriesEmptyMetadata> preview_own_stories_empty_metadata(const backend::ChatBackend& backend,const std::string& actor,const std::string& scope){if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend))return preview->own_stories_empty_metadata(actor,scope);return std::nullopt;}
 bool preview_seed_own_stories_empty(backend::ChatBackend& backend,const std::string& actor,PreviewOwnStoriesEmptyMetadata value){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->seed_own_stories_empty(actor,value);return false;}
+backend::AckResult preview_update_own_story_media(backend::ChatBackend& backend,const std::string& actor,const std::string& scope,const std::string& id,unsigned long long revision,QImage image,PreviewStoryMediaState state,std::optional<double> progress){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->update_own_story_media(actor,scope,id,revision,std::move(image),state,progress);return preview_error<backend::AckResult>("story_media_unavailable","Story media is unavailable for this account.");}
 backend::AckResult preview_change_own_story(backend::ChatBackend& backend,const std::string& actor,const std::string& scope,const std::string& id,unsigned long long revision,PreviewOwnStoryOperation operation){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->change_own_story(actor,scope,id,revision,operation);return preview_error<backend::AckResult>("story_provider_unavailable","Story actions are unavailable for this account.");}
 std::vector<PreviewOwnStoryAttempt> preview_own_story_attempts(const backend::ChatBackend& backend){if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend))return preview->own_story_attempts();return {};}
 std::optional<PreviewOwnQrMetadata> preview_own_qr_metadata(const backend::ChatBackend& backend,const std::string& actor){if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend))return preview->own_qr_metadata(actor);return std::nullopt;}
