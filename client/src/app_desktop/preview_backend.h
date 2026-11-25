@@ -33,14 +33,17 @@ struct PreviewOwnPhotoAttempt {std::string id;PreviewOwnPhotoOperation operation
 [[nodiscard]] bool preview_seed_own_photos(backend::ChatBackend&,const std::string& actor,PreviewOwnPhotosMetadata);
 [[nodiscard]] backend::AckResult preview_change_own_photo(backend::ChatBackend&,const std::string& actor,const std::string& scope,const std::string& photo,unsigned long long revision,PreviewOwnPhotoOperation);
 [[nodiscard]] std::vector<PreviewOwnPhotoAttempt> preview_own_photo_attempts(const backend::ChatBackend&);
-// Empty-list frontend states only. This is separate from the custom service's
-// story publishing counter, and does not represent nonempty albums or archives.
-enum class PreviewOwnStoriesEmptyState {Loading,KnownEmpty};
+// UI-local photo thumbnail states, independent of publishing counters. Playback,
+// video stories, albums and archives have separate frontend/data contracts.
+enum class PreviewOwnStoriesEmptyState {Loading,KnownEmpty,KnownPhotos};
+struct PreviewOwnStoryPhoto {std::string id;QImage thumbnail;};
 struct PreviewOwnStoriesEmptyMetadata {
     PreviewOwnStoriesEmptyState state=PreviewOwnStoriesEmptyState::KnownEmpty;
     int delay_ms=0;
+    std::string account_scope;
+    std::vector<PreviewOwnStoryPhoto> photos;
 };
-[[nodiscard]] std::optional<PreviewOwnStoriesEmptyMetadata> preview_own_stories_empty_metadata(const backend::ChatBackend&,const std::string& actor);
+[[nodiscard]] std::optional<PreviewOwnStoriesEmptyMetadata> preview_own_stories_empty_metadata(const backend::ChatBackend&,const std::string& actor,const std::string& scope={});
 [[nodiscard]] bool preview_seed_own_stories_empty(backend::ChatBackend&,const std::string& actor,PreviewOwnStoriesEmptyMetadata);
 enum class PreviewQrPrivacy {Nobody,Contacts,Everyone};
 enum class PreviewQrTokenKind {Contact,Temporary,Permanent,ResetTemporary,ResetPermanent};

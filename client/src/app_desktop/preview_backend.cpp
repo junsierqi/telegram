@@ -1125,8 +1125,15 @@ public:
         ++own_photos_.revision;own_photo_attempts_.push_back({id,operation,true});AckResult result;result.ok=true;return result;
     }
     std::vector<PreviewOwnPhotoAttempt> own_photo_attempts()const{std::lock_guard lock(mutex_);return own_photo_attempts_;}
-    std::optional<PreviewOwnStoriesEmptyMetadata> own_stories_empty_metadata(const std::string& actor)const {std::lock_guard lock(mutex_);if(actor!=user_id_)return std::nullopt;return own_stories_empty_;}
-    bool seed_own_stories_empty(const std::string& actor,PreviewOwnStoriesEmptyMetadata value){std::lock_guard lock(mutex_);if(actor!=user_id_||(value.state!=PreviewOwnStoriesEmptyState::Loading&&value.state!=PreviewOwnStoriesEmptyState::KnownEmpty))return false;value.delay_ms=std::clamp(value.delay_ms,0,5000);own_stories_empty_=value;return true;}
+    std::optional<PreviewOwnStoriesEmptyMetadata> own_stories_empty_metadata(const std::string& actor,const std::string& scope)const {std::lock_guard lock(mutex_);if(actor!=user_id_||(own_stories_empty_.state==PreviewOwnStoriesEmptyState::KnownPhotos&&scope!=own_stories_empty_.account_scope))return std::nullopt;return own_stories_empty_;}
+    bool seed_own_stories_empty(const std::string& actor,PreviewOwnStoriesEmptyMetadata value){
+        std::lock_guard lock(mutex_);if(actor!=user_id_)return false;
+        if(value.state==PreviewOwnStoriesEmptyState::KnownPhotos){
+            if(value.account_scope.empty()||value.photos.empty())return false;
+            std::vector<std::string> ids;for(const auto& photo:value.photos){if(photo.id.empty()||photo.thumbnail.isNull()||std::find(ids.begin(),ids.end(),photo.id)!=ids.end())return false;ids.push_back(photo.id);}
+        }else if((value.state!=PreviewOwnStoriesEmptyState::Loading&&value.state!=PreviewOwnStoriesEmptyState::KnownEmpty)||!value.photos.empty())return false;
+        value.delay_ms=std::clamp(value.delay_ms,0,5000);own_stories_empty_=std::move(value);return true;
+    }
     std::optional<PreviewOwnQrMetadata> own_qr_metadata(const std::string& actor)const {std::lock_guard lock(mutex_);if(actor!=user_id_)return std::nullopt;return own_qr_;}
     bool seed_own_qr(const std::string& actor,PreviewOwnQrMetadata value){std::lock_guard lock(mutex_);if(actor!=user_id_)return false;own_qr_=std::move(value);return true;}
     bool plan_qr_request(std::string error,std::string message,int delay){std::lock_guard lock(mutex_);next_qr_error_=std::move(error);next_qr_message_=std::move(message);next_qr_delay_=std::clamp(delay,0,5000);return true;}
@@ -1473,7 +1480,7 @@ std::optional<PreviewOwnPhotosMetadata> preview_own_photos_metadata(const backen
 bool preview_seed_own_photos(backend::ChatBackend& backend,const std::string& actor,PreviewOwnPhotosMetadata value){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->seed_own_photos(actor,std::move(value));return false;}
 backend::AckResult preview_change_own_photo(backend::ChatBackend& backend,const std::string& actor,const std::string& scope,const std::string& photo,unsigned long long revision,PreviewOwnPhotoOperation operation){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->change_own_photo(actor,scope,photo,revision,operation);return preview_error<backend::AckResult>("photo_provider_unavailable","Profile photo actions are unavailable for this account.");}
 std::vector<PreviewOwnPhotoAttempt> preview_own_photo_attempts(const backend::ChatBackend& backend){if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend))return preview->own_photo_attempts();return {};}
-std::optional<PreviewOwnStoriesEmptyMetadata> preview_own_stories_empty_metadata(const backend::ChatBackend& backend,const std::string& actor){if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend))return preview->own_stories_empty_metadata(actor);return std::nullopt;}
+std::optional<PreviewOwnStoriesEmptyMetadata> preview_own_stories_empty_metadata(const backend::ChatBackend& backend,const std::string& actor,const std::string& scope){if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend))return preview->own_stories_empty_metadata(actor,scope);return std::nullopt;}
 bool preview_seed_own_stories_empty(backend::ChatBackend& backend,const std::string& actor,PreviewOwnStoriesEmptyMetadata value){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->seed_own_stories_empty(actor,value);return false;}
 std::optional<PreviewOwnQrMetadata> preview_own_qr_metadata(const backend::ChatBackend& backend,const std::string& actor){if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend))return preview->own_qr_metadata(actor);return std::nullopt;}
 bool preview_seed_own_qr(backend::ChatBackend& backend,const std::string& actor,PreviewOwnQrMetadata value){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->seed_own_qr(actor,std::move(value));return false;}

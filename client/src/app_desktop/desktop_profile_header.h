@@ -3,12 +3,33 @@
 #include <QLabel>
 #include <QObject>
 #include <QRect>
+#include <QImage>
+#include <vector>
 #include <functional>
 #include <memory>
 
 class QScrollArea;
 
 namespace telegram_like::client::app_desktop {
+
+// Static photo-story surface; playback and editing use separate routes.
+class NativeStoriesPhotoGrid final : public QWidget {
+public:
+    explicit NativeStoriesPhotoGrid(QWidget* parent=nullptr);
+    void setPhotos(std::vector<QImage> photos);
+    [[nodiscard]] int photoCount() const {return int(photos_.size());}
+    [[nodiscard]] QRect photoRect(int index) const;
+    [[nodiscard]] int heightForWidth(int width) const override;
+    [[nodiscard]] QSize sizeHint() const override;
+protected:
+    void resizeEvent(QResizeEvent* event) override;
+    void paintEvent(QPaintEvent* event) override;
+private:
+    struct Geometry {int columns,cell,width,height,left;};
+    [[nodiscard]] static Geometry geometryForWidth(int width);
+    void refreshHeight();
+    std::vector<QImage> photos_;
+};
 
 // Pinned Stories::MakeMyProfile uses Profile::TopBar::Source::Stories.
 namespace profile_header {

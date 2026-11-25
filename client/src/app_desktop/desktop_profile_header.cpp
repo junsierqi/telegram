@@ -12,6 +12,44 @@
 #include <cmath>
 
 namespace telegram_like::client::app_desktop {
+NativeStoriesPhotoGrid::NativeStoriesPhotoGrid(QWidget* parent):QWidget(parent){
+    auto policy=sizePolicy();policy.setHeightForWidth(true);policy.setHorizontalPolicy(QSizePolicy::Expanding);policy.setVerticalPolicy(QSizePolicy::Fixed);setSizePolicy(policy);
+    setFocusPolicy(Qt::NoFocus);setAccessibleName("Profile stories");refreshHeight();
+}
+NativeStoriesPhotoGrid::Geometry NativeStoriesPhotoGrid::geometryForWidth(int width){
+    const auto available=std::max(1,width-6+2);
+    const auto columns=std::max(1,available/(82+2));
+    const auto cell=std::max(1,available/columns-2);
+    const auto photo=std::min(cell,180);
+    return {columns,cell,photo,int(std::round(photo*1.46)),(width-(cell+2)*columns+2)/2};
+}
+void NativeStoriesPhotoGrid::setPhotos(std::vector<QImage> photos){
+    photos_=std::move(photos);setAccessibleDescription(QString::number(photoCount())+" photo stories");refreshHeight();updateGeometry();update();
+}
+int NativeStoriesPhotoGrid::heightForWidth(int width)const{
+    if(photos_.empty())return 0;
+    const auto g=geometryForWidth(width);const auto rows=(photoCount()+g.columns-1)/g.columns;
+    return 10+rows*(g.height+2);
+}
+QSize NativeStoriesPhotoGrid::sizeHint()const{return {392,heightForWidth(392)};}
+QRect NativeStoriesPhotoGrid::photoRect(int index)const{
+    if(index<0||index>=photoCount())return {};
+    const auto g=geometryForWidth(width());
+    return {g.left+(index%g.columns)*(g.cell+2),8+(index/g.columns)*(g.height+2),g.width,g.height};
+}
+void NativeStoriesPhotoGrid::refreshHeight(){setFixedHeight(heightForWidth(width()));}
+void NativeStoriesPhotoGrid::resizeEvent(QResizeEvent* event){QWidget::resizeEvent(event);refreshHeight();}
+void NativeStoriesPhotoGrid::paintEvent(QPaintEvent*){
+    QPainter painter(this);painter.setRenderHint(QPainter::SmoothPixmapTransform);
+    for(int i=0;i<photoCount();++i){
+        const auto target=photoRect(i);if(!target.intersects(rect()))continue;
+        const auto& image=photos_[i];if(image.isNull())continue;
+        const auto factor=std::max(target.width()/double(image.width()),target.height()/double(image.height()));
+        const auto w=target.width()/factor,h=target.height()/factor;
+        painter.drawImage(QRectF(target),image,QRectF((image.width()-w)/2.,(image.height()-h)/2.,w,h));
+    }
+}
+
 namespace {
 // anim::interpolate uses base::SafeRound(a + (b-a)*ratio).
 int interpolate(int a,int b,double ratio){return int(std::round(a+double(b-a)*ratio));}

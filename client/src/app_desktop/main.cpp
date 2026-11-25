@@ -13422,12 +13422,19 @@ protected:
         auto* storiesLayout=new QVBoxLayout(stories);storiesLayout->setContentsMargins(12,24,12,0);storiesLayout->setSpacing(0);
         auto* storiesEmpty=new QLabel("Loading...");storiesEmpty->setObjectName("profileModalStoriesEmpty");storiesEmpty->setTextFormat(Qt::PlainText);storiesEmpty->setAlignment(Qt::AlignCenter);storiesEmpty->setFixedHeight(22);storiesLayout->addWidget(storiesEmpty);storiesLayout->addStretch();
         stories->setProperty("nativeStoriesCountKnown",false);
-        const auto storiesMetadata=provider?desktop_ui::preview_own_stories_empty_metadata(*provider,actor):std::nullopt;
+        auto* storiesGrid=new desktop_ui::NativeStoriesPhotoGrid(stories);storiesGrid->setObjectName("profileModalStoriesGrid");storiesGrid->hide();storiesLayout->insertWidget(0,storiesGrid);
+        const auto storiesMetadata=provider?desktop_ui::preview_own_stories_empty_metadata(*provider,actor,scope):std::nullopt;
         if(!storiesMetadata) storiesEmpty->setToolTip("Stories are unavailable for this account.");
-        else QTimer::singleShot(storiesMetadata->delay_ms,storiesEmpty,[stories,storiesEmpty,metadata=*storiesMetadata,context=own_photo_context(dlg)]{
+        else QTimer::singleShot(storiesMetadata->delay_ms,storiesEmpty,[stories,storiesEmpty,storiesGrid,storiesLayout,metadata=*storiesMetadata,context=own_photo_context(dlg)]{
             if(!context())return;
             const bool knownEmpty=metadata.state==desktop_ui::PreviewOwnStoriesEmptyState::KnownEmpty;
-            stories->setProperty("nativeStoriesCountKnown",knownEmpty);
+            const bool knownPhotos=metadata.state==desktop_ui::PreviewOwnStoriesEmptyState::KnownPhotos;
+            stories->setProperty("nativeStoriesCountKnown",knownEmpty||knownPhotos);
+            if(knownPhotos){
+                std::vector<QImage> photos;for(const auto& photo:metadata.photos)photos.push_back(photo.thumbnail);
+                storiesLayout->setContentsMargins(0,0,0,0);storiesEmpty->hide();storiesGrid->setPhotos(std::move(photos));storiesGrid->show();
+                stories->setMinimumHeight(0);stories->setMaximumHeight(QWIDGETSIZE_MAX);stories->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Minimum);stories->updateGeometry();
+            }
             storiesEmpty->setText(knownEmpty?"Your stories will be here.":"Loading...");
         });
         dlg->setStyleSheet(QStringLiteral(
@@ -17423,6 +17430,25 @@ protected:
         const auto label=[&](QDialog* page){auto* value=page->findChild<QLabel*>("profileModalStoriesEmpty");require(value,"Stories state label missing");return value;};
         const auto capture=[&](QWidget* page,const QString& name){qApp->processEvents();if(!args_.smoke_save_dir.empty())page->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(name+".png"));};
         require(!desktop_ui::preview_own_stories_empty_metadata(*provider,"not-the-current-actor")&&!desktop_ui::preview_seed_own_stories_empty(*provider,"not-the-current-actor",{}),"Stories metadata crossed actor boundary");
+        desktop_ui::PreviewOwnStoriesEmptyMetadata photos;photos.state=desktop_ui::PreviewOwnStoriesEmptyState::KnownPhotos;photos.account_scope=savedStore.account_scope();
+        for(const auto& entry:std::vector<std::pair<std::string,QColor>>{{"z",Qt::red},{"b",Qt::green},{"a",Qt::blue},{"d",Qt::cyan},{"e",Qt::yellow}}){QImage image(120,240,QImage::Format_RGB32);image.fill(entry.second);photos.photos.push_back({entry.first,image});}
+        require(desktop_ui::preview_seed_own_stories_empty(*provider,actor,photos),"photo Stories seed rejected");
+        require(!desktop_ui::preview_own_stories_empty_metadata(*provider,actor,savedStore.account_scope()+"-other"),"photo Stories crossed account scope");
+        const auto supplied=desktop_ui::preview_own_stories_empty_metadata(*provider,actor,savedStore.account_scope());require(supplied&&supplied->photos[0].id=="z"&&supplied->photos[2].id=="a","photo Stories sorted supplied IDs");
+        auto invalid=photos;invalid.photos[1].id="z";require(!desktop_ui::preview_seed_own_stories_empty(*provider,actor,invalid),"duplicate photo Story ID accepted");
+        invalid=photos;invalid.photos[0].thumbnail={};require(!desktop_ui::preview_seed_own_stories_empty(*provider,actor,invalid),"null photo Story thumbnail accepted");
+        invalid=photos;invalid.account_scope.clear();require(!desktop_ui::preview_seed_own_stories_empty(*provider,actor,invalid),"unscoped photo Stories accepted");
+        auto* photoPage=open();pause(30);auto* grid=dynamic_cast<desktop_ui::NativeStoriesPhotoGrid*>(photoPage->findChild<QWidget*>("profileModalStoriesGrid"));
+        require(grid&&grid->isVisible()&&grid->photoCount()==5&&label(photoPage)->isHidden(),"photo Stories did not replace empty UI");
+        require(grid->width()==392&&grid->photoRect(0)==QRect(3,8,95,139)&&grid->photoRect(4)==QRect(3,149,95,139)&&grid->height()==292,"actual profile story grid differs from source four-column geometry");
+        const auto rendered=grid->grab().toImage();const auto ratio=rendered.devicePixelRatio();const auto sample=[&](int i){const auto point=grid->photoRect(i).center();return rendered.pixelColor(qRound(point.x()*ratio),qRound(point.y()*ratio));};
+        require(sample(0)==QColor(Qt::red)&&sample(1)==QColor(Qt::green)&&sample(2)==QColor(Qt::blue),"actual story thumbnail display order differs");capture(photoPage,"self-profile-stories-photos-runtime");capture(grid,"self-profile-stories-grid-runtime");modal_host_->dismissAll();qApp->processEvents();
+        for(int reason=0;reason<4;++reason){
+            photos.delay_ms=80;require(desktop_ui::preview_seed_own_stories_empty(*provider,actor,photos),"delayed photos seed rejected");photoPage=open();QPointer<desktop_ui::NativeStoriesPhotoGrid> pending=dynamic_cast<desktop_ui::NativeStoriesPhotoGrid*>(photoPage->findChild<QWidget*>("profileModalStoriesGrid"));
+            if(reason==0)++session_generation_;else if(reason==1)store_.set_account_scope(savedStore.account_scope()+"-photos-stale");else if(reason==2)store_.set_current_user("bob");else client_=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),actor);
+            pause(120);require(pending&&pending->isHidden()&&pending->photoCount()==0,"stale photo Stories populated previous account");modal_host_->dismissAll();qApp->processEvents();client_=provider;store_=savedStore;session_generation_=generation;
+        }
+        require(desktop_ui::preview_seed_own_stories_empty(*provider,actor,photos),"closed photos seed rejected");photoPage=open();QPointer<desktop_ui::NativeStoriesPhotoGrid> closedPhotos=dynamic_cast<desktop_ui::NativeStoriesPhotoGrid*>(photoPage->findChild<QWidget*>("profileModalStoriesGrid"));photoPage->reject();pause(120);require(!closedPhotos||closedPhotos->photoCount()==0,"closed photo Stories owner accepted completion");
         seed(desktop_ui::PreviewOwnStoriesEmptyState::Loading);auto* page=open();pause(20);
         require(label(page)->text()=="Loading..."&&!page->findChild<QWidget*>("profileModalStories")->property("nativeStoriesCountKnown").toBool(),"unknown Stories was presented as empty");
         capture(page,"self-profile-stories-loading-runtime");modal_host_->dismissAll();qApp->processEvents();
