@@ -3,14 +3,92 @@
 #include "app_desktop/desktop_rich_text.h"
 
 #include <QDateTime>
+#include <QAbstractButton>
+#include <QMenu>
+#include <QScrollArea>
 #include <QImage>
 #include <QTimer>
 #include <QWidget>
 #include <functional>
+#include <array>
 #include <optional>
 #include <vector>
 
 namespace telegram_like::client::app_desktop {
+
+struct NativeStoryViewPeer {
+    QString id,name;
+    QImage avatar,photo;
+    bool operator==(const NativeStoryViewPeer&)const=default;
+};
+enum class NativeStoryViewKind {Viewed,Forwarded,Reposted};
+struct NativeStoryViewEntry {
+    NativeStoryViewPeer peer;
+    QDateTime date;
+    NativeStoryViewKind kind=NativeStoryViewKind::Viewed;
+    QString reaction,status;
+    QString id;
+    bool operator==(const NativeStoryViewEntry&)const=default;
+};
+struct NativeStoryViewsSnapshot {
+    std::vector<NativeStoryViewPeer> recent;
+    std::vector<NativeStoryViewEntry> entries;
+    int total=0,reactions=0;
+    quint64 revision=0;
+    bool operator==(const NativeStoryViewsSnapshot&)const=default;
+};
+struct NativeStoryRecentViewsGeometry {QRect widget;QPoint avatars,text;int avatarsWidth=0;};
+[[nodiscard]] NativeStoryRecentViewsGeometry native_story_recent_views_geometry(QRect outer,int count,int textWidth,int textHeight);
+[[nodiscard]] QImage native_story_recent_avatar(const QImage& image,bool topMost,qreal pixelRatio);
+class NativeStoryRecentViewsBar final : public QWidget {
+public:
+    explicit NativeStoryRecentViewsBar(QWidget* parent);
+    std::function<void()> openRequested;
+    std::function<bool()> contextValid;
+    QColor textColor=Qt::white;
+    std::function<QSize(const QString&)> measureCounter;
+    std::function<void(QPainter&,QRect,const QString&)> paintCounter;
+    void setData(std::optional<int> views,std::optional<NativeStoryViewsSnapshot> snapshot);
+    void setOuter(QRect outer);
+    [[nodiscard]] QString counterText()const{return text_;}
+    [[nodiscard]] bool canOpen()const;
+    [[nodiscard]] NativeStoryRecentViewsGeometry partsGeometry()const{return parts_;}
+protected:
+    void paintEvent(QPaintEvent*)override;
+    void mousePressEvent(QMouseEvent*)override;
+    void mouseReleaseEvent(QMouseEvent*)override;
+private:
+    void refresh();
+    QRect outer_;
+    QString text_;
+    std::optional<int> views_;
+    std::optional<NativeStoryViewsSnapshot> snapshot_;
+    NativeStoryRecentViewsGeometry parts_;
+    std::array<QImage,4> avatarCache_;
+    std::array<qint64,4> avatarKeys_{};
+};
+class NativeStoryViewRow final : public QAbstractButton {
+public:
+    explicit NativeStoryViewRow(QWidget* parent);
+    void setEntry(std::optional<NativeStoryViewEntry> entry);
+    void setSelected(bool selected);
+    std::function<bool()> contextValid;
+    std::function<void(const NativeStoryViewEntry&)> activated;
+    std::function<void()> hovered;
+    // The app can provide its shared native rich-text/emoji painter.
+    std::function<void(QPainter&,const NativeStoryViewEntry&,bool)> paintText;
+    QColor background{44,51,61},backgroundOver{55,64,75},foreground=Qt::white,subtext{255,255,255,128};
+    QImage dateIcon,dateIconOver,reactionImage;
+    QPoint dateIconPosition{50,16};
+    int scrollBarSkip=0;
+protected:
+    void paintEvent(QPaintEvent*)override;
+    void enterEvent(QEnterEvent*)override;
+    void leaveEvent(QEvent*)override;
+private:
+    std::optional<NativeStoryViewEntry> entry_;
+    bool selected_=false;
+};
 
 enum class NativeStoryLoadState {Ready,Loading,Stopped};
 struct NativeStoryPhoto {
@@ -22,6 +100,7 @@ struct NativeStoryPhoto {
     NativeStoryLoadState load=NativeStoryLoadState::Ready;
     std::optional<double> downloadProgress;
     NativeRichTextState caption;
+    std::optional<NativeStoryViewsSnapshot> viewers;
 };
 struct NativeStoryRadialState {double opacity=0;int from=0,length=0;bool active=false;};
 enum class NativeCaptionScrollPhase {None,Begin,Update,Momentum,End};
@@ -66,6 +145,35 @@ private:
     bool shown_=false,over_=false,overBar_=false,dragging_=false;
     QPoint dragPosition_;
     int dragOverscroll_=0;
+};
+class NativeStoryViewsMenu final : public QMenu {
+public:
+    explicit NativeStoryViewsMenu(QWidget* parent);
+    ~NativeStoryViewsMenu()override;
+    std::function<bool()> contextValid;
+    std::function<void(const NativeStoryViewEntry&)> chosen;
+    std::function<void()> activating;
+    std::function<void(int)> requestMore;
+    std::function<void(NativeStoryViewRow*,const NativeStoryViewEntry&)> configureRow;
+    std::function<bool()> animationAllowed;
+    void setSnapshot(NativeStoryViewsSnapshot snapshot);
+    void popupAbove(QRect anchor);
+    [[nodiscard]] int rowCount()const{return int(rows_.size());}
+    [[nodiscard]] int pageLimit()const{return limit_;}
+protected:
+    void keyPressEvent(QKeyEvent*)override;
+    void hideEvent(QHideEvent*)override;
+private:
+    void rebuild();
+    void updateScrollBar();
+    void selectRow(int index);
+    QWidget* body_=nullptr;
+    QScrollArea* scroll_=nullptr;
+    NativeCaptionScrollBar* bar_=nullptr;
+    std::vector<NativeStoryViewRow*> rows_;
+    NativeStoryViewsSnapshot snapshot_;
+    int limit_=50,selected_=-1,requested_=0;
+    bool rebuilding_=false;
 };
 struct NativeCaptionElasticState {
     int offset=0,accumulated=0;

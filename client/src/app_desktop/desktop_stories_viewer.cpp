@@ -14,6 +14,9 @@
 #include <QSet>
 #include <QResizeEvent>
 #include <QWheelEvent>
+#include <QWidgetAction>
+#include <QScrollBar>
+#include <QSignalBlocker>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -25,16 +28,80 @@ namespace {
 constexpr qint64 duration=5000;
 qint64 monotonicNow(){return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();}
 
+bool validStoryViews(const std::optional<NativeStoryViewsSnapshot>& snapshot){
+    if(!snapshot)return true;const auto& value=*snapshot;if(value.total<0||value.reactions<0||!value.revision||value.entries.size()>std::size_t(value.total))return false;QSet<QString> peers,entries;
+    for(const auto& peer:value.recent){if(peer.id.isEmpty()||peer.name.isEmpty()||peers.contains(peer.id))return false;peers.insert(peer.id);}
+    for(const auto& row:value.entries){if(row.id.isEmpty()||row.peer.id.isEmpty()||row.peer.name.isEmpty()||!row.date.isValid()||entries.contains(row.id))return false;entries.insert(row.id);if(row.kind!=NativeStoryViewKind::Viewed&&row.kind!=NativeStoryViewKind::Forwarded&&row.kind!=NativeStoryViewKind::Reposted)return false;}return true;
+}
 bool validStoryPhoto(const NativeStoryPhoto& photo){
     const bool phase=photo.load==NativeStoryLoadState::Ready||photo.load==NativeStoryLoadState::Loading||photo.load==NativeStoryLoadState::Stopped;
     return phase&&!photo.id.isEmpty()&&photo.posted.isValid()&&(!photo.views||*photo.views>=0)
-        &&(!photo.image.isNull()||photo.load!=NativeStoryLoadState::Ready)
+        &&validStoryViews(photo.viewers)&&(!photo.image.isNull()||photo.load!=NativeStoryLoadState::Ready)
         &&(!photo.downloadProgress||(std::isfinite(*photo.downloadProgress)&&*photo.downloadProgress>=0&&*photo.downloadProgress<=1));
 }
 void checkProgress(double value){if(!std::isfinite(value)||value<0||value>1)throw std::invalid_argument("Invalid photo download progress");}
 void checkScale(int value){if(value<=0)throw std::invalid_argument("Invalid caption interface scale");}
 int boundedInt(double value){return int(std::clamp(value,double(std::numeric_limits<int>::min()),double(std::numeric_limits<int>::max())));}
 bool opposite(int a,int b){return (a<0&&b>0)||(a>0&&b<0);}
+}
+
+NativeStoryRecentViewsGeometry native_story_recent_views_geometry(QRect outer,int count,int textWidth,int textHeight){
+    count=std::clamp(count,0,4);const int avatars=count?count*15+9:0,full=avatars+8+textWidth,use=std::min(full,outer.width());
+    const int ux=outer.x()+(outer.width()-use)/2,uy=outer.y()+(outer.height()-24)/2,ty=outer.y()+(outer.height()-textHeight)/2,top=std::min(uy,ty);
+    return {{ux-8,top,use+16,std::max(24,textHeight)},{8,uy-top},{avatars+16,ty-top},avatars};
+}
+QImage native_story_recent_avatar(const QImage& image,bool topMost,qreal pixelRatio){
+    if(image.isNull()||!std::isfinite(pixelRatio)||pixelRatio<=0)return {};
+    const int side=std::max(1,qRound(120*pixelRatio));QImage result(side,side,QImage::Format_ARGB32_Premultiplied);result.setDevicePixelRatio(pixelRatio);result.fill(Qt::transparent);
+    {QPainter painter(&result);painter.drawImage(QRect(48,48,24,24),image);if(!topMost){painter.setRenderHint(QPainter::Antialiasing);QPen pen(Qt::transparent);pen.setWidth(4);painter.setCompositionMode(QPainter::CompositionMode_Source);painter.setBrush(Qt::transparent);painter.setPen(pen);painter.drawEllipse(33,48,24,24);}}
+    return result;
+}
+NativeStoryRecentViewsBar::NativeStoryRecentViewsBar(QWidget* parent):QWidget(parent){
+    setObjectName("storyRecentViewsBar");setAccessibleName("Story views");setAttribute(Qt::WA_NoMousePropagation);setAttribute(Qt::WA_TranslucentBackground);setAutoFillBackground(false);setStyleSheet("background:transparent;");QFont body("Open Sans");body.setPixelSize(13);setFont(body);hide();
+}
+bool NativeStoryRecentViewsBar::canOpen()const{return views_.has_value()&&snapshot_&&!snapshot_->recent.empty()&&snapshot_->total>0&&(!contextValid||contextValid());}
+void NativeStoryRecentViewsBar::setData(std::optional<int> views,std::optional<NativeStoryViewsSnapshot> snapshot){
+    if(views_==views&&snapshot_==snapshot)return;views_=views;snapshot_=std::move(snapshot);
+    text_=views_.value_or(0)?QString::number(*views_)+(*views_==1?" view":" views"):QStringLiteral("No views yet");
+    if(views_.value_or(0)&&snapshot_&&snapshot_->reactions>0)text_+=QStringLiteral("  ")+QChar(0x2764)+QString::number(snapshot_->reactions);
+    refresh();
+}
+void NativeStoryRecentViewsBar::setOuter(QRect outer){if(outer_==outer)return;outer_=outer;refresh();}
+void NativeStoryRecentViewsBar::refresh(){
+    const QFontMetrics metrics(font());const auto counter=measureCounter?measureCounter(text_):QSize(metrics.horizontalAdvance(text_),metrics.height());parts_=native_story_recent_views_geometry(outer_,snapshot_?int(snapshot_->recent.size()):0,counter.width(),counter.height());setGeometry(parts_.widget);setVisible(views_.has_value()&&!outer_.isEmpty());setCursor(canOpen()?Qt::PointingHandCursor:Qt::ArrowCursor);setAccessibleDescription(text_);update();
+}
+void NativeStoryRecentViewsBar::paintEvent(QPaintEvent*){
+    QPainter painter(this);painter.setRenderHint(QPainter::Antialiasing);painter.setPen(textColor);painter.setFont(font());const QFontMetrics metrics(font());const auto textRect=QRect(parts_.text,QSize(std::max(0,width()-parts_.avatarsWidth-8),metrics.height()));if(paintCounter)paintCounter(painter,textRect,text_);else painter.drawText(textRect,Qt::AlignLeft|Qt::AlignTop,metrics.elidedText(text_,Qt::ElideRight,textRect.width()));
+    if(!snapshot_)return;const int count=std::min(4,int(snapshot_->recent.size()));
+    // RecentViews calls finishAnimating immediately after updating GroupCallUserpics.
+    // Draw the source settled overlap order; no invented entry animation here.
+    const auto ratio=devicePixelRatioF();
+    for(int i=count-1;i>=0;--i){const QRect target(parts_.avatars+QPoint(i*15,0),QSize(24,24));const auto& avatar=snapshot_->recent[i].avatar;if(avatar.isNull())continue;
+        if(avatarCache_[i].isNull()||avatarKeys_[i]!=avatar.cacheKey()||avatarCache_[i].devicePixelRatio()!=ratio){avatarCache_[i]=native_story_recent_avatar(avatar,i==0,ratio);avatarKeys_[i]=avatar.cacheKey();}
+        painter.drawImage(target,avatarCache_[i],QRectF(48*ratio,48*ratio,24*ratio,24*ratio));
+    }
+}
+void NativeStoryRecentViewsBar::mousePressEvent(QMouseEvent* event){if(event->button()==Qt::LeftButton&&canOpen()&&openRequested){const auto callback=openRequested;callback();}event->accept();}
+void NativeStoryRecentViewsBar::mouseReleaseEvent(QMouseEvent* event){event->accept();}
+
+NativeStoryViewRow::NativeStoryViewRow(QWidget* parent):QAbstractButton(parent){
+    setObjectName("storyViewRow");setFixedHeight(40);setMinimumWidth(240);setMaximumWidth(240);setFocusPolicy(Qt::NoFocus);setAttribute(Qt::WA_NoMousePropagation);QFont body("Open Sans");body.setPixelSize(13);setFont(body);
+    connect(this,&QAbstractButton::clicked,this,[this]{if(entry_&&(!contextValid||contextValid())&&activated){const auto callback=activated;const auto entry=*entry_;callback(entry);}});
+}
+void NativeStoryViewRow::setEntry(std::optional<NativeStoryViewEntry> entry){if(entry_!=entry)setDown(false);entry_=std::move(entry);if(!entry_)for(auto* child:findChildren<QWidget*>(QString(),Qt::FindDirectChildrenOnly))child->hide();setAccessibleName(entry_?entry_->peer.name:QStringLiteral("Loading story viewer"));update();}
+void NativeStoryViewRow::setSelected(bool selected){if(selected_==selected)return;selected_=selected;update();}
+void NativeStoryViewRow::enterEvent(QEnterEvent*){setSelected(true);if(hovered)hovered();}
+void NativeStoryViewRow::leaveEvent(QEvent*){setSelected(false);}
+void NativeStoryViewRow::paintEvent(QPaintEvent*){
+    QPainter painter(this);painter.setRenderHint(QPainter::Antialiasing);painter.fillRect(rect(),selected_&&isEnabled()?backgroundOver:background);painter.setPen(Qt::NoPen);
+    if(!entry_){auto ink=foreground;ink.setAlphaF(ink.alphaF()*.2);painter.setBrush(ink);painter.drawEllipse(QRect(13,5,30,30));const int h=QFontMetrics(font()).height()/2;painter.drawRoundedRect(QRect(57,(height()-h)/2,166,h),h/2.,h/2.);return;}
+    const auto& entry=*entry_;if(!entry.peer.avatar.isNull()){QPainterPath path;path.addEllipse(QRect(13,5,30,30));painter.save();painter.setClipPath(path);painter.drawImage(QRect(13,5,30,30),entry.peer.avatar,entry.peer.avatar.rect());painter.restore();}
+    if(paintText)paintText(painter,entry,selected_);else{
+        const QString date=entry.status.isEmpty()?entry.date.toString("hh:mm"):entry.status;const bool withDate=!date.isEmpty();const int reactionSkip=reactionImage.isNull()?0:34,textWidth=166-scrollBarSkip-reactionSkip;
+        painter.setPen(foreground);painter.setFont(font());const QFontMetrics metrics(font());painter.drawText(QRect(57,withDate?3:(40-metrics.height())/2,textWidth,metrics.height()),Qt::AlignLeft|Qt::AlignTop,metrics.elidedText(entry.peer.name,Qt::ElideRight,textWidth));
+        if(withDate){const auto& icon=selected_&&!dateIconOver.isNull()?dateIconOver:dateIcon;if(!icon.isNull())painter.drawImage(dateIconPosition,icon);QFont dateFont=font();dateFont.setPixelSize(12);painter.setFont(dateFont);painter.setPen(subtext);const QFontMetrics dateMetrics(dateFont);painter.drawText(QRect(72,20,std::max(0,textWidth-15),dateMetrics.height()),Qt::AlignLeft|Qt::AlignTop,dateMetrics.elidedText(date,Qt::ElideRight,std::max(0,textWidth-15)));}
+    }
+    if(!reactionImage.isNull())painter.drawImage(QRect(width()-17-18,(height()-18)/2,18,18),reactionImage,reactionImage.rect());
 }
 
 NativeCaptionBarGeometry native_caption_bar_geometry(NativeCaptionScrollState state,int width,int height){
@@ -96,6 +163,58 @@ void NativeCaptionScrollBar::mouseReleaseEvent(QMouseEvent* event){const bool be
 void NativeCaptionScrollBar::hideEvent(QHideEvent*){stop();}
 bool NativeCaptionScrollBar::event(QEvent* event){setAttribute(Qt::WA_NoMousePropagation,event->type()!=QEvent::Wheel);return QWidget::event(event);}
 void NativeCaptionScrollBar::wheelEvent(QWheelEvent* event){event->ignore();}
+
+NativeStoryViewsMenu::NativeStoryViewsMenu(QWidget* parent):QMenu(parent){
+    setObjectName("storyViewsMenu");setFixedWidth(240);setStyleSheet("QMenu {background:#292d33;border:none;border-radius:7px;padding:6px 0 4px;}");
+    auto* action=new QWidgetAction(this);scroll_=new QScrollArea(this);scroll_->setObjectName("storyViewsMenuScroll");scroll_->setFrameShape(QFrame::NoFrame);scroll_->setWidgetResizable(false);scroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);scroll_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);scroll_->setFixedWidth(240);scroll_->setStyleSheet("QScrollArea {background:transparent;border:none;}");
+    body_=new QWidget;body_->setObjectName("storyViewsMenuRows");scroll_->setWidget(body_);body_->setAutoFillBackground(false);body_->setStyleSheet("background:transparent;");action->setDefaultWidget(scroll_);addAction(action);
+    bar_=new NativeCaptionScrollBar(scroll_);bar_->setObjectName("storyViewsOverlayScrollBar");bar_->animationAllowed=[this]{return !animationAllowed||animationAllowed();};bar_->scrollTo=[this](int y){scroll_->verticalScrollBar()->setValue(y);};
+    connect(scroll_->verticalScrollBar(),&QScrollBar::valueChanged,this,[this]{
+        updateScrollBar();if(rebuilding_||(contextValid&&!contextValid()))return;
+        const int loaded=int(snapshot_.entries.size());
+        if(snapshot_.total>loaded&&loaded*40<scroll_->verticalScrollBar()->value()+640&&requestMore&&requested_<=loaded){requested_=loaded+50;const auto callback=requestMore;callback(loaded+50);}
+        else if(loaded>limit_&&scroll_->verticalScrollBar()->value()+scroll_->height()+640>=int(rows_.size())*40){limit_+=50;rebuild();}
+    });
+}
+NativeStoryViewsMenu::~NativeStoryViewsMenu(){
+    rebuilding_=true;QObject::disconnect(scroll_->verticalScrollBar(),nullptr,this,nullptr);
+    bar_->stop();bar_->scrollTo={};bar_->animationAllowed={};
+    for(auto* row:rows_){row->activated={};row->contextValid={};row->hovered={};}
+    clear();rows_.clear();body_=nullptr;scroll_=nullptr;bar_=nullptr;
+}
+void NativeStoryViewsMenu::setSnapshot(NativeStoryViewsSnapshot snapshot){
+    if(snapshot_==snapshot&&!rows_.empty())return;snapshot_=std::move(snapshot);if(requested_<=int(snapshot_.entries.size()))requested_=0;rebuild();
+}
+void NativeStoryViewsMenu::rebuild(){
+    if(rebuilding_)return;rebuilding_=true;
+    const int previousHeight=height(),previousScroll=scroll_->verticalScrollBar()->value();
+    const int count=std::min(std::max(snapshot_.total,0),limit_);
+    while(int(rows_.size())>count){delete rows_.back();rows_.pop_back();}
+    while(int(rows_.size())<count){const int index=int(rows_.size());auto* row=new NativeStoryViewRow(body_);row->hovered=[this,index]{selectRow(index);};row->contextValid=[this]{return !contextValid||contextValid();};row->activated=[this](const NativeStoryViewEntry& entry){if(contextValid&&!contextValid())return;const auto callback=chosen;if(callback&&activating)activating();if(contextValid&&!contextValid())return;hide();if(callback)callback(entry);};rows_.push_back(row);}
+    for(int i=0;i<count;++i){auto* row=rows_[i];row->move(0,i*40);row->scrollBarSkip=count*40>310?10:0;
+        if(i<int(snapshot_.entries.size())){row->setEntry(snapshot_.entries[i]);if(configureRow)configureRow(row,snapshot_.entries[i]);}else row->setEntry({});row->show();
+    }
+    body_->resize(240,count*40);scroll_->setFixedHeight(std::min(310,count*40));scroll_->verticalScrollBar()->setValue(previousScroll);
+    if(selected_>=count)selected_=-1;selectRow(selected_);updateScrollBar();adjustSize();
+    if(isVisible()&&height()!=previousHeight)move(x(),y()-(height()-previousHeight));
+    rebuilding_=false;
+}
+void NativeStoryViewsMenu::updateScrollBar(){
+    if(!bar_)return;bar_->setGeometry(layoutDirection()==Qt::RightToLeft?0:230,0,10,scroll_->height());const int from=scroll_->verticalScrollBar()->value();bar_->setScrollState({body_->height(),from,from+scroll_->height()});bar_->raise();
+}
+void NativeStoryViewsMenu::popupAbove(QRect anchor){
+    if((contextValid&&!contextValid())||rows_.empty())return;adjustSize();popup(QPoint(anchor.x()+(anchor.width()-width())/2,anchor.y()-height()));
+    if(snapshot_.total>int(snapshot_.entries.size())&&requestMore){requested_=std::max(100,int(snapshot_.entries.size())+50);const auto callback=requestMore;callback(requested_);}
+}
+void NativeStoryViewsMenu::selectRow(int index){selected_=index;for(int i=0;i<int(rows_.size());++i)rows_[i]->setSelected(i==index);}
+void NativeStoryViewsMenu::keyPressEvent(QKeyEvent* event){
+    if(contextValid&&!contextValid()){hide();return;}const int key=event->key();
+    if(key==Qt::Key_Escape){hide();event->accept();return;}
+    if(key==Qt::Key_Up||key==Qt::Key_Down||key==Qt::Key_Home||key==Qt::Key_End){const int count=int(rows_.size());if(!count)return;const int next=key==Qt::Key_Home?0:key==Qt::Key_End?count-1:selected_<0?(key==Qt::Key_Up?count-1:0):(selected_+(key==Qt::Key_Up?-1:1)+count)%count;selectRow(next);scroll_->ensureWidgetVisible(rows_[next],0,0);event->accept();return;}
+    if((key==Qt::Key_Return||key==Qt::Key_Enter||key==Qt::Key_Space)&&selected_>=0&&selected_<int(rows_.size())){rows_[selected_]->click();event->accept();return;}
+    QMenu::keyPressEvent(event);
+}
+void NativeStoryViewsMenu::hideEvent(QHideEvent* event){if(bar_)bar_->stop();QMenu::hideEvent(event);}
 
 void NativeCaptionElasticMotion::track(NativeCaptionScrollPhase phase,int delta,qint64 eventTime,qint64 now,int styleScalePercent){
     checkScale(styleScalePercent);eventTime=eventTime?eventTime:now;
@@ -379,7 +498,7 @@ void NativeStoriesPhotoViewer::paintEvent(QPaintEvent*){
     painter.drawText(QRect(left,layout.header.y()+17,dateWidth,20),Qt::AlignLeft|Qt::AlignVCenter,QFontMetricsF(font).elidedText(date,Qt::ElideRight,dateWidth));painter.restore();
     const auto slider=layout.slider.adjusted(8,7,-8,-6);const auto count=std::clamp(int(photos_.size()),1,std::max(1,(slider.width()+4)/6));const auto one=(slider.width()-(count-1)*4)/double(count);painter.setPen(Qt::NoPen);painter.setBrush(Qt::white);
     for(int i=0;i<count;++i){const QRectF segment(slider.x()+i*(one+4),slider.y(),one,2);painter.setOpacity(i<index_?1.:.4);painter.drawRoundedRect(segment,1,1);if(i==index_){painter.setOpacity(1.);painter.drawRoundedRect(QRectF(segment.topLeft(),QSizeF(std::max(2.,one*progress()),2)),1,1);}}
-    if(currentPhoto().views){painter.setOpacity(1.);painter.setPen(Qt::white);const auto views=*currentPhoto().views;const auto text=views?QString::number(views)+(views==1?" view":" views"):QStringLiteral("No views yet");painter.drawText(layout.views,Qt::AlignCenter,text);}
+    if(currentPhoto().views&&!property("storyRecentViewsManaged").toBool()){painter.setOpacity(1.);painter.setPen(Qt::white);const auto views=*currentPhoto().views;const auto text=views?QString::number(views)+(views==1?" view":" views"):QStringLiteral("No views yet");painter.drawText(layout.views,Qt::AlignCenter,text);}
     const auto radial=radialState();if(radial.active){
         painter.save();painter.setOpacity(radial.opacity);painter.setPen(Qt::NoPen);painter.setBrush(QColor(0,0,0,86));const auto outer=radialRect();painter.drawEllipse(outer);
         QPen pen(Qt::white);pen.setWidthF(3);pen.setCapStyle(Qt::RoundCap);painter.setPen(pen);painter.setBrush(Qt::NoBrush);painter.drawArc(QRectF(outer.marginsRemoved(QMargins(3,3,3,3))),radial.from,radial.length);painter.restore();

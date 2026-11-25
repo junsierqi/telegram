@@ -46,6 +46,7 @@ public:
     std::function<void(QString)> copyRequested;
     std::function<void(QString)> linkActivated;
     std::function<void(QMenu*)> configureMenu;
+    std::function<void(QPainter&,QRect,const QString&,QColor)> paintName;
 protected:
     void paintEvent(QPaintEvent*)override;
     void mousePressEvent(QMouseEvent*)override;

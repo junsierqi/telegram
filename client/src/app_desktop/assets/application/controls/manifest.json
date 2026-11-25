@@ -801,6 +801,78 @@
       "license": "GPL-3.0-or-later"
     },
     {
+      "path": "story_viewed_date.png",
+      "source": "Telegram/Resources/icons/menu/read_ticks_s.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "27afc7bba1073686255ee4246c800ff2b22052449fc5cec95f3db2b34ab4620a",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "story_viewed_date@2x.png",
+      "source": "Telegram/Resources/icons/menu/read_ticks_s@2x.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "b801dfe4af551e6d7bee187ace437f0ca9f8a2564937c5ec1c692e118bc1a10e",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "story_viewed_date@3x.png",
+      "source": "Telegram/Resources/icons/menu/read_ticks_s@3x.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "29ed9876d01192afd20a52527e7694cce34c405ed3a40a18c938538cbb8e67c8",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "story_reposted_date.png",
+      "source": "Telegram/Resources/icons/mediaview/mini_repost.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "86aff102fdbf4d12818686d2908171b9703f0882aaca0562dea48961f772a964",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "story_reposted_date@2x.png",
+      "source": "Telegram/Resources/icons/mediaview/mini_repost@2x.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "24954d49d170d95c03e4fbe46d34c664d359c30b5ee8a7c90be9233ce30f5b71",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "story_reposted_date@3x.png",
+      "source": "Telegram/Resources/icons/mediaview/mini_repost@3x.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "906848e137df438d933a25253b5cdedfbb3ffdba81738c767b01867f5268c6f3",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "story_forwarded_date.png",
+      "source": "Telegram/Resources/icons/statistics/mini_stats_share.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "419867f1dd0da6b1649c1e21425a3be0deb12d6dc9714feed75cac19d2f98fdb",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "story_forwarded_date@2x.png",
+      "source": "Telegram/Resources/icons/statistics/mini_stats_share@2x.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "13bf62d6b1ba9ed0328db7152b9d469720d61c69861fd92120bd9253ddc36e9c",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "story_forwarded_date@3x.png",
+      "source": "Telegram/Resources/icons/statistics/mini_stats_share@3x.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "14ccb2a4ec5c3cf5e4195709f26b543657d1c7a84d0f0a8d76882e86058bf187",
+      "license": "GPL-3.0-or-later"
+    },
+    {
       "path": "fonts/OpenSans-Regular.ttf",
       "source": "fonts/OpenSans-Regular.ttf",
       "repository": "lib_ui",

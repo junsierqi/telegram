@@ -80,7 +80,7 @@ void NativeShortInfoContent::paintEvent(QPaintEvent*){
         const auto& image=data_.photos[index_];const auto side=std::min(image.width(),image.height());p.setRenderHint(QPainter::SmoothPixmapTransform);p.drawImage(QRectF(0,0,304,304),image,QRectF((image.width()-side)/2.,(image.height()-side)/2.,side,side));
     }
     const auto opacity=std::clamp(1.-scrollTop_/224.,0.,1.);p.setOpacity(opacity);p.drawImage(QRect(0,224,304,80),shadow(80,0,80,devicePixelRatioF()));
-    p.setPen(data_.text);p.setFont(sourceFont(15,true));p.drawText(nameRect(),Qt::AlignLeft|Qt::AlignVCenter,QFontMetricsF(p.font()).elidedText(data_.name,Qt::ElideRight,254));p.setPen(data_.statusInk);p.setFont(sourceFont(13));p.drawText(statusRect(),Qt::AlignLeft|Qt::AlignVCenter,QFontMetricsF(p.font()).elidedText(data_.status,Qt::ElideRight,254));
+    p.setPen(data_.text);p.setFont(sourceFont(15,true));if(paintName)paintName(p,nameRect(),data_.name,data_.text);else p.drawText(nameRect(),Qt::AlignLeft|Qt::AlignVCenter,QFontMetricsF(p.font()).elidedText(data_.name,Qt::ElideRight,254));p.setPen(data_.statusInk);p.setFont(sourceFont(13));p.drawText(statusRect(),Qt::AlignLeft|Qt::AlignVCenter,QFontMetricsF(p.font()).elidedText(data_.status,Qt::ElideRight,254));
     p.setOpacity(1.);p.drawImage(QRect(0,scrollTop_,304,18),shadow(18,80,0,devicePixelRatioF()));
     if(photoCount()>1&&(288-(photoCount()-1)*4)/photoCount()>=2&&scrollTop_<267){
         const auto one=(288.-(photoCount()-1)*4)/photoCount(),fade=1.-scrollTop_/267.;p.setPen(Qt::NoPen);p.setBrush(data_.text);

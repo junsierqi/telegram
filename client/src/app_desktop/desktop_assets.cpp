@@ -81,6 +81,9 @@ const QHash<QString, QString>& icon_paths() {
 }
 
 QString icon_resource_base(const QString& key) {
+    if(key==QLatin1String("story_viewed_date")) return QStringLiteral(":/controls/story_viewed_date");
+    if(key==QLatin1String("story_reposted_date")) return QStringLiteral(":/controls/story_reposted_date");
+    if(key==QLatin1String("story_forwarded_date")) return QStringLiteral(":/controls/story_forwarded_date");
     // Current source consumers override the preserved reference archive.
     if(key==QLatin1String("qr_share_when_online")) return QStringLiteral(":/controls/qr_share_when_online");
     if(key==QLatin1String("qr_share_paid_star")) return QStringLiteral(":/controls/qr_share_paid_star");

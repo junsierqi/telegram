@@ -24,6 +24,17 @@ bool valid_story_media(PreviewStoryMediaState state,std::optional<double> progre
         &&(!progress||(std::isfinite(*progress)&&*progress>=0&&*progress<=1))
         &&(state!=PreviewStoryMediaState::ThumbnailOnly||!progress);
 }
+bool valid_story_views(const std::optional<PreviewStoryViewsSnapshot>& snapshot){
+    if(!snapshot)return true;const auto& value=*snapshot;
+    if(value.total<0||value.reactions<0||!value.revision||value.entries.size()>std::size_t(value.total))return false;
+    std::set<std::string> recent,entries;
+    for(const auto& peer:value.recent)if(peer.id.empty()||peer.name.empty()||!recent.insert(peer.id).second)return false;
+    for(const auto& entry:value.entries){
+        if(entry.id.empty()||entry.peer.id.empty()||entry.peer.name.empty()||entry.date_ms<=0||!entries.insert(entry.id).second)return false;
+        if(entry.kind!=PreviewStoryViewKind::Viewed&&entry.kind!=PreviewStoryViewKind::Forwarded&&entry.kind!=PreviewStoryViewKind::Reposted)return false;
+    }
+    return true;
+}
 
 
 std::string preview_instance_id() {
@@ -1138,9 +1149,9 @@ public:
         std::lock_guard lock(mutex_);if(actor!=user_id_)return false;
         if(value.state==PreviewOwnStoriesEmptyState::KnownPhotos){
             if(value.account_scope.empty()||value.photos.empty())return false;
-            std::vector<std::string> ids;for(const auto& photo:value.photos){if(photo.id.empty()||photo.thumbnail.isNull()||!valid_story_media(photo.media_state,photo.download_progress)||((!photo.image.isNull()||photo.media_state!=PreviewStoryMediaState::ThumbnailOnly)&&photo.posted_at_ms<=0)||(photo.views&&*photo.views<0)||std::find(ids.begin(),ids.end(),photo.id)!=ids.end())return false;ids.push_back(photo.id);}
+            std::vector<std::string> ids;for(const auto& photo:value.photos){if(photo.id.empty()||photo.thumbnail.isNull()||!valid_story_media(photo.media_state,photo.download_progress)||!valid_story_views(photo.viewers)||((!photo.image.isNull()||photo.media_state!=PreviewStoryMediaState::ThumbnailOnly)&&photo.posted_at_ms<=0)||(photo.views&&*photo.views<0)||std::find(ids.begin(),ids.end(),photo.id)!=ids.end())return false;ids.push_back(photo.id);}
         }else if((value.state!=PreviewOwnStoriesEmptyState::Loading&&value.state!=PreviewOwnStoriesEmptyState::KnownEmpty)||!value.photos.empty())return false;
-        value.delay_ms=std::clamp(value.delay_ms,0,5000);value.revision=own_stories_empty_.revision+1;value.media_revision=own_stories_empty_.media_revision+1;own_stories_empty_=std::move(value);return true;
+        value.delay_ms=std::clamp(value.delay_ms,0,5000);value.revision=own_stories_empty_.revision+1;value.media_revision=own_stories_empty_.media_revision+1;value.views_revision=own_stories_empty_.views_revision+1;own_stories_empty_=std::move(value);return true;
     }
     AckResult update_own_story_media(const std::string& actor,const std::string& scope,const std::string& id,unsigned long long contentRevision,QImage image,PreviewStoryMediaState state,std::optional<double> progress){
         std::lock_guard lock(mutex_);const auto photo=std::find_if(own_stories_empty_.photos.begin(),own_stories_empty_.photos.end(),[&](const auto& item){return item.id==id;});
@@ -1149,6 +1160,18 @@ public:
         if(!photo->image.isNull()&&(image.isNull()||image!=photo->image))return preview_error<AckResult>("story_media_stale","Decoded story pixels cannot be replaced by a download update.");
         if(photo->image!=image||photo->media_state!=state||photo->download_progress!=progress){photo->image=std::move(image);photo->media_state=state;photo->download_progress=progress;++own_stories_empty_.media_revision;}
         AckResult result;result.ok=true;return result;
+    }
+    AckResult update_own_story_views(const std::string& actor,const std::string& scope,const std::string& id,unsigned long long contentRevision,unsigned long long viewsRevision,int views,PreviewStoryViewsSnapshot snapshot){
+        std::lock_guard lock(mutex_);const auto photo=std::find_if(own_stories_empty_.photos.begin(),own_stories_empty_.photos.end(),[&](const auto& item){return item.id==id;});
+        if(actor!=user_id_||scope.empty()||scope!=own_stories_empty_.account_scope||contentRevision!=own_stories_empty_.revision||viewsRevision!=own_stories_empty_.views_revision||photo==own_stories_empty_.photos.end())return preview_error<AckResult>("story_views_unavailable","These story views are no longer available for this account.");
+        if(views<0||!valid_story_views(snapshot))return preview_error<AckResult>("story_views_invalid","Invalid story views snapshot.");
+        snapshot.revision=photo->viewers?photo->viewers->revision:0;
+        if(!photo->viewers||*photo->viewers!=snapshot||photo->views!=views){++snapshot.revision;photo->viewers=std::move(snapshot);photo->views=views;++own_stories_empty_.views_revision;}
+        AckResult result;result.ok=true;return result;
+    }
+    bool story_viewer_known(const std::string& actor,const std::string& scope,const std::string& peer)const{
+        std::lock_guard lock(mutex_);if(actor!=user_id_||scope.empty()||scope!=own_stories_empty_.account_scope||peer.empty())return false;
+        const auto users=known_users();return peer==user_id_||contact_exists(peer)||std::any_of(users.begin(),users.end(),[&](const auto& user){return user.user_id==peer;});
     }
     AckResult change_own_story(const std::string& actor,const std::string& scope,const std::string& id,unsigned long long revision,PreviewOwnStoryOperation operation){
         std::lock_guard lock(mutex_);const auto photo=std::find_if(own_stories_empty_.photos.begin(),own_stories_empty_.photos.end(),[&](const auto& item){return item.id==id;});
@@ -1513,6 +1536,8 @@ std::vector<PreviewOwnPhotoAttempt> preview_own_photo_attempts(const backend::Ch
 std::optional<PreviewOwnStoriesEmptyMetadata> preview_own_stories_empty_metadata(const backend::ChatBackend& backend,const std::string& actor,const std::string& scope){if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend))return preview->own_stories_empty_metadata(actor,scope);return std::nullopt;}
 bool preview_seed_own_stories_empty(backend::ChatBackend& backend,const std::string& actor,PreviewOwnStoriesEmptyMetadata value){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->seed_own_stories_empty(actor,value);return false;}
 backend::AckResult preview_update_own_story_media(backend::ChatBackend& backend,const std::string& actor,const std::string& scope,const std::string& id,unsigned long long revision,QImage image,PreviewStoryMediaState state,std::optional<double> progress){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->update_own_story_media(actor,scope,id,revision,std::move(image),state,progress);return preview_error<backend::AckResult>("story_media_unavailable","Story media is unavailable for this account.");}
+backend::AckResult preview_update_own_story_views(backend::ChatBackend& backend,const std::string& actor,const std::string& scope,const std::string& id,unsigned long long revision,unsigned long long viewsRevision,int views,PreviewStoryViewsSnapshot snapshot){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->update_own_story_views(actor,scope,id,revision,viewsRevision,views,std::move(snapshot));return preview_error<backend::AckResult>("story_views_unavailable","Story views are unavailable for this account.");}
+bool preview_story_viewer_known(const backend::ChatBackend& backend,const std::string& actor,const std::string& scope,const std::string& peer){if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend))return preview->story_viewer_known(actor,scope,peer);return false;}
 backend::AckResult preview_change_own_story(backend::ChatBackend& backend,const std::string& actor,const std::string& scope,const std::string& id,unsigned long long revision,PreviewOwnStoryOperation operation){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->change_own_story(actor,scope,id,revision,operation);return preview_error<backend::AckResult>("story_provider_unavailable","Story actions are unavailable for this account.");}
 std::vector<PreviewOwnStoryAttempt> preview_own_story_attempts(const backend::ChatBackend& backend){if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend))return preview->own_story_attempts();return {};}
 std::optional<PreviewOwnQrMetadata> preview_own_qr_metadata(const backend::ChatBackend& backend,const std::string& actor){if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend))return preview->own_qr_metadata(actor);return std::nullopt;}

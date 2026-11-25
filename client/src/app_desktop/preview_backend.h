@@ -38,6 +38,27 @@ struct PreviewOwnPhotoAttempt {std::string id;PreviewOwnPhotoOperation operation
 // video stories, albums and archives have separate frontend/data contracts.
 enum class PreviewOwnStoriesEmptyState {Loading,KnownEmpty,KnownPhotos};
 enum class PreviewStoryMediaState {ThumbnailOnly,Loading,Stopped};
+struct PreviewStoryViewPeer {
+    std::string id,name;
+    QImage avatar,photo;
+    bool operator==(const PreviewStoryViewPeer&)const=default;
+};
+enum class PreviewStoryViewKind {Viewed,Forwarded,Reposted};
+struct PreviewStoryViewEntry {
+    PreviewStoryViewPeer peer;
+    long long date_ms=0;
+    PreviewStoryViewKind kind=PreviewStoryViewKind::Viewed;
+    std::string reaction,status;
+    std::string id;
+    bool operator==(const PreviewStoryViewEntry&)const=default;
+};
+struct PreviewStoryViewsSnapshot {
+    std::vector<PreviewStoryViewPeer> recent;
+    std::vector<PreviewStoryViewEntry> entries;
+    int total=0,reactions=0;
+    unsigned long long revision=1;
+    bool operator==(const PreviewStoryViewsSnapshot&)const=default;
+};
 struct PreviewOwnStoryPhoto {
     std::string id;
     QImage thumbnail,image;
@@ -47,6 +68,7 @@ struct PreviewOwnStoryPhoto {
     PreviewStoryMediaState media_state=PreviewStoryMediaState::ThumbnailOnly;
     std::optional<double> download_progress;
     NativeRichTextState caption;
+    std::optional<PreviewStoryViewsSnapshot> viewers;
 };
 struct PreviewOwnStoriesEmptyMetadata {
     PreviewOwnStoriesEmptyState state=PreviewOwnStoriesEmptyState::KnownEmpty;
@@ -56,6 +78,7 @@ struct PreviewOwnStoriesEmptyMetadata {
     bool can_manage_profile=false,can_delete=false,can_download=false;
     unsigned long long revision=1;
     unsigned long long media_revision=1;
+    unsigned long long views_revision=1;
 };
 enum class PreviewOwnStoryOperation {Archive,PostProfile,Delete};
 struct PreviewOwnStoryAttempt {std::string id;PreviewOwnStoryOperation operation=PreviewOwnStoryOperation::Archive;bool accepted=false;};
@@ -63,6 +86,9 @@ struct PreviewOwnStoryAttempt {std::string id;PreviewOwnStoryOperation operation
 [[nodiscard]] bool preview_seed_own_stories_empty(backend::ChatBackend&,const std::string& actor,PreviewOwnStoriesEmptyMetadata);
 // Download snapshots do not change the content/action revision or capabilities.
 [[nodiscard]] backend::AckResult preview_update_own_story_media(backend::ChatBackend&,const std::string& actor,const std::string& scope,const std::string& id,unsigned long long content_revision,QImage image,PreviewStoryMediaState,std::optional<double> progress={});
+// UI-local viewer-list updates do not change content/media revisions or powers.
+[[nodiscard]] backend::AckResult preview_update_own_story_views(backend::ChatBackend&,const std::string& actor,const std::string& scope,const std::string& id,unsigned long long content_revision,unsigned long long views_revision,int views,PreviewStoryViewsSnapshot);
+[[nodiscard]] bool preview_story_viewer_known(const backend::ChatBackend&,const std::string& actor,const std::string& scope,const std::string& peer);
 [[nodiscard]] backend::AckResult preview_change_own_story(backend::ChatBackend&,const std::string& actor,const std::string& scope,const std::string& id,unsigned long long revision,PreviewOwnStoryOperation);
 [[nodiscard]] std::vector<PreviewOwnStoryAttempt> preview_own_story_attempts(const backend::ChatBackend&);
 enum class PreviewQrPrivacy {Nobody,Contacts,Everyone};
