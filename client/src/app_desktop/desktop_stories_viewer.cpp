@@ -157,12 +157,18 @@ void NativeStoriesPhotoViewer::paintEvent(QPaintEvent*){
     auto font=painter.font();font.setPixelSize(13);painter.setFont(font);painter.setPen(Qt::white);
     const QRect avatar(layout.header.topLeft()+QPoint(12,4),QSize(28,28));
     if(!avatar_.isNull()){painter.save();QPainterPath path;path.addEllipse(QRectF(avatar));painter.setClipPath(path);const auto scale=std::max(28./avatar_.width(),28./avatar_.height());const auto w=28/scale,h=28/scale;painter.drawImage(QRectF(avatar),avatar_,QRectF((avatar_.width()-w)/2,(avatar_.height()-h)/2,w,h));painter.restore();}
-    font.setWeight(QFont::DemiBold);painter.setFont(font);const auto left=layout.header.x()+50;
-    const auto nameWidth=int(std::ceil(QFontMetricsF(font).horizontalAdvance("My Story")));painter.drawText(QRect(left,layout.header.y(),nameWidth,20),Qt::AlignLeft|Qt::AlignVCenter,"My Story");
-    font.setWeight(QFont::Normal);painter.setFont(font);const auto counterLeft=left+nameWidth+int(std::ceil(QFontMetricsF(font).horizontalAdvance(' ')));
-    painter.drawText(QRect(counterLeft,layout.header.y(),std::max(0,layout.header.right()-12-counterLeft),20),Qt::AlignLeft|Qt::AlignVCenter,counterText());
+    // Header::show reserves the complete counter first. Only the name elides;
+    // the child header, rather than a shortened counter rectangle, clips it.
+    const auto counter=counterText();const auto counterWidth=int(std::ceil(QFontMetricsF(font).horizontalAdvance(counter)));
+    const auto space=int(std::ceil(QFontMetricsF(font).horizontalAdvance(' ')));
+    const auto nameAvailable=layout.header.width()-12-50-counterWidth-space;
+    painter.save();painter.setClipRect(layout.header);font.setWeight(QFont::DemiBold);painter.setFont(font);const auto left=layout.header.x()+50;
+    const auto nameWidth=std::max(0,std::min(nameAvailable,int(std::ceil(QFontMetricsF(font).horizontalAdvance("My Story")))));
+    if(nameAvailable>0)painter.drawText(QRect(left,layout.header.y(),nameWidth,20),Qt::AlignLeft|Qt::AlignVCenter,QFontMetricsF(font).elidedText("My Story",Qt::ElideRight,nameWidth));
+    font.setWeight(QFont::Normal);painter.setFont(font);const auto counterLeft=left+(nameAvailable>0?nameWidth+space:0);
+    painter.drawText(QRect(counterLeft,layout.header.y(),counterWidth,20),Qt::AlignLeft|Qt::AlignVCenter,counter);
     painter.setOpacity(.8);const auto date=timestamp(currentPhoto().posted,QDateTime::currentDateTime());const auto dateWidth=std::max(0,layout.header.width()-62);
-    painter.drawText(QRect(left,layout.header.y()+17,dateWidth,20),Qt::AlignLeft|Qt::AlignVCenter,QFontMetricsF(font).elidedText(date,Qt::ElideRight,dateWidth));painter.setOpacity(1.);
+    painter.drawText(QRect(left,layout.header.y()+17,dateWidth,20),Qt::AlignLeft|Qt::AlignVCenter,QFontMetricsF(font).elidedText(date,Qt::ElideRight,dateWidth));painter.restore();
     const auto slider=layout.slider.adjusted(8,7,-8,-6);const auto count=std::clamp(int(photos_.size()),1,std::max(1,(slider.width()+4)/6));const auto one=(slider.width()-(count-1)*4)/double(count);painter.setPen(Qt::NoPen);painter.setBrush(Qt::white);
     for(int i=0;i<count;++i){const QRectF segment(slider.x()+i*(one+4),slider.y(),one,2);painter.setOpacity(i<index_?1.:.4);painter.drawRoundedRect(segment,1,1);if(i==index_){painter.setOpacity(1.);painter.drawRoundedRect(QRectF(segment.topLeft(),QSizeF(std::max(2.,one*progress()),2)),1,1);}}
     if(currentPhoto().views){painter.setOpacity(1.);painter.setPen(Qt::white);const auto views=*currentPhoto().views;const auto text=views?QString::number(views)+(views==1?" view":" views"):QStringLiteral("No views yet");painter.drawText(layout.views,Qt::AlignCenter,text);}
