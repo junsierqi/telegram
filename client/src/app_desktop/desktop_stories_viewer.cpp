@@ -1,0 +1,142 @@
+#include "app_desktop/desktop_stories_viewer.h"
+
+#include <QCloseEvent>
+#include <QContextMenuEvent>
+#include <QFontMetricsF>
+#include <QKeyEvent>
+#include <QLocale>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QPainterPath>
+#include <QSet>
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <stdexcept>
+
+namespace telegram_like::client::app_desktop {
+namespace {
+constexpr qint64 duration=5000;
+qint64 monotonicNow(){return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();}
+}
+
+NativeStoriesPhotoViewer::NativeStoriesPhotoViewer(std::vector<NativeStoryPhoto> photos,int index,QImage avatar,QWidget* parent,Clock clock)
+:QWidget(parent),photos_(std::move(photos)),index_(index),avatar_(std::move(avatar)),clock_(clock?std::move(clock):Clock(monotonicNow)),timer_(this){
+    if(photos_.empty()||index<0||index>=int(photos_.size()))throw std::invalid_argument("Invalid story photo selection");
+    QSet<QString> ids;
+    for(const auto& photo:photos_){
+        if(photo.id.isEmpty()||ids.contains(photo.id)||photo.image.isNull()||!photo.posted.isValid()||(photo.views&&*photo.views<0))throw std::invalid_argument("Invalid ready story photo");
+        ids.insert(photo.id);
+    }
+    setObjectName("nativeStoriesPhotoViewer");setMinimumSize(480,360);resize(800,600);setFocusPolicy(Qt::StrongFocus);
+    setAttribute(Qt::WA_TranslucentBackground);timer_.setObjectName("storyPhotoPlaybackTimer");timer_.setInterval(100);last_=clock_();
+    QObject::connect(&timer_,&QTimer::timeout,this,[this]{poll();});refreshIdentity();
+}
+
+NativeStoryLayout NativeStoriesPhotoViewer::layoutFor(QSize size,int topNotch){
+    size=size.expandedTo(QSize(480,360));topNotch=std::max(0,topNotch);
+    constexpr int header=40,slider=15,outside=header+slider+4,field=72;
+    NativeStoryLayout result;result.outsideHeader=size.height()>=12+outside+960+field;
+    const auto top=topNotch+12+(result.outsideHeader?outside:0);
+    const auto available=std::max(1,size.height()-top-field);
+    const auto maxHeight=std::min(available,960),nowWidth=maxHeight*540/960;
+    const auto width=std::max(1,std::min(nowWidth,size.width()-290));
+    const auto height=width<nowWidth?width*960/540:maxHeight;
+    result.content=QRect((size.width()-width)/2,top+(available-height)/2,width,height);
+    const auto headerTop=result.outsideHeader?result.content.y()-outside:result.content.y()+slider;
+    result.header=QRect(result.content.x(),headerTop,width,result.outsideHeader?outside:header);
+    result.slider=QRect(result.content.x(),result.outsideHeader?headerTop+header:result.content.y(),width,slider);
+    const auto controls=std::max(width+8,280);
+    result.views=QRect((size.width()-controls)/2,result.content.y()+height-12,controls,field);
+    return result;
+}
+NativeStoryLayout NativeStoriesPhotoViewer::storyLayout()const{return layoutFor(size());}
+QString NativeStoriesPhotoViewer::timestamp(QDateTime posted,QDateTime now){
+    if(!posted.isValid()||!now.isValid())return {};
+    const auto seconds=std::max<qint64>(0,posted.secsTo(now)),minutes=seconds/60,hours=seconds/3600;
+    if(!minutes)return "just now";
+    if(minutes<60)return QString::number(minutes)+(minutes==1?" minute ago":" minutes ago");
+    if(hours<12)return QString::number(hours)+(hours==1?" hour ago":" hours ago");
+    posted=posted.toLocalTime();now=now.toLocalTime();const auto time=QLocale().toString(posted.time(),QLocale::ShortFormat);
+    if(posted.date()==now.date())return "today at "+time;
+    if(posted.date().addDays(1)==now.date())return "yesterday at "+time;
+    return QLocale().toString(posted.date(),QLocale::ShortFormat)+" at "+time;
+}
+const NativeStoryPhoto& NativeStoriesPhotoViewer::currentPhoto()const{return photos_[index_];}
+double NativeStoriesPhotoViewer::progress()const{return std::clamp(elapsed_/double(duration),0.,1.);}
+bool NativeStoriesPhotoViewer::playing()const{return isVisible()&&!closed_&&!paused_&&!held_&&!menu_&&!inactive_;}
+bool NativeStoriesPhotoViewer::playbackRunning()const{return timer_.isActive()&&playing();}
+QString NativeStoriesPhotoViewer::counterText()const{return QString::fromUtf8(" • %1/%2").arg(index_+1).arg(photos_.size());}
+void NativeStoriesPhotoViewer::refreshIdentity(){setAccessibleName("My Story"+counterText());setAccessibleDescription(timestamp(currentPhoto().posted,QDateTime::currentDateTime()));update();}
+void NativeStoriesPhotoViewer::poll(){
+    if(closed_)return;
+    if(contextValid&&!contextValid()){close();return;}
+    const auto now=clock_();if(playing())elapsed_+=std::max<qint64>(0,now-last_);last_=now;
+    if(elapsed_>=duration){step(1);return;}
+    refreshIdentity();
+}
+void NativeStoriesPhotoViewer::step(int delta){
+    if(closed_)return;
+    if(contextValid&&!contextValid()){close();return;}
+    if(delta>0&&index_+1>=int(photos_.size())){close();return;}
+    index_=std::clamp(index_+(delta>0?1:delta<0?-1:0),0,int(photos_.size())-1);
+    elapsed_=0;last_=clock_();paused_=false;refreshIdentity();if(selectionChanged)selectionChanged();
+}
+void NativeStoriesPhotoViewer::setPaused(bool paused){poll();if(!closed_){paused_=paused;last_=clock_();update();}}
+void NativeStoriesPhotoViewer::setMenuPaused(bool paused){poll();if(!closed_){menu_=paused;last_=clock_();}}
+void NativeStoriesPhotoViewer::setInactive(bool inactive){poll();if(!closed_){inactive_=inactive;last_=clock_();}}
+void NativeStoriesPhotoViewer::showEvent(QShowEvent* event){QWidget::showEvent(event);if(!closed_){last_=clock_();timer_.start();}}
+void NativeStoriesPhotoViewer::hideEvent(QHideEvent* event){
+    const auto now=clock_();
+    if(!closed_&&!paused_&&!held_&&!menu_&&!inactive_)elapsed_+=std::max<qint64>(0,now-last_);
+    timer_.stop();last_=now;held_=false;QWidget::hideEvent(event);
+}
+void NativeStoriesPhotoViewer::closeEvent(QCloseEvent* event){
+    if(closed_){event->accept();return;}closed_=true;timer_.stop();held_=false;QWidget::closeEvent(event);if(closedRequested)closedRequested();
+}
+bool NativeStoriesPhotoViewer::event(QEvent* event){
+    if(event->type()==QEvent::WindowDeactivate)setInactive(true);
+    else if(event->type()==QEvent::WindowActivate)setInactive(false);
+    return QWidget::event(event);
+}
+void NativeStoriesPhotoViewer::keyPressEvent(QKeyEvent* event){
+    if(event->key()==Qt::Key_Escape){close();event->accept();return;}
+    if(event->key()==Qt::Key_Space){if(!held_&&!event->isAutoRepeat())setPaused(!paused_);event->accept();return;}
+    if(event->key()==Qt::Key_Left||event->key()==Qt::Key_Right){step(event->key()==Qt::Key_Left?-1:1);event->accept();return;}
+    QWidget::keyPressEvent(event);
+}
+void NativeStoriesPhotoViewer::mousePressEvent(QMouseEvent* event){
+    if(event->button()==Qt::LeftButton&&storyLayout().content.contains(event->position().toPoint())){poll();if(!closed_)held_=true;event->accept();return;}
+    QWidget::mousePressEvent(event);
+}
+void NativeStoriesPhotoViewer::mouseReleaseEvent(QMouseEvent* event){
+    if(event->button()==Qt::LeftButton&&held_){poll();held_=false;last_=clock_();event->accept();return;}
+    QWidget::mouseReleaseEvent(event);
+}
+void NativeStoriesPhotoViewer::contextMenuEvent(QContextMenuEvent* event){
+    if(contextMenuRequested&&!closed_&&storyLayout().content.contains(event->pos())){setMenuPaused(true);if(!closed_)contextMenuRequested(event->globalPos());event->accept();return;}
+    QWidget::contextMenuEvent(event);
+}
+void NativeStoriesPhotoViewer::paintEvent(QPaintEvent*){
+    QPainter painter(this);painter.setRenderHint(QPainter::Antialiasing);painter.fillRect(rect(),QColor(34,34,34,235));
+    const auto layout=storyLayout();QPainterPath clip;clip.addRoundedRect(QRectF(layout.content),8,8);painter.save();painter.setClipPath(clip);painter.fillRect(layout.content,Qt::black);
+    // Prepared story images normally contain the complete portrait canvas.
+    // Aspect-fit arbitrary supplied images; original GL canvas mapping is not
+    // established by this component foundation's geometry/interaction checks.
+    const auto& image=currentPhoto().image;const auto fitted=image.size().scaled(layout.content.size(),Qt::KeepAspectRatio);
+    const QRect photo(layout.content.center()-QPoint(fitted.width()/2,fitted.height()/2),fitted);painter.setRenderHint(QPainter::SmoothPixmapTransform);painter.drawImage(photo,image);painter.restore();
+    auto font=painter.font();font.setPixelSize(13);painter.setFont(font);painter.setPen(Qt::white);
+    const QRect avatar(layout.header.topLeft()+QPoint(12,4),QSize(28,28));
+    if(!avatar_.isNull()){painter.save();QPainterPath path;path.addEllipse(QRectF(avatar));painter.setClipPath(path);const auto scale=std::max(28./avatar_.width(),28./avatar_.height());const auto w=28/scale,h=28/scale;painter.drawImage(QRectF(avatar),avatar_,QRectF((avatar_.width()-w)/2,(avatar_.height()-h)/2,w,h));painter.restore();}
+    font.setWeight(QFont::DemiBold);painter.setFont(font);const auto left=layout.header.x()+50;
+    const auto nameWidth=int(std::ceil(QFontMetricsF(font).horizontalAdvance("My Story")));painter.drawText(QRect(left,layout.header.y(),nameWidth,20),Qt::AlignLeft|Qt::AlignVCenter,"My Story");
+    font.setWeight(QFont::Normal);painter.setFont(font);const auto counterLeft=left+nameWidth+int(std::ceil(QFontMetricsF(font).horizontalAdvance(' ')));
+    painter.drawText(QRect(counterLeft,layout.header.y(),std::max(0,layout.header.right()-12-counterLeft),20),Qt::AlignLeft|Qt::AlignVCenter,counterText());
+    painter.setOpacity(.8);const auto date=timestamp(currentPhoto().posted,QDateTime::currentDateTime());const auto dateWidth=std::max(0,layout.header.width()-62);
+    painter.drawText(QRect(left,layout.header.y()+17,dateWidth,20),Qt::AlignLeft|Qt::AlignVCenter,QFontMetricsF(font).elidedText(date,Qt::ElideRight,dateWidth));painter.setOpacity(1.);
+    const auto slider=layout.slider.adjusted(8,7,-8,-6);const auto count=std::clamp(int(photos_.size()),1,std::max(1,(slider.width()+4)/6));const auto one=(slider.width()-(count-1)*4)/double(count);painter.setPen(Qt::NoPen);painter.setBrush(Qt::white);
+    for(int i=0;i<count;++i){const QRectF segment(slider.x()+i*(one+4),slider.y(),one,2);painter.setOpacity(i<index_?1.:.4);painter.drawRoundedRect(segment,1,1);if(i==index_){painter.setOpacity(1.);painter.drawRoundedRect(QRectF(segment.topLeft(),QSizeF(std::max(2.,one*progress()),2)),1,1);}}
+    if(currentPhoto().views){painter.setOpacity(1.);painter.setPen(Qt::white);const auto views=*currentPhoto().views;const auto text=views?QString::number(views)+(views==1?" view":" views"):QStringLiteral("No views yet");painter.drawText(layout.views,Qt::AlignCenter,text);}
+}
+
+} // namespace telegram_like::client::app_desktop
