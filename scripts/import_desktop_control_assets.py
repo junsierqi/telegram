@@ -151,6 +151,11 @@ def main():
         for scale in (1,2,3):
             suffix='' if scale==1 else f'@{scale}x'
             add(name+suffix+'.png',f'Telegram/Resources/icons/{source}{suffix}.png')
+    for name,source in [('story_grid_hidden','chat/mini_gift_hidden'),('story_grid_pinned','dialogs/dialogs_pinned'),('story_grid_pinned_shadow','dialogs/dialogs_pinned_shadow'),('story_grid_check','overview_photo_check'),('story_album_add','settings/plus')]:
+        for scale in (1,2,3):
+            suffix='' if scale==1 else f'@{scale}x'
+            add(name+suffix+'.png',f'Telegram/Resources/icons/{source}{suffix}.png')
+    add('story_album_reorder.svg','Telegram/Resources/icons/menu/reorder.svg')
     for name in ('Regular','Italic','SemiBold','SemiBoldItalic'):
         add(f'fonts/OpenSans-{name}.ttf',f'fonts/OpenSans-{name}.ttf',True)
     payload['manifest.json']=(json.dumps(dict(upstream_commit=PIN,lib_ui_commit=UI_PIN,style_consumers=styles,assets=assets),indent=2)+'\n').encode()
@@ -161,6 +166,7 @@ def main():
         'QR image sharing uses the unchanged menu/send_when_online masks at all three device pixel ratios, consumed by menuIconWhenOnline and the native ShareBox send menu.\n'
         'The paid-share label retains original payments/premium_emoji masks, consumed by starIconEmoji in ui/effects/credits.style and PaidSendButtonText; payment execution is not supplied by these resources.\n'
         'Media viewer Show All Photos uses the unchanged menu/all_media masks at1x/2x/3x, consumed by mediaMenuIconShowAll in ui/menu_icons.style.\n'
+        'Story albums/grid retain original mini_gift_hidden,dialogs_pinned/shadow,overview_photo_check,settings/plus masks and menu/reorder vector; consumed by credits.style,overview.style and menu_icons.style.\n'
         'Recent Stories uses unchanged info/info_stories_recent masks at1x/2x/3x, consumed by infoIconMediaStoriesRecent in info.style.\n'
         'Story Archive uses unchanged info/info_stories_archive masks at1x/2x/3x, consumed by infoIconMediaStoriesArchive in info.style.\n'
         'Story viewer rows use unchanged menu/read_ticks_s, mediaview/mini_repost and statistics/mini_stats_share masks at1x/2x/3x, consumed by whoReadDateChecks, whoRepostedDateHeart and whoForwardedDateHeart in ui/chat/chat.style.\n'

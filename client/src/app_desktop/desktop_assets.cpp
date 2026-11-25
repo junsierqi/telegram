@@ -81,6 +81,13 @@ const QHash<QString, QString>& icon_paths() {
 }
 
 QString icon_resource_base(const QString& key) {
+    if(key==QLatin1String("story_save")) return QStringLiteral(":/controls/story_save");
+    if(key==QLatin1String("story_grid_hidden")) return QStringLiteral(":/controls/story_grid_hidden");
+    if(key==QLatin1String("story_grid_pinned")) return QStringLiteral(":/controls/story_grid_pinned");
+    if(key==QLatin1String("story_grid_pinned_shadow")) return QStringLiteral(":/controls/story_grid_pinned_shadow");
+    if(key==QLatin1String("story_grid_check")) return QStringLiteral(":/controls/story_grid_check");
+    if(key==QLatin1String("story_album_add")) return QStringLiteral(":/controls/story_album_add");
+    if(key==QLatin1String("story_album_reorder")) return QStringLiteral(":/controls/story_album_reorder.svg");
     if(key==QLatin1String("story_recent")) return QStringLiteral(":/controls/story_recent");
     if(key==QLatin1String("story_archive")) return QStringLiteral(":/controls/story_archive");
     if(key==QLatin1String("story_viewed_date")) return QStringLiteral(":/controls/story_viewed_date");
@@ -915,7 +922,7 @@ QIcon native_icon(const QString& key, int side, const QColor& color) {
     // AddPremiumStar uses settingsButtonNoIcon's boxTextStyle (14px),
     // rather than the13px default settings font.
     star_font.setPixelSize(14);
-    const int svg_side = key==QLatin1String("peer_qr_fee_star") ? 11 : key.startsWith(QLatin1String("peer_qr_")) ? 24 : key==QLatin1String("poll_outline_poll_attach") ? 26 : key==QLatin1String("photo_undo") || key==QLatin1String("photo_redo") || key.startsWith(QLatin1String("send_file_")) || key.startsWith(QLatin1String("poll_")) || key.startsWith(QLatin1String("header_")) ? 24 : settings_star ? QFontMetrics(star_font).ascent() : key==QLatin1String("contact_birthday") || key.startsWith(QLatin1String("photo_text_")) ? 22 : 23;
+    const int svg_side = key==QLatin1String("peer_qr_fee_star") ? 11 : key.startsWith(QLatin1String("peer_qr_")) ? 24 : key==QLatin1String("poll_outline_poll_attach") ? 26 : key==QLatin1String("story_album_reorder") || key==QLatin1String("photo_undo") || key==QLatin1String("photo_redo") || key.startsWith(QLatin1String("send_file_")) || key.startsWith(QLatin1String("poll_")) || key.startsWith(QLatin1String("header_")) ? 24 : settings_star ? QFontMetrics(star_font).ascent() : key==QLatin1String("contact_birthday") || key.startsWith(QLatin1String("photo_text_")) ? 22 : 23;
     QIcon result;
     for (int scale = 1; scale <= 3; ++scale) {
         const auto suffix = scale == 1 ? QString() : QStringLiteral("@%1x").arg(scale);

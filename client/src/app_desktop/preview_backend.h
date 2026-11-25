@@ -70,12 +70,24 @@ struct PreviewOwnStoryPhoto {
     NativeRichTextState caption;
     std::optional<PreviewStoryViewsSnapshot> viewers;
     bool in_archive=false; // Independent from whether it is posted to the profile.
+    bool pinned=false;
 };
 // Chronological current-source IDs, independent of profile/archive membership.
 // An empty first_unread_id means all read. Missing photo records remain unresolved.
 struct PreviewOwnStoriesCurrent {
     std::vector<std::string> ids;
     std::string first_unread_id;
+};
+struct PreviewStoryAlbum {
+    int id=0;
+    QString title;
+    std::vector<std::string> ids;
+    std::optional<int> count;
+};
+struct PreviewStoryAlbums {
+    std::vector<PreviewStoryAlbum> entries;
+    bool can_manage=false;
+    std::optional<int> create_limit;
 };
 struct PreviewOwnStoriesEmptyMetadata {
     PreviewOwnStoriesEmptyState state=PreviewOwnStoriesEmptyState::KnownEmpty;
@@ -88,7 +100,21 @@ struct PreviewOwnStoriesEmptyMetadata {
     unsigned long long views_revision=1;
     std::optional<int> archive_count; // Unknown until the archive adapter supplies a count.
     std::optional<PreviewOwnStoriesCurrent> current;
+    std::optional<PreviewStoryAlbums> albums;
 };
+enum class PreviewStoryAlbumOperation {Create,Rename,Delete,SetStories,Reorder};
+struct PreviewStoryAlbumMutation {
+    PreviewStoryAlbumOperation operation=PreviewStoryAlbumOperation::Create;
+    int id=0;
+    QString title;
+    std::vector<std::string> ids;
+    std::vector<int> order;
+};
+struct PreviewStoryAlbumResult : backend::AckResult {int album_id=0;};
+struct PreviewStoryAlbumAttempt {PreviewStoryAlbumMutation mutation;bool accepted=false;};
+[[nodiscard]] PreviewStoryAlbumResult preview_mutate_story_album(backend::ChatBackend&,const std::string& actor,const std::string& scope,unsigned long long revision,PreviewStoryAlbumMutation);
+[[nodiscard]] bool preview_plan_story_album_error(backend::ChatBackend&,std::string error);
+[[nodiscard]] std::vector<PreviewStoryAlbumAttempt> preview_story_album_attempts(const backend::ChatBackend&);
 enum class PreviewOwnStoryOperation {Archive,PostProfile,Delete};
 struct PreviewOwnStoryAttempt {std::string id;PreviewOwnStoryOperation operation=PreviewOwnStoryOperation::Archive;bool accepted=false;};
 [[nodiscard]] std::optional<PreviewOwnStoriesEmptyMetadata> preview_own_stories_empty_metadata(const backend::ChatBackend&,const std::string& actor,const std::string& scope={});

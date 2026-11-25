@@ -16,6 +16,11 @@ namespace telegram_like::client::app_desktop {
 class NativeStoriesPhotoGrid final : public QWidget {
 public:
     explicit NativeStoriesPhotoGrid(QWidget* parent=nullptr);
+    ~NativeStoriesPhotoGrid() override;
+    void setDecorations(std::vector<bool> hidden,std::vector<bool> pinned={});
+    void setSelection(std::vector<bool> selected,bool selecting,bool animated=true);
+    bool selected(int index)const;
+    bool selecting()const;
     void setPhotos(std::vector<QImage> photos,std::vector<bool> openable={});
     std::function<void(int)> photoActivated;
     [[nodiscard]] int photoCount() const {return int(photos_.size());}
@@ -34,7 +39,9 @@ private:
     void refreshHeight();
     [[nodiscard]] int openableAt(QPoint point) const;
     std::vector<QImage> photos_;
-    std::vector<bool> openable_;
+    std::vector<bool> openable_,hidden_,pinned_;
+    struct SelectionMotion;std::unique_ptr<SelectionMotion> selection_;
+    void setPressed(int index,bool pressed);
     int pressed_=-1;
 };
 

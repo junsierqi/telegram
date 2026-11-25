@@ -1087,8 +1087,37 @@ struct NativeShortcutEntry {
     int section=0;
     QStringList defaults;
 };
-// Device-local shortcut preferences. Shared defaults may deliberately belong to
-// several commands; an explicit reassignment temporarily owns that sequence.
+struct NativeStoryAlbumTab {QString id,title;bool pinned=false;bool operator==(const NativeStoryAlbumTab&)const=default;};
+class NativeStoryAlbumTabs final : public QWidget {
+public:
+    explicit NativeStoryAlbumTabs(QWidget* parent=nullptr);
+    ~NativeStoryAlbumTabs() override;
+    void setTabs(std::vector<NativeStoryAlbumTab> tabs,QString active={});
+    const std::vector<NativeStoryAlbumTab>& tabs()const;
+    QRect tabRect(const QString& id)const;
+    void setReorderEnabled(bool enabled);
+    bool reorderEnabled()const;
+    std::function<void(QString)> activated;
+    std::function<void(QString,QPoint)> contextMenuRequested;
+    std::function<void(QStringList)> reordered;
+    std::function<void()> reorderFinished;
+protected:
+    void paintEvent(QPaintEvent*) override;
+    void resizeEvent(QResizeEvent*) override;
+    void mousePressEvent(QMouseEvent*) override;
+    void mouseMoveEvent(QMouseEvent*) override;
+    void mouseReleaseEvent(QMouseEvent*) override;
+    void wheelEvent(QWheelEvent*) override;
+    void contextMenuEvent(QContextMenuEvent*) override;
+    void keyPressEvent(QKeyEvent*) override;
+    void hideEvent(QHideEvent*) override;
+    void changeEvent(QEvent*) override;
+private:
+    struct Impl;std::unique_ptr<Impl> impl_;
+};
+// Source overviewCheck, including inactive border, fill/check wipe and pressed scale.
+void paint_native_story_overview_check(QPainter&,QPoint,double progress,bool selecting,double pressed=0.);
+
 // Compact all-read photo strip used by the self Profile Recent Stories row.
 class NativeStoryRecentThumbnails final : public QWidget {
 public:
@@ -1103,6 +1132,8 @@ private:
     void refreshGeometry();
 };
 
+// Device-local shortcut preferences. Shared defaults may deliberately belong to
+// several commands; an explicit reassignment temporarily owns that sequence.
 class NativeShortcutBindings {
 public:
     explicit NativeShortcutBindings(const QJsonArray& entries,const QVariantMap& saved={});
