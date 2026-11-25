@@ -13264,7 +13264,16 @@ protected:
         auto* divider=new NativeSettingsDivider();divider->setObjectName("profileDivider");contentLayout->addWidget(divider);
         auto* stories=new QWidget();stories->setObjectName("profileModalStories");stories->setFixedHeight(77);contentLayout->addWidget(stories);
         auto* storiesLayout=new QVBoxLayout(stories);storiesLayout->setContentsMargins(12,24,12,0);storiesLayout->setSpacing(0);
-        auto* storiesEmpty=new QLabel("Your stories will be here.");storiesEmpty->setObjectName("profileModalStoriesEmpty");storiesEmpty->setTextFormat(Qt::PlainText);storiesEmpty->setAlignment(Qt::AlignCenter);storiesEmpty->setFixedHeight(22);storiesLayout->addWidget(storiesEmpty);storiesLayout->addStretch();
+        auto* storiesEmpty=new QLabel("Loading...");storiesEmpty->setObjectName("profileModalStoriesEmpty");storiesEmpty->setTextFormat(Qt::PlainText);storiesEmpty->setAlignment(Qt::AlignCenter);storiesEmpty->setFixedHeight(22);storiesLayout->addWidget(storiesEmpty);storiesLayout->addStretch();
+        stories->setProperty("nativeStoriesCountKnown",false);
+        const auto storiesMetadata=provider?desktop_ui::preview_own_stories_empty_metadata(*provider,actor):std::nullopt;
+        if(!storiesMetadata) storiesEmpty->setToolTip("Stories are unavailable for this account.");
+        else QTimer::singleShot(storiesMetadata->delay_ms,storiesEmpty,[stories,storiesEmpty,metadata=*storiesMetadata,context=own_photo_context(dlg)]{
+            if(!context())return;
+            const bool knownEmpty=metadata.state==desktop_ui::PreviewOwnStoriesEmptyState::KnownEmpty;
+            stories->setProperty("nativeStoriesCountKnown",knownEmpty);
+            storiesEmpty->setText(knownEmpty?"Your stories will be here.":"Loading...");
+        });
         dlg->setStyleSheet(QStringLiteral(
             "QDialog#profileModal { background:#ffffff; border-radius:8px; }"
             "QWidget#profileModalHero { background:#f1f1f1; }"
@@ -17127,8 +17136,40 @@ protected:
         std::cout<<"[ok ] source Bio Premium/local URL policy/native styled full-selected-link copy/stale menu,whole birthday row/24px icon/60s unchanged-crossday-stale metadata/Bio selection and known mention navigation\n";
     }
 
+    void check_preview_profile_stories_empty() {
+        const auto require=[](bool ok,const char* message){if(!ok)throw std::runtime_error(message);};
+        const auto provider=client_;const auto actor=store_.current_user_id();const auto savedStore=store_;const auto generation=session_generation_;
+        const auto original=desktop_ui::preview_own_stories_empty_metadata(*provider,actor);require(original.has_value(),"Stories empty fixture provider missing");
+        const auto restore=qScopeGuard([&]{modal_host_->dismissAll();client_=provider;store_=savedStore;session_generation_=generation;(void)desktop_ui::preview_seed_own_stories_empty(*provider,actor,*original);});
+        const auto pause=[](int ms){QEventLoop loop;QTimer::singleShot(ms,&loop,&QEventLoop::quit);loop.exec();};
+        const auto seed=[&](desktop_ui::PreviewOwnStoriesEmptyState state,int delay=0){require(desktop_ui::preview_seed_own_stories_empty(*provider,actor,{state,delay}),"Stories state seed rejected owner");};
+        const auto open=[&](){show_profile_reference_dialog();auto* page=qobject_cast<QDialog*>(first_top_level("profileModal"));require(page,"Stories profile page missing");return page;};
+        const auto label=[&](QDialog* page){auto* value=page->findChild<QLabel*>("profileModalStoriesEmpty");require(value,"Stories state label missing");return value;};
+        const auto capture=[&](QWidget* page,const QString& name){qApp->processEvents();if(!args_.smoke_save_dir.empty())page->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(name+".png"));};
+        require(!desktop_ui::preview_own_stories_empty_metadata(*provider,"not-the-current-actor")&&!desktop_ui::preview_seed_own_stories_empty(*provider,"not-the-current-actor",{}),"Stories metadata crossed actor boundary");
+        seed(desktop_ui::PreviewOwnStoriesEmptyState::Loading);auto* page=open();pause(20);
+        require(label(page)->text()=="Loading..."&&!page->findChild<QWidget*>("profileModalStories")->property("nativeStoriesCountKnown").toBool(),"unknown Stories was presented as empty");
+        capture(page,"self-profile-stories-loading-runtime");modal_host_->dismissAll();qApp->processEvents();
+        seed(desktop_ui::PreviewOwnStoriesEmptyState::KnownEmpty,200);page=open();auto* empty=label(page);const auto preferred=page->size();
+        require(empty->text()=="Loading...","delayed Stories metadata skipped loading state");show_edit_profile_dialog({});require(first_top_level("editProfileModal"),"Stories nested profile edit missing");pause(240);
+        require(empty==label(page)&&empty->text()=="Your stories will be here."&&page->findChild<QWidget*>("profileModalStories")->property("nativeStoriesCountKnown").toBool(),"nested modal dropped valid Stories completion or replaced state widget");
+        modal_host_->dismissTop();qApp->processEvents();require(page->size()==preferred,"Stories state changed profile preferred geometry");capture(page,"self-profile-stories-empty-runtime");modal_host_->dismissAll();qApp->processEvents();
+        for(int reason=0;reason<4;++reason){
+            seed(desktop_ui::PreviewOwnStoriesEmptyState::KnownEmpty,80);page=open();QPointer<QLabel> pending=label(page);
+            if(reason==0)++session_generation_;
+            else if(reason==1)store_.set_account_scope(savedStore.account_scope()+"-stories-stale");
+            else if(reason==2)store_.set_current_user("bob");
+            else client_=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),actor);
+            pause(120);require(pending&&pending->text()=="Loading...","stale Stories result changed old profile");
+            modal_host_->dismissAll();qApp->processEvents();client_=provider;store_=savedStore;session_generation_=generation;
+        }
+        seed(desktop_ui::PreviewOwnStoriesEmptyState::KnownEmpty,80);page=open();QPointer<QLabel> closed=label(page);page->reject();pause(120);
+        require(!closed||closed->text()=="Loading...","closed Stories owner accepted late completion");
+        std::cout<<"[ok ] source MyProfile Stories Loading/KnownEmpty,existing label/geometry,nested completion,actor/provider/generation/scope/closed-owner guards;nonempty albums and remote provider unverified\n";
+    }
+
     void check_preview_birthday() {
-        check_preview_self_cover();check_preview_self_profile_interactions();
+        check_preview_profile_stories_empty();check_preview_self_cover();check_preview_self_profile_interactions();
         const auto fixtureBioKey="preview/account_bio/"+qstr(store_.current_user_id());const auto fixtureBioBefore=QSettings().value(fixtureBioKey);check_preview_self_profile_details();qApp->processEvents();if(QSettings().value(fixtureBioKey)!=fixtureBioBefore)throw std::runtime_error("conditional profile fixture leaked restored Bio state");
         auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
         auto wait=[](const std::function<bool()>& predicate,int timeout=5000) { QElapsedTimer timer; timer.start(); while(!predicate() && timer.elapsed()<timeout) { QEventLoop loop; QTimer::singleShot(20,&loop,&QEventLoop::quit); loop.exec(); } return predicate(); };

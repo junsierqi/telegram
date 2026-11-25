@@ -10,6 +10,15 @@
 namespace telegram_like::client::app_desktop {
 
 struct PreviewReportAttempt { std::string conversation_id,reason,comment; bool accepted=false; };
+// Empty-list frontend states only. This is separate from the custom service's
+// story publishing counter, and does not represent nonempty albums or archives.
+enum class PreviewOwnStoriesEmptyState {Loading,KnownEmpty};
+struct PreviewOwnStoriesEmptyMetadata {
+    PreviewOwnStoriesEmptyState state=PreviewOwnStoriesEmptyState::KnownEmpty;
+    int delay_ms=0;
+};
+[[nodiscard]] std::optional<PreviewOwnStoriesEmptyMetadata> preview_own_stories_empty_metadata(const backend::ChatBackend&,const std::string& actor);
+[[nodiscard]] bool preview_seed_own_stories_empty(backend::ChatBackend&,const std::string& actor,PreviewOwnStoriesEmptyMetadata);
 enum class PreviewQrPrivacy {Nobody,Contacts,Everyone};
 enum class PreviewQrTokenKind {Contact,Temporary,Permanent,ResetTemporary,ResetPermanent};
 struct PreviewOwnQrMetadata {

@@ -1093,6 +1093,8 @@ public:
         auto* message=find_message(recipient,image.message_id);message->silent=options.silent;message->scheduled_at_ms=when;message->scheduled=when>preview_now();
         result.ok=true;result.image_message_id=image.message_id;return result;
     }
+    std::optional<PreviewOwnStoriesEmptyMetadata> own_stories_empty_metadata(const std::string& actor)const {std::lock_guard lock(mutex_);if(actor!=user_id_)return std::nullopt;return own_stories_empty_;}
+    bool seed_own_stories_empty(const std::string& actor,PreviewOwnStoriesEmptyMetadata value){std::lock_guard lock(mutex_);if(actor!=user_id_||(value.state!=PreviewOwnStoriesEmptyState::Loading&&value.state!=PreviewOwnStoriesEmptyState::KnownEmpty))return false;value.delay_ms=std::clamp(value.delay_ms,0,5000);own_stories_empty_=value;return true;}
     std::optional<PreviewOwnQrMetadata> own_qr_metadata(const std::string& actor)const {std::lock_guard lock(mutex_);if(actor!=user_id_)return std::nullopt;return own_qr_;}
     bool seed_own_qr(const std::string& actor,PreviewOwnQrMetadata value){std::lock_guard lock(mutex_);if(actor!=user_id_)return false;own_qr_=std::move(value);return true;}
     bool plan_qr_request(std::string error,std::string message,int delay){std::lock_guard lock(mutex_);next_qr_error_=std::move(error);next_qr_message_=std::move(message);next_qr_delay_=std::clamp(delay,0,5000);return true;}
@@ -1312,6 +1314,7 @@ private:
     std::string current_device_id_ {"preview_desktop"};
     PushHandler push_handler_;
     ProfileResult profile_;
+    PreviewOwnStoriesEmptyMetadata own_stories_empty_;
     PreviewOwnQrMetadata own_qr_;
     std::map<std::string,PreviewQrShareCapabilities> qr_share_capabilities_;
     std::map<std::string,std::pair<std::string,std::string>> qr_image_errors_;
@@ -1432,6 +1435,8 @@ bool preview_plan_qr_appearance_save(backend::ChatBackend& backend,std::string e
 PreviewQrAppearanceResult preview_save_qr_appearance(backend::ChatBackend& backend,const std::string& actor,const std::string& target,const PreviewQrThemeKey& key){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->save_qr_appearance(actor,target,key);return preview_error<PreviewQrAppearanceResult>("qr_appearance_unavailable","This QR appearance is unavailable.");}
 std::vector<PreviewQrAppearanceAttempt> preview_qr_appearance_attempts(const backend::ChatBackend& backend){if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend))return preview->qr_appearance_attempts();return {};}
 
+std::optional<PreviewOwnStoriesEmptyMetadata> preview_own_stories_empty_metadata(const backend::ChatBackend& backend,const std::string& actor){if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend))return preview->own_stories_empty_metadata(actor);return std::nullopt;}
+bool preview_seed_own_stories_empty(backend::ChatBackend& backend,const std::string& actor,PreviewOwnStoriesEmptyMetadata value){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->seed_own_stories_empty(actor,value);return false;}
 std::optional<PreviewOwnQrMetadata> preview_own_qr_metadata(const backend::ChatBackend& backend,const std::string& actor){if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend))return preview->own_qr_metadata(actor);return std::nullopt;}
 bool preview_seed_own_qr(backend::ChatBackend& backend,const std::string& actor,PreviewOwnQrMetadata value){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->seed_own_qr(actor,std::move(value));return false;}
 bool preview_plan_qr_request(backend::ChatBackend& backend,std::string error,std::string message,int delay){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->plan_qr_request(std::move(error),std::move(message),delay);return false;}

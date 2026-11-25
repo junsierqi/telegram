@@ -4340,3 +4340,15 @@ Further confirmed frontend follow-up: the preview login code/password pages stil
 |---|---|---|---|---|---|---|
 | C-469-footer | component | FontData::width and updateHeader | full fitting title; source ceiling and retained caps | NativePhotoViewer footer width helper | actual Windows footer and multi-scale component | bounded |
 | I-469-footer | interaction | source header/sender/date navigation | geometry and link targets agree; retain image actions | same footer rectangles | focused existing Photo and component checks | bounded |
+
+### Pass470: My Profile Stories loading and known-empty states (partial checkpoint)
+
+- Original info_stories_inner_widget::refreshEmpty693..747 chooses Loading... while album IDs/count are unknown, then Your stories will be here. for a self user's known-empty list. The current profile previously always displayed the latter. Keep the existing label, geometry and theme, start unknown, and apply a typed isolated-preview empty-list result through a page-owned bounded timer.
+- Preview metadata is actor-checked and represents Loading/KnownEmpty only. The isolated preview owns an empty collection by default; ordinary providers have no authoritative mapping and remain unknown with an unavailable tooltip. The toy story publishing counter and sendable gift stock are not reused as album/received-gift facts. No production backend protocol change or fake remote count/ID is introduced.
+- Completion retains provider/generation/actor/account-scope/closed-owner checks while permitting valid updates behind a nested child dialog. Existing actual birthday/self-profile checks cover pending/known-empty, same label/geometry, nested completion, mismatched actor and stale/closed contexts. Focused diagnostic/optimized Windows, GUI/package/source and actual loading/empty captures are recorded separately after execution.
+- Nonempty Stories grids, archive/recent/received-gift rows and cloud photo history are separate remaining frontend work. Overall parity stays partial; Wallet last.
+
+| ID | Type | Source Evidence | Expected UI / Behavior | Implementation | Verification | Status |
+|---|---|---|---|---|---|---|
+| S-470-stories | state | refreshEmpty and lang Loading/Stories empty | unknown stays loading; verified empty becomes source empty label | typed preview empty-list metadata and existing label | actual birthday pending/known-empty captures/checks | bounded |
+| I-470-owner | interaction | source asynchronous album state and retained owner contract | nested child permits update; closed/changed context rejects it | page-owned timer and existing account/page guard | actual nested/actor/provider/generation/scope/close cases | bounded |
