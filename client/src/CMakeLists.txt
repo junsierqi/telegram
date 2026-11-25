@@ -119,6 +119,7 @@ if(Qt6_FOUND)
         app_desktop/native_media_layout.cpp app_desktop/native_media_layout.h
         app_desktop/desktop_assets.cpp app_desktop/desktop_assets.h
         app_desktop/desktop_peer_qr.cpp app_desktop/desktop_peer_qr.h
+        app_desktop/desktop_profile_header.cpp app_desktop/desktop_profile_header.h
         app_desktop/native_panel_animation.cpp app_desktop/native_panel_animation.h
         app_desktop/desktop_widgets.cpp app_desktop/desktop_widgets.h
         app_desktop/desktop_rich_text.h

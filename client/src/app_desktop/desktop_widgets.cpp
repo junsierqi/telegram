@@ -2172,15 +2172,16 @@ void NativePeerColorRow::paintEvent(QPaintEvent* event) {
 }
 
 namespace {
-void paint_peer_profile_background(QPainter& painter,const QRect& rect,const NativePeerColorChoice& color,const QColor& fallback) {
+void paint_peer_profile_background(QPainter& painter,const QRect& rect,const NativePeerColorChoice& color,const QColor& fallback,int heightLimit=0) {
     if(color.profileBackground.isEmpty()) painter.fillRect(rect,fallback);
     else if(color.profileBackground.size()==1) painter.fillRect(rect,color.profileBackground.front());
-    else { QRadialGradient gradient(QPointF(rect.width()/2,rect.height()/2-30),rect.height()/2); gradient.setColorAt(0.,color.profileBackground[1]); gradient.setColorAt(1.,color.profileBackground[0]); painter.fillRect(rect,gradient); }
+    else { const int fullHeight=heightLimit>0?heightLimit:rect.height();const int top=(rect.height()-fullHeight)/2;QRadialGradient gradient(QPointF(rect.width()/2,fullHeight/2-30+top),fullHeight/2); gradient.setColorAt(0.,color.profileBackground[1]); gradient.setColorAt(1.,color.profileBackground[0]); painter.fillRect(rect,gradient); }
 }
 }
 NativePeerColorBackground::NativePeerColorBackground(QWidget* parent):QWidget(parent) {}
 void NativePeerColorBackground::setProfileColor(NativePeerColorChoice color) { color_=std::move(color); update(); }
-void NativePeerColorBackground::paintEvent(QPaintEvent*) { QPainter painter(this); paint_peer_profile_background(painter,rect(),color_,QColor(design::native_settings_colors().divider)); }
+void NativePeerColorBackground::setProfileHeightLimit(int height) { profile_height_limit_=std::max(0,height); update(); }
+void NativePeerColorBackground::paintEvent(QPaintEvent*) { QPainter painter(this); paint_peer_profile_background(painter,rect(),color_,QColor(design::native_settings_colors().divider),profile_height_limit_); }
 
 NativePeerColorCover::NativePeerColorCover(QWidget* parent):QWidget(parent) { setFixedHeight(184); setAttribute(Qt::WA_TransparentForMouseEvents); }
 void NativePeerColorCover::setIdentity(QPixmap avatar,QString name,QString status) { avatar_=std::move(avatar); name_=std::move(name); status_=std::move(status); update(); }

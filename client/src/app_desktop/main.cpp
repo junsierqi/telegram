@@ -4,6 +4,7 @@
 #include "app_desktop/desktop_widgets.h"
 #include "app_desktop/desktop_assets.h"
 #include "app_desktop/desktop_peer_qr.h"
+#include "app_desktop/desktop_profile_header.h"
 #include "app_desktop/assets/native/qrcodegen/qrcodegen.hpp"
 #include "app_desktop/preview_backend.h"
 #include "app_desktop/prepared_files.h"
@@ -830,6 +831,7 @@ public:
         if(header_inset_==height) return;
         header_inset_=height; setViewportMargins(0,height,0,0); updateOverlay();
     }
+    void setOverlayTopSkip(int height) { overlay_top_=std::max(0,height);updateOverlay(); }
 protected:
     void resizeEvent(QResizeEvent* event) override { QScrollArea::resizeEvent(event); updateOverlay(); }
     void enterEvent(QEnterEvent* event) override { QScrollArea::enterEvent(event); hovered_=true; updateOverlay(); }
@@ -845,13 +847,15 @@ private:
     void updateOverlay() {
         if(!overlay_) return;
         { const QSignalBlocker block(overlay_); overlay_->setRange(verticalScrollBar()->minimum(),verticalScrollBar()->maximum()); overlay_->setPageStep(verticalScrollBar()->pageStep()); overlay_->setSingleStep(verticalScrollBar()->singleStep()); overlay_->setValue(verticalScrollBar()->value()); }
-        overlay_->setGeometry(width()-(solid_box_ ? 14 : 6),header_inset_,solid_box_ ? 14 : 6,std::max(0,height()-header_inset_)); overlay_->raise();
+        const auto top=overlay_top_>=0?overlay_top_:header_inset_;
+        overlay_->setGeometry(width()-(solid_box_ ? 14 : 6),top,solid_box_ ? 14 : 6,std::max(0,height()-top)); overlay_->raise();
         overlay_->setVisible(overlay_->maximum()>overlay_->minimum() && (solid_box_ || hovered_ || hide_timer_->isActive() || overlay_->isSliderDown()));
     }
     QScrollBar* overlay_=nullptr;
     QTimer* hide_timer_=nullptr;
     bool hovered_=false,solid_box_=false;
     int header_inset_=0;
+    int overlay_top_=-1;
 };
 
 class NativeSettingsDivider : public QWidget {
@@ -13211,7 +13215,7 @@ protected:
             QObject::connect(birthdayRow->button(),&QPushButton::clicked,page,[this,valid,actor,row=QPointer<QWidget>(item)]{if(!valid()||!row||!row->property("profileBirthdayEligible").toBool())return;desktop_ui::DesktopConversation self;self.conversation_id="self-profile-"+actor;self.peer_kind="user";self.title=str(display_name_->text());self.participant_user_ids={actor};send_gift_to_peer(self);});
         }
         fields->setFixedHeight(total);body->activate();
-        if(auto* content=page->findChild<QWidget*>("profileModalContent"))content->setMinimumHeight(total+85);
+        if(auto* content=page->findChild<QWidget*>("profileModalContent"))content->setMinimumHeight(total+85+128);
         const QSize preferred(392,total+269);page->resize(preferred);
         if(modal_host_->activeDialog()==page)modal_host_->present(page,preferred,20);
         refresh_native_profile_palette(page);
@@ -13231,14 +13235,14 @@ protected:
         root->setContentsMargins(0, 0, 0, 0); root->setSpacing(0);
         auto* hero = new desktop_ui::NativePeerColorBackground(dlg); hero->setObjectName("profileModalHero");
         dlg->setProperty("nativeProfileAccountId",qstr(store_.current_user_id())); dlg->setProperty("nativeProfileAccountGeneration",QVariant::fromValue<qulonglong>(session_generation_));
-        hero->setFixedHeight(184); root->addWidget(hero);
+        hero->resize(392,184);hero->setProfileHeightLimit(184);
         auto* avatar = new QLabel(hero); avatar->setObjectName("profileModalAvatar"); avatar->setGeometry(156,24,80,80);
         const QString display = args_.gui_smoke ? QStringLiteral("XZMQ") : display_name_->text().isEmpty() ? user_->text() : display_name_->text();
         avatar->setPixmap(avatar_pixmap_for(str(user_->text()), display, 80));
         attach_own_photo_action(avatar,dlg,false,"profileModalPhotoAction");
-        auto* name = new QLabel(display,hero);name->setTextFormat(Qt::PlainText);name->setTextInteractionFlags(Qt::TextSelectableByMouse|Qt::TextSelectableByKeyboard);name->setContextMenuPolicy(Qt::CustomContextMenu);name->setObjectName("profileModalName");
+        auto* name = new desktop_ui::NativeProfileHeaderLabel(display,hero);name->setTextFormat(Qt::PlainText);name->setTextInteractionFlags(Qt::TextSelectableByMouse|Qt::TextSelectableByKeyboard);name->setContextMenuPolicy(Qt::CustomContextMenu);name->setObjectName("profileModalName");
         name->setGeometry(24,113,344,20); name->setAlignment(Qt::AlignCenter);install_self_name_menu(name,dlg);
-        auto* online = new QLabel("online",hero); online->setObjectName("profileModalOnline");
+        auto* online = new desktop_ui::NativeProfileHeaderLabel("online",hero); online->setObjectName("profileModalOnline");
         online->setGeometry(24,134,344,20); online->setAlignment(Qt::AlignCenter);
         auto* edit = new QToolButton(hero); edit->setProperty("nativeSettingsHeaderIcon","edit"); edit->setProperty("nativeSettingsHeaderIconTone","body"); edit->setIcon(line_icon("edit",24,QColor("#888888")));
         edit->setGeometry(300,0,44,54); edit->setAccessibleName("Edit profile");
@@ -13247,8 +13251,8 @@ protected:
         const auto valid=[this,page=QPointer<QDialog>(dlg),provider,generation,actor,scope]{return page&&page->isVisible()&&modal_host_->activeDialog()==page&&client_==provider&&session_generation_==generation&&store_.current_user_id()==actor&&store_.account_scope()==scope;};
         if(previous){auto* back=new QToolButton(hero);back->setObjectName("profileModalBack");back->setProperty("nativeSettingsHeaderIcon","back");back->setProperty("nativeSettingsHeaderIconTone","body");back->setIcon(line_icon("back",24,native_settings_body_ink()));back->setGeometry(0,0,60,56);back->setAccessibleName("Back");QObject::connect(back,&QToolButton::clicked,dlg,[page=QPointer<QDialog>(dlg),valid]{if(valid())page->reject();});}
         dlg->setProperty("nativeProfileAccountScope",qstr(scope));
-        auto* scroll=new NativeSettingsScrollArea(dlg);scroll->setObjectName("profileModalScroll");scroll->setMinimumHeight(0);scroll->setWidgetResizable(true);root->addWidget(scroll,1);
-        auto* content=new QWidget();content->setObjectName("profileModalContent");auto* contentLayout=new QVBoxLayout(content);contentLayout->setContentsMargins(0,0,0,0);contentLayout->setSpacing(0);scroll->setWidget(content);
+        auto* scroll=new NativeSettingsScrollArea(dlg);scroll->setObjectName("profileModalScroll");scroll->setMinimumHeight(0);scroll->setWidgetResizable(true);scroll->setHeaderInset(56);root->addWidget(scroll,1);
+        auto* content=new QWidget();content->setObjectName("profileModalContent");auto* contentLayout=new QVBoxLayout(content);contentLayout->setContentsMargins(0,0,0,0);contentLayout->setSpacing(0);contentLayout->addSpacing(128);scroll->setWidget(content);
         auto* fields_block=new QWidget(content);fields_block->setObjectName("profileModalFields");auto* fields_layout=new QVBoxLayout(fields_block);fields_layout->setContentsMargins(0,7,0,13);fields_layout->setSpacing(0);contentLayout->addWidget(fields_block);
         auto* divider=new NativeSettingsDivider();divider->setObjectName("profileDivider");contentLayout->addWidget(divider);
         auto* stories=new QWidget();stories->setObjectName("profileModalStories");stories->setFixedHeight(77);contentLayout->addWidget(stories);
@@ -13279,6 +13283,7 @@ protected:
         dlg->setProperty("nativeProfileStyleTemplate",dlg->styleSheet());refresh_self_profile_details(dlg);
         auto* clock=new NativeProfileBirthdayClock(dlg,[this,page=QPointer<QDialog>(dlg),provider,generation,actor,scope]{return page&&provider==client_&&generation==session_generation_&&actor==store_.current_user_id()&&scope==store_.account_scope();},[this,key=own_birthday_key()](QDate now){return client_&&desktop_ui::is_preview_backend(*client_)?self_profile_birthday_text(QJsonDocument::fromJson(QSettings().value(key).toByteArray()).object(),now):QString();},[this,page=QPointer<QDialog>(dlg)](QDate now){if(page)update_self_profile_birthday(page,now);});clock->setObjectName("profileBirthdayClock");
         QObject::connect(qApp,&QGuiApplication::applicationStateChanged,clock,[clock](Qt::ApplicationState state){if(state==Qt::ApplicationActive)clock->poll();});
+        new desktop_ui::NativeProfileHeader(scroll,{hero,avatar,name,online,hero->findChild<QWidget*>("profileModalBack"),edit,close},[scroll](int top){scroll->setOverlayTopSkip(top);},dlg);
         present_dialog(dlg);
     }
 
@@ -17040,6 +17045,25 @@ protected:
         modal_host_->dismissAll();qApp->processEvents();std::cout<<"[ok ] self cover native selection/context/normalized copy/phone spoiler/username add-edit/stale scope guards\n";
     }
 
+    void check_preview_flexible_profile_header(QDialog* profile) {
+        const auto require=[](bool ok,const char* message){if(!ok)throw std::runtime_error(message);};
+        auto* scroll=profile->findChild<QScrollArea*>("profileModalScroll");auto* hero=profile->findChild<QWidget*>("profileModalHero");auto* avatar=profile->findChild<QLabel*>("profileModalAvatar");auto* name=profile->findChild<QLabel*>("profileModalName");auto* status=profile->findChild<QLabel*>("profileModalOnline");auto* photo=profile->findChild<QToolButton*>("profileModalPhotoAction");auto* overlay=scroll?scroll->findChild<QScrollBar*>("settingsOverlayScrollBar"):nullptr;
+        require(scroll&&hero&&avatar&&name&&status&&photo&&overlay&&profile->findChild<QObject*>("profileHeaderController"),"actual flexible profile controls missing");
+        const auto previousWindow=size();const auto previousTop=scroll->verticalScrollBar()->value();const auto fullName=name->text();const auto pixels=avatar->pixmap().toImage();
+        const auto restore=qScopeGuard([&]{name->setText(fullName);resize(previousWindow);qApp->processEvents();scroll->verticalScrollBar()->setValue(previousTop);});
+        const auto capture=[this,profile](const QString& name){if(!args_.smoke_save_dir.empty())profile->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(name+".png"));};
+        resize(700,360);qApp->processEvents();auto* bar=scroll->verticalScrollBar();require(bar->maximum()>=181,"real conditional profile cannot exercise source cover range");
+        bar->setValue(0);qApp->processEvents();require(hero->height()==184&&avatar->geometry()==QRect(156,24,80,80)&&name->y()==113&&status->y()==134&&scroll->viewport()->y()==56&&overlay->y()==184,"actual expanded Stories profile geometry differs from source");capture("self-profile-header-expanded-runtime");
+        bar->setValue(64);qApp->processEvents();require(hero->height()==120&&avatar->geometry()==QRect(171,2,50,50)&&photo->geometry()==avatar->rect()&&name->y()==61&&status->y()==81&&overlay->y()==120,"actual intermediate cover/text/avatar hitbox differs from source");capture("self-profile-header-middle-runtime");
+        bar->setValue(128);qApp->processEvents();require(hero->height()==56&&avatar->geometry()==QRect(186,-20,20,20)&&photo->geometry()==avatar->rect()&&name->x()==16&&name->y()==8&&status->x()==16&&status->y()==28&&overlay->y()==56,"actual collapsed Stories profile geometry differs from source");
+        name->setText(QString(180,'W'));qApp->processEvents();require(name->text().size()==180&&name->width()<=284,"long collapsed profile identity not retained/reserved around toolbar");name->setSelection(0,180);require(name->selectedText().size()==180,"long collapsed profile name selection lost full identity");capture("self-profile-header-long-name-runtime");name->setText(fullName);qApp->processEvents();capture("self-profile-header-collapsed-runtime");
+        const auto settle=[] {QEventLoop loop;QTimer::singleShot(310,&loop,&QEventLoop::quit);loop.exec();};
+        bar->setValue(0);QWheelEvent down(QPointF(100,40),hero->mapToGlobal(QPoint(100,40)),QPoint(),QPoint(0,-120),Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false);QApplication::sendEvent(hero,&down);settle();require(bar->value()==181,"actual cover first source wheel snap missing");QApplication::sendEvent(hero,&down);settle();require(bar->value()==180,"actual cover second source wheel snap missing");
+        QWheelEvent up(QPointF(100,40),hero->mapToGlobal(QPoint(100,40)),QPoint(),QPoint(0,120),Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false);QApplication::sendEvent(hero,&up);settle();require(bar->value()==0&&hero->height()==184,"actual cover source upward restore missing");
+        QWheelEvent track(QPointF(100,40),hero->mapToGlobal(QPoint(100,40)),QPoint(0,-37),QPoint(),Qt::NoButton,Qt::NoModifier,Qt::ScrollUpdate,false);QApplication::sendEvent(hero,&track);qApp->processEvents();require(bar->value()==37&&hero->height()==147,"actual cover pixel scroll missing");bar->setValue(0);qApp->processEvents();require(avatar->pixmap().toImage()==pixels&&name->text()==fullName,"cover scrolling resampled source avatar or changed identity");
+        std::cout<<"[ok ] actual My Profile Stories header184..56/source avatar/title/status/toolbar reserve/full name selection/hitbox/source wheel181-180-0/pixel scroll and source image restoration\n";
+    }
+
     void check_preview_self_profile_details() {
         const auto require=[](bool ok,const char* message){if(!ok)throw std::runtime_error(message);};
         const auto wait=[](const std::function<bool()>& predicate){QElapsedTimer timer;timer.start();while(!predicate()&&timer.elapsed()<5000){QEventLoop loop;QTimer::singleShot(20,&loop,&QEventLoop::quit);loop.exec();}return predicate();};
@@ -17063,6 +17087,7 @@ protected:
         namespace dt=desktop_ui::design;const auto originalTheme=dt::active_theme_variant();
         for(const auto variant:{dt::ThemeVariant::Classic,dt::ThemeVariant::Day,dt::ThemeVariant::Tinted,dt::ThemeVariant::Night}){schedule_theme_scheme(variant);require(wait([this,variant]{return stylesheet_variant_==variant;}),"conditional profile theme did not settle");require(bio->toPlainText()==text&&bio->font().pixelSize()==13&&bio->styleSheet().contains(native_settings_body_ink().name())&&link->text().contains(QString::fromUtf8(dt::native_settings_colors().active_text)),"conditional profile Bio/link retained former theme");capture(profile,"self-profile-details-"+dt::theme_name(variant).toLower()+"-runtime");}
         schedule_theme_scheme(originalTheme);require(wait([this,originalTheme]{return stylesheet_variant_==originalTheme;}),"conditional profile theme restore failed");
+        check_preview_flexible_profile_header(profile);
         qApp->processEvents();capture(profile,"self-profile-details-runtime");resize(700,360);qApp->processEvents();auto* scroll=profile->findChild<QScrollArea*>("profileModalScroll");require(scroll&&scroll->verticalScrollBar()->maximum()>0,"conditional profile fields do not scroll in short window");scroll->ensureWidgetVisible(birthday->parentWidget(),0,0);qApp->processEvents();require(birthday->parentWidget()->visibleRegion().boundingRect().height()==birthday->parentWidget()->height(),"profile birthday row/caption is clipped below scroll viewport");capture(profile,"self-profile-details-short-runtime");resize(oldWindow);qApp->processEvents();
         bool removed=false;QTimer menuTimer;menuTimer.setSingleShot(true);QObject::connect(&menuTimer,&QTimer::timeout,this,[&]{for(auto* menu:findChildren<QMenu*>("profilePersonalChannelContextMenu"))if(menu->isVisible()){for(auto* action:menu->actions())if(action->text()=="Remove"){action->trigger();removed=true;}menu->close();}});menuTimer.start(0);QContextMenuEvent context(QContextMenuEvent::Mouse,QPoint(5,5),channel->mapToGlobal(QPoint(5,5)));QApplication::sendEvent(channel,&context);require(removed&&wait([&]{return !profile->findChild<QWidget*>("profilePersonalChannel");})&&!QSettings().contains(channelKey),"personal-channel owned Remove did not refresh profile");
         QSettings().setValue(usernameKey,QString());refresh_self_profile_details(profile);qApp->processEvents();require(!profile->findChild<QLabel*>("profileLink"),"empty username retained a blank profile row");auto* qr=profile->findChild<QToolButton*>("profileModalQr");require(qr&&qr->parentWidget()->property("profileField").toString()=="mobile","empty username did not move QR to mobile row");capture(profile,"self-profile-no-username-runtime");
@@ -17161,7 +17186,8 @@ protected:
         auto* ownProfile=first_top_level("profileModal");require(ownProfile&&!first_top_level("accountInformationModal"),"My Account did not route to shared My Profile target");
         auto* ownTitle=ownProfile->findChild<QLabel*>("profileModalName");auto* profileBack=ownProfile->findChild<QToolButton*>("profileModalBack");QToolButton* profileEdit=nullptr;QToolButton* profileClose=nullptr;
         for(auto* action:ownProfile->findChildren<QToolButton*>()){if(action->accessibleName()=="Edit profile")profileEdit=action;if(action->accessibleName()=="Close profile")profileClose=action;}
-        require(ownTitle&&ownTitle->geometry()==QRect(24,113,344,20)&&(ownTitle->textInteractionFlags()&Qt::TextSelectableByMouse)&&ownTitle->font().weight()==QFont::DemiBold,"self profile source title geometry/selection/font missing");
+        const auto ownTitleWidth=ownTitle?std::min(344,ownTitle->fontMetrics().horizontalAdvance(ownTitle->text())):0;
+        require(ownTitle&&ownTitle->geometry()==QRect((392-ownTitleWidth)/2,113,ownTitleWidth,20)&&(ownTitle->textInteractionFlags()&Qt::TextSelectableByMouse)&&ownTitle->font().weight()==QFont::DemiBold,"self profile source natural title geometry/selection/font missing");
         require(profileBack&&profileBack->geometry()==QRect(0,0,60,56)&&profileEdit&&profileEdit->geometry()==QRect(300,0,44,54)&&profileClose&&profileClose->geometry()==QRect(344,0,48,56),"self profile source layer toolbar geometry missing");
         const auto identityBefore=store_;store_.set_account_scope(identityBefore.account_scope()+"-profile-stale");profileEdit->click();require(!first_top_level("accountInformationModal"),"stale profile opened former account editor");profileBack->click();require(ownProfile->isVisible(),"stale profile changed navigation stack");store_=identityBefore;
         capture(ownProfile,"my-account-profile-runtime");profileEdit->click();
@@ -17182,7 +17208,7 @@ protected:
         auto* usernameEntry=information->findChild<NativeSettingsRow*>("accountInformationUsername"); require(usernameEntry && usernameEntry->isEnabled() && usernameEntry->value()=="@xirmir","account username entry unavailable/incorrect initial value"); usernameEntry->click(); auto* usernameBox=first_top_level("accountUsernameModal"); require(usernameBox && usernameBox->width()==320,"native username box missing/width changed"); auto* usernameInput=usernameBox->findChild<QLineEdit*>("accountUsernameInput"); auto* usernameCheck=usernameBox->findChild<QLabel*>("accountUsernameCheck"); require(usernameInput && usernameCheck && usernameInput->hasFocus() && usernameBox->findChild<QPushButton*>("accountUsernameRow"),"username input/check/order row missing"); auto* usernameAbout=usernameBox->findChild<QWidget*>("accountUsernameAbout"); auto* usernameOrder=usernameBox->findChild<QLabel*>("accountUsernameOrderTitle"); require(usernameAbout && usernameOrder && usernameOrder->y()>=usernameAbout->y()+usernameAbout->height(),"initial username order heading overlaps description"); capture(usernameBox,"account-username-initial-runtime");
         usernameInput->setText("abc"); require(usernameCheck->text()=="This username is too short.","username local minimum-length error missing"); button(usernameBox,"Save")->click(); require(usernameBox->isVisible() && !QSettings().contains(usernameModelKey),"invalid username preview can persist"); usernameInput->setText("bad-name"); require(usernameCheck->text()=="Only a-z, 0-9, and underscores allowed.","username symbol error missing"); qApp->processEvents(); require(wait([usernameBox] { for(auto* motion:usernameBox->findChildren<QAbstractAnimation*>()) if(motion->state()==QAbstractAnimation::Running) return false; return true; }),"username focus animation did not settle"); capture(usernameBox,"account-username-invalid-runtime"); usernameInput->setText("occupied_preview"); require(wait([usernameCheck] { return usernameCheck->text()=="This username is already occupied."; }),"explicit occupied username fixture did not resolve"); button(usernameBox,"Cancel")->click(); qApp->processEvents(); require(usernameEntry->value()=="@xirmir" && !QSettings().contains(usernameModelKey),"username Cancel leaked local draft");
         usernameEntry->click(); usernameBox=first_top_level("accountUsernameModal"); usernameInput=usernameBox->findChild<QLineEdit*>("accountUsernameInput"); usernameCheck=usernameBox->findChild<QLabel*>("accountUsernameCheck"); usernameInput->setText("local_preview"); require(wait([usernameCheck] { return usernameCheck->property("usernameCheckKind").toInt()==1; }),"username preview availability fixture missing"); capture(usernameBox,"account-username-runtime"); button(usernameBox,"Save")->click(); qApp->processEvents(); require(usernameEntry->value()=="@local_preview" && QSettings().value(usernameModelKey).toString()=="local_preview","username local preview Save/owner refresh failed");
-        auto oldClipboard=snapshot_native_clipboard(); const auto restoreClipboard=qScopeGuard([saved=std::move(oldClipboard)]() mutable { QApplication::clipboard()->setMimeData(saved.release()); }); show_profile_qr_dialog(); auto* usernameQr=first_top_level("profileQrModal"); require(usernameQr && button(usernameQr,"Copy"),"updated username QR missing"); require(usernameQr->findChild<QWidget*>("profileQrImage")->property("qrPayload").toString()=="https://t.me/local_preview","QR still uses old preview username"); button(usernameQr,"Copy")->click();qApp->processEvents(); require(!QApplication::clipboard()->image().isNull(),"profile QR Copy did not export an image"); modal_host_->dismissTop(); qApp->processEvents();
+        auto oldClipboard=snapshot_native_clipboard(); const auto restoreClipboard=qScopeGuard([saved=std::move(oldClipboard)]() mutable { QApplication::clipboard()->setMimeData(saved.release()); }); show_profile_qr_dialog(); auto* usernameQr=first_top_level("profileQrModal"); require(usernameQr && button(usernameQr,"Copy"),"updated username QR missing"); require(usernameQr->findChild<QWidget*>("profileQrImage")->property("qrPayload").toString()=="https://t.me/local_preview","QR still uses old preview username"); QApplication::clipboard()->setText("awaiting birthday profile QR export");button(usernameQr,"Copy")->click();require(wait([page=QPointer<QWidget>(usernameQr)]{return page&&!page->property("peerQrRendering").toBool();})&&usernameQr->isVisible()&&!usernameQr->property("peerQrRendering").toBool(),"birthday profile QR export did not complete within5seconds");require(!QApplication::clipboard()->image().isNull(),"profile QR Copy did not export an image"); modal_host_->dismissTop(); qApp->processEvents();
         auto* identityStatus=information->findChild<QLabel*>("accountInformationStatus"); auto* identityName=information->findChild<QLabel*>("accountInformationName"); require(identityStatus && identityName && identityStatus->y()==identityName->y()+identityName->height()-1,"account cover lost source-1px name/status spacing");
         const int oneLineHeight=bio->height(); bio->setPlainText(QString(280,'W')); qApp->processEvents(); auto* bioCount=information->findChild<QLabel*>("accountInformationBioRemaining"); require(bio->height()==148 && bio->height()>oneLineHeight && bioCount && bioCount->parentWidget()==bio && bioCount->x()+bioCount->width()==bio->width() && bioCount->y()==7 && bioCount->text()==QString::number(bio->characterLimit()-280),"account bio wrapping/overlay count/source height clamp failed"); require(wait([&] { return bio->parentWidget()->height()>=bio->height()+10 && bio->parentWidget()->y()>=accountCover->y()+accountCover->height(); }),"expanded account bio overlaps its cover or containing flow"); accountScroll->ensureWidgetVisible(bio,0,0); qApp->processEvents(); capture(information,"account-bio-overflow-runtime");
         bio->setPlainText(""); qApp->processEvents(); require(bio->height()==oneLineHeight,"account bio did not shrink after clearing");

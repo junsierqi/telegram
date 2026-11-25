@@ -524,10 +524,12 @@ class NativePeerColorBackground final : public QWidget {
 public:
     explicit NativePeerColorBackground(QWidget* parent=nullptr);
     void setProfileColor(NativePeerColorChoice color);
+    void setProfileHeightLimit(int height);
 protected:
     void paintEvent(QPaintEvent* event) override;
 private:
     NativePeerColorChoice color_;
+    int profile_height_limit_=0;
 };
 
 class NativePeerColorCover final : public QWidget {
