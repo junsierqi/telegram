@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 
 namespace telegram_like::client::app_desktop {
@@ -28,7 +29,89 @@ bool validStoryPhoto(const NativeStoryPhoto& photo){
         &&(!photo.downloadProgress||(std::isfinite(*photo.downloadProgress)&&*photo.downloadProgress>=0&&*photo.downloadProgress<=1));
 }
 void checkProgress(double value){if(!std::isfinite(value)||value<0||value>1)throw std::invalid_argument("Invalid photo download progress");}
+void checkScale(int value){if(value<=0)throw std::invalid_argument("Invalid caption interface scale");}
+int boundedInt(double value){return int(std::clamp(value,double(std::numeric_limits<int>::min()),double(std::numeric_limits<int>::max())));}
+bool opposite(int a,int b){return (a<0&&b>0)||(a>0&&b<0);}
 }
+
+void NativeCaptionElasticMotion::track(NativeCaptionScrollPhase phase,int delta,qint64 eventTime,qint64 now,int styleScalePercent){
+    checkScale(styleScalePercent);eventTime=eventTime?eventTime:now;
+    const bool momentum=phase==NativeCaptionScrollPhase::Momentum;
+    if(phase!=NativeCaptionScrollPhase::Update&&!momentum){
+        if(phase==NativeCaptionScrollPhase::Begin){velocity_=0;velocityTime_=0;lastEvent_=eventTime;pending_=0;}
+        lastMomentum_=false;return;
+    }
+    const auto elapsed=lastEvent_?eventTime-lastEvent_:0;
+    if(elapsed>0&&elapsed<100){const auto limit=6000.*styleScalePercent/100.;velocity_=std::clamp(delta*1000./elapsed,-limit,limit);velocityTime_=now;}
+    else if(!momentum||lastMomentum_){velocity_=0;velocityTime_=now;}
+    lastEvent_=eventTime;lastMomentum_=momentum;
+}
+void NativeCaptionElasticMotion::addOverscroll(int delta,bool touch,int styleScalePercent){
+    checkScale(styleScalePercent);delta=boundedInt(double(delta)*(touch?2.:1.));
+    if(!delta)return;
+    if(!accumulated_){
+        if(opposite(pending_,delta))pending_=0;
+        pending_=boundedInt(double(pending_)+delta);
+        const auto minimum=std::max(1,boundedInt(std::round(10.*styleScalePercent/100.-.01)));
+        if(std::abs(double(pending_))<minimum)return;
+        delta=pending_;pending_=0;
+    }
+    const auto next=boundedInt(double(accumulated_)+delta);
+    accumulated_=opposite(accumulated_,next)?0:next;
+    offset_=boundedInt(std::round(accumulated_/20.));
+}
+int NativeCaptionElasticMotion::reconcile(int delta){
+    if(delta&&offset_&&!returning_&&opposite(offset_,delta)){
+        const int unwound=offset_<0?std::min(boundedInt(double(offset_)+delta),0):std::max(boundedInt(double(offset_)+delta),0);
+        delta-=unwound-offset_;offset_=unwound;accumulated_=boundedInt(offset_*20.);
+    }
+    return delta;
+}
+void NativeCaptionElasticMotion::startReturn(int side,qint64 now){
+    if(side!=-1&&side!=1)throw std::invalid_argument("Invalid caption spring side");
+    side_=side;x0_=offset_;v0_=velocityTime_&&now-velocityTime_<=100?velocity_:0.;
+    const auto reference=x0_?x0_:double(side_);const auto push=v0_*.31;const auto decay=20./1.6;
+    peak_=push!=0&&((push>0)==(reference>0))?std::max(0.,1./decay-x0_/push):0.;
+    returnStart_=now;returning_=true;
+}
+void NativeCaptionElasticMotion::advance(qint64 now,bool animations){
+    if(!returning_)return;
+    const auto elapsed=std::max<qint64>(0,now-returnStart_);const auto time=std::min<qint64>(1000,elapsed)/1000.;
+    const auto value=(x0_+v0_*.31*time)*std::exp(-(20./1.6)*time);const auto rounded=boundedInt(std::round(value));
+    const auto reference=x0_?x0_:double(side_);const bool crossed=value==0?x0_!=0:((value>0)!=(reference>0));
+    if(!animations||!side_||crossed||elapsed>=1000||(!rounded&&time>=peak_)){finish();return;}
+    offset_=rounded;
+}
+void NativeCaptionElasticMotion::cancelReturn(){
+    if(!returning_)return;returning_=false;side_=0;accumulated_=boundedInt(offset_*20.);
+}
+void NativeCaptionElasticMotion::finish(){returning_=false;side_=0;offset_=accumulated_=0;}
+void NativeCaptionElasticMotion::reset(){*this=NativeCaptionElasticMotion();}
+
+void NativeCaptionTouchVelocity::sample(QPoint position,qint64 now,bool automatic){
+    if(valid_){
+        const auto elapsed=now-time_;
+        if(elapsed>0){
+            const auto pixels=(position-position_)*(elapsed>1000?0:1000/int(elapsed));
+            const int y=std::abs(pixels.y())>3?pixels.y():0,x=std::abs(pixels.x())>3?pixels.x():0;
+            if(automatic){
+                const int oldY=speed_.y(),oldX=speed_.x();
+                if((oldY<=0&&y<=0)||((oldY>=0&&y>=0)&&(oldX<=0&&x<=0))||(oldX>=0&&x>=0)){
+                    speed_.setY(std::clamp(oldY+y/4,-4000,4000));speed_.setX(std::clamp(oldX+x/4,-4000,4000));
+                }else speed_={};
+            }else if(!speed_.isNull()){
+                speed_.setX(std::clamp(speed_.x()/4+x*3/4,-2500,2500));speed_.setY(std::clamp(speed_.y()/4+y*3/4,-2500,2500));
+            }else speed_={x,y};
+        }
+    }else valid_=true;
+    time_=now;position_=position;
+}
+void NativeCaptionTouchVelocity::decelerate(int elapsed){
+    if(elapsed<0)throw std::invalid_argument("Invalid caption momentum elapsed time");
+    const int x=speed_.x(),y=speed_.y();speed_.setX(x==0?x:x>0?std::max(0,x-elapsed):std::min(0,x+elapsed));speed_.setY(y==0?y:y>0?std::max(0,y-elapsed):std::min(0,y+elapsed));
+}
+void NativeCaptionTouchVelocity::reset(){speed_={};valid_=false;}
+
 void NativeStoryRadialAnimation::start(double progress,qint64 now){
     checkProgress(progress);first_=lastStart_=lastTime_=now;from_=current_=qRound(progress*5744);to_=qRound(std::max(progress,.0001)*5744);active_=true;
 }
@@ -61,7 +144,7 @@ NativeStoriesPhotoViewer::NativeStoriesPhotoViewer(std::vector<NativeStoryPhoto>
     loading_timer_.setObjectName("storyPhotoLoadingTimer");loading_timer_.setInterval(16);QObject::connect(&loading_timer_,&QTimer::timeout,this,[this]{pollLoading();});
     QObject::connect(&timer_,&QTimer::timeout,this,[this]{poll();});refreshIdentity();
 }
-NativeStoriesPhotoViewer::~NativeStoriesPhotoViewer(){timer_.stop();loading_timer_.stop();if(destructionCleanup)destructionCleanup();}
+NativeStoriesPhotoViewer::~NativeStoriesPhotoViewer(){closed_=true;timer_.stop();loading_timer_.stop();if(destructionCleanup)destructionCleanup();}
 void NativeStoriesPhotoViewer::setBottomShadow(QImage shadow){bottomShadow_=std::move(shadow);update();}
 
 void NativeStoriesPhotoViewer::setThumbnailPrepare(std::function<QImage(QImage)> prepare){thumbnailPrepare_=std::move(prepare);thumbnailKey_=0;preparedThumbnail_={};update();}
@@ -177,7 +260,7 @@ bool NativeStoriesPhotoViewer::eventFilter(QObject* watched,QEvent* event){
 }
 void NativeStoriesPhotoViewer::resizeEvent(QResizeEvent* event){QWidget::resizeEvent(event);if(geometryChanged)geometryChanged();}
 void NativeStoriesPhotoViewer::keyPressEvent(QKeyEvent* event){
-    if(event->matches(QKeySequence::Copy)){if(copyRequested)copyRequested();event->accept();return;}
+    if(event->matches(QKeySequence::Copy)||event->key()==Qt::Key_Copy){if(copyRequested)copyRequested();event->accept();return;}
     if(event->matches(QKeySequence::Save)||event->matches(QKeySequence::SaveAs)){if(saveRequested)saveRequested();event->accept();return;}
     if(event->key()==Qt::Key_Escape){close();event->accept();return;}
     if(event->key()==Qt::Key_Space){if(!held_&&!event->isAutoRepeat())setPaused(!paused_);event->accept();return;}

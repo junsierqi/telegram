@@ -24,6 +24,48 @@ struct NativeStoryPhoto {
     NativeRichTextState caption;
 };
 struct NativeStoryRadialState {double opacity=0;int from=0,length=0;bool active=false;};
+enum class NativeCaptionScrollPhase {None,Begin,Update,Momentum,End};
+struct NativeCaptionElasticState {
+    int offset=0,accumulated=0;
+    double velocity=0;
+    bool returning=false;
+};
+// ElasticScroll Real sides with zero default/pull distance, as used by the
+// original CaptionFullView. Event timestamps and receipt clocks are distinct;
+// styleScalePercent is logical interface scaling, not the display's pixel ratio.
+class NativeCaptionElasticMotion {
+public:
+    void track(NativeCaptionScrollPhase phase,int delta,qint64 eventTime,qint64 now,int styleScalePercent=100);
+    void addOverscroll(int delta,bool touch=false,int styleScalePercent=100);
+    // ReconcileStretchAndScroll consumes reverse input1:1 before the force
+    // mapping. Callers cancel a return for new direct input before this step.
+    [[nodiscard]] int reconcile(int delta);
+    void startReturn(int side,qint64 now);
+    void advance(qint64 now,bool animations=true);
+    void cancelReturn();
+    void reset();
+    [[nodiscard]] NativeCaptionElasticState state()const{return {offset_,accumulated_,velocity_,returning_};}
+private:
+    void finish();
+    int offset_=0,accumulated_=0,pending_=0,side_=0;
+    qint64 lastEvent_=0,velocityTime_=0,returnStart_=0;
+    double velocity_=0,x0_=0,v0_=0,peak_=0;
+    bool lastMomentum_=false,returning_=false;
+};
+// Source touchUpdateSpeed/touchDeaccelerate. QPoint's integer operations are
+// intentional: smoothing and flick deltas must use the original rounding.
+class NativeCaptionTouchVelocity {
+public:
+    void sample(QPoint position,qint64 now,bool automatic=false);
+    void decelerate(int elapsed);
+    void reset();
+    [[nodiscard]] QPoint speed()const{return speed_;}
+    [[nodiscard]] QPoint delta(int elapsed)const{return speed_*elapsed/1000;}
+private:
+    QPoint position_,speed_;
+    qint64 time_=0;
+    bool valid_=false;
+};
 // Ui::RadialAnimation arithmetic; photo callers apply the source350ms shift.
 class NativeStoryRadialAnimation {
 public:
