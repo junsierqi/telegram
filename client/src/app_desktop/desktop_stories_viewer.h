@@ -25,6 +25,48 @@ struct NativeStoryPhoto {
 };
 struct NativeStoryRadialState {double opacity=0;int from=0,length=0;bool active=false;};
 enum class NativeCaptionScrollPhase {None,Begin,Update,Momentum,End};
+struct NativeCaptionScrollState {
+    int fullSize=0,visibleFrom=0,visibleTill=0;
+    bool operator==(const NativeCaptionScrollState&)const=default;
+};
+struct NativeCaptionBarGeometry {QRect area,thumb;};
+[[nodiscard]] NativeCaptionBarGeometry native_caption_bar_geometry(NativeCaptionScrollState state,int width,int height);
+class NativeCaptionScrollBar final : public QWidget {
+public:
+    explicit NativeCaptionScrollBar(QWidget* parent);
+    std::function<void(int)> scrollTo;
+    std::function<bool()> animationAllowed;
+    QColor trackColor{0,0,0,26},trackOverColor{0,0,0,44},thumbColor{0,0,0,83},thumbOverColor{0,0,0,122};
+    void setScrollState(NativeCaptionScrollState state);
+    void setShown(bool shown);
+    void stop();
+    [[nodiscard]] NativeCaptionBarGeometry barGeometry()const{return geometry_;}
+protected:
+    bool event(QEvent*)override;
+    void paintEvent(QPaintEvent*)override;
+    void resizeEvent(QResizeEvent*)override;
+    void enterEvent(QEnterEvent*)override;
+    void leaveEvent(QEvent*)override;
+    void mouseMoveEvent(QMouseEvent*)override;
+    void mousePressEvent(QMouseEvent*)override;
+    void mouseReleaseEvent(QMouseEvent*)override;
+    void hideEvent(QHideEvent*)override;
+    void wheelEvent(QWheelEvent*)override;
+private:
+    struct Fade {double from=0,to=0;qint64 started=0;};
+    void refreshGeometry();
+    void retarget(Fade& fade,double target);
+    [[nodiscard]] double value(const Fade& fade)const;
+    void highlight(bool before);
+    [[nodiscard]] int scaleToBar(int delta)const;
+    QTimer hideTimer_,animationTimer_;
+    NativeCaptionScrollState state_;
+    NativeCaptionBarGeometry geometry_;
+    Fade shownFade_,overFade_,highlightFade_;
+    bool shown_=false,over_=false,overBar_=false,dragging_=false;
+    QPoint dragPosition_;
+    int dragOverscroll_=0;
+};
 struct NativeCaptionElasticState {
     int offset=0,accumulated=0;
     double velocity=0;

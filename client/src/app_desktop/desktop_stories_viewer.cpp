@@ -2,6 +2,8 @@
 
 #include <QCloseEvent>
 #include <QContextMenuEvent>
+#include <QEnterEvent>
+#include <QHideEvent>
 #include <QFontMetricsF>
 #include <QKeyEvent>
 #include <QKeySequence>
@@ -11,6 +13,7 @@
 #include <QPainterPath>
 #include <QSet>
 #include <QResizeEvent>
+#include <QWheelEvent>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -33,6 +36,66 @@ void checkScale(int value){if(value<=0)throw std::invalid_argument("Invalid capt
 int boundedInt(double value){return int(std::clamp(value,double(std::numeric_limits<int>::min()),double(std::numeric_limits<int>::max())));}
 bool opposite(int a,int b){return (a<0&&b>0)||(a>0&&b<0);}
 }
+
+NativeCaptionBarGeometry native_caption_bar_geometry(NativeCaptionScrollState state,int width,int height){
+    const int thickness=width-6,available=height-6;
+    if(state.fullSize<=0||state.visibleFrom>=state.visibleTill||thickness<=0||height<6+2*thickness)return {};
+    const int visible=state.visibleTill-state.visibleFrom,scrollable=state.fullSize-visible;
+    const int wanted=int(qint64(available)*visible/state.fullSize);
+    if(wanted>=available)return {};
+    const int bar=std::max(std::min(40,available/2),wanted),outside=available-bar;
+    const int from=int(qint64(outside)*state.visibleFrom/scrollable),till=from+bar;
+    const int cutFrom=std::clamp(from,0,available-thickness),cutTill=std::clamp(till,thickness,available);
+    return {{3,3,thickness,available},{3,3+cutFrom,thickness,cutTill-cutFrom}};
+}
+NativeCaptionScrollBar::NativeCaptionScrollBar(QWidget* parent):QWidget(parent),hideTimer_(this),animationTimer_(this){
+    setAutoFillBackground(false);setAttribute(Qt::WA_TranslucentBackground);setStyleSheet("background:transparent;");
+    setObjectName("storyCaptionOverlayScrollBar");setAccessibleName("Scroll story caption");setFocusPolicy(Qt::NoFocus);setAttribute(Qt::WA_NoMousePropagation);setMouseTracking(false);
+    hideTimer_.setSingleShot(true);hideTimer_.setInterval(1000);hideTimer_.setObjectName("storyCaptionBarHideTimer");
+    animationTimer_.setInterval(16);animationTimer_.setObjectName("storyCaptionBarAnimationTimer");
+    connect(&hideTimer_,&QTimer::timeout,this,[this]{setShown(false);});
+    connect(&animationTimer_,&QTimer::timeout,this,[this]{update();const auto now=monotonicNow();if((animationAllowed&&!animationAllowed())||(now-shownFade_.started>=150&&now-overFade_.started>=150&&now-highlightFade_.started>=150))animationTimer_.stop();});hide();
+}
+double NativeCaptionScrollBar::value(const Fade& fade)const{
+    if(animationAllowed&&!animationAllowed())return fade.to;
+    const double progress=std::clamp((monotonicNow()-fade.started)/150.,0.,1.);return fade.from+(fade.to-fade.from)*progress;
+}
+void NativeCaptionScrollBar::retarget(Fade& fade,double target){
+    fade={value(fade),target,monotonicNow()};
+    if(!animationAllowed||animationAllowed())animationTimer_.start();update();
+}
+void NativeCaptionScrollBar::refreshGeometry(){geometry_=native_caption_bar_geometry(state_,width(),height());setVisible(!geometry_.thumb.isEmpty());update();}
+void NativeCaptionScrollBar::setScrollState(NativeCaptionScrollState state){if(state_==state)return;state_=state;refreshGeometry();setShown(true);}
+void NativeCaptionScrollBar::setShown(bool shown){const bool changed=shown_!=shown;shown_=shown;if(shown)hideTimer_.start();if(changed)retarget(shownFade_,shown?1.:0.);update();}
+void NativeCaptionScrollBar::highlight(bool before){if(before!=(overBar_||dragging_))retarget(highlightFade_,(overBar_||dragging_)?1.:0.);}
+void NativeCaptionScrollBar::stop(){hideTimer_.stop();animationTimer_.stop();shown_=over_=overBar_=dragging_=false;dragOverscroll_=0;shownFade_=overFade_=highlightFade_={};}
+void NativeCaptionScrollBar::paintEvent(QPaintEvent*){
+    if(geometry_.thumb.isEmpty())return;const double light=value(highlightFade_),over=std::max(value(overFade_),light),shown=std::max(value(shownFade_),over);if(shown<1./255)return;
+    const auto mix=[](QColor a,QColor b,double ratio){return QColor(qRound(a.red()+(b.red()-a.red())*ratio),qRound(a.green()+(b.green()-a.green())*ratio),qRound(a.blue()+(b.blue()-a.blue())*ratio),qRound(a.alpha()+(b.alpha()-a.alpha())*ratio));};
+    auto track=mix(trackColor,trackOverColor,over),thumb=mix(thumbColor,thumbOverColor,light);track.setAlpha(qRound(track.alpha()*shown));thumb.setAlpha(qRound(thumb.alpha()*shown));
+    QPainter painter(this);painter.setRenderHint(QPainter::Antialiasing);painter.setPen(Qt::NoPen);painter.setBrush(track);painter.drawRoundedRect(geometry_.area,2,2);painter.setBrush(thumb);painter.drawRoundedRect(geometry_.thumb,2,2);
+}
+void NativeCaptionScrollBar::resizeEvent(QResizeEvent*){refreshGeometry();}
+void NativeCaptionScrollBar::enterEvent(QEnterEvent*){hideTimer_.stop();setMouseTracking(true);if(!over_){over_=true;retarget(overFade_,1.);}}
+void NativeCaptionScrollBar::leaveEvent(QEvent*){if(!dragging_)setMouseTracking(false);over_=false;retarget(overFade_,0.);const bool before=overBar_||dragging_;overBar_=false;highlight(before);if(shown_)hideTimer_.start();}
+int NativeCaptionScrollBar::scaleToBar(int delta)const{const int scrollable=state_.fullSize-(state_.visibleTill-state_.visibleFrom),outside=geometry_.area.height()-geometry_.thumb.height();return outside<=0||scrollable<=outside?delta:int(qint64(delta)*scrollable/outside);}
+void NativeCaptionScrollBar::mouseMoveEvent(QMouseEvent* event){
+    const bool before=overBar_||dragging_;overBar_=geometry_.thumb.contains(event->position().toPoint());highlight(before);
+    if(!dragging_||geometry_.thumb.isEmpty())return;
+    const auto position=event->globalPosition().toPoint();int change=scaleToBar(position.y()-dragPosition_.y());dragPosition_=position;
+    if(opposite(dragOverscroll_,change)){const int rest=change<0?std::max(dragOverscroll_+change,0):std::min(dragOverscroll_+change,0);change-=rest-dragOverscroll_;dragOverscroll_=rest;}
+    if(change){const int next=std::clamp(state_.visibleFrom+change,std::min(state_.visibleFrom,0),std::max(state_.visibleFrom,state_.fullSize-(state_.visibleTill-state_.visibleFrom)));const int applied=next-state_.visibleFrom;if(change!=applied)dragOverscroll_=opposite(dragOverscroll_,change)?change:dragOverscroll_+change;if(scrollTo)scrollTo(next);}
+    event->accept();
+}
+void NativeCaptionScrollBar::mousePressEvent(QMouseEvent* event){
+    if(geometry_.thumb.isEmpty())return;const bool before=overBar_||dragging_;dragging_=true;highlight(before);dragPosition_=event->globalPosition().toPoint();dragOverscroll_=0;
+    // The original hover hit state determines whether a press jumps the track.
+    if(!overBar_){const int start=geometry_.area.y(),full=geometry_.area.height(),bar=geometry_.thumb.height(),half=bar/2;const int middle=std::clamp(event->position().toPoint().y(),start+half,start+full+half-bar);const int range=state_.fullSize-(state_.visibleTill-state_.visibleFrom);if(full>bar&&scrollTo)scrollTo(int(qint64(range)*(middle-half-start)/(full-bar)));}event->accept();
+}
+void NativeCaptionScrollBar::mouseReleaseEvent(QMouseEvent* event){const bool before=overBar_||dragging_;dragging_=false;highlight(before);if(!over_)setMouseTracking(false);event->accept();}
+void NativeCaptionScrollBar::hideEvent(QHideEvent*){stop();}
+bool NativeCaptionScrollBar::event(QEvent* event){setAttribute(Qt::WA_NoMousePropagation,event->type()!=QEvent::Wheel);return QWidget::event(event);}
+void NativeCaptionScrollBar::wheelEvent(QWheelEvent* event){event->ignore();}
 
 void NativeCaptionElasticMotion::track(NativeCaptionScrollPhase phase,int delta,qint64 eventTime,qint64 now,int styleScalePercent){
     checkScale(styleScalePercent);eventTime=eventTime?eventTime:now;
