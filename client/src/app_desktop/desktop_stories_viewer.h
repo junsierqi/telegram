@@ -38,6 +38,15 @@ struct NativeStoryViewsSnapshot {
     bool operator==(const NativeStoryViewsSnapshot&)const=default;
 };
 struct NativeStoryRecentViewsGeometry {QRect widget;QPoint avatars,text;int avatarsWidth=0;};
+class NativeStoryViewPointerPolicy {
+public:
+    void reset(QPoint origin){origin_=origin;motions_=0;}
+    void moved(){if(motions_<7)++motions_;}
+    [[nodiscard]] bool permits(QPoint global,int dragDistance)const{return motions_>6||(origin_-global).manhattanLength()>dragDistance;}
+private:
+    QPoint origin_;
+    int motions_=0;
+};
 [[nodiscard]] NativeStoryRecentViewsGeometry native_story_recent_views_geometry(QRect outer,int count,int textWidth,int textHeight);
 [[nodiscard]] QImage native_story_recent_avatar(const QImage& image,bool topMost,qreal pixelRatio);
 class NativeStoryRecentViewsBar final : public QWidget {
@@ -70,24 +79,39 @@ private:
 class NativeStoryViewRow final : public QAbstractButton {
 public:
     explicit NativeStoryViewRow(QWidget* parent);
+    ~NativeStoryViewRow()override;
     void setEntry(std::optional<NativeStoryViewEntry> entry);
     void setSelected(bool selected);
     std::function<bool()> contextValid;
     std::function<void(const NativeStoryViewEntry&)> activated;
     std::function<void()> hovered;
+    std::function<void()> emptyActivated;
+    std::function<bool(QPoint)> pointerAllowed;
+    std::function<void(QPoint)> pointerMoved,draggedOutside,releasedOutside;
+    std::function<void()> pointerCancelled;
+    std::function<void(QPointF,QRect)> pressEffect;
+    std::function<void()> releaseEffect,clearEffect;
+    std::function<void(QPainter&)> paintEffect;
     // The app can provide its shared native rich-text/emoji painter.
     std::function<void(QPainter&,const NativeStoryViewEntry&,bool)> paintText;
-    QColor background{44,51,61},backgroundOver{55,64,75},foreground=Qt::white,subtext{255,255,255,128};
+    QColor background{41,45,51},backgroundOver{53,59,68},foreground=Qt::white,subtext{255,255,255,128};
     QImage dateIcon,dateIconOver,reactionImage;
     QPoint dateIconPosition{50,16};
     int scrollBarSkip=0;
+    void cancelPointer(bool invalidate=false);
 protected:
     void paintEvent(QPaintEvent*)override;
     void enterEvent(QEnterEvent*)override;
     void leaveEvent(QEvent*)override;
+    void mousePressEvent(QMouseEvent*)override;
+    void mouseMoveEvent(QMouseEvent*)override;
+    void mouseReleaseEvent(QMouseEvent*)override;
+    void hideEvent(QHideEvent*)override;
 private:
     std::optional<NativeStoryViewEntry> entry_;
     bool selected_=false;
+    Qt::MouseButton pointerButton_=Qt::NoButton;
+    bool invalidated_=false;
 };
 
 enum class NativeStoryLoadState {Ready,Loading,Stopped};
@@ -155,6 +179,7 @@ public:
     std::function<void()> activating;
     std::function<void(int)> requestMore;
     std::function<void(NativeStoryViewRow*,const NativeStoryViewEntry&)> configureRow;
+    std::function<void(NativeStoryViewRow*)> configureSurface;
     std::function<bool()> animationAllowed;
     void setSnapshot(NativeStoryViewsSnapshot snapshot);
     void popupAbove(QRect anchor);
@@ -167,6 +192,10 @@ private:
     void rebuild();
     void updateScrollBar();
     void selectRow(int index);
+    void dragTo(QPoint global);
+    void releaseTo(QPoint global);
+    [[nodiscard]] int rowAt(QPoint global)const;
+    QWidget* padded_=nullptr;
     QWidget* body_=nullptr;
     QScrollArea* scroll_=nullptr;
     NativeCaptionScrollBar* bar_=nullptr;
@@ -174,6 +203,10 @@ private:
     NativeStoryViewsSnapshot snapshot_;
     int limit_=50,selected_=-1,requested_=0;
     bool rebuilding_=false;
+    NativeStoryViewPointerPolicy pointer_;
+    QString dragEntry_,dragPeer_;
+    bool crossDrag_=false;
+    int dragRow_=-1;
 };
 struct NativeCaptionElasticState {
     int offset=0,accumulated=0;

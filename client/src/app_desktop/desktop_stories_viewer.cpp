@@ -1,6 +1,9 @@
 #include "app_desktop/desktop_stories_viewer.h"
 
 #include <QCloseEvent>
+#include <QApplication>
+#include <QCursor>
+#include <QPointer>
 #include <QContextMenuEvent>
 #include <QEnterEvent>
 #include <QHideEvent>
@@ -85,16 +88,48 @@ void NativeStoryRecentViewsBar::mousePressEvent(QMouseEvent* event){if(event->bu
 void NativeStoryRecentViewsBar::mouseReleaseEvent(QMouseEvent* event){event->accept();}
 
 NativeStoryViewRow::NativeStoryViewRow(QWidget* parent):QAbstractButton(parent){
-    setObjectName("storyViewRow");setFixedHeight(40);setMinimumWidth(240);setMaximumWidth(240);setFocusPolicy(Qt::NoFocus);setAttribute(Qt::WA_NoMousePropagation);QFont body("Open Sans");body.setPixelSize(13);setFont(body);
-    connect(this,&QAbstractButton::clicked,this,[this]{if(entry_&&(!contextValid||contextValid())&&activated){const auto callback=activated;const auto entry=*entry_;callback(entry);}});
+    setObjectName("storyViewRow");setFixedHeight(40);setMinimumWidth(240);setMaximumWidth(240);setFocusPolicy(Qt::NoFocus);setMouseTracking(true);setAttribute(Qt::WA_NoMousePropagation);QFont body("Open Sans");body.setPixelSize(13);setFont(body);
+    connect(this,&QAbstractButton::clicked,this,[this]{if(contextValid&&!contextValid())return;if(entry_&&activated){const auto callback=activated;const auto entry=*entry_;callback(entry);}else if(!entry_&&emptyActivated){const auto callback=emptyActivated;callback();}});
 }
-void NativeStoryViewRow::setEntry(std::optional<NativeStoryViewEntry> entry){if(entry_!=entry)setDown(false);entry_=std::move(entry);if(!entry_)for(auto* child:findChildren<QWidget*>(QString(),Qt::FindDirectChildrenOnly))child->hide();setAccessibleName(entry_?entry_->peer.name:QStringLiteral("Loading story viewer"));update();}
+void NativeStoryViewRow::cancelPointer(bool invalidate){
+    invalidated_=invalidate;pointerButton_=Qt::NoButton;setDown(false);if(clearEffect)clearEffect();if(pointerCancelled)pointerCancelled();
+}
+NativeStoryViewRow::~NativeStoryViewRow(){pointerCancelled={};if(clearEffect)clearEffect();}
+void NativeStoryViewRow::setEntry(std::optional<NativeStoryViewEntry> entry){
+    const bool changed=bool(entry_)!=bool(entry)||(entry_&&entry&&(entry_->id!=entry->id||entry_->peer.id!=entry->peer.id));
+    if(changed&&(pointerButton_!=Qt::NoButton||isDown()))cancelPointer(true);
+    entry_=std::move(entry);if(!entry_)for(auto* child:findChildren<QWidget*>(QString(),Qt::FindDirectChildrenOnly))child->hide();setAccessibleName(entry_?entry_->peer.name:QStringLiteral("Loading story viewer"));update();
+}
 void NativeStoryViewRow::setSelected(bool selected){if(selected_==selected)return;selected_=selected;update();}
 void NativeStoryViewRow::enterEvent(QEnterEvent*){setSelected(true);if(hovered)hovered();}
 void NativeStoryViewRow::leaveEvent(QEvent*){setSelected(false);}
+void NativeStoryViewRow::hideEvent(QHideEvent* event){cancelPointer();QAbstractButton::hideEvent(event);}
+void NativeStoryViewRow::mousePressEvent(QMouseEvent* event){
+    const auto global=event->globalPosition().toPoint();if((contextValid&&!contextValid())||(pointerAllowed&&!pointerAllowed(global))||event->button()==Qt::NoButton){event->accept();return;}
+    invalidated_=false;pointerButton_=event->button();if(pressEffect)pressEffect(event->position(),rect());
+    if(event->button()==Qt::LeftButton)QAbstractButton::mousePressEvent(event);else{setDown(rect().contains(event->position().toPoint()));event->accept();Q_EMIT pressed();}
+}
+void NativeStoryViewRow::mouseMoveEvent(QMouseEvent* event){
+    const auto global=event->globalPosition().toPoint();if(pointerMoved)pointerMoved(global);
+    if((contextValid&&!contextValid())||(pointerAllowed&&!pointerAllowed(global))){event->accept();return;}
+    const bool inside=rect().contains(event->position().toPoint());setSelected(inside);if(inside&&hovered)hovered();
+    if(pointerButton_==Qt::LeftButton&&!inside&&draggedOutside)draggedOutside(global);
+    if(pointerButton_!=Qt::NoButton&&pointerButton_!=Qt::LeftButton){setDown(inside);event->accept();return;}QAbstractButton::mouseMoveEvent(event);
+}
+void NativeStoryViewRow::mouseReleaseEvent(QMouseEvent* event){
+    const auto global=event->globalPosition().toPoint();if(invalidated_||(contextValid&&!contextValid())||(pointerAllowed&&!pointerAllowed(global))){cancelPointer();event->accept();return;}
+    const auto was=pointerButton_;pointerButton_=Qt::NoButton;const bool inside=rect().contains(event->position().toPoint());
+    if(was==Qt::LeftButton&&!inside&&releasedOutside){setDown(false);if(releaseEffect)releaseEffect();const auto callback=releasedOutside;event->accept();callback(global);return;}
+    if(was==Qt::LeftButton&&event->button()==Qt::LeftButton){if(releaseEffect)releaseEffect();QAbstractButton::mouseReleaseEvent(event);return;}
+    bool activate=was!=Qt::NoButton&&inside&&isDown();if(was==Qt::NoButton&&inside&&event->button()==Qt::LeftButton)activate=true;
+#ifdef Q_OS_UNIX
+    if(inside&&event->button()==Qt::RightButton)activate=true;
+#endif
+    setDown(false);if(releaseEffect)releaseEffect();event->accept();const QPointer<NativeStoryViewRow> alive(this);if(was!=Qt::NoButton)Q_EMIT released();if(alive&&activate)Q_EMIT clicked(false);
+}
 void NativeStoryViewRow::paintEvent(QPaintEvent*){
-    QPainter painter(this);painter.setRenderHint(QPainter::Antialiasing);painter.fillRect(rect(),selected_&&isEnabled()?backgroundOver:background);painter.setPen(Qt::NoPen);
-    if(!entry_){auto ink=foreground;ink.setAlphaF(ink.alphaF()*.2);painter.setBrush(ink);painter.drawEllipse(QRect(13,5,30,30));const int h=QFontMetrics(font()).height()/2;painter.drawRoundedRect(QRect(57,(height()-h)/2,166,h),h/2.,h/2.);return;}
+    QPainter painter(this);painter.setRenderHint(QPainter::Antialiasing);if(auto* menu=qobject_cast<QMenu*>(window())){const auto origin=mapTo(menu,QPoint());QPainterPath path;path.addRoundedRect(QRectF(-origin.x(),-origin.y(),menu->width(),menu->height()),7,7);painter.setClipPath(path);}painter.fillRect(rect(),selected_&&isEnabled()?backgroundOver:background);if(paintEffect){painter.save();painter.setClipRect(rect(),Qt::IntersectClip);paintEffect(painter);painter.restore();}painter.setPen(Qt::NoPen);
+    if(!entry_){auto ink=foreground;ink.setAlphaF(ink.alphaF()*.2);painter.setBrush(ink);painter.drawEllipse(QRect(13,5,30,30));const int h=QFontMetrics(font()).height()/2;painter.drawRoundedRect(QRect(57,(height()-h)/2,std::max(0,166-scrollBarSkip),h),h/2.,h/2.);return;}
     const auto& entry=*entry_;if(!entry.peer.avatar.isNull()){QPainterPath path;path.addEllipse(QRect(13,5,30,30));painter.save();painter.setClipPath(path);painter.drawImage(QRect(13,5,30,30),entry.peer.avatar,entry.peer.avatar.rect());painter.restore();}
     if(paintText)paintText(painter,entry,selected_);else{
         const QString date=entry.status.isEmpty()?entry.date.toString("hh:mm"):entry.status;const bool withDate=!date.isEmpty();const int reactionSkip=reactionImage.isNull()?0:34,textWidth=166-scrollBarSkip-reactionSkip;
@@ -165,9 +200,9 @@ bool NativeCaptionScrollBar::event(QEvent* event){setAttribute(Qt::WA_NoMousePro
 void NativeCaptionScrollBar::wheelEvent(QWheelEvent* event){event->ignore();}
 
 NativeStoryViewsMenu::NativeStoryViewsMenu(QWidget* parent):QMenu(parent){
-    setObjectName("storyViewsMenu");setFixedWidth(240);setStyleSheet("QMenu {background:#292d33;border:none;border-radius:7px;padding:6px 0 4px;}");
-    auto* action=new QWidgetAction(this);scroll_=new QScrollArea(this);scroll_->setObjectName("storyViewsMenuScroll");scroll_->setFrameShape(QFrame::NoFrame);scroll_->setWidgetResizable(false);scroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);scroll_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);scroll_->setFixedWidth(240);scroll_->setStyleSheet("QScrollArea {background:transparent;border:none;}");
-    body_=new QWidget;body_->setObjectName("storyViewsMenuRows");scroll_->setWidget(body_);body_->setAutoFillBackground(false);body_->setStyleSheet("background:transparent;");action->setDefaultWidget(scroll_);addAction(action);
+    setObjectName("storyViewsMenu");setFixedWidth(240);setStyleSheet("QMenu {background:#292d33;border:none;border-radius:7px;padding:0;}");
+    auto* action=new QWidgetAction(this);padded_=new QWidget(this);padded_->setObjectName("storyViewsMenuPadding");padded_->setFixedWidth(240);padded_->setStyleSheet("background:transparent;");scroll_=new QScrollArea(padded_);scroll_->setObjectName("storyViewsMenuScroll");scroll_->setFrameShape(QFrame::NoFrame);scroll_->setWidgetResizable(false);scroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);scroll_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);scroll_->setFixedWidth(240);scroll_->setStyleSheet("QScrollArea {background:transparent;border:none;}");scroll_->viewport()->setAutoFillBackground(false);scroll_->viewport()->setStyleSheet("background:transparent;");
+    body_=new QWidget;body_->setObjectName("storyViewsMenuRows");scroll_->setWidget(body_);body_->setAutoFillBackground(false);body_->setStyleSheet("background:transparent;");action->setDefaultWidget(padded_);addAction(action);
     bar_=new NativeCaptionScrollBar(scroll_);bar_->setObjectName("storyViewsOverlayScrollBar");bar_->animationAllowed=[this]{return !animationAllowed||animationAllowed();};bar_->scrollTo=[this](int y){scroll_->verticalScrollBar()->setValue(y);};
     connect(scroll_->verticalScrollBar(),&QScrollBar::valueChanged,this,[this]{
         updateScrollBar();if(rebuilding_||(contextValid&&!contextValid()))return;
@@ -179,8 +214,8 @@ NativeStoryViewsMenu::NativeStoryViewsMenu(QWidget* parent):QMenu(parent){
 NativeStoryViewsMenu::~NativeStoryViewsMenu(){
     rebuilding_=true;QObject::disconnect(scroll_->verticalScrollBar(),nullptr,this,nullptr);
     bar_->stop();bar_->scrollTo={};bar_->animationAllowed={};
-    for(auto* row:rows_){row->activated={};row->contextValid={};row->hovered={};}
-    clear();rows_.clear();body_=nullptr;scroll_=nullptr;bar_=nullptr;
+    for(auto* row:rows_){row->activated={};row->contextValid={};row->hovered={};row->emptyActivated={};row->pointerAllowed={};row->pointerMoved={};row->draggedOutside={};row->releasedOutside={};row->pointerCancelled={};row->cancelPointer();}
+    clear();rows_.clear();body_=nullptr;scroll_=nullptr;bar_=nullptr;padded_=nullptr;
 }
 void NativeStoryViewsMenu::setSnapshot(NativeStoryViewsSnapshot snapshot){
     if(snapshot_==snapshot&&!rows_.empty())return;snapshot_=std::move(snapshot);if(requested_<=int(snapshot_.entries.size()))requested_=0;rebuild();
@@ -190,12 +225,16 @@ void NativeStoryViewsMenu::rebuild(){
     const int previousHeight=height(),previousScroll=scroll_->verticalScrollBar()->value();
     const int count=std::min(std::max(snapshot_.total,0),limit_);
     while(int(rows_.size())>count){delete rows_.back();rows_.pop_back();}
-    while(int(rows_.size())<count){const int index=int(rows_.size());auto* row=new NativeStoryViewRow(body_);row->hovered=[this,index]{selectRow(index);};row->contextValid=[this]{return !contextValid||contextValid();};row->activated=[this](const NativeStoryViewEntry& entry){if(contextValid&&!contextValid())return;const auto callback=chosen;if(callback&&activating)activating();if(contextValid&&!contextValid())return;hide();if(callback)callback(entry);};rows_.push_back(row);}
-    for(int i=0;i<count;++i){auto* row=rows_[i];row->move(0,i*40);row->scrollBarSkip=count*40>310?10:0;
+    while(int(rows_.size())<count){
+        const int index=int(rows_.size());auto* row=new NativeStoryViewRow(body_);row->hovered=[this,index]{selectRow(index);};row->contextValid=[this]{return !contextValid||contextValid();};
+        row->pointerAllowed=[this](QPoint global){return pointer_.permits(global,QApplication::startDragDistance());};row->pointerMoved=[this](QPoint){pointer_.moved();};row->draggedOutside=[this](QPoint global){dragTo(global);};row->releasedOutside=[this](QPoint global){releaseTo(global);};row->pointerCancelled=[this]{crossDrag_=false;dragRow_=-1;dragEntry_.clear();dragPeer_.clear();};
+        row->emptyActivated=[this]{if(!contextValid||contextValid())hide();};row->activated=[this](const NativeStoryViewEntry& entry){if(contextValid&&!contextValid())return;const auto callback=chosen;if(callback&&activating)activating();if(contextValid&&!contextValid())return;hide();if(callback)callback(entry);};rows_.push_back(row);
+    }
+    for(int i=0;i<count;++i){auto* row=rows_[i];row->move(0,i*40);row->scrollBarSkip=count*40>310?10:0;if(configureSurface)configureSurface(row);
         if(i<int(snapshot_.entries.size())){row->setEntry(snapshot_.entries[i]);if(configureRow)configureRow(row,snapshot_.entries[i]);}else row->setEntry({});row->show();
     }
-    body_->resize(240,count*40);scroll_->setFixedHeight(std::min(310,count*40));scroll_->verticalScrollBar()->setValue(previousScroll);
-    if(selected_>=count)selected_=-1;selectRow(selected_);updateScrollBar();adjustSize();
+    body_->resize(240,count*40);scroll_->setFixedHeight(std::min(310,count*40));scroll_->move(0,6);padded_->setFixedHeight(scroll_->height()+10);scroll_->verticalScrollBar()->setValue(previousScroll);
+    if(selected_>=count)selected_=-1;selectRow(selected_);updateScrollBar();if(!actions().isEmpty())actions().front()->setData(count);adjustSize();
     if(isVisible()&&height()!=previousHeight)move(x(),y()-(height()-previousHeight));
     rebuilding_=false;
 }
@@ -203,8 +242,19 @@ void NativeStoryViewsMenu::updateScrollBar(){
     if(!bar_)return;bar_->setGeometry(layoutDirection()==Qt::RightToLeft?0:230,0,10,scroll_->height());const int from=scroll_->verticalScrollBar()->value();bar_->setScrollState({body_->height(),from,from+scroll_->height()});bar_->raise();
 }
 void NativeStoryViewsMenu::popupAbove(QRect anchor){
-    if((contextValid&&!contextValid())||rows_.empty())return;adjustSize();popup(QPoint(anchor.x()+(anchor.width()-width())/2,anchor.y()-height()));
+    if((contextValid&&!contextValid())||rows_.empty())return;pointer_.reset(QCursor::pos());crossDrag_=false;dragRow_=-1;dragEntry_.clear();dragPeer_.clear();adjustSize();popup(QPoint(anchor.x()+(anchor.width()-width())/2,anchor.y()-height()));
     if(snapshot_.total>int(snapshot_.entries.size())&&requestMore){requested_=std::max(100,int(snapshot_.entries.size())+50);const auto callback=requestMore;callback(requested_);}
+}
+int NativeStoryViewsMenu::rowAt(QPoint global)const{
+    if(!scroll_->viewport()->rect().contains(scroll_->viewport()->mapFromGlobal(global)))return -1;const auto point=body_->mapFromGlobal(global);if(point.x()<0||point.x()>=240||point.y()<0)return -1;const int index=point.y()/40;return index<int(rows_.size())?index:-1;
+}
+void NativeStoryViewsMenu::dragTo(QPoint global){
+    crossDrag_=true;dragRow_=rowAt(global);selectRow(dragRow_);dragEntry_.clear();dragPeer_.clear();if(dragRow_>=0&&dragRow_<int(snapshot_.entries.size())){dragEntry_=snapshot_.entries[dragRow_].id;dragPeer_=snapshot_.entries[dragRow_].peer.id;}
+}
+void NativeStoryViewsMenu::releaseTo(QPoint global){
+    if(!crossDrag_)return;crossDrag_=false;const int index=rowAt(global);if(index<0||index!=dragRow_||(contextValid&&!contextValid())||!pointer_.permits(global,QApplication::startDragDistance()))return;
+    if(index<int(snapshot_.entries.size())){const auto& target=snapshot_.entries[index];if(target.id!=dragEntry_||target.peer.id!=dragPeer_)return;}else if(!dragEntry_.isEmpty())return;
+    auto* row=rows_[index];dragRow_=-1;dragEntry_.clear();dragPeer_.clear();row->click();
 }
 void NativeStoryViewsMenu::selectRow(int index){selected_=index;for(int i=0;i<int(rows_.size());++i)rows_[i]->setSelected(i==index);}
 void NativeStoryViewsMenu::keyPressEvent(QKeyEvent* event){
@@ -214,7 +264,7 @@ void NativeStoryViewsMenu::keyPressEvent(QKeyEvent* event){
     if((key==Qt::Key_Return||key==Qt::Key_Enter||key==Qt::Key_Space)&&selected_>=0&&selected_<int(rows_.size())){rows_[selected_]->click();event->accept();return;}
     QMenu::keyPressEvent(event);
 }
-void NativeStoryViewsMenu::hideEvent(QHideEvent* event){if(bar_)bar_->stop();QMenu::hideEvent(event);}
+void NativeStoryViewsMenu::hideEvent(QHideEvent* event){crossDrag_=false;dragRow_=-1;dragEntry_.clear();dragPeer_.clear();for(auto* row:rows_)row->cancelPointer();if(bar_)bar_->stop();QMenu::hideEvent(event);}
 
 void NativeCaptionElasticMotion::track(NativeCaptionScrollPhase phase,int delta,qint64 eventTime,qint64 now,int styleScalePercent){
     checkScale(styleScalePercent);eventTime=eventTime?eventTime:now;
