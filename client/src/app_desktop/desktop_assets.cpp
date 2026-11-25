@@ -82,6 +82,8 @@ const QHash<QString, QString>& icon_paths() {
 
 QString icon_resource_base(const QString& key) {
     // Current source consumers override the preserved reference archive.
+    if(key==QLatin1String("qr_share_when_online")) return QStringLiteral(":/controls/qr_share_when_online");
+    if(key==QLatin1String("qr_share_paid_star")) return QStringLiteral(":/controls/qr_share_paid_star");
     if(key==QLatin1String("peer_qr_fee_star")) return QStringLiteral(":/controls/peer_qr_fee_star.svg");
     if(key==QLatin1String("peer_qr_reset")) return QStringLiteral(":/controls/peer_qr_reset.svg");
     if(key==QLatin1String("peer_qr_timer_off")) return QStringLiteral(":/controls/peer_qr_timer_off.svg");
@@ -109,6 +111,21 @@ QImage tinted(QImage mask, const QColor& color) {
     painter.setCompositionMode(QPainter::CompositionMode_SourceIn);
     painter.fillRect(mask.rect(), color);
     return mask;
+}
+
+QImage qr_share_source_tint(QImage mask,const QColor& color) {
+    // style_core.cpp colorizeImage and animation_value.h shifted(QColor):
+    // retain the source's two 8-bit shifts, including low-opacity edge pixels.
+    mask=mask.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+    QImage result(mask.size(),QImage::Format_ARGB32_Premultiplied);
+    const int alpha=color.alpha(),red=(color.red()*(alpha+1))>>8;
+    const int green=(color.green()*(alpha+1))>>8,blue=(color.blue()*(alpha+1))>>8;
+    for(int y=0;y<mask.height();++y){
+        const auto* input=reinterpret_cast<const QRgb*>(mask.constScanLine(y));
+        auto* output=reinterpret_cast<QRgb*>(result.scanLine(y));
+        for(int x=0;x<mask.width();++x){const int opacity=qAlpha(input[x])+1;output[x]=qRgba((red*opacity)>>8,(green*opacity)>>8,(blue*opacity)>>8,(alpha*opacity)>>8);}
+    }
+    result.setDevicePixelRatio(mask.devicePixelRatio());return result;
 }
 
 QImage icon_alpha_mask(const QImage& encoded) {
@@ -945,7 +962,7 @@ QIcon native_icon(const QString& key, int side, const QColor& color) {
                     painter.drawImage(position, mask);
                     painter.setOpacity(1.);
                 } else {
-                    painter.drawImage(position, tinted(mask, tint));
+                    painter.drawImage(position,(key==QLatin1String("qr_share_when_online")||key==QLatin1String("qr_share_paid_star"))?qr_share_source_tint(mask,tint):tinted(mask,tint));
                 }
                 if (emoji_face) {
                     // Official Ui::EmojiButton paints this circle separately

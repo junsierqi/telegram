@@ -27,6 +27,7 @@ def main():
     parser.add_argument('--verify-only',action='store_true')
     args=parser.parse_args();payload={};assets=[];styles=[]
     for path,needles in {
+        'Telegram/SourceFiles/ui/effects/credits.style':['starIconEmoji: IconEmoji', '"payments/premium_emoji"', 'padding: margins(4px, 1px, 4px, 0px)'],
         'Telegram/SourceFiles/chat_helpers/chat_helpers.style':['"chat/input_attach"','"history_down_arrow"','"history_down_circle"','"history_down_shadow"','"history_stash_bubble-40x40"','"history_stash_arrow-40x40"','"local_storage/photos-64x64"','"local_storage/documents-64x64"','"chat/large_zip-64x64"'],
         'Telegram/SourceFiles/chat_helpers/tabbed_selector.cpp':['std::unique_ptr<Ui::TabbedSearch> MakeSearch(', 'result->queryValue('],
         'Telegram/SourceFiles/chat_helpers/stickers_list_footer.cpp':['std::vector<EmojiPtr> SearchEmoji(', 'Ui::Emoji::Find(entry)', 'keywords.queryMine(entry, exact)'],
@@ -53,7 +54,7 @@ def main():
         'Telegram/SourceFiles/editor/editor_crop.cpp':['QRectF OriginalCrop','void Crop::performCrop','void Crop::setAspectRatio'],
         'Telegram/SourceFiles/media/view/media_view.style':['mediaviewMenu: Menu(menuWithIcons)','itemBg: groupCallMenuBg','mediaviewPopupMenu: PopupMenu(defaultPopupMenu)'],
         'Telegram/SourceFiles/media/player/media_player.style':['mediaPlayerMenuCheck: icon {{ "player/player_check", mediaPlayerActiveFg }}'],
-        'Telegram/SourceFiles/ui/menu_icons.style':['menuIconCancel: icon {{ "menu/cancel", menuIconColor }}','menuIconEdit: icon {{ "menu/edit", menuIconColor }}'],
+        'Telegram/SourceFiles/ui/menu_icons.style':['menuIconCancel: icon {{ "menu/cancel", menuIconColor }}','menuIconEdit: icon {{ "menu/edit", menuIconColor }}','menuIconWhenOnline: icon {{ "menu/send_when_online", menuIconColor }}'],
         'Telegram/SourceFiles/ui/chat/attach/attach_prepare.cpp':['bool PreparedFile::isVideoFile() const','&& !v::get<Video>(information->media).isGifv'],
         'Telegram/SourceFiles/ui/effects/premium.style':['"limits/chats"','premiumInfographicPadding: margins(0px, 10px, 0px, 15px)','defaultPremiumBubble: PremiumBubble'],
         'Telegram/SourceFiles/ui/chat/chat_style.style':['historyFileInPlay: icon {{ "history_file_play", historyFileInIconFg }}'],
@@ -135,6 +136,10 @@ def main():
         add(f'history_stash_{name}.svg',f'Telegram/Resources/icons/history_stash_{name}.svg')
     for name,source in [('peer_qr_fee_star','premium/star'),('peer_qr_reset','chat/refresh'),('peer_qr_timer_off','menu/timer_off')]:
         add(name+'.svg',f'Telegram/Resources/icons/{source}.svg')
+    for scale in (1,2,3):
+        suffix='' if scale==1 else f'@{scale}x'
+        add(f'qr_share_when_online{suffix}.png',f'Telegram/Resources/icons/menu/send_when_online{suffix}.png')
+        add(f'qr_share_paid_star{suffix}.png',f'Telegram/Resources/icons/payments/premium_emoji{suffix}.png')
     for name in ('Regular','Italic','SemiBold','SemiBoldItalic'):
         add(f'fonts/OpenSans-{name}.ttf',f'fonts/OpenSans-{name}.ttf',True)
     payload['manifest.json']=(json.dumps(dict(upstream_commit=PIN,lib_ui_commit=UI_PIN,style_consumers=styles,assets=assets),indent=2)+'\n').encode()
@@ -142,6 +147,8 @@ def main():
         f'Original Open Sans fonts from lib_ui {UI_PIN}; Apache-2.0.\n'
         'Masks and fonts are unchanged upstream bytes. The older reference resource archive is preserved separately.\n'
         'Peer QR fee star/reset/timer-off vectors retain original bytes; boxes.style consumes them at11px/24px, including each device pixel ratio.\n'
+        'QR image sharing uses the unchanged menu/send_when_online masks at all three device pixel ratios, consumed by menuIconWhenOnline and the native ShareBox send menu.\n'
+        'The paid-share label retains original payments/premium_emoji masks, consumed by starIconEmoji in ui/effects/credits.style and PaidSendButtonText; payment execution is not supplied by these resources.\n'
         f'See https://github.com/telegramdesktop/tdesktop/blob/{PIN}/LEGAL and the embedded Open Sans license records.\n').encode()
     if args.verify_only:
         assert {p.relative_to(TARGET).as_posix() for p in TARGET.rglob('*') if p.is_file()}==set(payload)

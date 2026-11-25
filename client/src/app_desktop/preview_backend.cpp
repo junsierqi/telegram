@@ -1052,6 +1052,47 @@ public:
     }
 
 
+    std::optional<PreviewQrShareCapabilities> qr_share_capabilities(const std::string& recipient)const {
+        std::lock_guard lock(mutex_);const auto* peer=find_conversation(recipient);const bool self=recipient==user_id_;if(!peer&&!self)return std::nullopt;
+        const auto metadata=details(recipient);PreviewQrShareCapabilities value;
+        if(const auto seeded=qr_share_capabilities_.find(recipient);seeded!=qr_share_capabilities_.end())value=seeded->second;
+        const bool blocked=blocked_.contains(recipient)||blocked_.contains(metadata.user_id);
+        const bool permitted=self||(peer&&metadata.can_send.value_or(false)&&peer->peer_kind!="service"&&!blocked);
+        value.can_send_photos=value.can_send_photos&&permitted;value.can_send_text=value.can_send_text&&permitted;
+        if(peer&&(peer->peer_kind=="group"||peer->peer_kind=="supergroup")&&!metadata.is_creator.value_or(false)){
+            if(const auto permissions=group_permissions_.find(recipient);permissions!=group_permissions_.end()){
+                value.can_send_text=value.can_send_text&&(permissions->second.allowed&1u);
+                value.can_send_photos=value.can_send_photos&&(permissions->second.allowed&2u);
+            }
+        }
+        value.message_price=std::max(0,value.message_price);return value;
+    }
+    bool seed_qr_share_capabilities(const std::string& actor,const std::string& recipient,PreviewQrShareCapabilities value){
+        std::lock_guard lock(mutex_);if(actor!=user_id_||(!find_conversation(recipient)&&recipient!=user_id_))return false;qr_share_capabilities_[recipient]=value;return true;
+    }
+    bool plan_qr_image_share(const std::string& recipient,std::string error,std::string message){
+        std::lock_guard lock(mutex_);if(!find_conversation(recipient)&&recipient!=user_id_)return false;qr_image_errors_[recipient]={std::move(error),std::move(message)};return true;
+    }
+    PreviewQrImageShareResult send_qr_image(const std::string& actor,const std::string& recipient,const std::string& caption,const std::string& comment,const std::string& png,PreviewQrShareOptions options){
+        std::lock_guard lock(mutex_);const auto cap=qr_share_capabilities(recipient);
+        if(actor!=user_id_)return preview_error<PreviewQrImageShareResult>("stale_actor","This preview account has changed.");
+        if(!cap||!cap->can_send_photos||(!comment.empty()&&!cap->can_send_text))return preview_error<PreviewQrImageShareResult>("photo_send_forbidden","You can't send this photo or comment to this chat.");
+        if(cap->message_price>0)return preview_error<PreviewQrImageShareResult>("paid_send_unavailable","Paid photo sharing isn't available for this account yet.");
+        if((options.when_online&&!cap->can_schedule_until_online)||(options.when_online&&options.scheduled_at_ms)||options.scheduled_at_ms<0||(options.scheduled_at_ms>0&&options.scheduled_at_ms<=preview_now()))return preview_error<PreviewQrImageShareResult>("send_options_unavailable","These photo sending options are unavailable.");
+        if(png.size()<8||png.compare(0,8,std::string("\x89PNG\r\n\x1a\n",8))||png.size()>25u*1024u*1024u)return preview_error<PreviewQrImageShareResult>("invalid_qr_image","The QR image couldn't be prepared.");
+        if(const auto failed=qr_image_errors_.find(recipient);failed!=qr_image_errors_.end()){
+            auto error=std::move(failed->second);qr_image_errors_.erase(failed);if(!error.first.empty())return preview_error<PreviewQrImageShareResult>(error.first,error.second);
+        }
+        // The isolated preview validates before mutation. This is not a
+        // transaction guarantee for an eventual remote photo provider.
+        if(recipient==user_id_&&!find_conversation(recipient)){SyncedConversation saved;saved.conversation_id=user_id_;saved.title="Saved Messages";saved.peer_kind="user";saved.participant_user_ids={user_id_};conversations_.push_back(std::move(saved));}
+        PreviewQrImageShareResult result;const auto when=options.when_online?kPreviewQrUntilOnlineMs:options.scheduled_at_ms;
+        if(!comment.empty()){const auto sent=send_message(recipient,comment,options.silent,when);if(!sent.ok)return preview_error<PreviewQrImageShareResult>(sent.error_code,sent.error_message);result.comment_message_id=sent.message_id;}
+        const auto image=send_attachment(recipient,caption,"qr-code.png","image/png",png);
+        if(!image.ok)return preview_error<PreviewQrImageShareResult>(image.error_code,image.error_message);
+        auto* message=find_message(recipient,image.message_id);message->silent=options.silent;message->scheduled_at_ms=when;message->scheduled=when>preview_now();
+        result.ok=true;result.image_message_id=image.message_id;return result;
+    }
     std::optional<PreviewOwnQrMetadata> own_qr_metadata(const std::string& actor)const {std::lock_guard lock(mutex_);if(actor!=user_id_)return std::nullopt;return own_qr_;}
     bool seed_own_qr(const std::string& actor,PreviewOwnQrMetadata value){std::lock_guard lock(mutex_);if(actor!=user_id_)return false;own_qr_=std::move(value);return true;}
     bool plan_qr_request(std::string error,std::string message,int delay){std::lock_guard lock(mutex_);next_qr_error_=std::move(error);next_qr_message_=std::move(message);next_qr_delay_=std::clamp(delay,0,5000);return true;}
@@ -1272,6 +1313,8 @@ private:
     PushHandler push_handler_;
     ProfileResult profile_;
     PreviewOwnQrMetadata own_qr_;
+    std::map<std::string,PreviewQrShareCapabilities> qr_share_capabilities_;
+    std::map<std::string,std::pair<std::string,std::string>> qr_image_errors_;
     std::map<std::string,PreviewQrAppearanceMetadata> qr_appearances_;
     std::vector<PreviewQrAppearanceAttempt> qr_appearance_attempts_;
     std::string next_qr_appearance_error_,next_qr_appearance_message_;
@@ -1378,6 +1421,10 @@ backend::AckResult preview_set_sharing_disabled(backend::ChatBackend& backend,co
 }
 
 
+std::optional<PreviewQrShareCapabilities> preview_qr_share_capabilities(const backend::ChatBackend& backend,const std::string& recipient){if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend))return preview->qr_share_capabilities(recipient);return std::nullopt;}
+bool preview_seed_qr_share_capabilities(backend::ChatBackend& backend,const std::string& actor,const std::string& recipient,PreviewQrShareCapabilities value){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->seed_qr_share_capabilities(actor,recipient,value);return false;}
+bool preview_plan_qr_image_share(backend::ChatBackend& backend,const std::string& recipient,std::string error,std::string message){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->plan_qr_image_share(recipient,std::move(error),std::move(message));return false;}
+PreviewQrImageShareResult preview_send_qr_image(backend::ChatBackend& backend,const std::string& actor,const std::string& recipient,const std::string& caption,const std::string& comment,const std::string& png,PreviewQrShareOptions options){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->send_qr_image(actor,recipient,caption,comment,png,options);return preview_error<PreviewQrImageShareResult>("qr_image_share_unavailable","Photo sharing isn't available for this account service.");}
 bool preview_can_save_qr_appearance(const PreviewQrAppearanceMetadata& value){return value.peer_kind==PreviewQrPeerKind::Self||(value.peer_kind==PreviewQrPeerKind::Channel&&value.public_username&&value.can_edit_emoji);}
 std::optional<PreviewQrAppearanceMetadata> preview_qr_appearance_metadata(const backend::ChatBackend& backend,const std::string& actor,const std::string& target){if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend))return preview->qr_appearance(actor,target);return std::nullopt;}
 bool preview_seed_qr_appearance(backend::ChatBackend& backend,const std::string& actor,const std::string& target,PreviewQrAppearanceMetadata value){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->seed_qr_appearance(actor,target,std::move(value));return false;}

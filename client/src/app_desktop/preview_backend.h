@@ -57,6 +57,27 @@ struct PreviewQrAppearanceAttempt {
 [[nodiscard]] bool preview_plan_qr_appearance_save(backend::ChatBackend&,std::string error={},std::string message={},int delay_ms=0);
 [[nodiscard]] PreviewQrAppearanceResult preview_save_qr_appearance(backend::ChatBackend&,const std::string& actor,const std::string& target,const PreviewQrThemeKey&);
 [[nodiscard]] std::vector<PreviewQrAppearanceAttempt> preview_qr_appearance_attempts(const backend::ChatBackend&);
+// Explicit image-share metadata for the isolated provider. Unknown production
+// permissions never become an inferred photo-send permission.
+struct PreviewQrShareCapabilities {
+    bool can_send_photos=true,can_send_text=true;
+    bool can_schedule_until_online=false;
+    int message_price=0;
+    bool operator==(const PreviewQrShareCapabilities&)const=default;
+};
+struct PreviewQrShareOptions {
+    bool silent=false,when_online=false;
+    long long scheduled_at_ms=0;
+    bool operator==(const PreviewQrShareOptions&)const=default;
+};
+struct PreviewQrImageShareResult : backend::AckResult {
+    std::string comment_message_id,image_message_id;
+};
+inline constexpr long long kPreviewQrUntilOnlineMs=0x7FFFFFFELL*1000;
+[[nodiscard]] std::optional<PreviewQrShareCapabilities> preview_qr_share_capabilities(const backend::ChatBackend&,const std::string& recipient);
+[[nodiscard]] bool preview_seed_qr_share_capabilities(backend::ChatBackend&,const std::string& actor,const std::string& recipient,PreviewQrShareCapabilities);
+[[nodiscard]] bool preview_plan_qr_image_share(backend::ChatBackend&,const std::string& recipient,std::string error,std::string message);
+[[nodiscard]] PreviewQrImageShareResult preview_send_qr_image(backend::ChatBackend&,const std::string& actor,const std::string& recipient,const std::string& caption,const std::string& comment,const std::string& png,PreviewQrShareOptions={});
 // Isolated frontend capability fixtures. Normal providers have no authoritative
 // QR privacy/token mapping yet and return unavailable, never an invented token.
 [[nodiscard]] std::optional<PreviewOwnQrMetadata> preview_own_qr_metadata(const backend::ChatBackend&,const std::string& actor);

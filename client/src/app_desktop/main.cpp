@@ -1684,6 +1684,7 @@ private:
 
 class NativeMemberChip final : public QAbstractButton {
 public:
+    const QPixmap& avatar()const{return avatar_;}
     NativeMemberChip(QString id,QString label,QPixmap avatar,QWidget* parent):QAbstractButton(parent),label_(std::move(label)),avatar_(std::move(avatar)),appear_(this),hover_(this),disappear_(this) {
         setObjectName("groupMemberChip"); setProperty("peerUserId",id); setAccessibleName(QStringLiteral("Remove %1").arg(label_)); setFocusPolicy(Qt::StrongFocus); setMouseTracking(true);
         QFont f("Open Sans"); f.setPixelSize(13); setFont(f); setFixedSize(std::min(128,32+6+fontMetrics().horizontalAdvance(label_)+12),32);
@@ -2423,13 +2424,37 @@ public:
     ~NativeContactNoteEditor() override { disconnect(document(),nullptr,this,nullptr); }
     void setSubmitHandler(std::function<void()> handler) { submit_=std::move(handler); }
     void setHardLimit(int limit) { setMaximumLength(limit); }
+    void setSharePlaceholder(QString text) {
+        sharePlaceholder_=std::move(text);setPlaceholderText({});setAccessibleDescription(sharePlaceholder_);
+        if(shareFocus_){viewport()->update();return;}
+        shareFocus_=new NativeVariantAnimation(this);shareHidden_=new NativeVariantAnimation(this);shareFocus_->setObjectName("shareCommentFocusAnimation");shareHidden_->setObjectName("shareCommentHiddenAnimation");
+        for(auto* animation:{shareFocus_.data(),shareHidden_.data()}){animation->setDuration(150);animation->setEasingCurve(QEasingCurve::Linear);animation->setStartValue(0.);animation->setEndValue(0.);QObject::connect(animation,&QVariantAnimation::valueChanged,this,[this]{viewport()->update();});}
+        QObject::connect(this,&NativeTaggedTextEdit::textChanged,this,[this]{updateSharePlaceholder();});
+        updateSharePlaceholder();
+    }
     qreal renderedTextHeight() const {
         return document()->documentLayout()->documentSize().height();
     }
 protected:
+    void focusInEvent(QFocusEvent* event) override {NativeTaggedTextEdit::focusInEvent(event);if(shareFocus_)animateShare(shareFocus_,true);}
+    void focusOutEvent(QFocusEvent* event) override {NativeTaggedTextEdit::focusOutEvent(event);if(shareFocus_)animateShare(shareFocus_,false);}
+    void paintEvent(QPaintEvent* event) override {
+        NativeTaggedTextEdit::paintEvent(event);if(!shareFocus_)return;
+        const auto hidden=shareHidden_->currentValue().toDouble();if(hidden>=1.)return;
+        const auto focused=shareFocus_->currentValue().toDouble();
+        const auto a=native_resolved_color("placeholderFg",palette().color(QPalette::PlaceholderText)),b=native_resolved_color("placeholderFgActive",a);
+        const int weight=std::clamp(qRound(255*focused),0,255)+1;
+        const auto mix=[&](int first,int second){return (first*(256-weight)+second*weight)>>8;};
+        QPainter painter(viewport());painter.setOpacity(1.-hidden);painter.setFont(font());painter.setPen(QColor(mix(a.red(),b.red()),mix(a.green(),b.green()),mix(a.blue(),b.blue()),mix(a.alpha(),b.alpha())));
+        const QFontMetricsF metrics(font());const auto height=qCeil(metrics.height());
+        const auto baseline=std::clamp(height*.8-std::max(metrics.leading(),0.),0.,double(height));
+        const auto shift=qRound(20*hidden);const auto left=layoutDirection()==Qt::RightToLeft?viewport()->width()-2-shift-metrics.horizontalAdvance(sharePlaceholder_):2.+shift;
+        painter.drawText(QPointF(left,baseline),sharePlaceholder_);
+    }
     void inputMethodEvent(QInputMethodEvent* event) override {
         NativeTaggedTextEdit::inputMethodEvent(event); preedit_=false;
         for(auto block=document()->begin();block.isValid();block=block.next()) if(block.layout() && !block.layout()->preeditAreaText().isEmpty()) {preedit_=true;break;}
+        if(shareFocus_)updateSharePlaceholder();
     }
     void keyPressEvent(QKeyEvent* event) override {
         const auto edit=[&] { NativeTaggedTextEdit::keyPressEvent(event); };
@@ -2449,6 +2474,9 @@ protected:
         NativeTaggedTextEdit::insertFromMimeData(source);
     }
 private:
+    static void animateShare(NativeVariantAnimation* animation,bool shown){const auto current=animation->currentValue().toDouble();animation->stop();animation->setStartValue(current);animation->setEndValue(shown?1.:0.);animation->start();}
+    void updateSharePlaceholder(){const bool hidden=!toPlainText().isEmpty()||preedit_;if(hidden!=shareShifted_){shareShifted_=hidden;animateShare(shareHidden_,hidden);}viewport()->update();}
+    QString sharePlaceholder_;QPointer<NativeVariantAnimation> shareFocus_,shareHidden_;bool shareShifted_=false;
     std::function<void()> submit_;
     bool preedit_=false;
 };
@@ -4316,9 +4344,11 @@ protected:
         if(!costIcon.isEmpty()) {
             const auto prefix=property("nativeRoundCostPrefix").toString(),cost=property("nativeRoundCostText").toString();
             const QFontMetricsF widths(font()); const int prefixWidth=qCeil(widths.horizontalAdvance(prefix)),costWidth=qCeil(widths.horizontalAdvance(cost));
-            const int left=(width()-prefixWidth-19-costWidth)/2;
+            const int iconSpace=property("nativeRoundCostSpace").isValid()?property("nativeRoundCostSpace").toInt():19;
+            const int iconInset=property("nativeRoundCostInset").toInt();
+            const int left=(width()-prefixWidth-iconSpace-costWidth)/2;
             const auto draw=[&](const QString& value,int x) { QTextLayout part(value,font()); part.beginLayout(); auto item=part.createLine(); if(item.isValid()) item.setLineWidth(width()); part.endLayout(); if(item.isValid()) item.draw(&painter,QPointF(x,text_top_+qRound(metrics.ascent())-item.ascent())); };
-            draw(prefix,left); desktop_assets::native_icon(costIcon,16,textInk).paint(&painter,QRect(left+prefixWidth,text_top_+1,16,16)); draw(cost,left+prefixWidth+19); return;
+            draw(prefix,left); desktop_assets::native_icon(costIcon,16,textInk).paint(&painter,QRect(left+prefixWidth+iconInset,text_top_+1,16,16)); draw(cost,left+prefixWidth+iconSpace); return;
         }
         const auto leading=property("nativeRoundLeadingIcon").toString(); const int iconSpace=leading.isEmpty() ? 0 : property("nativeRoundLeadingSpace").isValid() ? property("nativeRoundLeadingSpace").toInt() : 14;
         const int left=(width()-textWidth-iconSpace)/2;
@@ -4479,6 +4509,40 @@ protected:
         for(const auto* key:{"joinRequestName","joinRequestDate"}) if(auto* label=findChild<QLabel*>(key)) label->resize(std::max(0,width()-82),20);
     }
 };
+
+// Pinned7.4.4 lang_tag.cpp shortening body with explicit primitive/result adapters.
+namespace NativeQrShareSource {
+using int64=qint64;
+struct ShortenedCount {int64 number=0;QString string;bool shortened=false;};
+ShortenedCount FormatCountToShort(int64 number, bool onlyK) {
+	auto result = ShortenedCount{ number };
+	const auto abs = std::abs(number);
+	const auto shorten = [&](int64 divider, char multiplier) {
+		const auto sign = (number > 0) ? 1 : -1;
+		const auto rounded = abs / (divider / 10);
+		result.string = QString::number(sign * rounded / 10);
+		if (rounded % 10) {
+			result.string += '.' + QString::number(rounded % 10) + multiplier;
+		} else {
+			result.string += multiplier;
+		}
+		// Update given number.
+		// E.g. 12345 will be 12000.
+		result.number = rounded * divider;
+		result.shortened = true;
+	};
+	if (!onlyK && abs >= 1'000'000'000) {
+		shorten(1'000'000'000, 'B');
+	} else if (!onlyK && abs >= 1'000'000) {
+		shorten(1'000'000, 'M');
+	} else if (abs >= 10'000) {
+		shorten(1'000, 'K');
+	} else {
+		result.string = QString::number(number);
+	}
+	return result;
+}
+} // namespace NativeQrShareSource
 
 class NativeBoxButton final : public NativeRoundButton {
 public:
@@ -10396,30 +10460,100 @@ private:
     }
 
     void show_invite_share_dialog(const std::shared_ptr<NativeInvitePageContext>& state,const desktop_ui::PreviewInviteLink& link) {
-        if(!state->valid() || link.revoked || !desktop_ui::is_preview_backend(*state->provider)) return;
+        if(!state->valid() || link.revoked)return;
+        if(!desktop_ui::is_preview_backend(*state->provider)){show_native_toast("Sharing isn't available for this account yet.",state->page);return;}
         const bool imageShare=!state->sharedImage.isNull();
+        const auto actor=store_.current_user_id();
         auto* dialog=new QDialog(this); dialog->setObjectName("inviteShareModal"); dialog->setWindowTitle("Share to"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->resize(364,560); dialog->setFixedWidth(364);
         auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0); auto* title=new NativeSettingsTitle("Share to"); title->setContentsMargins(22,0,22,0); title->setFixedHeight(56); title->setStyleSheet("font-size:16px;font-weight:600;background:transparent;"); root->addWidget(title);
-        auto* selected=new QListWidget(dialog); selected->setObjectName("inviteShareSelection"); selected->setSelectionMode(QAbstractItemView::MultiSelection); selected->hide(); auto* searchWrap=new NativeMemberSearch([this](const QString& peer,const QString& name) { return avatar_pixmap_for(str(peer),name,32); },dialog); auto* search=searchWrap->searchField(); search->setObjectName("inviteShareSearch"); searchWrap->bind(selected); root->addWidget(searchWrap);
+        auto* selected=new QListWidget(dialog); selected->setObjectName("inviteShareSelection"); selected->setSelectionMode(QAbstractItemView::MultiSelection); selected->hide(); auto* searchWrap=new NativeMemberSearch([this](const QString& peer,const QString& name) { const auto peers=store_.conversations();const auto found=std::find_if(peers.begin(),peers.end(),[&](const auto& value){return qstr(value.conversation_id)==peer;});if(found!=peers.end()&&is_saved_messages_peer(*found))return native_saved_messages_avatar(32,devicePixelRatioF());return avatar_pixmap_for(found==peers.end()?str(peer):peer_avatar_seed(*found),name,32); },dialog); auto* search=searchWrap->searchField(); search->setObjectName("inviteShareSearch"); searchWrap->bind(selected); root->addWidget(searchWrap);
         auto* scroll=new NativeSettingsScrollArea(); scroll->setFrameShape(QFrame::NoFrame); scroll->setWidgetResizable(true); scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff); auto* gridWidget=new QWidget(); auto* grid=new QGridLayout(gridWidget); grid->setContentsMargins(0,12,0,0); grid->setSpacing(0); grid->setAlignment(Qt::AlignTop); for(int i=0;i<4;++i) grid->setColumnStretch(i,1); scroll->setWidget(gridWidget); root->addWidget(scroll,1);
         auto buttons=std::make_shared<QVector<QPointer<NativeShareRecipient>>>(); auto ids=std::make_shared<QStringList>(); auto peers=store_.conversations(); std::stable_partition(peers.begin(),peers.end(),[this](const auto& peer) { return is_saved_messages_peer(peer); });
-        const auto allowed=[this,state](const desktop_ui::DesktopConversation& peer) { if(peer.peer_kind=="service" || !desktop_ui::preview_peer_details(*state->provider,peer.conversation_id).can_send.value_or(false)) return false; const auto blocked=desktop_ui::preview_blocked_users(*state->provider); const auto user=peer_user_id_for(peer); return std::none_of(blocked.begin(),blocked.end(),[&](const auto& entry) { return qstr(entry.user_id)==user; }); };
+        const auto allowed=[this,state,imageShare](const desktop_ui::DesktopConversation& peer) { if(peer.peer_kind=="service" || !desktop_ui::preview_peer_details(*state->provider,peer.conversation_id).can_send.value_or(false)) return false; const auto blocked=desktop_ui::preview_blocked_users(*state->provider); const auto user=peer_user_id_for(peer); if(std::any_of(blocked.begin(),blocked.end(),[&](const auto& entry) { return qstr(entry.user_id)==user; }))return false;if(imageShare){const auto cap=desktop_ui::preview_qr_share_capabilities(*state->provider,peer.conversation_id);return cap&&cap->can_send_photos;}return true; };
         for(const auto& peer:peers) { if(peer.peer_kind=="service") continue; const auto name=peer_display_title(peer); const auto id=qstr(peer.conversation_id); auto* row=new QListWidgetItem(name,selected); row->setData(Qt::UserRole,id); auto* button=new NativeShareRecipient(name,is_saved_messages_peer(peer) ? native_saved_messages_avatar(56,devicePixelRatioF()) : avatar_pixmap_for(peer_avatar_seed(peer),name,56),gridWidget); button->setObjectName("inviteShareRecipient_"+id); button->setEnabled(allowed(peer)); if(!button->isEnabled()) { button->setToolTip("You can't send messages to this chat."); button->setAccessibleDescription(button->toolTip()); } const int index=buttons->size(); button->navigate=[buttons,index](int step) { int next=index+step; while(next>=0 && next<buttons->size()) { const auto candidate=(*buttons)[next]; if(candidate && candidate->isVisible() && candidate->isEnabled()) { candidate->setFocus(); return; } next+=step>0 ? 1 : -1; } }; buttons->push_back(button); ids->push_back(id); grid->addWidget(button,index/4,index%4); QObject::connect(button,&QAbstractButton::toggled,dialog,[row](bool on) { row->setSelected(on); }); }
         auto* empty=new QLabel("No chats found"); empty->setObjectName("inviteShareEmpty"); empty->setAlignment(Qt::AlignCenter); empty->hide(); root->insertWidget(root->indexOf(scroll),empty);
         const auto filter=[buttons,ids,grid,empty,search,selected] { while(auto* item=grid->takeAt(0)) delete item; int visible=0; for(int i=0;i<buttons->size();++i) { auto button=(*buttons)[i]; if(!button) continue; const bool match=selected->item(i)->text().contains(search->text().trimmed(),Qt::CaseInsensitive) || (*ids)[i].contains(search->text().trimmed(),Qt::CaseInsensitive); button->setVisible(match); if(match) { grid->addWidget(button,visible/4,visible%4); ++visible; } } empty->setVisible(!visible); }; QObject::connect(search,&QLineEdit::textChanged,dialog,[filter](const QString&) { filter(); });
-        auto* comment=new NativeContactNoteEditor(); comment->setObjectName("inviteShareComment"); comment->setPlaceholderText("Add a comment..."); comment->setHardLimit(std::max(1,4096-int(qstr(link.url).size())-1)); comment->setFixedHeight(36); comment->setFrameShape(QFrame::NoFrame); comment->setStyleSheet("QTextEdit {background:transparent;border:0;padding:8px;font-size:13px;}"); comment->setProperty("nativeFixedEnterSubmit",true); auto* commentWrap=new NativeSlideWrap(comment); commentWrap->setObjectName("inviteShareCommentWrap"); commentWrap->setShown(false,false); root->addWidget(commentWrap); QObject::connect(comment,&NativeTaggedTextEdit::textChanged,dialog,[comment,commentWrap] { comment->setFixedHeight(std::clamp(qCeil(comment->renderedTextHeight())+14,36,72)); commentWrap->refreshContentHeight(); });
-        auto* error=new QLabel(); error->setObjectName("inviteShareError"); error->setWordWrap(true); error->setContentsMargins(22,0,22,0); error->setStyleSheet("background:transparent;color:#d14e4e;font-size:13px;"); error->hide(); root->addWidget(error); auto* footer=new QHBoxLayout(); footer->setContentsMargins(12,8,12,8); footer->addStretch(); auto* cancel=new NativeBoxButton("Cancel"); cancel->setObjectName("inviteShareCancel"); auto* send=new NativeBoxButton("Copy Link"); send->setObjectName("inviteShareSend"); for(auto* button:{cancel,send}) { button->setProperty("nativeCallFooter",true); style_native_box_button(button); button->setAutoDefault(false); button->setFixedHeight(34); footer->addWidget(button); } root->addLayout(footer);
-        QObject::connect(selected,&QListWidget::itemSelectionChanged,dialog,[buttons,selected,send,commentWrap] { const bool any=!selected->selectedItems().isEmpty(); for(int i=0;i<buttons->size();++i) if(auto button=(*buttons)[i]) { const QSignalBlocker blocker(button); button->setChecked(selected->item(i)->isSelected()); } send->setText(any ? "Send" : "Copy Link"); commentWrap->setShown(any); });
+        auto* comment=new NativeContactNoteEditor(); comment->setObjectName("inviteShareComment"); comment->setSharePlaceholder("Add a comment...");comment->document()->setDocumentMargin(0);comment->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff); comment->setHardLimit(imageShare?-1:std::max(1,4096-int(qstr(link.url).size())-1)); comment->setFixedHeight(36); comment->setFrameShape(QFrame::NoFrame); comment->setStyleSheet("QTextEdit {background:transparent;border:0;padding:8px 8px 6px 8px;font-size:13px;}"); comment->setProperty("nativeFixedEnterSubmit",false); auto* commentInset=new QWidget(dialog);auto* commentInsetLayout=new QVBoxLayout(commentInset);commentInsetLayout->setContentsMargins(5,5,5,5);commentInsetLayout->setSpacing(0);commentInsetLayout->addWidget(comment);auto* commentWrap=new NativeSlideWrap(commentInset); commentWrap->setObjectName("inviteShareCommentWrap"); commentWrap->setShown(false,false); root->addWidget(commentWrap); QObject::connect(comment,&NativeTaggedTextEdit::textChanged,dialog,[comment,commentWrap] { comment->setFixedHeight(std::clamp(qCeil(comment->renderedTextHeight())+14,36,72)); commentWrap->refreshContentHeight(); });
+        auto* error=new QLabel(); error->setObjectName("inviteShareError"); error->setWordWrap(true); error->setContentsMargins(22,0,22,0); error->setStyleSheet("background:transparent;color:#d14e4e;font-size:13px;"); error->hide(); root->addWidget(error); auto* footer=new QHBoxLayout(); footer->setContentsMargins(12,8,12,8); footer->addStretch(); auto* cancel=new NativeBoxButton("Cancel"); cancel->setObjectName("inviteShareCancel"); auto* send=new NativeBoxButton("Copy Link"); send->setObjectName("inviteShareSend"); for(auto* button:{cancel,send}) { button->setProperty("nativeCallFooter",true); style_native_box_button(button); button->setAutoDefault(false); button->setFixedHeight(34); footer->addWidget(button); } root->addLayout(footer);send->setVisible(!imageShare);
+        const auto refreshSend=[this,state,buttons,ids,selected,send,comment,commentWrap,imageShare,allowed]{
+            const bool any=!selected->selectedItems().isEmpty();
+            for(int i=0;i<buttons->size();++i)if(auto button=(*buttons)[i]){const QSignalBlocker blocker(button);button->setChecked(selected->item(i)->isSelected());if(imageShare){const auto peers=store_.conversations();const auto found=std::find_if(peers.begin(),peers.end(),[&](const auto& peer){return qstr(peer.conversation_id)==(*ids)[i];});const bool can=found!=peers.end()&&allowed(*found);button->setEnabled(can);button->setToolTip(can?QString():QStringLiteral("You can?t send photos to this chat."));}}
+            qint64 cost=0;
+            if(imageShare)for(auto* row:selected->selectedItems())if(const auto cap=desktop_ui::preview_qr_share_capabilities(*state->provider,str(row->data(Qt::UserRole).toString())))cost+=cap->message_price;
+            cost=std::min(qint64(std::numeric_limits<int>::max()),cost*(comment->toPlainText().isEmpty()?1:2));
+            const auto signature=QString::number(any)+":"+QString::number(cost);
+            if(send->property("qrShareCostStyle").toString()!=signature){
+                send->setProperty("qrShareCostStyle",signature);send->setProperty("nativeQrShareCost",cost);
+                send->setProperty("nativeRoundCostIcon",cost?QStringLiteral("qr_share_paid_star"):QString());
+                send->setProperty("nativeRoundCostText",cost?NativeQrShareSource::FormatCountToShort(cost,false).string:QString());
+                send->setProperty("nativeRoundCostSpace",24);send->setProperty("nativeRoundCostInset",4);
+                send->setText(cost?NativeQrShareSource::FormatCountToShort(cost,false).string:any||imageShare?QStringLiteral("Send"):QStringLiteral("Copy Link"));
+                send->setAccessibleName(cost?QString("Send for %1 Stars").arg(cost):send->text());
+                style_native_box_button(send);if(cost)send->setFixedWidth(send->width()+24);
+            }
+            send->setVisible(any||!imageShare);commentWrap->setShown(any);
+        };
+        QObject::connect(selected,&QListWidget::itemSelectionChanged,dialog,refreshSend);
+        if(imageShare)QObject::connect(comment,&NativeTaggedTextEdit::textChanged,dialog,refreshSend);
+        refreshSend();
         const auto valid=[state,page=QPointer<QDialog>(dialog)] { return page && page->isVisible() && state->valid(); };
-        if(imageShare){auto* expiry=new QTimer(dialog);expiry->setInterval(100);QObject::connect(expiry,&QTimer::timeout,dialog,[state,dialog]{if(!state->valid())dialog->reject();});expiry->start();}
-        const auto submit=[this,state,link,dialog,selected,comment,error,allowed,valid,imageShare](bool silent=false,qint64 scheduled=0) {
-            if(!valid()) { dialog->reject(); return; } if(selected->selectedItems().isEmpty()) { QApplication::clipboard()->setText(qstr(link.url)); show_native_toast("Invite link copied",dialog); return; }
+        if(imageShare){auto* expiry=new QTimer(dialog);expiry->setInterval(100);QObject::connect(expiry,&QTimer::timeout,dialog,[state,dialog,refreshSend]{if(!state->valid())dialog->reject();else refreshSend();});expiry->start();}
+        const auto submit=[this,state,link,dialog,selected,comment,error,allowed,valid,imageShare,actor](bool silent=false,qint64 scheduled=0,bool whenOnline=false) {
+            if(!valid()) { dialog->reject(); return; } if(selected->selectedItems().isEmpty()) { if(imageShare)return;QApplication::clipboard()->setText(qstr(link.url)); show_native_toast("Invite link copied",dialog); return; }
             const auto latest=desktop_ui::preview_peer_details(*state->provider,state->peer).invite_links; if(!imageShare && (!latest || std::none_of(latest->begin(),latest->end(),[&](const auto& value) { return value.id==link.id && !value.revoked; }))) { error->setText("This invite link was revoked."); error->show(); return; }
-            std::vector<std::string> targets; const auto peers=store_.conversations(); for(auto* row:selected->selectedItems()) { const auto id=str(row->data(Qt::UserRole).toString()); const auto peer=std::find_if(peers.begin(),peers.end(),[&](const auto& item) { return item.conversation_id==id; }); if(peer==peers.end() || !allowed(*peer)) { error->setText("You can't send messages to one of the selected chats."); error->show(); return; } targets.push_back(id); }
-            const auto text=link.url+(comment->toPlainText().isEmpty() ? std::string() : "\n"+str(comment->toPlainText())); for(const auto& id:targets) { backend::MessageResult result;if(imageShare){QByteArray bytes;QBuffer buffer(&bytes);buffer.open(QIODevice::WriteOnly);if(!state->sharedImage.save(&buffer,"PNG")){error->setText("Could not prepare QR image.");error->show();return;}if(!valid())return;result=state->provider->send_attachment(id,text,"qr-code.png","image/png",std::string(bytes.constData(),bytes.size()));}else result=state->provider->send_message(id,text,silent,scheduled); if(!result.ok) { store_.apply_sync(state->provider->conversation_sync()); render_store(); error->setText(qstr(result.error_message)); error->show(); return; } for(int i=0;i<selected->count();++i) if(str(selected->item(i)->data(Qt::UserRole).toString())==id) selected->item(i)->setSelected(false); } store_.apply_sync(state->provider->conversation_sync()); render_store(); dialog->accept(); show_native_toast("Shared");
+            std::vector<std::string> targets; const auto peers=store_.conversations(); for(auto* row:selected->selectedItems()) { const auto id=str(row->data(Qt::UserRole).toString()); const auto peer=std::find_if(peers.begin(),peers.end(),[&](const auto& item) { return item.conversation_id==id; }); if(peer==peers.end() || !allowed(*peer)) { error->setText(imageShare?"You can't send photos to one of the selected chats.":"You can't send messages to one of the selected chats."); error->show(); return; } targets.push_back(id); }
+            if(imageShare&&comment->requiresRichSubmission()){error->setText("Formatted comments aren't available for this account yet.");error->show();return;}
+            QByteArray png;
+            if(imageShare){QBuffer buffer(&png);buffer.open(QIODevice::WriteOnly);if(!state->sharedImage.save(&buffer,"PNG")){error->setText("Could not prepare QR image.");error->show();return;}}
+            const auto commentText=str(comment->toPlainText());
+            const auto linkText=link.url+(commentText.empty()?std::string():"\n"+commentText);
+            for(const auto& id:targets){
+                if(!valid())return;
+                backend::AckResult result;
+                if(imageShare)result=desktop_ui::preview_send_qr_image(*state->provider,actor,id,link.url,commentText,std::string(png.constData(),png.size()),{silent,whenOnline,scheduled});
+                else {const auto sent=state->provider->send_message(id,linkText,silent,scheduled);result.ok=sent.ok;result.error_code=sent.error_code;result.error_message=sent.error_message;}
+                if(!result.ok){store_.apply_sync(state->provider->conversation_sync());render_store();error->setText(qstr(result.error_message));error->show();return;}
+                for(int i=0;i<selected->count();++i)if(str(selected->item(i)->data(Qt::UserRole).toString())==id)selected->item(i)->setSelected(false);
+            }
+            store_.apply_sync(state->provider->conversation_sync());render_store();dialog->accept();show_native_toast("Shared");
         };
         QObject::connect(cancel,&QPushButton::clicked,dialog,&QDialog::reject); QObject::connect(send,&QPushButton::clicked,dialog,[submit] { submit(); }); comment->setSubmitHandler([submit] { submit(); });
-        send->setContextMenuPolicy(Qt::CustomContextMenu); QObject::connect(send,&QWidget::customContextMenuRequested,dialog,[this,send,selected,submit,valid,imageShare](QPoint point) { if(imageShare || selected->selectedItems().isEmpty() || !valid()) return; auto* menu=new QMenu(send); menu->setObjectName("inviteShareMenu"); menu->setAttribute(Qt::WA_DeleteOnClose); configure_telegram_menu(menu); add_peer_menu_action(menu,"Send Silently","notify_sound_disable",[submit] { submit(true); }); add_peer_menu_action(menu,"Schedule message","send_schedule",[this,submit,valid] { if(!valid()) return; auto* picker=make_native_date_time_dialog("inviteShareScheduleModal","Schedule message","Schedule",QDateTime::currentMSecsSinceEpoch()+86400000); picker->contextValid=valid; picker->commit=[submit,valid](qint64 when) { if(!valid()) return false; submit(false,when); return true; }; present_dialog(picker); }); menu->popup(send->mapToGlobal(point)); });
+        send->setContextMenuPolicy(Qt::CustomContextMenu);
+        QObject::connect(send,&QWidget::customContextMenuRequested,dialog,[this,state,send,selected,submit,valid,imageShare](QPoint point){
+            if(selected->selectedItems().isEmpty()||!valid())return;
+            bool reminder=imageShare&&selected->selectedItems().size()==1,untilOnline=imageShare,paid=false;
+            if(imageShare){
+                const auto peers=store_.conversations();
+                for(auto* row:selected->selectedItems()){
+                    const auto id=str(row->data(Qt::UserRole).toString());const auto cap=desktop_ui::preview_qr_share_capabilities(*state->provider,id);
+                    if(!cap||!cap->can_send_photos)return;
+                    paid|=cap->message_price>0;untilOnline&=cap->can_schedule_until_online;
+                    const auto peer=std::find_if(peers.begin(),peers.end(),[&](const auto& value){return value.conversation_id==id;});
+                    reminder=reminder&&peer!=peers.end()&&is_saved_messages_peer(*peer);
+                }
+            }
+            if(paid)reminder=false;
+            auto* menu=new QMenu(send);menu->setObjectName("inviteShareMenu");menu->setAttribute(Qt::WA_DeleteOnClose);menu->setAttribute(Qt::WA_NoMouseReplay);configure_telegram_menu(menu);
+            if(!reminder)add_peer_menu_action(menu,imageShare?"Send without sound":"Send Silently",imageShare?"mute":"notify_sound_disable",[submit]{submit(true);});
+            if(!paid)add_peer_menu_action(menu,reminder?"Set a reminder":"Schedule message","send_schedule",[this,submit,valid,reminder,imageShare]{
+                if(!valid())return;
+                auto* picker=make_native_date_time_dialog("inviteShareScheduleModal",reminder?"Remind me on...":"Schedule message",reminder?"Remind":"Schedule",QDateTime::currentMSecsSinceEpoch()+86400000);
+                picker->contextValid=valid;
+                auto silent=std::make_shared<bool>(false);
+                picker->commit=[submit,valid,silent](qint64 when){if(!valid())return false;submit(*silent,when);return true;};
+                if(imageShare&&!reminder){
+                    auto* button=picker->submitButton();button->setContextMenuPolicy(Qt::CustomContextMenu);
+                    QObject::connect(button,&QWidget::customContextMenuRequested,picker,[this,page=QPointer<NativeDateTimeDialog>(picker),button,silent,valid](QPoint at){
+                        if(!page||!valid())return;auto* menu=new QMenu(button);menu->setObjectName("inviteShareScheduleSilentMenu");menu->setAttribute(Qt::WA_DeleteOnClose);configure_telegram_menu(menu);
+                        add_peer_menu_action(menu,"Send without sound","mute",[page,silent,valid]{if(page&&valid()){*silent=true;page->submitButton()->click();*silent=false;}});
+                        menu->popup(button->mapToGlobal(at));
+                    });
+                }
+                present_dialog(picker);
+            });
+            if(!paid&&!reminder&&untilOnline)add_peer_menu_action(menu,"Send when online","qr_share_when_online",[submit]{submit(false,0,true);});
+            menu->popup(send->mapToGlobal(point));
+        });
         QObject::connect(search,&QLineEdit::returnPressed,dialog,[buttons,search,selected,submit] { if(search->text().isEmpty() && !selected->selectedItems().isEmpty()) { submit(); return; } for(auto button:*buttons) if(button && button->isVisible() && button->isEnabled()) { button->click(); search->clear(); return; } }); auto* down=new QAction(search); down->setShortcut(QKeySequence(Qt::Key_Down)); down->setShortcutContext(Qt::WidgetShortcut); search->addAction(down); QObject::connect(down,&QAction::triggered,dialog,[buttons] { for(auto button:*buttons) if(button && button->isVisible() && button->isEnabled()) { button->setFocus(); return; } });
         present_dialog(dialog); search->setFocus();
     }
@@ -21761,6 +21895,68 @@ protected:
             }
     }
 
+    void check_preview_qr_image_share() {
+        const auto require=[](bool ok,const char* text){if(!ok)throw std::runtime_error(text);};
+        const auto wait=[](const std::function<bool()>& ready,int timeout=6000){QElapsedTimer timer;timer.start();while(!ready()&&timer.elapsed()<timeout){QEventLoop loop;QTimer::singleShot(10,&loop,&QEventLoop::quit);loop.exec();}return ready();};
+        const auto savedClient=client_;const auto savedStore=store_;
+        const auto actor=store_.current_user_id();
+        auto initial=client_->conversation_sync();if(std::none_of(initial.conversations.begin(),initial.conversations.end(),[&](const auto& peer){return peer.conversation_id==actor;})){backend::SyncedConversation saved;saved.conversation_id=actor;saved.title="Saved Messages";saved.peer_kind="user";saved.participant_user_ids={actor};initial.conversations.push_back(std::move(saved));}auto provider=desktop_ui::make_preview_backend(std::move(initial),actor);
+        modal_host_->dismissAll();client_=provider;++session_generation_;store_.apply_sync(provider->conversation_sync());render_store();
+        const auto key=account_username_key();const bool had=QSettings().contains(key);const auto username=QSettings().value(key);
+        const auto submitSetting=QSettings().value("chat/send_on_enter",true);
+        const auto restore=qScopeGuard([this,savedClient,savedStore,key,had,username,submitSetting]{
+            modal_host_->dismissAll();client_=savedClient;store_=savedStore;++session_generation_;if(had)QSettings().setValue(key,username);else QSettings().remove(key);QSettings().setValue("chat/send_on_enter",submitSetting);render_store();
+        });
+        QSettings().setValue(key,"xirmir");
+        const std::string target="ref_user_hello_blake";
+        require(desktop_ui::preview_qr_share_capabilities(*provider,target).has_value(),"QR share sample recipient absent");
+        const auto history=[&](const std::string& id){for(const auto& peer:provider->conversation_sync().conversations)if(peer.conversation_id==id)return peer.messages;return std::vector<backend::SyncedMessage>{};};
+        const auto capture=[this](QWidget* page,const char* name){qApp->processEvents();if(!args_.smoke_save_dir.empty())page->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(QString::fromLatin1(name)+".png"));};
+        QString lastLink;
+        const auto open=[&]{
+            modal_host_->dismissAll();qApp->processEvents();show_profile_qr_dialog();qApp->processEvents();
+            auto* qr=qobject_cast<QDialog*>(first_top_level("profileQrModal"));require(qr,"QR source page absent for image share");
+            auto* surface=qr->findChild<QWidget*>("profileQrImage");require(surface,"QR source image missing");lastLink=surface->property("qrPayload").toString();
+            qr->findChild<QPushButton*>("inviteQrShare")->click();
+            require(wait([]{return first_top_level("inviteShareModal")!=nullptr;}),"QR source image Share did not open");
+            return qobject_cast<QDialog*>(first_top_level("inviteShareModal"));
+        };
+        const auto select=[&](QDialog* page,const std::string& id){auto* button=page->findChild<QAbstractButton*>("inviteShareRecipient_"+qstr(id));require(button&&button->isEnabled(),"QR share permitted recipient not enabled");button->click();return button;};
+        const auto comment=[](QDialog* page){return page->findChild<NativeTaggedTextEdit*>("inviteShareComment");};
+        const auto send=[](QDialog* page){return page->findChild<QPushButton*>("inviteShareSend");};
+        const auto menu=[&](QDialog* page){auto* button=send(page);button->customContextMenuRequested({4,4});require(wait([page]{auto* value=page->findChild<QMenu*>("inviteShareMenu");return value&&value->isVisible();}),"QR share source Send menu missing");return page->findChild<QMenu*>("inviteShareMenu");};
+        const auto action=[&](QMenu* value,const QString& label){QAction* found=nullptr;for(auto* item:value->actions())if(item->text()==label)found=item;require(found,"QR share source action missing");value->close();found->trigger();};
+        const auto dismissed=[&]{require(wait([]{return first_top_level("inviteShareModal")==nullptr;}),"QR image share did not finish");};
+        auto* page=open();require(page&&send(page)->isHidden()&&page->findChild<QPushButton*>("inviteShareCancel")->isVisible(),"empty QR image share retained Copy Link");
+        QApplication::clipboard()->setText("keep image-share empty clipboard");send(page)->click();require(QApplication::clipboard()->text()=="keep image-share empty clipboard","image share empty submit copied a URL");capture(page,"qr-share-empty-source");
+        select(page,target);require(send(page)->isVisible()&&send(page)->text()=="Send","selected QR share has no native Send");const auto peersForAvatar=store_.conversations();const auto targetPeer=std::find_if(peersForAvatar.begin(),peersForAvatar.end(),[&](const auto& peer){return peer.conversation_id==target;});auto* targetChip=dynamic_cast<NativeMemberChip*>(page->findChild<QAbstractButton*>("groupMemberChip"));require(targetPeer!=peersForAvatar.end()&&targetChip&&targetChip->avatar().toImage()==avatar_pixmap_for(peer_avatar_seed(*targetPeer),peer_display_title(*targetPeer),32).toImage(),"QR selected chip used conversation ID instead of peer avatar identity");
+        require(comment(page)->document()->documentMargin()==0.&&comment(page)->verticalScrollBarPolicy()==Qt::ScrollBarAlwaysOff,"share comment lost source inner document/scroll policy");comment(page)->setFocus();{QEventLoop shown;QTimer::singleShot(220,&shown,&QEventLoop::quit);shown.exec();}capture(page,"qr-share-comment-placeholder-source");comment(page)->setPlainText("Separate QR comment");const auto before=history(target).size();send(page)->click();dismissed();auto messages=history(target);
+        require(messages.size()==before+2&&messages[before].text=="Separate QR comment"&&messages.back().text==str(lastLink),"QR comment was merged into photo caption or reordered");
+        const auto bytes=provider->fetch_attachment(messages.back().attachment_id);require(bytes.ok&&QImage::fromData(QByteArray(bytes.content.data(),qsizetype(bytes.content.size())),"PNG").size()==QSize(1560,1641),"QR share sent another image or omitted PNG bytes");
+        page=open();select(page,target);comment(page)->setPlainText("Silent QR comment");auto* options=menu(page);require(options->actions().size()==2&&options->actions()[0]->text()=="Send without sound","source default image send menu differs");capture(options,"qr-share-send-menu-source");action(options,"Send without sound");dismissed();messages=history(target);require(messages[messages.size()-2].silent&&messages.back().silent,"QR silent option was dropped from comment/photo");
+        page=open();select(page,target);comment(page)->setPlainText("Scheduled QR comment");action(menu(page),"Schedule message");require(wait([]{return first_top_level("inviteShareScheduleModal")!=nullptr;}),"QR native schedule picker absent");
+        auto* picker=dynamic_cast<NativeDateTimeDialog*>(first_top_level("inviteShareScheduleModal"));require(picker&&picker->windowTitle()=="Schedule message","QR source schedule title wrong");capture(picker,"qr-share-schedule-source");picker->submitButton()->click();dismissed();messages=history(target);require(messages.back().scheduled&&messages[messages.size()-2].scheduled&&messages.back().scheduled_at_ms==messages[messages.size()-2].scheduled_at_ms,"QR schedule was dropped or differs between messages");
+        auto cap=*desktop_ui::preview_qr_share_capabilities(*provider,target);cap.can_schedule_until_online=true;require(desktop_ui::preview_seed_qr_share_capabilities(*provider,actor,target,cap),"QR online capability seed absent");
+        page=open();select(page,target);comment(page)->setPlainText("Until online comment");options=menu(page);require(options->actions().size()==3&&options->actions()[2]->property("nativeMenuIconKey").toString()=="qr_share_when_online","source Send when online row/icon missing");capture(options,"qr-share-until-online-source");action(options,"Send when online");dismissed();messages=history(target);require(messages.back().scheduled_at_ms==desktop_ui::kPreviewQrUntilOnlineMs&&messages[messages.size()-2].scheduled_at_ms==desktop_ui::kPreviewQrUntilOnlineMs,"QR until-online option was silently sent now");
+        cap.can_schedule_until_online=false;desktop_ui::preview_seed_qr_share_capabilities(*provider,actor,target,cap);
+        std::string saved;for(const auto& peer:store_.conversations())if(is_saved_messages_peer(peer)){saved=peer.conversation_id;break;}require(!saved.empty(),"QR reminder fixture missing Saved Messages");
+        page=open();select(page,saved);auto* savedChip=dynamic_cast<NativeMemberChip*>(page->findChild<QAbstractButton*>("groupMemberChip"));require(savedChip&&savedChip->avatar().toImage()==native_saved_messages_avatar(32,devicePixelRatioF()).toImage(),"QR Saved Messages chip lost original bookmark avatar");comment(page)->setPlainText("Reminder QR comment");options=menu(page);require(options->actions().size()==1&&options->actions()[0]->text()=="Set a reminder","QR Saved Messages exposed silent send");action(options,"Set a reminder");require(wait([]{return first_top_level("inviteShareScheduleModal")!=nullptr;}),"QR reminder picker absent");picker=dynamic_cast<NativeDateTimeDialog*>(first_top_level("inviteShareScheduleModal"));require(picker&&picker->windowTitle()=="Remind me on..."&&picker->submitButton()->contextMenuPolicy()!=Qt::CustomContextMenu,"QR reminder kept ordinary schedule title/silent submenu");picker->reject();require(page->isVisible()&&comment(page)->toPlainText()=="Reminder QR comment","QR reminder Cancel discarded the comment");page->reject();
+        cap.message_price=10;require(desktop_ui::preview_seed_qr_share_capabilities(*provider,actor,target,cap),"QR paid metadata seed failed");page=open();select(page,target);
+        require(send(page)->property("nativeQrShareCost").toLongLong()==10&&send(page)->property("nativeRoundCostIcon").toString()=="qr_share_paid_star","source paid QR one-message label missing");
+        comment(page)->setPlainText("Paid QR comment");require(send(page)->property("nativeQrShareCost").toLongLong()==20,"source QR comment must count separately toward message price");options=menu(page);require(options->actions().size()==1&&options->actions()[0]->text()=="Send without sound","paid QR menu did not use source SilentOnly");{QEventLoop shown;QTimer::singleShot(220,&shown,&QEventLoop::quit);shown.exec();}require(comment(page)->isVisible()&&comment(page)->visibleRegion().boundingRect().height()==comment(page)->height(),"QR paid comment clipped after source slide animation");capture(page,"qr-share-paid-label-source");options->close();const auto paidBefore=history(target).size();send(page)->click();require(page->isVisible()&&history(target).size()==paidBefore&&comment(page)->toPlainText()=="Paid QR comment"&&page->findChild<QLabel*>("inviteShareError")->isVisible(),"unsupported paid QR share invented success or discarded input");page->reject();cap.message_price=0;desktop_ui::preview_seed_qr_share_capabilities(*provider,actor,target,cap);
+        cap.can_send_photos=false;desktop_ui::preview_seed_qr_share_capabilities(*provider,actor,target,cap);page=open();auto* blocked=page->findChild<QAbstractButton*>("inviteShareRecipient_"+qstr(target));require(blocked&&!blocked->isEnabled(),"generic send permission bypassed QR photo restriction");cap.can_send_photos=true;desktop_ui::preview_seed_qr_share_capabilities(*provider,actor,target,cap);require(wait([blocked]{return blocked->isEnabled();}),"QR photo permission restoration did not refresh row");
+        select(page,target);comment(page)->setPlainText("Retain changed permission");cap.can_send_photos=false;desktop_ui::preview_seed_qr_share_capabilities(*provider,actor,target,cap);const auto deniedBefore=history(target).size();send(page)->click();require(page->isVisible()&&history(target).size()==deniedBefore&&comment(page)->toPlainText()=="Retain changed permission","QR late photo restriction sent anyway or lost input");cap.can_send_photos=true;desktop_ui::preview_seed_qr_share_capabilities(*provider,actor,target,cap);send(page)->click();dismissed();
+        page=open();select(page,target);comment(page)->setPlainText(QString(5000,'x'));require(comment(page)->toPlainText().size()==5000,"QR comment retained obsolete URL-deducted caption limit");
+        QSettings().setValue("chat/send_on_enter",false);QKeyEvent newline(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier);QApplication::sendEvent(comment(page),&newline);require(page->isVisible()&&comment(page)->toPlainText().size()==5001,"QR comment ignored configured submit shortcut");page->reject();QSettings().setValue("chat/send_on_enter",submitSetting);
+        page=open();auto* selected=page->findChild<QListWidget*>("inviteShareSelection");std::vector<std::string> targets;
+        for(int i=0;i<selected->count()&&targets.size()<2;++i){auto id=str(selected->item(i)->data(Qt::UserRole).toString());auto* button=page->findChild<QAbstractButton*>("inviteShareRecipient_"+qstr(id));if(button&&button->isEnabled()){button->click();targets.push_back(id);}}
+        require(targets.size()==2,"QR partial-recipient fixture lacks destinations");comment(page)->setPlainText("Retry remaining recipient");const auto firstBefore=history(targets[0]).size(),secondBefore=history(targets[1]).size();require(desktop_ui::preview_plan_qr_image_share(*provider,targets[1],"PHOTO_SEND_FAILED","Try this chat again"),"QR recipient failure plan unavailable");send(page)->click();
+        require(page->isVisible()&&selected->selectedItems().size()==1&&history(targets[0]).size()==firstBefore+2&&history(targets[1]).size()==secondBefore&&comment(page)->toPlainText()=="Retry remaining recipient","QR partial failure did not retain only pending recipient");send(page)->click();dismissed();require(history(targets[0]).size()==firstBefore+2&&history(targets[1]).size()==secondBefore+2,"QR Retry duplicated a successful comment/photo");
+        page=open();select(page,target);comment(page)->setPlainText("Old account QR");options=menu(page);const auto staleBefore=history(target).size();++session_generation_;action(options,"Send without sound");require(history(target).size()==staleBefore,"stale QR menu sent to old-account recipient");modal_host_->dismissAll();
+        show_profile_qr_dialog();qApp->processEvents();auto* normalOwner=qobject_cast<QDialog*>(first_top_level("profileQrModal"));require(normalOwner,"normal-share fallback owner fixture absent");auto normal=std::make_shared<NativeInvitePageContext>();normal->provider=backend::make_backend();normal->page=normalOwner;normal->valid=[page=QPointer<QDialog>(normalOwner)]{return page&&page->isVisible();};normal->sharedImage=QImage(1,1,QImage::Format_ARGB32_Premultiplied);desktop_ui::PreviewInviteLink normalLink;normalLink.url="https://preview.invalid/normal-unavailable";show_invite_share_dialog(normal,normalLink);require(!first_top_level("inviteShareModal")&&native_toast_->text()=="Sharing isn't available for this account yet.","unmapped photo provider silently ignored Share");normalOwner->reject();native_toast_timer_->stop();native_toast_fade_->stop();native_toast_->hide();
+        std::cout<<"actual QR image-share source actions ok: empty Cancel-only, separate comment/link-caption PNG, silent/schedule/reminder/when-online and paid label, explicit photo permissions, input/shortcut/failure/remaining-recipient Retry and stale account; preview only\n";
+    }
+
     void check_preview_qr_appearance() {
         const auto require=[](bool ok,const char* text){if(!ok)throw std::runtime_error(text);};
         const auto wait=[](const std::function<bool()>& predicate,int timeout=6000){QElapsedTimer timer;timer.start();while(!predicate()&&timer.elapsed()<timeout){QEventLoop loop;QTimer::singleShot(10,&loop,&QEventLoop::quit);loop.exec();}return predicate();};
@@ -21799,7 +21995,7 @@ protected:
             const auto surface=[](QDialog* page){return page?dynamic_cast<desktop_ui::NativePeerQrSurface*>(page->findChild<QWidget*>("profileQrImage")):nullptr;};
             const auto free=[](QDialog* page){return page?dynamic_cast<desktop_ui::NativeFreeQrController*>(page->findChild<QObject*>("peerQrFreeController")):nullptr;};
             const auto capture=[this](QWidget* widget,const QString& name){qApp->processEvents();if(widget&&!args_.smoke_save_dir.empty())widget->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(name+".png"));};
-            QSettings().setValue(key,"xirmir");check_preview_qr_appearance();auto* page=open();require(page&&surface(page)&&free(page),"actual QR widget/controllers missing");auto* pill=page->findChild<QPushButton*>("peerQrFreeCode");require(pill&&!pill->isVisible()&&surface(page)->property("qrPayload").toString()=="https://t.me/xirmir","price-zero QR state wrong");capture(page,"qr-own-source");
+            QSettings().setValue(key,"xirmir");check_preview_qr_appearance();check_preview_qr_image_share();auto* page=open();require(page&&surface(page)&&free(page),"actual QR widget/controllers missing");auto* pill=page->findChild<QPushButton*>("peerQrFreeCode");require(pill&&!pill->isVisible()&&surface(page)->property("qrPayload").toString()=="https://t.me/xirmir","price-zero QR state wrong");capture(page,"qr-own-source");
             QApplication::clipboard()->setText("before QR copy");page->findChild<QPushButton*>("inviteQrCopy")->click();require(wait([]{return QApplication::clipboard()->image().size()==QSize(1560,1641);}),"actual fixed-scale copy empty");
             const auto oldAppearance=surface(page)->appearance();QApplication::clipboard()->setText("keep changed QR appearance");page->findChild<QPushButton*>("inviteQrCopy")->click();auto changedAppearance=oldAppearance;changedAppearance.emoji={"default:😀","default:❤"};surface(page)->setAppearance(changedAppearance);require(wait([page]{return !page->property("peerQrRendering").toBool();}),"superseded QR render did not finish");require(QApplication::clipboard()->text()=="keep changed QR appearance","old QR appearance overwrote clipboard");page->findChild<QPushButton*>("inviteQrCopy")->click();require(wait([]{return QApplication::clipboard()->image().size()==QSize(1560,1641);}),"QR appearance PNG failed to render asynchronously");capture(page,"qr-emoji-source");surface(page)->setAppearance(oldAppearance);
             QSettings().setValue(key,QString());require(wait([&]{return surface(page)->property("qrPayload").toString()=="https://t.me/+13022768530";}),"live username removal did not use privacy-authorized phone");capture(page,"qr-phone-source");
@@ -21810,7 +22006,7 @@ protected:
             page->findChild<QPushButton*>("inviteQrShare")->click();require(wait([]{return first_top_level("inviteShareModal")!=nullptr;}),"QR second share missing");share=qobject_cast<QDialog*>(first_top_level("inviteShareModal"));auto* recipient=share->findChild<QAbstractButton*>("inviteShareRecipient_ref_user_hello_blake");require(recipient&&recipient->isEnabled(),"QR image recipient unavailable");recipient->click();share->findChild<QPushButton*>("inviteShareSend")->click();require(wait([]{return first_top_level("inviteShareModal")==nullptr;}),"QR image submit did not close");const auto history=provider->conversation_history_page("ref_user_hello_blake");bool attached=false;for(const auto& conversation:history.conversations)for(const auto& message:conversation.messages)if(message.filename=="qr-code.png"&&message.mime_type=="image/png"&&!message.attachment_id.empty()){const auto bytes=provider->fetch_attachment(message.attachment_id);if(bytes.ok){const auto decoded=QImage::fromData(QByteArray(bytes.content.data(),qsizetype(bytes.content.size())),"PNG");attached=decoded.size()==QSize(1560,1641);}}require(attached,"native QR share did not send actual PNG bytes through preview attachment service");
             const auto sizeBefore=size();resize(702,481);qApp->processEvents();auto* scroll=page->findChild<QScrollArea*>("inviteQrScroll");require(scroll,"QR short-window scroller missing");scroll->verticalScrollBar()->setValue(scroll->verticalScrollBar()->maximum());qApp->processEvents();require(page->findChild<QPushButton*>("inviteQrCopy")->visibleRegion().boundingRect().height()==40,"short QR window clipped Copy");capture(page,"qr-short-source");resize(sizeBefore);
             require(desktop_ui::preview_plan_qr_request(*provider,"FLOOD_WAIT_30","Try again later",150),"failure plan failed");QSettings().setValue(key,QString());modal_host_->dismissAll();page=open();auto* own=dynamic_cast<desktop_ui::NativeOwnQrLinkController*>(page->findChild<QObject*>("peerQrOwnController"));require(own&&wait([&]{return own->value().error=="Try again later";}),"contact request failure not reflected");QApplication::clipboard()->setText("keep failed QR clipboard");page->findChild<QPushButton*>("inviteQrCopy")->click();qApp->processEvents();require(QApplication::clipboard()->text()=="keep failed QR clipboard","failed QR copied an image");capture(page,"qr-contact-error");
-            QSettings().setValue(key,"xirmir");require(wait([&]{return free(page)->imageUsable();}),"username did not recover failed contact QR");next.token_lifetime_seconds=6;require(desktop_ui::preview_seed_own_qr(*provider,actor,next),"expiry fixture seed failed");pill=page->findChild<QPushButton*>("peerQrFreeCode");pill->click();require(wait([&]{return free(page)->value().mode==desktop_ui::NativeFreeQrMode::Temporary;}),"expiring free QR missing");page->findChild<QPushButton*>("inviteQrShare")->click();require(wait([]{return first_top_level("inviteShareModal")!=nullptr;}),"expiring share did not open before cutoff");require(wait([]{return first_top_level("inviteShareModal")==nullptr;},8000),"share remained open within source expiry cutoff");QApplication::clipboard()->setText("keep expiring QR clipboard");page->findChild<QPushButton*>("inviteQrCopy")->click();qApp->processEvents();require(QApplication::clipboard()->text()=="keep expiring QR clipboard","expiring QR copied after cutoff");
+            QSettings().setValue(key,"xirmir");require(wait([&]{return free(page)->imageUsable();}),"username did not recover failed contact QR");next.token_lifetime_seconds=12;require(desktop_ui::preview_seed_own_qr(*provider,actor,next),"expiry fixture seed failed");pill=page->findChild<QPushButton*>("peerQrFreeCode");pill->click();require(wait([&]{return free(page)->value().mode==desktop_ui::NativeFreeQrMode::Temporary;}),"expiring free QR missing");const auto openingRemaining=free(page)->value().expires*1000-QDateTime::currentMSecsSinceEpoch();QElapsedTimer exportElapsed;exportElapsed.start();page->findChild<QPushButton*>("inviteQrShare")->click();const bool opened=wait([]{return first_top_level("inviteShareModal")!=nullptr;});std::cerr<<"[qr-expiry] request_remaining_ms="<<openingRemaining<<" share_ready_ms="<<exportElapsed.elapsed()<<" now_remaining_ms="<<free(page)->value().expires*1000-QDateTime::currentMSecsSinceEpoch()<<" rendering="<<page->property("peerQrRendering").toBool()<<"\n";require(opened,"expiring share did not open before cutoff");require(wait([]{return first_top_level("inviteShareModal")==nullptr;},14000),"share remained open within source expiry cutoff");const auto cutoffRemaining=free(page)->value().expires*1000-QDateTime::currentMSecsSinceEpoch();std::cerr<<"[qr-expiry] closed_remaining_ms="<<cutoffRemaining<<"\n";require(cutoffRemaining>0&&cutoffRemaining<=3000,"share closed outside original3second cutoff boundary");QApplication::clipboard()->setText("keep expiring QR clipboard");page->findChild<QPushButton*>("inviteQrCopy")->click();qApp->processEvents();require(QApplication::clipboard()->text()=="keep expiring QR clipboard","expiring QR copied after cutoff");
             free(page)->restore();QApplication::clipboard()->setText("keep stale QR clipboard");page->findChild<QPushButton*>("inviteQrCopy")->click();++session_generation_;const auto generationRestore=qScopeGuard([this]{--session_generation_;});require(wait([]{return first_top_level("profileQrModal")==nullptr;}),"stale QR remained open");require(QApplication::clipboard()->text()=="keep stale QR clipboard","queued stale QR overwrote clipboard");
             std::cout<<"desktop preview QR source card/controller smoke ok; actual own/phone/contact pending/countdown,positive-price free temporary/permanent/contact-only native menu,copy/share Cancel and short-window UI; isolated preview only\n";qApp->exit(0);
         }catch(const std::exception& error){std::cerr<<"desktop preview QR smoke failed: "<<error.what()<<"\n";qApp->exit(1);}

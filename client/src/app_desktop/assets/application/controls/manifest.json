@@ -3,6 +3,10 @@
   "lib_ui_commit": "caaa3f1eb20bab7ef838c6aea35db2397e8f3f07",
   "style_consumers": [
     {
+      "path": "Telegram/SourceFiles/ui/effects/credits.style",
+      "sha256": "ab464c45da16bffe68e95c7cc0e0f2f42edd60d0d98c5845d61cd2bf02f9c13e"
+    },
+    {
       "path": "Telegram/SourceFiles/chat_helpers/chat_helpers.style",
       "sha256": "c2575fc51cdca7254e6696af40cc9657eb8231ae8204313bafc5831e45067b54"
     },
@@ -668,6 +672,54 @@
       "repository": "tdesktop",
       "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
       "sha256": "e8809bb92538b6eabbeedfbc6006b85db1a41fb67b1d77cc45df2eacc61a9b48",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "qr_share_when_online.png",
+      "source": "Telegram/Resources/icons/menu/send_when_online.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "8362bce335c68ac5d0525a4148495aa7d96be87251304a309cdea495285aeda7",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "qr_share_paid_star.png",
+      "source": "Telegram/Resources/icons/payments/premium_emoji.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "8dfad3a46113ba51f259a7bae9cbe9ea39d9d0164d1d5c1fe519567736c9a720",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "qr_share_when_online@2x.png",
+      "source": "Telegram/Resources/icons/menu/send_when_online@2x.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "2d9b29a9e18d3455a70e6f4818924cd6e2bbe5d91fe872ddffe83ea3d12889fc",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "qr_share_paid_star@2x.png",
+      "source": "Telegram/Resources/icons/payments/premium_emoji@2x.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "db9f64e6db41ee579b1071a03a45155c61824c97a511931179248c7fb30a35d5",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "qr_share_when_online@3x.png",
+      "source": "Telegram/Resources/icons/menu/send_when_online@3x.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "bc2acd32904322b3ef6a47cf5a66598fcb2c4701205c12f2c62edb3ba0f0eb66",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "qr_share_paid_star@3x.png",
+      "source": "Telegram/Resources/icons/payments/premium_emoji@3x.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "cafd575ee22cf3f4638e80f5cfd08fed9d19fe1794d237f567564c208ddeb611",
       "license": "GPL-3.0-or-later"
     },
     {
