@@ -705,6 +705,22 @@
       "license": "GPL-3.0-or-later"
     },
     {
+      "path": "story_next.png",
+      "source": "Telegram/Resources/icons/stories/next.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "b8dd18fc7f92e66f5492b9194754f06590d7cfa774c873fcd03b92009dd5915a",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "story_save.png",
+      "source": "Telegram/Resources/icons/menu/stories_save.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "619e56a558738cf245eaaa4615c58f48cb501a4785fa1a0f0a789e5ed5876097",
+      "license": "GPL-3.0-or-later"
+    },
+    {
       "path": "qr_share_when_online@2x.png",
       "source": "Telegram/Resources/icons/menu/send_when_online@2x.png",
       "repository": "tdesktop",
@@ -729,6 +745,22 @@
       "license": "GPL-3.0-or-later"
     },
     {
+      "path": "story_next@2x.png",
+      "source": "Telegram/Resources/icons/stories/next@2x.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "1848d502f99c3a48c356b9050b592199e06e1ca1adf7865ad3518fa3bd9ea6fd",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "story_save@2x.png",
+      "source": "Telegram/Resources/icons/menu/stories_save@2x.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "eef9c18970ba222c825ec8b879d4904dc9e013c055918219a5fca6664a9989bb",
+      "license": "GPL-3.0-or-later"
+    },
+    {
       "path": "qr_share_when_online@3x.png",
       "source": "Telegram/Resources/icons/menu/send_when_online@3x.png",
       "repository": "tdesktop",
@@ -750,6 +782,22 @@
       "repository": "tdesktop",
       "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
       "sha256": "53b2ef83065cc09723f0ee855abba689256f2d3ab96f9e7d59ce7afd975d02d2",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "story_next@3x.png",
+      "source": "Telegram/Resources/icons/stories/next@3x.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "55d787771358a890a778c02bd4f3986a57ec8d809f2418936e2dd5055f74ed98",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "story_save@3x.png",
+      "source": "Telegram/Resources/icons/menu/stories_save@3x.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "7a6d4f1f1491a521f0e672a7ea9471d5cdbbed7731b879a492fd11abb098aceb",
       "license": "GPL-3.0-or-later"
     },
     {

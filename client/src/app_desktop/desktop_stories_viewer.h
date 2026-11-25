@@ -28,6 +28,7 @@ public:
     using Clock=std::function<qint64()>;
     NativeStoriesPhotoViewer(std::vector<NativeStoryPhoto> photos,int index,
         QImage avatar={},QWidget* parent=nullptr,Clock clock={});
+    ~NativeStoriesPhotoViewer() override;
     [[nodiscard]] static NativeStoryLayout layoutFor(QSize size,int topNotch=0);
     [[nodiscard]] static QString timestamp(QDateTime posted,QDateTime now);
     [[nodiscard]] NativeStoryLayout storyLayout() const;
@@ -41,10 +42,15 @@ public:
     void step(int delta);
     void setPaused(bool paused);
     void setMenuPaused(bool paused);
+    void setLayerPaused(bool paused);
     void setInactive(bool inactive);
+    void replacePhotos(std::vector<NativeStoryPhoto> photos);
+    void setBottomShadow(QImage shadow);
     void poll();
     std::function<bool()> contextValid;
     std::function<void()> selectionChanged,closedRequested;
+    std::function<void()> geometryChanged,destructionCleanup;
+    std::function<void()> copyRequested,saveRequested;
     std::function<void(QPoint)> contextMenuRequested;
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -56,16 +62,19 @@ protected:
     void hideEvent(QHideEvent* event) override;
     void closeEvent(QCloseEvent* event) override;
     bool event(QEvent* event) override;
+    bool eventFilter(QObject* watched,QEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
 private:
     [[nodiscard]] bool playing() const;
     void refreshIdentity();
     std::vector<NativeStoryPhoto> photos_;
     int index_=0;
     QImage avatar_;
+    QImage bottomShadow_;
     Clock clock_;
     QTimer timer_;
     qint64 elapsed_=0,last_=0;
-    bool paused_=false,held_=false,menu_=false,inactive_=false,closed_=false;
+    bool paused_=false,held_=false,menu_=false,layer_=false,inactive_=false,closed_=false;
 };
 
 } // namespace telegram_like::client::app_desktop

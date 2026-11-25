@@ -16,7 +16,8 @@ namespace telegram_like::client::app_desktop {
 class NativeStoriesPhotoGrid final : public QWidget {
 public:
     explicit NativeStoriesPhotoGrid(QWidget* parent=nullptr);
-    void setPhotos(std::vector<QImage> photos);
+    void setPhotos(std::vector<QImage> photos,std::vector<bool> openable={});
+    std::function<void(int)> photoActivated;
     [[nodiscard]] int photoCount() const {return int(photos_.size());}
     [[nodiscard]] QRect photoRect(int index) const;
     [[nodiscard]] int heightForWidth(int width) const override;
@@ -24,11 +25,17 @@ public:
 protected:
     void resizeEvent(QResizeEvent* event) override;
     void paintEvent(QPaintEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
 private:
     struct Geometry {int columns,cell,width,height,left;};
     [[nodiscard]] static Geometry geometryForWidth(int width);
     void refreshHeight();
+    [[nodiscard]] int openableAt(QPoint point) const;
     std::vector<QImage> photos_;
+    std::vector<bool> openable_;
+    int pressed_=-1;
 };
 
 // Pinned Stories::MakeMyProfile uses Profile::TopBar::Source::Stories.

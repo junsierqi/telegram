@@ -52,9 +52,9 @@ def main():
         'Telegram/SourceFiles/editor/editor.style':['"photo_editor/rotate-flip_horizontal"','"menu/tabs_undo-24x24"','"menu/tabs_redo-24x24"','"photo_editor/ratio-23x23"'],
         'Telegram/SourceFiles/editor/photo_editor_controls.cpp':['_cropRatioButton(data.keepAspectRatio','add(tr::lng_photo_editor_crop_original','add(u"16:9"_q','add(tr::lng_photo_editor_crop_free'],
         'Telegram/SourceFiles/editor/editor_crop.cpp':['QRectF OriginalCrop','void Crop::performCrop','void Crop::setAspectRatio'],
-        'Telegram/SourceFiles/media/view/media_view.style':['mediaviewMenu: Menu(menuWithIcons)','itemBg: groupCallMenuBg','itemFg: groupCallMembersFg','itemFgDisabled: groupCallMemberNotJoinedStatus','mediaviewPopupMenu: PopupMenu(defaultPopupMenu)'],
+        'Telegram/SourceFiles/media/view/media_view.style':['mediaviewMenu: Menu(menuWithIcons)','itemBg: groupCallMenuBg','itemFg: groupCallMembersFg','itemFgDisabled: groupCallMemberNotJoinedStatus','mediaviewPopupMenu: PopupMenu(defaultPopupMenu)','storiesMaxSize: size(540px, 960px)','storiesControlSize: 64px','storiesLeft: icon {{ "stories/next-flip_horizontal", mediaviewControlFg }}','storiesRight: icon {{ "stories/next", mediaviewControlFg }}'],
         'Telegram/SourceFiles/media/player/media_player.style':['mediaPlayerMenuCheck: icon {{ "player/player_check", mediaPlayerActiveFg }}'],
-        'Telegram/SourceFiles/ui/menu_icons.style':['menuIconCancel: icon {{ "menu/cancel", menuIconColor }}','menuIconEdit: icon {{ "menu/edit", menuIconColor }}','menuIconWhenOnline: icon {{ "menu/send_when_online", menuIconColor }}','mediaMenuIconDownload: icon {{ "menu/download", mediaviewMenuFg }}','mediaMenuIconShowAll: icon {{ "menu/all_media", mediaviewMenuFg }}','mediaMenuIconCopy: icon {{ "menu/copy", mediaviewMenuFg }}'],
+        'Telegram/SourceFiles/ui/menu_icons.style':['menuIconCancel: icon {{ "menu/cancel", menuIconColor }}','menuIconEdit: icon {{ "menu/edit", menuIconColor }}','menuIconWhenOnline: icon {{ "menu/send_when_online", menuIconColor }}','mediaMenuIconDownload: icon {{ "menu/download", mediaviewMenuFg }}','mediaMenuIconShowAll: icon {{ "menu/all_media", mediaviewMenuFg }}','mediaMenuIconCopy: icon {{ "menu/copy", mediaviewMenuFg }}','mediaMenuIconSaveStory: icon {{ "menu/stories_save", mediaviewMenuFg }}','mediaMenuIconArchiveStory: icon {{ "menu/archive", mediaviewMenuFg }}'],
         'Telegram/SourceFiles/ui/chat/attach/attach_prepare.cpp':['bool PreparedFile::isVideoFile() const','&& !v::get<Video>(information->media).isGifv'],
         'Telegram/SourceFiles/ui/effects/premium.style':['"limits/chats"','premiumInfographicPadding: margins(0px, 10px, 0px, 15px)','defaultPremiumBubble: PremiumBubble'],
         'Telegram/SourceFiles/ui/chat/chat_style.style':['historyFileInPlay: icon {{ "history_file_play", historyFileInIconFg }}'],
@@ -142,6 +142,8 @@ def main():
         add(f'qr_share_when_online{suffix}.png',f'Telegram/Resources/icons/menu/send_when_online{suffix}.png')
         add(f'qr_share_paid_star{suffix}.png',f'Telegram/Resources/icons/payments/premium_emoji{suffix}.png')
         add(f'media_menu_all{suffix}.png',f'Telegram/Resources/icons/menu/all_media{suffix}.png')
+        add(f'story_next{suffix}.png',f'Telegram/Resources/icons/stories/next{suffix}.png')
+        add(f'story_save{suffix}.png',f'Telegram/Resources/icons/menu/stories_save{suffix}.png')
     for name in ('Regular','Italic','SemiBold','SemiBoldItalic'):
         add(f'fonts/OpenSans-{name}.ttf',f'fonts/OpenSans-{name}.ttf',True)
     payload['manifest.json']=(json.dumps(dict(upstream_commit=PIN,lib_ui_commit=UI_PIN,style_consumers=styles,assets=assets),indent=2)+'\n').encode()

@@ -8,13 +8,15 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QWheelEvent>
+#include <QMouseEvent>
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace telegram_like::client::app_desktop {
 NativeStoriesPhotoGrid::NativeStoriesPhotoGrid(QWidget* parent):QWidget(parent){
     auto policy=sizePolicy();policy.setHeightForWidth(true);policy.setHorizontalPolicy(QSizePolicy::Expanding);policy.setVerticalPolicy(QSizePolicy::Fixed);setSizePolicy(policy);
-    setFocusPolicy(Qt::NoFocus);setAccessibleName("Profile stories");refreshHeight();
+    setFocusPolicy(Qt::NoFocus);setMouseTracking(true);setAccessibleName("Profile stories");refreshHeight();
 }
 NativeStoriesPhotoGrid::Geometry NativeStoriesPhotoGrid::geometryForWidth(int width){
     const auto available=std::max(1,width-6+2);
@@ -23,9 +25,24 @@ NativeStoriesPhotoGrid::Geometry NativeStoriesPhotoGrid::geometryForWidth(int wi
     const auto photo=std::min(cell,180);
     return {columns,cell,photo,int(std::round(photo*1.46)),(width-(cell+2)*columns+2)/2};
 }
-void NativeStoriesPhotoGrid::setPhotos(std::vector<QImage> photos){
-    photos_=std::move(photos);setAccessibleDescription(QString::number(photoCount())+" photo stories");refreshHeight();updateGeometry();update();
+void NativeStoriesPhotoGrid::setPhotos(std::vector<QImage> photos,std::vector<bool> openable){
+    photos_=std::move(photos);openable_=openable.size()==photos_.size()?std::move(openable):std::vector<bool>(photos_.size(),false);pressed_=-1;setCursor(Qt::ArrowCursor);setAccessibleDescription(QString::number(photoCount())+" photo stories");refreshHeight();updateGeometry();update();
 }
+int NativeStoriesPhotoGrid::openableAt(QPoint point)const{
+    if(!photoActivated)return -1;
+    for(int i=0;i<photoCount();++i)if(openable_[i]&&photoRect(i).contains(point))return i;
+    return -1;
+}
+void NativeStoriesPhotoGrid::mousePressEvent(QMouseEvent* event){
+    if(event->button()==Qt::LeftButton){pressed_=openableAt(event->position().toPoint());if(pressed_>=0){event->accept();return;}}
+    QWidget::mousePressEvent(event);
+}
+void NativeStoriesPhotoGrid::mouseReleaseEvent(QMouseEvent* event){
+    const auto pressed=std::exchange(pressed_,-1);
+    if(event->button()==Qt::LeftButton&&pressed>=0&&pressed==openableAt(event->position().toPoint())){event->accept();const auto callback=photoActivated;if(callback)callback(pressed);return;}
+    QWidget::mouseReleaseEvent(event);
+}
+void NativeStoriesPhotoGrid::mouseMoveEvent(QMouseEvent* event){setCursor(openableAt(event->position().toPoint())>=0?Qt::PointingHandCursor:Qt::ArrowCursor);QWidget::mouseMoveEvent(event);}
 int NativeStoriesPhotoGrid::heightForWidth(int width)const{
     if(photos_.empty())return 0;
     const auto g=geometryForWidth(width);const auto rows=(photoCount()+g.columns-1)/g.columns;

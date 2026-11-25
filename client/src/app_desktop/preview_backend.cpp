@@ -1130,10 +1130,23 @@ public:
         std::lock_guard lock(mutex_);if(actor!=user_id_)return false;
         if(value.state==PreviewOwnStoriesEmptyState::KnownPhotos){
             if(value.account_scope.empty()||value.photos.empty())return false;
-            std::vector<std::string> ids;for(const auto& photo:value.photos){if(photo.id.empty()||photo.thumbnail.isNull()||std::find(ids.begin(),ids.end(),photo.id)!=ids.end())return false;ids.push_back(photo.id);}
+            std::vector<std::string> ids;for(const auto& photo:value.photos){if(photo.id.empty()||photo.thumbnail.isNull()||(!photo.image.isNull()&&photo.posted_at_ms<=0)||(photo.views&&*photo.views<0)||std::find(ids.begin(),ids.end(),photo.id)!=ids.end())return false;ids.push_back(photo.id);}
         }else if((value.state!=PreviewOwnStoriesEmptyState::Loading&&value.state!=PreviewOwnStoriesEmptyState::KnownEmpty)||!value.photos.empty())return false;
-        value.delay_ms=std::clamp(value.delay_ms,0,5000);own_stories_empty_=std::move(value);return true;
+        value.delay_ms=std::clamp(value.delay_ms,0,5000);value.revision=own_stories_empty_.revision+1;own_stories_empty_=std::move(value);return true;
     }
+    AckResult change_own_story(const std::string& actor,const std::string& scope,const std::string& id,unsigned long long revision,PreviewOwnStoryOperation operation){
+        std::lock_guard lock(mutex_);const auto photo=std::find_if(own_stories_empty_.photos.begin(),own_stories_empty_.photos.end(),[&](const auto& item){return item.id==id;});
+        const auto fail=[&](const char* text){own_story_attempts_.push_back({id,operation,false});return preview_error<AckResult>("story_unavailable",text);};
+        if(actor!=user_id_||scope.empty()||scope!=own_stories_empty_.account_scope||revision!=own_stories_empty_.revision||photo==own_stories_empty_.photos.end())return fail("This story is no longer available for this account.");
+        if(operation==PreviewOwnStoryOperation::Delete){if(!own_stories_empty_.can_delete)return fail("Deleting stories is unavailable for this account.");own_stories_empty_.photos.erase(photo);}
+        else if(operation==PreviewOwnStoryOperation::Archive||operation==PreviewOwnStoryOperation::PostProfile){
+            if(!own_stories_empty_.can_manage_profile)return fail("Changing profile stories is unavailable for this account.");
+            const bool value=operation==PreviewOwnStoryOperation::PostProfile;if(photo->in_profile==value)return fail("This story has already changed.");photo->in_profile=value;
+        }else return fail("This story action is unavailable.");
+        if(own_stories_empty_.photos.empty())own_stories_empty_.state=PreviewOwnStoriesEmptyState::KnownEmpty;
+        ++own_stories_empty_.revision;own_story_attempts_.push_back({id,operation,true});AckResult result;result.ok=true;return result;
+    }
+    std::vector<PreviewOwnStoryAttempt> own_story_attempts()const{std::lock_guard lock(mutex_);return own_story_attempts_;}
     std::optional<PreviewOwnQrMetadata> own_qr_metadata(const std::string& actor)const {std::lock_guard lock(mutex_);if(actor!=user_id_)return std::nullopt;return own_qr_;}
     bool seed_own_qr(const std::string& actor,PreviewOwnQrMetadata value){std::lock_guard lock(mutex_);if(actor!=user_id_)return false;own_qr_=std::move(value);return true;}
     bool plan_qr_request(std::string error,std::string message,int delay){std::lock_guard lock(mutex_);next_qr_error_=std::move(error);next_qr_message_=std::move(message);next_qr_delay_=std::clamp(delay,0,5000);return true;}
@@ -1356,6 +1369,7 @@ private:
     PreviewOwnPhotosMetadata own_photos_;
     std::vector<PreviewOwnPhotoAttempt> own_photo_attempts_;
     PreviewOwnStoriesEmptyMetadata own_stories_empty_;
+    std::vector<PreviewOwnStoryAttempt> own_story_attempts_;
     PreviewOwnQrMetadata own_qr_;
     std::map<std::string,PreviewQrShareCapabilities> qr_share_capabilities_;
     std::map<std::string,std::pair<std::string,std::string>> qr_image_errors_;
@@ -1482,6 +1496,8 @@ backend::AckResult preview_change_own_photo(backend::ChatBackend& backend,const 
 std::vector<PreviewOwnPhotoAttempt> preview_own_photo_attempts(const backend::ChatBackend& backend){if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend))return preview->own_photo_attempts();return {};}
 std::optional<PreviewOwnStoriesEmptyMetadata> preview_own_stories_empty_metadata(const backend::ChatBackend& backend,const std::string& actor,const std::string& scope){if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend))return preview->own_stories_empty_metadata(actor,scope);return std::nullopt;}
 bool preview_seed_own_stories_empty(backend::ChatBackend& backend,const std::string& actor,PreviewOwnStoriesEmptyMetadata value){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->seed_own_stories_empty(actor,value);return false;}
+backend::AckResult preview_change_own_story(backend::ChatBackend& backend,const std::string& actor,const std::string& scope,const std::string& id,unsigned long long revision,PreviewOwnStoryOperation operation){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->change_own_story(actor,scope,id,revision,operation);return preview_error<backend::AckResult>("story_provider_unavailable","Story actions are unavailable for this account.");}
+std::vector<PreviewOwnStoryAttempt> preview_own_story_attempts(const backend::ChatBackend& backend){if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend))return preview->own_story_attempts();return {};}
 std::optional<PreviewOwnQrMetadata> preview_own_qr_metadata(const backend::ChatBackend& backend,const std::string& actor){if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend))return preview->own_qr_metadata(actor);return std::nullopt;}
 bool preview_seed_own_qr(backend::ChatBackend& backend,const std::string& actor,PreviewOwnQrMetadata value){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->seed_own_qr(actor,std::move(value));return false;}
 bool preview_plan_qr_request(backend::ChatBackend& backend,std::string error,std::string message,int delay){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->plan_qr_request(std::move(error),std::move(message),delay);return false;}
