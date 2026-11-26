@@ -6,6 +6,7 @@
 #include <QAbstractButton>
 #include <QApplication>
 #include <QEnterEvent>
+#include <QElapsedTimer>
 #include <QFontMetricsF>
 #include <QGraphicsOpacityEffect>
 #include <QKeyEvent>
@@ -13,6 +14,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPainterPathStroker>
 #include <QPointer>
 #include <QSignalBlocker>
 #include <QSlider>
@@ -166,4 +168,52 @@ qreal NativeMediaSpeedSlider::speed()const{return impl_->speed;}
 bool NativeMediaSpeedSlider::interacting()const{return impl_->slider->changing();}
 void NativeMediaSpeedSlider::resizeEvent(QResizeEvent* e){QWidget::resizeEvent(e);impl_->slider->setGeometry(50,8,std::max(1,width()-62),height()-16);}
 void NativeMediaSpeedSlider::paintEvent(QPaintEvent*){QPainter p(this);p.setPen(ink("mediaviewMenuFg",Qt::white));QFont font("Open Sans");font.setPixelSize(12);font.setWeight(QFont::DemiBold);p.setFont(font);const auto text=QString::number(impl_->speed,'f',1)+'x';const QFontMetricsF metrics(font);p.drawText(QPointF((50-metrics.horizontalAdvance(text))/2.,7+metrics.ascent()),text);}
+struct NativeMediaSpeedBoost::Impl {
+    explicit Impl(QObject* owner):fade(owner){}
+    QTimer hold,tick;NativeVariantAnimation fade;QElapsedTimer clock;
+    bool active=false,mouse=false;int x=0;qreal saved=1.,speed=2.,opacity=0.,phase=0.;qint64 last=0;
+};
+NativeMediaSpeedBoost::NativeMediaSpeedBoost(QWidget* parent):QWidget(parent),impl_(std::make_unique<Impl>(this)){
+    setObjectName("mediaVideoSpeedBoost");setAttribute(Qt::WA_TransparentForMouseEvents);setAttribute(Qt::WA_NoSystemBackground);setFocusPolicy(Qt::NoFocus);
+    setStyleSheet("background:transparent;padding:0;margin:0;border:0;");QFont font("Open Sans");font.setPixelSize(16);font.setWeight(QFont::DemiBold);setFont(font);
+    // Reserve the maximum text width so horizontal dragging never moves it.
+    setFixedSize(qCeil(QFontMetricsF(font).horizontalAdvance(QStringLiteral("2.5\u00d7")))+24+7+7+8,QFontMetrics(font).height()+12);
+    auto& s=*impl_;s.clock.start();s.hold.setSingleShot(true);s.hold.setInterval(200);s.tick.setInterval(16);
+    connect(&s.fade,&QVariantAnimation::valueChanged,this,[this](const QVariant& value){impl_->opacity=value.toReal();update();});
+    connect(&s.fade,&QVariantAnimation::finished,this,[this]{if(!impl_->active){impl_->tick.stop();hide();}});
+    native_animation_bind_timer(&s.tick,this,[this]{return isVisible()&&(impl_->active||impl_->fade.state()==QAbstractAnimation::Running);},NativeAnimationCategory::Interface,[this]{update();});
+    connect(&s.tick,&QTimer::timeout,this,[this]{update();});
+    connect(&s.hold,&QTimer::timeout,this,[this]{
+        const QPointer<NativeMediaSpeedBoost> guard(this);const auto check=current;const bool allowed=!check||check();if(!guard)return;if(!allowed){stop(false);return;}
+        auto& s=*impl_;s.active=true;s.speed=2.;s.phase=0.;s.last=s.clock.elapsed();s.fade.stop();s.fade.setDuration(150);s.fade.setStartValue(s.opacity);s.fade.setEndValue(1.);show();raise();s.fade.start();s.tick.start();const auto f=applySpeed;if(f)f(2.);
+    });hide();
+}
+NativeMediaSpeedBoost::~NativeMediaSpeedBoost()=default;
+void NativeMediaSpeedBoost::begin(qreal savedSpeed,bool mouse,int x){
+    auto& s=*impl_;if(s.hold.isActive()||s.active)return;s.saved=NativeMediaSpeedSlider::normalizedSpeed(savedSpeed);s.mouse=mouse;s.x=x;s.hold.start();
+}
+void NativeMediaSpeedBoost::movePointer(int x){
+    auto& s=*impl_;if(!s.mouse)return;const int delta=x-s.x;s.x=x;if(!s.active)return;
+    s.speed=NativeMediaSpeedSlider::normalizedSpeed(s.speed+delta/300.);update();const auto f=applySpeed;if(f)f(s.speed);
+}
+NativeMediaSpeedBoost::Release NativeMediaSpeedBoost::finish(bool mouse){
+    const auto& s=*impl_;if(s.mouse!=mouse||(!s.active&&!s.hold.isActive()))return Release::None;
+    const auto result=s.active?Release::Held:Release::Tap;stop(true);return result;
+}
+void NativeMediaSpeedBoost::stop(bool animate){
+    auto& s=*impl_;const bool restore=s.active;const auto saved=s.saved;s.hold.stop();s.active=false;s.mouse=false;s.fade.stop();
+    if(animate&&s.opacity>0){s.fade.setDuration(200);s.fade.setStartValue(s.opacity);s.fade.setEndValue(0.);s.fade.start();}else{s.opacity=0;s.tick.stop();hide();}
+    const auto f=applySpeed;if(restore&&f)f(saved);
+}
+void NativeMediaSpeedBoost::cancel(){stop(false);}
+bool NativeMediaSpeedBoost::pending()const{return impl_->hold.isActive();}
+bool NativeMediaSpeedBoost::active()const{return impl_->active;}
+qreal NativeMediaSpeedBoost::speed()const{return impl_->speed;}
+void NativeMediaSpeedBoost::paintEvent(QPaintEvent*){
+    auto& s=*impl_;const qreal opacity=s.opacity;if(opacity<=0)return;QPainter p(this);p.setRenderHint(QPainter::Antialiasing);p.translate(rect().center());const auto scale=.6+.4*opacity;p.scale(scale,scale);p.translate(-rect().center());p.setOpacity(opacity);p.setPen(Qt::NoPen);p.setBrush(ink("mediaviewSaveMsgBg",QColor(0,0,0,180)));p.drawRoundedRect(rect(),9,9);
+    p.setFont(font());const auto text=QString::number(s.speed,'f',1)+QChar(0x00d7);const QFontMetricsF metrics(font());const qreal textWidth=metrics.horizontalAdvance(text),x=(width()-textWidth-8-14)/2.,cy=height()/2.;const auto foreground=ink("mediaviewSaveMsgFg",Qt::white);p.setPen(foreground);p.drawText(QPointF(x,6+metrics.ascent()),text);
+    const auto now=s.clock.elapsed();if(native_animation_allowed(NativeAnimationCategory::Interface))s.phase+=std::min(.016,(now-s.last)/1000.)*1.5*std::min(s.speed,4.);s.last=now;
+    QPainterPathStroker stroker;stroker.setWidth(3.);stroker.setCapStyle(Qt::RoundCap);stroker.setJoinStyle(Qt::RoundJoin);p.setPen(Qt::NoPen);
+    for(int i=0;i<2;++i){auto color=foreground;color.setAlphaF(opacity*(.2+.75*(std::sin((s.phase+i*.17)*3.141592653589793)/2.+.5)));p.setBrush(color);const auto ax=x+textWidth+8+i*7;QPainterPath path;path.moveTo(ax+1.5,cy-3);path.lineTo(ax+5.5,cy);path.lineTo(ax+1.5,cy+3);path.closeSubpath();p.drawPath(path.united(stroker.createStroke(path)));}
+}
 } // namespace telegram_like::client::app_desktop

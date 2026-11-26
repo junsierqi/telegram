@@ -61,4 +61,28 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
+// OverlayWidget's temporary hold gesture is independent of the saved speed
+// menu. Its owner applies rates to the current decoder without persistence.
+class NativeMediaSpeedBoost final : public QWidget {
+public:
+    enum class Release { None, Tap, Held };
+    explicit NativeMediaSpeedBoost(QWidget* parent);
+    ~NativeMediaSpeedBoost() override;
+    void begin(qreal savedSpeed,bool mouse,int x=0);
+    void movePointer(int x);
+    Release finish(bool mouse);
+    void cancel();
+    bool pending()const;
+    bool active()const;
+    qreal speed()const;
+    std::function<bool()> current;
+    std::function<void(qreal)> applySpeed;
+protected:
+    void paintEvent(QPaintEvent*)override;
+private:
+    void stop(bool animate);
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
 } // namespace telegram_like::client::app_desktop
