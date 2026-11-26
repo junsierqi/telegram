@@ -18,6 +18,8 @@ public:
     explicit NativeMediaPlaybackControls(QWidget* parent);
     ~NativeMediaPlaybackControls() override;
     void setState(State state);
+    // Retire pointer/wheel state before changing media or closing the viewer.
+    void cancelInteraction();
     void setFadeOpacity(qreal opacity);
     [[nodiscard]] bool interacting() const;
     [[nodiscard]] static QString durationText(qint64 milliseconds);
