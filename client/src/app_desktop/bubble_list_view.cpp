@@ -5,6 +5,9 @@
 #include "app_desktop/desktop_widgets.h"
 
 #include <QContextMenuEvent>
+#include <QHelpEvent>
+#include <QToolTip>
+#include <QPointer>
 #include <QApplication>
 #include <QKeyEvent>
 #include <QFile>
@@ -103,8 +106,8 @@ bool photo_resize_may_expand(QSize outer,QSize original) {
 }
 
 QString native_media_file_size(qint64 bytes) {
-    if(bytes>=1024*1024){const auto tenths=bytes*10/(1024*1024);return QString::number(tenths/10)+QLocale().decimalPoint()+QString::number(tenths%10)+" MB";}
-    if(bytes>=1024){const auto tenths=bytes*10/1024;return QString::number(tenths/10)+QLocale().decimalPoint()+QString::number(tenths%10)+" KB";}
+    if(bytes>=1024*1024){const auto tenths=(bytes/(1024*1024))*10+(bytes%(1024*1024))*10/(1024*1024);return QString::number(tenths/10)+QLocale().decimalPoint()+QString::number(tenths%10)+" MB";}
+    if(bytes>=1024){const auto tenths=(bytes/1024)*10+(bytes%1024)*10/1024;return QString::number(tenths/10)+QLocale().decimalPoint()+QString::number(tenths%10)+" KB";}
     return QString::number(std::max<qint64>(0,bytes))+" B";
 }
 
@@ -151,6 +154,41 @@ QFont base_font(int px = 11, bool bold = false, bool italic = false) {
     f.setItalic(italic);
     return f;
 }
+
+// Unthumbed ordinary documents use HistoryDocumentNamed, not inferred
+// song/voice/sticker flags or provider transfer states.
+bool native_document(const QModelIndex& index) {
+    const auto mime=index.data(BubbleMessageModel::AttachmentMimeRole).toString();
+    return !index.data(BubbleMessageModel::DeletedRole).toBool()
+        && (!index.data(BubbleMessageModel::AttachmentIdRole).toString().isEmpty()
+            || !index.data(BubbleMessageModel::FilenameRole).toString().isEmpty())
+        && !mime.startsWith("image/")&&!mime.startsWith("video/")&&!mime.startsWith("audio/")
+        && index.data(BubbleMessageModel::ThumbnailRole).value<QPixmap>().isNull();
+}
+
+QString native_document_name(const QModelIndex& index) {
+    const auto name=index.data(BubbleMessageModel::FilenameRole).toString();
+    return name.isEmpty()?QStringLiteral("Unknown Track"):name;
+}
+
+QString native_document_elided_name(const QString& name,int width) {
+    const QFontMetrics metrics(base_font(13,true));
+    if(width<=0)return {};
+    return metrics.horizontalAdvance(name)<=width?name:metrics.elidedText(name,Qt::ElideMiddle,width);
+}
+
+int native_document_status_width(qint64 bytes) {
+    // Document::MaxStatusWidth reserves the real size and maximum download
+    // text. This is geometry only; no fabricated progress is displayed.
+    bytes=std::max<qint64>(0,bytes);
+    const auto size=native_media_file_size(bytes),unit=size.mid(size.lastIndexOf(' ')+1);
+    const auto number=bytes>=1024*1024?size.left(size.lastIndexOf(' ')):QString::number(bytes>=1024?bytes/1024:bytes);
+    const QFontMetrics metrics(base_font(13));
+    return std::max(metrics.horizontalAdvance(size),metrics.horizontalAdvance(number+" / "+number+" "+unit));
+}
+
+QPointer<BubbleDelegate> native_document_tooltip_owner;
+QString native_document_tooltip_text;
 
 constexpr int kLinkPreviewSkip=5; // chat.style mediaInBubbleSkip.
 constexpr int kLinkPreviewRadius=5; // historyPagePreview inherits historyQuoteStyle.
@@ -643,6 +681,29 @@ QString BubbleMessageModel::messageIdAt(int row) const {
 
 BubbleDelegate::BubbleDelegate(QObject* parent) : QStyledItemDelegate(parent) {}
 
+void BubbleDelegate::clearDocumentTooltip() {
+    if(native_document_tooltip_owner!=this)return;
+    if(QToolTip::isVisible()&&QToolTip::text()==native_document_tooltip_text)QToolTip::hideText();
+    native_document_tooltip_owner.clear();native_document_tooltip_text.clear();
+}
+
+bool BubbleDelegate::helpEvent(QHelpEvent* event,QAbstractItemView* view,
+                              const QStyleOptionViewItem& option,const QModelIndex& index) {
+    if(!event||!view)return false;
+    if(event->type()!=QEvent::ToolTip||!native_document(index))
+        return QStyledItemDelegate::helpEvent(event,view,option,index);
+    const auto card=attachmentCardRect(option,index);
+    const QRect name(card.left()+44+11,card.top()+4,std::max(0,card.width()-44-11),QFontMetrics(base_font(13,true)).height());
+    const auto filename=native_document_name(index);
+    if(!name.contains(event->pos())||native_document_elided_name(filename,name.width())==filename) {
+        clearDocumentTooltip();return true;
+    }
+    // QToolTip otherwise auto-detects HTML in a remote filename.
+    native_document_tooltip_owner=this;native_document_tooltip_text="<qt>"+filename.toHtmlEscaped()+"</qt>";
+    QToolTip::showText(event->globalPos(),native_document_tooltip_text,view->viewport(),name);
+    return true;
+}
+
 void BubbleDelegate::setPalette(const DesktopBubblePalette& palette) {
     palette_ = palette;
 }
@@ -725,7 +786,8 @@ QRect BubbleDelegate::attachmentCardRect(const QStyleOptionViewItem& original,co
     const bool outgoing=index.data(BubbleMessageModel::OutgoingRole).toBool(); const bool avatar=!index.data(BubbleMessageModel::AvatarSeedRole).toString().isEmpty();
     const int x=outgoing ? option.rect.right()-kSideMargin-layout.bubbleSize.width() : option.rect.left()+kSideMargin+(avatar ? kAvatarSize+kAvatarBubbleGap-1 : 0);
     const int y=option.rect.top()+message_top_padding(index)+kBubblePaddingY+layout.senderHeight+layout.forwardedHeight+layout.replyHeight+layout.pinnedHeight+layout.thumbnailHeight+layout.systemHeight;
-    return QRect(x+kBubblePaddingX,y,layout.bubbleSize.width()-2*kBubblePaddingX,44);
+    const int topMinus=native_document(index)&&layout.senderHeight+layout.forwardedHeight+layout.replyHeight>0?6:0;
+    return QRect(x+kBubblePaddingX+(native_document(index)?1:0),y-topMinus,layout.bubbleSize.width()-2*kBubblePaddingX,44);
 }
 
 QRect BubbleDelegate::actionButtonRect(const QStyleOptionViewItem& original_option,
@@ -884,6 +946,12 @@ BubbleDelegate::LayoutMetrics BubbleDelegate::measure(const QModelIndex& index,
 
     int textWidth = std::min(contentMax, std::max(kMinBubbleWidth, textRect.width()));
     if(m.fileCardHeight>0) { if(m.textHeight==0 && reactions.isEmpty()) m.footerHeight=0; else m.fileCardHeight=50; }
+    if(native_document(index)) {
+        const int topMinus=m.senderHeight+m.forwardedHeight+m.replyHeight>0?6:0;
+        // Document caption starts after its own 8+44+8 file area.
+        if(m.textHeight>0)m.fileCardHeight=52;
+        m.fileCardHeight-=topMinus;
+    }
 
     const auto link=link_previews_.value(index.data(BubbleMessageModel::MessageIdRole).toString());
     if(!deleted && (!link.siteName.isEmpty() || !link.title.isEmpty() || !link.description.isEmpty())) {
@@ -904,8 +972,16 @@ BubbleDelegate::LayoutMetrics BubbleDelegate::measure(const QModelIndex& index,
                         + m.fileCardHeight + m.pollCardHeight + m.systemHeight
                         + m.textHeight + m.linkPreviewHeight + m.reactionsHeight
                         + m.footerHeight;
+    int fileWidth=246;
+    if(native_document(index)) {
+        // Document::countOptimalSize: 12+44+11 name offset, right10;
+        // native268 minimum and430 maximum, including status/skip-block.
+        const int nameWidth=QFontMetrics(base_font(13,true)).horizontalAdvance(native_document_name(index));
+        const int statusWidth=native_document_status_width(index.data(BubbleMessageModel::SizeBytesRole).toLongLong());
+        fileWidth=std::min(430,std::max({268,67+nameWidth+10,67+statusWidth+footer_width+10+11}))-2*kBubblePaddingX;
+    }
     int contentWidth = std::max({textWidth, footer_width, m.thumbnailWidth,native_reaction_size(reactions,contentMax).width(),
-                                 m.fileCardHeight > 0 ? 246 : 0,
+                                 m.fileCardHeight > 0 ? fileWidth : 0,
                                  m.pollCardHeight > 0 ? 250 : 0,
                                  m.systemHeight > 0 ? 230 : 0});
     // Reply quote needs at least ~60% of max width to look right.
@@ -918,6 +994,22 @@ BubbleDelegate::LayoutMetrics BubbleDelegate::measure(const QModelIndex& index,
     }
     contentWidth = std::min(contentWidth, contentMax);
 
+    if(native_document(index)&&m.textHeight>0&&reactions.isEmpty()) {
+        // Element::skipBlockWidth/Height: dateSpace12 - delta.x2,
+        // dateFont.height - delta.y5. Keep a fitting caption date inline.
+        auto captionText=shownText;captionText.replace(QLatin1Char('\n'),QChar::LineSeparator);
+        QTextLayout caption(captionText,base_font(13));QTextOption option;
+        option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);caption.setTextOption(option);
+        caption.beginLayout();qreal height=0.,lastWidth=0.;
+        for(;;){auto line=caption.createLine();if(!line.isValid())break;line.setLineWidth(std::max(1,contentWidth));height+=line.height();lastWidth=line.naturalTextWidth();}
+        caption.endLayout();
+        const int textHeight=qCeil(height);
+        m.footerHeight=lastWidth+footer_width+10<=contentWidth?0:std::max(0,fm.height()-5);
+        contentHeight+=textHeight-m.textHeight;
+        m.textHeight=textHeight;
+        // contentHeight still contains the preceding common footer allocation.
+        contentHeight+=m.footerHeight-14;
+    }
     const int topInset=photo && m.senderHeight+m.forwardedHeight+m.replyHeight==0 ? 0 : kBubblePaddingY;
     const int bottomInset=photo && m.textHeight==0 ? 0 : kBubblePaddingY;
     m.bubbleSize = QSize(contentWidth + 2 * kBubblePaddingX,contentHeight+topInset+bottomInset);
@@ -1253,20 +1345,25 @@ void BubbleDelegate::paint(QPainter* painter,
 
     // Native document/voice controls:44px circle,11px gap,13px text and2px waveform bars.
     if(layout.fileCardHeight>0) {
+        const int documentTopMinus=native_document(index)&&layout.senderHeight+layout.forwardedHeight+layout.replyHeight>0?6:0;
+        y-=documentTopMinus;
         const QRect card(content.left(),y,content.width(),44); const QRect circle(card.left()+1,card.top(),44,44); const bool audio=mimeType.startsWith("audio/"); const bool voice=audio && (filename.startsWith("voice") || text.startsWith("[Voice message]"));
         const QColor accent=outgoing && !failed ? QColor(palette_.own_accent_text) : QColor(palette_.primary); painter->setPen(Qt::NoPen); painter->setBrush(accent); painter->drawEllipse(circle);
         const bool playing=index.data(BubbleMessageModel::VoicePlayingRole).toBool();
         if(audio) { painter->setBrush(Qt::white); if(playing) { painter->drawRoundedRect(QRectF(circle.left()+15,circle.top()+13,5,18),1,1); painter->drawRoundedRect(QRectF(circle.left()+24,circle.top()+13,5,18),1,1); } else { QPainterPath play; play.moveTo(circle.left()+17,circle.top()+12); play.lineTo(circle.left()+31,circle.top()+22); play.lineTo(circle.left()+17,circle.top()+32); play.closeSubpath(); painter->drawPath(play); } }
         else desktop_assets::native_icon("download",32,Qt::white).paint(painter,circle.adjusted(6,6,-6,-6));
-        const int left=circle.right()+11; const qint64 duration=index.data(BubbleMessageModel::VoiceDurationRole).toLongLong(); const qint64 position=index.data(BubbleMessageModel::VoicePositionRole).toLongLong();
+        const bool document=native_document(index);const int left=circle.right()+(document?12:11); const qint64 duration=index.data(BubbleMessageModel::VoiceDurationRole).toLongLong(); const qint64 position=index.data(BubbleMessageModel::VoicePositionRole).toLongLong();
         painter->setFont(base_font(13,true)); painter->setPen(primaryText);
         if(voice) { const int width=std::max(0,card.right()-left-2); const int bars=width/3; const qreal progress=duration>0 ? qreal(position)/duration : 0; for(int bar=0;bar<bars;++bar) { QColor color=accent; if(bar>=bars*progress) color.setAlpha(90); painter->setPen(Qt::NoPen); painter->setBrush(color); painter->drawRoundedRect(QRectF(left+bar*3,card.top()+12,2,3),1,1); } }
-        else painter->drawText(QRect(left,card.top()+4,card.right()-left,20),Qt::AlignLeft|Qt::AlignTop,painter->fontMetrics().elidedText(filename.isEmpty() ? QStringLiteral("Attachment") : filename,Qt::ElideRight,card.right()-left));
+        else if(document) {
+            const int width=std::max(0,bubbleRect.right()+1-10-left);
+            painter->drawText(QRect(left,card.top()+4,width,20),Qt::AlignLeft|Qt::AlignTop|Qt::TextSingleLine,native_document_elided_name(native_document_name(index),width));
+        }else painter->drawText(QRect(left,card.top()+4,card.right()-left,20),Qt::AlignLeft|Qt::AlignTop,painter->fontMetrics().elidedText(filename.isEmpty() ? QStringLiteral("Attachment") : filename,Qt::ElideRight,card.right()-left));
         painter->setPen(metaText); painter->setFont(base_font(13)); QString status;
         if(audio) { const qint64 seconds=(playing ? position : duration)/1000; status=duration>0 ? QString("%1:%2").arg(seconds/60).arg(seconds%60,2,10,QLatin1Char('0')) : QStringLiteral("--:--"); }
-        else { status=sizeBytes>0 ? QLocale().formattedDataSize(sizeBytes,1,QLocale::DataSizeTraditionalFormat) : QStringLiteral("File"); }
+        else { status=document&&sizeBytes>=0?native_media_file_size(sizeBytes):sizeBytes>0 ? QLocale().formattedDataSize(sizeBytes,1,QLocale::DataSizeTraditionalFormat) : QStringLiteral("File"); }
         const int reserve=layout.footerHeight==0 ? footer_info_width(index,bottom_info_text(formatTime(createdMs),QString(),edited),outgoing)+8 : 0; painter->drawText(QRect(left,card.top()+26,std::max(0,card.right()-left-reserve),18),Qt::AlignLeft|Qt::AlignTop,painter->fontMetrics().elidedText(status,Qt::ElideRight,std::max(0,card.right()-left-reserve)));
-        y+=layout.fileCardHeight;
+        y+=layout.fileCardHeight+documentTopMinus;
     }
 
     // Poll card — visual surface for poll messages while the server RPCs
@@ -1478,6 +1575,7 @@ BubbleListView::BubbleListView(QWidget* parent)
     : QListView(parent),
       model_(new BubbleMessageModel(this)),
       delegate_(new BubbleDelegate(this)) {
+    connect(model_,&QAbstractItemModel::modelAboutToBeReset,delegate_,&BubbleDelegate::clearDocumentTooltip);
     auto* jump=new NativeJumpDownButton(viewport()); jump_down_=jump;
     jump->reposition=[this] { positionCornerNavigation(); };
     connect(jump,&QAbstractButton::clicked,this,[this] { activateCornerNavigation(); });

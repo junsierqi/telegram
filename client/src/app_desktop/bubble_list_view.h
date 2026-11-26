@@ -171,6 +171,9 @@ public:
     void setMessageSelection(QSet<QString> ids,QHash<QString,qreal> levels,qreal progress) { selected_ids_=std::move(ids); selected_levels_=std::move(levels); selection_progress_=progress; }
     void setSelectionPalette(BubbleSelectionPalette value) { selection_palette_=std::move(value); }
     void setInteractionRows(int hovered_row, int pressed_row);
+    bool helpEvent(QHelpEvent* event,QAbstractItemView* view,
+                   const QStyleOptionViewItem& option,const QModelIndex& index) override;
+    void clearDocumentTooltip();
     void setPreviewPeerColor(QColor color);
     void setPeerColors(QHash<QString,QColor> colors);
     // UI metadata supplied by the host; no network fetch or message-text tags.
