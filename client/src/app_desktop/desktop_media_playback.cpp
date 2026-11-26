@@ -106,7 +106,7 @@ private:
 } // namespace
 struct NativeMediaPlaybackControls::Impl {
     State state;
-    MediaButton *play=nullptr,*volume=nullptr,*full=nullptr,*settings=nullptr;
+    MediaButton *play=nullptr,*volume=nullptr,*full=nullptr,*settings=nullptr,*pip=nullptr;
     MediaSlider *seek=nullptr,*volumeSlider=nullptr;
     QLabel *already=nullptr,*left=nullptr;
     QGraphicsOpacityEffect* opacity=nullptr;
@@ -117,6 +117,7 @@ NativeMediaPlaybackControls::NativeMediaPlaybackControls(QWidget* parent):QWidge
     setObjectName("mediaPlaybackControls");resize(480,72);setAttribute(Qt::WA_TranslucentBackground);setStyleSheet("background:transparent;");
     auto& s=*impl_;s.opacity=new QGraphicsOpacityEffect(this);s.opacity->setOpacity(1.);setGraphicsEffect(s.opacity);
     s.play=new MediaButton(this,40);s.play->setObjectName("mediaVideoPlayPause");s.volume=new MediaButton(this,32);s.volume->setObjectName("mediaVideoVolume");s.full=new MediaButton(this,32);s.full->setObjectName("mediaVideoFullScreen");
+    s.pip=new MediaButton(this,32);s.pip->setObjectName("mediaVideoPip");s.pip->configure(":/controls/media_video_pip","Picture in picture");connect(s.pip,&QAbstractButton::clicked,this,[this]{const auto f=pictureInPictureRequested;if(f)f();});
     s.settings=new MediaButton(this,32);s.settings->setObjectName("mediaVideoSettings");
     connect(s.settings,&QAbstractButton::clicked,this,[this]{const auto f=settingsRequested;if(f)f(impl_->settings->mapToGlobal(QPoint(impl_->settings->width()-2,impl_->settings->height()-1)));});
     s.seek=new MediaSlider(this,false);s.seek->setObjectName("mediaVideoSeek");s.seek->setAccessibleName("Playback position");s.volumeSlider=new MediaSlider(this,true);s.volumeSlider->setObjectName("mediaVideoVolumeSlider");s.volumeSlider->setAccessibleName("Volume");
@@ -135,11 +136,11 @@ void NativeMediaPlaybackControls::setState(State state){auto& s=*impl_;state.dur
     s.play->configure(showPause?":/controls/media_video_pause":":/controls/media_video_play",state.retry?"Retry video":showPause?"Pause":state.ended?"Replay":"Play");s.play->setEnabled(state.ready);
     s.volume->configure(state.volume<=0?":/controls/story_volume_off":state.volume<.5?":/controls/story_volume_small":":/controls/story_volume_on",state.volume>0?"Mute":"Unmute");
     s.full->configure(state.fullScreen?":/controls/media_video_fullscreen_out":":/controls/media_video_fullscreen",state.fullScreen?"Exit full screen":"Full screen");
-    s.settings->configureSettings(NativeMediaSpeedSlider::normalizedSpeed(state.speed));s.settings->setEnabled(state.ready&&!state.retry);
+    s.settings->configureSettings(NativeMediaSpeedSlider::normalizedSpeed(state.speed));s.settings->setEnabled(state.ready&&!state.retry);s.pip->setEnabled(state.ready&&!state.retry);
     s.seek->setEnabled(state.ready&&state.duration>0);s.seek->assign(state.duration?double(state.position)/state.duration:0.,state.ready?1.:0.);s.volumeSlider->assign(state.volume);refreshTimes();update();
 }
 void NativeMediaPlaybackControls::refreshTimes(){auto& s=*impl_;const auto p=s.seeking>=0?s.seeking:s.state.position;s.already->setText(durationText(p));s.left->setText(QString(QChar(8722))+durationText(s.state.duration-p));const auto color=ink("mediaviewPlaybackProgressFg",QColor(255,255,255,199));const auto css=QString("background:transparent;color:rgba(%1,%2,%3,%4);font-family:\"Open Sans\";font-size:12px;font-weight:600;padding:0;margin:0;border:0;").arg(color.red()).arg(color.green()).arg(color.blue()).arg(color.alpha());for(auto* label:{s.already,s.left}){if(label->styleSheet()!=css)label->setStyleSheet(css);label->adjustSize();}layoutControls();}
-void NativeMediaPlaybackControls::layoutControls(){auto& s=*impl_;if(!s.already)return;s.already->move(14,46);s.left->move(width()-14-s.left->width(),46);s.seek->setGeometry(24+s.already->width(),49,std::max(1,width()-48-s.already->width()-s.left->width()),12);s.play->move((width()-40)/2,2);s.volume->move(6,6);s.volumeSlider->setGeometry(41,16,75,12);s.full->move(width()-112,6);s.settings->move(width()-40,6);}
+void NativeMediaPlaybackControls::layoutControls(){auto& s=*impl_;if(!s.already)return;s.already->move(14,46);s.left->move(width()-14-s.left->width(),46);s.seek->setGeometry(24+s.already->width(),49,std::max(1,width()-48-s.already->width()-s.left->width()),12);s.play->move((width()-40)/2,2);s.volume->move(6,6);s.volumeSlider->setGeometry(41,16,75,12);s.full->move(width()-112,6);s.settings->move(width()-40,6);s.pip->move(width()-76,6);}
 void NativeMediaPlaybackControls::resizeEvent(QResizeEvent* e){QWidget::resizeEvent(e);layoutControls();}
 void NativeMediaPlaybackControls::paintEvent(QPaintEvent*){QPainter p(this);p.setRenderHint(QPainter::Antialiasing);p.setPen(Qt::NoPen);p.setBrush(ink("mediaviewSaveMsgBg",QColor(44,48,51,229)));p.drawRoundedRect(rect(),9,9);}
 void NativeMediaPlaybackControls::mousePressEvent(QMouseEvent* e){e->accept();}

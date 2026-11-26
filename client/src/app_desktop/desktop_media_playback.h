@@ -25,7 +25,7 @@ public:
     void setSettingsActive(bool active);
     [[nodiscard]] bool interacting() const;
     [[nodiscard]] static QString durationText(qint64 milliseconds);
-    std::function<void()> toggleRequested,fullScreenRequested;
+    std::function<void()> toggleRequested,fullScreenRequested,pictureInPictureRequested;
     std::function<void(qint64,bool)> seekRequested;
     std::function<void(qreal)> volumeChanged;
     std::function<void(QPoint)> settingsRequested;

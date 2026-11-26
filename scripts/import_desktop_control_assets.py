@@ -48,6 +48,8 @@ def main():
         'Telegram/SourceFiles/media/player/media_player_dropdown.cpp':['void FillSpeedMenu(', 'kSpeedDebounceTimeout = crl::time(1000)', 'void SpeedController::fillMenu('],
         'Telegram/SourceFiles/media/player/media_player_button.cpp':['void SettingsButton::prepareFrame()', 'void SettingsButton::paintBadge('],
         'Telegram/SourceFiles/media/media_common.h':['kSpeedMin = 0.5', 'kSpeedMax = 2.5'],
+        'Telegram/SourceFiles/media/view/media_view_pip.cpp':['void PipPanel::init()', 'void Pip::setupButtons()', 'void Pip::paintPlaybackProgress(', 'void Pip::handleDoubleClick('],
+        'Telegram/SourceFiles/media/view/media_view_pip_raster.cpp':['void Pip::RendererSW::paintFade(', 'void Pip::RendererSW::paintButton('],
         'Telegram/SourceFiles/media/stories/media_stories_controller.cpp':['Controller::toggleInProfileRequested(', '!= Data::kStoriesAlbumIdArchive)'],
         'Telegram/SourceFiles/ui/chat/chat.style':['msgNameStyle: semiboldTextStyle','historySavedFont: font(semibold 14px)'],
         'Telegram/SourceFiles/ui/controls/compose_ai_button_factory.cpp':['PreparedList PrepareTextAsFile','kSendAsFilePasteMultiplier = 8','u"message.txt"_q'],
@@ -82,7 +84,7 @@ def main():
         'ui/widgets/tooltip.cpp':['ImportantTooltip::toggleAnimated(', 'anim::easeOutCirc', 'ImportantTooltip::countPosition()'],
         'ui/wrap/fade_wrap.cpp':['wrapped()->hide();', '_duration(st::fadeWrapDuration)'],
         'ui/image/image_prepare.h':['kReadBytesLimit = 64 * 1024 * 1024',"kReadMaxArea = 12'032 * 9'024"],
-        'ui/widgets/widgets.style':['menuWithIcons: Menu(defaultMenu)','itemPadding: margins(54px, 8px, 17px, 8px)','scrollPadding: margins(0px, 8px, 0px, 8px)'],
+        'ui/widgets/widgets.style':['menuWithIcons: Menu(defaultMenu)','itemPadding: margins(54px, 8px, 17px, 8px)','scrollPadding: margins(0px, 8px, 0px, 8px)', 'callShadow: Shadow {', 'callShadowExtend: margins(9px, 8px, 9px, 10px)'],
         'ui/colors.palette':['groupCallMenuBg: #292d33','groupCallMenuBgOver: #343940','groupCallMembersFg: #ffffff'],
         'ui/widgets/fields/input_field.cpp':['_inner->setAcceptRichText(false)','QMimeData *InputField::createMimeDataFromSelectionInner','void InputField::addMarkdownActions','void SetBlockMargins','toggleSelectionMarkdown(action.tag)'],
         'ui/widgets/fields/input_field.h':['kClearFormatSequence = QKeySequence("ctrl+shift+n")','kSpoilerSequence = QKeySequence("ctrl+shift+p")'],
@@ -103,7 +105,7 @@ def main():
     def add(name,source,lib=False):
         data=read(args.lib_ui_root if lib else args.reference_root,UI_PIN if lib else PIN,source)
         payload[name]=data
-        assets.append(dict(path=name,source=source,repository='lib_ui' if lib else 'tdesktop',commit=UI_PIN if lib else PIN,sha256=hashlib.sha256(data).hexdigest(),license='Apache-2.0' if lib else 'GPL-3.0-or-later'))
+        assets.append(dict(path=name,source=source,repository='lib_ui' if lib else 'tdesktop',commit=UI_PIN if lib else PIN,sha256=hashlib.sha256(data).hexdigest(),license='Apache-2.0' if lib and source.startswith('fonts/') else 'GPL-3.0-or-later'))
     mime_source='Telegram/SourceFiles/core/mime_type.cpp'
     mime_data=subprocess.check_output(['git','-C',str(args.reference_root),'show',PIN+':'+mime_source]);mime_text=mime_data.decode()
     types={}
@@ -181,6 +183,14 @@ def main():
         for scale in (1,2,3):
             suffix='' if scale==1 else f'@{scale}x'
             add(name+suffix+'.png',f'Telegram/Resources/icons/{source}{suffix}.png')
+    for name,source in [('media_video_pip','player_pip'),('media_pip_play','player_pip_play'),('media_pip_pause','player_pip_pause'),('media_pip_close','player_pip_close'),('media_pip_enlarge','player_pip_enlarge')]:
+        for scale in (1,2,3):
+            suffix='' if scale==1 else f'@{scale}x'
+            add(name+suffix+'.png',f'Telegram/Resources/icons/player/{source}{suffix}.png')
+    for name in ('left','top','top_left'):
+        for scale in (1,2,3):
+            suffix='' if scale==1 else f'@{scale}x'
+            add('media_pip_shadow_'+name+suffix+'.png',f'icons/calls/call_shadow_{name}{suffix}.png',True)
     for name in ('Regular','Italic','SemiBold','SemiBoldItalic'):
         add(f'fonts/OpenSans-{name}.ttf',f'fonts/OpenSans-{name}.ttf',True)
     payload['manifest.json']=(json.dumps(dict(upstream_commit=PIN,lib_ui_commit=UI_PIN,style_consumers=styles,assets=assets),indent=2)+'\n').encode()
@@ -193,6 +203,7 @@ def main():
         'Media viewer Show All Photos uses the unchanged menu/all_media masks at1x/2x/3x, consumed by mediaMenuIconShowAll in ui/menu_icons.style.\n'
         'Video Story duration badges use unchanged overview_video_play masks at1x/2x/3x from overview.style.\n'
         'Story media headers use unchanged player_pause/player_volume_off/small/on masks at1x/2x/3x and reuse the existing player_play masks; geometry and controls come from media_stories_header.cpp and media_view.style.\n'
+        'Picture-in-picture uses original player_pip/play/pause/close/enlarge masks at1x/2x/3x; original lib_ui callShadow masks retain GPL-3.0-or-later provenance,distinct from Apache OpenSans fonts.\n'
         'Media speed settings retain original player_settings andsix audiospeed_menu masks at1x/2x/3x; consumed by SettingsButton,FillSpeedMenu andmediaviewSpeedButton/menu,withsource speed bounds0.5..2.5.\n'
         'Ordinary media playback uses original player_play_big/player_pause_big/player_fullscreen/player_minimize masks at1x/2x/3x; PlaybackControls consumes them in media_view.style.\n'
         'Story albums/grid retain original mini_gift_hidden,dialogs_pinned/shadow,overview_photo_check,settings/plus masks and menu/reorder vector; consumed by credits.style,overview.style and menu_icons.style.\n'
