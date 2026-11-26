@@ -9,6 +9,7 @@
 #include "app_desktop/desktop_media_playback.h"
 #include "app_desktop/desktop_media_pip.h"
 #include "app_desktop/desktop_media_timestamps.h"
+#include "app_desktop/desktop_auto_download.h"
 #include "app_desktop/desktop_short_info.h"
 #include "app_desktop/desktop_qr_export.h"
 #include "app_desktop/assets/native/qrcodegen/qrcodegen.hpp"
@@ -1191,6 +1192,10 @@ protected:
     void mouseMoveEvent(QMouseEvent* event) override { if(inPeerPadding(event)) { event->accept(); return; } QListWidget::mouseMoveEvent(event); }
     void mouseDoubleClickEvent(QMouseEvent* event) override { if(inPeerPadding(event)) { event->accept(); return; } QListWidget::mouseDoubleClickEvent(event); }
     void keyPressEvent(QKeyEvent* event) override {
+        if(property("nativePeerSelectionOnEnter").toBool()&&(event->key()==Qt::Key_Return||event->key()==Qt::Key_Enter||event->key()==Qt::Key_Space)&&(event->modifiers()==Qt::NoModifier||event->modifiers()==Qt::KeypadModifier)){
+            if(!event->isAutoRepeat()&&currentItem()&&!currentItem()->isHidden())currentItem()->setSelected(!currentItem()->isSelected());
+            event->accept();return;
+        }
         if(callAction && currentItem()) {
             const bool picker=property("nativeCallPicker").toBool(); int action=-1;
             if(event->key()==Qt::Key_Return || event->key()==Qt::Key_Enter) { action=0; if(picker) currentItem()->setSelected(!currentItem()->isSelected()); }
@@ -1782,6 +1787,7 @@ protected:
         if(object==field_ && event->type()==QEvent::KeyPress && property("nativePeerSearchNavigation").toBool()) {
             auto* key=static_cast<QKeyEvent*>(event);
             if(key->key()==Qt::Key_Escape && !field_->text().isEmpty()) { field_->clear(); event->accept(); return true; }
+            if(list_&&property("nativePeerSearchSelectionKeys").toBool()&&(key->key()==Qt::Key_Return||key->key()==Qt::Key_Enter)&&(key->modifiers()==Qt::NoModifier||key->modifiers()==Qt::KeypadModifier)){QApplication::sendEvent(list_,event);return true;}
             if(list_ && (key->key()==Qt::Key_Down || key->key()==Qt::Key_Up || key->key()==Qt::Key_PageDown || key->key()==Qt::Key_PageUp)) { QApplication::sendEvent(list_,event); return true; }
         }
         if(object==field_ && event->type()==QEvent::KeyPress && field_->cursorPosition()==0 && !field_->hasSelectedText() && !order_.isEmpty()) {
@@ -11683,7 +11689,7 @@ private:
     }
 
     void request_thumbnails_for_visible_messages() {
-        if(!QSettings().value("media/auto_download_photos",true).toBool()) return;
+        const auto downloadSettings=native_auto_download_preferences();
         // M148: scan the selected conversation for image-MIME attachments
         // that aren't in the cache + aren't already being fetched, then
         // kick a worker thread per miss. Cache is capped at 64 entries
@@ -11696,18 +11702,26 @@ private:
             if (m.deleted || m.attachment_id.empty()) continue;
             const QString key = qstr(m.attachment_id);
             if (m.mime_type.rfind("image/", 0) != 0) continue;
+            if(!downloadSettings.allows(desktop_ui::native_auto_download_source(qstr(conv->peer_kind)),desktop_ui::NativeAutoDownloadType::Photo,m.size_bytes,qstr(conv->conversation_id)))continue;
             if (thumbnail_cache_.contains(key)) continue;
             if (thumbnail_inflight_.contains(key)) continue;
-            thumbnail_inflight_.insert(key);
-            const std::string aid = m.attachment_id;
+            const auto ticket=++thumbnail_request_ticket_;thumbnail_inflight_.insert(key,ticket);
+            const std::string aid=m.attachment_id,messageId=m.message_id,sourcePeer=conv->conversation_id;
+            const auto actor=store_.current_user_id(),scope=store_.account_scope();const auto generation=session_generation_;
             auto client = client_;
-            std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, aid, key] {
+            std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, aid, key,ticket,messageId,sourcePeer,actor,scope,generation] {
                 const auto fetched = client->fetch_attachment(aid);
-                QMetaObject::invokeMethod(qApp, [this, key, fetched, window_guard, client] {
-                if (!window_guard || client_ != client) return;
-                    if (shutting_down_) return;
+                QMetaObject::invokeMethod(qApp, [this, key, fetched, window_guard, client,ticket,messageId,sourcePeer,actor,scope,generation] {
+                    if(!window_guard||thumbnail_inflight_.value(key)!=ticket)return;
+                    // A retired request cannot erase a newer account's ticket.
                     thumbnail_inflight_.remove(key);
-                    if (!fetched.ok || fetched.content.empty()) return;
+                    if(shutting_down_||client_!=client||session_generation_!=generation||store_.current_user_id()!=actor||store_.account_scope()!=scope)return;
+                    bool allowed=false;
+                    const auto preferences=native_auto_download_preferences();
+                    for(const auto& peer:store_.conversations())if(peer.conversation_id==sourcePeer)
+                        for(const auto& message:peer.messages)if(message.message_id==messageId&&message.attachment_id==str(key)&&!message.deleted)
+                            allowed=preferences.allows(desktop_ui::native_auto_download_source(qstr(peer.peer_kind)),desktop_ui::NativeAutoDownloadType::Photo,message.size_bytes,qstr(peer.conversation_id));
+                    if(!allowed||!fetched.ok||fetched.content.empty())return;
                     QImage img;
                     img.loadFromData(QByteArray::fromStdString(fetched.content));
                     if (img.isNull()) return;
@@ -15258,6 +15272,134 @@ protected:
         QObject::connect(trust,&QPushButton::clicked,sheet.dialog,[action] { action(false); }); QObject::connect(end,&QPushButton::clicked,sheet.dialog,[this,action] { if(ask_confirmation(this,"Terminate Session","Log out this device?","Terminate",true)==QMessageBox::Yes) action(true); }); sheet.body->addStretch(); present_dialog(sheet.dialog);
     }
 
+
+    desktop_ui::NativeAutoDownloadSettings native_auto_download_preferences() const {
+        QSettings settings;
+        return desktop_ui::NativeAutoDownloadSettings::load(settings,qstr(store_.account_scope()));
+    }
+
+    bool auto_download_exception_peer(const desktop_ui::DesktopConversation& peer,desktop_ui::NativeAutoDownloadSource source) const {
+        const auto kind=qstr(peer.peer_kind);
+        if(is_saved_messages_peer(peer)||kind=="saved"||kind=="service"||kind=="replies")return false;
+        if(source==desktop_ui::NativeAutoDownloadSource::User&&kind!="user"&&kind!="bot")return false;
+        return desktop_ui::native_auto_download_source(kind)==source;
+    }
+
+    void show_auto_download_exceptions(QPointer<QDialog> owner,
+            std::shared_ptr<desktop_ui::NativeAutoDownloadSettings> draft,
+            desktop_ui::NativeAutoDownloadSource source,bool always,
+            std::function<bool()> valid,std::function<void()> changed) {
+        using Source=desktop_ui::NativeAutoDownloadSource;
+        using Override=desktop_ui::NativeAutoDownloadOverride;
+        if(!owner||!valid())return;
+        auto* dialog=new QDialog(this);dialog->setObjectName("autoDownloadExceptionsModal");dialog->setAttribute(Qt::WA_DeleteOnClose);connect(dialog,&QDialog::finished,dialog,[dialog]{dialog->setProperty("autoDownloadClosed",true);});dialog->resize(364,594);
+        auto* root=new QVBoxLayout(dialog);root->setContentsMargins(0,0,0,0);root->setSpacing(0);
+        auto* title=new NativeSettingsTitle(always?"Always auto-download":"Never auto-download");title->setFixedHeight(48);title->setContentsMargins(24,0,24,0);root->addWidget(title);
+        auto* searchWrap=new NativeMemberSearch([this](const QString& id,const QString& title){return avatar_pixmap_for(str(id),title,32);},dialog);
+        searchWrap->setObjectName("autoDownloadExceptionSearchWrap");searchWrap->setProperty("nativePeerSearchNavigation",true);searchWrap->setProperty("nativePeerSearchSelectionKeys",true);auto* search=searchWrap->searchField();search->setObjectName("autoDownloadExceptionSearch");root->addWidget(searchWrap);
+        auto* list=new NativeConversationList();list->setObjectName("autoDownloadExceptionPeers");list->setProperty("nativePeerSelectionOnEnter",true);list->setProperty("nativePeerKeyboardHoverEnabled",true);list->setPeerListStyle(true);list->setSelectionMode(QAbstractItemView::MultiSelection);list->setItemDelegate(new ContactsDelegate(list));list->setMouseTracking(true);list->setFrameShape(QFrame::NoFrame);list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);root->addWidget(list,1);searchWrap->bind(list);
+        const auto wanted=always?Override::Always:Override::Never;
+        for(const auto& peer:store_.conversations()){
+            const auto kind=qstr(peer.peer_kind),id=qstr(peer.conversation_id);
+            if(!auto_download_exception_peer(peer,source))continue;
+            const auto label=peer_display_title(peer);
+            auto* item=new QListWidgetItem(QIcon(avatar_pixmap_for(peer.conversation_id,label,42)),label+"\n"+reference_subtitle_for(peer),list);
+            item->setData(Qt::UserRole,id);item->setData(Qt::UserRole+1,id);item->setData(Qt::UserRole+3,true);item->setSizeHint(QSize(0,52));item->setSelected(draft->peerOverride(id)==wanted);
+        }
+        list->setCurrentRow(-1,QItemSelectionModel::NoUpdate);
+        if(!list->count())list->setStatus(source==Source::User?"No users found":source==Source::Group?"No groups found":"No channels found");
+        connect(search,&QLineEdit::textChanged,list,[list](QString query){int shown=0;for(int i=0;i<list->count();++i){auto* item=list->item(i);const bool match=item->text().contains(query.trimmed(),Qt::CaseInsensitive);item->setHidden(!match);shown+=match;}list->setStatus(shown?QString():QString("No results"));});
+        auto* actions=new QHBoxLayout();actions->setContentsMargins(6,10,10,10);actions->setSpacing(0);actions->addStretch();
+        auto* cancel=new QPushButton("Cancel");cancel->setObjectName("autoDownloadExceptionCancel");auto* save=new QPushButton("Save");save->setObjectName("autoDownloadExceptionSave");
+        for(auto* button:{cancel,save}){button->setFixedHeight(34);button->setStyleSheet(QString("border:none;background:transparent;padding:0 14px;font-size:14px;font-weight:600;color:%1;").arg(desktop_ui::design::native_settings_colors().active_text));actions->addWidget(button);}
+        root->addLayout(actions);
+        connect(cancel,&QPushButton::clicked,dialog,&QDialog::reject);
+        connect(save,&QPushButton::clicked,dialog,[dialog,owner,draft,list,wanted,valid,changed]{
+            if(!owner||!valid()||dialog->property("autoDownloadClosed").toBool())return;
+            // Only the loaded source-matching directory is edited. Unknown
+            // peers' existing overrides are retained until a provider lists them.
+            for(int i=0;i<list->count();++i){auto* item=list->item(i);const auto id=item->data(Qt::UserRole).toString();if(item->isSelected())draft->setPeerOverride(id,wanted);else if(draft->peerOverride(id)==wanted)draft->setPeerOverride(id,Override::Default);}
+            if(changed)changed();dialog->accept();
+        });
+        connect(owner,&QDialog::finished,dialog,&QDialog::reject);
+        present_dialog(dialog);search->setFocus();
+    }
+
+    QDialog* show_auto_download_dialog(desktop_ui::NativeAutoDownloadSource source,std::function<void()> changed={}) {
+        using Source=desktop_ui::NativeAutoDownloadSource;using Type=desktop_ui::NativeAutoDownloadType;using Settings=desktop_ui::NativeAutoDownloadSettings;using Override=desktop_ui::NativeAutoDownloadOverride;
+        auto draft=std::make_shared<Settings>(native_auto_download_preferences());
+        const auto original=draft->toJson();const auto provider=client_;const auto generation=session_generation_;
+        const auto actor=store_.current_user_id(),scope=store_.account_scope();
+        auto* dialog=new QDialog(this);dialog->setObjectName("autoDownloadModal");dialog->setAttribute(Qt::WA_DeleteOnClose);connect(dialog,&QDialog::finished,dialog,[dialog]{dialog->setProperty("autoDownloadClosed",true);});dialog->resize(320,660);dialog->setProperty("autoDownloadSource",int(source));
+        const auto valid=[this,guard=QPointer<DesktopWindow>(this),page=QPointer<QDialog>(dialog),provider,generation,actor,scope]{return guard&&page&&!page->property("autoDownloadClosed").toBool()&&!shutting_down_&&client_==provider&&session_generation_==generation&&store_.current_user_id()==actor&&store_.account_scope()==scope;};
+        auto* root=new QVBoxLayout(dialog);root->setContentsMargins(0,0,0,0);root->setSpacing(0);
+        auto* title=new NativeSettingsTitle("Settings");title->setFixedHeight(48);title->setContentsMargins(24,0,24,0);root->addWidget(title);
+        auto* scroll=new NativeSettingsScrollArea(dialog);scroll->setObjectName("autoDownloadScroll");scroll->setWidgetResizable(true);root->addWidget(scroll,1);
+        auto* body=new QWidget();body->setObjectName("autoDownloadBody");auto* content=new QVBoxLayout(body);content->setContentsMargins(0,0,0,8);content->setSpacing(0);scroll->setWidget(body);
+        const auto section=[&](QString text,bool skip){if(skip)content->addSpacing(6);auto* label=new NativeSettingsTitle(text);label->setProperty("nativeSourceActiveText",true);label->setContentsMargins(22,7,10,9);label->setFixedHeight(36);label->setStyleSheet("font-size:14px;font-weight:600;background:transparent;");content->addWidget(label);};
+        auto toggles=std::make_shared<QHash<int,QPointer<NightModeToggle>>>();
+        const auto toggleRow=[&](Type type,QString label){
+            auto* row=new NativeSettingsRow(label);row->setFixedHeight(38);row->setTrailingChevron(false);row->setObjectName("autoDownloadTypeRow_"+QString::number(int(type)));content->addWidget(row);
+            auto* toggle=new NightModeToggle(row);toggle->setObjectName("autoDownloadType_"+QString::number(int(type)));toggle->setAccessibleName(label);toggle->setChecked(draft->rule(source).limit(type)>0);
+            auto* layout=new QHBoxLayout(row);layout->setContentsMargins(0,0,22,0);layout->addStretch();layout->addWidget(toggle);
+            connect(row,&QPushButton::clicked,toggle,&QPushButton::toggle);(*toggles)[int(type)]=toggle;
+        };
+        auto downloadLimit=std::make_shared<qint64>(draft->rule(source).downloadLimit());if(!*downloadLimit)*downloadLimit=10*Settings::Megabyte;
+        auto autoplayLimit=std::make_shared<qint64>(draft->rule(source).autoplayLimit());if(!*autoplayLimit)*autoplayLimit=50*Settings::Megabyte;
+        const auto sizeSlider=[&](std::shared_ptr<qint64> value,const QString& name){
+            auto* label=new NativeSettingsRow("Limit by size","up to "+QString::number(*value/Settings::Megabyte)+" MB");label->setObjectName(name+"Label");label->setFixedHeight(30);label->setAttribute(Qt::WA_TransparentForMouseEvents);label->setFocusPolicy(Qt::NoFocus);content->addWidget(label);
+            auto* wrap=new QWidget();auto* layout=new QHBoxLayout(wrap);layout->setContentsMargins(22,8,22,8);
+            auto* slider=new NativeSettingsScaleSlider();slider->setParent(wrap);slider->setObjectName(name);slider->setProperty("nativePseudoDiscreteSlider",true);slider->setAccessibleName(name=="autoDownloadSizeSlider"?"Download size limit":"Autoplay size limit");slider->setRange(0,99);slider->setValue(desktop_ui::native_auto_download_limit_index(*value));slider->setFixedHeight(15);layout->addWidget(slider);content->addWidget(wrap);
+            connect(slider,&QSlider::valueChanged,dialog,[label,value](int index){*value=desktop_ui::native_auto_download_size_limit(index);label->setValue("up to "+QString::number(*value/Settings::Megabyte)+" MB");});
+        };
+        section("Automatically download",false);toggleRow(Type::Photo,"Photos");toggleRow(Type::File,"Files");sizeSlider(downloadLimit,"autoDownloadSizeSlider");
+        section("Autoplay",true);toggleRow(Type::RoundVideo,"Round video messages");toggleRow(Type::Video,"Videos");toggleRow(Type::Gif,"GIFs");sizeSlider(autoplayLimit,"autoDownloadAutoplaySlider");
+        section("Exceptions",true);
+        auto* always=new NativeSettingsRow("Always auto-download");always->setObjectName("autoDownloadAlways");auto* never=new NativeSettingsRow("Never auto-download");never->setObjectName("autoDownloadNever");
+        for(auto* row:{always,never}){row->setFixedHeight(38);row->setTrailingChevron(false);content->addWidget(row);}
+        const auto refresh=[this,page=QPointer<QDialog>(dialog),draft,source,always=QPointer<NativeSettingsRow>(always),never=QPointer<NativeSettingsRow>(never)]{
+            if(!page||!always||!never)return;int yes=0,no=0;
+            for(const auto& peer:store_.conversations()){if(!auto_download_exception_peer(peer,source))continue;const auto value=draft->peerOverride(qstr(peer.conversation_id));yes+=value==Override::Always;no+=value==Override::Never;}
+            const auto count=[source](int value){const auto unit=source==Source::User?"user":source==Source::Group?"group":"channel";return value?QString::number(value)+" "+unit+(value==1?"":"s"):QString("Add ")+unit+"s";};
+            always->setValue(count(yes));never->setValue(count(no));
+        };refresh();
+        connect(always,&QPushButton::clicked,dialog,[this,dialog,draft,source,valid,refresh]{show_auto_download_exceptions(dialog,draft,source,true,valid,refresh);});
+        connect(never,&QPushButton::clicked,dialog,[this,dialog,draft,source,valid,refresh]{show_auto_download_exceptions(dialog,draft,source,false,valid,refresh);});
+        auto* actions=new QHBoxLayout();actions->setContentsMargins(6,10,10,10);actions->setSpacing(0);actions->addStretch();
+        auto* cancel=new QPushButton("Cancel");cancel->setObjectName("autoDownloadCancel");auto* save=new QPushButton("Save");save->setObjectName("autoDownloadSave");
+        for(auto* button:{cancel,save}){button->setFixedHeight(34);button->setStyleSheet(QString("border:none;background:transparent;padding:0 14px;font-size:14px;font-weight:600;color:%1;").arg(desktop_ui::design::native_settings_colors().active_text));actions->addWidget(button);}root->addLayout(actions);
+        connect(cancel,&QPushButton::clicked,dialog,&QDialog::reject);
+        connect(save,&QPushButton::clicked,dialog,[this,dialog,source,draft,original,downloadLimit,autoplayLimit,toggles,scope,valid,changed]{
+            if(!valid())return;
+            if(native_auto_download_preferences().toJson()!=original){show_native_toast("These settings changed while this window was open. Reopen Settings to edit them.",dialog);return;}
+            for(int i=0;i<7;++i){const auto type=static_cast<Type>(i);const bool hidden=type==Type::Voice||type==Type::Music;const bool enabled=hidden?draft->rule(source).limit(type)>0:(*toggles)[i]&&(*toggles)[i]->isChecked();const bool play=type==Type::Video||type==Type::RoundVideo||type==Type::Gif;draft->rule(source).setLimit(type,enabled?(play?*autoplayLimit:*downloadLimit):0);}
+            QSettings settings;draft->save(settings,qstr(scope));if(changed)changed();request_thumbnails_for_visible_messages();dialog->accept();
+        });
+        desktop_ui::install_native_settings_key_navigation(scroll,body);
+        content->activate();body->setMinimumHeight(content->sizeHint().height());
+        const int maxHeight=screen()?std::max(220,screen()->availableGeometry().height()-80):720;
+        dialog->resize(320,std::min(maxHeight,48+body->minimumHeight()+54));present_dialog(dialog);
+        return dialog;
+    }
+
+    void add_auto_download_settings_rows(QVBoxLayout* body,QDialog* owner) {
+        using Source=desktop_ui::NativeAutoDownloadSource;
+        native_settings_section(body,"Automatic media download");
+        const auto provider=client_;const auto generation=session_generation_;const auto actor=store_.current_user_id(),scope=store_.account_scope();
+        const auto valid=[this,page=QPointer<QDialog>(owner),provider,generation,actor,scope]{return page&&!shutting_down_&&client_==provider&&session_generation_==generation&&store_.current_user_id()==actor&&store_.account_scope()==scope;};
+        const std::array<QString,3> labels={"In private chats","In groups","In channels"},icons={"profile","group","channel"};
+        for(int i=0;i<3;++i){
+            const auto source=static_cast<Source>(i);auto* row=native_settings_row(body,labels[i],{},icons[i]);row->setObjectName("autoDownloadSourceRow_"+QString::number(i));row->setTrailingChevron(false);
+            auto* area=new QPushButton(row);area->setObjectName("autoDownloadSourceToggleArea_"+QString::number(i));area->setFixedSize(70,row->height());area->setAccessibleName(labels[i]);area->setStyleSheet("border:none;background:transparent;padding:0;");
+            auto* toggle=new NightModeToggle(area);toggle->setObjectName("autoDownloadSourceToggle_"+QString::number(i));toggle->setAccessibleName(labels[i]);toggle->setChecked(native_auto_download_preferences().rule(source).enabled());toggle->setAttribute(Qt::WA_TransparentForMouseEvents);
+            auto* inner=new QHBoxLayout(area);inner->setContentsMargins(16,0,20,0);inner->addWidget(toggle);
+            auto* separator=new QWidget(row);separator->setObjectName("autoDownloadSourceSeparator");separator->setFixedSize(1,20);separator->setStyleSheet(QString("background:%1;").arg(native_resolved_color("windowBgOver",QColor("#f1f1f1")).name(QColor::HexArgb)));auto* layout=new QHBoxLayout(row);layout->setContentsMargins(0,0,0,0);layout->setSpacing(0);layout->addStretch();layout->addWidget(separator,0,Qt::AlignVCenter);layout->addWidget(area);connect(area,&QPushButton::clicked,toggle,&QPushButton::toggle);
+            const auto refresh=[this,toggle=QPointer<NightModeToggle>(toggle),source,valid]{if(toggle&&valid()){QSignalBlocker block(toggle);toggle->setChecked(native_auto_download_preferences().rule(source).enabled());}};
+            connect(row,&QPushButton::clicked,owner,[this,source,valid,refresh]{if(!valid())return;auto* page=show_auto_download_dialog(source,refresh);connect(page,&QDialog::finished,page,[refresh]{refresh();});});
+            connect(toggle,&QPushButton::toggled,owner,[this,source,scope,valid](bool enabled){if(!valid())return;auto values=native_auto_download_preferences();values.setEnabled(source,enabled);QSettings settings;values.save(settings,qstr(scope));request_thumbnails_for_visible_messages();});
+        }
+    }
+
     void show_native_storage_page(bool usage=false) {
         auto sheet=native_settings_sheet(usage ? "Storage Usage" : "Data and Storage",usage ? "storageUsageModal" : "dataStorageModal");
         if(usage) {
@@ -15267,8 +15409,7 @@ protected:
             native_settings_help(sheet.body,"Shared media sizes are not local storage usage. Images can be downloaded again when needed.");
         } else {
             auto* storage=native_settings_row(sheet.body,"Storage Usage",{},"battery"); QObject::connect(storage,&QPushButton::clicked,sheet.dialog,[this] { show_native_storage_page(true); });
-            native_settings_section(sheet.body,"Automatic media download"); const QString key="media/auto_download_photos"; auto* photos=native_settings_row(sheet.body,"Photos",QSettings().value(key,true).toBool() ? "On" : "Off"); QObject::connect(photos,&QPushButton::clicked,sheet.dialog,[this,photos=QPointer<NativeSettingsRow>(photos),key] { const bool enabled=!QSettings().value(key,true).toBool(); QSettings().setValue(key,enabled); if(photos) photos->setValue(enabled ? "On" : "Off"); if(enabled) request_thumbnails_for_visible_messages(); });
-            for(const auto& title:{QString("Videos"),QString("Files")}) { auto* row=native_settings_row(sheet.body,title,"Manual"); QObject::connect(row,&QPushButton::clicked,sheet.dialog,[this,title] { native_settings_choice(title,{"Manual","Automatically"},"Manual",false,[](QString){}); }); }
+            add_auto_download_settings_rows(sheet.body,sheet.dialog);
             native_settings_section(sheet.body,"Connection"); auto* proxy=native_settings_row(sheet.body,"Proxy settings",{},"link"); QObject::connect(proxy,&QPushButton::clicked,sheet.dialog,[this] { show_proxy_settings_dialog(); });
         }
         sheet.body->addStretch(); present_dialog(sheet.dialog);
@@ -15281,6 +15422,7 @@ protected:
         auto* export_data=native_settings_row(sheet.body,"Export Data",{},"download"); QObject::connect(export_data,&QPushButton::clicked,sheet.dialog,[this] {
             auto export_sheet=native_settings_sheet("Export Your Data","nativeExportModal",540); native_settings_help(export_sheet.body,"Select the information you want to export."); for(const auto& text:{QString("Contacts"),QString("Personal chats"),QString("Private groups"),QString("Photos"),QString("Videos"),QString("Files")}) { auto* check=new NativeCheckBox(text); check->setChecked(true); check->setFixedHeight(40); check->setStyleSheet("padding:0 22px;background:transparent;"); export_sheet.body->addWidget(check); } native_settings_help(export_sheet.body,"Your account service does not provide an export archive yet."); auto* start=new QPushButton("Export"); start->setEnabled(false); export_sheet.body->addWidget(start); present_dialog(export_sheet.dialog);
         });
+        add_auto_download_settings_rows(sheet.body,sheet.dialog);
         native_settings_section(sheet.body,"Version and updates"); native_settings_row(sheet.body,"Version",QCoreApplication::applicationVersion().isEmpty() ? QStringLiteral("0.1") : QCoreApplication::applicationVersion())->setEnabled(false); auto* updates=native_settings_row(sheet.body,"Check for Updates"); QObject::connect(updates,&QPushButton::clicked,sheet.dialog,[this] { statusBar()->showMessage("Updates are unavailable from this account service",3500); }); sheet.body->addStretch(); present_dialog(sheet.dialog);
     }
 
@@ -19117,7 +19259,65 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         std::cout << "[ok ] shared preview Calls authorization: media/notification/live/reopen/stale-session guards; production disabled, server integration unverified\n";
     }
 
+
+    void check_preview_auto_download() {
+        using Settings=desktop_ui::NativeAutoDownloadSettings;using Source=desktop_ui::NativeAutoDownloadSource;using Type=desktop_ui::NativeAutoDownloadType;using Override=desktop_ui::NativeAutoDownloadOverride;
+        const auto require=[](bool ok,const char* message){if(!ok)throw std::runtime_error(message);};
+        const auto settle=[] {qApp->processEvents();QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);qApp->processEvents();};
+        const auto scope=qstr(store_.account_scope()),key=Settings::settingsKey(scope);QSettings settings;const auto previous=settings.value(key),legacy=settings.value("media/auto_download_photos");
+        const auto restore=qScopeGuard([&]{if(modal_host_)modal_host_->dismissAll();settle();QSettings target;if(previous.isValid())target.setValue(key,previous);else target.remove(key);if(legacy.isValid())target.setValue("media/auto_download_photos",legacy);else target.remove("media/auto_download_photos");});
+        settings.remove(key);settings.setValue("media/auto_download_photos",true);const auto initial=native_auto_download_preferences().toJson();
+        const auto capture=[&](QWidget* widget,const char* name){
+            QElapsedTimer elapsed;elapsed.start();bool running=true;
+            while(running&&elapsed.elapsed()<2500){qApp->processEvents();running=false;for(auto* animation:widget->findChildren<QVariantAnimation*>())if(animation->state()==QAbstractAnimation::Running)running=true;if(running){QEventLoop loop;QTimer::singleShot(15,&loop,&QEventLoop::quit);loop.exec();}}
+            require(!running,"auto-download capture animations did not settle");
+            require(save_gui_smoke_capture(widget,name),"auto-download capture failed");
+        };
+        const auto active=[&] {settle();return modal_host_?modal_host_->activeDialog():nullptr;};
+        const auto row=[&](QWidget* owner,const char* name){auto* value=owner->findChild<QPushButton*>(name);require(value,"auto-download button absent");return value;};
+        const auto checkbox=[&](QWidget* owner,Type type){return row(owner,("autoDownloadType_"+QString::number(int(type))).toUtf8().constData());};
+        const auto slider=[&](QWidget* owner,const char* name){auto* value=owner->findChild<QSlider*>(name);require(value,"auto-download slider absent");return value;};
+        const auto close=[&]{if(auto* page=active())page->reject();settle();};
+        show_native_advanced_page();auto* advanced=active();require(advanced&&advanced->objectName()=="nativeAdvancedModal","Advanced owner absent");
+        for(int i=0;i<3;++i){auto* value=row(advanced,("autoDownloadSourceToggle_"+QString::number(i)).toUtf8().constData());require(value->isChecked(),"source default toggle");}
+        auto* groupArea=row(advanced,"autoDownloadSourceToggleArea_1");auto* groupRow=row(advanced,"autoDownloadSourceRow_1");
+        require(groupArea->width()==70&&groupArea->height()==groupRow->height(),"separated toggle lost source full-row hit height");
+        const auto areaClick=[&](int y){const auto at=groupArea->mapTo(advanced,QPoint(groupArea->width()-2,y));auto* target=advanced->childAt(at);require(target&&(target==groupArea||groupArea->isAncestorOf(target)),"toggle edge hit escaped navigation toggle");const auto local=target->mapFrom(advanced,at);QMouseEvent down(QEvent::MouseButtonPress,QPointF(local),QPointF(target->mapToGlobal(local)),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier),up(QEvent::MouseButtonRelease,QPointF(local),QPointF(target->mapToGlobal(local)),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);QApplication::sendEvent(target,&down);QApplication::sendEvent(target,&up);require(active()==advanced,"toggle edge click opened settings instead");};
+        areaClick(2);require(!native_auto_download_preferences().rule(Source::Group).enabled()&&native_auto_download_preferences().rule(Source::User).enabled(),"separated group toggle changed wrong source");areaClick(groupArea->height()-3);require(native_auto_download_preferences().rule(Source::Group).enabled(),"separated source toggle failed to restore defaults");capture(advanced,"auto-download-advanced-runtime");
+        row(advanced,"autoDownloadSourceRow_0")->click();auto* page=active();require(page&&page->objectName()=="autoDownloadModal"&&page->width()==320,"source320box missing");
+        require(checkbox(page,Type::Photo)->isChecked()&&checkbox(page,Type::File)->isChecked(),"private default type toggles");
+        require(slider(page,"autoDownloadSizeSlider")->minimum()==0&&slider(page,"autoDownloadSizeSlider")->maximum()==99,"source100slider range");
+        QLabel* autoplayTitle=nullptr;QLabel* exceptionsTitle=nullptr;for(auto* label:page->findChildren<QLabel*>()){if(label->text()=="Autoplay")autoplayTitle=label;if(label->text()=="Exceptions")exceptionsTitle=label;}
+        const auto* downloadWrap=slider(page,"autoDownloadSizeSlider")->parentWidget();const auto* autoplayWrap=slider(page,"autoDownloadAutoplaySlider")->parentWidget();
+        require(autoplayTitle&&exceptionsTitle&&autoplayTitle->y()-downloadWrap->geometry().bottom()-1==6&&exceptionsTitle->y()-autoplayWrap->geometry().bottom()-1==6,"source defaultVerticalListSkip6 geometry");
+        auto* sizeLabel=page->findChild<NativeSettingsRow*>("autoDownloadSizeSliderLabel");require(sizeLabel&&sizeLabel->height()==30,"source size label20+10 height");
+        capture(page,"auto-download-private-runtime");slider(page,"autoDownloadSizeSlider")->setValue(0);checkbox(page,Type::Photo)->click();slider(page,"autoDownloadAutoplaySlider")->setValue(99);row(page,"autoDownloadCancel")->click();require(native_auto_download_preferences().toJson()==initial,"Cancel wrote staged types/limits");require(active()==advanced,"Cancel lost Advanced owner");
+        page=show_auto_download_dialog(Source::Group);settle();capture(page,"auto-download-group-runtime");close();
+        page=show_auto_download_dialog(Source::Channel);settle();require(!checkbox(page,Type::File)->isChecked()&&checkbox(page,Type::Photo)->isChecked(),"source channel file default");capture(page,"auto-download-channel-runtime");close();
+        page=show_auto_download_dialog(Source::User);settle();row(page,"autoDownloadAlways")->click();auto* picker=active();require(picker&&picker->objectName()=="autoDownloadExceptionsModal","exception chooser missing");
+        auto* list=dynamic_cast<NativeConversationList*>(picker->findChild<QListWidget*>("autoDownloadExceptionPeers"));require(list&&list->count()>0,"user exception directory missing");QString chosen;
+        auto* search=picker->findChild<QLineEdit*>("autoDownloadExceptionSearch");require(search,"exception search field");
+        const auto press=[](QObject* target,int key){QKeyEvent event(QEvent::KeyPress,key,Qt::NoModifier);QApplication::sendEvent(target,&event);};
+        press(search,Qt::Key_Down);require(list->currentItem(),"search Down did not reach peer list");press(search,Qt::Key_Return);require(list->currentItem()->isSelected(),"search Enter did not toggle peer");press(search,Qt::Key_Return);require(!list->currentItem()->isSelected(),"search Enter did not deselect peer");press(list,Qt::Key_Space);require(list->currentItem()->isSelected(),"list Space did not select peer");
+        search->setText("unmatched-not-a-real-peer");settle();require(list->currentItem()->isHidden(),"exception search did not filter rows");press(search,Qt::Key_Escape);require(search->text().isEmpty()&&active()==picker,"search Escape closed chooser or did not clear query");
+        const auto directory=store_.conversations();
+        for(int i=0;i<list->count();++i){auto* item=list->item(i);const auto id=item->data(Qt::UserRole).toString();const auto it=std::find_if(directory.begin(),directory.end(),[&](const auto& peer){return qstr(peer.conversation_id)==id;});require(it!=directory.end()&&auto_download_exception_peer(*it,Source::User),"chooser mixed source/self/service peers");if(chosen.isEmpty()){chosen=id;item->setSelected(true);}}
+        capture(picker,"auto-download-user-exceptions-runtime");row(picker,"autoDownloadExceptionSave")->click();require(active()==page&&native_auto_download_preferences().toJson()==initial,"exception child Save persisted parent draft");require(page->findChild<NativeSettingsRow*>("autoDownloadAlways")->value()=="1 user","Always draft count");
+        row(page,"autoDownloadNever")->click();picker=active();list=dynamic_cast<NativeConversationList*>(picker->findChild<QListWidget*>("autoDownloadExceptionPeers"));for(int i=0;i<list->count();++i)list->item(i)->setSelected(list->item(i)->data(Qt::UserRole).toString()==chosen);
+        row(picker,"autoDownloadExceptionSave")->click();require(active()==page&&page->findChild<NativeSettingsRow*>("autoDownloadAlways")->value()=="Add users"&&page->findChild<NativeSettingsRow*>("autoDownloadNever")->value()=="1 user","Always/Never sets overlap");
+        row(page,"autoDownloadCancel")->click();require(native_auto_download_preferences().toJson()==initial,"parent Cancel wrote child exception");
+        page=show_auto_download_dialog(Source::User);settle();checkbox(page,Type::Photo)->click();checkbox(page,Type::Gif)->click();slider(page,"autoDownloadSizeSlider")->setValue(14);slider(page,"autoDownloadAutoplaySlider")->setValue(30);capture(page,"auto-download-staged-limits-runtime");
+        row(page,"autoDownloadSave")->click();settle();const auto saved=native_auto_download_preferences();require(saved.rule(Source::User).limit(Type::Photo)==0&&saved.rule(Source::User).limit(Type::File)==20*Settings::Megabyte,"Save lost download types/size");require(saved.rule(Source::User).limit(Type::Gif)==0&&saved.rule(Source::User).limit(Type::Video)==55*Settings::Megabyte,"Save lost autoplay type/size");require(saved.rule(Source::User).limit(Type::Voice)==20*Settings::Megabyte&&saved.rule(Source::User).limit(Type::Music)==20*Settings::Megabyte,"hidden streamed types lost enabled state/updated size");require(saved.rule(Source::Channel).limit(Type::File)==0,"Save changed another source");
+        QSettings readback;require(Settings::load(readback,scope).toJson()==saved.toJson(),"Save did not persist actual QSettings");
+        page=show_auto_download_dialog(Source::User);settle();auto* save=row(page,"autoDownloadSave");checkbox(page,Type::Photo)->click();++session_generation_;save->click();require(native_auto_download_preferences().toJson()==saved.toJson(),"stale session Save changed settings");--session_generation_;close();
+        page=show_auto_download_dialog(Source::User);settle();const auto oldScope=store_.account_scope();store_.set_account_scope("auto-download-other-account");row(page,"autoDownloadSave")->click();require(Settings::load(readback,scope).toJson()==saved.toJson()&&!readback.contains(Settings::settingsKey("auto-download-other-account")),"stale account Save leaked settings");store_.set_account_scope(oldScope);close();
+        page=show_auto_download_dialog(Source::Group);settle();auto newer=saved;newer.rule(Source::Group).setLimit(Type::Photo,Settings::Megabyte);newer.save(settings,scope);row(page,"autoDownloadSave")->click();require(active()==page&&native_auto_download_preferences().toJson()==newer.toJson(),"old form overwrote newer settings");capture(page,"auto-download-newer-settings-runtime");close();
+        if(auto* current=active())current->reject();settle();
+        std::cout<<"[ok] actual automatic-media-download source rows/toggles/320box/limits/Save-Cancel/hidden-types/exceptions/sourcefilter/keyboard-search/stale-session-account/newer-settings guards\n";
+    }
+
     void check_preview_media_preferences() {
+        check_preview_auto_download();
         std::cerr << "[stage] media preferences entered" << std::endl;
         auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
         auto wait=[](const std::function<bool()>& predicate,int timeout=5000) { QElapsedTimer timer; timer.start(); while(!predicate() && timer.elapsed()<timeout) { QEventLoop loop; QTimer::singleShot(20,&loop,&QEventLoop::quit); loop.exec(); } return predicate(); };
@@ -32140,7 +32340,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     // refreshes. Sized cap is enforced at decode time (240×240).
     QHash<QString, QPixmap> thumbnail_cache_;
     QHash<QString,qint64> video_preview_durations_;
-    QSet<QString> thumbnail_inflight_;
+    QHash<QString,quint64> thumbnail_inflight_;
+    quint64 thumbnail_request_ticket_=0;
     QWidget* attachment_drop_overlay_ {nullptr};
     QWidget* composer_reply_bar_ {nullptr};
     NativeComposePreview* composer_reply_preview_ {nullptr};
