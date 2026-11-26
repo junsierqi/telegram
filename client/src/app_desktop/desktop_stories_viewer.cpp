@@ -1,4 +1,7 @@
 #include "app_desktop/desktop_stories_viewer.h"
+#include "app_desktop/desktop_story_media_controls.h"
+#include "app_desktop/desktop_widgets.h"
+#include <QScopeGuard>
 
 #include <QCloseEvent>
 #include <QApplication>
@@ -39,7 +42,8 @@ bool validStoryViews(const std::optional<NativeStoryViewsSnapshot>& snapshot){
 bool validStoryPhoto(const NativeStoryPhoto& photo){
     const bool phase=photo.load==NativeStoryLoadState::Ready||photo.load==NativeStoryLoadState::Loading||photo.load==NativeStoryLoadState::Stopped;
     return phase&&!photo.id.isEmpty()&&photo.posted.isValid()&&(!photo.views||*photo.views>=0)
-        &&validStoryViews(photo.viewers)&&(!photo.image.isNull()||photo.load!=NativeStoryLoadState::Ready)
+        &&validStoryViews(photo.viewers)&&(!photo.video||native_valid_story_video(*photo.video))
+        &&(photo.video?(photo.video->cached||photo.load!=NativeStoryLoadState::Ready):(!photo.image.isNull()||photo.load!=NativeStoryLoadState::Ready))
         &&(!photo.downloadProgress||(std::isfinite(*photo.downloadProgress)&&*photo.downloadProgress>=0&&*photo.downloadProgress<=1));
 }
 void checkProgress(double value){if(!std::isfinite(value)||value<0||value>1)throw std::invalid_argument("Invalid photo download progress");}
@@ -363,6 +367,16 @@ NativeStoryRadialState NativeStoryRadialAnimation::state(bool rtl,bool animation
 }
 
 
+struct NativeStoriesPhotoViewer::VideoState {
+    std::optional<NativeStoryVideo> active;
+    std::unique_ptr<NativeCachedVideoPlayer> player;
+    std::unique_ptr<NativeStoryMediaControls> controls;
+    QImage frame;
+    qint64 position=0,duration=0;
+    quint64 token=0;
+    bool ended=false,error=false,syncing=false,advancePosted=false;
+};
+
 NativeStoriesPhotoViewer::NativeStoriesPhotoViewer(std::vector<NativeStoryPhoto> photos,int index,QImage avatar,QWidget* parent,Clock clock)
 :QWidget(parent),photos_(std::move(photos)),index_(index),avatar_(std::move(avatar)),clock_(clock?std::move(clock):Clock(monotonicNow)),timer_(this),loading_timer_(this){
     if(photos_.empty()||index<0||index>=int(photos_.size()))throw std::invalid_argument("Invalid story photo selection");
@@ -376,7 +390,66 @@ NativeStoriesPhotoViewer::NativeStoriesPhotoViewer(std::vector<NativeStoryPhoto>
     loading_timer_.setObjectName("storyPhotoLoadingTimer");loading_timer_.setInterval(16);QObject::connect(&loading_timer_,&QTimer::timeout,this,[this]{pollLoading();});
     QObject::connect(&timer_,&QTimer::timeout,this,[this]{poll();});refreshIdentity();
 }
-NativeStoriesPhotoViewer::~NativeStoriesPhotoViewer(){closed_=true;timer_.stop();loading_timer_.stop();if(destructionCleanup)destructionCleanup();}
+NativeStoriesPhotoViewer::~NativeStoriesPhotoViewer(){closed_=true;timer_.stop();loading_timer_.stop();resetVideo();if(destructionCleanup)destructionCleanup();}
+QImage NativeStoriesPhotoViewer::currentMediaFrame()const{
+    if(!currentPhoto().video)return currentPhoto().image;
+    return video_&&video_->active==currentPhoto().video?video_->frame:QImage();
+}
+bool NativeStoriesPhotoViewer::imageReady()const{return !currentMediaFrame().isNull();}
+bool NativeStoriesPhotoViewer::playbackAllowed()const{return isVisible()&&!closed_&&!paused_&&!held_&&!menu_&&!layer_&&!caption_&&!inactive_&&!tooltip_;}
+void NativeStoriesPhotoViewer::resetVideo(){
+    if(!video_)return;const QPointer<NativeStoriesPhotoViewer> guard(this);const bool syncing=video_->syncing;video_->syncing=true;
+    ++video_->token;video_->player.reset();video_->active.reset();video_->frame={};video_->position=video_->duration=0;video_->ended=video_->error=video_->advancePosted=false;
+    if(video_->controls)video_->controls->hidePopups();
+    if(guard&&video_)video_->syncing=syncing;
+}
+void NativeStoriesPhotoViewer::syncMediaControls(){
+    if(!video_||!video_->controls)return;const auto& media=currentPhoto().video;
+    video_->controls->place(storyLayout().header,storyLayout().content);
+    video_->controls->setState({media.has_value(),media?media->silent:false,paused_||held_,inactive_||menu_||layer_,media&&video_->error});
+}
+void NativeStoriesPhotoViewer::syncVideo(){
+    if(closed_){if(video_&&video_->player)video_->player->setPaused(true);return;}
+    if(!video_){if(!currentPhoto().video)return;video_=std::make_unique<VideoState>();}
+    if(video_->syncing)return;video_->syncing=true;
+    const QPointer<NativeStoriesPhotoViewer> guard(this);const auto release=qScopeGuard([guard]{if(guard&&guard->video_)guard->video_->syncing=false;});
+    if(video_->active!=currentPhoto().video){resetVideo();if(!guard)return;video_->active=currentPhoto().video;}
+    if(!currentPhoto().video){syncMediaControls();return;}
+    if(!video_->controls){
+        video_->controls=std::make_unique<NativeStoryMediaControls>(this);
+        video_->controls->toggleRequested=[guard]{if(guard&&!guard->closed_)guard->setPaused(!guard->paused_);};
+        video_->controls->volumeChanged=[guard](qreal value){if(!guard||guard->closed_)return;if(guard->contextValid&&!guard->contextValid()){guard->close();return;}if(guard->video_&&guard->video_->player)guard->video_->player->setVolume(value);};
+        video_->controls->tooltipShownChanged=[guard](bool shown){if(guard&&!guard->closed_){guard->tooltip_=shown;guard->syncVideo();}};
+    }
+    const auto asset=currentPhoto().video->cached;
+    if(asset&&!video_->player&&!video_->error){
+        const auto token=++video_->token;
+        const auto accept=[guard,token]{
+            if(!guard||guard->closed_||!guard->video_||guard->video_->token!=token||guard->video_->active!=guard->currentPhoto().video)return false;
+            if(guard->contextValid&&!guard->contextValid()){guard->close();return false;}return true;
+        };
+        NativeCachedVideoPlayer::Callbacks callbacks;
+        callbacks.frame=[guard,accept](QImage frame,qint64,qint64){if(!accept())return;guard->video_->frame=std::move(frame);guard->syncLoading();guard->update();};
+        callbacks.position=[guard,accept](qint64 value){if(accept()){guard->video_->position=std::max<qint64>(0,value);guard->update();}};
+        callbacks.duration=[guard,accept](qint64 value){if(accept()){guard->video_->duration=std::max<qint64>(0,value);guard->update();}};
+        callbacks.finished=[guard,accept]{if(!accept())return;guard->video_->ended=true;if(guard->video_->duration>0)guard->video_->position=guard->video_->duration;guard->poll();};
+        callbacks.error=[guard,accept](QString){
+            if(!accept())return;++guard->video_->token;guard->video_->player.reset();guard->video_->frame={};guard->video_->position=0;guard->video_->error=true;guard->paused_=true;
+            guard->refreshIdentity();guard->syncMediaControls();const auto callback=guard->playbackError;if(callback)callback();
+        };
+        video_->player=std::make_unique<NativeCachedVideoPlayer>(asset->content,asset->filename,this,std::move(callbacks),false,true,std::shared_ptr<std::atomic_bool>{},!currentPhoto().video->silent,video_->controls->volume());
+    }
+    if(video_->player)video_->player->setPaused(!playbackAllowed()||video_->ended);
+    syncMediaControls();
+    if(video_->ended&&playbackAllowed()&&!video_->advancePosted){
+        video_->advancePosted=true;const auto token=video_->token;
+        QTimer::singleShot(0,this,[guard,token]{
+            if(!guard||guard->closed_||!guard->video_||guard->video_->token!=token)return;
+            guard->video_->advancePosted=false;if(guard->contextValid&&!guard->contextValid()){guard->close();return;}
+            if(guard->video_->ended&&guard->playbackAllowed())guard->step(1);
+        });
+    }
+}
 void NativeStoriesPhotoViewer::setBottomShadow(QImage shadow){bottomShadow_=std::move(shadow);update();}
 
 void NativeStoriesPhotoViewer::setThumbnailPrepare(std::function<QImage(QImage)> prepare){thumbnailPrepare_=std::move(prepare);thumbnailKey_=0;preparedThumbnail_={};update();}
@@ -384,6 +457,7 @@ QRect NativeStoriesPhotoViewer::radialRect()const{const auto content=storyLayout
 NativeStoryRadialState NativeStoriesPhotoViewer::radialState()const{return radial_.state(layoutDirection()==Qt::RightToLeft,!animationAllowed||animationAllowed());}
 void NativeStoriesPhotoViewer::syncLoading(){
     const auto& photo=currentPhoto();if(radialId_!=photo.id){radial_.stop();radialId_=photo.id;}
+    if(photo.video&&video_&&video_->error){radial_.stop();loading_timer_.stop();return;}
     const bool loading=!imageReady()&&photo.load==NativeStoryLoadState::Loading;const auto progress=imageReady()?1.:loading?photo.downloadProgress.value_or(0):0.;
     if(loading&&!radial_.state().active)radial_.start(progress,clock_());
     const bool animate=!animationAllowed||animationAllowed();if(radial_.state().active)radial_.update(progress,!loading,clock_()+350,animate);
@@ -400,12 +474,12 @@ void NativeStoriesPhotoViewer::replacePhotos(std::vector<NativeStoryPhoto> photo
     if(photos.empty()){close();return;}
     QSet<QString> ids;
     for(const auto& photo:photos){if(!validStoryPhoto(photo)||ids.contains(photo.id))return;ids.insert(photo.id);}
-    const auto now=clock_();if(playing())elapsed_+=std::max<qint64>(0,now-last_);last_=now;
+    const auto now=clock_();if(!currentPhoto().video&&playing())elapsed_+=std::max<qint64>(0,now-last_);last_=now;
     const auto old=currentPhoto();const auto found=std::find_if(photos.begin(),photos.end(),[&](const auto& photo){return photo.id==old.id;});
     const auto next=found==photos.end()?std::min(index_,int(photos.size())-1):int(found-photos.begin());
-    const bool same=photos[next].id==old.id&&photos[next].image==old.image;
-    const bool completed=photos[next].id==old.id&&old.image.isNull()&&!photos[next].image.isNull();
-    photos_=std::move(photos);index_=next;if(!same){elapsed_=0;if(!completed)paused_=false;}last_=clock_();refreshIdentity();if(selectionChanged)selectionChanged();
+    const bool same=photos[next].id==old.id&&photos[next].video==old.video&&(old.video||photos[next].image==old.image);
+    const bool completed=photos[next].id==old.id&&(old.video?(photos[next].video&&!old.video->cached&&photos[next].video->cached):(old.image.isNull()&&!photos[next].image.isNull()));
+    if(!same)resetVideo();photos_=std::move(photos);index_=next;if(!same){elapsed_=0;if(!completed)paused_=false;}last_=clock_();refreshIdentity();syncVideo();if(selectionChanged)selectionChanged();
 }
 
 NativeStoryLayout NativeStoriesPhotoViewer::layoutFor(QSize size,int topNotch){
@@ -429,9 +503,10 @@ NativeStoryLayout NativeStoriesPhotoViewer::storyLayout()const{return layoutFor(
 QRect NativeStoriesPhotoViewer::headerInfoRect()const{
     const auto header=storyLayout().header;auto normal=font();normal.setPixelSize(13);normal.setWeight(QFont::Normal);auto bold=normal;bold.setWeight(QFont::DemiBold);
     const auto width=[](const QFont& f,const QString& s){return int(std::ceil(QFontMetricsF(f).horizontalAdvance(s)));};
-    const auto available=header.width()-62-width(normal,counterText())-width(normal," ");
+    const auto right=header.width()-(currentPhoto().video?94:12);
+    const auto available=right-50-width(normal,counterText())-width(normal," ");
     const auto name=std::max(0,std::min(available,width(bold,"My Story")));
-    const auto date=std::max(0,std::min(header.width()-62,width(normal,timestamp(currentPhoto().posted,QDateTime::currentDateTime()))));
+    const auto date=std::max(0,std::min(right-50,width(normal,timestamp(currentPhoto().posted,QDateTime::currentDateTime()))));
     return QRect(header.topLeft(),QSize(std::min(header.width(),50+std::max(name,date)),40));
 }
 QString NativeStoriesPhotoViewer::timestamp(QDateTime posted,QDateTime now){
@@ -446,14 +521,15 @@ QString NativeStoriesPhotoViewer::timestamp(QDateTime posted,QDateTime now){
     return QLocale().toString(posted.date(),QLocale::ShortFormat)+" at "+time;
 }
 const NativeStoryPhoto& NativeStoriesPhotoViewer::currentPhoto()const{return photos_[index_];}
-double NativeStoriesPhotoViewer::progress()const{return std::clamp(elapsed_/double(duration),0.,1.);}
-bool NativeStoriesPhotoViewer::playing()const{return imageReady()&&isVisible()&&!closed_&&!paused_&&!held_&&!menu_&&!layer_&&!caption_&&!inactive_;}
+double NativeStoriesPhotoViewer::progress()const{if(currentPhoto().video)return video_&&video_->duration>0?std::clamp(video_->position/double(video_->duration),0.,1.):0.;return std::clamp(elapsed_/double(duration),0.,1.);}
+bool NativeStoriesPhotoViewer::playing()const{return imageReady()&&playbackAllowed()&&(!currentPhoto().video||(video_&&!video_->error&&!video_->ended));}
 bool NativeStoriesPhotoViewer::playbackRunning()const{return timer_.isActive()&&playing();}
 QString NativeStoriesPhotoViewer::counterText()const{return QString::fromUtf8(" • %1/%2").arg(index_+1).arg(photos_.size());}
-void NativeStoriesPhotoViewer::refreshIdentity(){syncLoading();setAccessibleName("My Story"+counterText());setAccessibleDescription(timestamp(currentPhoto().posted,QDateTime::currentDateTime()));update();}
+void NativeStoriesPhotoViewer::refreshIdentity(){syncLoading();setAccessibleName("My Story"+counterText());setAccessibleDescription(currentPhoto().video&&video_&&video_->error?QStringLiteral("Video playback is unavailable."):timestamp(currentPhoto().posted,QDateTime::currentDateTime()));update();}
 void NativeStoriesPhotoViewer::poll(){
     if(closed_)return;
     if(contextValid&&!contextValid()){close();return;}
+    if(currentPhoto().video){last_=clock_();syncVideo();if(!closed_)refreshIdentity();return;}
     const auto previous=elapsed_;const auto now=clock_();if(playing())elapsed_+=std::max<qint64>(0,now-last_);last_=now;
     pollLoading();if(closed_)return;
     if(elapsed_>=duration){step(1);return;}
@@ -463,23 +539,30 @@ void NativeStoriesPhotoViewer::step(int delta){
     if(closed_)return;
     if(contextValid&&!contextValid()){close();return;}
     if(delta>0&&index_+1>=int(photos_.size())){close();return;}
-    index_=std::clamp(index_+(delta>0?1:delta<0?-1:0),0,int(photos_.size())-1);
-    elapsed_=0;last_=clock_();paused_=false;refreshIdentity();if(selectionChanged)selectionChanged();
+    resetVideo();index_=std::clamp(index_+(delta>0?1:delta<0?-1:0),0,int(photos_.size())-1);
+    elapsed_=0;last_=clock_();paused_=false;refreshIdentity();syncVideo();syncMediaControls();if(selectionChanged)selectionChanged();
 }
-void NativeStoriesPhotoViewer::setPaused(bool paused){poll();if(!closed_){paused_=paused;last_=clock_();update();}}
-void NativeStoriesPhotoViewer::setMenuPaused(bool paused){poll();if(!closed_){menu_=paused;last_=clock_();}}
-void NativeStoriesPhotoViewer::setLayerPaused(bool paused){poll();if(!closed_){layer_=paused;last_=clock_();}}
-void NativeStoriesPhotoViewer::setCaptionPaused(bool paused){poll();if(!closed_){caption_=paused;last_=clock_();}}
+void NativeStoriesPhotoViewer::setPaused(bool paused){
+    poll();if(closed_)return;
+    if(!paused&&currentPhoto().video&&!currentPhoto().video->cached&&currentPhoto().load==NativeStoryLoadState::Stopped){
+        paused_=true;last_=clock_();syncVideo();const auto callback=playbackError;if(callback)callback();return;
+    }
+    if(!paused&&currentPhoto().video&&video_&&video_->error)resetVideo();
+    paused_=paused;last_=clock_();syncVideo();update();
+}
+void NativeStoriesPhotoViewer::setMenuPaused(bool paused){poll();if(!closed_){menu_=paused;last_=clock_();syncVideo();}}
+void NativeStoriesPhotoViewer::setLayerPaused(bool paused){poll();if(!closed_){layer_=paused;last_=clock_();syncVideo();}}
+void NativeStoriesPhotoViewer::setCaptionPaused(bool paused){poll();if(!closed_){caption_=paused;last_=clock_();syncVideo();}}
 void NativeStoriesPhotoViewer::setContentFade(double opacity){const auto value=std::clamp(std::isfinite(opacity)?opacity:0.,0.,.6);if(contentFade_!=value){contentFade_=value;update(storyLayout().content);}}
-void NativeStoriesPhotoViewer::setInactive(bool inactive){poll();if(!closed_){inactive_=inactive;last_=clock_();}}
-void NativeStoriesPhotoViewer::showEvent(QShowEvent* event){QWidget::showEvent(event);if(!closed_){last_=clock_();timer_.start();pollLoading();}}
+void NativeStoriesPhotoViewer::setInactive(bool inactive){poll();if(!closed_){inactive_=inactive;last_=clock_();syncVideo();}}
+void NativeStoriesPhotoViewer::showEvent(QShowEvent* event){QWidget::showEvent(event);if(!closed_){last_=clock_();timer_.start();pollLoading();syncVideo();}}
 void NativeStoriesPhotoViewer::hideEvent(QHideEvent* event){
     const auto now=clock_();
-    if(!closed_&&imageReady()&&!paused_&&!held_&&!menu_&&!layer_&&!caption_&&!inactive_)elapsed_+=std::max<qint64>(0,now-last_);
-    timer_.stop();loading_timer_.stop();last_=now;held_=false;QWidget::hideEvent(event);
+    if(!currentPhoto().video&&!closed_&&imageReady()&&!paused_&&!held_&&!menu_&&!layer_&&!caption_&&!inactive_)elapsed_+=std::max<qint64>(0,now-last_);
+    timer_.stop();loading_timer_.stop();last_=now;held_=false;if(video_){if(video_->player)video_->player->setPaused(true);if(video_->controls)video_->controls->hidePopups();}QWidget::hideEvent(event);
 }
 void NativeStoriesPhotoViewer::closeEvent(QCloseEvent* event){
-    if(closed_){event->accept();return;}closed_=true;timer_.stop();loading_timer_.stop();held_=false;QWidget::closeEvent(event);if(closedRequested)closedRequested();
+    if(closed_){event->accept();return;}closed_=true;timer_.stop();loading_timer_.stop();held_=false;resetVideo();QWidget::closeEvent(event);if(closedRequested)closedRequested();
 }
 bool NativeStoriesPhotoViewer::event(QEvent* event){
     if(event->type()==QEvent::WindowDeactivate)setInactive(true);
@@ -490,7 +573,7 @@ bool NativeStoriesPhotoViewer::eventFilter(QObject* watched,QEvent* event){
     if(event->type()==QEvent::KeyPress){auto* key=static_cast<QKeyEvent*>(event);if(key->matches(QKeySequence::Copy)||key->matches(QKeySequence::Save)||key->matches(QKeySequence::SaveAs)||key->key()==Qt::Key_Space||key->key()==Qt::Key_Escape||key->key()==Qt::Key_Left||key->key()==Qt::Key_Right){keyPressEvent(key);return true;}}
     return QWidget::eventFilter(watched,event);
 }
-void NativeStoriesPhotoViewer::resizeEvent(QResizeEvent* event){QWidget::resizeEvent(event);if(geometryChanged)geometryChanged();}
+void NativeStoriesPhotoViewer::resizeEvent(QResizeEvent* event){QWidget::resizeEvent(event);if(geometryChanged)geometryChanged();syncMediaControls();}
 void NativeStoriesPhotoViewer::keyPressEvent(QKeyEvent* event){
     if(event->matches(QKeySequence::Copy)||event->key()==Qt::Key_Copy){if(copyRequested)copyRequested();event->accept();return;}
     if(event->matches(QKeySequence::Save)||event->matches(QKeySequence::SaveAs)){if(saveRequested)saveRequested();event->accept();return;}
@@ -500,11 +583,11 @@ void NativeStoriesPhotoViewer::keyPressEvent(QKeyEvent* event){
     QWidget::keyPressEvent(event);
 }
 void NativeStoriesPhotoViewer::mousePressEvent(QMouseEvent* event){
-    if(event->button()==Qt::LeftButton&&storyLayout().content.contains(event->position().toPoint())){poll();if(!closed_)held_=true;event->accept();return;}
+    if(event->button()==Qt::LeftButton&&storyLayout().content.contains(event->position().toPoint())){poll();if(!closed_){held_=true;syncVideo();}event->accept();return;}
     QWidget::mousePressEvent(event);
 }
 void NativeStoriesPhotoViewer::mouseReleaseEvent(QMouseEvent* event){
-    if(event->button()==Qt::LeftButton&&held_){poll();held_=false;last_=clock_();event->accept();return;}
+    if(event->button()==Qt::LeftButton&&held_){poll();held_=false;last_=clock_();syncVideo();event->accept();return;}
     QWidget::mouseReleaseEvent(event);
 }
 void NativeStoriesPhotoViewer::contextMenuEvent(QContextMenuEvent* event){
@@ -516,10 +599,11 @@ void NativeStoriesPhotoViewer::paintEvent(QPaintEvent*){
     const auto layout=storyLayout();QPainterPath clip;clip.addRoundedRect(QRectF(layout.content),8,8);painter.save();painter.setClipPath(clip);painter.fillRect(layout.content,Qt::black);
     // Renderer::StoryCropTextureRect: centered crop of the wider/taller axis.
     const auto& photo=currentPhoto();
-    if(photo.image.isNull()&&thumbnailKey_!=photo.thumbnail.cacheKey()){
+    const auto frame=currentMediaFrame();
+    if(frame.isNull()&&thumbnailKey_!=photo.thumbnail.cacheKey()){
         thumbnailKey_=photo.thumbnail.cacheKey();preparedThumbnail_=photo.thumbnail.isNull()?QImage():thumbnailPrepare_?thumbnailPrepare_(photo.thumbnail):photo.thumbnail;
     }
-    const auto& image=photo.image.isNull()?preparedThumbnail_:photo.image;
+    const auto image=frame.isNull()?(photo.video&&video_&&video_->error?QImage():preparedThumbnail_):frame;
     if(!image.isNull()){
         const auto factor=std::max(layout.content.width()/double(image.width()),layout.content.height()/double(image.height()));const auto cropWidth=layout.content.width()/factor,cropHeight=layout.content.height()/factor;
         painter.setRenderHint(QPainter::SmoothPixmapTransform);painter.drawImage(QRectF(layout.content),image,QRectF((image.width()-cropWidth)/2.,(image.height()-cropHeight)/2.,cropWidth,cropHeight));
@@ -538,13 +622,14 @@ void NativeStoriesPhotoViewer::paintEvent(QPaintEvent*){
     // the child header, rather than a shortened counter rectangle, clips it.
     const auto counter=counterText();const auto counterWidth=int(std::ceil(QFontMetricsF(font).horizontalAdvance(counter)));
     const auto space=int(std::ceil(QFontMetricsF(font).horizontalAdvance(' ')));
-    const auto nameAvailable=layout.header.width()-12-50-counterWidth-space;
+    const auto headerRight=layout.header.width()-(photo.video?94:12);
+    const auto nameAvailable=headerRight-50-counterWidth-space;
     painter.save();painter.setClipRect(layout.header);font.setWeight(QFont::DemiBold);painter.setFont(font);const auto left=layout.header.x()+50;
     const auto nameWidth=std::max(0,std::min(nameAvailable,int(std::ceil(QFontMetricsF(font).horizontalAdvance("My Story")))));
     if(nameAvailable>0)painter.drawText(QRect(left,layout.header.y(),nameWidth,20),Qt::AlignLeft|Qt::AlignVCenter,QFontMetricsF(font).elidedText("My Story",Qt::ElideRight,nameWidth));
     font.setWeight(QFont::Normal);painter.setFont(font);const auto counterLeft=left+(nameAvailable>0?nameWidth+space:0);
     painter.drawText(QRect(counterLeft,layout.header.y(),counterWidth,20),Qt::AlignLeft|Qt::AlignVCenter,counter);
-    painter.setOpacity(.8);const auto date=timestamp(currentPhoto().posted,QDateTime::currentDateTime());const auto dateWidth=std::max(0,layout.header.width()-62);
+    painter.setOpacity(.8);const auto date=timestamp(currentPhoto().posted,QDateTime::currentDateTime());const auto dateWidth=std::max(0,headerRight-50);
     painter.drawText(QRect(left,layout.header.y()+17,dateWidth,20),Qt::AlignLeft|Qt::AlignVCenter,QFontMetricsF(font).elidedText(date,Qt::ElideRight,dateWidth));painter.restore();
     const auto slider=layout.slider.adjusted(8,7,-8,-6);const auto count=std::clamp(int(photos_.size()),1,std::max(1,(slider.width()+4)/6));const auto one=(slider.width()-(count-1)*4)/double(count);painter.setPen(Qt::NoPen);painter.setBrush(Qt::white);
     for(int i=0;i<count;++i){const QRectF segment(slider.x()+i*(one+4),slider.y(),one,2);painter.setOpacity(i<index_?1.:.4);painter.drawRoundedRect(segment,1,1);if(i==index_){painter.setOpacity(1.);painter.drawRoundedRect(QRectF(segment.topLeft(),QSizeF(std::max(2.,one*progress()),2)),1,1);}}

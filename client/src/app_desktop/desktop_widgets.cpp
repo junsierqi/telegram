@@ -4548,7 +4548,8 @@ struct NativeCachedVideoPlayer::State : std::enable_shared_from_this<State> {
     QString filename;
     QPointer<QObject> context;
     Callbacks callbacks;
-    bool loop=true,started=false;
+    bool loop=true,started=false,audioEnabled=false;
+    qreal volume=1.;
     std::shared_ptr<std::atomic_bool> previewStartGate;
     std::atomic_bool closed=false;
     QMutex mutex;
@@ -4584,7 +4585,10 @@ struct NativeCachedVideoPlayer::State : std::enable_shared_from_this<State> {
         while(previewStartGate && !previewStartGate->load(std::memory_order_acquire)) { if(closed) return; QThread::msleep(10); }
         if(closed) return;
         auto device=content.open(); if(!device) { postError("The prepared video could not be read."); return; }
-        QEventLoop events; QVideoSink sink; QMediaPlayer player; bool failed=false,appliedPause=true;
+        QEventLoop events; QVideoSink sink; QMediaPlayer player;
+        std::unique_ptr<QAudioOutput> audio;
+        if(audioEnabled)audio=std::make_unique<QAudioOutput>();
+        bool failed=false,appliedPause=true; qreal appliedVolume=-1.;
         QObject::connect(&sink,&QVideoSink::videoFrameChanged,&events,[this](const QVideoFrame& frame) {
             if(closed) return;
             auto image=native_video_frame_image(frame); if(!image.isNull()) postFrame(image.copy(),frame.startTime()/1000,std::max<qint64>(0,(frame.endTime()-frame.startTime())/1000));
@@ -4593,26 +4597,36 @@ struct NativeCachedVideoPlayer::State : std::enable_shared_from_this<State> {
             const auto state=shared_from_this();
             QMetaObject::invokeMethod(qApp,[state,value] { if(!state->closed && state->context && state->callbacks.position) state->callbacks.position(value); },Qt::QueuedConnection);
         });
+        QObject::connect(&player,&QMediaPlayer::durationChanged,&events,[this](qint64 value) {
+            const auto state=shared_from_this();
+            QMetaObject::invokeMethod(qApp,[state,value] { if(!state->closed && state->context && state->callbacks.duration) state->callbacks.duration(value); },Qt::QueuedConnection);
+        });
         QObject::connect(&player,&QMediaPlayer::errorOccurred,&events,[this,&events,&failed](auto,const QString& error) { failed=true; if(!closed) postError(error); events.quit(); });
-        const auto applyCommands=[this,&player,&events,&appliedPause] {
+        const auto applyCommands=[this,&player,&events,&appliedPause,&audio,&appliedVolume] {
             if(closed) { events.quit(); return; }
+            qreal requestedVolume=1.;{QMutexLocker lock(&mutex);requestedVolume=volume;}
+            if(audio&&requestedVolume!=appliedVolume){audio->setVolume(float(requestedVolume));appliedVolume=requestedVolume;}
             if(player.mediaStatus()==QMediaPlayer::NoMedia || player.mediaStatus()==QMediaPlayer::LoadingMedia) return;
             bool pause=false; std::optional<qint64> seek;
             { QMutexLocker lock(&mutex); pause=paused; seek=std::exchange(pendingSeek,{}); }
             if(seek) player.setPosition(*seek);
             if(pause!=appliedPause || seek) { appliedPause=pause; if(pause) player.pause(); else player.play(); }
         };
-        bool readyPosted=false;
-        QObject::connect(&player,&QMediaPlayer::mediaStatusChanged,&events,[this,applyCommands,&readyPosted](auto status) {
+        bool readyPosted=false,finishedPosted=false;
+        QObject::connect(&player,&QMediaPlayer::mediaStatusChanged,&events,[this,applyCommands,&readyPosted,&finishedPosted](auto status) {
             if(!readyPosted && (status==QMediaPlayer::LoadedMedia || status==QMediaPlayer::BufferingMedia || status==QMediaPlayer::BufferedMedia)) { readyPosted=true; postReady(); }
+            if(status==QMediaPlayer::EndOfMedia&&!finishedPosted){
+                finishedPosted=true;const auto state=shared_from_this();
+                QMetaObject::invokeMethod(qApp,[state]{if(!state->closed&&state->context&&state->callbacks.finished)state->callbacks.finished();},Qt::QueuedConnection);
+            }else if(status!=QMediaPlayer::EndOfMedia)finishedPosted=false;
             applyCommands();
         });
         { QMutexLocker lock(&mutex); wake=[&events,applyCommands] { QMetaObject::invokeMethod(&events,applyCommands,Qt::QueuedConnection); }; }
-        player.setAudioOutput(nullptr); player.setVideoSink(&sink); player.setLoops(loop?QMediaPlayer::Infinite:1);
+        player.setAudioOutput(audio.get()); player.setVideoSink(&sink); player.setLoops(loop?QMediaPlayer::Infinite:1);
         player.setSourceDevice(device.get(),QUrl::fromLocalFile(filename)); applyCommands(); if(!closed && !failed) events.exec();
         { QMutexLocker lock(&mutex); wake={}; }
         QObject::disconnect(&sink,nullptr,&events,nullptr); QObject::disconnect(&player,nullptr,&events,nullptr);
-        player.stop(); sink.setVideoFrame({}); player.setVideoSink(nullptr); player.setSource({});
+        player.stop();player.setAudioOutput(nullptr);sink.setVideoFrame({}); player.setVideoSink(nullptr); player.setSource({});
 #else
         postError("Video playback is unavailable.");
 #endif
@@ -4654,15 +4668,17 @@ struct NativeCachedVideoRegistry {
     }
 };
 
-NativeCachedVideoPlayer::NativeCachedVideoPlayer(PreparedFileContent content,QString filename,QObject* context,Callbacks callbacks,bool loop,bool paused,std::shared_ptr<std::atomic_bool> preview_start_gate)
+NativeCachedVideoPlayer::NativeCachedVideoPlayer(PreparedFileContent content,QString filename,QObject* context,Callbacks callbacks,bool loop,bool paused,std::shared_ptr<std::atomic_bool> preview_start_gate,bool enable_audio,qreal volume)
     :state_(std::make_shared<State>()) {
     state_->content=std::move(content); state_->filename=std::move(filename); state_->context=context; state_->callbacks=std::move(callbacks); state_->loop=loop; state_->paused=paused; state_->previewStartGate=std::move(preview_start_gate);
+    state_->audioEnabled=enable_audio;state_->volume=std::clamp(std::isfinite(volume)?volume:1.,0.,1.);
     if(!paused) start();
 }
 NativeCachedVideoPlayer::~NativeCachedVideoPlayer() { state_->closed=true; QMutexLocker lock(&state_->mutex); if(state_->wake) state_->wake(); }
 void NativeCachedVideoPlayer::start() { if(state_->started) return; state_->started=true; NativeCachedVideoRegistry::instance().add(state_); }
 void NativeCachedVideoPlayer::setPaused(bool paused) { { QMutexLocker lock(&state_->mutex); if(state_->paused!=paused) { state_->paused=paused; if(state_->wake) state_->wake(); } } if(!paused) start(); }
 void NativeCachedVideoPlayer::seek(qint64 position) { QMutexLocker lock(&state_->mutex); state_->pendingSeek=std::max<qint64>(0,position); if(state_->wake) state_->wake(); }
+void NativeCachedVideoPlayer::setVolume(qreal volume) {QMutexLocker lock(&state_->mutex);state_->volume=std::clamp(std::isfinite(volume)?volume:1.,0.,1.);if(state_->wake)state_->wake();}
 
 bool NativeVideoModifications::geometryChanged() const {
     return rotation%360 || flipped || (crop.isValid() && crop!=QRectF(0,0,1,1));

@@ -121,6 +121,8 @@ if(Qt6_FOUND)
         app_desktop/desktop_peer_qr.cpp app_desktop/desktop_peer_qr.h
         app_desktop/desktop_profile_header.cpp app_desktop/desktop_profile_header.h
         app_desktop/desktop_stories_viewer.cpp app_desktop/desktop_stories_viewer.h
+        app_desktop/desktop_story_media.cpp app_desktop/desktop_story_media.h
+        app_desktop/desktop_story_media_controls.cpp app_desktop/desktop_story_media_controls.h
         app_desktop/desktop_short_info.cpp app_desktop/desktop_short_info.h
         app_desktop/desktop_qr_export.cpp app_desktop/desktop_qr_export.h
         app_desktop/native_panel_animation.cpp app_desktop/native_panel_animation.h

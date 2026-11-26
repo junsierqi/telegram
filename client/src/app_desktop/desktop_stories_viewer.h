@@ -1,6 +1,7 @@
 #pragma once
 
 #include "app_desktop/desktop_rich_text.h"
+#include "app_desktop/desktop_story_media.h"
 
 #include <QDateTime>
 #include <QAbstractButton>
@@ -13,6 +14,7 @@
 #include <array>
 #include <optional>
 #include <vector>
+#include <memory>
 
 namespace telegram_like::client::app_desktop {
 
@@ -125,6 +127,7 @@ struct NativeStoryPhoto {
     std::optional<double> downloadProgress;
     NativeRichTextState caption;
     std::optional<NativeStoryViewsSnapshot> viewers;
+    std::optional<NativeStoryVideo> video;
 };
 struct NativeStoryRadialState {double opacity=0;int from=0,length=0;bool active=false;};
 enum class NativeCaptionScrollPhase {None,Begin,Update,Momentum,End};
@@ -266,7 +269,7 @@ struct NativeStoryLayout {
     bool outsideHeader=false;
 };
 
-// Photo playback foundation. The controller supplies guarded menus, source
+// Photo/video playback. The controller supplies guarded menus, source
 // navigation/title controls and account ownership when integrating this widget.
 class NativeStoriesPhotoViewer final : public QWidget {
 public:
@@ -280,7 +283,8 @@ public:
     [[nodiscard]] QRect headerInfoRect() const;
     [[nodiscard]] QRect radialRect()const;
     [[nodiscard]] NativeStoryRadialState radialState()const;
-    [[nodiscard]] bool imageReady()const{return !currentPhoto().image.isNull();}
+    [[nodiscard]] bool imageReady()const;
+    [[nodiscard]] QImage currentMediaFrame()const;
     [[nodiscard]] const NativeStoryPhoto& currentPhoto() const;
     [[nodiscard]] int currentIndex() const {return index_;}
     [[nodiscard]] double progress() const;
@@ -304,6 +308,7 @@ public:
     std::function<void()> selectionChanged,closedRequested;
     std::function<void()> geometryChanged,destructionCleanup;
     std::function<void()> copyRequested,saveRequested;
+    std::function<void()> playbackError;
     std::function<void(QPoint)> contextMenuRequested;
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -319,6 +324,10 @@ protected:
     void resizeEvent(QResizeEvent* event) override;
 private:
     [[nodiscard]] bool playing() const;
+    [[nodiscard]] bool playbackAllowed()const;
+    void syncVideo();
+    void syncMediaControls();
+    void resetVideo();
     void refreshIdentity();
     void pollLoading();
     void syncLoading();
@@ -336,7 +345,9 @@ private:
     qint64 thumbnailKey_=0;
     qint64 elapsed_=0,last_=0;
     double contentFade_=0;
-    bool paused_=false,held_=false,menu_=false,layer_=false,caption_=false,inactive_=false,closed_=false;
+    bool paused_=false,held_=false,menu_=false,layer_=false,caption_=false,inactive_=false,closed_=false,tooltip_=false;
+    struct VideoState;
+    std::unique_ptr<VideoState> video_;
 };
 
 } // namespace telegram_like::client::app_desktop

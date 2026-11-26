@@ -2,6 +2,7 @@
 
 #include "backend/chat_backend.h"
 #include "app_desktop/desktop_rich_text.h"
+#include "app_desktop/desktop_story_media.h"
 #include <QImage>
 
 #include <memory>
@@ -76,6 +77,7 @@ struct PreviewOwnStoryPhoto {
     int source_story_id=0; // Optional source ordering identity, never parsed from our opaque id.
     std::optional<qint64> video_duration_seconds; // Authoritative video metadata; absent for photos.
     bool video_can_be_played=false; // Explicitly loaded/streamable; duration alone grants no availability.
+    std::optional<NativeStoryVideo> video; // Explicit video metadata; cached bytes have immutable shared identity.
 };
 // Chronological current-source IDs, independent of profile/archive membership.
 // An empty first_unread_id means all read. Missing photo records remain unresolved.

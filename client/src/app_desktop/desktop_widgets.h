@@ -835,15 +835,19 @@ public:
         std::function<void(qint64)> position;
         std::function<void(QString)> error;
         std::function<void()> ready;
+        std::function<void(qint64)> duration;
+        std::function<void()> finished;
     };
     NativeCachedVideoPlayer(PreparedFileContent content,QString filename,
         QObject* context,Callbacks callbacks,bool loop=true,bool paused=false,
-        std::shared_ptr<std::atomic_bool> preview_start_gate={});
+        std::shared_ptr<std::atomic_bool> preview_start_gate={},
+        bool enable_audio=false,qreal volume=1.);
     ~NativeCachedVideoPlayer();
     NativeCachedVideoPlayer(const NativeCachedVideoPlayer&)=delete;
     NativeCachedVideoPlayer& operator=(const NativeCachedVideoPlayer&)=delete;
     void setPaused(bool paused);
     void seek(qint64 position);
+    void setVolume(qreal volume);
 private:
     void start();
     struct State;
