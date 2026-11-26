@@ -291,6 +291,9 @@ struct PreviewPeerDetails {
     bool contact {false};
     // UI-preview capability; absent for production providers until mapped.
     std::optional<bool> can_send;
+    // Source FilesSendRestrictions: any photo/video/music/file/sticker/GIF.
+    // Absent for production providers until their permission adapter is mapped.
+    std::optional<bool> can_send_files;
     std::optional<bool> can_manage_ttl;
     std::optional<bool> can_manage;
     // Ownership is separate from generic administrative permissions.

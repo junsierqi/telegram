@@ -6435,12 +6435,14 @@ public:
         previous_=button("viewerPrevious","Previous photo","viewer_next",false,"viewer_next_shadow",true);
         next_=button("viewerNext","Next photo","viewer_next",false,"viewer_next_shadow");
         save_=button("viewerSave","Save As...","viewer_save"); rotate_=button("viewerRotate","Rotate counterclockwise","viewer_rotate");
+        draw_=button("viewerDraw","Draw","poll_media_edit");
         share_=button("viewerShare","Forward","viewer_share"); more_=button("viewerMore","More options","more");
         close_=button("viewerClose","Close","viewer_title_close",true,"viewer_title_close_shadow");
         maximize_=button("viewerMaximize","Maximize","viewer_title_maximize",true,"viewer_title_maximize_shadow");
         minimize_=button("viewerMinimize","Minimize","viewer_title_minimize",true,"viewer_title_minimize_shadow");
         connect(previous_,&QToolButton::clicked,this,[this] { select(index_-1); }); connect(next_,&QToolButton::clicked,this,[this] { select(index_+1); });
         connect(rotate_,&QToolButton::clicked,this,[this] { rotate(); }); connect(save_,&QToolButton::clicked,this,[this] { if(valid() && saveRequested) saveRequested(index_); });
+        connect(draw_,&QToolButton::clicked,this,[this] { if(valid() && drawAllowed && drawAllowed(index_) && !currentImage().isNull() && drawRequested) drawRequested(index_); });
         connect(share_,&QToolButton::clicked,this,[this] { if(valid() && shareRequested) shareRequested(index_); });
         connect(more_,&QToolButton::clicked,this,[this] { if(valid() && moreRequested) moreRequested(more_->mapToGlobal(QPoint(0,0))); });
         connect(close_,&QToolButton::clicked,this,&QWidget::close); connect(minimize_,&QToolButton::clicked,this,&QWidget::showMinimized);
@@ -6454,9 +6456,9 @@ public:
         hideTimer_.setSingleShot(true); hideTimer_.setInterval(1100);
         connect(&hideTimer_,&QTimer::timeout,this,[this] { if(videoMode()&&videoControls_->interacting()){hideTimer_.start();return;}animateControls(0,600); });
         controls_.setStartValue(1.); controls_.setEndValue(1.);
-        connect(&controls_,&QVariantAnimation::valueChanged,this,[this](const QVariant& value) { level_=value.toReal(); for(auto* control:{previous_,next_,save_,rotate_,share_,more_}) control->setLevel(level_); if(videoControls_)videoControls_->setFadeOpacity(level_);update(); });
+        connect(&controls_,&QVariantAnimation::valueChanged,this,[this](const QVariant& value) { level_=value.toReal(); for(auto* control:{previous_,next_,save_,rotate_,draw_,share_,more_}) control->setLevel(level_); if(videoControls_)videoControls_->setFadeOpacity(level_);update(); });
         spinner_.setInterval(16); desktop_ui::native_animation_bind_timer(&spinner_,this,[this] { const auto* item=currentItem(); return isVisible()&&!isMinimized()&&item&&error_.isEmpty()&&(videoMode()?videoWaiting_.needsTicks(desktop_ui::native_animation_allowed(desktop_ui::NativeAnimationCategory::Interface)):loading_&&item->image.isNull()); },desktop_ui::NativeAnimationCategory::Interface,[this] { phase_=0; update(); }); connect(&spinner_,&QTimer::timeout,this,[this] { phase_=(phase_+6)%360;if(videoMode())refreshVideoWaiting();update(); });
-        contextTimer_.setInterval(100); connect(&contextTimer_,&QTimer::timeout,this,[this] { if(!valid())close();else if(videoMode())refreshVideoWaiting(); });
+        contextTimer_.setInterval(100); connect(&contextTimer_,&QTimer::timeout,this,[this] { if(!valid())close();else { refreshDrawControl(); if(videoMode())refreshVideoWaiting(); } });
         for(int i=0;i<3;++i) {
             auto* animation=new NativeVariantAnimation(this); footerHoverAnimations_[i]=animation;
             animation->setObjectName(QString("nativeViewerFooterHover%1").arg(i)); animation->setDuration(150);
@@ -6467,6 +6469,8 @@ public:
     ~NativePhotoViewer() override { resetVideo(); }
     std::function<bool()> contextValid;
     std::function<void(int)> requestImage,saveRequested,shareRequested,showInChatRequested,showAllRequested,deleteRequested,profileRequested,copyRequested;
+    std::function<bool(int)> drawAllowed;
+    std::function<void(int)> drawRequested;
     std::function<void(QPoint)> moreRequested;
     std::function<void()> selectionChanged;
     int currentIndex() const { return index_; }
@@ -6729,6 +6733,10 @@ private:
     NativeViewerButton* button(QString name,QString label,QString key,bool title=false,QString shadow={},bool mirrored=false) {
         auto* result=new NativeViewerButton(key,title,shadow,mirrored,this); result->setObjectName(name); result->setAccessibleName(label); result->setToolTip(label); result->installEventFilter(this); return result;
     }
+    void refreshDrawControl() {
+        draw_->setVisible(currentItem() && currentItem()->context==NativePhotoContext::Message && !videoMode() && drawAllowed && drawAllowed(index_));
+        draw_->setGeometry(width()-184,height()-54,46,54); draw_->setEnabled(!currentImage().isNull());
+    }
     QRect videoControlsPlacement()const{
         const int w=std::min(480,width()-12);QRect result((width()-w)/2,height()-78,w,72);
         // Retain primary placement when it fits. In a narrow window reserve
@@ -6748,14 +6756,16 @@ private:
         share_->setVisible(share); share_->setGeometry(width()-138,height()-54,46,54); save_->setGeometry(width()-(share ? 184 : 138),height()-54,46,54);
         save_->setSource(currentItem() && !currentItem()->canSave ? "viewer_save_locked" : "viewer_save",{});
         if(videoControls_){videoControls_->setVisible(videoMode());if(videoMode()){videoControls_->setGeometry(videoControlsPlacement());videoControls_->raise();refreshVideoControls();}}
-        const bool loaded=!currentImage().isNull(); save_->setEnabled((loaded||videoMode())&&currentItem()&&currentItem()->canSave);rotate_->setEnabled(loaded);share_->setEnabled(loaded||videoMode());
+        const bool loaded=!currentImage().isNull();
+        refreshDrawControl();
+        save_->setEnabled((loaded||videoMode())&&currentItem()&&currentItem()->canSave);rotate_->setEnabled(loaded);share_->setEnabled(loaded||videoMode());
     }
     void clampPan() { const auto rect=imageRect(); const double x=std::max(0.,(rect.width()-width())/2),y=std::max(0.,(rect.height()-height())/2); pan_.setX(std::clamp(pan_.x(),-x,x)); pan_.setY(std::clamp(pan_.y(),-y,y)); }
     void animateControls(qreal end,int duration) { controls_.stop(); controls_.setDuration(duration); controls_.setStartValue(level_); controls_.setEndValue(end); controls_.start(); }
     void showControls() { if(level_<1) animateControls(1,200); hideTimer_.start(); }
     std::vector<NativePhotoViewerItem> items_; int index_=0,rotation_=0,phase_=0; qreal zoom_=1.,fit_=1.,level_=1.; QPointF pan_,last_,pressed_,hover_{-100,-100}; QString error_; bool dragging_=false,moving_=false; QPoint lastGlobal_; Qt::Edges resizeEdges_; QRect resizeStart_;
     bool closed_=false,loading_=false,profileCollection_=false;std::optional<int> profileCount_,profileBefore_;
-    NativeViewerButton *previous_=nullptr,*next_=nullptr,*save_=nullptr,*rotate_=nullptr,*share_=nullptr,*more_=nullptr,*close_=nullptr,*maximize_=nullptr,*minimize_=nullptr;
+    NativeViewerButton *previous_=nullptr,*next_=nullptr,*save_=nullptr,*rotate_=nullptr,*share_=nullptr,*draw_=nullptr,*more_=nullptr,*close_=nullptr,*maximize_=nullptr,*minimize_=nullptr;
     std::array<NativeVariantAnimation*,3> footerHoverAnimations_{}; std::array<qreal,3> footerHoverLevels_{}; std::array<bool,3> footerHoverTargets_{};
     desktop_ui::NativeMediaPlaybackControls* videoControls_=nullptr;
     std::unique_ptr<desktop_ui::NativeCachedVideoPlayer> videoPlayer_;
@@ -23192,6 +23202,38 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }
 
         {
+            const auto choose=[&](const std::string& id) { store_.set_selected_conversation(id); conversation_->setText(qstr(id)); render_store(); };
+            const auto settle=[] { qApp->processEvents(); QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete); };
+            const auto draw=[&] {
+                require(open_photo_viewer("viewer-one","ref_user_hello_blake"),"Draw photo open failed");
+                require(wait([&] { return photo_viewer_ && !photo_viewer_->currentImage().isNull(); }),"Draw original failed to load");
+                auto* button=photo_viewer_->findChild<QToolButton*>("viewerDraw");
+                require(button && button->isVisible() && button->isEnabled() && button->geometry()==QRect(photo_viewer_->width()-184,photo_viewer_->height()-54,46,54),"Draw source slot/permission missing");
+                return button;
+            };
+            const auto editor=[&] { auto* box=qobject_cast<QDialog*>(first_top_level("photoEditorModal")); require(box!=nullptr,"Draw did not open existing editor"); auto* edit=box->findChild<NativePhotoEditor*>();require(edit!=nullptr,"Draw editor missing");return std::pair(box,edit); };
+            const auto save=[&](QWidget* widget,const QString& name) { if(!args_.smoke_save_dir.empty())widget->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(name+".png")); };
+            choose("ref_group_three");composer_->setText("Other peer Draw draft");
+            auto* button=draw(); const auto original=photo_viewer_->currentImage();
+            require(!original.isNull(),"Draw source pixels empty");photo_viewer_->rotate();photo_viewer_->setZoom(2.);save(photo_viewer_,"photo-draw-toolbar");button->click();settle();
+            require(!photo_viewer_ && store_.selected_conversation_id()=="ref_user_hello_blake","Draw did not navigate to source chat");
+            auto [box,edit]=editor();require(edit->editedImage()==NativePhotoEditor::prepareMediaImage(original),"Draw used fitted/rotated pixels instead of original");save(box,"photo-draw-editor");
+            const auto beforeCancel=composer_snapshot();box->reject();settle();require(composer_snapshot_state(composer_snapshot())==composer_snapshot_state(beforeCancel) && composer_reply_mode_==beforeCancel.mode,"Draw Cancel damaged source draft");
+            choose("ref_group_three");require(composer_->text()=="Other peer Draw draft","Draw navigation damaged other-peer draft");choose("ref_user_hello_blake");composer_->setText("Draw reply caption");
+            button=draw();button->click();settle();std::tie(box,edit)=editor();edit->rotateCounterclockwise();const auto edited=edit->editedImage();edit->findChild<QPushButton*>("photoEditorApply")->click();settle();
+            auto* files=dynamic_cast<NativeSendFilesDialog*>(first_top_level("sendFilesModal"));require(files && files->files().size()==1 && composer_reply_mode_=="Reply" && composer_reply_target_id_=="viewer-one" && files->findChild<QWidget*>("sendFilesReplyPreview"),"Draw Apply lost reply/file confirmation");
+            require(files->files()[0].dimensions==edited.size() && files->captionField()->editor()->toPlainText()=="Draw reply caption","Draw confirmation lost edited pixels or caption");save(files,"photo-draw-reply-confirmation");
+            const auto count=store_.selected_conversation()->messages.size();files->send->click();settle();require(files->isVisible() && files->files().size()==1 && store_.selected_conversation()->messages.size()==count && files->captionField()->editor()->toPlainText()=="Draw reply caption","unsupported Draw reply sent or discarded input");files->reject();settle();hide_composer_reply_bar();
+            button=draw();require(client_->block_user("blake").ok,"Draw permission fixture failed");require(desktop_ui::preview_peer_details(*client_,"ref_group_three").can_send_files.value_or(false),"blocking a member incorrectly removed group Draw permission");require(wait([&]{return button->isHidden();}),"Draw remained visible after permission loss");photo_viewer_->drawRequested(photo_viewer_->currentIndex());settle();require(!first_top_level("photoEditorModal"),"late Draw permission loss opened editor");require(client_->unblock_user("blake").ok,"Draw permission restore failed");require(wait([&]{return button->isVisible();}),"Draw permission restoration not visible");button->click();settle();std::tie(box,edit)=editor();require(client_->block_user("blake").ok,"Draw Apply permission fixture failed");edit->findChild<QPushButton*>("photoEditorApply")->click();settle();require(!first_top_level("sendFilesModal"),"Draw Apply bypassed late permission loss");require(client_->unblock_user("blake").ok,"Draw Apply permission restore failed");
+            button=draw();button->click();settle();std::tie(box,edit)=editor();composer_->setText("Newer Draw draft");edit->findChild<QPushButton*>("photoEditorApply")->click();settle();require(!first_top_level("sendFilesModal") && composer_->text()=="Newer Draw draft","Draw replaced newer draft");
+            button=draw();button->click();settle();std::tie(box,edit)=editor();choose("ref_group_three");composer_->setText("New target Draw draft");edit->findChild<QPushButton*>("photoEditorApply")->click();settle();require(!first_top_level("sendFilesModal") && composer_->text()=="New target Draw draft","Draw stale peer mutated new chat");
+            choose("ref_user_hello_blake");button=draw();button->click();settle();std::tie(box,edit)=editor();const auto generation=session_generation_;++session_generation_;edit->findChild<QPushButton*>("photoEditorApply")->click();settle();session_generation_=generation;require(!first_top_level("sendFilesModal"),"Draw stale account opened confirmation");
+            require(!desktop_ui::preview_peer_details(*client_,"ref_channel_m_team").can_send_files.value_or(false),"readonly channel exposes Draw permission");
+            composer_->clear();hide_composer_reply_bar();choose("ref_group_three");
+            std::cout<<"[ok] photo Draw source slot/original/editor/Cancel/reply/unsupported-send/permission/newer-draft/peer/account guards\n";
+        }
+
+        {
             const auto videoPath=QString::fromLocal8Bit(qgetenv("TELEGRAM_DESKTOP_UI_STORY_VIDEO_FIXTURE"));
             if(!videoPath.isEmpty()){
                 const bool oldDialogs=QCoreApplication::testAttribute(Qt::AA_DontUseNativeDialogs);const auto oldVolume=QSettings().value("media/video_volume");
@@ -30613,6 +30655,27 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             const auto id=page->currentItem()->id; page->close(); activateWindow();
             modal_host_->dismissAll(); narrow_show_list_=false; store_.set_selected_conversation(source); conversation_->setText(qstr(source)); render_store();
             messages_->focusMessage(id); messages_->setSearchHighlight(QString(),id); messages_->setFocus();
+        };
+        const auto canDraw=[this,source] { return client_ && desktop_ui::preview_peer_details(*client_,source).can_send_files.value_or(false); };
+        viewer->drawAllowed=[page,valid,canDraw](int) { return valid() && page->currentItem() && !page->videoMode() && canDraw(); };
+        viewer->drawRequested=[this,page,valid,canDraw,source,owner,generation,actor,scope](int) {
+            if(!valid() || !canDraw() || !page->currentItem() || page->videoMode() || page->currentImage().isNull()) return;
+            const auto item=*page->currentItem(); const auto image=page->currentImage();
+            page->close(); activateWindow(); modal_host_->dismissAll(); narrow_show_list_=false;
+            store_.set_selected_conversation(source); conversation_->setText(qstr(source)); render_store();
+            const auto baseline=composer_snapshot();
+            const auto editorValid=[this,guard=QPointer<DesktopWindow>(this),owner,generation,actor,scope,source,item,canDraw] {
+                if(!guard || shutting_down_ || client_!=owner || session_generation_!=generation || store_.current_user_id()!=actor || store_.account_scope()!=scope || store_.selected_conversation_id()!=source || scheduled_history_active() || !canDraw()) return false;
+                const auto* peer=store_.selected_conversation();
+                return peer && std::any_of(peer->messages.begin(),peer->messages.end(),[&](const auto& message) { return !message.deleted && !message.scheduled && qstr(message.message_id)==item.id && qstr(message.attachment_id)==item.attachment && message.mime_type.rfind("image/",0)==0; });
+            };
+            open_native_photo_editor(this,image,{},"Done",true,[this,editorValid,baseline,item](QImage edited) {
+                if(!editorValid() || edited.isNull()) return;
+                const auto now=composer_snapshot();
+                if(composer_snapshot_state(now)!=composer_snapshot_state(baseline) || now.mode!=baseline.mode || now.target!=baseline.target || now.forward_token!=baseline.forward_token) return;
+                if(composer_reply_mode_=="Edit") hide_composer_reply_bar();
+                show_composer_reply_bar(item.id,"Reply"); show_mime_image(std::move(edited),{},true);
+            },false,true);
         };
         viewer->profileRequested=[this,page,valid,source,kind=peer->peer_kind](int) {
             if(!valid() || !page->currentItem()) return;

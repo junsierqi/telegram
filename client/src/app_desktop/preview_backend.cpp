@@ -1417,6 +1417,15 @@ public:
         if (conversation) {
             result.can_send=conversation->peer_kind=="channel" ? creators_.contains(id) && creators_.at(id)==user_id_ : true;
             const bool member=std::find(conversation->participant_user_ids.begin(),conversation->participant_user_ids.end(),user_id_)!=conversation->participant_user_ids.end();
+            result.can_send_files=result.can_send.value_or(false) && member && conversation->peer_kind!="service";
+            if(conversation->peer_kind=="user") result.can_send_files=*result.can_send_files && !blocked_.contains(id)
+                && std::none_of(conversation->participant_user_ids.begin(),conversation->participant_user_ids.end(),[&](const auto& participant) { return participant!=user_id_ && blocked_.contains(participant); });
+            if((conversation->peer_kind=="group" || conversation->peer_kind=="supergroup") && !(creators_.contains(id) && creators_.at(id)==user_id_)) {
+                const auto permissions=group_permissions_.find(id);
+                // Local bits: photos1, video files2, music4, files6, stickers/GIFs7.
+                constexpr unsigned filesMask=(1u<<1)|(1u<<2)|(1u<<4)|(1u<<6)|(1u<<7);
+                if(permissions!=group_permissions_.end()) result.can_send_files=*result.can_send_files && (permissions->second.allowed&filesMask)!=0;
+            }
             result.is_creator=creators_.contains(id) && creators_.at(id)==user_id_ && (conversation->peer_kind=="group" || conversation->peer_kind=="supergroup" || conversation->peer_kind=="channel");
             result.can_manage=member && result.is_creator.value_or(false);
             if(result.can_manage.value_or(false)) {
