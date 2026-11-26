@@ -322,6 +322,10 @@ QColor native_settings_muted_ink() { return QColor(desktop_ui::design::native_se
 QColor native_drawer_icon_ink() { return desktop_ui::design::is_dark_theme() ? native_settings_muted_ink() : QColor("#202124"); }
 
 QColor native_resolved_color(const QString& key,QColor fallback) { return desktop_ui::native_theme_color(key,fallback); }
+QString native_toast_stylesheet(const QString& objectName) {
+    const auto rgba=[](QColor color) { return QString("rgba(%1,%2,%3,%4)").arg(color.red()).arg(color.green()).arg(color.blue()).arg(color.alpha()); };
+    return QString("QLabel#%1 {background:%2;color:%3;border:none;border-radius:8px;padding:0;font-size:13px;}").arg(objectName,rgba(native_resolved_color("toastBg",QColor(44,48,51,229))),rgba(native_resolved_color("toastFg",Qt::white)));
+}
 QPixmap native_verified_badge(bool dialog,bool selected=false,bool hovered=false,qreal dpr=1.) {
     const QString suffix=selected ? "Active" : hovered ? "Over" : "";
     const QColor background=native_resolved_color(dialog ? "dialogsVerifiedIconBg"+suffix : "profileVerifiedCheckBg",QColor(desktop_ui::design::active_theme().primary));
@@ -9766,8 +9770,7 @@ private:
             });
         }
         native_toast_timer_->stop(); native_toast_fade_->stop();
-        const bool dark=static_cast<int>(desktop_ui::design::active_theme_variant())>=2;
-        native_toast_->setStyleSheet(QString("QLabel#nativeToast {background:%1;color:white;border:none;border-radius:6px;padding:0;font-size:13px;}").arg(dark ? "rgba(0,0,0,178)" : "rgba(44,48,51,229)"));
+        native_toast_->setStyleSheet(native_toast_stylesheet("nativeToast"));
         native_toast_->setText(text.left(600)); native_toast_->setAccessibleName(text); native_toast_->ensurePolished(); layout_native_toast();
         native_toast_opacity_->setOpacity(0); native_toast_->show(); native_toast_->raise();
         native_toast_fade_->setDuration(200); native_toast_fade_->setStartValue(0.); native_toast_fade_->setEndValue(1.); native_toast_fade_->start(); native_toast_timer_->start(std::clamp(duration,1,60000));
@@ -9776,7 +9779,7 @@ private:
     void show_native_rich_toast(const QString& html,QWidget* context,std::function<void(const QString&)> link) {
         if(!context || shutting_down_) return; if(native_rich_toast_) { native_rich_toast_->hide(); native_rich_toast_->deleteLater(); }
         auto* toast=new QLabel(context); native_rich_toast_=toast; toast->setObjectName("nativeRichToast"); toast->setTextFormat(Qt::RichText); toast->setTextInteractionFlags(Qt::LinksAccessibleByMouse|Qt::LinksAccessibleByKeyboard); toast->setOpenExternalLinks(false); toast->setWordWrap(true); toast->setContentsMargins(19,13,19,12); toast->setAlignment(Qt::AlignLeft|Qt::AlignVCenter); QFont font("Open Sans"); font.setPixelSize(13); toast->setFont(font);
-        toast->setStyleSheet(QString("QLabel#nativeRichToast {background:%1;color:white;border:none;border-radius:6px;padding:0;font-size:13px;}").arg(desktop_ui::design::is_dark_theme() ? "rgba(0,0,0,178)" : "rgba(44,48,51,229)")); toast->setText(html);
+        toast->setStyleSheet(native_toast_stylesheet("nativeRichToast")); toast->setText(html);
         QTextDocument document; document.setDefaultFont(font); document.setDocumentMargin(0); document.setHtml(html); toast->setAccessibleName(document.toPlainText()); const int width=std::min(std::max(80,context->width()-40),qCeil(document.idealWidth())+38); toast->setFixedWidth(width); toast->setFixedHeight(std::max(QFontMetrics(font).height()+25,toast->heightForWidth(width))); toast->move((context->width()-width)/2,(context->height()-toast->height())/2);
         auto* opacity=new QGraphicsOpacityEffect(toast); toast->setGraphicsEffect(opacity); auto* animation=new NativePropertyAnimation(opacity,"opacity",toast); animation->setDuration(200); animation->setStartValue(0.); animation->setEndValue(1.); toast->show(); toast->raise(); animation->start();
         QObject::connect(toast,&QLabel::linkActivated,toast,[guard=QPointer<QLabel>(toast),link=std::move(link)](const QString& target) { if(guard) guard->hide(); if(link) link(target); });
@@ -18165,7 +18168,40 @@ protected:
         std::cout<<"[ok ] source Bio Premium/local URL policy/native styled full-selected-link copy/stale menu,whole birthday row/24px icon/60s unchanged-crossday-stale metadata/Bio selection and known mention navigation\n";
     }
 
+    void check_preview_native_toast_palette(){
+        const auto require=[](bool ok,const char* message){if(!ok)throw std::runtime_error(message);};
+        const auto theme=desktop_ui::design::active_theme_variant();
+        const auto wait=[&](const std::function<bool()>& condition){QElapsedTimer timer;timer.start();while(!condition()&&timer.elapsed()<3000){qApp->processEvents();QThread::msleep(10);}return condition();};
+        const auto restore=qScopeGuard([&]{native_toast_timer_->stop();native_toast_fade_->stop();native_toast_->hide();if(native_rich_toast_){native_rich_toast_->hide();native_rich_toast_->deleteLater();}schedule_theme_scheme(theme);(void)wait([&]{return stylesheet_variant_==theme;});});
+        show_native_toast("Link copied",this,60000);native_toast_timer_->stop();
+        require(wait([&]{return native_toast_opacity_->opacity()==1.;}),"plain toast did not finish appearing");
+        QString activated;QPointer<QLabel> rich;
+        for(const auto variant:{desktop_ui::design::ThemeVariant::Classic,desktop_ui::design::ThemeVariant::Day,desktop_ui::design::ThemeVariant::Tinted,desktop_ui::design::ThemeVariant::Night}){
+            show_native_rich_toast("<a href=\"native-toast-test\">View story</a>",this,[&](const QString& target){activated=target;});rich=native_rich_toast_;require(rich,"rich toast route did not create its label");
+            require(wait([&]{auto* effect=rich?qobject_cast<QGraphicsOpacityEffect*>(rich->graphicsEffect()):nullptr;return effect&&effect->opacity()==1.;}),"rich toast did not finish appearing");
+            schedule_theme_scheme(variant);require(wait([&]{return stylesheet_variant_==variant;}),"toast theme switch did not settle");
+            require(rich==native_rich_toast_&&rich->isVisible()&&native_toast_->isVisible()&&native_toast_->text()=="Link copied","live theme switch replaced or hid current feedback");
+            for(auto* toast:{native_toast_,rich.data()}){
+                require(toast->styleSheet().contains("border-radius:8px")&&!toast->isWindow(),"toast lost source radius or became a native window");
+                toast->hide();qApp->processEvents();const auto underlay=grab().toImage();toast->show();toast->raise();qApp->processEvents();const auto composed=grab().toImage();
+                const auto dpr=composed.devicePixelRatio();const auto origin=toast->mapTo(this,QPoint());const auto image=composed.copy(QRect(qRound(origin.x()*dpr),qRound(origin.y()*dpr),qRound(toast->width()*dpr),qRound(toast->height()*dpr)));const auto expected=native_resolved_color("toastBg",QColor(44,48,51,229));
+                if(!args_.smoke_save_dir.empty())image.save(QDir(qstr(args_.smoke_save_dir)).filePath(QString("native-toast-%1-theme%2-runtime.png").arg(toast==native_toast_?"plain":"rich").arg(int(variant))));
+                const auto corner=QPoint(qRound(origin.x()*dpr),qRound(origin.y()*dpr));require(composed.pixelColor(corner)==underlay.pixelColor(corner),"toast corner does not preserve the underlying background");
+                const auto point=toast->mapTo(this,QPoint(12,10));const auto bodyDpr=composed.devicePixelRatio();const auto bodyPoint=QPoint(qRound(point.x()*bodyDpr),qRound(point.y()*bodyDpr));
+                QImage expectedComposite(1,1,QImage::Format_ARGB32_Premultiplied);expectedComposite.fill(underlay.pixelColor(bodyPoint));{QPainter painter(&expectedComposite);painter.fillRect(expectedComposite.rect(),expected);}
+                const auto actualComposite=composed.pixelColor(bodyPoint),targetComposite=expectedComposite.pixelColor(0,0);
+                require(std::abs(actualComposite.red()-targetComposite.red())<=2&&std::abs(actualComposite.green()-targetComposite.green())<=2&&std::abs(actualComposite.blue()-targetComposite.blue())<=2,"visible toast background does not composite with source alpha");
+                if(!args_.smoke_save_dir.empty())composed.save(QDir(qstr(args_.smoke_save_dir)).filePath(QString("native-toast-%1-theme%2-body-runtime.png").arg(toast==native_toast_?"plain":"rich").arg(int(variant))));
+            }
+            require(native_toast_->testAttribute(Qt::WA_TransparentForMouseEvents)&&rich->textInteractionFlags().testFlag(Qt::LinksAccessibleByKeyboard),"toast input/link policy changed");
+        }
+        QMetaObject::invokeMethod(rich,"linkActivated",Qt::DirectConnection,Q_ARG(QString,QString("native-toast-test")));
+        require(activated=="native-toast-test"&&!rich->isVisible(),"rich toast link did not activate and dismiss");
+        std::cout<<"[ok ] actual plain/rich source8px toast palette pixels/live four themes/input/link activation;fade callback independently retained\n";
+    }
+
     void check_preview_own_story_player(){
+        check_preview_native_toast_palette();
         const auto require=[](bool ok,const char* message){if(!ok)throw std::runtime_error(message);};
         const auto provider=client_;const auto savedStore=store_;const auto generation=session_generation_;const auto actor=store_.current_user_id(),scope=store_.account_scope();
         const auto original=desktop_ui::preview_own_stories_empty_metadata(*provider,actor,scope);require(original.has_value(),"Story player fixture provider unavailable");
@@ -27665,6 +27701,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     void update_lightweight_theme_surfaces() {
+        for(const auto& name:{QStringLiteral("nativeToast"),QStringLiteral("nativeRichToast")}) for(auto* toast:findChildren<QLabel*>(name)) toast->setStyleSheet(native_toast_stylesheet(name));
         for(auto* widget:findChildren<QWidget*>("nativeSecurityFlow")) if(auto* flow=dynamic_cast<NativeSecurityFlow*>(widget)) flow->refreshNativePalette();
         refresh_native_notification_displays();
         if(photo_viewer_) photo_viewer_->refreshNativePalette();
