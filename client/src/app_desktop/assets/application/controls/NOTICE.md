@@ -9,6 +9,7 @@ The paid-share label retains original payments/premium_emoji masks, consumed by 
 Media viewer Show All Photos uses the unchanged menu/all_media masks at1x/2x/3x, consumed by mediaMenuIconShowAll in ui/menu_icons.style.
 Video Story duration badges use unchanged overview_video_play masks at1x/2x/3x from overview.style.
 Story media headers use unchanged player_pause/player_volume_off/small/on masks at1x/2x/3x and reuse the existing player_play masks; geometry and controls come from media_stories_header.cpp and media_view.style.
+Media speed settings retain original player_settings andsix audiospeed_menu masks at1x/2x/3x; consumed by SettingsButton,FillSpeedMenu andmediaviewSpeedButton/menu,withsource speed bounds0.5..2.5.
 Ordinary media playback uses original player_play_big/player_pause_big/player_fullscreen/player_minimize masks at1x/2x/3x; PlaybackControls consumes them in media_view.style.
 Story albums/grid retain original mini_gift_hidden,dialogs_pinned/shadow,overview_photo_check,settings/plus masks and menu/reorder vector; consumed by credits.style,overview.style and menu_icons.style.
 Story selection bars use unchanged info_close/info_media_forward/info_media_delete/info_stories_to_profile masks at1x/2x/3x, consumed by infoTopBar and infoLayerTopBar style controls.

@@ -4549,7 +4549,7 @@ struct NativeCachedVideoPlayer::State : std::enable_shared_from_this<State> {
     QPointer<QObject> context;
     Callbacks callbacks;
     bool loop=true,started=false,audioEnabled=false;
-    qreal volume=1.;
+    qreal volume=1.,playbackRate=1.;
     std::shared_ptr<std::atomic_bool> previewStartGate;
     std::atomic_bool closed=false;
     QMutex mutex;
@@ -4595,7 +4595,7 @@ struct NativeCachedVideoPlayer::State : std::enable_shared_from_this<State> {
         QEventLoop events; QVideoSink sink; QMediaPlayer player;
         std::unique_ptr<QAudioOutput> audio;
         if(audioEnabled)audio=std::make_unique<QAudioOutput>();
-        bool failed=false,appliedPause=true; qreal appliedVolume=-1.;
+        bool failed=false,appliedPause=true; qreal appliedVolume=-1.,appliedRate=-1.;
         QObject::connect(&sink,&QVideoSink::videoFrameChanged,&events,[this](const QVideoFrame& frame) {
             if(closed) return;
             auto image=native_video_frame_image(frame); if(!image.isNull()) postFrame(image.copy(),frame.startTime()/1000,std::max<qint64>(0,(frame.endTime()-frame.startTime())/1000));
@@ -4609,13 +4609,18 @@ struct NativeCachedVideoPlayer::State : std::enable_shared_from_this<State> {
             QMetaObject::invokeMethod(qApp,[state,value] { if(!state->closed && state->context && state->callbacks.duration) state->callbacks.duration(value); },Qt::QueuedConnection);
         });
         QObject::connect(&player,&QMediaPlayer::errorOccurred,&events,[this,&events,&failed](auto,const QString& error) { failed=true; if(!closed) postError(error); events.quit(); });
-        const auto applyCommands=[this,&player,&events,&appliedPause,&audio,&appliedVolume] {
+        const auto applyCommands=[this,&player,&events,&appliedPause,&audio,&appliedVolume,&appliedRate] {
             if(closed) { events.quit(); return; }
             qreal requestedVolume=1.;{QMutexLocker lock(&mutex);requestedVolume=volume;}
             if(audio&&requestedVolume!=appliedVolume){audio->setVolume(float(requestedVolume));appliedVolume=requestedVolume;}
             if(player.mediaStatus()==QMediaPlayer::NoMedia || player.mediaStatus()==QMediaPlayer::LoadingMedia) return;
-            bool pause=false; std::optional<qint64> seek;
-            { QMutexLocker lock(&mutex); pause=paused; seek=std::exchange(pendingSeek,{}); }
+            bool pause=false; std::optional<qint64> seek; qreal rate=1.;
+            { QMutexLocker lock(&mutex); pause=paused; seek=std::exchange(pendingSeek,{}); rate=playbackRate; }
+            if(rate!=appliedRate) {
+                player.setPlaybackRate(rate); appliedRate=rate;
+                const auto accepted=player.playbackRate(); const auto state=shared_from_this();
+                QMetaObject::invokeMethod(qApp,[state,accepted] { if(!state->closed && state->context && state->callbacks.playbackRate) state->callbacks.playbackRate(accepted); },Qt::QueuedConnection);
+            }
             if(seek) player.setPosition(*seek);
             if(pause!=appliedPause || seek) { appliedPause=pause; if(pause) player.pause(); else player.play(); }
         };
@@ -4688,6 +4693,7 @@ void NativeCachedVideoPlayer::start() { if(state_->started) return; state_->star
 void NativeCachedVideoPlayer::setPaused(bool paused) { { QMutexLocker lock(&state_->mutex); if(state_->paused!=paused) { state_->paused=paused; if(state_->wake) state_->wake(); } } if(!paused) start(); }
 void NativeCachedVideoPlayer::seek(qint64 position) { QMutexLocker lock(&state_->mutex); state_->pendingSeek=std::max<qint64>(0,position); if(state_->wake) state_->wake(); }
 void NativeCachedVideoPlayer::setVolume(qreal volume) {QMutexLocker lock(&state_->mutex);state_->volume=std::clamp(std::isfinite(volume)?volume:1.,0.,1.);if(state_->wake)state_->wake();}
+void NativeCachedVideoPlayer::setPlaybackRate(qreal rate) {QMutexLocker lock(&state_->mutex);state_->playbackRate=std::clamp(std::isfinite(rate)?rate:1.,.5,2.5);if(state_->wake)state_->wake();}
 
 bool NativeVideoModifications::geometryChanged() const {
     return rotation%360 || flipped || (crop.isValid() && crop!=QRectF(0,0,1,1));

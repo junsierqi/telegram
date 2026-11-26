@@ -75,6 +75,18 @@
       "sha256": "438e269126ec1e7354a2d0ff06e1d6186eeafb2bf00575cb4c27c4877372ba6f"
     },
     {
+      "path": "Telegram/SourceFiles/media/player/media_player_dropdown.cpp",
+      "sha256": "169f7f715ffd5ab0b2dee18791c4e6245694d8d816dfd27e455959a0fd691723"
+    },
+    {
+      "path": "Telegram/SourceFiles/media/player/media_player_button.cpp",
+      "sha256": "e2ac01dffd6f384cf60a3d8ffecc752e7c287fc9c761efd69eae67ac7c206f2c"
+    },
+    {
+      "path": "Telegram/SourceFiles/media/media_common.h",
+      "sha256": "8dde13b15a3f72235c5b499f61bc6d2a39eef66d549068a3f29b3c97af0ecf77"
+    },
+    {
       "path": "Telegram/SourceFiles/media/stories/media_stories_controller.cpp",
       "sha256": "c410ce32b9fc941e8d2f89df11fc80b46fd92576402c70324afde02da57e1109"
     },
@@ -1410,6 +1422,174 @@
       "repository": "tdesktop",
       "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
       "sha256": "d5b24238b9400b55ff421bb54d765f63f4e73ebeb2c9395d9be6e85ebccffbe5",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "media_video_settings.png",
+      "source": "Telegram/Resources/icons/player/player_settings.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "e0a80fe4622705fefd1a0d849c77c09470815c38c794db80d8e9167afcf25413",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "media_video_settings@2x.png",
+      "source": "Telegram/Resources/icons/player/player_settings@2x.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "b9d7f5e05340909c852a97ea1c720a63ac35f4b09c9e94a59655c0e3f376dc06",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "media_video_settings@3x.png",
+      "source": "Telegram/Resources/icons/player/player_settings@3x.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "55a2363f98aa117bc04ef8b806331aa1c86306a0fb4302e570b0c5810c1ccc7c",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "media_speed_0_5.png",
+      "source": "Telegram/Resources/icons/player/speed/audiospeed_menu_0.5.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "2491645546b38d6b3f52b4192631d98402a0c9e8d25a6ce67b7047ab6a7e44df",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "media_speed_0_5@2x.png",
+      "source": "Telegram/Resources/icons/player/speed/audiospeed_menu_0.5@2x.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "5140244125c35d81f4553d6af0f804054c17ccb17e92d608cd0365afe9131f71",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "media_speed_0_5@3x.png",
+      "source": "Telegram/Resources/icons/player/speed/audiospeed_menu_0.5@3x.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "c4ee9eb174eb7d77693f3cb56d8beef2d5856d389421bc6784089f497b85a208",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "media_speed_1_0.png",
+      "source": "Telegram/Resources/icons/player/speed/audiospeed_menu_1.0.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "25ed68fca2efaac91f1e45c295788e2eec14fb586a09653050e6c7ade9f55554",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "media_speed_1_0@2x.png",
+      "source": "Telegram/Resources/icons/player/speed/audiospeed_menu_1.0@2x.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "837c7ac969b207186781f4a8f8f2d647a2bd553b9df34049292b6e8263e9f33d",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "media_speed_1_0@3x.png",
+      "source": "Telegram/Resources/icons/player/speed/audiospeed_menu_1.0@3x.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "81a3117673c666d206bda8516206957d6ef1f62852b82d67cadb92393fdec67a",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "media_speed_1_2.png",
+      "source": "Telegram/Resources/icons/player/speed/audiospeed_menu_1.2.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "de750f64b680b5b6128d820768e4af3a5137999cd3a1754ca23d4821689cbf85",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "media_speed_1_2@2x.png",
+      "source": "Telegram/Resources/icons/player/speed/audiospeed_menu_1.2@2x.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "6c37d981081d1454880d33a63c74010dd63a371c004b48722a74e867fac3b745",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "media_speed_1_2@3x.png",
+      "source": "Telegram/Resources/icons/player/speed/audiospeed_menu_1.2@3x.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "da904f1e7869dc166b95bd3a170e95e994a09988fa876c9e3432e2bd85e3eec2",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "media_speed_1_5.png",
+      "source": "Telegram/Resources/icons/player/speed/audiospeed_menu_1.5.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "50c0bd94f9a1f883517c87e15fef8bc4ce74454c7508d20b2687d26d75d53c3a",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "media_speed_1_5@2x.png",
+      "source": "Telegram/Resources/icons/player/speed/audiospeed_menu_1.5@2x.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "b7adb0a516e25b54d40e67b29019f0b75c278868bfb2dd57f3c815203fa5f86a",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "media_speed_1_5@3x.png",
+      "source": "Telegram/Resources/icons/player/speed/audiospeed_menu_1.5@3x.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "9952be46407337159c89ee001de22e2baed58d5f622995927109923eeca44f0c",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "media_speed_1_7.png",
+      "source": "Telegram/Resources/icons/player/speed/audiospeed_menu_1.7.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "d58ac05d4987cdd4b60f71963a098d8f966ca001364dad64d51551ae7b3166ac",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "media_speed_1_7@2x.png",
+      "source": "Telegram/Resources/icons/player/speed/audiospeed_menu_1.7@2x.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "0e9137faf14a6e36b1d8b70d28c0113e729cc862e9f7058cc6890af0ef223bed",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "media_speed_1_7@3x.png",
+      "source": "Telegram/Resources/icons/player/speed/audiospeed_menu_1.7@3x.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "3a478b51d00cea024309c8e89edd02b704a359adeec4e714f0da1db9c6b31c0f",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "media_speed_2_0.png",
+      "source": "Telegram/Resources/icons/player/speed/audiospeed_menu_2.0.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "305ab69cc376a8be6d9e2d75692df450da734e66f867f288a7b92219303d4594",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "media_speed_2_0@2x.png",
+      "source": "Telegram/Resources/icons/player/speed/audiospeed_menu_2.0@2x.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "ef909d928223b364d1dd6469638d03f20a8f49b2a456f14ccd389add062a86df",
+      "license": "GPL-3.0-or-later"
+    },
+    {
+      "path": "media_speed_2_0@3x.png",
+      "source": "Telegram/Resources/icons/player/speed/audiospeed_menu_2.0@3x.png",
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "96d42e7082f93cdc35c2f6a7875e49f9bb39ed23759ea5a41faf2df7cae1063e",
       "license": "GPL-3.0-or-later"
     },
     {

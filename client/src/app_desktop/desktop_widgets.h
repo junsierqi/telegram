@@ -838,6 +838,7 @@ public:
         std::function<void(qint64)> duration;
         std::function<void()> finished;
         std::function<void(bool)> waiting;
+        std::function<void(qreal)> playbackRate;
     };
     NativeCachedVideoPlayer(PreparedFileContent content,QString filename,
         QObject* context,Callbacks callbacks,bool loop=true,bool paused=false,
@@ -849,6 +850,7 @@ public:
     void setPaused(bool paused);
     void seek(qint64 position);
     void setVolume(qreal volume);
+    void setPlaybackRate(qreal rate);
 private:
     void start();
     struct State;

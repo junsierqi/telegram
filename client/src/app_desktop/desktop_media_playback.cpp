@@ -28,12 +28,15 @@ QColor ink(const char* name,QColor fallback){return native_theme_color(name,fall
 QColor mix(QColor a,QColor b,qreal t){return QColor::fromRgbF(a.redF()+(b.redF()-a.redF())*t,a.greenF()+(b.greenF()-a.greenF())*t,a.blueF()+(b.blueF()-a.blueF())*t,a.alphaF()+(b.alphaF()-a.alphaF())*t);}
 class MediaButton final : public QAbstractButton {
 public:
-    MediaButton(QWidget* parent,int side):QAbstractButton(parent),hover_(this),ripple_(this){
+    MediaButton(QWidget* parent,int side):QAbstractButton(parent),hover_(this),activeAnimation_(this),ripple_(this){
         setFixedSize(side,side);setFocusPolicy(Qt::StrongFocus);setCursor(Qt::PointingHandCursor);
         setAttribute(Qt::WA_TranslucentBackground);setStyleSheet("background:transparent;");
+        activeAnimation_.setDuration(150);connect(&activeAnimation_,&QVariantAnimation::valueChanged,this,[this](const QVariant& v){active_=v.toReal();update();});
         hover_.setDuration(150);connect(&hover_,&QVariantAnimation::valueChanged,this,[this](const QVariant& v){over_=v.toReal();update();});
     }
     void configure(QString key,QString label){key_=std::move(key);setAccessibleName(label);setToolTip(label);update();}
+    void configureSettings(qreal speed){settings_=true;speed_=speed;configure(":/controls/media_video_settings","Playback speed");}
+    void setActive(bool value){if(activeTarget_==value)return;activeTarget_=value;activeAnimation_.stop();activeAnimation_.setStartValue(active_);activeAnimation_.setEndValue(value?1.:0.);activeAnimation_.start();}
 protected:
     void enterEvent(QEnterEvent* e)override{animate(1.);QAbstractButton::enterEvent(e);}
     void leaveEvent(QEvent* e)override{animate(hasFocus()?1.:0.);QAbstractButton::leaveEvent(e);}
@@ -46,11 +49,18 @@ protected:
         const auto normal=ink("mediaviewPlaybackIconFg",QColor(199,199,199)),over=ink("mediaviewPlaybackIconFgOver",Qt::white);
         const auto color=mix(normal,over,over_);
         const int scale=std::clamp(int(std::ceil(devicePixelRatioF())),1,3);const auto suffix=scale==1?QString():QString("@%1x").arg(scale);auto image=desktop_assets::native_grayscale_mask(QImage(key_+suffix+".png"),color);image.setDevicePixelRatio(scale);
-        p.setOpacity(isEnabled()?1.:.5);p.drawImage(QPoint((width()-24)/2,(height()-24)/2),image);
+        p.setOpacity(isEnabled()?1.:.5);
+        p.save();if(settings_&&active_>0){p.translate(rect().center()+QPointF(.5,.5));p.rotate(active_*60);p.translate(-(rect().center()+QPointF(.5,.5)));}
+        p.drawImage(QPoint((width()-24)/2,(height()-24)/2),image);p.restore();
+        if(settings_&&qRound(speed_*10)!=10){
+            const int rounded=qRound(speed_*10);const auto text=rounded%10?QString::number(rounded/10.):QString("%1X").arg(rounded/10);
+            QFont font("Open Sans");font.setPixelSize(8);font.setBold(true);p.setFont(font);const QFontMetricsF metrics(font);
+            const qreal w=metrics.horizontalAdvance(text),h=metrics.height();p.setCompositionMode(QPainter::CompositionMode_Source);p.setPen(QPen(Qt::transparent,1));p.setBrush(color);p.drawRoundedRect(QRectF(-.5,1.5,w+5,h+1),h/3,h/3);p.setPen(Qt::transparent);p.drawText(QPointF(2,2+metrics.ascent()),text);
+        }
     }
 private:
     void animate(qreal target){hover_.stop();hover_.setStartValue(over_);hover_.setEndValue(target);hover_.start();}
-    QString key_;NativeVariantAnimation hover_;NativeRippleAnimation ripple_;qreal over_=0.;
+    QString key_;NativeVariantAnimation hover_,activeAnimation_;NativeRippleAnimation ripple_;qreal over_=0.,active_=0.,speed_=1.;bool settings_=false,activeTarget_=false;
 };
 class MediaSlider final : public QSlider {
 public:
@@ -61,12 +71,15 @@ public:
         connect(this,&QSlider::valueChanged,this,[this](int v){value_=v/10000.;emitValue(true);update();});
     }
     std::function<void(qreal,bool)> changed;
+    std::function<qreal(qreal)> adjust;
     void assign(qreal value,qreal received=0.){if(!down_&&!wheelFinished_.isActive()){value_=unit(value);const QSignalBlocker b(this);QSlider::setValue(qRound(value_*10000));}received_=unit(received);update();}
     bool changing()const{return down_||wheelFinished_.isActive();}
+    void setSpeedStyle(){speedStyle_=true;setMinimumHeight(0);setMaximumHeight(QWIDGETSIZE_MAX);update();}
     void cancel(){down_=false;wheelFinished_.stop();if(mouseGrabber()==this)releaseMouse();animate(hasFocus()||underMouse()?1.:0.);}
 protected:
     void paintEvent(QPaintEvent*)override{
         QPainter p(this);p.setRenderHint(QPainter::Antialiasing);p.setPen(Qt::NoPen);
+        if(speedStyle_){const auto active=ink("mediaviewTextLinkFg",QColor("#52b2f2")),inactive=ink("mediaviewMenuBgOver",QColor("#3a4047"));p.setBrush(inactive);p.drawRoundedRect(QRectF(0,height()/2.-3,width(),6),3,3);p.setBrush(active);p.drawRoundedRect(QRectF(0,height()/2.-3,width()*value_,6),3,3);p.drawEllipse(QPointF(value_*std::max(0,width()-6)+3,height()/2.),3,3);return;}
         const auto active=mix(ink("mediaviewPlaybackActive",QColor(199,199,199)),ink("mediaviewPlaybackActiveOver",Qt::white),over_);
         p.setBrush(ink("mediaviewPlaybackInactive",QColor(37,37,37)));p.drawRoundedRect(QRectF(0,4.5,width(),3),1.5,1.5);
         p.setBrush(ink("mediaviewPlaybackInactiveOver",QColor(71,71,71)));p.drawRoundedRect(QRectF(0,4.5,width()*std::max(value_,received_),3),1.5,1.5);
@@ -86,14 +99,14 @@ protected:
     }
 private:
     void animate(qreal v){hover_.stop();hover_.setStartValue(over_);hover_.setEndValue(v);hover_.start();}
-    void from(qreal x){value_=unit(x/std::max(1,width()));update();emitValue(false);}
+    void from(qreal x){value_=unit(x/std::max(1,width()));if(adjust)value_=unit(adjust(value_));update();emitValue(false);}
     void emitValue(bool finished){const auto callback=changed;if(callback)callback(value_,finished);}
-    bool volume_=false,down_=false;qreal value_=0.,received_=0.,over_=0.;NativeVariantAnimation hover_;QTimer wheelFinished_;
+    bool volume_=false,down_=false,speedStyle_=false;qreal value_=0.,received_=0.,over_=0.;NativeVariantAnimation hover_;QTimer wheelFinished_;
 };
 } // namespace
 struct NativeMediaPlaybackControls::Impl {
     State state;
-    MediaButton *play=nullptr,*volume=nullptr,*full=nullptr;
+    MediaButton *play=nullptr,*volume=nullptr,*full=nullptr,*settings=nullptr;
     MediaSlider *seek=nullptr,*volumeSlider=nullptr;
     QLabel *already=nullptr,*left=nullptr;
     QGraphicsOpacityEffect* opacity=nullptr;
@@ -104,6 +117,8 @@ NativeMediaPlaybackControls::NativeMediaPlaybackControls(QWidget* parent):QWidge
     setObjectName("mediaPlaybackControls");resize(480,72);setAttribute(Qt::WA_TranslucentBackground);setStyleSheet("background:transparent;");
     auto& s=*impl_;s.opacity=new QGraphicsOpacityEffect(this);s.opacity->setOpacity(1.);setGraphicsEffect(s.opacity);
     s.play=new MediaButton(this,40);s.play->setObjectName("mediaVideoPlayPause");s.volume=new MediaButton(this,32);s.volume->setObjectName("mediaVideoVolume");s.full=new MediaButton(this,32);s.full->setObjectName("mediaVideoFullScreen");
+    s.settings=new MediaButton(this,32);s.settings->setObjectName("mediaVideoSettings");
+    connect(s.settings,&QAbstractButton::clicked,this,[this]{const auto f=settingsRequested;if(f)f(impl_->settings->mapToGlobal(QPoint(impl_->settings->width()-2,impl_->settings->height()-1)));});
     s.seek=new MediaSlider(this,false);s.seek->setObjectName("mediaVideoSeek");s.seek->setAccessibleName("Playback position");s.volumeSlider=new MediaSlider(this,true);s.volumeSlider->setObjectName("mediaVideoVolumeSlider");s.volumeSlider->setAccessibleName("Volume");
     QFont font("Open Sans");font.setPixelSize(12);font.setWeight(QFont::DemiBold);
     for(auto** label:{&s.already,&s.left}){*label=new QLabel(this);(*label)->setFont(font);(*label)->setAttribute(Qt::WA_TranslucentBackground);(*label)->setStyleSheet("background:transparent;");(*label)->setAttribute(Qt::WA_TransparentForMouseEvents);}
@@ -120,14 +135,34 @@ void NativeMediaPlaybackControls::setState(State state){auto& s=*impl_;state.dur
     s.play->configure(showPause?":/controls/media_video_pause":":/controls/media_video_play",state.retry?"Retry video":showPause?"Pause":state.ended?"Replay":"Play");s.play->setEnabled(state.ready);
     s.volume->configure(state.volume<=0?":/controls/story_volume_off":state.volume<.5?":/controls/story_volume_small":":/controls/story_volume_on",state.volume>0?"Mute":"Unmute");
     s.full->configure(state.fullScreen?":/controls/media_video_fullscreen_out":":/controls/media_video_fullscreen",state.fullScreen?"Exit full screen":"Full screen");
+    s.settings->configureSettings(NativeMediaSpeedSlider::normalizedSpeed(state.speed));s.settings->setEnabled(state.ready&&!state.retry);
     s.seek->setEnabled(state.ready&&state.duration>0);s.seek->assign(state.duration?double(state.position)/state.duration:0.,state.ready?1.:0.);s.volumeSlider->assign(state.volume);refreshTimes();update();
 }
 void NativeMediaPlaybackControls::refreshTimes(){auto& s=*impl_;const auto p=s.seeking>=0?s.seeking:s.state.position;s.already->setText(durationText(p));s.left->setText(QString(QChar(8722))+durationText(s.state.duration-p));const auto color=ink("mediaviewPlaybackProgressFg",QColor(255,255,255,199));const auto css=QString("background:transparent;color:rgba(%1,%2,%3,%4);font-family:\"Open Sans\";font-size:12px;font-weight:600;padding:0;margin:0;border:0;").arg(color.red()).arg(color.green()).arg(color.blue()).arg(color.alpha());for(auto* label:{s.already,s.left}){if(label->styleSheet()!=css)label->setStyleSheet(css);label->adjustSize();}layoutControls();}
-void NativeMediaPlaybackControls::layoutControls(){auto& s=*impl_;if(!s.already)return;s.already->move(14,46);s.left->move(width()-14-s.left->width(),46);s.seek->setGeometry(24+s.already->width(),49,std::max(1,width()-48-s.already->width()-s.left->width()),12);s.play->move((width()-40)/2,2);s.volume->move(6,6);s.volumeSlider->setGeometry(41,16,75,12);s.full->move(width()-112,6);}
+void NativeMediaPlaybackControls::layoutControls(){auto& s=*impl_;if(!s.already)return;s.already->move(14,46);s.left->move(width()-14-s.left->width(),46);s.seek->setGeometry(24+s.already->width(),49,std::max(1,width()-48-s.already->width()-s.left->width()),12);s.play->move((width()-40)/2,2);s.volume->move(6,6);s.volumeSlider->setGeometry(41,16,75,12);s.full->move(width()-112,6);s.settings->move(width()-40,6);}
 void NativeMediaPlaybackControls::resizeEvent(QResizeEvent* e){QWidget::resizeEvent(e);layoutControls();}
 void NativeMediaPlaybackControls::paintEvent(QPaintEvent*){QPainter p(this);p.setRenderHint(QPainter::Antialiasing);p.setPen(Qt::NoPen);p.setBrush(ink("mediaviewSaveMsgBg",QColor(44,48,51,229)));p.drawRoundedRect(rect(),9,9);}
 void NativeMediaPlaybackControls::mousePressEvent(QMouseEvent* e){e->accept();}
 void NativeMediaPlaybackControls::setFadeOpacity(qreal opacity){impl_->opacity->setOpacity(unit(opacity));setAttribute(Qt::WA_TransparentForMouseEvents,opacity<=0.);}
+void NativeMediaPlaybackControls::setSettingsActive(bool active){impl_->settings->setActive(active);}
 void NativeMediaPlaybackControls::cancelInteraction(){auto& s=*impl_;s.seek->cancel();s.volumeSlider->cancel();s.seeking=-1;setState(s.state);}
 bool NativeMediaPlaybackControls::interacting()const{const auto& s=*impl_;return s.seek->changing()||s.volumeSlider->changing()||underMouse()||isAncestorOf(QApplication::focusWidget());}
+struct NativeMediaSpeedSlider::Impl {
+    MediaSlider* slider=nullptr;QTimer debounce;qreal speed=1.;
+};
+qreal NativeMediaSpeedSlider::normalizedSpeed(qreal speed){return std::clamp(std::isfinite(speed)?speed:1.,.5,2.5);}
+qreal NativeMediaSpeedSlider::speedAt(qreal position){auto speed=qRound((unit(position)*2.+.5)*10.)/10.;for(const auto snap:{.8,1.,1.2,1.5,1.7,2.,2.2})if(speed>snap-.05&&speed<snap+.05)return snap;return speed;}
+NativeMediaSpeedSlider::NativeMediaSpeedSlider(qreal speed,QWidget* parent):QWidget(parent),impl_(std::make_unique<Impl>()){
+    setObjectName("mediaSpeedMenuSlider");setMinimumWidth(184);QFont font("Open Sans");font.setPixelSize(12);font.setWeight(QFont::DemiBold);setFont(font);setFixedHeight(QFontMetrics(font).height()+16);setStyleSheet("background:transparent;padding:0;margin:0;border:0;");
+    auto& s=*impl_;s.slider=new MediaSlider(this,false);s.slider->setObjectName("mediaSpeedSlider");s.slider->setAccessibleName("Playback speed");s.slider->setSpeedStyle();s.slider->adjust=[](qreal value){return (NativeMediaSpeedSlider::speedAt(value)-.5)/2.;};s.debounce.setSingleShot(true);s.debounce.setInterval(1000);
+    connect(&s.debounce,&QTimer::timeout,this,[this]{const auto f=changed;if(f)f(impl_->speed,true);});
+    s.slider->changed=[this](qreal value,bool finished){auto& s=*impl_;s.speed=speedAt(value);if(finished)s.debounce.stop();else s.debounce.start();update();const auto f=changed;if(f)f(s.speed,finished);};setSpeed(speed);
+}
+NativeMediaSpeedSlider::~NativeMediaSpeedSlider()=default;
+void NativeMediaSpeedSlider::setSpeed(qreal speed){auto& s=*impl_;if(s.slider->changing())return;s.speed=normalizedSpeed(speed);s.slider->assign((s.speed-.5)/2.);update();}
+void NativeMediaSpeedSlider::cancelInteraction(){impl_->debounce.stop();impl_->slider->cancel();}
+qreal NativeMediaSpeedSlider::speed()const{return impl_->speed;}
+bool NativeMediaSpeedSlider::interacting()const{return impl_->slider->changing();}
+void NativeMediaSpeedSlider::resizeEvent(QResizeEvent* e){QWidget::resizeEvent(e);impl_->slider->setGeometry(50,8,std::max(1,width()-62),height()-16);}
+void NativeMediaSpeedSlider::paintEvent(QPaintEvent*){QPainter p(this);p.setPen(ink("mediaviewMenuFg",Qt::white));QFont font("Open Sans");font.setPixelSize(12);font.setWeight(QFont::DemiBold);p.setFont(font);const auto text=QString::number(impl_->speed,'f',1)+'x';const QFontMetricsF metrics(font);p.drawText(QPointF((50-metrics.horizontalAdvance(text))/2.,7+metrics.ascent()),text);}
 } // namespace telegram_like::client::app_desktop

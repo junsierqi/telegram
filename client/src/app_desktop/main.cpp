@@ -2105,7 +2105,7 @@ public:
         connect(action,&QAction::changed,this,[this] { if(action_) setText(action_->text()); update(); });
         connect(this,&QAbstractButton::clicked,this,[menu=QPointer<QMenu>(menu),action=QPointer<QAction>(action)] { if(menu) menu->close(); if(action) action->trigger(); });
     }
-    QSize sizeHint() const override { QFont aboutFont=font();aboutFont.setPixelSize(12);const auto about=action_?action_->property("nativeMenuAbout").toString():QString();return QSize(std::clamp(qCeil(qMax(QFontMetricsF(font()).horizontalAdvance(text()),QFontMetricsF(aboutFont).horizontalAdvance(about)))+71,156,300),height()); }
+    QSize sizeHint() const override { QFont aboutFont=font();aboutFont.setPixelSize(12);const auto about=action_?action_->property("nativeMenuAbout").toString():QString();return QSize(std::clamp(qCeil(qMax(QFontMetricsF(font()).horizontalAdvance(text()),QFontMetricsF(aboutFont).horizontalAdvance(about)))+(menu_&&menu_->property("nativeMediaSpeedMenu").toBool()?108:71),156,300),height()); }
 protected:
     void enterEvent(QEnterEvent* event) override { if(menu_ && action_) menu_->setActiveAction(action_); QAbstractButton::enterEvent(event); update(); }
     void mousePressEvent(QMouseEvent* event) override { if(event->button()==Qt::LeftButton) ripple_.start(event->position(),rect()); QAbstractButton::mousePressEvent(event); }
@@ -2120,7 +2120,9 @@ protected:
         p.fillRect(rect(),viewerMenu ? native_resolved_color(selected ? "groupCallMenuBgOver" : "groupCallMenuBg",QColor("#212d3b")) : desktop_ui::design::colorize_theme_color(QColor((selected ? over : bg)[scheme]),variant));
         if(!viewerMenu || isEnabled()) ripple_.paint(p,viewerMenu ? native_resolved_color("groupCallMenuBgRipple",QColor("#3a4047")) : desktop_ui::design::colorize_theme_color(QColor(ripples[scheme]),variant));
         const auto custom=action_ ? action_->property("nativeMenuInk").value<QColor>() : QColor(); const auto ink=custom.isValid() ? custom : attention_ ? native_attention_ink() : viewerMenu ? native_resolved_color(isEnabled() ? "groupCallMembersFg" : "groupCallMemberNotJoinedStatus",isEnabled() ? QColor(Qt::white) : QColor("#91979e")) : native_contact_color(NativeContactColor::Name); p.setPen(ink); p.setFont(font());
-        p.drawText(QPointF(54,8+qRound(QFontMetricsF(font()).ascent())),fontMetrics().elidedText(text(),Qt::ElideRight,std::max(0,width()-71)));
+        const bool speedMenu=menu_&&menu_->property("nativeMediaSpeedMenu").toBool();
+        p.drawText(QPointF(54,(speedMenu?7:8)+qRound(QFontMetricsF(font()).ascent())),fontMetrics().elidedText(text(),Qt::ElideRight,std::max(0,width()-(speedMenu?108:71))));
+        if(speedMenu&&action_&&action_->property("nativeSpeedChecked").toBool())desktop_assets::native_icon("favorite_reaction_check",24,ink).paint(&p,QRect(width()-32,(height()-24)/2,24,24));
         const auto about=action_?action_->property("nativeMenuAbout").toString():QString();if(!about.isEmpty()){QFont aboutFont=font();aboutFont.setPixelSize(12);p.setFont(aboutFont);p.setPen(native_settings_muted_ink());p.drawText(QPointF(54,8+fontMetrics().height()+QFontMetricsF(aboutFont).ascent()),QFontMetrics(aboutFont).elidedText(about,Qt::ElideRight,qMax(0,width()-71)));}
         const auto iconInk=custom.isValid() || attention_ ? ink : viewerMenu ? native_resolved_color("mediaviewMenuFg",Qt::white) : desktop_ui::design::colorize_theme_color(QColor(icons[scheme]),variant); const auto overrideKey=action_ ? action_->property("nativeMenuIcon").toString() : QString(); const auto iconKey=overrideKey.isEmpty() ? key_ : overrideKey; const auto icon=iconKey.startsWith(":/") ? desktop_assets::application_grayscale_icon(iconKey,iconInk) : desktop_assets::native_icon(iconKey,24,iconInk); icon.paint(&p,QRect(15,about.isEmpty()?5:(height()-24)/2,24,24));
         const auto tiny=action_ ? action_->property("nativeMenuIconText").toString() : QString(); if(!tiny.isEmpty()) { auto font=this->font(); font.setPixelSize(8); font.setWeight(QFont::DemiBold); p.setFont(font); p.setPen(iconInk); p.drawText(QPoint(29,14),tiny); }
@@ -6451,10 +6453,12 @@ public:
         videoControls_->toggleRequested=[this]{toggleVideo();};
         videoControls_->seekRequested=[this](qint64 position,bool finished){seekVideo(position,finished);};
         videoControls_->volumeChanged=[this](qreal value){if(!valid())return;videoVolume_=std::clamp(value,0.,1.);QSettings().setValue("media/video_volume",videoVolume_);if(videoPlayer_)videoPlayer_->setVolume(videoVolume_);refreshVideoControls();};
+        videoControls_->settingsRequested=[this](QPoint point){if(valid()&&videoPlayer_&&speedMenuRequested)speedMenuRequested(point);};
+        bool speedOk=false;const auto savedSpeed=QSettings().value("media/video_speed",1.).toDouble(&speedOk);requestedVideoSpeed_=desktop_ui::NativeMediaSpeedSlider::normalizedSpeed(speedOk?savedSpeed:1.);
         videoControls_->fullScreenRequested=[this]{if(!valid())return;isFullScreen()?showNormal():showFullScreen();refreshVideoControls();};
         bool volumeOk=false;const auto savedVolume=QSettings().value("media/video_volume",1.).toDouble(&volumeOk);videoVolume_=volumeOk&&std::isfinite(savedVolume)?std::clamp(savedVolume,0.,1.):1.;
         hideTimer_.setSingleShot(true); hideTimer_.setInterval(1100);
-        connect(&hideTimer_,&QTimer::timeout,this,[this] { if(videoMode()&&videoControls_->interacting()){hideTimer_.start();return;}animateControls(0,600); });
+        connect(&hideTimer_,&QTimer::timeout,this,[this] { if(videoMode()&&(videoControls_->interacting()||(videoSettingsMenu_&&videoSettingsMenu_->isVisible()))){hideTimer_.start();return;}animateControls(0,600); });
         controls_.setStartValue(1.); controls_.setEndValue(1.);
         connect(&controls_,&QVariantAnimation::valueChanged,this,[this](const QVariant& value) { level_=value.toReal(); for(auto* control:{previous_,next_,save_,rotate_,draw_,share_,more_}) control->setLevel(level_); if(videoControls_)videoControls_->setFadeOpacity(level_);update(); });
         spinner_.setInterval(16); desktop_ui::native_animation_bind_timer(&spinner_,this,[this] { const auto* item=currentItem(); return isVisible()&&!isMinimized()&&item&&error_.isEmpty()&&(videoMode()?videoWaiting_.needsTicks(desktop_ui::native_animation_allowed(desktop_ui::NativeAnimationCategory::Interface)):loading_&&item->image.isNull()); },desktop_ui::NativeAnimationCategory::Interface,[this] { phase_=0; update(); }); connect(&spinner_,&QTimer::timeout,this,[this] { phase_=(phase_+6)%360;if(videoMode())refreshVideoWaiting();update(); });
@@ -6471,7 +6475,8 @@ public:
     std::function<void(int)> requestImage,saveRequested,shareRequested,showInChatRequested,showAllRequested,deleteRequested,profileRequested,copyRequested;
     std::function<bool(int)> drawAllowed;
     std::function<void(int)> drawRequested;
-    std::function<void(QPoint)> moreRequested;
+    std::function<void(QPoint)> moreRequested,speedMenuRequested;
+    std::function<void(qreal)> playbackSpeedChanged;
     std::function<void()> selectionChanged;
     int currentIndex() const { return index_; }
     int rotation() const { return rotation_; }
@@ -6484,6 +6489,12 @@ public:
     bool videoRunning() const { return videoPlayer_&&!videoPaused_&&!videoMenuPaused_&&!videoEnded_&&isVisible()&&!isMinimized(); }
     qint64 videoPosition() const { return videoPosition_; }
     qint64 videoDuration() const { return videoDuration_; }
+    qreal videoSpeed()const{return videoSpeed_;}
+    void setVideoSpeed(qreal speed){if(!valid()||!videoPlayer_)return;requestedVideoSpeed_=desktop_ui::NativeMediaSpeedSlider::normalizedSpeed(speed);QSettings().setValue("media/video_speed",requestedVideoSpeed_);videoPlayer_->setPlaybackRate(requestedVideoSpeed_);}
+    void ownVideoSettingsMenu(QMenu* menu){
+        if(videoSettingsMenu_)videoSettingsMenu_->close();videoSettingsMenu_=menu;videoControls_->setSettingsActive(true);showControls();
+        connect(menu,&QMenu::aboutToHide,this,[this,menu]{if(auto* slider=dynamic_cast<desktop_ui::NativeMediaSpeedSlider*>(menu->findChild<QWidget*>("mediaSpeedMenuSlider")))slider->cancelInteraction();if(videoSettingsMenu_==menu){videoSettingsMenu_=nullptr;playbackSpeedChanged={};videoControls_->setSettingsActive(false);showControls();}});
+    }
     std::shared_ptr<const desktop_ui::NativeStoryVideoAsset> videoAsset()const{return videoAsset_;}
     void setVideoMenuPaused(bool paused){videoMenuPaused_=paused;syncVideoPlayback();refreshVideoControls();}
     void toggleVideo(){
@@ -6509,9 +6520,10 @@ public:
         callbacks.duration=[guard,accept](qint64 value){if(accept()){guard->videoDuration_=std::max<qint64>(0,value);guard->refreshVideoControls();}};
         callbacks.finished=[guard,accept]{if(!accept())return;guard->videoEnded_=true;guard->videoPaused_=true;guard->videoPosition_=guard->videoDuration_;guard->syncVideoPlayback();guard->refreshVideoControls();guard->showControls();};
         callbacks.waiting=[guard,accept](bool waiting){if(accept()){guard->videoDecoderWaiting_=waiting;guard->refreshVideoWaiting();}};
+        callbacks.playbackRate=[guard,accept](qreal rate){if(!accept())return;guard->videoSpeed_=rate;guard->refreshVideoControls();const auto changed=guard->playbackSpeedChanged;if(changed)changed(rate);};
         callbacks.error=[guard,accept,id](QString){if(!accept())return;guard->resetVideo();guard->items_[guard->index_].image={};guard->setError(id,"This video could not be played. Press Space or choose Retry to try again.");};
         videoPlayer_=std::make_unique<desktop_ui::NativeCachedVideoPlayer>(cached->content,cached->filename,this,std::move(callbacks),false,true,std::shared_ptr<std::atomic_bool>{},true,videoVolume_);
-        refreshVideoWaiting();syncVideoPlayback();refreshVideoControls();
+        videoPlayer_->setPlaybackRate(requestedVideoSpeed_);refreshVideoWaiting();syncVideoPlayback();refreshVideoControls();
     }
     void setProfileCollection(std::optional<int> count,std::optional<int> before) {
         profileCollection_=true;profileCount_=count;profileBefore_=before;
@@ -6672,9 +6684,9 @@ protected:
         }
     }
 private:
-    void resetVideo(){if(videoControls_)videoControls_->cancelInteraction();++videoToken_;videoPlayer_.reset();videoAsset_.reset();videoWaiting_.reset();videoPosition_=videoDuration_=0;videoPaused_=videoEnded_=videoSeeking_=videoMenuPaused_=videoDecoderWaiting_=false;}
+    void resetVideo(){if(videoSettingsMenu_)videoSettingsMenu_->close();videoSpeed_=1.;if(videoControls_)videoControls_->cancelInteraction();++videoToken_;videoPlayer_.reset();videoAsset_.reset();videoWaiting_.reset();videoPosition_=videoDuration_=0;videoPaused_=videoEnded_=videoSeeking_=videoMenuPaused_=videoDecoderWaiting_=false;}
     void syncVideoPlayback(){if(videoPlayer_)videoPlayer_->setPaused(videoPaused_||videoMenuPaused_||!isVisible()||isMinimized());}
-    void refreshVideoControls(){if(!videoControls_)return;videoControls_->setState({videoPosition_,videoDuration_,videoVolume_,videoPaused_||videoMenuPaused_||!videoPlayer_,videoEnded_,isFullScreen(),(videoPlayer_&&!currentImage().isNull())||(!loading_&&!error_.isEmpty()),!error_.isEmpty()});}
+    void refreshVideoControls(){if(!videoControls_)return;videoControls_->setState({videoPosition_,videoDuration_,videoVolume_,videoPaused_||videoMenuPaused_||!videoPlayer_,videoEnded_,isFullScreen(),(videoPlayer_&&!currentImage().isNull())||(!loading_&&!error_.isEmpty()),!error_.isEmpty(),videoSpeed_});}
     void refreshVideoWaiting(){
         if(!videoMode())return;const bool animate=desktop_ui::native_animation_allowed(desktop_ui::NativeAnimationCategory::Interface);
         const auto before=videoWaiting_.state(mediaClock_.elapsed(),animate);videoWaiting_.setWaiting(error_.isEmpty()&&(videoDecoderWaiting_||(loading_&&!videoAsset_)),mediaClock_.elapsed(),animate);const auto after=videoWaiting_.state(mediaClock_.elapsed(),animate);
@@ -6771,7 +6783,8 @@ private:
     std::unique_ptr<desktop_ui::NativeCachedVideoPlayer> videoPlayer_;
     std::shared_ptr<const desktop_ui::NativeStoryVideoAsset> videoAsset_;
     desktop_ui::NativeStoryVideoWaitingAnimation videoWaiting_;QElapsedTimer mediaClock_;
-    quint64 videoToken_=0;qint64 videoPosition_=0,videoDuration_=0;qreal videoVolume_=1.;
+    QPointer<QMenu> videoSettingsMenu_;
+    quint64 videoToken_=0;qint64 videoPosition_=0,videoDuration_=0;qreal videoVolume_=1.,videoSpeed_=1.,requestedVideoSpeed_=1.;
     bool videoPaused_=false,videoEnded_=false,videoSeeking_=false,videoSeekWasPaused_=false,videoMenuPaused_=false,videoDecoderWaiting_=false;
     QTimer hideTimer_,spinner_,contextTimer_; NativeVariantAnimation controls_;
 };
@@ -23236,9 +23249,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         {
             const auto videoPath=QString::fromLocal8Bit(qgetenv("TELEGRAM_DESKTOP_UI_STORY_VIDEO_FIXTURE"));
             if(!videoPath.isEmpty()){
-                const bool oldDialogs=QCoreApplication::testAttribute(Qt::AA_DontUseNativeDialogs);const auto oldVolume=QSettings().value("media/video_volume");
-                const auto restoreVideo=qScopeGuard([&]{closeViewer();QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs,oldDialogs);if(oldVolume.isValid())QSettings().setValue("media/video_volume",oldVolume);else QSettings().remove("media/video_volume");});
-                QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs,true);QSettings().setValue("media/video_volume",0.);
+                const bool oldDialogs=QCoreApplication::testAttribute(Qt::AA_DontUseNativeDialogs);const auto oldVolume=QSettings().value("media/video_volume"),oldSpeed=QSettings().value("media/video_speed");
+                const auto restoreVideo=qScopeGuard([&]{closeViewer();QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs,oldDialogs);if(oldVolume.isValid())QSettings().setValue("media/video_volume",oldVolume);else QSettings().remove("media/video_volume");if(oldSpeed.isValid())QSettings().setValue("media/video_speed",oldSpeed);else QSettings().remove("media/video_speed");});
+                QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs,true);QSettings().setValue("media/video_volume",0.);QSettings().setValue("media/video_speed",1.);
                 QFile input(videoPath);require(input.open(QIODevice::ReadOnly),"chat video fixture unavailable");const auto bytes=input.readAll();require(!bytes.isEmpty(),"chat video fixture empty");
                 const auto uploaded=client_->send_attachment("ref_user_hello_blake","Video caption","ordinary-video.mp4","video/mp4",std::string(bytes.constData(),std::size_t(bytes.size())));require(uploaded.ok,"chat video isolated upload fixture failed");
                 store_.apply_sync(client_->conversation_sync());store_.set_selected_conversation("ref_user_hello_blake");conversation_->setText("ref_user_hello_blake");render_store();composer_->setText("Keep ordinary video draft");const auto videoDraft=composer_snapshot();messages_->scrollToBottom();qApp->processEvents();
@@ -23256,6 +23269,18 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 const auto decoded=viewer->currentImage();require(decoded.size()==QSize(1280,720)&&viewer->videoAsset()&&viewer->videoAsset()->content.read()==bytes,"chat video used poster or changed original bytes");
                 require(composer_snapshot().text==videoDraft.text,"opening video changed composer");capture("chat-video-paused-runtime");QApplication::clipboard()->setText("frame sentinel");key(viewer,Qt::Key_C,Qt::ControlModifier);require(QApplication::clipboard()->image()==decoded,"chat video Copy did not use current decoded frame");
                 key(viewer,Qt::Key_R,Qt::ControlModifier);key(viewer,Qt::Key_C,Qt::ControlModifier);const auto rotated=decoded.transformed(QTransform().rotate(270));require(viewer->rotation()==270&&QApplication::clipboard()->image()==rotated&&rotated.size()==QSize(720,1280),"video Copy Frame ignored displayed rotation or copied fitted pixels");capture("chat-video-rotated-copy-runtime");for(int turn=0;turn<3;++turn)key(viewer,Qt::Key_R,Qt::ControlModifier);require(viewer->rotation()==0,"video copy fixture failed to restore rotation");
+                {
+                    auto* settings=controls->findChild<QAbstractButton*>("mediaVideoSettings");require(settings&&settings->isEnabled()&&settings->geometry()==QRect(controls->width()-40,6,32,32),"actual video settings slot missing");
+                    const auto openSpeed=[&]{settings->click();qApp->processEvents();auto* menu=viewer->findChild<QMenu*>("mediaVideoSpeedMenu");require(menu&&menu->isVisible()&&menu->actions().size()==8,"source speed menu slider/separator/sixpresets missing");return QPointer<QMenu>(menu);};
+                    auto menu=openSpeed();const QStringList labels={"Slow","Normal","Medium","Fast","Very fast","Super fast"};for(int i=0;i<6;++i)require(menu->actions()[i+2]->text()==labels[i],"source speed preset label drift");require(!menu->actions()[3]->isEnabled()&&menu->actions()[3]->property("nativeSpeedChecked").toBool(),"normal speed not marked/disabled");require(menu->actionGeometry(menu->actions()[1]).height()==14,"source speed separator padding/width drift");
+                    if(!args_.smoke_save_dir.empty())menu->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("chat-video-speed-menu-runtime.png"));
+                    auto* fast=qobject_cast<QWidgetAction*>(menu->actions()[5]);require(fast&&qobject_cast<QAbstractButton*>(fast->defaultWidget()),"speed preset lost native widget row");qobject_cast<QAbstractButton*>(fast->defaultWidget())->click();require(wait([&]{return std::abs(viewer->videoSpeed()-1.5)<.001;}),"preset did not reach actual decoder rate");require(!viewer->videoRunning(),"speed preset discarded manual pause");QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);capture("chat-video-speed-badge-runtime");
+                    menu=openSpeed();require(!menu->actions()[5]->isEnabled()&&menu->actions()[5]->property("nativeSpeedChecked").toBool(),"selected speed not refreshed on reopen");auto* input=menu->findChild<QSlider*>("mediaSpeedSlider");require(input,"actual speed slider missing");const QPoint speedPoint(input->width()*3/4,input->height()/2);
+                    const auto pointer=[&](QEvent::Type type,Qt::MouseButtons buttons){QMouseEvent event(type,QPointF(speedPoint),QPointF(input->mapToGlobal(speedPoint)),Qt::LeftButton,buttons,Qt::NoModifier);QApplication::sendEvent(input,&event);};pointer(QEvent::MouseButtonPress,Qt::LeftButton);require(viewer->videoSpeed()==1.5,"speed preview committed before release/debounce");pointer(QEvent::MouseButtonRelease,Qt::NoButton);require(wait([&]{return viewer->videoSpeed()==2.;}),"slider release did not reach decoder");require(!viewer->videoRunning()&&!menu->actions()[7]->isEnabled(),"speed slider lost pause orselected check");if(!args_.smoke_save_dir.empty())menu->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("chat-video-speed-slider-runtime.png"));
+                    pointer(QEvent::MouseButtonPress,Qt::LeftButton);QPointer<QAction> stale=menu->actions()[2];const auto gallery=viewer->currentIndex();viewer->select(0);require(!menu->isVisible(),"media replacement kept old speed menu");if(stale)stale->trigger();require(wait([&]{return !viewer->videoMode()&&!viewer->currentImage().isNull();}),"speed-menu replacement photo failed");{QEventLoop settle;QTimer::singleShot(1100,&settle,&QEventLoop::quit);settle.exec();}require(viewer->videoSpeed()==1.,"retired speed callback changed new photo");
+                    viewer->select(gallery);require(wait([&]{return viewer->videoMode()&&!viewer->currentImage().isNull()&&viewer->videoDuration()>0;}),"video did not reopen after speed menu");if(viewer->videoRunning())key(viewer,Qt::Key_Space);viewer->setVideoSpeed(1.);require(wait([&]{return viewer->videoSpeed()==1.;}),"normal decoder rate restore failed");
+                    std::cout<<"[ok] actual video speed menu/presets/slider/Qt-rate/pause/asset-menu-cancel guards\n";
+                }
                 const auto videoGalleryIndex=viewer->currentIndex();const auto previousVideoAsset=viewer->videoAsset();auto* pendingSeek=controls->findChild<QSlider*>("mediaVideoSeek");require(pendingSeek,"mixed gallery seek control missing");const QPoint oldSeekPoint(pendingSeek->width()*3/4,6);QMouseEvent oldSeekPress(QEvent::MouseButtonPress,QPointF(oldSeekPoint),QPointF(pendingSeek->mapToGlobal(oldSeekPoint)),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);QApplication::sendEvent(pendingSeek,&oldSeekPress);require(controls->findChild<QAbstractButton*>("mediaVideoPlayPause")->accessibleName()=="Pause","actual paused seek preview did not show source Pause");viewer->select(0);
                 require(wait([&]{return !viewer->videoMode()&&!viewer->currentImage().isNull()&&!viewer->videoRunning();})&&controls->isHidden(),"video-to-photo navigation retained decoder or playback controls");const auto mixedPhoto=viewer->currentImage();{QEventLoop settle;QTimer::singleShot(100,&settle,&QEventLoop::quit);settle.exec();}require(viewer->currentImage()==mixedPhoto,"retired video decoder replaced selected photo");capture("chat-video-mixed-photo-runtime");
                 viewer->select(videoGalleryIndex);require(wait([&]{return viewer->videoMode()&&!viewer->currentImage().isNull()&&viewer->videoDuration()>0;}),"photo-to-video navigation failed to refetch and restart decoder");if(viewer->videoRunning())key(viewer,Qt::Key_Space);require(viewer->videoAsset()!=previousVideoAsset&&viewer->videoAsset()->content.read()==bytes&&!controls->isHidden(),"mixed gallery reused retired decoder or lost original bytes");const auto positionBeforeOldRelease=viewer->videoPosition();QMouseEvent oldSeekRelease(QEvent::MouseButtonRelease,QPointF(oldSeekPoint),QPointF(pendingSeek->mapToGlobal(oldSeekPoint)),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);QApplication::sendEvent(pendingSeek,&oldSeekRelease);require(viewer->videoPosition()==positionBeforeOldRelease&&!viewer->videoRunning(),"retired seek release sought or resumed newly selected video");settleControls();capture("chat-video-mixed-return-runtime");
@@ -30686,6 +30711,19 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         viewer->deleteRequested=[this,page,valid,source](int) {
             if(!valid() || !page->currentItem() || !page->currentItem()->canDelete) return;
             const auto id=page->currentItem()->id; page->close(); activateWindow(); delete_messages_action({id},false,source);
+        };
+        viewer->speedMenuRequested=[this,page,valid](QPoint point){
+            if(!valid()||!page->videoMode()||!page->videoAsset())return;
+            const auto asset=page->videoAsset();const auto id=page->currentItem()->id;
+            const auto current=[page,valid,asset,id]{return valid()&&page->currentItem()&&page->currentItem()->id==id&&page->videoAsset()==asset;};
+            auto* menu=new QMenu(page);menu->setObjectName("mediaVideoSpeedMenu");menu->setAttribute(Qt::WA_DeleteOnClose);configure_native_viewer_menu(menu);menu->setProperty("nativeMediaSpeedMenu",true);menu->setStyleSheet(menu->styleSheet()+QString("QMenu::separator {height:6px;background:%1;margin:4px 0;}").arg(native_resolved_color("groupCallMenuBgOver",QColor("#3a4047")).name()));
+            auto* slider=new desktop_ui::NativeMediaSpeedSlider(page->videoSpeed(),menu);auto* widget=new QWidgetAction(menu);widget->setDefaultWidget(slider);menu->addAction(widget);menu->addSeparator();
+            const QList<qreal> values={.5,1.,1.2,1.5,1.7,2.};const QStringList labels={"Slow","Normal","Medium","Fast","Very fast","Super fast"};
+            QList<QAction*> actions;
+            for(int i=0;i<values.size();++i){const auto rate=values[i];const auto icon=":/controls/media_speed_"+QString::number(rate,'f',1).replace('.','_');auto* action=add_native_icon_menu_action(menu,labels[i],icon,[page,current,rate]{if(current())page->setVideoSpeed(rate);});action->setProperty("nativeSpeedValue",rate);actions.push_back(action);}
+            const auto refresh=[actions](qreal rate){for(auto* action:actions){const bool chosen=std::abs(action->property("nativeSpeedValue").toDouble()-rate)<.001;action->setProperty("nativeSpeedChecked",chosen);action->setProperty("nativeMenuInk",native_resolved_color(chosen?"mediaviewTextLinkFg":"mediaviewMenuFg",Qt::white));action->setEnabled(!chosen);}};
+            refresh(page->videoSpeed());slider->changed=[page,current,refresh](qreal rate,bool committed){if(!current())return;refresh(rate);if(committed)page->setVideoSpeed(rate);};
+            page->ownVideoSettingsMenu(menu);page->playbackSpeedChanged=[slider=QPointer<desktop_ui::NativeMediaSpeedSlider>(slider),current,refresh](qreal rate){if(current()&&slider&&!slider->interacting()){slider->setSpeed(rate);refresh(rate);}};menu->ensurePolished();menu->popup(QPoint(point.x()-menu->sizeHint().width(),point.y()-menu->sizeHint().height()));
         };
         viewer->moreRequested=[this,page,valid](QPoint point) {
             if(!valid() || !page->currentItem()) return;

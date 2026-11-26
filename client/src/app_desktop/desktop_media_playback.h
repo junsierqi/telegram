@@ -14,6 +14,7 @@ public:
         qint64 position=0,duration=0;
         qreal volume=1.;
         bool paused=true,ended=false,fullScreen=false,ready=false,retry=false;
+        qreal speed=1.;
     };
     explicit NativeMediaPlaybackControls(QWidget* parent);
     ~NativeMediaPlaybackControls() override;
@@ -21,11 +22,13 @@ public:
     // Retire pointer/wheel state before changing media or closing the viewer.
     void cancelInteraction();
     void setFadeOpacity(qreal opacity);
+    void setSettingsActive(bool active);
     [[nodiscard]] bool interacting() const;
     [[nodiscard]] static QString durationText(qint64 milliseconds);
     std::function<void()> toggleRequested,fullScreenRequested;
     std::function<void(qint64,bool)> seekRequested;
     std::function<void(qreal)> volumeChanged;
+    std::function<void(QPoint)> settingsRequested;
 protected:
     void resizeEvent(QResizeEvent*) override;
     void paintEvent(QPaintEvent*) override;
@@ -33,6 +36,27 @@ protected:
 private:
     void layoutControls();
     void refreshTimes();
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+// Source speed menu slider: preview is immediate, decoder changes commit on
+// release or the1000ms debounce. Destruction cancels uncommitted work.
+class NativeMediaSpeedSlider final : public QWidget {
+public:
+    explicit NativeMediaSpeedSlider(qreal speed,QWidget* parent=nullptr);
+    ~NativeMediaSpeedSlider() override;
+    void setSpeed(qreal speed);
+    void cancelInteraction();
+    [[nodiscard]] qreal speed()const;
+    [[nodiscard]] bool interacting()const;
+    [[nodiscard]] static qreal normalizedSpeed(qreal speed);
+    [[nodiscard]] static qreal speedAt(qreal position);
+    std::function<void(qreal,bool)> changed;
+protected:
+    void resizeEvent(QResizeEvent*)override;
+    void paintEvent(QPaintEvent*)override;
+private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
