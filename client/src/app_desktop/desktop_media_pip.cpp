@@ -27,6 +27,16 @@ namespace telegram_like::client::app_desktop {
 namespace {
 QColor ink(const char* key,QColor fallback){return native_theme_color(key,fallback);}
 qreal unit(qreal value){return std::clamp(std::isfinite(value)?value:0.,0.,1.);}
+Qt::Edges resizeEdgesAt(QPoint point,QSize size,QMargins padding,Qt::Edges ignored){
+    const auto edge=[&](Qt::Edge side,int margin){return ignored&side?0:margin?margin:10;};Qt::Edges result;
+    if(point.x()<edge(Qt::LeftEdge,padding.left()))result|=Qt::LeftEdge;else if(point.x()>=size.width()-edge(Qt::RightEdge,padding.right()))result|=Qt::RightEdge;
+    if(point.y()<edge(Qt::TopEdge,padding.top()))result|=Qt::TopEdge;else if(point.y()>=size.height()-edge(Qt::BottomEdge,padding.bottom()))result|=Qt::BottomEdge;return result;
+}
+Qt::CursorShape resizeCursor(Qt::Edges edges){
+    if((edges&Qt::LeftEdge&&edges&Qt::TopEdge)||(edges&Qt::RightEdge&&edges&Qt::BottomEdge))return Qt::SizeFDiagCursor;
+    if((edges&Qt::RightEdge&&edges&Qt::TopEdge)||(edges&Qt::LeftEdge&&edges&Qt::BottomEdge))return Qt::SizeBDiagCursor;
+    if(edges&(Qt::LeftEdge|Qt::RightEdge))return Qt::SizeHorCursor;if(edges&(Qt::TopEdge|Qt::BottomEdge))return Qt::SizeVerCursor;return Qt::PointingHandCursor;
+}
 QColor blend(QColor a,QColor b,qreal value){return QColor::fromRgbF(a.redF()+(b.redF()-a.redF())*value,a.greenF()+(b.greenF()-a.greenF())*value,a.blueF()+(b.blueF()-a.blueF())*value,a.alphaF()+(b.alphaF()-a.alphaF())*value);}
 QImage pipMask(const QString& name,int scale,QColor color){auto image=desktop_assets::native_grayscale_mask(QImage(":/controls/"+name+(scale==1?QString():QString("@%1x").arg(scale))+".png"),color);image.setDevicePixelRatio(scale);return image;}
 QPainterPath rounded(QRectF rect,Qt::Edges attached){
@@ -57,19 +67,22 @@ void shadow(QPainter& p,QRect box,int scale){
 }
 
 struct NativeMediaPip::Impl {
-    explicit Impl(QObject* owner):fade(owner){fade.setObjectName("nativePipControlsFade");fade.setDuration(200);}
-    State state;QPointer<QWidget> screenOwner;QSize ratio{16,9};QRect available;QMargins padding{9,8,9,10};Qt::Edges attached;
+    explicit Impl(QObject* owner):fade(owner),position(owner){fade.setObjectName("nativePipControlsFade");fade.setDuration(200);position.setObjectName("nativePipPosition");position.setDuration(150);position.setEasingCurve(QEasingCurve::OutCirc);}
+    State state;QPointer<QWidget> screenOwner;QSize ratio{16,9};QRect available;QMargins padding{9,8,9,10};Qt::Edges attached,snapped;
     NativeVariantAnimation fade;std::array<std::unique_ptr<NativeVariantAnimation>,7> active;std::array<qreal,7> levels{};
     QElapsedTimer clock;QTimer waitingTimer;NativeStoryVideoWaitingAnimation waiting;qint64 waitingClockOffset=0;
     qreal shown=0.,lastVolume=1.;Hit over=Hit::None,pressed=Hit::None;
     QPoint pressGlobal;QRect pressGeometry;Qt::Edges resizeEdges;
-    bool dragging=false,closing=false,retired=false,lastBodyClick=false;
+    NativeVariantAnimation position;QPoint positionFrom,positionTo;QSize positionSize;QRect positionScreen;
+    bool pointerPressed=false,dragging=false,closing=false,retired=false,lastBodyClick=false;
     qint64 seekPreview=-1;
 };
 
 NativeMediaPip::NativeMediaPip(QWidget* screenOwner):QWidget(nullptr,Qt::Tool|Qt::WindowStaysOnTopHint|Qt::FramelessWindowHint|Qt::NoDropShadowWindowHint|Qt::WindowDoesNotAcceptFocus),impl_(std::make_unique<Impl>(this)){
-    setObjectName("nativeMediaPip");setAccessibleName("Picture in picture");setAttribute(Qt::WA_ShowWithoutActivating);setAttribute(Qt::WA_NoSystemBackground);setAttribute(Qt::WA_TranslucentBackground);setAttribute(Qt::WA_DeleteOnClose);setFocusPolicy(Qt::NoFocus);setMouseTracking(true);setStyleSheet("background:transparent;");
+    setObjectName("nativeMediaPip");setAccessibleName("Picture in picture");setAttribute(Qt::WA_ShowWithoutActivating);setAttribute(Qt::WA_NoSystemBackground);setAttribute(Qt::WA_TranslucentBackground);setAttribute(Qt::WA_DeleteOnClose);setFocusPolicy(Qt::NoFocus);setMouseTracking(true);setStyleSheet("background:transparent;");setCursor(Qt::PointingHandCursor);
     auto& s=*impl_;s.screenOwner=screenOwner;connect(&s.fade,&QVariantAnimation::valueChanged,this,[this](const QVariant& value){impl_->shown=value.toReal();update();});
+    connect(&s.position,&QVariantAnimation::valueChanged,this,[this](const QVariant& value){auto& s=*impl_;if(s.retired)return;const auto point=(QPointF(s.positionFrom)+QPointF(s.positionTo-s.positionFrom)*value.toReal()).toPoint();setContentGeometry(QRect(point,s.positionSize),s.positionScreen);});
+    connect(&s.position,&QVariantAnimation::finished,this,[this]{if(!impl_->retired&&!impl_->pointerPressed)savePosition();});
     for(int i=0;i<int(s.active.size());++i){s.active[i]=std::make_unique<NativeVariantAnimation>(this);s.active[i]->setDuration(200);connect(s.active[i].get(),&QVariantAnimation::valueChanged,this,[this,i](const QVariant& value){impl_->levels[i]=value.toReal();update();});}
     s.clock.start();s.waitingTimer.setInterval(16);native_animation_bind_timer(&s.waitingTimer,this,[this]{return isVisible()&&!impl_->retired&&impl_->waiting.needsTicks(native_animation_allowed(NativeAnimationCategory::Interface));},NativeAnimationCategory::Interface,[this]{update();});
     connect(&s.waitingTimer,&QTimer::timeout,this,[this]{auto& s=*impl_;static_cast<void>(s.waiting.state(s.clock.elapsed()+s.waitingClockOffset,native_animation_allowed(NativeAnimationCategory::Interface)));update();if(!s.waiting.needsTicks(native_animation_allowed(NativeAnimationCategory::Interface)))s.waitingTimer.stop();});
@@ -94,16 +107,18 @@ QRect NativeMediaPip::snappedGeometry(QRect geometry,QRect available){
     geometry.translate(dx,dy);geometry.moveLeft(std::clamp(geometry.x(),available.left(),available.x()+available.width()-geometry.width()));geometry.moveTop(std::clamp(geometry.y(),available.top(),available.y()+available.height()-geometry.height()));return geometry;
 }
 void NativeMediaPip::setContentGeometry(QRect geometry,QRect available){
-    auto& s=*impl_;const auto inner=normalizedGeometry(geometry,s.ratio,available);if(inner.isEmpty())return;s.available=available;s.attached={};
-    if(inner.left()==available.left())s.attached|=Qt::LeftEdge;if(inner.top()==available.top())s.attached|=Qt::TopEdge;
-    if(inner.x()+inner.width()==available.x()+available.width())s.attached|=Qt::RightEdge;if(inner.y()+inner.height()==available.y()+available.height())s.attached|=Qt::BottomEdge;
-    s.padding=QMargins(s.attached&Qt::LeftEdge?0:9,s.attached&Qt::TopEdge?0:8,s.attached&Qt::RightEdge?0:9,s.attached&Qt::BottomEdge?0:10);setGeometry(inner.marginsAdded(s.padding));update();
+    auto& s=*impl_;const auto inner=normalizedGeometry(geometry,s.ratio,available);if(inner.isEmpty())return;s.available=available;s.attached={};s.snapped={};
+    if(!s.dragging||s.resizeEdges){
+        if(inner.left()==available.left())s.attached|=Qt::LeftEdge;else if(inner.x()+inner.width()==available.x()+available.width())s.attached|=Qt::RightEdge;else if(inner.left()==available.left()+20)s.snapped|=Qt::LeftEdge;else if(inner.x()+inner.width()==available.x()+available.width()-20)s.snapped|=Qt::RightEdge;
+        if(inner.top()==available.top())s.attached|=Qt::TopEdge;else if(inner.y()+inner.height()==available.y()+available.height())s.attached|=Qt::BottomEdge;else if(inner.top()==available.top()+20)s.snapped|=Qt::TopEdge;else if(inner.y()+inner.height()==available.y()+available.height()-20)s.snapped|=Qt::BottomEdge;
+    }
+    s.padding=QMargins(s.attached&Qt::LeftEdge?0:9,s.attached&Qt::TopEdge?0:8,s.attached&Qt::RightEdge?0:9,s.attached&Qt::BottomEdge?0:10);const QPointer<NativeMediaPip> guard(this);setGeometry(inner.marginsAdded(s.padding));if(guard)update();
 }
 void NativeMediaPip::setState(State state){
     auto& s=*impl_;state.duration=std::max<qint64>(0,state.duration);state.position=std::clamp<qint64>(state.position,0,state.duration);state.volume=unit(state.volume);if(state.volume>0)s.lastVolume=state.volume;
     const auto oldRatio=s.ratio;if(!state.frame.isNull())s.ratio=state.frame.size();s.state=std::move(state);
     const bool animate=native_animation_allowed(NativeAnimationCategory::Interface);s.waiting.setWaiting(s.state.waiting,s.clock.elapsed()+s.waitingClockOffset,animate);if(s.waiting.needsTicks(animate)&&animate)s.waitingTimer.start();
-    if(isVisible()&&oldRatio.width()*s.ratio.height()!=s.ratio.width()*oldRatio.height())setContentGeometry(contentGeometry(),s.available);
+    const QPointer<NativeMediaPip> guard(this);if(isVisible()&&oldRatio.width()*s.ratio.height()!=s.ratio.width()*oldRatio.height())setContentGeometry(contentGeometry(),s.available);if(!guard)return;
     setAccessibleDescription((s.state.paused?QString("Paused "):QString("Playing "))+NativeMediaPlaybackControls::durationText(s.state.position));update();
 }
 void NativeMediaPip::inheritWaiting(const NativeStoryVideoWaitingAnimation& animation,qint64 now){impl_->waiting=animation;impl_->waitingClockOffset=now;impl_->clock.restart();}
@@ -113,7 +128,7 @@ void NativeMediaPip::present(){
     setContentGeometry(!saved.isEmpty()&&screen==available?saved:QRect(available.topLeft()+QPoint(20,20),QSize(320,320)),available);show();
 }
 void NativeMediaPip::savePosition(){if(impl_->retired||contentGeometry().isEmpty())return;QSettings settings;settings.setValue("media/pip/content_geometry",contentGeometry());settings.setValue("media/pip/screen_geometry",impl_->available);}
-void NativeMediaPip::cancelInteraction(){auto& s=*impl_;s.pressed=Hit::None;s.dragging=false;s.resizeEdges={};s.seekPreview=-1;update();}
+void NativeMediaPip::cancelInteraction(){auto& s=*impl_;s.position.stop();s.pressed=Hit::None;s.pointerPressed=false;s.dragging=false;s.resizeEdges={};s.seekPreview=-1;setCursor(Qt::PointingHandCursor);update();}
 void NativeMediaPip::retire(){auto& s=*impl_;savePosition();s.retired=true;s.waitingTimer.stop();s.waiting.reset();toggleRequested={};restoreRequested={};closeRequested={};seekRequested={};volumeChanged={};cancelInteraction();if(!s.closing)close();}
 NativeMediaPip::Areas NativeMediaPip::areas()const{
     const auto r=contentRect();Areas a;a.close={r.right()+1-36,r.y(),36,36};a.enlarge={r.right()+1-72,r.y(),36,36};a.volume={r.x(),r.y(),36,36};
@@ -140,15 +155,21 @@ void NativeMediaPip::resizeEvent(QResizeEvent* e){QWidget::resizeEvent(e);update
 void NativeMediaPip::updateSeek(QPoint point,bool finished){auto& s=*impl_;if(!s.state.duration)return;const auto line=areas().seek.marginsRemoved({4,4,4,4});const auto position=qRound64(unit(qreal(point.x()-line.x())/std::max(1,line.width()))*s.state.duration);s.seekPreview=finished?-1:position;update();const auto f=seekRequested;if(f)f(position,finished);}
 void NativeMediaPip::updateVolume(QPoint point){const auto line=areas().volumeSlider.marginsRemoved({4,4,4,4});if(line.width()<=0)return;const auto value=unit(qreal(point.x()-line.x())/line.width());impl_->state.volume=value;if(value>0)impl_->lastVolume=value;update();const auto f=volumeChanged;if(f)f(value);}
 void NativeMediaPip::mousePressEvent(QMouseEvent* e){
-    if(e->button()!=Qt::LeftButton){e->ignore();return;}auto& s=*impl_;s.pressed=hit(e->position().toPoint());s.pressGlobal=e->globalPosition().toPoint();s.pressGeometry=contentGeometry();s.dragging=false;s.resizeEdges={};const auto r=contentRect();const auto point=e->position().toPoint();
-    if(point.x()<r.left()+10)s.resizeEdges|=Qt::LeftEdge;else if(point.x()>r.right()-10)s.resizeEdges|=Qt::RightEdge;if(point.y()<r.top()+10)s.resizeEdges|=Qt::TopEdge;else if(point.y()>r.bottom()-10)s.resizeEdges|=Qt::BottomEdge;
-    if(s.pressed==Hit::Seek||s.pressed==Hit::VolumeSlider)s.resizeEdges={};e->accept();hover(s.pressed);if(s.pressed==Hit::Seek){updateSeek(point,false);return;}if(s.pressed==Hit::VolumeSlider){updateVolume(point);return;}
+    if(e->button()!=Qt::LeftButton){e->ignore();return;}auto& s=*impl_;s.position.stop();s.pointerPressed=true;s.pressed=hit(e->position().toPoint());s.pressGlobal=e->globalPosition().toPoint();s.pressGeometry=contentGeometry();s.dragging=false;const auto point=e->position().toPoint();s.resizeEdges=resizeEdgesAt(point,size(),s.padding,s.attached|s.snapped);
+    if(s.pressed==Hit::Seek||s.pressed==Hit::VolumeSlider)s.resizeEdges={};setCursor(resizeCursor(s.resizeEdges));e->accept();hover(s.pressed);if(s.pressed==Hit::Seek){updateSeek(point,false);return;}if(s.pressed==Hit::VolumeSlider){updateVolume(point);return;}
 }
 void NativeMediaPip::mouseMoveEvent(QMouseEvent* e){
-    auto& s=*impl_;const auto point=e->position().toPoint();hover(hit(point));if(s.pressed==Hit::Seek){updateSeek(point,false);return;}if(s.pressed==Hit::VolumeSlider){updateVolume(point);return;}
-    if((s.pressed==Hit::None&&!s.resizeEdges)||!(e->buttons()&Qt::LeftButton))return;const auto delta=e->globalPosition().toPoint()-s.pressGlobal;if(!s.dragging&&delta.manhattanLength()<=QApplication::startDragDistance())return;s.dragging=true;
+    auto& s=*impl_;const auto point=e->position().toPoint();setCursor(resizeCursor(s.pointerPressed?s.resizeEdges:resizeEdgesAt(point,size(),s.padding,s.attached|s.snapped)));hover(hit(point));if(s.pressed==Hit::Seek){updateSeek(point,false);return;}if(s.pressed==Hit::VolumeSlider){updateVolume(point);return;}
+    if(!s.pointerPressed||!(e->buttons()&Qt::LeftButton))return;const auto delta=e->globalPosition().toPoint()-s.pressGlobal;if(!s.dragging&&delta.manhattanLength()<=QApplication::startDragDistance())return;s.dragging=true;
     const auto available=availableAt(e->globalPosition().toPoint());auto geometry=s.pressGeometry;
-    if(!s.resizeEdges){geometry.translate(delta);setContentGeometry(geometry,available);return;}
+    if(!s.resizeEdges){
+        geometry.translate(delta);geometry.setSize(normalizedGeometry(geometry,s.ratio,available).size());const auto target=snappedGeometry(geometry,available);
+        if(target.topLeft()!=geometry.topLeft()){
+            if(s.position.state()!=QAbstractAnimation::Running||s.positionTo!=target.topLeft()||s.positionSize!=target.size()||s.positionScreen!=available){
+                s.position.stop();s.positionFrom=contentGeometry().topLeft();s.positionTo=target.topLeft();s.positionSize=target.size();s.positionScreen=available;s.position.setStartValue(0.);s.position.setEndValue(1.);s.position.start();
+            }
+        }else{s.position.stop();setContentGeometry(geometry,available);}return;
+    }
     const bool left=s.resizeEdges&Qt::LeftEdge,top=s.resizeEdges&Qt::TopEdge;const qreal ratio=qreal(s.ratio.width())/s.ratio.height();
     int width=geometry.width()+(left?-delta.x():delta.x());if(!(s.resizeEdges&(Qt::LeftEdge|Qt::RightEdge)))width=qRound((geometry.height()+(top?-delta.y():delta.y()))*ratio);
     const auto minimum=s.ratio.scaled(120,120,Qt::KeepAspectRatioByExpanding),maximum=s.ratio.scaled(available.size()-QSize(60,60),Qt::KeepAspectRatio);width=std::clamp(width,std::min(minimum.width(),maximum.width()),maximum.width());
@@ -156,15 +177,15 @@ void NativeMediaPip::mouseMoveEvent(QMouseEvent* e){
     geometry=QRect(QPoint(left?anchor.x()-width:anchor.x(),top?anchor.y()-height:anchor.y()),QSize(std::max(1,width),std::max(1,height)));setContentGeometry(geometry,available);
 }
 void NativeMediaPip::mouseReleaseEvent(QMouseEvent* e){
-    if(e->button()!=Qt::LeftButton)return;auto& s=*impl_;const auto pressed=s.pressed;const bool dragged=s.dragging;const auto over=hit(e->position().toPoint());s.pressed=Hit::None;s.dragging=false;s.resizeEdges={};s.lastBodyClick=false;e->accept();
+    if(e->button()!=Qt::LeftButton)return;auto& s=*impl_;const auto pressed=s.pressed;const bool dragged=s.dragging;const auto over=hit(e->position().toPoint());s.pressed=Hit::None;s.pointerPressed=false;s.dragging=false;s.resizeEdges={};s.lastBodyClick=false;hover(over);e->accept();
     if(pressed==Hit::Seek){updateSeek(e->position().toPoint(),true);return;}if(pressed==Hit::VolumeSlider){updateVolume(e->position().toPoint());return;}
-    if(dragged){setContentGeometry(snappedGeometry(contentGeometry(),s.available),s.available);savePosition();return;}if(pressed!=over)return;
+    if(dragged){const QPointer<NativeMediaPip> guard(this);if(s.position.state()!=QAbstractAnimation::Running){setContentGeometry(contentGeometry(),s.available);if(!guard)return;savePosition();}setCursor(resizeCursor(resizeEdgesAt(e->position().toPoint(),size(),s.padding,s.attached|s.snapped)));return;}if(pressed!=over)return;
     if(over==Hit::Close){close();return;}if(over==Hit::Enlarge){const auto f=restoreRequested;if(f)f();return;}
     if(over==Hit::Volume){const auto value=s.state.volume>0?0.:s.lastVolume;s.state.volume=value;update();const auto f=volumeChanged;if(f)f(value);return;}
     if(over==Hit::Body){s.lastBodyClick=true;const auto f=toggleRequested;if(f)f();return;}
 }
 void NativeMediaPip::mouseDoubleClickEvent(QMouseEvent* e){if(e->button()!=Qt::LeftButton||hit(e->position().toPoint())!=Hit::Body||!impl_->lastBodyClick)return;const QPointer<NativeMediaPip> guard(this);const auto undo=toggleRequested,restore=restoreRequested;if(undo)undo();if(guard&&restore)restore();}
-void NativeMediaPip::leaveEvent(QEvent* e){QWidget::leaveEvent(e);hover(Hit::None);}
+void NativeMediaPip::leaveEvent(QEvent* e){QWidget::leaveEvent(e);if(!impl_->pointerPressed)setCursor(Qt::PointingHandCursor);hover(Hit::None);}
 void NativeMediaPip::closeEvent(QCloseEvent* e){auto& s=*impl_;s.closing=true;savePosition();cancelInteraction();const auto f=std::move(closeRequested);QWidget::closeEvent(e);if(f)f();}
 
 } // namespace telegram_like::client::app_desktop
