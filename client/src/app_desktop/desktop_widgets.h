@@ -837,6 +837,7 @@ public:
         std::function<void()> ready;
         std::function<void(qint64)> duration;
         std::function<void()> finished;
+        std::function<void(bool)> waiting;
     };
     NativeCachedVideoPlayer(PreparedFileContent content,QString filename,
         QObject* context,Callbacks callbacks,bool loop=true,bool paused=false,

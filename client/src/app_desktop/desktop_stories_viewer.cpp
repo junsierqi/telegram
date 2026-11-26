@@ -368,6 +368,8 @@ NativeStoryRadialState NativeStoryRadialAnimation::state(bool rtl,bool animation
 
 
 struct NativeStoriesPhotoViewer::VideoState {
+    NativeStoryVideoWaitingAnimation waiting;
+    bool decoderWaiting=false;
     std::optional<NativeStoryVideo> active;
     std::unique_ptr<NativeCachedVideoPlayer> player;
     std::unique_ptr<NativeStoryMediaControls> controls;
@@ -399,7 +401,7 @@ bool NativeStoriesPhotoViewer::imageReady()const{return !currentMediaFrame().isN
 bool NativeStoriesPhotoViewer::playbackAllowed()const{return isVisible()&&!closed_&&!paused_&&!held_&&!menu_&&!layer_&&!caption_&&!inactive_&&!tooltip_;}
 void NativeStoriesPhotoViewer::resetVideo(){
     if(!video_)return;const QPointer<NativeStoriesPhotoViewer> guard(this);const bool syncing=video_->syncing;video_->syncing=true;
-    ++video_->token;video_->player.reset();video_->active.reset();video_->frame={};video_->position=video_->duration=0;video_->ended=video_->error=video_->advancePosted=false;
+    ++video_->token;video_->player.reset();video_->active.reset();video_->frame={};video_->position=video_->duration=0;video_->ended=video_->error=video_->advancePosted=false;video_->waiting.reset();video_->decoderWaiting=false;
     if(video_->controls)video_->controls->hidePopups();
     if(guard&&video_)video_->syncing=syncing;
 }
@@ -415,6 +417,7 @@ void NativeStoriesPhotoViewer::syncVideo(){
     const QPointer<NativeStoriesPhotoViewer> guard(this);const auto release=qScopeGuard([guard]{if(guard&&guard->video_)guard->video_->syncing=false;});
     if(video_->active!=currentPhoto().video){resetVideo();if(!guard)return;video_->active=currentPhoto().video;}
     if(!currentPhoto().video){syncMediaControls();return;}
+    syncLoading();
     if(!video_->controls){
         video_->controls=std::make_unique<NativeStoryMediaControls>(this);
         video_->controls->toggleRequested=[guard]{if(guard&&!guard->closed_)guard->setPaused(!guard->paused_);};
@@ -432,6 +435,7 @@ void NativeStoriesPhotoViewer::syncVideo(){
         callbacks.frame=[guard,accept](QImage frame,qint64,qint64){if(!accept())return;guard->video_->frame=std::move(frame);guard->syncLoading();guard->update();};
         callbacks.position=[guard,accept](qint64 value){if(accept()){guard->video_->position=std::max<qint64>(0,value);guard->update();}};
         callbacks.duration=[guard,accept](qint64 value){if(accept()){guard->video_->duration=std::max<qint64>(0,value);guard->update();}};
+        callbacks.waiting=[guard,accept](bool waiting){if(accept())guard->setVideoWaiting(waiting);};
         callbacks.finished=[guard,accept]{if(!accept())return;guard->video_->ended=true;if(guard->video_->duration>0)guard->video_->position=guard->video_->duration;guard->poll();};
         callbacks.error=[guard,accept](QString){
             if(!accept())return;++guard->video_->token;guard->video_->player.reset();guard->video_->frame={};guard->video_->position=0;guard->video_->error=true;guard->paused_=true;
@@ -455,9 +459,24 @@ void NativeStoriesPhotoViewer::setBottomShadow(QImage shadow){bottomShadow_=std:
 void NativeStoriesPhotoViewer::setThumbnailPrepare(std::function<QImage(QImage)> prepare){thumbnailPrepare_=std::move(prepare);thumbnailKey_=0;preparedThumbnail_={};update();}
 QRect NativeStoriesPhotoViewer::radialRect()const{const auto content=storyLayout().content;return QRect((width()-50)/2,content.y()+(content.height()-50)/2,50,50);}
 NativeStoryRadialState NativeStoriesPhotoViewer::radialState()const{return radial_.state(layoutDirection()==Qt::RightToLeft,!animationAllowed||animationAllowed());}
+NativeStoryVideoWaitingState NativeStoriesPhotoViewer::videoWaitingState()const{
+    return currentPhoto().video&&video_?video_->waiting.state(clock_(),!animationAllowed||animationAllowed()):NativeStoryVideoWaitingState{};
+}
+void NativeStoriesPhotoViewer::setVideoWaiting(bool waiting){
+    if(closed_)return;if(contextValid&&!contextValid()){close();return;}
+    if(!currentPhoto().video||!video_||video_->error)return;
+    video_->decoderWaiting=waiting;syncLoading();update(radialRect());
+}
 void NativeStoriesPhotoViewer::syncLoading(){
     const auto& photo=currentPhoto();if(radialId_!=photo.id){radial_.stop();radialId_=photo.id;}
-    if(photo.video&&video_&&video_->error){radial_.stop();loading_timer_.stop();return;}
+    if(photo.video){
+        radial_.stop();if(!video_)video_=std::make_unique<VideoState>();
+        if(video_->error){video_->waiting.reset();video_->decoderWaiting=false;loading_timer_.stop();return;}
+        const bool animate=!animationAllowed||animationAllowed();
+        video_->waiting.setWaiting(video_->decoderWaiting||(!photo.video->cached&&photo.load==NativeStoryLoadState::Loading),clock_(),animate);
+        if(video_->waiting.needsTicks(animate)&&isVisible()&&!closed_){if(!loading_timer_.isActive())loading_timer_.start();}else loading_timer_.stop();
+        return;
+    }
     const bool loading=!imageReady()&&photo.load==NativeStoryLoadState::Loading;const auto progress=imageReady()?1.:loading?photo.downloadProgress.value_or(0):0.;
     if(loading&&!radial_.state().active)radial_.start(progress,clock_());
     const bool animate=!animationAllowed||animationAllowed();if(radial_.state().active)radial_.update(progress,!loading,clock_()+350,animate);
@@ -465,6 +484,7 @@ void NativeStoriesPhotoViewer::syncLoading(){
 }
 void NativeStoriesPhotoViewer::pollLoading(){
     if(closed_){loading_timer_.stop();return;}if(contextValid&&!contextValid()){close();return;}
+    if(currentPhoto().video){syncLoading();update(radialRect());return;}
     const auto before=radialState();syncLoading();const auto after=radialState();if(before.active!=after.active||before.opacity!=after.opacity||before.from!=after.from||before.length!=after.length)update(radialRect());
 }
 
@@ -634,7 +654,9 @@ void NativeStoriesPhotoViewer::paintEvent(QPaintEvent*){
     const auto slider=layout.slider.adjusted(8,7,-8,-6);const auto count=std::clamp(int(photos_.size()),1,std::max(1,(slider.width()+4)/6));const auto one=(slider.width()-(count-1)*4)/double(count);painter.setPen(Qt::NoPen);painter.setBrush(Qt::white);
     for(int i=0;i<count;++i){const QRectF segment(slider.x()+i*(one+4),slider.y(),one,2);painter.setOpacity(i<index_?1.:.4);painter.drawRoundedRect(segment,1,1);if(i==index_){painter.setOpacity(1.);painter.drawRoundedRect(QRectF(segment.topLeft(),QSizeF(std::max(2.,one*progress()),2)),1,1);}}
     if(currentPhoto().views&&!property("storyRecentViewsManaged").toBool()){painter.setOpacity(1.);painter.setPen(Qt::white);const auto views=*currentPhoto().views;const auto text=views?QString::number(views)+(views==1?" view":" views"):QStringLiteral("No views yet");painter.drawText(layout.views,Qt::AlignCenter,text);}
-    const auto radial=radialState();if(radial.active){
+    const auto waiting=videoWaitingState();
+    if(currentPhoto().video)native_paint_story_video_waiting(painter,radialRect(),width(),waiting,layoutDirection()==Qt::RightToLeft,!animationAllowed||animationAllowed(),native_theme_color("radialBg",QColor(0,0,0,86)),native_theme_color("radialFg",Qt::white));
+    const auto radial=radialState();if(!currentPhoto().video&&radial.active){
         painter.save();painter.setOpacity(radial.opacity);painter.setPen(Qt::NoPen);painter.setBrush(QColor(0,0,0,86));const auto outer=radialRect();painter.drawEllipse(outer);
         QPen pen(Qt::white);pen.setWidthF(3);pen.setCapStyle(Qt::RoundCap);painter.setPen(pen);painter.setBrush(Qt::NoBrush);painter.drawArc(QRectF(outer.marginsRemoved(QMargins(3,3,3,3))),radial.from,radial.length);painter.restore();
     }

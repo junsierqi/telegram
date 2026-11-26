@@ -4555,10 +4555,12 @@ struct NativeCachedVideoPlayer::State : std::enable_shared_from_this<State> {
     QMutex mutex;
     bool paused=false,framePosted=false;
     std::optional<qint64> pendingSeek;
+    std::optional<bool> postedWaiting;
     std::function<void()> wake;
     QImage pendingFrame;
     qint64 frameStart=0,frameSpan=0;
     void postError(QString error) {
+        postWaiting(false);
         const auto state=shared_from_this();
         QMetaObject::invokeMethod(qApp,[state,error=std::move(error)] {
             if(!state->closed && state->context && state->callbacks.error) state->callbacks.error(error);
@@ -4567,6 +4569,11 @@ struct NativeCachedVideoPlayer::State : std::enable_shared_from_this<State> {
     void postReady() {
         if(!callbacks.ready) return; const auto state=shared_from_this();
         QMetaObject::invokeMethod(qApp,[state] { if(!state->closed && state->context && state->callbacks.ready) state->callbacks.ready(); },Qt::QueuedConnection);
+    }
+    void postWaiting(bool waiting) {
+        if(postedWaiting==waiting)return;postedWaiting=waiting;
+        if(!callbacks.waiting)return;const auto state=shared_from_this();
+        QMetaObject::invokeMethod(qApp,[state,waiting]{if(!state->closed&&state->context&&state->callbacks.waiting)state->callbacks.waiting(waiting);},Qt::QueuedConnection);
     }
     void postFrame(QImage image,qint64 start,qint64 span) {
         {
@@ -4614,6 +4621,8 @@ struct NativeCachedVideoPlayer::State : std::enable_shared_from_this<State> {
         };
         bool readyPosted=false,finishedPosted=false;
         QObject::connect(&player,&QMediaPlayer::mediaStatusChanged,&events,[this,applyCommands,&readyPosted,&finishedPosted](auto status) {
+            // BufferingMedia still has enough data to continue playback.
+            postWaiting(status==QMediaPlayer::StalledMedia);
             if(!readyPosted && (status==QMediaPlayer::LoadedMedia || status==QMediaPlayer::BufferingMedia || status==QMediaPlayer::BufferedMedia)) { readyPosted=true; postReady(); }
             if(status==QMediaPlayer::EndOfMedia&&!finishedPosted){
                 finishedPosted=true;const auto state=shared_from_this();

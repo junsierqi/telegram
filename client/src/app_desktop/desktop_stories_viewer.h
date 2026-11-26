@@ -2,6 +2,7 @@
 
 #include "app_desktop/desktop_rich_text.h"
 #include "app_desktop/desktop_story_media.h"
+#include "app_desktop/desktop_story_loading.h"
 
 #include <QDateTime>
 #include <QAbstractButton>
@@ -283,6 +284,8 @@ public:
     [[nodiscard]] QRect headerInfoRect() const;
     [[nodiscard]] QRect radialRect()const;
     [[nodiscard]] NativeStoryRadialState radialState()const;
+    [[nodiscard]] NativeStoryVideoWaitingState videoWaitingState()const;
+    void setVideoWaiting(bool waiting);
     [[nodiscard]] bool imageReady()const;
     [[nodiscard]] QImage currentMediaFrame()const;
     [[nodiscard]] const NativeStoryPhoto& currentPhoto() const;
