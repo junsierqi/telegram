@@ -71,8 +71,15 @@ bool native_video(const QModelIndex& index) {
         && index.data(BubbleMessageModel::AttachmentMimeRole).toString().startsWith("video/");
 }
 
+bool native_gif(const QModelIndex& index) {
+    return !index.data(BubbleMessageModel::DeletedRole).toBool()
+        && index.data(BubbleMessageModel::AttachmentMimeRole).toString()=="image/gif"
+        && !index.data(BubbleMessageModel::AttachmentIdRole).toString().isEmpty()
+        && index.data(BubbleMessageModel::GifKindRole).toInt()!=0;
+}
+
 bool native_media(const QModelIndex& index) {
-    if(native_video(index)) return true;
+    if(native_video(index)||native_gif(index)) return true;
     return !index.data(BubbleMessageModel::DeletedRole).toBool()
         && index.data(BubbleMessageModel::AttachmentMimeRole).toString().startsWith("image/")
         && !index.data(BubbleMessageModel::ThumbnailRole).value<QPixmap>().isNull();
@@ -93,6 +100,38 @@ bool photo_resize_may_expand(QSize outer,QSize original) {
     if(smallest<=0 || 6*smallest<8+4*smallest) return false;
     const auto big=original.scaled(outer,Qt::KeepAspectRatioByExpanding);
     return big.width()<=outer.width() && qint64(big.height())*(3*smallest-4)<=qint64(outer.height())*4*smallest;
+}
+
+QString native_media_file_size(qint64 bytes) {
+    if(bytes>=1024*1024){const auto tenths=bytes*10/(1024*1024);return QString::number(tenths/10)+QLocale().decimalPoint()+QString::number(tenths%10)+" MB";}
+    if(bytes>=1024){const auto tenths=bytes*10/1024;return QString::number(tenths/10)+QLocale().decimalPoint()+QString::number(tenths%10)+" KB";}
+    return QString::number(std::max<qint64>(0,bytes))+" B";
+}
+
+QImage native_streamed_frame(const QImage& original,QSize outer) {
+    if(original.isNull()||outer.isEmpty())return {};
+    // media_streaming_utility::DecideVideoFrameResize,1/2 visible threshold.
+    const auto big=original.size().scaled(outer,Qt::KeepAspectRatioByExpanding);
+    const bool expand=big.width()<=outer.width()&&qint64(big.height())<=qint64(outer.height())*2;
+    const auto size=expand?big:original.size().scaled(outer,Qt::KeepAspectRatio);
+    QImage result(outer,QImage::Format_ARGB32_Premultiplied);result.fill(Qt::transparent);
+    QPainter p(&result);p.setRenderHint(QPainter::SmoothPixmapTransform);
+    if(!expand){
+        const auto input=original.size();
+        const int w=std::min(input.width(),std::max(1,int(qint64(outer.width())*input.height()/outer.height())));
+        const int h=std::min(input.height(),std::max(1,int(qint64(outer.height())*input.width()/outer.width())));
+        auto copy=original.copy((input.width()-w)/2,(input.height()-h)/2,w,h);
+        if(copy.width()>100||copy.height()>100)copy=copy.scaled(40,40,Qt::KeepAspectRatio,Qt::FastTransformation);
+        // Streaming's Blur(ignoreAlpha=true) filters the premultiplied RGB
+        // channels and supplies opaque alpha, rather than blurring transparency.
+        copy=copy.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        copy.reinterpretAsFormat(QImage::Format_RGB32);
+        p.drawImage(QRect(QPoint(),outer),native_media_spoiler_blur(std::move(copy)));
+        p.fillRect(QRect(QPoint(),outer),QColor(0,0,0,48));
+    }
+    const QRect target((outer.width()-size.width())/2,(outer.height()-size.height())/2,size.width(),size.height());
+    if(original.hasAlphaChannel())p.fillRect(target,Qt::white);
+    p.drawImage(target,original);return result;
 }
 
 QString initials_for(const QString& seed) {
@@ -313,10 +352,10 @@ BubbleMessageModel::BubbleMessageModel(QObject* parent)
 
 void BubbleMessageModel::setData(const DesktopChatStore* store,
                                  const std::string& current_user_id) {
-    if(store && account_scope_!=store->account_scope()) { account_scope_=store->account_scope(); thumbnails_.clear(); video_durations_.clear(); voice_durations_.clear(); active_voice_id_.clear(); voice_playing_=false; voice_position_=0; }
+    if(store && account_scope_!=store->account_scope()) { account_scope_=store->account_scope(); thumbnails_.clear(); video_durations_.clear(); gif_infos_.clear(); gif_frames_.clear(); voice_durations_.clear(); active_voice_id_.clear(); voice_playing_=false; voice_position_=0; }
     const auto next_conversation=store ? store->selected_conversation_id() : std::string();
     const bool entered=store_!=store || current_user_id_!=current_user_id || conversation_id_!=next_conversation;
-    if(entered) unread_anchor_.clear();
+    if(entered) {unread_anchor_.clear();gif_frames_.clear();}
     unread_row_=-1;
     beginResetModel();
     store_ = store;
@@ -371,6 +410,10 @@ void BubbleMessageModel::setData(const DesktopChatStore* store,
         }
     }
     for(int row=0;row<static_cast<int>(messages_.size());++row) if(!messages_[row].message_id.empty()) message_rows_.insert(QString::fromStdString(messages_[row].message_id),row);
+    for(auto it=gif_frames_.begin();it!=gif_frames_.end();){
+        const int row=message_rows_.value(it.key(),-1);
+        if(row<0||messages_[row].deleted||messages_[row].mime_type!="image/gif"||QString::fromStdString(messages_[row].attachment_id)!=it->attachment)it=gif_frames_.erase(it);else ++it;
+    }
     endResetModel();
 }
 
@@ -380,14 +423,27 @@ void BubbleMessageModel::setSenderNames(const QHash<QString,QString>& names) {
 }
 
 void BubbleMessageModel::setThumbnailCache(const QHash<QString, QPixmap>& thumbnails,
-                                            const QHash<QString,qint64>& videoDurations) {
+                                            const QHash<QString,qint64>& videoDurations,
+                                            const QHash<QString,NativeGifPreviewInfo>& gifs) {
+    gif_infos_=gifs;
     thumbnails_ = thumbnails;
     video_durations_ = videoDurations;
     if (!messages_.empty()) {
         emit dataChanged(index(0), index(static_cast<int>(messages_.size()) - 1),
-                         {ThumbnailRole,VideoDurationRole});
+                         {ThumbnailRole,VideoDurationRole,GifKindRole,GifLoadedRole,MediaDimensionsRole});
     }
 }
+
+QModelIndex BubbleMessageModel::setGifFrame(const QString& message,const QString& attachment,QPixmap frame,bool active,QString error) {
+    const int row=message_rows_.value(message,-1);
+    if(row<0||messages_[row].deleted||QString::fromStdString(messages_[row].attachment_id)!=attachment||messages_[row].mime_type!="image/gif")return {};
+    auto& value=gif_frames_[message];
+    if(value.attachment!=attachment)value={attachment};
+    value.active=active;value.error=std::move(error);
+    if(!active)value.frame={};else if(!frame.isNull())value.frame=std::move(frame);
+    return index(row);
+}
+void BubbleMessageModel::clearGifFrames(){gif_frames_.clear();}
 
 void BubbleMessageModel::setSearchHighlight(const QString& search_query,
                                             const QString& focused_message_id) {
@@ -514,11 +570,18 @@ QVariant BubbleMessageModel::data(const QModelIndex& index, int role) const {
         case VoicePlayingRole: return active_voice_id_==QString::fromStdString(m.message_id) && voice_playing_;
         case VoicePositionRole: return active_voice_id_==QString::fromStdString(m.message_id) ? voice_position_ : qint64(0);
         case VoiceDurationRole: return voice_durations_.value(QString::fromStdString(conversation_id_+"/"+m.message_id));
+        case GifKindRole: return m.deleted?0:gif_infos_.value(QString::fromStdString(m.attachment_id)).kind;
+        case GifLoadedRole: return !m.deleted&&gif_infos_.value(QString::fromStdString(m.attachment_id)).loaded;
+        case GifActiveRole: {const auto state=gif_frames_.value(QString::fromStdString(m.message_id));return !m.deleted&&state.attachment==QString::fromStdString(m.attachment_id)&&state.active;}
+        case GifErrorRole: {const auto state=gif_frames_.value(QString::fromStdString(m.message_id));return !m.deleted&&state.attachment==QString::fromStdString(m.attachment_id)?state.error:QString();}
+        case MediaDimensionsRole: {if(m.deleted)return QSize();const auto info=gif_infos_.value(QString::fromStdString(m.attachment_id));return info.dimensions.isEmpty()?thumbnails_.value(QString::fromStdString(m.attachment_id)).size():info.dimensions;}
         case VideoDurationRole: return m.deleted ? qint64(-1) : video_durations_.value(QString::fromStdString(m.attachment_id),-1);
         case ThumbnailRole: {
             if(m.deleted) return QVariant::fromValue(QPixmap());
             if (m.attachment_id.empty()) return QVariant::fromValue(QPixmap());
             const QString key = QString::fromStdString(m.attachment_id);
+            const auto gif=gif_frames_.value(QString::fromStdString(m.message_id));
+            if(gif.active&&gif.attachment==key&&!gif.frame.isNull())return QVariant::fromValue(gif.frame);
             auto it = thumbnails_.find(key);
             if (it == thumbnails_.end()) return QVariant::fromValue(QPixmap());
             return QVariant::fromValue(it.value());
@@ -556,6 +619,7 @@ QHash<int, QByteArray> BubbleMessageModel::roleNames() const {
         {AttachmentMimeRole,"attachmentMime"},
         {FilenameRole,      "filename"},
         {VideoDurationRole, "videoDuration"},
+        {GifKindRole,"gifKind"},{GifActiveRole,"gifActive"},{GifLoadedRole,"gifLoaded"},{GifErrorRole,"gifError"},{MediaDimensionsRole,"mediaDimensions"},
         {SizeBytesRole,     "sizeBytes"},
         {BottomViewsRole,   "bottomViews"},
         {BottomRepliesRole, "bottomReplies"},
@@ -729,6 +793,7 @@ BubbleDelegate::LayoutMetrics BubbleDelegate::measure(const QModelIndex& index,
                                                       int viewportWidth) const {
     LayoutMetrics m;
     const bool photo=native_media(index);
+    const bool gif=native_gif(index);const int mediaMaximum=gif?320:430;
     const int avatarSpace=index.data(BubbleMessageModel::AvatarSeedRole).toString().isEmpty() ? 0 : kAvatarSize+kAvatarBubbleGap;
     int contentMax = photo ? maxBubbleContentWidth(viewportWidth-avatarSpace)
         : std::max(kMinBubbleWidth,maxBubbleContentWidth(viewportWidth)-avatarSpace);
@@ -754,16 +819,17 @@ BubbleDelegate::LayoutMetrics BubbleDelegate::measure(const QModelIndex& index,
     // Pin status occupies the native bottom-info slot, not a body header.
     if (systemMessage || dateChipMessage) m.systemHeight = 30;
 
-    // Photo::countCurrentSize: full-width media uses maxMediaSize430;
+    // Photo::countCurrentSize: full-width media uses maxMediaSize (GIF320 / photo-video430);
     // captions/names/quotes retain the surrounding message bubble.
     const QPixmap thumb = index.data(BubbleMessageModel::ThumbnailRole).value<QPixmap>();
-    const QSize mediaSize=thumb.isNull() ? QSize(1,1) : thumb.size();
+    const QSize knownSize=index.data(BubbleMessageModel::MediaDimensionsRole).toSize();
+    const QSize mediaSize=knownSize.isEmpty() ? (thumb.isNull()?QSize(1,1):thumb.size()) : knownSize;
     if (standalone_media(index)) {
-        // Native maxMediaSize430 / minPhotoSize100; downscale original media
+        // Native maxMediaSize (GIF320 / photo-video430) / minPhotoSize100; downscale original media
         // before fitting the available column. Do not enlarge a normal small photo.
-        const int available=std::min(430,contentMax+2*kBubblePaddingX);
+        const int available=std::min(mediaMaximum,contentMax+2*kBubblePaddingX);
         QSize desired=mediaSize;
-        if(desired.width()>430 || desired.height()>430) desired.scale(430,430,Qt::KeepAspectRatio);
+        if(desired.width()>mediaMaximum || desired.height()>mediaMaximum) desired.scale(mediaMaximum,mediaMaximum,Qt::KeepAspectRatio);
         if(desired.width()>available || desired.height()>available) desired.scale(available,available,Qt::KeepAspectRatio);
         const auto stamp=bottom_info_text(formatTime(index.data(BubbleMessageModel::CreatedAtMsRole).toLongLong()),QString(),index.data(BubbleMessageModel::EditedRole).toBool());
         const int minimum=std::min(available,std::max(100,footer_info_width(index,stamp,outgoing)+8));
@@ -772,19 +838,19 @@ BubbleDelegate::LayoutMetrics BubbleDelegate::measure(const QModelIndex& index,
         m.bubbleSize=QSize(m.thumbnailWidth,m.thumbnailHeight+m.reactionsHeight); return m;
     }
     if(photo) {
-        const int available=std::min(430,contentMax+2*kBubblePaddingX);
-        auto desired=mediaSize; if(desired.width()>430 || desired.height()>430) desired.scale(430,430,Qt::KeepAspectRatio);
+        const int available=std::min(mediaMaximum,contentMax+2*kBubblePaddingX);
+        auto desired=mediaSize; if(desired.width()>mediaMaximum || desired.height()>mediaMaximum) desired.scale(mediaMaximum,mediaMaximum,Qt::KeepAspectRatio);
         const auto caption=strip_message_markers(text,index.data(BubbleMessageModel::SampleMetadataRole).toBool());
         const QFontMetrics fm(base_font(13));
         const int captionWidth=caption.isEmpty() ? 0 : fm.boundingRect(QRect(0,0,contentMax,1),Qt::TextWordWrap,caption).width()+2*kBubblePaddingX;
-        const int optimalWidth=std::min(430,std::max({200,desired.width(),desired.height(),captionWidth}));
+        const int optimalWidth=std::min(mediaMaximum,std::max({200,desired.width(),desired.height(),captionWidth}));
         int optimalHeight=std::max(100,desired.height());
-        if(native_video(index)) optimalHeight=std::max(optimalHeight,std::min(optimalWidth*mediaSize.height()/mediaSize.width(),optimalHeight*4/3));
+        if(native_video(index)||gif) optimalHeight=std::max(optimalHeight,std::min(optimalWidth*mediaSize.height()/mediaSize.width(),optimalHeight*4/3));
         else if(photo_resize_may_expand({optimalWidth,optimalHeight},thumb.size())) optimalHeight=std::max(optimalHeight,optimalWidth*thumb.height()/thumb.width());
         if(desired.width()>available || desired.height()>available) desired.scale(available,available,Qt::KeepAspectRatio);
         m.thumbnailWidth=std::min(available,std::max({200,desired.width(),captionWidth}));
         m.thumbnailHeight=std::max(100,desired.height());
-        if(native_video(index)) m.thumbnailHeight=std::max(m.thumbnailHeight,std::min(m.thumbnailWidth*mediaSize.height()/mediaSize.width(),m.thumbnailHeight*4/3));
+        if(native_video(index)||gif) m.thumbnailHeight=std::max(m.thumbnailHeight,std::min(m.thumbnailWidth*mediaSize.height()/mediaSize.width(),m.thumbnailHeight*4/3));
         else if(photo_resize_may_expand({m.thumbnailWidth,m.thumbnailHeight},thumb.size())) m.thumbnailHeight=std::max(m.thumbnailHeight,m.thumbnailWidth*thumb.height()/thumb.width());
         if(m.thumbnailWidth>=optimalWidth) m.thumbnailHeight=std::min(m.thumbnailHeight,optimalHeight);
         contentMax=std::max(1,m.thumbnailWidth-2*kBubblePaddingX);
@@ -1114,8 +1180,8 @@ void BubbleDelegate::paint(QPainter* painter,
     // Image information is painted once, with the common bottom-info state.
     if (layout.thumbnailHeight > 0) {
         const QPixmap thumb = index.data(BubbleMessageModel::ThumbnailRole).value<QPixmap>();
-        const bool video=native_video(index);
-        if (!thumb.isNull() || video) {
+        const bool video=native_video(index),gif=native_gif(index);
+        if (!thumb.isNull() || video || gif) {
             const bool photo=native_media(index);
             const QSize target(layout.thumbnailWidth,layout.thumbnailHeight-(layout.textHeight>0 ? (photo ? 5 : 6) : 0));
             const int imageLeft=embeddedPhoto ? bubbleRect.left() : content.left();
@@ -1127,25 +1193,36 @@ void BubbleDelegate::paint(QPainter* painter,
             }
             if(thumb.isNull()) painter->fillRect(media,QColor(palette_.text_muted));
             else {
-                QPixmap scaled=thumb.scaled(target,photo ? Qt::KeepAspectRatioByExpanding : Qt::KeepAspectRatio,Qt::SmoothTransformation);
-                if(photo) scaled=scaled.copy((scaled.width()-target.width())/2,(scaled.height()-target.height())/2,target.width(),target.height());
-                painter->drawPixmap(imageLeft,y,scaled);
+                if(video||gif){
+                    const auto ratio=painter->device()->devicePixelRatioF();auto frame=native_streamed_frame(thumb.toImage(),QSize(qRound(target.width()*ratio),qRound(target.height()*ratio)));frame.setDevicePixelRatio(ratio);painter->drawImage(media.topLeft(),frame);
+                }else{
+                    QPixmap scaled=thumb.scaled(target,photo ? Qt::KeepAspectRatioByExpanding : Qt::KeepAspectRatio,Qt::SmoothTransformation);
+                    if(photo)scaled=scaled.copy((scaled.width()-target.width())/2,(scaled.height()-target.height())/2,target.width(),target.height());
+                    painter->drawPixmap(imageLeft,y,scaled);
+                }
             }
             if(selected) painter->fillRect(media,selection_palette_.overlay);
-            if(video) {
+            const bool gifInfo=gif&&(hovered||index.data(BubbleMessageModel::PendingRole).toBool()
+                ||(!embeddedPhoto&&outgoing&&index.row()+1==index.model()->rowCount()));
+            if(video||gif) {
                 using Info=design::NativeImageInfoColor;
                 auto background=design::native_image_info_color(selected ? Info::SelectedBackground : Info::Background);
                 auto controlBackground=background;if(hovered&&!selected)controlBackground.setAlpha(0x74);
-                const QRect play(media.center().x()-22,media.center().y()-22,44,44);
-                painter->setPen(Qt::NoPen);painter->setBrush(controlBackground);painter->drawEllipse(play);
                 const auto foreground=design::native_image_info_color(Info::Foreground);
-                desktop_assets::application_grayscale_icon(":/controls/history_file_play",foreground).paint(painter,play.adjusted(6,6,-6,-6));
+                const bool gifActive=index.data(BubbleMessageModel::GifActiveRole).toBool();
+                if(!gif||!gifActive){
+                    const QRect play(media.center().x()-22,media.center().y()-22,44,44);
+                    painter->setPen(Qt::NoPen);painter->setBrush(controlBackground);painter->drawEllipse(play);
+                    const auto icon=gif&&!index.data(BubbleMessageModel::GifLoadedRole).toBool()?":/native/icons/history_file_download":":/controls/history_file_play";
+                    desktop_assets::application_grayscale_icon(icon,foreground).paint(painter,play.adjusted(6,6,-6,-6));
+                }
                 const auto duration=index.data(BubbleMessageModel::VideoDurationRole).toLongLong();
                 const auto bytes=index.data(BubbleMessageModel::SizeBytesRole).toLongLong();
                 QString status;
-                if(duration>=0) {const auto seconds=duration/1000;status=seconds>=3600 ? QString("%1:%2:%3").arg(seconds/3600).arg(seconds/60%60,2,10,QLatin1Char('0')).arg(seconds%60,2,10,QLatin1Char('0')) : QString("%1:%2").arg(seconds/60).arg(seconds%60,2,10,QLatin1Char('0'));}
-                else if(bytes>0) status=bytes>=1024*1024 ? QString::number(bytes/(1024.*1024.),'f',1)+" MB" : bytes>=1024 ? QString::number(bytes/1024.,'f',1)+" KB" : QString::number(bytes)+" B";
-                if(!status.isEmpty()) {
+                if(gif){if(!index.data(BubbleMessageModel::GifErrorRole).toString().isEmpty())status="Failed";else status=index.data(BubbleMessageModel::GifLoadedRole).toBool()||bytes<=0?QString("GIF"):QString("GIF, ")+native_media_file_size(bytes);}
+                else if(duration>=0) {const auto seconds=duration/1000;status=seconds>=3600 ? QString("%1:%2:%3").arg(seconds/3600).arg(seconds/60%60,2,10,QLatin1Char('0')).arg(seconds%60,2,10,QLatin1Char('0')) : QString("%1:%2").arg(seconds/60).arg(seconds%60,2,10,QLatin1Char('0'));}
+                else if(bytes>0)status=native_media_file_size(bytes);
+                if(!status.isEmpty()&&(!gif||gifInfo)) {
                     painter->setFont(base_font(13));const auto metrics=painter->fontMetrics();
                     const int maxText=std::max(0,media.width()-24);
                     if(metrics.horizontalAdvance(status)>maxText)status=metrics.elidedText(status,Qt::ElideRight,maxText);
@@ -1154,7 +1231,7 @@ void BubbleDelegate::paint(QPainter* painter,
                     painter->setPen(foreground);painter->drawText(badge.adjusted(8,2,-8,-2),Qt::AlignLeft|Qt::AlignVCenter,status);
                 }
             }
-            if(layout.textHeight==0) imageInfoBounds=media;
+            if(layout.textHeight==0&&(!gif||gifInfo)) imageInfoBounds=media;
             if(photo) painter->restore();
             y += layout.thumbnailHeight;
         }
@@ -1266,7 +1343,7 @@ void BubbleDelegate::paint(QPainter* painter,
     }
 
     // Pinned bottom_info.cpp order from right: state,date,pin,views,replies.
-    {
+    if(!native_gif(index)||layout.textHeight>0||!imageInfoBounds.isEmpty()) {
         const QString stamp=bottom_info_text(formatTime(createdMs),QString(),edited);
         const bool imageInfo=!imageInfoBounds.isEmpty();
         const auto footerInk=imageInfo ? design::native_image_info_color(design::NativeImageInfoColor::Foreground) : metaText;
@@ -1615,7 +1692,8 @@ void BubbleListView::setSenderNames(const QHash<QString,QString>& names) {
 void BubbleListView::setVoicePlayback(const QString& id,bool playing,qint64 position,qint64 duration) { model_->setVoicePlayback(id,playing,position,duration); }
 
 void BubbleListView::setThumbnailCache(const QHash<QString, QPixmap>& thumbnails,
-                                       const QHash<QString,qint64>& videoDurations) {
+                                       const QHash<QString,qint64>& videoDurations,
+                                       const QHash<QString,NativeGifPreviewInfo>& gifs) {
     // Decoding a first poster can change row height. Keep a reader's visible
     // message at its pixel offset, or follow the bottom if already there.
     const bool follow=verticalScrollBar()->value()>=verticalScrollBar()->maximum()-2;
@@ -1632,7 +1710,7 @@ void BubbleListView::setThumbnailCache(const QHash<QString, QPixmap>& thumbnails
     const int oldValue=verticalScrollBar()->value();
     const bool wasRestoring=restoring_viewport_;
     restoring_viewport_=true;
-    model_->setThumbnailCache(thumbnails,videoDurations);
+    model_->setThumbnailCache(thumbnails,videoDurations,gifs);
     doItemsLayout();
     if(follow)scrollToBottom();
     else if(anchor.isValid()){scrollTo(anchor,QAbstractItemView::PositionAtTop);verticalScrollBar()->setValue(verticalScrollBar()->value()-offset);}
@@ -1642,6 +1720,12 @@ void BubbleListView::setThumbnailCache(const QHash<QString, QPixmap>& thumbnails
     updateCornerNavigation(false);
     viewport()->update();
 }
+
+void BubbleListView::setGifFrame(const QString& message,const QString& attachment,QPixmap frame,bool active,QString error){
+    const auto item=model_->setGifFrame(message,attachment,std::move(frame),active,std::move(error));
+    if(item.isValid())viewport()->update(visualRect(item));
+}
+void BubbleListView::clearGifFrames(){model_->clearGifFrames();viewport()->update();}
 
 void BubbleListView::paintTelegramDoodleWallpaper(QPainter& painter, const QRect& rect) const {
     const QColor base(palette_.chat_area_bg);

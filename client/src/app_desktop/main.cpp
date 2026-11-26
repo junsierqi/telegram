@@ -6433,6 +6433,7 @@ struct NativePhotoViewerItem {
     QString senderId;
     NativePhotoContext context=NativePhotoContext::Message;
     bool video=false;
+    bool gif=false;
 };
 
 class NativePhotoViewer final : public QWidget {
@@ -6504,6 +6505,7 @@ public:
     QImage videoFrameForCopy()const{const auto frame=currentImage();return rotation_?frame.transformed(QTransform().rotate(rotation_)):frame;}
     bool closed()const{return closed_;}
     bool videoMode() const { return currentItem()&&currentItem()->video; }
+    bool streamingMode()const{return videoMode()||(currentItem()&&currentItem()->gif);}
     bool videoRunning() const { return videoPlayer_&&!videoPaused_&&!videoMenuPaused_&&!videoEnded_&&(isVisible()||pip_)&&!isMinimized(); }
     qint64 videoPosition() const { return videoPosition_; }
     qint64 videoDuration() const { return videoDuration_; }
@@ -6533,7 +6535,7 @@ public:
         const auto panel=pip_;pip_=nullptr;panel->retire();show();raise();activateWindow();syncVideoPlayback();refreshVideoControls();showControls();
     }
 
-    void toggleVideoFullScreen(){if(!valid())return;videoBoost_->cancel();isFullScreen()?showNormal():showFullScreen();refreshVideoControls();}
+    void toggleVideoFullScreen(){if(!valid()||!videoMode())return;videoBoost_->cancel();isFullScreen()?showNormal():showFullScreen();refreshVideoControls();}
     void setVideoSpeed(qreal speed){if(!valid()||!videoPlayer_)return;videoBoost_->cancel();requestedVideoSpeed_=desktop_ui::NativeMediaSpeedSlider::normalizedSpeed(speed);QSettings().setValue("media/video_speed",requestedVideoSpeed_);videoPlayer_->setPlaybackRate(requestedVideoSpeed_);}
     void ownVideoSettingsMenu(QMenu* menu){
         videoBoost_->cancel();if(videoSettingsMenu_)videoSettingsMenu_->close();videoSettingsMenu_=menu;videoControls_->setSettingsActive(true);showControls();
@@ -6542,7 +6544,7 @@ public:
     std::shared_ptr<const desktop_ui::NativeStoryVideoAsset> videoAsset()const{return videoAsset_;}
     void setVideoMenuPaused(bool paused){if(paused)videoBoost_->cancel();videoMenuPaused_=paused;syncVideoPlayback();refreshVideoControls();}
     void toggleVideo(){
-        if(!valid()||!videoMode())return;videoStepper_->cancel();
+        if(!valid()||!streamingMode())return;videoStepper_->cancel();
         if(!videoPlayer_){select(index_);return;}
         if(videoEnded_){videoEnded_=false;videoPosition_=0;videoPlayer_->seek(0);videoPaused_=false;}else videoPaused_=!videoPaused_;
         syncVideoPlayback();refreshVideoControls();showControls();
@@ -6560,9 +6562,9 @@ public:
     }
     QImage videoPoster_;
     void setVideo(const QString& id,std::shared_ptr<const desktop_ui::NativeStoryVideoAsset> asset){
-        if(!valid()||!videoMode()||currentItem()->id!=id||!asset)return;
+        if(!valid()||!streamingMode()||currentItem()->id!=id||!asset)return;
         resetVideo();videoPoster_=QImage();videoAsset_=std::move(asset);const auto token=videoToken_;const auto cached=videoAsset_;QPointer<NativePhotoViewer> guard(this);
-        const auto accept=[guard,token,cached]{return guard&&guard->videoToken_==token&&guard->videoAsset_==cached&&guard->videoMode()&&guard->valid();};
+        const auto accept=[guard,token,cached]{return guard&&guard->videoToken_==token&&guard->videoAsset_==cached&&guard->streamingMode()&&guard->valid();};
         desktop_ui::NativeCachedVideoPlayer::Callbacks callbacks;
         callbacks.frame=[guard,accept](QImage frame,qint64 position,qint64){if(!accept())return;guard->videoFramePosition_=std::max<qint64>(0,position);const bool fit=guard->currentImage().size()!=frame.size();guard->items_[guard->index_].image=std::move(frame);guard->loading_=false;guard->error_.clear();guard->refreshVideoWaiting();if(fit)guard->fitImage();guard->updateControls();guard->update();if(guard->videoPoster_.isNull()){guard->videoPoster_=guard->currentImage();guard->publishVideoPreview();}};
         callbacks.frameRate=[guard,accept](qreal fps){if(accept())guard->videoFrameRate_=fps;};
@@ -6572,8 +6574,8 @@ public:
         callbacks.waiting=[guard,accept](bool waiting){if(accept()){guard->videoDecoderWaiting_=waiting;guard->refreshVideoWaiting();}};
         callbacks.playbackRate=[guard,accept](qreal rate){if(!accept())return;guard->videoSpeed_=rate;guard->refreshVideoControls();const auto changed=guard->playbackSpeedChanged;if(changed)changed(rate);};
         callbacks.error=[guard,accept,id](QString){if(!accept())return;if(guard->pip_){guard->close();return;}guard->resetVideo();guard->items_[guard->index_].image={};guard->setError(id,"This video could not be played. Press Space or choose Retry to try again.");};
-        videoPlayer_=std::make_unique<desktop_ui::NativeCachedVideoPlayer>(cached->content,cached->filename,this,std::move(callbacks),false,true,std::shared_ptr<std::atomic_bool>{},true,videoVolume_);
-        videoPlayer_->setPlaybackRate(requestedVideoSpeed_);refreshVideoWaiting();syncVideoPlayback();refreshVideoControls();
+        videoPlayer_=std::make_unique<desktop_ui::NativeCachedVideoPlayer>(cached->content,cached->filename,this,std::move(callbacks),currentItem()->gif,true,std::shared_ptr<std::atomic_bool>{},!currentItem()->gif,videoVolume_);
+        videoPlayer_->setPlaybackRate(currentItem()->gif?1.:requestedVideoSpeed_);refreshVideoWaiting();syncVideoPlayback();refreshVideoControls();
     }
     void setProfileCollection(std::optional<int> count,std::optional<int> before) {
         profileCollection_=true;profileCount_=count;profileBefore_=before;
@@ -6598,7 +6600,7 @@ public:
     void select(int index) {
         if(!valid() || index<0 || index>=int(items_.size())) return;
         resetVideo();if(selectionChanged)selectionChanged();
-        index_=index;if(videoMode())items_[index_].image={};
+        index_=index;if(streamingMode())items_[index_].image={};
         for(int i=0;i<int(items_.size());++i) if(std::abs(i-index_)>1) items_[i].image={};
         rotation_=0; pan_={}; error_.clear(); fitImage();
         const auto* item=currentItem(); setWindowTitle(item ? item->filename : QString("Photo"));
@@ -6645,9 +6647,9 @@ protected:
     void changeEvent(QEvent* event) override { QWidget::changeEvent(event);if(videoBoost_&&event->type()==QEvent::ActivationChange&&!isActiveWindow()){videoBoost_->cancel();if(videoStepper_)videoStepper_->cancel();if(videoCaption_)videoCaption_->cancelInteraction();}if(event->type()==QEvent::WindowStateChange){syncVideoPlayback();refreshVideoControls();} }
     void keyPressEvent(QKeyEvent* event) override {
         if(!valid()) return; const auto key=event->key(); const bool control=event->modifiers().testFlag(Qt::ControlModifier);
-        if(videoMode()&&videoPlayer_){
+        if(streamingMode()&&videoPlayer_){
             const bool enter=key==Qt::Key_Enter||key==Qt::Key_Return;
-            if((enter&&(control||event->modifiers().testFlag(Qt::AltModifier)))||(control&&key==Qt::Key_F)||key==Qt::Key_F11){toggleVideoFullScreen();event->accept();return;}
+            if(videoMode()&&((enter&&(control||event->modifiers().testFlag(Qt::AltModifier)))||(control&&key==Qt::Key_F)||key==Qt::Key_F11)){toggleVideoFullScreen();event->accept();return;}
             if(key==Qt::Key_Space){if(!event->isAutoRepeat())videoBoost_->begin(videoSpeed_,false);event->accept();return;}
             if(key==Qt::Key_K||enter){toggleVideo();event->accept();showControls();return;}
             if(key==Qt::Key_J||key==Qt::Key_L){seekVideo(videoPosition_+(key==Qt::Key_J?-10000:10000),true);event->accept();return;}
@@ -6661,7 +6663,7 @@ protected:
                 else if(key==Qt::Key_C&&currentItem()&&currentItem()->canSave&&!currentImage().isNull()&&copyRequested)copyRequested(index_);
                 event->accept();return;
             }
-            if(isFullScreen()){
+            if(videoMode()&&isFullScreen()){
                 if(key==Qt::Key_Escape)toggleVideoFullScreen();
                 else if(!control&&key>=Qt::Key_0&&key<=Qt::Key_9)seekVideo(videoDuration_*(key-Qt::Key_0)/10,true);
                 else if(!control&&(key==Qt::Key_Left||key==Qt::Key_Right))seekVideo(videoPosition_+(key==Qt::Key_Left?-5000:5000),true);
@@ -6677,7 +6679,7 @@ protected:
         event->accept(); showControls();
     }
     void keyReleaseEvent(QKeyEvent* event) override {
-        if(event->key()==Qt::Key_Space&&videoMode()){if(!event->isAutoRepeat()&&valid()&&videoBoost_->finish(false)==desktop_ui::NativeMediaSpeedBoost::Release::Tap)toggleVideo();event->accept();return;}QWidget::keyReleaseEvent(event);
+        if(event->key()==Qt::Key_Space&&streamingMode()){if(!event->isAutoRepeat()&&valid()&&videoBoost_->finish(false)==desktop_ui::NativeMediaSpeedBoost::Release::Tap)toggleVideo();event->accept();return;}QWidget::keyReleaseEvent(event);
     }
     void wheelEvent(QWheelEvent* event) override {
         if(!valid()) return;
@@ -6694,13 +6696,13 @@ protected:
                 if(windowHandle() && windowHandle()->startSystemMove()) return;
                 moving_=true; lastGlobal_=event->globalPosition().toPoint(); return;
             }
-            if(videoMode()&&videoPlayer_&&imageRect().contains(event->position())){videoBoost_->begin(videoSpeed_,true,qRound(event->position().x()));event->accept();showControls();return;}
+            if(streamingMode()&&videoPlayer_&&imageRect().contains(event->position())){videoBoost_->begin(videoSpeed_,true,qRound(event->position().x()));event->accept();showControls();return;}
             dragging_=imageRect().contains(event->position()) && (imageRect().width()>width() || imageRect().height()>height()); last_=event->position();
         }
         showControls();
     }
     void mouseMoveEvent(QMouseEvent* event) override {
-        if(videoMode()&&(videoBoost_->pending()||videoBoost_->active())){videoBoost_->movePointer(qRound(event->position().x()));showControls();event->accept();return;}
+        if(streamingMode()&&(videoBoost_->pending()||videoBoost_->active())){videoBoost_->movePointer(qRound(event->position().x()));showControls();event->accept();return;}
         if(resizeEdges_) { resizeWindow(event->globalPosition().toPoint()); return; }
         if(moving_ && event->buttons().testFlag(Qt::LeftButton)) { const auto global=event->globalPosition().toPoint(); move(pos()+global-lastGlobal_); lastGlobal_=global; return; }
         if(dragging_ && event->buttons().testFlag(Qt::LeftButton)) { pan_+=event->position()-last_; last_=event->position(); clampPan(); update(); }
@@ -6709,7 +6711,7 @@ protected:
     void leaveEvent(QEvent* event) override { QWidget::leaveEvent(event); updateFooterHover(QPointF(-100,-100)); }
     void mouseReleaseEvent(QMouseEvent* event) override {
         if(moving_ || resizeEdges_) { moving_=false; resizeEdges_={}; return; }
-        if(event->button()==Qt::LeftButton&&videoMode()){
+        if(event->button()==Qt::LeftButton&&streamingMode()){
             const auto released=videoBoost_->finish(true);if(released!=desktop_ui::NativeMediaSpeedBoost::Release::None){lastVideoBodyTap_=released==desktop_ui::NativeMediaSpeedBoost::Release::Tap&&imageRect().contains(event->position());if(lastVideoBodyTap_&&valid())toggleVideo();event->accept();return;}
         }
         const bool dragged=std::exchange(dragging_,false);
@@ -6801,7 +6803,7 @@ private:
                 return QString("Photo %1 of %2").arg(position+1).arg(*profileCount_);
             return "Profile Photo";
         }
-        if(videoMode()){const auto file=currentItem()->filename.isEmpty()?QString("File"):currentItem()->filename;return items_.size()>1?QString("%1 %2 of %3").arg(file).arg(index_+1).arg(items_.size()):file;}
+        if(streamingMode()){const auto file=currentItem()->filename.isEmpty()?QString("File"):currentItem()->filename;return items_.size()>1?QString("%1 %2 of %3").arg(file).arg(index_+1).arg(items_.size()):file;}
         return items_.size()>1 ? QString("Photo %1 of %2").arg(index_+1).arg(items_.size()) : currentItem()&&currentItem()->context==NativePhotoContext::Profile ? QString("Profile Photo") : QString("Single Photo");
     }
     static int footerTextWidth(const QString& text,bool bold=false) { return qCeil(QFontMetricsF(font13(bold)).horizontalAdvance(text)); }
@@ -6834,7 +6836,7 @@ private:
         auto* result=new NativeViewerButton(key,title,shadow,mirrored,this); result->setObjectName(name); result->setAccessibleName(label); result->setToolTip(label); result->installEventFilter(this); return result;
     }
     void refreshDrawControl() {
-        draw_->setVisible(currentItem() && currentItem()->context==NativePhotoContext::Message && !videoMode() && drawAllowed && drawAllowed(index_));
+        draw_->setVisible(currentItem() && currentItem()->context==NativePhotoContext::Message && !streamingMode() && drawAllowed && drawAllowed(index_));
         draw_->setGeometry(width()-184,height()-54,46,54); draw_->setEnabled(!currentImage().isNull());
     }
     QRect videoControlsPlacement()const{
@@ -8472,6 +8474,8 @@ public:
             const auto* peer=store_.selected_conversation(); if(!peer || peer->peer_kind!="channel") return;
             run_conversation_flag_action(peer->conversation_id,ConversationFlagOp::Mute,peer->pinned,peer->archived,peer->muted_until_ms==0 ? -1 : 0);
         });
+        inline_gif_timer_=new QTimer(this);inline_gif_timer_->setInterval(100);
+        connect(inline_gif_timer_,&QTimer::timeout,this,[this]{sync_inline_gifs();});inline_gif_timer_->start();
         voice_capture_=new VoiceCapture(this);
         voice_playback_=new VoicePlayback(this);
         auto update_voice=[this] { messages_->setVoicePlayback(voice_playback_id_,voice_playback_->playing(),voice_playback_->position(),voice_playback_->duration()); };
@@ -8481,6 +8485,7 @@ public:
         QObject::connect(messages_,&telegram_like::client::app_desktop::BubbleListView::voicePlaybackRequested,this,[this](const QString& id,qreal progress) { toggle_voice_playback(id,progress); });
         QObject::connect(messages_,&telegram_like::client::app_desktop::BubbleListView::attachmentDownloadRequested,this,[this](const QString& id) {
             const auto* peer=store_.selected_conversation();
+            if(peer)for(const auto& message:peer->messages)if(qstr(message.message_id)==id&&message.mime_type=="image/gif"&&gif_preview_infos_.value(qstr(message.attachment_id)).kind!=0){toggle_inline_gif(id);return;}
             if(peer) for(const auto& message:peer->messages) if(qstr(message.message_id)==id && (message.mime_type.rfind("image/",0)==0||message.mime_type.rfind("video/",0)==0)) { open_photo_viewer(id); return; }
             const auto aid=attachment_id_for_message(id); if(!aid.isEmpty()) { attachment_id_->setText(aid); save_attachment(); }
         });
@@ -11688,60 +11693,117 @@ private:
         return css;
     }
 
+    bool gif_autoplay_allowed(const desktop_ui::DesktopConversation& peer,const desktop_ui::DesktopMessage& message)const {
+        return native_auto_download_preferences().allows(desktop_ui::native_auto_download_source(qstr(peer.peer_kind)),
+            desktop_ui::NativeAutoDownloadType::Gif,message.size_bytes,qstr(peer.conversation_id));
+    }
+
+    void toggle_inline_gif(const QString& id) {
+        sync_inline_gifs();
+        const auto* peer=store_.selected_conversation();if(!peer)return;
+        for(const auto& message:peer->messages)if(qstr(message.message_id)==id&&!message.deleted){
+            const auto aid=qstr(message.attachment_id);const auto info=gif_preview_infos_.value(aid);
+            if(info.kind==0||gif_autoplay_allowed(*peer,message)||qint64(info.dimensions.width())*info.dimensions.height()>1920*1920){
+                open_photo_viewer(id);return;
+            }
+            const auto found=inline_gifs_.find(id);
+            if(found!=inline_gifs_.end()){inline_gifs_.erase(found);messages_->setGifFrame(id,aid,{},false);manual_gif_pending_.remove(id);return;}
+            manual_gif_pending_.insert(id);request_thumbnails_for_visible_messages();sync_inline_gifs();return;
+        }
+    }
+
+    void sync_inline_gifs() {
+        if(!messages_)return;
+        const auto peerKey=qstr(store_.selected_conversation_id()),scope=qstr(store_.account_scope());
+        if(inline_gif_peer_!=peerKey||inline_gif_scope_!=scope||inline_gif_provider_.lock()!=client_||inline_gif_generation_!=session_generation_||inline_gif_actor_!=qstr(store_.current_user_id())){inline_gifs_.clear();manual_gif_pending_.clear();messages_->clearGifFrames();inline_gif_peer_=peerKey;inline_gif_scope_=scope;inline_gif_provider_=client_;inline_gif_generation_=session_generation_;inline_gif_actor_=qstr(store_.current_user_id());}
+        const auto* peer=store_.selected_conversation();if(!peer||!client_||shutting_down_){inline_gifs_.clear();return;}
+        QSet<QString> live;
+        const bool visible=isVisible()&&!isMinimized()&&messages_->isVisible()
+            &&!(photo_viewer_&&!photo_viewer_->closed()&&photo_viewer_->isVisible())
+            &&!(modal_host_&&modal_host_->activeDialog());
+        for(int row=0;row<messages_->model()->rowCount();++row){
+            const auto index=messages_->model()->index(row,0);const auto id=index.data(desktop_ui::BubbleMessageModel::MessageIdRole).toString();
+            if(id.isEmpty()||!messages_->visualRect(index).intersects(messages_->viewport()->rect()))continue;
+            const auto message=std::find_if(peer->messages.begin(),peer->messages.end(),[&](const auto& m){return qstr(m.message_id)==id;});
+            if(message==peer->messages.end()||message->deleted||message->mime_type!="image/gif")continue;
+            const auto aid=qstr(message->attachment_id);const auto info=gif_preview_infos_.value(aid);
+            if(info.kind!=1||qint64(info.dimensions.width())*info.dimensions.height()>1920*1920||!gif_assets_.contains(aid))continue;
+            auto entry=inline_gifs_.value(id);
+            const bool manual=manual_gif_pending_.contains(id)||(entry&&entry->manual);
+            if(!manual&&!gif_autoplay_allowed(*peer,*message))continue;
+            live.insert(id);
+            if(entry&&entry->attachment!=aid){inline_gifs_.remove(id);entry.reset();}
+            if(!entry){
+                if(!visible)continue;
+                entry=std::make_shared<InlineGif>();entry->attachment=aid;entry->asset=gif_assets_.value(aid);entry->manual=manual;
+                inline_gifs_.insert(id,entry);manual_gif_pending_.remove(id);
+                const std::weak_ptr<InlineGif> weak=entry;const QPointer<DesktopWindow> guard(this);
+                const auto current=[guard,weak,id,aid,peerKey,scope,owner=client_,generation=session_generation_,actor=store_.current_user_id()]{
+                    const auto value=weak.lock();if(!guard||!value||guard->shutting_down_||guard->client_!=owner||guard->session_generation_!=generation||guard->store_.current_user_id()!=actor||guard->inline_gifs_.value(id)!=value
+                        ||qstr(guard->store_.selected_conversation_id())!=peerKey||qstr(guard->store_.account_scope())!=scope)return false;
+                    const auto* peer=guard->store_.selected_conversation();return peer&&std::any_of(peer->messages.begin(),peer->messages.end(),
+                        [&](const auto& m){return !m.deleted&&qstr(m.message_id)==id&&qstr(m.attachment_id)==aid&&m.mime_type=="image/gif";});
+                };
+                desktop_ui::NativeCachedVideoPlayer::Callbacks callbacks;
+                callbacks.frame=[guard,weak,current,id,aid](QImage frame,qint64,qint64){
+                    const auto entry=weak.lock();if(!current()||!entry||entry->paused)return;
+                    guard->messages_->setGifFrame(id,aid,QPixmap::fromImage(frame),true);
+                };
+                callbacks.error=[guard,weak,current,id,aid](QString error){if(!current())return;if(const auto entry=weak.lock())entry->failed=true;guard->messages_->setGifFrame(id,aid,{},false,error);};
+                entry->player=std::make_unique<desktop_ui::NativeCachedVideoPlayer>(entry->asset->content,entry->asset->filename,this,std::move(callbacks),true,true);
+            }
+            const bool paused=!visible;entry->paused=paused;if(entry->player)entry->player->setPaused(paused||entry->failed);
+        }
+        for(auto it=inline_gifs_.begin();it!=inline_gifs_.end();){if(!live.contains(it.key())){messages_->setGifFrame(it.key(),it.value()->attachment,{},false);it=inline_gifs_.erase(it);}else ++it;}
+    }
+
     void request_thumbnails_for_visible_messages() {
-        const auto downloadSettings=native_auto_download_preferences();
-        // M148: scan the selected conversation for image-MIME attachments
-        // that aren't in the cache + aren't already being fetched, then
-        // kick a worker thread per miss. Cache is capped at 64 entries
-        // (newest wins) so a long history of images doesn't bloat memory.
-        if (client_ == nullptr) return;
-        const auto* conv = store_.selected_conversation();
-        if (conv == nullptr) return;
-        for (auto it = conv->messages.rbegin(); it != conv->messages.rend(); ++it) {
-            const auto& m = *it;
-            if (m.deleted || m.attachment_id.empty()) continue;
-            const QString key = qstr(m.attachment_id);
-            if (m.mime_type.rfind("image/", 0) != 0) continue;
-            if(!downloadSettings.allows(desktop_ui::native_auto_download_source(qstr(conv->peer_kind)),desktop_ui::NativeAutoDownloadType::Photo,m.size_bytes,qstr(conv->conversation_id)))continue;
-            if (thumbnail_cache_.contains(key)) continue;
-            if (thumbnail_inflight_.contains(key)) continue;
+        if(!client_)return;const auto* conv=store_.selected_conversation();if(!conv)return;
+        const auto preferences=native_auto_download_preferences();
+        for(auto it=conv->messages.rbegin();it!=conv->messages.rend();++it){
+            const auto& m=*it;if(m.deleted||m.attachment_id.empty()||m.mime_type.rfind("image/",0)!=0)continue;
+            const auto key=qstr(m.attachment_id);const bool gif=m.mime_type=="image/gif";
+            const auto type=gif?desktop_ui::NativeAutoDownloadType::Gif:desktop_ui::NativeAutoDownloadType::Photo;
+            if(!manual_gif_pending_.contains(qstr(m.message_id))&&!preferences.allows(desktop_ui::native_auto_download_source(qstr(conv->peer_kind)),type,m.size_bytes,qstr(conv->conversation_id)))continue;
+            if(thumbnail_cache_.contains(key)||thumbnail_inflight_.contains(key))continue;
+            if(thumbnail_inflight_.size()>=8)break; // Enforce before insertion, including repeated scans.
             const auto ticket=++thumbnail_request_ticket_;thumbnail_inflight_.insert(key,ticket);
-            const std::string aid=m.attachment_id,messageId=m.message_id,sourcePeer=conv->conversation_id;
-            const auto actor=store_.current_user_id(),scope=store_.account_scope();const auto generation=session_generation_;
-            auto client = client_;
-            std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, aid, key,ticket,messageId,sourcePeer,actor,scope,generation] {
-                const auto fetched = client->fetch_attachment(aid);
-                QMetaObject::invokeMethod(qApp, [this, key, fetched, window_guard, client,ticket,messageId,sourcePeer,actor,scope,generation] {
-                    if(!window_guard||thumbnail_inflight_.value(key)!=ticket)return;
-                    // A retired request cannot erase a newer account's ticket.
-                    thumbnail_inflight_.remove(key);
+            const auto aid=m.attachment_id,messageId=m.message_id,sourcePeer=conv->conversation_id,filename=m.filename;
+            const auto actor=store_.current_user_id(),scope=store_.account_scope();const auto generation=session_generation_;const auto client=client_;
+            std::thread([guard=QPointer<DesktopWindow>(this),this,client,key,ticket,aid,messageId,sourcePeer,filename,actor,scope,generation,gif,type]{
+                const auto fetched=client->fetch_attachment(aid);QImage image;desktop_ui::NativeGifPreviewInfo info;
+                std::shared_ptr<const desktop_ui::NativeStoryVideoAsset> asset;const auto bytes=qint64(fetched.content.size());
+                if(fetched.ok&&!fetched.content.empty()&&bytes<=32*1024*1024){
+                    QByteArray data(fetched.content.data(),int(bytes));QBuffer buffer(&data);buffer.open(QIODevice::ReadOnly);
+                    QImageReader reader(&buffer);const auto dimensions=reader.size();
+                    // Bound decoded allocation independently of compressed attachment size.
+                    if(!dimensions.isEmpty()&&qint64(dimensions.width())*dimensions.height()<=64*1024*1024){
+                        if(gif){info.kind=reader.format()=="gif"&&reader.supportsAnimation()&&reader.imageCount()>1?1:0;info.dimensions=dimensions;}
+                        image=reader.read();
+                        if(!image.isNull()&&(image.width()>480||image.height()>480))image=image.scaled(480,480,Qt::KeepAspectRatio,Qt::SmoothTransformation);
+                        if(gif&&info.kind==1&&!image.isNull())asset=std::make_shared<const desktop_ui::NativeStoryVideoAsset>(desktop_ui::PreparedFileContent::fromBytes(std::move(data)),qstr(filename));
+                    }
+                }
+                QMetaObject::invokeMethod(qApp,[this,guard,client,key,ticket,messageId,sourcePeer,actor,scope,generation,gif,type,bytes,image=std::move(image),info,asset=std::move(asset)]()mutable{
+                    if(!guard||thumbnail_inflight_.value(key)!=ticket)return;thumbnail_inflight_.remove(key);
                     if(shutting_down_||client_!=client||session_generation_!=generation||store_.current_user_id()!=actor||store_.account_scope()!=scope)return;
-                    bool allowed=false;
-                    const auto preferences=native_auto_download_preferences();
+                    bool allowed=false;const auto preferences=native_auto_download_preferences();
                     for(const auto& peer:store_.conversations())if(peer.conversation_id==sourcePeer)
-                        for(const auto& message:peer.messages)if(message.message_id==messageId&&message.attachment_id==str(key)&&!message.deleted)
-                            allowed=preferences.allows(desktop_ui::native_auto_download_source(qstr(peer.peer_kind)),desktop_ui::NativeAutoDownloadType::Photo,message.size_bytes,qstr(peer.conversation_id));
-                    if(!allowed||!fetched.ok||fetched.content.empty())return;
-                    QImage img;
-                    img.loadFromData(QByteArray::fromStdString(fetched.content));
-                    if (img.isNull()) return;
-                    if (img.width() > 480 || img.height() > 480) {
-                        img = img.scaled(480, 480, Qt::KeepAspectRatio,
-                                          Qt::SmoothTransformation);
-                    }
-                    if (thumbnail_cache_.size() >= 64) {
-                        // Drop an arbitrary entry to keep memory bounded.
-                        video_preview_durations_.remove(thumbnail_cache_.begin().key());
-                        thumbnail_cache_.erase(thumbnail_cache_.begin());
-                    }
-                    thumbnail_cache_.insert(key, QPixmap::fromImage(img));
-                    if (messages_ != nullptr) {
-                        messages_->setThumbnailCache(thumbnail_cache_,video_preview_durations_);
-                    }
-                }, Qt::QueuedConnection);
+                        for(const auto& m:peer.messages)if(m.message_id==messageId&&qstr(m.attachment_id)==key&&!m.deleted)
+                            allowed=(store_.selected_conversation_id()==sourcePeer&&manual_gif_pending_.contains(qstr(messageId)))||preferences.allows(desktop_ui::native_auto_download_source(qstr(peer.peer_kind)),type,m.size_bytes,qstr(peer.conversation_id));
+                    if(!allowed||image.isNull())return;
+                    if(!thumbnail_cache_.contains(key)&&thumbnail_cache_.size()>=64){const auto old=thumbnail_cache_.begin().key();video_preview_durations_.remove(old);gif_preview_infos_.remove(old);if(const auto asset=gif_assets_.take(old))gif_asset_bytes_-=asset->content.size();thumbnail_cache_.remove(old);}
+                    if(gif&&asset){
+                        while(!gif_assets_.isEmpty()&&gif_asset_bytes_+bytes>32*1024*1024){const auto old=gif_assets_.begin().key();gif_asset_bytes_-=gif_assets_.take(old)->content.size();gif_preview_infos_[old].loaded=false;thumbnail_cache_.remove(old);}
+                        if(const auto old=gif_assets_.take(key))gif_asset_bytes_-=old->content.size();
+                        gif_assets_.insert(key,std::move(asset));gif_asset_bytes_+=bytes;info.loaded=true;
+                    }else info.loaded=gif;
+                    if(gif)gif_preview_infos_.insert(key,info);
+                    thumbnail_cache_.insert(key,QPixmap::fromImage(image));if(messages_)messages_->setThumbnailCache(thumbnail_cache_,video_preview_durations_,gif_preview_infos_);
+                    if(gif&&info.kind==0&&store_.selected_conversation_id()==sourcePeer&&manual_gif_pending_.remove(qstr(messageId))){open_photo_viewer(qstr(messageId));return;}
+                    sync_inline_gifs();
+                },Qt::QueuedConnection);
             }).detach();
-            // Cap to ~8 inflight at a time so fast scrolls don't flood.
-            if (thumbnail_inflight_.size() >= 8) break;
         }
     }
 
@@ -11934,7 +11996,7 @@ private:
             store_.clear();
             store_.set_account_scope({});
             active_cache_file_.clear();
-            thumbnail_cache_.clear();video_preview_durations_.clear();
+            thumbnail_cache_.clear();video_preview_durations_.clear();gif_preview_infos_.clear();gif_assets_.clear();gif_asset_bytes_=0;inline_gifs_.clear();manual_gif_pending_.clear();
             thumbnail_inflight_.clear();
             conversation_->clear();
             user_->clear();
@@ -15405,7 +15467,7 @@ protected:
         if(usage) {
             qint64 decoded=0; for(auto it=thumbnail_cache_.cbegin();it!=thumbnail_cache_.cend();++it) decoded+=it.value().toImage().sizeInBytes(); const qint64 cache=active_cache_file_.empty() ? 0 : QFileInfo(qstr(active_cache_file_)).size();
             native_settings_section(sheet.body,"Local storage"); native_settings_row(sheet.body,"Chat index",QLocale().formattedDataSize(cache))->setEnabled(false); native_settings_row(sheet.body,"Images in memory",QLocale().formattedDataSize(decoded))->setEnabled(false);
-            auto* clear=native_settings_row(sheet.body,"Clear Local Cache"); QObject::connect(clear,&QPushButton::clicked,sheet.dialog,[this,dialog=QPointer<QDialog>(sheet.dialog)] { if(ask_confirmation(this,"Clear Cache","Remove the local chat index and cached image previews? Your cloud messages will be kept.","Clear",false)!=QMessageBox::Yes) return; thumbnail_cache_.clear();video_preview_durations_.clear(); messages_->setThumbnailCache(thumbnail_cache_,video_preview_durations_); const bool ok=active_cache_file_.empty() || !QFile::exists(qstr(active_cache_file_)) || QFile::remove(qstr(active_cache_file_)); statusBar()->showMessage(ok ? "Local cache cleared" : "The local cache could not be removed",3500); if(dialog) dialog->accept(); show_native_storage_page(true); });
+            auto* clear=native_settings_row(sheet.body,"Clear Local Cache"); QObject::connect(clear,&QPushButton::clicked,sheet.dialog,[this,dialog=QPointer<QDialog>(sheet.dialog)] { if(ask_confirmation(this,"Clear Cache","Remove the local chat index and cached image previews? Your cloud messages will be kept.","Clear",false)!=QMessageBox::Yes) return; thumbnail_cache_.clear();video_preview_durations_.clear();gif_preview_infos_.clear();gif_assets_.clear();gif_asset_bytes_=0;inline_gifs_.clear();manual_gif_pending_.clear(); messages_->setThumbnailCache(thumbnail_cache_,video_preview_durations_,gif_preview_infos_); const bool ok=active_cache_file_.empty() || !QFile::exists(qstr(active_cache_file_)) || QFile::remove(qstr(active_cache_file_)); statusBar()->showMessage(ok ? "Local cache cleared" : "The local cache could not be removed",3500); if(dialog) dialog->accept(); show_native_storage_page(true); });
             native_settings_help(sheet.body,"Shared media sizes are not local storage usage. Images can be downloaded again when needed.");
         } else {
             auto* storage=native_settings_row(sheet.body,"Storage Usage",{},"battery"); QObject::connect(storage,&QPushButton::clicked,sheet.dialog,[this] { show_native_storage_page(true); });
@@ -23313,7 +23375,61 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         if(!args_.smoke_save_dir.empty()) details_panel_->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("info-service-cover.png"));
     }
 
+    void check_preview_inline_gif() {
+        const auto require=[](bool ok,const char* text){if(!ok)throw std::runtime_error(text);};
+        const auto wait=[](const std::function<bool()>& condition){QElapsedTimer clock;clock.start();while(!condition()&&clock.elapsed()<5000){QEventLoop loop;QTimer::singleShot(10,&loop,&QEventLoop::quit);loop.exec();}return condition();};
+        const auto oldClient=client_;const auto oldStore=store_;const auto oldSize=size();const auto oldDraft=composer_snapshot();
+        const auto oldThumbs=thumbnail_cache_;const auto oldDurations=video_preview_durations_;const auto oldInfos=gif_preview_infos_;const auto oldAssets=gif_assets_;const auto oldBytes=gif_asset_bytes_;
+        const auto scope=QString("gif508-fixture");QSettings settings;const auto settingKey=desktop_ui::NativeAutoDownloadSettings::settingsKey(scope);const auto oldSettings=settings.value(settingKey);
+        const auto cleanup=qScopeGuard([&]{
+            if(photo_viewer_)photo_viewer_->close();QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
+            inline_gifs_.clear();manual_gif_pending_.clear();thumbnail_inflight_.clear();++session_generation_;
+            if(oldSettings.isValid())settings.setValue(settingKey,oldSettings);else settings.remove(settingKey);
+            client_=oldClient;store_=oldStore;thumbnail_cache_=oldThumbs;video_preview_durations_=oldDurations;gif_preview_infos_=oldInfos;gif_assets_=oldAssets;gif_asset_bytes_=oldBytes;
+            resize(oldSize);conversation_->setText(qstr(store_.selected_conversation_id()));render_store();apply_composer_snapshot(oldDraft);
+        });
+        modal_host_->dismissAll();resize(1100,720);
+        client_=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),"alice");client_->connect("preview",0);client_->login("alice","preview","gif508");
+        const auto bytes=QByteArray::fromBase64("R0lGODlhEAAIAIEAANwoPAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACwAAAAAEAAIAAAIFQABCBxIsKDBgwgTKlzIsKHDhwgDAgAh+QQBCgABACwAAAAAEAAIAIEejNwAAAAAAAAAAAAIFQABCBxIsKDBgwgTKlzIsKHDhwgDAgA7");
+        const auto uploaded=client_->send_attachment("ref_user_hello_blake","","animated.gif","image/gif",std::string(bytes.constData(),bytes.size()));
+        require(uploaded.ok,"GIF fixture upload");++session_generation_;store_.clear();store_.set_account_scope(str(scope));store_.set_current_user("alice");store_.apply_sync(client_->conversation_sync());
+        store_.set_selected_conversation("ref_user_hello_blake");conversation_->setText("ref_user_hello_blake");
+        thumbnail_cache_.clear();gif_preview_infos_.clear();gif_assets_.clear();gif_asset_bytes_=0;thumbnail_inflight_.clear();
+        desktop_ui::NativeAutoDownloadSettings preferences;preferences.save(settings,scope);
+        render_store();messages_->scrollToBottom();sync_inline_gifs();const auto id=qstr(uploaded.message_id);
+        require(wait([&]{return inline_gifs_.contains(id)&&!inline_gifs_.value(id)->paused;}),"GIF autoplay did not start");
+        const auto row=[&]{for(int i=0;i<messages_->model()->rowCount();++i){const auto value=messages_->model()->index(i,0);if(value.data(desktop_ui::BubbleMessageModel::MessageIdRole).toString()==id)return value;}return QModelIndex();};
+        require(wait([&]{return row().data(desktop_ui::BubbleMessageModel::GifActiveRole).toBool();}),"GIF frame not delivered");
+        const auto first=row().data(desktop_ui::BubbleMessageModel::ThumbnailRole).value<QPixmap>().toImage();
+        require(wait([&]{return row().data(desktop_ui::BubbleMessageModel::ThumbnailRole).value<QPixmap>().toImage()!=first;}),"GIF remains static");
+        if(!args_.smoke_save_dir.empty())messages_->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("gif-timeline-active.png"));
+        toggle_inline_gif(id);
+        require(wait([&]{return photo_viewer_&&photo_viewer_->streamingMode()&&!photo_viewer_->videoMode()&&!photo_viewer_->currentImage().isNull();}),"GIF animated viewer");
+        auto* viewer=photo_viewer_.data();require(viewer->findChild<QWidget*>("mediaPlaybackControls")->isHidden(),"GIF exposed video controls");
+        require(viewer->findChild<QToolButton*>("viewerDraw")->isHidden(),"GIF exposed Draw");
+        const auto original=viewer->currentImage();viewer->rotate();viewer->copyRequested(viewer->currentIndex());
+        require(QApplication::clipboard()->image()==viewer->videoFrameForCopy(),"GIF current-frame copy/rotate");
+        require(viewer->accessibleName()=="animated.gif","GIF filename footer");require(viewer->videoSpeed()==1.,"GIF inherited saved video speed");viewer->enterPictureInPicture();require(!viewer->pictureInPicture(),"GIF exposed PiP");
+        if(!args_.smoke_save_dir.empty())viewer->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("gif-viewer-rotated.png"));
+        QTemporaryDir folder;QString error;const auto target=folder.filePath("original.gif");require(desktop_ui::native_save_story_video(*viewer->videoAsset(),target,&error),"GIF original save");
+        QFile saved(target);require(saved.open(QIODevice::ReadOnly)&&saved.readAll()==bytes,"GIF save altered bytes");
+        viewer->close();QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);activate_smoke_window();
+        preferences.rule(desktop_ui::NativeAutoDownloadSource::User).setLimit(desktop_ui::NativeAutoDownloadType::Gif,0);preferences.save(settings,scope);sync_inline_gifs();require(!inline_gifs_.contains(id),"GIF preference did not retire autoplay");
+        toggle_inline_gif(id);require(wait([&]{return inline_gifs_.contains(id)&&inline_gifs_.value(id)->manual&&row().data(desktop_ui::BubbleMessageModel::GifActiveRole).toBool();}),"GIF manual start");
+        toggle_inline_gif(id);require(!inline_gifs_.contains(id)&&!row().data(desktop_ui::BubbleMessageModel::GifActiveRole).toBool(),"GIF manual stop");
+        toggle_inline_gif(id);store_.set_selected_conversation("ref_group_three");sync_inline_gifs();require(inline_gifs_.isEmpty()&&manual_gif_pending_.isEmpty(),"GIF peer retirement");
+        store_.set_selected_conversation("ref_user_hello_blake");render_store();messages_->scrollToBottom();toggle_inline_gif(id);require(wait([&]{return inline_gifs_.contains(id);}),"GIF session fixture start");
+        ++session_generation_;sync_inline_gifs();require(inline_gifs_.isEmpty(),"GIF session retirement");
+        const auto staticBytes=QByteArray::fromBase64("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7");
+        const auto staticUpload=client_->send_attachment("ref_user_hello_blake","","still.gif","image/gif",std::string(staticBytes.constData(),staticBytes.size()));
+        require(staticUpload.ok,"static GIF fixture");store_.apply_sync(client_->conversation_sync());render_store();messages_->scrollToBottom();toggle_inline_gif(qstr(staticUpload.message_id));
+        require(wait([&]{return photo_viewer_&&photo_viewer_->currentItem()->id==qstr(staticUpload.message_id)&&!photo_viewer_->currentImage().isNull();}),"static GIF first manual click");
+        require(!photo_viewer_->streamingMode(),"static GIF incorrectly animated");photo_viewer_->close();QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);activate_smoke_window();
+        std::cout<<"[ok] actual GIF decoded-animation/autoplay/manual-start-stop/preference/peer-retirement/animated-viewer/no-video-controls/no-PiP/rotate-copy/original-save\n";
+    }
+
     void check_preview_photo_viewer() {
+        check_preview_inline_gif();
         const auto savedGeometry=QSettings().value("media_viewer/window_geometry"); QSettings().remove("media_viewer/window_geometry");
         const auto restoreGeometrySetting=qScopeGuard([savedGeometry] { if(savedGeometry.isValid()) QSettings().setValue("media_viewer/window_geometry",savedGeometry); else QSettings().remove("media_viewer/window_geometry"); });
         const auto require=[](bool value,const char* message) { if(!value) throw std::runtime_error(message); };
@@ -28626,7 +28742,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         refresh_compose_stash();
         apply_selected_chat_wallpaper();
         messages_->setSearchHighlight(message_search_->text().trimmed(), qstr(focused_id));
-        messages_->setThumbnailCache(thumbnail_cache_,video_preview_durations_);
+        messages_->setThumbnailCache(thumbnail_cache_,video_preview_durations_,gif_preview_infos_);
         messages_->refresh();
         if(!composer_reply_target_id_.isEmpty()) { if(composer_target_loaded(composer_snapshot())) refresh_composer_reply_preview(); else hide_composer_reply_bar(); }
         request_thumbnails_for_visible_messages();
@@ -30993,12 +31109,12 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             const auto date=message.created_at_ms>0 ? native_photo_date(QDateTime::fromMSecsSinceEpoch(message.created_at_ms)) : QString();
             const bool own=message.sender_user_id==store_.current_user_id();
             const bool restrictedDelete=peer->peer_kind=="channel" || peer->peer_kind=="supergroup" || peer->peer_kind=="megagroup";
-            items.push_back({qstr(message.message_id),qstr(message.attachment_id),qstr(message.filename),sender,date,qstr(message.text),QImage(),!restricted,own || !restrictedDelete,qstr(message.sender_user_id),NativePhotoContext::Message,message.mime_type.rfind("video/",0)==0});
+            items.push_back({qstr(message.message_id),qstr(message.attachment_id),qstr(message.filename),sender,date,qstr(message.text),QImage(),!restricted,own || !restrictedDelete,qstr(message.sender_user_id),NativePhotoContext::Message,message.mime_type.rfind("video/",0)==0,message.mime_type=="image/gif"&&gif_preview_infos_.value(qstr(message.attachment_id)).kind!=0});
         }
         if(selected<0) return false;
         if(photo_viewer_) photo_viewer_->close();
         const auto owner=client_; const auto generation=session_generation_; const auto actor=store_.current_user_id(),scope=store_.account_scope();const auto origin=std::make_shared<std::string>(store_.selected_conversation_id());
-        QHash<QString,QString> videoFiles;for(const auto& item:items)if(item.video)videoFiles.insert(item.attachment,item.filename);
+        QHash<QString,QString> videoFiles;for(const auto& item:items)if(item.video||item.gif)videoFiles.insert(item.attachment,item.filename);
         auto* viewer=new NativePhotoViewer(std::move(items),selected,this); photo_viewer_=viewer;
         viewer->setProperty("sourcePeer",qstr(source));
         QPointer<NativePhotoViewer> page=viewer;
@@ -31020,10 +31136,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         viewer->videoPreviewReady=[this,valid,messageCurrent,page](QString attachment,QImage image,qint64 duration){
             if(!valid()||!messageCurrent()||!page->currentItem()->video||page->currentItem()->attachment!=attachment||image.isNull())return;
             if(image.width()>480||image.height()>480)image=image.scaled(480,480,Qt::KeepAspectRatio,Qt::SmoothTransformation);
-            if(!thumbnail_cache_.contains(attachment)&&thumbnail_cache_.size()>=64){video_preview_durations_.remove(thumbnail_cache_.begin().key());thumbnail_cache_.erase(thumbnail_cache_.begin());}
+            if(!thumbnail_cache_.contains(attachment)&&thumbnail_cache_.size()>=64){const auto old=thumbnail_cache_.begin().key();video_preview_durations_.remove(old);gif_preview_infos_.remove(old);if(const auto asset=gif_assets_.take(old))gif_asset_bytes_-=asset->content.size();thumbnail_cache_.remove(old);}
             thumbnail_cache_.insert(attachment,QPixmap::fromImage(image));
             if(duration>=0)video_preview_durations_.insert(attachment,duration);
-            if(messages_)messages_->setThumbnailCache(thumbnail_cache_,video_preview_durations_);
+            if(messages_)messages_->setThumbnailCache(thumbnail_cache_,video_preview_durations_,gif_preview_infos_);
         };
         viewer->pictureInPictureRestoring=[this,valid,origin]{if(valid())*origin=store_.selected_conversation_id();};
         auto* loader=new NativePhotoImageLoader(viewer,[owner,videoFiles](const QString& attachment,const std::function<bool()>& current) {
@@ -31051,7 +31167,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 else save_attachment(item.attachment,path,source);
             }
         };
-        viewer->copyRequested=[this,page,valid,source](int){if(!valid()||!page->currentItem()||!page->currentItem()->canSave)return;if(page->videoMode()){const auto frame=page->videoFrameForCopy();if(!frame.isNull())QApplication::clipboard()->setImage(frame);}else copy_attachment_image(page->currentItem()->attachment,source);};
+        viewer->copyRequested=[this,page,valid,source](int){if(!valid()||!page->currentItem()||!page->currentItem()->canSave)return;if(page->streamingMode()){const auto frame=page->videoFrameForCopy();if(!frame.isNull())QApplication::clipboard()->setImage(frame);}else copy_attachment_image(page->currentItem()->attachment,source);};
         viewer->shareRequested=[this,page,valid,source](int) {
             if(!valid() || !page->currentItem() || !page->currentItem()->canSave) return;
             const auto id=page->currentItem()->id; page->close(); activateWindow(); forward_messages({id},qstr(source));
@@ -31063,9 +31179,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             messages_->focusMessage(id); messages_->setSearchHighlight(QString(),id); messages_->setFocus();
         };
         const auto canDraw=[this,source] { return client_ && desktop_ui::preview_peer_details(*client_,source).can_send_files.value_or(false); };
-        viewer->drawAllowed=[page,valid,canDraw](int) { return valid() && page->currentItem() && !page->videoMode() && canDraw(); };
+        viewer->drawAllowed=[page,valid,canDraw](int) { return valid() && page->currentItem() && !page->streamingMode() && canDraw(); };
         viewer->drawRequested=[this,page,valid,canDraw,source,owner,generation,actor,scope](int) {
-            if(!valid() || !canDraw() || !page->currentItem() || page->videoMode() || page->currentImage().isNull()) return;
+            if(!valid() || !canDraw() || !page->currentItem() || page->streamingMode() || page->currentImage().isNull()) return;
             const auto item=*page->currentItem(); const auto image=page->currentImage();
             page->close(); activateWindow(); modal_host_->dismissAll(); narrow_show_list_=false;
             store_.set_selected_conversation(source); conversation_->setText(qstr(source)); render_store();
@@ -31111,15 +31227,15 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             auto* menu=new QMenu(page); menu->setObjectName("photoViewerMenu"); menu->setAttribute(Qt::WA_DeleteOnClose);
             configure_native_viewer_menu(menu);
             const auto item=*page->currentItem();const bool ready=!page->currentImage().isNull();
-            if(item.video){page->setVideoMenuPaused(true);QObject::connect(menu,&QMenu::aboutToHide,page,[page,valid]{if(page&&valid())page->setVideoMenuPaused(false);});}
+            if(item.video||item.gif){page->setVideoMenuPaused(true);QObject::connect(menu,&QMenu::aboutToHide,page,[page,valid]{if(page&&valid())page->setVideoMenuPaused(false);});}
             const auto add=[&](const QString& label,const QString& icon,std::function<void()> action,bool enabled=true) { auto* result=add_native_icon_menu_action(menu,label,icon,[page,valid,action=std::move(action)] { if(page && valid()) action(); }); result->setEnabled(enabled); return result; };
             add("Show in Chat","call_show_in_chat",[page] { if(page->showInChatRequested) page->showInChatRequested(page->currentIndex()); });
-            if(item.canSave && ready) add(item.video?"Copy Frame":"Copy","copy",[page] { if(page->copyRequested) page->copyRequested(page->currentIndex()); });
+            if(item.canSave && ready) add((item.video||item.gif)?"Copy Frame":"Copy","copy",[page] { if(page->copyRequested) page->copyRequested(page->currentIndex()); });
             if(item.canSave) add("Forward","forward",[page] { if(page->shareRequested) page->shareRequested(page->currentIndex()); });
             if(item.canDelete) add("Delete","delete",[page] { if(page->deleteRequested) page->deleteRequested(page->currentIndex()); });
             if(item.canSave) add("Save As...","menu_download",[page] { if(page->saveRequested) page->saveRequested(page->currentIndex()); },ready||item.video);
             if(!ready) add("Retry","menu_download",[page] { page->select(page->currentIndex()); });
-            add(item.video?"View all files":"View all photos",":/controls/media_menu_all",[page] { if(page->showAllRequested) page->showAllRequested(page->currentIndex()); });
+            add((item.video||item.gif)?"View all files":"View all photos",":/controls/media_menu_all",[page] { if(page->showAllRequested) page->showAllRequested(page->currentIndex()); });
             menu->popup(QPoint(std::min(point.x(),page->mapToGlobal(page->rect().topRight()).x()-menu->sizeHint().width()),point.y()-menu->sizeHint().height()));
         };
         if(!viewer->property("viewerRestoredGeometry").toBool()) {
@@ -32135,7 +32251,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const auto owner = str(scope);
         if (store_.account_scope() != owner) {
             store_.set_account_scope(owner);
-            thumbnail_cache_.clear();video_preview_durations_.clear();
+            thumbnail_cache_.clear();video_preview_durations_.clear();gif_preview_infos_.clear();gif_assets_.clear();gif_asset_bytes_=0;inline_gifs_.clear();manual_gif_pending_.clear();
             thumbnail_inflight_.clear();
             media_request_generations_.clear();
             ++media_view_generation_;
@@ -32342,6 +32458,21 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     QHash<QString,qint64> video_preview_durations_;
     QHash<QString,quint64> thumbnail_inflight_;
     quint64 thumbnail_request_ticket_=0;
+    QHash<QString,desktop_ui::NativeGifPreviewInfo> gif_preview_infos_;
+    QHash<QString,std::shared_ptr<const desktop_ui::NativeStoryVideoAsset>> gif_assets_;
+    qint64 gif_asset_bytes_=0;
+    struct InlineGif {
+        QString attachment;
+        std::shared_ptr<const desktop_ui::NativeStoryVideoAsset> asset;
+        std::unique_ptr<desktop_ui::NativeCachedVideoPlayer> player;
+        bool manual=false,failed=false,paused=true;
+    };
+    QHash<QString,std::shared_ptr<InlineGif>> inline_gifs_;
+    QString inline_gif_peer_,inline_gif_scope_,inline_gif_actor_;
+    std::weak_ptr<backend::ChatBackend> inline_gif_provider_;
+    std::uint64_t inline_gif_generation_=0;
+    QSet<QString> manual_gif_pending_;
+    QTimer* inline_gif_timer_=nullptr;
     QWidget* attachment_drop_overlay_ {nullptr};
     QWidget* composer_reply_bar_ {nullptr};
     NativeComposePreview* composer_reply_preview_ {nullptr};

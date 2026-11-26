@@ -39,6 +39,12 @@
 
 namespace telegram_like::client::app_desktop {
 
+struct NativeGifPreviewInfo {
+    int kind=-1; // Unknown=-1, static/non-GIF=0, verified animated GIF=1.
+    QSize dimensions;
+    bool loaded=false;
+};
+
 class BubbleMessageModel : public QAbstractListModel {
     Q_OBJECT
 public:
@@ -84,6 +90,11 @@ public:
         VoiceDurationRole,
         ThumbnailRole,       // QPixmap from M148 cache (null when missing)
         VideoDurationRole,   // Actual decoded duration in ms; -1 when unknown.
+        GifKindRole,
+        GifActiveRole,
+        GifLoadedRole,
+        GifErrorRole,
+        MediaDimensionsRole,
     };
 
     explicit BubbleMessageModel(QObject* parent = nullptr);
@@ -104,7 +115,11 @@ public:
     void setVoicePlayback(const QString& id,bool playing,qint64 position,qint64 duration);
     void setSenderNames(const QHash<QString,QString>& names);
     void setThumbnailCache(const QHash<QString, QPixmap>& thumbnails,
-                           const QHash<QString,qint64>& videoDurations = {});
+                           const QHash<QString,qint64>& videoDurations = {},
+                           const QHash<QString,NativeGifPreviewInfo>& gifs = {});
+
+    QModelIndex setGifFrame(const QString& message,const QString& attachment,QPixmap frame,bool active,QString error={});
+    void clearGifFrames();
 
     int rowCount(const QModelIndex& parent = {}) const override;
     QVariant data(const QModelIndex& index, int role) const override;
@@ -131,6 +146,9 @@ private:
     QString focused_message_id_;
     QHash<QString, QPixmap> thumbnails_;  // M148
     QHash<QString,qint64> video_durations_;
+    QHash<QString,NativeGifPreviewInfo> gif_infos_;
+    struct GifFrame {QString attachment;QPixmap frame;bool active=false;QString error;};
+    QHash<QString,GifFrame> gif_frames_;
 };
 
 
@@ -233,7 +251,10 @@ public:
     void setVoicePlayback(const QString& id,bool playing,qint64 position,qint64 duration);
     void setSenderNames(const QHash<QString,QString>& names);
     void setThumbnailCache(const QHash<QString, QPixmap>& thumbnails,
-                           const QHash<QString,qint64>& videoDurations = {});  // M148
+                           const QHash<QString,qint64>& videoDurations = {},
+                           const QHash<QString,NativeGifPreviewInfo>& gifs = {});  // M148
+    void setGifFrame(const QString& message,const QString& attachment,QPixmap frame,bool active,QString error={});
+    void clearGifFrames();
     QString messageIdAtRow(int row) const;
 
 signals:
