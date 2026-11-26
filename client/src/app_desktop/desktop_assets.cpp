@@ -573,6 +573,15 @@ QPixmap native_emoji_pixmap(const QString& token,int side,qreal device_pixel_rat
     const int pixels=std::max(1,qRound(side*ratio)); auto pixmap=QPixmap::fromImage(sheet.copy(cell).scaled(pixels,pixels,Qt::IgnoreAspectRatio,Qt::SmoothTransformation)); pixmap.setDevicePixelRatio(ratio); return pixmap;
 }
 
+QImage native_story_toast_frame(bool pin,int frame,qreal ratio) {
+    if(frame<0||frame>=60||!std::isfinite(ratio)||ratio<=0.||ratio>8.)return {};
+    const int scale=qCeil(ratio);static std::array<std::array<QImage,8>,2> atlases;
+    auto& atlas=atlases[pin?0:1][scale-1];
+    if(atlas.isNull())atlas.load(QString(":/story_toasts/%1@%2x.png").arg(pin?"pin":"unpin").arg(scale));
+    if(atlas.size()!=QSize(200*scale,120*scale))return {};
+    auto result=atlas.copy(QRect((frame%10)*20*scale,(frame/10)*20*scale,20*scale,20*scale));result.setDevicePixelRatio(scale);return result;
+}
+
 FontRegistration register_native_fonts() {
     static const auto registration = [] {
         FontRegistration result;

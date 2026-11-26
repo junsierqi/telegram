@@ -8002,6 +8002,85 @@ private:
     bool layer_,cancel_;NativeRippleAnimation ripple_;
 };
 }
+
+struct NativeStoryFeedbackToast::Impl {
+    Impl(NativeStoryFeedbackToast* owner,NativeStoryFeedbackKind value,int count,QWidget* area)
+        :q(owner),kind(value),bounds(area?area:owner->parentWidget()),fade(owner),hold(owner),frames(owner){
+        font=QFont("Open Sans");font.setPixelSize(13);font.setWeight(QFont::Normal);
+        if(count>0)switch(kind){
+        case NativeStoryFeedbackKind::Pin:title=count==1?QStringLiteral("Story pinned"):QString("%1 stories pinned").arg(count);body=count==1?"Now it will be always shown on the top.":"Now they will be always shown on the top.";break;
+        case NativeStoryFeedbackKind::Unpin:body=count==1?QStringLiteral("Story unpinned."):QString("%1 stories unpinned").arg(count);break;
+        case NativeStoryFeedbackKind::PostProfile:title=count==1?QStringLiteral("Story posted to your profile."):QString("%1 stories are posted on your profile.").arg(count);body="Posted stories can be viewed by others on your profile until you remove them.";break;
+        case NativeStoryFeedbackKind::Archive:body=count==1?QStringLiteral("This story is hidden from your profile."):QString("%1 stories are hidden from your profile.").arg(count);break;
+        }
+        icon=kind==NativeStoryFeedbackKind::Pin||kind==NativeStoryFeedbackKind::Unpin;
+        duration=kind==NativeStoryFeedbackKind::Pin||kind==NativeStoryFeedbackKind::PostProfile?4000:1500;
+        fade.setObjectName("storyFeedbackFade");fade.setEasingCurve(QEasingCurve::Linear);
+        QObject::connect(&fade,&QVariantAnimation::valueChanged,q,[this](const QVariant& value){level=value.toReal();q->update();});
+        QObject::connect(&fade,&QVariantAnimation::finished,q,[this,guard=QPointer<NativeStoryFeedbackToast>(q)]{if(guard&&hiding){guard->hide();if(guard)guard->deleteLater();}});
+        hold.setObjectName("storyFeedbackHold");hold.setSingleShot(true);QObject::connect(&hold,&QTimer::timeout,q,[this]{dismiss();});
+        frames.setObjectName("storyFeedbackFrames");frames.setDuration(1967);frames.setEasingCurve(QEasingCurve::Linear);frames.setStartValue(0.);frames.setEndValue(59.);
+        QObject::connect(&frames,&QVariantAnimation::valueChanged,q,[this](const QVariant& value){frame=std::clamp(qRound(value.toReal()),0,59);q->update();});
+    }
+    QString plain()const{return title.isEmpty()?body:title+'\n'+body;}
+    int left()const{return icon?44:19;}
+    void layout(){
+        auto* parent=q->parentWidget();if(!parent)return;
+        const QRect area=bounds&&bounds->window()==parent->window()?QRect(bounds->mapTo(parent,QPoint()),bounds->size()):parent->rect();
+        const QFontMetricsF metrics(font);lineHeight=qRound(metrics.height());ascent=qRound(metrics.ascent());
+        QFont bold(font);bold.setWeight(QFont::DemiBold);const QFontMetricsF boldMetrics(bold);
+        int natural=title.isEmpty()?0:qCeil(boldMetrics.horizontalAdvance(title));for(const auto& line:body.split('\n'))natural=std::max(natural,qCeil(metrics.horizontalAdvance(line)));
+        const int width=std::min(std::max(0,std::min(320,area.width()-26)),natural+left()+19);
+        const int textWidth=std::max(0,width-left()-19);
+        QString text=plain();text.replace('\n',QChar::LineSeparator);textLayout=std::make_unique<QTextLayout>(text,font);
+        QTextOption option;option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);textLayout->setTextOption(option);
+        if(!title.isEmpty()){QTextLayout::FormatRange range;range.start=0;range.length=title.size();range.format.setFontWeight(QFont::DemiBold);textLayout->setFormats({range});}
+        int lines=0;textLayout->beginLayout();while(lines<16){auto line=textLayout->createLine();if(!line.isValid())break;line.setLineWidth(textWidth);line.setPosition(QPointF(0,lines*lineHeight+ascent-line.ascent()));++lines;}textLayout->endLayout();
+        const int height=13+lines*lineHeight+12;
+        textBox=QRect(q->isRightToLeft()?19:left(),13,textWidth,lines*lineHeight);
+        iconBox=icon?QRect(q->isRightToLeft()?width-32:12,(height-20)/2,20,20):QRect();
+        const QPoint position(area.x()+(area.width()-width)/2,area.y()+(area.height()-height)/2);
+        const QPointer<NativeStoryFeedbackToast> guard=q;q->resize(width,height);if(!guard)return;guard->move(position);if(guard)guard->update();
+    }
+    void start(){
+        if(body.isEmpty()||!q->parentWidget()){q->deleteLater();return;}
+        q->setAccessibleName(plain());q->setAccessibleDescription("Story action feedback");q->parentWidget()->installEventFilter(q);if(bounds&&bounds!=q->parentWidget())bounds->installEventFilter(q);
+        layout();frame=0;
+        q->show();q->raise();fade.setDuration(200);fade.setStartValue(0.);fade.setEndValue(1.);fade.start();hold.start(duration);
+        if(icon)frames.start();
+    }
+    void dismiss(){if(hiding)return;const auto from=level;hiding=true;hold.stop();fade.stop();fade.setDuration(1000);fade.setStartValue(from);fade.setEndValue(0.);fade.start();}
+    void paintFrame(QPainter& painter){
+        painter.setRenderHint(QPainter::Antialiasing);painter.setPen(Qt::NoPen);painter.setBrush(native_theme_color("toastBg",QColor(44,48,51,229)));painter.drawRoundedRect(QRectF(q->rect()),8,8);
+        if(icon){const auto image=desktop_assets::native_story_toast_frame(kind==NativeStoryFeedbackKind::Pin,frame,q->devicePixelRatioF());if(!image.isNull())painter.drawImage(iconBox.topLeft(),image);}
+        if(textLayout){painter.save();painter.setClipRect(textBox);painter.setPen(native_theme_color("toastFg",Qt::white));textLayout->draw(&painter,textBox.topLeft());painter.restore();}
+    }
+    NativeStoryFeedbackToast* q;NativeStoryFeedbackKind kind;QPointer<QWidget> bounds;
+    QString title,body;QFont font;std::unique_ptr<QTextLayout> textLayout;QRect textBox,iconBox;
+    NativeVariantAnimation fade;QTimer hold;NativeVariantAnimation frames;int duration=1500,frame=0,lineHeight=0,ascent=0;bool icon=false,hiding=false;qreal level=0.;
+};
+NativeStoryFeedbackToast::NativeStoryFeedbackToast(NativeStoryFeedbackKind kind,int count,QWidget* parent,QWidget* bounds)
+    :QWidget(parent),impl_(std::make_unique<Impl>(this,kind,count,bounds)){
+    setObjectName("storyFeedbackToast");setAttribute(Qt::WA_TransparentForMouseEvents);setAttribute(Qt::WA_TranslucentBackground);setFocusPolicy(Qt::NoFocus);impl_->start();
+}
+NativeStoryFeedbackToast::~NativeStoryFeedbackToast()=default;
+void NativeStoryFeedbackToast::dismissAnimated(){impl_->dismiss();}
+QString NativeStoryFeedbackToast::plainText()const{return impl_->plain();}
+QString NativeStoryFeedbackToast::titleText()const{return impl_->title;}
+QRect NativeStoryFeedbackToast::textRect()const{return impl_->textBox;}
+QRect NativeStoryFeedbackToast::iconRect()const{return impl_->iconBox;}
+int NativeStoryFeedbackToast::holdDuration()const{return impl_->duration;}
+int NativeStoryFeedbackToast::iconFrame()const{return impl_->frame;}
+qreal NativeStoryFeedbackToast::shownLevel()const{return impl_->level;}
+bool NativeStoryFeedbackToast::isFadingOut()const{return impl_->hiding;}
+void NativeStoryFeedbackToast::paintEvent(QPaintEvent*){
+    QPainter painter(this);if(impl_->level>=1.){impl_->paintFrame(painter);return;}
+    const int ratio=std::clamp(qCeil(devicePixelRatioF()),1,8);QImage proxy(size()*ratio,QImage::Format_ARGB32_Premultiplied);proxy.setDevicePixelRatio(ratio);proxy.fill(Qt::transparent);
+    {QPainter composition(&proxy);impl_->paintFrame(composition);}painter.setOpacity(impl_->level);painter.drawImage(0,0,proxy);
+}
+void NativeStoryFeedbackToast::changeEvent(QEvent* event){QWidget::changeEvent(event);if(impl_&&(event->type()==QEvent::LayoutDirectionChange||event->type()==QEvent::FontChange||event->type()==QEvent::PaletteChange||event->type()==QEvent::StyleChange))impl_->layout();}
+bool NativeStoryFeedbackToast::eventFilter(QObject* object,QEvent* event){if((object==parentWidget()||object==impl_->bounds)&&(event->type()==QEvent::Resize||event->type()==QEvent::Move||event->type()==QEvent::Show))impl_->layout();return QWidget::eventFilter(object,event);}
+
 struct NativeStorySelectionBar::Impl {
     explicit Impl(NativeStorySelectionBar* owner,bool layer):number(owner),q(owner),layer(layer){
         number.setDuration(150);number.setEasingCurve(QEasingCurve::OutCirc);QObject::connect(&number,&QVariantAnimation::valueChanged,q,[this](const QVariant& v){numberProgress=v.toDouble();q->update();});QObject::connect(&number,&QVariantAnimation::finished,q,[this]{if(pendingNumber>=0){const int pending=std::exchange(pendingNumber,-1);setNumber(pending,true);}});

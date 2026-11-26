@@ -1,0 +1,250 @@
+{
+  "schema": "native-story-toast-art/v1",
+  "tdesktop_commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+  "lib_ui_commit": "caaa3f1eb20bab7ef838c6aea35db2397e8f3f07",
+  "lib_lottie_commit": "fbb922c30b7c30ba17ad5fd4fcb989eadd620062",
+  "rlottie_commit": "8c69fc20cf2e150db304311f1233a4b55a8892d7",
+  "sources": [
+    {
+      "path": "Telegram/SourceFiles/media/stories/media_stories_controller.cpp",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "c410ce32b9fc941e8d2f89df11fc80b46fd92576402c70324afde02da57e1109"
+    },
+    {
+      "path": "Telegram/SourceFiles/media/view/media_view.style",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "575b0f65bf3682e5630961e12e976bdb83b60061bb375600b44be212bd8d85e8"
+    },
+    {
+      "path": "Telegram/SourceFiles/data/data_stories.h",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "sha256": "306479f1998be7906e859c49f26085c10f4ba8b24d5cf85caf94a0d2ab9d871d"
+    },
+    {
+      "path": "ui/toast/toast_widget.cpp",
+      "commit": "caaa3f1eb20bab7ef838c6aea35db2397e8f3f07",
+      "sha256": "764060a20a0eada1b1293b18773c272c63ce3db5067f478b1ac147bcffc2ca5a"
+    },
+    {
+      "path": "ui/toast/toast.h",
+      "commit": "caaa3f1eb20bab7ef838c6aea35db2397e8f3f07",
+      "sha256": "ebd51d9889372e48a485959f2b5196ccd7ba21fe86df158a0b50f7d01ed6730f"
+    },
+    {
+      "path": "ui/widgets/widgets.style",
+      "commit": "caaa3f1eb20bab7ef838c6aea35db2397e8f3f07",
+      "sha256": "93151c532a15ef2441572d098a3101bc3ff07e72cc54226176717f57974265f8"
+    },
+    {
+      "path": "ui/basic.style",
+      "commit": "caaa3f1eb20bab7ef838c6aea35db2397e8f3f07",
+      "sha256": "d895132207764e8aa2749fbefe0ac33d0bf8fda3872e50f327ac2787f57601d6"
+    },
+    {
+      "path": "lottie/lottie_toast_icon.cpp",
+      "commit": "fbb922c30b7c30ba17ad5fd4fcb989eadd620062",
+      "sha256": "e12f00a901dce1da97df4a614f1f59be7cc1a3da9261aa72277844fdb575b004"
+    },
+    {
+      "path": "lottie/lottie_icon.cpp",
+      "commit": "fbb922c30b7c30ba17ad5fd4fcb989eadd620062",
+      "sha256": "792755e62c590005b0975aee219d144f00daab5e3d7fa7980779efa49b54a4a6"
+    }
+  ],
+  "tools": {
+    "tools/export.cpp": "e8c61b3d40ea228e7ca8f58d411611f05388e14828494c753a97ba20d8e34bd8",
+    "tools/CMakeLists.txt": "526a8abb3eef562b89c7b333b464da6c3f89fee843c9a9608f8af1b4a0c77e91"
+  },
+  "source_frame_count": 120,
+  "source_frame_rate": 60,
+  "frame_count": 60,
+  "frame_rate": 30,
+  "source_frame_step": 2,
+  "one_shot_duration_ms": 1967,
+  "logical_canvas": [
+    20,
+    20
+  ],
+  "atlas_grid": [
+    10,
+    6
+  ],
+  "animations": [
+    {
+      "name": "pin",
+      "source": "Telegram/Resources/animations/toast/pin.tgs",
+      "source_sha256": "e42a64d02aa16263f3cdbc0b81c536310600011f175f3184e9449d26943f3023",
+      "json_sha256": "8d11f43669640fc094e10a8ac9e143f2832380e1fe6844c0c1bb786841105c22",
+      "atlases": [
+        {
+          "path": "pin@1x.png",
+          "scale": 1,
+          "size": [
+            200,
+            120
+          ],
+          "sha256": "fe0fbe8a57dbe594a87feaa1694d365a13b7bcaab4c169bbc24bb69102b1b86f",
+          "rgba_sha256": "17af3112243e99cac7845613e46653a9cfbf655e96398f019f78d7694b3497c4"
+        },
+        {
+          "path": "pin@2x.png",
+          "scale": 2,
+          "size": [
+            400,
+            240
+          ],
+          "sha256": "f8952c37dbe1ae0b7d97adf88cfd6685359733fd6af3d15b777d6207beea7798",
+          "rgba_sha256": "01227d1d4bd41fdeaf301b85a6623a1f26d3cf4ab6c27f8483bfc0b58e1d8252"
+        },
+        {
+          "path": "pin@3x.png",
+          "scale": 3,
+          "size": [
+            600,
+            360
+          ],
+          "sha256": "8e645e777f31831d22e8564afc2be231177e73fb0ade4dee915335000a5a5632",
+          "rgba_sha256": "04882edc9a095ddbeee7b82931c77654b493138c92a1ac21fdcb5d44ae01f07e"
+        },
+        {
+          "path": "pin@4x.png",
+          "scale": 4,
+          "size": [
+            800,
+            480
+          ],
+          "sha256": "0f0d05f08721e9f8c5b09e6d9444c41924beb3ef08f0dca121c0579badf99478",
+          "rgba_sha256": "a6598374c2cddc20a9fea112de395601ab8634ae619fe7a10c3c2658884b082a"
+        },
+        {
+          "path": "pin@5x.png",
+          "scale": 5,
+          "size": [
+            1000,
+            600
+          ],
+          "sha256": "1afc4505473ee5a7a567f9bac7cc1a9cfc2653d905012eb58cfd6b9e9b970157",
+          "rgba_sha256": "fc027346777c4c29fd3bf851add63a915daab754e37a67942cbc300ac108dd86"
+        },
+        {
+          "path": "pin@6x.png",
+          "scale": 6,
+          "size": [
+            1200,
+            720
+          ],
+          "sha256": "516dd742c1a7cef1f6ad1ff75d4d9fb898fc0223e730d7e420d57dc4b5b5a448",
+          "rgba_sha256": "81505ac4f9ad4accc4a8382cb6f5c544eee9157cc936a6bfb1727be15aa2b302"
+        },
+        {
+          "path": "pin@7x.png",
+          "scale": 7,
+          "size": [
+            1400,
+            840
+          ],
+          "sha256": "4e104369705e83710fadaeda899319023b871a76448872e0d0195936cffb137c",
+          "rgba_sha256": "7ef9a6ad307bf920f2d8d59623324e97018023efe19e476b83883605b7490746"
+        },
+        {
+          "path": "pin@8x.png",
+          "scale": 8,
+          "size": [
+            1600,
+            960
+          ],
+          "sha256": "2c57d0a5b47f34322e65037bf301b2569fb816afc5b718dc2ac636006529cf21",
+          "rgba_sha256": "2d15bea27d9a7c8ee0fec1938ba31786759db7db4da4977a14ededcc2381ba8d"
+        }
+      ]
+    },
+    {
+      "name": "unpin",
+      "source": "Telegram/Resources/animations/toast/unpin.tgs",
+      "source_sha256": "507120a4f489a5544083478d78272d1764226bf18e4f609c7ac3e1a78cf25954",
+      "json_sha256": "5991e663aafa41e313746e11794d56389fea0cd75d1129fb93ccf782b684f7ef",
+      "atlases": [
+        {
+          "path": "unpin@1x.png",
+          "scale": 1,
+          "size": [
+            200,
+            120
+          ],
+          "sha256": "f280eaca4a7bad5a9f4e7d282ba49f861b37dc2a93279f9e5d42f79b1d84d2c7",
+          "rgba_sha256": "a059d426c1c82a4f4aa7c83fbeda5730cabe88caf45f48ac48748277c3464cb6"
+        },
+        {
+          "path": "unpin@2x.png",
+          "scale": 2,
+          "size": [
+            400,
+            240
+          ],
+          "sha256": "af56c09a007d57c38cd5c9b626b9ee3b55f3538c41a16209012b0eaa2f867cab",
+          "rgba_sha256": "c4a8da96208856c3201ca0268a0abe3ec183cdac5ecdbd9f6f9f98c88ede0152"
+        },
+        {
+          "path": "unpin@3x.png",
+          "scale": 3,
+          "size": [
+            600,
+            360
+          ],
+          "sha256": "09ab694fc6d903cf27de3073126ee563fb544bf50c4edbd1a21fc9d843a700ec",
+          "rgba_sha256": "a65a197dc44dcbd71f7af1421865573f663f0e1a79989157de5d06bbd015e34d"
+        },
+        {
+          "path": "unpin@4x.png",
+          "scale": 4,
+          "size": [
+            800,
+            480
+          ],
+          "sha256": "ad17157e918a8e6de206f96a8162ad766724787cccacf3a1124aaf3bc3a35faf",
+          "rgba_sha256": "1cb2276b5e3350baad1171db7439ca8899523a6ba0a08dd4a479126258b25803"
+        },
+        {
+          "path": "unpin@5x.png",
+          "scale": 5,
+          "size": [
+            1000,
+            600
+          ],
+          "sha256": "e20e2be98911c3bed0113a3229ced3a5f618614724e860aa07ae02dbc5c0b1ab",
+          "rgba_sha256": "0cb79b30fa4b4e77ee65cd91670dd89739850d1df5594d563884fcc649607025"
+        },
+        {
+          "path": "unpin@6x.png",
+          "scale": 6,
+          "size": [
+            1200,
+            720
+          ],
+          "sha256": "58e5ec549d64ff9f4d0eeb8e5d81ce89bae10050bc01680d61d513233b955fd3",
+          "rgba_sha256": "73faaef9dca6370da2fdaebe6849dbc50cfb515d8120fc002439394a4e4a0fb5"
+        },
+        {
+          "path": "unpin@7x.png",
+          "scale": 7,
+          "size": [
+            1400,
+            840
+          ],
+          "sha256": "59c672416d15d99cb8b3f9a94aaac2df4709490056c876b75de822cc61edaf09",
+          "rgba_sha256": "a6e8e67b424c2b4a64c7344c558a5aa44fba9271b318e201476a45884ce41da4"
+        },
+        {
+          "path": "unpin@8x.png",
+          "scale": 8,
+          "size": [
+            1600,
+            960
+          ],
+          "sha256": "48330fadf9da0b421de3b38b900329661d52e390dafeff0d7afe36de39edd28d",
+          "rgba_sha256": "cfbe34aa54ecb005a0e69b35043e2b2eda9908d13829870e52b1d41dc4374fcb"
+        }
+      ]
+    }
+  ]
+}

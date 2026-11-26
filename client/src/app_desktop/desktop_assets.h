@@ -17,6 +17,9 @@ class QPainter;
 // assets/native; see assets/native/manifest.json for pinned upstream sources.
 namespace desktop_assets {
 
+// Original20px one-shot toast samples,GUI-thread only. Frame0..59,DPR(0,8].
+QImage native_story_toast_frame(bool pin,int frame,qreal device_pixel_ratio=1.);
+
 struct CountryChoice {
     QString name;
     QString iso2;

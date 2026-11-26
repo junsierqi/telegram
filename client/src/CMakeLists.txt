@@ -203,6 +203,12 @@ if(Qt6_FOUND)
     qt_add_resources(app_desktop desktop_peer_qr_assets PREFIX "/peer_qr"
         BASE "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/application/peer_qr"
         FILES ${TELEGRAM_PEER_QR_ASSETS})
+    file(GLOB TELEGRAM_STORY_TOAST_ASSETS CONFIGURE_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/application/story_toasts/*.png"
+        "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/application/story_toasts/*.tgs")
+    qt_add_resources(app_desktop desktop_story_toast_assets PREFIX "/story_toasts"
+        BASE "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/application/story_toasts"
+        FILES ${TELEGRAM_STORY_TOAST_ASSETS})
     # M138: BubbleListView / BubbleMessageModel / BubbleDelegate are
     # Q_OBJECT types — AUTOMOC must be on so the build generates the
     # moc_*.cpp glue. qt_add_executable does not flip this on by itself

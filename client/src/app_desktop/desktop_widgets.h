@@ -1087,6 +1087,28 @@ struct NativeShortcutEntry {
     int section=0;
     QStringList defaults;
 };
+enum class NativeStoryFeedbackKind {Pin,Unpin,PostProfile,Archive};
+class NativeStoryFeedbackToast final : public QWidget {
+public:
+    NativeStoryFeedbackToast(NativeStoryFeedbackKind,int count,QWidget* parent,QWidget* bounds=nullptr);
+    ~NativeStoryFeedbackToast() override;
+    void dismissAnimated();
+    QString plainText()const;
+    QString titleText()const;
+    QRect textRect()const;
+    QRect iconRect()const;
+    int holdDuration()const;
+    int iconFrame()const;
+    qreal shownLevel()const;
+    bool isFadingOut()const;
+protected:
+    void paintEvent(QPaintEvent*) override;
+    void changeEvent(QEvent*) override;
+    bool eventFilter(QObject*,QEvent*) override;
+private:
+    struct Impl;std::unique_ptr<Impl> impl_;
+};
+
 enum class NativeStorySelectionAction {Clear,Forward,Delete,PostProfile,Archive,Pin,Unpin};
 struct NativeStorySelectionState {
     int count=0;

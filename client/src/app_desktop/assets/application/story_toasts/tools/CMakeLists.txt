@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.24)
+project(story_toast_frames LANGUAGES CXX)
+find_package(Qt6 REQUIRED COMPONENTS Core Gui)
+add_library(pinned_rlottie SHARED IMPORTED)
+set_target_properties(pinned_rlottie PROPERTIES IMPORTED_IMPLIB "${RLOTTIE_ROOT}/build/rlottie-build/Release/rlottie.lib" IMPORTED_LOCATION "${RLOTTIE_ROOT}/build/out/Release/rlottie.dll" INTERFACE_INCLUDE_DIRECTORIES "${RLOTTIE_ROOT}/source/inc")
+add_executable(story_toast_frames export.cpp)
+target_link_libraries(story_toast_frames PRIVATE pinned_rlottie Qt6::Core Qt6::Gui)
+set_property(TARGET story_toast_frames PROPERTY CXX_STANDARD 17)
