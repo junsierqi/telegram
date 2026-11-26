@@ -6489,6 +6489,7 @@ public:
     std::function<void(QPoint)> moreRequested,speedMenuRequested;
     std::function<void(qreal)> playbackSpeedChanged;
     std::function<void()> selectionChanged;
+    std::function<void(QString,QImage,qint64)> videoPreviewReady;
     int currentIndex() const { return index_; }
     int rotation() const { return rotation_; }
     qreal zoom() const { return zoom_; }
@@ -6547,15 +6548,20 @@ public:
         if(finished){videoSeeking_=false;videoPaused_=videoSeekWasPaused_;}
         syncVideoPlayback();refreshVideoControls();showControls();
     }
+    void publishVideoPreview(){
+        if(!valid()||!videoMode()||videoPoster_.isNull()||!videoPreviewReady)return;
+        const auto callback=videoPreviewReady;callback(currentItem()->attachment,videoPoster_,videoDuration_>0?videoDuration_:-1);
+    }
+    QImage videoPoster_;
     void setVideo(const QString& id,std::shared_ptr<const desktop_ui::NativeStoryVideoAsset> asset){
         if(!valid()||!videoMode()||currentItem()->id!=id||!asset)return;
-        resetVideo();videoAsset_=std::move(asset);const auto token=videoToken_;const auto cached=videoAsset_;QPointer<NativePhotoViewer> guard(this);
+        resetVideo();videoPoster_=QImage();videoAsset_=std::move(asset);const auto token=videoToken_;const auto cached=videoAsset_;QPointer<NativePhotoViewer> guard(this);
         const auto accept=[guard,token,cached]{return guard&&guard->videoToken_==token&&guard->videoAsset_==cached&&guard->videoMode()&&guard->valid();};
         desktop_ui::NativeCachedVideoPlayer::Callbacks callbacks;
-        callbacks.frame=[guard,accept](QImage frame,qint64 position,qint64){if(!accept())return;guard->videoFramePosition_=std::max<qint64>(0,position);const bool fit=guard->currentImage().size()!=frame.size();guard->items_[guard->index_].image=std::move(frame);guard->loading_=false;guard->error_.clear();guard->refreshVideoWaiting();if(fit)guard->fitImage();guard->updateControls();guard->update();};
+        callbacks.frame=[guard,accept](QImage frame,qint64 position,qint64){if(!accept())return;guard->videoFramePosition_=std::max<qint64>(0,position);const bool fit=guard->currentImage().size()!=frame.size();guard->items_[guard->index_].image=std::move(frame);guard->loading_=false;guard->error_.clear();guard->refreshVideoWaiting();if(fit)guard->fitImage();guard->updateControls();guard->update();if(guard->videoPoster_.isNull()){guard->videoPoster_=guard->currentImage();guard->publishVideoPreview();}};
         callbacks.frameRate=[guard,accept](qreal fps){if(accept())guard->videoFrameRate_=fps;};
         callbacks.position=[guard,accept](qint64 value){if(accept()&&!guard->videoSeeking_){guard->videoPosition_=std::max<qint64>(0,value);guard->refreshVideoControls();}};
-        callbacks.duration=[guard,accept](qint64 value){if(accept()){guard->videoDuration_=std::max<qint64>(0,value);guard->refreshVideoControls();}};
+        callbacks.duration=[guard,accept](qint64 value){if(accept()){guard->videoDuration_=std::max<qint64>(0,value);guard->refreshVideoControls();guard->publishVideoPreview();}};
         callbacks.finished=[guard,accept]{if(!accept())return;guard->videoEnded_=true;guard->videoPaused_=true;guard->videoPosition_=guard->videoDuration_;guard->syncVideoPlayback();guard->refreshVideoControls();guard->showControls();};
         callbacks.waiting=[guard,accept](bool waiting){if(accept()){guard->videoDecoderWaiting_=waiting;guard->refreshVideoWaiting();}};
         callbacks.playbackRate=[guard,accept](qreal rate){if(!accept())return;guard->videoSpeed_=rate;guard->refreshVideoControls();const auto changed=guard->playbackSpeedChanged;if(changed)changed(rate);};
@@ -6753,7 +6759,7 @@ protected:
         }
     }
 private:
-    void resetVideo(){if(videoStepper_)videoStepper_->cancel();if(videoChapter_)videoChapter_->cancel();if(videoCaption_){videoCaption_->cancelInteraction();videoCaption_->hide();}videoFrameRate_=0.;videoFramePosition_=0;if(videoBoost_)videoBoost_->cancel();lastVideoBodyTap_=false;if(pip_){const auto panel=pip_;pip_=nullptr;panel->retire();}if(videoSettingsMenu_)videoSettingsMenu_->close();videoSpeed_=1.;if(videoControls_)videoControls_->cancelInteraction();++videoToken_;videoPlayer_.reset();videoAsset_.reset();videoWaiting_.reset();videoPosition_=videoDuration_=0;videoPaused_=videoEnded_=videoSeeking_=videoMenuPaused_=videoDecoderWaiting_=false;}
+    void resetVideo(){videoPoster_=QImage();if(videoStepper_)videoStepper_->cancel();if(videoChapter_)videoChapter_->cancel();if(videoCaption_){videoCaption_->cancelInteraction();videoCaption_->hide();}videoFrameRate_=0.;videoFramePosition_=0;if(videoBoost_)videoBoost_->cancel();lastVideoBodyTap_=false;if(pip_){const auto panel=pip_;pip_=nullptr;panel->retire();}if(videoSettingsMenu_)videoSettingsMenu_->close();videoSpeed_=1.;if(videoControls_)videoControls_->cancelInteraction();++videoToken_;videoPlayer_.reset();videoAsset_.reset();videoWaiting_.reset();videoPosition_=videoDuration_=0;videoPaused_=videoEnded_=videoSeeking_=videoMenuPaused_=videoDecoderWaiting_=false;}
     void syncVideoPlayback(){if(videoPlayer_)videoPlayer_->setPaused(videoPaused_||videoMenuPaused_||(!isVisible()&&!pip_)||isMinimized());}
     void refreshVideoControls(){if(!videoControls_)return;videoControls_->setCaption(videoMode()&&currentItem()?currentItem()->caption:QString(),videoDuration_);videoControls_->setState({videoPosition_,videoDuration_,videoVolume_,videoPaused_||videoMenuPaused_||!videoPlayer_,videoEnded_,isFullScreen(),(videoPlayer_&&!currentImage().isNull())||(!loading_&&!error_.isEmpty()),!error_.isEmpty(),videoSpeed_});if(videoMode())videoControls_->setGeometry(videoControlsPlacement());refreshVideoCaption();refreshPipState();}
     void refreshVideoCaption(){
@@ -11711,11 +11717,12 @@ private:
                     }
                     if (thumbnail_cache_.size() >= 64) {
                         // Drop an arbitrary entry to keep memory bounded.
+                        video_preview_durations_.remove(thumbnail_cache_.begin().key());
                         thumbnail_cache_.erase(thumbnail_cache_.begin());
                     }
                     thumbnail_cache_.insert(key, QPixmap::fromImage(img));
                     if (messages_ != nullptr) {
-                        messages_->setThumbnailCache(thumbnail_cache_);
+                        messages_->setThumbnailCache(thumbnail_cache_,video_preview_durations_);
                     }
                 }, Qt::QueuedConnection);
             }).detach();
@@ -11913,7 +11920,7 @@ private:
             store_.clear();
             store_.set_account_scope({});
             active_cache_file_.clear();
-            thumbnail_cache_.clear();
+            thumbnail_cache_.clear();video_preview_durations_.clear();
             thumbnail_inflight_.clear();
             conversation_->clear();
             user_->clear();
@@ -15256,7 +15263,7 @@ protected:
         if(usage) {
             qint64 decoded=0; for(auto it=thumbnail_cache_.cbegin();it!=thumbnail_cache_.cend();++it) decoded+=it.value().toImage().sizeInBytes(); const qint64 cache=active_cache_file_.empty() ? 0 : QFileInfo(qstr(active_cache_file_)).size();
             native_settings_section(sheet.body,"Local storage"); native_settings_row(sheet.body,"Chat index",QLocale().formattedDataSize(cache))->setEnabled(false); native_settings_row(sheet.body,"Images in memory",QLocale().formattedDataSize(decoded))->setEnabled(false);
-            auto* clear=native_settings_row(sheet.body,"Clear Local Cache"); QObject::connect(clear,&QPushButton::clicked,sheet.dialog,[this,dialog=QPointer<QDialog>(sheet.dialog)] { if(ask_confirmation(this,"Clear Cache","Remove the local chat index and cached image previews? Your cloud messages will be kept.","Clear",false)!=QMessageBox::Yes) return; thumbnail_cache_.clear(); messages_->setThumbnailCache(thumbnail_cache_); const bool ok=active_cache_file_.empty() || !QFile::exists(qstr(active_cache_file_)) || QFile::remove(qstr(active_cache_file_)); statusBar()->showMessage(ok ? "Local cache cleared" : "The local cache could not be removed",3500); if(dialog) dialog->accept(); show_native_storage_page(true); });
+            auto* clear=native_settings_row(sheet.body,"Clear Local Cache"); QObject::connect(clear,&QPushButton::clicked,sheet.dialog,[this,dialog=QPointer<QDialog>(sheet.dialog)] { if(ask_confirmation(this,"Clear Cache","Remove the local chat index and cached image previews? Your cloud messages will be kept.","Clear",false)!=QMessageBox::Yes) return; thumbnail_cache_.clear();video_preview_durations_.clear(); messages_->setThumbnailCache(thumbnail_cache_,video_preview_durations_); const bool ok=active_cache_file_.empty() || !QFile::exists(qstr(active_cache_file_)) || QFile::remove(qstr(active_cache_file_)); statusBar()->showMessage(ok ? "Local cache cleared" : "The local cache could not be removed",3500); if(dialog) dialog->accept(); show_native_storage_page(true); });
             native_settings_help(sheet.body,"Shared media sizes are not local storage usage. Images can be downloaded again when needed.");
         } else {
             auto* storage=native_settings_row(sheet.body,"Storage Usage",{},"battery"); QObject::connect(storage,&QPushButton::clicked,sheet.dialog,[this] { show_native_storage_page(true); });
@@ -23337,12 +23344,20 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 const auto uploaded=client_->send_attachment("ref_user_hello_blake","Video caption","ordinary-video.mp4","video/mp4",std::string(bytes.constData(),std::size_t(bytes.size())));require(uploaded.ok,"chat video isolated upload fixture failed");
                 store_.apply_sync(client_->conversation_sync());store_.set_selected_conversation("ref_user_hello_blake");conversation_->setText("ref_user_hello_blake");render_store();composer_->setText("Keep ordinary video draft");const auto videoDraft=composer_snapshot();messages_->scrollToBottom();qApp->processEvents();
                 QModelIndex videoIndex;for(int row=0;row<messages_->model()->rowCount();++row)if(messages_->model()->index(row,0).data(desktop_ui::BubbleMessageModel::MessageIdRole).toString()==qstr(uploaded.message_id))videoIndex=messages_->model()->index(row,0);require(videoIndex.isValid(),"chat video timeline row missing");
-                QStyleOptionViewItem videoOption;videoOption.widget=messages_;videoOption.rect=messages_->visualRect(videoIndex);auto* videoDelegate=dynamic_cast<desktop_ui::BubbleDelegate*>(messages_->itemDelegate());require(videoDelegate,"chat video delegate missing");const auto hit=videoDelegate->attachmentCardRect(videoOption,videoIndex).center();require(messages_->viewport()->rect().contains(hit),"chat video hit outside viewport");
+                QStyleOptionViewItem videoOption;videoOption.widget=messages_;videoOption.rect=messages_->visualRect(videoIndex);auto* videoDelegate=dynamic_cast<desktop_ui::BubbleDelegate*>(messages_->itemDelegate());require(videoDelegate,"chat video delegate missing");require(videoDelegate->attachmentCardRect(videoOption,videoIndex).isEmpty(),"video retained document card");const auto unknownMedia=videoDelegate->photoRect(videoOption,videoIndex);require(unknownMedia.width()>=100&&unknownMedia.height()>=100&&videoIndex.data(desktop_ui::BubbleMessageModel::VideoDurationRole).toLongLong()==-1,"unknown video fabricated duration or media geometry");require(save_gui_smoke_capture(messages_,"chat-video-card-unknown-runtime"),"unknown video card capture failed");const auto hit=unknownMedia.center();require(messages_->viewport()->rect().contains(hit),"chat video hit outside viewport");
                 QMouseEvent down(QEvent::MouseButtonPress,QPointF(hit),QPointF(messages_->viewport()->mapToGlobal(hit)),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier),up(QEvent::MouseButtonRelease,QPointF(hit),QPointF(messages_->viewport()->mapToGlobal(hit)),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);QApplication::sendEvent(messages_->viewport(),&down);QApplication::sendEvent(messages_->viewport(),&up);
                 require(wait([&]{return photo_viewer_&&photo_viewer_->videoMode()&&!photo_viewer_->currentImage().isNull()&&photo_viewer_->videoDuration()>0;}),"actual timeline video did not open real decoder");viewer=photo_viewer_;if(viewer->videoRunning())key(viewer,Qt::Key_Space);require(!viewer->videoRunning(),"video Space did not pause decoder");
                 auto* controls=dynamic_cast<desktop_ui::NativeMediaPlaybackControls*>(viewer->findChild<QWidget*>("mediaPlaybackControls"));const auto expectedControlWidth=std::min(480,viewer->width()-12);const auto expectedControlX=(viewer->width()-expectedControlWidth)/2;
                 std::cout<<"[chat-video-layout] viewer="<<viewer->width()<<"x"<<viewer->height()<<" controls="<<(controls?controls->geometry().x():-1)<<","<<(controls?controls->geometry().y():-1)<<","<<(controls?controls->width():-1)<<","<<(controls?controls->height():-1)<<" dpr="<<viewer->devicePixelRatioF()<<std::endl;
                 require(controls&&controls->x()==expectedControlX&&controls->size()==QSize(expectedControlWidth,72),"chat video source control size/centering drifted");require(viewer->findChild<QToolButton*>("viewerShare")->isHidden()&&viewer->findChild<QToolButton*>("viewerSave")->x()==viewer->width()-138,"ordinary video retained Story share toolbar or shifted Save into controller");
+                require(wait([&]{return !thumbnail_cache_.value(videoIndex.data(desktop_ui::BubbleMessageModel::AttachmentIdRole).toString()).isNull()&&video_preview_durations_.value(videoIndex.data(desktop_ui::BubbleMessageModel::AttachmentIdRole).toString(),-1)>0;}),"decoded video poster/duration not published");
+                require(messages_->verticalScrollBar()->value()>=messages_->verticalScrollBar()->maximum()-2,"decoded poster lost bottom scroll position");
+                require(videoIndex.data(desktop_ui::BubbleMessageModel::VideoDurationRole).toLongLong()==viewer->videoDuration(),"video model duration differs from decoder");
+                require(save_gui_smoke_capture(messages_,"chat-video-card-decoded-runtime"),"decoded video card capture failed");
+                const auto stalePreview=viewer->videoPreviewReady;const auto posterHash=thumbnail_cache_.value(videoIndex.data(desktop_ui::BubbleMessageModel::AttachmentIdRole).toString()).cacheKey();const auto durationBefore=video_preview_durations_;
+                ++session_generation_;QImage staleImage(32,32,QImage::Format_RGB32);staleImage.fill(Qt::green);stalePreview(videoIndex.data(desktop_ui::BubbleMessageModel::AttachmentIdRole).toString(),staleImage,999999);
+                require(thumbnail_cache_.value(videoIndex.data(desktop_ui::BubbleMessageModel::AttachmentIdRole).toString()).cacheKey()==posterHash&&video_preview_durations_==durationBefore,"stale video observer changed cache");--session_generation_;
+                std::cout<<"[ok] actual video message media placeholder/hit/decoded-poster/duration/stale-observer guards\n";
                 const auto ordinaryVideoSize=viewer->size();
                 const auto settleControls=[&]{QMouseEvent move(QEvent::MouseMove,QPointF(viewer->rect().center()),QPointF(viewer->mapToGlobal(viewer->rect().center())),Qt::NoButton,Qt::NoButton,Qt::NoModifier);QApplication::sendEvent(viewer,&move);require(wait([&]{return controls->graphicsEffect()&&controls->graphicsEffect()->property("opacity").toDouble()>=.999;}),"video controls did not settle at full opacity");};
                 viewer->resize(1200,720);qApp->processEvents();settleControls();std::cout<<"[chat-video-wide] viewer="<<viewer->width()<<"x"<<viewer->height()<<" controls_y="<<controls->y()<<std::endl;require(controls->geometry()==QRect(360,642,480,72),"wide video lost primary480x72/6px-bottom layout");capture("chat-video-wide-footer-runtime");
@@ -28411,7 +28426,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         refresh_compose_stash();
         apply_selected_chat_wallpaper();
         messages_->setSearchHighlight(message_search_->text().trimmed(), qstr(focused_id));
-        messages_->setThumbnailCache(thumbnail_cache_);
+        messages_->setThumbnailCache(thumbnail_cache_,video_preview_durations_);
         messages_->refresh();
         if(!composer_reply_target_id_.isEmpty()) { if(composer_target_loaded(composer_snapshot())) refresh_composer_reply_preview(); else hide_composer_reply_bar(); }
         request_thumbnails_for_visible_messages();
@@ -29936,7 +29951,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         auto* title=new NativeSettingsTitle(items.size()==1 ? "Forward Message" : "Forward "+QString::number(items.size())+" Messages");
         title->setFixedHeight(48); title->setContentsMargins(24,0,24,0); root->addWidget(title);
         auto* preview=new NativePeerColorMessagePreview(); preview->setObjectName("forwardOptionsPreview"); preview->setProperty("nativeForwardAllMessages",true);
-        preview->setProperty("nativeSettingsPreviewPadding",10); preview->viewport()->setProperty("nativeSettingsPreviewPadding",10); preview->setBubblePalette(bubble_palette_from_theme()); preview->setThumbnailCache(thumbnail_cache_); root->addWidget(preview);
+        preview->setProperty("nativeSettingsPreviewPadding",10); preview->viewport()->setProperty("nativeSettingsPreviewPadding",10); preview->setBubblePalette(bubble_palette_from_theme()); preview->setThumbnailCache(thumbnail_cache_,video_preview_durations_); root->addWidget(preview);
         auto* optionsLayout=new QVBoxLayout(); optionsLayout->setContentsMargins(0,4,0,4); optionsLayout->setSpacing(0); root->addLayout(optionsLayout);
         auto* names=native_settings_row(optionsLayout,"",{},"forward_name_hide"); names->setObjectName("forwardOptionsNames");
         auto* caption=native_settings_row(optionsLayout,"",{},"forward_caption_hide"); caption->setObjectName("forwardOptionsCaptions"); caption->setVisible(captions>0);
@@ -30802,6 +30817,14 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 && preview_content_sharing_disabled(source)==restricted&&(!page->pictureInPicture()||messageCurrent());
         };
         viewer->contextValid=valid;
+        viewer->videoPreviewReady=[this,valid,messageCurrent,page](QString attachment,QImage image,qint64 duration){
+            if(!valid()||!messageCurrent()||!page->currentItem()->video||page->currentItem()->attachment!=attachment||image.isNull())return;
+            if(image.width()>480||image.height()>480)image=image.scaled(480,480,Qt::KeepAspectRatio,Qt::SmoothTransformation);
+            if(!thumbnail_cache_.contains(attachment)&&thumbnail_cache_.size()>=64){video_preview_durations_.remove(thumbnail_cache_.begin().key());thumbnail_cache_.erase(thumbnail_cache_.begin());}
+            thumbnail_cache_.insert(attachment,QPixmap::fromImage(image));
+            if(duration>=0)video_preview_durations_.insert(attachment,duration);
+            if(messages_)messages_->setThumbnailCache(thumbnail_cache_,video_preview_durations_);
+        };
         viewer->pictureInPictureRestoring=[this,valid,origin]{if(valid())*origin=store_.selected_conversation_id();};
         auto* loader=new NativePhotoImageLoader(viewer,[owner,videoFiles](const QString& attachment,const std::function<bool()>& current) {
             const auto fetched=owner->fetch_attachment(str(attachment));
@@ -31912,7 +31935,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const auto owner = str(scope);
         if (store_.account_scope() != owner) {
             store_.set_account_scope(owner);
-            thumbnail_cache_.clear();
+            thumbnail_cache_.clear();video_preview_durations_.clear();
             thumbnail_inflight_.clear();
             media_request_generations_.clear();
             ++media_view_generation_;
@@ -32116,6 +32139,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     // bytes get decoded into a QPixmap and BubbleListView::setThumbnailCache
     // refreshes. Sized cap is enforced at decode time (240×240).
     QHash<QString, QPixmap> thumbnail_cache_;
+    QHash<QString,qint64> video_preview_durations_;
     QSet<QString> thumbnail_inflight_;
     QWidget* attachment_drop_overlay_ {nullptr};
     QWidget* composer_reply_bar_ {nullptr};

@@ -83,6 +83,7 @@ public:
         VoicePositionRole,
         VoiceDurationRole,
         ThumbnailRole,       // QPixmap from M148 cache (null when missing)
+        VideoDurationRole,   // Actual decoded duration in ms; -1 when unknown.
     };
 
     explicit BubbleMessageModel(QObject* parent = nullptr);
@@ -102,7 +103,8 @@ public:
     // appears in the new map so the delegate repaints with the new image.
     void setVoicePlayback(const QString& id,bool playing,qint64 position,qint64 duration);
     void setSenderNames(const QHash<QString,QString>& names);
-    void setThumbnailCache(const QHash<QString, QPixmap>& thumbnails);
+    void setThumbnailCache(const QHash<QString, QPixmap>& thumbnails,
+                           const QHash<QString,qint64>& videoDurations = {});
 
     int rowCount(const QModelIndex& parent = {}) const override;
     QVariant data(const QModelIndex& index, int role) const override;
@@ -128,6 +130,7 @@ private:
     QString search_query_;
     QString focused_message_id_;
     QHash<QString, QPixmap> thumbnails_;  // M148
+    QHash<QString,qint64> video_durations_;
 };
 
 
@@ -229,7 +232,8 @@ public:
                             const QString& focused_message_id);
     void setVoicePlayback(const QString& id,bool playing,qint64 position,qint64 duration);
     void setSenderNames(const QHash<QString,QString>& names);
-    void setThumbnailCache(const QHash<QString, QPixmap>& thumbnails);  // M148
+    void setThumbnailCache(const QHash<QString, QPixmap>& thumbnails,
+                           const QHash<QString,qint64>& videoDurations = {});  // M148
     QString messageIdAtRow(int row) const;
 
 signals:

@@ -63,16 +63,23 @@ int settings_preview_padding(const QStyleOptionViewItem& option) {
     return option.widget ? std::clamp(option.widget->property("nativeSettingsPreviewPadding").toInt(),0,40) : 0;
 }
 
-// Photo::needsBubble / CountDesiredMediaSize: an ordinary standalone
-// photo has no text bubble padding. Names and quotes keep a bubble.
-bool native_photo(const QModelIndex& index) {
+// Photo::needsBubble / Gif::needsBubble: standalone media has no bubble
+// padding. Names, captions and quotes retain their surrounding bubble.
+bool native_video(const QModelIndex& index) {
+    return !index.data(BubbleMessageModel::DeletedRole).toBool()
+        && !index.data(BubbleMessageModel::AttachmentIdRole).toString().isEmpty()
+        && index.data(BubbleMessageModel::AttachmentMimeRole).toString().startsWith("video/");
+}
+
+bool native_media(const QModelIndex& index) {
+    if(native_video(index)) return true;
     return !index.data(BubbleMessageModel::DeletedRole).toBool()
         && index.data(BubbleMessageModel::AttachmentMimeRole).toString().startsWith("image/")
         && !index.data(BubbleMessageModel::ThumbnailRole).value<QPixmap>().isNull();
 }
 
-bool standalone_photo(const QModelIndex& index) {
-    return native_photo(index)
+bool standalone_media(const QModelIndex& index) {
+    return native_media(index)
         && index.data(BubbleMessageModel::TextRole).toString().isEmpty()
         && index.data(BubbleMessageModel::SenderRole).toString().isEmpty()
         && index.data(BubbleMessageModel::ForwardedFromRole).toString().isEmpty()
@@ -306,7 +313,7 @@ BubbleMessageModel::BubbleMessageModel(QObject* parent)
 
 void BubbleMessageModel::setData(const DesktopChatStore* store,
                                  const std::string& current_user_id) {
-    if(store && account_scope_!=store->account_scope()) { account_scope_=store->account_scope(); voice_durations_.clear(); active_voice_id_.clear(); voice_playing_=false; voice_position_=0; }
+    if(store && account_scope_!=store->account_scope()) { account_scope_=store->account_scope(); thumbnails_.clear(); video_durations_.clear(); voice_durations_.clear(); active_voice_id_.clear(); voice_playing_=false; voice_position_=0; }
     const auto next_conversation=store ? store->selected_conversation_id() : std::string();
     const bool entered=store_!=store || current_user_id_!=current_user_id || conversation_id_!=next_conversation;
     if(entered) unread_anchor_.clear();
@@ -372,11 +379,13 @@ void BubbleMessageModel::setSenderNames(const QHash<QString,QString>& names) {
     if(rowCount()>0) emit dataChanged(index(0),index(rowCount()-1),{SenderRole,AvatarNameRole,ReplyToSenderRole});
 }
 
-void BubbleMessageModel::setThumbnailCache(const QHash<QString, QPixmap>& thumbnails) {
+void BubbleMessageModel::setThumbnailCache(const QHash<QString, QPixmap>& thumbnails,
+                                            const QHash<QString,qint64>& videoDurations) {
     thumbnails_ = thumbnails;
+    video_durations_ = videoDurations;
     if (!messages_.empty()) {
         emit dataChanged(index(0), index(static_cast<int>(messages_.size()) - 1),
-                         {ThumbnailRole});
+                         {ThumbnailRole,VideoDurationRole});
     }
 }
 
@@ -428,7 +437,7 @@ QVariant BubbleMessageModel::data(const QModelIndex& index, int role) const {
         case AvatarNameRole: { const auto id=QString::fromStdString(m.sender_user_id); return sender_names_.value(id,id); }
         case ColorSeedRole: return QString::fromStdString(conv && conv->peer_kind=="channel" ? conv->conversation_id : m.sender_user_id);
         case TailRole: return !m.message_id.empty() && m.text.rfind("[system]",0)!=0 && (!sample_metadata_enabled_ || m.text.rfind("[date]",0)!=0) && !adjacent(row+1)
-            && !(!m.deleted && m.mime_type.rfind("image/",0)==0 && strip_message_markers(QString::fromStdString(m.text),sample_metadata_enabled_).trimmed().isEmpty());
+            && !(!m.deleted && (m.mime_type.rfind("image/",0)==0 || m.mime_type.rfind("video/",0)==0) && strip_message_markers(QString::fromStdString(m.text),sample_metadata_enabled_).trimmed().isEmpty());
         case MessageIdRole:    return QString::fromStdString(m.message_id);
         case OutgoingRole:     return m.sender_user_id==current_user_id_ && (!conv || conv->peer_kind!="channel");
         case SenderRole: {
@@ -505,6 +514,7 @@ QVariant BubbleMessageModel::data(const QModelIndex& index, int role) const {
         case VoicePlayingRole: return active_voice_id_==QString::fromStdString(m.message_id) && voice_playing_;
         case VoicePositionRole: return active_voice_id_==QString::fromStdString(m.message_id) ? voice_position_ : qint64(0);
         case VoiceDurationRole: return voice_durations_.value(QString::fromStdString(conversation_id_+"/"+m.message_id));
+        case VideoDurationRole: return m.deleted ? qint64(-1) : video_durations_.value(QString::fromStdString(m.attachment_id),-1);
         case ThumbnailRole: {
             if(m.deleted) return QVariant::fromValue(QPixmap());
             if (m.attachment_id.empty()) return QVariant::fromValue(QPixmap());
@@ -545,6 +555,7 @@ QHash<int, QByteArray> BubbleMessageModel::roleNames() const {
         {AttachmentIdRole,  "attachmentId"},
         {AttachmentMimeRole,"attachmentMime"},
         {FilenameRole,      "filename"},
+        {VideoDurationRole, "videoDuration"},
         {SizeBytesRole,     "sizeBytes"},
         {BottomViewsRole,   "bottomViews"},
         {BottomRepliesRole, "bottomReplies"},
@@ -618,13 +629,13 @@ QVector<QPair<QString,QRect>> BubbleDelegate::reactionRects(const QStyleOptionVi
     if(!selectable_timeline_message(index)) return result;
     auto option=original; option.rect.setTop(option.rect.top()+topPadding(original,index));
     const auto layout=measure(index,option.rect.width()); if(layout.reactionsHeight<=0) return result;
-    const bool outgoing=index.data(BubbleMessageModel::OutgoingRole).toBool(),photo=native_photo(index) && layout.textHeight==0;
+    const bool outgoing=index.data(BubbleMessageModel::OutgoingRole).toBool(),photo=native_media(index) && layout.textHeight==0;
     int x=outgoing ? option.rect.right()-kSideMargin-layout.bubbleSize.width() : option.rect.left()+kSideMargin+(index.data(BubbleMessageModel::AvatarSeedRole).toString().isEmpty() ? 0 : kAvatarSize+kAvatarBubbleGap-1);
     const int right=x+layout.bubbleSize.width()-1;
     x+=qRound(selection_progress_*std::clamp(qreal(option.rect.right()-right-11-30),-30.,0.));
     x+=photo ? 0 : kBubblePaddingX;
     const int width=layout.bubbleSize.width()-(photo ? 0 : 2*kBubblePaddingX),left=x;
-    const int topInset=standalone_photo(index) || (native_photo(index) && layout.senderHeight+layout.forwardedHeight+layout.replyHeight==0) ? 0 : kBubblePaddingY;
+    const int topInset=standalone_media(index) || (native_media(index) && layout.senderHeight+layout.forwardedHeight+layout.replyHeight==0) ? 0 : kBubblePaddingY;
     int y=option.rect.top()+message_top_padding(index)+topInset+layout.senderHeight+layout.forwardedHeight+layout.replyHeight+layout.pinnedHeight+layout.thumbnailHeight+layout.fileCardHeight+layout.pollCardHeight+layout.systemHeight+layout.textHeight+layout.linkPreviewHeight+5;
     for(const auto& chip:native_reaction_chips(index.data(BubbleMessageModel::ReactionsRole).toString(),width)) {
         if(x!=left && x+chip.width>left+width) { x=left; y+=26; }
@@ -634,12 +645,12 @@ QVector<QPair<QString,QRect>> BubbleDelegate::reactionRects(const QStyleOptionVi
 }
 
 QRect BubbleDelegate::photoRect(const QStyleOptionViewItem& original,const QModelIndex& index) const {
-    if(!index.isValid() || index.data(BubbleMessageModel::DeletedRole).toBool() || !native_photo(index)) return {};
+    if(!index.isValid() || index.data(BubbleMessageModel::DeletedRole).toBool() || !native_media(index)) return {};
     auto option=original; option.rect.setTop(option.rect.top()+topPadding(original,index));
     const auto layout=measure(index,option.rect.width()); if(layout.thumbnailHeight<=0) return {};
     const bool outgoing=index.data(BubbleMessageModel::OutgoingRole).toBool(),avatar=!index.data(BubbleMessageModel::AvatarSeedRole).toString().isEmpty();
     const int x=outgoing ? option.rect.right()-kSideMargin-layout.bubbleSize.width() : option.rect.left()+kSideMargin+(avatar ? kAvatarSize+kAvatarBubbleGap-1 : 0);
-    const int inset=standalone_photo(index) || layout.senderHeight+layout.forwardedHeight+layout.replyHeight==0 ? 0 : kBubblePaddingY;
+    const int inset=standalone_media(index) || layout.senderHeight+layout.forwardedHeight+layout.replyHeight==0 ? 0 : kBubblePaddingY;
     const int y=option.rect.top()+message_top_padding(index)+inset+layout.senderHeight+layout.forwardedHeight+layout.replyHeight;
     return QRect(x,y,layout.thumbnailWidth,layout.thumbnailHeight-(layout.textHeight>0 ? 5 : 0));
 }
@@ -717,7 +728,7 @@ QString BubbleDelegate::formatTime(qint64 ms) const {
 BubbleDelegate::LayoutMetrics BubbleDelegate::measure(const QModelIndex& index,
                                                       int viewportWidth) const {
     LayoutMetrics m;
-    const bool photo=native_photo(index);
+    const bool photo=native_media(index);
     const int avatarSpace=index.data(BubbleMessageModel::AvatarSeedRole).toString().isEmpty() ? 0 : kAvatarSize+kAvatarBubbleGap;
     int contentMax = photo ? maxBubbleContentWidth(viewportWidth-avatarSpace)
         : std::max(kMinBubbleWidth,maxBubbleContentWidth(viewportWidth)-avatarSpace);
@@ -746,11 +757,12 @@ BubbleDelegate::LayoutMetrics BubbleDelegate::measure(const QModelIndex& index,
     // Photo::countCurrentSize: full-width media uses maxMediaSize430;
     // captions/names/quotes retain the surrounding message bubble.
     const QPixmap thumb = index.data(BubbleMessageModel::ThumbnailRole).value<QPixmap>();
-    if (standalone_photo(index)) {
+    const QSize mediaSize=thumb.isNull() ? QSize(1,1) : thumb.size();
+    if (standalone_media(index)) {
         // Native maxMediaSize430 / minPhotoSize100; downscale original media
         // before fitting the available column. Do not enlarge a normal small photo.
         const int available=std::min(430,contentMax+2*kBubblePaddingX);
-        QSize desired=thumb.size();
+        QSize desired=mediaSize;
         if(desired.width()>430 || desired.height()>430) desired.scale(430,430,Qt::KeepAspectRatio);
         if(desired.width()>available || desired.height()>available) desired.scale(available,available,Qt::KeepAspectRatio);
         const auto stamp=bottom_info_text(formatTime(index.data(BubbleMessageModel::CreatedAtMsRole).toLongLong()),QString(),index.data(BubbleMessageModel::EditedRole).toBool());
@@ -761,17 +773,19 @@ BubbleDelegate::LayoutMetrics BubbleDelegate::measure(const QModelIndex& index,
     }
     if(photo) {
         const int available=std::min(430,contentMax+2*kBubblePaddingX);
-        auto desired=thumb.size(); if(desired.width()>430 || desired.height()>430) desired.scale(430,430,Qt::KeepAspectRatio);
+        auto desired=mediaSize; if(desired.width()>430 || desired.height()>430) desired.scale(430,430,Qt::KeepAspectRatio);
         const auto caption=strip_message_markers(text,index.data(BubbleMessageModel::SampleMetadataRole).toBool());
         const QFontMetrics fm(base_font(13));
         const int captionWidth=caption.isEmpty() ? 0 : fm.boundingRect(QRect(0,0,contentMax,1),Qt::TextWordWrap,caption).width()+2*kBubblePaddingX;
         const int optimalWidth=std::min(430,std::max({200,desired.width(),desired.height(),captionWidth}));
         int optimalHeight=std::max(100,desired.height());
-        if(photo_resize_may_expand({optimalWidth,optimalHeight},thumb.size())) optimalHeight=std::max(optimalHeight,optimalWidth*thumb.height()/thumb.width());
+        if(native_video(index)) optimalHeight=std::max(optimalHeight,std::min(optimalWidth*mediaSize.height()/mediaSize.width(),optimalHeight*4/3));
+        else if(photo_resize_may_expand({optimalWidth,optimalHeight},thumb.size())) optimalHeight=std::max(optimalHeight,optimalWidth*thumb.height()/thumb.width());
         if(desired.width()>available || desired.height()>available) desired.scale(available,available,Qt::KeepAspectRatio);
         m.thumbnailWidth=std::min(available,std::max({200,desired.width(),captionWidth}));
         m.thumbnailHeight=std::max(100,desired.height());
-        if(photo_resize_may_expand({m.thumbnailWidth,m.thumbnailHeight},thumb.size())) m.thumbnailHeight=std::max(m.thumbnailHeight,m.thumbnailWidth*thumb.height()/thumb.width());
+        if(native_video(index)) m.thumbnailHeight=std::max(m.thumbnailHeight,std::min(m.thumbnailWidth*mediaSize.height()/mediaSize.width(),m.thumbnailHeight*4/3));
+        else if(photo_resize_may_expand({m.thumbnailWidth,m.thumbnailHeight},thumb.size())) m.thumbnailHeight=std::max(m.thumbnailHeight,m.thumbnailWidth*thumb.height()/thumb.width());
         if(m.thumbnailWidth>=optimalWidth) m.thumbnailHeight=std::min(m.thumbnailHeight,optimalHeight);
         contentMax=std::max(1,m.thumbnailWidth-2*kBubblePaddingX);
     } else if (!thumb.isNull()) {
@@ -782,7 +796,7 @@ BubbleDelegate::LayoutMetrics BubbleDelegate::measure(const QModelIndex& index,
         m.thumbnailWidth  = scaled.width();
         m.thumbnailHeight = scaled.height() + 6;  // 6px gap below image
     }
-    if ((!filename.isEmpty() || !index.data(BubbleMessageModel::AttachmentIdRole).toString().isEmpty()) && !mimeType.startsWith(QStringLiteral("image/"))) {
+    if ((!filename.isEmpty() || !index.data(BubbleMessageModel::AttachmentIdRole).toString().isEmpty()) && !mimeType.startsWith(QStringLiteral("image/")) && !native_video(index)) {
         m.fileCardHeight = 44;
     }
     if (pollMessage) {
@@ -955,7 +969,7 @@ void BubbleDelegate::paint(QPainter* painter,
 
     // Message::needInfoDisplay keeps reactions outside a photo that ends
     // the bubble, including photos with a name/forward/reply header.
-    const bool photoReactionsOutside=native_photo(index) && layout.textHeight==0 && layout.reactionsHeight>0;
+    const bool photoReactionsOutside=native_media(index) && layout.textHeight==0 && layout.reactionsHeight>0;
     const auto bubbleBody=photoReactionsOutside ? bubbleRect.adjusted(0,0,0,-layout.reactionsHeight) : bubbleRect;
     const auto id=index.data(BubbleMessageModel::MessageIdRole).toString();
     const bool selected=selected_ids_.contains(id);
@@ -978,7 +992,7 @@ void BubbleDelegate::paint(QPainter* painter,
     const bool attached_previous=index.data(BubbleMessageModel::AttachedPreviousRole).toBool();
     const bool attached_next=index.data(BubbleMessageModel::AttachedNextRole).toBool();
     const bool tail=index.data(BubbleMessageModel::TailRole).toBool();
-    const bool standalonePhoto=standalone_photo(index);
+    const bool standalonePhoto=standalone_media(index);
     const auto body_path=native_bubble_path(QRectF(bubbleBody),outgoing,attached_previous,attached_next,tail);
     if(!standalonePhoto) {
     const auto shadow=native_bubble_shadow(outgoing);
@@ -1048,7 +1062,7 @@ void BubbleDelegate::paint(QPainter* painter,
     }
 
     // ---- inner content ----
-    const bool embeddedPhoto=native_photo(index) && !standalonePhoto;
+    const bool embeddedPhoto=native_media(index) && !standalonePhoto;
     const int contentTop=embeddedPhoto && layout.senderHeight+layout.forwardedHeight+layout.replyHeight==0 ? 0 : kBubblePaddingY;
     QRect content = standalonePhoto ? bubbleRect : bubbleRect.adjusted(kBubblePaddingX,contentTop,-kBubblePaddingX,-kBubblePaddingY);
     int y = content.top();
@@ -1100,20 +1114,47 @@ void BubbleDelegate::paint(QPainter* painter,
     // Image information is painted once, with the common bottom-info state.
     if (layout.thumbnailHeight > 0) {
         const QPixmap thumb = index.data(BubbleMessageModel::ThumbnailRole).value<QPixmap>();
-        if (!thumb.isNull()) {
-            const bool photo=native_photo(index);
+        const bool video=native_video(index);
+        if (!thumb.isNull() || video) {
+            const bool photo=native_media(index);
             const QSize target(layout.thumbnailWidth,layout.thumbnailHeight-(layout.textHeight>0 ? (photo ? 5 : 6) : 0));
             const int imageLeft=embeddedPhoto ? bubbleRect.left() : content.left();
-            QPixmap scaled=thumb.scaled(target,photo ? Qt::KeepAspectRatioByExpanding : Qt::KeepAspectRatio,Qt::SmoothTransformation);
+            const QRect media(imageLeft,y,target.width(),target.height());
             if(photo) {
-                scaled=scaled.copy((scaled.width()-target.width())/2,(scaled.height()-target.height())/2,target.width(),target.height());
-                painter->save(); const auto rounded=standalonePhoto ? QRect(content.left(),y,target.width(),target.height()) : bubbleBody;
+                painter->save(); const auto rounded=standalonePhoto ? media : bubbleBody;
                 painter->setClipPath(native_bubble_path(QRectF(rounded),outgoing,attached_previous,attached_next,false));
-                painter->setClipRect(QRect(imageLeft,y,target.width(),target.height()),Qt::IntersectClip);
+                painter->setClipRect(media,Qt::IntersectClip);
             }
-            painter->drawPixmap(imageLeft,y,scaled);
-            if(selected) painter->fillRect(QRect(imageLeft,y,scaled.width(),scaled.height()),selection_palette_.overlay);
-            if(layout.textHeight==0) imageInfoBounds=QRect(imageLeft,y,scaled.width(),scaled.height());
+            if(thumb.isNull()) painter->fillRect(media,QColor(palette_.text_muted));
+            else {
+                QPixmap scaled=thumb.scaled(target,photo ? Qt::KeepAspectRatioByExpanding : Qt::KeepAspectRatio,Qt::SmoothTransformation);
+                if(photo) scaled=scaled.copy((scaled.width()-target.width())/2,(scaled.height()-target.height())/2,target.width(),target.height());
+                painter->drawPixmap(imageLeft,y,scaled);
+            }
+            if(selected) painter->fillRect(media,selection_palette_.overlay);
+            if(video) {
+                using Info=design::NativeImageInfoColor;
+                auto background=design::native_image_info_color(selected ? Info::SelectedBackground : Info::Background);
+                auto controlBackground=background;if(hovered&&!selected)controlBackground.setAlpha(0x74);
+                const QRect play(media.center().x()-22,media.center().y()-22,44,44);
+                painter->setPen(Qt::NoPen);painter->setBrush(controlBackground);painter->drawEllipse(play);
+                const auto foreground=design::native_image_info_color(Info::Foreground);
+                desktop_assets::application_grayscale_icon(":/controls/history_file_play",foreground).paint(painter,play.adjusted(6,6,-6,-6));
+                const auto duration=index.data(BubbleMessageModel::VideoDurationRole).toLongLong();
+                const auto bytes=index.data(BubbleMessageModel::SizeBytesRole).toLongLong();
+                QString status;
+                if(duration>=0) {const auto seconds=duration/1000;status=seconds>=3600 ? QString("%1:%2:%3").arg(seconds/3600).arg(seconds/60%60,2,10,QLatin1Char('0')).arg(seconds%60,2,10,QLatin1Char('0')) : QString("%1:%2").arg(seconds/60).arg(seconds%60,2,10,QLatin1Char('0'));}
+                else if(bytes>0) status=bytes>=1024*1024 ? QString::number(bytes/(1024.*1024.),'f',1)+" MB" : bytes>=1024 ? QString::number(bytes/1024.,'f',1)+" KB" : QString::number(bytes)+" B";
+                if(!status.isEmpty()) {
+                    painter->setFont(base_font(13));const auto metrics=painter->fontMetrics();
+                    const int maxText=std::max(0,media.width()-24);
+                    if(metrics.horizontalAdvance(status)>maxText)status=metrics.elidedText(status,Qt::ElideRight,maxText);
+                    const QRect badge(media.left()+4,media.top()+4,metrics.horizontalAdvance(status)+16,metrics.height()+4);
+                    painter->setPen(Qt::NoPen);painter->setBrush(background);painter->drawRoundedRect(badge,4,4);
+                    painter->setPen(foreground);painter->drawText(badge.adjusted(8,2,-8,-2),Qt::AlignLeft|Qt::AlignVCenter,status);
+                }
+            }
+            if(layout.textHeight==0) imageInfoBounds=media;
             if(photo) painter->restore();
             y += layout.thumbnailHeight;
         }
@@ -1573,8 +1614,32 @@ void BubbleListView::setSenderNames(const QHash<QString,QString>& names) {
 
 void BubbleListView::setVoicePlayback(const QString& id,bool playing,qint64 position,qint64 duration) { model_->setVoicePlayback(id,playing,position,duration); }
 
-void BubbleListView::setThumbnailCache(const QHash<QString, QPixmap>& thumbnails) {
-    model_->setThumbnailCache(thumbnails);
+void BubbleListView::setThumbnailCache(const QHash<QString, QPixmap>& thumbnails,
+                                       const QHash<QString,qint64>& videoDurations) {
+    // Decoding a first poster can change row height. Keep a reader's visible
+    // message at its pixel offset, or follow the bottom if already there.
+    const bool follow=verticalScrollBar()->value()>=verticalScrollBar()->maximum()-2;
+    QPersistentModelIndex anchor;
+    int offset=0;
+    if(!follow) {
+        const auto top=indexAt(QPoint(viewport()->width()/2,1));
+        for(int row=top.isValid()?top.row():0;row<model_->rowCount();++row) {
+            const auto item=model_->index(row);
+            if(!visualRect(item).intersects(viewport()->rect()))break;
+            if(!model_->messageIdAt(row).isEmpty()){anchor=item;offset=visualRect(item).top();break;}
+        }
+    }
+    const int oldValue=verticalScrollBar()->value();
+    const bool wasRestoring=restoring_viewport_;
+    restoring_viewport_=true;
+    model_->setThumbnailCache(thumbnails,videoDurations);
+    doItemsLayout();
+    if(follow)scrollToBottom();
+    else if(anchor.isValid()){scrollTo(anchor,QAbstractItemView::PositionAtTop);verticalScrollBar()->setValue(verticalScrollBar()->value()-offset);}
+    else verticalScrollBar()->setValue(oldValue);
+    restoring_viewport_=wasRestoring;
+    follow_bottom_=follow;
+    updateCornerNavigation(false);
     viewport()->update();
 }
 
@@ -1684,7 +1749,7 @@ void BubbleListView::mouseMoveEvent(QMouseEvent* event) {
         initViewItemOption(&option);
         option.rect = visualRect(idx);
         for(const auto& reaction:delegate_->reactionRects(option,idx)) if(reaction.second.contains(event->pos())) overAction=true;
-        overAction = overAction || delegate_->actionButtonRect(option, idx).contains(event->pos()) || delegate_->attachmentCardRect(option,idx).contains(event->pos());
+        overAction = overAction || delegate_->actionButtonRect(option, idx).contains(event->pos()) || delegate_->attachmentCardRect(option,idx).contains(event->pos()) || delegate_->photoRect(option,idx).contains(event->pos());
     }
     if (overAction) {
         viewport()->setCursor(Qt::PointingHandCursor);
