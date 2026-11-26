@@ -115,6 +115,7 @@
 #include <QtMultimedia/QMediaDevices>
 #include <QtMultimedia/QMediaPlayer>
 #include <QtMultimedia/QMediaMetaData>
+#include <QtMultimedia/QMediaMetaData>
 #include <QtMultimedia/QVideoSink>
 #include <QtMultimedia/QVideoFrame>
 #include <QtMultimedia/QVideoFrameFormat>
@@ -4607,6 +4608,10 @@ struct NativeCachedVideoPlayer::State : std::enable_shared_from_this<State> {
         QObject::connect(&player,&QMediaPlayer::durationChanged,&events,[this](qint64 value) {
             const auto state=shared_from_this();
             QMetaObject::invokeMethod(qApp,[state,value] { if(!state->closed && state->context && state->callbacks.duration) state->callbacks.duration(value); },Qt::QueuedConnection);
+        });
+        QObject::connect(&player,&QMediaPlayer::metaDataChanged,&events,[this,&player] {
+            const auto value=player.metaData().value(QMediaMetaData::VideoFrameRate).toDouble();const auto fps=std::isfinite(value)&&value>0?value:0.;const auto state=shared_from_this();
+            QMetaObject::invokeMethod(qApp,[state,fps] { if(!state->closed && state->context && state->callbacks.frameRate)state->callbacks.frameRate(fps); },Qt::QueuedConnection);
         });
         QObject::connect(&player,&QMediaPlayer::errorOccurred,&events,[this,&events,&failed](auto,const QString& error) { failed=true; if(!closed) postError(error); events.quit(); });
         const auto applyCommands=[this,&player,&events,&appliedPause,&audio,&appliedVolume,&appliedRate] {

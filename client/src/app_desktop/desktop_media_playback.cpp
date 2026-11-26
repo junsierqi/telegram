@@ -16,6 +16,7 @@
 #include <QPainterPath>
 #include <QPainterPathStroker>
 #include <QPointer>
+#include <QRegion>
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QTimer>
@@ -77,15 +78,18 @@ public:
     void assign(qreal value,qreal received=0.){if(!down_&&!wheelFinished_.isActive()){value_=unit(value);const QSignalBlocker b(this);QSlider::setValue(qRound(value_*10000));}received_=unit(received);update();}
     bool changing()const{return down_||wheelFinished_.isActive();}
     void setSpeedStyle(){speedStyle_=true;setMinimumHeight(0);setMaximumHeight(QWIDGETSIZE_MAX);update();}
+    void setDividers(std::vector<qreal> positions){dividers_=std::move(positions);update();}
     void cancel(){down_=false;wheelFinished_.stop();if(mouseGrabber()==this)releaseMouse();animate(hasFocus()||underMouse()?1.:0.);}
 protected:
     void paintEvent(QPaintEvent*)override{
         QPainter p(this);p.setRenderHint(QPainter::Antialiasing);p.setPen(Qt::NoPen);
         if(speedStyle_){const auto active=ink("mediaviewTextLinkFg",QColor("#52b2f2")),inactive=ink("mediaviewMenuBgOver",QColor("#3a4047"));p.setBrush(inactive);p.drawRoundedRect(QRectF(0,height()/2.-3,width(),6),3,3);p.setBrush(active);p.drawRoundedRect(QRectF(0,height()/2.-3,width()*value_,6),3,3);p.drawEllipse(QPointF(value_*std::max(0,width()-6)+3,height()/2.),3,3);return;}
         const auto active=mix(ink("mediaviewPlaybackActive",QColor(199,199,199)),ink("mediaviewPlaybackActiveOver",Qt::white),over_);
+        p.save();QRegion gaps;for(const auto position:dividers_)gaps+=QRect(qRound(position*width())-1,(height()-10)/2,2,10);if(!gaps.isEmpty())p.setClipRegion(QRegion(rect())-gaps);
         p.setBrush(ink("mediaviewPlaybackInactive",QColor(37,37,37)));p.drawRoundedRect(QRectF(0,4.5,width(),3),1.5,1.5);
         p.setBrush(ink("mediaviewPlaybackInactiveOver",QColor(71,71,71)));p.drawRoundedRect(QRectF(0,4.5,width()*std::max(value_,received_),3),1.5,1.5);
         p.setBrush(active);p.drawRoundedRect(QRectF(0,4.5,width()*value_,3),1.5,1.5);
+        p.restore();
         const auto marker=isEnabled()?over_:0.;if(marker>0){const auto x=value_*std::max(0,width()-12)+6;p.drawEllipse(QPointF(x,6),6*marker,6*marker);}
     }
     void enterEvent(QEnterEvent* e)override{animate(1.);QSlider::enterEvent(e);}
@@ -103,7 +107,7 @@ private:
     void animate(qreal v){hover_.stop();hover_.setStartValue(over_);hover_.setEndValue(v);hover_.start();}
     void from(qreal x){value_=unit(x/std::max(1,width()));if(adjust)value_=unit(adjust(value_));update();emitValue(false);}
     void emitValue(bool finished){const auto callback=changed;if(callback)callback(value_,finished);}
-    bool volume_=false,down_=false,speedStyle_=false;qreal value_=0.,received_=0.,over_=0.;NativeVariantAnimation hover_;QTimer wheelFinished_;
+    bool volume_=false,down_=false,speedStyle_=false;qreal value_=0.,received_=0.,over_=0.;NativeVariantAnimation hover_;QTimer wheelFinished_;std::vector<qreal> dividers_;
 };
 } // namespace
 struct NativeMediaPlaybackControls::Impl {
@@ -114,6 +118,7 @@ struct NativeMediaPlaybackControls::Impl {
     QGraphicsOpacityEffect* opacity=nullptr;
     qint64 seeking=-1;
     qreal lastVolume=1.;
+    QString caption;qint64 captionDuration=-1;std::vector<NativeMediaTimestamp> timestamps;bool labels=false;int chapterIndex=-1;NativeMediaTimestampLabel* chapter=nullptr;
 };
 NativeMediaPlaybackControls::NativeMediaPlaybackControls(QWidget* parent):QWidget(parent),impl_(std::make_unique<Impl>()){
     setObjectName("mediaPlaybackControls");resize(480,72);setAttribute(Qt::WA_TranslucentBackground);setStyleSheet("background:transparent;");
@@ -141,12 +146,24 @@ void NativeMediaPlaybackControls::setState(State state){auto& s=*impl_;state.dur
     s.settings->configureSettings(NativeMediaSpeedSlider::normalizedSpeed(state.speed));s.settings->setEnabled(state.ready&&!state.retry);s.pip->setEnabled(state.ready&&!state.retry);
     s.seek->setEnabled(state.ready&&state.duration>0);s.seek->assign(state.duration?double(state.position)/state.duration:0.,state.ready?1.:0.);s.volumeSlider->assign(state.volume);refreshTimes();update();
 }
-void NativeMediaPlaybackControls::refreshTimes(){auto& s=*impl_;const auto p=s.seeking>=0?s.seeking:s.state.position;s.already->setText(durationText(p));s.left->setText(QString(QChar(8722))+durationText(s.state.duration-p));const auto color=ink("mediaviewPlaybackProgressFg",QColor(255,255,255,199));const auto css=QString("background:transparent;color:rgba(%1,%2,%3,%4);font-family:\"Open Sans\";font-size:12px;font-weight:600;padding:0;margin:0;border:0;").arg(color.red()).arg(color.green()).arg(color.blue()).arg(color.alpha());for(auto* label:{s.already,s.left}){if(label->styleSheet()!=css)label->setStyleSheet(css);label->adjustSize();}layoutControls();}
-void NativeMediaPlaybackControls::layoutControls(){auto& s=*impl_;if(!s.already)return;s.already->move(14,46);s.left->move(width()-14-s.left->width(),46);s.seek->setGeometry(24+s.already->width(),49,std::max(1,width()-48-s.already->width()-s.left->width()),12);s.play->move((width()-40)/2,2);s.volume->move(6,6);s.volumeSlider->setGeometry(41,16,75,12);s.full->move(width()-112,6);s.settings->move(width()-40,6);s.pip->move(width()-76,6);}
+void NativeMediaPlaybackControls::refreshTimes(){auto& s=*impl_;const auto p=s.seeking>=0?s.seeking:s.state.position;s.already->setText(durationText(p));s.left->setText(QString(QChar(8722))+durationText(s.state.duration-p));const auto color=ink("mediaviewPlaybackProgressFg",QColor(255,255,255,199));const auto css=QString("background:transparent;color:rgba(%1,%2,%3,%4);font-family:\"Open Sans\";font-size:12px;font-weight:600;padding:0;margin:0;border:0;").arg(color.red()).arg(color.green()).arg(color.blue()).arg(color.alpha());for(auto* label:{s.already,s.left}){if(label->styleSheet()!=css)label->setStyleSheet(css);label->adjustSize();}layoutControls();updateChapterLabel();}
+void NativeMediaPlaybackControls::layoutControls(){auto& s=*impl_;if(!s.already)return;s.already->move(14,46);s.left->move(width()-14-s.left->width(),46);s.seek->setGeometry(24+s.already->width(),49,std::max(1,width()-48-s.already->width()-s.left->width()),12);s.play->move((width()-40)/2,2);s.volume->move(6,6);s.volumeSlider->setGeometry(41,16,75,12);s.full->move(width()-112,6);s.settings->move(width()-40,6);s.pip->move(width()-76,6);if(s.chapter)s.chapter->setGeometry(s.seek->x(),63,s.seek->width(),s.chapter->height());}
 void NativeMediaPlaybackControls::resizeEvent(QResizeEvent* e){QWidget::resizeEvent(e);layoutControls();}
 void NativeMediaPlaybackControls::paintEvent(QPaintEvent*){QPainter p(this);p.setRenderHint(QPainter::Antialiasing);p.setPen(Qt::NoPen);p.setBrush(ink("mediaviewSaveMsgBg",QColor(44,48,51,229)));p.drawRoundedRect(rect(),9,9);}
 void NativeMediaPlaybackControls::mousePressEvent(QMouseEvent* e){e->accept();}
 void NativeMediaPlaybackControls::setFadeOpacity(qreal opacity){impl_->opacity->setOpacity(unit(opacity));setAttribute(Qt::WA_TransparentForMouseEvents,opacity<=0.);}
+void NativeMediaPlaybackControls::setCaption(const QString& text,qint64 duration){
+    auto& s=*impl_;if(s.caption==text&&s.captionDuration==duration)return;s.caption=text;s.captionDuration=duration;s.timestamps=native_media_timestamps(text,duration);s.labels=std::any_of(s.timestamps.begin(),s.timestamps.end(),[](const auto& value){return !value.label.isEmpty();});std::vector<qreal> dividers;
+    if(duration>0)for(const auto& value:s.timestamps)if(value.position>0)dividers.push_back(value.progress);s.seek->setDividers(std::move(dividers));
+    if(s.labels){if(!s.chapter)s.chapter=new NativeMediaTimestampLabel(this);s.chapter->show();}else if(s.chapter){s.chapter->setText({},1);s.chapter->hide();}s.chapterIndex=-1;updateChapterLabel();layoutControls();
+}
+bool NativeMediaPlaybackControls::hasTimestamps()const{return impl_->labels;}
+std::optional<NativeMediaTimestamp> NativeMediaPlaybackControls::nextTimestamp(qreal progress)const{const auto& s=*impl_;if(s.captionDuration<=0)return {};for(const auto& value:s.timestamps)if(value.progress>progress+.005)return value;return {};}
+std::optional<NativeMediaTimestamp> NativeMediaPlaybackControls::prevTimestamp(qreal progress)const{const auto& s=*impl_;if(s.captionDuration<=0)return {};for(auto i=s.timestamps.rbegin();i!=s.timestamps.rend();++i)if(i->progress<progress-.005)return *i;return {};}
+void NativeMediaPlaybackControls::updateChapterLabel(){
+    auto& s=*impl_;if(!s.labels||!s.chapter)return;const auto position=s.seeking>=0?s.seeking:s.state.position;int index=-1;for(int i=int(s.timestamps.size())-1;i>=0;--i)if(s.timestamps[i].progress<=(s.state.duration>0?qreal(position)/s.state.duration:0.)){index=i;break;}
+    if(index!=s.chapterIndex){const int direction=index>s.chapterIndex?1:-1;s.chapterIndex=index;s.chapter->setText(index>=0?s.timestamps[index].label:QString(),direction);}s.chapter->setGeometry(s.seek->x(),63,s.seek->width(),s.chapter->height());
+}
 void NativeMediaPlaybackControls::setSettingsActive(bool active){impl_->settings->setActive(active);}
 void NativeMediaPlaybackControls::cancelInteraction(){auto& s=*impl_;s.seek->cancel();s.volumeSlider->cancel();s.seeking=-1;setState(s.state);}
 bool NativeMediaPlaybackControls::interacting()const{const auto& s=*impl_;return s.seek->changing()||s.volumeSlider->changing()||underMouse()||isAncestorOf(QApplication::focusWidget());}

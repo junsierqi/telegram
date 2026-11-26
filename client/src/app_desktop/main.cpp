@@ -8,6 +8,7 @@
 #include "app_desktop/desktop_stories_viewer.h"
 #include "app_desktop/desktop_media_playback.h"
 #include "app_desktop/desktop_media_pip.h"
+#include "app_desktop/desktop_media_timestamps.h"
 #include "app_desktop/desktop_short_info.h"
 #include "app_desktop/desktop_qr_export.h"
 #include "app_desktop/assets/native/qrcodegen/qrcodegen.hpp"
@@ -6452,6 +6453,11 @@ public:
         connect(maximize_,&QToolButton::clicked,this,[this] { (isMaximized() || isFullScreen()) ? showNormal() : showMaximized(); });
         mediaClock_.start(); videoControls_=new desktop_ui::NativeMediaPlaybackControls(this); videoControls_->hide();
         videoBoost_=new desktop_ui::NativeMediaSpeedBoost(this);
+        videoCaption_=new desktop_ui::NativeMediaVideoCaption(this);videoCaption_->hide();videoCaption_->installEventFilter(this);videoCaptionOpacity_=new QGraphicsOpacityEffect(videoCaption_);videoCaption_->setGraphicsEffect(videoCaptionOpacity_);
+        videoChapter_=new desktop_ui::NativeMediaChapterIndicator(this);videoStepper_=new desktop_ui::NativeMediaFrameStepper(this);
+        videoCaption_->seekRequested=[guard=QPointer<NativePhotoViewer>(this)](qint64 position){if(guard&&guard->valid()){guard->videoStepper_->cancel();guard->seekVideo(position,true);}};
+        videoStepper_->current=[this]{return !closed_&&videoPlayer_&&videoPaused_&&!videoSeeking_&&!videoMenuPaused_&&isVisible()&&(!contextValid||contextValid());};
+        videoStepper_->seekRelative=[this](qint64 shift){if(valid())seekVideo(videoPosition_+shift,true);};
         videoBoost_->current=[this]{return !closed_&&videoPlayer_&&isVisible()&&(!contextValid||contextValid());};
         videoBoost_->applySpeed=[this](qreal speed){if(!closed_&&videoPlayer_&&(!contextValid||contextValid()))videoPlayer_->setPlaybackRate(speed);};
         videoControls_->toggleRequested=[this]{toggleVideo();};
@@ -6463,9 +6469,9 @@ public:
         videoControls_->fullScreenRequested=[this]{toggleVideoFullScreen();};
         bool volumeOk=false;const auto savedVolume=QSettings().value("media/video_volume",1.).toDouble(&volumeOk);videoVolume_=volumeOk&&std::isfinite(savedVolume)?std::clamp(savedVolume,0.,1.):1.;
         hideTimer_.setSingleShot(true); hideTimer_.setInterval(1100);
-        connect(&hideTimer_,&QTimer::timeout,this,[this] { if(videoMode()&&(videoControls_->interacting()||(videoSettingsMenu_&&videoSettingsMenu_->isVisible()))){hideTimer_.start();return;}animateControls(0,600); });
+        connect(&hideTimer_,&QTimer::timeout,this,[this] { if(videoMode()&&(videoControls_->interacting()||(videoCaption_&&videoCaption_->underMouse())||(videoSettingsMenu_&&videoSettingsMenu_->isVisible()))){hideTimer_.start();return;}animateControls(0,600); });
         controls_.setStartValue(1.); controls_.setEndValue(1.);
-        connect(&controls_,&QVariantAnimation::valueChanged,this,[this](const QVariant& value) { level_=value.toReal(); for(auto* control:{previous_,next_,save_,rotate_,draw_,share_,more_}) control->setLevel(level_); if(videoControls_)videoControls_->setFadeOpacity(level_);update(); });
+        connect(&controls_,&QVariantAnimation::valueChanged,this,[this](const QVariant& value) { level_=value.toReal(); for(auto* control:{previous_,next_,save_,rotate_,draw_,share_,more_}) control->setLevel(level_); if(videoControls_)videoControls_->setFadeOpacity(level_);if(videoCaptionOpacity_)videoCaptionOpacity_->setOpacity(level_);if(videoCaption_)videoCaption_->setAttribute(Qt::WA_TransparentForMouseEvents,level_<=0);update(); });
         spinner_.setInterval(16); desktop_ui::native_animation_bind_timer(&spinner_,this,[this] { const auto* item=currentItem(); return isVisible()&&!isMinimized()&&item&&error_.isEmpty()&&(videoMode()?videoWaiting_.needsTicks(desktop_ui::native_animation_allowed(desktop_ui::NativeAnimationCategory::Interface)):loading_&&item->image.isNull()); },desktop_ui::NativeAnimationCategory::Interface,[this] { phase_=0; update(); }); connect(&spinner_,&QTimer::timeout,this,[this] { phase_=(phase_+6)%360;if(videoMode())refreshVideoWaiting();update(); });
         contextTimer_.setInterval(100); connect(&contextTimer_,&QTimer::timeout,this,[this] { if(!valid())close();else { refreshDrawControl(); if(videoMode())refreshVideoWaiting(); } });
         for(int i=0;i<3;++i) {
@@ -6495,6 +6501,8 @@ public:
     qint64 videoPosition() const { return videoPosition_; }
     qint64 videoDuration() const { return videoDuration_; }
     qreal videoSpeed()const{return videoSpeed_;}
+    qreal videoFrameRate()const{return videoFrameRate_;}
+    qint64 videoDecodedFramePosition()const{return videoFramePosition_;}
     bool pictureInPicture()const{return bool(pip_);}
     desktop_ui::NativeMediaPip* pictureInPicturePanel()const{return pip_;}
     const void* videoDecoderIdentity()const{return videoPlayer_.get();}
@@ -6527,7 +6535,7 @@ public:
     std::shared_ptr<const desktop_ui::NativeStoryVideoAsset> videoAsset()const{return videoAsset_;}
     void setVideoMenuPaused(bool paused){if(paused)videoBoost_->cancel();videoMenuPaused_=paused;syncVideoPlayback();refreshVideoControls();}
     void toggleVideo(){
-        if(!valid()||!videoMode())return;
+        if(!valid()||!videoMode())return;videoStepper_->cancel();
         if(!videoPlayer_){select(index_);return;}
         if(videoEnded_){videoEnded_=false;videoPosition_=0;videoPlayer_->seek(0);videoPaused_=false;}else videoPaused_=!videoPaused_;
         syncVideoPlayback();refreshVideoControls();showControls();
@@ -6544,7 +6552,8 @@ public:
         resetVideo();videoAsset_=std::move(asset);const auto token=videoToken_;const auto cached=videoAsset_;QPointer<NativePhotoViewer> guard(this);
         const auto accept=[guard,token,cached]{return guard&&guard->videoToken_==token&&guard->videoAsset_==cached&&guard->videoMode()&&guard->valid();};
         desktop_ui::NativeCachedVideoPlayer::Callbacks callbacks;
-        callbacks.frame=[guard,accept](QImage frame,qint64,qint64){if(!accept())return;const bool fit=guard->currentImage().size()!=frame.size();guard->items_[guard->index_].image=std::move(frame);guard->loading_=false;guard->error_.clear();guard->refreshVideoWaiting();if(fit)guard->fitImage();guard->updateControls();guard->update();};
+        callbacks.frame=[guard,accept](QImage frame,qint64 position,qint64){if(!accept())return;guard->videoFramePosition_=std::max<qint64>(0,position);const bool fit=guard->currentImage().size()!=frame.size();guard->items_[guard->index_].image=std::move(frame);guard->loading_=false;guard->error_.clear();guard->refreshVideoWaiting();if(fit)guard->fitImage();guard->updateControls();guard->update();};
+        callbacks.frameRate=[guard,accept](qreal fps){if(accept())guard->videoFrameRate_=fps;};
         callbacks.position=[guard,accept](qint64 value){if(accept()&&!guard->videoSeeking_){guard->videoPosition_=std::max<qint64>(0,value);guard->refreshVideoControls();}};
         callbacks.duration=[guard,accept](qint64 value){if(accept()){guard->videoDuration_=std::max<qint64>(0,value);guard->refreshVideoControls();}};
         callbacks.finished=[guard,accept]{if(!accept())return;guard->videoEnded_=true;guard->videoPaused_=true;guard->videoPosition_=guard->videoDuration_;guard->syncVideoPlayback();guard->refreshVideoControls();guard->showControls();};
@@ -6620,8 +6629,8 @@ protected:
     }
     void resizeEvent(QResizeEvent* event) override { QWidget::resizeEvent(event); updateControls(); updateFooterHover(hover_); fitImage(); }
     void showEvent(QShowEvent* event) override { QWidget::showEvent(event);syncVideoPlayback();if(videoMode())refreshVideoWaiting(); }
-    void hideEvent(QHideEvent* event) override { videoBoost_->cancel();QWidget::hideEvent(event);syncVideoPlayback(); }
-    void changeEvent(QEvent* event) override { QWidget::changeEvent(event);if(videoBoost_&&event->type()==QEvent::ActivationChange&&!isActiveWindow())videoBoost_->cancel();if(event->type()==QEvent::WindowStateChange){syncVideoPlayback();refreshVideoControls();} }
+    void hideEvent(QHideEvent* event) override { videoStepper_->cancel();videoChapter_->cancel();videoCaption_->cancelInteraction();videoBoost_->cancel();QWidget::hideEvent(event);syncVideoPlayback(); }
+    void changeEvent(QEvent* event) override { QWidget::changeEvent(event);if(videoBoost_&&event->type()==QEvent::ActivationChange&&!isActiveWindow()){videoBoost_->cancel();if(videoStepper_)videoStepper_->cancel();if(videoCaption_)videoCaption_->cancelInteraction();}if(event->type()==QEvent::WindowStateChange){syncVideoPlayback();refreshVideoControls();} }
     void keyPressEvent(QKeyEvent* event) override {
         if(!valid()) return; const auto key=event->key(); const bool control=event->modifiers().testFlag(Qt::ControlModifier);
         if(videoMode()&&videoPlayer_){
@@ -6630,6 +6639,11 @@ protected:
             if(key==Qt::Key_Space){if(!event->isAutoRepeat())videoBoost_->begin(videoSpeed_,false);event->accept();return;}
             if(key==Qt::Key_K||enter){toggleVideo();event->accept();showControls();return;}
             if(key==Qt::Key_J||key==Qt::Key_L){seekVideo(videoPosition_+(key==Qt::Key_J?-10000:10000),true);event->accept();return;}
+            if((key==Qt::Key_Comma||key==Qt::Key_Period)&&videoPaused_){videoStepper_->request(key==Qt::Key_Period?1:-1,videoFrameRate_);event->accept();showControls();return;}
+            if(event->modifiers().testFlag(Qt::AltModifier)&&(key==Qt::Key_Left||key==Qt::Key_Right)&&videoControls_->hasTimestamps()){
+                const auto progress=videoDuration_>0?qreal(videoPosition_)/videoDuration_:0.;const bool next=key==Qt::Key_Right;const auto target=next?videoControls_->nextTimestamp(progress):videoControls_->prevTimestamp(progress);
+                if(target){seekVideo(qint64(videoDuration_*std::clamp(target->progress,0.,1.)),true);videoChapter_->showChapter(target->label,next?1:-1);}else if(!next)seekVideo(0,true);event->accept();return;
+            }
             if(control&&(key==Qt::Key_S||key==Qt::Key_C)){
                 if(key==Qt::Key_S&&save_->isEnabled())save_->click();
                 else if(key==Qt::Key_C&&currentItem()&&currentItem()->canSave&&!currentImage().isNull()&&copyRequested)copyRequested(index_);
@@ -6729,7 +6743,7 @@ protected:
         p.setOpacity(level_*native_photo_control_opacity(footerHoverLevels_[2],isMaximized() || isFullScreen()));
         p.drawText(dateRect(),Qt::AlignLeft|Qt::AlignTop,QFontMetrics(font13()).elidedText(item->date,Qt::ElideRight,dateRect().width()));
         paintFooterUnderline(p,dateRect(),footerFont,2);
-        if(!item->caption.isEmpty()&&!(videoMode()&&isFullScreen())) {
+        if(!item->caption.isEmpty()&&!videoMode()) {
             p.setOpacity(level_);
             const int width=std::max(1,std::min(620,this->width()-2*std::max(160,this->width()/4)));
             const int height=std::min(this->height()/4,QFontMetrics(font13()).boundingRect(QRect(0,0,width,10000),Qt::TextWordWrap,item->caption).height());
@@ -6739,9 +6753,15 @@ protected:
         }
     }
 private:
-    void resetVideo(){if(videoBoost_)videoBoost_->cancel();lastVideoBodyTap_=false;if(pip_){const auto panel=pip_;pip_=nullptr;panel->retire();}if(videoSettingsMenu_)videoSettingsMenu_->close();videoSpeed_=1.;if(videoControls_)videoControls_->cancelInteraction();++videoToken_;videoPlayer_.reset();videoAsset_.reset();videoWaiting_.reset();videoPosition_=videoDuration_=0;videoPaused_=videoEnded_=videoSeeking_=videoMenuPaused_=videoDecoderWaiting_=false;}
+    void resetVideo(){if(videoStepper_)videoStepper_->cancel();if(videoChapter_)videoChapter_->cancel();if(videoCaption_){videoCaption_->cancelInteraction();videoCaption_->hide();}videoFrameRate_=0.;videoFramePosition_=0;if(videoBoost_)videoBoost_->cancel();lastVideoBodyTap_=false;if(pip_){const auto panel=pip_;pip_=nullptr;panel->retire();}if(videoSettingsMenu_)videoSettingsMenu_->close();videoSpeed_=1.;if(videoControls_)videoControls_->cancelInteraction();++videoToken_;videoPlayer_.reset();videoAsset_.reset();videoWaiting_.reset();videoPosition_=videoDuration_=0;videoPaused_=videoEnded_=videoSeeking_=videoMenuPaused_=videoDecoderWaiting_=false;}
     void syncVideoPlayback(){if(videoPlayer_)videoPlayer_->setPaused(videoPaused_||videoMenuPaused_||(!isVisible()&&!pip_)||isMinimized());}
-    void refreshVideoControls(){if(!videoControls_)return;videoControls_->setState({videoPosition_,videoDuration_,videoVolume_,videoPaused_||videoMenuPaused_||!videoPlayer_,videoEnded_,isFullScreen(),(videoPlayer_&&!currentImage().isNull())||(!loading_&&!error_.isEmpty()),!error_.isEmpty(),videoSpeed_});refreshPipState();}
+    void refreshVideoControls(){if(!videoControls_)return;videoControls_->setCaption(videoMode()&&currentItem()?currentItem()->caption:QString(),videoDuration_);videoControls_->setState({videoPosition_,videoDuration_,videoVolume_,videoPaused_||videoMenuPaused_||!videoPlayer_,videoEnded_,isFullScreen(),(videoPlayer_&&!currentImage().isNull())||(!loading_&&!error_.isEmpty()),!error_.isEmpty(),videoSpeed_});if(videoMode())videoControls_->setGeometry(videoControlsPlacement());refreshVideoCaption();refreshPipState();}
+    void refreshVideoCaption(){
+        if(!videoCaption_)return;const auto* item=currentItem();const bool shown=videoMode()&&item&&!item->caption.isEmpty()&&!isFullScreen();
+        if(!shown){videoCaption_->cancelInteraction();videoCaption_->hide();return;}
+        videoCaption_->setCaption(item->caption,videoDuration_);const int width=std::max(1,std::min(620,this->width()-2*std::max(160,this->width()/4)))+22;const int height=videoCaption_->heightForWidth(width,this->height()/4+12);
+        videoCaption_->setGeometry((this->width()-width)/2,videoControls_->y()-11-height,width,height);videoCaptionOpacity_->setOpacity(level_);videoCaption_->setAttribute(Qt::WA_TransparentForMouseEvents,level_<=0);videoCaption_->show();videoCaption_->raise();if(videoChapter_->isVisible())videoChapter_->raise();
+    }
     void refreshPipState(){if(!pip_)return;pip_->setState({videoFrameForCopy(),videoPosition_,videoDuration_,videoVolume_,videoPaused_||videoMenuPaused_||!videoPlayer_,videoEnded_,videoDecoderWaiting_||(loading_&&!videoAsset_)});}
     void refreshVideoWaiting(){
         if(!videoMode())return;const bool animate=desktop_ui::native_animation_allowed(desktop_ui::NativeAnimationCategory::Interface);
@@ -6806,7 +6826,7 @@ private:
         draw_->setGeometry(width()-184,height()-54,46,54); draw_->setEnabled(!currentImage().isNull());
     }
     QRect videoControlsPlacement()const{
-        const int w=std::min(480,width()-12);QRect result((width()-w)/2,height()-78,w,72);
+        const int w=std::min(480,width()-12),h=72+(videoControls_&&videoControls_->hasTimestamps()?10:0);QRect result((width()-w)/2,height()-h-6,w,h);
         // Retain primary placement when it fits. In a narrow window reserve
         // the ordinary54px footer, rather than covering its text or actions.
         for(const auto& footer:{headerRect(),senderRect(),dateRect(),save_->geometry(),rotate_->geometry(),more_->geometry()})if(result.intersects(footer)){result.translate(0,-54);break;}
@@ -6823,7 +6843,7 @@ private:
         const bool share=false;
         share_->setVisible(share); share_->setGeometry(width()-138,height()-54,46,54); save_->setGeometry(width()-(share ? 184 : 138),height()-54,46,54);
         save_->setSource(currentItem() && !currentItem()->canSave ? "viewer_save_locked" : "viewer_save",{});
-        if(videoBoost_)videoBoost_->move((width()-videoBoost_->width())/2,12);
+        if(videoBoost_)videoBoost_->move((width()-videoBoost_->width())/2,12);if(videoChapter_)videoChapter_->reposition();
         if(videoControls_){videoControls_->setVisible(videoMode());if(videoMode()){videoControls_->setGeometry(videoControlsPlacement());videoControls_->raise();refreshVideoControls();}}
         const bool loaded=!currentImage().isNull();
         refreshDrawControl();
@@ -6838,6 +6858,8 @@ private:
     std::array<NativeVariantAnimation*,3> footerHoverAnimations_{}; std::array<qreal,3> footerHoverLevels_{}; std::array<bool,3> footerHoverTargets_{};
     desktop_ui::NativeMediaPlaybackControls* videoControls_=nullptr;
     desktop_ui::NativeMediaSpeedBoost* videoBoost_=nullptr;bool lastVideoBodyTap_=false;
+    desktop_ui::NativeMediaVideoCaption* videoCaption_=nullptr;QGraphicsOpacityEffect* videoCaptionOpacity_=nullptr;
+    desktop_ui::NativeMediaChapterIndicator* videoChapter_=nullptr;desktop_ui::NativeMediaFrameStepper* videoStepper_=nullptr;qreal videoFrameRate_=0.;qint64 videoFramePosition_=0;
     std::unique_ptr<desktop_ui::NativeCachedVideoPlayer> videoPlayer_;
     std::shared_ptr<const desktop_ui::NativeStoryVideoAsset> videoAsset_;
     desktop_ui::NativeStoryVideoWaitingAnimation videoWaiting_;QElapsedTimer mediaClock_;
@@ -23404,7 +23426,23 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     panel=openPip();require(client_->delete_message("ref_user_hello_blake",uploaded.message_id).ok,"PiP deleted message fixture failed");store_.apply_sync(client_->conversation_sync());render_store();require(wait([&]{return retired(panel);}),"PiP retained deleted message");
                     std::cout<<"[ok] actual PiP close/new-media/late-click/account/permission/deleted-message retirement guards\n";
                 }
-                std::cout<<"[ok ] actual ordinary chat video timeline/decoder/frame/position/pause/seek/end/replay/mixed-gallery-retirement/seek-cancel/wide-narrow-footer/volume/fullscreen/rotated-Copy-Frame/original Save/Cancel/protection/error-retry/closed andsession guards;timestamps/remote/hardware remain unverified\n";
+                {
+                    const auto chapterUpload=client_->send_attachment("ref_user_hello_blake","0:00 - Start\n0:01 - Middle","chapters.mp4","video/mp4",std::string(bytes.constData(),bytes.size()));require(chapterUpload.ok,"chapter fixture upload failed");store_.apply_sync(client_->conversation_sync());render_store();
+                    require(open_photo_viewer(qstr(chapterUpload.message_id),"ref_user_hello_blake"),"chapter video open failed");require(wait([&]{return photo_viewer_&&!photo_viewer_->currentImage().isNull()&&photo_viewer_->videoDuration()>=1000&&photo_viewer_->videoFrameRate()>0;}),"chapter metadata/decode failed");viewer=photo_viewer_;if(viewer->videoRunning())key(viewer,Qt::Key_Space);require(!viewer->videoRunning(),"chapter fixture not paused");
+                    auto* chapterControls=dynamic_cast<desktop_ui::NativeMediaPlaybackControls*>(viewer->findChild<QWidget*>("mediaPlaybackControls"));auto* caption=dynamic_cast<desktop_ui::NativeMediaVideoCaption*>(viewer->findChild<QWidget*>("mediaVideoCaption"));auto* indicator=dynamic_cast<desktop_ui::NativeMediaChapterIndicator*>(viewer->findChild<QWidget*>("mediaVideoChapterIndicator"));
+                    require(chapterControls&&caption&&indicator&&chapterControls->hasTimestamps()&&chapterControls->height()==82&&caption->isVisible(),"actual chapter caption/controller missing");auto* label=dynamic_cast<desktop_ui::NativeMediaTimestampLabel*>(chapterControls->findChild<QWidget*>("mediaVideoChapterLabel"));require(label&&label->text()=="Start","initial chapter label failed");const auto gallery=viewer->currentIndex();const auto decoder=viewer->videoDecoderIdentity();const auto beforeCaptionDraft=composer_snapshot();
+                    key(viewer,Qt::Key_Right,Qt::AltModifier);require(viewer->videoPosition()==1000&&!viewer->videoRunning()&&viewer->currentIndex()==gallery&&label->text()=="Middle","AltRight chapter seek/pause/gallery failed");auto* fade=indicator->findChild<QVariantAnimation*>("mediaVideoChapterFade");require(fade&&wait([&]{return indicator->isVisible()&&fade->state()==QAbstractAnimation::Stopped;}),"chapter indicator did not finish appearing");capture("chat-video-chapters-runtime");
+                    key(viewer,Qt::Key_Left,Qt::AltModifier);require(viewer->videoPosition()==0&&viewer->currentIndex()==gallery,"AltLeft previous chapter failed");key(viewer,Qt::Key_Left,Qt::AltModifier);require(viewer->videoPosition()==0&&viewer->currentIndex()==gallery,"AltLeft without previous chapter navigated gallery");
+                    const auto clickTimestamp=[&](int index){const auto rect=caption->timestampRect(index);require(!rect.isEmpty(),"actual caption timestamp hit rectangle missing");const auto point=rect.center();QMouseEvent down(QEvent::MouseButtonPress,QPointF(point),QPointF(caption->mapToGlobal(point)),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier),up(QEvent::MouseButtonRelease,QPointF(point),QPointF(caption->mapToGlobal(point)),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);QApplication::sendEvent(caption,&down);QApplication::sendEvent(caption,&up);};
+                    clickTimestamp(1);require(viewer->videoPosition()==1000&&!viewer->videoRunning()&&label->text()=="Middle","actual caption timestamp did not seek");require(wait([&]{return viewer->videoDecodedFramePosition()>=1000-qRound64(1000./viewer->videoFrameRate())-1;}),"caption seek did not decode timestamp frame");clickTimestamp(0);require(wait([&]{return viewer->videoDecodedFramePosition()==0&&viewer->videoPosition()==0;}),"frame-step initial decoded frame failed");
+                    key(viewer,Qt::Key_Period);require(viewer->videoPosition()==qRound64(1000./viewer->videoFrameRate())&&!viewer->videoRunning(),"actual fps-derived firststep failed");require(wait([&]{return viewer->videoDecodedFramePosition()>0;}),"fps-derived seek did not decode next frame");key(viewer,Qt::Key_Comma);require(wait([&]{return viewer->videoDecodedFramePosition()==0&&viewer->videoPosition()==0;}),"negative frame seek did not decode initial frame");
+                    clickTimestamp(0);key(viewer,Qt::Key_Period);key(viewer,Qt::Key_Period);key(viewer,Qt::Key_Period);require(wait([&]{return viewer->videoDecodedFramePosition()>=qRound64(2000./viewer->videoFrameRate());}),"accumulated frame steps did not decode shifted frame");require(!viewer->videoRunning()&&viewer->videoDecoderIdentity()==decoder&&composer_snapshot().text==beforeCaptionDraft.text,"chapter/step replaced decoder, pause or draft");capture("chat-video-frame-step-runtime");
+                    {const QFontMetrics metrics(indicator->font());const auto name=indicator->accessibleName();const auto elided=metrics.elidedText(name,Qt::ElideRight,indicator->width()-76);std::cout<<"[chapter-indicator-metrics] text="<<name.toStdString()<<" width="<<indicator->width()<<" advance="<<metrics.horizontalAdvance(name)<<" elided="<<elided.toStdString()<<" font="<<indicator->font().toString().toStdString()<<" dpr="<<indicator->devicePixelRatioF()<<std::endl;}
+                    indicator->showChapter("Start",-1);require(wait([&]{return indicator->isVisible()&&fade->state()==QAbstractAnimation::Stopped;}),"Start chapter diagnostic fade failed");capture("chat-video-chapter-start-runtime");
+                    const auto lateCaptionSeek=caption->seekRequested;key(viewer,Qt::Key_Period);key(viewer,Qt::Key_Period);require(open_photo_viewer("viewer-one","ref_user_hello_blake"),"chapter retirement photo open failed");QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);if(lateCaptionSeek)lateCaptionSeek(1000);require(wait([&]{return photo_viewer_&&!photo_viewer_->videoMode()&&!photo_viewer_->currentImage().isNull();}),"chapter late callback changed new photo");{QEventLoop settle;QTimer::singleShot(200,&settle,&QEventLoop::quit);settle.exec();}require(photo_viewer_->videoFrameRate()==0&&photo_viewer_->videoDecodedFramePosition()==0,"old frame-step metadata reached new photo");closeViewer();
+                    std::cout<<"[ok] actual video caption links/chapter gaps-label-height/Alt-navigation/indicator/actualfps/decoded-frame-step/accumulation/pause-draft/late-owner guards\n";
+                }
+                std::cout<<"[ok ] actual ordinary chat video timeline/decoder/frame/position/pause/seek/end/replay/mixed-gallery-retirement/seek-cancel/wide-narrow-footer/volume/fullscreen/rotated-Copy-Frame/original Save/Cancel/protection/error-retry/closed andsession guards;remote/hardware remain unverified\n";
             }else std::cout<<"[UNVERIFIED] ordinary chat-video runtime requires explicit local video fixture\n";
         }
         std::cout<<"[ok ] native photo viewer source800x600/min480x360/90nav/46x54footer/44x32title,shared+actualtimeline entry,independent draft/gallery/zoom/pan/rotate/retry/copy/save/protection/session guards;fixture-only backend,no nativeShell/video proof\n";

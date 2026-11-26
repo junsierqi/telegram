@@ -1,8 +1,10 @@
 #pragma once
 
 #include <QWidget>
+#include "app_desktop/desktop_media_timestamps.h"
 #include <functional>
 #include <memory>
+#include <optional>
 
 namespace telegram_like::client::app_desktop {
 
@@ -23,6 +25,10 @@ public:
     void cancelInteraction();
     void setFadeOpacity(qreal opacity);
     void setSettingsActive(bool active);
+    void setCaption(const QString& text,qint64 duration);
+    bool hasTimestamps()const;
+    std::optional<NativeMediaTimestamp> nextTimestamp(qreal progress)const;
+    std::optional<NativeMediaTimestamp> prevTimestamp(qreal progress)const;
     [[nodiscard]] bool interacting() const;
     [[nodiscard]] static QString durationText(qint64 milliseconds);
     std::function<void()> toggleRequested,fullScreenRequested,pictureInPictureRequested;
@@ -36,6 +42,7 @@ protected:
 private:
     void layoutControls();
     void refreshTimes();
+    void updateChapterLabel();
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

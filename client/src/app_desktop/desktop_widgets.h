@@ -839,6 +839,7 @@ public:
         std::function<void()> finished;
         std::function<void(bool)> waiting;
         std::function<void(qreal)> playbackRate;
+        std::function<void(qreal)> frameRate;
     };
     NativeCachedVideoPlayer(PreparedFileContent content,QString filename,
         QObject* context,Callbacks callbacks,bool loop=true,bool paused=false,
