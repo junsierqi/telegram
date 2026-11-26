@@ -71,6 +71,9 @@ struct PreviewOwnStoryPhoto {
     std::optional<PreviewStoryViewsSnapshot> viewers;
     bool in_archive=false; // Independent from whether it is posted to the profile.
     bool pinned=false;
+    bool can_share=false;
+    QString share_link; // Authoritative direct link; empty means copying is unavailable.
+    int source_story_id=0; // Optional source ordering identity, never parsed from our opaque id.
 };
 // Chronological current-source IDs, independent of profile/archive membership.
 // An empty first_unread_id means all read. Missing photo records remain unresolved.
@@ -89,6 +92,11 @@ struct PreviewStoryAlbums {
     bool can_manage=false;
     std::optional<int> create_limit;
 };
+struct PreviewStoryGridPolicy {
+    bool can_select=true;
+    int pin_limit=3;
+    std::vector<std::string> pinned_ids;
+};
 struct PreviewOwnStoriesEmptyMetadata {
     PreviewOwnStoriesEmptyState state=PreviewOwnStoriesEmptyState::KnownEmpty;
     int delay_ms=0;
@@ -101,7 +109,29 @@ struct PreviewOwnStoriesEmptyMetadata {
     std::optional<int> archive_count; // Unknown until the archive adapter supplies a count.
     std::optional<PreviewOwnStoriesCurrent> current;
     std::optional<PreviewStoryAlbums> albums;
+    std::optional<PreviewStoryGridPolicy> grid;
 };
+
+enum class PreviewStoryGridOperation {PostProfile,Archive,Delete,Pin,Unpin};
+struct PreviewStoryGridMutation {PreviewStoryGridOperation operation=PreviewStoryGridOperation::PostProfile;std::vector<std::string> ids;};
+struct PreviewStoryGridAttempt {PreviewStoryGridMutation mutation;bool accepted=false;};
+[[nodiscard]] std::vector<std::string> preview_own_profile_story_order(const PreviewOwnStoriesEmptyMetadata&);
+[[nodiscard]] backend::AckResult preview_mutate_story_grid(backend::ChatBackend&,const std::string& actor,const std::string& scope,unsigned long long revision,PreviewStoryGridMutation);
+[[nodiscard]] bool preview_plan_story_grid_error(backend::ChatBackend&,std::string error);
+[[nodiscard]] std::vector<PreviewStoryGridAttempt> preview_story_grid_attempts(const backend::ChatBackend&);
+
+// Story forwarding has its own media permissions; QR-photo powers do not imply these.
+struct PreviewStoryShareCapabilities {
+    bool can_send_photos=false,can_send_videos=false,can_send_text=false,can_schedule_until_online=false;
+    int message_price=0;
+};
+struct PreviewStoryShareOptions {bool silent=false,when_online=false;long long scheduled_at_ms=0;};
+struct PreviewStoryShareAttempt {std::string id,recipient;QString comment;PreviewStoryShareOptions options;bool accepted=false;};
+[[nodiscard]] std::optional<PreviewStoryShareCapabilities> preview_story_share_capabilities(const backend::ChatBackend&,const std::string& recipient);
+[[nodiscard]] bool preview_seed_story_share_capabilities(backend::ChatBackend&,const std::string& actor,const std::string& recipient,PreviewStoryShareCapabilities);
+[[nodiscard]] bool preview_plan_story_share_error(backend::ChatBackend&,const std::string& recipient,std::string error);
+[[nodiscard]] backend::AckResult preview_share_story(backend::ChatBackend&,const std::string& actor,const std::string& scope,unsigned long long revision,const std::string& id,const std::string& recipient,QString comment,PreviewStoryShareOptions={});
+[[nodiscard]] std::vector<PreviewStoryShareAttempt> preview_story_share_attempts(const backend::ChatBackend&);
 enum class PreviewStoryAlbumOperation {Create,Rename,Delete,SetStories,Reorder};
 struct PreviewStoryAlbumMutation {
     PreviewStoryAlbumOperation operation=PreviewStoryAlbumOperation::Create;

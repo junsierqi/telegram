@@ -13,6 +13,7 @@ class QScrollArea;
 namespace telegram_like::client::app_desktop {
 
 // Static photo-story surface; playback and editing use separate routes.
+enum class NativeStoryGridRangePhase {Preview,Commit,Cancel};
 class NativeStoriesPhotoGrid final : public QWidget {
 public:
     explicit NativeStoriesPhotoGrid(QWidget* parent=nullptr);
@@ -22,7 +23,11 @@ public:
     bool selected(int index)const;
     bool selecting()const;
     void setPhotos(std::vector<QImage> photos,std::vector<bool> openable={});
+    void setSelectionInteractionEnabled(bool);
     std::function<void(int)> photoActivated;
+    std::function<void(int,QPoint)> contextMenuRequested;
+    std::function<void(int,int,bool,NativeStoryGridRangePhase)> selectionRangeChanged;
+    std::function<void()> selectionCancelled;
     [[nodiscard]] int photoCount() const {return int(photos_.size());}
     [[nodiscard]] QRect photoRect(int index) const;
     [[nodiscard]] int heightForWidth(int width) const override;
@@ -33,16 +38,24 @@ protected:
     void mousePressEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
+    void contextMenuEvent(QContextMenuEvent*) override;
+    void keyPressEvent(QKeyEvent*) override;
+    void hideEvent(QHideEvent*) override;
 private:
     struct Geometry {int columns,cell,width,height,left;};
     [[nodiscard]] static Geometry geometryForWidth(int width);
     void refreshHeight();
     [[nodiscard]] int openableAt(QPoint point) const;
+    [[nodiscard]] int photoAt(QPoint point)const;
+    void cancelRange();
     std::vector<QImage> photos_;
     std::vector<bool> openable_,hidden_,pinned_;
     struct SelectionMotion;std::unique_ptr<SelectionMotion> selection_;
     void setPressed(int index,bool pressed);
     int pressed_=-1;
+    bool selection_interaction_=false,range_dragging_=false,range_value_=false;
+    int range_to_=-1,focused_=-1;
+    QPoint press_position_;
 };
 
 // Pinned Stories::MakeMyProfile uses Profile::TopBar::Source::Stories.

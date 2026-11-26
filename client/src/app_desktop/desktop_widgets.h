@@ -1087,6 +1087,30 @@ struct NativeShortcutEntry {
     int section=0;
     QStringList defaults;
 };
+enum class NativeStorySelectionAction {Clear,Forward,Delete,PostProfile,Archive,Pin,Unpin};
+struct NativeStorySelectionState {
+    int count=0;
+    bool can_forward=false,can_delete=false,can_manage=false,all_in_profile=false,any_pinned=false;
+};
+// My Profile uses infoTopBar metrics inside its 56px overlay; standalone layers
+// use infoLayerTopBar metrics. Neither changes the cover's height or scroll.
+class NativeStorySelectionBar final : public QWidget {
+public:
+    NativeStorySelectionBar(bool layerStyle,QWidget* parent);
+    ~NativeStorySelectionBar() override;
+    void setState(NativeStorySelectionState,bool animated=true);
+    NativeStorySelectionState state()const;
+    QRect actionRect(NativeStorySelectionAction)const;
+    std::function<void(NativeStorySelectionAction)> actionTriggered;
+protected:
+    void paintEvent(QPaintEvent*) override;
+    void resizeEvent(QResizeEvent*) override;
+    void changeEvent(QEvent*) override;
+    bool eventFilter(QObject*,QEvent*) override;
+private:
+    struct Impl;std::unique_ptr<Impl> impl_;
+};
+
 struct NativeStoryAlbumTab {QString id,title;bool pinned=false;bool operator==(const NativeStoryAlbumTab&)const=default;};
 class NativeStoryAlbumTabs final : public QWidget {
 public:

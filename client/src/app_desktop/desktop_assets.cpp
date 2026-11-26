@@ -81,6 +81,10 @@ const QHash<QString, QString>& icon_paths() {
 }
 
 QString icon_resource_base(const QString& key) {
+    if(key==QLatin1String("story_select_close")) return QStringLiteral(":/controls/story_select_close");
+    if(key==QLatin1String("story_select_forward")) return QStringLiteral(":/controls/story_select_forward");
+    if(key==QLatin1String("story_select_delete")) return QStringLiteral(":/controls/story_select_delete");
+    if(key==QLatin1String("story_select_profile")) return QStringLiteral(":/controls/story_select_profile");
     if(key==QLatin1String("story_save")) return QStringLiteral(":/controls/story_save");
     if(key==QLatin1String("story_grid_hidden")) return QStringLiteral(":/controls/story_grid_hidden");
     if(key==QLatin1String("story_grid_pinned")) return QStringLiteral(":/controls/story_grid_pinned");

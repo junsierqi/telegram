@@ -43,6 +43,61 @@ bool valid_story_albums(const std::optional<PreviewStoryAlbums>& value){
     return true;
 }
 
+bool valid_story_grid(const PreviewOwnStoriesEmptyMetadata& value){
+    std::set<int> sourceIds;
+    for(const auto& photo:value.photos)if(photo.source_story_id<0||(photo.source_story_id&&!sourceIds.insert(photo.source_story_id).second))return false;
+    if(!value.grid)return true;
+    if(value.account_scope.empty()||value.grid->pin_limit<0||value.grid->pinned_ids.size()>std::size_t(value.grid->pin_limit))return false;
+    std::set<std::string> pins;
+    for(const auto& id:value.grid->pinned_ids){
+        const auto photo=std::find_if(value.photos.begin(),value.photos.end(),[&](const auto& photo){return photo.id==id;});
+        if(id.empty()||!pins.insert(id).second||photo==value.photos.end()||!photo->pinned)return false;
+    }
+    return std::all_of(value.photos.begin(),value.photos.end(),[&](const auto& photo){return photo.pinned==pins.contains(photo.id);});
+}
+
+// Shared by the ordinary player action and atomic grid mutations. Input is checked
+// before modifying the copy; collection identities never come from visual indices.
+AckResult mutate_story_data(PreviewOwnStoriesEmptyMetadata& data,const PreviewStoryGridMutation& request){
+    const auto error=[](const char* code,const char* text){AckResult result;result.error_code=code;result.error_message=text;return result;};
+    if(request.ids.empty()||request.ids.size()>100)return error("story_selection_invalid","Choose up to 100 stories.");
+    std::set<std::string> ids;
+    for(const auto& id:request.ids)if(id.empty()||!ids.insert(id).second||std::none_of(data.photos.begin(),data.photos.end(),[&](const auto& photo){return photo.id==id;}))return error("story_unavailable","This story is no longer available.");
+    const auto op=request.operation;
+    if(op!=PreviewStoryGridOperation::Delete&&op!=PreviewStoryGridOperation::PostProfile&&op!=PreviewStoryGridOperation::Archive&&op!=PreviewStoryGridOperation::Pin&&op!=PreviewStoryGridOperation::Unpin)return error("story_operation_invalid","This story action is unavailable.");
+    if(op==PreviewStoryGridOperation::Delete?!data.can_delete:!data.can_manage_profile)return error("story_permission_denied","This story action is unavailable for this account.");
+    if(request.ids.size()>1&&(!data.grid||!data.grid->can_select))return error("story_selection_unavailable","Story selection is unavailable for this account.");
+    if(op==PreviewStoryGridOperation::Pin||op==PreviewStoryGridOperation::Unpin){
+        if(!data.grid)return error("story_pin_unavailable","Pinned story metadata is unavailable.");
+        auto& order=data.grid->pinned_ids;
+        if(op==PreviewStoryGridOperation::Pin){
+            auto added=std::vector<const PreviewOwnStoryPhoto*>();
+            for(const auto& photo:data.photos)if(ids.contains(photo.id)&&std::find(order.begin(),order.end(),photo.id)==order.end()){
+                if(!photo.source_story_id)return error("story_order_unavailable","The source story order is unavailable.");
+                added.push_back(&photo);
+            }
+            if(order.size()+added.size()>std::size_t(data.grid->pin_limit))return error("story_pin_limit","You have reached the pinned story limit.");
+            std::sort(added.begin(),added.end(),[](const auto* a,const auto* b){return a->source_story_id>b->source_story_id;});
+            std::vector<std::string> next;for(const auto* photo:added)next.push_back(photo->id);next.insert(next.end(),order.begin(),order.end());order=std::move(next);
+        }else std::erase_if(order,[&](const auto& id){return ids.contains(id);});
+        for(auto& photo:data.photos)photo.pinned=std::find(order.begin(),order.end(),photo.id)!=order.end();
+    }else if(op==PreviewStoryGridOperation::Delete){
+        for(const auto& photo:data.photos)if(ids.contains(photo.id)){
+            if(photo.in_archive&&data.archive_count&&*data.archive_count>0)--*data.archive_count;
+            if(data.current){auto& current=*data.current;const auto found=std::find(current.ids.begin(),current.ids.end(),photo.id);if(found!=current.ids.end()){const auto next=current.ids.erase(found);if(current.first_unread_id==photo.id)current.first_unread_id=next==current.ids.end()?std::string():*next;}}
+            if(data.albums)for(auto& album:data.albums->entries){const auto found=std::find(album.ids.begin(),album.ids.end(),photo.id);if(found!=album.ids.end()){album.ids.erase(found);if(album.count&&*album.count>0)--*album.count;}}
+        }
+        if(data.grid)std::erase_if(data.grid->pinned_ids,[&](const auto& id){return ids.contains(id);});
+        std::erase_if(data.photos,[&](const auto& photo){return ids.contains(photo.id);});
+        if(data.photos.empty())data.state=PreviewOwnStoriesEmptyState::KnownEmpty;
+    }else{
+        const bool profile=op==PreviewStoryGridOperation::PostProfile;
+        if(std::none_of(data.photos.begin(),data.photos.end(),[&](const auto& photo){return ids.contains(photo.id)&&photo.in_profile!=profile;}))return error("story_changed","This story has already changed.");
+        for(auto& photo:data.photos)if(ids.contains(photo.id))photo.in_profile=profile;
+    }
+    AckResult result;result.ok=true;return result;
+}
+
 std::string preview_instance_id() {
     static std::atomic<unsigned long long> counter{0};
     const auto epoch=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
@@ -1150,10 +1205,10 @@ public:
         ++own_photos_.revision;own_photo_attempts_.push_back({id,operation,true});AckResult result;result.ok=true;return result;
     }
     std::vector<PreviewOwnPhotoAttempt> own_photo_attempts()const{std::lock_guard lock(mutex_);return own_photo_attempts_;}
-    std::optional<PreviewOwnStoriesEmptyMetadata> own_stories_empty_metadata(const std::string& actor,const std::string& scope)const {std::lock_guard lock(mutex_);if(actor!=user_id_||((own_stories_empty_.state==PreviewOwnStoriesEmptyState::KnownPhotos||own_stories_empty_.archive_count.has_value()||own_stories_empty_.current.has_value()||own_stories_empty_.albums.has_value())&&scope!=own_stories_empty_.account_scope))return std::nullopt;return own_stories_empty_;}
+    std::optional<PreviewOwnStoriesEmptyMetadata> own_stories_empty_metadata(const std::string& actor,const std::string& scope)const {std::lock_guard lock(mutex_);if(actor!=user_id_||((own_stories_empty_.state==PreviewOwnStoriesEmptyState::KnownPhotos||own_stories_empty_.archive_count.has_value()||own_stories_empty_.current.has_value()||own_stories_empty_.albums.has_value()||own_stories_empty_.grid.has_value())&&scope!=own_stories_empty_.account_scope))return std::nullopt;return own_stories_empty_;}
     bool seed_own_stories_empty(const std::string& actor,PreviewOwnStoriesEmptyMetadata value){
         std::lock_guard lock(mutex_);if(actor!=user_id_)return false;
-        if(!valid_story_albums(value.albums)||(value.albums&&value.account_scope.empty()))return false;
+        if(!valid_story_albums(value.albums)||!valid_story_grid(value)||(value.albums&&value.account_scope.empty()))return false;
         const auto archived=std::count_if(value.photos.begin(),value.photos.end(),[](const auto& photo){return photo.in_archive;});
         if(value.archive_count&&(*value.archive_count<0||*value.archive_count<archived||value.account_scope.empty()))return false;
         if(value.current){
@@ -1191,13 +1246,63 @@ public:
         std::lock_guard lock(mutex_);const auto photo=std::find_if(own_stories_empty_.photos.begin(),own_stories_empty_.photos.end(),[&](const auto& item){return item.id==id;});
         const auto fail=[&](const char* text){own_story_attempts_.push_back({id,operation,false});return preview_error<AckResult>("story_unavailable",text);};
         if(actor!=user_id_||scope.empty()||scope!=own_stories_empty_.account_scope||revision!=own_stories_empty_.revision||photo==own_stories_empty_.photos.end())return fail("This story is no longer available for this account.");
-        if(operation==PreviewOwnStoryOperation::Delete){if(!own_stories_empty_.can_delete)return fail("Deleting stories is unavailable for this account.");if(photo->in_archive&&own_stories_empty_.archive_count&&*own_stories_empty_.archive_count>0)--*own_stories_empty_.archive_count;if(own_stories_empty_.current){auto& current=*own_stories_empty_.current;const auto found=std::find(current.ids.begin(),current.ids.end(),id);if(found!=current.ids.end()){const auto next=current.ids.erase(found);if(current.first_unread_id==id)current.first_unread_id=next==current.ids.end()?std::string():*next;}}if(own_stories_empty_.albums)for(auto& album:own_stories_empty_.albums->entries){const auto found=std::find(album.ids.begin(),album.ids.end(),id);if(found!=album.ids.end()){album.ids.erase(found);if(album.count&&*album.count>0)--*album.count;}}own_stories_empty_.photos.erase(photo);}
-        else if(operation==PreviewOwnStoryOperation::Archive||operation==PreviewOwnStoryOperation::PostProfile){
-            if(!own_stories_empty_.can_manage_profile)return fail("Changing profile stories is unavailable for this account.");
-            const bool value=operation==PreviewOwnStoryOperation::PostProfile;if(photo->in_profile==value)return fail("This story has already changed.");photo->in_profile=value;
-        }else return fail("This story action is unavailable.");
-        if(own_stories_empty_.photos.empty())own_stories_empty_.state=PreviewOwnStoriesEmptyState::KnownEmpty;
-        ++own_stories_empty_.revision;own_story_attempts_.push_back({id,operation,true});AckResult result;result.ok=true;return result;
+        PreviewStoryGridOperation mapped;
+        if(operation==PreviewOwnStoryOperation::Delete)mapped=PreviewStoryGridOperation::Delete;
+        else if(operation==PreviewOwnStoryOperation::Archive)mapped=PreviewStoryGridOperation::Archive;
+        else if(operation==PreviewOwnStoryOperation::PostProfile)mapped=PreviewStoryGridOperation::PostProfile;
+        else return fail("This story action is unavailable.");
+        auto copy=own_stories_empty_;const auto result=mutate_story_data(copy,{mapped,{id}});
+        if(!result.ok){own_story_attempts_.push_back({id,operation,false});return result;}
+        own_stories_empty_=std::move(copy);
+        ++own_stories_empty_.revision;own_story_attempts_.push_back({id,operation,true});AckResult acceptedResult;acceptedResult.ok=true;return acceptedResult;
+    }
+    bool plan_story_grid_error(std::string error){std::lock_guard lock(mutex_);next_story_grid_error_=std::move(error);return true;}
+    std::vector<PreviewStoryGridAttempt> story_grid_attempts()const{std::lock_guard lock(mutex_);return story_grid_attempts_;}
+    AckResult mutate_story_grid(const std::string& actor,const std::string& scope,unsigned long long revision,PreviewStoryGridMutation request){
+        std::lock_guard lock(mutex_);
+        const auto finish=[&](AckResult result){story_grid_attempts_.push_back({request,result.ok});return result;};
+        if(actor!=user_id_||scope.empty()||scope!=own_stories_empty_.account_scope||revision!=own_stories_empty_.revision||!own_stories_empty_.grid)return finish(preview_error<AckResult>("story_unavailable","These stories are no longer available for this account."));
+        auto copy=own_stories_empty_;const auto result=mutate_story_data(copy,request);
+        if(!result.ok)return finish(result);
+        if(!next_story_grid_error_.empty()){const auto error=std::exchange(next_story_grid_error_,{});return finish(preview_error<AckResult>(error,error));}
+        ++copy.revision;own_stories_empty_=std::move(copy);return finish(result);
+    }
+    std::optional<PreviewStoryShareCapabilities> story_share_capabilities(const std::string& recipient)const{
+        std::lock_guard lock(mutex_);const auto seeded=story_share_capabilities_.find(recipient);
+        if(seeded==story_share_capabilities_.end())return std::nullopt;
+        const auto* peer=find_conversation(recipient);const bool self=recipient==user_id_;if(!peer&&!self)return std::nullopt;
+        auto value=seeded->second;const auto metadata=details(recipient);
+        const bool permitted=self||(peer&&metadata.can_send.value_or(false)&&peer->peer_kind!="service"&&!blocked_.contains(recipient)&&!blocked_.contains(metadata.user_id));
+        value.can_send_photos&=permitted;value.can_send_videos&=permitted;value.can_send_text&=permitted;
+        if(peer&&(peer->peer_kind=="group"||peer->peer_kind=="supergroup")&&!metadata.is_creator.value_or(false))if(const auto permissions=group_permissions_.find(recipient);permissions!=group_permissions_.end()){
+            value.can_send_text=value.can_send_text&&(permissions->second.allowed&1u);
+            value.can_send_photos=value.can_send_photos&&(permissions->second.allowed&2u);
+            value.can_send_videos=value.can_send_videos&&(permissions->second.allowed&4u);
+        }
+        return value;
+    }
+    bool seed_story_share_capabilities(const std::string& actor,const std::string& recipient,PreviewStoryShareCapabilities value){
+        std::lock_guard lock(mutex_);if(actor!=user_id_||value.message_price<0||(!find_conversation(recipient)&&recipient!=user_id_))return false;
+        story_share_capabilities_[recipient]=value;return true;
+    }
+    bool plan_story_share_error(const std::string& recipient,std::string error){
+        std::lock_guard lock(mutex_);if(!find_conversation(recipient)&&recipient!=user_id_)return false;story_share_errors_[recipient]=std::move(error);return true;
+    }
+    std::vector<PreviewStoryShareAttempt> story_share_attempts()const{std::lock_guard lock(mutex_);return story_share_attempts_;}
+    AckResult share_story(const std::string& actor,const std::string& scope,unsigned long long revision,const std::string& id,const std::string& recipient,QString comment,PreviewStoryShareOptions options){
+        std::lock_guard lock(mutex_);
+        const auto finish=[&](AckResult result){story_share_attempts_.push_back({id,recipient,comment,options,result.ok});return result;};
+        const auto photo=std::find_if(own_stories_empty_.photos.begin(),own_stories_empty_.photos.end(),[&](const auto& item){return item.id==id;});
+        if(actor!=user_id_||scope.empty()||scope!=own_stories_empty_.account_scope||revision!=own_stories_empty_.revision||photo==own_stories_empty_.photos.end()||!photo->can_share)return finish(preview_error<AckResult>("story_share_unavailable","This story is no longer available for sharing."));
+        const auto cap=story_share_capabilities(recipient);
+        if(!cap||!cap->can_send_photos||!cap->can_send_videos||(!comment.isEmpty()&&!cap->can_send_text))return finish(preview_error<AckResult>("story_send_forbidden","You can't send this story or comment to this chat."));
+        if(comment.size()>4096)return finish(preview_error<AckResult>("story_comment_too_long","This comment is too long."));
+        if(cap->message_price>0)return finish(preview_error<AckResult>("paid_send_unavailable","Paid story sharing isn't available for this account yet."));
+        if((options.when_online&&!cap->can_schedule_until_online)||(options.when_online&&options.scheduled_at_ms)||options.scheduled_at_ms<0||(options.scheduled_at_ms&&options.scheduled_at_ms<=preview_now()))return finish(preview_error<AckResult>("send_options_unavailable","These story sending options are unavailable."));
+        if(const auto failure=story_share_errors_.find(recipient);failure!=story_share_errors_.end()){const auto error=std::move(failure->second);story_share_errors_.erase(failure);if(!error.empty())return finish(preview_error<AckResult>(error,error));}
+        // This UI-local adapter records an accepted fixture attempt. It does not
+        // send a text link or photo in place of a story, or imply remote delivery.
+        AckResult result;result.ok=true;return finish(result);
     }
     bool plan_story_album_error(std::string error){std::lock_guard lock(mutex_);next_story_album_error_=std::move(error);return true;}
     std::vector<PreviewStoryAlbumAttempt> story_album_attempts()const{std::lock_guard lock(mutex_);return story_album_attempts_;}
@@ -1448,6 +1553,11 @@ private:
     std::vector<PreviewOwnPhotoAttempt> own_photo_attempts_;
     PreviewOwnStoriesEmptyMetadata own_stories_empty_;
     std::vector<PreviewOwnStoryAttempt> own_story_attempts_;
+    std::vector<PreviewStoryGridAttempt> story_grid_attempts_;
+    std::string next_story_grid_error_;
+    std::map<std::string,PreviewStoryShareCapabilities> story_share_capabilities_;
+    std::map<std::string,std::string> story_share_errors_;
+    std::vector<PreviewStoryShareAttempt> story_share_attempts_;
     std::vector<PreviewStoryAlbumAttempt> story_album_attempts_;
     std::string next_story_album_error_;
     PreviewOwnQrMetadata own_qr_;
@@ -1579,6 +1689,20 @@ bool preview_seed_own_stories_empty(backend::ChatBackend& backend,const std::str
 backend::AckResult preview_update_own_story_media(backend::ChatBackend& backend,const std::string& actor,const std::string& scope,const std::string& id,unsigned long long revision,QImage image,PreviewStoryMediaState state,std::optional<double> progress){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->update_own_story_media(actor,scope,id,revision,std::move(image),state,progress);return preview_error<backend::AckResult>("story_media_unavailable","Story media is unavailable for this account.");}
 backend::AckResult preview_update_own_story_views(backend::ChatBackend& backend,const std::string& actor,const std::string& scope,const std::string& id,unsigned long long revision,unsigned long long viewsRevision,int views,PreviewStoryViewsSnapshot snapshot){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->update_own_story_views(actor,scope,id,revision,viewsRevision,views,std::move(snapshot));return preview_error<backend::AckResult>("story_views_unavailable","Story views are unavailable for this account.");}
 bool preview_story_viewer_known(const backend::ChatBackend& backend,const std::string& actor,const std::string& scope,const std::string& peer){if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend))return preview->story_viewer_known(actor,scope,peer);return false;}
+std::vector<std::string> preview_own_profile_story_order(const PreviewOwnStoriesEmptyMetadata& value){
+    std::vector<std::string> result;
+    if(value.grid)for(const auto& id:value.grid->pinned_ids)if(std::any_of(value.photos.begin(),value.photos.end(),[&](const auto& photo){return photo.id==id&&photo.in_profile;}))result.push_back(id);
+    for(const auto& photo:value.photos)if(photo.in_profile&&std::find(result.begin(),result.end(),photo.id)==result.end())result.push_back(photo.id);
+    return result;
+}
+backend::AckResult preview_mutate_story_grid(backend::ChatBackend& backend,const std::string& actor,const std::string& scope,unsigned long long revision,PreviewStoryGridMutation request){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->mutate_story_grid(actor,scope,revision,std::move(request));return preview_error<backend::AckResult>("story_provider_unavailable","Story actions are unavailable for this account.");}
+bool preview_plan_story_grid_error(backend::ChatBackend& backend,std::string error){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->plan_story_grid_error(std::move(error));return false;}
+std::vector<PreviewStoryGridAttempt> preview_story_grid_attempts(const backend::ChatBackend& backend){if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend))return preview->story_grid_attempts();return {};}
+std::optional<PreviewStoryShareCapabilities> preview_story_share_capabilities(const backend::ChatBackend& backend,const std::string& recipient){if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend))return preview->story_share_capabilities(recipient);return std::nullopt;}
+bool preview_seed_story_share_capabilities(backend::ChatBackend& backend,const std::string& actor,const std::string& recipient,PreviewStoryShareCapabilities value){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->seed_story_share_capabilities(actor,recipient,value);return false;}
+bool preview_plan_story_share_error(backend::ChatBackend& backend,const std::string& recipient,std::string error){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->plan_story_share_error(recipient,std::move(error));return false;}
+backend::AckResult preview_share_story(backend::ChatBackend& backend,const std::string& actor,const std::string& scope,unsigned long long revision,const std::string& id,const std::string& recipient,QString comment,PreviewStoryShareOptions options){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->share_story(actor,scope,revision,id,recipient,std::move(comment),options);return preview_error<backend::AckResult>("story_provider_unavailable","Story sharing is unavailable for this account.");}
+std::vector<PreviewStoryShareAttempt> preview_story_share_attempts(const backend::ChatBackend& backend){if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend))return preview->story_share_attempts();return {};}
 PreviewStoryAlbumResult preview_mutate_story_album(backend::ChatBackend& backend,const std::string& actor,const std::string& scope,unsigned long long revision,PreviewStoryAlbumMutation request){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->mutate_story_album(actor,scope,revision,std::move(request));return preview_error<PreviewStoryAlbumResult>("story_album_provider_unavailable","Story albums are unavailable for this account.");}
 bool preview_plan_story_album_error(backend::ChatBackend& backend,std::string error){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->plan_story_album_error(std::move(error));return false;}
 std::vector<PreviewStoryAlbumAttempt> preview_story_album_attempts(const backend::ChatBackend& backend){if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend))return preview->story_album_attempts();return {};}

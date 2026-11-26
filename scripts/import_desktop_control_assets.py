@@ -36,6 +36,7 @@ def main():
         'Telegram/SourceFiles/history/history_drag_area.cpp':['ArchiveDragState','PhotoAreaSendsMedia(*attachDragState)','&st::dragIconArchive'],
         'Telegram/SourceFiles/history/view/history_view_top_bar_widget.cpp':['auto nametop = st::topBarArrowPadding.top()','st::msgNameStyle','st::historySavedFont'],
         'Telegram/SourceFiles/info/info.style':['topBarHeight: 54px','topBarArrowPadding: margins(39px, 8px, 17px, 8px)','infoIconMediaStoriesArchive: icon {{ "info/info_stories_archive", infoIconFg }}','infoStoriesAboutArchivePadding: margins(22px, 12px, 22px, 12px)'],
+        'Telegram/SourceFiles/info/profile/info_profile_top_bar.cpp':['void TopBar::createTabSelectionBar()', 'void TopBar::updateTabSelectionGeometry()', '_st(st::infoTopBar)', 'QWidget::setMinimumHeight(st::infoLayerTopBarHeight)'],
         'Telegram/SourceFiles/info/stories/info_stories_inner_widget.cpp':['InnerWidget::makeArchiveButton()', 'InnerWidget::createAboutArchive()', 'rpl::mappers::_1 > 0'],
         'Telegram/SourceFiles/data/data_stories.cpp':['Stories::savedStateChanged(', 'InsertSorted(archive->ids.list, id)'],
         'Telegram/SourceFiles/media/stories/media_stories_controller.cpp':['Controller::toggleInProfileRequested(', '!= Data::kStoriesAlbumIdArchive)'],
@@ -156,6 +157,11 @@ def main():
             suffix='' if scale==1 else f'@{scale}x'
             add(name+suffix+'.png',f'Telegram/Resources/icons/{source}{suffix}.png')
     add('story_album_reorder.svg','Telegram/Resources/icons/menu/reorder.svg')
+    for name,source in [('story_select_close','info/info_close'),('story_select_forward','info/info_media_forward'),('story_select_delete','info/info_media_delete'),('story_select_profile','info/info_stories_to_profile')]:
+        for scale in (1,2,3):
+            suffix='' if scale==1 else f'@{scale}x'
+            add(name+suffix+'.png',f'Telegram/Resources/icons/{source}{suffix}.png')
+
     for name in ('Regular','Italic','SemiBold','SemiBoldItalic'):
         add(f'fonts/OpenSans-{name}.ttf',f'fonts/OpenSans-{name}.ttf',True)
     payload['manifest.json']=(json.dumps(dict(upstream_commit=PIN,lib_ui_commit=UI_PIN,style_consumers=styles,assets=assets),indent=2)+'\n').encode()
@@ -167,6 +173,7 @@ def main():
         'The paid-share label retains original payments/premium_emoji masks, consumed by starIconEmoji in ui/effects/credits.style and PaidSendButtonText; payment execution is not supplied by these resources.\n'
         'Media viewer Show All Photos uses the unchanged menu/all_media masks at1x/2x/3x, consumed by mediaMenuIconShowAll in ui/menu_icons.style.\n'
         'Story albums/grid retain original mini_gift_hidden,dialogs_pinned/shadow,overview_photo_check,settings/plus masks and menu/reorder vector; consumed by credits.style,overview.style and menu_icons.style.\n'
+        'Story selection bars use unchanged info_close/info_media_forward/info_media_delete/info_stories_to_profile masks at1x/2x/3x, consumed by infoTopBar and infoLayerTopBar style controls.\n'
         'Recent Stories uses unchanged info/info_stories_recent masks at1x/2x/3x, consumed by infoIconMediaStoriesRecent in info.style.\n'
         'Story Archive uses unchanged info/info_stories_archive masks at1x/2x/3x, consumed by infoIconMediaStoriesArchive in info.style.\n'
         'Story viewer rows use unchanged menu/read_ticks_s, mediaview/mini_repost and statistics/mini_stats_share masks at1x/2x/3x, consumed by whoReadDateChecks, whoRepostedDateHeart and whoForwardedDateHeart in ui/chat/chat.style.\n'

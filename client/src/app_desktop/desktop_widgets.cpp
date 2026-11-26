@@ -28,6 +28,7 @@
 #include <QCache>
 #include <QDialog>
 #include <QGraphicsDropShadowEffect>
+#include <QGraphicsOpacityEffect>
 #include <QDebug>
 #include <QEventLoop>
 #include <QInputMethodEvent>
@@ -2914,7 +2915,7 @@ struct NativeEmojiPanel::Embedded {
 
 void NativeEmojiPanel::setHoverEnabled(bool enabled){if(!embedded_)return;embedded_->hover_enabled=enabled;if(!enabled){embedded_->hide_timer.stop();embedded_->hover_region=0;}syncHoverTracking();}
 void NativeEmojiPanel::setFieldAnchor(QWidget* anchor,FieldPlacement placement,bool anchorFades){
-    if(mode_!=Mode::EmojiOnly||!embedded_)return;
+    if((mode_!=Mode::EmojiOnly&&mode_!=Mode::PeerTitle)||!embedded_)return;
     embedded_->field_placement=placement;
     embedded_->anchor_fades=anchorFades;
     if(tracked_anchor_)tracked_anchor_->removeEventFilter(this);
@@ -3166,7 +3167,7 @@ void NativeEmojiPanel::setQrColors(QColor foreground){if(!qr_||!foreground.isVal
 
 void NativeEmojiPanel::setEmbedded(bool enabled){
     if(qr_)return;
-    if(mode_==Mode::PeerTitle || enabled==bool(embedded_) || (enabled&&!parentWidget()))return;
+    if(enabled==bool(embedded_) || (enabled&&!parentWidget()))return;
     hide();
     if(enabled){setWindowFlags(Qt::Widget);setAttribute(Qt::WA_DeleteOnClose,false);setFocusPolicy(Qt::NoFocus);embedded_=std::make_unique<Embedded>(this);parentWidget()->installEventFilter(this);qApp->installEventFilter(this);}
     else{qApp->removeEventFilter(this);if(parentWidget())parentWidget()->removeEventFilter(this);embedded_.reset();setWindowFlags(Qt::Popup|Qt::FramelessWindowHint);setAttribute(Qt::WA_DeleteOnClose);setFocusPolicy(Qt::StrongFocus);}
@@ -3336,6 +3337,25 @@ void NativeEmojiPanel::showAt(const QRect& globalAnchor) {
     auto* screen = QGuiApplication::screenAt(globalAnchor.center());
     if (!screen) screen = QGuiApplication::primaryScreen();
     const auto available = screen ? screen->availableGeometry() : QRect(globalAnchor.topLeft(), QSize(1000, 800));
+    if(mode_==Mode::PeerTitle) {
+        // TabbedPanel's selector surface, excluding its10px external shadow:
+        // footer36 + radius8; content ratio1/min139/max278, parent-bounded.
+        auto owner=parentWidget()?QRect(parentWidget()->mapToGlobal(QPoint()),parentWidget()->size()).intersected(available):available;
+        if(owner.width()<21 || owner.height()<21) owner=available;
+        const int surfaceWidth=std::max(1,std::min(345,owner.width()-20));
+        const int outerWidth=surfaceWidth+20;
+        const int outerTop=globalAnchor.bottom()+1;
+        const int content=44+std::clamp(owner.bottom()+1-outerTop-44-20,139,278);
+        const int outerLeft=std::clamp(globalAnchor.left()+globalAnchor.width()*3-outerWidth,owner.left(),std::max(owner.left(),owner.right()+1-outerWidth));
+        const int top=std::clamp(outerTop+10,owner.top()+10,std::max(owner.top()+10,owner.bottom()+1-content-10));
+        resize(surfaceWidth,std::min(content,std::max(1,owner.height()-20)));
+        if(embedded_){
+            embedded_->anchor_in_parent=QRect(parentWidget()->mapFromGlobal(globalAnchor.topLeft()),globalAnchor.size());embedded_->drop_down=true;
+            move(parentWidget()->mapFromGlobal(QPoint(outerLeft+10,top)));updateTab();
+            show();raise();updateEmbeddedShadow();if(!alreadyVisible)startPresentation();else if(isHiding())startOpacity(false);
+        }else{move(outerLeft+10,top);if(!alreadyVisible){show();raise();activateWindow();setFocus(Qt::PopupFocusReason);}}
+        return;
+    }
     if(embedded_){
         auto* owner=parentWidget();embedded_->anchor_in_parent=QRect(owner->mapFromGlobal(globalAnchor.topLeft()),globalAnchor.size());
         const auto focus=QApplication::focusWidget();if(!alreadyVisible&&focus&&focus!=this&&!isAncestorOf(focus)&&focus->window()==window())embedded_->return_focus=focus;
@@ -3359,22 +3379,6 @@ void NativeEmojiPanel::showAt(const QRect& globalAnchor) {
     // TabbedPanel::updateContentHeight:43px tabs minus the shared1px line,
     //36px footer,20px outer shadow padding and source0.75/278/640 bounds.
     // This widget paints the selector surface; external shadow padding is excluded.
-    if(mode_==Mode::PeerTitle) {
-        // TabbedPanel's selector surface, excluding its10px external shadow:
-        // footer36 + radius8; content ratio1/min139/max278, parent-bounded.
-        auto owner=parentWidget()?QRect(parentWidget()->mapToGlobal(QPoint()),parentWidget()->size()).intersected(available):available;
-        if(owner.width()<21 || owner.height()<21) owner=available;
-        const int surfaceWidth=std::max(1,std::min(345,owner.width()-20));
-        const int outerWidth=surfaceWidth+20;
-        const int outerTop=globalAnchor.bottom()+1;
-        const int content=44+std::clamp(owner.bottom()+1-outerTop-44-20,139,278);
-        const int outerLeft=std::clamp(globalAnchor.left()+globalAnchor.width()*3-outerWidth,owner.left(),std::max(owner.left(),owner.right()+1-outerWidth));
-        const int top=std::clamp(outerTop+10,owner.top()+10,std::max(owner.top()+10,owner.bottom()+1-content-10));
-        resize(surfaceWidth,std::min(content,std::max(1,owner.height()-20)));
-        move(outerLeft+10,top);
-        if(!alreadyVisible) {show();raise();activateWindow();setFocus(Qt::PopupFocusReason);}
-        return;
-    }
     const auto ownerTop=parentWidget() ? parentWidget()->mapToGlobal(QPoint()).y() : available.top();
     const int bottom=std::max(0,globalAnchor.top()-std::max(ownerTop,available.top()));
     const int selectorMargins=42+36;
@@ -3417,7 +3421,7 @@ void NativeEmojiPanel::showAt(QWidget* anchor) {
 
 bool NativeEmojiPanel::eventFilter(QObject* watched,QEvent* event) {
     if(qr_){if(watched==qr_->scroll->viewport()&&event->type()==QEvent::Resize)QTimer::singleShot(0,this,[this]{if(qr_)qr_->layout();});return QFrame::eventFilter(watched,event);}
-    if(embedded_&&mode_==Mode::EmojiOnly&&embedded_->hover_enabled&&watched==tracked_anchor_){
+    if(embedded_&&(mode_==Mode::EmojiOnly||mode_==Mode::PeerTitle)&&embedded_->hover_enabled&&watched==tracked_anchor_){
         if(event->type()==QEvent::Enter){showAt(tracked_anchor_);hoverAnchorEntered(static_cast<QEnterEvent*>(event)->globalPosition().toPoint());}
         else if(event->type()==QEvent::Leave){
             // A focus-faded toggle can leave while the user is typing in its
@@ -3455,7 +3459,7 @@ bool NativeEmojiPanel::eventFilter(QObject* watched,QEvent* event) {
     // The outer-container panel is a sibling of the box. Scrolling/reordering
     // its field row changes global anchor geometry without moving the toggle
     // inside that row; follow those ancestor events through our app filter.
-    const bool fieldAncestor=embedded_&&mode_==Mode::EmojiOnly&&!isDocked()&&tracked_anchor_&&watchedWidget&&watchedWidget!=tracked_anchor_&&watchedWidget->isAncestorOf(tracked_anchor_);
+    const bool fieldAncestor=embedded_&&(mode_==Mode::EmojiOnly||mode_==Mode::PeerTitle)&&!isDocked()&&tracked_anchor_&&watchedWidget&&watchedWidget!=tracked_anchor_&&watchedWidget->isAncestorOf(tracked_anchor_);
     if((mode_==Mode::PeerTitle||embedded_) && (fieldAncestor || watched==tracked_anchor_ || watched==tracked_window_ || (embedded_&&watched==parentWidget()))) {
         if(event->type()==QEvent::Destroy || (fieldAncestor&&event->type()==QEvent::Hide) || (!isDocked()&&watched==tracked_anchor_ && event->type()==QEvent::Hide&&!(embedded_&&embedded_->anchor_fades))) close();
         else if(isVisible() && !anchor_update_pending_ && (event->type()==QEvent::Move || event->type()==QEvent::Resize)) {
@@ -7971,6 +7975,92 @@ void NativeStoryRecentThumbnails::paintEvent(QPaintEvent*){
     painter.end();QPainter target(this);target.drawImage(QPoint(0,0),layer);
 }
 
+
+namespace {
+class NativeStorySelectionButton final : public QAbstractButton {
+public:
+    NativeStorySelectionButton(bool layer,bool cancel,QWidget* parent):QAbstractButton(parent),layer_(layer),cancel_(cancel),ripple_(this){
+        setFocusPolicy(Qt::StrongFocus);setCursor(Qt::PointingHandCursor);setFixedSize(cancel?(layer?48:54):(layer?45:46),layer?56:54);
+        connect(this,&QAbstractButton::pressed,this,[this]{const auto mask=rippleRect();ripple_.start(mapFromGlobal(QCursor::pos()),mask);});
+        connect(this,&QAbstractButton::released,this,[this]{ripple_.stop();});
+    }
+    QString key;
+protected:
+    void paintEvent(QPaintEvent*)override{
+        QPainter p(this);p.setRenderHint(QPainter::Antialiasing);p.setRenderHint(QPainter::SmoothPixmapTransform);
+        const QRectF mask=rippleRect();QPainterPath clip;clip.addEllipse(mask);p.save();p.setClipPath(clip);ripple_.paint(p,native_theme_color("windowBgOver",QColor("#f1f1f1")));p.restore();
+        const auto color=native_theme_color(isDown()||underMouse()?"boxTitleCloseFgOver":"boxTitleCloseFg",QColor("#888888"));
+        const int side=cancel_?32:24,x=cancel_?(layer_?10:11):(layer_?11:10),y=(height()-side)/2;
+        const QRect target(isRightToLeft()?width()-x-side:x,y,side,side);
+        desktop_assets::native_icon(key,side,color).paint(&p,target);
+    }
+    void enterEvent(QEnterEvent* event)override{QAbstractButton::enterEvent(event);update();}
+    void leaveEvent(QEvent* event)override{QAbstractButton::leaveEvent(event);update();}
+    void hideEvent(QHideEvent* event)override{ripple_.clear();QAbstractButton::hideEvent(event);}
+private:
+    QRectF rippleRect()const{return cancel_?QRectF(6,layer_?8:6,layer_?40:42,layer_?40:42):QRectF(layer_?3:1,layer_?8:6,layer_?40:42,layer_?40:42);}
+    bool layer_,cancel_;NativeRippleAnimation ripple_;
+};
+}
+struct NativeStorySelectionBar::Impl {
+    explicit Impl(NativeStorySelectionBar* owner,bool layer):number(owner),q(owner),layer(layer){
+        number.setDuration(150);number.setEasingCurve(QEasingCurve::OutCirc);QObject::connect(&number,&QVariantAnimation::valueChanged,q,[this](const QVariant& v){numberProgress=v.toDouble();q->update();});QObject::connect(&number,&QVariantAnimation::finished,q,[this]{if(pendingNumber>=0){const int pending=std::exchange(pendingNumber,-1);setNumber(pending,true);}});
+        opacity=new QGraphicsOpacityEffect(q);opacity->setOpacity(1.);q->setGraphicsEffect(opacity);fade=new NativePropertyAnimation(opacity,"opacity",q);fade->setDuration(150);fade->setEasingCurve(QEasingCurve::Linear);
+        QObject::connect(fade,&QPropertyAnimation::finished,q,[this]{if(!value.count)q->hide();});
+        for(int i=0;i<5;++i){auto* button=new NativeStorySelectionButton(layer,i==0,q);buttons[i]=button;button->setObjectName(QString("storySelectionAction%1").arg(i));QObject::connect(button,&QAbstractButton::clicked,q,[this,i]{if(value.count<=0)return;auto action=i==0?NativeStorySelectionAction::Clear:i==1?NativeStorySelectionAction::Forward:i==2?NativeStorySelectionAction::Delete:i==3?(value.all_in_profile?NativeStorySelectionAction::Archive:NativeStorySelectionAction::PostProfile):(value.any_pinned?NativeStorySelectionAction::Unpin:NativeStorySelectionAction::Pin);const auto callback=q->actionTriggered;if(callback)callback(action);});}
+        refresh();
+    }
+    ~Impl(){number.stop();fade->stop();}
+    QFont font()const{QFont result("Open Sans");result.setPixelSize(layer?16:14);result.setWeight(QFont::DemiBold);return result;}
+    struct Digit{QChar from,to;int fromWidth=0,toWidth=0;};
+    void setNumber(int value,bool animated){
+        if(number.state()==QAbstractAnimation::Running&&animated){pendingNumber=value;return;}
+        pendingNumber=-1;number.stop();growing=value>numberValue;numberValue=value;
+        const QFontMetricsF metrics(font());digitWidth=0;for(auto ch='0';ch!='9';++ch)digitWidth=std::max(digitWidth,qCeil(metrics.horizontalAdvance(QChar(ch))));
+        const auto text=value>0?QString::number(value):QString();while(digits.size()<text.size())digits.push_front({});while(digits.size()>text.size()&&digits.front().to.isNull())digits.pop_front();
+        fromWidth=toWidth;toWidth=bothWidth=0;bool changed=false;
+        for(int i=0;i<digits.size();++i){auto& d=digits[i];d.from=d.to;d.fromWidth=d.toWidth;d.to=text.size()+i<digits.size()?QChar():text[text.size()+i-digits.size()];d.toWidth=d.to.isNull()?0:qCeil(metrics.horizontalAdvance(d.to));changed|=d.from!=d.to;bothWidth+=digitWidth;if(!d.to.isNull())toWidth+=digitWidth;}
+        numberProgress=animated&&changed?0.:1.;if(animated&&changed){number.setStartValue(0.);number.setEndValue(1.);number.start();}q->update();
+    }
+    int numberWidth()const{return qRound(fromWidth+(toWidth-fromWidth)*numberProgress);}
+    void paintNumber(QPainter& p,int outerWidth){
+        const QFontMetricsF metrics(font());const int ascent=qRound(metrics.ascent()),height=qRound(metrics.height());const int width=numberWidth();int x=(q->isRightToLeft()?outerWidth-width:0)+width-bothWidth;const int fromTop=qRound(height*numberProgress)*(growing?1:-1),toTop=qRound(height*(1.-numberProgress))*(growing?-1:1);const auto opacity=p.opacity();
+        for(const auto& d:digits){if(d.from==d.to){p.setOpacity(opacity);if(!d.from.isNull())p.drawText(x+(digitWidth-d.fromWidth)/2,17+ascent,QString(d.from));}else{if(!d.from.isNull()){p.setOpacity(opacity*(1.-numberProgress));p.drawText(x+(digitWidth-d.fromWidth)/2,17+fromTop+ascent,QString(d.from));}if(!d.to.isNull()){p.setOpacity(opacity*numberProgress);p.drawText(x+(digitWidth-d.toWidth)/2,17+toTop+ascent,QString(d.to));}}x+=digitWidth;}p.setOpacity(opacity);
+    }
+    void refresh(){
+        const std::array<QString,5> keys={"story_select_close","story_select_forward","story_select_delete",display.all_in_profile?"archive":"story_select_profile",display.any_pinned?"unpin":"pin"};
+        const std::array<QString,5> labels={"Clear Selection","Forward Selected","Delete Selected",display.all_in_profile?"Archive Story":"Post to Profile",display.any_pinned?"Unpin":"Pin"};
+        for(int i=0;i<5;++i){buttons[i]->key=keys[i];buttons[i]->setAccessibleName(labels[i]);buttons[i]->setToolTip(labels[i]);buttons[i]->update();}
+        buttons[0]->setVisible(display.count>0);buttons[1]->setVisible(display.count==1&&display.can_forward);buttons[2]->setVisible(display.count>0&&display.can_delete);buttons[3]->setVisible(display.count>0&&display.can_manage);buttons[4]->setVisible(display.count>0&&display.can_manage);
+        const auto place=[this](QWidget* w,int x){w->move(q->isRightToLeft()?q->width()-x-w->width():x,0);};place(buttons[0],0);int right=layer?6:4;
+        for(int i:{2,3,4,1})if(!buttons[i]->isHidden()){place(buttons[i],q->width()-right-buttons[i]->width());right+=buttons[i]->width();}
+        text=QRect(buttons[0]->width(),0,std::max(0,q->width()-buttons[0]->width()-right),56);if(q->isRightToLeft())text.moveLeft(q->width()-text.x()-text.width());
+    }
+    NativeVariantAnimation number;QList<Digit> digits;int numberValue=0,pendingNumber=-1,digitWidth=0,fromWidth=0,toWidth=0,bothWidth=0;double numberProgress=1.;bool growing=false;
+    NativeStorySelectionBar* q;bool layer;NativeStorySelectionState value,display;std::array<NativeStorySelectionButton*,5> buttons{};QRect text;QGraphicsOpacityEffect* opacity=nullptr;NativePropertyAnimation* fade=nullptr;
+};
+NativeStorySelectionBar::NativeStorySelectionBar(bool layer,QWidget* parent):QWidget(parent),impl_(std::make_unique<Impl>(this,layer)){
+    setObjectName("storyGridSelectionBar");setFixedHeight(56);resize(parent?parent->width():392,56);setAccessibleName("Selected Stories");if(parent)parent->installEventFilter(this);hide();
+}
+NativeStorySelectionBar::~NativeStorySelectionBar()=default;
+NativeStorySelectionState NativeStorySelectionBar::state()const{return impl_->value;}
+QRect NativeStorySelectionBar::actionRect(NativeStorySelectionAction action)const{
+    if(!impl_->value.count)return {};
+    const int i=action==NativeStorySelectionAction::Clear?0:action==NativeStorySelectionAction::Forward?1:action==NativeStorySelectionAction::Delete?2:action==NativeStorySelectionAction::PostProfile||action==NativeStorySelectionAction::Archive?3:4;
+    return impl_->buttons[i]->isHidden()?QRect():impl_->buttons[i]->geometry();
+}
+void NativeStorySelectionBar::setState(NativeStorySelectionState value,bool animated){
+    auto& i=*impl_;const bool was=i.value.count>0;value.count=std::clamp(value.count,0,100);if(value.count>0&&(value.count!=i.display.count||!animated))i.setNumber(value.count,animated);i.value=value;if(value.count>0)i.display=value;i.refresh();setAccessibleDescription(QString::number(value.count)+" selected stories");update();const bool shown=value.count>0;
+    if(was==shown&&(!shown||!isHidden()))return;
+    i.fade->stop();if(shown){i.opacity->setOpacity(animated?0.:1.);show();raise();}
+    if(animated&&parentWidget()&&parentWidget()->isVisible()){i.fade->setStartValue(i.opacity->opacity());i.fade->setEndValue(shown?1.:0.);i.fade->start();}else{i.opacity->setOpacity(shown?1.:0.);setVisible(shown);}
+}
+void NativeStorySelectionBar::paintEvent(QPaintEvent*){
+    auto& i=*impl_;QPainter p(this);p.fillRect(rect(),native_theme_color(i.layer?"boxBg":"windowBg",Qt::white));const auto font=i.font();p.setFont(font);p.setPen(native_theme_color(i.layer?"boxTitleFg":"windowBoldFg",QColor("#222222")));p.setClipRect(i.text);p.translate(i.text.topLeft());i.paintNumber(p,i.text.width());const QFontMetricsF metrics(font);const auto after=metrics.elidedText(i.display.count==1?" Story":" Stories",Qt::ElideRight,std::max(0,i.text.width()-i.numberWidth()));p.drawText(isRightToLeft()?i.text.width()-i.numberWidth()-qCeil(metrics.horizontalAdvance(after)):i.numberWidth(),17+qRound(metrics.ascent()),after);
+}
+void NativeStorySelectionBar::resizeEvent(QResizeEvent* event){QWidget::resizeEvent(event);impl_->refresh();}
+void NativeStorySelectionBar::changeEvent(QEvent* event){QWidget::changeEvent(event);if(event->type()==QEvent::LayoutDirectionChange||event->type()==QEvent::PaletteChange||event->type()==QEvent::StyleChange){impl_->refresh();update();}}
+bool NativeStorySelectionBar::eventFilter(QObject* watched,QEvent* event){if(watched==parentWidget()&&event->type()==QEvent::Resize){resize(parentWidget()->width(),56);move(0,0);}return QWidget::eventFilter(watched,event);}
 
 struct NativeStoryAlbumTabs::Impl {
     NativeStoryAlbumTabs* q;std::vector<NativeStoryAlbumTab> tabs;std::vector<QRect> rects;QString active;int full=0,hover=-1,pressed=-1,from=-1,to=-1;double scroll=0,startScroll=0;QPoint start,mouse;bool dragging=false,reorder=false;std::optional<Qt::Orientation> locked;QElapsedTimer elapsed;QTimer tick;NativeVariantAnimation scrollMotion,shiftMotion;std::vector<double> shifts,shiftFrom,shiftTo;

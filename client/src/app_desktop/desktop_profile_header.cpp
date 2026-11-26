@@ -11,6 +11,9 @@
 #include <QScrollBar>
 #include <QWheelEvent>
 #include <QMouseEvent>
+#include <QContextMenuEvent>
+#include <QKeyEvent>
+#include <QHideEvent>
 #include <algorithm>
 #include <cmath>
 #include <utility>
@@ -41,23 +44,37 @@ NativeStoriesPhotoGrid::Geometry NativeStoriesPhotoGrid::geometryForWidth(int wi
     return {columns,cell,photo,int(std::round(photo*1.46)),(width-(cell+2)*columns+2)/2};
 }
 void NativeStoriesPhotoGrid::setPhotos(std::vector<QImage> photos,std::vector<bool> openable){
-    selection_->clear();photos_=std::move(photos);hidden_.assign(photos_.size(),false);pinned_.assign(photos_.size(),false);openable_=openable.size()==photos_.size()?std::move(openable):std::vector<bool>(photos_.size(),false);pressed_=-1;setCursor(Qt::ArrowCursor);setAccessibleDescription(QString::number(photoCount())+" photo stories");refreshHeight();updateGeometry();update();
+    cancelRange();selection_->clear();photos_=std::move(photos);hidden_.assign(photos_.size(),false);pinned_.assign(photos_.size(),false);openable_=openable.size()==photos_.size()?std::move(openable):std::vector<bool>(photos_.size(),false);pressed_=-1;focused_=std::min(focused_,photoCount()-1);setCursor(Qt::ArrowCursor);setAccessibleDescription(QString::number(photoCount())+" photo stories");refreshHeight();updateGeometry();update();
 }
+void NativeStoriesPhotoGrid::setSelectionInteractionEnabled(bool enabled){if(!enabled)cancelRange();selection_interaction_=enabled;setFocusPolicy(enabled?Qt::StrongFocus:Qt::NoFocus);}
+int NativeStoriesPhotoGrid::photoAt(QPoint point)const{for(int i=0;i<photoCount();++i)if(photoRect(i).contains(point))return i;return -1;}
 int NativeStoriesPhotoGrid::openableAt(QPoint point)const{
     if(!photoActivated)return -1;
-    for(int i=0;i<photoCount();++i)if(openable_[i]&&photoRect(i).contains(point))return i;
+    for(int i=0;i<photoCount();++i)if((openable_[i]||(selection_interaction_&&selection_->mode))&&photoRect(i).contains(point))return i;
     return -1;
 }
 void NativeStoriesPhotoGrid::mousePressEvent(QMouseEvent* event){
-    if(event->button()==Qt::LeftButton){pressed_=openableAt(event->position().toPoint());if(pressed_>=0){setPressed(pressed_,true);event->accept();return;}}
+    if(event->button()==Qt::LeftButton){cancelRange();press_position_=event->position().toPoint();pressed_=selection_interaction_?photoAt(press_position_):openableAt(press_position_);if(pressed_>=0){focused_=range_to_=pressed_;range_value_=!selected(pressed_);setPressed(pressed_,true);event->accept();return;}}
     QWidget::mousePressEvent(event);
 }
 void NativeStoriesPhotoGrid::mouseReleaseEvent(QMouseEvent* event){
+    if(event->button()==Qt::LeftButton&&range_dragging_){const int from=std::exchange(pressed_,-1),to=range_to_;range_dragging_=false;setPressed(from,false);const auto callback=selectionRangeChanged;event->accept();if(callback)callback(from,to,range_value_,NativeStoryGridRangePhase::Commit);return;}
     const auto pressed=std::exchange(pressed_,-1);setPressed(pressed,false);
     if(event->button()==Qt::LeftButton&&pressed>=0&&pressed==openableAt(event->position().toPoint())){event->accept();const auto callback=photoActivated;if(callback)callback(pressed);return;}
     QWidget::mouseReleaseEvent(event);
 }
-void NativeStoriesPhotoGrid::mouseMoveEvent(QMouseEvent* event){const int over=openableAt(event->position().toPoint());setCursor(over>=0?Qt::PointingHandCursor:Qt::ArrowCursor);if(pressed_>=0)setPressed(pressed_,over==pressed_);QWidget::mouseMoveEvent(event);}
+void NativeStoriesPhotoGrid::mouseMoveEvent(QMouseEvent* event){
+    const auto point=event->position().toPoint();const int over=openableAt(point);setCursor(over>=0?Qt::PointingHandCursor:Qt::ArrowCursor);if(pressed_>=0)setPressed(pressed_,over==pressed_);
+    if(selection_interaction_&&selectionRangeChanged&&pressed_>=0&&(event->buttons()&Qt::LeftButton)&&(range_dragging_||(point-press_position_).manhattanLength()>=QApplication::startDragDistance())){const int to=photoAt(point);if(to>=0){range_dragging_=true;range_to_=to;const auto callback=selectionRangeChanged;event->accept();callback(pressed_,to,range_value_,NativeStoryGridRangePhase::Preview);return;}}
+    QWidget::mouseMoveEvent(event);
+}
+void NativeStoriesPhotoGrid::cancelRange(){if(range_dragging_){range_dragging_=false;const auto callback=selectionRangeChanged;if(callback)callback(pressed_,range_to_,range_value_,NativeStoryGridRangePhase::Cancel);}const int pressed=std::exchange(pressed_,-1);setPressed(pressed,false);}
+void NativeStoriesPhotoGrid::contextMenuEvent(QContextMenuEvent* event){cancelRange();const int index=event->reason()==QContextMenuEvent::Keyboard?(focused_>=0?focused_:photoCount()?0:-1):photoAt(event->pos());if(index>=0&&contextMenuRequested){focused_=index;event->accept();const auto callback=contextMenuRequested;callback(index,event->reason()==QContextMenuEvent::Keyboard?mapToGlobal(photoRect(index).center()):event->globalPos());return;}QWidget::contextMenuEvent(event);}
+void NativeStoriesPhotoGrid::keyPressEvent(QKeyEvent* event){
+    if(selection_interaction_){if(event->key()==Qt::Key_Escape){cancelRange();const auto callback=selectionCancelled;event->accept();if(callback)callback();return;}if(event->key()==Qt::Key_Menu||(event->key()==Qt::Key_F10&&event->modifiers()==Qt::ShiftModifier)){QContextMenuEvent menu(QContextMenuEvent::Keyboard,QPoint());contextMenuEvent(&menu);event->accept();return;}if(photoCount()){if(focused_<0)focused_=0;const int columns=geometryForWidth(width()).columns;int step=event->key()==Qt::Key_Left?(isRightToLeft()?1:-1):event->key()==Qt::Key_Right?(isRightToLeft()?-1:1):event->key()==Qt::Key_Up?-columns:event->key()==Qt::Key_Down?columns:0;if(step){focused_=std::clamp(focused_+step,0,photoCount()-1);event->accept();return;}if(event->key()==Qt::Key_Space||event->key()==Qt::Key_Return||event->key()==Qt::Key_Enter){if(photoActivated&&(selection_->mode||openable_[focused_])){const auto callback=photoActivated;event->accept();callback(focused_);return;}}}}
+    QWidget::keyPressEvent(event);
+}
+void NativeStoriesPhotoGrid::hideEvent(QHideEvent* event){cancelRange();QWidget::hideEvent(event);}
 int NativeStoriesPhotoGrid::heightForWidth(int width)const{
     if(photos_.empty())return 0;
     const auto g=geometryForWidth(width);const auto rows=(photoCount()+g.columns-1)/g.columns;
