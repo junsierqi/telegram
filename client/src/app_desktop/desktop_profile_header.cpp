@@ -6,6 +6,7 @@
 #include <QApplication>
 #include <QEvent>
 #include <QPainter>
+#include <QFontMetricsF>
 #include <QPointer>
 #include <QScrollArea>
 #include <QScrollBar>
@@ -27,6 +28,25 @@ struct NativeStoriesPhotoGrid::SelectionMotion {
 };
 NativeStoriesPhotoGrid::~NativeStoriesPhotoGrid()=default;
 void NativeStoriesPhotoGrid::setDecorations(std::vector<bool> hidden,std::vector<bool> pinned){hidden_=hidden.size()==photos_.size()?std::move(hidden):std::vector<bool>(photos_.size());pinned_=pinned.size()==photos_.size()?std::move(pinned):std::vector<bool>(photos_.size());update();}
+void NativeStoriesPhotoGrid::setVideoDurations(std::vector<std::optional<qint64>> seconds){
+    if(seconds.size()!=photos_.size())seconds.assign(photos_.size(),std::nullopt);
+    for(auto& value:seconds)if(value&&*value<0)value.reset();
+    video_durations_=std::move(seconds);update();
+}
+QString NativeStoriesPhotoGrid::videoDurationText(int index)const{
+    if(index<0||index>=int(video_durations_.size())||!video_durations_[index])return {};
+    const auto seconds=*video_durations_[index],hours=seconds/3600;
+    return (hours?QString::number(hours)+':':QString())+QString::number(seconds%3600/60).rightJustified(2,'0')+':'+QString::number(seconds%60).rightJustified(2,'0');
+}
+QRect NativeStoriesPhotoGrid::videoBadgeRect(int index)const{
+    const auto text=videoDurationText(index);if(text.isEmpty()||selected(index)||selecting())return {};
+    const auto target=photoRect(index);QFont normal("Open Sans");normal.setPixelSize(13);
+    const QFontMetrics metrics(normal);const auto icon=desktop_assets::native_mask_image("story_grid_video_play",1,Qt::white);
+    const int fullWidth=icon.width()+18+int(std::ceil(QFontMetricsF(normal).horizontalAdvance(text))),width=fullWidth<=target.width()-6?fullWidth:icon.width()+12;
+    QRect result(target.left()+3,target.bottom()+1-3-metrics.height(),width,metrics.height());
+    if(isRightToLeft())result.moveLeft(target.right()+1-3-width);
+    return result;
+}
 bool NativeStoriesPhotoGrid::selected(int index)const{return index>=0&&index<int(selection_->selected.size())&&selection_->selected[index];}
 bool NativeStoriesPhotoGrid::selecting()const{return selection_->mode;}
 void NativeStoriesPhotoGrid::setSelection(std::vector<bool> selected,bool selecting,bool animated){if(selected.size()!=photos_.size())selected.assign(photos_.size(),false);if(selection_->selected.size()!=photos_.size())selection_->resize(this,photoCount());selection_->mode=selecting;for(int i=0;i<photoCount();++i){auto* animation=selection_->checks[i];const bool changed=selected[i]!=selection_->selected[i];selection_->selected[i]=selected[i];if(changed){animation->stop();animation->setStartValue(selected[i]?0.:1.);animation->setEndValue(selected[i]?1.:0.);if(animated&&isVisible())animation->start();else{animation->setCurrentTime(animation->duration());selection_->progress[i]=selected[i]?1.:0.;}}else if(!animated){animation->stop();selection_->progress[i]=selected[i]?1.:0.;}}update();}
@@ -44,7 +64,7 @@ NativeStoriesPhotoGrid::Geometry NativeStoriesPhotoGrid::geometryForWidth(int wi
     return {columns,cell,photo,int(std::round(photo*1.46)),(width-(cell+2)*columns+2)/2};
 }
 void NativeStoriesPhotoGrid::setPhotos(std::vector<QImage> photos,std::vector<bool> openable){
-    cancelRange();selection_->clear();photos_=std::move(photos);hidden_.assign(photos_.size(),false);pinned_.assign(photos_.size(),false);openable_=openable.size()==photos_.size()?std::move(openable):std::vector<bool>(photos_.size(),false);pressed_=-1;focused_=std::min(focused_,photoCount()-1);setCursor(Qt::ArrowCursor);setAccessibleDescription(QString::number(photoCount())+" photo stories");refreshHeight();updateGeometry();update();
+    cancelRange();selection_->clear();photos_=std::move(photos);video_durations_.assign(photos_.size(),std::nullopt);hidden_.assign(photos_.size(),false);pinned_.assign(photos_.size(),false);openable_=openable.size()==photos_.size()?std::move(openable):std::vector<bool>(photos_.size(),false);pressed_=-1;focused_=std::min(focused_,photoCount()-1);setCursor(Qt::ArrowCursor);setAccessibleDescription(QString::number(photoCount())+" stories");refreshHeight();updateGeometry();update();
 }
 void NativeStoriesPhotoGrid::setSelectionInteractionEnabled(bool enabled){if(!enabled)cancelRange();selection_interaction_=enabled;setFocusPolicy(enabled?Qt::StrongFocus:Qt::NoFocus);}
 int NativeStoriesPhotoGrid::photoAt(QPoint point)const{for(int i=0;i<photoCount();++i)if(photoRect(i).contains(point))return i;return -1;}
@@ -106,6 +126,15 @@ void NativeStoriesPhotoGrid::paintEvent(QPaintEvent*){
         }
         if(selected(i))painter.fillRect(target,native_theme_color("overviewPhotoSelectOverlay",QColor(64,172,227,51)));
         if(pinned_[i]){for(const auto& key:{QStringLiteral("story_grid_pinned_shadow"),QStringLiteral("story_grid_pinned")}){auto icon=desktop_assets::native_mask_image(key,scale,native_theme_color(key.endsWith("shadow")?"windowShadowFg":selected(i)?"historyFileThumbIconFgSelected":"historyFileThumbIconFg",key.endsWith("shadow")?QColor(0,0,0,80):QColor(Qt::white)));icon.setDevicePixelRatio(scale);painter.drawImage(QPoint(isRightToLeft()?target.left():target.right()+1-icon.width()/scale,target.top()),icon);}}
+        if(const auto badge=videoBadgeRect(i);!badge.isEmpty()){
+            painter.save();painter.setClipRect(target);painter.setRenderHint(QPainter::Antialiasing);painter.setPen(Qt::NoPen);painter.setBrush(native_theme_color("msgDateImgBg",QColor(0,0,0,140)));painter.drawRoundedRect(badge,4,4);
+            QFont font("Open Sans");font.setPixelSize(13);painter.setFont(font);painter.setPen(native_theme_color("msgDateImgFg",Qt::white));
+            auto icon=desktop_assets::native_mask_image("story_grid_video_play",scale,native_theme_color("historyFileThumbIconFg",Qt::white));icon.setDevicePixelRatio(scale);
+            const int iw=icon.width()/scale,ih=icon.height()/scale,iconX=isRightToLeft()?badge.right()+1-6-iw:badge.left()+6;
+            painter.drawImage(QPoint(iconX,badge.top()+(badge.height()-ih)/2),icon);
+            if(badge.width()>iw+12){const QRect text(isRightToLeft()?badge.left()+6:badge.left()+12+iw,badge.top(),badge.width()-18-iw,badge.height());painter.drawText(text,Qt::AlignVCenter|(isRightToLeft()?Qt::AlignRight:Qt::AlignLeft),videoDurationText(i));}
+            painter.restore();
+        }
         if(selection_->mode||selected(i)){const auto progress=i<int(selection_->progress.size())?selection_->progress[i]:0.,pressed=i<int(selection_->pression.size())?selection_->pression[i]:0.;paint_native_story_overview_check(painter,QPoint(target.right()+1-34,target.bottom()+1-34),progress,selection_->mode,pressed);}
 
     }

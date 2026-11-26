@@ -74,6 +74,8 @@ struct PreviewOwnStoryPhoto {
     bool can_share=false;
     QString share_link; // Authoritative direct link; empty means copying is unavailable.
     int source_story_id=0; // Optional source ordering identity, never parsed from our opaque id.
+    std::optional<qint64> video_duration_seconds; // Authoritative video metadata; absent for photos.
+    bool video_can_be_played=false; // Explicitly loaded/streamable; duration alone grants no availability.
 };
 // Chronological current-source IDs, independent of profile/archive membership.
 // An empty first_unread_id means all read. Missing photo records remain unresolved.

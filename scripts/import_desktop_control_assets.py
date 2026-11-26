@@ -39,6 +39,8 @@ def main():
         'Telegram/SourceFiles/info/profile/info_profile_top_bar.cpp':['void TopBar::createTabSelectionBar()', 'void TopBar::updateTabSelectionGeometry()', '_st(st::infoTopBar)', 'QWidget::setMinimumHeight(st::infoLayerTopBarHeight)'],
         'Telegram/SourceFiles/info/stories/info_stories_inner_widget.cpp':['InnerWidget::makeArchiveButton()', 'InnerWidget::createAboutArchive()', 'rpl::mappers::_1 > 0'],
         'Telegram/SourceFiles/data/data_stories.cpp':['Stories::savedStateChanged(', 'InsertSorted(archive->ids.list, id)'],
+        'Telegram/SourceFiles/overview/overview.style':['overviewVideoStatusMargin: 3px','overviewVideoStatusPadding: point(6px, 0px)','overviewVideoStatusRadius: 4px','overviewVideoPlay: icon {{ \"overview_video_play\", historyFileThumbIconFg }}'],
+        'Telegram/SourceFiles/overview/overview_layout.cpp':['if (!selected && !context->selecting && radialOpacity < 1.)','FormatDurationText('],
         'Telegram/SourceFiles/media/stories/media_stories_controller.cpp':['Controller::toggleInProfileRequested(', '!= Data::kStoriesAlbumIdArchive)'],
         'Telegram/SourceFiles/ui/chat/chat.style':['msgNameStyle: semiboldTextStyle','historySavedFont: font(semibold 14px)'],
         'Telegram/SourceFiles/ui/controls/compose_ai_button_factory.cpp':['PreparedList PrepareTextAsFile','kSendAsFilePasteMultiplier = 8','u"message.txt"_q'],
@@ -152,7 +154,7 @@ def main():
         for scale in (1,2,3):
             suffix='' if scale==1 else f'@{scale}x'
             add(name+suffix+'.png',f'Telegram/Resources/icons/{source}{suffix}.png')
-    for name,source in [('story_grid_hidden','chat/mini_gift_hidden'),('story_grid_pinned','dialogs/dialogs_pinned'),('story_grid_pinned_shadow','dialogs/dialogs_pinned_shadow'),('story_grid_check','overview_photo_check'),('story_album_add','settings/plus')]:
+    for name,source in [('story_grid_video_play','overview_video_play'),('story_grid_hidden','chat/mini_gift_hidden'),('story_grid_pinned','dialogs/dialogs_pinned'),('story_grid_pinned_shadow','dialogs/dialogs_pinned_shadow'),('story_grid_check','overview_photo_check'),('story_album_add','settings/plus')]:
         for scale in (1,2,3):
             suffix='' if scale==1 else f'@{scale}x'
             add(name+suffix+'.png',f'Telegram/Resources/icons/{source}{suffix}.png')
@@ -172,6 +174,7 @@ def main():
         'QR image sharing uses the unchanged menu/send_when_online masks at all three device pixel ratios, consumed by menuIconWhenOnline and the native ShareBox send menu.\n'
         'The paid-share label retains original payments/premium_emoji masks, consumed by starIconEmoji in ui/effects/credits.style and PaidSendButtonText; payment execution is not supplied by these resources.\n'
         'Media viewer Show All Photos uses the unchanged menu/all_media masks at1x/2x/3x, consumed by mediaMenuIconShowAll in ui/menu_icons.style.\n'
+        'Video Story duration badges use unchanged overview_video_play masks at1x/2x/3x from overview.style.\n'
         'Story albums/grid retain original mini_gift_hidden,dialogs_pinned/shadow,overview_photo_check,settings/plus masks and menu/reorder vector; consumed by credits.style,overview.style and menu_icons.style.\n'
         'Story selection bars use unchanged info_close/info_media_forward/info_media_delete/info_stories_to_profile masks at1x/2x/3x, consumed by infoTopBar and infoLayerTopBar style controls.\n'
         'Recent Stories uses unchanged info/info_stories_recent masks at1x/2x/3x, consumed by infoIconMediaStoriesRecent in info.style.\n'

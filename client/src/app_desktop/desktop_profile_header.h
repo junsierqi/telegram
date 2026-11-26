@@ -7,18 +7,22 @@
 #include <vector>
 #include <functional>
 #include <memory>
+#include <optional>
 
 class QScrollArea;
 
 namespace telegram_like::client::app_desktop {
 
-// Static photo-story surface; playback and editing use separate routes.
+// Story thumbnails; playback and editing use separate routes.
 enum class NativeStoryGridRangePhase {Preview,Commit,Cancel};
 class NativeStoriesPhotoGrid final : public QWidget {
 public:
     explicit NativeStoriesPhotoGrid(QWidget* parent=nullptr);
     ~NativeStoriesPhotoGrid() override;
     void setDecorations(std::vector<bool> hidden,std::vector<bool> pinned={});
+    void setVideoDurations(std::vector<std::optional<qint64>> seconds);
+    [[nodiscard]] QString videoDurationText(int index)const;
+    [[nodiscard]] QRect videoBadgeRect(int index)const;
     void setSelection(std::vector<bool> selected,bool selecting,bool animated=true);
     bool selected(int index)const;
     bool selecting()const;
@@ -49,6 +53,7 @@ private:
     [[nodiscard]] int photoAt(QPoint point)const;
     void cancelRange();
     std::vector<QImage> photos_;
+    std::vector<std::optional<qint64>> video_durations_;
     std::vector<bool> openable_,hidden_,pinned_;
     struct SelectionMotion;std::unique_ptr<SelectionMotion> selection_;
     void setPressed(int index,bool pressed);

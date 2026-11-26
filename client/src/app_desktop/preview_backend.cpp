@@ -1218,7 +1218,7 @@ public:
         }
         if(value.state==PreviewOwnStoriesEmptyState::KnownPhotos){
             if(value.account_scope.empty()||value.photos.empty())return false;
-            std::vector<std::string> ids;for(const auto& photo:value.photos){if(photo.id.empty()||photo.thumbnail.isNull()||!valid_story_media(photo.media_state,photo.download_progress)||!valid_story_views(photo.viewers)||((!photo.image.isNull()||photo.media_state!=PreviewStoryMediaState::ThumbnailOnly)&&photo.posted_at_ms<=0)||(photo.views&&*photo.views<0)||std::find(ids.begin(),ids.end(),photo.id)!=ids.end())return false;ids.push_back(photo.id);}
+            std::vector<std::string> ids;for(const auto& photo:value.photos){if((photo.video_can_be_played&&!photo.video_duration_seconds)||(photo.video_duration_seconds&&*photo.video_duration_seconds<0)||photo.id.empty()||photo.thumbnail.isNull()||!valid_story_media(photo.media_state,photo.download_progress)||!valid_story_views(photo.viewers)||((!photo.image.isNull()||photo.media_state!=PreviewStoryMediaState::ThumbnailOnly)&&photo.posted_at_ms<=0)||(photo.views&&*photo.views<0)||std::find(ids.begin(),ids.end(),photo.id)!=ids.end())return false;ids.push_back(photo.id);}
         }else if((value.state!=PreviewOwnStoriesEmptyState::Loading&&value.state!=PreviewOwnStoriesEmptyState::KnownEmpty)||!value.photos.empty())return false;
         value.delay_ms=std::clamp(value.delay_ms,0,5000);value.revision=own_stories_empty_.revision+1;value.media_revision=own_stories_empty_.media_revision+1;value.views_revision=own_stories_empty_.views_revision+1;own_stories_empty_=std::move(value);return true;
     }
