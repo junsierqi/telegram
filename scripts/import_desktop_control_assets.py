@@ -42,6 +42,8 @@ def main():
         'Telegram/SourceFiles/overview/overview.style':['overviewVideoStatusMargin: 3px','overviewVideoStatusPadding: point(6px, 0px)','overviewVideoStatusRadius: 4px','overviewVideoPlay: icon {{ \"overview_video_play\", historyFileThumbIconFg }}'],
         'Telegram/SourceFiles/overview/overview_layout.cpp':['if (!selected && !context->selecting && radialOpacity < 1.)','FormatDurationText('],
         'Telegram/SourceFiles/media/stories/media_stories_header.cpp':['void Header::createPlayPause()', 'void Header::createVolumeToggle()', 'kVolumeHideTimeoutShort = crl::time(20)', 'kVolumeHideTimeoutLong = crl::time(200)'],
+        'Telegram/SourceFiles/media/view/media_view_playback_controls.cpp':['void PlaybackControls::resizeEvent(', 'void PlaybackControls::handleSeekProgress(', 'void PlaybackControls::handleSeekFinished(', 'auto minus = QChar(8722)'],
+        'Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp':['void OverlayWidget::refreshClipControllerGeometry()', 'void OverlayWidget::saveAs()', 'tr::lng_mediaview_copy_frame(tr::now)'],
         'Telegram/SourceFiles/ui/widgets/continuous_sliders.cpp':['void MediaSlider::paintEvent(', 'void ContinuousSlider::wheelEvent(', 'kByWheelFinishedTimeout = 1000'],
         'Telegram/SourceFiles/media/stories/media_stories_controller.cpp':['Controller::toggleInProfileRequested(', '!= Data::kStoriesAlbumIdArchive)'],
         'Telegram/SourceFiles/ui/chat/chat.style':['msgNameStyle: semiboldTextStyle','historySavedFont: font(semibold 14px)'],
@@ -168,6 +170,10 @@ def main():
             suffix='' if scale==1 else f'@{scale}x'
             add(name+suffix+'.png',f'Telegram/Resources/icons/{source}{suffix}.png')
 
+    for name,source in [('play','player_play_big'),('pause','player_pause_big'),('fullscreen','player_fullscreen'),('fullscreen_out','player_minimize')]:
+        for scale in (1,2,3):
+            suffix='' if scale==1 else f'@{scale}x'
+            add('media_video_'+name+suffix+'.png',f'Telegram/Resources/icons/player/{source}{suffix}.png')
     for name in ('Regular','Italic','SemiBold','SemiBoldItalic'):
         add(f'fonts/OpenSans-{name}.ttf',f'fonts/OpenSans-{name}.ttf',True)
     payload['manifest.json']=(json.dumps(dict(upstream_commit=PIN,lib_ui_commit=UI_PIN,style_consumers=styles,assets=assets),indent=2)+'\n').encode()
@@ -180,6 +186,7 @@ def main():
         'Media viewer Show All Photos uses the unchanged menu/all_media masks at1x/2x/3x, consumed by mediaMenuIconShowAll in ui/menu_icons.style.\n'
         'Video Story duration badges use unchanged overview_video_play masks at1x/2x/3x from overview.style.\n'
         'Story media headers use unchanged player_pause/player_volume_off/small/on masks at1x/2x/3x and reuse the existing player_play masks; geometry and controls come from media_stories_header.cpp and media_view.style.\n'
+        'Ordinary media playback uses original player_play_big/player_pause_big/player_fullscreen/player_minimize masks at1x/2x/3x; PlaybackControls consumes them in media_view.style.\n'
         'Story albums/grid retain original mini_gift_hidden,dialogs_pinned/shadow,overview_photo_check,settings/plus masks and menu/reorder vector; consumed by credits.style,overview.style and menu_icons.style.\n'
         'Story selection bars use unchanged info_close/info_media_forward/info_media_delete/info_stories_to_profile masks at1x/2x/3x, consumed by infoTopBar and infoLayerTopBar style controls.\n'
         'Recent Stories uses unchanged info/info_stories_recent masks at1x/2x/3x, consumed by infoIconMediaStoriesRecent in info.style.\n'

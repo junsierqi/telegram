@@ -123,6 +123,7 @@ if(Qt6_FOUND)
         app_desktop/desktop_stories_viewer.cpp app_desktop/desktop_stories_viewer.h
         app_desktop/desktop_story_media.cpp app_desktop/desktop_story_media.h
         app_desktop/desktop_story_loading.cpp app_desktop/desktop_story_loading.h
+        app_desktop/desktop_media_playback.cpp app_desktop/desktop_media_playback.h
         app_desktop/desktop_story_media_controls.cpp app_desktop/desktop_story_media_controls.h
         app_desktop/desktop_short_info.cpp app_desktop/desktop_short_info.h
         app_desktop/desktop_qr_export.cpp app_desktop/desktop_qr_export.h
