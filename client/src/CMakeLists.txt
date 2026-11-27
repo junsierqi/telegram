@@ -137,6 +137,7 @@ if(Qt6_FOUND)
         app_desktop/native_panel_animation.cpp app_desktop/native_panel_animation.h
         app_desktop/desktop_widgets.cpp app_desktop/desktop_widgets.h
         app_desktop/desktop_rich_text.h
+        app_desktop/desktop_rich_message.cpp app_desktop/desktop_rich_message.h
         app_desktop/desktop_rich_markdown.cpp app_desktop/desktop_rich_html.cpp
         app_desktop/preview_backend.cpp app_desktop/preview_backend.h)
     target_link_libraries(app_desktop PRIVATE Qt6::Svg)

@@ -5254,14 +5254,15 @@ QTextCharFormat rich_char_format(QFont font,const QString& tags) {
     if(mono) { format.setFontFamilies({rich_monospace_family()});format.setFontStyleHint(QFont::TypeWriter); }
     format.setProperty(kRichTags,tags);return format;
 }
-QTextBlockFormat rich_block_format(const QFont& font,const QString& tag,int id) {
+QTextBlockFormat rich_block_format(const NativeTaggedTextEdit* field,const QString& tag,int id) {
+    const auto font=field->font();const bool message=field->isReadOnly()&&field->property("nativeRichMessageDisplay").toBool();
     QTextBlockFormat result;
     if(rich_is_quote(tag) || rich_is_pre(tag)) {
         if(tag!=">^") result.setLineHeight(QFontMetrics(font).height(),QTextBlockFormat::FixedHeight);
         result.setProperty(kRichBlockTag,tag);result.setProperty(kRichQuoteId,id);
         result.setLeftMargin(10);result.setRightMargin(rich_is_quote(tag)?20:4);
         // SetBlockMargins: top/bottom padding + twice verticalSkip;pre header20.
-        result.setTopMargin(rich_is_pre(tag)?32:12);result.setBottomMargin(12);
+        result.setTopMargin(rich_is_pre(tag)?(message?26:32):(message?6:12));result.setBottomMargin(message?6:12);
     }
     return result;
 }
@@ -5398,11 +5399,12 @@ public:
     }
     void drawObject(QPainter* painter,const QRectF& rect,QTextDocument*,int,const QTextFormat& format) override {
         const auto body=rich_decode_quote(format.toCharFormat());if(body.text.isEmpty()) return;const auto width=std::max(1,int(std::floor(rect.width())));const auto font=field_->font();const auto foreground=field_->palette().color(QPalette::Text);
-        const auto dpr=field_->devicePixelRatioF();QByteArray key;QDataStream cacheKey(&key,QIODevice::WriteOnly);cacheKey.setVersion(QDataStream::Qt_5_1);cacheKey<<format.property(kRichQuotePayload).toByteArray()<<font.key()<<qint32(width)<<qint32(design::active_theme_variant())<<quint32(design::accent_revision())<<foreground<<dpr;
+        const bool message=field_->isReadOnly()&&field_->property("nativeRichMessageDisplay").toBool();const auto link=message?field_->palette().color(QPalette::Link):native_theme_color("windowActiveTextFg",foreground);const auto mono=message?field_->property("nativeRichMessageMonoColor").value<QColor>():native_theme_color("msgInMonoFg",foreground);
+        const auto dpr=field_->devicePixelRatioF();QByteArray key;QDataStream cacheKey(&key,QIODevice::WriteOnly);cacheKey.setVersion(QDataStream::Qt_5_1);cacheKey<<format.property(kRichQuotePayload).toByteArray()<<font.key()<<qint32(width)<<qint32(design::active_theme_variant())<<quint32(design::accent_revision())<<foreground<<dpr<<link<<mono;
         auto* cached=cache_.object(key);if(!cached) {cached=new Layout;cache_.insert(key,cached);}auto& document_=cached->document;auto& elided_=cached->elided;
         if(!document_) {document_=std::make_unique<QTextDocument>();document_->setDefaultFont(font);document_->setDocumentMargin(0);auto raw=body.rawText.isEmpty()?body.text:body.rawText;raw.replace(QLatin1Char('\n'),QChar::LineSeparator);document_->setPlainText(raw);document_->setTextWidth(width);
             QTextCursor all(document_.get());all.select(QTextCursor::Document);QTextCharFormat base;base.setForeground(foreground);all.mergeCharFormat(base);QTextBlockFormat block;block.setLineHeight(QFontMetrics(font).height(),QTextBlockFormat::FixedHeight);all.setBlockFormat(block);
-            for(const auto& span:body.spans) {if(span.offset<0 || span.length<=0 || qint64(span.offset)+span.length>body.text.size()) continue;auto chars=rich_char_format(font,rich_without_blocks(span.tags));auto color=foreground;for(const auto& tag:span.tags.split(QChar(92))) {if(rich_link(tag)) color=native_theme_color("windowActiveTextFg",foreground);else if(tag==rich_code()) color=native_theme_color("msgInMonoFg",foreground);}chars.setForeground(span.tags.split(QChar(92)).contains("||")?QColor(Qt::transparent):color);QTextCursor cursor(document_.get());cursor.setPosition(span.offset);cursor.setPosition(span.offset+span.length,QTextCursor::KeepAnchor);cursor.setCharFormat(chars);}
+            for(const auto& span:body.spans) {if(span.offset<0 || span.length<=0 || qint64(span.offset)+span.length>body.text.size()) continue;auto chars=rich_char_format(font,rich_without_blocks(span.tags));auto color=foreground;for(const auto& tag:span.tags.split(QChar(92))) {if(rich_link(tag)) color=link;else if(tag==rich_code()) color=mono;}chars.setForeground(span.tags.split(QChar(92)).contains("||")?QColor(Qt::transparent):color);QTextCursor cursor(document_.get());cursor.setPosition(span.offset);cursor.setPosition(span.offset+span.length,QTextCursor::KeepAnchor);cursor.setCharFormat(chars);}
             document_->documentLayout()->registerHandler(QTextFormat::ImageObject,new NativeQuoteImageRenderer(document_.get()));rich_render_native_emoji(*document_,dpr);
             (void)document_->documentLayout()->documentSize();auto* layout=document_->firstBlock().layout();elided_=layout->lineCount()>3;
             if(elided_) {const auto line=layout->lineAt(2);const int end=line.textStart()+line.textLength();QTextCursor cut(document_.get());cut.setPosition(end);cut.movePosition(QTextCursor::End,QTextCursor::KeepAnchor);cut.removeSelectedText();QTextCharFormat ellipsis;ellipsis.setFont(font);ellipsis.setForeground(foreground);cut.insertText(QString(QChar(0x2026)),ellipsis);
@@ -5412,7 +5414,7 @@ public:
         int emojiCount=0;for(auto it=document_->firstBlock().begin();!it.atEnd();++it) if(it.fragment().charFormat().isImageFormat()) emojiCount+=it.fragment().length();
         (void)document_->documentLayout()->documentSize();field_->setProperty("nativeRichCollapsedEmojiCount",emojiCount);field_->setProperty("nativeRichCollapsedPaintLines",std::min(3,document_->firstBlock().layout()->lineCount()));field_->setProperty("nativeRichCollapsedElided",elided_);painter->save();painter->setClipRect(rect,Qt::IntersectClip);painter->translate(rect.topLeft());QAbstractTextDocumentLayout::PaintContext context;context.palette=field_->palette();document_->documentLayout()->draw(painter,context);
         bool hasSpoiler=false;for(auto it=document_->firstBlock().begin();!it.atEnd();++it) hasSpoiler|=it.fragment().charFormat().property(kRichTags).toString().split(QChar(92)).contains("||");if(!hasSpoiler) {painter->restore();return;}
-        const auto status=text_spoiler_frame_status(field_->devicePixelRatioF());if(status==0) QTimer::singleShot(33,field_,[field=field_] {if(field && field->isVisible()) field->viewport()->update();});field_->setProperty("nativeRichCollapsedMaskReady",status==1);const auto ink=native_theme_color("msgInDateFg",foreground);auto* layout=document_->firstBlock().layout();
+        const auto status=text_spoiler_frame_status(field_->devicePixelRatioF());if(status==0) QTimer::singleShot(33,field_,[field=field_] {if(field && field->isVisible()) field->viewport()->update();});field_->setProperty("nativeRichCollapsedMaskReady",status==1);const auto ink=native_theme_color(message&&field_->property("nativeRichMessageOutgoing").toBool()?"msgOutDateFg":"msgInDateFg",foreground);auto* layout=document_->firstBlock().layout();
         for(auto it=document_->firstBlock().begin();!it.atEnd();++it) {const auto fragment=it.fragment();if(!fragment.isValid() || !fragment.charFormat().property(kRichTags).toString().split(QChar(92)).contains("||")) continue;for(int i=0;i<layout->lineCount();++i) {const auto line=layout->lineAt(i);const int from=std::max(fragment.position(),line.textStart()),till=std::min(fragment.position()+fragment.length(),line.textStart()+line.textLength());if(from>=till) continue;const auto x=line.cursorToX(from),right=line.cursorToX(till);const auto area=QRectF(std::min(x,right),line.y(),std::abs(right-x),line.height()).toRect();if(status==1) {painter->setOpacity(.5);paint_text_spoiler(*painter,area,frame_(),field_->devicePixelRatioF(),ink,{});}}}
         painter->restore();
     }
@@ -5451,6 +5453,8 @@ struct NativeTaggedTextEdit::Impl {
     int spoilerFrame=0;
     bool spoilerRevealed=false,hasSpoilers=false;
     bool valid() const { return q->isEnabled() && !q->isReadOnly() && (!q->formattingContextValid || q->formattingContextValid()); }
+    bool messageDisplay() const {return q->isReadOnly()&&q->property("nativeRichMessageDisplay").toBool();}
+    bool displayValid() const {return valid()||(messageDisplay()&&q->isEnabled()&&(!q->formattingContextValid||q->formattingContextValid()));}
     bool supports(NativeFormattingAction action) const {
         if(!enabled) return false;
         const auto tag=rich_action_tag(action);
@@ -5473,14 +5477,14 @@ struct NativeTaggedTextEdit::Impl {
     }
     void collapseBlock(QTextBlock block,bool trailingParagraph=false) {
         const auto body=quoteBody(block);if(body.text.isEmpty()) return;const int position=block.position();int id=block.blockFormat().property(kRichQuoteId).toInt();if(id<=0) id=++nextQuoteId;
-        QTextCursor cursor(q->document());cursor.setPosition(position);cursor.setPosition(position+block.length()-1,QTextCursor::KeepAnchor);cursor.setBlockFormat(rich_block_format(q->font(),">^",id));cursor.insertText(QString(QChar::ObjectReplacementCharacter),rich_object_format(body,id));
-        if(trailingParagraph && !cursor.block().next().isValid()) cursor.insertBlock(rich_block_format(q->font(),{},0),rich_char_format(q->font(),{}));q->setTextCursor(cursor);
+        QTextCursor cursor(q->document());cursor.setPosition(position);cursor.setPosition(position+block.length()-1,QTextCursor::KeepAnchor);cursor.setBlockFormat(rich_block_format(q,">^",id));cursor.insertText(QString(QChar::ObjectReplacementCharacter),rich_object_format(body,id));
+        if(trailingParagraph && !cursor.block().next().isValid()) cursor.insertBlock(rich_block_format(q,{},0),rich_char_format(q->font(),{}));q->setTextCursor(cursor);
     }
     void expandBlock(QTextBlock block,bool keepCollapsed=false) {
         QTextCursor object(q->document());object.setPosition(block.position());object.setPosition(block.position()+1,QTextCursor::KeepAnchor);auto body=rich_decode_quote(object.charFormat());if(body.text.isEmpty()) return;
         const auto id=block.blockFormat().property(kRichQuoteId).toInt();const auto tag=keepCollapsed?QString(">^"):QString(">");auto raw=body.rawText.isEmpty()?body.text:body.rawText;raw.replace(QLatin1Char('\n'),QChar::LineSeparator);body.rawText=raw;
         QVector<NativeRichSpan> spans;int filled=0;for(const auto& span:body.spans) {if(filled<span.offset) rich_append_span(spans,filled,span.offset-filled,tag);rich_append_span(spans,span.offset,span.length,rich_added(span.tags,tag));filled=span.offset+span.length;}if(filled<body.text.size()) rich_append_span(spans,filled,body.text.size()-filled,tag);body.spans=std::move(spans);body.blocks={{0,int(body.text.size()),id,tag}};
-        NativeTaggedTextEdit prepared;prepared.setFont(q->font());prepared.setRichState(body);object.setBlockFormat(rich_block_format(q->font(),tag,id));object.insertFragment(QTextDocumentFragment(prepared.document()));q->setTextCursor(object);
+        NativeTaggedTextEdit prepared;prepared.setFont(q->font());prepared.setRichState(body);object.setBlockFormat(rich_block_format(q,tag,id));object.insertFragment(QTextDocumentFragment(prepared.document()));q->setTextCursor(object);
     }
     void stripOutsideQuoteTags(QTextBlock block) {
         const auto runs=rich_runs(q->document(),block.position(),block.position()+block.length()-1);
@@ -5550,27 +5554,27 @@ struct NativeTaggedTextEdit::Impl {
         const QScopedValueRollback correcting(normalizingObjects,true);QTextCursor edit(q->document());edit.joinPreviousEditBlock();
         for(auto block=q->document()->begin();quoteObjects && block.isValid();block=block.next()) {
             const int first=block.position(),end=first+block.length()-1;int object=-1;for(int i=first;i<end;++i) if(rich_quote_object(q->document(),i)) {object=i;break;}
-            if(block.blockFormat().property(kRichBlockTag).toString()!=">^") {if(object<0) continue;QTextCursor at(q->document());at.setPosition(object);at.setPosition(object+1,QTextCursor::KeepAnchor);QTextCursor frame(block);frame.setBlockFormat(rich_block_format(q->font(),">^",at.charFormat().property(kRichQuoteId).toInt()));}
+            if(block.blockFormat().property(kRichBlockTag).toString()!=">^") {if(object<0) continue;QTextCursor at(q->document());at.setPosition(object);at.setPosition(object+1,QTextCursor::KeepAnchor);QTextCursor frame(block);frame.setBlockFormat(rich_block_format(q,">^",at.charFormat().property(kRichQuoteId).toInt()));}
             if(object<0) {
                 bool inheritedPayload=false;
                 for(auto it=block.begin();!it.atEnd();++it) inheritedPayload|=it.fragment().charFormat().hasProperty(kRichQuotePayload);
                 // Qt drops ObjectType from typed text, but carries custom
                 // properties across an IME paragraph split beside an object.
                 // Such text is an outside prefix/suffix, not a new quote body.
-                if(inheritedPayload) {QTextCursor outside(block);outside.setBlockFormat(rich_block_format(q->font(),{},0));stripOutsideQuoteTags(block);}
+                if(inheritedPayload) {QTextCursor outside(block);outside.setBlockFormat(rich_block_format(q,{},0));stripOutsideQuoteTags(block);}
                 else if(end>first) collapseBlock(block);
-                else {QTextCursor empty(block);empty.setBlockFormat(rich_block_format(q->font(),{},0));empty.setCharFormat(rich_char_format(q->font(),{}));}
+                else {QTextCursor empty(block);empty.setBlockFormat(rich_block_format(q,{},0));empty.setCharFormat(rich_char_format(q->font(),{}));}
                 continue;
             }
-            if(object>first) {const auto quoteFormat=block.blockFormat();QTextCursor split(q->document());split.setPosition(object);split.insertBlock(quoteFormat,rich_object_format(rich_decode_quote([&] {QTextCursor at(q->document());at.setPosition(object);at.setPosition(object+1,QTextCursor::KeepAnchor);return at.charFormat();}()),quoteFormat.property(kRichQuoteId).toInt()));QTextCursor before(block);before.setBlockFormat(rich_block_format(q->font(),{},0));stripOutsideQuoteTags(block);continue;}
-            if(object+1<end) {QTextCursor split(q->document());split.setPosition(object+1);split.insertBlock(rich_block_format(q->font(),{},0),rich_char_format(q->font(),{}));const auto after=split.block();stripOutsideQuoteTags(after);}
+            if(object>first) {const auto quoteFormat=block.blockFormat();QTextCursor split(q->document());split.setPosition(object);split.insertBlock(quoteFormat,rich_object_format(rich_decode_quote([&] {QTextCursor at(q->document());at.setPosition(object);at.setPosition(object+1,QTextCursor::KeepAnchor);return at.charFormat();}()),quoteFormat.property(kRichQuoteId).toInt()));QTextCursor before(block);before.setBlockFormat(rich_block_format(q,{},0));stripOutsideQuoteTags(block);continue;}
+            if(object+1<end) {QTextCursor split(q->document());split.setPosition(object+1);split.insertBlock(rich_block_format(q,{},0),rich_char_format(q->font(),{}));const auto after=split.block();stripOutsideQuoteTags(after);}
         }
         const auto newlines=unwantedNewlines();
         for(auto i=newlines.crbegin();i!=newlines.crend();++i) {QTextCursor repair(q->document());repair.setPosition(*i);repair.setPosition(*i+1,QTextCursor::KeepAnchor);repair.insertText(" ",repair.charFormat());}
         rootFrame();edit.endEditBlock();
     }
     int quoteHit(QPoint point) const {
-        if(!quoteObjects || !valid()) return -1;const QPoint shift(-q->horizontalScrollBar()->value(),-q->verticalScrollBar()->value());const int cutoff=int(3.8*QFontMetrics(q->font()).height());
+        if(!quoteObjects || !displayValid()) return -1;const QPoint shift(-q->horizontalScrollBar()->value(),-q->verticalScrollBar()->value());const int cutoff=int(3.8*QFontMetrics(q->font()).height());
         const QSize size(12,8);
         for(auto block=q->document()->begin();block.isValid();block=block.next()) {const auto tag=block.blockFormat().property(kRichBlockTag).toString();if(!rich_is_quote(tag)) continue;const auto rect=q->document()->documentLayout()->blockBoundingRect(block).toRect();if(tag!=">^" && rect.height()<=cutoff) continue;const auto target=rect.marginsAdded(QMargins(10,2,20,2)).translated(10+shift.x(),shift.y());if(QRect(target.right()+1-size.width()-6,target.bottom()+1-size.height()-4,size.width()+6,size.height()+4).contains(point)) return block.position();}return -1;
     }
@@ -5579,10 +5583,12 @@ struct NativeTaggedTextEdit::Impl {
         const QScopedValueRollback guard(updatingRoot,true);
         const auto document=q->document();auto format=document->rootFrame()->frameFormat();
         const bool pre=rich_is_pre(document->firstBlock().blockFormat().property(kRichBlockTag).toString());
-        const qreal top=pre?26.:document->documentMargin();
-        const qreal right=std::max(qCeil(document->documentMargin()),q->cursorWidth()+1);
-        if(format.topMargin()==top && format.rightMargin()==right) return;
-        QTextCursor edit(document);edit.joinPreviousEditBlock();format.setTopMargin(top);format.setRightMargin(right);document->rootFrame()->setFrameFormat(format);edit.endEditBlock();
+        const auto firstTag=document->firstBlock().blockFormat().property(kRichBlockTag).toString();
+        const qreal top=pre?26.:(messageDisplay()&&rich_is_quote(firstTag)?6.:document->documentMargin());
+        const qreal right=messageDisplay()?document->documentMargin():std::max(qCeil(document->documentMargin()),q->cursorWidth()+1);
+        const auto lastTag=document->lastBlock().blockFormat().property(kRichBlockTag).toString();const qreal bottom=messageDisplay()?((rich_is_quote(lastTag)||rich_is_pre(lastTag))?6.:document->documentMargin()):format.bottomMargin();
+        if(format.topMargin()==top && format.rightMargin()==right && format.bottomMargin()==bottom) return;
+        QTextCursor edit(document);edit.joinPreviousEditBlock();format.setTopMargin(top);format.setRightMargin(right);format.setBottomMargin(bottom);document->rootFrame()->setFrameFormat(format);edit.endEditBlock();
     }
     QVector<NativeRichSpan> spoilerRanges() const {
         QVector<NativeRichSpan> ranges;
@@ -5607,8 +5613,8 @@ struct NativeTaggedTextEdit::Impl {
         if(!rendersRich() || !hasSpoilers) return;
         QPainter painter(q->viewport());painter.setClipRect(event->rect());
         const auto ranges=spoilerRanges();const QPoint scroll(-q->horizontalScrollBar()->value(),-q->verticalScrollBar()->value());
-        const auto fg=native_theme_color("msgInDateFg",QColor("#8c9c8c"));
-        const auto bg=native_theme_color(q->objectName()=="composerInput"?"historyComposeAreaBg":"boxBg",Qt::white);
+        const bool outgoing=messageDisplay()&&q->property("nativeRichMessageOutgoing").toBool();const auto fg=native_theme_color(outgoing?"msgOutDateFg":"msgInDateFg",QColor("#8c9c8c"));
+        const auto messageBg=messageDisplay()?q->property("nativeRichMessageBackgroundColor").value<QColor>():QColor();const auto bg=messageBg.isValid()?messageBg:native_theme_color(q->objectName()=="composerInput"?"historyComposeAreaBg":"boxBg",Qt::white);
         const int status=text_spoiler_frame_status(q->devicePixelRatioF());
         q->setProperty("nativeRichSpoilerMaskReady",status==1);q->setProperty("nativeRichSpoilerOpacity",spoilerOpacity);q->setProperty("nativeRichSpoilerFrame",spoilerFrame);
         for(auto block=q->document()->begin();block.isValid();block=block.next()) {
@@ -5626,7 +5632,7 @@ struct NativeTaggedTextEdit::Impl {
     }
     void selectionPalette() {
         if(updatingPalette) return;
-        const auto background=native_theme_color("msgInBgSelected",QColor("#c2dcf2")),foreground=native_theme_color("historyTextInFgSelected",Qt::black);auto palette=q->palette();
+        const bool outgoing=messageDisplay()&&q->property("nativeRichMessageOutgoing").toBool();const auto background=native_theme_color(outgoing?"msgOutBgSelected":"msgInBgSelected",QColor("#c2dcf2")),foreground=native_theme_color(outgoing?"historyTextOutFgSelected":"historyTextInFgSelected",Qt::black);auto palette=q->palette();
         if(palette.color(QPalette::Highlight)==background && palette.color(QPalette::HighlightedText)==foreground) return;
         const QScopedValueRollback guard(updatingPalette,true);palette.setColor(QPalette::Highlight,background);palette.setColor(QPalette::HighlightedText,foreground);q->setPalette(palette);
     }
@@ -5642,6 +5648,14 @@ struct NativeTaggedTextEdit::Impl {
             }
             if(!color || !fragment.isValid()) continue;
             QTextEdit::ExtraSelection selected;selected.cursor=QTextCursor(q->document());selected.cursor.setPosition(fragment.position());selected.cursor.setPosition(fragment.position()+fragment.length(),QTextCursor::KeepAnchor);selected.format.setForeground(*color);selections.push_back(selected);
+        }
+        if(messageDisplay())for(const auto& link:native_detect_text_links(q->document()->toPlainText())) {
+            QTextCursor cursor(q->document());cursor.setPosition(link.offset);cursor.setPosition(link.offset+link.length,QTextCursor::KeepAnchor);
+            bool code=false;for(auto block=q->document()->findBlock(link.offset);block.isValid()&&block.position()<link.offset+link.length;block=block.next()) {
+                code|=rich_is_pre(block.blockFormat().property(kRichBlockTag).toString());
+                for(auto it=block.begin();!it.atEnd();++it){const auto fragment=it.fragment();if(fragment.position()>=link.offset+link.length||fragment.position()+fragment.length()<=link.offset)continue;for(const auto& tag:fragment.charFormat().property(kRichTags).toString().split(QChar(92)))code|=tag==rich_code()||rich_is_pre(tag);}
+            }
+            if(code)continue;QTextEdit::ExtraSelection selected;selected.cursor=cursor;selected.format.setForeground(linkColor);selections.push_back(selected);
         }
         q->setExtraSelections(selections);q->viewport()->update();
     }
@@ -5699,12 +5713,12 @@ void NativeTaggedTextEdit::setQuoteObjectsEnabled(bool enabled) {
 }
 void NativeTaggedTextEdit::toggleQuoteCollapsed(int position) {
     const QScopedValueRollback formatting(rich_->formattingChange,true);
-    if(!rich_->quoteObjects || !rich_->valid() || position<0 || position>=document()->characterCount()-1) return;
+    if(!rich_->quoteObjects || !rich_->displayValid() || position<0 || position>=document()->characterCount()-1) return;
     const auto block=document()->findBlock(position);const auto tag=block.blockFormat().property(kRichBlockTag).toString();if(!rich_is_quote(tag)) return;
     if(tag!=">^" && document()->documentLayout()->blockBoundingRect(block).height()<=int(3.8*QFontMetrics(font()).height())) return;
     {
         const QScopedValueRollback guard(rich_->normalizingObjects,true);QTextCursor edit(document());edit.beginEditBlock();
-        if(tag==">^") rich_->expandBlock(block);else rich_->collapseBlock(block,true);edit.endEditBlock();
+        if(tag==">^") rich_->expandBlock(block);else rich_->collapseBlock(block,!rich_->messageDisplay());edit.endEditBlock();
     }
     rich_->normalizeRichDocument();rich_->rootFrame();rich_->colors();rich_->refreshSpoilers();ensureCursorVisible();
 }
@@ -5790,14 +5804,14 @@ void NativeTaggedTextEdit::setRichState(const NativeRichTextState& state) {
     auto raw=state.rawText;auto normalized=raw;normalized.replace(QChar::LineSeparator,QLatin1Char('\n'));
     if(raw.isEmpty() || normalized!=state.text) raw=state.text;
     QTextEdit::setPlainText(raw);
-    QTextCursor all(document());all.select(QTextCursor::Document);all.setCharFormat(rich_char_format(font(),{}));all.setBlockFormat(rich_block_format(font(),{},0));
+    QTextCursor all(document());all.select(QTextCursor::Document);all.setCharFormat(rich_char_format(font(),{}));all.setBlockFormat(rich_block_format(this,{},0));
     for(const auto& span:state.spans) {
         if(span.offset<0 || span.length<=0 || span.offset>=document()->characterCount()-1) continue;
         QTextCursor cursor(document());cursor.setPosition(span.offset);cursor.setPosition(std::min(span.offset+span.length,document()->characterCount()-1),QTextCursor::KeepAnchor);cursor.setCharFormat(rich_char_format(font(),rich_filtered(span.tags,false)));
     }
     for(const auto& block:state.blocks) if(block.position>=0 && block.position<document()->characterCount()) {
         const auto tag=rich_filtered(block.tag,false);if(!rich_is_quote(tag) && !rich_is_pre(tag)) continue;
-        QTextCursor cursor(document());cursor.setPosition(block.position);cursor.setBlockFormat(rich_block_format(font(),tag,block.quoteId));rich_->nextQuoteId=std::max(rich_->nextQuoteId,block.quoteId);
+        QTextCursor cursor(document());cursor.setPosition(block.position);cursor.setBlockFormat(rich_block_format(this,tag,block.quoteId));rich_->nextQuoteId=std::max(rich_->nextQuoteId,block.quoteId);
     }
     document()->clearUndoRedoStacks();moveCursor(QTextCursor::End);rich_->colors();rich_->refreshSpoilers();
 }
@@ -5902,7 +5916,7 @@ void NativeTaggedTextEdit::applyFormatting(NativeFormattingAction action) {
         if(from>0 && document()->characterAt(from-1)!=QChar::ParagraphSeparator) { edit.setPosition(from);edit.insertBlock();++from;++till; }
         if(till<document()->characterCount()-1 && document()->characterAt(till)!=QChar::ParagraphSeparator) { edit.setPosition(till);edit.insertBlock(); }
         for(int i=till-1;i>=from;--i) if(document()->characterAt(i)==QChar::ParagraphSeparator) { edit.setPosition(i);edit.deleteChar();edit.insertText(QString(QChar::LineSeparator)); }
-        edit.setPosition(from);edit.setPosition(till,QTextCursor::KeepAnchor);edit.setBlockFormat(rich_block_format(font(),tag,++rich_->nextQuoteId));
+        edit.setPosition(from);edit.setPosition(till,QTextCursor::KeepAnchor);edit.setBlockFormat(rich_block_format(this,tag,++rich_->nextQuoteId));
     }
     const auto runs=rich_runs(document(),from,till);
     for(const auto& run:runs) {
@@ -5923,13 +5937,13 @@ void NativeTaggedTextEdit::applyFormatting(NativeFormattingAction action) {
                 || (remove && (previous==tag || (action==NativeFormattingAction::Monospace && rich_is_pre(previous))))
                 || (!remove && rich_separate(tag) && previous!=tag);
             if(removePrevious) {
-                QTextCursor cursor(block);cursor.setBlockFormat(rich_block_format(font(),{},0));
+                QTextCursor cursor(block);cursor.setBlockFormat(rich_block_format(this,{},0));
                 for(int i=block.position();i<block.position()+block.length()-1;++i) if(document()->characterAt(i)==QChar::LineSeparator) hardLines.push_back(i);
             }
         }
     }
     for(auto it=hardLines.crbegin();it!=hardLines.crend();++it) {
-        QTextCursor cursor(document());cursor.setPosition(*it);cursor.setPosition(*it+1,QTextCursor::KeepAnchor);const auto chars=cursor.charFormat();cursor.removeSelectedText();cursor.insertBlock(rich_block_format(font(),{},0),chars);
+        QTextCursor cursor(document());cursor.setPosition(*it);cursor.setPosition(*it+1,QTextCursor::KeepAnchor);const auto chars=cursor.charFormat();cursor.removeSelectedText();cursor.insertBlock(rich_block_format(this,{},0),chars);
     }
     edit.endEditBlock();
     QTextCursor selection(document());selection.setPosition(original.position()>=original.anchor()?from:till);selection.setPosition(original.position()>=original.anchor()?till:from,QTextCursor::KeepAnchor);setTextCursor(selection);rich_->colors();
@@ -5954,7 +5968,7 @@ void NativeTaggedTextEdit::commitCodeLanguage(int position,const QString& langua
     const auto reconcile=qScopeGuard([this] {rich_->normalizeRichDocument();});const QScopedValueRollback defer(rich_->deferObjects,true);
     if(!rich_->valid() || position<0 || position>=document()->characterCount()) return;
     const auto block=document()->findBlock(position);const auto old=block.blockFormat().property(kRichBlockTag).toString();if(!rich_is_pre(old)) return;
-    const auto tag=rich_pre()+language;QTextCursor edit(block);edit.beginEditBlock();edit.setBlockFormat(rich_block_format(font(),tag,block.blockFormat().property(kRichQuoteId).toInt()));
+    const auto tag=rich_pre()+language;QTextCursor edit(block);edit.beginEditBlock();edit.setBlockFormat(rich_block_format(this,tag,block.blockFormat().property(kRichQuoteId).toInt()));
     for(const auto& run:rich_runs(document(),block.position(),block.position()+block.length()-1)) {
         auto parts=run.tags.split(QChar(92));parts.erase(std::remove_if(parts.begin(),parts.end(),[](const QString& part) { return rich_is_pre(part); }),parts.end());parts.push_back(tag);
         QTextCursor cursor(document());cursor.setPosition(run.offset);cursor.setPosition(run.offset+run.length,QTextCursor::KeepAnchor);rich_format_range(document(),run.offset,run.offset+run.length,font(),rich_join(parts));
@@ -6019,7 +6033,7 @@ void NativeTaggedTextEdit::keyPressEvent(QKeyEvent* event) {
                     const bool before=position==first+3;cursor.setPosition(position-3,QTextCursor::KeepAnchor);
                     cursor.insertText(QString(QChar::ParagraphSeparator),before?cursor.charFormat():rich_char_format(font(),{}));
                     if(before) cursor.setPosition(cursor.position()-1);
-                    cursor.setBlockFormat(rich_block_format(font(),{},0));
+                    cursor.setBlockFormat(rich_block_format(this,{},0));
                 }
             }
             cursor.endEditBlock();setTextCursor(cursor);ensureCursorVisible();event->accept();return;
@@ -6115,10 +6129,10 @@ void NativeTaggedTextEdit::insertFromMimeData(const QMimeData* source) {
             int first=it->offset,last=std::min(it->offset+it->length,prepared.document()->characterCount()-1);
             if(first<0 || first>=last) continue;
             QTextCursor edit(prepared.document());
-            if(first && prepared.document()->characterAt(first-1)!=QChar::ParagraphSeparator) {edit.setPosition(first);edit.insertBlock(rich_block_format(font(),{},0),rich_char_format(font(),{}));++first;++last;}
-            if(last<prepared.document()->characterCount()-1 && prepared.document()->characterAt(last)!=QChar::ParagraphSeparator) {edit.setPosition(last);edit.insertBlock(rich_block_format(font(),{},0),rich_char_format(font(),{}));}
+            if(first && prepared.document()->characterAt(first-1)!=QChar::ParagraphSeparator) {edit.setPosition(first);edit.insertBlock(rich_block_format(this,{},0),rich_char_format(font(),{}));++first;++last;}
+            if(last<prepared.document()->characterCount()-1 && prepared.document()->characterAt(last)!=QChar::ParagraphSeparator) {edit.setPosition(last);edit.insertBlock(rich_block_format(this,{},0),rich_char_format(font(),{}));}
             for(int i=last-1;i>=first;--i) if(prepared.document()->characterAt(i)==QChar::ParagraphSeparator) {edit.setPosition(i);edit.setPosition(i+1,QTextCursor::KeepAnchor);edit.insertText(QString(QChar::LineSeparator),edit.charFormat());}
-            edit.setPosition(first);edit.setPosition(last,QTextCursor::KeepAnchor);edit.setBlockFormat(rich_block_format(font(),it->tags,++rich_->nextQuoteId));
+            edit.setPosition(first);edit.setPosition(last,QTextCursor::KeepAnchor);edit.setBlockFormat(rich_block_format(this,it->tags,++rich_->nextQuoteId));
         }
         auto cursor=textCursor();cursor.beginEditBlock();
         const bool leftBlock=!prepared.document()->firstBlock().blockFormat().property(kRichBlockTag).toString().isEmpty();
@@ -6126,7 +6140,7 @@ void NativeTaggedTextEdit::insertFromMimeData(const QMimeData* source) {
         const int first=cursor.selectionStart(),last=cursor.selectionEnd();
         const bool breakLeft=leftBlock && first && document()->characterAt(first-1)!=QChar::ParagraphSeparator;
         const bool breakRight=rightBlock && last<document()->characterCount()-1 && document()->characterAt(last)!=QChar::ParagraphSeparator;
-        cursor.removeSelectedText();if(breakLeft) cursor.insertBlock(rich_block_format(font(),{},0),rich_char_format(font(),{}));
+        cursor.removeSelectedText();if(breakLeft) cursor.insertBlock(rich_block_format(this,{},0),rich_char_format(font(),{}));
         const int insertedFrom=cursor.position();cursor.insertFragment(QTextDocumentFragment(prepared.document()));
         // Qt merges the first fragment paragraph into a nonempty destination
         // and keeps that destination block's format. Restore its owned quote/
@@ -6135,7 +6149,7 @@ void NativeTaggedTextEdit::insertFromMimeData(const QMimeData* source) {
             const int position=insertedFrom+block.position();if(position>=document()->characterCount()-1) continue;
             QTextCursor target(document());target.setPosition(position);target.setBlockFormat(block.blockFormat());
         }
-        if(breakRight) cursor.insertBlock(rich_block_format(font(),{},0),rich_char_format(font(),{}));
+        if(breakRight) cursor.insertBlock(rich_block_format(this,{},0),rich_char_format(font(),{}));
         cursor.endEditBlock();cursor.setPosition(std::min(cursor.position(),document()->characterCount()-1));setTextCursor(cursor);ensureCursorVisible();return;
     }
     // PrepareForInsert uses soft newlines outside explicit block boundaries.
@@ -6173,9 +6187,9 @@ void NativeTaggedTextEdit::paintEvent(QPaintEvent* event) {
             // ExtendForPaint with native10/2/20-or4/2 padding,pre header20,
             // extra pre verticalSkip4. The colored bar is a separately clipped
             // rounded fill,as in the source QuotePaintCache.
-            QRect target=rect.marginsAdded(QMargins(10,pre?22:2,pre?4:20,pre?6:2)).translated(10+sx,sy);
+            QRect target=rect.marginsAdded(QMargins(10,pre?22:2,pre?4:20,pre&&!rich_->messageDisplay()?6:2)).translated(10+sx,sy);
             if(!target.intersects(event->rect())) continue;
-            QColor ink=pre?native_theme_color("msgInMonoFg",QColor("#4e7396")):rich_->quoteColor.isValid()?rich_->quoteColor:native_theme_color("msgInReplyBarColor",QColor("#4fa3dd"));
+            QColor ink=pre?(rich_->messageDisplay()&&rich_->monoColor.isValid()?rich_->monoColor:native_theme_color("msgInMonoFg",QColor("#4e7396"))):rich_->quoteColor.isValid()?rich_->quoteColor:native_theme_color("msgInReplyBarColor",QColor("#4fa3dd"));
             QColor bg=ink;bg.setAlpha(int(.12*255));QColor bar=ink;bar.setAlpha(int(.9*255));QColor header=ink;header.setAlpha(int(.3*255));
             if(pre && design::is_dark_theme()) bg=QColor(0,0,0,192);
             painter.save();painter.setPen(Qt::NoPen);
@@ -6189,7 +6203,7 @@ void NativeTaggedTextEdit::paintEvent(QPaintEvent* event) {
                 if(tag==">^") image.paint(&painter,arrow);else {painter.save();painter.translate(arrow.x(),arrow.y()+arrow.height());painter.scale(1,-1);image.paint(&painter,QRect(QPoint(),arrow.size()));painter.restore();}
             }
             if(pre) {
-                auto mono=font();mono.setFamily(rich_monospace_family());painter.setFont(mono);painter.setPen(ink);const auto language=tag.mid(rich_pre().size());painter.drawText(target.topLeft()+QPoint(10,2+QFontMetrics(mono).ascent()),language);
+                auto mono=font();mono.setFamily(rich_monospace_family());painter.setFont(mono);painter.setPen(ink);auto language=tag.mid(rich_pre().size());if(language.isEmpty()&&rich_->messageDisplay())language=property("nativeRichMessageCodeCopyLabel").toString();painter.drawText(target.topLeft()+QPoint(10,2+QFontMetrics(mono).ascent()),language);
                 rich_->languageHits.push_back({QRect(target.x()+3,target.y(),target.width()-3,20),block.position()});
             }
         }
@@ -6200,7 +6214,7 @@ void NativeTaggedTextEdit::paintEvent(QPaintEvent* event) {
 void NativeTaggedTextEdit::mousePressEvent(QMouseEvent* event) {
     rich_->pressedLanguage=-1;rich_->pressedQuote=-1;
     if(event->button()==Qt::LeftButton) {const int quote=rich_->quoteHit(event->pos());if(quote>=0) {rich_->pressedQuote=quote;rich_->pressedQuoteRevision=richRevision();event->accept();return;}}
-    if(event->button()==Qt::LeftButton && rich_->allowed(NativeFormattingAction::CodeLanguage)) for(const auto& hit:rich_->languageHits) if(hit.rect.contains(event->pos())) { rich_->pressedLanguage=hit.position;rich_->pressedLanguageRevision=richRevision();event->accept();return; }
+    if(event->button()==Qt::LeftButton && (rich_->allowed(NativeFormattingAction::CodeLanguage)||(rich_->messageDisplay()&&rich_->displayValid()))) for(const auto& hit:rich_->languageHits) if(hit.rect.contains(event->pos())) { rich_->pressedLanguage=hit.position;rich_->pressedLanguageRevision=richRevision();event->accept();return; }
     QTextEdit::mousePressEvent(event);
 }
 void NativeTaggedTextEdit::mouseReleaseEvent(QMouseEvent* event) {
@@ -6208,14 +6222,18 @@ void NativeTaggedTextEdit::mouseReleaseEvent(QMouseEvent* event) {
     const int pressed=std::exchange(rich_->pressedLanguage,-1);
     if(pressed>=0) {
         event->accept();
-        if(event->button()==Qt::LeftButton && rich_->pressedLanguageRevision==richRevision() && rich_->allowed(NativeFormattingAction::CodeLanguage))
-            for(const auto& hit:rich_->languageHits) if(hit.position==pressed && hit.rect.contains(event->pos())) {formattingEditRequested(NativeFormattingAction::CodeLanguage,pressed,pressed);return;}
+        if(event->button()==Qt::LeftButton && rich_->pressedLanguageRevision==richRevision()) {
+            for(const auto& hit:rich_->languageHits) if(hit.position==pressed&&hit.rect.contains(event->pos())) {
+                if(rich_->messageDisplay()&&rich_->displayValid()) {const auto block=document()->findBlock(pressed);QApplication::clipboard()->setText(richStateForDocumentRange(block.position(),block.position()+block.length()-1).text);return;}
+                if(rich_->allowed(NativeFormattingAction::CodeLanguage)) {formattingEditRequested(NativeFormattingAction::CodeLanguage,pressed,pressed);return;}
+            }
+        }
         return;
     }
     QTextEdit::mouseReleaseEvent(event);
 }
 void NativeTaggedTextEdit::mouseMoveEvent(QMouseEvent* event) {
-    bool over=false;if(rich_->allowed(NativeFormattingAction::CodeLanguage)) for(const auto& hit:rich_->languageHits) over|=hit.rect.contains(event->pos()) && (rich_->pressedLanguage<0 || rich_->pressedLanguage==hit.position);
+    bool over=false;if(rich_->allowed(NativeFormattingAction::CodeLanguage)||(rich_->messageDisplay()&&rich_->displayValid())) for(const auto& hit:rich_->languageHits) over|=hit.rect.contains(event->pos()) && (rich_->pressedLanguage<0 || rich_->pressedLanguage==hit.position);
     over|=rich_->quoteHit(event->pos())>=0;viewport()->setCursor(over?Qt::PointingHandCursor:Qt::IBeamCursor);
     if(rich_->pressedQuote>=0) event->accept();else if(rich_->pressedLanguage>=0) event->accept();else QTextEdit::mouseMoveEvent(event);
 }
