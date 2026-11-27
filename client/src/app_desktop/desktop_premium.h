@@ -31,6 +31,7 @@ private:
 QAbstractButton* createNativeStarsTopUpButton(QWidget* parent);
 QImage nativePromoCreditStar(int height,qreal dpr);
 QWidget* createNativePromoDivider(QWidget* parent);
+QWidget* createNativePromoDivider(QWidget* parent,bool bottomShadow);
 QString nativePromoSourceLabel(const char* key);
 QIcon nativePromoSourceIcon(const QString& symbol,const QColor& color);
 QImage nativeBusinessMoreArrow(qreal dpr,const QColor& color);

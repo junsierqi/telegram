@@ -303,6 +303,7 @@ void paintPremiumDivider(QWidget* widget,QPainter& p) {
     p.fillRect(widget->rect(),native_theme_color("boxDividerBg",QColor(design::active_theme().surface_muted)));
     const int scale=std::clamp(qCeil(widget->devicePixelRatioF()),1,3);
     for(const auto& kind:{QString("top"),QString("bottom")}){
+        if(kind=="bottom"&&widget->property("nativeDividerBottomShadow").isValid()&&!widget->property("nativeDividerBottomShadow").toBool())continue;
         const auto bytes=catalog()["dividers"].toObject()[kind].toArray();QImage image;
         image.loadFromData(QByteArray::fromBase64(bytes.at(scale-1).toString().toLatin1()));
         image=desktop_assets::native_grayscale_mask(image,native_theme_color("boxDividerFg",QColor(0,0,0,24)));image.setDevicePixelRatio(scale);
@@ -314,6 +315,7 @@ public:explicit SubscriptionDivider(QWidget* parent):QWidget(parent){setObjectNa
 protected:void paintEvent(QPaintEvent*)override{QPainter p(this);paintPremiumDivider(this,p);}
 };
 QWidget* createNativePromoDivider(QWidget* parent){return new SubscriptionDivider(parent);}
+QWidget* createNativePromoDivider(QWidget* parent,bool bottomShadow){auto* result=createNativePromoDivider(parent);result->setProperty("nativeDividerBottomShadow",bottomShadow);return result;}
 
 struct NativePremiumPage::Impl {
     QScrollArea* scroll=nullptr;NativePromoCover* cover=nullptr;QWidget* body=nullptr;QWidget* spacer=nullptr;

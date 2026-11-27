@@ -68,4 +68,6 @@ def main():
         TARGET.mkdir(parents=True,exist_ok=True)
         for name,data in payload.items():(TARGET/name).write_bytes(data)
     print('PASS'if args.verify_only else'Imported','Business Hours original labels/styles/allframes/three scales;source-only')
-if __name__=='__main__':main()
+if __name__=='__main__':
+    from import_desktop_business_catalog import main as configuration_main
+    configuration_main()

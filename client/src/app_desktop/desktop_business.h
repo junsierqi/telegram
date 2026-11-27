@@ -2,6 +2,8 @@
 #include "app_desktop/desktop_widgets.h"
 #include <QElapsedTimer>
 #include <QTimer>
+#include <QDateTime>
+#include <QSet>
 #include <functional>
 
 namespace telegram_like::client::app_desktop {
@@ -32,6 +34,59 @@ QString nativeBusinessLabel(const char* key);
 QString nativeBusinessTime(int minute,bool explicitNextDay=false);
 QString nativeBusinessDayStatus(const NativeBusinessIntervals& intervals);
 QString nativeBusinessTimezoneName(const NativeBusinessTimezone& zone);
+QString nativeBusinessCount(const char* key,int count);
+QString nativeBusinessDateTime(QDateTime value,QDate today=QDate::currentDate());
+QVector<int> nativeBusinessPeriods(int current);
+
+// Separate category flags from provider-owned opaque user identifiers.
+enum class NativeBusinessChatType { NewChats,ExistingChats,Contacts,NonContacts };
+QString nativeBusinessChatKey(NativeBusinessChatType type);
+QString nativeBusinessChatName(NativeBusinessChatType type);
+QPixmap nativeBusinessCategoryAvatar(NativeBusinessChatType type,qreal dpr=1.);
+QIcon nativeBusinessActionIcon(const QString& key,const QColor& color,qreal dpr=1.);
+QIcon nativeBusinessRecipientAction(bool include,qreal dpr=1.);
+struct NativeBusinessChats {
+    QSet<NativeBusinessChatType> types;
+    QStringList users;
+    bool empty()const{return types.empty()&&users.empty();}
+    bool operator==(const NativeBusinessChats&)const=default;
+};
+struct NativeBusinessRecipients {
+    bool allExcept=true;
+    NativeBusinessChats included,excluded;
+    void setChats(bool include,NativeBusinessChats value);
+    void normalize();
+    bool operator==(const NativeBusinessRecipients&)const=default;
+};
+enum class NativeBusinessSchedule { Always,OutsideHours,Custom };
+struct NativeBusinessAutomationDraft {
+    bool enabled=false,offlineOnly=false;
+    int days=7;
+    NativeBusinessSchedule schedule=NativeBusinessSchedule::Always;
+    qint64 start=0,end=0; // milliseconds, matching NativeDateTimeDialog
+    NativeBusinessRecipients recipients;
+    void normalize(qint64 now=QDateTime::currentMSecsSinceEpoch());
+    bool operator==(const NativeBusinessAutomationDraft&)const=default;
+};
+qint64 nativeBusinessMinimumDate();
+qint64 nativeBusinessMaximumDate();
+QWidget* nativeBusinessPanel(QWidget* parent=nullptr,bool bottomShadow=true);
+QWidget* nativeBusinessCover(const QString& illustration,const QString& text,QWidget* parent=nullptr);
+QWidget* nativeBusinessAbout(const QString& text,QMargins padding=QMargins(22,8,22,16),bool bottomShadow=true,QWidget* parent=nullptr);
+class NativeBusinessContent final:public QWidget {
+public:using QWidget::QWidget;QSize sizeHint()const override;
+};
+
+class NativeBusinessRecipientRow final:public QWidget {
+public:
+    explicit NativeBusinessRecipientRow(QString name,QPixmap avatar,QWidget* parent=nullptr);
+    std::function<void()> removeRequested;
+protected:
+    void paintEvent(QPaintEvent*)override;
+    void resizeEvent(QResizeEvent*)override;
+private:
+    QString name_;QPixmap avatar_;QAbstractButton* remove_;
+};
 
 // The caller injects its existing native toggle. The right70px is a separate hit
 // target, matching settingsWorkingHoursWeek rather than toggling on row clicks.
@@ -54,9 +109,9 @@ private:
     NativeRippleAnimation ripple_;
 };
 
-class NativeBusinessHoursIllustration final : public QWidget {
+class NativeBusinessIllustration : public QWidget {
 public:
-    explicit NativeBusinessHoursIllustration(QWidget* parent=nullptr);
+    explicit NativeBusinessIllustration(QString key,QWidget* parent=nullptr);
     int frame()const{return frame_;}
 protected:
     void showEvent(QShowEvent*)override;
@@ -67,7 +122,11 @@ private:
     QTimer timer_;
     QElapsedTimer elapsed_;
     QImage atlas_;
+    QString key_;
     int frame_=0,scale_=0,frames_=1;
+};
+class NativeBusinessHoursIllustration final:public NativeBusinessIllustration {
+public:explicit NativeBusinessHoursIllustration(QWidget* parent=nullptr):NativeBusinessIllustration("hours",parent){setObjectName("businessHoursIllustration");}
 };
 class NativeBusinessTimeFrame final : public QWidget {
 public:

@@ -1,0 +1,76 @@
+"""Reproduce Business configuration artwork, text and source contracts."""
+from pathlib import Path
+import argparse,base64,gzip,json,os,re,subprocess,tempfile
+from PIL import Image
+import import_desktop_business_hours as hours
+
+TARGET=hours.TARGET
+
+def generate(reference,renderer=hours.RENDERER,renderer_repo=hours.RENDERER_REPO):
+    payload=hours.generate(reference,renderer,renderer_repo)
+    catalog=json.loads(payload['catalog.json']);inputs=catalog['inputs']
+    def read(name):
+        data=subprocess.check_output(['git','-C',str(reference),'show',hours.TD+':'+name])
+        inputs[name]=hours.digest(data);return data
+    sources='\n'.join(read('Telegram/SourceFiles/'+name).decode()for name in [
+        'settings/business/settings_greeting.cpp','settings/business/settings_away_message.cpp',
+        'settings/business/settings_recipients_helper.cpp','settings/settings_common.cpp',
+        'boxes/filters/edit_filter_chats_list.cpp','boxes/filters/edit_filter_chats_preview.cpp',
+        'window/window.style','ui/vertical_list.cpp','ui/boxes/time_picker_box.cpp','ui/boxes/choose_date_time.cpp','lang/lang_keys.cpp'])
+    ui=reference/'Telegram/lib_ui'
+    for name in ['ui/style/style_core_types.h','ui/widgets/labels.cpp','ui/layers/box_layer_widget.cpp']:
+        inputs['lib_ui:'+name]=hours.digest(subprocess.check_output(['git','-C',str(ui),'show',catalog['lib_ui_commit']+':'+name]))
+    lang=read('Telegram/Resources/langs/lang.strings').decode('utf-8-sig')
+    strings={k:json.loads('"'+v+'"')for k,v in re.findall(r'"([\w#]+)"\s*=\s*"((?:\\.|[^"\\])*)";',lang)}
+    keys=set(re.findall(r'tr::(lng_\w+)',sources))|{'lng_days','lng_month_day','lng_month_day_year','lng_mediaview_date_time'}|{f'lng_month{i}_small'for i in range(1,13)}
+    for key in sorted(keys):
+        if key in strings:catalog['labels'][key]=strings[key]
+        else:
+            for suffix in ['#one','#other']:
+                if key+suffix in strings:catalog['labels'][key+suffix]=strings[key+suffix]
+    masks={}
+    for key,name in [('new','folders/folder_new_chats'),('existing','folders/folder_existing_chats'),('contacts','folders/folders_type_contacts'),('noncontacts','folders/folders_type_noncontacts'),('add','settings/add'),('remove','settings/remove'),('close','simple_close')]:
+        values=[]
+        for scale in [1,2,3]:
+            suffix=(''if scale==1 else f'@{scale}x')+'.png'
+            if key=='close':
+                path='icons/'+name+suffix;data=subprocess.check_output(['git','-C',str(ui),'show',catalog['lib_ui_commit']+':'+path]);inputs['lib_ui:'+path]=hours.digest(data)
+            else:data=read('Telegram/Resources/icons/'+name+suffix)
+            values.append(base64.b64encode(data).decode())
+        masks[key]=values
+    catalog['masks']=masks;catalog['animations']={'hours':catalog['animation']}
+    env=os.environ.copy();env['PATH']='C:/Qt/6.11.3/msvc2022_64/bin;'+str(renderer.parent)+';'+env.get('PATH','')
+    for key in ['greeting','sleep']:
+        source=f'Telegram/Resources/animations/{key}.tgs';tgs=read(source);raw=gzip.decompress(tgs);doc=json.loads(raw)
+        assert doc['fr']==60 and doc['w']==doc['h']==512 and doc.get('ip',0)==0 and doc['op']==180
+        meta=dict(source=source,source_sha256=hours.digest(tgs),json_sha256=hours.digest(raw),frames=180,fps=60,columns=20,atlases=[])
+        payload[key+'.tgs']=tgs
+        with tempfile.TemporaryDirectory(prefix='business-'+key+'-')as temp:
+            folder=Path(temp);(folder/(key+'.json')).write_bytes(raw)
+            subprocess.run([str(renderer),str(folder/(key+'.json')),str(folder),key],env=env,capture_output=True,check=True,timeout=120)
+            for scale in [1,2,3]:
+                name=f'{key}@{scale}x.png';data=(folder/name).read_bytes();image=Image.open(folder/name).convert('RGBA');assert image.size==(2000*scale,900*scale)
+                payload[name]=data;meta['atlases'].append(dict(path=name,scale=scale,sha256=hours.digest(data),rgba_sha256=hours.digest(image.tobytes()),size=list(image.size)))
+        catalog['animations'][key]=meta
+    catalog['schema']='desktop-business-config/v1'
+    catalog['date_maximum']='local current date-time plus1year, truncatedseconds, minus1second (ChooseDateTimeBox default)'
+    catalog['recipient_title']=dict(position=[24,13],font=16,additional_font=13,additional_skip=9,counts_categories=False,limit_feedback='none: EditBusinessChats passes nullptr showLimitReached')
+    catalog['configuration']=dict(period_days=[7,14,21,28],greeting_default_days=7,recipient_user_limit=100,recipient_category_order=['new','existing','contacts','noncontacts'],recipient_radio_margins=[22,5,22,9],recipient_radio_text=[18,2],recipient_preview_height=44,recipient_preview_photo=[13,5,34],recipient_preview_name=[59,14],recipient_preview_remove=[30,30,10],caption_min_width=200,caption_alignment='top-center',away_minimum_local='2013-08-01T00:00:00',away_default_seconds=86400)
+    payload['catalog.json']=(json.dumps(catalog,ensure_ascii=False,indent=2)+'\n').encode()
+    payload['NOTICE.md']=(f'# Business configuration artwork\n\nOriginal Telegram Desktop resources at {hours.TD}; GPL-3.0-or-later.\nOriginal hours, greeting and sleep TGS: all180frames, 100px at1x/2x/3x, without recoloring or cropping.\nRendered with desktop-app/rlottie {hours.RL}; shared renderer ../security/tools/export.cpp and CMakeLists.txt.\nOriginal category/action masks, labels, style/caller inputs and atlas/RGBA hashes are recorded in catalog.json.\nSee https://github.com/telegramdesktop/tdesktop/blob/{hours.TD}/LEGAL.\n').encode()
+    return payload
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--reference-root',type=Path,required=True);parser.add_argument('--renderer',type=Path,default=hours.RENDERER);parser.add_argument('--renderer-repo',type=Path,default=hours.RENDERER_REPO);parser.add_argument('--verify-only',action='store_true');args=parser.parse_args()
+    payload=generate(args.reference_root,args.renderer,args.renderer_repo)
+    if args.verify_only:
+        assert {p.name for p in TARGET.iterdir()if p.is_file()}==set(payload)
+        for name,data in payload.items():assert (TARGET/name).read_bytes()==data,name
+    else:
+        TARGET.mkdir(parents=True,exist_ok=True)
+        for name,data in payload.items():
+            path=TARGET/name
+            if not path.exists()or path.read_bytes()!=data:path.write_bytes(data)
+    print('PASS'if args.verify_only else'Imported','Business original labels/masks/styles/hours-greeting-sleep allframes/three scales;source-only')
+
+if __name__=='__main__':main()

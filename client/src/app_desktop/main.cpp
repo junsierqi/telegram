@@ -3855,28 +3855,30 @@ public:
 class ContactsDelegate final : public QStyledItemDelegate {
 public:
     using QStyledItemDelegate::QStyledItemDelegate;
-    QSize sizeHint(const QStyleOptionViewItem& option,const QModelIndex& index) const override { const auto* list=dynamic_cast<const NativeConversationList*>(parent()); const bool standard=list && list->property("nativePeerListBox").toBool(); return QSize(option.rect.width(),standard ? 56+list->peerTopInset(index.row())+list->peerBottomInset(index.row()) : 52); }
+    QSize sizeHint(const QStyleOptionViewItem& option,const QModelIndex& index) const override { const auto* list=dynamic_cast<const NativeConversationList*>(parent()); const bool standard=list && list->property("nativePeerListBox").toBool(); if(index.data(Qt::UserRole+43).toBool())return QSize(option.rect.width(),28);return QSize(option.rect.width(),standard ? (index.data(Qt::UserRole+42).toBool()?44:56)+list->peerTopInset(index.row())+list->peerBottomInset(index.row())+(index.data(Qt::UserRole+44).toBool()?10:0)+(index.data(Qt::UserRole+45).toBool()?10:0) : 52); }
     void paint(QPainter* painter,const QStyleOptionViewItem& option,const QModelIndex& index) const override {
         const auto* list=dynamic_cast<const NativeConversationList*>(parent());
+        if(index.data(Qt::UserRole+43).toBool()){painter->save();painter->fillRect(option.rect,native_resolved_color("searchedBarBg",QColor("#f2f3f5")));QFont font("Open Sans");font.setPixelSize(13);font.setWeight(QFont::DemiBold);painter->setFont(font);painter->setPen(native_resolved_color("searchedBarFg",QColor("#7d8b99")));painter->drawText(QPointF(option.rect.x()+22,option.rect.y()+5+QFontMetricsF(font).ascent()),index.data().toString());painter->restore();return;}
+        const bool small=index.data(Qt::UserRole+42).toBool();
         const bool standard=list && list->property("nativePeerListBox").toBool(),checked=index.data(Qt::UserRole+3).toBool() && option.state.testFlag(QStyle::State_Selected);
         const bool history=list && list->property("nativeCallHistory").toBool(),picker=list && list->property("nativeCallPicker").toBool(),ttl=list && list->property("nativeTtlHistory").toBool();
         const auto actionLink=list ? list->property("nativePeerActionLink").toString() : QString(); QFont linkFont("Open Sans"); linkFont.setPixelSize(13);
         const int actionsWidth=!actionLink.isEmpty() ? qCeil(QFontMetricsF(linkFont).horizontalAdvance(actionLink))+10 : history ? 40 : picker ? 80 : 0;
-        const QRect row=standard ? option.rect.adjusted(0,list->peerTopInset(index.row()),0,-list->peerBottomInset(index.row())) : option.rect;
+        const QRect row=standard ? option.rect.adjusted(0,list->peerTopInset(index.row())+(index.data(Qt::UserRole+44).toBool()?10:0),0,-list->peerBottomInset(index.row())-(index.data(Qt::UserRole+45).toBool()?10:0)) : option.rect;
         const bool over=(option.state.testFlag(QStyle::State_MouseOver) && (!standard || list->peerHovered(row))) || (list && list->property("nativePeerKeyboardHover").toBool() && index==list->currentIndex());
         const qreal level=list && index.data(Qt::UserRole+3).toBool() ? list->peerSelectionLevel(index,checked,true) : 0.;
         const qreal checkLevel=list && index.data(Qt::UserRole+3).toBool() ? list->peerSelectionLevel(index,checked,false) : 0.;
         painter->save(); painter->setRenderHint(QPainter::Antialiasing); painter->setRenderHint(QPainter::SmoothPixmapTransform);
         painter->fillRect(option.rect,native_contact_color(NativeContactColor::Background)); painter->fillRect(row,native_contact_color(over ? NativeContactColor::Hover : NativeContactColor::Background));
-        const QRect photo(row.left()+(standard ? 16 : 18),row.top()+(standard ? 7 : 5),42,42);
-        const qreal radius=qRound(3*(21-3*level))/3.;
+        const QRect photo(row.left()+(small ? 13 : standard ? 16 : 18),row.top()+(small ? 5 : standard ? 7 : 5),small?34:42,small?34:42);
+        const qreal center=small?17:21;const qreal radius=qRound(3*(center-3*level))/3.;
         const auto icon=index.data(Qt::DecorationRole).value<QIcon>();
-        const QRectF avatar(photo.x()+21-radius,photo.y()+21-radius,2*radius,2*radius);
+        const QRectF avatar(photo.x()+center-radius,photo.y()+center-radius,2*radius,2*radius);
         const auto avatarPixmap=icon.pixmap(QSize(126,126)); painter->drawPixmap(avatar,avatarPixmap,QRectF(avatarPixmap.rect()));
         if(level>0.) { painter->save(); painter->setOpacity(std::clamp(level,0.,1.)); painter->setBrush(Qt::NoBrush); painter->setPen(QPen(QColor(desktop_ui::design::native_settings_colors().checkbox_active),2)); painter->drawEllipse(QRectF(photo)); painter->restore(); }
         const auto lines=index.data(Qt::DisplayRole).toString().split('\n');
         QFont name("Open Sans"); name.setPixelSize(13); name.setWeight(QFont::DemiBold); painter->setFont(name); const auto from=native_contact_color(NativeContactColor::Name),to=native_contact_color(NativeContactColor::CheckedName); const qreal ratio=std::clamp(level,0.,1.); painter->setPen(QColor::fromRgbF(from.redF()+(to.redF()-from.redF())*ratio,from.greenF()+(to.greenF()-from.greenF())*ratio,from.blueF()+(to.blueF()-from.blueF())*ratio));
-        const QRect name_rect(row.left()+(standard ? 74 : 70),row.top()+(standard ? 9 : 7),option.rect.width()-(standard ? 92 : 88)-actionsWidth,19);
+        const QRect name_rect(row.left()+(small ? 59 : standard ? 74 : 70),row.top()+(small ? 14 : standard ? 9 : 7),option.rect.width()-(standard ? 92 : 88)-actionsWidth,19);
         painter->drawText(QPoint(name_rect.left(),name_rect.top()+qRound(QFontMetricsF(name).ascent())),painter->fontMetrics().elidedText(lines.value(0),Qt::ElideRight,name_rect.width()));
         QFont status("Open Sans"); status.setPixelSize(13); painter->setFont(status);
         painter->setPen(native_contact_color(index.data(Qt::UserRole+2).toBool() ? NativeContactColor::Online : over ? NativeContactColor::StatusOver : NativeContactColor::Status));
@@ -3891,7 +3893,7 @@ public:
             const bool enabled=index.data(Qt::UserRole+12).toBool(); const auto ink=enabled ? QColor(desktop_ui::design::native_settings_colors().active_text) : native_contact_color(NativeContactColor::Status);
             painter->setPen(ink); desktop_assets::native_icon(enabled ? "ttl_history_on" : "ttl_history_off",16,ink).paint(painter,QRect(status_rect.x()-2,status_rect.y()+1,16,16)); status_rect.adjust(18,0,0,0);
         }
-        painter->drawText(QPoint(status_rect.left(),status_rect.top()+qRound(QFontMetricsF(status).ascent())),painter->fontMetrics().elidedText(lines.value(1),Qt::ElideRight,status_rect.width()));
+        if(!small)painter->drawText(QPoint(status_rect.left(),status_rect.top()+qRound(QFontMetricsF(status).ascent())),painter->fontMetrics().elidedText(lines.value(1),Qt::ElideRight,status_rect.width()));
         if(!actionLink.isEmpty()) { const auto actionRect=list->peerActionLinkRect(row); linkFont.setUnderline(list->peerHovered(actionRect)); painter->setFont(linkFont); painter->setPen(QColor(desktop_ui::design::native_settings_colors().active_text)); painter->drawText(QPoint(actionRect.left(),actionRect.top()+qRound(QFontMetricsF(linkFont).ascent())),actionLink); }
         if(history || picker) {
             const int scheme=static_cast<int>(desktop_ui::design::active_theme_variant()); const char* menus[]={"#999999","#999999","#6c7883","#808080"};
@@ -3910,7 +3912,7 @@ public:
             p.setBrush(QColor(desktop_ui::design::native_settings_colors().checkbox_active)); p.drawEllipse(QRectF(21,21,18,18));
             p.save(); p.setClipRect(QRectF(20,20,20*checkLevel,20)); desktop_assets::native_icon("checkbox_check",20,Qt::white).paint(&p,QRect(20,21,20,20)); p.restore();
             p.setCompositionMode(QPainter::CompositionMode_Source); p.setBrush(Qt::transparent); const qreal remove=20*(1-round); p.drawEllipse(QRectF(30-remove/2,30-remove/2,remove,remove)); p.end();
-            painter->drawPixmap(QPointF(photo.x()+4,photo.y()+4),badge);
+            painter->drawPixmap(QPointF(photo.x()+(small?-4:4),photo.y()+(small?-4:4)),badge);
         }
         painter->restore();
     }
@@ -16171,6 +16173,111 @@ protected:
         present_dialog(preview);close->setFocus();
     }
 
+    struct BusinessAutomationState {
+        std::shared_ptr<backend::ChatBackend> provider;
+        std::uint64_t generation=0;
+        std::string actor,scope;
+        desktop_ui::NativeBusinessAutomationDraft draft;
+        bool saveUnavailable=false;
+    };
+    bool business_automation_context_valid(const std::shared_ptr<BusinessAutomationState>& state,bool away)const {
+        return state&&state==business_automation_states_[away?1:0]&&!shutting_down_&&state->provider==client_
+            &&state->generation==session_generation_&&state->actor==store_.current_user_id()&&state->scope==store_.account_scope();
+    }
+    void business_section_title(QVBoxLayout* body,const QString& title) {
+        auto* label=new NativeSettingsTitle(title);label->setProperty("nativeSettingsSection",true);label->setProperty("nativeSourceActiveText",true);label->setProperty("nativeSourceTextTop",13);label->setContentsMargins(22,0,10,0);label->setFixedHeight(42);label->setStyleSheet("background:transparent;font-size:14px;font-weight:600;");body->addWidget(label);
+    }
+    static QVector<desktop_ui::NativeBusinessChatType> business_chat_types(){using T=desktop_ui::NativeBusinessChatType;return{T::NewChats,T::ExistingChats,T::Contacts,T::NonContacts};}
+    struct BusinessPrivatePeer {QString id,name;};
+    QVector<BusinessPrivatePeer> business_private_peers()const {
+        QVector<BusinessPrivatePeer> result;QSet<QString> seen;
+        for(const auto& conversation:store_.conversations()){
+            if((conversation.peer_kind!="user"&&conversation.peer_kind!="bot")||conversation.participant_user_ids.size()!=2)continue;
+            const auto& ids=conversation.participant_user_ids;const auto& actor=store_.current_user_id();
+            if(ids[0]==ids[1]||(ids[0]!=actor&&ids[1]!=actor))continue;
+            const auto other=ids[0]==actor?ids[1]:ids[0];if(other.empty())continue;const auto id=qstr(other);if(seen.contains(id))continue;seen.insert(id);
+            result.push_back({id,sender_names_.value(id,qstr(conversation.title))});
+        }
+        std::sort(result.begin(),result.end(),[](const auto& a,const auto& b){return a.name.localeAwareCompare(b.name)<0;});return result;
+    }
+    QDialog* show_native_business_recipient_picker(bool include,desktop_ui::NativeBusinessChats current,std::function<void(desktop_ui::NativeBusinessChats)> apply,std::function<bool()> valid) {
+        auto box=business_hours_box(desktop_ui::nativeBusinessLabel(include?"lng_filters_include_title":"lng_filters_exclude_title"),"businessRecipientsPicker",594);box.dialog->setProperty("nativeBlockBackdropDismiss",true);
+        auto* heading=box.dialog->layout()->itemAt(0)->widget();auto* counter=new NativeSourceTextLabel({},"boxTitleAdditionalFg",13,false,heading);counter->setObjectName("businessRecipientsCount");counter->setAttribute(Qt::WA_TransparentForMouseEvents);QFont titleFont("Open Sans");titleFont.setPixelSize(16);titleFont.setWeight(QFont::DemiBold);QFont countFont("Open Sans");countFont.setPixelSize(13);const int countLeft=24+QFontMetrics(titleFont).horizontalAdvance(box.dialog->windowTitle())+9,countTop=13+QFontMetrics(titleFont).ascent()-QFontMetrics(countFont).ascent();
+        auto* search=new NativeMemberSearch([this](QString key,QString name){for(auto type:business_chat_types())if(key=="type:"+desktop_ui::nativeBusinessChatKey(type))return desktop_ui::nativeBusinessCategoryAvatar(type,devicePixelRatioF());return avatar_pixmap_for(key.mid(5).toStdString(),name,34);},box.dialog);
+        search->setObjectName("businessRecipientsSearchWrap");search->searchField()->setObjectName("businessRecipientsSearch");search->setProperty("nativePeerSearchNavigation",true);search->setProperty("nativePeerSearchSelectionKeys",true);box.body->addWidget(search);
+        auto* list=new NativeConversationList();list->setObjectName("businessRecipientsList");list->setProperty("nativePeerListNoTopInset",true);list->setPeerListStyle(true);list->setItemDelegate(new ContactsDelegate(list));list->setSelectionMode(QAbstractItemView::MultiSelection);list->setFrameShape(QFrame::NoFrame);list->setMouseTracking(true);list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);list->setStyleSheet("QListWidget {border:0;background:transparent;} QListWidget::item {padding:0;margin:0;border:0;}");
+        box.body->addWidget(list,1);search->bind(list);
+        auto types=std::make_shared<QHash<QString,desktop_ui::NativeBusinessChatType>>();auto users=std::make_shared<QHash<QString,QString>>();
+        auto* typesTitle=new QListWidgetItem(desktop_ui::nativeBusinessLabel("lng_filters_edit_types"),list);typesTitle->setData(Qt::UserRole+43,true);typesTitle->setFlags(Qt::NoItemFlags);
+        for(auto type:business_chat_types()){
+            const auto key="type:"+desktop_ui::nativeBusinessChatKey(type);types->insert(key,type);auto* item=new QListWidgetItem(QIcon(desktop_ui::nativeBusinessCategoryAvatar(type,devicePixelRatioF())),desktop_ui::nativeBusinessChatName(type),list);item->setData(Qt::UserRole,key);item->setData(Qt::UserRole+3,true);item->setData(Qt::UserRole+42,true);item->setData(Qt::UserRole+44,type==desktop_ui::NativeBusinessChatType::NewChats);item->setSelected(current.types.contains(type));
+        }
+        list->item(4)->setData(Qt::UserRole+45,true);
+        auto* subtitle=new QListWidgetItem(desktop_ui::nativeBusinessLabel("lng_filters_edit_chats"),list);subtitle->setData(Qt::UserRole+43,true);subtitle->setFlags(Qt::NoItemFlags);
+        const auto peers=business_private_peers();
+        for(int i=0;i<peers.size();++i){const auto& peer=peers[i];const auto key="user:"+peer.id;users->insert(key,peer.id);auto* item=new QListWidgetItem(QIcon(avatar_pixmap_for(peer.id.toStdString(),peer.name,42)),peer.name+"\n"+QString(),list);item->setData(Qt::UserRole,key);item->setData(Qt::UserRole+3,true);item->setData(Qt::UserRole+44,i==0);item->setSelected(current.users.contains(peer.id));}
+        const auto active=[this,page=QPointer<QDialog>(box.dialog),valid]{return page&&valid()&&modal_host_&&modal_host_->activeDialog()==page;};
+        connect(search->searchField(),&QLineEdit::textChanged,box.dialog,[list,users](const QString& query){for(int i=0;i<list->count();++i){auto* item=list->item(i);if(users->contains(item->data(Qt::UserRole).toString()))item->setHidden(!item->text().contains(query,Qt::CaseInsensitive));}});
+        int unknownUsers=0;for(const auto& id:current.users)if(!users->values().contains(id))++unknownUsers;
+        const auto updateCount=[list,users,unknownUsers,counter,countLeft,countTop]{int count=unknownUsers;for(auto* item:list->selectedItems())count+=users->contains(item->data(Qt::UserRole).toString());counter->setText(QString("%1 / 100").arg(count));counter->adjustSize();counter->move(countLeft,countTop);};updateCount();
+        auto selected=std::make_shared<QSet<QString>>();for(auto* item:list->selectedItems())selected->insert(item->data(Qt::UserRole).toString());
+        connect(list,&QListWidget::itemSelectionChanged,box.dialog,[list,users,selected,active,unknownUsers,updateCount]{if(!active())return;QSet<QString> now;int count=unknownUsers;for(auto* item:list->selectedItems()){auto key=item->data(Qt::UserRole).toString();now.insert(key);if(users->contains(key))++count;}if(count>100){for(auto* item:list->selectedItems()){const auto key=item->data(Qt::UserRole).toString();if(users->contains(key)&&!selected->contains(key)){item->setSelected(false);break;}}updateCount();return;}*selected=std::move(now);updateCount();});
+        auto* save=business_hours_button(box,"lng_settings_save","businessRecipientsSave");auto* cancel=business_hours_button(box,"lng_cancel","businessRecipientsCancel");connect(cancel,&QPushButton::clicked,box.dialog,&QDialog::reject);
+        connect(save,&QPushButton::clicked,box.dialog,[page=QPointer<QDialog>(box.dialog),list,types,users,current,apply,active]{if(!active())return;desktop_ui::NativeBusinessChats value;for(const auto& id:current.users)if(!users->values().contains(id))value.users.push_back(id);for(auto* item:list->selectedItems()){const auto key=item->data(Qt::UserRole).toString();if(types->contains(key))value.types.insert(types->value(key));else if(users->contains(key))value.users.push_back(users->value(key));}if(value.users.size()>100)return;apply(std::move(value));if(page)page->accept();});
+        box.body->setSizeConstraint(QLayout::SetDefaultConstraint);box.scroll->setWidgetResizable(true);list->setMinimumHeight(160);present_dialog(box.dialog);search->searchField()->setFocus();return box.dialog;
+    }
+    QWidget* business_recipients_selector(QDialog* owner,const QString& title,desktop_ui::NativeBusinessRecipients* data,std::function<bool()> valid,std::function<bool()> active) {
+        auto* container=new QWidget();container->setObjectName("businessRecipients");auto* body=new QVBoxLayout(container);body->setContentsMargins(0,0,0,0);body->setSpacing(0);business_section_title(body,title);
+        auto* group=new QButtonGroup(container);auto* all=new NativeRadioButton(desktop_ui::nativeBusinessLabel("lng_chatbots_all_except"));auto* only=new NativeRadioButton(desktop_ui::nativeBusinessLabel("lng_chatbots_selected"));
+        for(auto* row:{all,only}){row->setFixedHeight(36);row->setContentsMargins(22,0,22,0);row->setProperty("nativeIndicatorTop",5);row->setProperty("nativeIndicatorTextSkip",18);row->setProperty("nativeIndicatorTextTop",2);row->setStyleSheet("font-size:13px;background:transparent;");group->addButton(row);body->addWidget(row);}all->setObjectName("businessRecipientsAll");only->setObjectName("businessRecipientsSelected");body->addSpacing(4);body->addWidget(new NativeSettingsDivider());
+        auto* values=new QWidget();auto* rows=new QVBoxLayout(values);rows->setContentsMargins(0,0,0,0);rows->setSpacing(0);body->addWidget(values);
+        auto refresh=std::make_shared<std::function<void()>>();std::weak_ptr<std::function<void()>> weak=refresh;
+        const auto update=[owner=QPointer<QDialog>(owner),weak]{if(owner)if(auto fn=weak.lock())QTimer::singleShot(0,owner,[fn]{(*fn)();});};
+        const auto choose=[this,owner=QPointer<QDialog>(owner),data,valid,update](bool include){if(!owner||!valid())return;show_native_business_recipient_picker(include,include?data->included:data->excluded,[owner,data,include,valid,update](auto value){if(!owner||!valid())return;data->setChats(include,std::move(value));if(include&&!data->included.empty())data->allExcept=false;update();},valid);};
+        *refresh=[this,container=QPointer<QWidget>(container),data,rows,all,only,valid,active,choose,update]{if(!container||!valid())return;data->normalize();{QSignalBlocker a(all),b(only);all->setChecked(data->allExcept);only->setChecked(!data->allExcept);}while(auto* item=rows->takeAt(0)){if(auto* widget=item->widget())delete widget;delete item;}
+            const bool include=!data->allExcept;auto& chats=include?data->included:data->excluded;business_section_title(rows,desktop_ui::nativeBusinessLabel(include?"lng_chatbots_included_title":"lng_chatbots_excluded_title"));auto* add=new NativeSettingsRow(desktop_ui::nativeBusinessLabel(include?"lng_chatbots_include_button":"lng_chatbots_exclude_button"),{},desktop_ui::nativeBusinessRecipientAction(include,devicePixelRatioF()));add->setObjectName("businessRecipientsAdd");add->setProperty("nativeSettingsLight",true);rows->addWidget(add);connect(add,&QPushButton::clicked,container,[active,choose,include]{if(active())choose(include);});
+            const auto peers=business_private_peers();const auto addPreview=[&](QString label,QPixmap avatar,std::function<void()> remove){auto* row=new desktop_ui::NativeBusinessRecipientRow(label,avatar);row->removeRequested=[active,remove,update]{if(!active())return;remove();update();};rows->addWidget(row);};
+            for(auto type:business_chat_types())if(chats.types.contains(type))addPreview(desktop_ui::nativeBusinessChatName(type),desktop_ui::nativeBusinessCategoryAvatar(type,devicePixelRatioF()),[data,include,type]{auto& chats=include?data->included:data->excluded;chats.types.remove(type);data->normalize();});
+            for(const auto& id:chats.users){QString name=sender_names_.value(id,id);for(const auto& peer:peers)if(peer.id==id){name=peer.name;break;}addPreview(name,avatar_pixmap_for(id.toStdString(),name,34),[data,include,id]{auto& chats=include?data->included:data->excluded;chats.users.removeAll(id);data->normalize();});}
+            for(int i=0;i<rows->count();++i)if(auto* child=rows->itemAt(i)->widget())child->show();rows->invalidate();rows->activate();auto* values=rows->parentWidget();values->setFixedHeight(rows->sizeHint().height());if(auto* layout=container->layout()){layout->invalidate();layout->activate();container->setFixedHeight(layout->sizeHint().height());}container->updateGeometry();for(auto* parent=container->parentWidget();parent;parent=parent->parentWidget()){if(auto* layout=parent->layout()){layout->invalidate();layout->activate();}if(auto* wrap=dynamic_cast<NativeSlideWrap*>(parent)){wrap->refreshContentHeight();break;}}
+        };
+        const auto restore=[data,all,only]{QSignalBlocker a(all),b(only);all->setChecked(data->allExcept);only->setChecked(!data->allExcept);};
+        connect(all,&QRadioButton::clicked,owner,[data,active,update,restore]{if(!active()){restore();return;}data->allExcept=true;update();});connect(only,&QRadioButton::clicked,owner,[data,active,choose,update,restore]{if(!active()){restore();return;}if(data->included.empty()){data->allExcept=true;update();choose(true);}else{data->allExcept=false;update();}});
+        connect(owner,&QObject::destroyed,[refresh]{(void)refresh;});(*refresh)();return container;
+    }
+    void show_native_business_period(int current,std::function<void(int)> apply,std::function<bool()> valid) {
+        const auto values=desktop_ui::nativeBusinessPeriods(current);auto box=business_hours_box({},"businessGreetingPeriodModal",254);auto* drum=new NativeBirthdayDrum();drum->setObjectName("businessGreetingPeriodDrum");QStringList labels;for(int days:values)labels.push_back(desktop_ui::nativeBusinessCount("lng_days",days));drum->setItems(labels,values.indexOf(current));box.body->addWidget(drum);
+        auto* save=business_hours_button(box,"lng_settings_save","businessGreetingPeriodSave");auto* cancel=business_hours_button(box,"lng_cancel","businessGreetingPeriodCancel");connect(cancel,&QPushButton::clicked,box.dialog,&QDialog::reject);connect(save,&QPushButton::clicked,box.dialog,[this,page=QPointer<QDialog>(box.dialog),values,drum,apply,valid]{if(!page||!valid()||modal_host_->activeDialog()!=page)return;apply(values[drum->index()]);if(page)page->accept();});present_dialog(box.dialog);drum->setFocus();
+    }
+    QDialog* show_native_business_automation(bool away) {
+        auto& slot=business_automation_states_[away?1:0];if(!business_automation_context_valid(slot,away)){slot=std::make_shared<BusinessAutomationState>();slot->provider=client_;slot->generation=session_generation_;slot->actor=store_.current_user_id();slot->scope=store_.account_scope();}const auto state=slot;state->draft.normalize();const auto initial=state->draft;
+        auto sheet=native_settings_sheet(desktop_ui::nativeBusinessLabel(away?"lng_away_title":"lng_greeting_title"),away?"businessAwayModal":"businessGreetingModal",700);sheet.dialog->setProperty("nativeBlockBackdropDismiss",true);sheet.dialog->setProperty("businessConfigurationLocalOnly",true);sheet.body->setSizeConstraint(QLayout::SetMinimumSize);
+        connect(sheet.dialog,&QDialog::finished,sheet.dialog,[page=QPointer<QDialog>(sheet.dialog)]{if(page)page->setProperty("businessConfigurationClosed",true);});
+        const auto valid=[this,state,away,page=QPointer<QDialog>(sheet.dialog)]{return page&&!page->property("businessConfigurationClosed").toBool()&&business_automation_context_valid(state,away);};const auto active=[this,valid,page=QPointer<QDialog>(sheet.dialog)]{return valid()&&modal_host_&&modal_host_->activeDialog()==page;};
+        auto* intro=desktop_ui::nativeBusinessCover(away?"sleep":"greeting",desktop_ui::nativeBusinessLabel(away?"lng_away_about":"lng_greeting_about"));intro->setObjectName("businessAutomationIntro");sheet.body->addWidget(intro);sheet.body->addSpacing(6);
+        auto* enabled=new NativeSettingsToggleRow(desktop_ui::nativeBusinessLabel(away?"lng_away_enable":"lng_greeting_enable"));enabled->setObjectName("businessAutomationEnabled");enabled->toggleButton()->setChecked(state->draft.enabled);sheet.body->addWidget(enabled);
+        QWidget* disabledDivider=nullptr;if(!away){sheet.body->addSpacing(6);disabledDivider=desktop_ui::createNativePromoDivider(nullptr,false);sheet.body->addWidget(disabledDivider);}
+        auto* details=new desktop_ui::NativeBusinessContent();details->setObjectName("businessAutomationDetails");auto* body=new QVBoxLayout(details);body->setContentsMargins(0,0,0,0);body->setSpacing(0);if(away)body->addSpacing(6);body->addWidget(new NativeSettingsDivider());body->addSpacing(6);
+        auto* create=new NativeSettingsRow(desktop_ui::nativeBusinessLabel(away?"lng_away_create":"lng_greeting_create"));create->setObjectName("businessAutomationTemplate");create->setProperty("nativeSettingsLight",true);body->addWidget(create);body->addSpacing(6);body->addWidget(new NativeSettingsDivider());
+        connect(create,&QPushButton::clicked,sheet.dialog,[this,active,page=QPointer<QDialog>(sheet.dialog),away]{if(!active())return;page->setProperty("businessTemplateRequested",away?"away":"hello");page->setProperty("businessTemplateFrontendPending",true);show_native_toast("The message template editor is not available yet.",page);});
+        if(away){
+            business_section_title(body,desktop_ui::nativeBusinessLabel("lng_away_schedule"));auto* group=new QButtonGroup(details);
+            auto* custom=new QWidget();custom->setObjectName("businessAwayCustomDates");auto* dates=new QVBoxLayout(custom);dates->setContentsMargins(0,0,0,0);dates->setSpacing(0);dates->addSpacing(6);dates->addWidget(new NativeSettingsDivider());dates->addSpacing(6);
+            auto* start=new NativeSettingsRow(desktop_ui::nativeBusinessLabel("lng_away_custom_start"));start->setObjectName("businessAwayStart");auto* end=new NativeSettingsRow(desktop_ui::nativeBusinessLabel("lng_away_custom_end"));end->setObjectName("businessAwayEnd");dates->addWidget(start);dates->addWidget(end);
+            const auto refresh=[state,start,end]{start->setValue(desktop_ui::nativeBusinessDateTime(QDateTime::fromMSecsSinceEpoch(state->draft.start)));end->setValue(desktop_ui::nativeBusinessDateTime(QDateTime::fromMSecsSinceEpoch(state->draft.end)));};refresh();
+            for(int i=0;i<3;++i){const char* labels[]={"lng_away_schedule_always","lng_away_schedule_outside","lng_away_schedule_custom"};auto* radio=new NativeRadioButton(desktop_ui::nativeBusinessLabel(labels[i]));radio->setObjectName(QString("businessAwaySchedule_%1").arg(i));radio->setFixedHeight(38);radio->setContentsMargins(24,0,24,0);radio->setProperty("nativeIndicatorTop",8);radio->setProperty("nativeIndicatorTextSkip",10);radio->setProperty("nativeIndicatorTextTop",2);radio->setStyleSheet("font-size:13px;background:transparent;");group->addButton(radio,i);radio->setChecked(int(state->draft.schedule)==i);body->addWidget(radio);connect(radio,&QRadioButton::clicked,sheet.dialog,[state,custom,active,group,i]{if(!active()){if(auto* previous=group->button(int(state->draft.schedule))){QSignalBlocker blocked(previous);previous->setChecked(true);}return;}state->draft.schedule=static_cast<desktop_ui::NativeBusinessSchedule>(i);custom->setVisible(i==2);for(auto* parent=custom->parentWidget();parent;parent=parent->parentWidget())if(auto* wrap=dynamic_cast<NativeSlideWrap*>(parent)){if(auto* layout=custom->parentWidget()->layout()){layout->invalidate();layout->activate();}wrap->refreshContentHeight();break;}});}body->addWidget(custom);custom->setVisible(state->draft.schedule==desktop_ui::NativeBusinessSchedule::Custom);
+            for(bool isEnd:{false,true})connect(isEnd?end:start,&QPushButton::clicked,sheet.dialog,[this,state,active,valid,isEnd,refresh,owner=QPointer<QDialog>(sheet.dialog)]{if(!active())return;auto minimum=[state,isEnd]{return isEnd?state->draft.start+1000:desktop_ui::nativeBusinessMinimumDate();};auto maximum=[state,isEnd]{return isEnd?desktop_ui::nativeBusinessMaximumDate():state->draft.end-1000;};auto* date=make_native_date_time_dialog("businessAwayDateModal",desktop_ui::nativeBusinessLabel(isEnd?"lng_away_custom_end":"lng_away_custom_start"),desktop_ui::nativeBusinessLabel("lng_settings_save"),isEnd?state->draft.end:state->draft.start,minimum,maximum);date->contextValid=valid;date->commit=[state,valid,isEnd,minimum,maximum,refresh](qint64 value){if(!valid()||value<minimum()||value>maximum())return false;if(isEnd)state->draft.end=value;else state->draft.start=value;refresh();return true;};connect(owner,&QDialog::finished,date,[child=QPointer<NativeDateTimeDialog>(date)]{if(child)child->reject();});present_dialog(date);date->body()->clock->focusFast();});
+            body->addSpacing(6);body->addWidget(new NativeSettingsDivider());body->addSpacing(6);auto* offline=new NativeSettingsToggleRow(desktop_ui::nativeBusinessLabel("lng_away_offline_only"));offline->setObjectName("businessAwayOffline");offline->toggleButton()->setChecked(state->draft.offlineOnly);body->addWidget(offline);connect(offline->toggleButton(),&QAbstractButton::clicked,sheet.dialog,[state,offline,active](bool value){if(active())state->draft.offlineOnly=value;else{QSignalBlocker block(offline->toggleButton());offline->toggleButton()->setChecked(state->draft.offlineOnly);}});body->addSpacing(6);body->addWidget(desktop_ui::nativeBusinessAbout(desktop_ui::nativeBusinessLabel("lng_away_offline_only_about")));
+        }
+        if(!away)body->addSpacing(6);
+        body->addWidget(business_recipients_selector(sheet.dialog,desktop_ui::nativeBusinessLabel(away?"lng_away_recipients":"lng_greeting_recipients"),&state->draft.recipients,valid,active));
+        if(!away){body->addSpacing(6);body->addWidget(new NativeSettingsDivider());body->addSpacing(6);auto* period=new NativeSettingsRow(desktop_ui::nativeBusinessLabel("lng_greeting_period_title"),desktop_ui::nativeBusinessCount("lng_days",state->draft.days));period->setObjectName("businessGreetingPeriod");body->addWidget(period);connect(period,&QPushButton::clicked,sheet.dialog,[this,state,active,valid,period]{if(!active())return;show_native_business_period(state->draft.days,[state,valid,period](int days){if(!valid())return;state->draft.days=days;period->setValue(desktop_ui::nativeBusinessCount("lng_days",days));},valid);});body->addSpacing(6);body->addWidget(desktop_ui::nativeBusinessAbout(desktop_ui::nativeBusinessLabel("lng_greeting_period_about"),QMargins(22,8,22,3),false));}else body->addSpacing(4);
+        auto* wrap=new NativeSlideWrap(details);sheet.body->addWidget(wrap);sheet.body->addStretch();wrap->setShown(state->draft.enabled,false);if(disabledDivider)disabledDivider->setVisible(!state->draft.enabled);
+        connect(enabled->toggleButton(),&QAbstractButton::clicked,sheet.dialog,[state,enabled,wrap,disabledDivider,active](bool value){if(!active()){QSignalBlocker block(enabled->toggleButton());enabled->toggleButton()->setChecked(state->draft.enabled);return;}state->draft.enabled=value;wrap->setShown(value);if(disabledDivider)disabledDivider->setVisible(!value);});
+        connect(sheet.dialog,&QDialog::finished,this,[this,state,away,initial]{if(!business_automation_context_valid(state,away)||state->draft==initial)return;state->saveUnavailable=true;show_native_toast("Business settings couldn't be saved to the server. Your edits remain in this session.",this);});
+        sheet.dialog->setAccessibleDescription("Business server state unavailable; session-local draft. Shared message template editor is still pending.");present_dialog(sheet.dialog);if(!desktop_ui::is_preview_backend(*client_))show_native_toast("This server does not provide these Business settings yet. Edits stay in this session.",sheet.dialog);return sheet.dialog;
+    }
+
     struct BusinessHoursState {
         std::shared_ptr<backend::ChatBackend> provider;
         std::uint64_t generation=0;
@@ -16197,8 +16304,7 @@ protected:
         auto* button=new NativeBoxButton(desktop_ui::nativeBusinessLabel(label),box.dialog);button->setObjectName(name);button->setFixedHeight(34);style_native_box_button(button);box.buttons->insertWidget(1,button);return button;
     }
     void business_hours_about(QVBoxLayout* body,const QString& text,bool divider=false) {
-        if(divider)body->addWidget(new NativeSettingsDivider());
-        auto* label=new NativeSourceTextLabel(text,"windowSubTextFg",13,false);label->setWordWrap(true);label->setContentsMargins(22,8,22,16);body->addWidget(label);
+        Q_UNUSED(divider);body->addWidget(desktop_ui::nativeBusinessAbout(text));
     }
     QDialog* show_native_business_hour_time(int low,int high,int current,std::function<void(int)> apply,std::function<bool()> contextValid) {
         low=std::max(0,low);high=std::max(low,high);current=std::clamp(current,low,high);
@@ -16251,9 +16357,7 @@ protected:
         if(!args_.preview_premium)zones.clear(); // No server timezone contract yet.
         if(!zones.empty()&&std::none_of(zones.begin(),zones.end(),[&](const auto& z){return z.id==state->draft.timezone;})){const auto offset=QDateTime::currentDateTime().offsetFromUtc();const auto closest=std::min_element(zones.begin(),zones.end(),[offset](const auto& a,const auto& b){return std::abs(a.utcOffset-offset)<std::abs(b.utcOffset-offset);});state->draft.timezone=closest->id;}
         auto sheet=native_settings_sheet(desktop_ui::nativeBusinessLabel("lng_hours_title"),"businessHoursModal",700);sheet.dialog->setProperty("nativeBlockBackdropDismiss",true);sheet.dialog->setProperty("businessHoursLocalOnly",true);
-        auto* intro=new QWidget();intro->setObjectName("businessHoursIntro");intro->setAutoFillBackground(true);auto introColors=intro->palette();introColors.setColor(QPalette::Window,native_resolved_color("boxDividerBg",QColor(desktop_ui::design::active_theme().surface_muted)));intro->setPalette(introColors);intro->setStyleSheet("QWidget#businessHoursIntro {background:"+introColors.color(QPalette::Window).name()+";} QWidget#businessHoursIllustration {background:transparent;}");
-        auto* introBody=new QVBoxLayout(intro);introBody->setContentsMargins(0,0,0,0);introBody->setSpacing(0);introBody->addSpacing(15);introBody->addWidget(new desktop_ui::NativeBusinessHoursIllustration(),0,Qt::AlignHCenter);introBody->addSpacing(5);
-        auto* about=new NativeSourceTextLabel(desktop_ui::nativeBusinessLabel("lng_hours_about"),"windowSubTextFg",13,false);about->setWordWrap(true);about->setContentsMargins(22,0,22,17);introBody->addWidget(about);sheet.body->addWidget(intro);sheet.body->addSpacing(6);
+        auto* intro=desktop_ui::nativeBusinessCover("hours",desktop_ui::nativeBusinessLabel("lng_hours_about"));intro->setObjectName("businessHoursIntro");sheet.body->addWidget(intro);sheet.body->addSpacing(6);
         auto* enabled=new NativeSettingsToggleRow(desktop_ui::nativeBusinessLabel("lng_hours_show"));enabled->setObjectName("businessHoursEnabled");enabled->toggleButton()->setChecked(state->draft.enabled);sheet.body->addWidget(enabled);
         auto* details=new QWidget();details->setObjectName("businessHoursDetails");auto* body=new QVBoxLayout(details);body->setContentsMargins(0,0,0,0);body->setSpacing(0);body->addSpacing(6);body->addWidget(new NativeSettingsDivider());body->addSpacing(6);
         QVector<desktop_ui::NativeBusinessWeekRow*> weeks;static const char* weekdays[]={"lng_hours_monday","lng_hours_tuesday","lng_hours_wednesday","lng_hours_thursday","lng_hours_friday","lng_hours_saturday","lng_hours_sunday"};
@@ -16310,7 +16414,7 @@ protected:
         page->featureRequested=[this,valid,page=QPointer<desktop_ui::NativePremiumPage>(page)](const QString& id){
             if(!valid())return;
             if(id=="folder_tags"||(!page->property("premiumSubscribed").toBool()&&id!="business_bots")){show_native_promo_feature_preview(id);return;}
-            page->setProperty("businessEditorRequested",id);if(id=="business_hours"){show_native_business_hours_page();return;}show_native_toast("These Business settings are unavailable.",page);
+            page->setProperty("businessEditorRequested",id);if(id=="business_hours"){show_native_business_hours_page();return;}if(id=="greeting_message"||id=="away_message"){show_native_business_automation(id=="away_message");return;}show_native_toast("These Business settings are unavailable.",page);
         };
         auto* sponsored=new QWidget();sponsored->setObjectName("businessSponsoredPanel");auto* rows=new QVBoxLayout(sponsored);rows->setContentsMargins(0,0,0,0);rows->setSpacing(0);rows->addWidget(new NativeSettingsDivider());
         auto* pending=new NativeSourceTextLabel(desktop_ui::nativePromoSourceLabel("lng_contacts_loading"),"windowSubTextFg",13,false,sponsored);pending->setObjectName("businessSponsoredPending");pending->setWordWrap(true);pending->setContentsMargins(22,8,22,8);rows->addWidget(pending);
@@ -16324,7 +16428,7 @@ protected:
             if(!valid()||!panel->property("businessSponsoredPremium").toBool()||!panel->property("businessSponsoredKnown").toBool())return;
             panel->setProperty("businessSponsoredLastRequest",requested);show_native_toast("Sponsored message settings are unavailable on this server.",panel);
         });
-        controls->addSpacing(6);controls->addWidget(new NativeSettingsDivider());auto* footer=new QWidget();footer->setStyleSheet("background:"+native_resolved_color("boxDividerBg",QColor(desktop_ui::design::active_theme().surface_muted)).name()+";");
+        controls->addSpacing(6);auto* footer=desktop_ui::nativeBusinessPanel();
         auto* footerLayout=new QVBoxLayout(footer);footerLayout->setContentsMargins(22,8,22,16);footerLayout->setSpacing(0);
         const auto url=desktop_ui::nativePromoSourceLabel("lng_business_about_sponsored_url");
         const auto link=desktop_ui::nativePromoSourceLabel("lng_business_about_sponsored_link").toHtmlEscaped().replace("{emoji}","<img src='business:more' width='8' height='12'>");
@@ -23986,6 +24090,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         check_preview_settings_help();
         check_preview_business();
         check_preview_business_hours();
+        check_preview_business_automation();
     }
 
     void check_preview_settings_account_menu() {
@@ -24117,6 +24222,50 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         answer(QMessageBox::Yes,false);ask->click();require(hub->property("settingsSupportUnavailable").toBool()&&client_==provider&&store_.current_user_id()==actor,"unsupported support route replaced current account");
         const QPointer<NativeSettingsRow> closedRow(stars);hub->reject();settle();require(!apply_native_settings_stars_balance(closedRow,provider,generation,actor,balance),"closed Root accepted Stars metadata");
         std::cout<<"[ok] actual Settings Help/source-links-keyboard-legend/live-bindings-readonly/narrow-scroll/support-Escape-FAQ-unavailable-stale/Stars-short-unknown-zero-invalid-provider-session-actor-scope-result-owner\n";
+    }
+
+    void check_preview_business_automation() {
+        if(!args_.preview_premium)return;
+        const auto savedStates=business_automation_states_;business_automation_states_={};
+        const auto require=[](bool ok,const char* message){if(!ok)throw std::runtime_error(message);};
+        const auto settle=[](int ms=25){QElapsedTimer timer;timer.start();while(timer.elapsed()<ms){QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);qApp->processEvents();}};
+        const auto capture=[this](QWidget* w,const QString& name){if(!args_.smoke_save_dir.empty())w->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(name+".png"));};
+        const auto generation=session_generation_;const auto actor=store_.current_user_id(),scope=store_.account_scope();
+        auto* hub=show_native_business_page();settle();auto* primary=dynamic_cast<desktop_ui::NativePremiumPage*>(hub->findChild<QWidget*>("premiumPage"));if(!primary)for(auto* child:hub->findChildren<QWidget*>())if((primary=dynamic_cast<desktop_ui::NativePremiumPage*>(child)))break;require(primary,"Business configuration primary route missing");
+        backend::AccountFeaturesResult status;status.ok=true;status.user_id=actor;status.premium=true;require(apply_native_business_status(primary,client_,generation,actor,scope,status),"Business configuration Premium fixture rejected");
+        for(bool away:{false,true}){
+            primary->findChild<QAbstractButton*>(away?"premiumFeature_away_message":"premiumFeature_greeting_message")->click();settle();auto* page=qobject_cast<QDialog*>(first_top_level(away?"businessAwayModal":"businessGreetingModal"));require(page&&page->property("nativeBlockBackdropDismiss").toBool()&&page->property("businessConfigurationLocalOnly").toBool(),"Business configuration source route/ownership policy absent");
+            auto state=business_automation_states_[away?1:0];auto* enabled=dynamic_cast<NativeSettingsToggleRow*>(page->findChild<QWidget*>("businessAutomationEnabled"));require(state&&enabled&&!enabled->toggleButton()->isChecked()&&!state->draft.enabled,"Business configuration fabricated server state");capture(page,away?"business-away-disabled-runtime":"business-greeting-disabled-runtime");enabled->toggleButton()->click();settle(220);require(state->draft.enabled&&page->findChild<QWidget*>("businessAutomationDetails")->isVisible(),"Business configuration enable failed");
+            page->findChild<QPushButton*>("businessAutomationTemplate")->click();settle();require(page->property("businessTemplateRequested").toString()==(away?"away":"hello")&&page->property("businessTemplateFrontendPending").toBool(),"Business reserved template dependency silently claimedcomplete");
+            capture(page,away?"business-away-enabled-runtime":"business-greeting-enabled-runtime");
+            auto* only=page->findChild<QRadioButton*>("businessRecipientsSelected");only->click();settle();auto* picker=qobject_cast<QDialog*>(first_top_level("businessRecipientsPicker"));require(picker&&state->draft.recipients.allExcept,"Empty selected mustopenpicker andretainAllExcept");auto* list=dynamic_cast<NativeConversationList*>(picker->findChild<QWidget*>("businessRecipientsList"));require(list&&list->count()>=6,"Business categories/section labels missing");require(list->item(0)->data(Qt::UserRole+43).toBool()&&list->item(1)->data(Qt::UserRole+42).toBool(),"Business source type list geometry flags missing");
+            picker->findChild<QPushButton*>("businessRecipientsCancel")->click();settle();require(state->draft.recipients.allExcept&&state->draft.recipients.included.empty(),"RecipientCancel mutated rules");only->click();settle();picker=qobject_cast<QDialog*>(first_top_level("businessRecipientsPicker"));list=dynamic_cast<NativeConversationList*>(picker->findChild<QWidget*>("businessRecipientsList"));list->item(1)->setSelected(true);list->item(3)->setSelected(true);settle(220);capture(picker,"business-recipient-picker-runtime");
+            const int depth=modal_host_->depth();page->findChild<QPushButton*>("businessAutomationTemplate")->click();require(modal_host_->depth()==depth,"Covered configuration changed currentlayer");picker->findChild<QPushButton*>("businessRecipientsSave")->click();settle();require(!state->draft.recipients.allExcept&&state->draft.recipients.included.types.size()==2,"RecipientSave failedselectmode/categories");
+            auto* rootScroll=page->findChild<QScrollArea*>();rootScroll->verticalScrollBar()->setValue(rootScroll->verticalScrollBar()->maximum());settle();capture(page,away?"business-away-recipients-runtime":"business-greeting-recipients-runtime");
+            auto previews=page->findChildren<QWidget*>();int visible=0;for(auto* child:previews)if(auto* row=dynamic_cast<desktop_ui::NativeBusinessRecipientRow*>(child)){require(row->height()==44,"Recipient preview source44px missing");++visible;}require(visible==2,"Recipient preview categories not rendered");
+            page->findChild<QRadioButton*>("businessRecipientsAll")->click();settle();require(state->draft.recipients.allExcept,"RecipientAllExcept mode failed");page->findChild<QPushButton*>("businessRecipientsAdd")->click();settle();picker=qobject_cast<QDialog*>(first_top_level("businessRecipientsPicker"));list=dynamic_cast<NativeConversationList*>(picker->findChild<QWidget*>("businessRecipientsList"));list->item(2)->setSelected(true);picker->findChild<QPushButton*>("businessRecipientsSave")->click();settle();if(!state->draft.recipients.included.empty()||state->draft.recipients.excluded.types.size()!=1)throw std::runtime_error(QString("Recipient mutually-exclusive source lists failed: included=%1 excluded=%2 all=%3").arg(state->draft.recipients.included.types.size()).arg(state->draft.recipients.excluded.types.size()).arg(state->draft.recipients.allExcept).toStdString());
+            if(!away){
+                auto* period=page->findChild<QPushButton*>("businessGreetingPeriod");period->click();settle();auto* chooser=qobject_cast<QDialog*>(first_top_level("businessGreetingPeriodModal"));require(chooser,"Greeting source period dialog absent");auto* drum=dynamic_cast<NativeBirthdayDrum*>(chooser->findChild<QWidget*>("businessGreetingPeriodDrum"));require(drum&&drum->height()==200&&drum->count()==4,"Greeting source perioddrum metrics absent");drum->selectIndex(2);capture(chooser,"business-greeting-period-runtime");chooser->findChild<QPushButton*>("businessGreetingPeriodCancel")->click();settle();require(state->draft.days==7,"GreetingPeriodCancel changeddraft");period->click();settle();chooser=qobject_cast<QDialog*>(first_top_level("businessGreetingPeriodModal"));drum=dynamic_cast<NativeBirthdayDrum*>(chooser->findChild<QWidget*>("businessGreetingPeriodDrum"));drum->selectIndex(2);chooser->findChild<QPushButton*>("businessGreetingPeriodSave")->click();settle();require(state->draft.days==21,"GreetingPeriodSave missing");
+            }else{
+                require(state->draft.end-state->draft.start==86400000,"Away source default24h missing");page->findChild<QRadioButton*>("businessAwaySchedule_1")->click();settle();require(state->draft.schedule==desktop_ui::NativeBusinessSchedule::OutsideHours&&page->findChild<QWidget*>("businessAwayCustomDates")->isHidden(),"Away OutsideHours selection failed");page->findChild<QRadioButton*>("businessAwaySchedule_2")->click();settle();require(page->findChild<QWidget*>("businessAwayCustomDates")->isVisible(),"Away Custom dates absent");rootScroll->verticalScrollBar()->setValue(170);settle(220);capture(page,"business-away-custom-runtime");
+                auto before=state->draft.start;page->findChild<QPushButton*>("businessAwayStart")->click();settle();auto* date=dynamic_cast<NativeDateTimeDialog*>(first_top_level("businessAwayDateModal"));require(date&&date->minimum()==desktop_ui::nativeBusinessMinimumDate()&&date->maximum()==state->draft.end-1000,"Away Start source bounds/milliseconds mismatch");require(!date->commit(state->draft.end)&&!date->commit(date->minimum()-1000),"Away invalid date accepted");capture(date,"business-away-date-runtime");date->findChild<QPushButton*>("dateTimeCancel")->click();settle();require(state->draft.start==before,"AwayDateCancel changeddraft");
+                page->findChild<QPushButton*>("businessAwayEnd")->click();settle();date=dynamic_cast<NativeDateTimeDialog*>(first_top_level("businessAwayDateModal"));require(date&&date->minimum()==state->draft.start+1000,"Away End min strictbound absent");require(std::abs(date->maximum()-desktop_ui::nativeBusinessMaximumDate())<2000,"Away source default one-year maximum missing");auto end=state->draft.end+3600000;require(date->commit(end)&&state->draft.end==end,"Away date callback didnotapply");date->reject();settle();auto* offline=dynamic_cast<NativeSettingsToggleRow*>(page->findChild<QWidget*>("businessAwayOffline"));offline->toggleButton()->click();settle(160);require(state->draft.offlineOnly,"Away offlineOnly failed");
+            }
+            const auto retained=state->draft;++session_generation_;enabled->toggleButton()->click();only->click();settle();require(state->draft==retained&&modal_host_->activeDialog()==page,"Business stalegeneration mutated rules");session_generation_=generation;
+            const auto oldStore=store_;store_.set_account_scope("different-business-scope");enabled->toggleButton()->click();settle();require(state->draft==retained,"Business wrong scope mutated draft");store_=oldStore;
+            page->resize(290,480);settle(220);capture(page,away?"business-away-narrow-runtime":"business-greeting-narrow-runtime");require(page->findChild<QWidget*>("businessAutomationIntro")->width()<=page->width(),"Business narrow cover overflows");page->reject();settle();require(state->saveUnavailable&&state->draft==retained,"Business unsupported save lost sessiondraft");
+            page=show_native_business_automation(away);settle();require(business_automation_states_[away?1:0]==state&&state->draft==retained,"Business session reopen lost draft");page->reject();settle();
+        }
+        {
+            const auto savedStore=store_;backend::SyncResult sync;sync.ok=true;sync.full_snapshot=true;
+            for(int i=0;i<101;++i){backend::SyncedConversation peer;peer.conversation_id="business-picker-"+std::to_string(i);peer.title="Person "+std::to_string(i);peer.peer_kind=i==100?"bot":"user";peer.participant_user_ids={actor,"opaque/user/"+std::to_string(i)};sync.conversations.push_back(peer);}
+            for(const auto& kind:{"group","channel","saved","service",""}){backend::SyncedConversation peer;peer.conversation_id=std::string("excluded-")+kind;peer.title="Excluded";peer.peer_kind=kind;peer.participant_user_ids={actor,"do-not-include"};sync.conversations.push_back(peer);}
+            backend::SyncedConversation self;self.conversation_id="self";self.peer_kind="user";self.participant_user_ids={actor,actor};sync.conversations.push_back(self);store_.apply_sync(sync);require(business_private_peers().size()==101,"Business picker included unknown/group/channel/saved/service/self or excluded bot-user");
+            bool applied=false;desktop_ui::NativeBusinessChats result;auto* picker=show_native_business_recipient_picker(true,{},[&](auto value){applied=true;result=std::move(value);},[]{return true;});settle();auto* list=dynamic_cast<NativeConversationList*>(picker->findChild<QWidget*>("businessRecipientsList"));require(list&&list->count()==107,"Business typed private picker count invalid");for(int i=1;i<=4;++i)list->item(i)->setSelected(true);for(int i=6;i<107;++i)list->item(i)->setSelected(true);settle(220);require(list->selectedItems().size()==104,"Business100-user limit counts categories or accepts101users");require(picker->findChild<QLabel*>("businessRecipientsCount")->text()=="100 / 100","Business native title counter missing/excludes wrong category count");capture(picker,"business-recipient-limit-runtime");picker->findChild<QPushButton*>("businessRecipientsSave")->click();settle();require(applied&&result.users.size()==100&&result.types.size()==4,"Business limit/category save failed");
+            applied=false;desktop_ui::NativeBusinessChats unknown;unknown.users={"unknown/provider/user"};picker=show_native_business_recipient_picker(false,unknown,[&](auto value){applied=true;result=std::move(value);},[]{return true;});settle();picker->findChild<QPushButton*>("businessRecipientsSave")->click();settle();require(applied&&result.users==unknown.users,"Business unknown selected user dropped silently");desktop_ui::NativeBusinessChats unresolved;for(int i=0;i<100;++i)unresolved.users.push_back(QString("unresolved/%1").arg(i));applied=false;picker=show_native_business_recipient_picker(true,unresolved,[&](auto value){applied=true;result=std::move(value);},[]{return true;});settle();list=dynamic_cast<NativeConversationList*>(picker->findChild<QWidget*>("businessRecipientsList"));list->item(6)->setSelected(true);settle();require(!list->item(6)->isSelected(),"Business unresolved users didnotcount toward100limit");picker->findChild<QPushButton*>("businessRecipientsSave")->click();settle();require(applied&&result.users==unresolved.users,"Business100 unresolved IDs lostonsave");store_=savedStore;
+        }
+        primary->backRequested();settle();business_automation_states_=savedStates;
+        std::cout<<"[ok] actual Business Greeting-Away/source-covers/enable/recipient-modes-category-picker-cancel/period200x40/date-bounds-offline/localdraft-stale/template-pending/narrow/back\n";
     }
 
     void check_preview_business_hours() {
@@ -33168,6 +33317,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     std::string last_rendered_conversation_id_;
     bool responsive_info_hidden_ = false;
     int details_window_extended_by_ = 0;
+    std::array<std::shared_ptr<BusinessAutomationState>,2> business_automation_states_;
     std::shared_ptr<BusinessHoursState> business_hours_state_;
     DesktopModalHost* modal_host_ = nullptr;
     std::shared_ptr<desktop_ui::NativeShortcutBindings> native_shortcut_bindings_;

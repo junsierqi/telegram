@@ -1,5 +1,5 @@
 {
-  "schema": "desktop-business-hours/v1",
+  "schema": "desktop-business-config/v1",
   "tdesktop_commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
   "lib_ui_commit": "caaa3f1eb20bab7ef838c6aea35db2397e8f3f07",
   "rlottie_commit": "8c69fc20cf2e150db304311f1233a4b55a8892d7",
@@ -14,7 +14,44 @@
     "lib_ui:ui/widgets/widgets.style": "93151c532a15ef2441572d098a3101bc3ff07e72cc54226176717f57974265f8",
     "lib_ui:ui/basic.style": "d895132207764e8aa2749fbefe0ac33d0bf8fda3872e50f327ac2787f57601d6",
     "Telegram/SourceFiles/settings/settings.style": "ffbcdb21ce64c667b25771d7d7f363c98588c33d34d0db6a6c50042c4d3c79d2",
-    "Telegram/Resources/animations/hours.tgs": "152778aaa43bc44e9b9d167f163cc4412ace273c1fbe1f857f12c401b697556b"
+    "Telegram/Resources/animations/hours.tgs": "152778aaa43bc44e9b9d167f163cc4412ace273c1fbe1f857f12c401b697556b",
+    "Telegram/SourceFiles/settings/business/settings_greeting.cpp": "b08f688c8f4ca01fdb69ac5dd10855d9da3f4c8c3c71a7ff20e62d392e0fad55",
+    "Telegram/SourceFiles/settings/business/settings_away_message.cpp": "bda714948d245a81ee81b66de5f77eb4d8b18c90f9ab1d291ca0e162728ebe8d",
+    "Telegram/SourceFiles/settings/business/settings_recipients_helper.cpp": "c2b0e3c6233d7ea84645426a2d4d1c35d3d71deca95370a8d38e5fa8b8c0203b",
+    "Telegram/SourceFiles/settings/settings_common.cpp": "4b3a4f1388d9a6627e836e64cf14df724525586c0be55ece99ed33bc4bc6cf06",
+    "Telegram/SourceFiles/boxes/filters/edit_filter_chats_list.cpp": "1b45ab9a7ef101f316d53a325c4595bc3aec1b20d023b5a55bce038bceb058ca",
+    "Telegram/SourceFiles/boxes/filters/edit_filter_chats_preview.cpp": "988f41a444ef41c189eb1dd1a806bfb2e5ef6f3f8da8cd5fc6bb09df46e7a062",
+    "Telegram/SourceFiles/window/window.style": "2076ac99806d76f8584e6db5b8ecce909366856e0488c3acfd42c984a55c2b5a",
+    "Telegram/SourceFiles/ui/vertical_list.cpp": "dc20c7a910cd349e7eee1ffe1ed4212c607a25fa6e6f849a448373c127e354af",
+    "Telegram/SourceFiles/ui/boxes/time_picker_box.cpp": "f3b9dd8e20a5787cb6eb678f6aedc77a4d55813543e0d4803993b35b73d5c3ae",
+    "Telegram/SourceFiles/ui/boxes/choose_date_time.cpp": "22d8c94b227ce6c48c084925acf52626faec6a6d2b152381696a10c18419f15d",
+    "Telegram/SourceFiles/lang/lang_keys.cpp": "1b0fd154d6dd6e05622df2a572055115e48ac3d76338aae4e870770fc945baf6",
+    "lib_ui:ui/style/style_core_types.h": "300f2a928a9986a2477817927491b4dae704c70d605e438d4be8da8a5801d0fe",
+    "lib_ui:ui/widgets/labels.cpp": "e937260602b7475e2720d61b22b223622d6fd6c4147eae25df430a149770c773",
+    "lib_ui:ui/layers/box_layer_widget.cpp": "8b141e6916098d71e2ba047504fc15543263b3cbf7e432ecf0e25a144252760b",
+    "Telegram/Resources/icons/folders/folder_new_chats.png": "524967823a29dba60a3cdd47ecea065c48b379fd3278ffa94d8ce720e4d637a8",
+    "Telegram/Resources/icons/folders/folder_new_chats@2x.png": "b0a1f8c8452a193120764724122bf939d7712eeed6ddf09851ffef3ac8b86b59",
+    "Telegram/Resources/icons/folders/folder_new_chats@3x.png": "ef7c110ade63b6a516f1aa1b12776ec82661e42d5272464ee2ded694b110f6d2",
+    "Telegram/Resources/icons/folders/folder_existing_chats.png": "8e2854df7f84e0345080c7c764de3263ad8ec62fe7eb0ac7630ac4ad2741d06f",
+    "Telegram/Resources/icons/folders/folder_existing_chats@2x.png": "eb92d43f3ff2c2196020376ea9284f2a5da314e8a03c0d5d62527b8578f5e33e",
+    "Telegram/Resources/icons/folders/folder_existing_chats@3x.png": "3486eaf13fb7ec22a03d3a6469ace071522c88084e5cda764e1402c1a890daf9",
+    "Telegram/Resources/icons/folders/folders_type_contacts.png": "7e0eceb346228e9dd68c640c1789630a64929a269ae2dcc328b19120509e60ba",
+    "Telegram/Resources/icons/folders/folders_type_contacts@2x.png": "a0eff62991acde4782054f5e5774c5c040e7bfaa0569a39a1717cfe531f568a9",
+    "Telegram/Resources/icons/folders/folders_type_contacts@3x.png": "4a5390d882eb33496caa72338105afe094c8e98d3c7dd00d49188e7a916c8abc",
+    "Telegram/Resources/icons/folders/folders_type_noncontacts.png": "94c8ab9ce7224746056b86473eda3a86f43a4d5ca0ca30ad1144a4b30e8c6304",
+    "Telegram/Resources/icons/folders/folders_type_noncontacts@2x.png": "a82ac3875e13dcf8aacfca1bc1c6a1a7129d3e9bf7dc6add23a58ba5d0e50c6e",
+    "Telegram/Resources/icons/folders/folders_type_noncontacts@3x.png": "464eb98bd4244e083adfb9c1624d9363db5e853d2f4891fdce99fc1c81dcb261",
+    "Telegram/Resources/icons/settings/add.png": "ff6bc6f148cd3b4bcaa64f3ed4e9da90fc19126138459ff07c51e60da9ef6d90",
+    "Telegram/Resources/icons/settings/add@2x.png": "1eba0552a3ee84af5fdba6bb82cb55b6f3b9c5e67072c24fb5f0c26ae049e008",
+    "Telegram/Resources/icons/settings/add@3x.png": "6bdc29662fcf0ff6b1a291ed7c529da0c61193a0055f5d0be98478b6e3d83347",
+    "Telegram/Resources/icons/settings/remove.png": "3d867058ccba1aa083858bb7dbe065e603646231e16aa03e42ce7a7b8aca4eb8",
+    "Telegram/Resources/icons/settings/remove@2x.png": "a5ddff8aa91f1ec6ba6545b54b125d35c9f5b38e686574f79273c52affc23268",
+    "Telegram/Resources/icons/settings/remove@3x.png": "19f841e847efcd35317ea66a5efe74e4b3b03955a798777f73a3a5d05d5f7547",
+    "lib_ui:icons/simple_close.png": "41d5b700ea006ab4a2f5592a45c048594b5506370e0f840f1d12bfa327c41220",
+    "lib_ui:icons/simple_close@2x.png": "62e96038732c78afdebb8816c95ef5fa1be1bc164a11797f2f2c83add736ae84",
+    "lib_ui:icons/simple_close@3x.png": "59f0e5be3cac0542ed6e627533ccb3fc76e780597637eb6958acb3eae968014a",
+    "Telegram/Resources/animations/greeting.tgs": "4f6b8b281cacc15d412a47b7291f670073602cf769b71308b13ef109470e455c",
+    "Telegram/Resources/animations/sleep.tgs": "734452d1c33cdb8e3dd918d3d677c6b56aed04ab954e43690ef906e867eb73ea"
   },
   "labels": {
     "lng_cancel": "Cancel",
@@ -40,7 +77,117 @@
     "lng_hours_title": "Business Hours",
     "lng_hours_tuesday": "Tuesday",
     "lng_hours_wednesday": "Wednesday",
-    "lng_settings_save": "Save"
+    "lng_settings_save": "Save",
+    "lng_away_about": "Automatically reply with a message when you are away.",
+    "lng_away_create": "Create an Away Message",
+    "lng_away_custom_end": "End Time",
+    "lng_away_custom_start": "Start Time",
+    "lng_away_enable": "Send Away Message",
+    "lng_away_limit_reached": "You have too many quick replies. Remove one to add an away message.",
+    "lng_away_offline_only": "Only if Offline",
+    "lng_away_offline_only_about": "Don't send the away message if you've recently been online.",
+    "lng_away_recipients": "Recipients",
+    "lng_away_schedule": "Schedule",
+    "lng_away_schedule_always": "Send Always",
+    "lng_away_schedule_custom": "Custom Schedule",
+    "lng_away_schedule_outside": "Outside of Business Hours",
+    "lng_away_title": "Away Message",
+    "lng_business_edit_messages": "Edit messages",
+    "lng_chatbots_all_except": "All 1-to-1 Chats Except...",
+    "lng_chatbots_exclude_button": "Exclude Chats",
+    "lng_chatbots_excluded_title": "Excluded chats",
+    "lng_chatbots_include_button": "Select Chats",
+    "lng_chatbots_included_title": "Included chats",
+    "lng_chatbots_selected": "Only Selected Chats",
+    "lng_days#one": "{count} day",
+    "lng_days#other": "{count} days",
+    "lng_filters_edit_chats": "Chats",
+    "lng_filters_edit_types": "Chat types",
+    "lng_filters_exclude_title": "Exclude Chats",
+    "lng_filters_include_title": "Include Chats",
+    "lng_filters_type_bots": "Bots",
+    "lng_filters_type_channels": "Channels",
+    "lng_filters_type_contacts": "Contacts",
+    "lng_filters_type_existing": "Existing Chats",
+    "lng_filters_type_groups": "Groups",
+    "lng_filters_type_new": "New Chats",
+    "lng_filters_type_no_archived": "Archived",
+    "lng_filters_type_no_muted": "Muted",
+    "lng_filters_type_no_read": "Read",
+    "lng_filters_type_non_contacts": "Non-Contacts",
+    "lng_forum_messages#one": "{count} message",
+    "lng_forum_messages#other": "{count} messages",
+    "lng_full_name": "{first_name} {last_name}",
+    "lng_greeting_about": "Greet customers when they message you the first time or after a period of no activity.",
+    "lng_greeting_create": "Create a Greeting Message",
+    "lng_greeting_enable": "Send Greeting Message",
+    "lng_greeting_limit_reached": "You have too many quick replies. Remove one to add a greeting message.",
+    "lng_greeting_period_about": "Choose how many days should pass after your last interaction with a recipient to send them a greeting in response to their message.",
+    "lng_greeting_period_title": "Period of no activity",
+    "lng_greeting_recipients": "Recipients",
+    "lng_greeting_recipients_empty": "Please choose at least one recipient.",
+    "lng_greeting_title": "Greeting Message",
+    "lng_mediaview_date_time": "{date} at {time}",
+    "lng_month1": "January",
+    "lng_month10": "October",
+    "lng_month10_small": "Oct",
+    "lng_month11": "November",
+    "lng_month11_small": "Nov",
+    "lng_month12": "December",
+    "lng_month12_small": "Dec",
+    "lng_month1_small": "Jan",
+    "lng_month2": "February",
+    "lng_month2_small": "Feb",
+    "lng_month3": "March",
+    "lng_month3_small": "Mar",
+    "lng_month4": "April",
+    "lng_month4_small": "Apr",
+    "lng_month5": "May",
+    "lng_month5_small": "May",
+    "lng_month6": "June",
+    "lng_month6_small": "Jun",
+    "lng_month7": "July",
+    "lng_month7_small": "Jul",
+    "lng_month8": "August",
+    "lng_month8_small": "Aug",
+    "lng_month9": "September",
+    "lng_month9_small": "Sep",
+    "lng_month_day": "{month} {day}",
+    "lng_month_day1": "January",
+    "lng_month_day10": "October",
+    "lng_month_day11": "November",
+    "lng_month_day12": "December",
+    "lng_month_day2": "February",
+    "lng_month_day3": "March",
+    "lng_month_day4": "April",
+    "lng_month_day5": "May",
+    "lng_month_day6": "June",
+    "lng_month_day7": "July",
+    "lng_month_day8": "August",
+    "lng_month_day9": "September",
+    "lng_month_day_year": "{month} {day}, {year}",
+    "lng_month_year": "{month} {year}",
+    "lng_replies_messages": "Replies",
+    "lng_saved_forward_here": "Forward messages here for quick access",
+    "lng_saved_messages": "Saved Messages",
+    "lng_schedule_at": "at",
+    "lng_schedule_repeat_biweekly": "Biweekly",
+    "lng_schedule_repeat_daily": "Daily",
+    "lng_schedule_repeat_every_month#one": "Every {count} month",
+    "lng_schedule_repeat_every_month#other": "Every {count} month",
+    "lng_schedule_repeat_label": "Repeat:",
+    "lng_schedule_repeat_monthly": "Monthly",
+    "lng_schedule_repeat_never": "Never",
+    "lng_schedule_repeat_weekly": "Weekly",
+    "lng_schedule_repeat_yearly": "Yearly",
+    "lng_verification_codes": "Verification Codes",
+    "lng_weekday1": "Mon",
+    "lng_weekday2": "Tue",
+    "lng_weekday3": "Wed",
+    "lng_weekday4": "Thu",
+    "lng_weekday5": "Fri",
+    "lng_weekday6": "Sat",
+    "lng_weekday7": "Sun"
   },
   "layout": {
     "illustration": 100,
@@ -124,5 +271,221 @@
   "renderer_tools": {
     "export.cpp": "8d3c1512a263d1fe1b83c12ec3e7c7e01918462718a949e6bf445ab7b5607ee0",
     "CMakeLists.txt": "1ab97e5e166d4ebc73e5c9f84ac8d2c9f5f8d2ecf29734539c4da5c32abb8f93"
+  },
+  "masks": {
+    "new": [
+      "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"
+    ],
+    "existing": [
+      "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"
+    ],
+    "contacts": [
+      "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"
+    ],
+    "noncontacts": [
+      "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"
+    ],
+    "add": [
+      "iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAIAAAAC64paAAAAAXNSR0IArs4c6QAAAERlWElmTU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAA6ABAAMAAAABAAEAAKACAAQAAAABAAAAFKADAAQAAAABAAAAFAAAAACy3fD9AAAAVklEQVQ4EWNgGAVUC4GtYECmcf/BAI9mJjxyBKWoqhnoTYhrgSTEZjgXKIXmFhJshhuHZgR2LsRO7HJgURJsxjSFIs0smObBRbZt20aaP+E6RxnYQwAA9Esui0ROMJsAAAAASUVORK5CYII=",
+      "iVBORw0KGgoAAAANSUhEUgAAACgAAAAoCAIAAAADnC86AAAAAXNSR0IArs4c6QAAAERlWElmTU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAA6ABAAMAAAABAAEAAKACAAQAAAABAAAAKKADAAQAAAABAAAAKAAAAAB65masAAAAoElEQVRYCe2UWQ6AIAxEqbfj/keQe2hDk9JEhaSymDh8mBHShafTELBAAARA4CcEYox7XiymXpmLHnmx8BUmXxgX1UAiT5JN4ycLFJ4G/Kuoxa/iHPu0YOy+aPbYW3+rX6/Z6ztNfy9DbZnd6CfUzes2UXuGDjfIhbVNTC5FURXLfi4Urn6XcphSkhcV5WyoEn93GI1Du0RyEAABEOhL4ATAucGpHR9XLgAAAABJRU5ErkJggg==",
+      "iVBORw0KGgoAAAANSUhEUgAAADwAAAA8CAIAAAC1nk4lAAAAAXNSR0IArs4c6QAAAERlWElmTU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAA6ABAAMAAAABAAEAAKACAAQAAAABAAAAPKADAAQAAAABAAAAPAAAAACL3+lcAAAA+klEQVRoBe2WQQ7DIAwEQw+8nXfwuPKM1I2qyHIkWohJRDWc7BDMMoDYZaFBAAIQgAAEIAABCEDgTwnEGFNKz61JIOkECxWhq2qSTiBaECvNq6TuooN7RVFsaobgPMvDTDBFiuirtgnSkK4Q4HhU4Lh2tZHefYV+80x8lGd+0Km8l8P9ifEVevoz8Vh/YnzFGaF6bKs/aTsex62/5Uub6JzzCJWDyn6k/nIR9b5/jfsuorNplMWJULMbWNM3kLYzbRDelSL6KvKQhnSFAMdjg1NK0ZBMqru6Y3/SxkiYtFvo2IG7P+nzFWPFUR0CEIAABCAAAQhAAAKuBF7v4oQIp+5HuQAAAABJRU5ErkJggg=="
+    ],
+    "remove": [
+      "iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAIAAAAC64paAAAAAXNSR0IArs4c6QAAAERlWElmTU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAA6ABAAMAAAABAAEAAKACAAQAAAABAAAAFKADAAQAAAABAAAAFAAAAACy3fD9AAAAK0lEQVQ4EWNgGAWjIUBiCGzduvU/DgCUQjOMCY2Phws0E4/sqNRoCGANAQAWfB8mXdIuYgAAAABJRU5ErkJggg==",
+      "iVBORw0KGgoAAAANSUhEUgAAACgAAAAoCAIAAAADnC86AAAAAXNSR0IArs4c6QAAAERlWElmTU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAA6ABAAMAAAABAAEAAKACAAQAAAABAAAAKKADAAQAAAABAAAAKAAAAAB65masAAAAU0lEQVRYCe3QQQrAMAgEwNDf+f8n+JBWyD2Q9GAp41WW1RnDECBAgAABAgQ+JhARmXlvTkUq+OqVg9Z5ZAXXxdd63bZto277WDEBAgQIECDwZ4EHJLSoz7z2QVcAAAAASUVORK5CYII=",
+      "iVBORw0KGgoAAAANSUhEUgAAADwAAAA8CAIAAAC1nk4lAAAAAXNSR0IArs4c6QAAAERlWElmTU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAA6ABAAMAAAABAAEAAKACAAQAAAABAAAAPKADAAQAAAABAAAAPAAAAACL3+lcAAAAkElEQVRoBe3TQQqAIBAFUGnh2T2Hh/MaNYsW5UKINAieOxP/fB+UkkWAAAECBAgQIECAAAECBAgQIECAwFAg51xKaa3tk1ZERWDEDse+O4wBk9reYiL2Xa/h7YnG19YROxzbH279hz/sn5Wuta541KLYs+ovf8QVzDIJECBAgAABAgQIECBAgAABAgQIfC5wAA/4VKx5iBMlAAAAAElFTkSuQmCC"
+    ],
+    "close": [
+      "iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAIAAAACUFjqAAAAAXNSR0IArs4c6QAAAERlWElmTU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAA6ABAAMAAAABAAEAAKACAAQAAAABAAAACqADAAQAAAABAAAACgAAAAA7eLj1AAAAhElEQVQYGWN0dnbm5+dft24dAyrw9fX98+cPQ1JS0t+/f5OTk5Flo6OjgXJZWVkgwdLSUmQVELna2lqEBrgKLHIQVRAVQGOQ9THBTXj27BmEDWfApRjgZsJtwSIHEUJRERAQgGYfUBFERXh4OLOent6RI0e6u7sRpjEwHDt27OXLl0BtAJEYYrPmIRL7AAAAAElFTkSuQmCC",
+      "iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAIAAAAC64paAAAAAXNSR0IArs4c6QAAAERlWElmTU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAA6ABAAMAAAABAAEAAKACAAQAAAABAAAAFKADAAQAAAABAAAAFAAAAACy3fD9AAAA+UlEQVQ4EZXTTQqFIBAAYHnLiAhaBgUdIIgWQVD7ztIR6optOkhBP1TQzxsZqF7Y6HMhpvOpo8YYY7quG4YBDcWiaZppmjzYsqy2bfu+z7JMBSdJ0jTNOI6O4zDXdbdtO45jnmepBzkMAwRD8X2fL5bnOX7T/i7Lsry2KfWvEucgvEQSXkkK/R/y4ZdlmaYJz/LnhDDurT7zp+VH6Ou6hmVxaF3XqqqEYYJOyBMeHK6pcv/XFHcJeZ77p98P9w+JUyp5oVTyhJR4qXz18Ft3XUffJ2Ko7/nbts08z9v3HXBRFGcQ0Th9EAQ8LIqiOI4J8BgKwzBNU+j8AtgSZoOYHlliAAAAAElFTkSuQmCC",
+      "iVBORw0KGgoAAAANSUhEUgAAAB4AAAAeCAIAAAC0Ujn1AAAAAXNSR0IArs4c6QAAAERlWElmTU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAA6ABAAMAAAABAAEAAKACAAQAAAABAAAAHqADAAQAAAABAAAAHgAAAADKQTcFAAABVklEQVRIDbXWsa5EQBQAUGrZiE8QodPgW1Si8AEKOr+kkihUKv8gEdlKsw2xyUpEeG/eG0EQa67dKRgS594ZMxeK+mqTJCkIgjAMZVm+Eojned/3oyhSVXV0kiT5+W9VVWmaBtNFUSyKAjv3+31EsizDt9ARpi9dhDyfT5qm/3Rd14dhAOsrFzm2bc9DtywLpm9dz/NmF/cA+ikXoBO4RDqxe1IHum/1S+6B/gF3V6/r+vF4TMsfdXbWGX7yzHG1Ij/m7uaO9Uv5TmNC81uW5TLfpmnAVWxiqe17wzFgVezIhdWZWcS9bb5ofldvFZL7rotDXtIP3Ev6Wxeon3SJdSKXQAe4p3RBEKbvPGAfb9eMoig4MBXH8XIfA+rDSk/TdKTzPJ9ogLudmdfrNf6HGIbRtm3Xda7rjtFAJ9M0UeXq+95xnBm43W4sy87X0B7DMBzH4ad/ASDXMhqCqmn0AAAAAElFTkSuQmCC"
+    ]
+  },
+  "animations": {
+    "hours": {
+      "source": "Telegram/Resources/animations/hours.tgs",
+      "source_sha256": "152778aaa43bc44e9b9d167f163cc4412ace273c1fbe1f857f12c401b697556b",
+      "json_sha256": "f45163c044faf3103465b18a8415f98b82e5ed280b4267d740ec38fac42e29fb",
+      "frames": 180,
+      "fps": 60,
+      "columns": 20,
+      "atlases": [
+        {
+          "path": "hours@1x.png",
+          "scale": 1,
+          "sha256": "12f661d5958217fc4b69fbfd9fc558f1e9714cd3986161edf7a340dc78c49fb9",
+          "rgba_sha256": "ab3a2e041eb942459f3962125e4e62bfe5e1ec5dbf16ee77da5f7e14530d6229",
+          "size": [
+            2000,
+            900
+          ]
+        },
+        {
+          "path": "hours@2x.png",
+          "scale": 2,
+          "sha256": "2d361090c4a2a9ecfee99cd1d55c4600fcb249e25580398246ceb483f92a9b37",
+          "rgba_sha256": "e73531f3d9028dc8543b8c9294fdf11491fefb52d24b16e450de7f45b410d971",
+          "size": [
+            4000,
+            1800
+          ]
+        },
+        {
+          "path": "hours@3x.png",
+          "scale": 3,
+          "sha256": "469f025db24326eaf5a54e22099c795feaf5ac651f01f9bbb734e77a7e39aab7",
+          "rgba_sha256": "59acfb578591f1cba44d769cefe111a0258da18357a11d880df73a8baca3d775",
+          "size": [
+            6000,
+            2700
+          ]
+        }
+      ]
+    },
+    "greeting": {
+      "source": "Telegram/Resources/animations/greeting.tgs",
+      "source_sha256": "4f6b8b281cacc15d412a47b7291f670073602cf769b71308b13ef109470e455c",
+      "json_sha256": "b068bb12e1d8f4898a1a407b8bdaf873e08d1c87240fb9477e49795802a30cc1",
+      "frames": 180,
+      "fps": 60,
+      "columns": 20,
+      "atlases": [
+        {
+          "path": "greeting@1x.png",
+          "scale": 1,
+          "sha256": "924bb9fb72a753f543f92e8419cc9e864710632dd2ea826130e52af8ae4c6979",
+          "rgba_sha256": "7805ef5822710354a86fdcf4176a46f4b51c8a1ffa832831aff8ddbf143cdb18",
+          "size": [
+            2000,
+            900
+          ]
+        },
+        {
+          "path": "greeting@2x.png",
+          "scale": 2,
+          "sha256": "1dcb9843abccf2234c53d8ad9de1dd139f34e66b8c5a9863190a7bf488f0fb07",
+          "rgba_sha256": "8b7e80d191facbc81d451b4f1d807374a04336e202adecc5459877304dca688f",
+          "size": [
+            4000,
+            1800
+          ]
+        },
+        {
+          "path": "greeting@3x.png",
+          "scale": 3,
+          "sha256": "6010a4ad699176e4b4fa4eab5aa0a6efb1e93656705019e046772574ba41f93b",
+          "rgba_sha256": "ce9a344b1ace7edd5bf2f523f6b5c8c4359f881884215827aef30048f4d23252",
+          "size": [
+            6000,
+            2700
+          ]
+        }
+      ]
+    },
+    "sleep": {
+      "source": "Telegram/Resources/animations/sleep.tgs",
+      "source_sha256": "734452d1c33cdb8e3dd918d3d677c6b56aed04ab954e43690ef906e867eb73ea",
+      "json_sha256": "d820381ba925c1f1a59686944c717f9d1232a4c45260213e1709447669b11789",
+      "frames": 180,
+      "fps": 60,
+      "columns": 20,
+      "atlases": [
+        {
+          "path": "sleep@1x.png",
+          "scale": 1,
+          "sha256": "415d5eac9bd25c3932f37baa7a939cc6ac1368f89db9fd8cf206929fae80cd7e",
+          "rgba_sha256": "618f32ea9f0323c9f6f5a7fef8e0fc714bed45cb6837517f4527f3467f86bd92",
+          "size": [
+            2000,
+            900
+          ]
+        },
+        {
+          "path": "sleep@2x.png",
+          "scale": 2,
+          "sha256": "08656bd1118a30e0655f5b65dfdcc5e1055b105035cd419d6fe54e574958da37",
+          "rgba_sha256": "5732a0b2e3dcf139aab52a9c25da02ca21f3c806720a0a8225071ffa85743ae6",
+          "size": [
+            4000,
+            1800
+          ]
+        },
+        {
+          "path": "sleep@3x.png",
+          "scale": 3,
+          "sha256": "6d4e85efe56e3095a31918ad52b9e21aee48a51b4d16973f82d14d1d34ce3421",
+          "rgba_sha256": "e30e5b12185aba7ab6be39b5cd79121d90edc60a46c4efb6c5a20cf4f4712783",
+          "size": [
+            6000,
+            2700
+          ]
+        }
+      ]
+    }
+  },
+  "date_maximum": "local current date-time plus1year, truncatedseconds, minus1second (ChooseDateTimeBox default)",
+  "recipient_title": {
+    "position": [
+      24,
+      13
+    ],
+    "font": 16,
+    "additional_font": 13,
+    "additional_skip": 9,
+    "counts_categories": false,
+    "limit_feedback": "none: EditBusinessChats passes nullptr showLimitReached"
+  },
+  "configuration": {
+    "period_days": [
+      7,
+      14,
+      21,
+      28
+    ],
+    "greeting_default_days": 7,
+    "recipient_user_limit": 100,
+    "recipient_category_order": [
+      "new",
+      "existing",
+      "contacts",
+      "noncontacts"
+    ],
+    "recipient_radio_margins": [
+      22,
+      5,
+      22,
+      9
+    ],
+    "recipient_radio_text": [
+      18,
+      2
+    ],
+    "recipient_preview_height": 44,
+    "recipient_preview_photo": [
+      13,
+      5,
+      34
+    ],
+    "recipient_preview_name": [
+      59,
+      14
+    ],
+    "recipient_preview_remove": [
+      30,
+      30,
+      10
+    ],
+    "caption_min_width": 200,
+    "caption_alignment": "top-center",
+    "away_minimum_local": "2013-08-01T00:00:00",
+    "away_default_seconds": 86400
   }
 }

@@ -1,9 +1,15 @@
 #include "app_desktop/desktop_business.h"
 #include "app_desktop/desktop_animation_policy.h"
 #include "app_desktop/design_tokens.h"
+#include "app_desktop/desktop_assets.h"
+#include "app_desktop/desktop_premium.h"
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QJsonArray>
+#include <QTextLayout>
+#include <QVBoxLayout>
+#include <QLocale>
 #include <QPainter>
 #include <QMouseEvent>
 #include <QResizeEvent>
@@ -70,6 +76,58 @@ QString nativeBusinessDayStatus(const NativeBusinessIntervals& values){
 }
 QString nativeBusinessTimezoneName(const NativeBusinessTimezone& zone){const qint64 offset=zone.utcOffset;const auto absolute=qAbs(offset);return QString("(UTC%1%2:%3) %4").arg(offset<0?"-":"+").arg(absolute/3600).arg((absolute%3600)/60,2,10,QChar('0')).arg(zone.name);}
 
+QString nativeBusinessCount(const char* key,int count){auto value=nativeBusinessLabel(key);if(value.isEmpty())value=nativeBusinessLabel((QByteArray(key)+(count==1?"#one":"#other")).constData());return value.replace("{count}",QString::number(count));}
+QVector<int> nativeBusinessPeriods(int current){QVector<int> result{7,14,21,28};if(current>0&&!result.contains(current)){result.push_back(current);std::sort(result.begin(),result.end());}return result;}
+qint64 nativeBusinessMinimumDate(){return QDateTime(QDate(2013,8,1),QTime(0,0)).toMSecsSinceEpoch();}
+qint64 nativeBusinessMaximumDate(){return(QDateTime::currentDateTime().addYears(1).toMSecsSinceEpoch()/1000-1)*1000;}
+void NativeBusinessAutomationDraft::normalize(qint64 now){days=std::max(1,days);recipients.normalize();if(start<nativeBusinessMinimumDate()||end<nativeBusinessMinimumDate()+3600000||start>=end){start=std::max(now,nativeBusinessMinimumDate());end=start+86400000;}}
+void NativeBusinessRecipients::normalize(){included.users.removeDuplicates();excluded.users.removeDuplicates();if(included.empty())allExcept=true;}
+void NativeBusinessRecipients::setChats(bool include,NativeBusinessChats value){value.users.removeDuplicates();if(include){included=std::move(value);if(!included.empty())excluded.types.clear();}else{excluded=std::move(value);if(!excluded.empty())included={};}normalize();}
+QString nativeBusinessChatKey(NativeBusinessChatType type){switch(type){case NativeBusinessChatType::NewChats:return"new";case NativeBusinessChatType::ExistingChats:return"existing";case NativeBusinessChatType::Contacts:return"contacts";case NativeBusinessChatType::NonContacts:return"noncontacts";}return{};}
+QString nativeBusinessChatName(NativeBusinessChatType type){const char* key="";switch(type){case NativeBusinessChatType::NewChats:key="lng_filters_type_new";break;case NativeBusinessChatType::ExistingChats:key="lng_filters_type_existing";break;case NativeBusinessChatType::Contacts:key="lng_filters_type_contacts";break;case NativeBusinessChatType::NonContacts:key="lng_filters_type_non_contacts";break;}return nativeBusinessLabel(key);}
+QIcon nativeBusinessActionIcon(const QString& key,const QColor& color,qreal dpr){const int scale=std::clamp(qCeil(dpr),1,3);const auto bytes=businessCatalog()["masks"].toObject()[key].toArray();if(bytes.size()<scale)return{};QImage image;image.loadFromData(QByteArray::fromBase64(bytes[scale-1].toString().toLatin1()));image=desktop_assets::native_grayscale_mask(image,color);image.setDevicePixelRatio(scale);return QIcon(QPixmap::fromImage(image));}
+QIcon nativeBusinessRecipientAction(bool include,qreal dpr){auto icon=nativeBusinessActionIcon(include?"add":"remove",native_theme_color("windowFgActive",Qt::white),dpr);const auto size=icon.actualSize(QSize(100,100));QPixmap result(qCeil(size.width()*dpr),qCeil(size.height()*dpr));result.setDevicePixelRatio(dpr);result.fill(Qt::transparent);QPainter p(&result);p.setRenderHint(QPainter::Antialiasing);p.setPen(Qt::NoPen);p.setBrush(native_theme_color("windowBgActive",QColor("#168acd")));p.drawEllipse(QRectF(QPointF(),QSizeF(size)));icon.paint(&p,QRect(QPoint(),size));return QIcon(result);}
+QPixmap nativeBusinessCategoryAvatar(NativeBusinessChatType type,qreal dpr){const int id=type==NativeBusinessChatType::NewChats?5:type==NativeBusinessChatType::ExistingChats?8:type==NativeBusinessChatType::Contacts?4:7;QPixmap result(qCeil(34*dpr),qCeil(34*dpr));result.setDevicePixelRatio(dpr);result.fill(Qt::transparent);QPainter p(&result);p.setRenderHint(QPainter::Antialiasing);QLinearGradient gradient(0,0,0,34);gradient.setColorAt(0,native_theme_color(QString("historyPeer%1UserpicBg").arg(id).toUtf8().constData(),QColor("#62b5e5")));gradient.setColorAt(1,native_theme_color(QString("historyPeer%1UserpicBg2").arg(id).toUtf8().constData(),QColor("#3e9cda")));p.setPen(Qt::NoPen);p.setBrush(gradient);p.drawEllipse(QRectF(0,0,34,34));const auto icon=nativeBusinessActionIcon(nativeBusinessChatKey(type),native_theme_color("historyPeerUserpicFg",Qt::white),dpr);const auto actual=icon.actualSize(QSize(34,34));icon.paint(&p,QRect((34-actual.width())/2,(34-actual.height())/2,actual.width(),actual.height()));return result;}
+QString nativeBusinessDateTime(QDateTime value,QDate today){const auto date=value.date();const auto greater=[](QDate a,QDate b){return a.year()==b.year()+1&&a.month()+12>b.month()+3;};const bool year=date.year()!=today.year()&&(std::abs(date.year()-today.year())>1||greater(date,today)||greater(today,date));auto text=nativeBusinessLabel(year?"lng_month_day_year":"lng_month_day");text.replace("{month}",nativeBusinessLabel(QString("lng_month%1_small").arg(date.month()).toUtf8().constData())).replace("{day}",QString::number(date.day())).replace("{year}",QString::number(date.year()));return nativeBusinessLabel("lng_mediaview_date_time").replace("{date}",text).replace("{time}",QLocale().toString(value.time(),QLocale::ShortFormat));}
+
+namespace {
+QFont captionFont(){QFont result("Open Sans");result.setPixelSize(13);return result;}
+class BusinessCaption final:public QWidget {
+public:
+    BusinessCaption(QString text,QMargins padding,bool centered,QWidget* parent):QWidget(parent),text_(std::move(text)),padding_(padding),centered_(centered){auto policy=QSizePolicy(QSizePolicy::Expanding,QSizePolicy::Preferred);policy.setHeightForWidth(true);setSizePolicy(policy);setAccessibleName(text_);}
+    bool hasHeightForWidth()const override{return true;}
+    int heightForWidth(int width)const override{return measure(std::max(1,width-padding_.left()-padding_.right()))+padding_.top()+padding_.bottom();}
+    QSize sizeHint()const override{return{200+padding_.left()+padding_.right(),heightForWidth(392)};}
+protected:
+    void paintEvent(QPaintEvent*)override{const int available=std::max(1,width()-padding_.left()-padding_.right());int use=available;if(centered_&&QFontMetrics(captionFont()).horizontalAdvance(text_)>available){int small=std::min(available,std::max(available/2,200)),large=available;const int height=measure(large);while(large-small>1){const int mid=(large+small)/2;if(measure(mid)>height)small=mid;else large=mid;}use=large;}QPainter p(this);p.setPen(businessColor("windowSubTextFg",true));auto layout=makeLayout(use);layout->draw(&p,QPointF(padding_.left()+(available-use)/2.,padding_.top()));}
+private:
+    std::unique_ptr<QTextLayout> makeLayout(int width)const{auto layout=std::make_unique<QTextLayout>(text_,captionFont());QTextOption option;option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);option.setAlignment(centered_?Qt::AlignHCenter:Qt::AlignLeft);layout->setTextOption(option);layout->beginLayout();qreal top=0;for(;;){auto line=layout->createLine();if(!line.isValid())break;line.setLineWidth(width);line.setPosition(QPointF(0,top));top+=QFontMetrics(captionFont()).height();}layout->endLayout();return layout;}
+    int measure(int width)const{return makeLayout(width)->lineCount()*QFontMetrics(captionFont()).height();}
+    QString text_;QMargins padding_;bool centered_;
+};
+class BusinessRemove final:public QPushButton {
+public:explicit BusinessRemove(QWidget* parent):QPushButton(parent),ripple_(this){setFixedSize(30,30);setFlat(true);setAutoDefault(false);setAccessibleName("Remove");setCursor(Qt::PointingHandCursor);}
+protected:
+    void paintEvent(QPaintEvent*)override{QPainter p(this);ripple_.paint(p,native_theme_color("windowBgRipple",QColor(0,0,0,28)));nativeBusinessActionIcon("close",native_theme_color(underMouse()?"smallCloseIconFgOver":"smallCloseIconFg",QColor("#999999")),devicePixelRatioF()).paint(&p,QRect(10,10,10,10));}
+    void mousePressEvent(QMouseEvent* e)override{if(e->button()==Qt::LeftButton)ripple_.start(e->position(),QRect(5,5,20,20));QPushButton::mousePressEvent(e);}
+    void mouseReleaseEvent(QMouseEvent* e)override{ripple_.stop();QPushButton::mouseReleaseEvent(e);}
+    void hideEvent(QHideEvent* e)override{ripple_.clear();QPushButton::hideEvent(e);}
+private:NativeRippleAnimation ripple_;
+};
+class BusinessPanelSizer final:public QObject {
+public:explicit BusinessPanelSizer(QWidget* panel):QObject(panel),panel_(panel){panel->installEventFilter(this);}
+protected:bool eventFilter(QObject*,QEvent* event)override{if(!updating_&&(event->type()==QEvent::Resize||event->type()==QEvent::LayoutRequest)&&panel_->layout()){updating_=true;auto* layout=panel_->layout();const int height=layout->hasHeightForWidth()?layout->totalHeightForWidth(panel_->width()):layout->sizeHint().height();if(height>=0&&panel_->minimumHeight()!=height){panel_->setFixedHeight(height);panel_->updateGeometry();}updating_=false;}return false;}
+private:QWidget* panel_;bool updating_=false;
+};
+}
+QSize NativeBusinessContent::sizeHint()const{auto size=QWidget::sizeHint();if(layout()&&layout()->hasHeightForWidth())size.setHeight(layout()->totalHeightForWidth(width()));return size;}
+QWidget* nativeBusinessPanel(QWidget* parent,bool bottomShadow){auto* result=createNativePromoDivider(parent,bottomShadow);result->setStyleSheet("QWidget {background:transparent;}");result->setMinimumHeight(0);result->setMaximumHeight(QWIDGETSIZE_MAX);result->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Preferred);new BusinessPanelSizer(result);return result;}
+QWidget* nativeBusinessCover(const QString& illustration,const QString& text,QWidget* parent){auto* panel=nativeBusinessPanel(parent);auto* body=new QVBoxLayout(panel);body->setContentsMargins(0,15,0,0);body->setSpacing(5);auto* image=illustration=="hours"?static_cast<NativeBusinessIllustration*>(new NativeBusinessHoursIllustration(panel)):new NativeBusinessIllustration(illustration,panel);body->addWidget(image,0,Qt::AlignHCenter);auto* caption=new BusinessCaption(text,QMargins(22,0,22,17),true,panel);caption->setObjectName("businessCoverCaption");body->addWidget(caption);return panel;}
+QWidget* nativeBusinessAbout(const QString& text,QMargins padding,bool bottomShadow,QWidget* parent){auto* panel=nativeBusinessPanel(parent,bottomShadow);auto* body=new QVBoxLayout(panel);body->setContentsMargins(0,0,0,0);body->setSpacing(0);body->addWidget(new BusinessCaption(text,padding,false,panel));return panel;}
+NativeBusinessRecipientRow::NativeBusinessRecipientRow(QString name,QPixmap avatar,QWidget* parent):QWidget(parent),name_(std::move(name)),avatar_(std::move(avatar)),remove_(new BusinessRemove(this)){setFixedHeight(44);setAccessibleName(name_);connect(remove_,&QAbstractButton::clicked,this,[this]{if(removeRequested)removeRequested();});}
+void NativeBusinessRecipientRow::resizeEvent(QResizeEvent* e){QWidget::resizeEvent(e);remove_->move(width()-40,7);}
+void NativeBusinessRecipientRow::paintEvent(QPaintEvent*){QPainter p(this);p.setRenderHint(QPainter::SmoothPixmapTransform);p.drawPixmap(QRect(13,5,34,34),avatar_);auto font=captionFont();font.setWeight(QFont::DemiBold);p.setFont(font);p.setPen(businessColor("contactsNameFg"));p.drawText(QPointF(59,14+QFontMetricsF(font).ascent()),QFontMetrics(font).elidedText(name_,Qt::ElideRight,std::max(0,width()-109)));}
+
 NativeBusinessWeekRow::NativeBusinessWeekRow(QString day,QAbstractButton* toggle,QWidget* parent):QPushButton(std::move(day),parent),toggle_(toggle),toggleArea_(new QPushButton(this)),ripple_(this){
     setFixedHeight(48);setFlat(true);setAutoDefault(false);setFocusPolicy(Qt::StrongFocus);setCursor(Qt::PointingHandCursor);setMouseTracking(true);
     toggle_->setParent(toggleArea_);toggle_->setAttribute(Qt::WA_TransparentForMouseEvents);toggle_->setFocusPolicy(Qt::NoFocus);toggle_->setAccessibleName(text());
@@ -85,12 +143,12 @@ void NativeBusinessWeekRow::mousePressEvent(QMouseEvent* e){if(e->button()==Qt::
 void NativeBusinessWeekRow::mouseReleaseEvent(QMouseEvent* e){ripple_.stop();QPushButton::mouseReleaseEvent(e);}
 void NativeBusinessWeekRow::hideEvent(QHideEvent* e){ripple_.clear();QPushButton::hideEvent(e);}
 
-NativeBusinessHoursIllustration::NativeBusinessHoursIllustration(QWidget* parent):QWidget(parent){
-    setFixedSize(100,100);setObjectName("businessHoursIllustration");frames_=std::max(1,businessCatalog()["animation"].toObject()["frames"].toInt());timer_.setInterval(16);connect(&timer_,&QTimer::timeout,this,[this]{frame_=std::min(frames_-1,int(elapsed_.elapsed()*60/1000));update();if(frame_==frames_-1)timer_.stop();});native_animation_watch(this,[this]{if(!native_animation_allowed(NativeAnimationCategory::Interface))finish();});
+NativeBusinessIllustration::NativeBusinessIllustration(QString key,QWidget* parent):QWidget(parent),key_(std::move(key)){
+    setFixedSize(100,100);setObjectName("businessIllustration_"+key_);frames_=std::max(1,businessCatalog()["animations"].toObject()[key_].toObject()["frames"].toInt());timer_.setInterval(16);connect(&timer_,&QTimer::timeout,this,[this]{frame_=std::min(frames_-1,int(elapsed_.elapsed()*60/1000));update();if(frame_==frames_-1)timer_.stop();});native_animation_watch(this,[this]{if(!native_animation_allowed(NativeAnimationCategory::Interface))finish();});
 }
-void NativeBusinessHoursIllustration::finish(){timer_.stop();frame_=frames_-1;update();}
-void NativeBusinessHoursIllustration::showEvent(QShowEvent* e){QWidget::showEvent(e);frame_=0;elapsed_.restart();if(native_animation_allowed(NativeAnimationCategory::Interface))timer_.start();else finish();}
-void NativeBusinessHoursIllustration::hideEvent(QHideEvent* e){timer_.stop();atlas_=QImage();scale_=0;QWidget::hideEvent(e);}
-void NativeBusinessHoursIllustration::paintEvent(QPaintEvent*){const int scale=std::clamp(qCeil(devicePixelRatioF()),1,3);if(scale!=scale_){scale_=scale;atlas_=QImage(QString(":/business/hours@%1x.png").arg(scale));}const int f=std::clamp(property("nativeBusinessFrameOverride").isValid()?property("nativeBusinessFrameOverride").toInt():frame_,0,frames_-1),side=100*scale;QPainter p(this);p.setRenderHint(QPainter::SmoothPixmapTransform);p.drawImage(rect(),atlas_,QRect((f%20)*side,(f/20)*side,side,side));}
+void NativeBusinessIllustration::finish(){timer_.stop();frame_=frames_-1;update();}
+void NativeBusinessIllustration::showEvent(QShowEvent* e){QWidget::showEvent(e);frame_=0;elapsed_.restart();if(native_animation_allowed(NativeAnimationCategory::Interface))timer_.start();else finish();}
+void NativeBusinessIllustration::hideEvent(QHideEvent* e){timer_.stop();atlas_=QImage();scale_=0;QWidget::hideEvent(e);}
+void NativeBusinessIllustration::paintEvent(QPaintEvent*){const int scale=std::clamp(qCeil(devicePixelRatioF()),1,3);if(scale!=scale_){scale_=scale;atlas_=QImage(QString(":/business/%1@%2x.png").arg(key_).arg(scale));}const int f=std::clamp(property("nativeBusinessFrameOverride").isValid()?property("nativeBusinessFrameOverride").toInt():frame_,0,frames_-1),side=100*scale;QPainter p(this);p.setRenderHint(QPainter::SmoothPixmapTransform);p.drawImage(rect(),atlas_,QRect((f%20)*side,(f/20)*side,side,side));}
 void NativeBusinessTimeFrame::paintEvent(QPaintEvent*){QPainter p(this);p.fillRect(0,80,width(),2,native_theme_color("activeLineFg",QColor(design::active_theme().primary)));p.fillRect(0,120,width(),2,native_theme_color("activeLineFg",QColor(design::active_theme().primary)));QFont f("Open Sans");f.setPixelSize(14);p.setFont(f);p.setPen(businessColor("boxTextFg"));p.drawText(rect(),Qt::AlignCenter,":");}
 } // namespace telegram_like::client::app_desktop
