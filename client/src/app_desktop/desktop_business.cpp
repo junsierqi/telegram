@@ -97,7 +97,7 @@ public:
         auto about=nativeBusinessLabel((QByteArray(prefix)+"about").constData()).toHtmlEscaped();
         about.replace("{shortcut}","<b>"+QString("/"+name_).toHtmlEscaped()+"</b>");
         setAccessibleName(title);setAccessibleDescription(nativeBusinessLabel((QByteArray(prefix)+"about").constData()).replace("{shortcut}","/"+name_));
-        text_.setDocumentMargin(0);QFont f("Open Sans");f.setPixelSize(16);text_.setDefaultFont(f);
+        text_.setDocumentMargin(0);QFont f("Open Sans");f.setPixelSize(businessCatalog()["quick_replies"].toObject()["text_font"].toInt(13));text_.setDefaultFont(f);
         text_.setHtml("<b>"+title.toHtmlEscaped()+"</b><br><br>"+about.replace("\n","<br>"));
     }
 protected:
@@ -136,7 +136,7 @@ NativeBusinessTemplateEditor::NativeBusinessTemplateEditor(QString name,QWidget*
     bar_=new QHBoxLayout(controls);bar_->setContentsMargins(2,9,2,9);bar_->setSpacing(0);
     composer_=new ComposerField(controls);composer_->setObjectName("businessTemplateComposer");composer_->setHeightRange(36,224);composer_->setSendOnEnter(true);composer_->setMinimumWidth(0);
     const auto key=name=="hello"?"lng_greeting_message_placeholder":name=="away"?"lng_away_message_placeholder":"lng_replies_message_placeholder";composer_->setPlaceholderText(nativeBusinessLabel(key));composer_->setAccessibleName(nativeBusinessLabel(key));
-    QFont font("Open Sans");font.setPixelSize(16);composer_->setFont(font);
+    QFont font("Open Sans");font.setPixelSize(businessCatalog()["quick_replies"].toObject()["text_font"].toInt(13));composer_->setFont(font);
     const auto foreground=native_theme_color("historyComposeAreaFg",QColor(design::active_theme().text_primary));auto inputPalette=composer_->palette();inputPalette.setColor(QPalette::Text,foreground);inputPalette.setColor(QPalette::PlaceholderText,native_theme_color("placeholderFg",QColor(design::active_theme().text_muted)));composer_->setPalette(inputPalette);
     composer_->setStyleSheet(QString("QTextEdit {background:transparent;border:none;padding:4px 0;color:%1;placeholder-text-color:%2;}").arg(foreground.name(),inputPalette.color(QPalette::PlaceholderText).name()));bar_->addWidget(composer_,1,Qt::AlignBottom);root->addWidget(controls);
 }

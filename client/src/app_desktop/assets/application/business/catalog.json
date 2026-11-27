@@ -554,7 +554,8 @@
       60
     ],
     "empty_skip": 16,
-    "empty_position": "center x; (available height - bubble height) / 3"
+    "empty_position": "center x; (available height - bubble height) / 3",
+    "text_font": 13
   },
   "date_maximum": "local current date-time plus1year, truncatedseconds, minus1second (ChooseDateTimeBox default)",
   "recipient_title": {

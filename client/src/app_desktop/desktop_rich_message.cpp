@@ -24,7 +24,7 @@ NativeRichMessageBody::NativeRichMessageBody(QWidget* parent):NativeTaggedTextEd
     setTextInteractionFlags(Qt::TextSelectableByMouse);setCursorWidth(0);
     setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     setMinimumWidth(1);auto policy=QSizePolicy(QSizePolicy::Preferred,QSizePolicy::Fixed);policy.setHeightForWidth(true);setSizePolicy(policy);
-    QFont font("Open Sans");font.setPixelSize(16);setFont(font);document()->setDocumentMargin(0);
+    QFont font("Open Sans");font.setPixelSize(13);setFont(font);document()->setDocumentMargin(0);
     viewport()->setAutoFillBackground(false);setAutoFillBackground(false);
     setFormattingEnabled(true);setQuoteObjectsEnabled(true);refreshMessagePalette();
     connect(document()->documentLayout(),&QAbstractTextDocumentLayout::documentSizeChanged,this,[this]{syncHeight();});

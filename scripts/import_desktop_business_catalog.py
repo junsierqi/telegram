@@ -18,6 +18,9 @@ def generate(reference,renderer=hours.RENDERER,renderer_repo=hours.RENDERER_REPO
         'boxes/filters/edit_filter_chats_list.cpp','boxes/filters/edit_filter_chats_preview.cpp',
         'window/window.style','ui/vertical_list.cpp','ui/boxes/time_picker_box.cpp','ui/boxes/choose_date_time.cpp','lang/lang_keys.cpp'])
     ui=reference/'Telegram/lib_ui'
+    basic=subprocess.check_output(['git','-C',str(ui),'show',catalog['lib_ui_commit']+':ui/basic.style'])
+    assert hours.digest(basic)==inputs['lib_ui:ui/basic.style']
+    text_font=int(re.search(rb'^fsize:\s*(\d+)px;',basic,re.M)[1])
     for name in ['ui/style/style_core_types.h','ui/widgets/labels.cpp','ui/widgets/tooltip.cpp','ui/layers/box_layer_widget.cpp','ui/widgets/fields/input_field.cpp','ui/widgets/buttons.cpp','ui/widgets/buttons.h','ui/layers/generic_box.cpp','ui/layers/generic_box.h']:
         inputs['lib_ui:'+name]=hours.digest(subprocess.check_output(['git','-C',str(ui),'show',catalog['lib_ui_commit']+':'+name]))
     lang=read('Telegram/Resources/langs/lang.strings').decode('utf-8-sig')
@@ -55,6 +58,7 @@ def generate(reference,renderer=hours.RENDERER,renderer_repo=hours.RENDERER_REPO
     catalog['schema']='desktop-business-config/v1'
     catalog['quick_replies']=dict(shortcut_limit_default=100,name_valid_utf16=32,name_input_max=48,name_counter_threshold=9,cover='writing',order='reverse metadata order; count>0 only',empty_shortcut_visible=False,emplace_existing='exact name reuses ID; lookupShortcutId separately case-insensitive',message_editor='shared empty page and rich drafts; history/media/server pending',message_limit_default=20,empty_width=264,empty_padding=[10,20,10,16],empty_icon=[80,60],empty_skip=16,empty_position='center x; (available height - bubble height) / 3')
     catalog['date_maximum']='local current date-time plus1year, truncatedseconds, minus1second (ChooseDateTimeBox default)'
+    catalog['quick_replies']['text_font']=text_font
     catalog['recipient_title']=dict(position=[24,13],font=16,additional_font=13,additional_skip=9,counts_categories=False,limit_feedback='none: EditBusinessChats passes nullptr showLimitReached')
     catalog['configuration']=dict(period_days=[7,14,21,28],greeting_default_days=7,recipient_user_limit=100,recipient_category_order=['new','existing','contacts','noncontacts'],recipient_radio_margins=[22,5,22,9],recipient_radio_text=[18,2],recipient_preview_height=44,recipient_preview_photo=[13,5,34],recipient_preview_name=[59,14],recipient_preview_remove=[30,30,10],caption_min_width=200,caption_alignment='top-center',away_minimum_local='2013-08-01T00:00:00',away_default_seconds=86400)
     payload['catalog.json']=(json.dumps(catalog,ensure_ascii=False,indent=2)+'\n').encode()
