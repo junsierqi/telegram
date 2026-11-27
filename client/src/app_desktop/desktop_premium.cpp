@@ -21,6 +21,9 @@
 #include <QTextLayout>
 #include <QTextCharFormat>
 #include <QVBoxLayout>
+#include <QVariantAnimation>
+#include <QKeyEvent>
+#include <QMouseEvent>
 #include <algorithm>
 
 namespace telegram_like::client::app_desktop {
@@ -149,9 +152,169 @@ private:int index_,count_;
 };
 }
 
+QJsonObject subscriptionLayout(){return catalog()["layout"].toObject()["subscription"].toObject();}
+QMargins subscriptionMargins(const char* name) {
+    const auto a=subscriptionLayout()[name].toArray();return QMargins(a[0].toInt(),a[1].toInt(),a[2].toInt(),a[3].toInt());
+}
+QString subscriptionLabel(const char* key,const QString& cost={}) {
+    return catalog()["labels"].toObject()[key].toString().replace("{cost}",cost);
+}
+QString subscriptionDuration(int months) {
+    const auto labels=catalog()["labels"].toObject();const QString key="lng_premium_subscribe_months_"+QString::number(months);
+    return labels.contains(key)?labels[key].toString():labels[months==1?"lng_months#one":"lng_months#other"].toString().replace("{count}",QString::number(months));
+}
+class SubscriptionRow final:public NativeSettingsRow {
+public:
+    NativePremiumSubscriptionOption option;
+    std::function<void(int)> navigate;
+    SubscriptionRow(NativePremiumSubscriptionOption value,int index,int count,QWidget* parent)
+    :NativeSettingsRow({},{},{},parent),option(std::move(value)),index_(index),count_(count) {
+        setObjectName("premiumSubscription_"+option.id);setCheckable(true);setAutoExclusive(true);
+        setAccessibleName(subscriptionDuration(option.months));
+        setAccessibleDescription(option.monthlyCost+"; "+option.totalCost+"; "+option.discount);
+        setFocusPolicy(Qt::StrongFocus);setCursor(Qt::PointingHandCursor);
+        setFixedHeight(subscriptionLayout()["row_height"].toInt());
+        animation_.setDuration(subscriptionLayout()["animation_duration"].toInt());
+        connect(this,&QAbstractButton::toggled,this,[this](bool checked){
+            animation_.stop();animation_.setStartValue(progress_);animation_.setEndValue(checked?1.:0.);animation_.start();
+        });
+        connect(&animation_,&QVariantAnimation::valueChanged,this,[this](const QVariant& value){progress_=value.toReal();update();});
+    }
+    void finishAnimation(){animation_.stop();progress_=isChecked()?1.:0.;update();}
+protected:
+    void keyPressEvent(QKeyEvent* event)override {
+        if(event->key()==Qt::Key_Up||event->key()==Qt::Key_Left||event->key()==Qt::Key_Down||event->key()==Qt::Key_Right){
+            if(navigate&&!event->isAutoRepeat())navigate(event->key()==Qt::Key_Up||event->key()==Qt::Key_Left?-1:1);
+            event->accept();return;
+        }
+        NativeSettingsRow::keyPressEvent(event);
+    }
+    void paintEvent(QPaintEvent* event)override {
+        NativeSettingsRow::paintEvent(event);QPainter p(this);p.setRenderHint(QPainter::Antialiasing);
+        const auto st=subscriptionLayout(),radio=st["radio"].toObject();const auto margins=subscriptionMargins("row_margins");
+        const qreal diameter=radio["diameter"].toDouble(),thickness=radio["thickness"].toDouble();
+        const qreal x=margins.left(),y=(height()-diameter)/2.;
+        auto* root=parentWidget()->parentWidget();const int origin=mapTo(root,QPoint()).y();
+        int from=origin-index_*height(),to=origin+(count_-index_)*height();
+        for(auto* widget:root->findChildren<QWidget*>())if(const auto* row=dynamic_cast<const SubscriptionRow*>(widget)){
+            const int top=row->mapTo(root,QPoint()).y();if(row->index_==0)from=top;if(row->index_==count_-1)to=top+row->height();
+        }
+        QLinearGradient gradient(0,from-origin,0,to-origin);
+        gradient.setColorAt(0,buttonStops()[0].second);gradient.setColorAt(1,buttonStops()[1].second);
+        const qreal skip=radio["outerSkip"].toDouble()/10.+thickness/2;
+        const QRectF outer(x+skip,y+skip,diameter-2*skip,diameter-2*skip);
+        p.setBrush(Qt::NoBrush);p.setPen(QPen(native_theme_color("checkboxFg",ink(true)),thickness));p.drawEllipse(outer);
+        if(progress_>0){
+            p.save();p.setOpacity(progress_);p.setPen(QPen(QBrush(gradient),thickness));p.drawEllipse(outer);p.setPen(Qt::NoPen);p.setBrush(gradient);
+            const qreal inner=diameter/2.*(1.-progress_)+radio["skip"].toDouble()/10.*progress_;
+            p.drawEllipse(QRectF(x+inner,y+inner,diameter-2*inner,diameter-2*inner));p.restore();
+        }
+        const int left=st["text_left"].toInt(),right=width()-margins.right(),top=st["subtitle_top"].toInt();
+        const auto title=subscriptionDuration(option.months);
+        const auto rightText=subscriptionLabel("lng_premium_gift_per",option.monthlyCost);
+        p.setFont(textFont(13));const int priceWidth=std::min(right-left,QFontMetrics(p.font()).horizontalAdvance(rightText));
+        p.setPen(ink());p.drawText(QRect(left,0,std::max(0,right-left),height()),Qt::AlignRight|Qt::AlignVCenter,p.fontMetrics().elidedText(rightText,Qt::ElideRight,std::max(0,right-left)));
+        const int available=std::max(0,right-priceWidth-12-left);
+        p.setFont(textFont(13,true));const auto titleFont=p.font();
+        if(option.months==1&&option.discount.isEmpty())p.drawText(QRect(left,0,available,height()),Qt::AlignLeft|Qt::AlignVCenter,p.fontMetrics().elidedText(title,Qt::ElideRight,available));
+        else {
+            p.drawText(left,top+p.fontMetrics().ascent(),p.fontMetrics().elidedText(title,Qt::ElideRight,available));
+            if(!option.discount.isEmpty()){
+                const auto pad=subscriptionMargins("badge_margins");const auto shift=st["badge_shift"].toArray();
+                p.setFont(textFont(st["badge_font"].toInt(),true));const int badgeWidth=p.fontMetrics().horizontalAdvance(option.discount)+pad.left()+pad.right(),badgeHeight=st["badge_height"].toInt();
+                const int badgeX=left+QFontMetrics(titleFont).horizontalAdvance(title)+shift[0].toInt();
+                const int badgeY=top+(QFontMetrics(titleFont).height()-badgeHeight)/2+shift[1].toInt();
+                if(badgeX+badgeWidth<=right-priceWidth-12){
+                    const QRect badge(badgeX,badgeY,badgeWidth,badgeHeight);p.setPen(Qt::NoPen);p.setBrush(gradient);p.drawRoundedRect(badge,st["badge_radius"].toInt(),st["badge_radius"].toInt());
+                    p.setPen(native_theme_color("premiumButtonFg",Qt::white));p.drawText(badge,Qt::AlignCenter,option.discount);
+                }
+            }
+            if(option.months!=1){
+                p.save();p.setClipRect(QRect(left,height()/2,available,height()-height()/2));
+                p.setPen(ink(true));p.setFont(textFont(st["subtitle_font"].toInt()));int start=left;
+                if(!option.previousTotal.isEmpty()){auto font=p.font();font.setStrikeOut(true);p.setFont(font);p.drawText(start,height()/2+1+p.fontMetrics().ascent(),option.previousTotal);start+=p.fontMetrics().horizontalAdvance(option.previousTotal+" ");font.setStrikeOut(false);p.setFont(font);}
+                p.drawText(start,height()/2+1+p.fontMetrics().ascent(),p.fontMetrics().elidedText(subscriptionLabel("lng_premium_subscribe_total",option.totalCost),Qt::ElideRight,std::max(0,left+available-start)));p.restore();
+            }
+        }
+    }
+private:
+    int index_,count_;qreal progress_=0;QVariantAnimation animation_;
+};
+class SubscriptionButton final:public NativeSettingsRow {
+public:
+    explicit SubscriptionButton(QWidget* parent):NativeSettingsRow({},{},{},parent),ripple_(this){
+        setObjectName("premiumSubscribe");setFocusPolicy(Qt::StrongFocus);setCursor(Qt::PointingHandCursor);setFixedHeight(subscriptionLayout()["button_height"].toInt());
+    }
+protected:
+    void paintEvent(QPaintEvent*)override {
+        QPainter p(this);p.setRenderHint(QPainter::Antialiasing);QPainterPath clip;const int radius=subscriptionLayout()["button_radius"].toInt();clip.addRoundedRect(rect(),radius,radius);p.setClipPath(clip);
+        QLinearGradient gradient(rect().topLeft(),rect().bottomRight());gradient.setStops(buttonStops());p.fillRect(rect(),gradient);ripple_.paint(p,QColor(0,0,0,36));
+        if(hasFocus()){p.setPen(QPen(native_theme_color("premiumButtonFg",Qt::white),1));p.setBrush(Qt::NoBrush);p.drawRoundedRect(rect().adjusted(2,2,-2,-2),radius,radius);}
+        p.setFont(textFont(13,true));p.setPen(native_theme_color("premiumButtonFg",Qt::white));
+        p.drawText(QRect(8,subscriptionLayout()["button_text_top"].toInt(),std::max(1,width()-16),height()),Qt::AlignHCenter|Qt::AlignTop,p.fontMetrics().elidedText(text(),Qt::ElideRight,std::max(1,width()-16)));
+    }
+    void mousePressEvent(QMouseEvent* e)override{if(isEnabled()&&e->button()==Qt::LeftButton)ripple_.start(e->position(),rect());NativeSettingsRow::mousePressEvent(e);}
+    void mouseReleaseEvent(QMouseEvent* e)override{ripple_.stop();NativeSettingsRow::mouseReleaseEvent(e);}
+    void keyPressEvent(QKeyEvent* e)override{if(!e->isAutoRepeat()&&(e->key()==Qt::Key_Return||e->key()==Qt::Key_Enter||e->key()==Qt::Key_Space))ripple_.start(rect().center(),rect());NativeSettingsRow::keyPressEvent(e);}
+    void keyReleaseEvent(QKeyEvent* e)override{ripple_.stop();NativeSettingsRow::keyReleaseEvent(e);}
+    void hideEvent(QHideEvent* e)override{ripple_.clear();NativeSettingsRow::hideEvent(e);}
+    void focusOutEvent(QFocusEvent* e)override{ripple_.clear();NativeSettingsRow::focusOutEvent(e);}
+    void changeEvent(QEvent* e)override{if(e->type()==QEvent::EnabledChange&&!isEnabled())ripple_.clear();NativeSettingsRow::changeEvent(e);}
+private:NativeRippleAnimation ripple_;
+};
+void paintPremiumDivider(QWidget* widget,QPainter& p) {
+    p.fillRect(widget->rect(),native_theme_color("boxDividerBg",QColor(design::active_theme().surface_muted)));
+    const int scale=std::clamp(qCeil(widget->devicePixelRatioF()),1,3);
+    for(const auto& kind:{QString("top"),QString("bottom")}){
+        const auto bytes=catalog()["dividers"].toObject()[kind].toArray();QImage image;
+        image.loadFromData(QByteArray::fromBase64(bytes.at(scale-1).toString().toLatin1()));
+        image=desktop_assets::native_grayscale_mask(image,native_theme_color("boxDividerFg",QColor(0,0,0,24)));image.setDevicePixelRatio(scale);
+        const qreal h=image.deviceIndependentSize().height();p.drawImage(QRectF(0,kind=="top"?0:widget->height()-h,widget->width(),h),image);
+    }
+}
+class SubscriptionDivider final:public QWidget {
+public:explicit SubscriptionDivider(QWidget* parent):QWidget(parent){setObjectName("premiumSubscriptionDivider");setFixedHeight(subscriptionLayout()["divider_height"].toInt());}
+protected:void paintEvent(QPaintEvent*)override{QPainter p(this);paintPremiumDivider(this,p);}
+};
+
 struct NativePremiumPage::Impl {
     QScrollArea* scroll=nullptr;Cover* cover=nullptr;QWidget* body=nullptr;QWidget* spacer=nullptr;
     QToolButton* back=nullptr;QToolButton* close=nullptr;QStringList ids;
+    QWidget* options=nullptr;QWidget* footer=nullptr;SubscriptionButton* subscribe=nullptr;
+    QVector<NativePremiumSubscriptionOption> offers;QVector<SubscriptionRow*> offerRows;
+    QString selected;bool purchaseAvailable=false;
+    void refreshOfferVisibility() {
+        options->setVisible(!cover->subscribed&&offers.size()>1);
+        footer->setVisible(!cover->subscribed&&purchaseAvailable&&!offers.isEmpty());
+    }
+    void select(NativePremiumPage* page,int index,bool notify) {
+        if(index<0||index>=offers.size())return;
+        selected=offers[index].id;
+        for(int i=0;i<offerRows.size();++i)offerRows[i]->setChecked(i==index);
+        const auto label=subscriptionLabel("lng_premium_subscribe_button",offers[index].monthlyCost);
+        subscribe->setText(label);subscribe->setAccessibleName(label);
+        if(notify&&page->subscriptionSelected)page->subscriptionSelected(selected);
+    }
+    void rebuildOffers(NativePremiumPage* page) {
+        auto* rows=qobject_cast<QVBoxLayout*>(options->layout());
+        while(auto* item=rows->takeAt(0)){delete item->widget();delete item;}
+        offerRows.clear();
+        const auto pad=subscriptionMargins("options_padding");rows->setContentsMargins(0,pad.top(),0,pad.bottom());rows->setSpacing(0);
+        const auto rowPad=subscriptionMargins("row_padding");
+        for(int i=0;i<offers.size();++i){
+            auto* wrap=new QWidget(options);auto* line=new QVBoxLayout(wrap);line->setContentsMargins(rowPad);line->setSpacing(0);
+            auto* row=new SubscriptionRow(offers[i],i,offers.size(),wrap);line->addWidget(row);rows->addWidget(wrap);offerRows.push_back(row);
+            // Rows have separate source-padding wrappers, so selection is owned here.
+            row->setAutoExclusive(false);
+            QObject::connect(row,&QAbstractButton::clicked,page,[this,page,i]{select(page,i,true);});
+            row->navigate=[this,page,i](int direction){const int next=(i+offers.size()+direction)%offers.size();offerRows[next]->setFocus();select(page,next,true);};
+        }
+        rows->addWidget(new SubscriptionDivider(options));
+        int selectedIndex=0;for(int i=0;i<offers.size();++i)if(offers[i].id==selected)selectedIndex=i;
+        if(!offers.isEmpty())select(page,selectedIndex,false);else{selected.clear();subscribe->setText({});subscribe->setAccessibleName({});}
+        for(auto* row:offerRows)row->finishAnimation();
+        refreshOfferVisibility();
+    }
     void layout(NativePremiumPage* page) {
         const int oldHeight=cover->expandedHeight,oldScroll=scroll->verticalScrollBar()->value();
         cover->expandedHeight=cover->naturalHeight(page->width());spacer->setFixedHeight(cover->expandedHeight);
@@ -161,20 +324,37 @@ struct NativePremiumPage::Impl {
     }
 };
 NativePremiumPage::NativePremiumPage(QWidget* parent,QScrollArea* scroll,QToolButton* back,QToolButton* close):QWidget(parent),impl_(std::make_unique<Impl>()) {
+    setAutoFillBackground(true);auto colors=palette();colors.setColor(QPalette::Window,native_theme_color("boxBg",QColor(design::active_theme().surface)));setPalette(colors);
     setObjectName("premiumPage");auto& s=*impl_;auto* layout=new QVBoxLayout(this);layout->setContentsMargins(0,0,0,0);layout->setSpacing(0);
     s.scroll=scroll ? scroll : new QScrollArea(this);s.scroll->setObjectName("premiumScroll");s.scroll->setFrameShape(QFrame::NoFrame);s.scroll->setWidgetResizable(true);s.scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);layout->addWidget(s.scroll);
     s.body=new QWidget();s.body->setAutoFillBackground(true);auto palette=s.body->palette();palette.setColor(QPalette::Window,QColor(design::active_theme().surface));s.body->setPalette(palette);
-    auto* rows=new QVBoxLayout(s.body);rows->setContentsMargins(0,0,0,6);rows->setSpacing(0);s.spacer=new QWidget();rows->addWidget(s.spacer);rows->addSpacing(14);
+    auto* rows=new QVBoxLayout(s.body);rows->setContentsMargins(0,0,0,6);rows->setSpacing(0);s.spacer=new QWidget();rows->addWidget(s.spacer);
+    s.options=new QWidget(s.body);s.options->setObjectName("premiumSubscriptionOptions");new QVBoxLayout(s.options);s.options->hide();rows->addWidget(s.options);rows->addSpacing(14);
     const auto features=catalog()["features"].toArray();
     for(int i=0;i<features.size();++i){const auto feature=features[i].toObject();const auto id=feature["id"].toString();s.ids.push_back(id);auto* row=new FeatureRow(feature,i,features.size(),s.body);rows->addWidget(row);connect(row,&QAbstractButton::clicked,this,[this,id]{if(featureRequested)featureRequested(id);});}
     rows->addStretch();s.scroll->setWidget(s.body);s.cover=new Cover(this);
+    s.footer=new QWidget(this);s.footer->setObjectName("premiumSubscribeFooter");auto* footer=new QVBoxLayout(s.footer);footer->setContentsMargins(subscriptionMargins("button_padding"));footer->setSpacing(0);s.subscribe=new SubscriptionButton(s.footer);footer->addWidget(s.subscribe);s.footer->hide();layout->addWidget(s.footer);
+    connect(s.subscribe,&QAbstractButton::clicked,this,[this]{
+        auto& state=*impl_;if(state.cover->subscribed||!state.purchaseAvailable)return;
+        for(const auto& offer:state.offers)if(offer.id==state.selected){const auto selected=offer;if(subscriptionRequested)subscriptionRequested(selected);return;}
+    });
     auto button=[&](QToolButton* supplied,const QString& kind,const QString& label){auto* result=supplied ? supplied : new QToolButton(this);result->setParent(this);result->setProperty("nativePhotoPreviewControl",true);result->setObjectName("premium"+label);result->setAccessibleName(label);result->setFixedSize(48,56);result->setIcon(desktop_assets::application_grayscale_icon(kind=="back"?":/native/icons/info/info_back":":/native/icons/info/info_close",Qt::white));result->setIconSize(QSize(24,24));result->setAutoRaise(true);return result;};
     s.back=button(back,"back","Back");s.close=button(close,"close","Close");
     connect(s.back,&QToolButton::clicked,this,[this]{if(backRequested)backRequested();else if(closeRequested)closeRequested();});connect(s.close,&QToolButton::clicked,this,[this]{if(closeRequested)closeRequested();});
     connect(s.scroll->verticalScrollBar(),&QScrollBar::valueChanged,this,[this](int value){auto& state=*impl_;state.cover->setGeometry(0,0,width(),std::max(56,state.cover->expandedHeight-value));state.back->raise();state.close->raise();});
 }
 NativePremiumPage::~NativePremiumPage()=default;
-void NativePremiumPage::setSubscribed(bool subscribed){if(impl_->cover->subscribed==subscribed)return;impl_->cover->subscribed=subscribed;impl_->layout(this);impl_->cover->update();}
+void NativePremiumPage::setSubscribed(bool subscribed){if(impl_->cover->subscribed==subscribed)return;impl_->cover->subscribed=subscribed;impl_->refreshOfferVisibility();impl_->layout(this);impl_->cover->update();}
+void NativePremiumPage::setSubscriptionOptions(QVector<NativePremiumSubscriptionOption> values,bool purchaseAvailable) {
+    auto& state=*impl_;state.offers.clear();QStringList ids;
+    for(auto& value:values){
+        value.id=value.id.trimmed();
+        if(value.id.isEmpty()||ids.contains(value.id)||value.months<=0||value.monthlyCost.trimmed().isEmpty()||(value.months!=1&&value.totalCost.trimmed().isEmpty()))continue;
+        ids.push_back(value.id);state.offers.push_back(std::move(value));
+    }
+    state.purchaseAvailable=purchaseAvailable;state.rebuildOffers(this);
+}
+QString NativePremiumPage::selectedSubscriptionId()const{return impl_->selected;}
 QStringList NativePremiumPage::featureIds()const{return impl_->ids;}
 void NativePremiumPage::resizeEvent(QResizeEvent* event){impl_->layout(this);QWidget::resizeEvent(event);}
 
@@ -312,14 +492,7 @@ public:
     }
 protected:
     void paintEvent(QPaintEvent*)override {
-        QPainter p(this);p.fillRect(rect(),native_theme_color("boxDividerBg",QColor(design::active_theme().surface_muted)));
-        const int scale=std::clamp(qCeil(devicePixelRatioF()),1,3);
-        for(const auto& kind:{QString("top"),QString("bottom")}) {
-            const auto bytes=catalog()["dividers"].toObject()[kind].toArray();QImage image;
-            image.loadFromData(QByteArray::fromBase64(bytes.at(scale-1).toString().toLatin1()));
-            image=desktop_assets::native_grayscale_mask(image,native_theme_color("boxDividerFg",QColor(0,0,0,24)));image.setDevicePixelRatio(scale);
-            const qreal h=image.deviceIndependentSize().height();p.drawImage(QRectF(0,kind=="top"?0:height()-h,width(),h),image);
-        }
+        QPainter p(this);paintPremiumDivider(this,p);
     }
 };
 }

@@ -121,6 +121,21 @@ def generate(reference):
     assert layout['bar_height']==28 and layout['box_width']==364 and layout['font_size']==13
     default_box=ui_layers.split('defaultBox: Box {',1)[1].split('}',1)[0]
     layout.update(box_button_height=scalar('buttonHeight',default_box),box_button_padding=padding('buttonPadding',default_box),box_margin=padding('margin',default_box))
+    subscription_style=premium_style.split('premiumSubscriptionOption: PremiumOption {',1)[1].split('}',1)[0]
+    radio_style=ui_widgets.split('defaultRadio: Radio {',1)[1].split('}',1)[0]
+    preview_box=premium_style.split('premiumPreviewBox: Box(defaultBox) {',1)[1].split('premiumPreviewDoubledLimitsBox:',1)[0]
+    offer_layout={key:scalar(name,subscription_style) for key,name in [('row_height','rowHeight'),('text_left','textLeft'),('subtitle_top','subtitleTop'),('badge_height','badgeHeight'),('badge_radius','badgeRadius')]}
+    offer_layout.update(row_padding=padding('rowPadding',subscription_style),row_margins=padding('rowMargins',subscription_style),badge_margins=padding('badgeMargins',subscription_style),badge_shift=[int(n)for n in re.findall(r'\d+',re.search(r'badgeShift:\s*point\(([^)]+)\)',subscription_style)[1])],options_padding=padding('settingsPremiumOptionsPadding'),button_padding=padding('settingsPremiumButtonPadding'),button_height=scalar('buttonHeight',preview_box),button_text_top=scalar('textTop',preview_box),button_radius=scalar('roundRadiusLarge',ui_basic),animation_duration=int(re.search(r'universalDuration:\s*(\d+)',ui_basic)[1]),radio={key:scalar(key,radio_style)for key in ('diameter','thickness','outerSkip','skip')})
+    layout['subscription']=offer_layout
+    offer_layout['divider_height']=scalar('boxDividerHeight',ui_widgets)
+    share_style=boxes_style.split('shareBoxListItem: PeerListItem(defaultPeerListItem) {',1)[1].split('nameFg:',1)[0]
+    window_style=read('Telegram/SourceFiles/window/window.style').decode()
+    badge_style=window_style.split('windowFiltersButton: SideBarButton(defaultSideBarButton) {',1)[1].split('badgeStyle:',1)[1]
+    offer_layout['subtitle_font']=int(re.search(r'font\((\d+)px',share_style)[1])
+    offer_layout['badge_font']=int(re.search(r'font\((\d+)px',badge_style)[1])
+    for key in ('lng_premium_subscribe_months_1','lng_premium_subscribe_months_6','lng_premium_subscribe_months_12','lng_premium_subscribe_months_24','lng_premium_subscribe_total','lng_premium_subscribe_button','lng_premium_gift_per','lng_months#one','lng_months#other'):
+        labels[key]=strings[key]
+    read('Telegram/SourceFiles/ui/widgets/gradient_round_button.cpp')
     details=dict(double_limits=dict(title=strings['lng_premium_summary_subtitle_double_limits'],rows=limit_rows),stories=dict(title=strings['lng_premium_summary_subtitle_stories'],rows=story_rows,footer=strings['lng_premium_stories_about_mobile']),business=dict(title=strings['lng_business_title'],rows=business_rows))
     read('Telegram/SourceFiles/ui/vertical_list.cpp');read_ui('ui/widgets/box_content_divider.cpp');read_ui('ui/widgets/labels.cpp')
     dividers={kind:[base64.b64encode(read_ui_bytes('icons/box_divider_'+kind+('' if scale==1 else '@'+str(scale)+'x')+'.png')).decode()for scale in (1,2,3)]for kind in ('top','bottom')}

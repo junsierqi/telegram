@@ -27,6 +27,13 @@ def main():
     assert value['layout']['title_height']==48 and value['layout']['icon_title_padding']==[62,13,24,1]
     assert value['layout']['box_button_height']==34 and value['layout']['box_button_padding']==[6,10,10,10]
     assert value['layout']['box_margin']==[0,10,0,10]
+    subscription=value['layout']['subscription']
+    assert subscription['row_height']==39 and subscription['row_padding']==[9,2,17,3]
+    assert subscription['button_height']==44 and subscription['button_padding']==[11,11,11,3]
+    assert subscription['radio']==dict(diameter=22,thickness=2,outerSkip=10,skip=60)
+    assert subscription['animation_duration']==120 and subscription['button_radius']==6
+    assert subscription['subtitle_font']==11 and subscription['badge_font']==12
+    assert value['labels']['lng_premium_subscribe_months_12']=='Annual'
     assert value['details']['stories']['footer'].startswith('* Available')
     for detail in value['details'].values():
         assert all(row['title'] and row['about']['one'] and row['about']['other'] for row in detail['rows'])

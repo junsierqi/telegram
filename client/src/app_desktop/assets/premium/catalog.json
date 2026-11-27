@@ -131,6 +131,8 @@
     "Telegram/Resources/icons/settings/premium/promo/business_chatbot.png": "67c8bfa32c36df213cf1ba119660d3c1396ec1e9134847aaba8173411f3a2b9c",
     "Telegram/Resources/icons/settings/premium/promo/business_chatbot@2x.png": "0f29ab88166b613394070a31e2770adef97083cab6b0584a1dda93d0c3821ccb",
     "Telegram/Resources/icons/settings/premium/promo/business_chatbot@3x.png": "3cee982f845807c2f8045b104019f961c4c4117cb093b49229869d1592bac895",
+    "Telegram/SourceFiles/window/window.style": "2076ac99806d76f8584e6db5b8ecce909366856e0488c3acfd42c984a55c2b5a",
+    "Telegram/SourceFiles/ui/widgets/gradient_round_button.cpp": "6ebc3c50d4841ad751d92bae45b02ca5326fe2304e88ad11858e306ccd860756",
     "Telegram/SourceFiles/ui/vertical_list.cpp": "dc20c7a910cd349e7eee1ffe1ed4212c607a25fa6e6f849a448373c127e354af",
     "lib_ui:ui/widgets/box_content_divider.cpp": "2fc1aa2af65855f0abe61083de1f4caf04ae4a9ff33b3f7b4aa6b08d57d864f9",
     "lib_ui:ui/widgets/labels.cpp": "e937260602b7475e2720d61b22b223622d6fd6c4147eae25df430a149770c773",
@@ -146,7 +148,16 @@
     "lng_premium_summary_title_subscribed": "You are all set!",
     "lng_premium_summary_top_about": "Go **beyond the limits** and **unlock dozens of exclusive** features by subscribing to **Telegram Premium**.",
     "lng_premium_free": "Free",
-    "lng_premium": "Premium"
+    "lng_premium": "Premium",
+    "lng_premium_subscribe_months_1": "Monthly",
+    "lng_premium_subscribe_months_6": "Semiannual",
+    "lng_premium_subscribe_months_12": "Annual",
+    "lng_premium_subscribe_months_24": "2-Year",
+    "lng_premium_subscribe_total": "{cost} per year",
+    "lng_premium_subscribe_button": "Subscribe for {cost} per month",
+    "lng_premium_gift_per": "{cost} / month",
+    "lng_months#one": "{count} month",
+    "lng_months#other": "{count} months"
   },
   "features": [
     {
@@ -776,7 +787,61 @@
       10,
       0,
       10
-    ]
+    ],
+    "subscription": {
+      "row_height": 39,
+      "text_left": 51,
+      "subtitle_top": 1,
+      "badge_height": 15,
+      "badge_radius": 4,
+      "row_padding": [
+        9,
+        2,
+        17,
+        3
+      ],
+      "row_margins": [
+        14,
+        0,
+        5,
+        0
+      ],
+      "badge_margins": [
+        3,
+        1,
+        3,
+        0
+      ],
+      "badge_shift": [
+        9,
+        0
+      ],
+      "options_padding": [
+        0,
+        9,
+        0,
+        2
+      ],
+      "button_padding": [
+        11,
+        11,
+        11,
+        3
+      ],
+      "button_height": 44,
+      "button_text_top": 12,
+      "button_radius": 6,
+      "animation_duration": 120,
+      "radio": {
+        "diameter": 22,
+        "thickness": 2,
+        "outerSkip": 10,
+        "skip": 60
+      },
+      "divider_height": 8,
+      "subtitle_font": 11,
+      "badge_font": 12
+    }
   },
   "domain": {
     "accounts_default": 3,

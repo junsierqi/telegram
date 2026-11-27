@@ -2,6 +2,7 @@
 #include <QWidget>
 #include <QStringList>
 #include <QMap>
+#include <QVector>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -10,6 +11,13 @@ class QToolButton;
 
 namespace telegram_like::client::app_desktop {
 
+// Provider-formatted display values; this model grants no purchase capability.
+struct NativePremiumSubscriptionOption {
+    QString id;
+    int months=0;
+    QString monthlyCost,totalCost,previousTotal,discount;
+};
+
 // Offline source content is independent of account billing capabilities.
 class NativePremiumPage final : public QWidget {
 public:
@@ -17,6 +25,11 @@ public:
                                QToolButton* back=nullptr,QToolButton* close=nullptr);
     ~NativePremiumPage() override;
     void setSubscribed(bool subscribed);
+    void setSubscriptionOptions(QVector<NativePremiumSubscriptionOption> options,
+                                bool purchaseAvailable=false);
+    QString selectedSubscriptionId() const;
+    std::function<void(const QString&)> subscriptionSelected;
+    std::function<void(const NativePremiumSubscriptionOption&)> subscriptionRequested;
     QStringList featureIds() const;
     std::function<void()> backRequested;
     std::function<void()> closeRequested;

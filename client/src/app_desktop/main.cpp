@@ -15958,6 +15958,11 @@ protected:
         page->closeRequested=[guard=QPointer<QDialog>(dialog),settingsRoot]{if(guard)guard->reject();if(settingsRoot)settingsRoot->reject();};
         const auto owner=client_;const auto generation=session_generation_;const auto actor=store_.current_user_id();
         const auto valid=[this,window=QPointer<DesktopWindow>(this),page=QPointer<desktop_ui::NativePremiumPage>(page),owner,generation,actor]{return window&&page&&page->isVisible()&&!shutting_down_&&client_==owner&&session_generation_==generation&&store_.current_user_id()==actor;};
+        page->subscriptionRequested=[this,valid,page=QPointer<desktop_ui::NativePremiumPage>(page)](const desktop_ui::NativePremiumSubscriptionOption&){
+            if(!valid())return;
+            page->setProperty("premiumPurchaseUnavailable",true);
+            show_native_toast("Premium purchases aren't available for this account yet.",page);
+        };
         page->featureRequested=[this,valid](const QString& id){
             if(!valid())return;
             auto* preview=new QDialog(this);preview->setObjectName("premiumFeatureModal");preview->setAttribute(Qt::WA_DeleteOnClose);preview->setFixedWidth(364);
@@ -23501,6 +23506,13 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         auto* trigger=hub->findChild<QPushButton*>("settingsHubPremiumRow");require(trigger,"Premium settings route absent");trigger->click();qApp->processEvents();
         auto* dialog=qobject_cast<QDialog*>(first_top_level("premiumModal"));auto* page=dialog?dynamic_cast<desktop_ui::NativePremiumPage*>(dialog->findChild<QWidget*>("premiumPage")):nullptr;require(page&&page->featureIds().size()==22,"Premium route not a native page");
         QPointer<desktop_ui::NativePremiumPage> guard=page;const auto owner=client_;const auto actor=store_.current_user_id();const auto generation=session_generation_;
+        // Retire the initial asynchronous preview-account reply before exercising
+        // explicit subscription states; otherwise its valid Premium=true wins later.
+        QElapsedTimer statusWait;statusWait.start();
+        while(!page->property("premiumStatusKnown").toBool()&&statusWait.elapsed()<3000){
+            QCoreApplication::processEvents(QEventLoop::AllEvents,10);std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        require(page->property("premiumStatusKnown").toBool(),"initial preview Premium status did not arrive");
         backend::AccountFeaturesResult result;result.ok=true;result.user_id=actor;result.premium=true;
         require(apply_native_premium_status(page,owner,generation,actor,result)&&page->property("premiumSubscribed").toBool(),"Premium current account status not applied");
         auto mismatch=result;mismatch.user_id="other_actor";mismatch.premium=false;require(!apply_native_premium_status(page,owner,generation,actor,mismatch)&&page->property("premiumSubscribed").toBool(),"Premium mismatched result changed state");
@@ -23529,7 +23541,25 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         capture(preview,"premium-feature-last-runtime");preview->findChild<QPushButton*>("premiumFeatureClose")->click();qApp->processEvents();require(dialog->isVisible(),"Premium feature close discarded parent");
         std::cout<<"[ok] actual Premium source11-limits/7-Stories/9-Business/details-header-footer-scroll/native-font/19-generic-carousel\n";
         scroll->verticalScrollBar()->setValue(scroll->verticalScrollBar()->maximum());qApp->processEvents();require(page->findChild<QWidget*>("premiumCover")->height()==56,"Premium collapsed header wrong");capture(dialog,"premium-bottom-runtime");
+        // Clearly synthetic presentation fixtures; the account API supplies no offers.
+        const QVector<desktop_ui::NativePremiumSubscriptionOption> fixtureOffers={
+            {"fixture-annual",12,"TEST4.00","TEST48.00","TEST60.00","-20%"},
+            {"fixture-monthly",1,"TEST5.00","","",""}};
+        require(page->findChild<QWidget*>("premiumSubscribeFooter")->isHidden(),"normal account fabricated subscription offers");
+        page->setSubscriptionOptions(fixtureOffers,true);scroll->verticalScrollBar()->setValue(0);qApp->processEvents();
+        auto* purchase=page->findChild<QAbstractButton*>("premiumSubscribe");auto* monthly=page->findChild<QAbstractButton*>("premiumSubscription_fixture-monthly");
+        require(purchase&&purchase->height()==44&&monthly&&monthly->height()==39,"Main source offer geometry");
+        monthly->click();require(page->selectedSubscriptionId()=="fixture-monthly"&&purchase->text()=="Subscribe for TEST5.00 per month","Main offer selection/cost mismatch");
+        capture(dialog,"premium-offers-runtime");
+        purchase->click();require(page->property("premiumPurchaseUnavailable").toBool(),"Main unsupported purchase did not report unavailable");
+        page->setProperty("premiumPurchaseUnavailable",false);++session_generation_;purchase->click();--session_generation_;
+        require(!page->property("premiumPurchaseUnavailable").toBool(),"old-session purchase callback accepted");
+        page->setSubscribed(true);require(page->findChild<QWidget*>("premiumSubscribeFooter")->isHidden()&&page->findChild<QWidget*>("premiumSubscriptionOptions")->isHidden(),"Main subscribed offer controls visible");
+        page->setSubscribed(false);scroll->verticalScrollBar()->setValue(scroll->verticalScrollBar()->maximum());qApp->processEvents();capture(dialog,"premium-offers-bottom-runtime");
+        const auto latePurchase=page->subscriptionRequested;page->setSubscriptionOptions({});
+        std::cout<<"[ok] actual Premium source-offer-selection/pinned44/hidden-unavailable-subscribed/current-session-purchase-boundary\n";
         page->findChild<QToolButton*>("premiumBack")->click();qApp->processEvents();require(hub->isVisible(),"Premium Back did not restore Settings");require(!apply_native_premium_status(guard,owner,generation,actor,result),"closed Premium page accepted late status");
+        latePurchase(fixtureOffers.front()); // Closed owner rejects deferred dispatch.
         const QPointer<QDialog> hubGuard=hub;trigger->click();qApp->processEvents();
         dialog=qobject_cast<QDialog*>(first_top_level("premiumModal"));require(dialog,"Premium reopen from Settings absent");
         dialog->findChild<QToolButton*>("premiumClose")->click();qApp->processEvents();require(!hubGuard||!hubGuard->isVisible(),"Premium Close returned to Settings instead of closing its layer");
