@@ -31,7 +31,17 @@ NativeRichMessageBody::NativeRichMessageBody(QWidget* parent):NativeTaggedTextEd
 }
 void NativeRichMessageBody::setMessageState(NativeRichTextState state,bool outgoing){
     state_=std::move(state);outgoing_=outgoing;pressed_link_.clear();refreshMessagePalette();
-    setRichState(state_);syncHeight();setAccessibleName(state_.text);
+    auto display=state_;
+    // A pre block is sufficient to describe code. The input formatter applies
+    // character styles from spans, so supply that implied style only in the
+    // display copy. Pre is exclusive in the native tag grammar: it also keeps
+    // URLs inside code from acquiring link styling or activation.
+    for(const auto& block:state_.blocks){
+        if(!block.tag.startsWith("```")||block.position<0||block.length<=0
+            ||qint64(block.position)+block.length>state_.text.size())continue;
+        display.spans.push_back({block.position,block.length,block.tag});
+    }
+    setRichState(display);syncHeight();setAccessibleName(state_.text);
 }
 void NativeRichMessageBody::refreshMessagePalette(){
     if(palette_updating_)return;const QScopedValueRollback guard(palette_updating_,true);

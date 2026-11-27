@@ -2959,3 +2959,10 @@ NativeRichMessageBody reuses NativeTaggedTextEdit and its UTF16 entity/emoji/col
 Source references remain pinned to Telegram Desktop bf4f714036f21c750d535dab199c811b3f9bfdd4 and lib_ui caaa3f1eb20bab7ef838c6aea35db2397e8f3f07: chat_helpers.style historyTextStyle/historyQuoteStyle, lib_ui ui/text/text.cpp String::quotePadding, and existing native rich input object/painter behavior. Source Element construction leaves shortcut dates invalid, while ShortcutMessages::listElementShownUnread returns true and BottomInfo still handles an outgoing marker. The 18px Shortcut info width alone did not establish footer behavior.
 
 This is a foundation slice; Main does not yet use the new body. Template message history/actions, per-code-block horizontal scrolling, links inside collapsed payloads, media/emoji chooser/voice and real Python query/write/persistence remain open. Do not claim a complete rich renderer, REQ-9, whole-window original pixels or physical Windows acceptance from these component fixtures. Wallet remains last after the other desktop UI work; real Python backend/data, native mobile UI/shared backend and isolated official provider remain mandatory phases.
+
+
+### Pass523 ? block-only preformatted message display (partial REQ-9)
+
+A confirmed differential Qt probe found that a preformatted block without a duplicate character span retained the ordinary Open Sans font; the equivalent explicit pre span selected the native fixed font. NativeRichMessageBody now supplies valid pre block ranges as final spans in its private display copy. This reuses native pre exclusivity, fixed-font selection and code link suppression. The canonical NativeRichTextState, UTF16 offsets and ordinary input implementation remain unchanged. Invalid, empty or overflowing ranges are ignored.
+
+This repairs the shared body foundation only. Template history/actions, code horizontal scrolling, links inside collapsed payloads, attachments/emoji chooser/voice and real Python service persistence remain pending. Desktop completion, mobile parity, official-provider compatibility and physical original-window acceptance are not implied. Wallet remains last.
