@@ -1,7 +1,10 @@
 #include "app_desktop/desktop_template_history.h"
 #include "app_desktop/desktop_assets.h"
+#include "app_desktop/desktop_animation_policy.h"
 #include "app_desktop/desktop_message_bubble.h"
 #include "app_desktop/desktop_history_navigation.h"
+#include "app_desktop/desktop_stories_viewer.h"
+#include "app_desktop/desktop_widgets.h"
 #include "app_desktop/desktop_rich_message.h"
 #include "app_desktop/design_tokens.h"
 #include <QAbstractTextDocumentLayout>
@@ -25,6 +28,14 @@
 
 namespace telegram_like::client::app_desktop {
 namespace {
+
+bool forwardTemplateWheel(NativeTemplateHistory* history,QWidget* source,QWheelEvent* wheel){
+    const auto position=history->viewport()->mapFrom(source,wheel->position());
+    QWheelEvent forwarded(position,wheel->globalPosition(),wheel->pixelDelta(),wheel->angleDelta(),
+        wheel->buttons(),wheel->modifiers(),wheel->phase(),wheel->inverted(),wheel->source(),wheel->pointingDevice());
+    QCoreApplication::sendEvent(history->viewport(),&forwarded);
+    wheel->setAccepted(forwarded.isAccepted());return true;
+}
 
 class TemplateBubble final:public QWidget {
 public:
@@ -77,12 +88,7 @@ protected:
             // The fixed-height text document has no scroll range of its own.
             // Preserve touchpad phases/deltas and let the enclosing history
             // handle wheel scrolling instead of losing it in QTextEdit.
-            auto* wheel=static_cast<QWheelEvent*>(event);
-            const auto position=history_->viewport()->mapFrom(body_->viewport(),wheel->position());
-            QWheelEvent forwarded(position,wheel->globalPosition(),wheel->pixelDelta(),wheel->angleDelta(),
-                wheel->buttons(),wheel->modifiers(),wheel->phase(),wheel->inverted(),wheel->source(),wheel->pointingDevice());
-            QCoreApplication::sendEvent(history_->viewport(),&forwarded);
-            wheel->setAccepted(forwarded.isAccepted());return true;
+            return forwardTemplateWheel(history_,body_->viewport(),static_cast<QWheelEvent*>(event));
         }
         return QWidget::eventFilter(watched,event);
     }
@@ -130,9 +136,11 @@ class HistoryNavigationEvents final:public QObject {
 public:
     explicit HistoryNavigationEvents(QObject* parent):QObject(parent){}
     std::function<void()> directionChanged;
+    std::function<bool(QObject*,QWheelEvent*)> wheel;
 protected:
-    bool eventFilter(QObject*,QEvent* event)override{
+    bool eventFilter(QObject* watched,QEvent* event)override{
         if(event->type()==QEvent::LayoutDirectionChange&&directionChanged)directionChanged();
+        if(event->type()==QEvent::Wheel&&wheel)return wheel(watched,static_cast<QWheelEvent*>(event));
         return false;
     }
 };
@@ -152,6 +160,22 @@ struct NativeTemplateHistory::Impl {
         if(closing||!down)return;
         const auto* scroll=owner->verticalScrollBar();
         setNativeHistoryDownShown(down,!messages.isEmpty()&&scroll->maximum()-scroll->value()>480,animated);
+    }
+    void updateBar(){
+        if(closing||!bar)return;
+        const auto bounds=owner->viewport()->rect();
+        bar->trackColor=native_theme_color("scrollBg",QColor(0,0,0,26));
+        bar->trackOverColor=native_theme_color("scrollBgOver",QColor(0,0,0,44));
+        bar->thumbColor=native_theme_color("scrollBarBg",QColor(0,0,0,83));
+        bar->thumbOverColor=native_theme_color("scrollBarBgOver",QColor(0,0,0,122));
+        bar->setGeometry(QStyle::visualRect(owner->layoutDirection(),bounds,QRect(bounds.width()-10,3,10,std::max(0,bounds.height()-6))));
+        const int from=owner->verticalScrollBar()->value();
+        bar->setScrollState({canvas->height(),from,from+bounds.height()});bar->raise();
+    }
+    void scrollFromBar(int top){
+        const QPointer<NativeTemplateHistory> guard(owner);const auto check=owner->contextValid;
+        if(check&&!check())return;
+        if(guard)guard->verticalScrollBar()->setValue(top);
     }
     void activateDown(){
         const QPointer<NativeTemplateHistory> guard(owner);
@@ -185,11 +209,12 @@ struct NativeTemplateHistory::Impl {
             bubble->setGeometry(std::max(0,width-16-size.width()),y,size.width()+6,size.height()+1);
             bubble->show();y+=size.height()+1;
         }
-        scroll->setValue(follow?scroll->maximum():std::min(oldValue,scroll->maximum()));canvas->update();updateDown();
+        scroll->setValue(follow?scroll->maximum():std::min(oldValue,scroll->maximum()));canvas->update();updateDown();updateBar();
     }
     NativeTemplateHistory* owner;
     TemplateCanvas* canvas;
     QAbstractButton* down=nullptr;
+    NativeCaptionScrollBar* bar=nullptr;
     QVector<NativeTemplateMessage> messages;
     QHash<QString,TemplateBubble*> bubbles;
     bool pending=false,layingOut=false,closing=false,followBottom=true;
@@ -203,12 +228,24 @@ NativeTemplateHistory::NativeTemplateHistory(QWidget* parent):QScrollArea(parent
     impl_->down=createNativeHistoryDownButton(viewport(),[this](qreal progress){impl_->positionDown(progress);});
     impl_->down->setObjectName("templateHistoryJumpDown");
     connect(impl_->down,&QAbstractButton::clicked,this,[this]{impl_->activateDown();});
+    impl_->bar=new NativeCaptionScrollBar(viewport());impl_->bar->setScrollAreaStyle();
+    impl_->bar->setObjectName("templateHistoryScrollBar");impl_->bar->setAccessibleName("Scroll quick reply messages");
+    impl_->bar->animationAllowed=[]{return native_animation_allowed(NativeAnimationCategory::Interface);};
+    impl_->bar->scrollTo=[this](int top){impl_->scrollFromBar(top);};
     auto* navigationEvents=new HistoryNavigationEvents(this);
-    navigationEvents->directionChanged=[this]{impl_->updateDown(false);};installEventFilter(navigationEvents);
+    navigationEvents->directionChanged=[this]{impl_->updateDown(false);impl_->updateBar();};installEventFilter(navigationEvents);
+    navigationEvents->wheel=[this](QObject* watched,QWheelEvent* wheel){
+        if(watched!=impl_->bar)return false;
+        const QPointer<NativeTemplateHistory> guard(this);const auto check=contextValid;
+        if(check&&!check()){wheel->accept();return true;}
+        if(!guard){wheel->accept();return true;}
+        return forwardTemplateWheel(guard,guard->impl_->bar,wheel);
+    };
+    impl_->bar->installEventFilter(navigationEvents);
     connect(verticalScrollBar(),&QScrollBar::valueChanged,this,[this](int value){
         if(impl_->closing)return;
         if(!impl_->layingOut)impl_->followBottom=value>=verticalScrollBar()->maximum()-2;
-        impl_->canvas->update();impl_->updateDown();
+        impl_->canvas->update();impl_->updateDown();impl_->updateBar();
     });
     // Hidden stack pages can receive their range only after first show. Keep
     // the prior reader intent instead of treating that late range as a scroll.
@@ -216,6 +253,7 @@ NativeTemplateHistory::NativeTemplateHistory(QWidget* parent):QScrollArea(parent
 }
 NativeTemplateHistory::~NativeTemplateHistory(){
     impl_->closing=true;disconnect(verticalScrollBar(),nullptr,this,nullptr);
+    impl_->bar->stop();impl_->bar->scrollTo={};impl_->bar->animationAllowed={};delete impl_->bar;impl_->bar=nullptr;
     delete impl_->down;impl_->down=nullptr;delete takeWidget();
 }
 bool NativeTemplateHistory::setMessages(QVector<NativeTemplateMessage> messages){

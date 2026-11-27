@@ -138,6 +138,8 @@ struct NativeCaptionScrollState {
 };
 struct NativeCaptionBarGeometry {QRect area,thumb;};
 [[nodiscard]] NativeCaptionBarGeometry native_caption_bar_geometry(NativeCaptionScrollState state,int width,int height);
+// Default Ui::ScrollArea geometry; the owner supplies the vertical3px inset.
+[[nodiscard]] NativeCaptionBarGeometry native_scroll_area_bar_geometry(NativeCaptionScrollState state,int width,int height);
 class NativeCaptionScrollBar final : public QWidget {
 public:
     explicit NativeCaptionScrollBar(QWidget* parent);
@@ -145,6 +147,7 @@ public:
     std::function<bool()> animationAllowed;
     QColor trackColor{0,0,0,26},trackOverColor{0,0,0,44},thumbColor{0,0,0,83},thumbOverColor{0,0,0,122};
     void setScrollState(NativeCaptionScrollState state);
+    void setScrollAreaStyle();
     void setShown(bool shown);
     void stop();
     [[nodiscard]] NativeCaptionBarGeometry barGeometry()const{return geometry_;}
@@ -171,6 +174,7 @@ private:
     NativeCaptionBarGeometry geometry_;
     Fade shownFade_,overFade_,highlightFade_;
     bool shown_=false,over_=false,overBar_=false,dragging_=false;
+    bool scrollAreaStyle_=false;
     QPoint dragPosition_;
     int dragOverscroll_=0;
 };

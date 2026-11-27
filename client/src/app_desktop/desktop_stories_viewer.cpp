@@ -162,6 +162,19 @@ NativeCaptionScrollBar::NativeCaptionScrollBar(QWidget* parent):QWidget(parent),
     connect(&hideTimer_,&QTimer::timeout,this,[this]{setShown(false);});
     connect(&animationTimer_,&QTimer::timeout,this,[this]{update();const auto now=monotonicNow();if((animationAllowed&&!animationAllowed())||(now-shownFade_.started>=150&&now-overFade_.started>=150&&now-highlightFade_.started>=150))animationTimer_.stop();});hide();
 }
+
+NativeCaptionBarGeometry native_scroll_area_bar_geometry(NativeCaptionScrollState state,int width,int height){
+    const qint64 visible=qint64(state.visibleTill)-state.visibleFrom;
+    if(state.fullSize<=0||visible<=0||visible>=state.fullSize||width<=6||height<20)return {};
+    const int wanted=int(qint64(height)*visible/state.fullSize);
+    if(wanted>=height)return {};
+    const int bar=std::max(20,wanted),range=int(state.fullSize-visible);
+    const int from=int(qint64(height-bar)*std::clamp(state.visibleFrom,0,range)/range);
+    return {{3,0,width-6,height},{3,from,width-6,bar}};
+}
+void NativeCaptionScrollBar::setScrollAreaStyle(){
+    if(scrollAreaStyle_)return;scrollAreaStyle_=true;refreshGeometry();
+}
 double NativeCaptionScrollBar::value(const Fade& fade)const{
     if(animationAllowed&&!animationAllowed())return fade.to;
     const double progress=std::clamp((monotonicNow()-fade.started)/150.,0.,1.);return fade.from+(fade.to-fade.from)*progress;
@@ -170,7 +183,7 @@ void NativeCaptionScrollBar::retarget(Fade& fade,double target){
     fade={value(fade),target,monotonicNow()};
     if(!animationAllowed||animationAllowed())animationTimer_.start();update();
 }
-void NativeCaptionScrollBar::refreshGeometry(){geometry_=native_caption_bar_geometry(state_,width(),height());setVisible(!geometry_.thumb.isEmpty());update();}
+void NativeCaptionScrollBar::refreshGeometry(){geometry_=scrollAreaStyle_?native_scroll_area_bar_geometry(state_,width(),height()):native_caption_bar_geometry(state_,width(),height());setVisible(!geometry_.thumb.isEmpty());update();}
 void NativeCaptionScrollBar::setScrollState(NativeCaptionScrollState state){if(state_==state)return;state_=state;refreshGeometry();setShown(true);}
 void NativeCaptionScrollBar::setShown(bool shown){const bool changed=shown_!=shown;shown_=shown;if(shown)hideTimer_.start();if(changed)retarget(shownFade_,shown?1.:0.);update();}
 void NativeCaptionScrollBar::highlight(bool before){if(before!=(overBar_||dragging_))retarget(highlightFade_,(overBar_||dragging_)?1.:0.);}
