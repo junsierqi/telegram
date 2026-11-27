@@ -10,6 +10,7 @@
 #include "app_desktop/desktop_media_pip.h"
 #include "app_desktop/desktop_media_timestamps.h"
 #include "app_desktop/desktop_auto_download.h"
+#include "app_desktop/desktop_premium.h"
 #include "app_desktop/desktop_short_info.h"
 #include "app_desktop/desktop_qr_export.h"
 #include "app_desktop/assets/native/qrcodegen/qrcodegen.hpp"
@@ -298,6 +299,7 @@ struct Args {
     bool preview_channel = false;
     bool preview_language = false;
     bool preview_photo = false;
+    bool preview_premium = false;
     bool preview_proxy = false;
     bool preview_colors = false;
     bool preview_menus = false;
@@ -3257,7 +3259,7 @@ bool parse_args(int argc, char** argv, Args& out) {
             const auto* value = next("--backend");
             if (!value) return false;
             out.backend_provider = value;
-        } else if (arg == "--ui-preview-qr-shutdown-smoke" || arg == "--ui-preview-qr-smoke" || arg == "--ui-preview" || arg == "--ui-preview-smoke" || arg == "--ui-preview-login" || arg == "--ui-preview-login-smoke" || arg == "--ui-preview-profile-smoke" || arg == "--ui-preview-contacts-smoke" || arg == "--ui-preview-power-smoke" || arg == "--ui-preview-typing-smoke" || arg == "--ui-preview-covers-smoke" || arg == "--ui-preview-mime-smoke" || arg == "--ui-preview-format-smoke" || arg == "--ui-preview-gifts-smoke" || arg == "--ui-preview-polls-smoke" || arg == "--ui-preview-quotes-smoke" || arg == "--ui-preview-media-smoke" || arg == "--ui-preview-birthday-smoke" || arg == "--ui-preview-group-smoke" || arg == "--ui-preview-channel-smoke" || arg == "--ui-preview-language-smoke" || arg == "--ui-preview-photo-smoke" || arg == "--ui-preview-proxy-smoke" || arg == "--ui-preview-colors-smoke" || arg == "--ui-preview-security-smoke" || arg == "--ui-preview-files-smoke" || arg == "--ui-preview-stash-smoke" || arg == "--ui-preview-timeline-smoke" || arg == "--ui-preview-shortcuts-smoke" || arg == "--ui-preview-menus-smoke" || arg == "--ui-preview-calls-smoke" || arg == "--ui-preview-notifications-smoke" || arg == "--ui-preview-tray-smoke" || arg == "--ui-preview-boost-smoke" || arg == "--ui-preview-checklist-smoke" || arg == "--ui-preview-manage-smoke" || arg == "--ui-preview-sharing-smoke" || arg == "--ui-preview-selector-smoke") {
+        } else if (arg == "--ui-preview-qr-shutdown-smoke" || arg == "--ui-preview-qr-smoke" || arg == "--ui-preview" || arg == "--ui-preview-smoke" || arg == "--ui-preview-login" || arg == "--ui-preview-login-smoke" || arg == "--ui-preview-profile-smoke" || arg == "--ui-preview-contacts-smoke" || arg == "--ui-preview-power-smoke" || arg == "--ui-preview-typing-smoke" || arg == "--ui-preview-covers-smoke" || arg == "--ui-preview-mime-smoke" || arg == "--ui-preview-format-smoke" || arg == "--ui-preview-gifts-smoke" || arg == "--ui-preview-polls-smoke" || arg == "--ui-preview-quotes-smoke" || arg == "--ui-preview-media-smoke" || arg == "--ui-preview-birthday-smoke" || arg == "--ui-preview-group-smoke" || arg == "--ui-preview-channel-smoke" || arg == "--ui-preview-language-smoke" || arg == "--ui-preview-premium-smoke" || arg == "--ui-preview-photo-smoke" || arg == "--ui-preview-proxy-smoke" || arg == "--ui-preview-colors-smoke" || arg == "--ui-preview-security-smoke" || arg == "--ui-preview-files-smoke" || arg == "--ui-preview-stash-smoke" || arg == "--ui-preview-timeline-smoke" || arg == "--ui-preview-shortcuts-smoke" || arg == "--ui-preview-menus-smoke" || arg == "--ui-preview-calls-smoke" || arg == "--ui-preview-notifications-smoke" || arg == "--ui-preview-tray-smoke" || arg == "--ui-preview-boost-smoke" || arg == "--ui-preview-checklist-smoke" || arg == "--ui-preview-manage-smoke" || arg == "--ui-preview-sharing-smoke" || arg == "--ui-preview-selector-smoke") {
             out.ui_preview = true;
             out.preview_smoke = arg.ends_with("-smoke");
             out.preview_qr = arg == "--ui-preview-qr-smoke";
@@ -3292,6 +3294,7 @@ bool parse_args(int argc, char** argv, Args& out) {
             out.preview_channel = arg == "--ui-preview-channel-smoke";
             out.preview_language = arg == "--ui-preview-language-smoke";
             out.preview_photo = arg == "--ui-preview-photo-smoke";
+            out.preview_premium = arg == "--ui-preview-premium-smoke";
             out.preview_proxy = arg == "--ui-preview-proxy-smoke";
             out.preview_colors = arg == "--ui-preview-colors-smoke";
             out.preview_login = arg == "--ui-preview-login" || arg == "--ui-preview-login-smoke";
@@ -9465,7 +9468,7 @@ public:
         if (args_.ui_preview) {
             if(args_.preview_login) QTimer::singleShot(0,this,[this] { show_login_dialog(); if(args_.preview_smoke) QTimer::singleShot(250,this,[this] { run_preview_login_frontend_smoke(); }); });
             else QTimer::singleShot(0, this, [this] { connect_and_sync(); });
-            if(args_.preview_smoke && !args_.preview_login) QTimer::singleShot(250,this,[this] { if(args_.preview_qr_shutdown) run_preview_qr_shutdown_smoke(); else if(args_.preview_qr) run_preview_qr_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_quotes || args_.preview_polls || args_.preview_gifts || args_.preview_format || args_.preview_security || args_.preview_files || args_.preview_stash || args_.preview_timeline || args_.preview_shortcuts || args_.preview_tray || args_.preview_boost || args_.preview_checklist || args_.preview_manage || args_.preview_sharing || args_.preview_selector || args_.preview_notifications || args_.preview_menus || args_.preview_calls || args_.preview_contacts || args_.preview_typing || args_.preview_covers || args_.preview_mime || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
+            if(args_.preview_smoke && !args_.preview_login) QTimer::singleShot(250,this,[this] { if(args_.preview_qr_shutdown) run_preview_qr_shutdown_smoke(); else if(args_.preview_qr) run_preview_qr_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_quotes || args_.preview_polls || args_.preview_gifts || args_.preview_format || args_.preview_security || args_.preview_files || args_.preview_stash || args_.preview_timeline || args_.preview_shortcuts || args_.preview_tray || args_.preview_boost || args_.preview_checklist || args_.preview_manage || args_.preview_sharing || args_.preview_selector || args_.preview_notifications || args_.preview_menus || args_.preview_calls || args_.preview_contacts || args_.preview_typing || args_.preview_covers || args_.preview_mime || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_premium || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
         } else if (args_.ui_workflow_smoke) {
             QTimer::singleShot(250, this, [this] { run_ui_workflow_smoke(); });
         } else if (has_remembered_login_ && !args_.gui_smoke && !password_->text().isEmpty()) {
@@ -15926,9 +15929,53 @@ protected:
         QObject::connect(slider,&QSlider::sliderReleased,dialog,[this,slider,toggle] { QSettings().setValue("appearance/interface_scale",slider->value()); toggle->setChecked(false); show_information(this,"Interface scale","Restart the application to apply the new interface scale."); });
         QObject::connect(toggle,&QPushButton::toggled,dialog,[](bool checked) { QSettings().setValue("appearance/default_interface_scale",checked); });
         layout->addSpacing(6); divider(); layout->addSpacing(6);
-        for(const auto& label:{QString("Telegram Premium"),QString("My Stars")}) { auto* button=new NativeSettingsRow(label,{},line_icon(label=="My Stars" ? "settings_stars" : "settings_premium",24,QColor(theme.primary))); layout->addWidget(button); QObject::connect(button,&QPushButton::clicked,dialog,[this] { statusBar()->showMessage("This account service does not support purchases or subscriptions.",4000); }); }
+        for(const auto& label:{QString("Telegram Premium"),QString("My Stars")}) { auto* button=new NativeSettingsRow(label,{},line_icon(label=="My Stars" ? "settings_stars" : "settings_premium",24,QColor(theme.primary))); layout->addWidget(button); button->setObjectName(label=="My Stars" ? "settingsHubStarsRow" : "settingsHubPremiumRow"); QObject::connect(button,&QPushButton::clicked,dialog,[this,label] { if(label=="Telegram Premium")show_native_premium_page();else statusBar()->showMessage("This account service does not support purchases or subscriptions.",4000); }); }
         layout->addStretch(); present_dialog(dialog);
     }
+
+    bool apply_native_premium_status(QPointer<desktop_ui::NativePremiumPage> page,
+            const std::shared_ptr<backend::ChatBackend>& owner,std::uint64_t generation,
+            const std::string& actor,const backend::AccountFeaturesResult& result) {
+        if(!page || !page->isVisible() || shutting_down_ || owner!=client_
+            || generation!=session_generation_ || actor!=store_.current_user_id()) return false;
+        if(!result.ok || result.user_id!=actor) {
+            page->setAccessibleDescription("Premium account status unavailable.");return false;
+        }
+        page->setSubscribed(result.premium);page->setProperty("premiumStatusKnown",true);
+        page->setProperty("premiumSubscribed",result.premium);page->setAccessibleDescription({});return true;
+    }
+
+    QDialog* show_native_premium_page() {
+        auto* dialog=new QDialog(this);dialog->setObjectName("premiumModal");dialog->setAttribute(Qt::WA_DeleteOnClose);
+        dialog->setWindowTitle("Telegram Premium");dialog->resize(392,std::max(260,std::min(700,centralWidget()->height()-30)));
+        auto* layout=new QVBoxLayout(dialog);layout->setContentsMargins(0,0,0,0);layout->setSpacing(0);
+        auto* scroll=new NativeSettingsScrollArea(dialog);scroll->setOverlayTopSkip(56);
+        auto* page=new desktop_ui::NativePremiumPage(dialog,scroll,new NativeTopBarButton("back",dialog),new NativeTopBarButton("close",dialog));
+        layout->addWidget(page);
+        auto* hub=qobject_cast<QDialog*>(first_top_level("settingsHubModal"));
+        const QPointer<QDialog> settingsRoot=hub&&hub->isVisible()?hub:nullptr;
+        page->backRequested=[guard=QPointer<QDialog>(dialog)]{if(guard)guard->reject();};
+        page->closeRequested=[guard=QPointer<QDialog>(dialog),settingsRoot]{if(guard)guard->reject();if(settingsRoot)settingsRoot->reject();};
+        const auto owner=client_;const auto generation=session_generation_;const auto actor=store_.current_user_id();
+        const auto valid=[this,window=QPointer<DesktopWindow>(this),page=QPointer<desktop_ui::NativePremiumPage>(page),owner,generation,actor]{return window&&page&&page->isVisible()&&!shutting_down_&&client_==owner&&session_generation_==generation&&store_.current_user_id()==actor;};
+        page->featureRequested=[this,valid](const QString& id){
+            if(!valid())return;
+            auto* preview=new QDialog(this);preview->setObjectName("premiumFeatureModal");preview->setAttribute(Qt::WA_DeleteOnClose);preview->setFixedWidth(364);
+            auto* root=new QVBoxLayout(preview);root->setContentsMargins(0,0,0,0);root->setSpacing(0);
+            root->addWidget(new desktop_ui::NativePremiumFeaturePreview(id,preview));
+            auto* buttons=new QHBoxLayout();buttons->setContentsMargins(12,12,12,12);buttons->addStretch();
+            auto* close=new NativeBoxButton("Close",preview);close->setObjectName("premiumFeatureClose");style_native_box_button(close);close->setFixedHeight(36);buttons->addWidget(close);root->addLayout(buttons);
+            QObject::connect(close,&QPushButton::clicked,preview,&QDialog::reject);preview->adjustSize();present_dialog(preview);close->setFocus();
+        };
+        present_dialog(dialog);
+        // Account metadata is optional; source content never waits for billing.
+        if(owner&&!actor.empty())std::thread([this,window=QPointer<DesktopWindow>(this),page=QPointer<desktop_ui::NativePremiumPage>(page),owner,generation,actor]{
+            const auto result=owner->account_features_get();
+            QMetaObject::invokeMethod(qApp,[this,window,page,owner,generation,actor,result]{if(window)apply_native_premium_status(page,owner,generation,actor,result);},Qt::QueuedConnection);
+        }).detach();
+        return dialog;
+    }
+
     QString own_birthday_key() const { return "preview/account_birthday/"+qstr(store_.current_user_id()); }
     static QString birthday_display_value(const QJsonObject& value,bool preview) {
         if(value.isEmpty()) return preview ? QString("Add") : QString();
@@ -16764,6 +16811,7 @@ protected:
     }
 
     void open_account_features_surface(const QString& source) {
+        if(source==QStringLiteral("Premium")){show_native_premium_page();return;}
         if(source==QStringLiteral("Wallet")) {
             show_wallet_panel();
             return;
@@ -22995,7 +23043,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         try {
             QElapsedTimer timer; timer.start(); while((!logged_in_ || !client_) && timer.elapsed()<5000) { QEventLoop loop; QTimer::singleShot(20,&loop,&QEventLoop::quit); loop.exec(); }
             if(!client_ || !desktop_ui::is_preview_backend(*client_) || !active_cache_file_.empty()) throw std::runtime_error("focused checks require isolated preview backend");
-            if(args_.preview_quotes) check_preview_collapsed_quotes(); else if(args_.preview_polls) {check_preview_poll();check_preview_poll_media();} else if(args_.preview_gifts) check_preview_gift(); else if(args_.preview_format) check_preview_rich_formatting(); else if(args_.preview_mime) check_preview_composer_mime(); else if(args_.preview_covers) check_preview_video_covers(); else if(args_.preview_security) check_preview_security(); else if(args_.preview_files) check_preview_files(); else if(args_.preview_stash) check_preview_stash(); else if(args_.preview_timeline) check_preview_timeline_navigation(); else if(args_.preview_shortcuts) check_preview_shortcuts(); else if(args_.preview_tray) check_preview_tray_badge(); else if(args_.preview_boost) check_preview_boost(); else if(args_.preview_checklist) check_preview_checklist(); else if(args_.preview_manage) check_preview_management(); else if(args_.preview_sharing) check_preview_sharing(); else if(args_.preview_selector) exercise_docked_emoji_preview(); else if(args_.preview_notifications) check_preview_notifications(); else if(args_.preview_menus) check_preview_header_peer_menus(true); else if(args_.preview_calls) check_preview_calls(); else if(args_.preview_colors) check_preview_peer_colors(); else if(args_.preview_proxy) check_preview_proxy(); else if(args_.preview_photo) check_preview_photo_editor(); else if(args_.preview_language) check_preview_language(); else if(args_.preview_channel) check_preview_channel_description(); else if(args_.preview_group) check_preview_group_options(); else if(args_.preview_birthday) check_preview_birthday(); else if(args_.preview_media) check_preview_media_preferences(); else if(args_.preview_power) check_preview_power_usage(); else if(args_.preview_typing) check_preview_typing(); else check_preview_contact_note_limit(); if(modal_host_) modal_host_->dismissAll(); std::cout << (args_.preview_quotes ? "desktop preview quotes frontend smoke ok\n" : args_.preview_polls ? "desktop preview polls frontend smoke ok\n" : args_.preview_gifts ? "desktop preview gifts frontend smoke ok\n" : args_.preview_format ? "desktop preview format frontend smoke ok\n" : args_.preview_mime ? "desktop preview mime frontend smoke ok\n" : args_.preview_covers ? "desktop preview covers frontend smoke ok\n" : args_.preview_security ? "desktop preview security frontend smoke ok\n" : args_.preview_files ? "desktop preview files frontend smoke ok\n" : args_.preview_stash ? "desktop preview stash frontend smoke ok\n" : args_.preview_timeline ? "desktop preview timeline frontend smoke ok\n" : args_.preview_shortcuts ? "desktop preview shortcuts frontend smoke ok\n" : args_.preview_tray ? "desktop preview tray frontend smoke ok\n" : args_.preview_boost ? "desktop preview boost frontend smoke ok\n" : args_.preview_checklist ? "desktop preview checklist frontend smoke ok\n" : args_.preview_manage ? "desktop preview management frontend smoke ok\n" : args_.preview_sharing ? "desktop preview sharing frontend smoke ok\n" : args_.preview_selector ? "desktop preview selector frontend smoke ok\n" : args_.preview_notifications ? "desktop preview notifications frontend smoke ok\n" : args_.preview_menus ? "desktop preview menus frontend smoke ok\n" : args_.preview_calls ? "desktop preview calls frontend smoke ok\n" : args_.preview_colors ? "desktop preview colors frontend smoke ok\n" : args_.preview_proxy ? "desktop preview proxy frontend smoke ok\n" : args_.preview_photo ? "desktop preview photo frontend smoke ok\n" : args_.preview_language ? "desktop preview language frontend smoke ok\n" : args_.preview_channel ? "desktop preview channel frontend smoke ok\n" : args_.preview_group ? "desktop preview group frontend smoke ok\n" : args_.preview_birthday ? "desktop preview birthday frontend smoke ok\n" : args_.preview_media ? "desktop preview media frontend smoke ok\n" : args_.preview_power ? "desktop preview power frontend smoke ok\n" : args_.preview_typing ? "desktop preview typing frontend smoke ok\n" : "desktop preview contacts frontend smoke ok\n"); qApp->exit(0);
+            if(args_.preview_quotes) check_preview_collapsed_quotes(); else if(args_.preview_polls) {check_preview_poll();check_preview_poll_media();} else if(args_.preview_gifts) check_preview_gift(); else if(args_.preview_format) check_preview_rich_formatting(); else if(args_.preview_mime) check_preview_composer_mime(); else if(args_.preview_covers) check_preview_video_covers(); else if(args_.preview_security) check_preview_security(); else if(args_.preview_files) check_preview_files(); else if(args_.preview_stash) check_preview_stash(); else if(args_.preview_timeline) check_preview_timeline_navigation(); else if(args_.preview_shortcuts) check_preview_shortcuts(); else if(args_.preview_tray) check_preview_tray_badge(); else if(args_.preview_boost) check_preview_boost(); else if(args_.preview_checklist) check_preview_checklist(); else if(args_.preview_manage) check_preview_management(); else if(args_.preview_sharing) check_preview_sharing(); else if(args_.preview_selector) exercise_docked_emoji_preview(); else if(args_.preview_notifications) check_preview_notifications(); else if(args_.preview_menus) check_preview_header_peer_menus(true); else if(args_.preview_calls) check_preview_calls(); else if(args_.preview_colors) check_preview_peer_colors(); else if(args_.preview_proxy) check_preview_proxy(); else if(args_.preview_premium) check_preview_premium(); else if(args_.preview_photo) check_preview_photo_editor(); else if(args_.preview_language) check_preview_language(); else if(args_.preview_channel) check_preview_channel_description(); else if(args_.preview_group) check_preview_group_options(); else if(args_.preview_birthday) check_preview_birthday(); else if(args_.preview_media) check_preview_media_preferences(); else if(args_.preview_power) check_preview_power_usage(); else if(args_.preview_typing) check_preview_typing(); else check_preview_contact_note_limit(); if(modal_host_) modal_host_->dismissAll(); std::cout << (args_.preview_quotes ? "desktop preview quotes frontend smoke ok\n" : args_.preview_polls ? "desktop preview polls frontend smoke ok\n" : args_.preview_gifts ? "desktop preview gifts frontend smoke ok\n" : args_.preview_format ? "desktop preview format frontend smoke ok\n" : args_.preview_mime ? "desktop preview mime frontend smoke ok\n" : args_.preview_covers ? "desktop preview covers frontend smoke ok\n" : args_.preview_security ? "desktop preview security frontend smoke ok\n" : args_.preview_files ? "desktop preview files frontend smoke ok\n" : args_.preview_stash ? "desktop preview stash frontend smoke ok\n" : args_.preview_timeline ? "desktop preview timeline frontend smoke ok\n" : args_.preview_shortcuts ? "desktop preview shortcuts frontend smoke ok\n" : args_.preview_tray ? "desktop preview tray frontend smoke ok\n" : args_.preview_boost ? "desktop preview boost frontend smoke ok\n" : args_.preview_checklist ? "desktop preview checklist frontend smoke ok\n" : args_.preview_manage ? "desktop preview management frontend smoke ok\n" : args_.preview_sharing ? "desktop preview sharing frontend smoke ok\n" : args_.preview_selector ? "desktop preview selector frontend smoke ok\n" : args_.preview_notifications ? "desktop preview notifications frontend smoke ok\n" : args_.preview_menus ? "desktop preview menus frontend smoke ok\n" : args_.preview_calls ? "desktop preview calls frontend smoke ok\n" : args_.preview_colors ? "desktop preview colors frontend smoke ok\n" : args_.preview_proxy ? "desktop preview proxy frontend smoke ok\n" : args_.preview_premium ? "desktop preview premium frontend smoke ok\n" : args_.preview_photo ? "desktop preview photo frontend smoke ok\n" : args_.preview_language ? "desktop preview language frontend smoke ok\n" : args_.preview_channel ? "desktop preview channel frontend smoke ok\n" : args_.preview_group ? "desktop preview group frontend smoke ok\n" : args_.preview_birthday ? "desktop preview birthday frontend smoke ok\n" : args_.preview_media ? "desktop preview media frontend smoke ok\n" : args_.preview_power ? "desktop preview power frontend smoke ok\n" : args_.preview_typing ? "desktop preview typing frontend smoke ok\n" : "desktop preview contacts frontend smoke ok\n"); qApp->exit(0);
         } catch(const std::exception& error) { std::cerr << "desktop preview focused frontend smoke failed: " << error.what() << "\n"; qApp->exit(1); }
     }
 
@@ -23431,6 +23479,36 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         require(wait([&]{return photo_viewer_&&photo_viewer_->currentItem()->id==qstr(staticUpload.message_id)&&!photo_viewer_->currentImage().isNull();}),"static GIF first manual click");
         require(!photo_viewer_->streamingMode(),"static GIF incorrectly animated");photo_viewer_->close();QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);activate_smoke_window();
         std::cout<<"[ok] actual GIF decoded-animation/autoplay/manual-start-stop/preference/peer-retirement/animated-viewer/no-video-controls/no-PiP/rotate-copy/original-save\n";
+    }
+
+
+    void check_preview_premium() {
+        ensure_modal_host();
+        const auto require=[](bool ok,const char* message){if(!ok)throw std::runtime_error(message);};
+        const auto capture=[this](QWidget* widget,const QString& name){qApp->processEvents();if(!args_.smoke_save_dir.empty())widget->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(name+".png"));};
+        modal_host_->dismissAll();show_settings_hub();qApp->processEvents();auto* hub=qobject_cast<QDialog*>(first_top_level("settingsHubModal"));require(hub,"Premium settings hub absent");
+        auto* trigger=hub->findChild<QPushButton*>("settingsHubPremiumRow");require(trigger,"Premium settings route absent");trigger->click();qApp->processEvents();
+        auto* dialog=qobject_cast<QDialog*>(first_top_level("premiumModal"));auto* page=dialog?dynamic_cast<desktop_ui::NativePremiumPage*>(dialog->findChild<QWidget*>("premiumPage")):nullptr;require(page&&page->featureIds().size()==22,"Premium route not a native page");
+        QPointer<desktop_ui::NativePremiumPage> guard=page;const auto owner=client_;const auto actor=store_.current_user_id();const auto generation=session_generation_;
+        backend::AccountFeaturesResult result;result.ok=true;result.user_id=actor;result.premium=true;
+        require(apply_native_premium_status(page,owner,generation,actor,result)&&page->property("premiumSubscribed").toBool(),"Premium current account status not applied");
+        auto mismatch=result;mismatch.user_id="other_actor";mismatch.premium=false;require(!apply_native_premium_status(page,owner,generation,actor,mismatch)&&page->property("premiumSubscribed").toBool(),"Premium mismatched result changed state");
+        require(!apply_native_premium_status(page,owner,generation+1,actor,result)&&!apply_native_premium_status(page,owner,generation,"other_actor",result),"Premium old session or actor accepted");
+        auto other=desktop_ui::make_preview_backend();require(!apply_native_premium_status(page,other,generation,actor,result),"Premium wrong provider accepted");
+        page->setSubscribed(false);capture(dialog,"premium-overview-runtime");
+        auto* scroll=page->findChild<QScrollArea*>("premiumScroll");require(scroll&&scroll->viewport()->width()==scroll->width(),"Premium scrollbar steals width");
+        auto* row=page->findChild<QAbstractButton*>("premiumFeature_stories");require(row,"Premium story row absent");row->click();qApp->processEvents();
+        auto* preview=qobject_cast<QDialog*>(first_top_level("premiumFeatureModal"));auto* feature=preview?dynamic_cast<desktop_ui::NativePremiumFeaturePreview*>(preview->findChild<QWidget*>("premiumFeaturePreview")):nullptr;require(feature&&feature->featureId()=="stories","Premium feature route incorrect");
+        require(feature->findChild<QWidget*>("premiumFeatureMedia")->height()==312,"Premium source media region wrong");
+        capture(preview,"premium-feature-runtime");auto* dot=feature->findChild<QAbstractButton*>("premiumFeatureDot_rich_formatting");require(dot,"Premium feature navigation missing");dot->click();require(feature->featureId()=="rich_formatting","Premium feature selection lost");
+        capture(preview,"premium-feature-last-runtime");preview->findChild<QPushButton*>("premiumFeatureClose")->click();qApp->processEvents();require(dialog->isVisible(),"Premium feature close discarded parent");
+        scroll->verticalScrollBar()->setValue(scroll->verticalScrollBar()->maximum());qApp->processEvents();require(page->findChild<QWidget*>("premiumCover")->height()==56,"Premium collapsed header wrong");capture(dialog,"premium-bottom-runtime");
+        page->findChild<QToolButton*>("premiumBack")->click();qApp->processEvents();require(hub->isVisible(),"Premium Back did not restore Settings");require(!apply_native_premium_status(guard,owner,generation,actor,result),"closed Premium page accepted late status");
+        const QPointer<QDialog> hubGuard=hub;trigger->click();qApp->processEvents();
+        dialog=qobject_cast<QDialog*>(first_top_level("premiumModal"));require(dialog,"Premium reopen from Settings absent");
+        dialog->findChild<QToolButton*>("premiumClose")->click();qApp->processEvents();require(!hubGuard||!hubGuard->isVisible(),"Premium Close returned to Settings instead of closing its layer");
+        modal_host_->dismissAll();open_account_features_surface("Premium");qApp->processEvents();dialog=qobject_cast<QDialog*>(first_top_level("premiumModal"));require(dialog,"Premium drawer route still opens account summary");dialog->reject();modal_host_->dismissAll();
+        std::cout<<"[ok] actual Premium settings-route/native22features/scroll/back/close/feature-navigation/account-provider-session-actor/closed-owner guards\n";
     }
 
     void check_preview_literal_marker_policy() {

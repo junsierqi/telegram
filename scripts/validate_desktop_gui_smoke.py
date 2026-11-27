@@ -207,6 +207,7 @@ def main() -> int:
         except (OSError, subprocess.CalledProcessError):
             commit = "unavailable"
         inputs = [REPO / "client/src/CMakeLists.txt",
+                  REPO / "client/src/app_desktop/assets/premium/catalog.json",
                   REPO / "client/src/app_desktop/native_media_layout_cases.json",
                   *sorted((REPO / "client/src/app_desktop").glob("*.cpp")),
                   *sorted((REPO / "client/src/app_desktop").glob("*.h")),

@@ -126,6 +126,7 @@ if(Qt6_FOUND)
         app_desktop/desktop_media_playback.cpp app_desktop/desktop_media_playback.h
         app_desktop/desktop_media_timestamps.cpp app_desktop/desktop_media_timestamps.h
         app_desktop/desktop_auto_download.cpp app_desktop/desktop_auto_download.h
+        app_desktop/desktop_premium.cpp app_desktop/desktop_premium.h
         app_desktop/desktop_media_pip.cpp app_desktop/desktop_media_pip.h
         app_desktop/desktop_story_media_controls.cpp app_desktop/desktop_story_media_controls.h
         app_desktop/desktop_short_info.cpp app_desktop/desktop_short_info.h
@@ -184,6 +185,10 @@ if(Qt6_FOUND)
     qt_add_resources(app_desktop desktop_native_assets PREFIX "/native"
         BASE "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/native"
         FILES ${TELEGRAM_NATIVE_ASSETS})
+    # This744 source catalog is independent of the pinned legacy native bundle.
+    qt_add_resources(app_desktop desktop_premium_assets PREFIX "/premium"
+        BASE "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/premium"
+        FILES "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/premium/catalog.json")
     file(GLOB_RECURSE TELEGRAM_WALLET_ASSETS CONFIGURE_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/application/wallet/*")
     qt_add_resources(app_desktop desktop_wallet_assets PREFIX "/wallet"
