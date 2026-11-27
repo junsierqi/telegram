@@ -2135,7 +2135,10 @@ protected:
         p.drawText(QPointF(54,(speedMenu?7:8)+qRound(QFontMetricsF(font()).ascent())),fontMetrics().elidedText(text(),Qt::ElideRight,std::max(0,width()-(speedMenu?108:71))));
         if(speedMenu&&action_&&action_->property("nativeSpeedChecked").toBool())desktop_assets::native_icon("favorite_reaction_check",24,ink).paint(&p,QRect(width()-32,(height()-24)/2,24,24));
         const auto about=action_?action_->property("nativeMenuAbout").toString():QString();if(!about.isEmpty()){QFont aboutFont=font();aboutFont.setPixelSize(12);p.setFont(aboutFont);p.setPen(native_settings_muted_ink());p.drawText(QPointF(54,8+fontMetrics().height()+QFontMetricsF(aboutFont).ascent()),QFontMetrics(aboutFont).elidedText(about,Qt::ElideRight,qMax(0,width()-71)));}
-        const auto iconInk=custom.isValid() || attention_ ? ink : viewerMenu ? native_resolved_color("mediaviewMenuFg",Qt::white) : desktop_ui::design::colorize_theme_color(QColor(icons[scheme]),variant); const auto overrideKey=action_ ? action_->property("nativeMenuIcon").toString() : QString(); const auto iconKey=overrideKey.isEmpty() ? key_ : overrideKey; const auto icon=iconKey.startsWith(":/") ? desktop_assets::application_grayscale_icon(iconKey,iconInk) : desktop_assets::native_icon(iconKey,24,iconInk); icon.paint(&p,QRect(15,about.isEmpty()?5:(height()-24)/2,24,24));
+        const auto iconInk=custom.isValid() || attention_ ? ink : viewerMenu ? native_resolved_color("mediaviewMenuFg",Qt::white) : desktop_ui::design::colorize_theme_color(QColor(icons[scheme]),variant); const auto overrideKey=action_ ? action_->property("nativeMenuIcon").toString() : QString(); const auto iconKey=overrideKey.isEmpty() ? key_ : overrideKey;
+        const auto icon=iconKey.startsWith("settingsRoot:") ? desktop_ui::nativePromoSourceIcon(iconKey.mid(13),iconInk)
+            : iconKey.startsWith(":/") ? desktop_assets::application_grayscale_icon(iconKey,iconInk) : desktop_assets::native_icon(iconKey,24,iconInk);
+        icon.paint(&p,QRect(15,about.isEmpty()?5:(height()-24)/2,24,24));
         const auto tiny=action_ ? action_->property("nativeMenuIconText").toString() : QString(); if(!tiny.isEmpty()) { auto font=this->font(); font.setPixelSize(8); font.setWeight(QFont::DemiBold); p.setFont(font); p.setPen(iconInk); p.drawText(QPoint(29,14),tiny); }
     }
 private:
@@ -11999,26 +12002,7 @@ private:
         });
         QObject::connect(add_account_button, &QPushButton::clicked, drawer, [this, close_drawer] {
             close_drawer();
-            if (client_ != nullptr) client_->disconnect();
-            client_.reset();
-            ++session_generation_;
-            store_.clear();
-            store_.set_account_scope({});
-            active_cache_file_.clear();
-            thumbnail_cache_.clear();video_preview_durations_.clear();gif_preview_infos_.clear();gif_assets_.clear();gif_asset_bytes_=0;inline_gifs_.clear();manual_gif_pending_.clear();
-            thumbnail_inflight_.clear();
-            conversation_->clear();
-            user_->clear();
-            password_->clear();
-            display_name_->clear();
-            has_remembered_login_ = false;
-            render_store();
-            logged_in_ = false;
-            connecting_ = false;
-            send_->setEnabled(false);
-            attach_->setEnabled(false);
-            voice_->setEnabled(false);
-            show_login_dialog();
+            show_login_dialog(true);
         });
         accounts->setVisible(drawer_accounts_expanded_);
         content_layout->addWidget(accounts);
@@ -12593,8 +12577,10 @@ protected:
         event->ignore();
     }
 
-    void show_login_dialog() {
-        if (logged_in_ || connecting_) return;
+    void show_login_dialog() { show_login_dialog(false); }
+
+    void show_login_dialog(bool secondary) {
+        if (connecting_ || (logged_in_ && !secondary)) return;
         if (login_dialog_) {
             login_dialog_->show();
             login_dialog_->raise();
@@ -12602,6 +12588,24 @@ protected:
             return;
         }
         auto* dlg = new AuthSurface(this);
+        const auto previous_size = size();
+        const bool previous_status_visible = statusBar()->isVisible();
+        const QPointer<QWidget> previous_focus(QApplication::focusWidget());
+        const auto context_current = [this, provider=client_, generation=session_generation_,
+                                      actor=store_.current_user_id(), scope=store_.account_scope()] {
+            return client_==provider && session_generation_==generation
+                && store_.current_user_id()==actor && store_.account_scope()==scope;
+        };
+        dlg->setProperty("secondaryAccount", secondary);
+        if (secondary) connect(dlg, &QDialog::finished, this,
+            [this, previous_size, previous_status_visible, previous_focus, context_current] {
+                if (!context_current()) return;
+                resize(previous_size);
+                statusBar()->setVisible(previous_status_visible);
+                if (previous_focus) QTimer::singleShot(0, previous_focus, [previous_focus] {
+                    if (previous_focus && previous_focus->isVisible()) previous_focus->setFocus();
+                });
+            });
         dlg->setProperty("layerBackdrop",true);
         statusBar()->hide();
         resize(702,524+(desktop_caption_ && !desktop_caption_->isHidden() ? 24 : 0));
@@ -12828,6 +12832,7 @@ protected:
             phone_to_qr->setText("Other sign-in options");
             login_modes->setTabText(1, "Account");
         }
+        if (secondary) { user->clear(); pass->clear(); phone_input->clear(); }
         auto* status = new QLabel();
         login_status_ = status;
         status->setObjectName("loginStatus");
@@ -12854,7 +12859,8 @@ protected:
             host_->setText(host->text().trimmed());
             port_->setValue(port->value());
         };
-        QObject::connect(login, &QPushButton::clicked, dlg, [this, dlg, status, apply_fields, phone_next, login_modes, user, phone_input,phone_code,country,phone_step] {
+        QObject::connect(login, &QPushButton::clicked, dlg, [this, dlg, status, apply_fields, phone_next, login_modes, user, phone_input,phone_code,country,phone_step,secondary,context_current] {
+            if (secondary && !context_current()) { dlg->reject(); return; }
             if(args_.ui_preview && login_modes->currentIndex()==0) { login_modes->goForward(2); return; }
             if(args_.ui_preview && login_modes->currentIndex()==1) {
                 const auto badPhone=[phone_step,phone_input] { phone_step->showError("Invalid phone number. Please try again."); phone_input->setErrorShown(true); phone_input->setFocus(); };
@@ -12865,6 +12871,10 @@ protected:
             if (!(args_.gui_smoke || args_.ui_preview) && login_modes->currentIndex() == 0) {
                 login_modes->goForward(1);
                 phone_input->setFocus();
+                return;
+            }
+            if (secondary) {
+                status->setText("Adding another account is unavailable on this server. Your current account remains signed in.");
                 return;
             }
             if (!(args_.gui_smoke || args_.ui_preview)) user->setText(phone_input->text().trimmed());
@@ -12879,11 +12889,16 @@ protected:
             if (phone_next != nullptr) phone_next->setEnabled(false);
             connect_and_sync();
         });
-        QObject::connect(register_btn, &QPushButton::clicked, dlg, [this, dlg, status, apply_fields, phone_next, login_modes, user, phone_input] {
+        QObject::connect(register_btn, &QPushButton::clicked, dlg, [this, dlg, status, apply_fields, phone_next, login_modes, user, phone_input,secondary,context_current] {
+            if (secondary && !context_current()) { dlg->reject(); return; }
             if (!(args_.gui_smoke || args_.ui_preview) && login_modes->currentIndex() == 0) {
                 login_modes->goForward(1);
                 status->setText("Enter your account details, then choose Create Account.");
                 phone_input->setFocus();
+                return;
+            }
+            if (secondary) {
+                status->setText("Adding another account is unavailable on this server. Your current account remains signed in.");
                 return;
             }
             if (!(args_.gui_smoke || args_.ui_preview)) user->setText(phone_input->text().trimmed());
@@ -12899,7 +12914,8 @@ protected:
             register_and_sync();
         });
         QObject::connect(phone_next, &QPushButton::clicked, login, &QPushButton::click);
-        QObject::connect(dlg, &QDialog::destroyed, this, [this] {
+        QObject::connect(dlg, &QDialog::destroyed, this, [this, dlg] {
+            if (login_dialog_ && login_dialog_.data()!=dlg) return;
             login_dialog_.clear();
             login_status_.clear();
             login_submit_.clear();
@@ -12927,7 +12943,7 @@ protected:
             if(index==2)QTimer::singleShot(0,login_modes,[login_modes,qr_page]{login_modes->focusWhenReady(qr_page);});
             if(native_phone && index==1) QTimer::singleShot(0,login_modes,[login_modes,phone_input] { login_modes->focusWhenReady(phone_input); });if(preview_code && index==3) {if(auto* heading=login_modes->widget(3)->findChild<QLabel*>("loginTitle")) heading->setText(phone_code->text()+" "+phone_input->text());QTimer::singleShot(0,login_modes,[login_modes,preview_code] {login_modes->focusWhenReady(preview_code);});}else if(preview_password && index==4) QTimer::singleShot(0,login_modes,[login_modes,preview_password] {login_modes->focusWhenReady(preview_password);});
         });
-        dlg->back=[login_modes,preview_code,preview_password] {if(login_modes->isAnimating())return;const int index=login_modes->currentIndex();if(preview_code && (index==3||index==4)) {preview_code->clear();preview_code->setEnabled(true);}if(preview_password && index==4) preview_password->clear();login_modes->goBack();};
+        dlg->back=[dlg,secondary,login_modes,preview_code,preview_password] {if(login_modes->isAnimating())return;const int index=login_modes->currentIndex();if(secondary && index==0) {dlg->reject();return;}if(preview_code && (index==3||index==4)) {preview_code->clear();preview_code->setEnabled(true);}if(preview_password && index==4) preview_password->clear();login_modes->goBack();};
         auto* cover_transition=new NativeIntroCoverTransition(dlg,login_modes,chrome,back_btn,settings_btn,login,
             [this,page=QPointer<AuthSurface>(dlg)]{return page&&page->isVisible()&&login_dialog_==page&&modal_host_&&modal_host_->activeDialog()==page;});
         const QPointer<NativeIntroCoverTransition> cover_guard(cover_transition);
@@ -15868,6 +15884,47 @@ protected:
         return phone;
     }
 
+    void show_logout_confirmation() {
+        const auto current=[this,provider=client_,generation=session_generation_,
+                            actor=store_.current_user_id(),scope=store_.account_scope()] {
+            return logged_in_ && provider && client_==provider && session_generation_==generation
+                && store_.current_user_id()==actor && store_.account_scope()==scope;
+        };
+        if (!current()) return;
+        if (ask_confirmation(this,{},desktop_ui::nativePromoSourceLabel("lng_sure_logout"),
+                desktop_ui::nativePromoSourceLabel("lng_settings_logout"),true)!=QMessageBox::Yes
+                || !current()) return;
+        // This backend has no account logout RPC. Retire the local session rather
+        // than substituting device revocation (which forbids the current device).
+        save_cache();
+        finish_voice_capture(false);
+        stop_voice_playback();
+        ++session_generation_;
+        if (photo_viewer_) photo_viewer_->close();
+        if (native_call_window_) native_call_window_->close();
+        for (const auto& notice:desktop_notices_) if (notice) notice->close();
+        modal_host_->dismissAll();
+        if (login_dialog_) login_dialog_->reject();
+        client_->disconnect();
+        client_.reset();
+        logged_in_=false; connecting_=false; has_remembered_login_=false;
+        last_connection_error_.clear(); current_device_id_.clear();
+        store_.clear(); store_.set_account_scope({}); active_cache_file_.clear();
+        thumbnail_cache_.clear(); video_preview_durations_.clear(); gif_preview_infos_.clear();
+        gif_assets_.clear(); gif_asset_bytes_=0; inline_gifs_.clear(); manual_gif_pending_.clear();
+        thumbnail_inflight_.clear(); sender_names_.clear(); preview_calls_.clear();
+        notification_seeded_=false; notification_seen_.clear();
+        conversation_->clear(); user_->clear(); password_->clear(); display_name_->clear();
+        QSettings remembered;
+        remembered.remove(QStringLiteral("auth"));
+        render_store();
+        send_->setEnabled(false); attach_->setEnabled(false); voice_->setEnabled(false);
+        // Allow delete-on-close callbacks to retire the previous auth surface.
+        QTimer::singleShot(0,this,[this,generation=session_generation_] {
+            if (generation==session_generation_ && !logged_in_ && !connecting_) show_login_dialog();
+        });
+    }
+
     void show_settings_hub() {
         auto* dialog=new QDialog(this); dialog->setObjectName("settingsHubModal"); dialog->setAttribute(Qt::WA_DeleteOnClose);
         dialog->resize(392,std::max(260,std::min(700,centralWidget()->height()-30)));
@@ -15889,7 +15946,25 @@ protected:
         QObject::connect(close,&QToolButton::clicked,dialog,&QDialog::reject);
         auto* search=new QLineEdit(); search->setObjectName("settingsHubSearch"); search->setPlaceholderText("Search settings"); search->setClearButtonEnabled(true); search->hide(); root->addWidget(search);
         QObject::connect(search_action,&QToolButton::clicked,dialog,[search] { search->setVisible(!search->isVisible()); if(search->isVisible()) search->setFocus(); else search->clear(); });
-        QObject::connect(more,&QToolButton::clicked,dialog,[this,more] { QMenu menu(this); configure_telegram_menu(&menu); menu.addAction("Edit profile",this,[this] { show_account_information_dialog(); }); menu.addAction("General",this,[this] { show_general_settings_dialog(); }); menu.addAction("Devices",this,[this] { show_native_devices_page(); }); menu.addAction("Data and Storage",this,[this] { show_native_storage_page(); }); menu.exec(more->mapToGlobal(QPoint(0,more->height()))); });
+        QObject::connect(more,&QToolButton::clicked,dialog,[this,more,page=QPointer<QDialog>(dialog),
+            provider=client_,generation=session_generation_,actor=store_.current_user_id(),scope=store_.account_scope()] {
+            const auto current=[this,page,provider,generation,actor,scope] {
+                return page && modal_host_ && modal_host_->activeDialog()==page
+                    && client_==provider && session_generation_==generation
+                    && store_.current_user_id()==actor && store_.account_scope()==scope;
+            };
+            if (!current()) return;
+            QMenu menu(this); menu.setObjectName("settingsHubMoreMenu"); configure_native_icon_menu(&menu);
+            // One active account is currently bound; both source limits (3/6)
+            // permit adding another. Bind the full account domain with the backend.
+            add_native_icon_menu_action(&menu,desktop_ui::nativePromoSourceLabel("lng_menu_add_account"),
+                "settingsRoot:menuIconAddAccount",[this,current] {if(current()) show_login_dialog(true);});
+            add_native_icon_menu_action(&menu,desktop_ui::nativePromoSourceLabel("lng_settings_information"),
+                "settingsRoot:menuIconEdit",[this,current] {if(current()) show_account_information_dialog();});
+            add_native_icon_menu_action(&menu,desktop_ui::nativePromoSourceLabel("lng_settings_logout"),
+                "settingsRoot:menuIconLeaveAttention",[this,current] {if(current()) show_logout_confirmation();},true);
+            menu.exec(more->mapToGlobal(QPoint(0,more->height())));
+        });
         auto* scroll=new NativeSettingsScrollArea(); scroll->setFrameShape(QFrame::NoFrame); scroll->setWidgetResizable(true); scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff); root->addWidget(scroll,1);
         auto* body=new QWidget(); auto* layout=new QVBoxLayout(body); layout->setContentsMargins(0,0,0,8); layout->setSpacing(0); scroll->setWidget(body);
         auto* identity=new QWidget(); identity->setObjectName("settingsAccountCover"); identity->setFixedHeight(96); identity->setStyleSheet("border:none;background:transparent;padding:0;"); layout->addWidget(identity);
@@ -23639,6 +23714,85 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         modal_host_->dismissAll();open_account_features_surface("Premium");qApp->processEvents();dialog=qobject_cast<QDialog*>(first_top_level("premiumModal"));require(dialog,"Premium drawer route still opens account summary");dialog->reject();modal_host_->dismissAll();
         std::cout<<"[ok] actual Premium settings-route/native22features/scroll/back/close/feature-navigation/account-provider-session-actor/closed-owner guards\n";
         check_preview_stars();
+        check_preview_settings_account_menu();
+    }
+
+    void check_preview_settings_account_menu() {
+        const auto require=[](bool ok,const char* text){if(!ok)throw std::runtime_error(text);};
+        const auto settle=[] {QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);qApp->processEvents();};
+        const auto owner=client_; const auto actor=store_.current_user_id(); const auto scope=store_.account_scope();
+        const auto generation=session_generation_; const auto previousSize=size();
+        const auto username=user_->text(),password=password_->text(),display=display_name_->text();
+        const auto savedStore=store_; const auto oldDraft=composer_snapshot();
+        const auto oldDrafts=composer_drafts_;const auto oldBefore=composer_before_edit_;
+        const bool remembered=has_remembered_login_; const auto cache=active_cache_file_;
+        const auto device=current_device_id_;
+        QSettings settings;QMap<QString,QVariant> authSettings;settings.beginGroup("auth");
+        for(const auto& key:settings.allKeys())authSettings.insert(key,settings.value(key));settings.endGroup();
+        const auto restore=qScopeGuard([&] {
+            modal_host_->dismissAll();settle();client_=owner;store_=savedStore;session_generation_=generation;
+            logged_in_=true;connecting_=false;has_remembered_login_=remembered;active_cache_file_=cache;
+            current_device_id_=device;user_->setText(username);password_->setText(password);display_name_->setText(display);
+            settings.remove("auth");settings.beginGroup("auth");for(auto i=authSettings.cbegin();i!=authSettings.cend();++i)settings.setValue(i.key(),i.value());settings.endGroup();
+            owner->connect("preview",0);owner->login(str(username),"preview","ui");
+            conversation_->setText(qstr(store_.selected_conversation_id()));render_store();
+            apply_composer_snapshot(oldDraft);composer_drafts_=oldDrafts;composer_before_edit_=oldBefore;resize(previousSize);
+        });
+        const auto preserved=[&] {return client_==owner && session_generation_==generation
+            && store_.current_user_id()==actor && store_.account_scope()==scope
+            && user_->text()==username && password_->text()==password
+            && store_.conversations().size()==savedStore.conversations().size();};
+        modal_host_->dismissAll();show_settings_hub();settle();
+        auto* hub=qobject_cast<QDialog*>(first_top_level("settingsHubModal"));require(hub,"account-menu hub missing");
+        auto* more=hub->findChild<QToolButton*>("settingsMore");require(more,"account-menu button missing");
+        bool menuOk=false;
+        QTimer::singleShot(0,this,[&] {
+            auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;
+            const auto actions=menu->actions();
+            menuOk=actions.size()==3 && actions[0]->text()=="Add Account"
+                && actions[1]->text()=="Edit profile" && actions[2]->text()=="Log out"
+                && actions[2]->property("attention").toBool();
+            for(auto* action:actions) {
+                auto* native=qobject_cast<QWidgetAction*>(action);auto* row=native?native->defaultWidget():nullptr;
+                if(!row){menuOk=false;continue;}
+                const auto pixels=row->grab().toImage();const auto dpr=pixels.devicePixelRatio();
+                const auto bg=pixels.pixelColor(0,0);int coverage=0;
+                for(int y=qRound(5*dpr);y<qRound(29*dpr)&&y<pixels.height();++y)
+                    for(int x=qRound(15*dpr);x<qRound(39*dpr)&&x<pixels.width();++x) {
+                        const auto ink=pixels.pixelColor(x,y);
+                        coverage+=std::abs(ink.red()-bg.red())+std::abs(ink.green()-bg.green())+std::abs(ink.blue()-bg.blue())>35;
+                    }
+                menuOk=menuOk && coverage>10;
+            }
+            if(!args_.smoke_save_dir.empty())menu->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("settings-root-more.png"));
+            menu->close();if(actions.size()==3)actions[0]->trigger();
+        });
+        more->click();settle();require(menuOk,"Root More differs from source three native actions");
+        require(login_dialog_ && login_dialog_->property("secondaryAccount").toBool() && preserved(),"Add Account replaced active session");
+        auto* phone=login_dialog_->findChild<QLineEdit*>("loginPhoneInput");require(phone,"secondary phone absent");phone->setText("2025550100");
+        auto* tabs=login_dialog_->findChild<QTabWidget*>("loginModeTabs");tabs->setCurrentIndex(4);
+        login_submit_->click();require(login_status_->text().contains("unavailable") && phone->text()=="2025550100" && preserved(),"secondary submit lost current account or candidate input");
+        login_dialog_->reject();settle();require(size()==previousSize && preserved() && hub->isVisible(),"secondary Cancel failed window/account restoration");
+        QTimer::singleShot(0,this,[&] {
+            auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;
+            auto* action=menu->actions().front();++session_generation_;menu->close();action->trigger();
+        });
+        more->click();settle();require(!login_dialog_ && client_==owner,"stale Root More dispatched Add Account");session_generation_=generation;
+        const auto answer=[&](bool yes,bool stale) {
+            QTimer::singleShot(0,this,[&,yes,stale] {
+                auto* dialog=modal_host_->activeDialog();if(!dialog)return;
+                if(stale)++session_generation_;
+                for(auto* button:dialog->findChildren<QPushButton*>())if(button->text()==(yes?"Log out":"Cancel")){button->click();return;}
+                dialog->reject();
+            });
+        };
+        answer(false,false);show_logout_confirmation();require(preserved(),"logout Cancel retired account");
+        answer(true,true);show_logout_confirmation();require(client_==owner && logged_in_,"stale logout confirmation retired account");session_generation_=generation;
+        answer(true,false);show_logout_confirmation();settle();
+        require(!client_ && !logged_in_ && store_.conversations().empty() && user_->text().isEmpty()
+            && password_->text().isEmpty() && composer_->text().isEmpty() && composer_drafts_.isEmpty()
+            && login_dialog_ && !login_dialog_->property("secondaryAccount").toBool(),"confirmed logout did not retire local state and open primary auth");
+        std::cout<<"[ok] actual Settings Root More/source-three-actions/attention/secondary-cancel-error-preservation/stale-menu/logout-cancel-stale-local-retirement\n";
     }
 
     void check_preview_literal_marker_policy() {
@@ -25743,11 +25897,17 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             require(wait_for([this] { return first_top_level("accountDrawer") != nullptr; }), "account drawer missing");
             auto* add_account = first_top_level("accountDrawer")->findChild<QPushButton*>("drawerAddAccountButton");
             require(add_account, "Add Account control missing");
+            const auto retained_client=client_;const auto retained_user=user_->text();
+            const auto retained_password=password_->text();const auto retained_drafts=composer_drafts_.size();
+            const auto retained_messages=store_.conversations().size();const auto retained_generation=session_generation_;
             add_account->click();
-            require(!client_ && store_.conversations().empty() && store_.sync_cursors().empty()
-                    && user_->text().isEmpty() && password_->text().isEmpty() && composer_->text().isEmpty() && composer_drafts_.isEmpty(),
-                    "Add Account retained former account state, drafts or credentials");
-            std::cout << "[ok ] Add Account resets former messages, cursors and credentials\n";
+            require(client_==retained_client && store_.conversations().size()==retained_messages
+                    && user_->text()==retained_user && password_->text()==retained_password
+                    && composer_drafts_.size()==retained_drafts && session_generation_==retained_generation
+                    && login_dialog_ && login_dialog_->property("secondaryAccount").toBool(),
+                    "Add Account destroyed active messages, drafts or credentials before authentication");
+            login_dialog_->reject();
+            std::cout << "[ok ] Add Account preserves active account until another account is authenticated\n";
             std::cout << "desktop ui workflow smoke ok\n";
             qApp->exit(0);
         } catch (const std::exception& error) {

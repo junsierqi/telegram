@@ -10,6 +10,7 @@
 class QScrollArea;
 class QToolButton;
 class QAbstractButton;
+class QIcon;
 
 namespace telegram_like::client::app_desktop {
 
@@ -30,6 +31,8 @@ private:
 QAbstractButton* createNativeStarsTopUpButton(QWidget* parent);
 QImage nativePromoCreditStar(int height,qreal dpr);
 QWidget* createNativePromoDivider(QWidget* parent);
+QString nativePromoSourceLabel(const char* key);
+QIcon nativePromoSourceIcon(const QString& symbol,const QColor& color);
 
 // Provider-formatted display values; this model grants no purchase capability.
 struct NativePremiumSubscriptionOption {

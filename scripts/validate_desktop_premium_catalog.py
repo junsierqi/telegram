@@ -39,6 +39,8 @@ def main():
     assert credits['star_top']==39 and credits['title_font']==15 and credits['about_max_width']==236
     assert credits['action_padding']==[62,8,22,8] and credits['vertical_skip']==6
     assert set(credits['icons'])=={'gift','earn','stats','add'} and value['labels']['lng_credits_summary_title']=='Telegram Stars'
+    assert set(value['layout']['settings_more'])=={'add','edit','logout'}
+    assert all(value['labels'][key] for key in ('lng_menu_add_account','lng_settings_information','lng_settings_logout','lng_sure_logout','lng_cancel'))
     assert value['details']['stories']['footer'].startswith('* Available')
     for detail in value['details'].values():
         assert all(row['title'] and row['about']['one'] and row['about']['other'] for row in detail['rows'])

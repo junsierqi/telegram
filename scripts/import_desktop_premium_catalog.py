@@ -151,6 +151,11 @@ def generate(reference):
     credits=dict(button_width=scalar('width',credits_button),button_height=scalar('height',credits_button),button_text_top=scalar('textTop',credits_button),star_top=scalar('starTopSkip',credits_cover),title_font=int(re.search(r'titleFont:\s*font\((\d+)px',credits_cover)[1]),about_max_width=scalar('aboutMaxWidth',credits_cover),row_padding=padding('boxRowPadding',ui_layers),action_padding=padding('padding',styles.split('settingsCreditsButton:',1)[1].split('}',1)[0]),divider_height=scalar('boxDividerHeight',ui_widgets),vertical_skip=scalar('defaultVerticalListSkip',ui_basic),icons={key:icon_data(symbol)for key,symbol in [('gift','settingsButtonIconGift'),('earn','settingsButtonIconEarn'),('stats','menuIconStats')]})
     credits['icons']['add']=icon_data('settingsIconAdd')
     layout['credits']=credits
+    read('Telegram/SourceFiles/settings/sections/settings_main.cpp')
+    read('Telegram/SourceFiles/window/window_controller.cpp')
+    for key in ('lng_menu_add_account','lng_settings_information','lng_settings_logout','lng_sure_logout','lng_cancel'):
+        labels[key]=strings[key]
+    layout['settings_more']={key:icon_data(symbol)for key,symbol in [('add','menuIconAddAccount'),('edit','menuIconEdit'),('logout','menuIconLeaveAttention')]}
     details=dict(double_limits=dict(title=strings['lng_premium_summary_subtitle_double_limits'],rows=limit_rows),stories=dict(title=strings['lng_premium_summary_subtitle_stories'],rows=story_rows,footer=strings['lng_premium_stories_about_mobile']),business=dict(title=strings['lng_business_title'],rows=business_rows))
     read('Telegram/SourceFiles/ui/vertical_list.cpp');read_ui('ui/widgets/box_content_divider.cpp');read_ui('ui/widgets/labels.cpp')
     dividers={kind:[base64.b64encode(read_ui_bytes('icons/box_divider_'+kind+('' if scale==1 else '@'+str(scale)+'x')+'.png')).decode()for scale in (1,2,3)]for kind in ('top','bottom')}

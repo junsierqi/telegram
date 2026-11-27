@@ -270,6 +270,17 @@ private:
     NativeRippleAnimation ripple_;bool stars_;
 };
 QAbstractButton* createNativeStarsTopUpButton(QWidget* parent){return new SubscriptionButton(parent,true);}
+QString nativePromoSourceLabel(const char* key){return catalog()["labels"].toObject()[key].toString();}
+QIcon nativePromoSourceIcon(const QString& symbol,const QColor& color){
+    QIcon result;const auto layers=catalog()["masks"].toObject()[symbol].toArray();
+    if(layers.isEmpty())return result;
+    for(const int scale:{1,2,3}){
+        QImage frame(QSize(24,24)*scale,QImage::Format_ARGB32_Premultiplied);frame.setDevicePixelRatio(scale);frame.fill(Qt::transparent);
+        QPainter p(&frame);for(const auto& raw:layers){const auto layer=raw.toObject();const auto offset=layer["offset"].toArray();p.drawImage(QPoint(offset[0].toInt(),offset[1].toInt()),premiumMask(layer,scale,color));}
+        p.end();result.addPixmap(QPixmap::fromImage(frame));
+    }
+    return result;
+}
 QImage nativePromoCreditStar(int height,qreal dpr) {
     auto bytes=QByteArray::fromBase64(catalog()["star_svg"].toString().toLatin1());
     const QGradientStops colors={{0,native_theme_color("creditsBg1",QColor("#f8b532"))},{1,native_theme_color("creditsBg2",QColor("#f19d18"))}};
