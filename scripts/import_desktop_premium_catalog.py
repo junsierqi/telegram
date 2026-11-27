@@ -136,6 +136,21 @@ def generate(reference):
     for key in ('lng_premium_subscribe_months_1','lng_premium_subscribe_months_6','lng_premium_subscribe_months_12','lng_premium_subscribe_months_24','lng_premium_subscribe_total','lng_premium_subscribe_button','lng_premium_gift_per','lng_months#one','lng_months#other'):
         labels[key]=strings[key]
     read('Telegram/SourceFiles/ui/widgets/gradient_round_button.cpp')
+    credits_source=read('Telegram/SourceFiles/settings/sections/settings_credits.cpp').decode()
+    credits_style=read('Telegram/SourceFiles/ui/effects/credits.style').decode()
+    read('Telegram/SourceFiles/ui/effects/premium_top_bar.cpp')
+    read('Telegram/SourceFiles/ui/effects/credits_graphics.cpp')
+    read('Telegram/SourceFiles/settings/settings_credits_graphics.cpp')
+    read('Telegram/SourceFiles/lang/lang_tag.cpp')
+    read('Telegram/SourceFiles/boxes/gift_credits_box.cpp')
+    credits_button=credits_style.split('creditsSettingsBigBalanceButton:',1)[1].split('}',1)[0]
+    credits_cover=credits_style.split('creditsPremiumCover:',1)[1].split('creditsCurrencyCoverLottieSize:',1)[0]
+    credit_keys=('lng_credits_summary_title','lng_credits_summary_about','lng_credits_summary_balance','lng_credits_balance_me_count','lng_credits_topup_button','lng_credits_stats_button','lng_credits_gift_button','lng_credits_earn_button')
+    labels.update({key:strings[key]for key in credit_keys})
+    styles+='\n'+read('Telegram/SourceFiles/ui/menu_icons.style').decode()
+    credits=dict(button_width=scalar('width',credits_button),button_height=scalar('height',credits_button),button_text_top=scalar('textTop',credits_button),star_top=scalar('starTopSkip',credits_cover),title_font=int(re.search(r'titleFont:\s*font\((\d+)px',credits_cover)[1]),about_max_width=scalar('aboutMaxWidth',credits_cover),row_padding=padding('boxRowPadding',ui_layers),action_padding=padding('padding',styles.split('settingsCreditsButton:',1)[1].split('}',1)[0]),divider_height=scalar('boxDividerHeight',ui_widgets),vertical_skip=scalar('defaultVerticalListSkip',ui_basic),icons={key:icon_data(symbol)for key,symbol in [('gift','settingsButtonIconGift'),('earn','settingsButtonIconEarn'),('stats','menuIconStats')]})
+    credits['icons']['add']=icon_data('settingsIconAdd')
+    layout['credits']=credits
     details=dict(double_limits=dict(title=strings['lng_premium_summary_subtitle_double_limits'],rows=limit_rows),stories=dict(title=strings['lng_premium_summary_subtitle_stories'],rows=story_rows,footer=strings['lng_premium_stories_about_mobile']),business=dict(title=strings['lng_business_title'],rows=business_rows))
     read('Telegram/SourceFiles/ui/vertical_list.cpp');read_ui('ui/widgets/box_content_divider.cpp');read_ui('ui/widgets/labels.cpp')
     dividers={kind:[base64.b64encode(read_ui_bytes('icons/box_divider_'+kind+('' if scale==1 else '@'+str(scale)+'x')+'.png')).decode()for scale in (1,2,3)]for kind in ('top','bottom')}

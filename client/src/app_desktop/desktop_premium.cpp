@@ -44,13 +44,13 @@ QFont textFont(int size,bool bold=false) {
     QFont result("Open Sans"); result.setPixelSize(size);
     result.setWeight(bold ? QFont::DemiBold : QFont::Normal); return result;
 }
-std::unique_ptr<QTextLayout> coverAbout(int width) {
-    const auto parts=catalog()["labels"].toObject()["lng_premium_summary_top_about"].toString().split("**");
+std::unique_ptr<QTextLayout> coverAbout(int width,bool stars=false) {
+    const auto parts=catalog()["labels"].toObject()[stars?"lng_credits_summary_about":"lng_premium_summary_top_about"].toString().split("**");
     QString text;QList<QTextLayout::FormatRange> formats;
     for(int i=0;i<parts.size();++i){if(i%2){QTextLayout::FormatRange range;range.start=text.size();range.length=parts[i].size();range.format.setFontWeight(QFont::DemiBold);formats.push_back(range);}text+=parts[i];}
     auto layout=std::make_unique<QTextLayout>(text,textFont(12));layout->setFormats(formats);
     QTextOption option;option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);layout->setTextOption(option);
-    layout->beginLayout();for(int i=0;;++i){auto line=layout->createLine();if(!line.isValid())break;line.setLineWidth(std::max(1,width-48));line.setPosition(QPointF(0,i*18));}layout->endLayout();return layout;
+    layout->beginLayout();for(int i=0;;++i){auto line=layout->createLine();if(!line.isValid())break;line.setLineWidth(std::max(1,stars?std::min(width-48,catalog()["layout"].toObject()["credits"].toObject()["about_max_width"].toInt()):width-48));line.setPosition(QPointF(0,i*18));}layout->endLayout();return layout;
 }
 QGradientStops buttonStops() { return {{0,native_theme_color("premiumButtonBg1",QColor("#55a5ff"))},{.6,native_theme_color("premiumButtonBg2",QColor("#a767ff"))},{1,native_theme_color("premiumButtonBg3",QColor("#db5c9d"))}}; }
 QGradientStops iconStops() { const auto buttons=buttonStops();return {{0,native_theme_color("premiumIconBg1",QColor("#f38926"))},{.28,native_theme_color("premiumIconBg2",QColor("#e44456"))},{.55,buttons[1].second},{.75,buttons[0].second},{1,native_theme_color("premiumIconBg3",QColor("#4acd43"))}}; }
@@ -121,27 +121,6 @@ private:
     QJsonObject value_;int index_,count_;QLabel* title_;QLabel* about_;QLabel* badge_=nullptr;
 };
 
-class Cover final : public QWidget {
-public:
-    Cover(QWidget* parent):QWidget(parent){setObjectName("premiumCover");}
-    bool subscribed=false;int expandedHeight=238;
-    int naturalHeight(int width)const {
-        return subscribed ? 202 : 202+std::max(0,coverAbout(width)->lineCount()*18-18);
-    }
-protected:
-    void paintEvent(QPaintEvent*)override {
-        QPainter p(this);p.setRenderHint(QPainter::Antialiasing);QLinearGradient gradient(QPointF(0,height()*2./3),QPointF(width(),height()/3.));gradient.setStops(buttonStops());
-        const bool dark=design::is_dark_theme();if(dark){p.fillRect(rect(),native_theme_color("boxBg",QColor(design::active_theme().surface)));p.fillRect(rect(),native_theme_color("shadowFg",QColor(0,0,0,24)));p.fillRect(rect(),native_theme_color("shadowFg",QColor(0,0,0,24)));}else p.fillRect(rect(),gradient);
-        const qreal progress=std::clamp(qreal(height()-56)/std::max(1,expandedHeight-56),qreal(0),qreal(1));
-        const qreal body=1.-std::clamp((1.-progress)/.90,qreal(0),qreal(1));
-        if(body>0){p.save();p.setOpacity(body);auto bytes=QByteArray::fromBase64(catalog()["star_svg"].toString().toLatin1());if(dark){QByteArray stops;for(const auto& stop:buttonStops())stops+="<stop offset='"+QByteArray::number(stop.first)+"' stop-color='"+stop.second.name().toLatin1()+"'/>";bytes.replace("gradientPlaceholder","<linearGradient id='Gradient2' x1='0' x2='1' y1='1' y2='0'>"+stops+"</linearGradient>");bytes.replace("#fff","url(#Gradient2)");}QSvgRenderer svg(bytes);svg.render(&p,QRectF((width()-84*body)/2.,37*body,84*body,81*body));p.restore();}
-        const auto labels=catalog()["labels"].toObject();const auto title=labels[subscribed?"lng_premium_summary_title_subscribed":"lng_premium_summary_title"].toString();
-        const auto titleFont=textFont(16,true);QPainterPath path;path.addText(0,QFontMetrics(titleFont).ascent(),titleFont,title);const auto bounds=path.boundingRect();
-        p.save();p.translate(56+((width()-bounds.width())/2.-56)*progress,20+(136-20)*progress);p.translate(bounds.center());p.scale(1.+.15*progress,1.+.15*progress);p.translate(-bounds.center());p.fillPath(path,Qt::white);p.restore();
-        if(body>0&&!subscribed){auto about=coverAbout(width());p.save();p.setOpacity(body);p.setPen(Qt::white);about->draw(&p,QPointF(24,37*body+81*body+18+bounds.height()+11));p.restore();}
-    }
-};
-
 class FeatureDot final : public NativeSettingsRow {
 public:
     FeatureDot(int index,int count,QWidget* parent):NativeSettingsRow({}, {}, {},parent),index_(index),count_(count){setFixedSize(14,14);setFocusPolicy(Qt::StrongFocus);setCursor(Qt::PointingHandCursor);}
@@ -151,6 +130,23 @@ protected:
 private:int index_,count_;
 };
 }
+
+NativePromoCover::NativePromoCover(Kind kind,QWidget* parent):QWidget(parent),kind_(kind){setObjectName(kind==Kind::Stars?"starsCover":"premiumCover");}
+    int NativePromoCover::naturalHeight(int width)const {
+        return subscribed ? 202 : 202+std::max(0,coverAbout(width,kind_==Kind::Stars)->lineCount()*18-18);
+    }
+    void NativePromoCover::paintEvent(QPaintEvent*) {
+        const bool stars=kind_==Kind::Stars;const auto credits=catalog()["layout"].toObject()["credits"].toObject();const int starTop=stars?credits["star_top"].toInt():37;
+        QPainter p(this);p.setRenderHint(QPainter::Antialiasing);QLinearGradient gradient(QPointF(0,height()*2./3),QPointF(width(),height()/3.));gradient.setStops(buttonStops());
+        const bool dark=design::is_dark_theme();if(stars){p.fillRect(rect(),native_theme_color("boxBg",QColor(design::active_theme().surface)));}else if(dark){p.fillRect(rect(),native_theme_color("boxBg",QColor(design::active_theme().surface)));p.fillRect(rect(),native_theme_color("shadowFg",QColor(0,0,0,24)));p.fillRect(rect(),native_theme_color("shadowFg",QColor(0,0,0,24)));}else p.fillRect(rect(),gradient);
+        const qreal progress=std::clamp(qreal(height()-56)/std::max(1,expandedHeight-56),qreal(0),qreal(1));
+        const qreal body=1.-std::clamp((1.-progress)/.90,qreal(0),qreal(1));
+        if(body>0){p.save();p.setOpacity(body);auto bytes=QByteArray::fromBase64(catalog()["star_svg"].toString().toLatin1());if(dark||stars){QByteArray stops;const auto colors=stars?QGradientStops{{0,native_theme_color("creditsBg1",QColor("#f8b532"))},{1,native_theme_color("creditsBg2",QColor("#f19d18"))}}:buttonStops();for(const auto& stop:colors)stops+="<stop offset='"+QByteArray::number(stop.first)+"' stop-color='"+stop.second.name().toLatin1()+"'/>";bytes.replace("gradientPlaceholder","<linearGradient id='Gradient2' x1='0' x2='1' y1='1' y2='0'>"+stops+"</linearGradient>");bytes.replace("#fff","url(#Gradient2)");}QSvgRenderer svg(bytes);svg.render(&p,QRectF((width()-84*body)/2.,starTop*body,84*body,81*body));p.restore();}
+        const auto labels=catalog()["labels"].toObject();const auto title=labels[stars?"lng_credits_summary_title":subscribed?"lng_premium_summary_title_subscribed":"lng_premium_summary_title"].toString();
+        const auto titleFont=textFont(stars?credits["title_font"].toInt():16,true);QPainterPath path;path.addText(0,QFontMetrics(titleFont).ascent(),titleFont,title);const auto bounds=path.boundingRect();
+        p.save();p.translate(56+((width()-bounds.width())/2.-56)*progress,20+(starTop+81+18-20)*progress);p.translate(bounds.center());p.scale(1.+.15*progress,1.+.15*progress);p.translate(-bounds.center());p.fillPath(path,stars?native_theme_color("windowBoldFg",ink()):QColor(Qt::white));p.restore();
+        if(body>0&&!subscribed){auto about=coverAbout(width(),stars);p.save();p.setOpacity(body);p.setPen(stars?native_theme_color("boxTitleFg",ink()):QColor(Qt::white));about->draw(&p,QPointF(stars?(width()-std::min(width()-48,credits["about_max_width"].toInt()))/2.:24,starTop*body+81*body+18+bounds.height()+11));p.restore();}
+    }
 
 QJsonObject subscriptionLayout(){return catalog()["layout"].toObject()["subscription"].toObject();}
 QMargins subscriptionMargins(const char* name) {
@@ -242,16 +238,25 @@ private:
 };
 class SubscriptionButton final:public NativeSettingsRow {
 public:
-    explicit SubscriptionButton(QWidget* parent):NativeSettingsRow({},{},{},parent),ripple_(this){
-        setObjectName("premiumSubscribe");setFocusPolicy(Qt::StrongFocus);setCursor(Qt::PointingHandCursor);setFixedHeight(subscriptionLayout()["button_height"].toInt());
+    explicit SubscriptionButton(QWidget* parent,bool stars=false):NativeSettingsRow({},{},{},parent),ripple_(this),stars_(stars){
+        setObjectName(stars?"starsTopUp":"premiumSubscribe");setFocusPolicy(Qt::StrongFocus);setCursor(Qt::PointingHandCursor);setFixedHeight(style()["button_height"].toInt());
     }
 protected:
     void paintEvent(QPaintEvent*)override {
         QPainter p(this);p.setRenderHint(QPainter::Antialiasing);QPainterPath clip;const int radius=subscriptionLayout()["button_radius"].toInt();clip.addRoundedRect(rect(),radius,radius);p.setClipPath(clip);
-        QLinearGradient gradient(rect().topLeft(),rect().bottomRight());gradient.setStops(buttonStops());p.fillRect(rect(),gradient);ripple_.paint(p,QColor(0,0,0,36));
+        QLinearGradient gradient(rect().topLeft(),rect().bottomRight());gradient.setStops(buttonStops());
+        const auto active=native_theme_color("activeButtonBg",QColor(design::active_theme().primary));
+        if(stars_)p.fillRect(rect(),native_theme_color(underMouse()?"activeButtonBgOver":"activeButtonBg",active));else p.fillRect(rect(),gradient);ripple_.paint(p,QColor(0,0,0,36));
         if(hasFocus()){p.setPen(QPen(native_theme_color("premiumButtonFg",Qt::white),1));p.setBrush(Qt::NoBrush);p.drawRoundedRect(rect().adjusted(2,2,-2,-2),radius,radius);}
         p.setFont(textFont(13,true));p.setPen(native_theme_color("premiumButtonFg",Qt::white));
-        p.drawText(QRect(8,subscriptionLayout()["button_text_top"].toInt(),std::max(1,width()-16),height()),Qt::AlignHCenter|Qt::AlignTop,p.fontMetrics().elidedText(text(),Qt::ElideRight,std::max(1,width()-16)));
+        if(stars_){
+            const auto label=p.fontMetrics().elidedText(text(),Qt::ElideRight,std::max(1,width()-48));
+            const int start=(width()-24-p.fontMetrics().horizontalAdvance(" "+label))/2,top=(height()-20)/2;
+            p.setPen(Qt::NoPen);p.setBrush(native_theme_color("activeButtonFg",Qt::white));p.drawEllipse(QRectF(start+2,top+2,16,16));
+            const auto symbol=catalog()["layout"].toObject()["credits"].toObject()["icons"].toObject()["add"].toString();
+            for(const auto& raw:catalog()["masks"].toObject()[symbol].toArray())p.drawImage(QPointF(start,top),premiumMask(raw.toObject(),devicePixelRatioF(),active));
+            p.setPen(native_theme_color("activeButtonFg",Qt::white));p.drawText(QRect(start+24,style()["button_text_top"].toInt(),width()-start-24,height()),Qt::AlignLeft|Qt::AlignTop," "+label);
+        }else p.drawText(QRect(8,style()["button_text_top"].toInt(),std::max(1,width()-16),height()),Qt::AlignHCenter|Qt::AlignTop,p.fontMetrics().elidedText(text(),Qt::ElideRight,std::max(1,width()-16)));
     }
     void mousePressEvent(QMouseEvent* e)override{if(isEnabled()&&e->button()==Qt::LeftButton)ripple_.start(e->position(),rect());NativeSettingsRow::mousePressEvent(e);}
     void mouseReleaseEvent(QMouseEvent* e)override{ripple_.stop();NativeSettingsRow::mouseReleaseEvent(e);}
@@ -260,8 +265,21 @@ protected:
     void hideEvent(QHideEvent* e)override{ripple_.clear();NativeSettingsRow::hideEvent(e);}
     void focusOutEvent(QFocusEvent* e)override{ripple_.clear();NativeSettingsRow::focusOutEvent(e);}
     void changeEvent(QEvent* e)override{if(e->type()==QEvent::EnabledChange&&!isEnabled())ripple_.clear();NativeSettingsRow::changeEvent(e);}
-private:NativeRippleAnimation ripple_;
+private:
+    QJsonObject style()const{return stars_?catalog()["layout"].toObject()["credits"].toObject():subscriptionLayout();}
+    NativeRippleAnimation ripple_;bool stars_;
 };
+QAbstractButton* createNativeStarsTopUpButton(QWidget* parent){return new SubscriptionButton(parent,true);}
+QImage nativePromoCreditStar(int height,qreal dpr) {
+    auto bytes=QByteArray::fromBase64(catalog()["star_svg"].toString().toLatin1());
+    const QGradientStops colors={{0,native_theme_color("creditsBg1",QColor("#f8b532"))},{1,native_theme_color("creditsBg2",QColor("#f19d18"))}};
+    QByteArray stops;for(const auto& stop:colors)stops+="<stop offset='"+QByteArray::number(stop.first)+"' stop-color='"+stop.second.name().toLatin1()+"'/>";
+    bytes.replace("gradientPlaceholder","<linearGradient id='Gradient2' x1='0' x2='1' y1='1' y2='0'>"+stops+"</linearGradient>");bytes.replace("#fff","url(#Gradient2)");
+    bytes.replace("stroke=\"none\"","stroke=\""+native_theme_color("creditsStroke",QColor("#de971b")).name().toLatin1()+"\"");bytes.replace("stroke-width=\"1\"","stroke-width=\"3\"");
+    QSvgRenderer svg(bytes);svg.setViewBox(svg.viewBoxF().adjusted(-3,-3,3,3));
+    QImage result(QSize(qCeil(height*dpr),qCeil(height*dpr)),QImage::Format_ARGB32_Premultiplied);result.setDevicePixelRatio(dpr);result.fill(Qt::transparent);
+    QPainter p(&result);svg.render(&p,QRectF(.6,.6,height-1.2,height-1.2));return result;
+}
 void paintPremiumDivider(QWidget* widget,QPainter& p) {
     p.fillRect(widget->rect(),native_theme_color("boxDividerBg",QColor(design::active_theme().surface_muted)));
     const int scale=std::clamp(qCeil(widget->devicePixelRatioF()),1,3);
@@ -276,9 +294,10 @@ class SubscriptionDivider final:public QWidget {
 public:explicit SubscriptionDivider(QWidget* parent):QWidget(parent){setObjectName("premiumSubscriptionDivider");setFixedHeight(subscriptionLayout()["divider_height"].toInt());}
 protected:void paintEvent(QPaintEvent*)override{QPainter p(this);paintPremiumDivider(this,p);}
 };
+QWidget* createNativePromoDivider(QWidget* parent){return new SubscriptionDivider(parent);}
 
 struct NativePremiumPage::Impl {
-    QScrollArea* scroll=nullptr;Cover* cover=nullptr;QWidget* body=nullptr;QWidget* spacer=nullptr;
+    QScrollArea* scroll=nullptr;NativePromoCover* cover=nullptr;QWidget* body=nullptr;QWidget* spacer=nullptr;
     QToolButton* back=nullptr;QToolButton* close=nullptr;QStringList ids;
     QWidget* options=nullptr;QWidget* footer=nullptr;SubscriptionButton* subscribe=nullptr;
     QVector<NativePremiumSubscriptionOption> offers;QVector<SubscriptionRow*> offerRows;
@@ -332,7 +351,7 @@ NativePremiumPage::NativePremiumPage(QWidget* parent,QScrollArea* scroll,QToolBu
     s.options=new QWidget(s.body);s.options->setObjectName("premiumSubscriptionOptions");new QVBoxLayout(s.options);s.options->hide();rows->addWidget(s.options);rows->addSpacing(14);
     const auto features=catalog()["features"].toArray();
     for(int i=0;i<features.size();++i){const auto feature=features[i].toObject();const auto id=feature["id"].toString();s.ids.push_back(id);auto* row=new FeatureRow(feature,i,features.size(),s.body);rows->addWidget(row);connect(row,&QAbstractButton::clicked,this,[this,id]{if(featureRequested)featureRequested(id);});}
-    rows->addStretch();s.scroll->setWidget(s.body);s.cover=new Cover(this);
+    rows->addStretch();s.scroll->setWidget(s.body);s.cover=new NativePromoCover(NativePromoCover::Kind::Premium,this);
     s.footer=new QWidget(this);s.footer->setObjectName("premiumSubscribeFooter");auto* footer=new QVBoxLayout(s.footer);footer->setContentsMargins(subscriptionMargins("button_padding"));footer->setSpacing(0);s.subscribe=new SubscriptionButton(s.footer);footer->addWidget(s.subscribe);s.footer->hide();layout->addWidget(s.footer);
     connect(s.subscribe,&QAbstractButton::clicked,this,[this]{
         auto& state=*impl_;if(state.cover->subscribed||!state.purchaseAvailable)return;

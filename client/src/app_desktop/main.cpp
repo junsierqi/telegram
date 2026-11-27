@@ -11,6 +11,7 @@
 #include "app_desktop/desktop_media_timestamps.h"
 #include "app_desktop/desktop_auto_download.h"
 #include "app_desktop/desktop_premium.h"
+#include "app_desktop/desktop_stars.h"
 #include "app_desktop/desktop_short_info.h"
 #include "app_desktop/desktop_qr_export.h"
 #include "app_desktop/assets/native/qrcodegen/qrcodegen.hpp"
@@ -15929,9 +15930,43 @@ protected:
         QObject::connect(slider,&QSlider::sliderReleased,dialog,[this,slider,toggle] { QSettings().setValue("appearance/interface_scale",slider->value()); toggle->setChecked(false); show_information(this,"Interface scale","Restart the application to apply the new interface scale."); });
         QObject::connect(toggle,&QPushButton::toggled,dialog,[](bool checked) { QSettings().setValue("appearance/default_interface_scale",checked); });
         layout->addSpacing(6); divider(); layout->addSpacing(6);
-        for(const auto& label:{QString("Telegram Premium"),QString("My Stars")}) { auto* button=new NativeSettingsRow(label,{},line_icon(label=="My Stars" ? "settings_stars" : "settings_premium",24,QColor(theme.primary))); layout->addWidget(button); button->setObjectName(label=="My Stars" ? "settingsHubStarsRow" : "settingsHubPremiumRow"); QObject::connect(button,&QPushButton::clicked,dialog,[this,label] { if(label=="Telegram Premium")show_native_premium_page();else statusBar()->showMessage("This account service does not support purchases or subscriptions.",4000); }); }
+        for(const auto& label:{QString("Telegram Premium"),QString("My Stars")}) { auto* button=new NativeSettingsRow(label,{},line_icon(label=="My Stars" ? "settings_stars" : "settings_premium",24,QColor(theme.primary))); layout->addWidget(button); button->setObjectName(label=="My Stars" ? "settingsHubStarsRow" : "settingsHubPremiumRow"); QObject::connect(button,&QPushButton::clicked,dialog,[this,label] { if(label=="Telegram Premium")show_native_premium_page();else show_native_stars_page(); }); }
         layout->addStretch(); present_dialog(dialog);
     }
+
+    bool apply_native_stars_balance(QPointer<desktop_ui::NativeStarsPage> page,
+            const std::shared_ptr<backend::ChatBackend>& owner,std::uint64_t generation,
+            const std::string& actor,const backend::AccountFeaturesResult& result) {
+        if(!page||!page->isVisible()||shutting_down_||client_!=owner||session_generation_!=generation||store_.current_user_id()!=actor)return false;
+        if(!result.ok||result.user_id!=actor||result.stars_balance<0){page->setAccessibleDescription("Stars account balance unavailable.");return false;}
+        page->setBalance(qint64(result.stars_balance));page->setAccessibleDescription({});return true;
+    }
+    QDialog* show_native_stars_page(){
+        auto* dialog=new QDialog(this);dialog->setObjectName("starsModal");dialog->setAttribute(Qt::WA_DeleteOnClose);dialog->setWindowTitle("Telegram Stars");
+        dialog->resize(392,std::max(260,std::min(700,centralWidget()->height()-30)));
+        auto* layout=new QVBoxLayout(dialog);layout->setContentsMargins(0,0,0,0);layout->setSpacing(0);
+        auto* scroll=new NativeSettingsScrollArea(dialog);scroll->setOverlayTopSkip(56);
+        auto* page=new desktop_ui::NativeStarsPage(dialog,scroll,new NativeTopBarButton("back",dialog),new NativeTopBarButton("close",dialog));layout->addWidget(page);
+        auto* hub=qobject_cast<QDialog*>(first_top_level("settingsHubModal"));const QPointer<QDialog> settingsRoot=hub&&hub->isVisible()?hub:nullptr;
+        page->backRequested=[guard=QPointer<QDialog>(dialog)]{if(guard)guard->reject();};
+        page->closeRequested=[guard=QPointer<QDialog>(dialog),settingsRoot]{if(guard)guard->reject();if(settingsRoot)settingsRoot->reject();};
+        const auto owner=client_;const auto generation=session_generation_;const auto actor=store_.current_user_id();
+        const auto valid=[this,window=QPointer<DesktopWindow>(this),page=QPointer<desktop_ui::NativeStarsPage>(page),owner,generation,actor]{return window&&page&&page->isVisible()&&!shutting_down_&&client_==owner&&session_generation_==generation&&store_.current_user_id()==actor;};
+        const auto unavailable=[this,valid,page=QPointer<desktop_ui::NativeStarsPage>(page)](const QString& service){
+            if(!valid())return;page->setProperty("starsRequestedService",service);show_native_toast(service+" aren't available for this account yet.",page);
+        };
+        page->topUpRequested=[unavailable]{unavailable("Stars top ups");};
+        page->giftRequested=[unavailable]{unavailable("Stars gifts");};
+        page->statisticsRequested=[unavailable]{unavailable("Stars statistics");};
+        page->earnRequested=[unavailable]{unavailable("Stars affiliate programs");};
+        present_dialog(dialog);
+        if(owner&&!actor.empty())std::thread([this,window=QPointer<DesktopWindow>(this),page=QPointer<desktop_ui::NativeStarsPage>(page),owner,generation,actor]{
+            const auto result=owner->account_features_get();
+            QMetaObject::invokeMethod(qApp,[this,window,page,owner,generation,actor,result]{if(window)apply_native_stars_balance(page,owner,generation,actor,result);},Qt::QueuedConnection);
+        }).detach();
+        return dialog;
+    }
+
 
     bool apply_native_premium_status(QPointer<desktop_ui::NativePremiumPage> page,
             const std::shared_ptr<backend::ChatBackend>& owner,std::uint64_t generation,
@@ -23498,6 +23533,44 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
 
+    void check_preview_stars(){
+        ensure_modal_host();const auto require=[](bool ok,const char* message){if(!ok)throw std::runtime_error(message);};
+        const auto capture=[this](QWidget* widget,const QString& name){qApp->processEvents();if(!args_.smoke_save_dir.empty())widget->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(name+".png"));};
+        modal_host_->dismissAll();show_settings_hub();qApp->processEvents();auto* hub=qobject_cast<QDialog*>(first_top_level("settingsHubModal"));require(hub,"Stars hub absent");
+        auto* trigger=hub->findChild<QAbstractButton*>("settingsHubStarsRow");require(trigger,"Stars row absent");trigger->click();qApp->processEvents();
+        auto* dialog=qobject_cast<QDialog*>(first_top_level("starsModal"));auto* page=dialog?dynamic_cast<desktop_ui::NativeStarsPage*>(dialog->findChild<QWidget*>("starsPage")):nullptr;require(page,"Stars route still status-only");
+        const QPointer<desktop_ui::NativeStarsPage> guard=page;const auto owner=client_;const auto generation=session_generation_;const auto actor=store_.current_user_id();
+        QElapsedTimer wait;wait.start();while(!page->balance()&&wait.elapsed()<3000){QCoreApplication::processEvents(QEventLoop::AllEvents,10);std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+        require(page->balance().has_value(),"Stars initial account reply did not arrive");
+        backend::AccountFeaturesResult result;result.ok=true;result.user_id=actor;result.stars_balance=14235;result.wallet_balance=987654;
+        require(apply_native_stars_balance(page,owner,generation,actor,result)&&page->balance()==14235,"Stars uses wrong balance field");
+        auto wrong=result;wrong.user_id="other_actor";wrong.stars_balance=20;
+        require(!apply_native_stars_balance(page,owner,generation,actor,wrong)&&page->balance()==14235,"Stars mismatched result accepted");
+        require(!apply_native_stars_balance(page,owner,generation+1,actor,result)&&!apply_native_stars_balance(page,owner,generation,"other_actor",result),"Stars stale session/actor accepted");
+        require(!apply_native_stars_balance(page,desktop_ui::make_preview_backend(),generation,actor,result),"Stars wrong provider accepted");
+        wrong=result;wrong.stars_balance=-1;require(!apply_native_stars_balance(page,owner,generation,actor,wrong)&&page->balance()==14235,"Stars invalid balance accepted");
+        auto* topUp=page->findChild<QAbstractButton*>("starsTopUp");auto* gift=page->findChild<QAbstractButton*>("starsAction_gift");auto* scroll=page->findChild<QScrollArea*>("starsScroll");
+        require(topUp&&gift&&scroll&&topUp->height()==40&&topUp->width()==240&&scroll->viewport()->width()==scroll->width(),"Main Stars source controls geometry/scroll");
+        capture(dialog,"stars-overview-runtime");topUp->click();require(page->property("starsRequestedService").toString()=="Stars top ups","Stars topup dispatch missing");
+        gift->click();require(page->property("starsRequestedService").toString()=="Stars gifts","Stars gift dispatch missing");
+        page->setProperty("starsRequestedService",QString());++session_generation_;topUp->click();gift->click();--session_generation_;
+        require(page->property("starsRequestedService").toString().isEmpty(),"Stars stale action dispatched");
+        page->setBalance(std::nullopt);capture(dialog,"stars-unknown-runtime");page->setBalance(0);capture(dialog,"stars-zero-runtime");
+        page->setBalance(14235);page->setCapabilities(true,true);dialog->resize(320,260);qApp->processEvents();scroll->verticalScrollBar()->setValue(scroll->verticalScrollBar()->maximum());qApp->processEvents();
+        require(page->findChild<QWidget*>("starsCover")->height()==56&&scroll->horizontalScrollBar()->maximum()==0,"Main Stars narrow/collapsed source state");
+        const auto compactFrame=dialog->grab().toImage();const auto dpr=compactFrame.devicePixelRatio();int goldPixels=0;
+        for(int y=qCeil(8*dpr);y<std::min(compactFrame.height(),qCeil(40*dpr));++y)for(int x=qCeil(160*dpr);x<std::min(compactFrame.width(),qCeil((dialog->width()-48)*dpr));++x){
+            const auto color=compactFrame.pixelColor(x,y);goldPixels+=color.red()>150&&color.green()>80&&color.red()>color.blue()*1.5;
+        }
+        require(goldPixels>2,"Main Stars compact balance has no rendered gold icon");capture(dialog,"stars-collapsed-runtime");
+        const auto lateGift=page->giftRequested;page->findChild<QToolButton*>("starsBack")->click();qApp->processEvents();require(hub->isVisible(),"Stars Back discarded settings");
+        require(!apply_native_stars_balance(guard,owner,generation,actor,result),"closed Stars page accepted late balance");lateGift();
+        trigger->click();qApp->processEvents();dialog=qobject_cast<QDialog*>(first_top_level("starsModal"));require(dialog,"Stars reopen absent");
+        const QPointer<QDialog> hubGuard=hub;dialog->findChild<QToolButton*>("starsClose")->click();qApp->processEvents();require(!hubGuard||!hubGuard->isVisible(),"Stars Close failed to close settings owner");modal_host_->dismissAll();
+        std::cout<<"[ok] actual Stars source-primary/40px-topup/real-stars-field/unknown-zero-invalid/narrow-collapse/provider-session-actor-result-closed-owner/back-close\n";
+    }
+
+
     void check_preview_premium() {
         ensure_modal_host();
         const auto require=[](bool ok,const char* message){if(!ok)throw std::runtime_error(message);};
@@ -23565,6 +23638,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         dialog->findChild<QToolButton*>("premiumClose")->click();qApp->processEvents();require(!hubGuard||!hubGuard->isVisible(),"Premium Close returned to Settings instead of closing its layer");
         modal_host_->dismissAll();open_account_features_surface("Premium");qApp->processEvents();dialog=qobject_cast<QDialog*>(first_top_level("premiumModal"));require(dialog,"Premium drawer route still opens account summary");dialog->reject();modal_host_->dismissAll();
         std::cout<<"[ok] actual Premium settings-route/native22features/scroll/back/close/feature-navigation/account-provider-session-actor/closed-owner guards\n";
+        check_preview_stars();
     }
 
     void check_preview_literal_marker_policy() {

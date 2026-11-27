@@ -34,6 +34,11 @@ def main():
     assert subscription['animation_duration']==120 and subscription['button_radius']==6
     assert subscription['subtitle_font']==11 and subscription['badge_font']==12
     assert value['labels']['lng_premium_subscribe_months_12']=='Annual'
+    credits=value['layout']['credits']
+    assert credits['button_width']==240 and credits['button_height']==40 and credits['button_text_top']==11
+    assert credits['star_top']==39 and credits['title_font']==15 and credits['about_max_width']==236
+    assert credits['action_padding']==[62,8,22,8] and credits['vertical_skip']==6
+    assert set(credits['icons'])=={'gift','earn','stats','add'} and value['labels']['lng_credits_summary_title']=='Telegram Stars'
     assert value['details']['stories']['footer'].startswith('* Available')
     for detail in value['details'].values():
         assert all(row['title'] and row['about']['one'] and row['about']['other'] for row in detail['rows'])
@@ -44,7 +49,8 @@ def main():
                 assert b'<svg' in base64.b64decode(layer['svg']);continue
             for scale,encoded in enumerate(layer['png'],1):
                 image=Image.open(io.BytesIO(base64.b64decode(encoded))).convert('RGBA')
-                assert image.size==(24*scale,24*scale),(layer['source'],image.size)
+                side=20 if layer['source']=='settings/add' else 24
+                assert image.size==(side*scale,side*scale),(layer['source'],image.size)
                 pixels=image.get_flattened_data() if hasattr(image,'get_flattened_data') else image.getdata()
                 coverage=[round((r*11+g*16+b*5)/32)*a//255 for r,g,b,a in pixels]
                 assert min(coverage)==0 and max(coverage)>240,layer['source']

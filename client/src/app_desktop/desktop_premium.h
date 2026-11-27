@@ -1,5 +1,6 @@
 #pragma once
 #include <QWidget>
+#include <QImage>
 #include <QStringList>
 #include <QMap>
 #include <QVector>
@@ -8,8 +9,27 @@
 #include <optional>
 class QScrollArea;
 class QToolButton;
+class QAbstractButton;
 
 namespace telegram_like::client::app_desktop {
+
+// Premium and Stars share the source TopBar cover, including its 2D fallback.
+class NativePromoCover final : public QWidget {
+public:
+    enum class Kind { Premium,Stars };
+    explicit NativePromoCover(Kind kind,QWidget* parent=nullptr);
+    bool subscribed=false;
+    int expandedHeight=238;
+    int naturalHeight(int width) const;
+protected:
+    void paintEvent(QPaintEvent*) override;
+private:
+    Kind kind_;
+};
+// Same native keyboard/ripple primitive, with the source Stars solid style.
+QAbstractButton* createNativeStarsTopUpButton(QWidget* parent);
+QImage nativePromoCreditStar(int height,qreal dpr);
+QWidget* createNativePromoDivider(QWidget* parent);
 
 // Provider-formatted display values; this model grants no purchase capability.
 struct NativePremiumSubscriptionOption {

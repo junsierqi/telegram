@@ -127,6 +127,7 @@ if(Qt6_FOUND)
         app_desktop/desktop_media_timestamps.cpp app_desktop/desktop_media_timestamps.h
         app_desktop/desktop_auto_download.cpp app_desktop/desktop_auto_download.h
         app_desktop/desktop_premium.cpp app_desktop/desktop_premium.h
+        app_desktop/desktop_stars.cpp app_desktop/desktop_stars.h
         app_desktop/desktop_media_pip.cpp app_desktop/desktop_media_pip.h
         app_desktop/desktop_story_media_controls.cpp app_desktop/desktop_story_media_controls.h
         app_desktop/desktop_short_info.cpp app_desktop/desktop_short_info.h
