@@ -6,6 +6,8 @@
 #include <QSet>
 #include <functional>
 
+class QHBoxLayout;
+
 namespace telegram_like::client::app_desktop {
 
 // UI draft model only; server acceptance must be supplied by a real provider.
@@ -45,6 +47,17 @@ struct NativeBusinessShortcut {
 bool nativeBusinessShortcutNameValid(const QString& name);
 QVector<NativeBusinessShortcut> nativeBusinessVisibleShortcuts(const QVector<NativeBusinessShortcut>& shortcuts);
 QString nativeBusinessEmplaceShortcut(QVector<NativeBusinessShortcut>& shortcuts,const QString& name);
+QString nativeBusinessTemplateTitle(const QString& name);
+// Draft-only editor: submitting is a caller-owned capability, never chat send.
+class NativeBusinessTemplateEditor final:public QWidget {
+public:
+    explicit NativeBusinessTemplateEditor(QString name,QWidget* parent=nullptr);
+    ComposerField* composer()const{return composer_;}
+    QHBoxLayout* composerBar()const{return bar_;}
+private:
+    ComposerField* composer_;
+    QHBoxLayout* bar_;
+};
 class NativeBusinessQuickReplies final:public QWidget {
 public:
     explicit NativeBusinessQuickReplies(QWidget* parent=nullptr);

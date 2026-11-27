@@ -8,11 +8,15 @@
 #include <QJsonObject>
 #include <QJsonArray>
 #include <QTextLayout>
+#include <QTextDocument>
+#include <QAbstractTextDocumentLayout>
+#include <QSvgRenderer>
 #include <QVBoxLayout>
 #include <QLocale>
 #include <QUuid>
 #include <QPainter>
 #include <QMouseEvent>
+#include <QPaintEvent>
 #include <QResizeEvent>
 #include <QSignalBlocker>
 #include <QtMath>
@@ -78,6 +82,64 @@ QString nativeBusinessDayStatus(const NativeBusinessIntervals& values){
 QString nativeBusinessTimezoneName(const NativeBusinessTimezone& zone){const qint64 offset=zone.utcOffset;const auto absolute=qAbs(offset);return QString("(UTC%1%2:%3) %4").arg(offset<0?"-":"+").arg(absolute/3600).arg((absolute%3600)/60,2,10,QChar('0')).arg(zone.name);}
 
 QString nativeBusinessCount(const char* key,int count){auto value=nativeBusinessLabel(key);if(value.isEmpty())value=nativeBusinessLabel((QByteArray(key)+(count==1?"#one":"#other")).constData());return value.replace("{count}",QString::number(count));}
+
+QString nativeBusinessTemplateTitle(const QString& name){
+    return name=="hello"?nativeBusinessLabel("lng_greeting_title")
+        :name=="away"?nativeBusinessLabel("lng_away_title"):"/"+name;
+}
+namespace {
+class BusinessTemplateEmpty final:public QWidget {
+public:
+    explicit BusinessTemplateEmpty(QString name,QWidget* parent):QWidget(parent),name_(std::move(name)){
+        setObjectName("businessTemplateEmpty");setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Expanding);
+        const auto prefix=name_=="hello"?"lng_greeting_empty_":name_=="away"?"lng_away_empty_":"lng_replies_empty_";
+        const auto title=nativeBusinessLabel((QByteArray(prefix)+"title").constData());
+        auto about=nativeBusinessLabel((QByteArray(prefix)+"about").constData()).toHtmlEscaped();
+        about.replace("{shortcut}","<b>"+QString("/"+name_).toHtmlEscaped()+"</b>");
+        setAccessibleName(title);setAccessibleDescription(nativeBusinessLabel((QByteArray(prefix)+"about").constData()).replace("{shortcut}","/"+name_));
+        text_.setDocumentMargin(0);QFont f("Open Sans");f.setPixelSize(16);text_.setDefaultFont(f);
+        text_.setHtml("<b>"+title.toHtmlEscaped()+"</b><br><br>"+about.replace("\n","<br>"));
+    }
+protected:
+    void paintEvent(QPaintEvent* event)override{
+        const auto& theme=design::active_theme();const bool dark=design::active_theme_variant()==design::ThemeVariant::Tinted||design::active_theme_variant()==design::ThemeVariant::Night;
+        QPainter p(this);desktop_assets::paint_native_wallpaper(p,rect(),event->rect(),dark,QColor(theme.app_background));p.setRenderHint(QPainter::Antialiasing);
+        const int bubbleWidth=std::min(264,std::max(1,width()-16));int low=std::min(66,std::max(1,bubbleWidth-20)),high=std::max(low,bubbleWidth-20);
+        const auto heightForWidth=[this](int width){text_.setTextWidth(width);return qCeil(text_.size().height());};
+        const int desired=heightForWidth(high);while(high-low>1){const int mid=(low+high)/2;if(heightForWidth(mid)>desired)low=mid;else high=mid;}
+        const int textHeight=heightForWidth(high),bubbleHeight=20+60+16+textHeight+16;
+        const QRect bubble((width()-bubbleWidth)/2,std::max(0,(height()-bubbleHeight)/3),bubbleWidth,bubbleHeight);
+        setProperty("businessEmptyBubble",bubble);setProperty("businessEmptyTextWidth",high);setProperty("businessEmptyTextHeight",textHeight);
+        QFont service("Open Sans");service.setPixelSize(13);service.setWeight(QFont::DemiBold);const qreal radius=(3+QFontMetrics(service).height()+4)/2.;
+        p.setPen(Qt::NoPen);p.setBrush(native_theme_color("msgServiceBg",QColor(80,100,80,140)));p.drawRoundedRect(bubble,radius,radius);
+        const auto foreground=native_theme_color("msgServiceFg",Qt::white);QPixmap icon;
+        const int scale=std::clamp(qCeil(devicePixelRatioF()),1,3);
+        if(name_=="hello"){
+            QPixmap image(56*scale,52*scale);image.setDevicePixelRatio(scale);image.fill(Qt::transparent);
+            QPainter render(&image);QSvgRenderer svg(QByteArray::fromBase64(businessCatalog()["template_welcome_svg"].toString().toLatin1()));svg.render(&render,QRectF(0,0,56,52));render.end();
+            QPainter tint(&image);tint.setCompositionMode(QPainter::CompositionMode_SourceIn);tint.fillRect(image.rect(),foreground);tint.end();icon=image;
+        }else{
+            const auto key=name_=="away"?"template-away":"template-replies";const auto values=businessCatalog()["masks"].toObject()[key].toArray();
+            if(values.size()>=scale){QImage mask;mask.loadFromData(QByteArray::fromBase64(values[scale-1].toString().toLatin1()));auto tinted=desktop_assets::native_grayscale_mask(mask,foreground);tinted.setDevicePixelRatio(scale);icon=QPixmap::fromImage(tinted);}
+        }
+        if(!icon.isNull())p.drawPixmap(bubble.x()+(bubble.width()-qRound(icon.width()/icon.devicePixelRatioF()))/2,bubble.y()+20+(name_=="hello"?4:0),icon);
+        QAbstractTextDocumentLayout::PaintContext context;context.palette.setColor(QPalette::Text,foreground);
+        p.save();p.translate(bubble.x()+(bubble.width()-high)/2,bubble.y()+20+60+16);text_.documentLayout()->draw(&p,context);p.restore();
+    }
+private:
+    QString name_;QTextDocument text_;
+};
+}
+NativeBusinessTemplateEditor::NativeBusinessTemplateEditor(QString name,QWidget* parent):QWidget(parent){
+    setObjectName("businessTemplateEditor");setMinimumWidth(0);auto* root=new QVBoxLayout(this);root->setContentsMargins(0,0,0,0);root->setSpacing(0);
+    root->addWidget(new BusinessTemplateEmpty(name,this),1);auto* controls=new QWidget(this);controls->setObjectName("businessTemplateComposerBar");controls->setAutoFillBackground(true);auto palette=controls->palette();palette.setColor(QPalette::Window,native_theme_color("historyComposeAreaBg",QColor(design::active_theme().surface)));controls->setPalette(palette);
+    bar_=new QHBoxLayout(controls);bar_->setContentsMargins(2,9,2,9);bar_->setSpacing(0);
+    composer_=new ComposerField(controls);composer_->setObjectName("businessTemplateComposer");composer_->setHeightRange(36,224);composer_->setSendOnEnter(true);composer_->setMinimumWidth(0);
+    const auto key=name=="hello"?"lng_greeting_message_placeholder":name=="away"?"lng_away_message_placeholder":"lng_replies_message_placeholder";composer_->setPlaceholderText(nativeBusinessLabel(key));composer_->setAccessibleName(nativeBusinessLabel(key));
+    QFont font("Open Sans");font.setPixelSize(16);composer_->setFont(font);
+    const auto foreground=native_theme_color("historyComposeAreaFg",QColor(design::active_theme().text_primary));auto inputPalette=composer_->palette();inputPalette.setColor(QPalette::Text,foreground);inputPalette.setColor(QPalette::PlaceholderText,native_theme_color("placeholderFg",QColor(design::active_theme().text_muted)));composer_->setPalette(inputPalette);
+    composer_->setStyleSheet(QString("QTextEdit {background:transparent;border:none;padding:4px 0;color:%1;placeholder-text-color:%2;}").arg(foreground.name(),inputPalette.color(QPalette::PlaceholderText).name()));bar_->addWidget(composer_,1,Qt::AlignBottom);root->addWidget(controls);
+}
 bool nativeBusinessShortcutNameValid(const QString& name){if(name.isEmpty()||name.size()>32)return false;for(auto ch:name)if(!ch.isLetterOrNumber()&&ch!=QChar('_')&&ch.unicode()!=0x200c&&ch.unicode()!=0x00b7&&(ch.unicode()<0x0d80||ch.unicode()>0x0dff))return false;return true;}
 QVector<NativeBusinessShortcut> nativeBusinessVisibleShortcuts(const QVector<NativeBusinessShortcut>& shortcuts){QVector<NativeBusinessShortcut> result;for(auto it=shortcuts.crbegin();it!=shortcuts.crend();++it)if(it->count>0)result.push_back(*it);return result;}
 QString nativeBusinessEmplaceShortcut(QVector<NativeBusinessShortcut>& shortcuts,const QString& name){if(!nativeBusinessShortcutNameValid(name))return{};for(const auto& shortcut:shortcuts)if(shortcut.name==name)return shortcut.id;const auto id="local:"+QUuid::createUuid().toString(QUuid::WithoutBraces);shortcuts.push_back({id,name,0});return id;}
