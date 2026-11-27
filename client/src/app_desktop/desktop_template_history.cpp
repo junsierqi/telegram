@@ -134,7 +134,7 @@ struct NativeTemplateHistory::Impl {
     }
     void layout(){
         if(closing||layingOut)return;const QScopedValueRollback guard(layingOut,true);
-        auto* scroll=owner->verticalScrollBar();const int oldValue=scroll->value();const bool follow=oldValue>=scroll->maximum()-2;
+        auto* scroll=owner->verticalScrollBar();const int oldValue=scroll->value();const bool follow=followBottom;
         const int width=std::max(1,owner->viewport()->width());const int available=std::max(1,width-32);
         QVector<QSize> sizes;int total=0;
         for(int i=0;i<messages.size();++i){
@@ -157,7 +157,7 @@ struct NativeTemplateHistory::Impl {
     TemplateCanvas* canvas;
     QVector<NativeTemplateMessage> messages;
     QHash<QString,TemplateBubble*> bubbles;
-    bool pending=false,layingOut=false,closing=false;
+    bool pending=false,layingOut=false,closing=false,followBottom=true;
 };
 
 NativeTemplateHistory::NativeTemplateHistory(QWidget* parent):QScrollArea(parent),impl_(std::make_unique<Impl>(this)){
@@ -165,7 +165,14 @@ NativeTemplateHistory::NativeTemplateHistory(QWidget* parent):QScrollArea(parent
     setStyleSheet("QScrollArea#nativeTemplateHistory {background:transparent;border:none;} QWidget#templateHistoryCanvas, QWidget#templateMessageBubble {background:transparent;}");
     setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     setWidget(impl_->canvas);viewport()->setAutoFillBackground(false);
-    connect(verticalScrollBar(),&QScrollBar::valueChanged,this,[this]{if(!impl_->closing)impl_->canvas->update();});
+    connect(verticalScrollBar(),&QScrollBar::valueChanged,this,[this](int value){
+        if(impl_->closing)return;
+        if(!impl_->layingOut)impl_->followBottom=value>=verticalScrollBar()->maximum()-2;
+        impl_->canvas->update();
+    });
+    // Hidden stack pages can receive their range only after first show. Keep
+    // the prior reader intent instead of treating that late range as a scroll.
+    connect(verticalScrollBar(),&QScrollBar::rangeChanged,this,[this]{if(!impl_->closing&&!impl_->layingOut)impl_->requestLayout();});
 }
 NativeTemplateHistory::~NativeTemplateHistory(){
     impl_->closing=true;disconnect(verticalScrollBar(),nullptr,this,nullptr);delete takeWidget();
@@ -182,7 +189,7 @@ bool NativeTemplateHistory::setMessages(QVector<NativeTemplateMessage> messages)
     impl_->messages=std::move(messages);impl_->layout();return true;
 }
 const QVector<NativeTemplateMessage>& NativeTemplateHistory::messages()const{return impl_->messages;}
-void NativeTemplateHistory::resizeEvent(QResizeEvent* event){QScrollArea::resizeEvent(event);impl_->requestLayout();}
+void NativeTemplateHistory::resizeEvent(QResizeEvent* event){const QScopedValueRollback guard(impl_->layingOut,true);QScrollArea::resizeEvent(event);impl_->requestLayout();}
 void NativeTemplateHistory::scrollContentsBy(int dx,int dy){QScrollArea::scrollContentsBy(dx,dy);if(impl_&&!impl_->closing){viewport()->update();impl_->canvas->update();}}
 
 } // namespace telegram_like::client::app_desktop

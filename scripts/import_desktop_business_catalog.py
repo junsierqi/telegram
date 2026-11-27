@@ -23,16 +23,18 @@ def generate(reference,renderer=hours.RENDERER,renderer_repo=hours.RENDERER_REPO
     text_font=int(re.search(rb'^fsize:\s*(\d+)px;',basic,re.M)[1])
     for name in ['ui/style/style_core_types.h','ui/widgets/labels.cpp','ui/widgets/tooltip.cpp','ui/layers/box_layer_widget.cpp','ui/widgets/fields/input_field.cpp','ui/widgets/buttons.cpp','ui/widgets/buttons.h','ui/layers/generic_box.cpp','ui/layers/generic_box.h']:
         inputs['lib_ui:'+name]=hours.digest(subprocess.check_output(['git','-C',str(ui),'show',catalog['lib_ui_commit']+':'+name]))
+    for name in ['history/view/history_view_context_menu.cpp','boxes/delete_messages_box.cpp','ui/controls/send_button.cpp']:
+        read('Telegram/SourceFiles/'+name)
     lang=read('Telegram/Resources/langs/lang.strings').decode('utf-8-sig')
     strings={k:json.loads('"'+v+'"')for k,v in re.findall(r'"([\w#]+)"\s*=\s*"((?:\\.|[^"\\])*)";',lang)}
-    keys=set(re.findall(r'tr::(lng_\w+)',sources))|{'lng_days','lng_month_day','lng_month_day_year','lng_mediaview_date_time'}|{f'lng_month{i}_small'for i in range(1,13)}
+    keys={'lng_context_copy_text','lng_context_edit_msg','lng_context_delete_msg','lng_edit_message','lng_selected_delete_sure_this','lng_business_edit_messages'}|set(re.findall(r'tr::(lng_\w+)',sources))|{'lng_days','lng_month_day','lng_month_day_year','lng_mediaview_date_time'}|{f'lng_month{i}_small'for i in range(1,13)}
     for key in sorted(keys):
         if key in strings:catalog['labels'][key]=strings[key]
         else:
             for suffix in ['#one','#other']:
                 if key+suffix in strings:catalog['labels'][key+suffix]=strings[key+suffix]
     masks={}
-    for key,name in [('new','folders/folder_new_chats'),('existing','folders/folder_existing_chats'),('contacts','folders/folders_type_contacts'),('noncontacts','folders/folders_type_noncontacts'),('add','settings/add'),('remove','settings/remove'),('close','simple_close'),('template-replies','chat/large_quickreply'),('template-away','chat/large_away')]:
+    for key,name in [('new','folders/folder_new_chats'),('existing','folders/folder_existing_chats'),('contacts','folders/folders_type_contacts'),('noncontacts','folders/folders_type_noncontacts'),('add','settings/add'),('remove','settings/remove'),('close','simple_close'),('template-replies','chat/large_quickreply'),('template-away','chat/large_away'),('template-save','chat/input_save')]:
         values=[]
         for scale in [1,2,3]:
             suffix=(''if scale==1 else f'@{scale}x')+'.png'
@@ -56,7 +58,7 @@ def generate(reference,renderer=hours.RENDERER,renderer_repo=hours.RENDERER_REPO
                 payload[name]=data;meta['atlases'].append(dict(path=name,scale=scale,sha256=hours.digest(data),rgba_sha256=hours.digest(image.tobytes()),size=list(image.size)))
         catalog['animations'][key]=meta
     catalog['schema']='desktop-business-config/v1'
-    catalog['quick_replies']=dict(shortcut_limit_default=100,name_valid_utf16=32,name_input_max=48,name_counter_threshold=9,cover='writing',order='reverse metadata order; count>0 only',empty_shortcut_visible=False,emplace_existing='exact name reuses ID; lookupShortcutId separately case-insensitive',message_editor='shared empty page and rich drafts; history/media/server pending',message_limit_default=20,empty_width=264,empty_padding=[10,20,10,16],empty_icon=[80,60],empty_skip=16,empty_position='center x; (available height - bubble height) / 3')
+    catalog['quick_replies']=dict(shortcut_limit_default=100,name_valid_utf16=32,name_input_max=48,name_counter_threshold=9,cover='writing',order='reverse metadata order; count>0 only',empty_shortcut_visible=False,emplace_existing='exact name reuses ID; lookupShortcutId separately case-insensitive',message_editor='shared text history/actions and rich drafts; selection/media/real server pending',message_limit_default=20,empty_width=264,empty_padding=[10,20,10,16],empty_icon=[80,60],empty_skip=16,empty_position='center x; (available height - bubble height) / 3')
     catalog['date_maximum']='local current date-time plus1year, truncatedseconds, minus1second (ChooseDateTimeBox default)'
     catalog['quick_replies']['text_font']=text_font
     catalog['recipient_title']=dict(position=[24,13],font=16,additional_font=13,additional_skip=9,counts_categories=False,limit_feedback='none: EditBusinessChats passes nullptr showLimitReached')

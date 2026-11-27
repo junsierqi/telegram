@@ -12,6 +12,43 @@
 
 namespace telegram_like::client::app_desktop {
 
+// UI-local template service for the isolated preview provider. These snapshots
+// are not Python wire contracts or ordinary conversation messages.
+struct PreviewBusinessTemplateMessage {
+    std::string id;
+    NativeRichTextState body;
+    bool operator==(const PreviewBusinessTemplateMessage&)const=default;
+};
+struct PreviewBusinessTemplateSnapshot {
+    std::string actor,account_scope,id;
+    QString name;
+    std::vector<PreviewBusinessTemplateMessage> messages;
+    unsigned long long revision=0;
+    int message_limit=20,max_text_length=8192;
+    bool premium=true;
+};
+enum class PreviewBusinessTemplateOperation {Append,Edit,DeleteMessage,Rename,DeleteShortcut};
+struct PreviewBusinessTemplateMutation {
+    PreviewBusinessTemplateOperation operation=PreviewBusinessTemplateOperation::Append;
+    std::string message_id;
+    NativeRichTextState body;
+    QString name;
+};
+struct PreviewBusinessTemplateResult {
+    backend::AckResult ack;
+    std::optional<PreviewBusinessTemplateSnapshot> snapshot;
+    std::string deleted_id;
+};
+[[nodiscard]] PreviewBusinessTemplateResult preview_open_business_template(backend::ChatBackend&,const std::string& actor,const std::string& scope,const std::string& id,const QString& name);
+[[nodiscard]] std::optional<std::vector<PreviewBusinessTemplateSnapshot>> preview_business_templates(backend::ChatBackend&,const std::string& actor,const std::string& scope);
+[[nodiscard]] bool preview_business_templates_available(const backend::ChatBackend&);
+[[nodiscard]] PreviewBusinessTemplateResult preview_mutate_business_template(backend::ChatBackend&,const std::string& actor,const std::string& scope,const std::string& id,unsigned long long revision,PreviewBusinessTemplateMutation);
+[[nodiscard]] bool preview_seed_business_template(backend::ChatBackend&,const std::string& actor,PreviewBusinessTemplateSnapshot);
+// Fixture controls never dispatch to a production provider. nullopt entitlement
+// follows the preview account's current Premium feature.
+[[nodiscard]] bool preview_configure_business_templates(backend::ChatBackend&,bool available,std::optional<bool> premium=std::nullopt);
+[[nodiscard]] bool preview_fail_next_business_template(backend::ChatBackend&,const std::string& actor,const std::string& scope,const std::string& error);
+
 struct PreviewReportAttempt { std::string conversation_id,reason,comment; bool accepted=false; };
 // UI-local, isolated-provider snapshots. Order is the adapter's display order,
 // matching UserPhotosReversedViewer, never an ordering inferred from photo IDs.

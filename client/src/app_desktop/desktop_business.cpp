@@ -1,4 +1,7 @@
 #include "app_desktop/desktop_business.h"
+#include "app_desktop/desktop_template_history.h"
+#include <QStackedWidget>
+#include <QLabel>
 #include "app_desktop/desktop_animation_policy.h"
 #include "app_desktop/design_tokens.h"
 #include "app_desktop/desktop_assets.h"
@@ -132,14 +135,22 @@ private:
 }
 NativeBusinessTemplateEditor::NativeBusinessTemplateEditor(QString name,QWidget* parent):QWidget(parent){
     setObjectName("businessTemplateEditor");setMinimumWidth(0);auto* root=new QVBoxLayout(this);root->setContentsMargins(0,0,0,0);root->setSpacing(0);
-    root->addWidget(new BusinessTemplateEmpty(name,this),1);auto* controls=new QWidget(this);controls->setObjectName("businessTemplateComposerBar");controls->setAutoFillBackground(true);auto palette=controls->palette();palette.setColor(QPalette::Window,native_theme_color("historyComposeAreaBg",QColor(design::active_theme().surface)));controls->setPalette(palette);
+    pages_=new QStackedWidget(this);pages_->setObjectName("businessTemplatePages");empty_=new BusinessTemplateEmpty(name,pages_);history_=new NativeTemplateHistory(pages_);pages_->addWidget(empty_);pages_->addWidget(history_);root->addWidget(pages_,1);auto* controls=new QWidget(this);controls_=controls;controls->setObjectName("businessTemplateComposerBar");controls->setAutoFillBackground(true);auto palette=controls->palette();palette.setColor(QPalette::Window,native_theme_color("historyComposeAreaBg",QColor(design::active_theme().surface)));controls->setPalette(palette);
     bar_=new QHBoxLayout(controls);bar_->setContentsMargins(2,9,2,9);bar_->setSpacing(0);
     composer_=new ComposerField(controls);composer_->setObjectName("businessTemplateComposer");composer_->setHeightRange(36,224);composer_->setSendOnEnter(true);composer_->setMinimumWidth(0);
     const auto key=name=="hello"?"lng_greeting_message_placeholder":name=="away"?"lng_away_message_placeholder":"lng_replies_message_placeholder";composer_->setPlaceholderText(nativeBusinessLabel(key));composer_->setAccessibleName(nativeBusinessLabel(key));
     QFont font("Open Sans");font.setPixelSize(businessCatalog()["quick_replies"].toObject()["text_font"].toInt(13));composer_->setFont(font);
     const auto foreground=native_theme_color("historyComposeAreaFg",QColor(design::active_theme().text_primary));auto inputPalette=composer_->palette();inputPalette.setColor(QPalette::Text,foreground);inputPalette.setColor(QPalette::PlaceholderText,native_theme_color("placeholderFg",QColor(design::active_theme().text_muted)));composer_->setPalette(inputPalette);
     composer_->setStyleSheet(QString("QTextEdit {background:transparent;border:none;padding:4px 0;color:%1;placeholder-text-color:%2;}").arg(foreground.name(),inputPalette.color(QPalette::PlaceholderText).name()));bar_->addWidget(composer_,1,Qt::AlignBottom);root->addWidget(controls);
+    restriction_=new QLabel(this);restriction_->setObjectName("businessTemplateWriteRestriction");restriction_->setFixedHeight(46);restriction_->setContentsMargins(2,0,2,0);restriction_->setWordWrap(true);restriction_->setAlignment(Qt::AlignLeft|Qt::AlignVCenter);restriction_->setFont(font);restriction_->setStyleSheet(QString("background:%1;color:%2;").arg(native_theme_color("historyComposeAreaBg",QColor(design::active_theme().surface)).name(),native_theme_color("placeholderFg",QColor(design::active_theme().text_muted)).name()));restriction_->hide();root->addWidget(restriction_);
 }
+bool NativeBusinessTemplateEditor::setMessages(QVector<NativeTemplateMessage> messages){const bool empty=messages.empty();if(!history_->setMessages(std::move(messages)))return false;pages_->setCurrentWidget(empty?empty_:history_);return true;}
+void NativeBusinessTemplateEditor::setTemplateName(QString name){
+    const bool active=pages_->currentWidget()==empty_;auto* old=empty_;pages_->removeWidget(old);empty_=new BusinessTemplateEmpty(name,pages_);pages_->insertWidget(0,empty_);if(active)pages_->setCurrentWidget(empty_);delete old;
+    composer_->setPlaceholderText(nativeBusinessLabel(name=="hello"?"lng_greeting_message_placeholder":name=="away"?"lng_away_message_placeholder":"lng_replies_message_placeholder"));composer_->setAccessibleName(composer_->placeholderText());
+}
+void NativeBusinessTemplateEditor::setWriteRestriction(QString text){const bool restricted=!text.isEmpty();restriction_->setText(text);restriction_->setVisible(restricted);controls_->setVisible(!restricted);}
+
 bool nativeBusinessShortcutNameValid(const QString& name){if(name.isEmpty()||name.size()>32)return false;for(auto ch:name)if(!ch.isLetterOrNumber()&&ch!=QChar('_')&&ch.unicode()!=0x200c&&ch.unicode()!=0x00b7&&(ch.unicode()<0x0d80||ch.unicode()>0x0dff))return false;return true;}
 QVector<NativeBusinessShortcut> nativeBusinessVisibleShortcuts(const QVector<NativeBusinessShortcut>& shortcuts){QVector<NativeBusinessShortcut> result;for(auto it=shortcuts.crbegin();it!=shortcuts.crend();++it)if(it->count>0)result.push_back(*it);return result;}
 QString nativeBusinessEmplaceShortcut(QVector<NativeBusinessShortcut>& shortcuts,const QString& name){if(!nativeBusinessShortcutNameValid(name))return{};for(const auto& shortcut:shortcuts)if(shortcut.name==name)return shortcut.id;const auto id="local:"+QUuid::createUuid().toString(QUuid::WithoutBraces);shortcuts.push_back({id,name,0});return id;}

@@ -14,6 +14,8 @@
 #include "app_desktop/desktop_stars.h"
 #include "app_desktop/desktop_keys_legend.h"
 #include "app_desktop/desktop_business.h"
+#include "app_desktop/desktop_template_history.h"
+#include "app_desktop/desktop_rich_message.h"
 #include "app_desktop/desktop_short_info.h"
 #include "app_desktop/desktop_qr_export.h"
 #include "app_desktop/assets/native/qrcodegen/qrcodegen.hpp"
@@ -135,6 +137,7 @@
 #include <QScreen>
 #include <QSettings>
 #include <QScopeGuard>
+#include <QDataStream>
 #include <QScopedValueRollback>
 #include <QSignalBlocker>
 #include <QSizePolicy>
@@ -1357,6 +1360,7 @@ public:
         setStyleSheet("QPushButton {background:transparent;border:none;padding:0;}");
         connect(this,&QAbstractButton::released,this,[this] { ripple_.stop(); });
     }
+    void setNativeKey(QString key){if(key_==key)return;key_=std::move(key);update();}
     void setNativeActive(bool active){if(active_==active)return;active_=active;update();}
 protected:
     void mousePressEvent(QMouseEvent* event) override {
@@ -1374,13 +1378,13 @@ protected:
         const char* normal[]={"#999999","#999999","#6c7883","#808080"};
         const char* hover[]={"#8a8a8a","#8a8a8a","#dcdcdc","#dcdcdc"};
         const char* ripple[]={"#f1f1f1","#f1f1f1","#232e3c","#313b43"};
-        const bool sending=key_=="send";
+        const bool sending=key_=="send"||key_=="business_save";
         const auto ink=active_ ? native_resolved_color("windowBgActive",QColor(dt::active_theme().primary)) : sending && isEnabled() ? native_history_send_ink() : dt::colorize_theme_color(QColor((underMouse() || isDown()) && isEnabled() ? hover[scheme] : normal[scheme]),dt::active_theme_variant());
         QPainter painter(this); painter.setRenderHint(QPainter::Antialiasing);
         QPainterPath clip; clip.addEllipse(QRectF(2,3,40,40)); painter.save(); painter.setClipPath(clip);
         ripple_.paint(painter,active_ ? native_resolved_color("lightButtonBgOver",QColor(dt::active_theme().hover)) : dt::colorize_theme_color(QColor(ripple[scheme]),dt::active_theme_variant())); painter.restore();
         const int side=sending ? 24 : 40;
-        desktop_assets::native_icon(key_,side,ink).paint(&painter,QRect((44-side)/2,(46-side)/2,side,side),Qt::AlignCenter,isEnabled() || sending ? QIcon::Normal : QIcon::Disabled);
+        if(key_=="business_save")desktop_ui::nativeBusinessActionIcon("template-save",ink,devicePixelRatioF()).paint(&painter,QRect(0,0,44,46));else desktop_assets::native_icon(key_,side,ink).paint(&painter,QRect((44-side)/2,(46-side)/2,side,side),Qt::AlignCenter,isEnabled() || sending ? QIcon::Normal : QIcon::Disabled);
         if(hasFocus()) { painter.setBrush(Qt::NoBrush); painter.setPen(QPen(QColor(dt::active_theme().primary),1,Qt::DotLine)); painter.drawEllipse(QRectF(3,4,38,38)); }
     }
 private:
@@ -16190,30 +16194,109 @@ protected:
             business_replies_state_=std::make_shared<BusinessRepliesState>();
             business_replies_state_->provider=client_;business_replies_state_->generation=session_generation_;
             business_replies_state_->actor=store_.current_user_id();business_replies_state_->scope=store_.account_scope();
+            if(const auto snapshots=desktop_ui::preview_business_templates(*client_,business_replies_state_->actor,business_replies_state_->scope))for(const auto& snapshot:*snapshots)business_replies_state_->shortcuts.push_back({qstr(snapshot.id),snapshot.name,static_cast<int>(snapshot.messages.size())});
         }
         return business_replies_state_;
     }
+    struct BusinessTemplatePageState {
+        std::optional<desktop_ui::PreviewBusinessTemplateSnapshot> snapshot;
+        QString name,editId;
+        desktop_ui::NativeRichTextState composeBeforeEdit;
+    };
     QDialog* show_native_business_template(const QString& id,const QString& name) {
-        const auto state=business_replies_state();
+        using Operation=desktop_ui::PreviewBusinessTemplateOperation;
+        using Mutation=desktop_ui::PreviewBusinessTemplateMutation;
+        const auto state=business_replies_state();auto current=std::make_shared<BusinessTemplatePageState>();current->name=name;
         auto sheet=native_settings_sheet(desktop_ui::nativeBusinessTemplateTitle(name),"businessTemplateModal",700);
         auto* page=sheet.dialog;page->setProperty("businessTemplateLocalOnly",true);page->setProperty("businessTemplateId",id);
-        page->setAccessibleDescription("Current-session template draft. Message history, media and server persistence are not available yet.");
         auto* root=qobject_cast<QVBoxLayout*>(page->layout());auto* scroll=root->takeAt(1);delete scroll->widget();delete scroll;
         auto* editor=new desktop_ui::NativeBusinessTemplateEditor(name,page);root->addWidget(editor,1);auto* field=editor->composer();
+        auto* preview=new NativeComposePreview(editor);preview->setObjectName("businessTemplateEditBar");preview->cancel->setObjectName("businessTemplateEditCancel");preview->hide();qobject_cast<QVBoxLayout*>(editor->layout())->insertWidget(1,preview);
         field->setSendOnEnter(QSettings().value("chat/send_on_enter",true).toBool());field->setRichState(state->drafts.value(id));
         connect(page,&QDialog::finished,page,[owner=QPointer<QDialog>(page)]{if(owner)owner->setProperty("businessTemplateClosed",true);});
         const auto valid=[this,state,owner=QPointer<QDialog>(page)]{return owner&&!owner->property("businessTemplateClosed").toBool()&&business_replies_context_valid(state);};
         const auto active=[this,valid,owner=QPointer<QDialog>(page)]{return valid()&&modal_host_&&modal_host_->activeDialog()==owner;};
-        configure_rich_input(field,false,valid);
+        configure_rich_input(field,false,valid);editor->history()->contextValid=valid;
         auto* send=new NativeComposerActionButton("send",editor);send->setAutoDefault(false);send->setDefault(false);send->setObjectName("businessTemplateSend");send->setAccessibleName("Send");editor->composerBar()->addWidget(send,0,Qt::AlignBottom);
-        const auto refresh=[field,send]{send->setEnabled(!field->text().trimmed().isEmpty());};refresh();
-        connect(field,static_cast<void(ComposerField::*)(const QString&)>(&ComposerField::textChanged),page,[state,id,field,valid,refresh](const QString&){refresh();if(valid())state->drafts.insert(id,field->richState());});
-        // Character-format edits can preserve plain text; document contentsChanged
-        // captures their exact entities/objects as well as ordinary typing.
-        connect(field->document(),&QTextDocument::contentsChanged,page,[state,id,field,valid]{if(valid())state->drafts.insert(id,field->richState());});
-        const auto submit=[this,active,owner=QPointer<QDialog>(page),field]{if(!active()||field->text().trimmed().isEmpty())return;owner->setProperty("businessTemplateSubmitUnavailable",true);show_native_toast("Template messages are not available on this server. Your draft is kept in this session.",owner);};
-        connect(send,&QPushButton::clicked,page,submit);connect(field,&ComposerField::returnPressed,page,submit);connect(field,&ComposerField::escapePressed,page,[active,owner=QPointer<QDialog>(page)]{if(active())owner->reject();});
-        present_dialog(page);field->setFocus();return page;
+        const auto sync=[current,editor,field,send,preview]{
+            const bool editing=!current->editId.isEmpty();const bool restricted=current->snapshot&&current->snapshot->messages.size()>=static_cast<std::size_t>(current->snapshot->message_limit);
+            editor->setWriteRestriction(restricted?desktop_ui::nativeBusinessCount("lng_business_limit_reached",current->snapshot->message_limit):QString());
+            preview->setVisible(editing&&!restricted);send->setNativeKey(editing?"business_save":"send");send->setAccessibleName(editing?desktop_ui::nativeBusinessLabel("lng_settings_save"):QString("Send"));send->setEnabled(!restricted&&!field->text().trimmed().isEmpty());
+        };
+        const auto applySnapshot=[state,current,valid,id,editor,page=QPointer<QDialog>(page),sync](const desktop_ui::PreviewBusinessTemplateSnapshot& snapshot){
+            if(!valid()||snapshot.actor!=state->actor||snapshot.account_scope!=state->scope||snapshot.id!=str(id)||!snapshot.revision||snapshot.message_limit<0||snapshot.max_text_length<0||!desktop_ui::nativeBusinessShortcutNameValid(snapshot.name))return false;
+            if(current->snapshot&&snapshot.revision<current->snapshot->revision)return false;
+            QVector<desktop_ui::NativeTemplateMessage> messages;for(const auto& message:snapshot.messages)messages.push_back({qstr(message.id),message.body});
+            if(!editor->setMessages(std::move(messages)))return false;
+            if(current->name!=snapshot.name){current->name=snapshot.name;editor->setTemplateName(snapshot.name);}
+            current->snapshot=snapshot;page->setProperty("businessTemplateServiceAvailable",true);page->setProperty("businessTemplateRevision",QVariant::fromValue<qulonglong>(snapshot.revision));
+            page->findChild<QLabel*>("nativeSettingsHeaderTitle")->setText(desktop_ui::nativeBusinessTemplateTitle(snapshot.name));page->setWindowTitle(desktop_ui::nativeBusinessTemplateTitle(snapshot.name));
+            for(auto& shortcut:state->shortcuts)if(shortcut.id==id){shortcut.name=snapshot.name;shortcut.count=static_cast<int>(snapshot.messages.size());}
+            sync();return true;
+        };
+        const auto opened=desktop_ui::preview_open_business_template(*state->provider,state->actor,state->scope,str(id),name);
+        if(opened.ack.ok&&opened.snapshot)applySnapshot(*opened.snapshot);
+        page->setAccessibleDescription(current->snapshot?"Local preview. Template changes are not saved to a server.":"Template messages are unavailable on this server. Your draft is kept in this session.");
+        connect(field,static_cast<void(ComposerField::*)(const QString&)>(&ComposerField::textChanged),page,[state,current,id,field,valid,sync](const QString&){sync();if(valid()&&current->editId.isEmpty())state->drafts.insert(id,field->richState());});
+        connect(field->document(),&QTextDocument::contentsChanged,page,[state,current,id,field,valid]{if(valid()&&current->editId.isEmpty())state->drafts.insert(id,field->richState());});
+        const auto cancelEdit=[state,current,id,field,valid,sync]{if(!valid()||current->editId.isEmpty())return;const auto draft=current->composeBeforeEdit;current->editId.clear();current->composeBeforeEdit={};field->setRichState(draft);state->drafts.insert(id,draft);sync();field->setFocus();};
+        connect(preview->cancel,&QToolButton::clicked,page,[active,cancelEdit]{if(active())cancelEdit();});
+        const auto mutate=[this,state,current,id,valid,page=QPointer<QDialog>(page),applySnapshot,cancelEdit](Mutation request){
+            if(!valid())return false;
+            if(!current->snapshot){page->setProperty("businessTemplateSubmitUnavailable",true);show_native_toast("Template messages are not available on this server. Your draft is kept in this session.",page);return false;}
+            const auto operation=request.operation;const auto revision=current->snapshot->revision;
+            const auto result=desktop_ui::preview_mutate_business_template(*state->provider,state->actor,state->scope,str(id),revision,std::move(request));
+            if(!valid())return false;
+            if(!result.ack.ok){
+                page->setProperty("businessTemplateLastError",qstr(result.ack.error_code));
+                if(result.ack.error_code=="premium_required")show_native_promo_feature_preview("quick_replies");
+                else show_native_toast(result.ack.error_code=="shortcut_occupied"?desktop_ui::nativeBusinessLabel("lng_replies_error_occupied"):qstr(result.ack.error_message.empty()?"This action is unavailable. Your draft has been kept.":result.ack.error_message),page);
+                return false;
+            }
+            if(operation==Operation::DeleteShortcut){
+                if(result.deleted_id!=str(id)||result.snapshot)return false;
+                state->shortcuts.erase(std::remove_if(state->shortcuts.begin(),state->shortcuts.end(),[&](const auto& shortcut){return shortcut.id==id;}),state->shortcuts.end());state->drafts.remove(id);page->accept();return true;
+            }
+            if(!result.snapshot||result.snapshot->revision<=revision||!applySnapshot(*result.snapshot)){show_native_toast("The template changed. Open it again before editing.",page);return false;}
+            if(!current->editId.isEmpty()&&std::none_of(current->snapshot->messages.begin(),current->snapshot->messages.end(),[&](const auto& message){return qstr(message.id)==current->editId;}))cancelEdit();
+            page->setProperty("businessTemplateLastError",QString());return true;
+        };
+        const auto submit=[this,current,active,field,cancelEdit,mutate,state,id,sync]{
+            if(!active()||field->text().trimmed().isEmpty())return;
+            if(current->snapshot&&current->editId.isEmpty()&&!current->snapshot->premium){show_native_promo_feature_preview("quick_replies");return;}
+            Mutation request;request.operation=current->editId.isEmpty()?Operation::Append:Operation::Edit;request.message_id=str(current->editId);request.body=desktop_ui::native_apply_typed_markdown(field->richState());
+            if(!mutate(std::move(request)))return;
+            if(!current->editId.isEmpty())cancelEdit();else{field->clear();state->drafts.remove(id);sync();}
+        };
+        connect(send,&QPushButton::clicked,page,submit);connect(field,&ComposerField::returnPressed,page,submit);
+        connect(field,&ComposerField::escapePressed,page,[active,current,cancelEdit,owner=QPointer<QDialog>(page)]{if(!active())return;if(!current->editId.isEmpty())cancelEdit();else owner->reject();});
+        const auto confirm=[this,valid,parent=QPointer<QDialog>(page)](const QString& object,const QString& text,std::function<bool()> action){
+            if(!valid())return;auto* dialog=new NativeMessageDialog(parent,{},text,QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel,desktop_ui::nativeBusinessLabel("lng_box_delete"),desktop_ui::nativeBusinessLabel("lng_cancel"),true);
+            dialog->setObjectName(object);dialog->setAttribute(Qt::WA_DeleteOnClose);const QPointer<NativeMessageDialog> owner(dialog);
+            dialog->setConfirmationHandler([this,valid,owner,action=std::move(action)]{if(!owner||!valid()||!modal_host_||modal_host_->activeDialog()!=owner)return;if(action()&&owner)owner->accept();});present_dialog(dialog);
+        };
+        editor->history()->messageContextMenuRequested=[this,current,valid,active,page=QPointer<QDialog>(page),field,preview,mutate,confirm,sync](QString messageId,QPoint point){
+            if(!active()||!current->snapshot)return;const auto revision=current->snapshot->revision;
+            const auto menuValid=[current,valid,revision,messageId]{return valid()&&current->snapshot&&current->snapshot->revision==revision&&std::any_of(current->snapshot->messages.begin(),current->snapshot->messages.end(),[&](const auto& message){return qstr(message.id)==messageId;});};
+            auto* menu=new QMenu(page);menu->setObjectName("businessTemplateMessageMenu");menu->setAttribute(Qt::WA_DeleteOnClose);configure_telegram_menu(menu);
+            const auto message=std::find_if(current->snapshot->messages.begin(),current->snapshot->messages.end(),[&](const auto& message){return qstr(message.id)==messageId;});if(message==current->snapshot->messages.end()){delete menu;return;}
+            const auto body=message->body;
+            add_peer_menu_action(menu,desktop_ui::nativeBusinessLabel("lng_context_edit_msg"),"edit",[current,menuValid,body,messageId,field,preview,sync]{if(!menuValid())return;if(current->editId.isEmpty())current->composeBeforeEdit=field->richState();current->editId=messageId;preview->setPreview("Edit",desktop_ui::nativeBusinessLabel("lng_edit_message"),QString(body.text).replace('\n',' '));field->setRichState(body);sync();field->setFocus();});
+            add_peer_menu_action(menu,desktop_ui::nativeBusinessLabel("lng_context_copy_text"),"copy",[this,menuValid,body,page]{if(!menuValid())return;++clipboard_image_request_;desktop_ui::NativeRichMessageBody buffer(page);buffer.setMessageState(body,true);buffer.selectAll();buffer.copy();});
+            add_peer_menu_action(menu,desktop_ui::nativeBusinessLabel("lng_context_delete_msg"),"delete",[menuValid,mutate,confirm,messageId]{if(!menuValid())return;confirm("businessTemplateDeleteMessage",desktop_ui::nativeBusinessLabel("lng_selected_delete_sure_this"),[menuValid,mutate,messageId]{if(!menuValid())return false;Mutation request;request.operation=Operation::DeleteMessage;request.message_id=str(messageId);return mutate(std::move(request));});},true);
+            menu->popup(point);
+        };
+        editor->history()->linkActivated=[this,valid,page=QPointer<QDialog>(page)](QString,QString target){if(!valid())return;const QUrl url(target);const auto scheme=url.scheme().toLower();if(url.isValid()&&(scheme=="https"||scheme=="http"||scheme=="mailto"))QDesktopServices::openUrl(url);else show_native_toast("This link isn't available here yet.",page);};
+        auto* headerTitle=page->findChild<QLabel*>("nativeSettingsHeaderTitle");headerTitle->setMinimumWidth(0);headerTitle->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);auto* header=headerTitle->parentWidget();auto* headerBar=qobject_cast<QHBoxLayout*>(header->layout());auto* more=new NativeTopBarButton("more",header);more->setObjectName("businessTemplateMore");more->setFixedSize(48,56);more->setAccessibleName("More");headerBar->insertWidget(headerBar->count()-1,more);
+        connect(more,&QToolButton::clicked,page,[this,current,valid,active,page=QPointer<QDialog>(page),more,mutate,confirm]{
+            if(!active())return;const auto revision=current->snapshot?current->snapshot->revision:0;
+            const auto menuValid=[valid,current,revision]{return valid()&&(current->snapshot?current->snapshot->revision:0)==revision;};
+            auto* menu=new QMenu(page);menu->setObjectName("businessTemplateMoreMenu");menu->setAttribute(Qt::WA_DeleteOnClose);configure_telegram_menu(menu);
+            add_peer_menu_action(menu,desktop_ui::nativeBusinessLabel("lng_context_edit_shortcut"),"edit",[this,current,menuValid,mutate]{if(!menuValid())return;if(current->snapshot&&!current->snapshot->premium){show_native_promo_feature_preview("quick_replies");return;}show_native_business_shortcut_name(current->name,[menuValid,mutate](QString name){if(!menuValid())return false;Mutation request;request.operation=Operation::Rename;request.name=std::move(name);return mutate(std::move(request));},menuValid);});
+            add_peer_menu_action(menu,desktop_ui::nativeBusinessLabel("lng_context_delete_shortcut"),"delete",[current,menuValid,mutate,confirm]{if(!menuValid())return;const auto remove=[menuValid,mutate]{if(!menuValid())return false;Mutation request;request.operation=Operation::DeleteShortcut;return mutate(std::move(request));};if(current->snapshot&&current->snapshot->messages.empty())remove();else confirm("businessTemplateDeleteShortcut",desktop_ui::nativeBusinessLabel("lng_replies_delete_sure"),remove);},true);
+            menu->popup(more->mapToGlobal(QPoint(more->width(),more->height()))-QPoint(menu->sizeHint().width(),0));
+        });
+        sync();present_dialog(page);field->setFocus();return page;
     }
     QDialog* show_native_business_shortcut_name(QString initial,std::function<bool(QString)> apply,std::function<bool()> valid) {
         initial=initial.trimmed();const bool editing=!initial.isEmpty();auto box=business_hours_box(desktop_ui::nativeBusinessLabel(editing?"lng_replies_edit_title":"lng_replies_add_title"),"businessShortcutNameModal",157);
@@ -16229,12 +16312,12 @@ protected:
         auto* content=new desktop_ui::NativeBusinessQuickReplies();sheet.body->addWidget(content);sheet.body->addStretch();content->setShortcuts(state->shortcuts);
         connect(sheet.dialog,&QDialog::finished,sheet.dialog,[page=QPointer<QDialog>(sheet.dialog)]{if(page)page->setProperty("businessRepliesClosed",true);});
         const auto valid=[this,state,page=QPointer<QDialog>(sheet.dialog)]{return page&&!page->property("businessRepliesClosed").toBool()&&business_replies_context_valid(state);};const auto active=[this,valid,page=QPointer<QDialog>(sheet.dialog)]{return valid()&&modal_host_&&modal_host_->activeDialog()==page;};
-        const auto enter=[this,state,valid,page=QPointer<QDialog>(sheet.dialog)](const QString& id){if(!valid())return;const auto found=std::find_if(state->shortcuts.begin(),state->shortcuts.end(),[&](const auto& item){return item.id==id;});if(found==state->shortcuts.end())return;page->setProperty("businessShortcutRequested",id);page->setProperty("businessShortcutRequestedName",found->name);page->setProperty("businessTemplateFrontendPending",true);show_native_business_template(id,found->name);};
+        const auto enter=[this,state,valid,page=QPointer<QDialog>(sheet.dialog),content=QPointer<desktop_ui::NativeBusinessQuickReplies>(content)](const QString& id){if(!valid())return;const auto found=std::find_if(state->shortcuts.begin(),state->shortcuts.end(),[&](const auto& item){return item.id==id;});if(found==state->shortcuts.end())return;page->setProperty("businessShortcutRequested",id);page->setProperty("businessShortcutRequestedName",found->name);page->setProperty("businessTemplateFrontendPending",true);auto* child=show_native_business_template(id,found->name);connect(child,&QDialog::finished,page,[state,valid,content]{if(valid()&&content)content->setShortcuts(state->shortcuts);});};
         content->shortcutRequested=[active,enter](QString id){if(active())enter(id);};
         content->addRequested=[this,state,active,valid,enter,page=QPointer<QDialog>(sheet.dialog),content=QPointer<desktop_ui::NativeBusinessQuickReplies>(content)]{if(!active())return;if(!page->property("businessRepliesSubscribed").toBool()){show_native_promo_feature_preview("quick_replies");return;}if(desktop_ui::nativeBusinessVisibleShortcuts(state->shortcuts).size()>=100)return;
             show_native_business_shortcut_name({},[state,valid,enter,page,content](QString name){if(!valid()||!content)return false;const auto id=desktop_ui::nativeBusinessEmplaceShortcut(state->shortcuts,name);if(id.isEmpty())return false;content->setShortcuts(state->shortcuts);page->setProperty("businessShortcutDraftCreated",id);QTimer::singleShot(0,page,[valid,enter,id]{if(valid())enter(id);});return true;},valid);
         };
-        sheet.dialog->setAccessibleDescription("Quick Reply server state is unavailable; current-session local shortcuts and rich drafts only. Template message history and media remain pending.");present_dialog(sheet.dialog);if(!desktop_ui::is_preview_backend(*client_))show_native_toast("Quick Replies are unavailable on this server. Edits remain in this session.",sheet.dialog);return sheet.dialog;
+        sheet.dialog->setAccessibleDescription(desktop_ui::preview_business_templates_available(*client_)?"Quick Replies in this preview are stored only for the current app session.":"Quick Reply server state is unavailable; current-session local shortcuts and rich drafts only.");present_dialog(sheet.dialog);if(!desktop_ui::is_preview_backend(*client_))show_native_toast("Quick Replies are unavailable on this server. Edits remain in this session.",sheet.dialog);return sheet.dialog;
     }
 
     struct BusinessAutomationState {
@@ -16323,7 +16406,8 @@ protected:
         QWidget* disabledDivider=nullptr;if(!away){sheet.body->addSpacing(6);disabledDivider=desktop_ui::createNativePromoDivider(nullptr,false);sheet.body->addWidget(disabledDivider);}
         auto* details=new desktop_ui::NativeBusinessContent();details->setObjectName("businessAutomationDetails");auto* body=new QVBoxLayout(details);body->setContentsMargins(0,0,0,0);body->setSpacing(0);if(away)body->addSpacing(6);body->addWidget(new NativeSettingsDivider());body->addSpacing(6);
         auto* create=new NativeSettingsRow(desktop_ui::nativeBusinessLabel(away?"lng_away_create":"lng_greeting_create"));create->setObjectName("businessAutomationTemplate");create->setProperty("nativeSettingsLight",true);body->addWidget(create);body->addSpacing(6);body->addWidget(new NativeSettingsDivider());
-        connect(create,&QPushButton::clicked,sheet.dialog,[this,active,page=QPointer<QDialog>(sheet.dialog),away]{if(!active())return;const auto name=away?QString("away"):QString("hello");page->setProperty("businessTemplateRequested",name);page->setProperty("businessTemplateFrontendPending",true);const auto state=business_replies_state();const auto id=desktop_ui::nativeBusinessEmplaceShortcut(state->shortcuts,name);if(!id.isEmpty())show_native_business_template(id,name);});
+        const auto refreshTemplate=[this,away,create,valid]{if(!valid())return;const auto state=business_replies_state();const auto name=away?QString("away"):QString("hello");const auto found=std::find_if(state->shortcuts.begin(),state->shortcuts.end(),[&](const auto& shortcut){return shortcut.name==name;});create->setText(desktop_ui::nativeBusinessLabel(found==state->shortcuts.end()?(away?"lng_away_create":"lng_greeting_create"):"lng_business_edit_messages"));create->setValue(found!=state->shortcuts.end()&&found->count>0?desktop_ui::nativeBusinessCount("lng_forum_messages",found->count):QString());};refreshTemplate();
+        connect(create,&QPushButton::clicked,sheet.dialog,[this,active,valid,refreshTemplate,page=QPointer<QDialog>(sheet.dialog),away]{if(!active())return;const auto name=away?QString("away"):QString("hello");page->setProperty("businessTemplateRequested",name);page->setProperty("businessTemplateFrontendPending",true);const auto state=business_replies_state();const auto id=desktop_ui::nativeBusinessEmplaceShortcut(state->shortcuts,name);if(!id.isEmpty()){auto* child=show_native_business_template(id,name);connect(child,&QDialog::finished,page,[valid,refreshTemplate]{if(valid())refreshTemplate();});}});
         if(away){
             business_section_title(body,desktop_ui::nativeBusinessLabel("lng_away_schedule"));auto* group=new QButtonGroup(details);
             auto* custom=new QWidget();custom->setObjectName("businessAwayCustomDates");auto* dates=new QVBoxLayout(custom);dates->setContentsMargins(0,0,0,0);dates->setSpacing(0);dates->addSpacing(6);dates->addWidget(new NativeSettingsDivider());dates->addSpacing(6);
@@ -24156,6 +24240,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         check_preview_business_hours();
         check_preview_business_automation();
         check_preview_business_replies();
+        check_preview_business_template_lifecycle();
     }
 
     void check_preview_settings_account_menu() {
@@ -24289,7 +24374,64 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         std::cout<<"[ok] actual Settings Help/source-links-keyboard-legend/live-bindings-readonly/narrow-scroll/support-Escape-FAQ-unavailable-stale/Stars-short-unknown-zero-invalid-provider-session-actor-scope-result-owner\n";
     }
 
+    static QByteArray business_template_chat_fingerprint(const backend::SyncResult& value){
+        QByteArray bytes;QDataStream out(&bytes,QIODevice::WriteOnly);out.setVersion(QDataStream::Qt_6_0);
+        out<<value.ok<<qstr(value.error_code)<<qstr(value.error_message)<<value.full_snapshot<<qint32(value.removed_conversation_ids.size());for(const auto& id:value.removed_conversation_ids)out<<qstr(id);
+        out<<qint32(value.conversations.size());for(const auto& chat:value.conversations){
+            out<<qstr(chat.conversation_id)<<qstr(chat.title)<<qint32(chat.participant_user_ids.size());for(const auto& id:chat.participant_user_ids)out<<qstr(id);
+            out<<qint32(chat.messages.size());for(const auto& message:chat.messages)out<<qstr(message.message_id)<<qstr(message.sender_user_id)<<qstr(message.text)<<qint64(message.created_at_ms)<<message.edited<<message.deleted<<qstr(message.attachment_id)<<qstr(message.filename)<<qstr(message.mime_type)<<qint64(message.size_bytes)<<qstr(message.reply_to_message_id)<<qstr(message.forwarded_from_conversation_id)<<qstr(message.forwarded_from_message_id)<<qstr(message.forwarded_from_sender_user_id)<<qstr(message.reaction_summary)<<message.pinned<<message.silent<<qint64(message.scheduled_at_ms)<<message.scheduled;
+            out<<qint32(chat.read_markers.size());for(const auto& marker:chat.read_markers)out<<qstr(marker.user_id)<<qstr(marker.last_read_message_id);
+            out<<qint32(chat.version)<<qint32(chat.changes.size());for(const auto& change:chat.changes)out<<qint32(change.version)<<qstr(change.kind)<<qstr(change.message_id)<<qstr(change.sender_user_id)<<qstr(change.text)<<qstr(change.reader_user_id)<<qstr(change.last_read_message_id)<<qstr(change.reply_to_message_id)<<qstr(change.forwarded_from_conversation_id)<<qstr(change.forwarded_from_message_id)<<qstr(change.forwarded_from_sender_user_id)<<qstr(change.reaction_summary)<<change.pinned<<change.silent<<qint64(change.scheduled_at_ms)<<change.scheduled;
+            out<<qstr(chat.next_before_message_id)<<chat.has_more<<chat.pinned<<chat.archived<<qint64(chat.muted_until_ms)<<qstr(chat.peer_kind)<<chat.full_snapshot;
+        }
+        return bytes;
+    }
+    void check_preview_business_template_lifecycle(){
+        if(!args_.preview_premium)return;
+        const auto oldProvider=client_;const auto oldState=business_replies_state_;const auto oldAutomation=business_automation_states_;const auto oldStore=store_;const auto generation=session_generation_;const int depth=modal_host_->depth();
+        const auto settle=[](int ms=50){QElapsedTimer timer;timer.start();while(timer.elapsed()<ms){QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);qApp->processEvents();}};
+        const auto restore=qScopeGuard([&]{while(modal_host_&&modal_host_->depth()>depth){auto* page=modal_host_->activeDialog();if(!page)break;page->reject();}settle();client_=oldProvider;business_replies_state_=oldState;business_automation_states_=oldAutomation;store_=oldStore;session_generation_=generation;});
+        const auto require=[](bool ok,const char* text){if(!ok)throw std::runtime_error(text);};
+        const auto capture=[this](QWidget* widget,const QString& name){if(!args_.smoke_save_dir.empty())widget->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(name+".png"));};
+        const auto chatState=[this]{QStringList result;for(const auto& chat:store_.conversations())for(const auto& message:chat.messages)result.push_back(qstr(chat.conversation_id)+"/"+qstr(message.message_id)+"/"+qstr(message.text)+"/"+qstr(message.delivery_state)+QString::number(message.deleted));return result;};
+        const auto beforeChat=chatState();const auto selected=store_.selected_conversation_id();
+        client_=desktop_ui::make_preview_backend({},store_.current_user_id());const auto providerChatsBefore=business_template_chat_fingerprint(client_->conversation_sync());business_replies_state_.reset();business_automation_states_={};const auto state=business_replies_state();
+        using Op=desktop_ui::PreviewBusinessTemplateOperation;
+        const auto open=[&](const QString& name){const auto id=desktop_ui::nativeBusinessEmplaceShortcut(state->shortcuts,name);return QPointer<QDialog>(show_native_business_template(id,name));};
+        const auto editorOf=[](QDialog* page){return dynamic_cast<desktop_ui::NativeBusinessTemplateEditor*>(page->findChild<QWidget*>("businessTemplateEditor"));};
+        const auto snapshot=[&](const QString& id){auto value=desktop_ui::preview_open_business_template(*client_,state->actor,state->scope,str(id),"ignored");require(value.ack.ok&&value.snapshot.has_value(),"Template snapshot unavailable");return *value.snapshot;};
+        const auto action=[&](QMenu* menu,const QString& label){require(menu!=nullptr,"Template menu missing");for(auto* item:menu->actions())if(item->text()==label)return item;throw std::runtime_error("Template source action missing");};
+        const auto trigger=[&](QMenu* menu,const QString& label){const QPointer<QMenu> owner(menu);action(menu,label)->trigger();if(owner)owner->close();settle();};
+        const auto more=[&](QDialog* page){page->findChild<QToolButton*>("businessTemplateMore")->click();settle();auto* menu=page->findChild<QMenu*>("businessTemplateMoreMenu");require(menu&&menu->actions().size()==2,"Template header source two-action inventory wrong");return menu;};
+        const auto context=[&](QDialog* page,const std::string& message){auto* history=editorOf(page)->history();history->messageContextMenuRequested(qstr(message),history->mapToGlobal(QPoint(180,100)));settle();auto* menu=page->findChild<QMenu*>("businessTemplateMessageMenu");QStringList labels;if(menu)for(auto* action:menu->actions())labels.push_back(action->text());require(labels==QStringList({desktop_ui::nativeBusinessLabel("lng_context_edit_msg"),desktop_ui::nativeBusinessLabel("lng_context_copy_text"),desktop_ui::nativeBusinessLabel("lng_context_delete_msg")}),"Implemented template actions differ from source relative order");return menu;};
+        const auto button=[&](QDialog* dialog,QMessageBox::StandardButton id){require(dialog!=nullptr,"Template confirmation missing");for(auto* item:dialog->findChildren<QPushButton*>())if(item->property("nativeStandardButton").toInt()==int(id))return item;throw std::runtime_error("Template confirmation button missing");};
+        auto page=open("fixtureText");settle(180);auto* editor=editorOf(page);auto* field=editor->composer();auto* send=page->findChild<QPushButton*>("businessTemplateSend");const auto id=page->property("businessTemplateId").toString();
+        require(page->property("businessTemplateServiceAvailable").toBool()&&editor->history()->messages().empty(),"Actual template preview service not connected");
+        desktop_ui::NativeRichTextState rich;rich.text="Bold and quoted\nsecond line";rich.spans={{0,4,"**"}};rich.blocks={{16,11,0,">"}};field->setRichState(rich);settle();const auto original=field->richState();send->click();settle(180);
+        auto saved=snapshot(id);require(saved.messages.size()==1&&saved.messages[0].body==original&&field->text().isEmpty()&&editor->history()->isVisible()&&state->shortcuts.back().count==1,"Template rich send did not ACK/preserve canonical/update history-count");const auto messageId=saved.messages[0].id;
+        capture(page,"business-template-text-sent-runtime");
+        auto* clipboard=QApplication::clipboard();auto* savedMime=new QMimeData();if(const auto* mime=clipboard->mimeData())for(const auto& format:mime->formats())savedMime->setData(format,mime->data(format));
+        auto* textMenu=context(page,messageId);capture(textMenu,"business-template-text-context-menu-runtime");trigger(textMenu,desktop_ui::nativeBusinessLabel("lng_context_copy_text"));const bool copied=clipboard->text()==original.text&&clipboard->mimeData()->hasFormat("application/x-td-field-tags")&&QString::fromUtf8(clipboard->mimeData()->data("application/x-td-field-text"))==original.text;clipboard->setMimeData(savedMime);require(copied&&snapshot(id).revision==saved.revision,"Template Copy lost rich MIME/text or mutated provider");
+        field->setPlainText("kept compose draft");settle();const auto compose=field->richState();require(desktop_ui::preview_fail_next_business_template(*client_,state->actor,state->scope,"fixture_failure"),"Could not plan template failure");send->click();settle();require(field->richState()==compose&&snapshot(id).revision==saved.revision&&page->property("businessTemplateLastError").toString()=="fixture_failure","Failed template send lost draft or changed provider");
+        trigger(context(page,messageId),desktop_ui::nativeBusinessLabel("lng_context_edit_msg"));require(page->findChild<QWidget*>("businessTemplateEditBar")->isVisible()&&field->richState()==original,"Template Edit did not open native preview/rich body");capture(page,"business-template-text-edit-runtime");page->findChild<QToolButton*>("businessTemplateEditCancel")->click();settle();require(field->richState()==compose&&snapshot(id).revision==saved.revision,"Cancel edit lost prior compose draft or wrote provider");
+        trigger(context(page,messageId),desktop_ui::nativeBusinessLabel("lng_context_edit_msg"));desktop_ui::NativeRichTextState edited;edited.text="Edited italic";edited.spans={{7,6,"__"}};field->setRichState(edited);settle();edited=field->richState();require(desktop_ui::preview_fail_next_business_template(*client_,state->actor,state->scope,"fixture_edit_failure"),"Could not plan edit failure");send->click();settle();require(field->richState()==edited&&snapshot(id).messages[0].body==original,"Failed edit changed original or cleared editor");send->click();settle();saved=snapshot(id);require(saved.messages[0].body==edited&&field->richState()==compose&&!page->findChild<QWidget*>("businessTemplateEditBar")->isVisible(),"ACKed edit failed to restore compose draft/canonical message");
+        auto* staleMenu=context(page,messageId);auto* staleEdit=action(staleMenu,desktop_ui::nativeBusinessLabel("lng_context_edit_msg"));++session_generation_;staleEdit->trigger();staleMenu->close();settle();require(field->richState()==compose&&snapshot(id).revision==saved.revision&&!page->findChild<QWidget*>("businessTemplateEditBar")->isVisible(),"Stale template menu mutated/opened editor");session_generation_=generation;
+        auto* menu=more(page);capture(menu,"business-template-text-header-menu-runtime");trigger(menu,desktop_ui::nativeBusinessLabel("lng_context_edit_shortcut"));auto* nameBox=qobject_cast<QDialog*>(first_top_level("businessShortcutNameModal"));require(nameBox,"Template rename box missing");nameBox->findChild<NativeTaggedTextEdit*>("businessShortcutName")->setPlainText("renamedText");nameBox->findChild<QPushButton*>("businessShortcutNameSave")->click();settle();require(snapshot(id).name=="renamedText"&&page->findChild<QLabel*>("nativeSettingsHeaderTitle")->text()=="/renamedText"&&desktop_ui::nativeBusinessEmplaceShortcut(state->shortcuts,"renamedText")==id,"Template rename failed header/registry/provider identity");
+        require(desktop_ui::preview_open_business_template(*client_,state->actor,state->scope,"fixture-taken","taken").ack.ok,"Could not seed name conflict");trigger(more(page),desktop_ui::nativeBusinessLabel("lng_context_edit_shortcut"));nameBox=qobject_cast<QDialog*>(first_top_level("businessShortcutNameModal"));nameBox->findChild<NativeTaggedTextEdit*>("businessShortcutName")->setPlainText("taken");nameBox->findChild<QPushButton*>("businessShortcutNameSave")->click();settle();require(nameBox->isVisible()&&snapshot(id).name=="renamedText"&&field->richState()==compose,"Name conflict closed editor or changed template/draft");capture(nameBox,"business-template-text-name-conflict-runtime");nameBox->findChild<QPushButton*>("businessShortcutNameCancel")->click();settle();
+        trigger(more(page),desktop_ui::nativeBusinessLabel("lng_context_edit_shortcut"));nameBox=qobject_cast<QDialog*>(first_top_level("businessShortcutNameModal"));nameBox->findChild<NativeTaggedTextEdit*>("businessShortcutName")->setPlainText(QString(32,'W'));nameBox->findChild<QPushButton*>("businessShortcutNameSave")->click();settle();page->resize(290,480);settle(180);require(page->width()==290&&editor->width()<=page->width()&&page->findChild<QLabel*>("nativeSettingsHeaderTitle")->text()=="/"+QString(32,'W'),"Max-length renamed shortcut forced wide window/lost title");capture(page,"business-template-text-long-name-narrow-runtime");page->resize(392,700);settle();
+        trigger(context(page,messageId),desktop_ui::nativeBusinessLabel("lng_context_delete_msg"));auto* confirm=qobject_cast<QDialog*>(first_top_level("businessTemplateDeleteMessage"));require(confirm,"Message Delete confirmation missing");capture(confirm,"business-template-text-delete-message-runtime");++session_generation_;button(confirm,QMessageBox::Yes)->click();settle();require(snapshot(id).messages.size()==1,"Stale delete confirmation changed messages");session_generation_=generation;button(confirm,QMessageBox::Cancel)->click();settle();require(snapshot(id).messages.size()==1,"Cancel Delete changed provider");
+        trigger(context(page,messageId),desktop_ui::nativeBusinessLabel("lng_context_delete_msg"));confirm=qobject_cast<QDialog*>(first_top_level("businessTemplateDeleteMessage"));button(confirm,QMessageBox::Yes)->click();settle();require(snapshot(id).messages.empty()&&!editor->history()->isVisible()&&field->richState()==compose,"Delete ACK did not return empty page or lost draft");trigger(more(page),desktop_ui::nativeBusinessLabel("lng_context_delete_shortcut"));settle();require(!page&&!state->drafts.contains(id),"Empty QuickReply deletion did not close/clear scoped draft");
+        page=open("deleteNonempty");settle();editor=editorOf(page);field=editor->composer();field->setPlainText("delete shortcut fixture");page->findChild<QPushButton*>("businessTemplateSend")->click();settle();const auto deleteId=page->property("businessTemplateId").toString();trigger(more(page),desktop_ui::nativeBusinessLabel("lng_context_delete_shortcut"));confirm=qobject_cast<QDialog*>(first_top_level("businessTemplateDeleteShortcut"));require(confirm,"Nonempty shortcut deletion skipped confirmation");capture(confirm,"business-template-text-delete-shortcut-runtime");button(confirm,QMessageBox::Cancel)->click();settle();require(snapshot(deleteId).messages.size()==1,"Cancelled shortcut deletion changed data");trigger(more(page),desktop_ui::nativeBusinessLabel("lng_context_delete_shortcut"));confirm=qobject_cast<QDialog*>(first_top_level("businessTemplateDeleteShortcut"));button(confirm,QMessageBox::Yes)->click();settle();require(!page,"Confirmed shortcut deletion left page live");
+        desktop_ui::PreviewBusinessTemplateSnapshot limited;limited.actor=state->actor;limited.account_scope=state->scope;limited.id="fixture-limit";limited.name="limitCase";for(int i=0;i<20;++i){desktop_ui::NativeRichTextState body;body.text=QString("Limit message %1").arg(i);limited.messages.push_back({"limit-"+std::to_string(i),body});}require(desktop_ui::preview_seed_business_template(*client_,state->actor,limited),"Could not seed20message limit");state->shortcuts.push_back({qstr(limited.id),limited.name,20});page=show_native_business_template(qstr(limited.id),limited.name);settle(180);editor=editorOf(page);field=editor->composer();auto* restriction=page->findChild<QLabel*>("businessTemplateWriteRestriction");require(restriction->isVisible()&&restriction->height()==46&&!field->isVisible()&&restriction->text()==desktop_ui::nativeBusinessCount("lng_business_limit_reached",20),"Source count20 write restriction missing");require(editor->history()->verticalScrollBar()->maximum()>0&&editor->history()->verticalScrollBar()->value()==editor->history()->verticalScrollBar()->maximum(),"Initially hidden template history did not show final messages");capture(page,"business-template-text-limit-runtime");field->setPlainText("blocked compose");const auto blocked=field->richState();QMetaObject::invokeMethod(field,"returnPressed",Qt::DirectConnection);settle();require(snapshot(qstr(limited.id)).messages.size()==20&&field->richState()==blocked,"Count-limit rejection changed messages/draft");
+        trigger(context(page,"limit-0"),desktop_ui::nativeBusinessLabel("lng_context_delete_msg"));confirm=qobject_cast<QDialog*>(first_top_level("businessTemplateDeleteMessage"));button(confirm,QMessageBox::Yes)->click();settle();require(snapshot(qstr(limited.id)).messages.size()==19&&!restriction->isVisible()&&field->isVisible()&&field->richState()==blocked,"Deleting below limit did not restore original composer");
+        const auto limitId=qstr(limited.id);page->reject();settle();require(desktop_ui::preview_configure_business_templates(*client_,true,false),"Could not set revoked Premium fixture");page=show_native_business_template(limitId,"limitCase");settle();editor=editorOf(page);field=editor->composer();const auto nonpremiumDraft=field->richState();const auto beforePremium=snapshot(limitId).revision;page->findChild<QPushButton*>("businessTemplateSend")->click();settle();auto* premium=qobject_cast<QDialog*>(first_top_level("premiumFeatureModal"));require(premium&&field->richState()==nonpremiumDraft&&snapshot(limitId).revision==beforePremium,"Nonpremium send did not preserve draft/show source feature preview");premium->findChild<QPushButton*>("premiumFeatureClose")->click();settle();page->reject();settle();require(desktop_ui::preview_configure_business_templates(*client_,true),"Could not restore template entitlement");
+        auto* parent=show_native_business_replies(true);settle();auto* view=dynamic_cast<desktop_ui::NativeBusinessQuickReplies*>(parent->findChild<QWidget*>("businessQuickRepliesContent"));view->findChild<QPushButton*>("businessQuickRepliesAdd")->click();settle();nameBox=qobject_cast<QDialog*>(first_top_level("businessShortcutNameModal"));nameBox->findChild<NativeTaggedTextEdit*>("businessShortcutName")->setPlainText("parentCount");nameBox->findChild<QPushButton*>("businessShortcutNameSave")->click();settle(180);page=qobject_cast<QDialog*>(first_top_level("businessTemplateModal"));require(page,"QuickReplies Add did not open connected template");const auto parentId=page->property("businessTemplateId").toString();editorOf(page)->composer()->setPlainText("parent count fixture");page->findChild<QPushButton*>("businessTemplateSend")->click();settle();page->reject();settle();require(view->visibleIds().contains(parentId),"Parent QuickReplies count/list did not refresh after child ACK");capture(parent,"business-template-text-parent-count-runtime");parent->reject();settle();
+        parent=show_native_business_automation(false);settle();auto* enabled=dynamic_cast<NativeSettingsToggleRow*>(parent->findChild<QWidget*>("businessAutomationEnabled"));enabled->click();settle(260);require(parent->findChild<QWidget*>("businessAutomationDetails")->isVisible(),"Greeting details did not open through actual toggle-row click");parent->findChild<QPushButton*>("businessAutomationTemplate")->click();settle();page=qobject_cast<QDialog*>(first_top_level("businessTemplateModal"));require(page,"Greeting did not open shared connected template");const auto helloId=page->property("businessTemplateId").toString();editorOf(page)->composer()->setPlainText("Welcome fixture");page->findChild<QPushButton*>("businessTemplateSend")->click();settle();page->reject();settle();auto* templateRow=parent->findChild<NativeSettingsRow*>("businessAutomationTemplate");require(templateRow->isVisibleTo(parent)&&templateRow->height()>0&&templateRow->label()==desktop_ui::nativeBusinessLabel("lng_business_edit_messages")&&templateRow->value()==desktop_ui::nativeBusinessCount("lng_forum_messages",1)&&desktop_ui::nativeBusinessEmplaceShortcut(state->shortcuts,"hello")==helloId,"Greeting source edit-label/count/shared-ID did not refresh");capture(parent,"business-template-text-greeting-count-runtime");parent->reject();settle();
+        require(store_.selected_conversation_id()==selected&&chatState()==beforeChat,"Template lifecycle changed ordinary selected chat/history");require(business_template_chat_fingerprint(client_->conversation_sync())==providerChatsBefore,"Template service changed ordinary preview conversations");
+        std::cout<<"[ok] actual template text lifecycle/isolated-provider-rich-ACK/send-error/edit-cancel-error-save/copy/native-menus/rename-conflict/delete-message-shortcut-cancel-stale/limit20-premium/parent-counts/greeting-shared-ID/no-chat-writes\n";
+    }
     void check_preview_business_template() {
+        const auto templateCapabilityProvider=client_;const bool templateCapability=desktop_ui::preview_business_templates_available(*client_);(void)desktop_ui::preview_configure_business_templates(*client_,false);const auto restoreTemplateCapability=qScopeGuard([templateCapabilityProvider,templateCapability]{(void)desktop_ui::preview_configure_business_templates(*templateCapabilityProvider,templateCapability);});
         const auto saved=business_replies_state_;business_replies_state_.reset();
         const auto require=[](bool ok,const char* message){if(!ok)throw std::runtime_error(message);};
         const auto settle=[](int ms=40){QElapsedTimer timer;timer.start();while(timer.elapsed()<ms){QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);qApp->processEvents();}};
@@ -24320,7 +24462,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         std::cout<<"[ok] shared template three source empty pages/rich drafts/submit unavailable/Return/stale/reopen/narrow/isolation\n";
     }
     void check_preview_business_replies() {
-        if(!args_.preview_premium)return;check_preview_business_template();
+        if(!args_.preview_premium)return;
+        const auto templateCapabilityProvider=client_;const bool templateCapability=desktop_ui::preview_business_templates_available(*client_);(void)desktop_ui::preview_configure_business_templates(*client_,false);const auto restoreTemplateCapability=qScopeGuard([templateCapabilityProvider,templateCapability]{(void)desktop_ui::preview_configure_business_templates(*templateCapabilityProvider,templateCapability);});
+        check_preview_business_template();
         const auto saved=business_replies_state_;business_replies_state_.reset();const auto require=[](bool ok,const char* message){if(!ok)throw std::runtime_error(message);};const auto settle=[](int ms=25){QElapsedTimer timer;timer.start();while(timer.elapsed()<ms){QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);qApp->processEvents();}};const auto capture=[this](QWidget* page,const QString& name){if(!args_.smoke_save_dir.empty())page->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(name+".png"));};
         const auto closeTemplate=[&]{if(auto* child=qobject_cast<QDialog*>(first_top_level("businessTemplateModal"))){child->reject();settle();}};
         const auto provider=client_;const auto generation=session_generation_;const auto actor=store_.current_user_id(),scope=store_.account_scope();auto* hub=show_native_business_page();settle();desktop_ui::NativePremiumPage* primary=nullptr;for(auto* child:hub->findChildren<QWidget*>())if((primary=dynamic_cast<desktop_ui::NativePremiumPage*>(child)))break;require(primary,"QuickReplies Business hub absent");backend::AccountFeaturesResult features;features.ok=true;features.user_id=actor;features.premium=true;require(apply_native_business_status(primary,provider,generation,actor,scope,features),"QuickReplies account fixture rejected");primary->findChild<QAbstractButton*>("premiumFeature_quick_replies")->click();settle();
@@ -24340,6 +24484,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
 
     void check_preview_business_automation() {
         if(!args_.preview_premium)return;
+        const auto templateCapabilityProvider=client_;const bool templateCapability=desktop_ui::preview_business_templates_available(*client_);(void)desktop_ui::preview_configure_business_templates(*client_,false);const auto restoreTemplateCapability=qScopeGuard([templateCapabilityProvider,templateCapability]{(void)desktop_ui::preview_configure_business_templates(*templateCapabilityProvider,templateCapability);});
         const auto savedStates=business_automation_states_;business_automation_states_={};
         const auto require=[](bool ok,const char* message){if(!ok)throw std::runtime_error(message);};
         const auto settle=[](int ms=25){QElapsedTimer timer;timer.start();while(timer.elapsed()<ms){QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);qApp->processEvents();}};

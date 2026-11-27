@@ -7,6 +7,8 @@
 #include <functional>
 
 class QHBoxLayout;
+class QStackedWidget;
+class QLabel;
 
 namespace telegram_like::client::app_desktop {
 
@@ -48,13 +50,24 @@ bool nativeBusinessShortcutNameValid(const QString& name);
 QVector<NativeBusinessShortcut> nativeBusinessVisibleShortcuts(const QVector<NativeBusinessShortcut>& shortcuts);
 QString nativeBusinessEmplaceShortcut(QVector<NativeBusinessShortcut>& shortcuts,const QString& name);
 QString nativeBusinessTemplateTitle(const QString& name);
-// Draft-only editor: submitting is a caller-owned capability, never chat send.
+class NativeTemplateHistory;
+struct NativeTemplateMessage;
+// Submitting is a caller-owned capability, never ordinary conversation send.
 class NativeBusinessTemplateEditor final:public QWidget {
 public:
     explicit NativeBusinessTemplateEditor(QString name,QWidget* parent=nullptr);
     ComposerField* composer()const{return composer_;}
     QHBoxLayout* composerBar()const{return bar_;}
+    NativeTemplateHistory* history()const{return history_;}
+    bool setMessages(QVector<NativeTemplateMessage> messages);
+    void setTemplateName(QString name);
+    void setWriteRestriction(QString text);
 private:
+    QStackedWidget* pages_;
+    QWidget* empty_;
+    NativeTemplateHistory* history_;
+    QWidget* controls_;
+    QLabel* restriction_;
     ComposerField* composer_;
     QHBoxLayout* bar_;
 };

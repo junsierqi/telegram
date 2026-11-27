@@ -1,4 +1,5 @@
 #include "app_desktop/preview_backend.h"
+#include "app_desktop/desktop_business.h"
 
 #include <QString>
 
@@ -19,6 +20,18 @@ namespace {
 
 using namespace backend;
 
+bool valid_template_body(const NativeRichTextState& value){
+    if(value.text.trimmed().isEmpty())return false;
+    if(!value.rawText.isEmpty()){auto normalized=value.rawText;normalized.replace(QChar::LineSeparator,QLatin1Char('\n'));if(normalized!=value.text)return false;}
+    const auto boundary=[&](int position){return position<=0||position>=value.text.size()||!value.text[position-1].isHighSurrogate()||!value.text[position].isLowSurrogate();};
+    for(const auto& span:value.spans)if(span.offset<0||span.length<=0||qint64(span.offset)+span.length>value.text.size()||!boundary(span.offset)||!boundary(span.offset+span.length))return false;
+    // Empty quoted paragraphs are valid in native editor snapshots.
+    for(const auto& block:value.blocks)if(block.position<0||block.length<0||qint64(block.position)+block.length>value.text.size()||!boundary(block.position)||!boundary(block.position+block.length))return false;
+    return true;
+}
+PreviewBusinessTemplateResult template_error(const std::string& code,const std::string& text){
+    PreviewBusinessTemplateResult result;result.ack.error_code=code;result.ack.error_message=text;return result;
+}
 bool valid_story_media(PreviewStoryMediaState state,std::optional<double> progress){
     return (state==PreviewStoryMediaState::ThumbnailOnly||state==PreviewStoryMediaState::Loading||state==PreviewStoryMediaState::Stopped)
         &&(!progress||(std::isfinite(*progress)&&*progress>=0&&*progress<=1))
@@ -1173,6 +1186,82 @@ public:
         auto* message=find_message(recipient,image.message_id);message->silent=options.silent;message->scheduled_at_ms=when;message->scheduled=when>preview_now();
         result.ok=true;result.image_message_id=image.message_id;return result;
     }
+    bool business_templates_available()const{std::lock_guard lock(mutex_);return business_templates_available_;}
+    bool configure_business_templates(bool available,std::optional<bool> premium){std::lock_guard lock(mutex_);business_templates_available_=available;business_template_premium_=premium;return true;}
+    bool template_premium()const{return business_template_premium_.value_or(features_.premium);}
+    PreviewBusinessTemplateSnapshot template_snapshot(const PreviewBusinessTemplateSnapshot& value)const{
+        auto result=value;result.premium=template_premium();result.max_text_length=result.premium?8192:4096;return result;
+    }
+    bool bind_template_scope(const std::string& actor,const std::string& scope){
+        if(actor!=user_id_||scope.empty())return false;
+        if(business_template_scope_.empty())business_template_scope_=scope;
+        return scope==business_template_scope_;
+    }
+    std::optional<std::vector<PreviewBusinessTemplateSnapshot>> business_templates(const std::string& actor,const std::string& scope){
+        std::lock_guard lock(mutex_);if(!business_templates_available_||!bind_template_scope(actor,scope))return std::nullopt;
+        std::vector<PreviewBusinessTemplateSnapshot> result;for(const auto& id:business_template_order_)result.push_back(template_snapshot(business_templates_.at(id)));return result;
+    }
+    PreviewBusinessTemplateResult open_business_template(const std::string& actor,const std::string& scope,const std::string& id,const QString& name){
+        std::lock_guard lock(mutex_);
+        if(!business_templates_available_)return template_error("template_provider_unavailable","Template messages are unavailable on this server.");
+        if(id.empty()||!nativeBusinessShortcutNameValid(name))return template_error("template_invalid","Invalid template name or identifier.");
+        if(!bind_template_scope(actor,scope))return template_error("template_context_changed","This template is unavailable in this account context.");
+        if(deleted_business_templates_.contains(id))return template_error("template_deleted","This Quick Reply has been deleted.");
+        auto found=business_templates_.find(id);
+        if(found==business_templates_.end()){
+            for(const auto& [key,value]:business_templates_)if(value.name==name)return template_error("shortcut_occupied","This shortcut name is already in use.");
+            PreviewBusinessTemplateSnapshot value;value.actor=user_id_;value.account_scope=scope;value.id=id;value.name=name;value.revision=++business_template_revision_;
+            found=business_templates_.emplace(id,std::move(value)).first;business_template_order_.push_back(id);
+        }
+        PreviewBusinessTemplateResult result;result.ack.ok=true;result.snapshot=template_snapshot(found->second);return result;
+    }
+    bool seed_business_template(const std::string& actor,PreviewBusinessTemplateSnapshot value){
+        std::lock_guard lock(mutex_);
+        if(actor!=user_id_||value.actor!=actor||value.account_scope.empty()||value.id.empty()||value.message_limit<0||!nativeBusinessShortcutNameValid(value.name))return false;
+        if(!business_template_scope_.empty()&&value.account_scope!=business_template_scope_)return false;
+        std::set<std::string> ids;for(const auto& message:value.messages)if(message.id.empty()||!ids.insert(message.id).second||!valid_template_body(message.body))return false;
+        for(const auto& [id,other]:business_templates_)if(id!=value.id&&other.name==value.name)return false;
+        business_template_scope_=value.account_scope;const auto id=value.id;value.revision=++business_template_revision_;
+        if(!business_templates_.contains(id))business_template_order_.push_back(id);deleted_business_templates_.erase(id);business_templates_[id]=std::move(value);return true;
+    }
+    bool fail_next_business_template(const std::string& actor,const std::string& scope,const std::string& error){
+        std::lock_guard lock(mutex_);if(actor!=user_id_||scope.empty()||scope!=business_template_scope_)return false;next_business_template_error_=error;return true;
+    }
+    PreviewBusinessTemplateResult mutate_business_template(const std::string& actor,const std::string& scope,const std::string& id,unsigned long long revision,PreviewBusinessTemplateMutation request){
+        std::lock_guard lock(mutex_);
+        if(!business_templates_available_)return template_error("template_provider_unavailable","Template messages are unavailable on this server.");
+        if(actor!=user_id_||scope.empty()||scope!=business_template_scope_)return template_error("template_context_changed","This template is unavailable in this account context.");
+        const auto found=business_templates_.find(id);if(found==business_templates_.end())return template_error("template_deleted","This Quick Reply is no longer available.");
+        if(revision!=found->second.revision)return template_error("template_changed","This Quick Reply changed. Open it again before editing.");
+        if(!next_business_template_error_.empty()){const auto error=std::exchange(next_business_template_error_,{});return template_error(error,error);}
+        using Op=PreviewBusinessTemplateOperation;
+        if((request.operation==Op::Append||request.operation==Op::Rename)&&!template_premium())return template_error("premium_required","Telegram Premium is required for this action.");
+        auto next=found->second;
+        if(request.operation==Op::Append||request.operation==Op::Edit){
+            if(!valid_template_body(request.body))return template_error("template_text_invalid","This message has invalid text or formatting.");
+            if(request.body.text.size()>(template_premium()?8192:4096))return template_error("message_too_long","This message is too long.");
+        }
+        if(request.operation==Op::Append){
+            if(next.messages.size()>=static_cast<std::size_t>(next.message_limit))return template_error("template_limit_reached","This Quick Reply has reached its message limit.");
+            const auto count=std::count_if(business_templates_.begin(),business_templates_.end(),[](const auto& pair){return !pair.second.messages.empty();});
+            if(next.messages.empty()&&count>=100)return template_error("shortcut_limit_reached","The Quick Reply limit has been reached.");
+            std::string messageId;do{messageId="preview-template-message-"+std::to_string(++business_template_message_serial_);}while(std::any_of(next.messages.begin(),next.messages.end(),[&](const auto& message){return message.id==messageId;}));
+            next.messages.push_back({std::move(messageId),std::move(request.body)});
+        }else if(request.operation==Op::Edit||request.operation==Op::DeleteMessage){
+            const auto message=std::find_if(next.messages.begin(),next.messages.end(),[&](const auto& value){return value.id==request.message_id;});
+            if(message==next.messages.end())return template_error("template_message_deleted","This message is no longer available.");
+            if(request.operation==Op::Edit)message->body=std::move(request.body);else next.messages.erase(message);
+        }else if(request.operation==Op::Rename){
+            if(!nativeBusinessShortcutNameValid(request.name))return template_error("template_name_invalid","Invalid shortcut name.");
+            for(const auto& [otherId,other]:business_templates_)if(otherId!=id&&other.name==request.name)return template_error("shortcut_occupied","This shortcut name is already in use.");
+            next.name=std::move(request.name);
+        }else if(request.operation==Op::DeleteShortcut){
+            business_templates_.erase(found);deleted_business_templates_.insert(id);std::erase(business_template_order_,id);++business_template_revision_;
+            PreviewBusinessTemplateResult result;result.ack.ok=true;result.deleted_id=id;return result;
+        }else return template_error("template_operation_invalid","This action is unavailable.");
+        next.revision=++business_template_revision_;found->second=std::move(next);PreviewBusinessTemplateResult result;result.ack.ok=true;result.snapshot=template_snapshot(found->second);return result;
+    }
+
     std::optional<PreviewOwnPhotosMetadata> own_photos_metadata(const std::string& actor,const std::string& scope)const {std::lock_guard lock(mutex_);if(actor!=user_id_||(!own_photos_.account_scope.empty()&&scope!=own_photos_.account_scope))return std::nullopt;return own_photos_;}
     bool seed_own_photos(const std::string& actor,PreviewOwnPhotosMetadata value){
         std::lock_guard lock(mutex_);if(actor!=user_id_)return false;
@@ -1559,6 +1648,13 @@ private:
     std::string current_device_id_ {"preview_desktop"};
     PushHandler push_handler_;
     ProfileResult profile_;
+    bool business_templates_available_=true;
+    std::optional<bool> business_template_premium_;
+    std::string business_template_scope_,next_business_template_error_;
+    unsigned long long business_template_revision_=0,business_template_message_serial_=0;
+    std::map<std::string,PreviewBusinessTemplateSnapshot> business_templates_;
+    std::vector<std::string> business_template_order_;
+    std::set<std::string> deleted_business_templates_;
     PreviewOwnPhotosMetadata own_photos_;
     std::vector<PreviewOwnPhotoAttempt> own_photo_attempts_;
     PreviewOwnStoriesEmptyMetadata own_stories_empty_;
@@ -1690,6 +1786,13 @@ bool preview_plan_qr_appearance_save(backend::ChatBackend& backend,std::string e
 PreviewQrAppearanceResult preview_save_qr_appearance(backend::ChatBackend& backend,const std::string& actor,const std::string& target,const PreviewQrThemeKey& key){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->save_qr_appearance(actor,target,key);return preview_error<PreviewQrAppearanceResult>("qr_appearance_unavailable","This QR appearance is unavailable.");}
 std::vector<PreviewQrAppearanceAttempt> preview_qr_appearance_attempts(const backend::ChatBackend& backend){if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend))return preview->qr_appearance_attempts();return {};}
 
+std::optional<std::vector<PreviewBusinessTemplateSnapshot>> preview_business_templates(backend::ChatBackend& backend,const std::string& actor,const std::string& scope){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->business_templates(actor,scope);return std::nullopt;}
+bool preview_business_templates_available(const backend::ChatBackend& backend){if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend))return preview->business_templates_available();return false;}
+PreviewBusinessTemplateResult preview_open_business_template(backend::ChatBackend& backend,const std::string& actor,const std::string& scope,const std::string& id,const QString& name){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->open_business_template(actor,scope,id,name);return template_error("template_provider_unavailable","Template messages are unavailable on this server.");}
+PreviewBusinessTemplateResult preview_mutate_business_template(backend::ChatBackend& backend,const std::string& actor,const std::string& scope,const std::string& id,unsigned long long revision,PreviewBusinessTemplateMutation request){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->mutate_business_template(actor,scope,id,revision,std::move(request));return template_error("template_provider_unavailable","Template messages are unavailable on this server.");}
+bool preview_seed_business_template(backend::ChatBackend& backend,const std::string& actor,PreviewBusinessTemplateSnapshot value){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->seed_business_template(actor,std::move(value));return false;}
+bool preview_configure_business_templates(backend::ChatBackend& backend,bool available,std::optional<bool> premium){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->configure_business_templates(available,premium);return false;}
+bool preview_fail_next_business_template(backend::ChatBackend& backend,const std::string& actor,const std::string& scope,const std::string& error){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->fail_next_business_template(actor,scope,error);return false;}
 std::optional<PreviewOwnPhotosMetadata> preview_own_photos_metadata(const backend::ChatBackend& backend,const std::string& actor,const std::string& scope){if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend))return preview->own_photos_metadata(actor,scope);return std::nullopt;}
 bool preview_seed_own_photos(backend::ChatBackend& backend,const std::string& actor,PreviewOwnPhotosMetadata value){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->seed_own_photos(actor,std::move(value));return false;}
 backend::AckResult preview_change_own_photo(backend::ChatBackend& backend,const std::string& actor,const std::string& scope,const std::string& photo,unsigned long long revision,PreviewOwnPhotoOperation operation){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->change_own_photo(actor,scope,photo,revision,operation);return preview_error<backend::AckResult>("photo_provider_unavailable","Profile photo actions are unavailable for this account.");}
