@@ -13,6 +13,7 @@
 #include "app_desktop/desktop_premium.h"
 #include "app_desktop/desktop_stars.h"
 #include "app_desktop/desktop_keys_legend.h"
+#include "app_desktop/desktop_business.h"
 #include "app_desktop/desktop_short_info.h"
 #include "app_desktop/desktop_qr_export.h"
 #include "app_desktop/assets/native/qrcodegen/qrcodegen.hpp"
@@ -775,9 +776,9 @@ protected:
     void paintEvent(QPaintEvent*) override {
         namespace dt=desktop_ui::design; const auto variant=dt::active_theme_variant(); const int scheme=static_cast<int>(variant);
         const char* lines[]={"#37a1de","#37a1de","#6396cb","#3ee2cc"}; QPainter p(this);
-        const auto line=dt::colorize_theme_color(QColor(lines[scheme]),variant); p.fillRect(0,80,width(),2,line); p.fillRect(0,120,width(),2,line);
+        const auto line=dt::colorize_theme_color(QColor(lines[scheme]),variant); if(!property("nativeDrumPaintLines").isValid()||property("nativeDrumPaintLines").toBool()){p.fillRect(0,80,width(),2,line); p.fillRect(0,120,width(),2,line);}
         QFont font("Open Sans"); font.setPixelSize(14); p.setFont(font); p.setPen(QColor(dt::native_settings_colors().body));
-        for(int i=-3;i<=3;++i) { const int item=index_+i; if(item<0 || item>=items_.size()) continue; const double y=80+i*40+shift_*40; const double distance=std::abs((y+20-100)/100.); if(distance>=1) continue; const QRectF rect(0,y,width(),40); p.save(); p.translate(rect.center()); p.scale(1.,1.-.8*distance*distance*distance); p.translate(-rect.center()); p.setOpacity(1.-distance); p.drawText(rect,Qt::AlignCenter,items_[item]); p.restore(); }
+        for(int i=-3;i<=3;++i) { const int item=index_+i; if(item<0 || item>=items_.size()) continue; const double y=80+i*40+shift_*40; const double distance=std::abs((y+20-100)/100.); if(distance>=1) continue; const QRectF rect(0,y,width(),40); p.save(); p.translate(rect.center()); p.scale(1.,1.-.8*distance*distance*distance); p.translate(-rect.center()); p.setOpacity(1.-distance); p.drawText(rect,(property("nativeDrumTextAlignment").isValid()?property("nativeDrumTextAlignment").toInt():int(Qt::AlignHCenter))|Qt::AlignVCenter,items_[item]); p.restore(); }
     }
     void wheelEvent(QWheelEvent* event) override {
         if(!event->pixelDelta().isNull()) { motion_.stop(); applyShift(event->pixelDelta().y()/40.); }
@@ -16170,6 +16171,105 @@ protected:
         present_dialog(preview);close->setFocus();
     }
 
+    struct BusinessHoursState {
+        std::shared_ptr<backend::ChatBackend> provider;
+        std::uint64_t generation=0;
+        std::string actor,scope;
+        desktop_ui::NativeBusinessHoursDraft draft;
+        bool saveUnavailable=false;
+    };
+    bool business_hours_context_valid(const std::shared_ptr<BusinessHoursState>& state)const {
+        return state&&state==business_hours_state_&&!shutting_down_&&state->provider==client_
+            &&state->generation==session_generation_&&state->actor==store_.current_user_id()
+            &&state->scope==store_.account_scope();
+    }
+    struct BusinessHoursBox {QDialog* dialog;QVBoxLayout* body;QHBoxLayout* buttons;NativeSettingsScrollArea* scroll;};
+    BusinessHoursBox business_hours_box(const QString& title,const QString& name,int height) {
+        auto* dialog=new QDialog(this);dialog->setAttribute(Qt::WA_DeleteOnClose);dialog->setObjectName(name);dialog->setWindowTitle(title);dialog->resize(364,height);
+        auto* root=new QVBoxLayout(dialog);root->setContentsMargins(0,0,0,0);root->setSpacing(0);
+        auto* heading=new NativeSettingsTitle(title,dialog);heading->setContentsMargins(24,0,24,0);heading->setFixedHeight(48);heading->setStyleSheet("background:transparent;font-size:16px;font-weight:600;");heading->setVisible(!title.isEmpty());root->addWidget(heading);
+        auto* scroll=new NativeSettingsScrollArea();scroll->setObjectName("businessHoursBoxScroll");scroll->setWidgetResizable(true);scroll->setFrameShape(QFrame::NoFrame);scroll->setMinimumHeight(0);scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);root->addWidget(scroll,1);
+        auto* widget=new QWidget();auto* body=new QVBoxLayout(widget);body->setSizeConstraint(QLayout::SetMinimumSize);body->setContentsMargins(0,0,0,0);body->setSpacing(0);scroll->setWidget(widget);
+        auto* footer=new QWidget();footer->setFixedHeight(54);auto* buttons=new QHBoxLayout(footer);buttons->setContentsMargins(6,10,10,10);buttons->setSpacing(6);buttons->addStretch();root->addWidget(footer);
+        return{dialog,body,buttons,scroll};
+    }
+    NativeBoxButton* business_hours_button(BusinessHoursBox& box,const char* label,const char* name) {
+        auto* button=new NativeBoxButton(desktop_ui::nativeBusinessLabel(label),box.dialog);button->setObjectName(name);button->setFixedHeight(34);style_native_box_button(button);box.buttons->insertWidget(1,button);return button;
+    }
+    void business_hours_about(QVBoxLayout* body,const QString& text,bool divider=false) {
+        if(divider)body->addWidget(new NativeSettingsDivider());
+        auto* label=new NativeSourceTextLabel(text,"windowSubTextFg",13,false);label->setWordWrap(true);label->setContentsMargins(22,8,22,16);body->addWidget(label);
+    }
+    QDialog* show_native_business_hour_time(int low,int high,int current,std::function<void(int)> apply,std::function<bool()> contextValid) {
+        low=std::max(0,low);high=std::max(low,high);current=std::clamp(current,low,high);
+        auto box=business_hours_box({},"businessHoursTimeModal",254);auto* frame=new desktop_ui::NativeBusinessTimeFrame();box.body->addWidget(frame);
+        auto* layout=new QHBoxLayout(frame);layout->setContentsMargins(0,0,0,0);layout->setSpacing(0);
+        auto* hours=new NativeBirthdayDrum(frame);hours->setObjectName("businessHoursHourDrum");hours->setProperty("nativeDrumTextAlignment",int(Qt::AlignRight));hours->setProperty("nativeDrumPaintLines",true);
+        auto* minutes=new NativeBirthdayDrum(frame);minutes->setObjectName("businessHoursMinuteDrum");minutes->setProperty("nativeDrumTextAlignment",int(Qt::AlignLeft));minutes->setProperty("nativeDrumPaintLines",true);
+        layout->addWidget(hours,1);auto* colon=new desktop_ui::NativeBusinessTimeFrame();QFont font("Open Sans");font.setPixelSize(14);colon->setFixedWidth(QFontMetrics(font).horizontalAdvance(":"));layout->addWidget(colon);layout->addWidget(minutes,1);
+        QStringList values;for(int h=low/60;h<=high/60;++h){auto text=QString("%1").arg(h%24,2,10,QChar('0'));if(h>=24){auto pattern=desktop_ui::nativeBusinessLabel("lng_hours_on_next_day");const int pos=pattern.indexOf("{time}");text=pos<0?pattern:pattern.left(pos)+text;}values.push_back(text);}hours->setItems(values,current/60-low/60);
+        const auto minuteStart=std::make_shared<int>(0);
+        const auto updateMinutes=[=](int index,bool initial){const int start=std::max(low,(low/60+index)*60),end=std::min(high,(start/60)*60+59),was=initial?current%60:(*minuteStart+minutes->index())%60;*minuteStart=start;QStringList labels;for(int n=start;n<=end;++n){auto text=QString("%1").arg(n%60,2,10,QChar('0'));if(n>=1440){const auto pattern=desktop_ui::nativeBusinessLabel("lng_hours_on_next_day");const int pos=pattern.indexOf("{time}");if(pos>=0)text+=pattern.mid(pos+6);}labels.push_back(text);}minutes->setItems(labels,std::clamp(was-start%60,0,std::max(0,end-start)));};updateMinutes(hours->index(),true);hours->changed=[updateMinutes](int index){updateMinutes(index,false);};
+        auto* save=business_hours_button(box,"lng_settings_save","businessHoursTimeSave");auto* cancel=business_hours_button(box,"lng_cancel","businessHoursTimeCancel");
+        connect(cancel,&QPushButton::clicked,box.dialog,&QDialog::reject);connect(save,&QPushButton::clicked,box.dialog,[this,dialog=QPointer<QDialog>(box.dialog),minutes,minuteStart,low,high,apply=std::move(apply),contextValid]{if(!dialog||!contextValid()||modal_host_->activeDialog()!=dialog)return;apply(std::clamp(*minuteStart+minutes->index(),low,high));if(dialog)dialog->accept();});
+        present_dialog(box.dialog);hours->setFocus();return box.dialog;
+    }
+    QDialog* show_native_business_hour_day(int day,desktop_ui::NativeBusinessIntervals intervals,std::function<void(desktop_ui::NativeBusinessIntervals)> apply,std::function<bool()> contextValid) {
+        static const char* weekdays[]={"lng_hours_monday","lng_hours_tuesday","lng_hours_wednesday","lng_hours_thursday","lng_hours_friday","lng_hours_saturday","lng_hours_sunday"};
+        auto box=business_hours_box(desktop_ui::nativeBusinessLabel(weekdays[day]),"businessHoursDayModal",500);
+        const auto draft=std::make_shared<desktop_ui::NativeBusinessIntervals>(std::move(intervals));auto* rows=new QWidget();auto* layout=new QVBoxLayout(rows);layout->setContentsMargins(0,0,0,0);layout->setSpacing(0);box.body->addWidget(rows);
+        auto* add=new NativeSettingsRow(desktop_ui::nativeBusinessLabel("lng_hours_add_button"));add->setObjectName("businessHoursAdd");add->setProperty("nativeSettingsLight",true);box.body->addWidget(add);box.body->addSpacing(6);business_hours_about(box.body,desktop_ui::nativeBusinessLabel("lng_hours_about_day"),true);
+        auto refresh=std::make_shared<std::function<void()>>();const std::weak_ptr<std::function<void()>> weakRefresh=refresh;
+        *refresh=[this,dialog=QPointer<QDialog>(box.dialog),layout,rows,add,draft,body=box.body,contextValid,weakRefresh]{
+            if(!dialog)return;while(auto* item=layout->takeAt(0)){delete item->widget();delete item;}
+            for(int i=0;i<draft->size();++i){const auto interval=(*draft)[i];layout->addWidget(new NativeSettingsDivider());layout->addSpacing(6);
+                for(bool closing:{false,true}){auto* row=new NativeSettingsRow(desktop_ui::nativeBusinessLabel(closing?"lng_hours_closing":"lng_hours_opening"),desktop_ui::nativeBusinessTime(closing?interval.end:interval.start,true));row->setObjectName(QString("businessHours%1_%2").arg(closing?"Closing":"Opening").arg(i));layout->addWidget(row);
+                    connect(row,&QPushButton::clicked,dialog,[this,dialog,draft,interval,i,closing,contextValid,weakRefresh]{if(!dialog||!contextValid()||modal_host_->activeDialog()!=dialog||i>=draft->size()||(*draft)[i]!=interval)return;
+                        const int minimum=i?(*draft)[i-1].end+1:0,maximum=i+1<draft->size()?(*draft)[i+1].start-1:1800;
+                        const int low=closing?std::min(maximum,interval.start+1):minimum,high=closing?maximum:std::max(minimum,interval.end-1);
+                        show_native_business_hour_time(low,high,closing?interval.end:interval.start,[dialog,draft,interval,i,closing,contextValid,weakRefresh](int value){if(!dialog||!contextValid()||i>=draft->size()||(*draft)[i]!=interval)return;if(closing)(*draft)[i].end=value;else(*draft)[i].start=value;*draft=desktop_ui::nativeBusinessNormalize(*draft);if(auto refresh=weakRefresh.lock())QTimer::singleShot(0,dialog,[refresh]{(*refresh)();});},[dialog,contextValid]{return dialog&&contextValid();});
+                    });}
+                auto* remove=new NativeSettingsRow(desktop_ui::nativeBusinessLabel("lng_hours_remove"));remove->setObjectName(QString("businessHoursRemove_%1").arg(i));remove->setProperty("nativeSettingsAttention",true);remove->setStyleSheet("color:"+native_resolved_color("attentionButtonFg",QColor("#d64d4d")).name()+";");layout->addWidget(remove);layout->addSpacing(6);
+                connect(remove,&QPushButton::clicked,dialog,[this,dialog,draft,i,interval,contextValid,weakRefresh]{if(!dialog||!contextValid()||modal_host_->activeDialog()!=dialog||i>=draft->size()||(*draft)[i]!=interval)return;draft->removeAt(i);if(auto refresh=weakRefresh.lock())QTimer::singleShot(0,dialog,[refresh]{(*refresh)();});});
+            }
+            add->setVisible(desktop_ui::nativeBusinessCanAdd(*draft));for(int i=0;i<layout->count();++i)if(auto* child=layout->itemAt(i)->widget())child->show();rows->show();layout->invalidate();layout->activate();rows->setFixedHeight(layout->sizeHint().height());body->invalidate();body->activate();dialog->resize(364,std::clamp(102+(body->hasHeightForWidth()?body->totalHeightForWidth(364):body->sizeHint().height()),180,std::max(180,centralWidget()->height()-30)));
+        };(*refresh)();
+        connect(add,&QPushButton::clicked,box.dialog,[this,dialog=QPointer<QDialog>(box.dialog),draft,refresh,contextValid]{if(!dialog||!contextValid()||modal_host_->activeDialog()!=dialog)return;*draft=desktop_ui::nativeBusinessAddInterval(*draft);QTimer::singleShot(0,dialog,[refresh]{(*refresh)();});});
+        auto* save=business_hours_button(box,"lng_settings_save","businessHoursDaySave");auto* cancel=business_hours_button(box,"lng_cancel","businessHoursDayCancel");connect(cancel,&QPushButton::clicked,box.dialog,&QDialog::reject);
+        connect(save,&QPushButton::clicked,box.dialog,[this,dialog=QPointer<QDialog>(box.dialog),draft,apply=std::move(apply),contextValid]{if(!dialog||!contextValid()||modal_host_->activeDialog()!=dialog)return;apply(*draft);if(dialog)dialog->accept();});present_dialog(box.dialog);return box.dialog;
+    }
+    QDialog* show_native_business_hour_zones(QVector<desktop_ui::NativeBusinessTimezone> zones,const QString& selected,std::function<void(QString)> apply,std::function<bool()> contextValid) {
+        std::sort(zones.begin(),zones.end(),[](const auto& a,const auto& b){return a.utcOffset==b.utcOffset?a.name<b.name:a.utcOffset<b.utcOffset;});
+        auto box=business_hours_box(desktop_ui::nativeBusinessLabel("lng_hours_time_zone_title"),"businessHoursZoneModal",std::min(466,102+8+static_cast<int>(zones.size())*30));auto* group=new QButtonGroup(box.dialog);QWidget* selectedRow=nullptr;int rowIndex=0;
+        for(const auto& zone:zones){auto* row=new NativeRadioButton(desktop_ui::nativeBusinessTimezoneName(zone));row->setObjectName("businessHoursZone_"+zone.id);row->setFixedHeight(rowIndex?30:38);row->setContentsMargins(24,0,24,0);row->setProperty("nativeIndicatorTop",rowIndex?0:8);row->setProperty("nativeIndicatorTextSkip",10);row->setProperty("nativeIndicatorTextTop",2);++rowIndex;row->setStyleSheet("background:transparent;font-size:13px;");group->addButton(row);row->setChecked(zone.id==selected);if(row->isChecked())selectedRow=row;box.body->addWidget(row);connect(row,&QRadioButton::clicked,box.dialog,[this,dialog=QPointer<QDialog>(box.dialog),id=zone.id,apply,contextValid]{if(!dialog||!contextValid()||modal_host_->activeDialog()!=dialog)return;apply(id);if(dialog)dialog->accept();});}
+        box.body->addStretch();auto* close=business_hours_button(box,"lng_close","businessHoursZoneClose");connect(close,&QPushButton::clicked,box.dialog,&QDialog::reject);present_dialog(box.dialog);if(selectedRow)QTimer::singleShot(0,box.dialog,[scroll=box.scroll,selectedRow]{scroll->ensureWidgetVisible(selectedRow,0,scroll->viewport()->height()/2);});return box.dialog;
+    }
+    QDialog* show_native_business_hours_page(QVector<desktop_ui::NativeBusinessTimezone> zones={}) {
+        if(!client_||store_.current_user_id().empty())return nullptr;
+        if(!business_hours_context_valid(business_hours_state_)){business_hours_state_=std::make_shared<BusinessHoursState>();business_hours_state_->provider=client_;business_hours_state_->generation=session_generation_;business_hours_state_->actor=store_.current_user_id();business_hours_state_->scope=store_.account_scope();}
+        const auto state=business_hours_state_;const auto initial=state->draft;
+        if(!args_.preview_premium)zones.clear(); // No server timezone contract yet.
+        if(!zones.empty()&&std::none_of(zones.begin(),zones.end(),[&](const auto& z){return z.id==state->draft.timezone;})){const auto offset=QDateTime::currentDateTime().offsetFromUtc();const auto closest=std::min_element(zones.begin(),zones.end(),[offset](const auto& a,const auto& b){return std::abs(a.utcOffset-offset)<std::abs(b.utcOffset-offset);});state->draft.timezone=closest->id;}
+        auto sheet=native_settings_sheet(desktop_ui::nativeBusinessLabel("lng_hours_title"),"businessHoursModal",700);sheet.dialog->setProperty("nativeBlockBackdropDismiss",true);sheet.dialog->setProperty("businessHoursLocalOnly",true);
+        auto* intro=new QWidget();intro->setObjectName("businessHoursIntro");intro->setAutoFillBackground(true);auto introColors=intro->palette();introColors.setColor(QPalette::Window,native_resolved_color("boxDividerBg",QColor(desktop_ui::design::active_theme().surface_muted)));intro->setPalette(introColors);intro->setStyleSheet("QWidget#businessHoursIntro {background:"+introColors.color(QPalette::Window).name()+";} QWidget#businessHoursIllustration {background:transparent;}");
+        auto* introBody=new QVBoxLayout(intro);introBody->setContentsMargins(0,0,0,0);introBody->setSpacing(0);introBody->addSpacing(15);introBody->addWidget(new desktop_ui::NativeBusinessHoursIllustration(),0,Qt::AlignHCenter);introBody->addSpacing(5);
+        auto* about=new NativeSourceTextLabel(desktop_ui::nativeBusinessLabel("lng_hours_about"),"windowSubTextFg",13,false);about->setWordWrap(true);about->setContentsMargins(22,0,22,17);introBody->addWidget(about);sheet.body->addWidget(intro);sheet.body->addSpacing(6);
+        auto* enabled=new NativeSettingsToggleRow(desktop_ui::nativeBusinessLabel("lng_hours_show"));enabled->setObjectName("businessHoursEnabled");enabled->toggleButton()->setChecked(state->draft.enabled);sheet.body->addWidget(enabled);
+        auto* details=new QWidget();details->setObjectName("businessHoursDetails");auto* body=new QVBoxLayout(details);body->setContentsMargins(0,0,0,0);body->setSpacing(0);body->addSpacing(6);body->addWidget(new NativeSettingsDivider());body->addSpacing(6);
+        QVector<desktop_ui::NativeBusinessWeekRow*> weeks;static const char* weekdays[]={"lng_hours_monday","lng_hours_tuesday","lng_hours_wednesday","lng_hours_thursday","lng_hours_friday","lng_hours_saturday","lng_hours_sunday"};
+        for(int day=0;day<7;++day){auto* row=new desktop_ui::NativeBusinessWeekRow(desktop_ui::nativeBusinessLabel(weekdays[day]),new NightModeToggle());row->setObjectName(QString("businessHoursDay_%1").arg(day));row->toggle()->setObjectName(QString("businessHoursDayToggle_%1").arg(day));body->addWidget(row);weeks.push_back(row);}
+        body->addSpacing(6);body->addWidget(new NativeSettingsDivider());body->addSpacing(6);auto* zone=new NativeSettingsRow(desktop_ui::nativeBusinessLabel("lng_hours_time_zone"));zone->setObjectName("businessHoursTimezone");body->addWidget(zone);auto* wrap=new NativeSlideWrap(details);sheet.body->addWidget(wrap);sheet.body->addStretch();
+        const auto contextValid=[this,state,page=QPointer<QDialog>(sheet.dialog)]{return page&&business_hours_context_valid(state);};
+        const auto active=[this,contextValid,page=QPointer<QDialog>(sheet.dialog)]{return contextValid()&&modal_host_&&modal_host_->activeDialog()==page;};
+        const auto refresh=[state,weeks,zone,zones]{for(int day=0;day<7;++day)weeks[day]->setIntervals(desktop_ui::nativeBusinessDay(state->draft.week,day));QString value;for(const auto& z:zones)if(z.id==state->draft.timezone)value=desktop_ui::nativeBusinessTimezoneName(z);zone->setValue(value);};refresh();wrap->setShown(state->draft.enabled,false);
+        connect(enabled->toggleButton(),&QPushButton::toggled,sheet.dialog,[state,wrap,active](bool on){if(!active())return;state->draft.enabled=on;wrap->setShown(on);});
+        for(int day=0;day<7;++day){auto* row=weeks[day];connect(row->toggle(),&QAbstractButton::clicked,sheet.dialog,[state,day,active,refresh](bool on){if(!active()){refresh();return;}state->draft.week=desktop_ui::nativeBusinessReplaceDay(state->draft.week,day,on?desktop_ui::NativeBusinessIntervals{{0,1440}}:desktop_ui::NativeBusinessIntervals{});refresh();});
+            connect(row,&QPushButton::clicked,sheet.dialog,[this,state,day,active,contextValid,refresh]{if(!active())return;show_native_business_hour_day(day,desktop_ui::nativeBusinessDay(state->draft.week,day),[state,day,contextValid,refresh](auto intervals){if(!contextValid())return;state->draft.week=desktop_ui::nativeBusinessReplaceDay(state->draft.week,day,std::move(intervals));refresh();},contextValid);});}
+        connect(zone,&QPushButton::clicked,sheet.dialog,[this,state,zones,active,contextValid,refresh,page=QPointer<QDialog>(sheet.dialog)]{if(!active())return;if(zones.empty()){show_native_toast("Time zones are unavailable on this server.",page);return;}show_native_business_hour_zones(zones,state->draft.timezone,[state,contextValid,refresh](QString id){if(!contextValid())return;state->draft.timezone=std::move(id);refresh();},contextValid);});
+        connect(sheet.dialog,&QDialog::finished,this,[this,state,initial]{if(!business_hours_context_valid(state)||state->draft==initial)return;state->saveUnavailable=true;show_native_toast("Business Hours couldn't be saved to the server. Your edits remain in this session.",this);});
+        present_dialog(sheet.dialog);sheet.dialog->setAccessibleDescription("Business Hours server state is unavailable; local session draft only.");if(!desktop_ui::is_preview_backend(*client_))show_native_toast("This server does not provide Business Hours yet. Changes stay in this session.",sheet.dialog);return sheet.dialog;
+    }
+
     bool apply_native_business_sponsored(QPointer<QWidget> panel,
         const std::shared_ptr<backend::ChatBackend>& provider,std::uint64_t generation,
         const std::string& actor,const std::string& scope,bool premium,std::optional<bool> value,
@@ -16210,7 +16310,7 @@ protected:
         page->featureRequested=[this,valid,page=QPointer<desktop_ui::NativePremiumPage>(page)](const QString& id){
             if(!valid())return;
             if(id=="folder_tags"||(!page->property("premiumSubscribed").toBool()&&id!="business_bots")){show_native_promo_feature_preview(id);return;}
-            page->setProperty("businessEditorRequested",id);show_native_toast("These Business settings are unavailable.",page);
+            page->setProperty("businessEditorRequested",id);if(id=="business_hours"){show_native_business_hours_page();return;}show_native_toast("These Business settings are unavailable.",page);
         };
         auto* sponsored=new QWidget();sponsored->setObjectName("businessSponsoredPanel");auto* rows=new QVBoxLayout(sponsored);rows->setContentsMargins(0,0,0,0);rows->setSpacing(0);rows->addWidget(new NativeSettingsDivider());
         auto* pending=new NativeSourceTextLabel(desktop_ui::nativePromoSourceLabel("lng_contacts_loading"),"windowSubTextFg",13,false,sponsored);pending->setObjectName("businessSponsoredPending");pending->setWordWrap(true);pending->setContentsMargins(22,8,22,8);rows->addWidget(pending);
@@ -23885,6 +23985,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         check_preview_settings_account_menu();
         check_preview_settings_help();
         check_preview_business();
+        check_preview_business_hours();
     }
 
     void check_preview_settings_account_menu() {
@@ -24016,6 +24117,36 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         answer(QMessageBox::Yes,false);ask->click();require(hub->property("settingsSupportUnavailable").toBool()&&client_==provider&&store_.current_user_id()==actor,"unsupported support route replaced current account");
         const QPointer<NativeSettingsRow> closedRow(stars);hub->reject();settle();require(!apply_native_settings_stars_balance(closedRow,provider,generation,actor,balance),"closed Root accepted Stars metadata");
         std::cout<<"[ok] actual Settings Help/source-links-keyboard-legend/live-bindings-readonly/narrow-scroll/support-Escape-FAQ-unavailable-stale/Stars-short-unknown-zero-invalid-provider-session-actor-scope-result-owner\n";
+    }
+
+    void check_preview_business_hours() {
+        if(!args_.preview_premium)return;
+        const auto savedState=business_hours_state_;business_hours_state_.reset();
+        const auto require=[](bool ok,const char* message){if(!ok)throw std::runtime_error(message);};
+        const auto settle=[](int ms=20){QElapsedTimer timer;timer.start();while(timer.elapsed()<ms){QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);qApp->processEvents();}};
+        const auto capture=[this](QWidget* w,const QString& name){if(!args_.smoke_save_dir.empty())w->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(name+".png"));};
+        const auto provider=client_;const auto generation=session_generation_;const auto actor=store_.current_user_id(),scope=store_.account_scope();
+        auto* business=show_native_business_page();settle();auto* primary=dynamic_cast<desktop_ui::NativePremiumPage*>(business->findChild<QWidget*>("businessPage"));auto status=provider->account_features_get();status.ok=true;status.user_id=actor;status.premium=true;require(apply_native_business_status(primary,provider,generation,actor,scope,status),"Hours source route Premium status missing");
+        primary->findChild<QAbstractButton*>("premiumFeature_business_hours")->click();settle();auto* page=qobject_cast<QDialog*>(first_top_level("businessHoursModal"));require(page&&page->property("nativeBlockBackdropDismiss").toBool()&&page->property("businessHoursLocalOnly").toBool(),"Business Hours route orsource backdrop policy absent");
+        const auto state=business_hours_state_;require(state&&state->draft.week.empty()&&!state->draft.enabled&&state->draft.timezone.isEmpty(),"Hours fabricated server schedule/timezone");
+        auto* enabled=dynamic_cast<NativeSettingsToggleRow*>(page->findChild<QWidget*>("businessHoursEnabled"));auto* wrap=dynamic_cast<NativeSlideWrap*>(page->findChild<QWidget*>("businessHoursDetails")->parentWidget());require(enabled&&wrap&&!enabled->toggleButton()->isChecked(),"Hours native enable row/wrap absent");capture(page,"business-hours-disabled-runtime");enabled->toggleButton()->click();settle(200);require(state->draft.enabled&&page->findChild<QWidget*>("businessHoursDetails")->isVisible(),"Hours enable did not revealweek");
+        auto* monday=dynamic_cast<desktop_ui::NativeBusinessWeekRow*>(page->findChild<QWidget*>("businessHoursDay_0"));auto* tuesday=dynamic_cast<desktop_ui::NativeBusinessWeekRow*>(page->findChild<QWidget*>("businessHoursDay_1"));require(monday&&tuesday&&monday->height()==48&&monday->status()=="Closed","Hours source weekday structure invalid");monday->toggle()->click();settle(150);require(monday->status()=="Open 24 hours"&&state->draft.week==desktop_ui::NativeBusinessIntervals{{0,1440}},"Hours day toggle didnotsetfull24");capture(page,"business-hours-week-runtime");
+        monday->click();settle();auto* day=qobject_cast<QDialog*>(first_top_level("businessHoursDayModal"));require(day&&day->findChild<QPushButton*>("businessHoursRemove_0"),"Hours nestedday absent");day->findChild<QPushButton*>("businessHoursRemove_0")->click();settle();day->findChild<QPushButton*>("businessHoursAdd")->click();settle();require(day->findChild<QPushButton*>("businessHoursOpening_0")&&day->findChild<QPushButton*>("businessHoursClosing_0"),"Hours defaultinterval rows absent");day->findChild<QPushButton*>("businessHoursAdd")->click();settle();require(day->findChild<QPushButton*>("businessHoursClosing_1"),"Hours multiple intervals absent");
+        day->findChild<QPushButton*>("businessHoursClosing_1")->click();settle();auto* time=qobject_cast<QDialog*>(first_top_level("businessHoursTimeModal"));require(time,"Hours minute picker absent");auto* hours=dynamic_cast<NativeBirthdayDrum*>(time->findChild<QWidget*>("businessHoursHourDrum"));auto* minutes=dynamic_cast<NativeBirthdayDrum*>(time->findChild<QWidget*>("businessHoursMinuteDrum"));require(hours&&minutes&&hours->height()==200&&hours->count()==11,"Hours source drum/range invalid");hours->selectIndex(6);minutes->selectIndex(0);require(time->findChild<QPushButton*>("businessHoursTimeSave")->x()>time->findChild<QPushButton*>("businessHoursTimeCancel")->x(),"Hours source Save button must be rightmost");capture(time,"business-hours-time-runtime");time->findChild<QPushButton*>("businessHoursTimeCancel")->click();settle();require(dynamic_cast<NativeSettingsRow*>(day->findChild<QWidget*>("businessHoursClosing_1"))->value()=="00:30 (Next day)","Hours timeCancel altereddaydraft");
+        day->findChild<QPushButton*>("businessHoursClosing_1")->click();settle();time=qobject_cast<QDialog*>(first_top_level("businessHoursTimeModal"));hours=dynamic_cast<NativeBirthdayDrum*>(time->findChild<QWidget*>("businessHoursHourDrum"));minutes=dynamic_cast<NativeBirthdayDrum*>(time->findChild<QWidget*>("businessHoursMinuteDrum"));hours->selectIndex(6);minutes->selectIndex(0);time->findChild<QPushButton*>("businessHoursTimeSave")->click();settle();require(dynamic_cast<NativeSettingsRow*>(day->findChild<QWidget*>("businessHoursClosing_1"))->value()=="02:00 (Next day)","Hours timeSave missingovernight");{
+            auto* visibleRow=day->findChild<QPushButton*>("businessHoursOpening_0");auto* viewport=day->findChild<QScrollArea*>()->viewport();
+            QJsonArray tree;for(auto* widget:day->findChildren<QWidget*>()){const auto r=widget->geometry();tree.push_back(QJsonObject{{"class",widget->metaObject()->className()},{"name",widget->objectName()},{"visible",widget->isVisible()},{"x",r.x()},{"y",r.y()},{"w",r.width()},{"h",r.height()}});}if(!args_.smoke_save_dir.empty()){QFile file(QDir(qstr(args_.smoke_save_dir)).filePath("business-hours-day-geometry.json"));if(file.open(QIODevice::WriteOnly))file.write(QJsonDocument(tree).toJson());}
+            require(visibleRow&&visibleRow->isVisible()&&!visibleRow->visibleRegion().isEmpty()&&visibleRow->height()==38&&viewport->height()>0,"Hours day rows are not visibly rendered");
+        }capture(day,"business-hours-day-runtime");day->findChild<QPushButton*>("businessHoursDayCancel")->click();settle();require(monday->status()=="Open 24 hours","Hours dayCancel changedweek");
+        monday->click();settle();day=qobject_cast<QDialog*>(first_top_level("businessHoursDayModal"));day->findChild<QPushButton*>("businessHoursRemove_0")->click();settle();day->findChild<QPushButton*>("businessHoursAdd")->click();settle();day->findChild<QPushButton*>("businessHoursAdd")->click();settle();day->findChild<QPushButton*>("businessHoursClosing_1")->click();settle();time=qobject_cast<QDialog*>(first_top_level("businessHoursTimeModal"));hours=dynamic_cast<NativeBirthdayDrum*>(time->findChild<QWidget*>("businessHoursHourDrum"));minutes=dynamic_cast<NativeBirthdayDrum*>(time->findChild<QWidget*>("businessHoursMinuteDrum"));hours->selectIndex(6);minutes->selectIndex(0);time->findChild<QPushButton*>("businessHoursTimeSave")->click();settle();day->findChild<QPushButton*>("businessHoursDaySave")->click();settle();
+        require(state->draft.week==desktop_ui::NativeBusinessIntervals{{480,1200},{1230,1560}}&&tuesday->status()=="Closed","Hours daySave/overnight ownership invalid");
+        const int depth=modal_host_->depth();page->findChild<QPushButton*>("businessHoursTimezone")->click();settle();require(modal_host_->depth()==depth&&!first_top_level("businessHoursZoneModal"),"Hours fabricated server timezonecatalog");
+        const auto retained=state->draft;++session_generation_;monday->toggle()->click();monday->click();settle();require(state->draft==retained&&modal_host_->activeDialog()==page,"Hours stalegeneration editeddraft/openedlayer");session_generation_=generation;
+        const auto savedStore=store_;store_.set_account_scope(scope+"-hours-stale");monday->toggle()->click();settle();require(state->draft==retained,"Hours wrongscope changeddraft");store_=savedStore;
+        page->resize(320,440);settle(100);auto* scroll=page->findChild<QScrollArea*>();require(scroll&&scroll->horizontalScrollBar()->maximum()==0,"Hours narrowhorizontaloverflow");capture(page,"business-hours-narrow-runtime");page->findChild<QToolButton*>("nativeSettingsBack")->click();settle();require(state->saveUnavailable&&business_hours_state_==state&&state->draft==retained,"Hours unsupportedexit lostdraft orclaimedwrite");
+        state->draft.timezone="utc";page=show_native_business_hours_page({{"india","India",19800},{"west","West Coast",-28800},{"utc","UTC",0}});settle();require(business_hours_state_==state&&state->draft.week==retained.week,"Hours reopen lostcurrentcontextdraft");page->findChild<QPushButton*>("businessHoursTimezone")->click();settle();auto* zone=qobject_cast<QDialog*>(first_top_level("businessHoursZoneModal"));require(zone,"Hours knowntimezone pickerabsent");const auto radios=zone->findChildren<NativeRadioButton*>();require(radios.size()==3&&radios[0]->objectName()=="businessHoursZone_west"&&radios[1]->isChecked()&&radios[2]->objectName()=="businessHoursZone_india","Hours timezone source sort/currentradioinvalid");require(radios[1]->y()-radios[0]->y()==38&&radios[2]->y()-radios[1]->y()==30,"Hours timezone source rows spread instead of packing");capture(zone,"business-hours-zones-runtime");radios[2]->click();settle();require(state->draft.timezone=="india"&&modal_host_->activeDialog()==page,"Hours timezone immediateselectionmissing");
+        capture(page,"business-hours-known-zone-runtime");page->findChild<QToolButton*>("nativeSettingsBack")->click();settle();business->reject();settle();business_hours_state_=savedState;
+        std::cout<<"[ok] actual Business Hours/source-week/native-toggle/day-multiple-interval/time-drums-overnight/save-cancel/known-unknown-zone/scoped-localdraft-stale/narrow/back\n";
     }
 
     void check_preview_business() {
@@ -33037,6 +33168,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     std::string last_rendered_conversation_id_;
     bool responsive_info_hidden_ = false;
     int details_window_extended_by_ = 0;
+    std::shared_ptr<BusinessHoursState> business_hours_state_;
     DesktopModalHost* modal_host_ = nullptr;
     std::shared_ptr<desktop_ui::NativeShortcutBindings> native_shortcut_bindings_;
     QPointer<desktop_ui::NativeShortcutsPane> native_shortcut_pane_;

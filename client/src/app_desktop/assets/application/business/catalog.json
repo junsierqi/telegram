@@ -1,0 +1,128 @@
+{
+  "schema": "desktop-business-hours/v1",
+  "tdesktop_commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+  "lib_ui_commit": "caaa3f1eb20bab7ef838c6aea35db2397e8f3f07",
+  "rlottie_commit": "8c69fc20cf2e150db304311f1233a4b55a8892d7",
+  "inputs": {
+    "Telegram/Resources/langs/lang.strings": "fdbc1fba41278275a8bc901591c24098cca19fc6ac9af4de12dc4b80560f4994",
+    "Telegram/SourceFiles/settings/business/settings_working_hours.cpp": "24148f7917c239bd5312ee60ce1f82b037895f47a6f42e4c4b44b290f4e4b6a9",
+    "Telegram/SourceFiles/data/business/data_business_common.cpp": "5db3064cb23602da2b3bd4f5d217efbcc7b3d4ac82c0d7dd1f07a00f7448e06f",
+    "Telegram/SourceFiles/data/business/data_business_common.h": "b115008c90d530bdcbb7642886523ff875bc39e22509a14299e93d0b24d8ee72",
+    "Telegram/SourceFiles/boxes/peers/edit_peer_members.style": "d9aaf90cff87d6ba8ac3f9d979c237edbe59706173c8e1356ddb82908c151577",
+    "Telegram/SourceFiles/info/info.style": "1e0ae7ca950181092bf1f6d5f8bb59d1e010b667cbd0855276f963de501637e9",
+    "lib_ui:ui/layers/layers.style": "f155478a44116e65f40fbf17522494ac16cc7729db1c38c1439a4aaa010019bd",
+    "lib_ui:ui/widgets/widgets.style": "93151c532a15ef2441572d098a3101bc3ff07e72cc54226176717f57974265f8",
+    "lib_ui:ui/basic.style": "d895132207764e8aa2749fbefe0ac33d0bf8fda3872e50f327ac2787f57601d6",
+    "Telegram/SourceFiles/settings/settings.style": "ffbcdb21ce64c667b25771d7d7f363c98588c33d34d0db6a6c50042c4d3c79d2",
+    "Telegram/Resources/animations/hours.tgs": "152778aaa43bc44e9b9d167f163cc4412ace273c1fbe1f857f12c401b697556b"
+  },
+  "labels": {
+    "lng_cancel": "Cancel",
+    "lng_close": "Close",
+    "lng_hours_about": "Turn this on to show your opening hours schedule to your customers.",
+    "lng_hours_about_day": "Specify your working hours during the day.",
+    "lng_hours_add_button": "Add a Set of Hours",
+    "lng_hours_closed": "Closed",
+    "lng_hours_closing": "Closing Time",
+    "lng_hours_friday": "Friday",
+    "lng_hours_monday": "Monday",
+    "lng_hours_next_day": "{time} (Next day)",
+    "lng_hours_on_next_day": "Next day {time}",
+    "lng_hours_open_full": "Open 24 hours",
+    "lng_hours_opening": "Opening Time",
+    "lng_hours_remove": "Remove",
+    "lng_hours_saturday": "Saturday",
+    "lng_hours_show": "Show Business Hours",
+    "lng_hours_sunday": "Sunday",
+    "lng_hours_thursday": "Thursday",
+    "lng_hours_time_zone": "Time Zone",
+    "lng_hours_time_zone_title": "Choose Time Zone",
+    "lng_hours_title": "Business Hours",
+    "lng_hours_tuesday": "Tuesday",
+    "lng_hours_wednesday": "Wednesday",
+    "lng_settings_save": "Save"
+  },
+  "layout": {
+    "illustration": 100,
+    "illustration_padding": [
+      0,
+      15,
+      0,
+      5
+    ],
+    "about_padding": [
+      22,
+      0,
+      22,
+      17
+    ],
+    "week_height": 40,
+    "week_padding": [
+      22,
+      4,
+      22,
+      4
+    ],
+    "toggle_width": 70,
+    "toggle_skip": 20,
+    "toggle_border": 2,
+    "box_width": 364,
+    "box_title_height": 48,
+    "picker_height": 200,
+    "picker_item_height": 40
+  },
+  "intervals": {
+    "day_minutes": 1440,
+    "week_minutes": 10080,
+    "next_day_max_minutes": 360,
+    "default_interval": [
+      480,
+      1200
+    ],
+    "minimum_gap": 1
+  },
+  "animation": {
+    "source": "Telegram/Resources/animations/hours.tgs",
+    "source_sha256": "152778aaa43bc44e9b9d167f163cc4412ace273c1fbe1f857f12c401b697556b",
+    "json_sha256": "f45163c044faf3103465b18a8415f98b82e5ed280b4267d740ec38fac42e29fb",
+    "frames": 180,
+    "fps": 60,
+    "columns": 20,
+    "atlases": [
+      {
+        "path": "hours@1x.png",
+        "scale": 1,
+        "sha256": "12f661d5958217fc4b69fbfd9fc558f1e9714cd3986161edf7a340dc78c49fb9",
+        "rgba_sha256": "ab3a2e041eb942459f3962125e4e62bfe5e1ec5dbf16ee77da5f7e14530d6229",
+        "size": [
+          2000,
+          900
+        ]
+      },
+      {
+        "path": "hours@2x.png",
+        "scale": 2,
+        "sha256": "2d361090c4a2a9ecfee99cd1d55c4600fcb249e25580398246ceb483f92a9b37",
+        "rgba_sha256": "e73531f3d9028dc8543b8c9294fdf11491fefb52d24b16e450de7f45b410d971",
+        "size": [
+          4000,
+          1800
+        ]
+      },
+      {
+        "path": "hours@3x.png",
+        "scale": 3,
+        "sha256": "469f025db24326eaf5a54e22099c795feaf5ac651f01f9bbb734e77a7e39aab7",
+        "rgba_sha256": "59acfb578591f1cba44d769cefe111a0258da18357a11d880df73a8baca3d775",
+        "size": [
+          6000,
+          2700
+        ]
+      }
+    ]
+  },
+  "renderer_tools": {
+    "export.cpp": "8d3c1512a263d1fe1b83c12ec3e7c7e01918462718a949e6bf445ab7b5607ee0",
+    "CMakeLists.txt": "1ab97e5e166d4ebc73e5c9f84ac8d2c9f5f8d2ecf29734539c4da5c32abb8f93"
+  }
+}
