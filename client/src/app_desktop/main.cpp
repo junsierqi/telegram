@@ -15962,10 +15962,21 @@ protected:
             if(!valid())return;
             auto* preview=new QDialog(this);preview->setObjectName("premiumFeatureModal");preview->setAttribute(Qt::WA_DeleteOnClose);preview->setFixedWidth(364);
             auto* root=new QVBoxLayout(preview);root->setContentsMargins(0,0,0,0);root->setSpacing(0);
-            root->addWidget(new desktop_ui::NativePremiumFeaturePreview(id,preview));
-            auto* buttons=new QHBoxLayout();buttons->setContentsMargins(12,12,12,12);buttons->addStretch();
-            auto* close=new NativeBoxButton("Close",preview);close->setObjectName("premiumFeatureClose");style_native_box_button(close);close->setFixedHeight(36);buttons->addWidget(close);root->addLayout(buttons);
-            QObject::connect(close,&QPushButton::clicked,preview,&QDialog::reject);preview->adjustSize();present_dialog(preview);close->setFocus();
+            int preferred=0;
+            if(desktop_ui::NativePremiumDetailsList::supports(id)) {
+                auto* scroll=new NativeSettingsScrollArea(preview);scroll->setSolidBoxScroll();
+                auto* body=new desktop_ui::NativePremiumDetailsList(id,preview,scroll);preview->setWindowTitle(body->title());
+                auto* heading=new QWidget(preview);heading->setObjectName("premiumDetailsHeader");heading->setFixedHeight(48);
+                auto* title=new NativeSettingsTitle(body->title(),heading);title->setObjectName("premiumDetailsTitle");title->setProperty("nativeSourceTextTop",0);title->setGeometry(24,13,292,24);
+                auto* dismiss=new NativeTopBarButton("close",heading);dismiss->setObjectName("premiumDetailsClose");dismiss->setProperty("nativeBoxTitleControl",true);dismiss->setAccessibleName("Close");dismiss->setGeometry(316,0,48,48);
+                QObject::connect(dismiss,&QToolButton::clicked,preview,&QDialog::reject);root->addWidget(heading);root->addWidget(body,1);
+                preferred=48+body->sizeHint().height()+54;
+            } else root->addWidget(new desktop_ui::NativePremiumFeaturePreview(id,preview));
+            auto* buttons=new QHBoxLayout();buttons->setContentsMargins(6,10,10,10);buttons->addStretch();
+            auto* close=new NativeBoxButton("Close",preview);close->setObjectName("premiumFeatureClose");style_native_box_button(close);close->setFixedHeight(34);buttons->addWidget(close);root->addLayout(buttons);
+            QObject::connect(close,&QPushButton::clicked,preview,&QDialog::reject);
+            if(preferred)preview->resize(364,std::min(preferred,std::max(180,centralWidget()->height()-20)));else preview->adjustSize();
+            present_dialog(preview);close->setFocus();
         };
         present_dialog(dialog);
         // Account metadata is optional; source content never waits for billing.
@@ -23497,11 +23508,26 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         auto other=desktop_ui::make_preview_backend();require(!apply_native_premium_status(page,other,generation,actor,result),"Premium wrong provider accepted");
         page->setSubscribed(false);capture(dialog,"premium-overview-runtime");
         auto* scroll=page->findChild<QScrollArea*>("premiumScroll");require(scroll&&scroll->viewport()->width()==scroll->width(),"Premium scrollbar steals width");
-        auto* row=page->findChild<QAbstractButton*>("premiumFeature_stories");require(row,"Premium story row absent");row->click();qApp->processEvents();
-        auto* preview=qobject_cast<QDialog*>(first_top_level("premiumFeatureModal"));auto* feature=preview?dynamic_cast<desktop_ui::NativePremiumFeaturePreview*>(preview->findChild<QWidget*>("premiumFeaturePreview")):nullptr;require(feature&&feature->featureId()=="stories","Premium feature route incorrect");
+
+        for(const auto& entry:QVector<QPair<QString,int>>{{"double_limits",11},{"stories",7},{"business",9}}) {
+            auto* sourceRow=page->findChild<QAbstractButton*>("premiumFeature_"+entry.first);require(sourceRow,"Premium source list trigger absent");sourceRow->click();qApp->processEvents();
+            auto* child=qobject_cast<QDialog*>(first_top_level("premiumFeatureModal"));
+            auto* list=child?dynamic_cast<desktop_ui::NativePremiumDetailsList*>(child->findChild<QWidget*>("premiumDetailsList")):nullptr;
+            require(list&&list->featureId()==entry.first&&list->rowCount()==entry.second,"Premium specialized list route wrong");
+            require(!child->findChild<QWidget*>("premiumFeatureMedia")&&child->findChild<QWidget*>("premiumDetailsHeader")->height()==48,"Premium source list still uses media placeholder");
+            require(child->findChild<QPushButton*>("premiumFeatureClose")->height()==34,"Premium default box footer height");
+            auto* detailsScroll=list->findChild<QScrollArea*>("premiumDetailsScroll");require(detailsScroll&&detailsScroll->viewport()->width()==detailsScroll->width(),"Premium details scrollbar steals width");
+            auto* label=list->findChild<QLabel*>();require(label&&label->font().pixelSize()==13,"Main stylesheet overrides source list font");
+            capture(child,"premium-details-"+entry.first+"-runtime");detailsScroll->verticalScrollBar()->setValue(detailsScroll->verticalScrollBar()->maximum());qApp->processEvents();capture(child,"premium-details-"+entry.first+"-bottom-runtime");
+            child->findChild<QToolButton*>("premiumDetailsClose")->click();qApp->processEvents();require(dialog->isVisible(),"source details title Close discarded parent");
+        }
+        auto* row=page->findChild<QAbstractButton*>("premiumFeature_more_upload");require(row,"Premium generic trigger absent");row->click();qApp->processEvents();
+        auto* preview=qobject_cast<QDialog*>(first_top_level("premiumFeatureModal"));auto* feature=preview?dynamic_cast<desktop_ui::NativePremiumFeaturePreview*>(preview->findChild<QWidget*>("premiumFeaturePreview")):nullptr;require(feature&&feature->featureId()=="more_upload","Premium generic route incorrect");
         require(feature->findChild<QWidget*>("premiumFeatureMedia")->height()==312,"Premium source media region wrong");
+        require(feature->findChildren<QAbstractButton*>().size()==19&&!feature->findChild<QAbstractButton*>("premiumFeatureDot_stories")&&!feature->findChild<QAbstractButton*>("premiumFeatureDot_double_limits")&&!feature->findChild<QAbstractButton*>("premiumFeatureDot_business"),"generic carousel includes source list variants");
         capture(preview,"premium-feature-runtime");auto* dot=feature->findChild<QAbstractButton*>("premiumFeatureDot_rich_formatting");require(dot,"Premium feature navigation missing");dot->click();require(feature->featureId()=="rich_formatting","Premium feature selection lost");
         capture(preview,"premium-feature-last-runtime");preview->findChild<QPushButton*>("premiumFeatureClose")->click();qApp->processEvents();require(dialog->isVisible(),"Premium feature close discarded parent");
+        std::cout<<"[ok] actual Premium source11-limits/7-Stories/9-Business/details-header-footer-scroll/native-font/19-generic-carousel\n";
         scroll->verticalScrollBar()->setValue(scroll->verticalScrollBar()->maximum());qApp->processEvents();require(page->findChild<QWidget*>("premiumCover")->height()==56,"Premium collapsed header wrong");capture(dialog,"premium-bottom-runtime");
         page->findChild<QToolButton*>("premiumBack")->click();qApp->processEvents();require(hub->isVisible(),"Premium Back did not restore Settings");require(!apply_native_premium_status(guard,owner,generation,actor,result),"closed Premium page accepted late status");
         const QPointer<QDialog> hubGuard=hub;trigger->click();qApp->processEvents();

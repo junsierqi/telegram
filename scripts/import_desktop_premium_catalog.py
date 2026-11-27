@@ -9,6 +9,7 @@ from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[1]
 COMMIT='bf4f714036f21c750d535dab199c811b3f9bfdd4'
+LIB_UI='caaa3f1eb20bab7ef838c6aea35db2397e8f3f07'
 TARGET=ROOT/'client/src/app_desktop/assets/premium'
 
 def digest(data): return hashlib.sha256(data).hexdigest()
@@ -26,7 +27,7 @@ def generate(reference):
         'Telegram/SourceFiles/settings/settings.style',
         'Telegram/SourceFiles/settings/sections/settings_premium.style'))
     lang=read('Telegram/Resources/langs/lang.strings').decode('utf-8-sig')
-    strings={key:json.loads('"'+value+'"') for key,value in re.findall(r'"(\w+)"\s*=\s*"((?:\\.|[^"\\])*)";',lang)}
+    strings={key:json.loads('"'+value+'"') for key,value in re.findall(r'"([\w#]+)"\s*=\s*"((?:\\.|[^"\\])*)";',lang)}
     order_section=source.split('Order FallbackOrder()',1)[1].split('EntryMap()',1)[0]
     order=re.findall(r'u"([^"]+)"_q',re.sub(r'//[^\n]*','',order_section))
     entries={key:(icon,title,about,bool(badge)) for key,icon,title,about,badge in re.findall(
@@ -65,8 +66,65 @@ def generate(reference):
     for scale in (1,2,3):
         path='Telegram/Resources/icons/settings/premium/arrow'+('' if scale==1 else '@'+str(scale)+'x')+'.png'
         arrow.append(base64.b64encode(read(path)).decode())
-    labels={key:strings[key] for key in ('lng_premium_summary_title','lng_premium_summary_title_subscribed','lng_premium_summary_top_about')}
-    return encode(dict(schema='native-premium-catalog/v1',tdesktop_commit=COMMIT,license='GPL-3.0-or-later; original Telegram Desktop resource notices apply',source_url='https://github.com/telegramdesktop/tdesktop/tree/'+COMMIT,source_inputs=inputs,labels=labels,features=rows,masks=masks,arrow=arrow,star_svg=base64.b64encode(star).decode()))
+    labels={key:strings[key] for key in ('lng_premium_summary_title','lng_premium_summary_title_subscribed','lng_premium_summary_top_about','lng_premium_free','lng_premium')}
+    preview_source=read('Telegram/SourceFiles/boxes/premium_preview_box.cpp').decode()
+    limit_source=read('Telegram/SourceFiles/data/data_premium_limits.cpp').decode()
+    business_source=read('Telegram/SourceFiles/settings/sections/settings_business.cpp').decode()
+    domain_source=read('Telegram/SourceFiles/main/main_domain.h').decode()
+    graphics=read('Telegram/SourceFiles/ui/effects/premium_graphics.cpp').decode()
+    graphics_header=read('Telegram/SourceFiles/ui/effects/premium_graphics.h').decode()
+    premium_style=read('Telegram/SourceFiles/ui/effects/premium.style').decode()
+    boxes_style=read('Telegram/SourceFiles/boxes/boxes.style').decode()
+    ui_root=reference/'Telegram/lib_ui'
+    def read_ui_bytes(name):
+        data=subprocess.check_output(['git','-C',str(ui_root),'show',LIB_UI+':'+name]);inputs['lib_ui:'+name]=digest(data);return data
+    def read_ui(name):return read_ui_bytes(name).decode()
+    ui_basic=read_ui('ui/basic.style');ui_layers=read_ui('ui/layers/layers.style');ui_widgets=read_ui('ui/widgets/widgets.style')
+    def phrase(key):
+        if key in strings: return dict(one=strings[key],other=strings[key])
+        return dict(one=strings[key+'#one'],other=strings[key+'#other'])
+    defaults={method:(key,int(number)) for method,key,number in re.findall(
+        r'int PremiumLimits::(\w+)\(\) const\s*\{\s*return appConfigLimit\("([^"]+)",\s*(\d+)\);',limit_source)}
+    account_default=int(re.search(r'kMaxAccounts\s*=\s*(\d+)',domain_source)[1]);account_premium=int(re.search(r'kPremiumMaxAccounts\s*=\s*(\d+)',domain_source)[1])
+    limit_block=preview_source.split('void DoubledLimitsPreviewBox(',1)[1].split('void UpgradedStoriesPreviewBox(',1)[0]
+    limit_rows=[]
+    for match in re.finditer(r'entries.push_back\(\{(.*?)\}\);',limit_block,re.S):
+        block=match[1];keys=re.findall(r'tr::(\w+)\(',block);assert len(keys)==2
+        if 'Main::Domain::kMaxAccounts' in block:
+            row=dict(id='accounts',left=account_default,right=account_premium,account_limit=True)
+        else:
+            method=re.search(r'limits\.(\w+Default)\(\)',block)[1];left=defaults[method];right=defaults[method.replace('Default','Premium')]
+            row=dict(id=method.removesuffix('Default'),left_key=left[0],right_key=right[0],left=left[1],right=right[1])
+        row.update(title=strings[keys[0]],about=phrase(keys[1]),title_key=keys[0],about_key=keys[1]);limit_rows.append(row)
+    assert len(limit_rows)==11
+    stories_block=preview_source.split('void UpgradedStoriesPreviewBox(',1)[1].split('void TelegramBusinessPreviewBox(',1)[0]
+    story_rows=[]
+    for title,about,icon in re.findall(r'\.title = tr::(\w+)\(\),\s*\.about = tr::(\w+)\(WithEntities\),\s*\.icon = &st::(\w+)',stories_block):
+        story_rows.append(dict(id=title.removeprefix('lng_premium_stories_subtitle_'),title=strings[title],about=phrase(about),icon=icon_data(icon),title_key=title,about_key=about))
+    assert len(story_rows)==7
+    business_order=re.findall(r'u"([^"]+)"_q',business_source.split('Order FallbackOrder()',1)[1].split('EntryMap()',1)[0])
+    business_types=dict(re.findall(r'if \(s == u"([^"]+)"_q\)\s*\{\s*return PremiumFeature::(\w+)',business_source))
+    business_block=preview_source.split('void TelegramBusinessPreviewBox(',1)[1].split('object_ptr<Ui::GradientButton>',1)[0]
+    business_entries={kind:(title,about,icon) for kind,title,about,icon in re.findall(r'case PremiumFeature::(\w+): push\(\s*tr::(\w+),\s*tr::(\w+),\s*st::(\w+)\);',business_block)}
+    business_rows=[]
+    for key in business_order:
+        title,about,icon=business_entries[business_types[key]]
+        business_rows.append(dict(id=key,title=strings[title],about=phrase(about),icon=icon_data(icon),title_key=title,about_key=about))
+    assert len(business_rows)==9
+    generic_block=source.split('std::vector<PremiumFeature> PremiumFeaturesOrder(',1)[1].split('std::unique_ptr<Ui::RpWidget>',1)[0]
+    generic_keys=set(re.findall(r'if \(s == u"([^"]+)"_q\)',generic_block));preview_order=[key for key in order if key in generic_keys];assert len(preview_order)==19
+    def scalar(name,text):return int(re.search(re.escape(name)+r':\s*(\d+)px',text)[1])
+    def padding(name,text=styles):
+        match=re.search(re.escape(name)+r':\s*margins\(([^)]+)\)',text);return [int(number) for number in re.findall(r'\d+',match[1])]
+    request_button=boxes_style.split('requestsAcceptButton:',1)[1].split('}',1)[0]
+    layout=dict(font_size=scalar('fsize',ui_basic),title_height=scalar('boxTitleHeight',ui_layers),box_width=scalar('boxWideWidth',ui_layers),bar_height=scalar('height',request_button),bar_radius=scalar('premiumLineRadius',premium_style),bar_text_skip=scalar('premiumLineTextSkip',premium_style),bar_ratio=float(re.search(r'kLimitRowRatio\s*=\s*([\d.]+)',graphics_header)[1]),title_padding=padding('settingsPremiumPreviewTitlePadding'),about_padding=padding('settingsPremiumPreviewAboutPadding'),line_padding=padding('settingsPremiumPreviewLinePadding'),icon_title_padding=padding('settingsPremiumPreviewIconTitlePadding'),icon_about_padding=padding('settingsPremiumPreviewIconAboutPadding'),icon_position=[int(n)for n in re.findall(r'\d+',re.search(r'settingsPremiumPreviewIconPosition:\s*point\(([^)]+)\)',styles)[1])],divider_label_padding=[int(n)for n in re.findall(r'\d+',re.search(r'defaultBoxDividerLabelPadding:\s*margins\(([^)]+)\)',ui_widgets)[1])])
+    assert layout['bar_height']==28 and layout['box_width']==364 and layout['font_size']==13
+    default_box=ui_layers.split('defaultBox: Box {',1)[1].split('}',1)[0]
+    layout.update(box_button_height=scalar('buttonHeight',default_box),box_button_padding=padding('buttonPadding',default_box),box_margin=padding('margin',default_box))
+    details=dict(double_limits=dict(title=strings['lng_premium_summary_subtitle_double_limits'],rows=limit_rows),stories=dict(title=strings['lng_premium_summary_subtitle_stories'],rows=story_rows,footer=strings['lng_premium_stories_about_mobile']),business=dict(title=strings['lng_business_title'],rows=business_rows))
+    read('Telegram/SourceFiles/ui/vertical_list.cpp');read_ui('ui/widgets/box_content_divider.cpp');read_ui('ui/widgets/labels.cpp')
+    dividers={kind:[base64.b64encode(read_ui_bytes('icons/box_divider_'+kind+('' if scale==1 else '@'+str(scale)+'x')+'.png')).decode()for scale in (1,2,3)]for kind in ('top','bottom')}
+    return encode(dict(schema='native-premium-catalog/v1',tdesktop_commit=COMMIT,lib_ui_commit=LIB_UI,license='GPL-3.0-or-later; original Telegram Desktop resource notices apply',source_url='https://github.com/telegramdesktop/tdesktop/tree/'+COMMIT,source_inputs=inputs,labels=labels,features=rows,preview_order=preview_order,details=details,layout=layout,domain=dict(accounts_default=account_default,accounts_premium=account_premium),masks=masks,arrow=arrow,dividers=dividers,star_svg=base64.b64encode(star).decode()))
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
@@ -79,6 +137,6 @@ def main():
         assert path.read_bytes()==data,'catalog differs from original source'
     else:
         path.parent.mkdir(exist_ok=True);path.write_bytes(data)
-    print('Premium22 source features, original masks and provenance verified')
+    print('Premium22 overview/19 carousel and11-7-9 native details; original masks and provenance verified')
 
 if __name__=='__main__': main()

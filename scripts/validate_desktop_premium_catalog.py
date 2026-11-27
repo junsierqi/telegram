@@ -16,6 +16,20 @@ def main():
     assert [row['id'] for row in rows[:5]]==['stories','more_upload','double_limits','last_seen','voice_to_text']
     assert [row['id'] for row in rows if row['new_badge']]==['ai_compose','rich_formatting']
     assert all(row['title'] and row['about'] and '{' not in row['about'] for row in rows)
+    assert len(value['preview_order'])==19 and len(set(value['preview_order']))==19
+    assert not set(value['preview_order'])&{'stories','double_limits','business'}
+    assert [len(value['details'][name]['rows'])for name in ['double_limits','stories','business']]==[11,7,9]
+    limits={row['id']:row for row in value['details']['double_limits']['rows']}
+    assert (limits['channels']['left'],limits['channels']['right'])==(500,1000)
+    assert (limits['dialogFilters']['left'],limits['dialogFilters']['right'])==(10,30)
+    assert (limits['accounts']['left'],limits['accounts']['right'])==(3,6)
+    assert value['layout']['bar_height']==28 and value['layout']['bar_ratio']==.5 and value['layout']['bar_text_skip']==11
+    assert value['layout']['title_height']==48 and value['layout']['icon_title_padding']==[62,13,24,1]
+    assert value['layout']['box_button_height']==34 and value['layout']['box_button_padding']==[6,10,10,10]
+    assert value['layout']['box_margin']==[0,10,0,10]
+    assert value['details']['stories']['footer'].startswith('* Available')
+    for detail in value['details'].values():
+        assert all(row['title'] and row['about']['one'] and row['about']['other'] for row in detail['rows'])
     masks=0
     for layers in value['masks'].values():
         for layer in layers:
@@ -29,6 +43,12 @@ def main():
                 assert min(coverage)==0 and max(coverage)>240,layer['source']
                 masks+=1
     assert value['source_inputs'] and all(len(h)==64 for h in value['source_inputs'].values())
-    print('PASS Premium22 original entries,',masks,'native masks, badges and source catalog provenance; source-only')
+    for variants in value['dividers'].values():
+        base=None
+        for scale,encoded in enumerate(variants,1):
+            image=Image.open(io.BytesIO(base64.b64decode(encoded)))
+            if base is None:base=image.size
+            assert image.size==(base[0]*scale,base[1]*scale)
+    print('PASS Premium22 overview/19 carousel,11-7-9 native lists,',masks,'original masks, plurals, defaults and provenance; source-only')
 
 if __name__=='__main__':main()

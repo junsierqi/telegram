@@ -1,5 +1,15 @@
 # Desktop UI trace — TASK-5 / REQ-5
 
+### Pass512: native Premium limit, Stories and Business details (partial checkpoint)
+
+REQ-5 TASK-5. Pinned744 premium_preview_box.cpp Show dispatches DoubleLimits, Stories and Business to ShowListBox, while PremiumFeaturesOrder excludes those three from the generic carousel. The overview retains22 entries; generic navigation now uses19. One owned NativePremiumDetailsList renders11 limit rows,7 Stories rows with the original mobile footnote, and9 Business rows. Original plural strings, limit config keys/defaults, domain3/6 account counts, outlined masks and divider raster bytes are reproducibly imported into the independent catalog.
+
+Source geometry: title48, width364, font13, original title/about/icon paddings,28px bars with radius5/textSkip11/half split and reversed full-list gradient. Equal or descending limits are omitted; zero counts remain valid. Connected accounts use4+/5+/6 presentation while description retains6. Main uses native scroll/title controls, natural body height capped by available window, and source defaultBox34px Close/padding. The three specialized details no longer display a312px media placeholder. Existing owner/session/actor/result and distinct Back/Close checks remain.
+
+Validation: fixture-only actual component678 per group in six Light/Tinted/Night/Day/scaled groups; actual Main source-list,19-carousel and navigation/status cases in Light/Night/Night2; diagnostic and packaged commonGUI35, SDK-freeO2 Premium and packageNight2. source-only51 legacy checks plus original catalog102 masks/plurals/config/order/defaultBox metadata;1221 compiled/917GUI working-index-export inputs. manual-inspection9 current frames. Original comparison remains26FAIL/9UNVERIFIED without changed crops or thresholds. Physical desktop pipe and remote billing/media remain unverified. Subscription option frontend,3D and Stars remain pending; overallpartial,Walletlast.
+
+same-agent review; Implementation Quality Contract. A smaller/more maintainable alternative is one shared list renderer and existing native host/scroll/palette, with source-driven rows rather than three duplicated dialog implementations. Optional config values never grant capabilities. Existing788/22 resource inventory, CMake/capture runner/backend/Qt and protected mobile edits are unchanged. No additional font or whole-window parity claim is inferred from fixture screenshots.
+
 ### Pass511: Premium overview and current35-state reconciliation (partial checkpoint)
 
 The current accepted510 capture was compared again:26 strict failures and9 unestablished original alignments. Six labeled overview sheets were inspected. These include legacy6.7.5 context, different avatars/dates/messages and the intentionally retained Wallet; no thresholds, original crops or baselines were changed. Source and the existing bottom-scroll interaction refute a suspected missing Stars entry. The real omission is its missing page, and the Premium settings status-only/drawer generic-summary routes.

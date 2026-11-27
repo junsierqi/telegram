@@ -60,7 +60,7 @@ QColor gradientAt(const QGradientStops& stops,qreal position) {
     }
     return stops.back().second;
 }
-QImage premiumMask(const QJsonObject& layer,qreal dpr) {
+QImage premiumMask(const QJsonObject& layer,qreal dpr,QColor color=Qt::white) {
     const auto side=layer.value("size").toInt(24);
     QImage result;
     if(layer.contains("svg")) {
@@ -69,9 +69,9 @@ QImage premiumMask(const QJsonObject& layer,qreal dpr) {
     } else {
         const auto images=layer.value("png").toArray(); const int scale=std::clamp(qCeil(dpr),1,3);
         result.loadFromData(QByteArray::fromBase64(images.at(scale-1).toString().toLatin1())); result.setDevicePixelRatio(scale);
-        result=desktop_assets::native_grayscale_mask(result,Qt::white);result.setDevicePixelRatio(scale);return result;
+        result=desktop_assets::native_grayscale_mask(result,color);result.setDevicePixelRatio(scale);return result;
     }
-    if(!result.isNull()) { QPainter painter(&result); painter.setCompositionMode(QPainter::CompositionMode_SourceIn); painter.fillRect(result.rect(),Qt::white); }
+    if(!result.isNull()) { QPainter painter(&result); painter.setCompositionMode(QPainter::CompositionMode_SourceIn); painter.fillRect(result.rect(),color); }
     return result;
 }
 
@@ -182,7 +182,8 @@ struct NativePremiumFeaturePreview::Impl {
     QJsonArray features;int current=0;QLabel* title=nullptr;QLabel* about=nullptr;QVector<FeatureDot*> dots;
 };
 NativePremiumFeaturePreview::NativePremiumFeaturePreview(QString feature,QWidget* parent):QWidget(parent),impl_(std::make_unique<Impl>()) {
-    setObjectName("premiumFeaturePreview");auto& s=*impl_;s.features=catalog()["features"].toArray();
+    setObjectName("premiumFeaturePreview");auto& s=*impl_;
+    const auto all=catalog()["features"].toArray();for(const auto& id:catalog()["preview_order"].toArray())for(const auto& row:all)if(row.toObject()["id"]==id){s.features.append(row);break;}
     setAutoFillBackground(true);auto colors=palette();colors.setColor(QPalette::Window,QColor(design::active_theme().surface));setPalette(colors);
     auto* layout=new QVBoxLayout(this);layout->setContentsMargins(0,0,0,0);layout->setSpacing(0);
     auto* media=new QWidget(this);media->setObjectName("premiumFeatureMedia");media->setFixedHeight(312);
@@ -200,4 +201,183 @@ NativePremiumFeaturePreview::NativePremiumFeaturePreview(QString feature,QWidget
 NativePremiumFeaturePreview::~NativePremiumFeaturePreview()=default;
 bool NativePremiumFeaturePreview::setFeature(const QString& feature){auto& s=*impl_;for(int i=0;i<s.features.size();++i){const auto row=s.features.at(i).toObject();if(row["id"].toString()!=feature)continue;s.current=i;s.title->setText(row["title"].toString());s.about->setText(row["about"].toString());setAccessibleName(row["title"].toString());for(int j=0;j<s.dots.size();++j){s.dots[j]->selected=i==j;s.dots[j]->setAccessibleDescription(i==j?"Selected":QString());s.dots[j]->update();}return true;}return false;}
 QString NativePremiumFeaturePreview::featureId()const{return impl_->features.at(impl_->current).toObject()["id"].toString();}
+
+namespace {
+QMargins detailsPadding(const char* name) {
+    const auto values=catalog()["layout"].toObject()[name].toArray();
+    return values.size()==4 ? QMargins(values[0].toInt(),values[1].toInt(),values[2].toInt(),values[3].toInt()) : QMargins();
+}
+QString detailsRichText(const QString& value) {
+    const auto parts=value.toHtmlEscaped().split("**");QString result;
+    for(int i=0;i<parts.size();++i)result+=(i%2 ? "<span style='font-weight:600'>"+parts[i]+"</span>" : parts[i]);
+    return result.replace("\n","<br>");
+}
+QLabel* detailsLabel(const QString& text,bool title,QWidget* parent) {
+    auto* result=new QLabel(parent);result->setFont(textFont(catalog()["layout"].toObject()["font_size"].toInt(13),title));
+    result->setWordWrap(true);result->setAttribute(Qt::WA_TransparentForMouseEvents);
+    result->setTextFormat(title?Qt::PlainText:Qt::RichText);result->setText(title?text:detailsRichText(text));
+    result->setStyleSheet("color:"+ink(!title).name()+";background:transparent");
+    return result;
+}
+class PremiumLimitBar final : public QWidget {
+public:
+    PremiumLimitBar(int left,int right,QString rightText,QWidget* parent):QWidget(parent),left_(left),rightText_(std::move(rightText)) {
+        setObjectName("premiumLimitBar");setFixedHeight(catalog()["layout"].toObject()["bar_height"].toInt(28));
+        setProperty("nativeLimitLeft",left);setProperty("nativeLimitRight",right);setProperty("nativeLimitRightText",rightText_);
+        setAccessibleName(catalog()["labels"].toObject()["lng_premium_free"].toString()+": "+QString::number(left)+", "+catalog()["labels"].toObject()["lng_premium"].toString()+": "+rightText_);
+    }
+protected:
+    void paintEvent(QPaintEvent*)override {
+        const auto data=catalog()["layout"].toObject();const int skip=data["bar_text_skip"].toInt(11);
+        const int split=qRound(width()*data["bar_ratio"].toDouble(.5));QPainter p(this);p.setRenderHint(QPainter::Antialiasing);
+        int from=0,to=height(),current=0;
+        auto* group=parentWidget()?parentWidget()->parentWidget():nullptr;
+        if(group) {
+            current=mapTo(group,QPoint()).y();from=current;to=current+height();
+            for(auto* widget:group->findChildren<QWidget*>())if(auto* bar=dynamic_cast<PremiumLimitBar*>(widget)) {
+                const int top=bar->mapTo(group,QPoint()).y();from=std::min(from,top);to=std::max(to,top+bar->height());
+            }
+        }
+        auto stops=iconStops();for(auto& stop:stops)stop.first=1.-stop.first;std::reverse(stops.begin(),stops.end());
+        QLinearGradient gradient(0,from-current,0,to-current);gradient.setStops(stops);
+        QPainterPath shape;const int radius=data["bar_radius"].toInt(5);shape.addRoundedRect(QRectF(rect()),radius,radius);
+        p.save();p.setClipPath(shape);p.fillRect(rect(),native_theme_color("windowBgOver",QColor(design::active_theme().hover)));
+        p.fillRect(QRect(split,0,width()-split,height()),gradient);p.restore();
+        p.setFont(textFont(data["font_size"].toInt(13),true));const QFontMetrics metrics(p.font());
+        const auto labels=catalog()["labels"].toObject();const QString free=labels["lng_premium_free"].toString(),premium=labels["lng_premium"].toString();
+        const QString leftText=left_?QString::number(left_):QString();const int baseline=(height()-metrics.height())/2+metrics.ascent();
+        if(split>=metrics.horizontalAdvance(free)+metrics.horizontalAdvance(leftText)+3*skip) {
+            p.setPen(native_theme_color("windowFg",ink()));p.drawText(skip,baseline,free);
+            p.drawText(split-skip-metrics.horizontalAdvance(leftText),baseline,leftText);
+        }
+        const int rightWidth=width()-split,countWidth=metrics.horizontalAdvance(rightText_);
+        if(rightWidth>=2*countWidth+3*skip) {
+            p.setPen(native_theme_color("activeButtonFg",Qt::white));const int available=rightWidth-countWidth-2*skip;
+            const QString label=metrics.horizontalAdvance(premium)>available?metrics.elidedText(premium,Qt::ElideRight,available):premium;
+            p.drawText(split+skip,baseline,label);p.drawText(width()-skip-countWidth,baseline,rightText_);
+        }
+    }
+private:
+    int left_;QString rightText_;
+};
+class PremiumDetailsRow final : public QWidget {
+public:
+    PremiumDetailsRow(QJsonObject value,QString about,int index,int count,QWidget* parent):QWidget(parent),value_(std::move(value)),index_(index),count_(count) {
+        setObjectName("premiumDetail_"+value_["id"].toString());setAccessibleName(value_["title"].toString());setAccessibleDescription(about);
+        title_=detailsLabel(value_["title"].toString(),true,this);title_->setObjectName("premiumDetailTitle_"+value_["id"].toString());
+        about_=detailsLabel(about,false,this);about_->setObjectName("premiumDetailAbout_"+value_["id"].toString());
+        if(value_.contains("left")) {
+            const int left=value_["left"].toInt(),right=value_["right"].toInt();
+            const QString rightText=value_.contains("right_text")?value_["right_text"].toString():right?QString::number(right):QString();
+            bar_=new PremiumLimitBar(left,right,rightText,this);
+        }
+        setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);
+    }
+    QSize sizeHint()const override{return QSize(364,heightForWidth(width()>100?width():364));}
+    bool hasHeightForWidth()const override{return true;}
+    int heightForWidth(int width)const override {
+        const auto title=detailsPadding(bar_?"title_padding":"icon_title_padding"),about=detailsPadding(bar_?"about_padding":"icon_about_padding");
+        return title.top()+std::max(0,title_->heightForWidth(std::max(1,width-title.left()-title.right())))+title.bottom()
+            +about.top()+std::max(0,about_->heightForWidth(std::max(1,width-about.left()-about.right())))+about.bottom()
+            +(bar_?detailsPadding("line_padding").top()+bar_->height()+detailsPadding("line_padding").bottom():0);
+    }
+protected:
+    void resizeEvent(QResizeEvent* event)override {
+        const auto title=detailsPadding(bar_?"title_padding":"icon_title_padding"),about=detailsPadding(bar_?"about_padding":"icon_about_padding");
+        const int titleWidth=std::max(1,width()-title.left()-title.right()),titleHeight=std::max(0,title_->heightForWidth(titleWidth));
+        title_->setGeometry(title.left(),title.top(),titleWidth,titleHeight);
+        const int aboutWidth=std::max(1,width()-about.left()-about.right()),aboutHeight=std::max(0,about_->heightForWidth(aboutWidth));
+        const int aboutTop=title.top()+titleHeight+title.bottom()+about.top();about_->setGeometry(about.left(),aboutTop,aboutWidth,aboutHeight);
+        if(bar_){const auto line=detailsPadding("line_padding");bar_->setGeometry(line.left(),aboutTop+aboutHeight+about.bottom()+line.top(),std::max(0,width()-line.left()-line.right()),bar_->height());}
+        if(height()!=heightForWidth(width()))setFixedHeight(heightForWidth(width()));QWidget::resizeEvent(event);
+    }
+    void paintEvent(QPaintEvent*)override {
+        if(bar_)return;
+        const auto buttons=buttonStops();QGradientStops colors={{0,buttons[0].second},{.33,buttons[1].second},{.66,buttons[2].second},{1,iconStops()[0].second}};
+        const QColor color=gradientAt(colors,count_>1?qreal(index_)/(count_-1):0.);
+        const auto shift=catalog()["layout"].toObject()["icon_position"].toArray();const QPoint origin(shift[0].toInt(),title_->y()+shift[1].toInt());
+        QPainter p(this);for(const auto& value:catalog()["masks"].toObject()[value_["icon"].toString()].toArray()) {
+            const auto layer=value.toObject();const auto image=premiumMask(layer,devicePixelRatioF(),color);const auto offset=layer["offset"].toArray();
+            p.drawImage(origin+QPoint(offset[0].toInt(),offset[1].toInt()),image);
+        }
+    }
+private:
+    QJsonObject value_;int index_,count_;QLabel* title_=nullptr;QLabel* about_=nullptr;PremiumLimitBar* bar_=nullptr;
+};
+class PremiumDetailsFooter final : public QWidget {
+public:
+    PremiumDetailsFooter(QString text,QWidget* parent):QWidget(parent) {
+        setObjectName("premiumDetailsFooter");auto* layout=new QVBoxLayout(this);const auto margin=detailsPadding("divider_label_padding");
+        layout->setContentsMargins(margin);layout->setSpacing(0);layout->addWidget(detailsLabel(text,false,this));
+    }
+protected:
+    void paintEvent(QPaintEvent*)override {
+        QPainter p(this);p.fillRect(rect(),native_theme_color("boxDividerBg",QColor(design::active_theme().surface_muted)));
+        const int scale=std::clamp(qCeil(devicePixelRatioF()),1,3);
+        for(const auto& kind:{QString("top"),QString("bottom")}) {
+            const auto bytes=catalog()["dividers"].toObject()[kind].toArray();QImage image;
+            image.loadFromData(QByteArray::fromBase64(bytes.at(scale-1).toString().toLatin1()));
+            image=desktop_assets::native_grayscale_mask(image,native_theme_color("boxDividerFg",QColor(0,0,0,24)));image.setDevicePixelRatio(scale);
+            const qreal h=image.deviceIndependentSize().height();p.drawImage(QRectF(0,kind=="top"?0:height()-h,width(),h),image);
+        }
+    }
+};
+}
+struct NativePremiumDetailsList::Impl {
+    QString feature;QScrollArea* scroll=nullptr;QMap<QString,int> overrides;std::optional<int> accountLimit;int rows=0;
+    int preferredHeight(int width)const {
+        int height=detailsPadding("line_padding").bottom()*(feature=="double_limits"?2:1);
+        if(auto* content=scroll?scroll->widget():nullptr)for(auto* widget:content->findChildren<QWidget*>(QString(),Qt::FindDirectChildrenOnly)) {
+            if(auto* row=dynamic_cast<PremiumDetailsRow*>(widget))height+=row->heightForWidth(width);
+            else if(auto* footer=dynamic_cast<PremiumDetailsFooter*>(widget))height+=std::max(0,footer->layout()->totalHeightForWidth(width));
+        }
+        return height;
+    }
+    void rebuild(NativePremiumDetailsList* page) {
+        auto* content=new QWidget();content->setObjectName("premiumDetailsContent");content->setAutoFillBackground(true);
+        auto colors=content->palette();colors.setColor(QPalette::Window,native_theme_color("boxBg",QColor(design::active_theme().surface)));content->setPalette(colors);
+        auto* layout=new QVBoxLayout(content);layout->setContentsMargins(0,0,0,0);layout->setSpacing(0);
+        const auto detail=catalog()["details"].toObject()[feature].toObject();QJsonArray entries;
+        for(const auto& raw:detail["rows"].toArray()) {
+            auto entry=raw.toObject();
+            if(entry.contains("left")) {
+                if(entry.contains("left_key")) {
+                    const auto left=entry["left_key"].toString(),right=entry["right_key"].toString();
+                    if(overrides.contains(left))entry["left"]=overrides[left];if(overrides.contains(right))entry["right"]=overrides[right];
+                }
+                if(entry["left"].toInt()>=entry["right"].toInt())continue;
+                if(entry["account_limit"].toBool()) {
+                    const auto domain=catalog()["domain"].toObject();const int first=domain["accounts_default"].toInt(),last=domain["accounts_premium"].toInt();
+                    const int available=std::clamp(accountLimit.value_or(first),first,last),next=available+1;
+                    entry["right_text"]=next>=last?QString::number(last):QString::number(next)+"+";
+                }
+            }
+            entries.append(entry);
+        }
+        rows=entries.size();
+        for(int i=0;i<entries.size();++i) {
+            const auto entry=entries[i].toObject();const auto variants=entry["about"].toObject();const int count=entry["right"].toInt();
+            const QString about=variants[count==1?"one":"other"].toString().replace("{count}",QString::number(count));
+            layout->addWidget(new PremiumDetailsRow(entry,about,i,entries.size(),content));
+        }
+        const int skip=detailsPadding("line_padding").bottom();layout->addSpacing(feature=="double_limits"?skip*2:skip);
+        if(detail.contains("footer"))layout->addWidget(new PremiumDetailsFooter(detail["footer"].toString(),content));
+        layout->addStretch();scroll->setWidget(content);
+        page->setAccessibleName(detail["title"].toString());
+    }
+};
+NativePremiumDetailsList::NativePremiumDetailsList(QString feature,QWidget* parent,QScrollArea* scroll):QWidget(parent),impl_(std::make_unique<Impl>()) {
+    setObjectName("premiumDetailsList");impl_->feature=std::move(feature);auto* layout=new QVBoxLayout(this);layout->setContentsMargins(0,0,0,0);layout->setSpacing(0);
+    impl_->scroll=scroll?scroll:new QScrollArea(this);impl_->scroll->setObjectName("premiumDetailsScroll");impl_->scroll->setFrameShape(QFrame::NoFrame);impl_->scroll->setWidgetResizable(true);
+    impl_->scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);if(!scroll)impl_->scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    layout->addWidget(impl_->scroll);impl_->rebuild(this);
+}
+NativePremiumDetailsList::~NativePremiumDetailsList()=default;
+bool NativePremiumDetailsList::supports(const QString& feature){return catalog()["details"].toObject().contains(feature);}
+QString NativePremiumDetailsList::featureId()const{return impl_->feature;}
+QString NativePremiumDetailsList::title()const{return catalog()["details"].toObject()[impl_->feature].toObject()["title"].toString();}
+int NativePremiumDetailsList::rowCount()const{return impl_->rows;}
+QSize NativePremiumDetailsList::sizeHint()const{const int width=catalog()["layout"].toObject()["box_width"].toInt(364);return QSize(width,impl_->preferredHeight(width));}
+void NativePremiumDetailsList::setLimitOverrides(QMap<QString,int> values,std::optional<int> accountLimit){impl_->overrides=std::move(values);impl_->accountLimit=accountLimit;impl_->rebuild(this);}
+
 } // namespace telegram_like::client::app_desktop
