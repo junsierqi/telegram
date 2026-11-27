@@ -6,6 +6,7 @@ productized settings entry points for Advanced capabilities.
 """
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
@@ -75,9 +76,9 @@ def main() -> int:
     for token in ("FilenameRole", "SizeBytesRole", "fileCardHeight", "pollCardHeight", "systemHeight"):
         require(token in bubble_h or token in bubble_cpp, f"missing bubble role/layout token: {token}")
     for token in (
-        'text.startsWith(QStringLiteral("[system]"))',
         'text.startsWith(QStringLiteral("[date]"))',
-        'text.startsWith(QStringLiteral("[poll]"))',
+        'sample_system_message(index)',
+        'sample_poll_message(index)',
         'BottomViewsRole',
         'BottomRepliesRole',
         'BottomForwardsRole',
@@ -98,8 +99,37 @@ def main() -> int:
         'QStringLiteral("Attachment")',
     ):
         require(token in bubble_cpp, f"missing rich bubble rendering token: {token}")
+    # These are opt-in sample surfaces. Literal provider message content must
+    # not acquire a service/poll role merely by matching a demonstration tag.
+    # Actual Qt behavior is covered by the Main literal-marker fixture.
+    for kind in ("system", "poll"):
+        match = re.search(
+            rf"bool\s+sample_{kind}_message\(const QModelIndex& index\)\s*\{{([^}}]+)\}}",
+            bubble_cpp,
+        )
+        require(match is not None, f"missing explicit sample {kind} predicate")
+        body = match.group(1)
+        require("SampleMetadataRole" in body and "&&" in body and f'"[{kind}]"' in body,
+                f"{kind} content classification must require sample metadata")
+        require(len(re.findall(
+            rf"const bool {kind}Message\s*=\s*sample_{kind}_message\(index\)",
+            bubble_cpp,
+        )) == 2, f"{kind} measurement and painting must share the sample predicate")
+    require(re.search(r"if\s*\(\s*sample_metadata\s*&&\s*text\.startsWith",
+                      bubble_cpp) is not None,
+            "demonstration marker stripping must require sample metadata")
+    require("messages_->setSampleMetadataEnabled(sample_message_markers_enabled())" in main_cpp
+            and "sample_message_markers_enabled()&&text.rfind(prefix,0)==0" in main_cpp,
+            "Main and renderer must share the explicit sample policy")
+    policy = re.search(r"bool\s+sample_message_markers_enabled\(\)\s*const\s*\{([^}]+)\}",
+                       main_cpp)
+    require(policy is not None and "args_.gui_smoke" in policy.group(1)
+            and "args_.ui_preview" in policy.group(1) and "||" in policy.group(1),
+            "sample policy must be restricted to explicit fixture modes")
+    require("check_preview_literal_marker_policy" in main_cpp,
+            "actual ordinary-message/context/notification regression missing")
     require("check_preview_photo_information" in main_cpp, "actual captioned/bare photo render regression missing")
-    print("[ok ] bubble delegate renders system, file, poll and shared photo information surfaces")
+    print("[ok ] bubble delegate renders sample-only service/poll, file and shared photo surfaces")
 
     print("[scenario] tdesktop-like composer action affordances")
     for token in (

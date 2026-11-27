@@ -7973,7 +7973,7 @@ public:
         messages_->setCornerNavigationEnabled(true);
         connect(messages_,&desktop_ui::BubbleListView::composeStashRequested,this,[this] { exchange_compose_stash(); });
         connect(messages_,&desktop_ui::BubbleListView::composeStashMenuRequested,this,[this](const QPoint& point) { show_compose_stash_menu(point); });
-        messages_->setSampleMetadataEnabled(args_.gui_smoke || args_.ui_preview);
+        messages_->setSampleMetadataEnabled(sample_message_markers_enabled());
         { QSettings prefs; messages_->setCustomWallpaper(QImage(prefs.value("chat/background_file").toString()),prefs.value("chat/background_tile",false).toBool()); }
 
         chat_filter_ = new QLineEdit();
@@ -9846,7 +9846,7 @@ private:
             const bool channel=conversation.peer_kind=="channel"; auto* type=notice->findChild<QLabel*>("notificationChatType"); if(!type) { type=new QLabel(notice); type->setObjectName("notificationChatType"); } type->show(); type->setGeometry(titleLeft+(channel ? 3 : 1),11,channel ? 12 : 16,channel ? 11 : 10); type->setAttribute(Qt::WA_TransparentForMouseEvents); type->setPixmap(QPixmap::fromImage(desktop_assets::native_mask_image(channel ? "notify_channel_type" : "notify_group_type",std::clamp(qCeil(notice->devicePixelRatioF()),1,3),QColor(theme.text_primary)))); titleLeft+=(channel ? 15 : 17)+3;
         }
         auto* title=notice->findChild<QLabel*>("notificationTitle"); if(!title) { title=new QLabel(notice); title->setObjectName("notificationTitle"); } title->setGeometry(titleLeft,7,289-titleLeft,18); title->setAlignment(Qt::AlignLeft|Qt::AlignTop); title->setTextFormat(Qt::PlainText); title->setAttribute(Qt::WA_TransparentForMouseEvents); title->setFont(titleFont); title->setText(title->fontMetrics().elidedText(names ? reminder ? QStringLiteral("Reminder") : peer_display_title(conversation) : QStringLiteral("Telegram Desktop"),Qt::ElideRight,title->width())); title->setStyleSheet(QString("background:transparent;color:%1;").arg(theme.text_primary));
-        QString text=previews ? qstr(message.text) : QStringLiteral("You have a new message"); if(text.startsWith("[system]")) text=text.mid(8).trimmed(); if(text.isEmpty()) text=message.mime_type.rfind("image/",0)==0 ? "Photo" : message.mime_type.rfind("video/",0)==0 ? "Video" : message.mime_type.rfind("audio/",0)==0 ? "Voice message" : !message.filename.empty() ? qstr(message.filename) : "New message";
+        QString text=previews ? qstr(message.text) : QStringLiteral("You have a new message"); if(previews&&is_sample_message_prefix(message.text,"[system]")) text=text.mid(8).trimmed(); if(text.isEmpty()) text=message.mime_type.rfind("image/",0)==0 ? "Photo" : message.mime_type.rfind("video/",0)==0 ? "Video" : message.mime_type.rfind("audio/",0)==0 ? "Voice message" : !message.filename.empty() ? qstr(message.filename) : "New message";
         if(previews && (conversation.peer_kind=="group" || conversation.peer_kind=="supergroup")) text=sender_names_.value(qstr(message.sender_user_id),"Member")+": "+text;
         auto* body=notice->findChild<QLabel*>("notificationBody"); if(!body) { body=new QLabel(notice); body->setObjectName("notificationBody"); } body->setGeometry(83,30,206,36); body->setTextFormat(Qt::PlainText); body->setWordWrap(true); body->setAlignment(Qt::AlignLeft|Qt::AlignTop); body->setAttribute(Qt::WA_TransparentForMouseEvents); QFont bodyFont("Open Sans"); bodyFont.setPixelSize(13); body->setFont(bodyFont); body->setText(body->fontMetrics().elidedText(text,Qt::ElideRight,400)); body->setStyleSheet(QString("background:transparent;color:%1;").arg(previews ? QString::fromUtf8(theme.text_muted) : hiddenInk.name()));
         const auto details=client_ ? desktop_ui::preview_peer_details(*client_,conversation.conversation_id) : desktop_ui::PreviewPeerDetails{};
@@ -10596,7 +10596,7 @@ private:
             && (peer->peer_kind=="bot" || peer->peer_kind=="channel"
                 || peer->peer_kind=="supergroup" || peer->peer_kind=="megagroup");
         if(reportable) add("Report","header_report",[this,messageId] { show_native_report_dialog({messageId}); });
-        if(!message->scheduled && message->delivery_state!="pending" && message->delivery_state!="failed" && message->text.rfind("[system]",0)!=0) add("Select","header_checklist",[this,messageId] { messages_->selectMessage(messageId); messages_->setFocus(); });
+        if(!message->scheduled && message->delivery_state!="pending" && message->delivery_state!="failed" && !is_sample_message_prefix(message->text,"[system]")) add("Select","header_checklist",[this,messageId] { messages_->selectMessage(messageId); messages_->setFocus(); });
         // The source selector floats above the menu body inside the same popup.
         add_quick_reaction_selector(menu,messageId);
     }
@@ -11691,6 +11691,11 @@ private:
         css.replace(QStringLiteral("{font_stack}"), QString::fromUtf8(dt::kFontStack));
         css.replace(QStringLiteral("{font_px}"),    QString::number(dt::kFontPxBase));
         return css;
+    }
+
+    bool sample_message_markers_enabled()const{return args_.gui_smoke||args_.ui_preview;}
+    bool is_sample_message_prefix(const std::string& text,const char* prefix)const {
+        return sample_message_markers_enabled()&&text.rfind(prefix,0)==0;
     }
 
     bool gif_autoplay_allowed(const desktop_ui::DesktopConversation& peer,const desktop_ui::DesktopMessage& message)const {
@@ -23428,7 +23433,49 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         std::cout<<"[ok] actual GIF decoded-animation/autoplay/manual-start-stop/preference/peer-retirement/animated-viewer/no-video-controls/no-PiP/rotate-copy/original-save\n";
     }
 
+    void check_preview_literal_marker_policy() {
+        const auto require=[](bool ok,const char* text){if(!ok)throw std::runtime_error(text);};
+        const auto oldClient=client_;const auto oldStore=store_;const auto oldSelection=messages_->selectedMessageIds();
+        const bool oldPreview=args_.ui_preview,oldSmoke=args_.gui_smoke;
+        QSettings settings;const auto oldNames=settings.value("notifications/Show sender names"),oldPreviews=settings.value("notifications/Show message previews");
+        const auto restore=qScopeGuard([&]{
+            args_.ui_preview=oldPreview;args_.gui_smoke=oldSmoke;client_=oldClient;store_=oldStore;++session_generation_;
+            if(oldNames.isValid())settings.setValue("notifications/Show sender names",oldNames);else settings.remove("notifications/Show sender names");
+            if(oldPreviews.isValid())settings.setValue("notifications/Show message previews",oldPreviews);else settings.remove("notifications/Show message previews");
+            messages_->setSampleMetadataEnabled(sample_message_markers_enabled());messages_->setStore(&store_,store_.current_user_id());
+            messages_->setThumbnailCache(thumbnail_cache_,video_preview_durations_,gif_preview_infos_);
+            for(const auto& id:oldSelection)messages_->selectMessage(id);messages_->refresh();
+        });
+        backend::SyncResult sync;sync.ok=true;sync.full_snapshot=true;backend::SyncedConversation peer;peer.conversation_id="literal-marker-peer";peer.title="Literal marker peer";peer.peer_kind="user";peer.full_snapshot=true;
+        auto first=gui_smoke_message("literal-main-system","blake","[system] Plain user text",1700000000000LL);
+        auto poll=gui_smoke_message("literal-main-poll","blake","[poll] Plain user text",1700000001000LL);
+        peer.messages={first,poll};sync.conversations.push_back(peer);
+        client_=desktop_ui::make_preview_backend(sync,"alice");client_->connect("preview",0);client_->login("alice","preview","literal-marker-policy");++session_generation_;
+        store_.clear();store_.set_account_scope("literal-marker-policy");store_.set_current_user("alice");store_.apply_sync(client_->conversation_sync());store_.set_selected_conversation(peer.conversation_id);
+        args_.ui_preview=false;args_.gui_smoke=false;messages_->clearMessageSelection(false);messages_->setSampleMetadataEnabled(sample_message_markers_enabled());messages_->setStore(&store_,"alice");
+        const auto* conversation=store_.selected_conversation();require(conversation&&conversation->messages.size()==2,"literal Main fixture");
+        require(!is_sample_message_prefix(first.text,"[system]")&&detail_media_counts_for(*conversation).polls==0,"literal Main inferred service/poll");
+        require(messages_->selectMessage("literal-main-system"),"literal Main renderer selection");messages_->clearMessageSelection(false);
+        QMenu ordinary(this);populate_message_context_menu(&ordinary,"literal-main-system");
+        const auto hasSelect=[](const QMenu& menu){const auto actions=menu.actions();return std::any_of(actions.begin(),actions.end(),[](const auto* action){return action->text()=="Select";});};
+        require(hasSelect(ordinary)&&ordinary.property("nativeReactionStrip").toBool(),"literal Main context Select/reaction strip");
+        settings.setValue("notifications/Show sender names",true);settings.setValue("notifications/Show message previews",true);
+        NativeMessageNotification notice(this);notice.setObjectName("desktopNotification");notice.resize(320,100);
+        refresh_native_notification_appearance(&notice,*conversation,conversation->messages.front());
+        auto* body=notice.findChild<QLabel*>("notificationBody");require(body&&body->text().startsWith("[system]"),"literal notification prefix stripped");
+        if(!args_.smoke_save_dir.empty())notice.grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("literal-notification-text-runtime.png"));
+        args_.ui_preview=true;messages_->setSampleMetadataEnabled(sample_message_markers_enabled());messages_->setStore(&store_,"alice");
+        require(is_sample_message_prefix(first.text,"[system]")&&detail_media_counts_for(*conversation).polls==1,"explicit Main sample metadata lost");
+        QMenu sample(this);populate_message_context_menu(&sample,"literal-main-system");
+        require(!hasSelect(sample)&&!sample.property("nativeReactionStrip").toBool(),"sample Main service interaction changed");
+        refresh_native_notification_appearance(&notice,*conversation,conversation->messages.front());require(!body->text().contains("[system]")&&body->text()=="Plain user text","sample notification rendering changed");
+        settings.setValue("notifications/Show message previews",false);refresh_native_notification_appearance(&notice,*conversation,conversation->messages.front());
+        require(body->text()=="You have a new message","sample marker damaged privacy-hidden notification");
+        std::cout<<"[ok] actual literal-marker Main policy/context-Select/reactions/notification/privacy/poll-counts/explicit-sample-mode\n";
+    }
+
     void check_preview_photo_viewer() {
+        check_preview_literal_marker_policy();
         check_preview_inline_gif();
         const auto savedGeometry=QSettings().value("media_viewer/window_geometry"); QSettings().remove("media_viewer/window_geometry");
         const auto restoreGeometrySetting=qScopeGuard([savedGeometry] { if(savedGeometry.isValid()) QSettings().setValue("media_viewer/window_geometry",savedGeometry); else QSettings().remove("media_viewer/window_geometry"); });
@@ -25663,6 +25710,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         transport::SyncResult service_sync; service_sync.ok=true;
         service_sync.conversations.push_back(gui_smoke_conversation("layout_sample","Layout sample",{"alice","bob"},
             {gui_smoke_message("layout_service","bob","[system] "+long_text,1700000002000LL)},1));
+        view.setSampleMetadataEnabled(true); // This row intentionally represents a demonstration service event.
         sample.apply_sync(service_sync); view.resize(320,500); view.setStore(&sample,"alice"); view.refresh(); settle();
         auto service_index=view.model()->index(view.model()->rowCount()-1,0); QStyleOptionViewItem service_option; service_option.widget=&view; service_option.rect=view.viewport()->rect();
         const int narrow_service=view.itemDelegate()->sizeHint(service_option,service_index).height();
@@ -26764,7 +26812,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         for (const auto& message : conversation.messages) {
             if (message.deleted) continue;
             ++counts.messages;
-            if (message.text.rfind("[poll]", 0) == 0) ++counts.polls;
+            if (is_sample_message_prefix(message.text,"[poll]")) ++counts.polls;
             if (text_has_link(message.text)) ++counts.links;
             if (message.attachment_id.empty()) continue;
             if (mime_starts_with(message.mime_type, "image/")
@@ -27747,7 +27795,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         int poll_count = 0;
         for (const auto& message : conversation.messages) {
             if (message.deleted) continue;
-            if (message.text.rfind("[poll]", 0) == 0) ++poll_count;
+            if (is_sample_message_prefix(message.text,"[poll]")) ++poll_count;
             if (text_has_link(message.text)) {
                 ++link_count;
                 if (detail_mode) {
@@ -28838,7 +28886,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 const QString text = last.text.empty()
                     ? (last.attachment_id.empty() ? QStringLiteral("Message") : QStringLiteral("Photo"))
                     : qstr(last.text);
-                const bool service_text=text.startsWith("[system]");
+                const bool service_text=is_sample_message_prefix(last.text,"[system]");
                 const auto clean_text=service_text ? text.mid(8).trimmed() : text;
                 snippet = !service_text && (conversation.peer_kind=="group" || conversation.peer_kind=="supergroup") && !sender.isEmpty() ? sender + QStringLiteral(": ") + clean_text : clean_text;
                 if (last.created_at_ms > 0) {
@@ -29326,7 +29374,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     void add_quick_reaction_selector(QMenu* menu, const QString& message_id) {
         const auto* current=store_.selected_conversation(); if(!menu || !current) return;
         const auto item=std::find_if(current->messages.begin(),current->messages.end(),[&](const auto& message) { return qstr(message.message_id)==message_id; });
-        if(item==current->messages.end() || item->deleted || item->scheduled || item->delivery_state=="pending" || item->delivery_state=="failed" || item->text.rfind("[system]",0)==0) return;
+        if(item==current->messages.end() || item->deleted || item->scheduled || item->delivery_state=="pending" || item->delivery_state=="failed" || is_sample_message_prefix(item->text,"[system]")) return;
         const auto owner=client_; const auto generation=session_generation_; const auto user=store_.current_user_id(); const auto peer=current->conversation_id;
         const auto valid=[this,owner,generation,user,peer,message_id] {
             if(shutting_down_ || client_!=owner || session_generation_!=generation || store_.current_user_id()!=user || store_.selected_conversation_id()!=peer || scheduled_history_active()) return false;

@@ -302,12 +302,22 @@ QSize service_pill_size(const QString& text,int viewport_width) {
     return QSize(std::min(text_width,bounds.width())+24,std::max(metrics.height(),bounds.height())+7);
 }
 
+// Legacy demonstration tags are opt-in fixture metadata. Real providers must
+// supply typed service/poll data; ordinary message text cannot grant that role.
+bool sample_system_message(const QModelIndex& index) {
+    return index.data(BubbleMessageModel::SampleMetadataRole).toBool()
+        && index.data(BubbleMessageModel::TextRole).toString().startsWith("[system]");
+}
+bool sample_poll_message(const QModelIndex& index) {
+    return index.data(BubbleMessageModel::SampleMetadataRole).toBool()
+        && index.data(BubbleMessageModel::TextRole).toString().startsWith("[poll]");
+}
+
 // Service/date rows use10px top and2px bottom source margins;
 // regular message rows may reserve a33px avatar.
 int timeline_row_height(const QModelIndex& index,int bubble_height) {
     if(index.data(BubbleMessageModel::UnreadBarRole).toBool()) return 40;
-    const auto text=index.data(BubbleMessageModel::TextRole).toString();
-    const bool service=text.startsWith("[system]") || index.data(BubbleMessageModel::DateChipRole).toBool();
+    const bool service=sample_system_message(index) || index.data(BubbleMessageModel::DateChipRole).toBool();
     return service ? bubble_height+12 : std::max(kAvatarSize,bubble_height)+(index.data(BubbleMessageModel::AttachedPreviousRole).toBool() ? 0 : 6)+2;
 }
 
@@ -363,7 +373,7 @@ int parsed_meta_count(const QString& text, const QString& key) {
 }
 
 QString strip_message_markers(QString text,bool sample_metadata=false) {
-    if (text.startsWith(QStringLiteral("[system]"))) {
+    if (sample_metadata && text.startsWith(QStringLiteral("[system]"))) {
         return text.mid(QStringLiteral("[system]").size()).trimmed();
     }
     if (sample_metadata && text.startsWith(QStringLiteral("[date]"))) {
@@ -515,7 +525,7 @@ QVariant BubbleMessageModel::data(const QModelIndex& index, int role) const {
         if(!conv || conv->conversation_id!=conversation_id_ || conv->peer_kind=="channel" || other_row<0 || other_row>=static_cast<int>(messages_.size())) return false;
         const auto& other=messages_[other_row];
         if(m.message_id.empty() || other.message_id.empty() || m.deleted || other.deleted || m.sender_user_id.empty() || m.sender_user_id!=other.sender_user_id || m.created_at_ms<=0 || other.created_at_ms<=0) return false;
-        if(m.text.rfind("[system]",0)==0 || other.text.rfind("[system]",0)==0 || (sample_metadata_enabled_ && (m.text.rfind("[date]",0)==0 || other.text.rfind("[date]",0)==0))) return false;
+        if(sample_metadata_enabled_ && (m.text.rfind("[system]",0)==0 || other.text.rfind("[system]",0)==0 || m.text.rfind("[date]",0)==0 || other.text.rfind("[date]",0)==0)) return false;
         const auto time=scheduled_mode_ ? m.scheduled_at_ms : m.created_at_ms,otherTime=scheduled_mode_ ? other.scheduled_at_ms : other.created_at_ms;
         if(std::max(time,otherTime)-std::min(time,otherTime)>=900000) return false;
         if(conversation_id_==current_user_id_ && (m.forwarded_from_sender_user_id!=other.forwarded_from_sender_user_id || m.forwarded_from_conversation_id!=other.forwarded_from_conversation_id)) return false;
@@ -530,7 +540,7 @@ QVariant BubbleMessageModel::data(const QModelIndex& index, int role) const {
         case AvatarVisibleRole: return !adjacent(row+1);
         case AvatarNameRole: { const auto id=QString::fromStdString(m.sender_user_id); return sender_names_.value(id,id); }
         case ColorSeedRole: return QString::fromStdString(conv && conv->peer_kind=="channel" ? conv->conversation_id : m.sender_user_id);
-        case TailRole: return !m.message_id.empty() && m.text.rfind("[system]",0)!=0 && (!sample_metadata_enabled_ || m.text.rfind("[date]",0)!=0) && !adjacent(row+1)
+        case TailRole: return !m.message_id.empty() && (!sample_metadata_enabled_ || (m.text.rfind("[system]",0)!=0 && m.text.rfind("[date]",0)!=0)) && !adjacent(row+1)
             && !(!m.deleted && (m.mime_type.rfind("image/",0)==0 || m.mime_type.rfind("video/",0)==0) && strip_message_markers(QString::fromStdString(m.text),sample_metadata_enabled_).trimmed().isEmpty());
         case MessageIdRole:    return QString::fromStdString(m.message_id);
         case OutgoingRole:     return m.sender_user_id==current_user_id_ && (!conv || conv->peer_kind!="channel");
@@ -870,9 +880,9 @@ BubbleDelegate::LayoutMetrics BubbleDelegate::measure(const QModelIndex& index,
     const QString filename = index.data(BubbleMessageModel::FilenameRole).toString();
     const QString mimeType = index.data(BubbleMessageModel::AttachmentMimeRole).toString();
     const bool deleted = index.data(BubbleMessageModel::DeletedRole).toBool();
-    const bool systemMessage = text.startsWith(QStringLiteral("[system]"));
+    const bool systemMessage = sample_system_message(index);
     const bool dateChipMessage = index.data(BubbleMessageModel::DateChipRole).toBool();
-    const bool pollMessage = text.startsWith(QStringLiteral("[poll]"));
+    const bool pollMessage = sample_poll_message(index);
     if(systemMessage || dateChipMessage) { m.bubbleSize=service_pill_size(strip_message_markers(text,true),viewportWidth); m.systemHeight=m.bubbleSize.height(); return m; }
     // Section heights are shared with paint().
     if (!outgoing && !sender.isEmpty()) m.senderHeight = 18;
@@ -1083,9 +1093,9 @@ void BubbleDelegate::paint(QPainter* painter,
     const QString avatarSeed = index.data(BubbleMessageModel::AvatarSeedRole).toString();
     const bool focused = index.data(BubbleMessageModel::FocusedRole).toBool();
     const bool match = index.data(BubbleMessageModel::MatchRole).toBool();
-    const bool systemMessage = text.startsWith(QStringLiteral("[system]"));
+    const bool systemMessage = sample_system_message(index);
     const bool dateChipMessage = index.data(BubbleMessageModel::DateChipRole).toBool();
-    const bool pollMessage = text.startsWith(QStringLiteral("[poll]"));
+    const bool pollMessage = sample_poll_message(index);
     const bool hovered = index.row() == hovered_row_;
     const bool pressed = index.row() == pressed_row_;
 
@@ -1672,7 +1682,7 @@ static bool selectable_timeline_message(const QModelIndex& index) {
     return index.isValid() && !index.data(BubbleMessageModel::MessageIdRole).toString().isEmpty()
         && !index.data(BubbleMessageModel::DeletedRole).toBool() && !index.data(BubbleMessageModel::DateChipRole).toBool()
         && !index.data(BubbleMessageModel::PendingRole).toBool() && !index.data(BubbleMessageModel::FailedRole).toBool()
-        && !index.data(BubbleMessageModel::TextRole).toString().startsWith("[system]");
+        && !sample_system_message(index);
 }
 
 bool BubbleListView::selectMessage(const QString& id,bool toggle) {
