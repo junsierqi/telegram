@@ -1031,6 +1031,14 @@ private:
 // paths while the overlay and focus guard isolate user interaction.
 // A dialog with property "layerBackdrop" = true fills the client, stays
 // visible behind pushed sheets, and is undimmed when it is the active layer.
+// Sheets with a source-defined responsive layout can derive their preferred
+// size from the host without changing the geometry policy of ordinary boxes.
+class NativeResponsiveDialog : public QDialog {
+public:
+    using QDialog::QDialog;
+    virtual QSize nativeSizeForParent(QSize parentSize) = 0;
+};
+
 class DesktopModalHost final : public QWidget {
     Q_OBJECT
 public:

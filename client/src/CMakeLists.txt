@@ -128,6 +128,7 @@ if(Qt6_FOUND)
         app_desktop/desktop_auto_download.cpp app_desktop/desktop_auto_download.h
         app_desktop/desktop_premium.cpp app_desktop/desktop_premium.h
         app_desktop/desktop_stars.cpp app_desktop/desktop_stars.h
+        app_desktop/desktop_keys_legend.cpp app_desktop/desktop_keys_legend.h
         app_desktop/desktop_media_pip.cpp app_desktop/desktop_media_pip.h
         app_desktop/desktop_story_media_controls.cpp app_desktop/desktop_story_media_controls.h
         app_desktop/desktop_short_info.cpp app_desktop/desktop_short_info.h
@@ -205,6 +206,9 @@ if(Qt6_FOUND)
     qt_add_resources(app_desktop desktop_shortcut_assets PREFIX "/shortcuts"
         BASE "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/application/shortcuts"
         FILES ${TELEGRAM_SHORTCUT_ASSETS})
+    qt_add_resources(app_desktop desktop_keys_legend_assets PREFIX "/keys_legend"
+        BASE "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/application/keys_legend"
+        FILES "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/application/keys_legend/catalog.json")
     file(GLOB_RECURSE TELEGRAM_CONTROL_ASSETS CONFIGURE_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/application/controls/*")
     qt_add_resources(app_desktop desktop_control_assets PREFIX "/controls"

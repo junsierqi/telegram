@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 from pathlib import Path
@@ -41,6 +42,28 @@ def inspect(root: Path) -> dict:
             assert variant in spoiler_provenance, f'Spoiler override lacks provenance: {key}: {variant}'
             assert hashlib.sha256((spoiler_assets / variant).read_bytes()).hexdigest() == spoiler_provenance[variant], f'Spoiler override resource differs: {key}: {variant}'
         icons[key] = resource
+    main = (root / 'client/src/app_desktop/main.cpp').read_text(encoding='utf-8')
+    help_catalog_path = root / 'client/src/app_desktop/assets/application/keys_legend/catalog.json'
+    help_catalog = json.loads(help_catalog_path.read_text(encoding='utf-8'))
+    help_overrides = re.findall(
+        r'if\(key_=="([^"]+)"\)\s*\{\s*desktop_ui::nativeSettingsHelpIcon\("([^"]+)"', main)
+    cmake = (root / 'client/src/CMakeLists.txt').read_text(encoding='utf-8')
+    help_renderer = (root / 'client/src/app_desktop/desktop_keys_legend.cpp').read_text(encoding='utf-8')
+    for key, slot in help_overrides:
+        assert 'desktop_keys_legend_assets PREFIX "/keys_legend"' in cmake
+        assert 'assets/application/keys_legend/catalog.json' in cmake
+        assert 'QFile f(":/keys_legend/catalog.json")' in help_renderer
+        assert 'nativeSettingsHelpIcon(const QString& key,const QColor& color)' in help_renderer
+        mask = help_catalog['masks'][slot]
+        if 'svg' in mask:
+            variants = [(mask['source'] + '.svg', mask['svg'])]
+        else:
+            variants = [(mask['source'] + suffix + '.png', data)
+                        for suffix, data in zip(('', '@2x', '@3x'), mask['png'], strict=True)]
+        for path, data in variants:
+            source = 'Telegram/Resources/icons/' + path
+            assert hashlib.sha256(base64.b64decode(data)).hexdigest() == help_catalog['source_inputs'][source], source
+        icons[key] = ':/keys_legend/catalog.json#' + slot
     sites = []
     for source in sorted((root / 'client/src/app_desktop').rglob('*.cpp')):
         code = source.read_text(encoding='utf-8')
@@ -54,6 +77,7 @@ def inspect(root: Path) -> dict:
     return dict(validation_type='source-only', literal_sites=len(sites),
                 control_overrides_verified=len(overrides),
                 spoiler_overrides_verified=len(spoiler_overrides),
+                source_help_overrides_verified=len(help_overrides),
                 unique_keys=len({site['key'] for site in sites}), unmapped=missing,
                 dynamic_keys_verified=False, pixel_parity_accepted=False)
 

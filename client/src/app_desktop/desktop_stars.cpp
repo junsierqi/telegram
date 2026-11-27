@@ -70,6 +70,8 @@ protected:
 private:QString text_;qreal opacity_=0;
 };
 }
+QString nativeStarsShortBalance(qint64 value){return value>=0?starsShortBalance(value):QString();}
+
 struct NativeStarsPage::Impl {
     QScrollArea* scroll=nullptr;QWidget* body=nullptr;QWidget* spacer=nullptr;NativePromoCover* cover=nullptr;
     QToolButton* back=nullptr;QToolButton* close=nullptr;QAbstractButton* topUp=nullptr;

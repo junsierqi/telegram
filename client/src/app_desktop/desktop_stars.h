@@ -6,6 +6,7 @@
 class QScrollArea;
 class QToolButton;
 namespace telegram_like::client::app_desktop {
+QString nativeStarsShortBalance(qint64 value);
 class NativeStarsPage final:public QWidget {
 public:
     explicit NativeStarsPage(QWidget* parent=nullptr,QScrollArea* scroll=nullptr,

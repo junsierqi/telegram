@@ -6571,8 +6571,9 @@ void DesktopModalHost::layoutActive() {
         if(!dialog || isLayerBackdrop(dialog)) continue;
         // Pinned lib_ui layers.style defaultBox margin:10px vertically.
         const int margin=10;
-        QSize size=sheet.preferred;
-        if(!sheet.allow_overflow) {
+        auto* responsive=dynamic_cast<NativeResponsiveDialog*>(dialog);
+        QSize size=responsive ? responsive->nativeSizeForParent(this->size()) : sheet.preferred;
+        if(!responsive && !sheet.allow_overflow) {
             const int available=sheet.top_margin>=0 ? height()-sheet.top_margin-margin : height()-2*margin;
             size=size.boundedTo(QSize(std::max(1,width()-2*margin),std::max(1,available)));
         }

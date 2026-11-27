@@ -12,6 +12,7 @@
 #include "app_desktop/desktop_auto_download.h"
 #include "app_desktop/desktop_premium.h"
 #include "app_desktop/desktop_stars.h"
+#include "app_desktop/desktop_keys_legend.h"
 #include "app_desktop/desktop_short_info.h"
 #include "app_desktop/desktop_qr_export.h"
 #include "app_desktop/assets/native/qrcodegen/qrcodegen.hpp"
@@ -1423,6 +1424,10 @@ protected:
             : infoCancel ? native_resolved_color((underMouse() || isDown()) ? "menuIconFgOver" : "menuIconFg",native_settings_muted_ink())
             : info ? native_resolved_color((underMouse() || isDown()) ? "boxTitleCloseFgOver" : "boxTitleCloseFg",native_settings_muted_ink())
             : smallClose ? desktop_ui::design::colorize_theme_color(QColor((underMouse() || isDown()) ? "#a3a3a3" : closeNormal[scheme]),desktop_ui::design::active_theme_variant()) : active ? QColor(desktop_ui::design::native_settings_colors().active_text) : (settingsHub || key_=="compose_close") && !underMouse() && !isDown() ? native_settings_header_ink() : desktop_ui::design::colorize_theme_color(QColor((underMouse() || isDown()) ? over[scheme] : normal[scheme]),desktop_ui::design::active_theme_variant());
+        if(key_=="settings_help_keyboard") {
+            desktop_ui::nativeSettingsHelpIcon("keyboard",native_resolved_color(underMouse()||isDown()?"windowBoldFgOver":"menuIconFg",native_settings_muted_ink())).paint(&painter,QRect(6,6,28,28));
+            return;
+        }
         const bool ttl=key_=="compose_ttl",scheduled=key_=="compose_scheduled",historyBack=property("nativeHistoryBack").toBool(); const int side=info || infoCancel ? 32 : smallClose ? 10 : historyBack ? 32 : ttl || scheduled || settingsHub ? 40 : 24;
         // infoLayerTopBarSearch uses a32px source mask at x7; native_icon's
         // 40px canvas already contributes4px. Close/menu use x4/x16.
@@ -9718,6 +9723,7 @@ public:
         QObject::connect(toggle_details_, &QPushButton::clicked, [this] { show_settings_dialog(); });
         connect(messages_,&desktop_ui::BubbleListView::readingPositionChanged,this,[this] { refresh_selected_read_visibility(); });
         initialize_native_shortcuts();
+        desktop_ui::installNativeKeysLegendHotkey(this,[this]{if(!shutting_down_)show_keys_legend();});
     }
 
     ~DesktopWindow() override {
@@ -15925,6 +15931,55 @@ protected:
         });
     }
 
+    void show_keys_legend() {
+        if(auto* existing=qobject_cast<QDialog*>(first_top_level("keysLegendModal"));existing && existing->isVisible()){existing->reject();return;}
+        initialize_native_shortcuts();if(!native_shortcut_bindings_)return;
+        auto* dialog=new desktop_ui::NativeKeysLegendDialog(native_shortcut_bindings_,this,
+            new NativeSettingsScrollArea(),new NativeTopBarButton("close"));
+        ensure_modal_host();modal_host_->present(dialog,dialog->nativeSizeForParent(modal_host_->size()));
+        dialog->findChild<QToolButton*>("keysLegendClose")->setFocus();
+    }
+
+    void open_settings_help_url(QPointer<QDialog> page,const char* key) {
+        if(!page)return;const QUrl url(desktop_ui::nativeSettingsHelpText(key));
+        if(args_.preview_premium) {page->setProperty("settingsHelpLastUrl",url);return;}
+        if(!QDesktopServices::openUrl(url))show_native_toast("Couldn't open this link.",page);
+    }
+
+    void show_settings_support_confirmation(QPointer<QDialog> page) {
+        const auto valid=[this,page,provider=client_,generation=session_generation_,actor=store_.current_user_id(),scope=store_.account_scope()] {
+            return page && page->isVisible() && provider==client_ && generation==session_generation_
+                && actor==store_.current_user_id() && scope==store_.account_scope();
+        };
+        if(!valid())return;
+        NativeMessageDialog dialog(this,{},desktop_ui::nativeSettingsHelpText("lng_settings_ask_sure"),
+            QMessageBox::Yes|QMessageBox::No,QMessageBox::NoButton,
+            desktop_ui::nativeSettingsHelpText("lng_settings_ask_ok"),desktop_ui::nativeSettingsHelpText("lng_settings_faq_button"));
+        dialog.setObjectName("settingsSupportConfirmModal");
+        bool faqClicked=false;
+        connect(dialog.standardButton(QMessageBox::No),&QPushButton::clicked,&dialog,[&faqClicked]{faqClicked=true;});
+        exec_sheet(&dialog,320);
+        if(!valid())return;
+        if(faqClicked)open_settings_help_url(page,"lng_settings_faq_link");
+        else if(dialog.selectedButton()==QMessageBox::Yes) {
+            page->setProperty("settingsSupportUnavailable",true);
+            show_native_toast("Support chat is unavailable on this server.",page);
+        }
+    }
+
+    bool apply_native_settings_stars_balance(QPointer<NativeSettingsRow> row,
+        const std::shared_ptr<backend::ChatBackend>& provider,std::uint64_t generation,
+        const std::string& actor,const backend::AccountFeaturesResult& result) {
+        QWidget* owner=row;while(owner && !qobject_cast<QDialog*>(owner))owner=owner->parentWidget();
+        if(!row || !owner || !owner->isVisible() || shutting_down_ || provider!=client_
+            || generation!=session_generation_ || actor!=store_.current_user_id()
+            || row->property("starsBalanceScope").toString()!=qstr(store_.account_scope()))return false;
+        if(result.ok && result.user_id!=actor)return false;
+        const bool known=result.ok && result.stars_balance>=0;
+        row->setValue(known && result.stars_balance>0?desktop_ui::nativeStarsShortBalance(result.stars_balance):QString());
+        row->setProperty("starsBalanceKnown",known);return known;
+    }
+
     void show_settings_hub() {
         auto* dialog=new QDialog(this); dialog->setObjectName("settingsHubModal"); dialog->setAttribute(Qt::WA_DeleteOnClose);
         dialog->resize(392,std::max(260,std::min(700,centralWidget()->height()-30)));
@@ -16005,8 +16060,39 @@ protected:
         QObject::connect(slider,&QSlider::sliderReleased,dialog,[this,slider,toggle] { QSettings().setValue("appearance/interface_scale",slider->value()); toggle->setChecked(false); show_information(this,"Interface scale","Restart the application to apply the new interface scale."); });
         QObject::connect(toggle,&QPushButton::toggled,dialog,[](bool checked) { QSettings().setValue("appearance/default_interface_scale",checked); });
         layout->addSpacing(6); divider(); layout->addSpacing(6);
-        for(const auto& label:{QString("Telegram Premium"),QString("My Stars")}) { auto* button=new NativeSettingsRow(label,{},line_icon(label=="My Stars" ? "settings_stars" : "settings_premium",24,QColor(theme.primary))); layout->addWidget(button); button->setObjectName(label=="My Stars" ? "settingsHubStarsRow" : "settingsHubPremiumRow"); QObject::connect(button,&QPushButton::clicked,dialog,[this,label] { if(label=="Telegram Premium")show_native_premium_page();else show_native_stars_page(); }); }
+        NativeSettingsRow* starsRow=nullptr;
+        const auto accountProvider=client_;const auto accountGeneration=session_generation_;const auto accountActor=store_.current_user_id();const auto accountScope=store_.account_scope();
+        const auto current=[this,page=QPointer<QDialog>(dialog),accountProvider,accountGeneration,accountActor,accountScope] {
+            return page && modal_host_ && modal_host_->activeDialog()==page && accountProvider==client_
+                && accountGeneration==session_generation_ && accountActor==store_.current_user_id() && accountScope==store_.account_scope();
+        };
+        for(const auto& label:{QString("Telegram Premium"),QString("My Stars")}) {
+            auto* button=new NativeSettingsRow(label,{},line_icon(label=="My Stars" ? "settings_stars" : "settings_premium",24,QColor(theme.primary)));
+            layout->addWidget(button);button->setObjectName(label=="My Stars" ? "settingsHubStarsRow" : "settingsHubPremiumRow");if(label=="My Stars"){starsRow=button;button->setProperty("starsBalanceScope",qstr(accountScope));}
+            QObject::connect(button,&QPushButton::clicked,dialog,[this,label,current] {if(!current())return;if(label=="Telegram Premium")show_native_premium_page();else show_native_stars_page();});
+            connect(search,&QLineEdit::textChanged,button,[button,label](const QString& text){button->setVisible((label+" subscription stars balance").contains(text,Qt::CaseInsensitive));});
+        }
+        layout->addSpacing(6);divider();layout->addSpacing(6);
+        for(const auto& item:{std::pair{"faq","lng_settings_faq"},std::pair{"features","lng_settings_features"},std::pair{"ask","lng_settings_ask_question"}}){
+            const auto id=QString::fromLatin1(item.first),label=desktop_ui::nativeSettingsHelpText(item.second);
+            auto* button=new NativeSettingsRow(label,{},desktop_ui::nativeSettingsHelpIcon(id,native_resolved_color("menuIconFg",native_settings_muted_ink())));
+            button->setObjectName("settingsHelp_"+id);layout->addWidget(button);
+            const auto keywords=id=="faq"?QString(" help support questions shortcuts keyboard hotkeys legend gestures"):id=="features"?QString(" tips tutorial"):QString(" contact feedback");
+            connect(search,&QLineEdit::textChanged,button,[button,label,keywords](const QString& text){button->setVisible((label+keywords).contains(text,Qt::CaseInsensitive));});
+            connect(button,&QPushButton::clicked,dialog,[this,current,page=QPointer<QDialog>(dialog),id]{if(!current())return;if(id=="ask")show_settings_support_confirmation(page);else open_settings_help_url(page,id=="faq"?"lng_settings_faq_link":"lng_telegram_features_url");});
+            if(id=="faq"){
+                auto* legend=new NativeTopBarButton("settings_help_keyboard",button);legend->setObjectName("settingsKeysLegendButton");legend->setFixedSize(40,40);legend->setAccessibleName(desktop_ui::nativeSettingsHelpText("lng_keys_legend_title"));legend->setAutoRaise(true);
+                auto* actions=new QHBoxLayout(button);actions->setContentsMargins(0,0,17,0);actions->addStretch();actions->addWidget(legend);
+                connect(legend,&QToolButton::clicked,dialog,[this,current]{if(current())show_keys_legend();});
+            }
+        }
         layout->addStretch(); present_dialog(dialog);
+        if(accountProvider && !accountActor.empty()) {
+            if(desktop_ui::is_preview_backend(*accountProvider))apply_native_settings_stars_balance(starsRow,accountProvider,accountGeneration,accountActor,accountProvider->account_features_get());
+            else std::thread([this,window=QPointer<DesktopWindow>(this),row=QPointer<NativeSettingsRow>(starsRow),accountProvider,accountGeneration,accountActor]{
+                const auto result=accountProvider->account_features_get();QMetaObject::invokeMethod(qApp,[this,window,row,accountProvider,accountGeneration,accountActor,result]{if(window)apply_native_settings_stars_balance(row,accountProvider,accountGeneration,accountActor,result);},Qt::QueuedConnection);
+            }).detach();
+        }
     }
 
     bool apply_native_stars_balance(QPointer<desktop_ui::NativeStarsPage> page,
@@ -23715,6 +23801,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         std::cout<<"[ok] actual Premium settings-route/native22features/scroll/back/close/feature-navigation/account-provider-session-actor/closed-owner guards\n";
         check_preview_stars();
         check_preview_settings_account_menu();
+        check_preview_settings_help();
     }
 
     void check_preview_settings_account_menu() {
@@ -23793,6 +23880,59 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             && password_->text().isEmpty() && composer_->text().isEmpty() && composer_drafts_.isEmpty()
             && login_dialog_ && !login_dialog_->property("secondaryAccount").toBool(),"confirmed logout did not retire local state and open primary auth");
         std::cout<<"[ok] actual Settings Root More/source-three-actions/attention/secondary-cancel-error-preservation/stale-menu/logout-cancel-stale-local-retirement\n";
+    }
+
+    void check_preview_settings_help() {
+        const auto require=[](bool ok,const char* text){if(!ok)throw std::runtime_error(text);};
+        const auto settle=[] {QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);qApp->processEvents();};
+        const auto capture=[this](QWidget* page,const QString& name){qApp->processEvents();if(!args_.smoke_save_dir.empty())page->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(name+".png"));};
+        const auto originalSize=size();const auto originalBindings=native_shortcut_bindings_;const auto generation=session_generation_;
+        const auto scope=store_.account_scope();const auto retainedStore=store_;const auto provider=client_;const auto actor=store_.current_user_id();
+        const auto restore=qScopeGuard([&]{modal_host_->dismissAll();settle();session_generation_=generation;store_=retainedStore;native_shortcut_bindings_=originalBindings;refresh_native_shortcut_actions();resize(originalSize);});
+        QFile defaults(":/shortcuts/catalog.json");require(defaults.open(QIODevice::ReadOnly),"Main legend source bindings absent");
+        native_shortcut_bindings_=std::make_shared<desktop_ui::NativeShortcutBindings>(QJsonDocument::fromJson(defaults.readAll()).object()["entries"].toArray());
+        auto model=native_shortcut_bindings_;
+        for(int i=model->keys("Search").size()-1;i>0;--i)model->remove("Search",i);
+        require(model->assign("Search",0,QKeySequence("Alt+F9")),"Main legend binding fixture");const auto bindingsSaved=model->save();
+        modal_host_->dismissAll();show_settings_hub();settle();
+        auto* hub=qobject_cast<QDialog*>(first_top_level("settingsHubModal"));require(hub,"help Root absent");
+        auto* stars=hub->findChild<NativeSettingsRow*>("settingsHubStarsRow");require(stars,"Root Stars balance label absent");
+        backend::AccountFeaturesResult balance;balance.ok=true;balance.user_id=actor;balance.stars_balance=14235;balance.wallet_balance=987654;
+        require(apply_native_settings_stars_balance(stars,provider,generation,actor,balance)&&stars->value()=="14.2K","Root balance did not use source short Stars amount");
+        auto wrong=balance;wrong.user_id="not-current-actor";
+        require(!apply_native_settings_stars_balance(stars,provider,generation,actor,wrong)&&stars->value()=="14.2K","wrong result user changed Root balance");
+        require(!apply_native_settings_stars_balance(stars,provider,generation+1,actor,balance),"stale session updated Root balance");
+        require(!apply_native_settings_stars_balance(stars,desktop_ui::make_preview_backend(gui_smoke_reference_sync(),actor),generation,actor,balance),"wrong provider updated Root balance");
+        require(!apply_native_settings_stars_balance(stars,provider,generation,"other",balance),"wrong actor updated Root balance");
+        store_.set_account_scope("wrong-legend-scope");require(!apply_native_settings_stars_balance(stars,provider,generation,actor,balance),"wrong scope updated Root balance");store_=retainedStore;
+        balance.stars_balance=0;require(apply_native_settings_stars_balance(stars,provider,generation,actor,balance)&&stars->value().isEmpty()&&stars->property("starsBalanceKnown").toBool(),"source zero Root balance label");
+        balance.stars_balance=-1;require(!apply_native_settings_stars_balance(stars,provider,generation,actor,balance)&&stars->value().isEmpty()&&!stars->property("starsBalanceKnown").toBool(),"negative Root balance exposed");
+        balance.ok=false;require(!apply_native_settings_stars_balance(stars,provider,generation,actor,balance)&&stars->value().isEmpty(),"unknown Root balance fabricated");
+        balance.ok=true;balance.stars_balance=14235;
+        auto* faq=hub->findChild<NativeSettingsRow*>("settingsHelp_faq");auto* features=hub->findChild<NativeSettingsRow*>("settingsHelp_features");auto* ask=hub->findChild<NativeSettingsRow*>("settingsHelp_ask");
+        require(faq&&features&&ask&&faq->label()==desktop_ui::nativeSettingsHelpText("lng_settings_faq"),"source help rows absent");
+        auto* search=hub->findChild<QLineEdit*>("settingsHubSearch");search->show();search->setText("keyboard");
+        require(!faq->isHidden()&&features->isHidden()&&ask->isHidden(),"source help keywords filtering");
+        require(apply_native_settings_stars_balance(stars,provider,generation,actor,balance)&&stars->value()=="14.2K","hidden current row dropped balance metadata");search->clear();search->hide();
+        auto* scroll=hub->findChild<QScrollArea*>();scroll->ensureWidgetVisible(ask);settle();capture(hub,"settings-help-root-runtime");
+        faq->click();require(hub->property("settingsHelpLastUrl").toUrl()==QUrl(desktop_ui::nativeSettingsHelpText("lng_settings_faq_link")),"FAQ route differs from source");
+        features->click();require(hub->property("settingsHelpLastUrl").toUrl()==QUrl(desktop_ui::nativeSettingsHelpText("lng_telegram_features_url")),"Features route differs from source");
+        auto* legendButton=hub->findChild<QToolButton*>("settingsKeysLegendButton");require(legendButton&&legendButton->size()==QSize(40,40),"source keyboard icon button geometry");legendButton->click();settle();
+        auto* legend=dynamic_cast<desktop_ui::NativeKeysLegendDialog*>(first_top_level("keysLegendModal"));require(legend&&legend->isVisible(),"FAQ keyboard icon opened editor instead of read-only legend");
+        bool remapped=false;for(const auto& section:legend->content()->layoutSnapshot())for(const auto& row:section.toObject()["rows"].toArray())if(row.toObject()["key"].toString()=="lng_shortcuts_search"){
+            const auto caps=row.toObject()["caps"].toArray();remapped=caps.size()==2&&caps[0].toObject()["text"].toString()=="Alt"&&caps[1].toObject()["text"].toString()=="F9";
+        }
+        require(remapped&&model->save()==bindingsSaved,"Main legend ignored or modified live binding snapshot");capture(legend,"keys-legend-runtime");
+        resize(460,560);settle();require(legend->content()->columnCount()==1,"actual narrow legend column count");
+        auto* legendScroll=legend->findChild<QScrollArea*>("keysLegendScroll");require(legendScroll->horizontalScrollBar()->maximum()==0&&legendScroll->verticalScrollBar()->maximum()>0,"actual narrow legend scroll");capture(legend,"keys-legend-narrow-runtime");
+        legend->findChild<QToolButton*>("keysLegendClose")->click();settle();resize(originalSize);settle();require(hub->isVisible(),"legend Close lost Settings underlay");
+        const auto answer=[&](QMessageBox::StandardButton id,bool stale){QTimer::singleShot(0,this,[&,id,stale]{auto* confirm=dynamic_cast<NativeMessageDialog*>(first_top_level("settingsSupportConfirmModal"));if(!confirm)return;capture(confirm,"settings-support-confirm-runtime");if(stale)++session_generation_;if(id==QMessageBox::NoButton)confirm->reject();else if(auto* action=confirm->standardButton(id))action->click();});};
+        hub->setProperty("settingsHelpLastUrl",QVariant());answer(QMessageBox::NoButton,false);ask->click();require(!hub->property("settingsHelpLastUrl").isValid()&&!hub->property("settingsSupportUnavailable").toBool(),"support Escape opened FAQ or contacted support");
+        answer(QMessageBox::No,false);ask->click();require(hub->property("settingsHelpLastUrl").toUrl()==QUrl(desktop_ui::nativeSettingsHelpText("lng_settings_faq_link")),"source support FAQ alternate missing");
+        answer(QMessageBox::Yes,true);ask->click();require(!hub->property("settingsSupportUnavailable").toBool(),"stale support confirmation dispatched");session_generation_=generation;
+        answer(QMessageBox::Yes,false);ask->click();require(hub->property("settingsSupportUnavailable").toBool()&&client_==provider&&store_.current_user_id()==actor,"unsupported support route replaced current account");
+        const QPointer<NativeSettingsRow> closedRow(stars);hub->reject();settle();require(!apply_native_settings_stars_balance(closedRow,provider,generation,actor,balance),"closed Root accepted Stars metadata");
+        std::cout<<"[ok] actual Settings Help/source-links-keyboard-legend/live-bindings-readonly/narrow-scroll/support-Escape-FAQ-unavailable-stale/Stars-short-unknown-zero-invalid-provider-session-actor-scope-result-owner\n";
     }
 
     void check_preview_literal_marker_policy() {
