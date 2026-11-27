@@ -1,6 +1,7 @@
 #include "app_desktop/design_tokens.h"
 #include "app_desktop/desktop_animation_policy.h"
 #include "app_desktop/bubble_list_view.h"
+#include "app_desktop/desktop_message_bubble.h"
 #include "app_desktop/desktop_assets.h"
 #include "app_desktop/desktop_widgets.h"
 
@@ -390,6 +391,27 @@ QString strip_message_markers(QString text,bool sample_metadata=false) {
 }
 
 }  // namespace
+
+void paintNativeMessageBubble(QPainter& painter,const QRect& rectangle,bool outgoing,
+        bool attachedPrevious,bool attachedNext,bool tail,const QBrush& background) {
+    const auto path=native_bubble_path(QRectF(rectangle),outgoing,attachedPrevious,attachedNext,tail);
+    const auto shadow=native_bubble_shadow(outgoing);
+    if(shadow.alpha())painter.fillPath(path.translated(0,1),shadow);
+    painter.setPen(Qt::NoPen);painter.setBrush(background);painter.drawPath(path);
+    if(tail){
+        const QPoint target(outgoing?rectangle.x()+rectangle.width():rectangle.x()-6,rectangle.y()+rectangle.height()-10);
+        painter.drawPixmap(target,native_bubble_tail(painter.brush(),target,std::clamp(qCeil(painter.device()->devicePixelRatioF()),1,3),outgoing));
+        if(shadow.alpha()){
+            const int left=rectangle.left()+(outgoing?kBubbleRadius:-6);
+            const int right=rectangle.x()+rectangle.width()+(outgoing?6:-kBubbleRadius);
+            painter.fillRect(QRect(left,rectangle.y()+rectangle.height(),std::max(0,right-left),1),shadow);
+        }
+    }
+}
+void paintNativeShortcutSent(QPainter& painter,QPoint position,const QColor& color){
+    paint_footer_icon(&painter,"delivery_sent",color,position,QSize(13,11));
+}
+
 
 // ============================================================
 // BubbleMessageModel
@@ -1161,27 +1183,12 @@ void BubbleDelegate::paint(QPainter* painter,
     const bool attached_next=index.data(BubbleMessageModel::AttachedNextRole).toBool();
     const bool tail=index.data(BubbleMessageModel::TailRole).toBool();
     const bool standalonePhoto=standalone_media(index);
-    const auto body_path=native_bubble_path(QRectF(bubbleBody),outgoing,attached_previous,attached_next,tail);
     if(!standalonePhoto) {
-    const auto shadow=native_bubble_shadow(outgoing);
-    if(shadow.alpha()) painter->fillPath(body_path.translated(0,1),shadow);
-    painter->setPen(Qt::NoPen);
-    if(selected) painter->setBrush(outgoing ? selection_palette_.outgoing : selection_palette_.incoming);
-    else if(outgoing) {
-        QLinearGradient gradient(bubbleBody.topLeft(),bubbleBody.bottomLeft());
-        gradient.setColorAt(0,QColor(palette_.own_bubble_top)); gradient.setColorAt(1,QColor(palette_.own_bubble)); painter->setBrush(gradient);
-    } else painter->setBrush(QColor(palette_.peer_bubble));
-    painter->drawPath(body_path);
-    if(tail) {
-        const QPoint target(outgoing ? bubbleRect.x()+bubbleRect.width() : bubbleRect.x()-6,bubbleRect.y()+bubbleRect.height()-10);
-        painter->drawPixmap(target,native_bubble_tail(painter->brush(),target,std::clamp(qCeil(painter->device()->devicePixelRatioF()),1,3),outgoing));
-        if(shadow.alpha()) {
-            const int left=bubbleRect.left()+(outgoing ? kBubbleRadius : -6);
-            const int right=bubbleRect.x()+bubbleRect.width()+(outgoing ? 6 : -kBubbleRadius);
-            painter->fillRect(QRect(left,bubbleRect.y()+bubbleRect.height(),std::max(0,right-left),1),shadow);
-        }
-    }
-
+        QBrush background;
+        if(selected)background=outgoing?selection_palette_.outgoing:selection_palette_.incoming;
+        else if(outgoing){QLinearGradient gradient(bubbleBody.topLeft(),bubbleBody.bottomLeft());gradient.setColorAt(0,QColor(palette_.own_bubble_top));gradient.setColorAt(1,QColor(palette_.own_bubble));background=gradient;}
+        else background=QColor(palette_.peer_bubble);
+        paintNativeMessageBubble(*painter,bubbleBody,outgoing,attached_previous,attached_next,tail,background);
     }
 
     // Match / focused outline.
