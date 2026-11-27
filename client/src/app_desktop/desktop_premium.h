@@ -14,10 +14,10 @@ class QIcon;
 
 namespace telegram_like::client::app_desktop {
 
-// Premium and Stars share the source TopBar cover, including its 2D fallback.
+// Promo pages share the source TopBar cover, including its original 2D fallbacks.
 class NativePromoCover final : public QWidget {
 public:
-    enum class Kind { Premium,Stars };
+    enum class Kind { Premium,Stars,Business };
     explicit NativePromoCover(Kind kind,QWidget* parent=nullptr);
     bool subscribed=false;
     int expandedHeight=238;
@@ -33,6 +33,7 @@ QImage nativePromoCreditStar(int height,qreal dpr);
 QWidget* createNativePromoDivider(QWidget* parent);
 QString nativePromoSourceLabel(const char* key);
 QIcon nativePromoSourceIcon(const QString& symbol,const QColor& color);
+QImage nativeBusinessMoreArrow(qreal dpr,const QColor& color);
 
 // Provider-formatted display values; this model grants no purchase capability.
 struct NativePremiumSubscriptionOption {
@@ -44,13 +45,18 @@ struct NativePremiumSubscriptionOption {
 // Offline source content is independent of account billing capabilities.
 class NativePremiumPage final : public QWidget {
 public:
+    enum class Mode { Premium,Business };
     explicit NativePremiumPage(QWidget* parent=nullptr,QScrollArea* scroll=nullptr,
-                               QToolButton* back=nullptr,QToolButton* close=nullptr);
+                               QToolButton* back=nullptr,QToolButton* close=nullptr,
+                               Mode mode=Mode::Premium);
     ~NativePremiumPage() override;
     void setSubscribed(bool subscribed);
     void setSubscriptionOptions(QVector<NativePremiumSubscriptionOption> options,
                                 bool purchaseAvailable=false);
     QString selectedSubscriptionId() const;
+    Mode mode() const;
+    // Ownership follows the page; replaced sections and their callbacks retire.
+    void setExtraSection(QWidget* section);
     std::function<void(const QString&)> subscriptionSelected;
     std::function<void(const NativePremiumSubscriptionOption&)> subscriptionRequested;
     QStringList featureIds() const;

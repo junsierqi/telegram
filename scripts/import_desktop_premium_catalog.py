@@ -156,10 +156,28 @@ def generate(reference):
     for key in ('lng_menu_add_account','lng_settings_information','lng_settings_logout','lng_sure_logout','lng_cancel'):
         labels[key]=strings[key]
     layout['settings_more']={key:icon_data(symbol)for key,symbol in [('add','menuIconAddAccount'),('edit','menuIconEdit'),('logout','menuIconLeaveAttention')]}
+    business_map={key:(icon,title,about,bool(badge))for key,icon,title,about,badge in re.findall(
+        r'u"([^"]+)"_q,\s*Entry\s*\{\s*&st::(\w+),\s*tr::(\w+)\(\),\s*tr::(\w+)\(\),\s*PremiumFeature::\w+,\s*(true,)?',business_source)}
+    assert len(business_map)==9 and set(business_map)==set(business_order)
+    business_features=[]
+    for key in business_order:
+        icon,title,about,new=business_map[key]
+        business_features.append(dict(id=key,icon=icon_data(icon),title=strings[title],about=strings[about],title_key=title,about_key=about,new_badge=new))
+    business_keys=('lng_business_title','lng_business_about','lng_business_unlocked','lng_business_subtitle_sponsored',
+        'lng_business_button_sponsored','lng_business_about_sponsored','lng_business_about_sponsored_link',
+        'lng_business_about_sponsored_url','lng_contacts_loading')
+    labels.update({key:strings[key]for key in business_keys})
+    business=dict(features=business_features,preview_order=business_order,root_icon=icon_data('menuIconShop'),
+        logo_png=base64.b64encode(read('Telegram/Resources/art/business_logo.png')).decode(),
+        top_skip=scalar('settingsFromFileTop',styles),cover_height=scalar('settingsPremiumTopHeight',styles),always_available=['business_bots'])
+    business['more_arrow']=[base64.b64encode(read('Telegram/Resources/icons/dialogs/dialogs_topic_arrow'+(''if scale==1 else'@'+str(scale)+'x')+'.png')).decode()for scale in (1,2,3)]
+    read('Telegram/SourceFiles/ui/chat/chat.style')
+    read('Telegram/SourceFiles/ui/effects/premium_top_bar.cpp')
+    read('Telegram/SourceFiles/ui/effects/premium.style')
     details=dict(double_limits=dict(title=strings['lng_premium_summary_subtitle_double_limits'],rows=limit_rows),stories=dict(title=strings['lng_premium_summary_subtitle_stories'],rows=story_rows,footer=strings['lng_premium_stories_about_mobile']),business=dict(title=strings['lng_business_title'],rows=business_rows))
     read('Telegram/SourceFiles/ui/vertical_list.cpp');read_ui('ui/widgets/box_content_divider.cpp');read_ui('ui/widgets/labels.cpp')
     dividers={kind:[base64.b64encode(read_ui_bytes('icons/box_divider_'+kind+('' if scale==1 else '@'+str(scale)+'x')+'.png')).decode()for scale in (1,2,3)]for kind in ('top','bottom')}
-    return encode(dict(schema='native-premium-catalog/v1',tdesktop_commit=COMMIT,lib_ui_commit=LIB_UI,license='GPL-3.0-or-later; original Telegram Desktop resource notices apply',source_url='https://github.com/telegramdesktop/tdesktop/tree/'+COMMIT,source_inputs=inputs,labels=labels,features=rows,preview_order=preview_order,details=details,layout=layout,domain=dict(accounts_default=account_default,accounts_premium=account_premium),masks=masks,arrow=arrow,dividers=dividers,star_svg=base64.b64encode(star).decode()))
+    return encode(dict(schema='native-premium-catalog/v1',tdesktop_commit=COMMIT,lib_ui_commit=LIB_UI,license='GPL-3.0-or-later; original Telegram Desktop resource notices apply',source_url='https://github.com/telegramdesktop/tdesktop/tree/'+COMMIT,source_inputs=inputs,labels=labels,features=rows,preview_order=preview_order,details=details,business=business,layout=layout,domain=dict(accounts_default=account_default,accounts_premium=account_premium),masks=masks,arrow=arrow,dividers=dividers,star_svg=base64.b64encode(star).decode()))
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)

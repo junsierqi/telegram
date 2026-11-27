@@ -44,8 +44,8 @@ QFont textFont(int size,bool bold=false) {
     QFont result("Open Sans"); result.setPixelSize(size);
     result.setWeight(bold ? QFont::DemiBold : QFont::Normal); return result;
 }
-std::unique_ptr<QTextLayout> coverAbout(int width,bool stars=false) {
-    const auto parts=catalog()["labels"].toObject()[stars?"lng_credits_summary_about":"lng_premium_summary_top_about"].toString().split("**");
+std::unique_ptr<QTextLayout> coverAbout(int width,bool stars=false,bool business=false,bool subscribed=false) {
+    const auto parts=catalog()["labels"].toObject()[business?(subscribed?"lng_business_unlocked":"lng_business_about"):stars?"lng_credits_summary_about":"lng_premium_summary_top_about"].toString().split("**");
     QString text;QList<QTextLayout::FormatRange> formats;
     for(int i=0;i<parts.size();++i){if(i%2){QTextLayout::FormatRange range;range.start=text.size();range.length=parts[i].size();range.format.setFontWeight(QFont::DemiBold);formats.push_back(range);}text+=parts[i];}
     auto layout=std::make_unique<QTextLayout>(text,textFont(12));layout->setFormats(formats);
@@ -131,21 +131,24 @@ private:int index_,count_;
 };
 }
 
-NativePromoCover::NativePromoCover(Kind kind,QWidget* parent):QWidget(parent),kind_(kind){setObjectName(kind==Kind::Stars?"starsCover":"premiumCover");}
+NativePromoCover::NativePromoCover(Kind kind,QWidget* parent):QWidget(parent),kind_(kind){setObjectName(kind==Kind::Business?"businessCover":kind==Kind::Stars?"starsCover":"premiumCover");}
     int NativePromoCover::naturalHeight(int width)const {
+        if(kind_==Kind::Business)return catalog()["business"].toObject()["cover_height"].toInt();
         return subscribed ? 202 : 202+std::max(0,coverAbout(width,kind_==Kind::Stars)->lineCount()*18-18);
     }
     void NativePromoCover::paintEvent(QPaintEvent*) {
-        const bool stars=kind_==Kind::Stars;const auto credits=catalog()["layout"].toObject()["credits"].toObject();const int starTop=stars?credits["star_top"].toInt():37;
+        const bool stars=kind_==Kind::Stars,business=kind_==Kind::Business;const auto credits=catalog()["layout"].toObject()["credits"].toObject();const int starTop=stars?credits["star_top"].toInt():37;
         QPainter p(this);p.setRenderHint(QPainter::Antialiasing);QLinearGradient gradient(QPointF(0,height()*2./3),QPointF(width(),height()/3.));gradient.setStops(buttonStops());
         const bool dark=design::is_dark_theme();if(stars){p.fillRect(rect(),native_theme_color("boxBg",QColor(design::active_theme().surface)));}else if(dark){p.fillRect(rect(),native_theme_color("boxBg",QColor(design::active_theme().surface)));p.fillRect(rect(),native_theme_color("shadowFg",QColor(0,0,0,24)));p.fillRect(rect(),native_theme_color("shadowFg",QColor(0,0,0,24)));}else p.fillRect(rect(),gradient);
         const qreal progress=std::clamp(qreal(height()-56)/std::max(1,expandedHeight-56),qreal(0),qreal(1));
         const qreal body=1.-std::clamp((1.-progress)/.90,qreal(0),qreal(1));
-        if(body>0){p.save();p.setOpacity(body);auto bytes=QByteArray::fromBase64(catalog()["star_svg"].toString().toLatin1());if(dark||stars){QByteArray stops;const auto colors=stars?QGradientStops{{0,native_theme_color("creditsBg1",QColor("#f8b532"))},{1,native_theme_color("creditsBg2",QColor("#f19d18"))}}:buttonStops();for(const auto& stop:colors)stops+="<stop offset='"+QByteArray::number(stop.first)+"' stop-color='"+stop.second.name().toLatin1()+"'/>";bytes.replace("gradientPlaceholder","<linearGradient id='Gradient2' x1='0' x2='1' y1='1' y2='0'>"+stops+"</linearGradient>");bytes.replace("#fff","url(#Gradient2)");}QSvgRenderer svg(bytes);svg.render(&p,QRectF((width()-84*body)/2.,starTop*body,84*body,81*body));p.restore();}
-        const auto labels=catalog()["labels"].toObject();const auto title=labels[stars?"lng_credits_summary_title":subscribed?"lng_premium_summary_title_subscribed":"lng_premium_summary_title"].toString();
+        if(body>0){p.save();p.setOpacity(body);const QRectF target((width()-84*body)/2.,starTop*body,84*body,81*body);
+            if(business){static const auto logo=[] {QImage image;image.loadFromData(QByteArray::fromBase64(catalog()["business"].toObject()["logo_png"].toString().toLatin1()));return image;}();p.setRenderHint(QPainter::SmoothPixmapTransform);p.drawImage(target,logo);}
+            else {auto bytes=QByteArray::fromBase64(catalog()["star_svg"].toString().toLatin1());if(dark||stars){QByteArray stops;const auto colors=stars?QGradientStops{{0,native_theme_color("creditsBg1",QColor("#f8b532"))},{1,native_theme_color("creditsBg2",QColor("#f19d18"))}}:buttonStops();for(const auto& stop:colors)stops+="<stop offset='"+QByteArray::number(stop.first)+"' stop-color='"+stop.second.name().toLatin1()+"'/>";bytes.replace("gradientPlaceholder","<linearGradient id='Gradient2' x1='0' x2='1' y1='1' y2='0'>"+stops+"</linearGradient>");bytes.replace("#fff","url(#Gradient2)");}QSvgRenderer svg(bytes);svg.render(&p,target);}p.restore();}
+        const auto labels=catalog()["labels"].toObject();const auto title=labels[business?"lng_business_title":stars?"lng_credits_summary_title":subscribed?"lng_premium_summary_title_subscribed":"lng_premium_summary_title"].toString();
         const auto titleFont=textFont(stars?credits["title_font"].toInt():16,true);QPainterPath path;path.addText(0,QFontMetrics(titleFont).ascent(),titleFont,title);const auto bounds=path.boundingRect();
         p.save();p.translate(56+((width()-bounds.width())/2.-56)*progress,20+(starTop+81+18-20)*progress);p.translate(bounds.center());p.scale(1.+.15*progress,1.+.15*progress);p.translate(-bounds.center());p.fillPath(path,stars?native_theme_color("windowBoldFg",ink()):QColor(Qt::white));p.restore();
-        if(body>0&&!subscribed){auto about=coverAbout(width(),stars);p.save();p.setOpacity(body);p.setPen(stars?native_theme_color("boxTitleFg",ink()):QColor(Qt::white));about->draw(&p,QPointF(stars?(width()-std::min(width()-48,credits["about_max_width"].toInt()))/2.:24,starTop*body+81*body+18+bounds.height()+11));p.restore();}
+        if(body>0&&(!subscribed||business)){auto about=coverAbout(width(),stars,business,subscribed);p.save();p.setOpacity(body);p.setPen(stars?native_theme_color("boxTitleFg",ink()):QColor(Qt::white));about->draw(&p,QPointF(stars?(width()-std::min(width()-48,credits["about_max_width"].toInt()))/2.:24,starTop*body+81*body+18+bounds.height()+11));p.restore();}
     }
 
 QJsonObject subscriptionLayout(){return catalog()["layout"].toObject()["subscription"].toObject();}
@@ -271,6 +274,11 @@ private:
 };
 QAbstractButton* createNativeStarsTopUpButton(QWidget* parent){return new SubscriptionButton(parent,true);}
 QString nativePromoSourceLabel(const char* key){return catalog()["labels"].toObject()[key].toString();}
+QImage nativeBusinessMoreArrow(qreal dpr,const QColor& color){
+    const int scale=std::clamp(qCeil(dpr),1,3);QImage image;
+    image.loadFromData(QByteArray::fromBase64(catalog()["business"].toObject()["more_arrow"].toArray()[scale-1].toString().toLatin1()));
+    image=desktop_assets::native_grayscale_mask(image,color);image.setDevicePixelRatio(scale);return image;
+}
 QIcon nativePromoSourceIcon(const QString& symbol,const QColor& color){
     QIcon result;const auto layers=catalog()["masks"].toObject()[symbol].toArray();
     if(layers.isEmpty())return result;
@@ -313,8 +321,9 @@ struct NativePremiumPage::Impl {
     QWidget* options=nullptr;QWidget* footer=nullptr;SubscriptionButton* subscribe=nullptr;
     QVector<NativePremiumSubscriptionOption> offers;QVector<SubscriptionRow*> offerRows;
     QString selected;bool purchaseAvailable=false;
+    Mode mode=Mode::Premium;QPointer<QWidget> extra;QWidget* headerSpace=nullptr;
     void refreshOfferVisibility() {
-        options->setVisible(!cover->subscribed&&offers.size()>1);
+        options->setVisible(mode==Mode::Premium&&!cover->subscribed&&offers.size()>1);
         footer->setVisible(!cover->subscribed&&purchaseAvailable&&!offers.isEmpty());
     }
     void select(NativePremiumPage* page,int index,bool notify) {
@@ -347,22 +356,25 @@ struct NativePremiumPage::Impl {
     }
     void layout(NativePremiumPage* page) {
         const int oldHeight=cover->expandedHeight,oldScroll=scroll->verticalScrollBar()->value();
-        cover->expandedHeight=cover->naturalHeight(page->width());spacer->setFixedHeight(cover->expandedHeight);
+        cover->expandedHeight=cover->naturalHeight(page->width());
+        if(headerSpace)headerSpace->setFixedHeight(cover->expandedHeight);
+        spacer->setFixedHeight(mode==Mode::Business?0:cover->expandedHeight);
         if(oldScroll>0)scroll->verticalScrollBar()->setValue(std::max(0,oldScroll+cover->expandedHeight-oldHeight));
-        cover->setGeometry(0,0,page->width(),std::max(56,cover->expandedHeight-scroll->verticalScrollBar()->value()));
+        cover->setGeometry(0,0,page->width(),mode==Mode::Business?cover->expandedHeight:std::max(56,cover->expandedHeight-scroll->verticalScrollBar()->value()));
         back->move(0,0);close->move(page->width()-48,0);back->raise();close->raise();
     }
 };
-NativePremiumPage::NativePremiumPage(QWidget* parent,QScrollArea* scroll,QToolButton* back,QToolButton* close):QWidget(parent),impl_(std::make_unique<Impl>()) {
+NativePremiumPage::NativePremiumPage(QWidget* parent,QScrollArea* scroll,QToolButton* back,QToolButton* close,Mode mode):QWidget(parent),impl_(std::make_unique<Impl>()) {
     setAutoFillBackground(true);auto colors=palette();colors.setColor(QPalette::Window,native_theme_color("boxBg",QColor(design::active_theme().surface)));setPalette(colors);
-    setObjectName("premiumPage");auto& s=*impl_;auto* layout=new QVBoxLayout(this);layout->setContentsMargins(0,0,0,0);layout->setSpacing(0);
+    setObjectName(mode==Mode::Business?"businessPage":"premiumPage");auto& s=*impl_;s.mode=mode;auto* layout=new QVBoxLayout(this);layout->setContentsMargins(0,0,0,0);layout->setSpacing(0);
+    if(mode==Mode::Business){s.headerSpace=new QWidget(this);s.headerSpace->setFixedHeight(catalog()["business"].toObject()["cover_height"].toInt());layout->addWidget(s.headerSpace);}
     s.scroll=scroll ? scroll : new QScrollArea(this);s.scroll->setObjectName("premiumScroll");s.scroll->setFrameShape(QFrame::NoFrame);s.scroll->setWidgetResizable(true);s.scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);layout->addWidget(s.scroll);
     s.body=new QWidget();s.body->setAutoFillBackground(true);auto palette=s.body->palette();palette.setColor(QPalette::Window,QColor(design::active_theme().surface));s.body->setPalette(palette);
     auto* rows=new QVBoxLayout(s.body);rows->setContentsMargins(0,0,0,6);rows->setSpacing(0);s.spacer=new QWidget();rows->addWidget(s.spacer);
     s.options=new QWidget(s.body);s.options->setObjectName("premiumSubscriptionOptions");new QVBoxLayout(s.options);s.options->hide();rows->addWidget(s.options);rows->addSpacing(14);
-    const auto features=catalog()["features"].toArray();
+    const auto features=mode==Mode::Business?catalog()["business"].toObject()["features"].toArray():catalog()["features"].toArray();
     for(int i=0;i<features.size();++i){const auto feature=features[i].toObject();const auto id=feature["id"].toString();s.ids.push_back(id);auto* row=new FeatureRow(feature,i,features.size(),s.body);rows->addWidget(row);connect(row,&QAbstractButton::clicked,this,[this,id]{if(featureRequested)featureRequested(id);});}
-    rows->addStretch();s.scroll->setWidget(s.body);s.cover=new NativePromoCover(NativePromoCover::Kind::Premium,this);
+    rows->addStretch();s.scroll->setWidget(s.body);s.cover=new NativePromoCover(mode==Mode::Business?NativePromoCover::Kind::Business:NativePromoCover::Kind::Premium,this);
     s.footer=new QWidget(this);s.footer->setObjectName("premiumSubscribeFooter");auto* footer=new QVBoxLayout(s.footer);footer->setContentsMargins(subscriptionMargins("button_padding"));footer->setSpacing(0);s.subscribe=new SubscriptionButton(s.footer);footer->addWidget(s.subscribe);s.footer->hide();layout->addWidget(s.footer);
     connect(s.subscribe,&QAbstractButton::clicked,this,[this]{
         auto& state=*impl_;if(state.cover->subscribed||!state.purchaseAvailable)return;
@@ -370,8 +382,9 @@ NativePremiumPage::NativePremiumPage(QWidget* parent,QScrollArea* scroll,QToolBu
     });
     auto button=[&](QToolButton* supplied,const QString& kind,const QString& label){auto* result=supplied ? supplied : new QToolButton(this);result->setParent(this);result->setProperty("nativePhotoPreviewControl",true);result->setObjectName("premium"+label);result->setAccessibleName(label);result->setFixedSize(48,56);result->setIcon(desktop_assets::application_grayscale_icon(kind=="back"?":/native/icons/info/info_back":":/native/icons/info/info_close",Qt::white));result->setIconSize(QSize(24,24));result->setAutoRaise(true);return result;};
     s.back=button(back,"back","Back");s.close=button(close,"close","Close");
+    if(mode==Mode::Business){s.back->setObjectName("businessBack");s.close->setObjectName("businessClose");}
     connect(s.back,&QToolButton::clicked,this,[this]{if(backRequested)backRequested();else if(closeRequested)closeRequested();});connect(s.close,&QToolButton::clicked,this,[this]{if(closeRequested)closeRequested();});
-    connect(s.scroll->verticalScrollBar(),&QScrollBar::valueChanged,this,[this](int value){auto& state=*impl_;state.cover->setGeometry(0,0,width(),std::max(56,state.cover->expandedHeight-value));state.back->raise();state.close->raise();});
+    connect(s.scroll->verticalScrollBar(),&QScrollBar::valueChanged,this,[this](int value){auto& state=*impl_;state.cover->setGeometry(0,0,width(),state.mode==Mode::Business?state.cover->expandedHeight:std::max(56,state.cover->expandedHeight-value));state.back->raise();state.close->raise();});
 }
 NativePremiumPage::~NativePremiumPage()=default;
 void NativePremiumPage::setSubscribed(bool subscribed){if(impl_->cover->subscribed==subscribed)return;impl_->cover->subscribed=subscribed;impl_->refreshOfferVisibility();impl_->layout(this);impl_->cover->update();}
@@ -385,6 +398,13 @@ void NativePremiumPage::setSubscriptionOptions(QVector<NativePremiumSubscription
     state.purchaseAvailable=purchaseAvailable;state.rebuildOffers(this);
 }
 QString NativePremiumPage::selectedSubscriptionId()const{return impl_->selected;}
+NativePremiumPage::Mode NativePremiumPage::mode()const{return impl_->mode;}
+void NativePremiumPage::setExtraSection(QWidget* section){
+    auto& state=*impl_;if(state.extra==section||section==this||section==state.body||(section&&section->isAncestorOf(this)))return;
+    if(section)section->setParent(state.body);if(state.extra)delete state.extra.data();state.extra=section;
+    if(section){auto* rows=qobject_cast<QVBoxLayout*>(state.body->layout());rows->insertWidget(rows->count()-1,section);}
+    impl_->layout(this);
+}
 QStringList NativePremiumPage::featureIds()const{return impl_->ids;}
 void NativePremiumPage::resizeEvent(QResizeEvent* event){impl_->layout(this);QWidget::resizeEvent(event);}
 
@@ -393,7 +413,9 @@ struct NativePremiumFeaturePreview::Impl {
 };
 NativePremiumFeaturePreview::NativePremiumFeaturePreview(QString feature,QWidget* parent):QWidget(parent),impl_(std::make_unique<Impl>()) {
     setObjectName("premiumFeaturePreview");auto& s=*impl_;
-    const auto all=catalog()["features"].toArray();for(const auto& id:catalog()["preview_order"].toArray())for(const auto& row:all)if(row.toObject()["id"]==id){s.features.append(row);break;}
+    const auto business=catalog()["business"].toObject();bool businessFeature=false;for(const auto& id:business["preview_order"].toArray())if(id.toString()==feature){businessFeature=true;break;}
+    if(businessFeature)s.features=business["features"].toArray();
+    else {const auto all=catalog()["features"].toArray();for(const auto& id:catalog()["preview_order"].toArray())for(const auto& row:all)if(row.toObject()["id"]==id){s.features.append(row);break;}}
     setAutoFillBackground(true);auto colors=palette();colors.setColor(QPalette::Window,QColor(design::active_theme().surface));setPalette(colors);
     auto* layout=new QVBoxLayout(this);layout->setContentsMargins(0,0,0,0);layout->setSpacing(0);
     auto* media=new QWidget(this);media->setObjectName("premiumFeatureMedia");media->setFixedHeight(312);

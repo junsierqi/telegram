@@ -19,6 +19,15 @@ def main():
     assert len(value['preview_order'])==19 and len(set(value['preview_order']))==19
     assert not set(value['preview_order'])&{'stories','double_limits','business'}
     assert [len(value['details'][name]['rows'])for name in ['double_limits','stories','business']]==[11,7,9]
+    business=value['business'];assert len(business['features'])==9
+    assert [row['id']for row in business['features']]==business['preview_order']==[row['id']for row in value['details']['business']['rows']]
+    assert business['always_available']==['business_bots'] and business['top_skip']==14 and business['cover_height']==202
+    assert business['root_icon']=='menuIconShop'
+    logo=Image.open(io.BytesIO(base64.b64decode(business['logo_png'])));assert logo.size==(252,252) and logo.mode=='RGBA'
+    assert logo.getchannel('A').getextrema()==(0,255)
+    for scale,raw in enumerate(business['more_arrow'],1):assert Image.open(io.BytesIO(base64.b64decode(raw))).size==(8*scale,12*scale)
+    assert all(row['title']and row['about']and '{'not in row['about']for row in business['features'])
+    assert not set(business['preview_order'])&set(value['preview_order'])
     limits={row['id']:row for row in value['details']['double_limits']['rows']}
     assert (limits['channels']['left'],limits['channels']['right'])==(500,1000)
     assert (limits['dialogFilters']['left'],limits['dialogFilters']['right'])==(10,30)

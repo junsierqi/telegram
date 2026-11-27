@@ -5261,8 +5261,14 @@ public:
         block.setLineHeight(line_height_,QTextBlockFormat::FixedHeight); cursor.mergeBlockFormat(block);
         document()->setTextWidth(width_); setFixedHeight(qCeil(document()->documentLayout()->documentSize().height()));
     }
+    void setResponsive() { responsive_=true;setMinimumWidth(0);setMaximumWidth(QWIDGETSIZE_MAX);setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed); }
+protected:
+    void resizeEvent(QResizeEvent* event) override {
+        QTextBrowser::resizeEvent(event);
+        if(responsive_&&!refreshing_&&viewport()->width()>0&&width_!=viewport()->width()){width_=viewport()->width();refreshNativePalette();}
+    }
 private:
-    QString html_; int width_,line_height_; bool refreshing_=false;
+    QString html_; int width_,line_height_; bool refreshing_=false,responsive_=false;
 };
 
 class NativeAboutDialog final : public QDialog {
@@ -16072,6 +16078,9 @@ protected:
             QObject::connect(button,&QPushButton::clicked,dialog,[this,label,current] {if(!current())return;if(label=="Telegram Premium")show_native_premium_page();else show_native_stars_page();});
             connect(search,&QLineEdit::textChanged,button,[button,label](const QString& text){button->setVisible((label+" subscription stars balance").contains(text,Qt::CaseInsensitive));});
         }
+        auto* business=new NativeSettingsRow(desktop_ui::nativePromoSourceLabel("lng_business_title"),{},desktop_ui::nativePromoSourceIcon("menuIconShop",native_resolved_color("menuIconFg",native_settings_muted_ink())));business->setObjectName("settingsHubBusinessRow");layout->addWidget(business);
+        connect(business,&QPushButton::clicked,dialog,[this,current]{if(current())show_native_business_page();});
+        connect(search,&QLineEdit::textChanged,business,[business](const QString& text){business->setVisible((business->label()+" work company").contains(text,Qt::CaseInsensitive));});
         layout->addSpacing(6);divider();layout->addSpacing(6);
         for(const auto& item:{std::pair{"faq","lng_settings_faq"},std::pair{"features","lng_settings_features"},std::pair{"ask","lng_settings_ask_question"}}){
             const auto id=QString::fromLatin1(item.first),label=desktop_ui::nativeSettingsHelpText(item.second);
@@ -16141,6 +16150,98 @@ protected:
         page->setProperty("premiumSubscribed",result.premium);page->setAccessibleDescription({});return true;
     }
 
+    void show_native_promo_feature_preview(const QString& id) {
+        auto* preview=new QDialog(this);preview->setObjectName("premiumFeatureModal");preview->setAttribute(Qt::WA_DeleteOnClose);preview->setFixedWidth(364);
+        auto* root=new QVBoxLayout(preview);root->setContentsMargins(0,0,0,0);root->setSpacing(0);
+        int preferred=0;
+        if(desktop_ui::NativePremiumDetailsList::supports(id)) {
+            auto* scroll=new NativeSettingsScrollArea(preview);scroll->setSolidBoxScroll();
+            auto* body=new desktop_ui::NativePremiumDetailsList(id,preview,scroll);preview->setWindowTitle(body->title());
+            auto* heading=new QWidget(preview);heading->setObjectName("premiumDetailsHeader");heading->setFixedHeight(48);
+            auto* title=new NativeSettingsTitle(body->title(),heading);title->setObjectName("premiumDetailsTitle");title->setProperty("nativeSourceTextTop",0);title->setGeometry(24,13,292,24);
+            auto* dismiss=new NativeTopBarButton("close",heading);dismiss->setObjectName("premiumDetailsClose");dismiss->setProperty("nativeBoxTitleControl",true);dismiss->setAccessibleName("Close");dismiss->setGeometry(316,0,48,48);
+            QObject::connect(dismiss,&QToolButton::clicked,preview,&QDialog::reject);root->addWidget(heading);root->addWidget(body,1);
+            preferred=48+body->sizeHint().height()+54;
+        } else root->addWidget(new desktop_ui::NativePremiumFeaturePreview(id,preview));
+        auto* buttons=new QHBoxLayout();buttons->setContentsMargins(6,10,10,10);buttons->addStretch();
+        auto* close=new NativeBoxButton("Close",preview);close->setObjectName("premiumFeatureClose");style_native_box_button(close);close->setFixedHeight(34);buttons->addWidget(close);root->addLayout(buttons);
+        QObject::connect(close,&QPushButton::clicked,preview,&QDialog::reject);
+        if(preferred)preview->resize(364,std::min(preferred,std::max(180,centralWidget()->height()-20)));else preview->adjustSize();
+        present_dialog(preview);close->setFocus();
+    }
+
+    bool apply_native_business_sponsored(QPointer<QWidget> panel,
+        const std::shared_ptr<backend::ChatBackend>& provider,std::uint64_t generation,
+        const std::string& actor,const std::string& scope,bool premium,std::optional<bool> value,
+        const QString& error={}) {
+        QWidget* owner=panel;while(owner&&!dynamic_cast<desktop_ui::NativePremiumPage*>(owner))owner=owner->parentWidget();
+        if(!panel||!owner||!owner->isVisible()||shutting_down_||provider!=client_
+            ||generation!=session_generation_||actor!=store_.current_user_id()||scope!=store_.account_scope())return false;
+        panel->setVisible(premium);panel->setProperty("businessSponsoredPremium",premium);panel->setProperty("businessSponsoredKnown",value.has_value());
+        auto* pending=panel->findChild<QLabel*>("businessSponsoredPending");auto* ready=panel->findChild<QWidget*>("businessSponsoredReady");
+        pending->setText(error.isEmpty()?desktop_ui::nativePromoSourceLabel("lng_contacts_loading"):error);pending->setVisible(!value);ready->setVisible(value.has_value());
+        auto* toggle=panel->findChild<QPushButton*>("businessSponsoredToggle");toggle->setEnabled(premium&&value.has_value());
+        if(value){const QSignalBlocker blocked(toggle);toggle->setChecked(*value);panel->setProperty("businessSponsoredValue",*value);}
+        return true;
+    }
+
+    bool apply_native_business_status(QPointer<desktop_ui::NativePremiumPage> page,
+        const std::shared_ptr<backend::ChatBackend>& provider,std::uint64_t generation,
+        const std::string& actor,const std::string& scope,const backend::AccountFeaturesResult& result) {
+        if(!page||page->mode()!=desktop_ui::NativePremiumPage::Mode::Business||!page->isVisible()||shutting_down_
+            ||provider!=client_||generation!=session_generation_||actor!=store_.current_user_id()||scope!=store_.account_scope())return false;
+        if(!result.ok||result.user_id!=actor){page->setAccessibleDescription("Business account status unavailable.");return false;}
+        page->setSubscribed(result.premium);page->setProperty("premiumStatusKnown",true);page->setProperty("premiumSubscribed",result.premium);page->setAccessibleDescription({});
+        apply_native_business_sponsored(page->findChild<QWidget*>("businessSponsoredPanel"),provider,generation,actor,scope,result.premium,std::nullopt,"Sponsored message settings are unavailable on this server.");
+        return true;
+    }
+
+    QDialog* show_native_business_page() {
+        auto* dialog=new QDialog(this);dialog->setObjectName("businessModal");dialog->setAttribute(Qt::WA_DeleteOnClose);
+        dialog->setWindowTitle(desktop_ui::nativePromoSourceLabel("lng_business_title"));dialog->resize(392,std::max(260,std::min(700,centralWidget()->height()-30)));
+        auto* layout=new QVBoxLayout(dialog);layout->setContentsMargins(0,0,0,0);layout->setSpacing(0);
+        auto* page=new desktop_ui::NativePremiumPage(dialog,new NativeSettingsScrollArea(dialog),new NativeTopBarButton("back",dialog),new NativeTopBarButton("close",dialog),desktop_ui::NativePremiumPage::Mode::Business);layout->addWidget(page);
+        auto* hub=qobject_cast<QDialog*>(first_top_level("settingsHubModal"));const QPointer<QDialog> settingsRoot=hub&&hub->isVisible()?hub:nullptr;
+        page->backRequested=[guard=QPointer<QDialog>(dialog)]{if(guard)guard->reject();};
+        page->closeRequested=[guard=QPointer<QDialog>(dialog),settingsRoot]{if(guard)guard->reject();if(settingsRoot)settingsRoot->reject();};
+        const auto provider=client_;const auto generation=session_generation_;const auto actor=store_.current_user_id();const auto scope=store_.account_scope();
+        const auto valid=[this,page=QPointer<desktop_ui::NativePremiumPage>(page),layer=QPointer<QDialog>(dialog),provider,generation,actor,scope]{return page&&layer&&page->isVisible()&&modal_host_&&modal_host_->activeDialog()==layer&&!shutting_down_&&provider==client_&&generation==session_generation_&&actor==store_.current_user_id()&&scope==store_.account_scope();};
+        page->subscriptionRequested=[this,valid,page=QPointer<desktop_ui::NativePremiumPage>(page)](const desktop_ui::NativePremiumSubscriptionOption&){if(!valid())return;page->setProperty("businessPurchaseUnavailable",true);show_native_toast("Premium purchases aren't available for this account yet.",page);};
+        page->featureRequested=[this,valid,page=QPointer<desktop_ui::NativePremiumPage>(page)](const QString& id){
+            if(!valid())return;
+            if(id=="folder_tags"||(!page->property("premiumSubscribed").toBool()&&id!="business_bots")){show_native_promo_feature_preview(id);return;}
+            page->setProperty("businessEditorRequested",id);show_native_toast("These Business settings are unavailable.",page);
+        };
+        auto* sponsored=new QWidget();sponsored->setObjectName("businessSponsoredPanel");auto* rows=new QVBoxLayout(sponsored);rows->setContentsMargins(0,0,0,0);rows->setSpacing(0);rows->addWidget(new NativeSettingsDivider());
+        auto* pending=new NativeSourceTextLabel(desktop_ui::nativePromoSourceLabel("lng_contacts_loading"),"windowSubTextFg",13,false,sponsored);pending->setObjectName("businessSponsoredPending");pending->setWordWrap(true);pending->setContentsMargins(22,8,22,8);rows->addWidget(pending);
+        auto* ready=new QWidget();ready->setObjectName("businessSponsoredReady");auto* controls=new QVBoxLayout(ready);controls->setContentsMargins(0,0,0,0);controls->setSpacing(0);native_settings_section(controls,desktop_ui::nativePromoSourceLabel("lng_business_subtitle_sponsored"));
+        auto* row=new NativeSettingsRow(desktop_ui::nativePromoSourceLabel("lng_business_button_sponsored"));row->setObjectName("businessSponsoredToggleRow");controls->addWidget(row);
+        auto* toggle=new NightModeToggle(row);toggle->setObjectName("businessSponsoredToggle");toggle->setAccessibleName(row->label());
+        auto* actions=new QHBoxLayout(row);actions->setContentsMargins(0,0,22,0);actions->addStretch();actions->addWidget(toggle);connect(row,&QPushButton::clicked,toggle,&QPushButton::toggle);
+        connect(toggle,&QPushButton::clicked,dialog,[this,valid,panel=QPointer<QWidget>(sponsored),toggle=QPointer<NightModeToggle>(toggle)]{
+            if(!panel||!toggle)return;const bool previous=panel->property("businessSponsoredValue").toBool();const bool requested=toggle->isChecked();
+            const QSignalBlocker blocked(toggle);toggle->setChecked(previous);
+            if(!valid()||!panel->property("businessSponsoredPremium").toBool()||!panel->property("businessSponsoredKnown").toBool())return;
+            panel->setProperty("businessSponsoredLastRequest",requested);show_native_toast("Sponsored message settings are unavailable on this server.",panel);
+        });
+        controls->addSpacing(6);controls->addWidget(new NativeSettingsDivider());auto* footer=new QWidget();footer->setStyleSheet("background:"+native_resolved_color("boxDividerBg",QColor(desktop_ui::design::active_theme().surface_muted)).name()+";");
+        auto* footerLayout=new QVBoxLayout(footer);footerLayout->setContentsMargins(22,8,22,16);footerLayout->setSpacing(0);
+        const auto url=desktop_ui::nativePromoSourceLabel("lng_business_about_sponsored_url");
+        const auto link=desktop_ui::nativePromoSourceLabel("lng_business_about_sponsored_link").toHtmlEscaped().replace("{emoji}","<img src='business:more' width='8' height='12'>");
+        const auto html=desktop_ui::nativePromoSourceLabel("lng_business_about_sponsored").toHtmlEscaped().replace("{link}","<a href='"+url.toHtmlEscaped()+"'>"+link+"</a>");
+        auto* about=new NativeRichTextParagraph(html,344,13,0);about->setObjectName("businessSponsoredAbout");about->setProperty("nativeRichSourceColor","windowSubTextFg");about->setResponsive();about->setOpenExternalLinks(false);
+        const auto arrow=desktop_ui::nativeBusinessMoreArrow(devicePixelRatioF(),native_resolved_color("windowActiveTextFg",QColor("#168acd")));
+        about->document()->setResourceProvider([arrow](const QUrl& resource)->QVariant{return resource==QUrl("business:more")?QVariant::fromValue(arrow):QVariant();});about->document()->addResource(QTextDocument::ImageResource,QUrl("business:more"),QVariant::fromValue(arrow));about->refreshNativePalette();
+        connect(about,&QTextBrowser::anchorClicked,dialog,[this,valid,panel=QPointer<QWidget>(sponsored)](const QUrl& target){if(!valid()||!panel)return;if(args_.preview_premium)panel->setProperty("businessSponsoredHelpUrl",target);else if(!QDesktopServices::openUrl(target))show_native_toast("Couldn't open this link.",panel);});
+        footerLayout->addWidget(about);controls->addWidget(footer);rows->addWidget(ready);page->setExtraSection(sponsored);sponsored->hide();ready->hide();
+        present_dialog(dialog);
+        if(provider&&!actor.empty()){
+            if(desktop_ui::is_preview_backend(*provider))apply_native_business_status(page,provider,generation,actor,scope,provider->account_features_get());
+            else std::thread([this,window=QPointer<DesktopWindow>(this),page=QPointer<desktop_ui::NativePremiumPage>(page),provider,generation,actor,scope]{const auto result=provider->account_features_get();QMetaObject::invokeMethod(qApp,[this,window,page,provider,generation,actor,scope,result]{if(window)apply_native_business_status(page,provider,generation,actor,scope,result);},Qt::QueuedConnection);}).detach();
+        }
+        return dialog;
+    }
+
     QDialog* show_native_premium_page() {
         auto* dialog=new QDialog(this);dialog->setObjectName("premiumModal");dialog->setAttribute(Qt::WA_DeleteOnClose);
         dialog->setWindowTitle("Telegram Premium");dialog->resize(392,std::max(260,std::min(700,centralWidget()->height()-30)));
@@ -16159,26 +16260,7 @@ protected:
             page->setProperty("premiumPurchaseUnavailable",true);
             show_native_toast("Premium purchases aren't available for this account yet.",page);
         };
-        page->featureRequested=[this,valid](const QString& id){
-            if(!valid())return;
-            auto* preview=new QDialog(this);preview->setObjectName("premiumFeatureModal");preview->setAttribute(Qt::WA_DeleteOnClose);preview->setFixedWidth(364);
-            auto* root=new QVBoxLayout(preview);root->setContentsMargins(0,0,0,0);root->setSpacing(0);
-            int preferred=0;
-            if(desktop_ui::NativePremiumDetailsList::supports(id)) {
-                auto* scroll=new NativeSettingsScrollArea(preview);scroll->setSolidBoxScroll();
-                auto* body=new desktop_ui::NativePremiumDetailsList(id,preview,scroll);preview->setWindowTitle(body->title());
-                auto* heading=new QWidget(preview);heading->setObjectName("premiumDetailsHeader");heading->setFixedHeight(48);
-                auto* title=new NativeSettingsTitle(body->title(),heading);title->setObjectName("premiumDetailsTitle");title->setProperty("nativeSourceTextTop",0);title->setGeometry(24,13,292,24);
-                auto* dismiss=new NativeTopBarButton("close",heading);dismiss->setObjectName("premiumDetailsClose");dismiss->setProperty("nativeBoxTitleControl",true);dismiss->setAccessibleName("Close");dismiss->setGeometry(316,0,48,48);
-                QObject::connect(dismiss,&QToolButton::clicked,preview,&QDialog::reject);root->addWidget(heading);root->addWidget(body,1);
-                preferred=48+body->sizeHint().height()+54;
-            } else root->addWidget(new desktop_ui::NativePremiumFeaturePreview(id,preview));
-            auto* buttons=new QHBoxLayout();buttons->setContentsMargins(6,10,10,10);buttons->addStretch();
-            auto* close=new NativeBoxButton("Close",preview);close->setObjectName("premiumFeatureClose");style_native_box_button(close);close->setFixedHeight(34);buttons->addWidget(close);root->addLayout(buttons);
-            QObject::connect(close,&QPushButton::clicked,preview,&QDialog::reject);
-            if(preferred)preview->resize(364,std::min(preferred,std::max(180,centralWidget()->height()-20)));else preview->adjustSize();
-            present_dialog(preview);close->setFocus();
-        };
+        page->featureRequested=[this,valid](const QString& id){if(valid())show_native_promo_feature_preview(id);};
         present_dialog(dialog);
         // Account metadata is optional; source content never waits for billing.
         if(owner&&!actor.empty())std::thread([this,window=QPointer<DesktopWindow>(this),page=QPointer<desktop_ui::NativePremiumPage>(page),owner,generation,actor]{
@@ -23802,6 +23884,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         check_preview_stars();
         check_preview_settings_account_menu();
         check_preview_settings_help();
+        check_preview_business();
     }
 
     void check_preview_settings_account_menu() {
@@ -23933,6 +24016,54 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         answer(QMessageBox::Yes,false);ask->click();require(hub->property("settingsSupportUnavailable").toBool()&&client_==provider&&store_.current_user_id()==actor,"unsupported support route replaced current account");
         const QPointer<NativeSettingsRow> closedRow(stars);hub->reject();settle();require(!apply_native_settings_stars_balance(closedRow,provider,generation,actor,balance),"closed Root accepted Stars metadata");
         std::cout<<"[ok] actual Settings Help/source-links-keyboard-legend/live-bindings-readonly/narrow-scroll/support-Escape-FAQ-unavailable-stale/Stars-short-unknown-zero-invalid-provider-session-actor-scope-result-owner\n";
+    }
+
+    void check_preview_business() {
+        const auto require=[](bool ok,const char* text){if(!ok)throw std::runtime_error(text);};
+        const auto settle=[](int ms=0){QEventLoop loop;QTimer::singleShot(ms,&loop,&QEventLoop::quit);loop.exec();QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);};
+        const auto capture=[this](QWidget* page,const QString& name){qApp->processEvents();if(!args_.smoke_save_dir.empty())page->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(name+".png"));};
+        const auto provider=client_;const auto generation=session_generation_;const auto actor=store_.current_user_id();const auto scope=store_.account_scope();const auto originalSize=size();
+        const auto restore=qScopeGuard([&]{session_generation_=generation;modal_host_->dismissAll();settle();resize(originalSize);});
+        modal_host_->dismissAll();show_settings_hub();settle();auto* hub=qobject_cast<QDialog*>(first_top_level("settingsHubModal"));require(hub,"Business Root absent");const QPointer<QDialog> rootGuard(hub);
+        auto* trigger=hub->findChild<NativeSettingsRow*>("settingsHubBusinessRow");auto* stars=hub->findChild<NativeSettingsRow*>("settingsHubStarsRow");auto* faq=hub->findChild<NativeSettingsRow*>("settingsHelp_faq");
+        require(trigger&&stars&&faq&&trigger->y()>stars->y()&&trigger->y()<faq->y(),"Business Root source order after Stars/before Help");trigger->click();settle();
+        auto* dialog=qobject_cast<QDialog*>(first_top_level("businessModal"));require(dialog,"Business root opens no native primary");
+        auto* page=dynamic_cast<desktop_ui::NativePremiumPage*>(dialog->findChild<QWidget*>("businessPage"));require(page&&page->mode()==desktop_ui::NativePremiumPage::Mode::Business&&page->featureIds().size()==9,"Business primary wrong mode or source rows");
+        auto* cover=dialog->findChild<QWidget*>("businessCover");auto* scroll=page->findChild<QScrollArea*>("premiumScroll");auto* panel=page->findChild<QWidget*>("businessSponsoredPanel");require(cover&&scroll&&panel&&cover->height()==202&&scroll->y()==202,"actual Business fixed cover/body geometry");
+        backend::AccountFeaturesResult status;status.ok=true;status.user_id=actor;status.premium=false;
+        require(apply_native_business_status(page,provider,generation,actor,scope,status)&&!panel->isVisible(),"Business nonpremium sponsored area exposed");
+        auto wrong=status;wrong.user_id="not-actor";wrong.premium=true;require(!apply_native_business_status(page,provider,generation,actor,scope,wrong)&&!page->property("premiumSubscribed").toBool(),"Business wrong result user granted Premium");
+        require(!apply_native_business_status(page,provider,generation+1,actor,scope,status),"Business stale generation accepted");
+        require(!apply_native_business_status(page,desktop_ui::make_preview_backend(gui_smoke_reference_sync(),actor),generation,actor,scope,status),"Business wrong provider accepted");
+        require(!apply_native_business_status(page,provider,generation,"other",scope,status)&&!apply_native_business_status(page,provider,generation,actor,"other",status),"Business actor/scope mismatch accepted");
+        capture(dialog,"business-overview-runtime");
+        const auto lateFeature=page->featureRequested;page->findChild<QAbstractButton*>("premiumFeature_business_hours")->click();settle();auto* preview=qobject_cast<QDialog*>(first_top_level("premiumFeatureModal"));require(preview,"nonpremium Business feature did not open source upsell");
+        auto* feature=dynamic_cast<desktop_ui::NativePremiumFeaturePreview*>(preview->findChild<QWidget*>("premiumFeaturePreview"));require(feature&&feature->featureId()=="business_hours"&&feature->findChildren<QAbstractButton*>(QRegularExpression("premiumFeatureDot_.*")).size()==9,"Business uses wrong carousel or source feature");
+        const int depth=modal_host_->depth();lateFeature("business_location");require(modal_host_->depth()==depth,"covered Business action changed current modal");capture(preview,"business-feature-runtime");preview->findChild<QPushButton*>("premiumFeatureClose")->click();settle();
+        page->findChild<QAbstractButton*>("premiumFeature_business_bots")->click();settle();require(page->property("businessEditorRequested").toString()=="business_bots"&&!first_top_level("premiumFeatureModal"),"nonpremium Bots incorrectly paywalled");
+        status.premium=true;require(apply_native_business_status(page,provider,generation,actor,scope,status),"Business subscribed status rejected");settle();
+        auto* pending=panel->findChild<QLabel*>("businessSponsoredPending");auto* ready=panel->findChild<QWidget*>("businessSponsoredReady");auto* toggle=panel->findChild<QPushButton*>("businessSponsoredToggle");
+        require(panel->isVisible()&&pending->isVisible()&&ready->isHidden()&&!toggle->isEnabled()&&!panel->property("businessSponsoredKnown").toBool(),"Business invented unknown sponsored preference");
+        scroll->verticalScrollBar()->setValue(scroll->verticalScrollBar()->maximum());settle();capture(dialog,"business-sponsored-unavailable-runtime");
+        require(apply_native_business_sponsored(panel,provider,generation,actor,scope,true,false),"source sponsored ready false rejected");settle(150);require(!pending->isVisible()&&ready->isVisible()&&!toggle->isChecked(),"Business sponsored false UI state");
+        toggle->click();require(!toggle->isChecked()&&panel->property("businessSponsoredLastRequest").toBool(),"unsupported sponsored request failed rollback to false");
+        require(apply_native_business_sponsored(panel,provider,generation,actor,scope,true,true),"source sponsored ready true rejected");settle(150);toggle->click();require(toggle->isChecked()&&!panel->property("businessSponsoredLastRequest").toBool(),"unsupported sponsored request failed rollback to true");settle(150);
+        require(!apply_native_business_sponsored(panel,provider,generation+1,actor,scope,true,false)&&toggle->isChecked(),"stale sponsored result mutated preference");
+        require(!apply_native_business_sponsored(panel,provider,generation,"other",scope,true,false)&&!apply_native_business_sponsored(panel,provider,generation,actor,"other",true,false),"sponsored actor/scope guard absent");
+        auto* about=panel->findChild<QTextBrowser*>("businessSponsoredAbout");require(about&&!about->document()->resource(QTextDocument::ImageResource,QUrl("business:more")).value<QImage>().isNull(),"source sponsored inline arrow absent");
+        const QUrl more(desktop_ui::nativePromoSourceLabel("lng_business_about_sponsored_url"));QMetaObject::invokeMethod(about,"anchorClicked",Qt::DirectConnection,Q_ARG(QUrl,more));require(panel->property("businessSponsoredHelpUrl").toUrl()==more,"source sponsored help URL missing");
+        scroll->verticalScrollBar()->setValue(scroll->verticalScrollBar()->maximum());settle();capture(dialog,"business-sponsored-runtime");
+        ++session_generation_;toggle->click();require(toggle->isChecked()&&!panel->property("businessSponsoredLastRequest").toBool(),"stale sponsored click dispatched");session_generation_=generation;
+        page->findChild<QAbstractButton*>("premiumFeature_folder_tags")->click();settle();require(first_top_level("premiumFeatureModal"),"subscribed folder tags did not follow source preview path");modal_host_->dismissTop();settle();
+        const QVector<desktop_ui::NativePremiumSubscriptionOption> offers={{"fixture_year",12,"TEST4.00","TEST48.00",{},{}},{"fixture_month",1,"TEST5.00","TEST5.00",{},{}}};
+        status.premium=false;apply_native_business_status(page,provider,generation,actor,scope,status);page->setSubscriptionOptions(offers,true);settle();require(page->findChild<QWidget*>("premiumSubscriptionOptions")->isHidden()&&!page->findChild<QWidget*>("premiumSubscribeFooter")->isHidden(),"Business incorrectly exposes Premium option rows");
+        page->findChild<QAbstractButton*>("premiumSubscribe")->click();require(page->property("businessPurchaseUnavailable").toBool(),"Business purchase unavailable boundary absent");page->setSubscriptionOptions({});
+        status.premium=true;apply_native_business_status(page,provider,generation,actor,scope,status);apply_native_business_sponsored(panel,provider,generation,actor,scope,true,true);dialog->resize(320,440);settle(150);scroll->verticalScrollBar()->setValue(scroll->verticalScrollBar()->maximum());settle();
+        require(cover->height()==202&&scroll->y()==202&&scroll->horizontalScrollBar()->maximum()==0&&about->width()<=page->width()-44,"narrow Business cover/footer text overflow");capture(dialog,"business-narrow-runtime");
+        const QPointer<QWidget> retired(panel);const QPointer<desktop_ui::NativePremiumPage> retiredPage(page);page->findChild<QToolButton*>("businessBack")->click();settle();require(hub->isVisible(),"Business Back lost Settings");
+        require(!apply_native_business_status(retiredPage,provider,generation,actor,scope,status)&&!apply_native_business_sponsored(retired,provider,generation,actor,scope,true,false),"closed Business owner accepted metadata");
+        trigger->click();settle();dialog=qobject_cast<QDialog*>(first_top_level("businessModal"));require(dialog,"Business reopen absent");dialog->findChild<QToolButton*>("businessClose")->click();settle();require(!rootGuard||!rootGuard->isVisible(),"Business Close did not close owning Settings layer");
+        std::cout<<"[ok] actual Business source9/fixed202/separate9carousel/nonpremium-Bots/guarded-status/sponsored-known-unknown-error-stale-source-arrow/narrow/back-close\n";
     }
 
     void check_preview_literal_marker_policy() {
