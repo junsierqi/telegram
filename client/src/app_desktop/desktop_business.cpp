@@ -10,6 +10,7 @@
 #include <QTextLayout>
 #include <QVBoxLayout>
 #include <QLocale>
+#include <QUuid>
 #include <QPainter>
 #include <QMouseEvent>
 #include <QResizeEvent>
@@ -77,6 +78,45 @@ QString nativeBusinessDayStatus(const NativeBusinessIntervals& values){
 QString nativeBusinessTimezoneName(const NativeBusinessTimezone& zone){const qint64 offset=zone.utcOffset;const auto absolute=qAbs(offset);return QString("(UTC%1%2:%3) %4").arg(offset<0?"-":"+").arg(absolute/3600).arg((absolute%3600)/60,2,10,QChar('0')).arg(zone.name);}
 
 QString nativeBusinessCount(const char* key,int count){auto value=nativeBusinessLabel(key);if(value.isEmpty())value=nativeBusinessLabel((QByteArray(key)+(count==1?"#one":"#other")).constData());return value.replace("{count}",QString::number(count));}
+bool nativeBusinessShortcutNameValid(const QString& name){if(name.isEmpty()||name.size()>32)return false;for(auto ch:name)if(!ch.isLetterOrNumber()&&ch!=QChar('_')&&ch.unicode()!=0x200c&&ch.unicode()!=0x00b7&&(ch.unicode()<0x0d80||ch.unicode()>0x0dff))return false;return true;}
+QVector<NativeBusinessShortcut> nativeBusinessVisibleShortcuts(const QVector<NativeBusinessShortcut>& shortcuts){QVector<NativeBusinessShortcut> result;for(auto it=shortcuts.crbegin();it!=shortcuts.crend();++it)if(it->count>0)result.push_back(*it);return result;}
+QString nativeBusinessEmplaceShortcut(QVector<NativeBusinessShortcut>& shortcuts,const QString& name){if(!nativeBusinessShortcutNameValid(name))return{};for(const auto& shortcut:shortcuts)if(shortcut.name==name)return shortcut.id;const auto id="local:"+QUuid::createUuid().toString(QUuid::WithoutBraces);shortcuts.push_back({id,name,0});return id;}
+namespace {
+// settings_common.cpp CreateRightLabel: retain the complete value, allowing
+// the title to wrap or moving the value below it. Existing row input/ripple
+// behavior stays in NativeSettingsRow; other callers retain their own layout.
+class BusinessShortcutRow final:public NativeSettingsRow {
+public:
+    BusinessShortcutRow(QString name,QString count):NativeSettingsRow(std::move(name),std::move(count)){
+        setProperty("nativeSettingsCustomLabel",true);setProperty("nativeSettingsCustomValue",true);setMinimumHeight(0);setMaximumHeight(QWIDGETSIZE_MAX);auto policy=QSizePolicy(QSizePolicy::Expanding,QSizePolicy::Preferred);policy.setHeightForWidth(true);setSizePolicy(policy);
+    }
+    bool hasHeightForWidth()const override{return true;}
+    int heightForWidth(int width)const override{return measure(width).height;}
+    QSize sizeHint()const override{return{364,heightForWidth(364)};}
+    QSize minimumSizeHint()const override{return{120,38};}
+protected:
+    void resizeEvent(QResizeEvent* event)override{NativeSettingsRow::resizeEvent(event);const auto m=measure(width());setProperty("businessShortcutValueBelow",!m.side);setProperty("businessShortcutValueHeight",m.valueHeight);setProperty("businessShortcutValueLines",m.valueHeight/QFontMetrics(font()).height());if(height()!=m.height||minimumHeight()!=m.height)setFixedHeight(m.height);}
+    void paintEvent(QPaintEvent* event)override{
+        NativeSettingsRow::paintEvent(event);const auto m=measure(width());QPainter painter(this);const bool over=underMouse()||isDown()||property("nativeSettingsKeyboardSelected").toBool();painter.setPen(isEnabled()?native_theme_color(over?"windowFgOver":"windowFg",QColor(design::active_theme().text_primary)):palette().color(QPalette::Disabled,QPalette::Text));auto name=lines(text(),m.nameWidth);name->draw(&painter,QPointF(layoutDirection()==Qt::RightToLeft?width()-22-m.nameWidth:22,10));painter.setPen(isEnabled()?native_theme_color("windowActiveTextFg",QColor(design::active_theme().primary)):palette().color(QPalette::Disabled,QPalette::Text));auto count=lines(value(),m.valueWidth);count->draw(&painter,QPointF(layoutDirection()==Qt::RightToLeft?23:width()-23-m.valueWidth,m.side?10+(height()-38)/2:height()-8-m.valueHeight));
+    }
+private:
+    struct Metrics {int nameWidth,valueWidth,valueHeight,height;bool side;};
+    static QFont font(){QFont font("Open Sans");font.setPixelSize(14);return font;}
+    std::unique_ptr<QTextLayout> lines(const QString& text,int width)const{auto result=std::make_unique<QTextLayout>(text,font());QTextOption option;option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);option.setTextDirection(layoutDirection());option.setAlignment(layoutDirection()==Qt::RightToLeft?Qt::AlignRight:Qt::AlignLeft);result->setTextOption(option);result->beginLayout();int y=0;for(;;){auto line=result->createLine();if(!line.isValid())break;line.setLineWidth(std::max(1,width));line.setPosition(QPointF(0,y));y+=QFontMetrics(font()).height();}result->endLayout();return result;}
+    int naturalWidth(const QString& text)const{const auto layout=lines(text,1<<20);return layout->lineCount()?qCeil(layout->lineAt(0).naturalTextWidth()):0;}
+    Metrics measure(int width)const{const QFontMetrics metrics(font());const int full=std::max(1,width-22-22-23),textWidth=naturalWidth(text()),natural=naturalWidth(value());int widest=0;for(const auto& word:text().split(' ',Qt::SkipEmptyParts))widest=std::max(widest,naturalWidth(word));const bool side=textWidth+natural<=full||natural<=full-std::max(widest,full/3);const int valueWidth=side?natural:std::min(natural,full+22),nameWidth=std::max(1,width-44-(side?23+valueWidth:0)),lineHeight=metrics.height(),nameHeight=std::max(20,lines(text(),nameWidth)->lineCount()*lineHeight),valueHeight=lines(value(),std::max(1,valueWidth))->lineCount()*lineHeight;return{nameWidth,valueWidth,valueHeight,10+nameHeight+8+(side?0:valueHeight),side};}
+};
+}
+NativeBusinessQuickReplies::NativeBusinessQuickReplies(QWidget* parent):QWidget(parent),add_(new NativeSettingsRow(nativeBusinessLabel("lng_replies_add"))),separator_(new QWidget()),rows_(new QWidget()){
+    setObjectName("businessQuickRepliesContent");auto* body=new QVBoxLayout(this);body->setContentsMargins(0,0,0,0);body->setSpacing(0);body->addWidget(nativeBusinessCover("writing",nativeBusinessLabel("lng_replies_about")));body->addSpacing(6);add_->setObjectName("businessQuickRepliesAdd");body->addWidget(add_);
+    auto* bar=new QVBoxLayout(separator_);bar->setContentsMargins(0,0,0,0);bar->setSpacing(0);bar->addSpacing(6);bar->addWidget(createNativePromoDivider(separator_));bar->addSpacing(6);body->addWidget(separator_);auto* rows=new QVBoxLayout(rows_);rows->setContentsMargins(0,0,0,0);rows->setSpacing(0);body->addWidget(rows_);
+    connect(add_,&QPushButton::clicked,this,[this]{if(addRequested)addRequested();});setShortcuts({});
+}
+QStringList NativeBusinessQuickReplies::visibleIds()const{QStringList result;for(const auto& shortcut:nativeBusinessVisibleShortcuts(shortcuts_))result.push_back(shortcut.id);return result;}
+void NativeBusinessQuickReplies::setShortcuts(QVector<NativeBusinessShortcut> shortcuts,int limit){
+    limit=std::max(0,limit);if(shortcuts_==shortcuts&&limit_==limit)return;shortcuts_=std::move(shortcuts);limit_=limit;const auto visible=nativeBusinessVisibleShortcuts(shortcuts_);add_->setVisible(visible.size()<limit_);separator_->setVisible(!visible.empty()&&visible.size()<limit_);auto* body=static_cast<QVBoxLayout*>(rows_->layout());while(auto* item=body->takeAt(0)){delete item->widget();delete item;}
+    for(const auto& shortcut:visible){auto* row=new BusinessShortcutRow('/'+shortcut.name,nativeBusinessCount("lng_forum_messages",shortcut.count));row->setObjectName("businessShortcutRow_"+shortcut.id);row->setProperty("businessShortcutId",shortcut.id);body->addWidget(row);connect(row,&QPushButton::clicked,this,[this,id=shortcut.id]{if(shortcutRequested)shortcutRequested(id);});row->show();}body->invalidate();body->activate();rows_->updateGeometry();if(layout())layout()->invalidate();updateGeometry();
+}
 QVector<int> nativeBusinessPeriods(int current){QVector<int> result{7,14,21,28};if(current>0&&!result.contains(current)){result.push_back(current);std::sort(result.begin(),result.end());}return result;}
 qint64 nativeBusinessMinimumDate(){return QDateTime(QDate(2013,8,1),QTime(0,0)).toMSecsSinceEpoch();}
 qint64 nativeBusinessMaximumDate(){return(QDateTime::currentDateTime().addYears(1).toMSecsSinceEpoch()/1000-1)*1000;}

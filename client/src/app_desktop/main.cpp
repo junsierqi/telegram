@@ -2546,6 +2546,7 @@ public:
     NativeContactNoteEditor* editor=nullptr;
     std::function<void()> submit,tabbed,heightChanged;
     void setStoryAlbumNameMode(){compact_=albumName_=true;compactLimit_=12;compactThreshold_=6;singleLine_=true;editor->setNoNewlines(true);editor->setHardLimit(21);setFixedHeight(36);layoutEditor();}
+    void setShortcutNameMode() {compact_=shortcutName_=true;singleLine_=true;compactLimit_=32;compactThreshold_=9;editor->setNoNewlines(true);editor->setHardLimit(48);editor->setFormattingEnabled(false);editor->setPrivateMimeFormattingEnabled(false);editor->setPrivateMimeReceptionEnabled(false);setFixedHeight(36);layoutEditor();refreshHeight();}
     void setCodeLanguageMode() { compact_=true;singleLine_=false;editor->setLineWrapMode(QTextEdit::WidgetWidth);editor->setHardLimit(48);setFixedHeight(36);refreshHeight(); }
     void showError(const QString& message={}) {
         editor->setAccessibleDescription(message);editor->setToolTip(message);
@@ -2583,8 +2584,8 @@ protected:
         const auto opacity=std::max(focusValue_,errorValue_);
         if(opacity>0.) {const int left=qRound(borderStart_*(1.-borderValue_));const int right=borderStart_+qRound((width()-borderStart_)*borderValue_);p.save();p.setOpacity(opacity);p.fillRect(left,height()-2,std::max(0,right-left),2,active);p.restore();}
         if(compact_) {
-            QFont font("Open Sans");font.setPixelSize(14);p.setFont(font);p.setPen(native_resolved_color(albumName_&&editor->hasFocus()?"windowActiveTextFg":"windowSubTextFg",QColor("#999999")));
-            if(editor->toPlainText().isEmpty()){if(albumName_){auto label=font;label.setWeight(QFont::DemiBold);p.setFont(label);}p.drawText(QPoint(2,10+QFontMetrics(font).ascent()),placeholder_);p.setFont(font);}
+            QFont font("Open Sans");font.setPixelSize(14);p.setFont(font);p.setPen(native_resolved_color(shortcutName_?(editor->hasFocus()?"placeholderFgActive":"placeholderFg"):albumName_&&editor->hasFocus()?"windowActiveTextFg":"windowSubTextFg",QColor("#999999")));
+            if(editor->toPlainText().isEmpty()){if(albumName_||shortcutName_){auto label=font;label.setWeight(QFont::DemiBold);p.setFont(label);}p.drawText(QPoint(2,10+QFontMetrics(font).ascent()),placeholder_);p.setFont(font);}
             const int left=compactLimit_-editor->toPlainText().size();if(left<compactThreshold_) {const int baseline=10+QFontMetrics(font).ascent();font.setPixelSize(13);p.setFont(font);const auto label=left<0?QString(QChar(0x2212))+QString::number(-left):QString::number(left);p.setPen(native_resolved_color(left<0?"attentionButtonFg":"windowSubTextFg",QColor("#999999")));p.drawText(QPoint(width()-QFontMetrics(font).horizontalAdvance(label),baseline),label);}
         } else if(!deviceName_ && (editor->toPlainText().isEmpty() || shifted_>0)) { p.setRenderHint(QPainter::Antialiasing);QFont font("Open Sans");font.setPixelSize(14);font.setWeight(QFont::DemiBold);QPainterPath path;path.addText(0,QFontMetrics(font).ascent(),font,QFontMetrics(font).elidedText(placeholder_,Qt::ElideRight,width()-(emoji_?30:0)));p.translate(0,28-20*shifted_);p.scale(1.-.1*shifted_,1.-.1*shifted_);p.setPen(Qt::NoPen);p.setBrush(mix(mix(native_resolved_color("windowSubTextFg",QColor("#999999")),native_resolved_color("windowActiveTextFg",active),focusValue_),native_resolved_color("attentionButtonFg",QColor("#d14e4e")),errorValue_));p.drawPath(path); }
     }
@@ -2594,11 +2595,11 @@ private:
         if(!isVisible() || qFuzzyCompare(from+1.,to+1.)) {animation.setCurrentTime(animation.duration());update();}else animation.start();
     }
     void animate() {animateValue(animation_,shifted_,editor->hasFocus() || !editor->toPlainText().isEmpty()?1.:0.);}
-    void refreshHeight() { const int desired=deviceName_?29:albumName_?36:singleLine_?55:std::clamp(qCeil(editor->document()->documentLayout()->documentSize().height())+(compact_?12:32),compact_?36:55,148);if(height()==desired) return;setFixedHeight(desired);if(heightChanged) heightChanged(); }
+    void refreshHeight() { const int desired=deviceName_?29:(albumName_||shortcutName_)?36:singleLine_?55:std::clamp(qCeil(editor->document()->documentLayout()->documentSize().height())+(compact_?12:32),compact_?36:55,148);if(height()==desired) return;setFixedHeight(desired);if(heightChanged) heightChanged(); }
     void layoutEditor() {const int left=deviceName_?1:albumName_?2:0,top=deviceName_?3:compact_?10:28,right=deviceName_?1:compact_?32:emoji_?30:0,bottom=deviceName_?4:compact_?2:4;editor->setGeometry(left,top,std::max(0,width()-left-right),std::max(0,height()-top-bottom));if(emoji_) emoji_->move(width()-30,23);}
     void refreshEmoji() {if(emoji_) emoji_->setIcon(desktop_assets::native_icon("smile",24,native_resolved_color(emojiHover_?"historyComposeIconFgOver":"historyComposeIconFg",Qt::gray)));}
     QToolButton* emoji_=nullptr;bool emojiHover_=false,deviceName_=false;
-    QString placeholder_;bool singleLine_=false,normalizing_=false,error_=false,compact_=false,albumName_=false;int compactLimit_=32,compactThreshold_=9;qreal shifted_=0,focusValue_=0,borderValue_=1,errorValue_=0;int borderStart_=0;NativeVariantAnimation animation_,focusAnimation_,borderAnimation_,errorAnimation_;
+    QString placeholder_;bool singleLine_=false,normalizing_=false,error_=false,compact_=false,albumName_=false,shortcutName_=false;int compactLimit_=32,compactThreshold_=9;qreal shifted_=0,focusValue_=0,borderValue_=1,errorValue_=0;int borderStart_=0;NativeVariantAnimation animation_,focusAnimation_,borderAnimation_,errorAnimation_;
 };
 
 
@@ -16173,6 +16174,38 @@ protected:
         present_dialog(preview);close->setFocus();
     }
 
+    struct BusinessRepliesState {
+        std::shared_ptr<backend::ChatBackend> provider;
+        std::uint64_t generation=0;
+        std::string actor,scope;
+        QVector<desktop_ui::NativeBusinessShortcut> shortcuts;
+    };
+    bool business_replies_context_valid(const std::shared_ptr<BusinessRepliesState>& state)const {
+        return state&&state==business_replies_state_&&!shutting_down_&&state->provider==client_
+            &&state->generation==session_generation_&&state->actor==store_.current_user_id()&&state->scope==store_.account_scope();
+    }
+    QDialog* show_native_business_shortcut_name(QString initial,std::function<bool(QString)> apply,std::function<bool()> valid) {
+        initial=initial.trimmed();const bool editing=!initial.isEmpty();auto box=business_hours_box(desktop_ui::nativeBusinessLabel(editing?"lng_replies_edit_title":"lng_replies_add_title"),"businessShortcutNameModal",157);
+        auto* content=new QWidget();auto* body=new QVBoxLayout(content);body->setContentsMargins(24,0,24,0);body->setSpacing(0);auto* label=new NativeSourceTextLabel(desktop_ui::nativeBusinessLabel(editing?"lng_replies_edit_about":"lng_replies_add_shortcut"),"boxTextFg",13,false);label->setWordWrap(true);body->addWidget(label);
+        auto* field=new NativeRichDialogField(desktop_ui::nativeBusinessLabel("lng_replies_add_placeholder"),true,content);field->setObjectName("businessShortcutNameField");field->setShortcutNameMode();field->editor->setObjectName("businessShortcutName");field->editor->setPlainText(initial);field->editor->selectAll();body->addWidget(field);box.body->addWidget(content);box.body->addStretch();
+        auto* save=business_hours_button(box,"lng_settings_save","businessShortcutNameSave");auto* cancel=business_hours_button(box,"lng_cancel","businessShortcutNameCancel");connect(cancel,&QPushButton::clicked,box.dialog,&QDialog::reject);
+        const auto submit=[this,page=QPointer<QDialog>(box.dialog),field,apply,valid]{if(!page||!valid()||!modal_host_||modal_host_->activeDialog()!=page)return;const auto name=field->editor->toPlainText().trimmed();if(!desktop_ui::nativeBusinessShortcutNameValid(name)){field->showError();return;}if(apply(name)&&page)page->accept();};field->submit=submit;connect(save,&QPushButton::clicked,box.dialog,submit);
+        box.dialog->resize(364,102+body->totalHeightForWidth(364));present_dialog(box.dialog);field->editor->setFocus();return box.dialog;
+    }
+    QDialog* show_native_business_replies(bool subscribed=false) {
+        if(!business_replies_context_valid(business_replies_state_)){business_replies_state_=std::make_shared<BusinessRepliesState>();business_replies_state_->provider=client_;business_replies_state_->generation=session_generation_;business_replies_state_->actor=store_.current_user_id();business_replies_state_->scope=store_.account_scope();}const auto state=business_replies_state_;
+        auto sheet=native_settings_sheet(desktop_ui::nativeBusinessLabel("lng_replies_title"),"businessQuickRepliesModal",700);sheet.body->setSizeConstraint(QLayout::SetMinimumSize);sheet.dialog->setProperty("businessRepliesLocalOnly",true);sheet.dialog->setProperty("businessRepliesSubscribed",subscribed);
+        auto* content=new desktop_ui::NativeBusinessQuickReplies();sheet.body->addWidget(content);sheet.body->addStretch();content->setShortcuts(state->shortcuts);
+        connect(sheet.dialog,&QDialog::finished,sheet.dialog,[page=QPointer<QDialog>(sheet.dialog)]{if(page)page->setProperty("businessRepliesClosed",true);});
+        const auto valid=[this,state,page=QPointer<QDialog>(sheet.dialog)]{return page&&!page->property("businessRepliesClosed").toBool()&&business_replies_context_valid(state);};const auto active=[this,valid,page=QPointer<QDialog>(sheet.dialog)]{return valid()&&modal_host_&&modal_host_->activeDialog()==page;};
+        const auto enter=[this,state,valid,page=QPointer<QDialog>(sheet.dialog)](const QString& id){if(!valid())return;const auto found=std::find_if(state->shortcuts.begin(),state->shortcuts.end(),[&](const auto& item){return item.id==id;});if(found==state->shortcuts.end())return;page->setProperty("businessShortcutRequested",id);page->setProperty("businessShortcutRequestedName",found->name);page->setProperty("businessTemplateFrontendPending",true);show_native_toast("The message template editor is not available yet.",page);};
+        content->shortcutRequested=[active,enter](QString id){if(active())enter(id);};
+        content->addRequested=[this,state,active,valid,enter,page=QPointer<QDialog>(sheet.dialog),content=QPointer<desktop_ui::NativeBusinessQuickReplies>(content)]{if(!active())return;if(!page->property("businessRepliesSubscribed").toBool()){show_native_promo_feature_preview("quick_replies");return;}if(desktop_ui::nativeBusinessVisibleShortcuts(state->shortcuts).size()>=100)return;
+            show_native_business_shortcut_name({},[state,valid,enter,page,content](QString name){if(!valid()||!content)return false;const auto id=desktop_ui::nativeBusinessEmplaceShortcut(state->shortcuts,name);if(id.isEmpty())return false;content->setShortcuts(state->shortcuts);page->setProperty("businessShortcutDraftCreated",id);QTimer::singleShot(0,page,[valid,enter,id]{if(valid())enter(id);});return true;},valid);
+        };
+        sheet.dialog->setAccessibleDescription("Quick Reply server state is unavailable; current-session local shortcut drafts only. Shared message-template frontend remains pending.");present_dialog(sheet.dialog);if(!desktop_ui::is_preview_backend(*client_))show_native_toast("Quick Replies are unavailable on this server. Edits remain in this session.",sheet.dialog);return sheet.dialog;
+    }
+
     struct BusinessAutomationState {
         std::shared_ptr<backend::ChatBackend> provider;
         std::uint64_t generation=0;
@@ -16414,7 +16447,7 @@ protected:
         page->featureRequested=[this,valid,page=QPointer<desktop_ui::NativePremiumPage>(page)](const QString& id){
             if(!valid())return;
             if(id=="folder_tags"||(!page->property("premiumSubscribed").toBool()&&id!="business_bots")){show_native_promo_feature_preview(id);return;}
-            page->setProperty("businessEditorRequested",id);if(id=="business_hours"){show_native_business_hours_page();return;}if(id=="greeting_message"||id=="away_message"){show_native_business_automation(id=="away_message");return;}show_native_toast("These Business settings are unavailable.",page);
+            page->setProperty("businessEditorRequested",id);if(id=="business_hours"){show_native_business_hours_page();return;}if(id=="greeting_message"||id=="away_message"){show_native_business_automation(id=="away_message");return;}if(id=="quick_replies"){show_native_business_replies(page->property("premiumSubscribed").toBool());return;}show_native_toast("These Business settings are unavailable.",page);
         };
         auto* sponsored=new QWidget();sponsored->setObjectName("businessSponsoredPanel");auto* rows=new QVBoxLayout(sponsored);rows->setContentsMargins(0,0,0,0);rows->setSpacing(0);rows->addWidget(new NativeSettingsDivider());
         auto* pending=new NativeSourceTextLabel(desktop_ui::nativePromoSourceLabel("lng_contacts_loading"),"windowSubTextFg",13,false,sponsored);pending->setObjectName("businessSponsoredPending");pending->setWordWrap(true);pending->setContentsMargins(22,8,22,8);rows->addWidget(pending);
@@ -24091,6 +24124,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         check_preview_business();
         check_preview_business_hours();
         check_preview_business_automation();
+        check_preview_business_replies();
     }
 
     void check_preview_settings_account_menu() {
@@ -24222,6 +24256,24 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         answer(QMessageBox::Yes,false);ask->click();require(hub->property("settingsSupportUnavailable").toBool()&&client_==provider&&store_.current_user_id()==actor,"unsupported support route replaced current account");
         const QPointer<NativeSettingsRow> closedRow(stars);hub->reject();settle();require(!apply_native_settings_stars_balance(closedRow,provider,generation,actor,balance),"closed Root accepted Stars metadata");
         std::cout<<"[ok] actual Settings Help/source-links-keyboard-legend/live-bindings-readonly/narrow-scroll/support-Escape-FAQ-unavailable-stale/Stars-short-unknown-zero-invalid-provider-session-actor-scope-result-owner\n";
+    }
+
+    void check_preview_business_replies() {
+        if(!args_.preview_premium)return;
+        const auto saved=business_replies_state_;business_replies_state_.reset();const auto require=[](bool ok,const char* message){if(!ok)throw std::runtime_error(message);};const auto settle=[](int ms=25){QElapsedTimer timer;timer.start();while(timer.elapsed()<ms){QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);qApp->processEvents();}};const auto capture=[this](QWidget* page,const QString& name){if(!args_.smoke_save_dir.empty())page->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(name+".png"));};
+        const auto provider=client_;const auto generation=session_generation_;const auto actor=store_.current_user_id(),scope=store_.account_scope();auto* hub=show_native_business_page();settle();desktop_ui::NativePremiumPage* primary=nullptr;for(auto* child:hub->findChildren<QWidget*>())if((primary=dynamic_cast<desktop_ui::NativePremiumPage*>(child)))break;require(primary,"QuickReplies Business hub absent");backend::AccountFeaturesResult features;features.ok=true;features.user_id=actor;features.premium=true;require(apply_native_business_status(primary,provider,generation,actor,scope,features),"QuickReplies account fixture rejected");primary->findChild<QAbstractButton*>("premiumFeature_quick_replies")->click();settle();
+        auto* page=qobject_cast<QDialog*>(first_top_level("businessQuickRepliesModal"));require(page&&page->property("businessRepliesLocalOnly").toBool(),"QuickReplies actual source route absent");const auto state=business_replies_state_;auto* view=dynamic_cast<desktop_ui::NativeBusinessQuickReplies*>(page->findChild<QWidget*>("businessQuickRepliesContent"));require(state&&state->shortcuts.empty()&&view&&view->visibleIds().empty(),"QuickReplies fabricated server metadata");capture(page,"business-quick-replies-empty-runtime");
+        auto* add=view->findChild<QPushButton*>("businessQuickRepliesAdd");add->click();settle(200);auto* name=qobject_cast<QDialog*>(first_top_level("businessShortcutNameModal"));auto* field=dynamic_cast<NativeRichDialogField*>(name?name->findChild<QWidget*>("businessShortcutNameField"):nullptr);require(name&&field&&field->height()==36&&!field->editor->formattingEnabled(),"Shortcut source compact36 namefield missing");capture(name,"business-shortcut-name-runtime");auto* save=name->findChild<QPushButton*>("businessShortcutNameSave");save->click();settle();require(field->errorShown()&&state->shortcuts.empty(),"Shortcut emptyname accepted");
+        field->editor->selectAll();field->editor->insertPlainText(QString(60,'a'));settle();require(field->editor->toPlainText().size()==48,"Source AddLengthLimitLabel effective48inputcap missing");save->click();settle(200);require(field->errorShown()&&state->shortcuts.empty(),"Shortcut >32UTF16 accepted");capture(name,"business-shortcut-name-invalid-runtime");field->editor->setPlainText("bad/name");save->click();settle();require(field->errorShown(),"Shortcut slash accepted");
+        const int depth=modal_host_->depth();add->click();require(modal_host_->depth()==depth,"Covered QuickReplies opened secondnamebox");field->editor->setPlainText("  start_1  ");save->click();settle(200);require(state->shortcuts.size()==1&&state->shortcuts[0].name=="start_1"&&state->shortcuts[0].count==0&&view->visibleIds().empty(),"Shortcut trim/emptyrecord source visibility invalid");const auto id=state->shortcuts[0].id;require(id.startsWith("local:")&&page->property("businessShortcutRequested").toString()==id&&page->property("businessTemplateFrontendPending").toBool(),"Shortcut localID orpending template frontend misrepresented");
+        add->click();settle();name=qobject_cast<QDialog*>(first_top_level("businessShortcutNameModal"));field=dynamic_cast<NativeRichDialogField*>(name->findChild<QWidget*>("businessShortcutNameField"));field->editor->setPlainText("cancelled");const auto lateSubmit=field->submit;name->findChild<QPushButton*>("businessShortcutNameCancel")->click();settle();lateSubmit();settle();require(state->shortcuts.size()==1,"Shortcut Cancel/closedcallback created draft");
+        add->click();settle();name=qobject_cast<QDialog*>(first_top_level("businessShortcutNameModal"));field=dynamic_cast<NativeRichDialogField*>(name->findChild<QWidget*>("businessShortcutNameField"));field->editor->setPlainText("start_1");name->findChild<QPushButton*>("businessShortcutNameSave")->click();settle();require(state->shortcuts.size()==1&&state->shortcuts[0].id==id,"Source exactsame name shouldreuse shortcut");
+        state->shortcuts={{"fixture:first","first",1},{"fixture:empty","hidden",0},{"fixture:last","last",2}};view->setShortcuts(state->shortcuts);settle(200);require(view->visibleIds()==QStringList({"fixture:last","fixture:first"}),"QuickReplies reverse/nonempty metadata invalid");auto* row=view->findChild<QPushButton*>("businessShortcutRow_fixture:last");row->click();settle();require(page->property("businessShortcutRequested").toString()=="fixture:last","QuickReplies row passedwrong templateID");for(const auto& id:view->visibleIds()){auto* item=view->findChild<QWidget*>("businessShortcutRow_"+id);require(item&&item->property("businessShortcutValueLines").toInt()==1&&item->property("businessShortcutValueHeight").toInt()<=item->height()-18,"QuickReplies source count wrapped/clipped atnaturalwidth");}capture(page,"business-quick-replies-list-runtime");
+        QVector<desktop_ui::NativeBusinessShortcut> full;for(int i=0;i<100;++i)full.push_back({QString("fixture:%1").arg(i),QString("reply_%1").arg(i),1});full.push_back({"fixture:zero","empty",0});state->shortcuts=full;view->setShortcuts(full);settle();require(add->isHidden()&&view->visibleIds().size()==100,"QuickReplies100nonempty limit differs fromsource");state->shortcuts={{"fixture:last","last",2}};view->setShortcuts(state->shortcuts);settle();
+        const auto unchanged=state->shortcuts;++session_generation_;add->click();row=view->findChild<QPushButton*>("businessShortcutRow_fixture:last");page->setProperty("businessShortcutRequested",QVariant());row->click();settle();require(modal_host_->activeDialog()==page&&state->shortcuts==unchanged&&!page->property("businessShortcutRequested").isValid(),"QuickReplies stalegeneration mutated/opened");session_generation_=generation;const auto oldStore=store_;store_.set_account_scope("wrong-quick-scope");add->click();settle();require(modal_host_->activeDialog()==page&&state->shortcuts==unchanged,"QuickReplies wrongscope created draft");store_=oldStore;
+        page->resize(290,480);settle(200);capture(page,"business-quick-replies-narrow-runtime");require(view->width()<=page->width(),"QuickReplies narrowcontent overflow");const auto staleAdd=view->addRequested;page->reject();settle();staleAdd();settle();require(state->shortcuts==unchanged&&!first_top_level("businessShortcutNameModal"),"Closed QuickReplies openednamebox");page=show_native_business_replies(true);settle();require(business_replies_state_==state&&state->shortcuts==unchanged,"QuickReplies sessionreopen lost metadata");page->reject();settle();
+        page=show_native_business_replies(false);settle();view=dynamic_cast<desktop_ui::NativeBusinessQuickReplies*>(page->findChild<QWidget*>("businessQuickRepliesContent"));view->findChild<QPushButton*>("businessQuickRepliesAdd")->click();settle();auto* premium=qobject_cast<QDialog*>(first_top_level("premiumFeatureModal"));require(premium&&!first_top_level("businessShortcutNameModal"),"Nonpremium QuickRepliesAdd shouldopensourceupsell");premium->findChild<QPushButton*>("premiumFeatureClose")->click();settle();page->reject();settle();primary->backRequested();settle();business_replies_state_=saved;
+        std::cout<<"[ok] actual QuickReplies/source-primary-writing/nonempty-reverse-count-limit/name36-32valid-48input/save-cancel-trim-exactreuse/pending-template/localmetadata-stale/narrow/nonpremium/back\n";
     }
 
     void check_preview_business_automation() {
@@ -33317,6 +33369,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     std::string last_rendered_conversation_id_;
     bool responsive_info_hidden_ = false;
     int details_window_extended_by_ = 0;
+    std::shared_ptr<BusinessRepliesState> business_replies_state_;
     std::array<std::shared_ptr<BusinessAutomationState>,2> business_automation_states_;
     std::shared_ptr<BusinessHoursState> business_hours_state_;
     DesktopModalHost* modal_host_ = nullptr;

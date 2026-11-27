@@ -17,6 +17,9 @@
     "Telegram/Resources/animations/hours.tgs": "152778aaa43bc44e9b9d167f163cc4412ace273c1fbe1f857f12c401b697556b",
     "Telegram/SourceFiles/settings/business/settings_greeting.cpp": "b08f688c8f4ca01fdb69ac5dd10855d9da3f4c8c3c71a7ff20e62d392e0fad55",
     "Telegram/SourceFiles/settings/business/settings_away_message.cpp": "bda714948d245a81ee81b66de5f77eb4d8b18c90f9ab1d291ca0e162728ebe8d",
+    "Telegram/SourceFiles/settings/business/settings_quick_replies.cpp": "78dda4ce22eb195afb07c6c4f985096c53fd3baa84b8711e7ffcb926584bb050",
+    "Telegram/SourceFiles/data/business/data_shortcut_messages.cpp": "bd756b905d148df9d097e66e46be35f253afc27feb7e6885fcbf954f3e2db4ff",
+    "Telegram/SourceFiles/data/data_premium_limits.cpp": "c6ccf7a7465127510707e5d4e1f93051795097f59d0e4cc0d920208410067dee",
     "Telegram/SourceFiles/settings/business/settings_recipients_helper.cpp": "c2b0e3c6233d7ea84645426a2d4d1c35d3d71deca95370a8d38e5fa8b8c0203b",
     "Telegram/SourceFiles/settings/settings_common.cpp": "4b3a4f1388d9a6627e836e64cf14df724525586c0be55ece99ed33bc4bc6cf06",
     "Telegram/SourceFiles/boxes/filters/edit_filter_chats_list.cpp": "1b45ab9a7ef101f316d53a325c4595bc3aec1b20d023b5a55bce038bceb058ca",
@@ -29,6 +32,11 @@
     "lib_ui:ui/style/style_core_types.h": "300f2a928a9986a2477817927491b4dae704c70d605e438d4be8da8a5801d0fe",
     "lib_ui:ui/widgets/labels.cpp": "e937260602b7475e2720d61b22b223622d6fd6c4147eae25df430a149770c773",
     "lib_ui:ui/layers/box_layer_widget.cpp": "8b141e6916098d71e2ba047504fc15543263b3cbf7e432ecf0e25a144252760b",
+    "lib_ui:ui/widgets/fields/input_field.cpp": "e8a906adbe44bb7ceb2ed84ba47a9850c1e903ebc0979d332ebd393b07bf2fde",
+    "lib_ui:ui/widgets/buttons.cpp": "015ff18b99c310786e1b094156b2e078caba78591daee0b4e1a916b7052abf4a",
+    "lib_ui:ui/widgets/buttons.h": "58330acba5a41d645b53ad10f53a03f4b77214c96e74baf4e29f36891bc8869b",
+    "lib_ui:ui/layers/generic_box.cpp": "bd4120ba4d4ff644f4b154c083e917f65ec3f8e4da64c3f5dd2ef24dd35d9478",
+    "lib_ui:ui/layers/generic_box.h": "1660fd0a4bebf249ead7836e4c76e505810708f2c43e3146299690735d476c31",
     "Telegram/Resources/icons/folders/folder_new_chats.png": "524967823a29dba60a3cdd47ecea065c48b379fd3278ffa94d8ce720e4d637a8",
     "Telegram/Resources/icons/folders/folder_new_chats@2x.png": "b0a1f8c8452a193120764724122bf939d7712eeed6ddf09851ffef3ac8b86b59",
     "Telegram/Resources/icons/folders/folder_new_chats@3x.png": "ef7c110ade63b6a516f1aa1b12776ec82661e42d5272464ee2ded694b110f6d2",
@@ -51,7 +59,8 @@
     "lib_ui:icons/simple_close@2x.png": "62e96038732c78afdebb8816c95ef5fa1be1bc164a11797f2f2c83add736ae84",
     "lib_ui:icons/simple_close@3x.png": "59f0e5be3cac0542ed6e627533ccb3fc76e780597637eb6958acb3eae968014a",
     "Telegram/Resources/animations/greeting.tgs": "4f6b8b281cacc15d412a47b7291f670073602cf769b71308b13ef109470e455c",
-    "Telegram/Resources/animations/sleep.tgs": "734452d1c33cdb8e3dd918d3d677c6b56aed04ab954e43690ef906e867eb73ea"
+    "Telegram/Resources/animations/sleep.tgs": "734452d1c33cdb8e3dd918d3d677c6b56aed04ab954e43690ef906e867eb73ea",
+    "Telegram/Resources/animations/writing.tgs": "200176f939c3d075e9696d567fa579180cd4eabb5aa96c0ef3351dba3e6a47e1"
   },
   "labels": {
     "lng_cancel": "Cancel",
@@ -167,7 +176,15 @@
     "lng_month_day9": "September",
     "lng_month_day_year": "{month} {day}, {year}",
     "lng_month_year": "{month} {year}",
+    "lng_replies_about": "Set up shortcuts with rich text and media to respond to messages faster.",
+    "lng_replies_add": "Add Quick Reply",
+    "lng_replies_add_placeholder": "Shortcut",
+    "lng_replies_add_shortcut": "Add a shortcut for your reply.",
+    "lng_replies_add_title": "New Quick Reply",
+    "lng_replies_edit_about": "Change the name of your shortcut.",
+    "lng_replies_edit_title": "Edit Shortcut",
     "lng_replies_messages": "Replies",
+    "lng_replies_title": "Quick Replies",
     "lng_saved_forward_here": "Forward messages here for quick access",
     "lng_saved_messages": "Saved Messages",
     "lng_schedule_at": "at",
@@ -429,7 +446,58 @@
           ]
         }
       ]
+    },
+    "writing": {
+      "source": "Telegram/Resources/animations/writing.tgs",
+      "source_sha256": "200176f939c3d075e9696d567fa579180cd4eabb5aa96c0ef3351dba3e6a47e1",
+      "json_sha256": "6d5ae79b258192b10b378ff8b1cd64164022ec107d2032ac38f7c07bb2454cee",
+      "frames": 176,
+      "fps": 60,
+      "columns": 20,
+      "atlases": [
+        {
+          "path": "writing@1x.png",
+          "scale": 1,
+          "sha256": "0741d33dc78e6ba11aab693ba6000ab8f7e5e88834cbe1d5113ea860bb20f8f4",
+          "rgba_sha256": "ef808db696953209fa62a3853fce76ab12cfb8b6133feb60f369fc3caf906e7f",
+          "size": [
+            2000,
+            900
+          ]
+        },
+        {
+          "path": "writing@2x.png",
+          "scale": 2,
+          "sha256": "70bb50555aa2e1d3b875d57ebc06283cd68808e8d498b4a911bd47c195e5e0b0",
+          "rgba_sha256": "f33931ee9a98abb009cc91694343d27a02938a53112569c5111290e6321cf2df",
+          "size": [
+            4000,
+            1800
+          ]
+        },
+        {
+          "path": "writing@3x.png",
+          "scale": 3,
+          "sha256": "6e68cb374b9a76171f547c79f6ecb2298875a3c65566dbd4abcbef3a19ccc7f2",
+          "rgba_sha256": "42c41bafc4bd4592f92561fe3683cc3ffef7d0af11fa49d4ed55c16107d8e08c",
+          "size": [
+            6000,
+            2700
+          ]
+        }
+      ]
     }
+  },
+  "quick_replies": {
+    "shortcut_limit_default": 100,
+    "name_valid_utf16": 32,
+    "name_input_max": 48,
+    "name_counter_threshold": 9,
+    "cover": "writing",
+    "order": "reverse metadata order; count>0 only",
+    "empty_shortcut_visible": false,
+    "emplace_existing": "exact name reuses ID; lookupShortcutId separately case-insensitive",
+    "message_editor": "pending separate frontend task"
   },
   "date_maximum": "local current date-time plus1year, truncatedseconds, minus1second (ChooseDateTimeBox default)",
   "recipient_title": {

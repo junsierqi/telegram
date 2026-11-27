@@ -1670,7 +1670,7 @@ void NativeSettingsRow::paintEvent(QPaintEvent*) {
     const auto nameText = metrics.elidedText(text(), Qt::ElideRight, nameRect.width());
     const int nameX = rtl ? nameRect.right() + 1 - metrics.horizontalAdvance(nameText) : nameRect.left();
     if(!property("nativePowerGroupLabel").toBool() && !property("nativeSettingsCustomLabel").toBool()) painter.drawText(QPointF(nameX, baseline), nameText);
-    if (valueWidth) {
+    if (valueWidth && !property("nativeSettingsCustomValue").toBool()) {
         const auto overrideInk=property("nativeSettingsValueInk").value<QColor>();
         painter.setPen(isEnabled() ? (overrideInk.isValid() ? overrideInk : QColor(settingsColors.active_text))
                                    : palette().color(group, QPalette::Text));

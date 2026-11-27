@@ -13,12 +13,12 @@ def generate(reference,renderer=hours.RENDERER,renderer_repo=hours.RENDERER_REPO
         data=subprocess.check_output(['git','-C',str(reference),'show',hours.TD+':'+name])
         inputs[name]=hours.digest(data);return data
     sources='\n'.join(read('Telegram/SourceFiles/'+name).decode()for name in [
-        'settings/business/settings_greeting.cpp','settings/business/settings_away_message.cpp',
+        'settings/business/settings_greeting.cpp','settings/business/settings_away_message.cpp','settings/business/settings_quick_replies.cpp','data/business/data_shortcut_messages.cpp','data/data_premium_limits.cpp',
         'settings/business/settings_recipients_helper.cpp','settings/settings_common.cpp',
         'boxes/filters/edit_filter_chats_list.cpp','boxes/filters/edit_filter_chats_preview.cpp',
         'window/window.style','ui/vertical_list.cpp','ui/boxes/time_picker_box.cpp','ui/boxes/choose_date_time.cpp','lang/lang_keys.cpp'])
     ui=reference/'Telegram/lib_ui'
-    for name in ['ui/style/style_core_types.h','ui/widgets/labels.cpp','ui/layers/box_layer_widget.cpp']:
+    for name in ['ui/style/style_core_types.h','ui/widgets/labels.cpp','ui/layers/box_layer_widget.cpp','ui/widgets/fields/input_field.cpp','ui/widgets/buttons.cpp','ui/widgets/buttons.h','ui/layers/generic_box.cpp','ui/layers/generic_box.h']:
         inputs['lib_ui:'+name]=hours.digest(subprocess.check_output(['git','-C',str(ui),'show',catalog['lib_ui_commit']+':'+name]))
     lang=read('Telegram/Resources/langs/lang.strings').decode('utf-8-sig')
     strings={k:json.loads('"'+v+'"')for k,v in re.findall(r'"([\w#]+)"\s*=\s*"((?:\\.|[^"\\])*)";',lang)}
@@ -40,10 +40,10 @@ def generate(reference,renderer=hours.RENDERER,renderer_repo=hours.RENDERER_REPO
         masks[key]=values
     catalog['masks']=masks;catalog['animations']={'hours':catalog['animation']}
     env=os.environ.copy();env['PATH']='C:/Qt/6.11.3/msvc2022_64/bin;'+str(renderer.parent)+';'+env.get('PATH','')
-    for key in ['greeting','sleep']:
+    for key,frames in [('greeting',180),('sleep',180),('writing',176)]:
         source=f'Telegram/Resources/animations/{key}.tgs';tgs=read(source);raw=gzip.decompress(tgs);doc=json.loads(raw)
-        assert doc['fr']==60 and doc['w']==doc['h']==512 and doc.get('ip',0)==0 and doc['op']==180
-        meta=dict(source=source,source_sha256=hours.digest(tgs),json_sha256=hours.digest(raw),frames=180,fps=60,columns=20,atlases=[])
+        assert doc['fr']==60 and doc['w']==doc['h']==512 and doc.get('ip',0)==0 and doc['op']==frames
+        meta=dict(source=source,source_sha256=hours.digest(tgs),json_sha256=hours.digest(raw),frames=frames,fps=60,columns=20,atlases=[])
         payload[key+'.tgs']=tgs
         with tempfile.TemporaryDirectory(prefix='business-'+key+'-')as temp:
             folder=Path(temp);(folder/(key+'.json')).write_bytes(raw)
@@ -53,11 +53,12 @@ def generate(reference,renderer=hours.RENDERER,renderer_repo=hours.RENDERER_REPO
                 payload[name]=data;meta['atlases'].append(dict(path=name,scale=scale,sha256=hours.digest(data),rgba_sha256=hours.digest(image.tobytes()),size=list(image.size)))
         catalog['animations'][key]=meta
     catalog['schema']='desktop-business-config/v1'
+    catalog['quick_replies']=dict(shortcut_limit_default=100,name_valid_utf16=32,name_input_max=48,name_counter_threshold=9,cover='writing',order='reverse metadata order; count>0 only',empty_shortcut_visible=False,emplace_existing='exact name reuses ID; lookupShortcutId separately case-insensitive',message_editor='pending separate frontend task')
     catalog['date_maximum']='local current date-time plus1year, truncatedseconds, minus1second (ChooseDateTimeBox default)'
     catalog['recipient_title']=dict(position=[24,13],font=16,additional_font=13,additional_skip=9,counts_categories=False,limit_feedback='none: EditBusinessChats passes nullptr showLimitReached')
     catalog['configuration']=dict(period_days=[7,14,21,28],greeting_default_days=7,recipient_user_limit=100,recipient_category_order=['new','existing','contacts','noncontacts'],recipient_radio_margins=[22,5,22,9],recipient_radio_text=[18,2],recipient_preview_height=44,recipient_preview_photo=[13,5,34],recipient_preview_name=[59,14],recipient_preview_remove=[30,30,10],caption_min_width=200,caption_alignment='top-center',away_minimum_local='2013-08-01T00:00:00',away_default_seconds=86400)
     payload['catalog.json']=(json.dumps(catalog,ensure_ascii=False,indent=2)+'\n').encode()
-    payload['NOTICE.md']=(f'# Business configuration artwork\n\nOriginal Telegram Desktop resources at {hours.TD}; GPL-3.0-or-later.\nOriginal hours, greeting and sleep TGS: all180frames, 100px at1x/2x/3x, without recoloring or cropping.\nRendered with desktop-app/rlottie {hours.RL}; shared renderer ../security/tools/export.cpp and CMakeLists.txt.\nOriginal category/action masks, labels, style/caller inputs and atlas/RGBA hashes are recorded in catalog.json.\nSee https://github.com/telegramdesktop/tdesktop/blob/{hours.TD}/LEGAL.\n').encode()
+    payload['NOTICE.md']=(f'# Business configuration artwork\n\nOriginal Telegram Desktop resources at {hours.TD}; GPL-3.0-or-later.\nOriginal hours/greeting/sleep TGS: all180frames each; writing: all176frames. 100px at1x/2x/3x, without recoloring or cropping.\nRendered with desktop-app/rlottie {hours.RL}; shared renderer ../security/tools/export.cpp and CMakeLists.txt.\nOriginal category/action masks, labels, style/caller inputs and atlas/RGBA hashes are recorded in catalog.json.\nSee https://github.com/telegramdesktop/tdesktop/blob/{hours.TD}/LEGAL.\n').encode()
     return payload
 
 def main():
