@@ -2,6 +2,7 @@
 #include "app_desktop/desktop_animation_policy.h"
 #include "app_desktop/bubble_list_view.h"
 #include "app_desktop/desktop_message_bubble.h"
+#include "app_desktop/desktop_history_navigation.h"
 #include "app_desktop/desktop_assets.h"
 #include "app_desktop/desktop_widgets.h"
 
@@ -1586,6 +1587,18 @@ private:
     Qt::KeyboardModifiers activation_modifiers_=Qt::NoModifier;
     bool stash_=false; NativeVariantAnimation* arrow_animation_=nullptr; qreal arrow_progress_=1.;
 };
+}
+
+QAbstractButton* createNativeHistoryDownButton(QWidget* parent,std::function<void(qreal)> position) {
+    auto* button=new NativeJumpDownButton(parent);
+    const QPointer<NativeJumpDownButton> guard(button);
+    button->reposition=[guard,position=std::move(position)] {
+        if(guard&&position)position(guard->progress());
+    };
+    return button;
+}
+void setNativeHistoryDownShown(QAbstractButton* button,bool shown,bool animated) {
+    if(auto* native=dynamic_cast<NativeJumpDownButton*>(button))native->setShown(shown,animated);
 }
 
 BubbleListView::BubbleListView(QWidget* parent)

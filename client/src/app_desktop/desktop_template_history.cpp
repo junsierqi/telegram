@@ -1,6 +1,7 @@
 #include "app_desktop/desktop_template_history.h"
 #include "app_desktop/desktop_assets.h"
 #include "app_desktop/desktop_message_bubble.h"
+#include "app_desktop/desktop_history_navigation.h"
 #include "app_desktop/desktop_rich_message.h"
 #include "app_desktop/design_tokens.h"
 #include <QAbstractTextDocumentLayout>
@@ -14,6 +15,7 @@
 #include <QScopedValueRollback>
 #include <QScrollBar>
 #include <QSet>
+#include <QStyle>
 #include <QTextBlock>
 #include <QTextLayout>
 #include <QTimer>
@@ -124,10 +126,42 @@ private:
     QScrollArea* area_;
 };
 
+class HistoryNavigationEvents final:public QObject {
+public:
+    explicit HistoryNavigationEvents(QObject* parent):QObject(parent){}
+    std::function<void()> directionChanged;
+protected:
+    bool eventFilter(QObject*,QEvent* event)override{
+        if(event->type()==QEvent::LayoutDirectionChange&&directionChanged)directionChanged();
+        return false;
+    }
+};
+
 } // namespace
 
 struct NativeTemplateHistory::Impl {
     explicit Impl(NativeTemplateHistory* owner):owner(owner),canvas(new TemplateCanvas(owner)){}
+    void positionDown(qreal progress){
+        if(closing||!down)return;
+        const auto bounds=owner->viewport()->rect();
+        const auto position=QStyle::visualRect(owner->layoutDirection(),bounds,
+            QRect(bounds.width()-64,bounds.height()-qRound(72*progress),52,62));
+        down->move(position.topLeft());down->raise();
+    }
+    void updateDown(bool animated=true){
+        if(closing||!down)return;
+        const auto* scroll=owner->verticalScrollBar();
+        setNativeHistoryDownShown(down,!messages.isEmpty()&&scroll->maximum()-scroll->value()>480,animated);
+    }
+    void activateDown(){
+        const QPointer<NativeTemplateHistory> guard(owner);
+        const auto check=owner->contextValid;
+        if(check&&!check())return;
+        if(!guard)return;
+        guard->impl_->followBottom=true;
+        guard->verticalScrollBar()->setValue(guard->verticalScrollBar()->maximum());
+        guard->impl_->updateDown();
+    }
     void requestLayout(){
         if(closing||pending)return;pending=true;
         QTimer::singleShot(0,owner,[this]{pending=false;if(!closing)layout();});
@@ -151,10 +185,11 @@ struct NativeTemplateHistory::Impl {
             bubble->setGeometry(std::max(0,width-16-size.width()),y,size.width()+6,size.height()+1);
             bubble->show();y+=size.height()+1;
         }
-        scroll->setValue(follow?scroll->maximum():std::min(oldValue,scroll->maximum()));canvas->update();
+        scroll->setValue(follow?scroll->maximum():std::min(oldValue,scroll->maximum()));canvas->update();updateDown();
     }
     NativeTemplateHistory* owner;
     TemplateCanvas* canvas;
+    QAbstractButton* down=nullptr;
     QVector<NativeTemplateMessage> messages;
     QHash<QString,TemplateBubble*> bubbles;
     bool pending=false,layingOut=false,closing=false,followBottom=true;
@@ -165,17 +200,23 @@ NativeTemplateHistory::NativeTemplateHistory(QWidget* parent):QScrollArea(parent
     setStyleSheet("QScrollArea#nativeTemplateHistory {background:transparent;border:none;} QWidget#templateHistoryCanvas, QWidget#templateMessageBubble {background:transparent;}");
     setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     setWidget(impl_->canvas);viewport()->setAutoFillBackground(false);
+    impl_->down=createNativeHistoryDownButton(viewport(),[this](qreal progress){impl_->positionDown(progress);});
+    impl_->down->setObjectName("templateHistoryJumpDown");
+    connect(impl_->down,&QAbstractButton::clicked,this,[this]{impl_->activateDown();});
+    auto* navigationEvents=new HistoryNavigationEvents(this);
+    navigationEvents->directionChanged=[this]{impl_->updateDown(false);};installEventFilter(navigationEvents);
     connect(verticalScrollBar(),&QScrollBar::valueChanged,this,[this](int value){
         if(impl_->closing)return;
         if(!impl_->layingOut)impl_->followBottom=value>=verticalScrollBar()->maximum()-2;
-        impl_->canvas->update();
+        impl_->canvas->update();impl_->updateDown();
     });
     // Hidden stack pages can receive their range only after first show. Keep
     // the prior reader intent instead of treating that late range as a scroll.
     connect(verticalScrollBar(),&QScrollBar::rangeChanged,this,[this]{if(!impl_->closing&&!impl_->layingOut)impl_->requestLayout();});
 }
 NativeTemplateHistory::~NativeTemplateHistory(){
-    impl_->closing=true;disconnect(verticalScrollBar(),nullptr,this,nullptr);delete takeWidget();
+    impl_->closing=true;disconnect(verticalScrollBar(),nullptr,this,nullptr);
+    delete impl_->down;impl_->down=nullptr;delete takeWidget();
 }
 bool NativeTemplateHistory::setMessages(QVector<NativeTemplateMessage> messages){
     QSet<QString> ids;for(const auto& message:messages){if(message.id.isEmpty()||ids.contains(message.id))return false;ids.insert(message.id);}
