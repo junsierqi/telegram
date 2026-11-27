@@ -1391,6 +1391,19 @@ private:
     QString key_; NativeRippleAnimation ripple_;bool active_=false;
 };
 
+class NativeTemplateEmojiAnchorEvents final : public QObject {
+public:
+    explicit NativeTemplateEmojiAnchorEvents(QWidget* anchor,QObject* owner):QObject(owner){anchor->installEventFilter(this);}
+    std::function<void(QPoint)> entered,left;
+protected:
+    bool eventFilter(QObject* watched,QEvent* event)override{
+        const QPointer<QObject> guard(watched);
+        if(event->type()==QEvent::Enter){const auto callback=entered;if(callback)callback(static_cast<QEnterEvent*>(event)->globalPosition().toPoint());}
+        else if(event->type()==QEvent::Leave){const auto callback=left;if(callback)callback(QCursor::pos());}
+        return !guard;
+    }
+};
+
 class NativeTopBarButton final : public QToolButton {
 public:
     explicit NativeTopBarButton(QString key,QWidget* parent=nullptr):QToolButton(parent),key_(std::move(key)),ripple_(this) {
@@ -16217,10 +16230,37 @@ protected:
         const auto valid=[this,state,owner=QPointer<QDialog>(page)]{return owner&&!owner->property("businessTemplateClosed").toBool()&&business_replies_context_valid(state);};
         const auto active=[this,valid,owner=QPointer<QDialog>(page)]{return valid()&&modal_host_&&modal_host_->activeDialog()==owner;};
         configure_rich_input(field,false,valid);editor->history()->contextValid=valid;
+        auto* emoji=new NativeComposerActionButton("smile",editor);emoji->setAutoDefault(false);emoji->setDefault(false);emoji->setObjectName("businessTemplateEmoji");emoji->setAccessibleName("Emoji and stickers");emoji->setToolTip("Emoji and stickers");emoji->setContextMenuPolicy(Qt::PreventContextMenu);editor->composerBar()->addWidget(emoji,0,Qt::AlignBottom);
+        auto selector=std::make_shared<QPointer<NativeEmojiPanel>>();
+        const auto emojiEligible=[active,input=QPointer<ComposerField>(field),anchor=QPointer<NativeComposerActionButton>(emoji)]{
+            return active()&&input&&anchor&&input->isVisible()&&input->isEnabled()&&anchor->isVisible()&&anchor->isEnabled();
+        };
+        const auto showEmoji=[this,selector,emojiEligible,owner=QPointer<QDialog>(page),input=QPointer<ComposerField>(field),anchor=QPointer<NativeComposerActionButton>(emoji)](bool toggle){
+            if(!emojiEligible())return;
+            if(*selector&&(*selector)->isVisible()&&!(*selector)->isHiding()){if(toggle)(*selector)->hideAnimated();return;}
+            if(!*selector){
+                auto* panel=new NativeEmojiPanel(modal_host_,NativeEmojiPanel::Mode::Full);*selector=panel;panel->setObjectName("businessTemplateEmojiPanel");panel->setEmbedded(true);panel->setHoverEnabled(true);
+                panel->setPresentationGuard(emojiEligible);panel->setSelectionGuard(emojiEligible);
+                panel->setRecentTokensProvider([this,emojiEligible]{return emojiEligible()?recent_composer_tokens_:QStringList();});
+                connect(owner,&QDialog::finished,panel,[panel=QPointer<NativeEmojiPanel>(panel)]{if(panel){panel->hide();panel->deleteLater();}});
+                connect(owner,&QObject::destroyed,panel,&QObject::deleteLater);
+                connect(panel,&NativeEmojiPanel::tokenSelected,owner,[this,emojiEligible,input,panel=QPointer<NativeEmojiPanel>(panel)](const QString& token){
+                    if(!emojiEligible()||!input||!panel||!panel->selectionContextValid())return;
+                    remember_recent_composer_token(token);input->insert(token);
+                    QTimer::singleShot(0,panel,[this,emojiEligible,panel]{if(panel&&emojiEligible()&&panel->selectionContextValid())panel->setRecentTokens(recent_composer_tokens_);});
+                });
+            }
+            (*selector)->showAt(anchor);
+        };
+        connect(emoji,&QPushButton::clicked,page,[showEmoji]{showEmoji(true);});
+        auto* emojiEvents=new NativeTemplateEmojiAnchorEvents(emoji,page);
+        emojiEvents->entered=[showEmoji,selector](QPoint point){showEmoji(false);if(*selector)(*selector)->hoverAnchorEntered(point);};
+        emojiEvents->left=[selector](QPoint point){if(*selector)(*selector)->hoverAnchorLeft(point);};
         auto* send=new NativeComposerActionButton("send",editor);send->setAutoDefault(false);send->setDefault(false);send->setObjectName("businessTemplateSend");send->setAccessibleName("Send");editor->composerBar()->addWidget(send,0,Qt::AlignBottom);
-        const auto sync=[current,editor,field,send,preview]{
+        const auto sync=[current,editor,field,send,preview,emoji,selector]{
             const bool editing=!current->editId.isEmpty();const bool restricted=current->snapshot&&current->snapshot->messages.size()>=static_cast<std::size_t>(current->snapshot->message_limit);
             editor->setWriteRestriction(restricted?desktop_ui::nativeBusinessCount("lng_business_limit_reached",current->snapshot->message_limit):QString());
+            emoji->setEnabled(!restricted);if(restricted&&*selector)(*selector)->hide();
             preview->setVisible(editing&&!restricted);send->setNativeKey(editing?"business_save":"send");send->setAccessibleName(editing?desktop_ui::nativeBusinessLabel("lng_settings_save"):QString("Send"));send->setEnabled(!restricted&&!field->text().trimmed().isEmpty());
         };
         const auto applySnapshot=[state,current,valid,id,editor,page=QPointer<QDialog>(page),sync](const desktop_ui::PreviewBusinessTemplateSnapshot& snapshot){
@@ -24241,6 +24281,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         check_preview_business_automation();
         check_preview_business_replies();
         check_preview_business_template_lifecycle();
+        check_preview_business_template_emoji();
     }
 
     void check_preview_settings_account_menu() {
@@ -24430,6 +24471,48 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         require(store_.selected_conversation_id()==selected&&chatState()==beforeChat,"Template lifecycle changed ordinary selected chat/history");require(business_template_chat_fingerprint(client_->conversation_sync())==providerChatsBefore,"Template service changed ordinary preview conversations");
         std::cout<<"[ok] actual template text lifecycle/isolated-provider-rich-ACK/send-error/edit-cancel-error-save/copy/native-menus/rename-conflict/delete-message-shortcut-cancel-stale/limit20-premium/parent-counts/greeting-shared-ID/no-chat-writes\n";
     }
+    void check_preview_business_template_emoji(){
+        if(!args_.preview_premium)return;
+        const auto oldProvider=client_;const auto oldState=business_replies_state_;const auto oldAutomation=business_automation_states_;const auto oldStore=store_;const auto generation=session_generation_;const auto oldRecent=recent_composer_tokens_;const auto ordinaryDraft=composer_->richState();const int depth=modal_host_->depth();
+        const auto settle=[](int ms=240){QElapsedTimer timer;timer.start();while(timer.elapsed()<ms){QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);qApp->processEvents();}};
+        const auto restore=qScopeGuard([&]{while(modal_host_&&modal_host_->depth()>depth){auto* page=modal_host_->activeDialog();if(!page)break;page->reject();}settle();client_=oldProvider;business_replies_state_=oldState;business_automation_states_=oldAutomation;store_=oldStore;session_generation_=generation;recent_composer_tokens_=oldRecent;});
+        const auto require=[](bool ok,const char* text){if(!ok)throw std::runtime_error(text);};
+        const auto capture=[this](QWidget* widget,const QString& name){if(!args_.smoke_save_dir.empty())widget->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(name+".png"));};
+        const auto token=QString::fromUtf8("😀");recent_composer_tokens_={token};client_=desktop_ui::make_preview_backend({},store_.current_user_id());const auto provider=client_;const auto beforeChats=business_template_chat_fingerprint(provider->conversation_sync());business_replies_state_.reset();business_automation_states_={};const auto state=business_replies_state();
+        const auto open=[&](const QString& name){const auto id=desktop_ui::nativeBusinessEmplaceShortcut(state->shortcuts,name);return QPointer<QDialog>(show_native_business_template(id,name));};
+        const auto editorOf=[](QDialog* page){return dynamic_cast<desktop_ui::NativeBusinessTemplateEditor*>(page->findChild<QWidget*>("businessTemplateEditor"));};
+        const auto panelOf=[&](){return QPointer<NativeEmojiPanel>(modal_host_->findChild<NativeEmojiPanel*>("businessTemplateEmojiPanel"));};
+        const auto show=[&](QDialog* page){page->findChild<QPushButton*>("businessTemplateEmoji")->click();settle();const auto panel=panelOf();require(panel&&panel->isVisible()&&panel->parentWidget()==modal_host_&&!panel->isWindow(),"Template full selector missing or separate popup window");QElapsedTimer ready;ready.start();while(panel&&ready.elapsed()<3000){auto* reveal=panel->findChild<QVariantAnimation*>("emojiPanelReveal");if(!reveal||reveal->state()==QAbstractAnimation::Stopped)break;settle(20);}require(panel&&panel->isVisible()&&(!panel->findChild<QVariantAnimation*>("emojiPanelReveal")||panel->findChild<QVariantAnimation*>("emojiPanelReveal")->state()==QAbstractAnimation::Stopped),"Template selector reveal did not finish");return panel;};
+        const auto waitClosed=[&](QPointer<NativeEmojiPanel> panel,const QString& reason){
+            if(panel&&panel->isVisible()&&!args_.smoke_save_dir.empty()){QJsonObject value{{"reason",reason},{"hiding",panel->isHiding()}};for(const auto& key:{QString("emojiPanelReveal"),QString("emojiPanelOpacity")})if(auto* animation=panel->findChild<QVariantAnimation*>(key))value[key]=QJsonObject{{"state",int(animation->state())},{"time",animation->currentTime()},{"duration",animation->duration()}};QFile metadata(QDir(qstr(args_.smoke_save_dir)).filePath("business-template-emoji-"+reason+"-fade.json"));if(metadata.open(QIODevice::WriteOnly))metadata.write(QJsonDocument(value).toJson());}
+            QElapsedTimer waiting;waiting.start();while(panel&&panel->isVisible()&&waiting.elapsed()<3000)settle(20);
+        };
+        const auto cellOf=[&](NativeEmojiPanel* panel){auto* scroll=panel->findChild<QScrollArea*>("emojiPanelScroll");for(auto* cell:panel->findChildren<QPushButton*>("emojiToken"))if(cell->property("token").toString()==token&&cell->isVisibleTo(panel)&&scroll->viewport()->rect().contains(cell->mapTo(scroll->viewport(),cell->rect().center())))return cell;throw std::runtime_error("Template selector has no visible source emoji cell");};
+        const auto tap=[](QWidget* widget){const QPointF point(widget->rect().center()),global(widget->mapToGlobal(point.toPoint()));QMouseEvent press(QEvent::MouseButtonPress,point,global,Qt::LeftButton,Qt::LeftButton,Qt::NoModifier),release(QEvent::MouseButtonRelease,point,global,Qt::LeftButton,Qt::NoButton,Qt::NoModifier);QApplication::sendEvent(widget,&press);QApplication::sendEvent(widget,&release);};
+        auto page=open("emojiFixture");settle();auto* editor=editorOf(page);auto* field=editor->composer();const auto id=page->property("businessTemplateId").toString();auto* anchor=page->findChild<QPushButton*>("businessTemplateEmoji");auto* send=page->findChild<QPushButton*>("businessTemplateSend");
+        require(anchor&&anchor->size()==QSize(44,46)&&anchor->isVisibleTo(page)&&anchor->x()>field->x()&&anchor->x()+anchor->width()==send->x(),"Template source smile action size/order invalid");
+        desktop_ui::NativeRichTextState rich;rich.text="Bold target tail";rich.spans={{0,4,"**"}};field->setRichState(rich);auto cursor=field->textCursor();cursor.setPosition(5);cursor.setPosition(11,QTextCursor::KeepAnchor);field->setTextCursor(cursor);const auto before=field->richState();capture(page,"business-template-emoji-controls-runtime");
+        auto panel=show(page);auto* tabs=panel->findChild<QTabBar*>("emojiPanelTabs");require(tabs&&tabs->count()==3&&tabs->tabText(0)=="Emoji"&&tabs->tabText(1)=="Stickers"&&tabs->tabText(2)=="GIFs","Template selector source Full tabs missing");capture(panel,"business-template-emoji-panel-runtime");
+        tap(cellOf(panel));settle();const auto inserted=field->richState();require(inserted.text==before.text.left(5)+token+before.text.mid(11)&&inserted.spans.contains({0,4,"**"})&&panel&&panel->isVisible(),"Actual emoji cell did not replace template selection/preserve rich spans/repeat panel");require(state->drafts.value(id)==inserted&&recent_composer_tokens_.front()==token&&composer_->richState()==ordinaryDraft,"Template emoji draft/recents incorrect or wrote ordinary composer");capture(page,"business-template-emoji-insert-runtime");
+        tap(cellOf(panel));settle();require(field->text()==before.text.left(5)+token+token+before.text.mid(11),"Repeated template emoji insertion failed");
+        auto* search=dynamic_cast<NativeTaggedTextEdit*>(panel->findChild<QWidget*>("emojiPanelSearch"));require(search,"Template emoji search field missing");search->setPlainText("unavailable-keyword");settle();require(panel->findChild<QLabel*>("emojiPanelEmpty")->text().contains("unavailable"),"Template emoji keyword service fabricated results");search->setPlainText({});settle();
+        for(int index:{1,2}){tabs->setCurrentIndex(index);settle();require(panel->findChild<QLabel*>("emojiPanelEmpty")->isVisibleTo(panel)&&panel->findChild<QLabel*>("emojiPanelEmpty")->text().contains("provider"),"Template sticker/GIF provider state fabricated success");capture(panel,index==1?"business-template-emoji-stickers-runtime":"business-template-emoji-gifs-runtime");}tabs->setCurrentIndex(0);settle();
+        anchor->click();settle();waitClosed(panel,"toggle");require(!panel||!panel->isVisible(),"Template emoji click did not toggle closed");
+        QEnterEvent entered(QPointF(22,23),QPointF(22,23),QPointF(anchor->mapToGlobal(QPoint(22,23))));QApplication::sendEvent(anchor,&entered);settle();panel=panelOf();require(panel&&panel->isVisible(),"Template smile hover did not open selector");QKeyEvent escape(QEvent::KeyPress,Qt::Key_Escape,Qt::NoModifier);QApplication::sendEvent(panel,&escape);settle();waitClosed(panel,"escape");require(!panel||!panel->isVisible(),"Template selector Escape failed");
+        page->resize(290,480);settle();panel=show(page);require(page->width()==290&&field->width()>100&&panel->parentWidget()->rect().contains(panel->geometry()),"Template narrow selector/composer escaped host");capture(page,"business-template-emoji-narrow-runtime");capture(panel,"business-template-emoji-narrow-panel-runtime");panel->hide();page->resize(392,700);settle();
+        send->click();settle();auto snapshot=desktop_ui::preview_open_business_template(*provider,state->actor,state->scope,str(id),"emojiFixture");require(snapshot.ack.ok&&snapshot.snapshot&&snapshot.snapshot->messages.size()==1,"Template emoji text did not use typed template send");const auto message=snapshot.snapshot->messages.front();field->setPlainText("kept compose");const auto compose=field->richState();editor->history()->messageContextMenuRequested(qstr(message.id),editor->history()->mapToGlobal(QPoint(180,100)));settle();auto* menu=page->findChild<QMenu*>("businessTemplateMessageMenu");require(menu,"Template edit menu missing");for(auto* action:menu->actions())if(action->text()==desktop_ui::nativeBusinessLabel("lng_context_edit_msg")){action->trigger();break;}menu->close();settle();require(page->findChild<QWidget*>("businessTemplateEditBar")->isVisible(),"Template emoji edit fixture not editing");cursor=field->textCursor();cursor.movePosition(QTextCursor::End);field->setTextCursor(cursor);const auto beforeEdit=field->text();panel=show(page);tap(cellOf(panel));settle();require(field->text()==beforeEdit+token&&desktop_ui::preview_open_business_template(*provider,state->actor,state->scope,str(id),"emojiFixture").snapshot->messages.front()==message,"Emoji edit wrote provider before Save or lost draft");capture(page,"business-template-emoji-edit-runtime");panel->hide();page->findChild<QToolButton*>("businessTemplateEditCancel")->click();settle();require(field->richState()==compose,"Emoji edit cancel lost previous compose draft");page->reject();settle();
+        auto limited=*snapshot.snapshot;limited.message_limit=1;require(desktop_ui::preview_seed_business_template(*provider,state->actor,limited),"Could not seed emoji restriction fixture");page=show_native_business_template(id,"emojiFixture");settle();anchor=page->findChild<QPushButton*>("businessTemplateEmoji");anchor->click();settle();require(!anchor->isEnabled()&&!anchor->isVisibleTo(page)&&(!panelOf()||!panelOf()->isVisible()),"Restricted template exposed active selector");page->reject();settle();
+        require(desktop_ui::preview_configure_business_templates(*provider,false),"Could not disable template service");page=open("emojiUnsupported");settle();field=editorOf(page)->composer();field->setPlainText("kept draft ");panel=show(page);tap(cellOf(panel));settle();require(field->text()=="kept draft "+token&&!page->property("businessTemplateServiceAvailable").toBool(),"Unavailable template service blocked local emoji or fabricated service");page->reject();settle();require(desktop_ui::preview_configure_business_templates(*provider,true),"Could not restore template service");
+        for(int reason=0;reason<5;++reason){
+            page=open("emojiStale"+QString::number(reason));settle();field=editorOf(page)->composer();field->setPlainText("unchanged");const auto draft=field->richState();panel=show(page);const auto recent=recent_composer_tokens_;QPointer<QDialog> covering;
+            if(reason==0)++session_generation_;else if(reason==1)store_.set_current_user("emoji-other");else if(reason==2)store_.set_account_scope(state->scope+"-other");else if(reason==3)client_=desktop_ui::make_preview_backend({},state->actor);else{auto cover=native_settings_sheet("Covered","businessTemplateEmojiCovered",260);covering=cover.dialog;present_dialog(cover.dialog);settle();}
+            if(panel)panel->tokenSelected(token);settle();require(field->richState()==draft&&recent_composer_tokens_==recent&&(!panel||!panel->selectionContextValid()),"Stale/covered template selector wrote draft or recents");if(covering)covering->reject();client_=provider;store_=oldStore;session_generation_=generation;page->reject();settle();
+        }
+        page=open("emojiClosed");settle();field=editorOf(page)->composer();field->setPlainText("closed draft");const auto closedId=page->property("businessTemplateId").toString();const auto closedDraft=field->richState();panel=show(page);page->reject();if(panel)panel->tokenSelected(token);settle();require(state->drafts.value(closedId)==closedDraft&&(!panel||!panel->isVisible()),"Closed template selector mutated retained draft or remained visible");
+        require(store_.selected_conversation_id()==oldStore.selected_conversation_id()&&composer_->richState()==ordinaryDraft&&business_template_chat_fingerprint(provider->conversation_sync())==beforeChats,"Template selector changed ordinary conversation/composer/provider");
+        std::cout<<"[ok] actual template emoji/source44x46-Full/cell-cursor-rich-repeat-recents/hover-toggle-Escape/tabs-unavailable/edit-cancel/restriction-unsupported/narrow/stale-closed-covered/no-chat-writes\n";
+    }
+
     void check_preview_business_template() {
         const auto templateCapabilityProvider=client_;const bool templateCapability=desktop_ui::preview_business_templates_available(*client_);(void)desktop_ui::preview_configure_business_templates(*client_,false);const auto restoreTemplateCapability=qScopeGuard([templateCapabilityProvider,templateCapability]{(void)desktop_ui::preview_configure_business_templates(*templateCapabilityProvider,templateCapability);});
         const auto saved=business_replies_state_;business_replies_state_.reset();
