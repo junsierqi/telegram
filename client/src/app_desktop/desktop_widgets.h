@@ -1,5 +1,6 @@
 #pragma once
 #include <array>
+#include <optional>
 #include <vector>
 
 #include "app_desktop/desktop_rich_text.h"
@@ -633,6 +634,9 @@ public:
     explicit NativeEmojiPanel(QWidget* parent = nullptr,Mode mode=Mode::Full);
     ~NativeEmojiPanel() override;
     void setEmbedded(bool embedded);
+    // Per-instance source descriptor for embedded Full selectors. Defaults
+    // stay0.75/278/640; invalid values or other modes leave state unchanged.
+    [[nodiscard]] bool setDesiredHeightValues(qreal ratio,int minimum,int maximum);
     void setDocked(bool docked);
     [[nodiscard]] bool isDocked() const;
     void setPresentationGuard(std::function<bool()> guard);
@@ -679,6 +683,7 @@ private:
     void startPresentation();
     void finishPresentation();
     void startOpacity(bool hiding);
+    void showAtImpl(const QRect& globalAnchor,std::optional<QRect> localAnchor);
     void updateHoverPosition(QPoint globalPosition);
     void scheduleHoverLeave(bool fromAnchor);
     void syncHoverTracking();

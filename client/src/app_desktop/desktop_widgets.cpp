@@ -2912,8 +2912,20 @@ struct NativeEmojiPanel::Embedded {
     QVector<QPointer<QWidget>> children;bool capturing=false,hiding=false,docked=false,hover_enabled=false,previous_tracking=false,drop_down=false;int hover_region=0;QPoint hover_position;
     FieldPlacement field_placement=FieldPlacement::Automatic;
     bool anchor_fades=false;
+    qreal height_ratio=.75;
+    int min_content_height=278,max_content_height=640;
 };
 
+bool NativeEmojiPanel::setDesiredHeightValues(qreal ratio,int minimum,int maximum){
+    if(mode_!=Mode::Full||!embedded_||!std::isfinite(ratio)||ratio<=0.||ratio>1.
+        ||minimum<=0||maximum<minimum||maximum>QWIDGETSIZE_MAX-78)return false;
+    const QPointer<NativeEmojiPanel> self(this);const bool visible=isVisible();
+    if(visible)finishPresentation();
+    if(!self||!embedded_)return false;
+    embedded_->height_ratio=ratio;embedded_->min_content_height=minimum;embedded_->max_content_height=maximum;
+    if(visible&&tracked_anchor_)showAt(tracked_anchor_);
+    return bool(self);
+}
 void NativeEmojiPanel::setHoverEnabled(bool enabled){if(!embedded_)return;embedded_->hover_enabled=enabled;if(!enabled){embedded_->hide_timer.stop();embedded_->hover_region=0;}syncHoverTracking();}
 void NativeEmojiPanel::setFieldAnchor(QWidget* anchor,FieldPlacement placement,bool anchorFades){
     if((mode_!=Mode::EmojiOnly&&mode_!=Mode::PeerTitle)||!embedded_)return;
@@ -3307,6 +3319,9 @@ void NativeEmojiPanel::updateTab() {
 }
 
 void NativeEmojiPanel::showAt(const QRect& globalAnchor) {
+    showAtImpl(globalAnchor,std::nullopt);
+}
+void NativeEmojiPanel::showAtImpl(const QRect& globalAnchor,std::optional<QRect> localAnchor) {
     const bool alreadyVisible=isVisible();
     if(!presentationContextValid())return;
     if(!alreadyVisible&&recent_provider_){const QPointer<NativeEmojiPanel> self(this);const auto provider=recent_provider_;const auto tokens=provider();if(!self||!selectionContextValid())return;setRecentTokens(tokens);if(!self)return;}
@@ -3358,7 +3373,7 @@ void NativeEmojiPanel::showAt(const QRect& globalAnchor) {
         return;
     }
     if(embedded_){
-        auto* owner=parentWidget();embedded_->anchor_in_parent=QRect(owner->mapFromGlobal(globalAnchor.topLeft()),globalAnchor.size());
+        auto* owner=parentWidget();embedded_->anchor_in_parent=localAnchor?*localAnchor:QRect(owner->mapFromGlobal(globalAnchor.topLeft()),globalAnchor.size());
         const auto focus=QApplication::focusWidget();if(!alreadyVisible&&focus&&focus!=this&&!isAncestorOf(focus)&&focus->window()==window())embedded_->return_focus=focus;
         if(mode_==Mode::EmojiOnly){
             const auto anchor=embedded_->anchor_in_parent;
@@ -3372,7 +3387,7 @@ void NativeEmojiPanel::showAt(const QRect& globalAnchor) {
             show();raise();updateEmbeddedShadow();if(!alreadyVisible)startPresentation();else if(isHiding())startOpacity(false);return;
         }
         const int bottom=embedded_->anchor_in_parent.top(),margins=78;
-        const int desired=margins+std::clamp(qRound(.75*(bottom-margins))-20,278,640);
+        const int desired=margins+std::clamp(qRound(embedded_->height_ratio*(bottom-margins))-20,embedded_->min_content_height,embedded_->max_content_height);
         const int h=std::min(desired,std::max(1,owner->height()-20)),w=std::min(345,std::max(1,owner->width()-20));
         resize(w,h);move(std::max(0,owner->width()-10-w),std::clamp(bottom-10-h,0,std::max(0,owner->height()-h-10)));
         show();raise();updateEmbeddedShadow();if(!alreadyVisible)startPresentation();else if(isHiding())startOpacity(false);return;
@@ -3417,7 +3432,12 @@ void NativeEmojiPanel::showAt(QWidget* anchor) {
         tracked_anchor_->installEventFilter(this);
         if(tracked_window_) tracked_window_->installEventFilter(this);
     }
-    showAt(QRect(anchor->mapToGlobal(QPoint()),anchor->size()));
+    std::optional<QRect> localAnchor;
+    if(embedded_&&mode_==Mode::Full){
+        auto* owner=parentWidget();
+        if(owner&&(anchor==owner||owner->isAncestorOf(anchor)))localAnchor=QRect(anchor->mapTo(owner,QPoint()),anchor->size());
+    }
+    showAtImpl(QRect(anchor->mapToGlobal(QPoint()),anchor->size()),localAnchor);
 }
 
 bool NativeEmojiPanel::eventFilter(QObject* watched,QEvent* event) {
