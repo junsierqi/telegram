@@ -79,6 +79,7 @@ def main() -> int:
 
     app.two_fa_service.begin_enable = fixture_enrollment
     app.drafts_service.save("u_alice", "conv_alice_bob", "Draft from another device")
+    app.state.account_settings["u_alice"] = {"notifications_enabled": False}
     app.contacts_service.add(owner_user_id="u_alice", target_user_id="u_bob")
     for index in range(65):
         app.chat_service.send_message(
@@ -148,6 +149,9 @@ def main() -> int:
                     or "authenticator settings updated the service" not in result.stdout):
                 print(f"[FAIL] UI workflow process exited {result.returncode}")
                 return 1
+            assert "group invitation privacy updated without overwriting other preferences" in result.stdout
+            settings = app.state.account_settings["u_alice"]
+            assert settings["who_can_add_to_groups"] == "contacts" and not settings["notifications_enabled"]
             # One guarded status warmup and three explicit list requests from the first process.
             assert len(contact_calls) == 4, f"Close issued unexpected contact RPC: {contact_calls}"
             email_dir = Path(tmp) / "email"
@@ -195,7 +199,7 @@ def main() -> int:
         assert len(created) == 1, created
         assert set(created[0].participant_user_ids) == {"u_alice", "u_bob"}
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        print("passed 10/10 desktop UI workflow scenarios")
+        print("passed 11/11 desktop UI workflow scenarios")
         return 0
     finally:
         server.shutdown()

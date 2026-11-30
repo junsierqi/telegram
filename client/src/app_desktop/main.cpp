@@ -15644,6 +15644,55 @@ protected:
         if(!preview) native_settings_help(sheet.body,"Default auto-delete settings aren't available for this account yet."); sheet.body->addStretch(); present_dialog(sheet.dialog);
     }
 
+    void bind_group_invite_privacy(QDialog* page, NativeSettingsRow* row) {
+        const auto owner = QPointer<DesktopWindow>(this);
+        const auto dialog = QPointer<QDialog>(page);
+        const auto control = QPointer<NativeSettingsRow>(row);
+        const auto provider = client_;
+        const auto generation = session_generation_;
+        const auto scope = store_.account_scope();
+        const auto current = [owner, dialog, control, provider, generation, scope] {
+            return owner && dialog && control && !owner->shutting_down_ && owner->client_ == provider
+                && owner->session_generation_ == generation && owner->store_.account_scope() == scope;
+        };
+        const QStringList labels{"Everybody", "My Contacts", "Nobody"};
+        const QStringList values{"everybody", "contacts", "nobody"};
+        const auto selection = std::make_shared<QString>();
+        const auto request = [owner, dialog, control, provider, current, selection, labels, values](const QString& value) {
+            if (!current()) return;
+            control->setEnabled(false);
+            control->setValue(value.isEmpty() ? "Loading..." : "Saving...");
+            std::thread([owner, dialog, control, provider, current, selection, labels, values, value] {
+                const auto result = value.isEmpty() ? provider->account_settings_get()
+                                                     : provider->set_group_invite_privacy(str(value));
+                QMetaObject::invokeMethod(qApp, [owner, dialog, control, current, selection, labels, values, result, value] {
+                    if (!current()) return;
+                    const int selected = values.indexOf(qstr(result.who_can_add_to_groups));
+                    if (result.ok && selected >= 0) {
+                        *selection = labels[selected];
+                    } else if (!value.isEmpty() && dialog->isVisible()) {
+                        owner->show_native_toast(result.error_message.empty() ? "Could not save group invitation privacy."
+                                                                               : qstr(result.error_message), dialog);
+                    }
+                    control->setValue(selection->isEmpty() ? QString("Retry") : *selection);
+                    control->setEnabled(true);
+                }, Qt::QueuedConnection);
+            }).detach();
+        };
+        connect(row, &QPushButton::clicked, page, [this, current, selection, labels, values, request] {
+            if (!current()) return;
+            if (selection->isEmpty()) {
+                request({});
+                return;
+            }
+            native_settings_choice("Group Invitations", labels, *selection, true, [labels, values, request](const QString& label) {
+                const int selected = labels.indexOf(label);
+                if (selected >= 0) request(values[selected]);
+            });
+        });
+        request({});
+    }
+
     void show_native_privacy_page() {
         auto sheet=native_settings_sheet("Privacy and Security","privacySettingsModal");
         const bool preview=client_ && desktop_ui::is_preview_backend(*client_);
@@ -15652,6 +15701,13 @@ protected:
         QObject::connect(blocked,&QPushButton::clicked,sheet.dialog,[this,blocked=QPointer<NativeSettingsRow>(blocked),client=client_] { show_native_blocked_users(); if(auto* page=qobject_cast<QDialog*>(first_top_level("blockedUsersModal"))) QObject::connect(page,&QDialog::finished,this,[this,blocked,client] { if(blocked && client_==client && client && desktop_ui::is_preview_backend(*client)) blocked->setValue(QString::number(desktop_ui::preview_blocked_users(*client).size())); }); });
         const QStringList labels={"Phone Number","Last Seen & Online","Profile Photos","Date of Birth","Forwarded Messages","Calls","Groups & Channels"};
         for(const auto& title:labels) {
+            if (title == "Groups & Channels" && client_ && !preview &&
+                args_.backend_provider == "project" && client_->is_connected()) {
+                auto* row = native_settings_row(sheet.body, "Group Invitations");
+                row->setObjectName("liveGroupInvitePrivacy");
+                bind_group_invite_privacy(sheet.dialog, row);
+                continue;
+            }
             if(title=="Date of Birth") { const auto summary=[this,preview] { const auto option=QJsonDocument::fromJson(QSettings().value(birthday_privacy_key()).toByteArray()).object().value("option").toString("contacts"); return !preview ? QString() : option=="everyone" ? QString("Everybody") : option=="nobody" ? QString("Nobody") : QString("My contacts"); }; auto* row=native_settings_row(sheet.body,title,summary()); QObject::connect(row,&QPushButton::clicked,sheet.dialog,[this,row=QPointer<NativeSettingsRow>(row),page=QPointer<QDialog>(sheet.dialog),summary] { show_birthday_privacy_dialog(); if(auto* form=qobject_cast<QDialog*>(first_top_level("birthdayPrivacyModal"))) QObject::connect(form,&QDialog::finished,page,[row,summary] { if(row) row->setValue(summary()); }); }); continue; }
             const QString key="privacy/"+title; const auto value=preview ? native_setting_choices_.value(key,"My Contacts") : QStringLiteral("Unavailable"); auto* row=native_settings_row(sheet.body,title,value);
             QObject::connect(row,&QPushButton::clicked,sheet.dialog,[this,row=QPointer<NativeSettingsRow>(row),key,title,preview] {
@@ -27372,6 +27428,28 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             }
             require(!QSettings().contains(QStringLiteral("auth/password")), "plaintext password persisted in settings");
             std::cout << "[ok ] visible account login and failed-attempt retry; no fake QR\n";
+            show_native_privacy_page();
+            auto* privacy = first_top_level("privacySettingsModal");
+            require(privacy, "privacy settings did not open");
+            auto* groupInvites = privacy->findChild<NativeSettingsRow*>("liveGroupInvitePrivacy");
+            require(groupInvites && wait_for([&] { return groupInvites->isEnabled() && groupInvites->value() == "Everybody"; }),
+                    "group invitation settings did not load the server state");
+            groupInvites->click();
+            auto* groupChoice = first_top_level("settingsChoiceModal");
+            require(groupChoice, "group invitation settings did not open their editor");
+            for (auto* choice : groupChoice->findChildren<QRadioButton*>())
+                if (choice->text() == "My Contacts") choice->click();
+            QPushButton* saveGroupChoice = nullptr;
+            for (auto* button : groupChoice->findChildren<QPushButton*>())
+                if (button->text() == "Save") saveGroupChoice = button;
+            require(saveGroupChoice && saveGroupChoice->isEnabled(), "group invitation privacy could not be saved");
+            saveGroupChoice->click();
+            require(wait_for([&] { return groupInvites->value() == "My Contacts"; }), "saved group invitation privacy did not refresh");
+            const auto updatedPrivacy = client_->account_settings_get();
+            require(updatedPrivacy.ok && updatedPrivacy.who_can_add_to_groups == "contacts" && !updatedPrivacy.notifications_enabled,
+                    "group invitation privacy affected other account settings");
+            modal_host_->dismissAll();
+            std::cout << "[ok ] group invitation privacy updated without overwriting other preferences\n";
             show_suggest_birthday_dialog("blake","Hello Blake"); auto* unavailable_birthday=first_top_level("suggestBirthdayModal"); require(unavailable_birthday,"normal-provider birthday picker missing"); QPushButton* unavailable_suggest=nullptr; for(auto* action:unavailable_birthday->findChildren<QPushButton*>()) if(action->text()=="Suggest") unavailable_suggest=action; require(unavailable_suggest && !unavailable_suggest->isEnabled(),"unmapped production birthday suggestion can report success"); unavailable_birthday->close(); qApp->processEvents();
             show_birthday_privacy_dialog(true); auto* unavailable_privacy=first_top_level("birthdayPrivacyModal"); require(unavailable_privacy,"normal-provider birthday privacy missing"); QPushButton* unavailable_privacy_save=nullptr; for(auto* action:unavailable_privacy->findChildren<QPushButton*>()) if(action->text()=="Save") unavailable_privacy_save=action; require(unavailable_privacy_save && !unavailable_privacy_save->isEnabled(),"unsupported production birthday privacy can report success"); unavailable_privacy->close(); qApp->processEvents();
             show_account_username_dialog(); auto* unavailable_username=first_top_level("accountUsernameModal"); require(unavailable_username,"normal-provider username form missing"); QPushButton* unavailable_username_save=nullptr; for(auto* action:unavailable_username->findChildren<QPushButton*>()) if(action->text()=="Save") unavailable_username_save=action; require(unavailable_username_save && !unavailable_username_save->isEnabled(),"unmapped production username update can report success"); unavailable_username->close(); qApp->processEvents();

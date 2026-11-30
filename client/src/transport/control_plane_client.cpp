@@ -1406,6 +1406,16 @@ AccountSettingsResult ControlPlaneClient::account_settings_get() {
     return parse_account_settings(*response);
 }
 
+AccountSettingsResult ControlPlaneClient::set_group_invite_privacy(const std::string& audience) {
+    const auto response = send_and_wait("group_invite_privacy_update_request", "{\"audience\":" + quote(audience) + "}");
+    if (!response) {
+        AccountSettingsResult result;
+        result.error_code = "transport_error";
+        return result;
+    }
+    return parse_account_settings(*response);
+}
+
 AccountSettingsResult ControlPlaneClient::account_settings_update(
         bool notifications_enabled,
         bool message_preview_enabled,

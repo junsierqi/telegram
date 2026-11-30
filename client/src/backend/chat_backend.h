@@ -86,6 +86,12 @@ public:
     virtual ContactListResult edit_contact(const std::string& target_user_id, const std::string& display_name) = 0;
     virtual ContactShareResult share_contact(const std::string& target_user_id) = 0;
     virtual AccountSettingsResult account_settings_get() = 0;
+    virtual AccountSettingsResult set_group_invite_privacy(const std::string&) {
+        AccountSettingsResult result;
+        result.error_code = "unsupported";
+        result.error_message = "Group invitation privacy is unavailable.";
+        return result;
+    }
     virtual AccountSettingsResult account_settings_update(bool notifications_enabled, bool message_preview_enabled, const std::string& who_can_add_to_groups, const std::string& phone_number_visibility, bool two_step_verification_enabled, bool passcode_lock_enabled, const std::string& proxy_mode, const std::string& proxy_host, int proxy_port, const std::string& proxy_secret) = 0;
     virtual AccountFeaturesResult account_features_get() = 0;
     virtual AccountFeaturesResult account_features_update(const std::string& emoji_status, const std::string& story_title, const std::string& story_text, const std::string& gift_title, const std::string& gift_recipient_user_id) = 0;
