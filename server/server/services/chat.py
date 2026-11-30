@@ -93,7 +93,7 @@ class ChatService:
     def sync_for_user(self, user_id: str) -> list[ConversationDescriptor]:
         self.release_due_scheduled()
         return [
-            self._descriptor(conversation)
+            self._descriptor(conversation, viewer_user_id=user_id)
             for conversation in self._state.conversations.values()
             if user_id in conversation.participant_user_ids
         ]
@@ -124,6 +124,7 @@ class ChatService:
                 conversations.append(
                     self._descriptor(
                         conversation,
+                        viewer_user_id=user_id,
                         messages=page,
                         next_before_message_id=next_before_message_id,
                         has_more=has_more,
@@ -133,15 +134,15 @@ class ChatService:
             cursor = cursors.get(conversation.conversation_id, "")
             version = int(versions.get(conversation.conversation_id, 0))
             if not cursor:
-                conversations.append(self._descriptor(conversation))
+                conversations.append(self._descriptor(conversation, viewer_user_id=user_id))
                 continue
             messages = self._messages_after(conversation, cursor)
             changes = self._changes_after(conversation, version)
             if messages is None or changes is None:
-                conversations.append(self._descriptor(conversation))
+                conversations.append(self._descriptor(conversation, viewer_user_id=user_id))
             elif messages or changes:
                 conversations.append(
-                    self._descriptor(conversation, messages=messages, changes=changes)
+                    self._descriptor(conversation, viewer_user_id=user_id, messages=messages, changes=changes)
                 )
         return conversations
 
@@ -701,11 +702,38 @@ class ChatService:
                 raise ServiceError(ErrorCode.UNKNOWN, "Could not create the conversation. Try again.") from None
             return self._descriptor(record)
 
+    def open_direct(self, actor: str, target: str) -> tuple[ConversationDescriptor, list[tuple[str, ConversationDescriptor]]]:
+        if not isinstance(target, str) or target not in self._state.users:
+            raise ServiceError(ErrorCode.UNKNOWN_USER)
+        participants = [actor] if actor == target else [actor, target]
+        peers = set(participants)
+        with self._membership_lock:
+            existing = min((conversation for conversation in self._state.conversations.values()
+                            if conversation.effective_peer_kind == "user"
+                            and set(conversation.participant_user_ids) == peers),
+                           key=lambda conversation: conversation.conversation_id, default=None)
+            if existing is not None:
+                return self._descriptor(existing, viewer_user_id=actor), []
+            conversation_id = f"conv_{self._conversation_counter}"
+            self._conversation_counter += 1
+            conversation = ConversationRecord(conversation_id=conversation_id, participant_user_ids=participants,
+                                              messages=[], peer_kind="user")
+            self._state.conversations[conversation_id] = conversation
+            try:
+                self._state.save_runtime_state()
+            except Exception:
+                self._state.conversations.pop(conversation_id, None)
+                raise ServiceError(ErrorCode.UNKNOWN, "Could not open the chat. Try again.") from None
+            updates = [(user, self._descriptor(conversation, viewer_user_id=user)) for user in participants]
+            return updates[0][1], updates
+
     def add_participant(
         self, *, conversation_id: str, actor_user_id: str, new_user_id: str
     ) -> ConversationDescriptor:
         with self._membership_lock:
             conversation = self._require_participant(conversation_id, actor_user_id)
+            if conversation.peer_kind == "user":
+                raise ServiceError(ErrorCode.INVALID_CONVERSATION_KIND)
             # M103: only admins/owner may add members. Legacy/seeded
             # conversations with an empty roles map are exempt — gating
             # only applies once a conversation has been explicitly stamped
@@ -992,6 +1020,8 @@ class ChatService:
     ) -> ConversationDescriptor:
         with self._membership_lock:
             conversation = self._require_participant(conversation_id, actor_user_id)
+            if conversation.peer_kind == "user":
+                raise ServiceError(ErrorCode.INVALID_CONVERSATION_KIND)
             if target_user_id not in conversation.participant_user_ids:
                 raise ServiceError(ErrorCode.CONVERSATION_PARTICIPANT_NOT_PRESENT)
             if (conversation.effective_peer_kind == "channel" and target_user_id == actor_user_id
@@ -1434,6 +1464,7 @@ class ChatService:
         self,
         conversation: ConversationRecord,
         *,
+        viewer_user_id: str = "",
         messages: list[dict] | None = None,
         changes: list[dict[str, object]] | None = None,
         next_before_message_id: str = "",
@@ -1444,6 +1475,11 @@ class ChatService:
             message for message in source_messages
             if not bool(message.get("scheduled", False))
         ]
+        title = conversation.title
+        if not title and viewer_user_id and conversation.effective_peer_kind == "user":
+            other = next((uid for uid in conversation.participant_user_ids if uid != viewer_user_id), None)
+            user = self._state.users.get(other) if other else None
+            title = user.public_display_name if user is not None else "Saved Messages" if other is None else other
         return ConversationDescriptor(
             conversation_id=conversation.conversation_id,
             participant_user_ids=list(conversation.participant_user_ids),
@@ -1472,7 +1508,7 @@ class ChatService:
                 )
                 for message in visible_messages
             ],
-            title=conversation.title,
+            title=title,
             read_markers=dict(conversation.read_markers),
             version=conversation.change_seq,
             changes=[

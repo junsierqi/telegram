@@ -18,6 +18,7 @@ from .protocol import (
     ContactShareResponsePayload,
     ContactTargetRequestPayload,
     ConversationCreateRequestPayload,
+    ConversationOpenDirectRequestPayload,
     ChannelLookupRequestPayload,
     ChannelUsernameUpdateRequestPayload,
     ChannelProfileUpdateRequestPayload,
@@ -1650,6 +1651,28 @@ class ServerApplication:
                         conversation_id=descriptor.conversation_id, origin_session_id=session_id,
                         actor_user_id=session.user_id, message_type=MessageType.CONVERSATION_UPDATED,
                         payload=descriptor, correlation_id=f"push_channel_{descriptor.conversation_id}",
+                    )
+                return make_response(
+                    MessageType.CONVERSATION_UPDATED, correlation_id=correlation_id,
+                    session_id=session_id, actor_user_id=session.user_id, payload=descriptor,
+                ).to_dict()
+            except ServiceError as exc:
+                return self._error_response(
+                    correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id, message=exc,
+                )
+
+        if message_type == MessageType.CONVERSATION_OPEN_DIRECT_REQUEST:
+            try:
+                assert isinstance(payload, ConversationOpenDirectRequestPayload)
+                descriptor, updates = self.chat_service.open_direct(session.user_id, payload.target_user_id)
+                for user_id, update in updates:
+                    self._fanout_to_users(
+                        user_ids=[user_id],
+                        origin_session_id=session_id,
+                        actor_user_id=session.user_id,
+                        message_type=MessageType.CONVERSATION_UPDATED,
+                        payload=update,
+                        correlation_id=f"push_direct_{descriptor.conversation_id}",
                     )
                 return make_response(
                     MessageType.CONVERSATION_UPDATED, correlation_id=correlation_id,

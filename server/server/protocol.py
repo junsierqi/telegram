@@ -279,6 +279,7 @@ class MessageType(StrEnum):
     HEARTBEAT_ACK = "heartbeat_ack"
     CONVERSATION_SYNC = "conversation_sync"
     CONVERSATION_CREATE = "conversation_create"
+    CONVERSATION_OPEN_DIRECT_REQUEST = "conversation_open_direct_request"
     CONVERSATION_ADD_PARTICIPANT = "conversation_add_participant"
     CONVERSATION_ACCESS_REVOKED = "conversation_access_revoked"
     CHANNEL_LOOKUP_REQUEST = "channel_lookup_request"
@@ -1198,6 +1199,11 @@ class ConversationCreateRequestPayload:
 
 
 @dataclass(slots=True)
+class ConversationOpenDirectRequestPayload:
+    target_user_id: str
+
+
+@dataclass(slots=True)
 class ConversationParticipantRequestPayload:
     conversation_id: str
     user_id: str
@@ -1799,6 +1805,8 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
             channel_username=payload.get("channel_username", ""),
             channel_description=payload.get("channel_description", ""),
         )
+    if message_type == MessageType.CONVERSATION_OPEN_DIRECT_REQUEST:
+        return ConversationOpenDirectRequestPayload(target_user_id=payload["target_user_id"])
     if message_type in (MessageType.CHANNEL_LOOKUP_REQUEST, MessageType.CHANNEL_JOIN_REQUEST):
         return ChannelLookupRequestPayload(username=payload["username"])
     if message_type == MessageType.CHANNEL_USERNAME_UPDATE_REQUEST:
