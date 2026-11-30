@@ -25,6 +25,7 @@ from server.server.app import ServerApplication  # noqa: E402
 from server.server.media_plane import serve_udp_in_thread  # noqa: E402
 from server.server.protocol import MessageType, make_envelope  # noqa: E402
 from server.server.relay_peer import RelayPeerSession  # noqa: E402
+from scripts.validate_connection_resume import Peer, local_server  # noqa: E402
 
 
 def _free_port() -> int:
@@ -244,6 +245,63 @@ def run_audio_frame_transport() -> None:
     _call_action(app, msg_type=MessageType.CALL_END_REQUEST, actor=alice, call_id=call_id, seq=6)
 
 
+def run_live_signaling() -> None:
+    scenario("Authenticated call signaling reaches the right devices in order")
+    app = ServerApplication()
+
+    def extra_device(peer, username, device_id):
+        reply = peer.request(MessageType.LOGIN_REQUEST, {
+            "username": username, "password": username + "_pw", "device_id": device_id,
+        })
+        assert reply["type"] == "login_response", reply
+        peer.credential = reply["payload"]["session_id"]
+        peer.actor = reply["payload"]["user_id"]
+
+    def expect_events(peer, call_id, states):
+        peer.request(MessageType.CONVERSATION_SYNC, {})
+        actual = [frame["payload"]["state"] for frame in peer.pending
+                  if frame["type"] == "call_state" and frame["payload"]["call_id"] == call_id]
+        assert actual == states, (actual, states)
+
+    with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob, Peer(endpoint) as second:
+        alice.login("alice")
+        bob.login("bob")
+        extra_device(second, "bob", "second-bob-call-device")
+        invite = MessageType.CALL_INVITE_REQUEST
+        accept = MessageType.CALL_ACCEPT_REQUEST
+        rendezvous = MessageType.CALL_RENDEZVOUS_REQUEST
+        end = MessageType.CALL_END_REQUEST
+        mismatch = alice.request(invite, {"callee_user_id": bob.actor, "callee_device_id": "connection-fixture-alice", "kind": "audio"})
+        assert mismatch["type"] == "error" and mismatch["payload"]["code"] == "call_participant_denied"
+        targeted = alice.request(invite, {"callee_user_id": bob.actor, "callee_device_id": "connection-fixture-bob", "kind": "video"})
+        assert targeted["type"] == "call_state", targeted
+        targeted_id = targeted["payload"]["call_id"]
+        expect_events(bob, targeted_id, ["ringing"])
+        expect_events(second, targeted_id, [])
+        denied = second.request(accept, {"call_id": targeted_id})
+        assert denied["type"] == "error" and denied["payload"]["code"] == "call_participant_denied"
+        assert alice.request(end, {"call_id": targeted_id})["payload"]["state"] == "canceled"
+        expect_events(bob, targeted_id, ["ringing", "canceled"])
+        expect_events(second, targeted_id, [])
+
+        account_call = alice.request(invite, {"callee_user_id": bob.actor, "kind": "audio"})
+        assert account_call["type"] == "call_state", account_call
+        call_id = account_call["payload"]["call_id"]
+        expect_events(bob, call_id, ["ringing"])
+        expect_events(second, call_id, ["ringing"])
+        assert second.request(accept, {"call_id": call_id})["payload"]["state"] == "accepted"
+        expect_events(alice, call_id, ["accepted"])
+        expect_events(bob, call_id, ["ringing", "accepted"])
+        denied_key = bob.request(rendezvous, {"call_id": call_id})
+        assert denied_key["type"] == "error" and denied_key["payload"]["code"] == "call_participant_denied"
+        caller_key = alice.request(rendezvous, {"call_id": call_id})["payload"]["relay_key_b64"]
+        accepted_key = second.request(rendezvous, {"call_id": call_id})["payload"]["relay_key_b64"]
+        assert caller_key and caller_key == accepted_key
+        assert second.request(end, {"call_id": call_id})["payload"]["state"] == "ended"
+        expect_events(alice, call_id, ["accepted", "ended"])
+        expect_events(bob, call_id, ["ringing", "accepted", "ended"])
+
+
 def main() -> int:
     scenarios = [
         run_happy_path,
@@ -252,6 +310,7 @@ def main() -> int:
         run_stranger_denied,
         run_invalid_kind_rejected,
         run_audio_frame_transport,
+        run_live_signaling,
     ]
     for fn in scenarios:
         fn()

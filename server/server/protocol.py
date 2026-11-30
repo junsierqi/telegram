@@ -2056,8 +2056,8 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         )
     if message_type == MessageType.CALL_INVITE_REQUEST:
         return CallInviteRequestPayload(
-            callee_user_id=payload["callee_user_id"],
-            callee_device_id=payload["callee_device_id"],
+            callee_user_id=payload.get("callee_user_id", ""),
+            callee_device_id=payload.get("callee_device_id", ""),
             kind=payload.get("kind", "audio"),
         )
     if message_type in (

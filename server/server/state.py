@@ -151,6 +151,7 @@ class CallRecord:
     callee_device_id: str
     kind: str  # "audio" | "video"
     state: str  # "ringing" | "accepted" | "declined" | "ended" | "canceled"
+    ring_all_devices: bool = False
     relay_endpoint: str = ""
     relay_region: str = ""
     relay_key_b64: str = ""

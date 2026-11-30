@@ -17,6 +17,9 @@ which is acceptable for a real-time channel.
 """
 from __future__ import annotations
 
+from threading import RLock
+from uuid import uuid4
+
 from ..media_crypto import generate_key_b64
 from ..protocol import (
     CallRendezvousInfoPayload,
@@ -53,7 +56,7 @@ def _resolve_user_id_for_device(state: InMemoryState, device_id: str) -> str:
 class CallSessionService:
     def __init__(self, state: InMemoryState, *, default_relay: str = "relay.example.internal:5000") -> None:
         self._state = state
-        self._counter = 0
+        self.signaling_lock = RLock()
         self._default_relay = default_relay
 
     def describe(self) -> str:
@@ -70,16 +73,20 @@ class CallSessionService:
         callee_device_id: str,
         kind: str,
     ) -> CallStatePayload:
-        if kind not in _SUPPORTED_KINDS:
+        if not isinstance(kind, str) or kind not in _SUPPORTED_KINDS:
             raise ServiceError(ErrorCode.CALL_INVALID_KIND)
-        if not callee_user_id:
-            # Fall back to looking up by device_id so callers can pass an empty
-            # user_id when they only know the target device.
-            callee_user_id = _resolve_user_id_for_device(self._state, callee_device_id)
-        if not callee_user_id:
+        if not isinstance(callee_user_id, str) or not isinstance(callee_device_id, str):
             raise ServiceError(ErrorCode.UNKNOWN_USER)
-        self._counter += 1
-        call_id = f"call_{self._counter}"
+        device_owner = _resolve_user_id_for_device(self._state, callee_device_id) if callee_device_id else ""
+        if not callee_user_id:
+            callee_user_id = device_owner
+        if callee_user_id not in self._state.users:
+            raise ServiceError(ErrorCode.UNKNOWN_USER)
+        if callee_user_id == caller_user_id or (callee_device_id and device_owner != callee_user_id):
+            raise ServiceError(ErrorCode.CALL_PARTICIPANT_DENIED)
+        if any(entry.target_user_id == caller_user_id for entry in self._state.blocked_users.get(callee_user_id, ())):
+            raise ServiceError(ErrorCode.BLOCKED_BY_RECIPIENT)
+        call_id = f"call_{uuid4().hex}"
         record = CallRecord(
             call_id=call_id,
             caller_user_id=caller_user_id,
@@ -88,35 +95,37 @@ class CallSessionService:
             callee_device_id=callee_device_id,
             kind=kind,
             state=_RINGING,
+            ring_all_devices=not callee_device_id,
             relay_endpoint=self._default_relay,
             relay_region="dev",
         )
         self._state.calls[call_id] = record
         return self._to_state_payload(record, detail="ringing")
 
-    def accept(self, call_id: str, actor_user_id: str) -> CallStatePayload:
+    def accept(self, call_id: str, actor_user_id: str, device_id: str) -> CallStatePayload:
         record = self._lookup(call_id)
-        if actor_user_id != record.callee_user_id:
+        if actor_user_id != record.callee_user_id or (record.callee_device_id and record.callee_device_id != device_id):
             raise ServiceError(ErrorCode.CALL_PARTICIPANT_DENIED)
         if record.state != _RINGING:
             raise ServiceError(ErrorCode.CALL_NOT_RINGING)
         record.state = _ACCEPTED
         if not record.relay_key_b64:
             record.relay_key_b64 = generate_key_b64()
+        record.callee_device_id = device_id
         return self._to_state_payload(record, detail="accepted")
 
-    def decline(self, call_id: str, actor_user_id: str) -> CallStatePayload:
+    def decline(self, call_id: str, actor_user_id: str, device_id: str) -> CallStatePayload:
         record = self._lookup(call_id)
-        if actor_user_id != record.callee_user_id:
+        if actor_user_id != record.callee_user_id or (record.callee_device_id and record.callee_device_id != device_id):
             raise ServiceError(ErrorCode.CALL_PARTICIPANT_DENIED)
         if record.state != _RINGING:
             raise ServiceError(ErrorCode.CALL_NOT_RINGING)
         record.state = _DECLINED
         return self._to_state_payload(record, detail="declined_by_callee")
 
-    def end(self, call_id: str, actor_user_id: str) -> CallStatePayload:
+    def end(self, call_id: str, actor_user_id: str, device_id: str) -> CallStatePayload:
         record = self._lookup(call_id)
-        if actor_user_id not in (record.caller_user_id, record.callee_user_id):
+        if not self._matches_device(record, actor_user_id, device_id):
             raise ServiceError(ErrorCode.CALL_PARTICIPANT_DENIED)
         if record.state in _TERMINAL:
             raise ServiceError(ErrorCode.CALL_ALREADY_TERMINAL)
@@ -132,9 +141,9 @@ class CallSessionService:
             detail = f"ended_by_{role}"
         return self._to_state_payload(record, detail=detail)
 
-    def rendezvous(self, call_id: str, actor_user_id: str) -> CallRendezvousInfoPayload:
+    def rendezvous(self, call_id: str, actor_user_id: str, device_id: str) -> CallRendezvousInfoPayload:
         record = self._lookup(call_id)
-        if actor_user_id not in (record.caller_user_id, record.callee_user_id):
+        if not self._matches_device(record, actor_user_id, device_id):
             raise ServiceError(ErrorCode.CALL_PARTICIPANT_DENIED)
         if record.state != _ACCEPTED:
             raise ServiceError(ErrorCode.CALL_NOT_ACTIVE)
@@ -147,6 +156,19 @@ class CallSessionService:
         )
 
     # ---- internals ----
+
+    def notification_devices(self, call_id: str) -> dict[str, str]:
+        record = self._lookup(call_id)
+        return {
+            record.caller_user_id: record.caller_device_id,
+            record.callee_user_id: "" if record.ring_all_devices else record.callee_device_id,
+        }
+
+    @staticmethod
+    def _matches_device(record: CallRecord, user_id: str, device_id: str) -> bool:
+        if user_id == record.caller_user_id:
+            return record.caller_device_id == device_id
+        return user_id == record.callee_user_id and (not record.callee_device_id or record.callee_device_id == device_id)
 
     def _lookup(self, call_id: str) -> CallRecord:
         record = self._state.calls.get(call_id)

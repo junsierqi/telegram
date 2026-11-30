@@ -12,6 +12,7 @@ from .protocol import (
     GroupInvitePrivacyUpdateRequestPayload,
     CallActionRequestPayload,
     CallInviteRequestPayload,
+    CallStatePayload,
     ContactListResponsePayload,
     ContactEditRequestPayload,
     ContactShareRequestPayload,
@@ -2091,13 +2092,15 @@ class ServerApplication:
         if message_type == MessageType.CALL_INVITE_REQUEST:
             try:
                 assert isinstance(payload, CallInviteRequestPayload)
-                state_payload = self.call_session_service.create_invite(
-                    caller_user_id=session.user_id,
-                    caller_device_id=session.device_id,
-                    callee_user_id=payload.callee_user_id,
-                    callee_device_id=payload.callee_device_id,
-                    kind=payload.kind,
-                )
+                with self.call_session_service.signaling_lock:
+                    state_payload = self.call_session_service.create_invite(
+                        caller_user_id=session.user_id,
+                        caller_device_id=session.device_id,
+                        callee_user_id=payload.callee_user_id,
+                        callee_device_id=payload.callee_device_id,
+                        kind=payload.kind,
+                    )
+                    self._notify_call_state(state_payload, session_id, session.user_id)
                 return make_response(
                     MessageType.CALL_STATE,
                     correlation_id=correlation_id,
@@ -2120,18 +2123,14 @@ class ServerApplication:
         ):
             try:
                 assert isinstance(payload, CallActionRequestPayload)
-                if message_type == MessageType.CALL_ACCEPT_REQUEST:
-                    state_payload = self.call_session_service.accept(
-                        payload.call_id, session.user_id
-                    )
-                elif message_type == MessageType.CALL_DECLINE_REQUEST:
-                    state_payload = self.call_session_service.decline(
-                        payload.call_id, session.user_id
-                    )
-                else:
-                    state_payload = self.call_session_service.end(
-                        payload.call_id, session.user_id
-                    )
+                with self.call_session_service.signaling_lock:
+                    operation = {
+                        MessageType.CALL_ACCEPT_REQUEST: self.call_session_service.accept,
+                        MessageType.CALL_DECLINE_REQUEST: self.call_session_service.decline,
+                        MessageType.CALL_END_REQUEST: self.call_session_service.end,
+                    }[message_type]
+                    state_payload = operation(payload.call_id, session.user_id, session.device_id)
+                    self._notify_call_state(state_payload, session_id, session.user_id)
                 return make_response(
                     MessageType.CALL_STATE,
                     correlation_id=correlation_id,
@@ -2150,9 +2149,8 @@ class ServerApplication:
         if message_type == MessageType.CALL_RENDEZVOUS_REQUEST:
             try:
                 assert isinstance(payload, CallActionRequestPayload)
-                rv_payload = self.call_session_service.rendezvous(
-                    payload.call_id, session.user_id
-                )
+                with self.call_session_service.signaling_lock:
+                    rv_payload = self.call_session_service.rendezvous(payload.call_id, session.user_id, session.device_id)
                 return make_response(
                     MessageType.CALL_RENDEZVOUS_INFO,
                     correlation_id=correlation_id,
@@ -2707,6 +2705,18 @@ class ServerApplication:
             correlation_id=correlation_id,
         )
 
+    def _notify_call_state(self, payload: CallStatePayload, session_id: str, actor_user_id: str) -> None:
+        devices = self.call_session_service.notification_devices(payload.call_id)
+        self._fanout_to_users(
+            user_ids=list(devices),
+            origin_session_id=session_id,
+            actor_user_id=actor_user_id,
+            message_type=MessageType.CALL_STATE,
+            payload=payload,
+            correlation_id=f"push_{payload.call_id}_{payload.state}",
+            devices=devices,
+        )
+
     def _fanout_to_users(
         self,
         *,
@@ -2716,6 +2726,7 @@ class ServerApplication:
         message_type: MessageType,
         payload: Any,
         correlation_id: str,
+        devices: dict[str, str] | None = None,
     ) -> list[str]:
         """Push an envelope to every session of the given users except origin.
 
@@ -2726,8 +2737,11 @@ class ServerApplication:
         delivered_to: list[str] = []
         seen_sessions: set[str] = set()
         for user_id in user_ids:
+            device = devices.get(user_id) if devices else None
             for session in self.state.sessions_for_user(user_id):
                 if session.session_id == origin_session_id:
+                    continue
+                if device and session.device_id != device:
                     continue
                 if session.session_id in seen_sessions:
                     continue
