@@ -31516,9 +31516,19 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         show_chat_settings_dialog(); dialog=qobject_cast<QDialog*>(first_top_level("chatSettingsModal")); require(dialog && dialog->findChild<NativeRadioButton*>("doubleClickReact")->isChecked(),"quick-action selection did not survive reopening");
         dialog->findChild<NativeRadioButton*>("doubleClickReply")->click(); require(QSettings().value("chat/double_click_action").toString()=="reply","Reply selection did not persist"); dialog->reject();
         {
-            const auto originalConversation=store_.selected_conversation_id(); const auto originalDraft=composer_snapshot();
+            auto originalStore = store_;
+            const auto originalDraft = composer_snapshot();
             const auto originalDrafts=composer_drafts_; const auto originalBeforeEdit=composer_before_edit_; const auto originalDraftPeer=composer_draft_peer_;
-            const auto restoreReply=qScopeGuard([this,originalConversation,originalDraft,originalDrafts,originalBeforeEdit,originalDraftPeer] { store_.set_selected_conversation(originalConversation); render_store(); apply_composer_snapshot(originalDraft); composer_drafts_=originalDrafts; composer_before_edit_=originalBeforeEdit; composer_draft_peer_=originalDraftPeer; });
+            const auto restoreReply = qScopeGuard([this, originalStore = std::move(originalStore), originalDraft,
+                                                   originalDrafts, originalBeforeEdit, originalDraftPeer]() mutable {
+                store_ = std::move(originalStore);
+                render_store();
+                apply_composer_snapshot(originalDraft);
+                composer_drafts_ = originalDrafts;
+                composer_before_edit_ = originalBeforeEdit;
+                composer_draft_peer_ = originalDraftPeer;
+            });
+            store_.apply_sync(gui_smoke_reference_sync());
             store_.set_selected_conversation("ref_user_hello_blake"); render_store(); const auto* conversation=store_.selected_conversation();
             require(conversation && !conversation->messages.empty(),"double-click reply fixture missing"); const auto target=qstr(conversation->messages.front().message_id);
             activate_smoke_window(); messages_->setFocus(); messages_->messageActivated(target);
