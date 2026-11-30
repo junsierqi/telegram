@@ -123,6 +123,7 @@ if(Qt6_FOUND)
     target_sources(app_desktop PRIVATE
         app_desktop/prepared_files.cpp app_desktop/prepared_files.h
         app_desktop/prepared_archive.cpp app_desktop/prepared_archive.h
+        app_desktop/desktop_chat_export.cpp app_desktop/desktop_chat_export.h
         app_desktop/desktop_animation_policy.cpp app_desktop/desktop_animation_policy.h
         app_desktop/native_typing.cpp app_desktop/native_typing.h
         app_desktop/native_media_layout.cpp app_desktop/native_media_layout.h

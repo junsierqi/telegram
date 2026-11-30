@@ -1,5 +1,6 @@
 #include "app_desktop/bubble_list_view.h"
 #include "app_desktop/desktop_animation_policy.h"
+#include "app_desktop/desktop_chat_export.h"
 #include "app_desktop/design_tokens.h"
 #include "app_desktop/desktop_widgets.h"
 #include "app_desktop/desktop_assets.h"
@@ -11182,8 +11183,54 @@ private:
         });
         connect(dates,&QLabel::linkActivated,dialog,[this,page=QPointer<QDialog>(dialog),state,valid,refresh](const QString& id) { if(id=="from" || id=="till") show_export_range_calendar(page,state,id=="from",valid,refresh); else if(id=="from_time" || id=="till_time") show_export_range_time(page,state,id=="from_time",valid,refresh); });
         auto* actions=new QHBoxLayout(); actions->setContentsMargins(6,10,10,10); actions->setSpacing(0); actions->addStretch(); auto* cancel=new NativeBoxButton("Cancel"); auto* start=new NativeBoxButton("Export"); start->setObjectName("chatExportStart"); for(auto* button:{cancel,start}) { button->setProperty("nativeCallFooter",true); button->setAutoDefault(false); button->setFixedHeight(34); actions->addWidget(button); } root->addLayout(actions);
-        connect(cancel,&QPushButton::clicked,dialog,&QDialog::reject); connect(start,&QPushButton::clicked,dialog,[this,page=QPointer<QDialog>(dialog),valid] { if(!valid()) { if(page) page->reject(); return; } show_native_toast("Chat export isn't available for this account yet. Your options have been kept.",page); });
-        refresh(); present_dialog(dialog); refresh_calls_dialog_palette(dialog); QTimer::singleShot(0,dialog,refreshLimit); dialog->setAccessibleDescription("Chat export options; archive export is unavailable from the current account service.");
+        const bool liveExport = args_.backend_provider == "project" && !desktop_ui::is_preview_backend(*provider);
+        if (args_.ui_workflow_smoke && liveExport && !args_.smoke_save_dir.empty()) {
+            state->path = QDir(qstr(args_.smoke_save_dir)).filePath("chat-exports");
+        }
+        const auto caption = qstr(store_.selected_conversation()->title);
+        connect(cancel, &QPushButton::clicked, dialog, &QDialog::reject);
+        connect(start, &QPushButton::clicked, dialog,
+                [this, page = QPointer<QDialog>(dialog), valid, start, scroll, state, caption, liveExport, peer] {
+            if (!valid()) { if (page) page->reject(); return; }
+            if (!liveExport) {
+                show_native_toast("Chat export isn't available for this account yet. Your options have been kept.", page);
+                return;
+            }
+            const desktop_ui::ChatExportOptions options{state->path, caption, state->from, state->till,
+                state->format != "JSON", state->format != "HTML", state->mediaMask,
+                qint64(native_export_size_mb(state->sizeIndex)) * 1024 * 1024};
+            auto cancelled = std::make_shared<std::atomic_bool>(false);
+            connect(page, &QDialog::finished, page, [cancelled] { cancelled->store(true); });
+            auto* check = new QTimer(page);
+            check->setInterval(100);
+            connect(check, &QTimer::timeout, page, [page, valid, cancelled] {
+                if (valid()) return;
+                cancelled->store(true);
+                page->reject();
+            });
+            check->start();
+            start->setEnabled(false);
+            start->setText("Exporting…");
+            scroll->setEnabled(false);
+            run_project_invite_task(page, [options, peer, cancelled](auto& backend) {
+                return desktop_ui::export_chat_history(backend, peer, options, *cancelled);
+            }, [this, page, start, scroll, check, valid](const auto& result) {
+                check->stop();
+                check->deleteLater();
+                if (!valid()) { page->reject(); return; }
+                if (!result.error.isEmpty()) {
+                    start->setText("Export");
+                    start->setEnabled(true);
+                    scroll->setEnabled(true);
+                    show_native_toast(result.error, page);
+                    return;
+                }
+                page->accept();
+                show_native_toast("Chat history exported to " + QDir::toNativeSeparators(result.directory), this);
+            });
+        });
+        refresh(); present_dialog(dialog); refresh_calls_dialog_palette(dialog); QTimer::singleShot(0,dialog,refreshLimit);
+        dialog->setAccessibleDescription(liveExport ? "Export this chat to a local folder." : "Chat export options");
     }
 
     void show_native_report_dialog(const QStringList& messageIds={},const std::string& infoTarget={}) {
@@ -29906,6 +29953,47 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 }),"report completion did not close both dialogs");
                 if(native_toast_) native_toast_->hide();
                 std::cout << "[ok ] desktop reported one broadcast from its message menu\n";
+                QImage export_image(8, 5, QImage::Format_RGB32);
+                export_image.fill(Qt::green);
+                QByteArray export_png;
+                QBuffer export_buffer(&export_png);
+                require(export_buffer.open(QIODevice::WriteOnly) && export_image.save(&export_buffer, "PNG"),
+                        "chat export photo fixture did not encode");
+                const auto exported_photo = other->send_attachment(remote.conversation.conversation_id,
+                    "<script>export safety</script>", "export.png", "image/png", export_png.toStdString());
+                require(exported_photo.ok, "chat export photo was not saved by the service");
+                for (int i = 0; i < 51; ++i) {
+                    require(other->send_message(remote.conversation.conversation_id, "Export row " + std::to_string(i)).ok,
+                            "chat export pagination fixture could not be published");
+                }
+                auto open_export = [this, &require] {
+                    QMenu menu(this);
+                    populate_header_peer_menu(&menu, *store_.selected_conversation(), false);
+                    QAction* action = nullptr;
+                    for (auto* item : menu.actions()) if (item->text() == "Export chat history") action = item;
+                    require(action, "channel menu omitted chat history export");
+                    action->trigger();
+                    auto* page = first_top_level("chatExportModal");
+                    require(page, "chat history export did not open from the header menu");
+                    return page;
+                };
+                auto* export_page = open_export();
+                auto* export_location = export_page->findChild<QLabel*>("chatExportLocation");
+                require(export_location, "chat history export lost its format control");
+                QMetaObject::invokeMethod(export_location, "linkActivated", Qt::DirectConnection, Q_ARG(QString, QString("format")));
+                auto* export_format = first_top_level("chatExportFormatModal");
+                require(export_format, "export format chooser did not open");
+                export_format->findChild<QRadioButton*>("chatExportFormat2")->click();
+                export_format->findChild<QPushButton*>("chatExportFormatSave")->click();
+                export_page->findChild<QPushButton*>("chatExportStart")->click();
+                require(wait_for([] { return !first_top_level("chatExportModal"); }),
+                        "authorized chat export did not finish");
+                if (native_toast_) native_toast_->hide();
+                const auto blocked_export = desktop_ui::export_chat_history(*other, ownedChannel,
+                    {QDir(qstr(args_.smoke_save_dir)).filePath("denied-export"), "Unavailable chat"}, std::atomic_bool(false));
+                require(!blocked_export.error.isEmpty() && blocked_export.directory.isEmpty(),
+                        "unauthorized export produced a readable archive");
+                std::cout << "[ok ] desktop exported paginated live chat history and its selected photo\n";
                 require(channel_compose_action_->isVisible() && channel_compose_action_->text() == "MUTE",
                         "subscriber notification control was not available");
                 channel_compose_action_->click();

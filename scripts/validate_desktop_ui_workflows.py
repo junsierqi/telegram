@@ -6,6 +6,8 @@ auth, contacts, group creation and media pagination still use production RPCs.
 from __future__ import annotations
 
 import argparse
+from base64 import b64decode
+import json
 import os
 import re
 from pathlib import Path
@@ -77,6 +79,8 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
     app = ServerApplication(db_file=database_path, email_sender=deliver_fixture, password_reset_sender=deliver_reset_fixture,
                             email_update_sender=deliver_update_fixture,
                             call_relay_endpoint=f"127.0.0.1:{relay.server_address[1]}")
+    # Populate a multi-page history within a single test run.
+    app.rate_limiter.configure("message_send", rate=5.0, burst=80)
     relay.call_grant = _build_call_media_grant(app.state)
     fixture_secret, _ = app.two_fa_service.begin_enable("u_alice")
     app.two_fa_service.confirm_enable("u_alice", generate_totp_code(fixture_secret))
@@ -200,6 +204,24 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "desktop restored a rich draft and another device read its updated spans" in result.stdout
             assert "desktop opened private and public channels through the same wizard and uploaded its selected photo" in result.stdout
             assert "desktop reported one broadcast from its message menu" in result.stdout
+            assert "desktop exported paginated live chat history and its selected photo" in result.stdout
+            archive, = list((Path(tmp) / "chat-exports").iterdir())
+            export = json.loads((archive / "result.json").read_text(encoding="utf-8"))
+            assert export["chat"]["title"] == "Public service fixture"
+            assert [row["text"] for row in export["messages"]] == [
+                "Broadcast from the owner", "<script>export safety</script>",
+                *(f"Export row {index}" for index in range(51)),
+            ]
+            photo = export["messages"][1]["attachment"]
+            attachment_id, = [
+                identifier for identifier, item in app.state.attachments.items() if item.filename == "export.png"
+            ]
+            attachment = app.chat_service.fetch_attachment(attachment_id=attachment_id, requester_user_id="u_bob")
+            assert (archive / photo["file"]).read_bytes() == b64decode(attachment.content_b64)
+            html = (archive / "messages.html").read_text(encoding="utf-8")
+            assert "<script>" not in html and "&lt;script&gt;export safety&lt;/script&gt;" in html
+            assert "Broadcast published from desktop" not in html
+            assert not list((Path(tmp) / "denied-export").iterdir())
             native_audio = "desktop and peer exchanged encrypted audio and honored microphone mute" in result.stdout
             native_video = "desktop and peer exchanged video and removed the remote frame on camera-off" in result.stdout
             native_share = "desktop confirmed, cancelled and stopped screen sharing through the call relay" in result.stdout
@@ -329,7 +351,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert report["message_ids"] == [reported_post["message_id"]]
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        scenarios = 41 + int(native_audio) + int(native_video) + int(native_share)
+        scenarios = 42 + int(native_audio) + int(native_video) + int(native_share)
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:
