@@ -29964,11 +29964,15 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             require(maskPixels>0 && visiblePixels>=maskPixels*.95,"native info icon missing from whole-window composite");
         };
         const auto oldStore=store_; const auto oldMode=right_info_mode_; const auto oldSize=size();
+        const auto oldProvider = client_;
+        const auto oldGeneration = session_generation_;
         const auto oldSearch=detail_member_search_->text(); const bool oldSearchShown=detail_member_search_shown_;
         const bool oldShown=!details_panel_->isHidden(),oldLegacy=legacy_info_cover_;
         const auto oldDraft=composer_snapshot(); const auto oldDrafts=composer_drafts_;
         const auto oldPeer=composer_draft_peer_; const auto oldBefore=composer_before_edit_;
         const auto restore=qScopeGuard([&] {
+            client_ = oldProvider;
+            session_generation_ = oldGeneration;
             store_=oldStore; legacy_info_cover_=oldLegacy; resize(oldSize);
             conversation_->setText(qstr(store_.selected_conversation_id()));
             set_right_info_mode(oldMode); render_store(); set_details_panel_visible(oldShown);
@@ -29978,8 +29982,16 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             detail_member_search_shown_=oldSearchShown; update_info_member_search();
         });
         modal_host_->dismissAll(); resize(1100,720);
+        auto sample = gui_smoke_reference_sync();
+        auto peer = std::find_if(sample.conversations.begin(), sample.conversations.end(),
+            [](const auto& value) { return value.conversation_id == "ref_group_three"; });
+        require(peer != sample.conversations.end() && peer->participant_user_ids.size() == 3,
+                "right-side info group fixture is unavailable");
+        peer->participant_user_ids.front() = "alice";
+        client_ = desktop_ui::make_preview_backend(sample, "alice");
+        ++session_generation_;
         store_.set_current_user("alice");
-        store_.apply_sync(gui_smoke_reference_sync());
+        store_.apply_sync(sample);
         store_.set_selected_conversation("ref_group_three"); conversation_->setText("ref_group_three");
         require(store_.selected_conversation(), "right-side info fixture could not select its group");
         set_details_panel_visible(true);
@@ -30046,9 +30058,6 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             }
         }
         require(foundSelf,"info member self fixture missing");
-        auto sample=gui_smoke_reference_sync();
-        auto peer=std::find_if(sample.conversations.begin(),sample.conversations.end(),[](const auto& value) { return value.conversation_id=="ref_group_three"; });
-        require(peer!=sample.conversations.end(),"search fixture group missing");
         for(int i=3;i<19;++i) peer->participant_user_ids.push_back("search_peer_"+std::to_string(i));
         store_.apply_sync(sample); set_right_info_mode(RightInfoMode::Members); render_store(); qApp->processEvents();
         require(detail_member_search_button_->isHidden(),"19 members enabled native20-member search");
