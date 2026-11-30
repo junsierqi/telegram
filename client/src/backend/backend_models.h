@@ -517,6 +517,25 @@ struct CallHistoryResult {
     std::string error_message;
 };
 
+struct ChatFolder {
+    std::string id;
+    std::string name;
+    std::vector<std::string> categories;
+    std::vector<std::string> included;
+    std::vector<std::string> excluded;
+    bool exclude_archived = true;
+    bool exclude_read = false;
+    bool exclude_muted = false;
+};
+
+struct ChatFoldersResult {
+    bool ok = false;
+    long long revision = 0;
+    std::vector<ChatFolder> folders;
+    std::string error_code;
+    std::string error_message;
+};
+
 struct RemoteRendezvousResult {
     bool ok {false};
     std::string remote_session_id;

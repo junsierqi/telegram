@@ -2543,6 +2543,68 @@ AckResult ControlPlaneClient::delete_call_history(const std::string& call_id, bo
     return parse_ack_response(send_and_wait("call_history_delete_request", payload), "call_history_changed");
 }
 
+backend::ChatFoldersResult parse_chat_folders_event(const std::string& response) {
+    backend::ChatFoldersResult result;
+    const auto payload = parse_payload(response);
+    if (extract_type(response) != "chat_folders_response" || !payload) {
+        capture_error(result, payload ? &*payload : nullptr, "bad_response");
+        return result;
+    }
+    const auto* rows = find_member(*payload, "folders");
+    if (!rows || !rows->is_array()) { result.error_code = "bad_response"; return result; }
+    const auto strings = [](const JsonObject& object, const char* name) {
+        std::vector<std::string> result;
+        if (const auto* field = find_member(object, name); field && field->is_array()) {
+            for (const auto& entry : *field->as_array()) if (entry.is_string()) result.push_back(*entry.as_string());
+        }
+        return result;
+    };
+    for (const auto& row : *rows->as_array()) {
+        const auto* object = row.as_object();
+        if (!object) continue;
+        backend::ChatFolder folder;
+        folder.id = extract_string(*object, "folder_id");
+        folder.name = extract_string(*object, "name");
+        folder.categories = strings(*object, "categories");
+        folder.included = strings(*object, "included_conversation_ids");
+        folder.excluded = strings(*object, "excluded_conversation_ids");
+        folder.exclude_archived = extract_bool(*object, "exclude_archived", true);
+        folder.exclude_read = extract_bool(*object, "exclude_read");
+        folder.exclude_muted = extract_bool(*object, "exclude_muted");
+        if (!folder.id.empty() && !folder.name.empty()) result.folders.push_back(std::move(folder));
+    }
+    result.revision = extract_number(*payload, "revision");
+    result.ok = true;
+    return result;
+}
+
+backend::ChatFoldersResult ControlPlaneClient::get_chat_folders() {
+    const auto response = send_and_wait("chat_folders_get_request", "{}");
+    if (!response) return {false, 0, {}, "transport_error", {}};
+    return parse_chat_folders_event(*response);
+}
+
+backend::ChatFoldersResult ControlPlaneClient::set_chat_folders(
+    long long revision, const std::vector<backend::ChatFolder>& folders) {
+    std::string payload = "{\"expected_revision\":" + std::to_string(revision) + ",\"folders\":[";
+    const char* separator = "";
+    for (const auto& folder : folders) {
+        payload += separator;
+        separator = ",";
+        payload += "{\"folder_id\":" + quote(folder.id) + ",\"name\":" + quote(folder.name)
+            + ",\"categories\":" + quote_string_array(folder.categories)
+            + ",\"included_conversation_ids\":" + quote_string_array(folder.included)
+            + ",\"excluded_conversation_ids\":" + quote_string_array(folder.excluded)
+            + ",\"exclude_archived\":" + (folder.exclude_archived ? "true" : "false")
+            + ",\"exclude_read\":" + (folder.exclude_read ? "true" : "false")
+            + ",\"exclude_muted\":" + (folder.exclude_muted ? "true}" : "false}");
+    }
+    payload += "]}";
+    const auto response = send_and_wait("chat_folders_update_request", payload);
+    if (!response) return {false, 0, {}, "transport_error", {}};
+    return parse_chat_folders_event(*response);
+}
+
 RemoteInputAckResult ControlPlaneClient::remote_input_event(
     const std::string& remote_session_id,
     const std::string& kind,

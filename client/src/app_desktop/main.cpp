@@ -12110,6 +12110,7 @@ private:
 
     void apply_frontend_push(const std::string& type,const std::string& envelope,bool update=true) {
         if(type=="typing_pulse") { handle_typing_pulse_push(envelope); return; }
+        if (type == "chat_folders_response") { apply_project_chat_folders(transport::parse_chat_folders_event(envelope)); return; }
         if (type == "call_history_changed") { refresh_open_call_history(); return; }
         if (type == "call_state") {
             const auto event = transport::parse_call_state_event(envelope);
@@ -17393,7 +17394,142 @@ protected:
         return "folders/"+QString::fromLatin1(QCryptographicHash::hash(qstr(store_.account_scope()).toUtf8(),QCryptographicHash::Sha256).toHex())+"/items";
     }
 
-    QVariantList native_chat_folders() const { return QSettings().value(native_folder_settings_key()).toList(); }
+    bool uses_project_account_provider() const {
+        return client_ && args_.backend_provider == "project" && !desktop_ui::is_preview_backend(*client_)
+            && !store_.current_user_id().empty();
+    }
+
+    bool project_chat_folders_loaded() const {
+        return uses_project_account_provider() && project_folders_.has_value()
+            && project_folders_generation_ == session_generation_;
+    }
+
+    static QVariantMap native_folder_fields(const backend::ChatFolder& folder) {
+        const auto strings = [](const std::vector<std::string>& values) {
+            QStringList result;
+            for (const auto& value : values) result.push_back(qstr(value));
+            return result;
+        };
+        return {{"id", qstr(folder.id)}, {"name", qstr(folder.name)}, {"categories", strings(folder.categories)},
+            {"included", strings(folder.included)}, {"excluded", strings(folder.excluded)}, {"all", false},
+            {"exclude_archived", folder.exclude_archived}, {"unread", folder.exclude_read}, {"exclude_muted", folder.exclude_muted}};
+    }
+
+    QVariantList native_chat_folders() const {
+        if (project_chat_folders_loaded() && project_folders_->revision > 0) {
+            QVariantList folders;
+            for (const auto& folder : project_folders_->folders) folders.push_back(native_folder_fields(folder));
+            return folders;
+        }
+        return QSettings().value(native_folder_settings_key()).toList();
+    }
+
+    bool apply_project_chat_folders(const backend::ChatFoldersResult& result) {
+        if (!result.ok || !uses_project_account_provider()
+            || (project_chat_folders_loaded() && result.revision < project_folders_->revision)) return false;
+        project_folders_ = result;
+        project_folders_generation_ = session_generation_;
+        refresh_custom_folder_tabs();
+        render_conversation_list();
+        if (auto* folders = first_top_level("nativeFoldersModal")) {
+            if (auto* draw = folders->findChild<QAction*>("projectFolderRowsRefresh")) draw->trigger();
+        }
+        return true;
+    }
+
+    void load_project_chat_folders() {
+        if (!has_project_direct_chat_service()) return;
+        const auto owner = QPointer<DesktopWindow>(this);
+        const auto provider = client_;
+        const auto generation = session_generation_;
+        const auto scope = store_.account_scope();
+        std::thread([owner, provider, generation, scope] {
+            const auto result = provider->get_chat_folders();
+            QMetaObject::invokeMethod(qApp, [owner, provider, generation, scope, result] {
+                if (!owner || owner->shutting_down_ || owner->client_ != provider || owner->session_generation_ != generation
+                    || owner->store_.account_scope() != scope) return;
+                if (owner->apply_project_chat_folders(result)) return;
+                if (owner->project_chat_folders_loaded()) return;
+                if (auto* page = owner->first_top_level("nativeFoldersModal")) {
+                    if (auto* label = page->findChild<QLabel*>("projectFolderLoadStatus")) {
+                        label->setText(result.error_message.empty() ? QString("Could not load your folders. Reopen this page to retry.")
+                                                                   : qstr(result.error_message));
+                    }
+                }
+            }, Qt::QueuedConnection);
+        }).detach();
+    }
+
+    std::vector<backend::ChatFolder> project_chat_folder_payload(const QVariantList& items) const {
+        std::vector<backend::ChatFolder> result;
+        const auto convert = [](const QStringList& values) {
+            std::vector<std::string> result;
+            for (const auto& value : values) result.push_back(str(value));
+            return result;
+        };
+        for (const auto& item : items) {
+            const auto data = item.toMap();
+            backend::ChatFolder folder;
+            folder.id = str(data.value("id").toString());
+            folder.name = str(data.value("name").toString());
+            folder.categories = convert(data.value("all").toBool()
+                ? QStringList{"contacts", "non_contacts", "groups", "channels", "bots"}
+                : data.value("categories").toStringList());
+            folder.included = convert(data.value("included").toStringList());
+            folder.excluded = convert(data.value("excluded").toStringList());
+            folder.exclude_archived = data.value("exclude_archived", true).toBool();
+            folder.exclude_read = data.value("unread").toBool();
+            folder.exclude_muted = data.value("exclude_muted").toBool();
+            if (project_folders_->revision == 0) {
+                const auto lost = [this](const auto& id) { return loaded_info_conversation(id) == nullptr; };
+                std::erase_if(folder.included, lost);
+                std::erase_if(folder.excluded, lost);
+                if (folder.categories.empty() && folder.included.empty()) continue;
+            }
+            result.push_back(std::move(folder));
+        }
+        return result;
+    }
+
+    void save_chat_folders(const QVariantList& folders, QDialog* editor, QPointer<QDialog> owner, QLabel* error) {
+        const QPointer<QDialog> page(editor);
+        const auto finish = [this, page, owner] {
+            if (!page || !page->isVisible()) return;
+            refresh_custom_folder_tabs();
+            render_conversation_list();
+            page->accept();
+            if (owner) owner->accept();
+            show_native_folders_page();
+        };
+        if (!uses_project_account_provider()) {
+            QSettings().setValue(native_folder_settings_key(), folders);
+            finish();
+            return;
+        }
+        if (!project_chat_folders_loaded() || !client_->is_connected()) {
+            error->setText("Connect to the account service to save folders.");
+            return;
+        }
+        if (page->property("projectFoldersSaving").toBool()) return;
+        page->setProperty("projectFoldersSaving", true);
+        page->setEnabled(false);
+        error->clear();
+        run_project_invite_task(page,
+            [revision = project_folders_->revision, payload = project_chat_folder_payload(folders)](auto& backend) {
+                return backend.set_chat_folders(revision, payload);
+            }, [this, page, error, finish](const auto& result) {
+                page->setProperty("projectFoldersSaving", false);
+                page->setEnabled(true);
+                if (!result.ok) {
+                    error->setText(result.error_message.empty() ? QString("Your folders could not be saved. Try again.")
+                                                               : qstr(result.error_message));
+                    if (result.error_code == "chat_folders_conflict") load_project_chat_folders();
+                    return;
+                }
+                apply_project_chat_folders(result);
+                finish();
+            }, false);
+    }
 
     void select_native_folder(const QString& id) {
         selected_native_folder_=id; sidebar_folder_=SidebarFolder::All; refresh_sidebar_folder_tabs(); render_conversation_list();
@@ -17413,36 +17549,129 @@ protected:
         sidebar_folders_tabs_->setVisible(!folders.empty()); sidebar_folders_scroll_->setVisible(!folders.empty());
     }
 
-    void show_native_folder_chats(const QString& title,const QStringList& initial,std::function<void(QStringList)> apply) {
-        auto sheet=native_settings_sheet(title,"folderChatPickerModal",560); auto selected=std::make_shared<QSet<QString>>(initial.begin(),initial.end());
-        for(const auto& conversation:store_.conversations()) { const auto id=qstr(conversation.conversation_id); auto* check=new NativeCheckBox(qstr(conversation.title)); check->setFixedHeight(48); check->setStyleSheet("padding:0 22px;background:transparent;font-size:13px;"); check->setChecked(selected->contains(id)); check->setProperty("conversationId",id); sheet.body->addWidget(check); QObject::connect(check,&QCheckBox::toggled,sheet.dialog,[selected,id](bool checked) { if(checked) selected->insert(id); else selected->remove(id); }); }
-        sheet.body->addStretch(); auto* done=new QPushButton("Save"); done->setObjectName("ghost"); sheet.body->addWidget(done); QObject::connect(done,&QPushButton::clicked,sheet.dialog,[dialog=sheet.dialog,selected,apply] { apply(QStringList(selected->values())); dialog->accept(); }); present_dialog(sheet.dialog);
+    QString native_folder_peer_category(const telegram_like::client::app_desktop::DesktopConversation& peer) const {
+        if(peer.peer_kind=="group" || peer.peer_kind=="supergroup") return "groups";
+        if(peer.peer_kind=="channel") return "channels";
+        if(peer.peer_kind=="bot") return "bots";
+        if(peer.peer_kind=="user" && client_ && desktop_ui::is_preview_backend(*client_)) return desktop_ui::preview_peer_details(*client_,peer.conversation_id).contact ? "contacts" : "non_contacts";
+        if (peer.peer_kind == "user" && has_project_direct_chat_service() && !is_saved_messages_peer(peer)
+            && contact_cache_loaded_ && contact_cache_owner_.lock() == client_) {
+            return contact_ids_.contains(peer_user_id_for(peer)) ? "contacts" : "non_contacts";
+        }
+        return {}; // Unknown metadata is not an inferred contact or bot type.
+    }
+
+    bool native_folder_contains(const QVariantMap& folder,const telegram_like::client::app_desktop::DesktopConversation& peer) const {
+        const auto id=qstr(peer.conversation_id);
+        if(folder.value("excluded").toStringList().contains(id)) return false;
+        if(folder.value("included").toStringList().contains(id)) return true;
+        const auto category=native_folder_peer_category(peer);
+        if(!folder.value("all").toBool() && (category.isEmpty() || !folder.value("categories").toStringList().contains(category))) return false;
+        if(folder.value("exclude_archived",true).toBool() && peer.archived) return false;
+        if(folder.value("unread",false).toBool() && peer.unread_count==0) return false;
+        if(folder.value("exclude_muted",false).toBool() && (peer.muted_until_ms<0 || peer.muted_until_ms>QDateTime::currentMSecsSinceEpoch())) return false;
+        return true;
+    }
+
+    void show_native_folder_chats(const QString& title,const QStringList& initial,const QStringList& initialTypes,bool excluding,std::function<void(QStringList,QStringList)> apply) {
+        const auto provider=client_; const auto generation=session_generation_; const auto actor=store_.current_user_id(),scope=store_.account_scope(); const QPointer<QDialog> owner(modal_host_->activeDialog());
+        auto sheet=native_settings_sheet(title,"folderChatPickerModal",560); const QPointer<QDialog> page(sheet.dialog);
+        const auto valid=[this,page,owner,provider,generation,actor,scope] { const bool ok=page && owner && provider==client_ && generation==session_generation_ && actor==store_.current_user_id() && scope==store_.account_scope(); if(!ok && page) page->reject(); return ok; };
+        auto selected=std::make_shared<QSet<QString>>(initial.begin(),initial.end()); auto types=std::make_shared<QSet<QString>>(initialTypes.begin(),initialTypes.end());
+        auto* search=new QLineEdit(); search->setObjectName("folderPeerSearch"); search->setPlaceholderText("Search"); search->setClearButtonEnabled(true); sheet.body->addWidget(search);
+        native_settings_section(sheet.body,"Chat types");
+        const QVector<QPair<QString,QString>> choices=excluding ? QVector<QPair<QString,QString>>{{"muted","Muted"},{"read","Read"},{"archived","Archived"}} : QVector<QPair<QString,QString>>{{"contacts","Contacts"},{"non_contacts","Non-contacts"},{"groups","Groups"},{"channels","Channels"},{"bots","Bots"}};
+        for(const auto& choice:choices) { auto* check=new NativeCheckBox(choice.second); check->setObjectName("folderTypeOption"); check->setProperty("folderType",choice.first); check->setFixedHeight(44); check->setContentsMargins(22,0,10,0); check->setChecked(types->contains(choice.first)); sheet.body->addWidget(check); QObject::connect(check,&QCheckBox::toggled,page,[types,key=choice.first](bool on) { if(on) types->insert(key); else types->remove(key); }); }
+        native_settings_section(sheet.body,"Chats");
+        for(const auto& conversation:store_.conversations()) { const auto id=qstr(conversation.conversation_id); auto* check=new NativeCheckBox(peer_display_title(conversation)); check->setObjectName("folderPeerOption"); check->setFixedHeight(48); check->setStyleSheet("padding:0 22px;background:transparent;font-size:13px;"); check->setChecked(selected->contains(id)); check->setProperty("conversationId",id); sheet.body->addWidget(check); QObject::connect(check,&QCheckBox::toggled,page,[selected,id](bool checked) { if(checked) selected->insert(id); else selected->remove(id); }); }
+        auto* empty=new QLabel("No chats found"); empty->setObjectName("folderSearchEmpty"); empty->setContentsMargins(22,12,22,12); empty->hide(); sheet.body->addWidget(empty);
+        QObject::connect(search,&QLineEdit::textChanged,page,[page,empty](const QString& text) { int shown=0; for(auto* widget:page->findChildren<QWidget*>("folderPeerOption")) { auto* check=dynamic_cast<NativeCheckBox*>(widget); const bool match=check && (check->text().contains(text.trimmed(),Qt::CaseInsensitive) || check->property("conversationId").toString().contains(text.trimmed(),Qt::CaseInsensitive)); widget->setVisible(match); shown+=match; } empty->setVisible(!shown); });
+        sheet.body->addStretch(); auto* actions=new QHBoxLayout(); actions->addStretch(); auto* cancel=new QPushButton("Cancel"); cancel->setObjectName("folderPickerCancel"); auto* done=new QPushButton("Save"); done->setObjectName("folderPickerSave"); actions->addWidget(cancel); actions->addWidget(done); sheet.body->addLayout(actions);
+        QObject::connect(cancel,&QPushButton::clicked,page,&QDialog::reject); QObject::connect(owner,&QDialog::finished,page,&QDialog::reject);
+        QObject::connect(done,&QPushButton::clicked,page,[page,valid,selected,types,apply] { if(!valid()) return; QStringList ids(selected->values()),flags(types->values()); ids.sort(); flags.sort(); apply(ids,flags); page->accept(); }); present_dialog(sheet.dialog); search->setFocus();
     }
 
     void show_native_folders_page() {
-        auto sheet=native_settings_sheet("Chat Folders","nativeFoldersModal",580); native_settings_help(sheet.body,"Create folders for different groups of chats and switch between them from the chat list."); native_settings_row(sheet.body,"All Chats",{},"chat")->setEnabled(false);
-        for(const auto& item:native_chat_folders()) { const auto folder=item.toMap(); auto* row=native_settings_row(sheet.body,folder.value("name").toString(),{},"folder"); QObject::connect(row,&QPushButton::clicked,sheet.dialog,[this,folder,owner=QPointer<QDialog>(sheet.dialog)] { show_native_folder_editor(folder,owner); }); }
-        auto* create=native_settings_row(sheet.body,"Create New Folder",{},"add"); QObject::connect(create,&QPushButton::clicked,sheet.dialog,[this,owner=QPointer<QDialog>(sheet.dialog)] { show_native_folder_editor({},owner); }); native_settings_help(sheet.body,"Folders are stored on this device for the current account."); sheet.body->addStretch(); present_dialog(sheet.dialog);
+        auto sheet=native_settings_sheet("Chat Folders","nativeFoldersModal",580); const QPointer<QDialog> page(sheet.dialog); const auto provider=client_; const auto generation=session_generation_; const auto actor=store_.current_user_id(),scope=store_.account_scope();
+        const auto valid=[this,page,provider,generation,actor,scope] { const bool ok=page && provider==client_ && generation==session_generation_ && actor==store_.current_user_id() && scope==store_.account_scope(); if(!ok && page) page->reject(); return ok; };
+        native_settings_help(sheet.body,"Create folders for different groups of chats and switch between them from the chat list."); native_settings_row(sheet.body,"All Chats",{},"chat")->setEnabled(false);
+        auto* items = new QWidget(sheet.dialog);
+        auto* rows = new QVBoxLayout(items);
+        rows->setContentsMargins(0,0,0,0); rows->setSpacing(0);
+        sheet.body->addWidget(items);
+        const bool project = uses_project_account_provider();
+        auto* status = new QLabel(sheet.dialog);
+        status->setObjectName("projectFolderLoadStatus"); status->setWordWrap(true);
+        status->setContentsMargins(22,6,22,6); status->setText("Loading folders...");
+        sheet.body->addWidget(status);
+        auto* create=native_settings_row(sheet.body,"Create New Folder",{},"add");
+        create->setObjectName("folderCreateAction");
+        QObject::connect(create,&QPushButton::clicked,page,[this,page,valid] { if(valid()) show_native_folder_editor({},page); });
+        const auto draw = [this, page, valid, rows, status, create, project] {
+            if (!valid()) return;
+            const bool available = !project || project_chat_folders_loaded();
+            status->setVisible(!available);
+            create->setEnabled(available);
+            while (auto* old = rows->takeAt(0)) {
+                if (auto* widget = old->widget()) { widget->hide(); widget->deleteLater(); }
+                delete old;
+            }
+            if (!available) return;
+            for (const auto& item : native_chat_folders()) {
+                const auto id = item.toMap().value("id").toString();
+                auto* row = native_settings_row(rows,item.toMap().value("name").toString(),{},"folder");
+                row->setProperty("nativeFolderId",id);
+                QObject::connect(row,&QPushButton::clicked,page,[this,id,page,valid] {
+                    if (!valid()) return;
+                    for (const auto& current:native_chat_folders()) {
+                        if (current.toMap().value("id").toString() == id) {
+                            show_native_folder_editor(current.toMap(),page);
+                            return;
+                        }
+                    }
+                    show_native_toast("This folder is no longer available.",page);
+                });
+            }
+        };
+        if (project) {
+            auto* update = new QAction(sheet.dialog);
+            update->setObjectName("projectFolderRowsRefresh");
+            QObject::connect(update, &QAction::triggered, page, draw);
+        }
+        native_settings_help(sheet.body, project ? "Folders sync across your devices." : "Folders are stored on this device for the current account.");
+        sheet.body->addStretch(); draw(); present_dialog(sheet.dialog);
+        if (project) {
+            if (client_->is_connected()) load_project_chat_folders();
+            else if (!project_chat_folders_loaded()) status->setText("Connect to load your folders.");
+        }
     }
 
     void show_native_folder_editor(QVariantMap existing,QPointer<QDialog> owner) {
-        const bool editing=!existing.value("id").toString().isEmpty(); auto sheet=native_settings_sheet(editing ? "Edit Folder" : "New Folder","nativeFolderEditorModal",600);
-        auto* name=new QLineEdit(existing.value("name").toString()); name->setObjectName("folderNameInput"); name->setPlaceholderText("Folder name"); name->setMaxLength(12); auto* name_row=new QHBoxLayout(); name_row->setContentsMargins(22,8,22,14); name_row->addWidget(name); sheet.body->addLayout(name_row);
+        const bool editing=!existing.value("id").toString().isEmpty(); const auto original=existing; const auto provider=client_; const auto generation=session_generation_; const auto actor=store_.current_user_id(),scope=store_.account_scope();
+        auto sheet=native_settings_sheet(editing ? "Edit Folder" : "New Folder","nativeFolderEditorModal",600); const QPointer<QDialog> page(sheet.dialog);
+        const auto valid=[this,page,owner,provider,generation,actor,scope] { const bool ok=page && owner && provider==client_ && generation==session_generation_ && actor==store_.current_user_id() && scope==store_.account_scope(); if(!ok && page) page->reject(); return ok; };
+        auto* name=new QLineEdit(existing.value("name").toString()); name->setObjectName("folderNameInput"); name->setPlaceholderText("Folder name"); name->setMaxLength(12); auto* nameRow=new QHBoxLayout(); nameRow->setContentsMargins(22,8,22,14); nameRow->addWidget(name); sheet.body->addLayout(nameRow);
         auto included=std::make_shared<QStringList>(existing.value("included").toStringList()); auto excluded=std::make_shared<QStringList>(existing.value("excluded").toStringList());
-        native_settings_section(sheet.body,"Included Chats"); auto* all=new NativeCheckBox("All chats"); all->setObjectName("folderIncludeAll"); all->setFixedHeight(44); all->setStyleSheet("padding:0 22px;background:transparent;");all->setContentsMargins(22,0,10,0); all->setChecked(existing.value("all",false).toBool()); sheet.body->addWidget(all);
-        auto* include=native_settings_row(sheet.body,"Add Chats",QString::number(included->size()),"add"); QObject::connect(include,&QPushButton::clicked,sheet.dialog,[this,include=QPointer<NativeSettingsRow>(include),included] { show_native_folder_chats("Included Chats",*included,[include,included](QStringList ids) { *included=ids; if(include) include->setValue(QString::number(ids.size())); }); });
-        native_settings_section(sheet.body,"Excluded Chats"); auto* exclude=native_settings_row(sheet.body,"Exclude Chats",QString::number(excluded->size()),"remove"); QObject::connect(exclude,&QPushButton::clicked,sheet.dialog,[this,exclude=QPointer<NativeSettingsRow>(exclude),excluded] { show_native_folder_chats("Excluded Chats",*excluded,[exclude,excluded](QStringList ids) { *excluded=ids; if(exclude) exclude->setValue(QString::number(ids.size())); }); });
-        auto* unread=new NativeCheckBox("Unread chats only"); unread->setFixedHeight(44); unread->setStyleSheet("padding:0 22px;background:transparent;"); unread->setChecked(existing.value("unread",false).toBool()); sheet.body->addWidget(unread);
-        auto* archived=new NativeCheckBox("Exclude archived chats"); archived->setFixedHeight(44); archived->setStyleSheet("padding:0 22px;background:transparent;"); archived->setChecked(existing.value("exclude_archived",true).toBool()); sheet.body->addWidget(archived);
-        auto* error=new QLabel(); error->setStyleSheet("color:#d75a5a;padding:8px 22px;background:transparent;"); error->setWordWrap(true); sheet.body->addWidget(error); sheet.body->addStretch();
+        auto categories=std::make_shared<QStringList>(existing.value("categories").toStringList()); if(existing.value("all").toBool()) *categories={"contacts","non_contacts","groups","channels","bots"};
+        auto exclusions=std::make_shared<QStringList>(); if(existing.value("exclude_archived",true).toBool()) exclusions->append("archived"); if(existing.value("unread").toBool()) exclusions->append("read"); if(existing.value("exclude_muted").toBool()) exclusions->append("muted");
+        native_settings_section(sheet.body,"Included Chats"); auto* include=native_settings_row(sheet.body,"Add Chats",{},"add"); include->setObjectName("folderIncludeChats");
+        native_settings_section(sheet.body,"Excluded Chats"); auto* exclude=native_settings_row(sheet.body,"Exclude Chats",{},"remove"); exclude->setObjectName("folderExcludeChats");
+        const auto refresh=[included,excluded,categories,exclusions,include,exclude] { include->setValue(QString("%1 types, %2 chats").arg(categories->size()).arg(included->size())); exclude->setValue(QString("%1 types, %2 chats").arg(exclusions->size()).arg(excluded->size())); }; refresh();
+        QObject::connect(include,&QPushButton::clicked,page,[this,included,excluded,categories,refresh,valid] { if(!valid()) return; show_native_folder_chats("Included Chats",*included,*categories,false,[included,excluded,categories,refresh](QStringList ids,QStringList flags) { *included=ids; *categories=flags; for(const auto& id:ids) excluded->removeAll(id); refresh(); }); });
+        QObject::connect(exclude,&QPushButton::clicked,page,[this,included,excluded,exclusions,refresh,valid] { if(!valid()) return; show_native_folder_chats("Excluded Chats",*excluded,*exclusions,true,[included,excluded,exclusions,refresh](QStringList ids,QStringList flags) { *excluded=ids; *exclusions=flags; for(const auto& id:ids) included->removeAll(id); refresh(); }); });
+        if(!uses_project_account_provider() && (!provider || !desktop_ui::is_preview_backend(*provider))) native_settings_help(sheet.body,"Contact and bot categories require account-service metadata. Explicit chats and known group/channel types remain available.");
+        auto* error=new QLabel(); error->setObjectName("folderEditorError"); error->setStyleSheet("color:#d75a5a;padding:8px 22px;background:transparent;"); error->setWordWrap(true); sheet.body->addWidget(error); sheet.body->addStretch();
+        const auto unchanged=[this,editing,original,error] { if(!editing) return true; for(const auto& item:native_chat_folders()) if(item.toMap().value("id")==original.value("id")) { if(item.toMap()==original) return true; error->setText("This folder changed. Reopen it before saving."); return false; } error->setText("This folder was deleted."); return false; };
         auto* actions=new QHBoxLayout(); actions->setContentsMargins(12,8,12,8);
-        if(editing) { auto* remove=new QPushButton("Delete Folder"); remove->setObjectName("ghost"); actions->addWidget(remove); QObject::connect(remove,&QPushButton::clicked,sheet.dialog,[this,existing,dialog=QPointer<QDialog>(sheet.dialog),owner] { if(ask_confirmation(this,"Delete Folder","Delete this folder? Your chats will be kept.","Delete",true)!=QMessageBox::Yes) return; auto folders=native_chat_folders(); for(auto i=folders.begin();i!=folders.end();) { if(i->toMap().value("id")==existing.value("id")) i=folders.erase(i); else ++i; } QSettings().setValue(native_folder_settings_key(),folders); refresh_custom_folder_tabs(); render_conversation_list(); if(dialog) dialog->accept(); if(owner) owner->accept(); show_native_folders_page(); }); }
-        actions->addStretch(); auto* cancel=new QPushButton("Cancel"); cancel->setObjectName("ghost"); actions->addWidget(cancel); auto* save=new QPushButton("Save"); save->setObjectName("ghost"); actions->addWidget(save); sheet.body->addLayout(actions); QObject::connect(cancel,&QPushButton::clicked,sheet.dialog,&QDialog::reject);
-        QObject::connect(save,&QPushButton::clicked,sheet.dialog,[this,existing,owner,dialog=QPointer<QDialog>(sheet.dialog),name,all,included,excluded,unread,archived,error]() mutable {
+        if(editing) { auto* remove=new QPushButton("Delete Folder"); remove->setObjectName("folderDelete"); actions->addWidget(remove); QObject::connect(remove,&QPushButton::clicked,page,[this,original,page,owner,valid,unchanged,error] { if(!valid() || !unchanged()) return; if(ask_confirmation(this,"Delete Folder","Delete this folder? Your chats will be kept.","Delete",true)!=QMessageBox::Yes || !valid() || !unchanged()) return; auto folders=native_chat_folders(); for(auto i=folders.begin();i!=folders.end();) { if(i->toMap().value("id")==original.value("id")) i=folders.erase(i); else ++i; } save_chat_folders(folders,page,owner,error); }); }
+        actions->addStretch(); auto* cancel=new QPushButton("Cancel"); cancel->setObjectName("folderEditorCancel"); actions->addWidget(cancel); auto* save=new QPushButton("Save"); save->setObjectName("folderEditorSave"); actions->addWidget(save); sheet.body->addLayout(actions); QObject::connect(cancel,&QPushButton::clicked,page,&QDialog::reject);
+        QObject::connect(save,&QPushButton::clicked,page,[this,existing,owner,page,name,included,excluded,categories,exclusions,error,valid,unchanged]() mutable {
+            if(!valid() || !unchanged()) return;
             if(name->text().trimmed().isEmpty()) { error->setText("Enter a folder name."); name->setFocus(); return; }
-            bool has_chat=all->isChecked(); for(const auto& id:*included) has_chat=has_chat || !excluded->contains(id); if(!has_chat) { error->setText("Include at least one chat."); return; }
-            if(existing.value("id").toString().isEmpty()) existing["id"]=QUuid::createUuid().toString(QUuid::WithoutBraces); existing["name"]=name->text().trimmed(); existing["all"]=all->isChecked(); existing["included"]=*included; existing["excluded"]=*excluded; existing["unread"]=unread->isChecked(); existing["exclude_archived"]=archived->isChecked();
-            auto folders=native_chat_folders(); bool replaced=false; for(auto& folder:folders) if(folder.toMap().value("id")==existing.value("id")) { folder=existing; replaced=true; break; } if(!replaced) folders.push_back(existing); QSettings().setValue(native_folder_settings_key(),folders); refresh_custom_folder_tabs(); render_conversation_list(); if(dialog) dialog->accept(); if(owner) owner->accept(); show_native_folders_page();
+            if(categories->isEmpty() && included->isEmpty()) { error->setText("Include at least one chat or chat type."); return; }
+            if(categories->size()==5 && *exclusions==QStringList{"archived"} && included->isEmpty() && excluded->isEmpty()) { error->setText("This folder would be the same as All Chats."); return; }
+            if(existing.value("id").toString().isEmpty()) existing["id"]=QUuid::createUuid().toString(QUuid::WithoutBraces); existing["name"]=name->text().trimmed(); existing["all"]=false; existing["categories"]=*categories; existing["included"]=*included; existing["excluded"]=*excluded; existing["unread"]=exclusions->contains("read"); existing["exclude_archived"]=exclusions->contains("archived"); existing["exclude_muted"]=exclusions->contains("muted");
+            auto folders=native_chat_folders(); bool replaced=false; for(auto& folder:folders) if(folder.toMap().value("id")==existing.value("id")) { folder=existing; replaced=true; break; } if(!replaced) folders.push_back(existing); save_chat_folders(folders,page,owner,error);
         }); present_dialog(sheet.dialog); name->setFocus();
     }
 
@@ -29468,6 +29697,60 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 if (history) history->findChild<QPushButton*>("callsClose")->click();
                 std::cout << "[ok ] Calls displayed real records and confirmed account-only clearing\n";
             }
+            {
+                show_native_folders_page();
+                auto* foldersPage = first_top_level("nativeFoldersModal");
+                auto* create = foldersPage ? foldersPage->findChild<QPushButton*>("folderCreateAction") : nullptr;
+                require(create && wait_for([create] { return create->isEnabled(); }), "Chat Folders did not load its account data");
+                create->click();
+                auto* editor = first_top_level("nativeFolderEditorModal");
+                auto* name = editor ? editor->findChild<QLineEdit*>("folderNameInput") : nullptr;
+                auto* include = editor ? editor->findChild<QPushButton*>("folderIncludeChats") : nullptr;
+                auto* save = editor ? editor->findChild<QPushButton*>("folderEditorSave") : nullptr;
+                require(name && include && save, "Chat Folder editor is missing its normal controls");
+                name->setText("Desktop Pals");
+                include->click();
+                auto* picker = first_top_level("folderChatPickerModal");
+                auto* accept = picker ? picker->findChild<QPushButton*>("folderPickerSave") : nullptr;
+                NativeCheckBox* pick = nullptr;
+                if (picker) for (auto* item : picker->findChildren<NativeCheckBox*>("folderPeerOption")) {
+                    if (item->property("conversationId").toString() == "conv_alice_bob") pick = item;
+                }
+                require(pick && accept, "Chat Folder picker did not show the authorized conversation");
+                pick->setChecked(true);
+                accept->click();
+                save->click();
+                require(wait_for([this] { return project_chat_folders_loaded() && project_folders_->folders.size() == 1
+                    && !first_top_level("nativeFolderEditorModal"); }), "Save did not load the new folder from the service");
+                const auto authenticated = client_->get_chat_folders();
+                require(authenticated.ok && authenticated.folders.size() == 1 && authenticated.folders.front().name == "Desktop Pals"
+                    && authenticated.folders.front().included == std::vector<std::string>{"conv_alice_bob"},
+                    "Chat Folder did not persist the selected conversation");
+                const auto id = qstr(authenticated.folders.front().id);
+                for (const auto& button : native_folder_buttons_) {
+                    if (button && button->property("nativeFolderId").toString() == id) button->click();
+                }
+                require(selected_native_folder_ == id && conversations_->count() == 1
+                    && conversations_->item(0)->data(Qt::UserRole).toString() == "conv_alice_bob",
+                    "the saved folder did not filter the actual chat list");
+                modal_host_->dismissAll();
+                auto companion = backend::make_backend();
+                const char* factor = std::getenv("TELEGRAM_WORKFLOW_FACTOR");
+                require(factor && companion && companion->connect(str(host_->text()), static_cast<unsigned short>(port_->value()))
+                    && companion->login_with_two_factor("alice", "alice_pw", "desktop-folder-peer", factor).ok,
+                    "second device could not read the user's folder");
+                auto changed = companion->get_chat_folders();
+                require(changed.ok && changed.folders.size() == 1, "second device did not get the saved folder");
+                changed.folders.front().name = "Shared Pals";
+                require(companion->set_chat_folders(changed.revision, changed.folders).ok, "second device could not update the folder");
+                require(wait_for([this,id] {
+                    return std::any_of(native_folder_buttons_.begin(), native_folder_buttons_.end(), [&](const auto& button) {
+                        return button && button->property("nativeFolderId").toString() == id && button->text() == "Shared Pals";
+                    });
+                }), "the live desktop folder tab ignored the update from another device");
+                set_sidebar_folder(SidebarFolder::All);
+                std::cout << "[ok ] Chat Folders saved a selected chat and synchronized changes from a second device\n";
+            }
             const auto former_client = client_;
             const auto before_advanced = advanced_log_->toPlainText();
             auto advanced_complete = std::make_shared<std::atomic<bool>>(false);
@@ -33012,7 +33295,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
 
     bool conversation_matches_sidebar_folder(
         const telegram_like::client::app_desktop::DesktopConversation& conversation) const {
-        if(!selected_native_folder_.isEmpty()) for(const auto& item:native_chat_folders()) { const auto folder=item.toMap(); if(folder.value("id").toString()!=selected_native_folder_) continue; const auto id=qstr(conversation.conversation_id); if(folder.value("excluded").toStringList().contains(id) || (folder.value("exclude_archived",true).toBool() && conversation.archived) || (folder.value("unread",false).toBool() && conversation.unread_count<=0)) return false; return folder.value("all").toBool() || folder.value("included").toStringList().contains(id); }
+        if(!selected_native_folder_.isEmpty()) for(const auto& item:native_chat_folders()) { const auto folder=item.toMap(); if(folder.value("id").toString()==selected_native_folder_) return native_folder_contains(folder,conversation); }
         switch (sidebar_folder_) {
         case SidebarFolder::All:
             return !conversation.archived;
@@ -33373,6 +33656,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     apply_frontend_push(type,envelope,false);
                 }
                 pending_updates->clear();
+                load_project_chat_folders();
                 if (selected_conversation.empty()) {
                     store_.set_selected_conversation({});
                     conversation_->clear();
@@ -36615,6 +36899,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     QScrollArea* sidebar_folders_scroll_=nullptr;
     QString selected_native_folder_;
     QString native_folders_signature_;
+    std::optional<backend::ChatFoldersResult> project_folders_;
+    std::uint64_t project_folders_generation_ = 0;
     QVector<QPointer<QPushButton>> native_folder_buttons_;
     SidebarFolder sidebar_folder_ {SidebarFolder::All};
     QPushButton* sidebar_all_tab_ {nullptr};
