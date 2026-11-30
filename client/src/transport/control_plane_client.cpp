@@ -252,6 +252,7 @@ SyncedConversation parse_conversation_descriptor(const JsonObject& object) {
     c.muted_until_ms = extract_number(object, "muted_until_ms");
     c.channel_username = extract_string(object, "channel_username");
     c.channel_description = extract_string(object, "channel_description");
+    c.auto_delete_seconds = static_cast<int>(extract_number(object, "auto_delete_seconds"));
     c.avatar_attachment_id = extract_string(object, "avatar_attachment_id");
     if (const auto* roles = find_member(object, "roles"); roles && roles->is_object()) {
         for (const auto& [user, role] : *roles->as_object()) {
@@ -2775,6 +2776,27 @@ backend::ConversationHistoryResult ControlPlaneClient::delete_channel(const std:
     const auto response = send_and_wait("channel_delete_request", payload);
     if (!response) return {{false, "transport_error", {}}, {}, false, std::nullopt};
     return parse_conversation_history_event(*response);
+}
+
+backend::AutoDeleteResult parse_auto_delete_response(const std::optional<std::string>& response) {
+    if (!response) return {{false, "transport_error", {}}, 0};
+    const auto payload = parse_payload(*response);
+    if (!payload) return {{false, "bad_response", {}}, 0};
+    if (extract_type(*response) != "auto_delete_response") {
+        return {{false, extract_string(*payload, "code"), extract_string(*payload, "message")}, 0};
+    }
+    return {{true, {}, {}}, static_cast<int>(extract_number(*payload, "seconds"))};
+}
+
+backend::AutoDeleteResult ControlPlaneClient::auto_delete(const std::string& conversation_id, std::optional<int> seconds) {
+    auto payload = "{\"conversation_id\":" + quote(conversation_id);
+    if (seconds) payload += ",\"seconds\":" + std::to_string(*seconds);
+    return parse_auto_delete_response(send_and_wait("auto_delete_request", payload + "}"));
+}
+
+backend::AutoDeleteResult ControlPlaneClient::apply_default_auto_delete(const std::vector<std::string>& conversation_ids) {
+    return parse_auto_delete_response(send_and_wait("auto_delete_request",
+        "{\"conversation_ids\":" + quote_string_array(conversation_ids) + "}"));
 }
 
 RemoteInputAckResult ControlPlaneClient::remote_input_event(

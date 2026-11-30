@@ -257,6 +257,12 @@ public:
     virtual ConversationHistoryResult delete_channel(const std::string&) {
         return {{false, "unsupported_provider", {}}, {}, false, std::nullopt};
     }
+    virtual AutoDeleteResult auto_delete(const std::string&, std::optional<int> = std::nullopt) {
+        return {{false, "unsupported_provider", {}}, 0};
+    }
+    virtual AutoDeleteResult apply_default_auto_delete(const std::vector<std::string>&) {
+        return {{false, "unsupported_provider", {}}, 0};
+    }
     virtual RemoteInputAckResult remote_input_event(const std::string& remote_session_id, const std::string& kind, const std::string& data_json) = 0;
     virtual const std::string& session_id() const noexcept = 0;
     virtual const std::string& user_id() const noexcept = 0;

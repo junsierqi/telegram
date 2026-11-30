@@ -10065,10 +10065,22 @@ private:
 
     void show_auto_delete_menu() {
         QMenu menu(this); configure_telegram_menu(&menu);
-        const auto conv=store_.selected_conversation_id(); const auto details=client_ ? desktop_ui::preview_peer_details(*client_,conv) : desktop_ui::PreviewPeerDetails{};
+        const auto* peer=store_.selected_conversation();
+        if(!client_ || !peer) return;
+        const auto conv=peer->conversation_id;
+        const auto secondsNow=peer_auto_delete_seconds(*peer);
+        const bool project=project_auto_delete_available();
         for(const auto& entry : {qMakePair(QStringLiteral("Off"),0),qMakePair(QStringLiteral("1 day"),86400),qMakePair(QStringLiteral("1 week"),604800),qMakePair(QStringLiteral("1 month"),2592000)}) {
-            auto* action=menu.addAction(entry.first); action->setCheckable(true); action->setChecked(details.auto_delete_seconds==entry.second);
-            QObject::connect(action,&QAction::triggered,this,[this,conv,seconds=entry.second] {
+            auto* action=menu.addAction(entry.first); action->setCheckable(true); action->setChecked(secondsNow==entry.second);
+            action->setEnabled(!project || project_auto_delete_can_edit(*peer));
+            QObject::connect(action,&QAction::triggered,this,[this,conv,seconds=entry.second,project,provider=client_,generation=session_generation_] {
+                if(client_!=provider || session_generation_!=generation || store_.selected_conversation_id()!=conv) return;
+                if(project) {
+                    run_detail_ack_action("Updating auto-delete...", [conv,seconds](auto* backend) {
+                        return backend->auto_delete(conv,seconds);
+                    }, [this] { sync_after_server_mutation(); });
+                    return;
+                }
                 if(!client_ || !desktop_ui::is_preview_backend(*client_)) { statusBar()->showMessage("Auto-delete is not available for this account.",3500); return; }
                 const auto result=desktop_ui::preview_set_auto_delete(*client_,conv,seconds); if(result.ok) sync_after_server_mutation(); else statusBar()->showMessage(qstr(result.error_message),3500);
             });
@@ -15254,9 +15266,10 @@ protected:
         QStringList phrases; for(int days=1;days<=6;++days) phrases.push_back(QString::number(days)+(days==1 ? " day" : " days")); for(int weeks=1;weeks<=3;++weeks) phrases.push_back(QString::number(weeks)+(weeks==1 ? " week" : " weeks")); for(int months=1;months<=6;++months) phrases.push_back(QString::number(months)+(months==1 ? " month" : " months")); phrases.push_back("1 year");
         const int initial=owner->property("groupDraftAutoDeleteSeconds").toInt(); int selected=0; for(int i=1;i<values.size();++i) if(std::abs(initial-values[i])<=std::abs(initial-values[selected])) selected=i;
         auto* region=new QWidget(); auto* row=new QHBoxLayout(region); row->setContentsMargins(24,0,24,0); row->setSpacing(0); auto* picker=new NativeBirthdayDrum(); picker->setObjectName("groupAutoDeletePicker"); picker->setItems(phrases,selected); picker->setAccessibleName("Auto-delete after"); row->addWidget(picker); region->setFixedHeight(200); root->addWidget(region);
-        const bool supported=owner->property("groupAutoDeleteSupported").toBool() && client_ && desktop_ui::is_preview_backend(*client_);
+        const bool supported=owner->property("groupAutoDeleteSupported").toBool() && client_
+            && (desktop_ui::is_preview_backend(*client_) || (committed && project_auto_delete_available()));
         auto* actions=new QHBoxLayout(); actions->setContentsMargins(6,10,10,10); actions->setSpacing(0);
-        auto apply=[this,owner,dialog,closeOwnerOnCommit,committed=std::move(committed),client=client_,generation=session_generation_](int seconds) { if(!owner || client!=client_ || generation!=session_generation_) { dialog->reject(); return; } if(!client || !desktop_ui::is_preview_backend(*client) || !owner->property("groupAutoDeleteSupported").toBool()) return; if(committed && !committed(seconds)) return; owner->setProperty("groupDraftAutoDeleteSeconds",seconds); dialog->accept(); if(closeOwnerOnCommit && owner) owner->reject(); };
+        auto apply=[this,owner,dialog,supported,closeOwnerOnCommit,committed=std::move(committed),client=client_,generation=session_generation_](int seconds) { if(!owner || client!=client_ || generation!=session_generation_) { dialog->reject(); return; } if(!supported) return; if(committed && !committed(seconds)) return; owner->setProperty("groupDraftAutoDeleteSeconds",seconds); dialog->accept(); if(closeOwnerOnCommit && owner) owner->reject(); };
         if(initial && !hideDisable) { auto* disable=new NativeBoxButton("Disable"); disable->setObjectName("ghost"); disable->setProperty("nativeCallFooter",true); style_native_box_button(disable); disable->setAutoDefault(false); disable->setFixedHeight(34); disable->setEnabled(supported); actions->addWidget(disable); QObject::connect(disable,&QPushButton::clicked,dialog,[apply] { apply(0); }); }
         actions->addStretch(); auto* cancel=new NativeBoxButton("Cancel"); auto* save=new NativeBoxButton("Save"); for(auto* button:{cancel,save}) { button->setObjectName("ghost"); button->setProperty("nativeCallFooter",true); style_native_box_button(button); button->setAutoDefault(false); button->setFixedHeight(34); actions->addWidget(button); } save->setEnabled(supported); if(!supported) save->setToolTip("Auto-delete at group creation is not supported by this account service."); root->addLayout(actions);
         QObject::connect(cancel,&QPushButton::clicked,dialog,&QDialog::reject); QObject::connect(save,&QPushButton::clicked,dialog,[apply,picker,values] { apply(values[picker->index()]); }); QObject::connect(owner,&QDialog::finished,dialog,[dialog] { if(dialog->isVisible()) dialog->reject(); });
@@ -16745,23 +16758,64 @@ protected:
         return QString::number(seconds)+(seconds==1 ? " second" : " seconds");
     }
 
+    bool project_auto_delete_available() const {
+        return uses_project_account_provider() && client_->is_connected();
+    }
+
+    bool project_auto_delete_can_edit(const desktop_ui::DesktopConversation& peer) const {
+        if (!project_auto_delete_available() || is_saved_messages_peer(peer)) return false;
+        if (peer.peer_kind == "user") return peer.participant_user_ids.size() == 2;
+        const auto role = peer.roles.find(store_.current_user_id());
+        return role != peer.roles.end() && (role->second == "owner" || role->second == "admin");
+    }
+
+    int peer_auto_delete_seconds(const desktop_ui::DesktopConversation& peer) const {
+        if (uses_project_account_provider()) return peer.auto_delete_seconds;
+        return client_ ? desktop_ui::preview_peer_details(*client_, peer.conversation_id).auto_delete_seconds : 0;
+    }
+
     void rebuild_global_ttl_options(QPointer<QDialog> page,QPointer<QVBoxLayout> body,const std::shared_ptr<backend::ChatBackend>& provider,quint64 generation,const std::string& user) {
         if(!page || !body || provider!=client_ || generation!=session_generation_ || user!=store_.current_user_id()) return;
         while(auto* item=body->takeAt(0)) { if(auto* widget=item->widget()) { widget->hide(); widget->setObjectName({}); widget->deleteLater(); } delete item; }
-        const int current=provider ? desktop_ui::preview_default_history_ttl(*provider) : 0; const bool preview=provider && desktop_ui::is_preview_backend(*provider);
+        const bool preview=provider && desktop_ui::is_preview_backend(*provider);
+        const auto projectValue=page->property("projectDefaultAutoDelete");
+        const int current=preview ? desktop_ui::preview_default_history_ttl(*provider) : projectValue.toInt();
+        const bool available=preview || (projectValue.isValid() && !page->property("projectAutoDeleteBusy").toBool());
         QVector<int> values={0,86400,604800,2678400}; if(!values.contains(current)) { values.push_back(current); std::sort(values.begin(),values.end()); }
         for(int seconds:values) {
-            auto* row=new NativeTimerSettingsRow(seconds ? "After "+native_history_ttl_label(seconds) : "Off"); row->setProperty("globalTtlSeconds",seconds); row->setSelected(seconds==current); row->setEnabled(preview); if(!preview) row->setToolTip("Default auto-delete isn't available for this account yet."); body->addWidget(row);
+            auto* row=new NativeTimerSettingsRow(seconds ? "After "+native_history_ttl_label(seconds) : "Off"); row->setProperty("globalTtlSeconds",seconds); row->setSelected(seconds==current); row->setEnabled(available); body->addWidget(row);
             QObject::connect(row,&QPushButton::clicked,page,[this,page,provider,generation,user,seconds] { (void)request_global_history_ttl(page,provider,generation,user,seconds); });
         }
     }
 
     bool request_global_history_ttl(QPointer<QDialog> page,const std::shared_ptr<backend::ChatBackend>& provider,quint64 generation,const std::string& user,int seconds,QPointer<QDialog> custom={}) {
-        const auto valid=[this,page,provider,generation,user] { return page && provider && client_==provider && generation==session_generation_ && user==store_.current_user_id() && desktop_ui::is_preview_backend(*provider); };
+        const bool project=project_auto_delete_available();
+        const auto valid=[this,page,provider,generation,user,project] { return page && provider && client_==provider && generation==session_generation_ && user==store_.current_user_id() && (project || desktop_ui::is_preview_backend(*provider)); };
         if(!valid()) { if(page) page->reject(); return false; }
-        const int current=desktop_ui::preview_default_history_ttl(*provider);
-        const auto commit=[this,page,provider,generation,user,seconds,custom,valid] {
+        const int current=project ? page->property("projectDefaultAutoDelete").toInt() : desktop_ui::preview_default_history_ttl(*provider);
+        const auto commit=[this,page,provider,generation,user,seconds,custom,valid,project] {
             if(!valid()) { if(page) page->reject(); return false; }
+            if(project) {
+                if(page->property("projectAutoDeleteBusy").toBool()) return false;
+                page->setProperty("projectAutoDeleteBusy",true);
+                const QPointer<QDialog> confirmation(qobject_cast<QDialog*>(first_top_level("globalTtlEnableModal")));
+                run_project_invite_task(page,[seconds](auto& backend) { return backend.auto_delete({},seconds); },
+                    [this,page,provider,generation,user,custom,confirmation](const auto& result) {
+                        page->setProperty("projectAutoDeleteBusy",false);
+                        if(!result.ok) {
+                            show_native_toast(qstr(result.error_message.empty() ? "Could not save auto-delete settings." : result.error_message),
+                                confirmation ? confirmation.data() : custom ? custom.data() : page.data());
+                            return;
+                        }
+                        page->setProperty("projectDefaultAutoDelete",result.seconds);
+                        page->setProperty("groupDraftAutoDeleteSeconds",result.seconds);
+                        if(auto* region=page->findChild<QWidget*>("globalTtlOptions"))
+                            rebuild_global_ttl_options(page,qobject_cast<QVBoxLayout*>(region->layout()),provider,generation,user);
+                        if(confirmation) confirmation->accept();
+                        if(custom) custom->accept();
+                    }, false);
+                return false;
+            }
             const auto result=desktop_ui::preview_set_default_history_ttl(*provider,seconds); if(!result.ok) { statusBar()->showMessage(qstr(result.error_message),3500); return false; }
             auto* region=page->findChild<QWidget*>("globalTtlOptions"); if(region) rebuild_global_ttl_options(page,qobject_cast<QVBoxLayout*>(region->layout()),provider,generation,user);
             page->setProperty("groupDraftAutoDeleteSeconds",seconds);
@@ -16785,20 +16839,35 @@ protected:
         auto* searchWrap=new NativeMemberSearch([this](const QString& id,const QString& title) { return avatar_pixmap_for(str(id),title,32); },dialog); searchWrap->setObjectName("globalTtlSearchWrap"); auto* search=searchWrap->searchField(); search->setObjectName("globalTtlSearch"); root->addWidget(searchWrap);
         auto* list=new NativeConversationList(); list->setObjectName("globalTtlChats"); list->setProperty("nativeTtlHistory",true); list->setPeerListStyle(true); list->setSelectionMode(QAbstractItemView::MultiSelection); list->setItemDelegate(new ContactsDelegate(list)); list->setMouseTracking(true); list->setFrameShape(QFrame::NoFrame); list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff); root->addWidget(list,1); searchWrap->bind(list);
         const bool preview=desktop_ui::is_preview_backend(*provider);
-        if(preview) for(const auto& peer:store_.filtered_conversations({})) {
+        const bool project=project_auto_delete_available();
+        if(preview || project) for(const auto& peer:store_.filtered_conversations({})) {
             if(is_saved_messages_peer(peer) || (peer.peer_kind!="user" && peer.peer_kind!="group" && peer.peer_kind!="supergroup")) continue;
-            const auto details=desktop_ui::preview_peer_details(*provider,peer.conversation_id); const bool allowed=details.can_manage_ttl.value_or(false); const auto name=peer_display_title(peer);
-            auto* item=new QListWidgetItem(QIcon(avatar_pixmap_for(peer.conversation_id,name,42)),name+"\n"+(details.auto_delete_seconds ? "auto-delete after "+native_history_ttl_label(details.auto_delete_seconds) : "auto-delete disabled"),list);
-            item->setData(Qt::UserRole,qstr(peer.conversation_id)); item->setData(Qt::UserRole+1,qstr(peer.conversation_id)); item->setData(Qt::UserRole+3,allowed); item->setData(Qt::UserRole+12,details.auto_delete_seconds>0); item->setData(Qt::UserRole+13,allowed); item->setSizeHint(QSize(0,56)); if(!allowed) { item->setFlags(item->flags() & ~Qt::ItemIsSelectable); item->setToolTip("Sorry, you can't set a self-destruct timer in this chat."); }
+            const bool allowed=project ? project_auto_delete_can_edit(peer)
+                : desktop_ui::preview_peer_details(*provider,peer.conversation_id).can_manage_ttl.value_or(false);
+            const auto name=peer_display_title(peer); const int seconds=peer_auto_delete_seconds(peer);
+            auto* item=new QListWidgetItem(QIcon(avatar_pixmap_for(peer.conversation_id,name,42)),name+"\n"+(seconds ? "auto-delete after "+native_history_ttl_label(seconds) : "auto-delete disabled"),list);
+            item->setData(Qt::UserRole,qstr(peer.conversation_id)); item->setData(Qt::UserRole+1,qstr(peer.conversation_id)); item->setData(Qt::UserRole+3,allowed); item->setData(Qt::UserRole+12,seconds>0); item->setData(Qt::UserRole+13,allowed); item->setSizeHint(QSize(0,56)); if(!allowed) { item->setFlags(item->flags() & ~Qt::ItemIsSelectable); item->setToolTip("Sorry, you can't set a self-destruct timer in this chat."); }
         }
-        const auto filter=[list,search,preview] { int shown=0; for(int row=0;row<list->count();++row) { auto* item=list->item(row); const bool match=item->text().section('\n',0,0).contains(search->text().trimmed(),Qt::CaseInsensitive); item->setHidden(!match); shown+=match; } list->setStatus(shown ? QString() : preview ? "No chats found" : "This account doesn't provide chat timer settings yet."); }; QObject::connect(search,&QLineEdit::textChanged,list,[filter](const QString&) { filter(); }); filter();
+        const auto filter=[list,search,available=preview||project] { int shown=0; for(int row=0;row<list->count();++row) { auto* item=list->item(row); const bool match=item->text().section('\n',0,0).contains(search->text().trimmed(),Qt::CaseInsensitive); item->setHidden(!match); shown+=match; } list->setStatus(shown ? QString() : available ? "No chats found" : "This account doesn't provide chat timer settings yet."); }; QObject::connect(search,&QLineEdit::textChanged,list,[filter](const QString&) { filter(); }); filter();
         QObject::connect(list,&QListWidget::itemClicked,dialog,[this](QListWidgetItem* item) { if(!item->data(Qt::UserRole+13).toBool()) statusBar()->showMessage("Sorry, you can't set a self-destruct timer in this chat.",3500); });
         auto* footer=new QHBoxLayout(); footer->setContentsMargins(6,10,10,10); footer->setSpacing(0); footer->addStretch(); auto* cancel=new NativeBoxButton("Cancel"); auto* apply=new NativeBoxButton("Apply"); for(auto* button:{cancel,apply}) { button->setProperty("nativeCallFooter",true); style_native_box_button(button); button->setFixedHeight(34); button->setAutoDefault(false); footer->addWidget(button); } apply->setEnabled(false); root->addLayout(footer);
         QObject::connect(list,&QListWidget::itemSelectionChanged,dialog,[list,apply] { apply->setEnabled(!list->selectedItems().isEmpty()); });
         QObject::connect(cancel,&QPushButton::clicked,dialog,&QDialog::reject); QObject::connect(owner,&QDialog::finished,dialog,&QDialog::reject);
-        QObject::connect(apply,&QPushButton::clicked,dialog,[this,owner,dialog=QPointer<QDialog>(dialog),list,provider,generation,user] {
+        QObject::connect(apply,&QPushButton::clicked,dialog,[this,owner,dialog=QPointer<QDialog>(dialog),list,provider,generation,user,project] {
             if(!dialog || !owner || provider!=client_ || generation!=session_generation_ || user!=store_.current_user_id()) { if(dialog) dialog->reject(); return; }
             std::vector<std::string> ids; for(auto* item:list->selectedItems()) ids.push_back(str(item->data(Qt::UserRole).toString()));
+            if(project) {
+                if(dialog->property("projectAutoDeleteBusy").toBool()) return;
+                dialog->setProperty("projectAutoDeleteBusy",true);
+                run_project_invite_task(dialog,[ids](auto& backend) { return backend.apply_default_auto_delete(ids); },
+                    [this,dialog](const auto& result) {
+                        dialog->setProperty("projectAutoDeleteBusy",false);
+                        if(!result.ok) { show_native_toast(qstr(result.error_message),dialog); return; }
+                        sync_after_server_mutation();
+                        dialog->accept();
+                    });
+                return;
+            }
             const auto result=desktop_ui::preview_apply_default_history_ttl(*provider,ids); if(!result.ok) { statusBar()->showMessage(qstr(result.error_message),3500); return; }
             sync_after_server_mutation(); statusBar()->showMessage(QString("Auto-delete timer updated in %1 selected chat(s).").arg(ids.size()),3500); dialog->accept();
         });
@@ -16808,20 +16877,30 @@ protected:
     void show_global_history_ttl() {
         const auto provider=client_; const auto generation=session_generation_; const auto user=store_.current_user_id();
         auto sheet=native_settings_sheet("Auto-Delete Messages","globalTtlSettingsModal"); const auto page=QPointer<QDialog>(sheet.dialog); const bool preview=provider && desktop_ui::is_preview_backend(*provider);
+        const bool project=project_auto_delete_available();
         auto* top=new NativeSettingsDivider(); top->setFixedHeight(122); top->setObjectName("globalTtlIllustrationRegion"); auto* topLayout=new QVBoxLayout(top); topLayout->setContentsMargins(0,17,0,5); topLayout->setSpacing(0); auto* icon=new NativeTtlIllustration(); icon->setObjectName("globalTtlIllustration"); topLayout->addWidget(icon,0,Qt::AlignHCenter); sheet.body->addWidget(top);
         auto* subtitle=new NativeSettingsTitle("Self-destruct timer"); subtitle->setProperty("nativeSourceActiveText",true); subtitle->setProperty("nativeSourceTextTop",13); subtitle->setContentsMargins(22,0,10,0); subtitle->setFixedHeight(42); subtitle->setStyleSheet("background:transparent;font-size:14px;font-weight:600;"); sheet.body->addWidget(subtitle);
         auto* options=new QWidget(); options->setObjectName("globalTtlOptions"); auto* buttons=new QVBoxLayout(options); buttons->setContentsMargins(0,0,0,0); buttons->setSpacing(0); sheet.body->addWidget(options); rebuild_global_ttl_options(page,buttons,provider,generation,user);
         auto* custom=native_settings_row(sheet.body,"Set Custom Time"); custom->setObjectName("globalTtlCustom"); custom->setTrailingChevron(false); custom->setEnabled(preview);
-        QObject::connect(custom,&QPushButton::clicked,sheet.dialog,[this,page,provider,generation,user] {
+        QObject::connect(custom,&QPushButton::clicked,sheet.dialog,[this,page,provider,generation,user,project] {
             if(!page || provider!=client_ || generation!=session_generation_ || user!=store_.current_user_id()) { if(page) page->reject(); return; }
-            page->setProperty("groupDraftAutoDeleteSeconds",desktop_ui::preview_default_history_ttl(*provider)); page->setProperty("groupAutoDeleteSupported",desktop_ui::is_preview_backend(*provider));
+            page->setProperty("groupDraftAutoDeleteSeconds",project ? page->property("projectDefaultAutoDelete").toInt() : desktop_ui::preview_default_history_ttl(*provider));
+            page->setProperty("groupAutoDeleteSupported",project || desktop_ui::is_preview_backend(*provider));
             show_group_auto_delete_dialog(page,{},[this,page,provider,generation,user](int seconds) { return request_global_history_ttl(page,provider,generation,user,seconds,qobject_cast<QDialog*>(first_top_level("globalTtlCustomModal"))); },"globalTtlCustomModal",false,true);
         });
         sheet.body->addSpacing(6);
         auto* help=new NativeSettingsDivider(); help->setObjectName("globalTtlHelp"); auto* helpLayout=new QVBoxLayout(help); helpLayout->setContentsMargins(22,8,22,16); helpLayout->setSpacing(0);
         auto* text=new NativeRichTextParagraph("If enabled, all new messages in chats you start will be automatically deleted for everyone at some point after they are sent. You can also <a href=\"local:existing-chats\">apply this setting for your existing chats</a>.",348,13,18); text->setObjectName("globalTtlExistingLink"); text->setProperty("nativeRichMuted",true); text->refreshNativePalette(); text->setOpenExternalLinks(false); text->setOpenLinks(false); helpLayout->addWidget(text); help->setFixedHeight(text->height()+24); sheet.body->addWidget(help);
         QObject::connect(text,&QTextBrowser::anchorClicked,sheet.dialog,[this,page,provider,generation,user](const QUrl& url) { if(url!=QUrl("local:existing-chats")) return; if(!page || provider!=client_ || generation!=session_generation_ || user!=store_.current_user_id()) { if(page) page->reject(); return; } show_global_ttl_existing_chats(page); });
-        if(!preview) native_settings_help(sheet.body,"Default auto-delete settings aren't available for this account yet."); sheet.body->addStretch(); present_dialog(sheet.dialog);
+        if(!preview && !project) native_settings_help(sheet.body,"Default auto-delete settings aren't available for this account yet.");
+        sheet.body->addStretch(); present_dialog(sheet.dialog);
+        if(project) run_project_invite_task(page,[](auto& backend) { return backend.auto_delete({}); },
+            [this,page,buttons=QPointer<QVBoxLayout>(buttons),custom=QPointer<QPushButton>(custom),provider,generation,user](const auto& result) {
+                if(!result.ok) { show_native_toast(qstr(result.error_message.empty() ? "Could not load auto-delete settings." : result.error_message),page); return; }
+                page->setProperty("projectDefaultAutoDelete",result.seconds);
+                if(custom) custom->setEnabled(true);
+                rebuild_global_ttl_options(page,buttons,provider,generation,user);
+            });
     }
 
     void pick_group_invite_accounts(QDialog* owner, const QString& title, const std::vector<std::string>& selected,
@@ -17199,9 +17278,34 @@ protected:
         native_settings_section(sheet.body,"Security");
         for(const auto& title:{QString("Local Passcode"),QString("Two-Step Verification")}) { auto* row=native_settings_row(sheet.body,title,title=="Two-Step Verification" && client_ && !preview ? QString() : QStringLiteral("Unavailable")); QObject::connect(row,&QPushButton::clicked,sheet.dialog,[this,title] { show_native_security_form(title); }); }
         auto* sessions=native_settings_row(sheet.body,"Active Sessions"); QObject::connect(sessions,&QPushButton::clicked,sheet.dialog,[this] { show_native_devices_page(); });
-        auto* ttl=native_settings_row(sheet.body,"Auto-Delete Messages",preview ? (desktop_ui::preview_default_history_ttl(*client_) ? native_history_ttl_label(desktop_ui::preview_default_history_ttl(*client_)) : QString("Off")) : QString("Unavailable"),"auto_delete"); ttl->setObjectName("privacyGlobalTtl");
-        QObject::connect(ttl,&QPushButton::clicked,sheet.dialog,[this,ttl=QPointer<NativeSettingsRow>(ttl),provider=client_,generation=session_generation_] { show_global_history_ttl(); if(auto* page=qobject_cast<QDialog*>(first_top_level("globalTtlSettingsModal"))) QObject::connect(page,&QDialog::finished,this,[this,ttl,provider,generation] { if(ttl && provider && client_==provider && generation==session_generation_ && desktop_ui::is_preview_backend(*provider)) { const int value=desktop_ui::preview_default_history_ttl(*provider); ttl->setValue(value ? native_history_ttl_label(value) : QString("Off")); } }); });
+        const bool projectTimer=project_auto_delete_available();
+        auto* ttl=native_settings_row(sheet.body,"Auto-Delete Messages",preview ? (desktop_ui::preview_default_history_ttl(*client_) ? native_history_ttl_label(desktop_ui::preview_default_history_ttl(*client_)) : QString("Off")) : projectTimer ? QString() : QString("Unavailable"),"auto_delete"); ttl->setObjectName("privacyGlobalTtl");
+        const auto updateTimerLabel=[ttl=QPointer<NativeSettingsRow>(ttl)](int seconds) {
+            if(ttl) ttl->setValue(seconds ? native_history_ttl_label(seconds) : QString("Off"));
+        };
+        QObject::connect(ttl,&QPushButton::clicked,sheet.dialog,[this,updateTimerLabel,provider=client_,generation=session_generation_,projectTimer] {
+            show_global_history_ttl();
+            if(auto* form=qobject_cast<QDialog*>(first_top_level("globalTtlSettingsModal"))) {
+                QObject::connect(form,&QDialog::finished,this,[this,form,updateTimerLabel,provider,generation,projectTimer] {
+                    if(!provider || client_!=provider || generation!=session_generation_) return;
+                    if(projectTimer) {
+                        const auto value=form->property("projectDefaultAutoDelete");
+                        if(value.isValid()) updateTimerLabel(value.toInt());
+                    } else if(desktop_ui::is_preview_backend(*provider)) {
+                        updateTimerLabel(desktop_ui::preview_default_history_ttl(*provider));
+                    }
+                });
+            }
+        });
+        native_settings_section(sheet.body,"Delete my account");auto* inactivity=native_settings_row(sheet.body,"If away for...","Unavailable");inactivity->setObjectName("privacyAccountInactivity");refresh_account_inactivity_row(page,inactivity);
+        QObject::connect(inactivity,&QPushButton::clicked,page,[this,page,inactivity=QPointer<NativeSettingsRow>(inactivity),valid]{if(!valid())return;auto* editor=show_account_inactivity_editor();QObject::connect(editor,&QDialog::finished,page,[this,page,inactivity,valid]{if(valid())refresh_account_inactivity_row(page,inactivity);});});
+        auto* fileConfirmations=new QWidget();fileConfirmations->setObjectName("privacyFileConfirmationsSection");auto* confirmationsLayout=new QVBoxLayout(fileConfirmations);confirmationsLayout->setContentsMargins(0,0,0,0);confirmationsLayout->setSpacing(0);
+        native_settings_section(confirmationsLayout,"File open confirmations");auto* confirmations=native_settings_row(confirmationsLayout,"Extensions whitelist");confirmations->setObjectName("privacyFileConfirmationsRow");native_settings_help(confirmationsLayout,"Open files with the following extensions without additional confirmation.");sheet.body->addWidget(fileConfirmations);
+        const auto refreshConfirmations=[wrap=QPointer<QWidget>(fileConfirmations),valid]{if(wrap&&valid()){QSettings settings;wrap->setVisible(telegram_like::client::downloads::has_file_open_overrides(telegram_like::client::downloads::read_file_open_preferences(settings)));}};
+        refreshConfirmations();connect(confirmations,&QPushButton::clicked,page,[this,page,valid,refreshConfirmations]{if(!valid())return;auto* editor=show_file_open_confirmations();connect(editor,&QDialog::finished,page,[refreshConfirmations]{refreshConfirmations();});});
         sheet.body->addStretch(); present_dialog(sheet.dialog);
+        if(projectTimer) run_project_invite_task(page,[](auto& backend) { return backend.auto_delete({}); },
+            [updateTimerLabel](const auto& result) { if(result.ok) updateTimerLabel(result.seconds); });
     }
 
     void show_authenticator_settings() {
@@ -30268,6 +30372,81 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     }), "subscriber retained access to the deleted channel");
                 std::cout << "[ok ] desktop canceled then deleted a channel and removed subscriber access\n";
             }
+            {
+                const std::string id="conv_alice_bob";
+                const auto period=[&] {
+                    const auto* peer=loaded_info_conversation(id);
+                    return peer ? peer->auto_delete_seconds : -1;
+                };
+                const auto button=[](QWidget* page,const QString& label) -> QPushButton* {
+                    if(page) for(auto* control:page->findChildren<QPushButton*>())
+                        if(control->text()==label && control->isVisible()) return control;
+                    return nullptr;
+                };
+                show_native_privacy_page();
+                auto* privacy=first_top_level("privacySettingsModal");
+                auto* entry=privacy ? privacy->findChild<QPushButton*>("privacyGlobalTtl") : nullptr;
+                require(entry, "Privacy and Security omitted the default auto-delete entry");
+                entry->click();
+                const QPointer<QWidget> settings(first_top_level("globalTtlSettingsModal"));
+                const auto option=[&](int seconds) -> QPushButton* {
+                    if(settings) for(auto* row:settings->findChildren<QPushButton*>("globalTtlOption"))
+                        if(row->property("globalTtlSeconds").toInt()==seconds) return row;
+                    return nullptr;
+                };
+                require(wait_for([&] { return option(86400) && option(86400)->isEnabled(); }), "account timer settings did not load");
+                option(86400)->click();
+                auto* confirm=dynamic_cast<NativeMessageDialog*>(first_top_level("globalTtlEnableModal"));
+                require(confirm, "enabling the default timer skipped confirmation");
+                confirm->standardButton(QMessageBox::Yes)->click();
+                require(wait_for([&] { return settings && settings->property("projectDefaultAutoDelete").toInt()==86400
+                    && !first_top_level("globalTtlEnableModal"); }) && period()==0,
+                        "saving the global timer changed an existing chat");
+                auto* existing=settings->findChild<QTextBrowser*>("globalTtlExistingLink");
+                require(existing, "default timer omitted the existing chats route");
+                QMetaObject::invokeMethod(existing,"anchorClicked",Qt::DirectConnection,Q_ARG(QUrl,QUrl("local:existing-chats")));
+                auto* picker=first_top_level("globalTtlChatsModal");
+                auto* list=picker ? picker->findChild<QListWidget*>("globalTtlChats") : nullptr;
+                require(list, "existing chats did not load their auto-delete settings");
+                for(int row=0;row<list->count();++row)
+                    if(list->item(row)->data(Qt::UserRole).toString()==qstr(id)) list->item(row)->setSelected(true);
+                auto* apply=button(picker,"Apply");
+                require(apply && apply->isEnabled(), "existing private chat could not be selected for the default timer");
+                apply->click();
+                require(wait_for([&] { return period()==86400 && !first_top_level("globalTtlChatsModal"); }),
+                        "the selected chat did not receive its saved timer");
+                modal_host_->dismissAll();
+                store_.set_selected_conversation(id);
+                conversation_->setText(qstr(id));
+                render_store();
+                show_peer_history_removal(false);
+                auto* history=first_top_level("peerClearHistoryModal");
+                auto* link=history ? history->findChild<QPushButton*>("peerHistoryAutoDeleteLink") : nullptr;
+                require(link && link->text()=="Edit Auto-Delete Settings", "chat history omitted its active timer link");
+                link->click();
+                auto* disable=button(first_top_level("peerAutoDeleteModal"),"Disable");
+                require(disable && disable->isEnabled(), "active chat timer could not be disabled");
+                disable->click();
+                require(wait_for([&] { return period()==0 && !first_top_level("peerAutoDeleteModal"); }),
+                        "disabling the timer did not update the desktop");
+                auto remote=backend::make_backend();
+                require(remote && remote->connect(str(host_->text()),static_cast<unsigned short>(port_->value()))
+                    && remote->login("bob","bob_pw","desktop-retention-peer").ok && remote->auto_delete(id,5).ok,
+                    "the other participant could not enable a short timer");
+                require(wait_for([&] { return period()==5; }), "remote timer change did not update the chat");
+                const auto live=remote->send_message(id,"Desktop receives and expires this message");
+                const auto cached=[&](bool deleted) {
+                    const auto* peer=loaded_info_conversation(id);
+                    return peer && std::any_of(peer->messages.begin(),peer->messages.end(),[&](const auto& message) {
+                        return message.message_id==live.message_id && message.deleted==deleted
+                            && (deleted ? message.text.empty() : message.text=="Desktop receives and expires this message");
+                    });
+                };
+                require(live.ok && wait_for([&] { return cached(false); }), "timed message was not initially visible");
+                require(wait_for([&] { return cached(true); },9000), "expiry did not update the desktop without a manual refresh");
+                require(remote->auto_delete(id,0).ok && wait_for([&] { return period()==0; }), "timer did not return to Off");
+                std::cout << "[ok ] desktop saved, applied and disabled auto-delete and received a timed expiry\n";
+            }
             const auto former_client = client_;
             const auto before_advanced = advanced_log_->toPlainText();
             auto advanced_complete = std::make_shared<std::atomic<bool>>(false);
@@ -31468,7 +31647,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             detail_subtitle_label_->setText(details.online ? QStringLiteral("online") : details.last_seen.empty() ? QStringLiteral("last seen recently") : qstr(details.last_seen));
         }
         set_detail_action_texts(peer_kind);
-        if(ttl_button_) { const auto seconds=client_ ? desktop_ui::preview_peer_details(*client_,conv->conversation_id).auto_delete_seconds : 0; ttl_button_->setVisible(seconds>0); ttl_button_->setProperty("ttlText",seconds>=604800 ? QString::number(seconds/604800)+"w" : seconds>=86400 ? QString::number(seconds/86400)+"d" : QString::number(seconds/3600)+"h"); ttl_button_->update(); }
+        if(ttl_button_) { const auto seconds=peer_auto_delete_seconds(*conv); ttl_button_->setVisible(seconds>0); ttl_button_->setProperty("ttlText",seconds>=604800 ? QString::number(seconds/604800)+"w" : seconds>=86400 ? QString::number(seconds/86400)+"d" : seconds>=3600 ? QString::number(seconds/3600)+"h" : seconds>=60 ? QString::number(seconds/60)+"m" : QString::number(seconds)+"s"); ttl_button_->update(); }
 
 
         if (is_service) {
@@ -32189,17 +32368,38 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }
         const bool preview=desktop_ui::is_preview_backend(*provider);
         if(!deleteChat && !self && !group && peer.peer_kind!="service") {
-            const auto ttl=desktop_ui::preview_peer_details(*provider,id).auto_delete_seconds;
+            const auto ttl=peer_auto_delete_seconds(peer);
             auto* link=new QPushButton(ttl ? "Edit Auto-Delete Settings" : "Enable Auto-Delete"); link->setObjectName("peerHistoryAutoDeleteLink"); link->setProperty("nativeMessageLink",true); link->setAutoDefault(false); link->setCursor(Qt::PointingHandCursor);
             QFont font("Open Sans"); font.setPixelSize(14); link->setFont(font); link->setFixedSize(QFontMetrics(font).horizontalAdvance(link->text()),QFontMetrics(font).height()); dialog->appendContent(link,20,10);
             QObject::connect(link,&QPushButton::clicked,dialog,[this,page=QPointer<NativeMessageDialog>(dialog),link=QPointer<QPushButton>(link),provider,generation,user,id,name] {
                 if(!page || !link) return;
                 if(client_!=provider || session_generation_!=generation || store_.current_user_id()!=user || store_.selected_conversation_id()!=id) { page->reject(); return; }
-                page->setProperty("groupDraftAutoDeleteSeconds",desktop_ui::preview_peer_details(*provider,id).auto_delete_seconds); page->setProperty("groupAutoDeleteSupported",desktop_ui::is_preview_backend(*provider));
+                const auto* target=loaded_info_conversation(id);
+                if(!target) return;
+                const bool projectTtl=project_auto_delete_can_edit(*target);
+                page->setProperty("groupDraftAutoDeleteSeconds",peer_auto_delete_seconds(*target));
+                page->setProperty("groupAutoDeleteSupported",projectTtl || desktop_ui::is_preview_backend(*provider));
                 const auto about=QString("Automatically delete new messages for you and %1 after a certain period of time.<br><br>You can also set a default <a href=\"local:auto-delete\">self-destruct timer</a> for all your chats in Settings.").arg(name.toHtmlEscaped());
-                show_group_auto_delete_dialog(page,about,[this,page,link,provider,generation,user,id](int seconds) {
+                show_group_auto_delete_dialog(page,about,[this,page,link,provider,generation,user,id,projectTtl](int seconds) {
                     if(!page || !link) return false;
                     if(client_!=provider || session_generation_!=generation || store_.current_user_id()!=user || store_.selected_conversation_id()!=id) { page->reject(); return false; }
+                    if(projectTtl) {
+                        const QPointer<QDialog> timer(qobject_cast<QDialog*>(first_top_level("peerAutoDeleteModal")));
+                        if(!timer || timer->property("projectAutoDeleteBusy").toBool()) return false;
+                        timer->setProperty("projectAutoDeleteBusy",true);
+                        run_project_invite_task(timer,[id,seconds](auto& backend) { return backend.auto_delete(id,seconds); },
+                            [this,page,timer](const auto& result) {
+                                timer->setProperty("projectAutoDeleteBusy",false);
+                                if(!result.ok) {
+                                    show_native_toast(qstr(result.error_message.empty() ? "Could not save this chat's timer." : result.error_message),timer);
+                                    return;
+                                }
+                                sync_after_server_mutation();
+                                timer->accept();
+                                if(page) page->reject();
+                            });
+                        return false;
+                    }
                     const auto result=desktop_ui::preview_set_auto_delete(*provider,id,seconds); if(!result.ok) { page->setErrorMessage(qstr(result.error_message)); return false; }
                     link->setText(seconds ? "Edit Auto-Delete Settings" : "Enable Auto-Delete"); link->setFixedWidth(link->fontMetrics().horizontalAdvance(link->text())); sync_after_server_mutation(); return true;
                 },"peerAutoDeleteModal",true);

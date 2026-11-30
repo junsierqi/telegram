@@ -206,6 +206,7 @@ struct SyncedConversation {
     std::map<std::string, std::string> roles;
     std::string channel_username;
     std::string channel_description;
+    int auto_delete_seconds {0};
     std::string avatar_attachment_id;
 };
 
@@ -566,6 +567,10 @@ struct ScheduledMessagesResult : AckResult {
     std::string conversation_id;
     std::vector<SyncedMessage> messages;
     long long revision = 0;
+};
+
+struct AutoDeleteResult : AckResult {
+    int seconds {0};
 };
 
 struct ConversationHistoryResult : AckResult {

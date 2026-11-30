@@ -54,6 +54,7 @@ struct DesktopConversation {
     std::map<std::string, std::string> roles;
     std::string channel_username;
     std::string channel_description;
+    int auto_delete_seconds {0};
     std::string avatar_attachment_id;
 };
 
