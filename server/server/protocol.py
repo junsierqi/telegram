@@ -73,6 +73,7 @@ class ErrorCode(StrEnum):
     CONTACT_NOT_PRESENT = "contact_not_present"
     REPORT_REASON_REQUIRED = "report_reason_required"
     LEAVE_CONFIRMATION_REQUIRED = "leave_confirmation_required"
+    CHANNEL_DELETE_CONFIRMATION_REQUIRED = "channel_delete_confirmation_required"
     ATTACHMENT_TOO_LARGE = "attachment_too_large"
     INVALID_ATTACHMENT_PAYLOAD = "invalid_attachment_payload"
     UNKNOWN_ATTACHMENT = "unknown_attachment"
@@ -189,6 +190,7 @@ _ERROR_MESSAGES: dict[ErrorCode, str] = {
     ErrorCode.CONTACT_NOT_PRESENT: "That user is not in your contact list.",
     ErrorCode.REPORT_REASON_REQUIRED: "A report must include a reason.",
     ErrorCode.LEAVE_CONFIRMATION_REQUIRED: "Leaving a conversation requires confirmation.",
+    ErrorCode.CHANNEL_DELETE_CONFIRMATION_REQUIRED: "Deleting a channel requires confirmation.",
     ErrorCode.ATTACHMENT_TOO_LARGE: "Attachment exceeds the maximum allowed size.",
     ErrorCode.INVALID_ATTACHMENT_PAYLOAD: "Attachment payload is missing fields or malformed.",
     ErrorCode.UNKNOWN_ATTACHMENT: "No attachment matches that id.",
@@ -292,6 +294,7 @@ class MessageType(StrEnum):
     SAVED_MESSAGES_HISTORY_UPDATED = "saved_messages_history_updated"
     CONVERSATION_HISTORY_UPDATE_REQUEST = "conversation_history_update_request"
     CONVERSATION_HISTORY_UPDATED = "conversation_history_updated"
+    CHANNEL_DELETE_REQUEST = "channel_delete_request"
     CONVERSATION_ADD_PARTICIPANT = "conversation_add_participant"
     CONVERSATION_ACCESS_REVOKED = "conversation_access_revoked"
     CHANNEL_LOOKUP_REQUEST = "channel_lookup_request"
@@ -1345,6 +1348,12 @@ class ConversationHistoryUpdateRequestPayload:
 
 
 @dataclass(slots=True)
+class ChannelDeleteRequestPayload:
+    conversation_id: str
+    confirmed: bool
+
+
+@dataclass(slots=True)
 class SavedMessagesHistoryUpdatedPayload:
     conversation_id: str
     removed: bool
@@ -1965,6 +1974,9 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
             remove_conversation=payload.get("remove_conversation", False),
             for_everyone=payload.get("for_everyone", False),
         )
+    if message_type == MessageType.CHANNEL_DELETE_REQUEST:
+        return ChannelDeleteRequestPayload(conversation_id=payload["conversation_id"],
+                                           confirmed=payload.get("confirmed", False))
     if message_type in (MessageType.CHANNEL_LOOKUP_REQUEST, MessageType.CHANNEL_JOIN_REQUEST):
         return ChannelLookupRequestPayload(username=payload["username"])
     if message_type == MessageType.CHANNEL_USERNAME_UPDATE_REQUEST:

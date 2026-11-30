@@ -99,7 +99,6 @@ class ChatService:
         self._on_scheduled_delivery = on_scheduled_delivery
         self._on_history_reopened = on_history_reopened
         self._message_counter = self._next_message_counter()
-        self._conversation_counter = self._next_conversation_counter()
         self._upload_counter = 0
         self._uploads: dict[str, _UploadSession] = {}
         self._membership_lock = threading.Lock()
@@ -221,6 +220,13 @@ class ChatService:
     def _commit_new_message(self, conversation: ConversationRecord, message: dict, now_ms: int) -> None:
         try:
             with self._delivery_lock:
+                actor = message["sender_user_id"]
+                if self.require_message_delivery(conversation.conversation_id, actor) is not conversation:
+                    raise ServiceError(ErrorCode.UNKNOWN_CONVERSATION)
+                if source_id := message.get("forwarded_from_conversation_id"):
+                    source = self._require_participant(source_id, actor)
+                    if self._find_visible_message(source, message["forwarded_from_message_id"], actor).get("deleted"):
+                        raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
                 preferences = (
                     self._archive_service.incoming_message(
                         conversation, message["sender_user_id"],
@@ -243,6 +249,8 @@ class ChatService:
                     heapq.heappush(self._scheduled, (
                         message["scheduled_at_ms"], conversation.conversation_id, message["message_id"],
                     ))
+        except ServiceError:
+            raise
         except Exception:
             raise ServiceError(ErrorCode.UNKNOWN, "Could not save the message. Try again.") from None
         if self._on_preference_change is not None:
@@ -478,29 +486,30 @@ class ChatService:
         mime_type: str,
         total_size_bytes: int,
     ) -> tuple[str, int]:
-        self.require_message_delivery(conversation_id, user_id)
-        if not filename.strip():
-            raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
-        if total_size_bytes <= 0:
-            raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
-        if total_size_bytes > MAX_CHUNKED_UPLOAD_BYTES:
-            raise ServiceError(ErrorCode.UPLOAD_TOO_LARGE)
-        if len(self._uploads) >= MAX_ACTIVE_UPLOADS_TOTAL:
-            raise ServiceError(ErrorCode.UPLOAD_LIMIT_REACHED)
-        active = sum(1 for s in self._uploads.values() if s.user_id == user_id)
-        if active >= MAX_ACTIVE_UPLOADS_PER_USER:
-            raise ServiceError(ErrorCode.UPLOAD_LIMIT_REACHED)
-        self._upload_counter += 1
-        upload_id = f"upl_{self._upload_counter}"
-        self._uploads[upload_id] = _UploadSession(
-            upload_id=upload_id,
-            user_id=user_id,
-            conversation_id=conversation_id,
-            filename=filename,
-            mime_type=mime_type or "application/octet-stream",
-            total_size_bytes=total_size_bytes,
-        )
-        return upload_id, DEFAULT_CHUNK_SIZE_BYTES
+        with self._delivery_lock:
+            self.require_message_delivery(conversation_id, user_id)
+            if not filename.strip():
+                raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
+            if total_size_bytes <= 0:
+                raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
+            if total_size_bytes > MAX_CHUNKED_UPLOAD_BYTES:
+                raise ServiceError(ErrorCode.UPLOAD_TOO_LARGE)
+            if len(self._uploads) >= MAX_ACTIVE_UPLOADS_TOTAL:
+                raise ServiceError(ErrorCode.UPLOAD_LIMIT_REACHED)
+            active = sum(1 for s in self._uploads.values() if s.user_id == user_id)
+            if active >= MAX_ACTIVE_UPLOADS_PER_USER:
+                raise ServiceError(ErrorCode.UPLOAD_LIMIT_REACHED)
+            self._upload_counter += 1
+            upload_id = f"upl_{self._upload_counter}"
+            self._uploads[upload_id] = _UploadSession(
+                upload_id=upload_id,
+                user_id=user_id,
+                conversation_id=conversation_id,
+                filename=filename,
+                mime_type=mime_type or "application/octet-stream",
+                total_size_bytes=total_size_bytes,
+            )
+            return upload_id, DEFAULT_CHUNK_SIZE_BYTES
 
     def accept_upload_chunk(
         self,
@@ -510,27 +519,28 @@ class ChatService:
         sequence: int,
         content_b64: str,
     ) -> int:
-        session = self._uploads.get(upload_id)
-        if session is None or session.user_id != user_id:
-            raise ServiceError(ErrorCode.UNKNOWN_UPLOAD)
-        if sequence != session.next_sequence:
-            raise ServiceError(ErrorCode.UPLOAD_CHUNK_OUT_OF_ORDER)
-        if not content_b64:
-            # Empty body would silently no-op and force the client to
-            # eventually trip UPLOAD_SIZE_MISMATCH at complete time. Reject
-            # up-front so the client gets a useful, immediate error.
-            raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
-        try:
-            chunk = base64.b64decode(content_b64, validate=True)
-        except (binascii.Error, ValueError) as exc:
-            raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD) from exc
-        if len(session.buffer) + len(chunk) > session.total_size_bytes:
-            # Refuse to over-fill the declared size; the upload as a whole
-            # would fail UPLOAD_SIZE_MISMATCH on complete anyway.
-            raise ServiceError(ErrorCode.UPLOAD_SIZE_MISMATCH)
-        session.buffer.extend(chunk)
-        session.next_sequence += 1
-        return len(session.buffer)
+        with self._delivery_lock:
+            session = self._uploads.get(upload_id)
+            if session is None or session.user_id != user_id:
+                raise ServiceError(ErrorCode.UNKNOWN_UPLOAD)
+            if sequence != session.next_sequence:
+                raise ServiceError(ErrorCode.UPLOAD_CHUNK_OUT_OF_ORDER)
+            if not content_b64:
+                # Empty body would silently no-op and force the client to
+                # eventually trip UPLOAD_SIZE_MISMATCH at complete time. Reject
+                # up-front so the client gets a useful, immediate error.
+                raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
+            try:
+                chunk = base64.b64decode(content_b64, validate=True)
+            except (binascii.Error, ValueError) as exc:
+                raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD) from exc
+            if len(session.buffer) + len(chunk) > session.total_size_bytes:
+                # Refuse to over-fill the declared size; the upload as a whole
+                # would fail UPLOAD_SIZE_MISMATCH on complete anyway.
+                raise ServiceError(ErrorCode.UPLOAD_SIZE_MISMATCH)
+            session.buffer.extend(chunk)
+            session.next_sequence += 1
+            return len(session.buffer)
 
     def complete_upload(
         self,
@@ -560,7 +570,7 @@ class ChatService:
         attachment_id = "att_" + secrets.token_hex(16)
         storage_key = self._attachment_store.put(attachment_id, decoded)
         inline_b64 = "" if storage_key else base64.b64encode(decoded).decode("ascii")
-        self._state.attachments[attachment_id] = AttachmentRecord(
+        attachment = AttachmentRecord(
             attachment_id=attachment_id,
             conversation_id=session.conversation_id,
             uploader_user_id=user_id,
@@ -578,7 +588,7 @@ class ChatService:
             "attachment_id": attachment_id,
             "created_at_ms": self._now_ms(),
         }
-        self._commit_attachment_message(conversation, message, attachment_id, storage_key)
+        self._commit_attachment_message(conversation, message, attachment)
         # Session served its purpose; release memory.
         self._uploads.pop(upload_id, None)
         return MessageDeliverPayload(
@@ -622,7 +632,7 @@ class ChatService:
 
         attachment_id = "att_" + secrets.token_hex(16)
         storage_key = self._attachment_store.put(attachment_id, decoded)
-        self._state.attachments[attachment_id] = AttachmentRecord(
+        attachment = AttachmentRecord(
             attachment_id=attachment_id,
             conversation_id=conversation_id,
             uploader_user_id=sender_user_id,
@@ -641,7 +651,7 @@ class ChatService:
             "attachment_id": attachment_id,
             "created_at_ms": self._now_ms(),
         }
-        self._commit_attachment_message(conversation, message, attachment_id, storage_key)
+        self._commit_attachment_message(conversation, message, attachment)
 
         return MessageDeliverPayload(
             conversation_id=conversation_id,
@@ -656,13 +666,15 @@ class ChatService:
         )
 
     def _commit_attachment_message(self, conversation: ConversationRecord, message: dict,
-                                   attachment_id: str, storage_key: str) -> None:
-        try:
-            self._commit_new_message(conversation, message, int(message["created_at_ms"]))
-        except ServiceError:
-            self._state.attachments.pop(attachment_id, None)
-            self._attachment_store.discard(storage_key)
-            raise
+                                   attachment: AttachmentRecord) -> None:
+        with self._delivery_lock:
+            self._state.attachments[attachment.attachment_id] = attachment
+            try:
+                self._commit_new_message(conversation, message, int(message["created_at_ms"]))
+            except ServiceError:
+                self._state.attachments.pop(attachment.attachment_id, None)
+                self._attachment_store.discard(attachment.storage_key)
+                raise
 
     def fetch_attachment(
         self, *, attachment_id: str, requester_user_id: str
@@ -856,8 +868,7 @@ class ChatService:
             if peer_kind == "group" and len(participants) < 2:
                 raise ServiceError(ErrorCode.CONVERSATION_TOO_FEW_PARTICIPANTS)
 
-            conversation_id = f"conv_{self._conversation_counter}"
-            self._conversation_counter += 1
+            conversation_id = "conv_chat_" + secrets.token_hex(16)
             record = ConversationRecord(
                 conversation_id=conversation_id,
                 participant_user_ids=participants,
@@ -905,8 +916,7 @@ class ChatService:
             if actor == target:
                 conversation_id = "conv_saved_" + secrets.token_hex(16)
             else:
-                conversation_id = f"conv_{self._conversation_counter}"
-                self._conversation_counter += 1
+                conversation_id = "conv_chat_" + secrets.token_hex(16)
             conversation = ConversationRecord(conversation_id=conversation_id, participant_user_ids=participants,
                                               messages=[], peer_kind="user")
             self._state.conversations[conversation_id] = conversation
@@ -1052,6 +1062,66 @@ class ChatService:
             except OSError:
                 pass  # Durable attachment access is already removed.
         return result
+
+    def delete_channel(self, conversation_id: str, actor: str, confirmed: bool
+                       ) -> tuple[list[str], SavedMessagesHistoryUpdatedPayload]:
+        if confirmed is not True:
+            raise ServiceError(ErrorCode.CHANNEL_DELETE_CONFIRMATION_REQUIRED)
+        with self._membership_lock, self._delivery_lock, self._state.conversation_preferences_lock:
+            channel = self._require_participant(conversation_id, actor)
+            if channel.effective_peer_kind != "channel" or self._role_of(channel, actor) != "owner":
+                raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED)
+            self._state.conversations.pop(conversation_id)
+            keyed_records = (
+                (self._state.drafts, lambda key, _: key[1] == conversation_id),
+                (self._state.conversation_mutes, lambda key, _: key[1] == conversation_id),
+                (self._state.history_views, lambda key, _: key[1] == conversation_id),
+                (self._state.avatar_blobs, lambda _, photo: photo.conversation_id == conversation_id),
+            )
+            removed_records = []
+            for records, belongs in keyed_records:
+                removed = {key: value for key, value in records.copy().items() if belongs(key, value)}
+                for key in removed:
+                    records.pop(key)
+                removed_records.append((records, removed))
+            flag_owners = []
+            for flags in (self._state.pinned_conversations, self._state.archived_conversations):
+                for user_id, peers in flags.items():
+                    if conversation_id in peers:
+                        peers.remove(conversation_id)
+                        flag_owners.append((flags, user_id))
+            original_attachments = {key: attachment for key, attachment in self._state.attachments.items()
+                                    if attachment.conversation_id == conversation_id}
+            retained = {}
+            for peer in self._state.conversations.values():
+                for message in peer.messages:
+                    attachment_id = message.get("attachment_id")
+                    if not message.get("deleted") and attachment_id in original_attachments:
+                        retained.setdefault(attachment_id, peer.conversation_id)
+            for key, attachment in original_attachments.items():
+                if key in retained:
+                    self._state.attachments[key] = replace(attachment, conversation_id=retained[key])
+                else:
+                    self._state.attachments.pop(key)
+            try:
+                self._state.save_runtime_state()
+            except Exception:
+                self._state.conversations[conversation_id] = channel
+                for records, removed in removed_records:
+                    records.update(removed)
+                for flags, user_id in flag_owners:
+                    flags[user_id].add(conversation_id)
+                self._state.attachments.update(original_attachments)
+                raise ServiceError(ErrorCode.UNKNOWN, "Could not delete the channel. Try again.") from None
+            for upload_id, upload in self._uploads.copy().items():
+                if upload.conversation_id == conversation_id:
+                    self._uploads.pop(upload_id, None)
+        for key in original_attachments.keys() - retained.keys():
+            try:
+                self._attachment_store.discard(original_attachments[key].storage_key)
+            except OSError:
+                pass  # Durable attachment access is already removed.
+        return list(channel.participant_user_ids), SavedMessagesHistoryUpdatedPayload(conversation_id, True, None)
 
     def add_participant(
         self, *, conversation_id: str, actor_user_id: str, new_user_id: str
@@ -2101,16 +2171,4 @@ class ChatService:
             suffix = message_id.removeprefix("msg_")
             if message_id.startswith("msg_") and suffix.isascii() and suffix.isdecimal():
                 highest = max(highest, int(suffix))
-        return highest + 1
-
-    def _next_conversation_counter(self) -> int:
-        highest = 0
-        for conversation_id in self._state.conversations:
-            if not conversation_id.startswith("conv_"):
-                continue
-            suffix = conversation_id.removeprefix("conv_")
-            try:
-                highest = max(highest, int(suffix))
-            except ValueError:
-                continue
         return highest + 1

@@ -27,6 +27,7 @@ from .protocol import (
     ConversationCreateRequestPayload,
     ConversationOpenDirectRequestPayload,
     ConversationHistoryUpdateRequestPayload,
+    ChannelDeleteRequestPayload,
     SavedMessagesHistoryUpdateRequestPayload,
     ChannelLookupRequestPayload,
     ChannelUsernameUpdateRequestPayload,
@@ -1785,6 +1786,25 @@ class ServerApplication:
                 return make_response(
                     MessageType.CONVERSATION_HISTORY_UPDATED, correlation_id=correlation_id, session_id=session_id,
                     actor_user_id=session.user_id, payload=result,
+                ).to_dict()
+            except ServiceError as exc:
+                return self._error_response(
+                    correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id, message=exc,
+                )
+
+        if message_type == MessageType.CHANNEL_DELETE_REQUEST:
+            try:
+                assert isinstance(payload, ChannelDeleteRequestPayload)
+                recipients, update = self.chat_service.delete_channel(payload.conversation_id, session.user_id,
+                                                                      payload.confirmed)
+                self._fanout_to_users(
+                    user_ids=recipients, origin_session_id=session_id, actor_user_id=session.user_id,
+                    message_type=MessageType.CONVERSATION_HISTORY_UPDATED, payload=update,
+                    correlation_id=f"push_channel_delete_{update.conversation_id}",
+                )
+                return make_response(
+                    MessageType.CONVERSATION_HISTORY_UPDATED, correlation_id=correlation_id, session_id=session_id,
+                    actor_user_id=session.user_id, payload=update,
                 ).to_dict()
             except ServiceError as exc:
                 return self._error_response(

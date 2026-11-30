@@ -314,6 +314,69 @@ def check_dedicated_avatar_upload(**storage):
         assert set(app.state.avatar_blobs) == {profile_id}
 
 
+def check_channel_deletion(**storage):
+    app = ServerApplication(**storage)
+    operation = MessageType.CHANNEL_DELETE_REQUEST
+    with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
+        alice.login("alice")
+        bob.login("bob")
+        channel = alice.request(MessageType.CONVERSATION_CREATE, {
+            "peer_kind": "channel", "title": "Temporary broadcasts", "participant_user_ids": [bob.actor],
+            "channel_username": "deletion_fixture",
+        })["payload"]["conversation_id"]
+        attachment = alice.request(MessageType.MESSAGE_SEND_ATTACHMENT, {
+            "conversation_id": channel, "filename": "shared.txt", "size_bytes": 1, "content_b64": "YQ==",
+        })["payload"]
+        discarded = alice.request(MessageType.MESSAGE_SEND_ATTACHMENT, {
+            "conversation_id": channel, "filename": "discarded.txt", "size_bytes": 1, "content_b64": "Yg==",
+        })["payload"]["attachment_id"]
+        avatar = alice.request(MessageType.AVATAR_UPLOAD_REQUEST, {
+            "conversation_id": channel, "content_b64": AVATAR_FIXTURE,
+        })["payload"]["avatar_attachment_id"]
+        forwarded = alice.request(MessageType.MESSAGE_FORWARD, {
+            "source_conversation_id": channel, "source_message_id": attachment["message_id"],
+            "target_conversation_id": "conv_alice_bob",
+        })
+        assert forwarded["type"] == "message_deliver", forwarded
+        upload = alice.request(MessageType.ATTACHMENT_UPLOAD_INIT_REQUEST, {
+            "conversation_id": channel, "filename": "pending.txt", "total_size_bytes": 1,
+        })["payload"]["upload_id"]
+        confirmed = {"conversation_id": channel, "confirmed": True}
+        error(alice, operation, {**confirmed, "confirmed": "true"}, "channel_delete_confirmation_required")
+        promoted = alice.request(MessageType.CONVERSATION_ROLE_UPDATE_REQUEST, {
+            "conversation_id": channel, "target_user_id": bob.actor, "role": "admin",
+        })
+        assert promoted["type"] == "conversation_updated", promoted
+        error(bob, operation, confirmed, "conversation_permission_denied")
+        with patch.object(app.state, "save_runtime_state", side_effect=OSError("fixture write failed")):
+            error(alice, operation, confirmed, "unknown")
+        assert snapshot(alice, channel)["avatar_attachment_id"] == avatar
+        assert discarded in app.state.attachments
+        chunk = {"upload_id": upload, "sequence": 0, "content_b64": "Yw=="}
+        assert alice.request(MessageType.ATTACHMENT_UPLOAD_CHUNK_REQUEST, chunk)["type"] == "attachment_upload_chunk_ack"
+        response = alice.request(operation, confirmed)
+        assert response["type"] == "conversation_history_updated", response
+        assert response["payload"] == {"conversation_id": channel, "removed": True, "conversation": None}
+        assert snapshot(bob, channel) is None
+        assert any(frame["type"] == response["type"] and frame["payload"] == response["payload"] for frame in bob.pending)
+        error(alice, MessageType.ATTACHMENT_UPLOAD_COMPLETE_REQUEST, {"upload_id": upload}, "unknown_upload")
+        for attachment_id in (discarded, avatar):
+            error(bob, MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": attachment_id}, "unknown_attachment")
+    app = ServerApplication(**storage)
+    with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
+        alice.login("alice")
+        bob.login("bob")
+        assert snapshot(alice, channel) is None and snapshot(bob, channel) is None
+        assert app.state.attachments[attachment["attachment_id"]].conversation_id == "conv_alice_bob"
+        assert bob.request(MessageType.ATTACHMENT_FETCH_REQUEST, {
+            "attachment_id": attachment["attachment_id"],
+        })["payload"]["content_b64"] == "YQ=="
+        replacement = alice.request(MessageType.CONVERSATION_CREATE, {
+            "peer_kind": "channel", "title": "Replacement", "channel_username": "deletion_fixture",
+        })
+        assert replacement["payload"]["conversation_id"] != channel
+
+
 if __name__ == "__main__":
     with TemporaryDirectory(prefix="channel-service-") as directory:
         check_channel(state_file=str(Path(directory) / "state.json"))
@@ -323,8 +386,11 @@ if __name__ == "__main__":
         check_avatar_references(db_file=str(Path(directory) / "avatars.sqlite3"))
         check_dedicated_avatar_upload(db_file=str(Path(directory) / "avatar-upload.sqlite3"))
         check_dedicated_avatar_upload(state_file=str(Path(directory) / "avatar-upload.json"))
+        check_channel_deletion(db_file=str(Path(directory) / "channel-deleted.sqlite3"))
+        check_channel_deletion(state_file=str(Path(directory) / "channel-deleted.json"))
     print("[ok] channel type, subscription, broadcasts, permissions and storage reload")
     print("[ok] public channel usernames, safe lookup, idempotent join and return to private")
     print("[ok] channel ownership transfers atomically and survives reload")
     print("[ok] avatar attachment ownership, media type, role, rollback, push and reload")
     print("[ok] standalone account and channel photos, scoped reads, rotation, removal and reload")
+    print("[ok] channel owner confirmation, denied admins, cross-device removal, rollback and restart")
