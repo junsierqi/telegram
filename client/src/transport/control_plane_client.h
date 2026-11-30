@@ -192,6 +192,7 @@ public:
     [[nodiscard]] AccountExportResult account_export();
     [[nodiscard]] AckResult account_delete(const std::string& password,
                                            const std::string& two_fa_code = {});
+    [[nodiscard]] backend::BlockedUsersResult list_blocked_users() override;
     [[nodiscard]] AckResult block_user(const std::string& target_user_id);
     [[nodiscard]] AckResult unblock_user(const std::string& target_user_id);
     [[nodiscard]] AckResult set_conversation_mute(const std::string& conversation_id,

@@ -78,6 +78,9 @@ public:
     virtual AckResult two_fa_disable(const std::string& code) = 0;
     virtual AccountExportResult account_export() = 0;
     virtual AckResult account_delete(const std::string& password, const std::string& two_fa_code = {}) = 0;
+    virtual BlockedUsersResult list_blocked_users() {
+        return {false, {}, "unsupported", "Blocked users are unavailable for this account service."};
+    }
     virtual AckResult block_user(const std::string& target_user_id) = 0;
     virtual AckResult unblock_user(const std::string& target_user_id) = 0;
     virtual AckResult set_conversation_mute(const std::string& conversation_id, long long muted_until_ms) = 0;

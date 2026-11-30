@@ -226,6 +226,19 @@ struct ContactEntry {
     bool online {false};
 };
 
+struct BlockedUser {
+    std::string user_id;
+    std::string display_name;
+    long long blocked_at_ms {0};
+};
+
+struct BlockedUsersResult {
+    bool ok {false};
+    std::vector<BlockedUser> users;
+    std::string error_code;
+    std::string error_message;
+};
+
 struct ContactListResult {
     bool ok {false};
     std::vector<ContactEntry> contacts;

@@ -15314,7 +15314,7 @@ protected:
         auto sheet=native_settings_sheet("Privacy and Security","privacySettingsModal");
         const bool preview=client_ && desktop_ui::is_preview_backend(*client_);
         native_settings_section(sheet.body,"Privacy");
-        auto* blocked=native_settings_row(sheet.body,"Blocked Users",preview ? QString::number(desktop_ui::preview_blocked_users(*client_).size()) : QStringLiteral("Unavailable"));
+        auto* blocked=native_settings_row(sheet.body,"Blocked Users",preview ? QString::number(desktop_ui::preview_blocked_users(*client_).size()) : QString());
         QObject::connect(blocked,&QPushButton::clicked,sheet.dialog,[this,blocked=QPointer<NativeSettingsRow>(blocked),client=client_] { show_native_blocked_users(); if(auto* page=qobject_cast<QDialog*>(first_top_level("blockedUsersModal"))) QObject::connect(page,&QDialog::finished,this,[this,blocked,client] { if(blocked && client_==client && client && desktop_ui::is_preview_backend(*client)) blocked->setValue(QString::number(desktop_ui::preview_blocked_users(*client).size())); }); });
         const QStringList labels={"Phone Number","Last Seen & Online","Profile Photos","Date of Birth","Forwarded Messages","Calls","Groups & Channels"};
         for(const auto& title:labels) {
@@ -15350,24 +15350,133 @@ protected:
 
     void show_native_blocked_users() {
         auto sheet=native_settings_sheet("Blocked Users","blockedUsersModal",520); const bool preview=client_ && desktop_ui::is_preview_backend(*client_);
-        if(!preview) native_settings_help(sheet.body,"Your account service does not provide a blocked-users list.");
-        else { const auto blocked=desktop_ui::preview_blocked_users(*client_); if(blocked.empty()) native_settings_help(sheet.body,"No blocked users."); for(const auto& contact:blocked) { auto* row=native_settings_row(sheet.body,qstr(contact.display_name),"Unblock","contact"); QObject::connect(row,&QPushButton::clicked,sheet.dialog,[this,dialog=QPointer<QDialog>(sheet.dialog),row=QPointer<NativeSettingsRow>(row),id=contact.user_id] {
-                    if(!client_) return; const auto client=client_; if(row) row->setEnabled(false);
-                    std::thread([guard=QPointer<DesktopWindow>(this),client,dialog,row,id] { const auto result=client->unblock_user(id); QMetaObject::invokeMethod(qApp,[guard,client,dialog,row,result] {
-                        if(!guard || guard->shutting_down_ || guard->client_!=client || !dialog) return; if(row) row->setEnabled(true);
-                        if(result.ok) { dialog->reject(); guard->show_native_blocked_users(); } else guard->statusBar()->showMessage(qstr(result.error_message),3500);
-                    },Qt::QueuedConnection); }).detach();
-                }); } }
-        auto* add=native_settings_row(sheet.body,"Block User",{},"add"); add->setEnabled(client_!=nullptr); QObject::connect(add,&QPushButton::clicked,sheet.dialog,[this] { show_native_contact_picker(); }); sheet.body->addStretch(); present_dialog(sheet.dialog);
+        const auto provider = client_;
+        const auto generation = session_generation_;
+        const QPointer<QDialog> dialog(sheet.dialog);
+        const QPointer<DesktopWindow> owner(this);
+        auto* body = sheet.body;
+        const auto showRows = [owner, dialog, body, provider, generation](const auto& users) {
+            if (!owner || !dialog) return;
+            if (users.empty()) {
+                owner->native_settings_help(body, "No blocked users.");
+                return;
+            }
+            for (const auto& user : users) {
+                const auto label = qstr(user.display_name.empty() ? user.user_id : user.display_name);
+                auto* row = owner->native_settings_row(body, label, "Unblock", "contact");
+                body->removeWidget(row);
+                body->insertWidget(body->count() - 2, row);
+                QObject::connect(row, &QPushButton::clicked, dialog,
+                    [owner, dialog, row = QPointer<NativeSettingsRow>(row), provider, generation, id = user.user_id] {
+                        if (!owner || !dialog || !row || owner->shutting_down_ ||
+                            owner->client_ != provider || owner->session_generation_ != generation) return;
+                        row->setEnabled(false);
+                        std::thread([owner, dialog, row, provider, generation, id] {
+                            const auto result = provider->unblock_user(id);
+                            QMetaObject::invokeMethod(qApp, [owner, dialog, row, provider, generation, result] {
+                                if (!owner || !dialog || !row || owner->shutting_down_ ||
+                                    owner->client_ != provider || owner->session_generation_ != generation) return;
+                                if (result.ok) {
+                                    dialog->reject();
+                                    owner->show_native_blocked_users();
+                                } else {
+                                    row->setEnabled(true);
+                                    owner->statusBar()->showMessage(
+                                        result.error_message.empty() ? QStringLiteral("Could not unblock user.") : qstr(result.error_message), 3500);
+                                }
+                            }, Qt::QueuedConnection);
+                        }).detach();
+                    });
+            }
+        };
+        if (!provider) {
+            native_settings_help(body, "Sign in to view blocked users.");
+        } else if (preview) {
+            const auto users = desktop_ui::preview_blocked_users(*provider);
+            // Run after the add action and stretch are installed in the layout.
+            QTimer::singleShot(0, dialog, [showRows, users] { showRows(users); });
+        } else {
+            auto* loading = new QLabel("Loading blocked users?");
+            loading->setMargin(22);
+            body->addWidget(loading);
+            std::thread([owner, dialog, provider, generation, showRows, loading = QPointer<QLabel>(loading)] {
+                const auto result = provider->list_blocked_users();
+                QMetaObject::invokeMethod(qApp, [owner, dialog, provider, generation, showRows, loading, result] {
+                    if (!owner || !dialog || !loading || owner->shutting_down_ ||
+                        owner->client_ != provider || owner->session_generation_ != generation) return;
+                    if (!result.ok) {
+                        loading->setText(result.error_message.empty() ?
+                            QStringLiteral("Could not load blocked users.") : qstr(result.error_message));
+                        return;
+                    }
+                    loading->hide();
+                    loading->deleteLater();
+                    showRows(result.users);
+                }, Qt::QueuedConnection);
+            }).detach();
+        }
+        auto* add = native_settings_row(body, "Block User", {}, "add");
+        add->setEnabled(provider != nullptr);
+        QObject::connect(add, &QPushButton::clicked, dialog, [this, dialog] { show_native_contact_picker(dialog); });
+        body->addStretch();
+        present_dialog(dialog);
     }
 
-    void show_native_contact_picker() {
-        auto sheet=native_settings_sheet("Block User","blockUserPickerModal",520); auto* loading=new QLabel("Loading contacts…"); loading->setMargin(22); sheet.body->addWidget(loading); sheet.body->addStretch(); present_dialog(sheet.dialog); if(!client_) return;
-        auto client=client_; std::thread([this,guard=QPointer<DesktopWindow>(this),client,dialog=QPointer<QDialog>(sheet.dialog),body=sheet.body,loading=QPointer<QLabel>(loading)] {
-            const auto result=client->list_contacts(); QMetaObject::invokeMethod(qApp,[this,guard,client,dialog,body,loading,result] {
-                if(!guard || client_!=client || !dialog) return; if(loading) { loading->setText(result.ok ? result.contacts.empty() ? "No contacts yet." : "" : "Contacts could not be loaded."); loading->setVisible(!result.ok || result.contacts.empty()); }
-                for(const auto& contact:result.contacts) { auto* row=new NativeSettingsRow(qstr(contact.display_name),{},QIcon(avatar_pixmap_for(contact.user_id,qstr(contact.display_name),32))); body->insertWidget(body->count()-1,row); QObject::connect(row,&QPushButton::clicked,dialog,[this,client,id=contact.user_id,dialog] { run_advanced_ack("Block user",[client,id] { return client->block_user(id); }); dialog->accept(); }); }
-            },Qt::QueuedConnection);
+    void show_native_contact_picker(QPointer<QDialog> blockedPage) {
+        if (!client_) return;
+        auto sheet = native_settings_sheet("Block User", "blockUserPickerModal", 520);
+        auto* loading = new QLabel("Loading contacts?");
+        loading->setMargin(22);
+        auto* body = sheet.body;
+        body->addWidget(loading);
+        body->addStretch();
+        present_dialog(sheet.dialog);
+
+        const auto provider = client_;
+        const auto generation = session_generation_;
+        const QPointer<QDialog> dialog(sheet.dialog);
+        const QPointer<DesktopWindow> owner(this);
+        const auto current = [owner, dialog, provider, generation] {
+            return owner && dialog && !owner->shutting_down_ &&
+                owner->client_ == provider && owner->session_generation_ == generation;
+        };
+        std::thread([owner, dialog, blockedPage, provider, body, current, loading = QPointer<QLabel>(loading)] {
+            const auto result = provider->list_contacts();
+            QMetaObject::invokeMethod(qApp, [owner, dialog, blockedPage, provider, body, current, loading, result] {
+                if (!current() || !loading) return;
+                if (!result.ok || result.contacts.empty()) {
+                    loading->setText(result.ok ? "No contacts yet." : "Contacts could not be loaded.");
+                    return;
+                }
+                loading->hide();
+                for (const auto& contact : result.contacts) {
+                    auto* row = new NativeSettingsRow(qstr(contact.display_name), {},
+                        QIcon(owner->avatar_pixmap_for(contact.user_id, qstr(contact.display_name), 32)));
+                    body->insertWidget(body->count() - 1, row);
+                    QObject::connect(row, &QPushButton::clicked, dialog,
+                        [owner, dialog, blockedPage, provider, current, id = contact.user_id, row = QPointer<NativeSettingsRow>(row)] {
+                            if (!current() || !row) return;
+                            row->setEnabled(false);
+                            std::thread([owner, dialog, blockedPage, provider, current, id, row] {
+                                const auto ack = provider->block_user(id);
+                                QMetaObject::invokeMethod(qApp, [owner, dialog, blockedPage, current, row, ack] {
+                                    if (!current() || !row) return;
+                                    if (!ack.ok && ack.error_code != "already_blocked") {
+                                        row->setEnabled(true);
+                                        owner->statusBar()->showMessage(ack.error_message.empty() ?
+                                            QStringLiteral("Could not block user.") : qstr(ack.error_message), 3500);
+                                        return;
+                                    }
+                                    dialog->accept();
+                                    if (blockedPage) {
+                                        blockedPage->reject();
+                                        owner->show_native_blocked_users();
+                                    }
+                                }, Qt::QueuedConnection);
+                            }).detach();
+                        });
+                }
+            }, Qt::QueuedConnection);
         }).detach();
     }
 
@@ -26662,6 +26771,31 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             unavailable_power->close(); qApp->processEvents();
             show_native_privacy_page(); auto* native_privacy=first_top_level("privacySettingsModal"); require(native_privacy,"normal-provider Privacy missing"); NativeSettingsRow* phone_privacy=nullptr; for(auto* row:native_privacy->findChildren<NativeSettingsRow*>()) if(row->label()=="Phone Number") phone_privacy=row; require(phone_privacy && phone_privacy->value()=="Unavailable","unverified privacy was presented as enforced"); phone_privacy->click(); auto* unsupported_choice=first_top_level("settingsChoiceModal"); require(unsupported_choice,"unsupported privacy choices missing"); for(auto* action:unsupported_choice->findChildren<QPushButton*>()) if(action->text()=="Save") require(!action->isEnabled(),"unsupported normal privacy Save was enabled"); modal_host_->dismissAll();
 
+
+            require(client_->block_user("u_bob").ok, "could not seed server block for workflow");
+            show_native_blocked_users();
+            QPointer<NativeSettingsRow> blockedRow;
+            require(wait_for([&] {
+                auto* page = first_top_level("blockedUsersModal");
+                if (!page) return false;
+                for (auto* row : page->findChildren<NativeSettingsRow*>()) {
+                    if (row->label() == "Bob" && row->value() == "Unblock") {
+                        blockedRow = row;
+                        return true;
+                    }
+                }
+                return false;
+            }), "desktop did not display live blocked-user list");
+            blockedRow->click();
+            require(wait_for([&] {
+                auto* page = first_top_level("blockedUsersModal");
+                if (!page) return false;
+                for (auto* label : page->findChildren<QLabel*>())
+                    if (label->isVisible() && label->text() == "No blocked users.") return true;
+                return false;
+            }), "desktop did not reload the list after unblocking");
+            modal_host_->dismissAll();
+            std::cout << "[ok ] live blocked-user list and unblock action\n";
 
             store_.set_selected_conversation("conv_alice_bob");
             conversation_->setText("conv_alice_bob");

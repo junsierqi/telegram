@@ -1759,6 +1759,30 @@ AckResult ControlPlaneClient::account_delete(const std::string& password,
                               "account_delete_response");
 }
 
+backend::BlockedUsersResult ControlPlaneClient::list_blocked_users() {
+    const auto response = send_and_wait("blocked_users_list_request", "{}");
+    if (!response) return {false, {}, "transport_error", {}};
+    const auto payload = parse_payload(*response);
+    if (!payload) return {false, {}, "bad_response", {}};
+    if (extract_type(*response) != "blocked_users_list_response") {
+        return {false, {}, extract_string(*payload, "code"), extract_string(*payload, "message")};
+    }
+
+    backend::BlockedUsersResult result;
+    const auto* users = find_member(*payload, "blocked");
+    if (!users || !users->is_array()) return {false, {}, "bad_response", {}};
+    for (const auto& value : *users->as_array()) {
+        const auto* object = value.as_object();
+        if (!object) return {false, {}, "bad_response", {}};
+        auto id = extract_string(*object, "user_id");
+        if (id.empty()) return {false, {}, "bad_response", {}};
+        result.users.push_back({std::move(id), extract_string(*object, "display_name"),
+                                extract_number(*object, "blocked_at_ms")});
+    }
+    result.ok = true;
+    return result;
+}
+
 AckResult ControlPlaneClient::block_user(const std::string& target_user_id) {
     return parse_ack_response(
         send_and_wait("block_user_request", "{\"target_user_id\":" + quote(target_user_id) + "}"),
