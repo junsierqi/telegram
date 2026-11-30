@@ -43,6 +43,16 @@ def check_direct(**storage):
                    and frame["payload"]["title"] == "Alice" for frame in friend.pending)
         assert open_chat(friend, alice.actor)["conversation_id"] == dm_id
         assert snapshot(bob, dm_id) is None
+        for operation, payload in (
+            (MessageType.CONVERSATION_PIN_TOGGLE_REQUEST, {"pinned": True}),
+            (MessageType.CONVERSATION_ARCHIVE_TOGGLE_REQUEST, {"archived": True}),
+            (MessageType.CONVERSATION_MUTE_UPDATE_REQUEST, {"muted_until_ms": -1}),
+        ):
+            reply = alice.request(operation, {"conversation_id": dm_id, **payload})
+            assert reply["type"] != "error", reply
+        own, other = open_chat(alice, friend.actor), open_chat(friend, alice.actor)
+        assert own["pinned"] and own["archived"] and own["muted_until_ms"] == -1
+        assert not other["pinned"] and not other["archived"] and other["muted_until_ms"] == 0
         saved = open_chat(alice, alice.actor)
         saved_id = saved["conversation_id"]
         assert saved["title"] == "Saved Messages" and saved["participant_user_ids"] == [alice.actor]
@@ -65,6 +75,8 @@ def check_direct(**storage):
         alice.login("alice")
         friend.login("direct_friend")
         assert open_chat(friend, alice.actor)["conversation_id"] == dm_id
+        reopened = open_chat(alice, friend.actor)
+        assert reopened["pinned"] and reopened["archived"] and reopened["muted_until_ms"] == -1
         assert open_chat(alice, alice.actor)["conversation_id"] == saved_id
         assert snapshot(alice, saved_id)["messages"][-1]["text"] == "Personal note"
         assert snapshot(friend, dm_id)["messages"][-1]["text"] == "Direct message"

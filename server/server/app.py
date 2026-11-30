@@ -1084,16 +1084,8 @@ class ServerApplication:
                 payload.history_limits,
                 payload.before_message_ids,
             )
-            # M100: layer per-user pinned/archived flags onto the descriptors
-            # the chat service produced. Done here (not in chat.py) so the
-            # chat service stays unaware of per-user view preferences.
-            pinned_set = self.conversation_flags_service.list_pinned(session.user_id)
-            archived_set = self.conversation_flags_service.list_archived(session.user_id)
             for conv in conversations:
-                conv.pinned = conv.conversation_id in pinned_set
-                conv.archived = conv.conversation_id in archived_set
-                conv.muted_until_ms = self.block_mute_service.get_mute(
-                    session.user_id, conv.conversation_id)
+                self._apply_conversation_preferences(session.user_id, conv)
             return make_response(
                 MessageType.CONVERSATION_SYNC,
                 correlation_id=correlation_id,
@@ -1665,7 +1657,9 @@ class ServerApplication:
             try:
                 assert isinstance(payload, ConversationOpenDirectRequestPayload)
                 descriptor, updates = self.chat_service.open_direct(session.user_id, payload.target_user_id)
+                self._apply_conversation_preferences(session.user_id, descriptor)
                 for user_id, update in updates:
+                    self._apply_conversation_preferences(user_id, update)
                     self._fanout_to_users(
                         user_ids=[user_id],
                         origin_session_id=session_id,
@@ -2684,6 +2678,12 @@ class ServerApplication:
             payload=ConversationAccessRevokedPayload(conversation_id=conversation_id),
             correlation_id=f"push_revoke_{conversation_id}_{former_member}",
         )
+
+    def _apply_conversation_preferences(self, user_id: str, descriptor: ConversationDescriptor) -> None:
+        conversation_id = descriptor.conversation_id
+        descriptor.pinned = self.conversation_flags_service.is_pinned(user_id, conversation_id)
+        descriptor.archived = self.conversation_flags_service.is_archived(user_id, conversation_id)
+        descriptor.muted_until_ms = self.block_mute_service.get_mute(user_id, conversation_id)
 
     def _fanout_to_conversation(
         self,
