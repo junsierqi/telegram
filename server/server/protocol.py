@@ -64,6 +64,8 @@ class ErrorCode(StrEnum):
     MESSAGE_EDIT_DENIED = "message_edit_denied"
     MESSAGE_DELETE_DENIED = "message_delete_denied"
     MESSAGE_ALREADY_DELETED = "message_already_deleted"
+    INVALID_CHAT_FOLDER = "invalid_chat_folder"
+    CHAT_FOLDERS_CONFLICT = "chat_folders_conflict"
     CONTACT_SELF_NOT_ALLOWED = "contact_self_not_allowed"
     CONTACT_ALREADY_ADDED = "contact_already_added"
     CONTACT_NOT_PRESENT = "contact_not_present"
@@ -176,6 +178,8 @@ _ERROR_MESSAGES: dict[ErrorCode, str] = {
     ErrorCode.MESSAGE_EDIT_DENIED: "Only the original sender can edit this message.",
     ErrorCode.MESSAGE_DELETE_DENIED: "Only the original sender can delete this message.",
     ErrorCode.MESSAGE_ALREADY_DELETED: "That message has already been deleted.",
+    ErrorCode.INVALID_CHAT_FOLDER: "Choose a valid chat folder.",
+    ErrorCode.CHAT_FOLDERS_CONFLICT: "Your chat folders changed on another device. Reload and try again.",
     ErrorCode.CONTACT_SELF_NOT_ALLOWED: "A user cannot add themselves as a contact.",
     ErrorCode.CONTACT_ALREADY_ADDED: "That user is already in your contact list.",
     ErrorCode.CONTACT_NOT_PRESENT: "That user is not in your contact list.",
@@ -343,6 +347,9 @@ class MessageType(StrEnum):
     ACCOUNT_SETTINGS_UPDATE_REQUEST = "account_settings_update_request"
     GROUP_INVITE_PRIVACY_UPDATE_REQUEST = "group_invite_privacy_update_request"
     ACCOUNT_SETTINGS_RESPONSE = "account_settings_response"
+    CHAT_FOLDERS_GET_REQUEST = "chat_folders_get_request"
+    CHAT_FOLDERS_UPDATE_REQUEST = "chat_folders_update_request"
+    CHAT_FOLDERS_RESPONSE = "chat_folders_response"
     ACCOUNT_FEATURES_GET_REQUEST = "account_features_get_request"
     ACCOUNT_FEATURES_UPDATE_REQUEST = "account_features_update_request"
     ACCOUNT_FEATURES_RESPONSE = "account_features_response"
@@ -800,6 +807,29 @@ class AccountSettingsUpdateRequestPayload:
     proxy_host: str = ""
     proxy_port: int = 0
     proxy_secret: str = ""
+
+@dataclass(slots=True)
+class ChatFolderDescriptor:
+    folder_id: str
+    name: str
+    categories: list[str]
+    included_conversation_ids: list[str]
+    excluded_conversation_ids: list[str]
+    exclude_archived: bool
+    exclude_read: bool
+    exclude_muted: bool
+
+
+@dataclass(slots=True)
+class ChatFoldersUpdateRequestPayload:
+    expected_revision: int
+    folders: list[dict[str, Any]]
+
+
+@dataclass(slots=True)
+class ChatFoldersResponsePayload:
+    revision: int
+    folders: list[ChatFolderDescriptor]
 
 
 @dataclass(slots=True)
@@ -2015,6 +2045,10 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         return GroupInvitePrivacyUpdateRequestPayload(audience=payload["audience"],
                                                        always_allow_user_ids=payload.get("always_allow_user_ids"),
                                                        never_allow_user_ids=payload.get("never_allow_user_ids"))
+    if message_type == MessageType.CHAT_FOLDERS_UPDATE_REQUEST:
+        return ChatFoldersUpdateRequestPayload(
+            expected_revision=payload.get("expected_revision", -1), folders=payload.get("folders"),
+        )
     if message_type == MessageType.ACCOUNT_SETTINGS_UPDATE_REQUEST:
         return AccountSettingsUpdateRequestPayload(
             notifications_enabled=bool(payload.get("notifications_enabled", True)),

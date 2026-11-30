@@ -9,6 +9,7 @@ from .protocol import (
     AttachmentFetchRequestPayload,
     AccountSettingsResponsePayload,
     AccountSettingsUpdateRequestPayload,
+    ChatFoldersUpdateRequestPayload,
     GroupInvitePrivacyUpdateRequestPayload,
     CallActionRequestPayload,
     CallHistoryChangedPayload,
@@ -157,6 +158,7 @@ from .services.account_lifecycle import AccountLifecycleService
 from .services.block_mute import BlockMuteService
 from .services.drafts import DraftsService
 from .services.conversation_flags import ConversationFlagsService
+from .services.chat_folders import ChatFoldersService
 from .services.polls import PollsService
 from .services.two_fa import TwoFAService
 from .services.presence import DEFAULT_TTL_SECONDS, PresenceService
@@ -235,6 +237,7 @@ class ServerApplication:
         self.block_mute_service = BlockMuteService(self.state, clock=self.clock)
         self.drafts_service = DraftsService(self.state, clock=self.clock)
         self.conversation_flags_service = ConversationFlagsService(self.state)
+        self.chat_folders_service = ChatFoldersService(self.state)
         self.polls_service = PollsService(self.state, clock=self.clock)
         # Cheap default health check: state file load completed if we got here.
         self.observability.health.register("state_loaded", lambda: (True, "ok"))
@@ -903,6 +906,29 @@ class ServerApplication:
                 payload=ContactListResponsePayload(contacts=contacts),
             ).to_dict()
 
+        if message_type in (MessageType.CHAT_FOLDERS_GET_REQUEST, MessageType.CHAT_FOLDERS_UPDATE_REQUEST):
+            try:
+                with self.state.account_settings_lock:
+                    if message_type == MessageType.CHAT_FOLDERS_GET_REQUEST:
+                        folders = self.chat_folders_service.get(session.user_id)
+                    else:
+                        assert isinstance(payload, ChatFoldersUpdateRequestPayload)
+                        folders, changed = self.chat_folders_service.update(session.user_id, payload.expected_revision, payload.folders)
+                        if changed:
+                            self._fanout_to_users(
+                                user_ids=[session.user_id], origin_session_id=session_id, actor_user_id=session.user_id,
+                                message_type=MessageType.CHAT_FOLDERS_RESPONSE, payload=folders,
+                                correlation_id=f"push_chat_folders_{folders.revision}",
+                            )
+                return make_response(
+                    MessageType.CHAT_FOLDERS_RESPONSE, correlation_id=correlation_id, session_id=session_id,
+                    actor_user_id=session.user_id, payload=folders,
+                ).to_dict()
+            except ServiceError as exc:
+                return self._error_response(
+                    correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id, message=exc,
+                )
+
         if message_type == MessageType.ACCOUNT_SETTINGS_GET_REQUEST:
             return make_response(
                 MessageType.ACCOUNT_SETTINGS_RESPONSE,
@@ -913,77 +939,79 @@ class ServerApplication:
             ).to_dict()
 
         if message_type == MessageType.GROUP_INVITE_PRIVACY_UPDATE_REQUEST:
-            assert isinstance(payload, GroupInvitePrivacyUpdateRequestPayload)
-            if payload.audience not in ("everybody", "contacts", "nobody"):
-                return self._error_response(
-                    correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id,
-                    message="Choose a supported group invitation audience.", code=ErrorCode.INVALID_REGISTRATION_PAYLOAD,
-                )
-            previous = self.state.account_settings.get(session.user_id)
-            settings = {**(previous or {}), "who_can_add_to_groups": payload.audience}
-            for key, proposed in (
-                ("group_invite_always_allow_user_ids", payload.always_allow_user_ids),
-                ("group_invite_never_allow_user_ids", payload.never_allow_user_ids),
-            ):
-                if proposed is not None:
-                    if (not isinstance(proposed, list) or any(not isinstance(user_id, str)
-                            or user_id == session.user_id or user_id not in self.state.users for user_id in proposed)):
-                        return self._error_response(
-                            correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id,
-                            message=ServiceError(ErrorCode.INVALID_GROUP_INVITE_EXCEPTIONS),
-                        )
-                    settings[key] = list(dict.fromkeys(proposed))
-            if set(settings.get("group_invite_always_allow_user_ids", ())).intersection(
-                    settings.get("group_invite_never_allow_user_ids", ())):
-                return self._error_response(
-                    correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id,
-                    message=ServiceError(ErrorCode.INVALID_GROUP_INVITE_EXCEPTIONS),
-                )
-            self.state.account_settings[session.user_id] = settings
-            try:
-                self.state.save_runtime_state()
-            except Exception:
-                if previous is None:
-                    self.state.account_settings.pop(session.user_id, None)
-                else:
-                    self.state.account_settings[session.user_id] = previous
-                return self._error_response(
-                    correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id,
-                    message="Could not save group invitation privacy. Try again.", code=ErrorCode.UNKNOWN,
-                )
-            return make_response(
-                MessageType.ACCOUNT_SETTINGS_RESPONSE, correlation_id=correlation_id, session_id=session_id,
-                actor_user_id=session.user_id, payload=self._account_settings_payload(session.user_id),
-            ).to_dict()
+            with self.state.account_settings_lock:
+                assert isinstance(payload, GroupInvitePrivacyUpdateRequestPayload)
+                if payload.audience not in ("everybody", "contacts", "nobody"):
+                    return self._error_response(
+                        correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id,
+                        message="Choose a supported group invitation audience.", code=ErrorCode.INVALID_REGISTRATION_PAYLOAD,
+                    )
+                previous = self.state.account_settings.get(session.user_id)
+                settings = {**(previous or {}), "who_can_add_to_groups": payload.audience}
+                for key, proposed in (
+                    ("group_invite_always_allow_user_ids", payload.always_allow_user_ids),
+                    ("group_invite_never_allow_user_ids", payload.never_allow_user_ids),
+                ):
+                    if proposed is not None:
+                        if (not isinstance(proposed, list) or any(not isinstance(user_id, str)
+                                or user_id == session.user_id or user_id not in self.state.users for user_id in proposed)):
+                            return self._error_response(
+                                correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id,
+                                message=ServiceError(ErrorCode.INVALID_GROUP_INVITE_EXCEPTIONS),
+                            )
+                        settings[key] = list(dict.fromkeys(proposed))
+                if set(settings.get("group_invite_always_allow_user_ids", ())).intersection(
+                        settings.get("group_invite_never_allow_user_ids", ())):
+                    return self._error_response(
+                        correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id,
+                        message=ServiceError(ErrorCode.INVALID_GROUP_INVITE_EXCEPTIONS),
+                    )
+                self.state.account_settings[session.user_id] = settings
+                try:
+                    self.state.save_runtime_state()
+                except Exception:
+                    if previous is None:
+                        self.state.account_settings.pop(session.user_id, None)
+                    else:
+                        self.state.account_settings[session.user_id] = previous
+                    return self._error_response(
+                        correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id,
+                        message="Could not save group invitation privacy. Try again.", code=ErrorCode.UNKNOWN,
+                    )
+                return make_response(
+                    MessageType.ACCOUNT_SETTINGS_RESPONSE, correlation_id=correlation_id, session_id=session_id,
+                    actor_user_id=session.user_id, payload=self._account_settings_payload(session.user_id),
+                ).to_dict()
 
         if message_type == MessageType.ACCOUNT_SETTINGS_UPDATE_REQUEST:
-            assert isinstance(payload, AccountSettingsUpdateRequestPayload)
-            settings = {
-                **self.state.account_settings.get(session.user_id, {}),
-                "notifications_enabled": bool(payload.notifications_enabled),
-                "message_preview_enabled": bool(payload.message_preview_enabled),
-                "who_can_add_to_groups": payload.who_can_add_to_groups
-                if payload.who_can_add_to_groups in ("everybody", "contacts", "nobody")
-                else "everybody",
-                "phone_number_visibility": payload.phone_number_visibility
-                if payload.phone_number_visibility in ("everybody", "contacts", "nobody")
-                else "contacts",
-                "two_step_verification_enabled": bool(payload.two_step_verification_enabled),
-                "passcode_lock_enabled": bool(payload.passcode_lock_enabled),
-                "proxy_mode": payload.proxy_mode if payload.proxy_mode in ("system", "none", "custom") else "system",
-                "proxy_host": payload.proxy_host.strip()[:128],
-                "proxy_port": max(0, min(int(payload.proxy_port), 65535)),
-                "proxy_secret": payload.proxy_secret.strip()[:128],
-            }
-            self.state.account_settings[session.user_id] = settings
-            self.state.save_runtime_state()
-            return make_response(
-                MessageType.ACCOUNT_SETTINGS_RESPONSE,
-                correlation_id=correlation_id,
-                session_id=session_id,
-                actor_user_id=session.user_id,
-                payload=self._account_settings_payload(session.user_id),
-            ).to_dict()
+            with self.state.account_settings_lock:
+                assert isinstance(payload, AccountSettingsUpdateRequestPayload)
+                settings = {
+                    **self.state.account_settings.get(session.user_id, {}),
+                    "notifications_enabled": bool(payload.notifications_enabled),
+                    "message_preview_enabled": bool(payload.message_preview_enabled),
+                    "who_can_add_to_groups": payload.who_can_add_to_groups
+                    if payload.who_can_add_to_groups in ("everybody", "contacts", "nobody")
+                    else "everybody",
+                    "phone_number_visibility": payload.phone_number_visibility
+                    if payload.phone_number_visibility in ("everybody", "contacts", "nobody")
+                    else "contacts",
+                    "two_step_verification_enabled": bool(payload.two_step_verification_enabled),
+                    "passcode_lock_enabled": bool(payload.passcode_lock_enabled),
+                    "proxy_mode": payload.proxy_mode if payload.proxy_mode in ("system", "none", "custom") else "system",
+                    "proxy_host": payload.proxy_host.strip()[:128],
+                    "proxy_port": max(0, min(int(payload.proxy_port), 65535)),
+                    "proxy_secret": payload.proxy_secret.strip()[:128],
+                }
+                self.state.account_settings[session.user_id] = settings
+                self.state.save_runtime_state()
+                return make_response(
+                    MessageType.ACCOUNT_SETTINGS_RESPONSE,
+                    correlation_id=correlation_id,
+                    session_id=session_id,
+                    actor_user_id=session.user_id,
+                    payload=self._account_settings_payload(session.user_id),
+                ).to_dict()
 
         if message_type == MessageType.ACCOUNT_FEATURES_GET_REQUEST:
             return make_response(
