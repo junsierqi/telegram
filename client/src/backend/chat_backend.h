@@ -213,6 +213,12 @@ public:
     virtual CallStateResult call_accept(const std::string& call_id) = 0;
     virtual CallStateResult call_decline(const std::string& call_id) = 0;
     virtual CallStateResult call_end(const std::string& call_id) = 0;
+    virtual CallHistoryResult list_call_history(const std::string&, int) {
+        return {false, {}, {}, "unsupported_provider", {}};
+    }
+    virtual AckResult delete_call_history(const std::string&, bool, bool) {
+        return {false, "unsupported_provider", {}};
+    }
     virtual RemoteInputAckResult remote_input_event(const std::string& remote_session_id, const std::string& kind, const std::string& data_json) = 0;
     virtual const std::string& session_id() const noexcept = 0;
     virtual const std::string& user_id() const noexcept = 0;

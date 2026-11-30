@@ -10130,6 +10130,14 @@ private:
         if(!client_) return;
         auto conversation=str(entry.conversation);
         if(conversation.empty()) {
+            if (has_project_direct_chat_service()) {
+                const QPointer<QWidget> page(first_top_level("callsModal"));
+                request_project_direct_chat(str(entry.peer), [page] { return page && page->isVisible(); },
+                    [this, page](const auto& result) {
+                        if (select_project_direct_chat(result, page)) modal_host_->dismissAll();
+                    });
+                return;
+            }
             if(!desktop_ui::is_preview_backend(*client_)) return;
             conversation="preview_call_"+str(entry.peer);
             store_.ensure_local_conversation(conversation,str(entry.name),{store_.current_user_id(),str(entry.peer)});
@@ -10143,7 +10151,10 @@ private:
     }
 
     void show_clear_calls_dialog(QPointer<QDialog> history,std::function<void()> refresh,const QString& entryId={}) {
-        if(!history || !client_ || !desktop_ui::is_preview_backend(*client_)) return;
+        if(!history || !client_) return;
+        const bool preview = desktop_ui::is_preview_backend(*client_);
+        const bool project = has_project_direct_chat_service();
+        if (!preview && !project) return;
         auto* dialog=new QDialog(this); dialog->setObjectName(entryId.isEmpty() ? "clearCallsModal" : "deleteCallModal"); dialog->setAttribute(Qt::WA_DeleteOnClose);
         auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0);
         auto* body=new QWidget(); auto* content=new QVBoxLayout(body); content->setContentsMargins(24,22,24,8); content->setSpacing(8);
@@ -10153,7 +10164,28 @@ private:
         auto* cancel=new NativeBoxButton("Cancel"); auto* clear=new NativeBoxButton(entryId.isEmpty() ? "Clear" : "Delete"); clear->setObjectName(entryId.isEmpty() ? "callsClearConfirm" : "callsDeleteConfirm");
         for(auto* action:{cancel,clear}) { action->setProperty("nativeCallFooter",true); action->setAutoDefault(false); action->setFixedHeight(34); actions->addWidget(action); } root->addWidget(footer);
         QObject::connect(cancel,&QPushButton::clicked,dialog,&QDialog::reject);
-        QObject::connect(clear,&QPushButton::clicked,dialog,[this,page=QPointer<QDialog>(dialog),history,owner=client_,generation=session_generation_,refresh,entryId] { if(!page || !history || owner!=client_ || generation!=session_generation_ || !owner || !desktop_ui::is_preview_backend(*owner)) return; if(entryId.isEmpty()) preview_calls_.clear(); else preview_calls_.erase(std::remove_if(preview_calls_.begin(),preview_calls_.end(),[&](const auto& entry) { return entry.id==entryId; }),preview_calls_.end()); page->accept(); refresh(); });
+        QObject::connect(clear,&QPushButton::clicked,dialog,[this,page=QPointer<QDialog>(dialog),history,owner=client_,generation=session_generation_,refresh,entryId,preview,clear,everyone] {
+            if(!page || !history || owner!=client_ || generation!=session_generation_) return;
+            if(preview) {
+                if(entryId.isEmpty()) preview_calls_.clear();
+                else preview_calls_.erase(std::remove_if(preview_calls_.begin(),preview_calls_.end(),[&](const auto& entry) { return entry.id==entryId; }),preview_calls_.end());
+                page->accept();
+                refresh();
+                return;
+            }
+            clear->setEnabled(false);
+            run_project_invite_task(page, [id=str(entryId), shared=everyone->isChecked()](auto& backend) {
+                return backend.delete_call_history(id, id.empty(), shared);
+            }, [this, page, history, clear, refresh](const auto& result) {
+                if (!result.ok) {
+                    clear->setEnabled(true);
+                    show_native_toast(result.error_message.empty() ? QString("Could not delete the calls.") : qstr(result.error_message), page);
+                    return;
+                }
+                page->accept();
+                if (history) refresh();
+            });
+        });
         refresh_calls_dialog_palette(dialog); dialog->resize(364,root->sizeHint().height()); present_dialog(dialog); refresh_calls_dialog_palette(dialog); cancel->setFocus();
     }
 
@@ -10218,31 +10250,95 @@ private:
         const bool preview=client_ && desktop_ui::is_preview_backend(*client_);
         auto* help=new NativeSettingsHelpDivider(preview ? "You can add up to 100 participants to a call." : "Choose contacts to start a call."); root->addWidget(help);
         auto* list=new NativeConversationList(); list->setObjectName("callsHistoryList"); list->setProperty("nativeCallHistory",true); list->setPeerListStyle(true); list->setSelectionMode(QAbstractItemView::NoSelection); list->setItemDelegate(new ContactsDelegate(list)); list->setMouseTracking(true); list->setFrameShape(QFrame::NoFrame); list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff); root->addWidget(list,1);
+        auto* more = new NativeBoxButton("Load More");
+        more->setObjectName("callsLoadMore"); more->setProperty("nativeCallFooter", true);
+        more->setFixedHeight(34); more->setAutoDefault(false); more->hide(); root->addWidget(more, 0, Qt::AlignHCenter);
         auto* footer=new QHBoxLayout(); footer->setContentsMargins(6,10,10,10); footer->setSpacing(0); footer->addStretch(); auto* close=new NativeBoxButton("Close"); close->setProperty("nativeCallFooter",true); close->setObjectName("callsClose"); close->setAutoDefault(false); close->setFixedHeight(34); footer->addWidget(close); root->addLayout(footer);
         const auto owner=client_; const auto generation=session_generation_;
         const auto valid=[this,owner,generation] { return owner==client_ && generation==session_generation_; };
-        const auto render=[this,page=QPointer<QDialog>(dialog),list=QPointer<NativeConversationList>(list),owner,generation] {
-            if(!page || !list || owner!=client_ || generation!=session_generation_) return;
-            list->clear(); if(!owner || !desktop_ui::is_preview_backend(*owner)) { list->setStatus(owner ? "Call history is not available for this account." : "Connect to view your calls."); return; }
-            for(const auto& entry:preview_calls_) {
+        struct HistoryView {
+            std::vector<CallHistoryEntry> entries;
+            std::string next;
+            unsigned revision = 0;
+        };
+        const auto view = std::make_shared<HistoryView>();
+        const auto draw = [this, list, view, preview] {
+            list->clear();
+            for(const auto& entry:view->entries) {
                 auto* item=new QListWidgetItem(QIcon(avatar_pixmap_for(str(entry.peer),entry.name,42)),entry.name+"\n"+call_history_status(entry),list);
                 item->setData(Qt::UserRole,entry.id); item->setData(Qt::UserRole+1,entry.peer); item->setData(Qt::UserRole+10,entry.direction); item->setData(Qt::UserRole+11,entry.video);
             }
-            list->setStatus(list->count() ? QString() : QString("You haven't made any Telegram calls yet."));
+            list->setStatus(list->count() ? QString() : preview ? QString("You haven't made any Telegram calls yet.") : QString("No calls yet."));
+        };
+        const auto request = [this, page=QPointer<QDialog>(dialog), list, more, view, valid, draw](const std::string& before) {
+            if (!page || !valid()) return;
+            if (!list->count()) list->setStatus("Loading...");
+            more->setEnabled(false);
+            const auto revision = ++view->revision;
+            run_project_invite_task(page, [before](auto& backend) { return backend.list_call_history(before, 50); },
+                [this, page, list, more, view, draw, before, revision](const auto& result) {
+                    if (revision != view->revision) return;
+                    more->setEnabled(true);
+                    if (!result.ok) {
+                        const auto message = result.error_message.empty() ? QString("Could not load call history.") : qstr(result.error_message);
+                        if (list->count()) show_native_toast(message, page);
+                        else list->setStatus(message);
+                        view->next = before;
+                        more->setText("Retry"); more->show();
+                        return;
+                    }
+                    if (before.empty()) view->entries.clear();
+                    for (const auto& row : result.entries) {
+                        CallHistoryEntry entry;
+                        entry.id = qstr(row.call_id);
+                        entry.peer = qstr(row.peer_user_id);
+                        entry.name = qstr(row.peer_display_name);
+                        entry.time = QDateTime::fromMSecsSinceEpoch(row.started_at_ms);
+                        entry.direction = row.outgoing ? 1 : row.outcome == "ended" ? 0 : 2;
+                        entry.video = row.kind == "video";
+                        view->entries.push_back(std::move(entry));
+                    }
+                    view->next = result.next_before;
+                    const int scroll = before.empty() ? 0 : list->verticalScrollBar()->value();
+                    draw();
+                    if (!before.empty()) list->verticalScrollBar()->setValue(scroll);
+                    more->setText("Load More"); more->setVisible(!view->next.empty());
+                }, false);
+        };
+        const bool project = has_project_direct_chat_service();
+        const auto render = [this, page=QPointer<QDialog>(dialog), list, owner, valid, view, draw, preview, project, request] {
+            if (!page || !valid()) return;
+            if (project) { request({}); return; }
+            if (!preview) { list->setStatus(owner ? "Call history is not available for this account." : "Connect to view your calls."); return; }
+            view->entries = preview_calls_;
+            draw();
+        };
+        QObject::connect(more, &QPushButton::clicked, dialog, [view, request] { request(view->next); });
+        if (project) {
+            auto* reload = new QAction(dialog);
+            reload->setObjectName("callsReloadFromService");
+            QObject::connect(reload, &QAction::triggered, dialog, render);
+        }
+        const auto findEntry = [view](const QString& id) -> std::optional<CallHistoryEntry> {
+            const auto found = std::find_if(view->entries.begin(), view->entries.end(), [&](const auto& entry) { return entry.id == id; });
+            if (found == view->entries.end()) return std::nullopt;
+            return *found;
         };
         QObject::connect(close,&QPushButton::clicked,dialog,&QDialog::reject);
         QObject::connect(start,&QPushButton::clicked,dialog,[this,page=QPointer<QDialog>(dialog),valid] { if(page && valid()) show_new_call_dialog(page); });
-        list->callAction=[this,page=QPointer<QDialog>(dialog),valid](QListWidgetItem* item,int action) {
+        list->callAction=[this,page=QPointer<QDialog>(dialog),valid,findEntry](QListWidgetItem* item,int action) {
             if(!page || !valid() || !item) return;
-            const auto id=item->data(Qt::UserRole).toString(); const auto found=std::find_if(preview_calls_.begin(),preview_calls_.end(),[&](const auto& entry) { return entry.id==id; }); if(found==preview_calls_.end()) return;
-            const auto entry=*found; if(action) { if(!sender_names_.contains(entry.peer)) sender_names_[entry.peer]=entry.name; page->accept(); show_call_window(false,{},entry.peer,entry.video); } else open_call_history_peer(entry);
+            const auto entry = findEntry(item->data(Qt::UserRole).toString());
+            if (!entry) return;
+            if(action) { if(!sender_names_.contains(entry->peer)) sender_names_[entry->peer]=entry->name; page->accept(); show_call_window(false,{},entry->peer,entry->video); }
+            else open_call_history_peer(*entry);
         };
         list->setContextMenuPolicy(Qt::CustomContextMenu);
-        QObject::connect(list,&QListWidget::customContextMenuRequested,dialog,[this,page=QPointer<QDialog>(dialog),list,valid,render](QPoint point) {
+        QObject::connect(list,&QListWidget::customContextMenuRequested,dialog,[this,page=QPointer<QDialog>(dialog),list,valid,render,findEntry](QPoint point) {
             if(!page || !valid()) return; const auto* item=list->itemAt(point); if(!item) return;
             const auto id=item->data(Qt::UserRole).toString(); QMenu actions(page); configure_native_icon_menu(&actions);
             add_native_icon_menu_action(&actions,"Delete","delete",[this,page,valid,render,id] { if(page && valid()) show_clear_calls_dialog(page,render,id); });
-            add_native_icon_menu_action(&actions,"Show in Chat","call_show_in_chat",[this,page,valid,id] { if(!page || !valid()) return; const auto found=std::find_if(preview_calls_.begin(),preview_calls_.end(),[&](const auto& entry) { return entry.id==id; }); if(found!=preview_calls_.end()) { const auto entry=*found; open_call_history_peer(entry); } });
+            add_native_icon_menu_action(&actions,"Show in Chat","call_show_in_chat",[this,page,valid,id,findEntry] { if(page && valid()) if(const auto entry=findEntry(id)) open_call_history_peer(*entry); });
             actions.exec(list->viewport()->mapToGlobal(point));
         });
         QObject::connect(menu,&QToolButton::clicked,dialog,[this,page=QPointer<QDialog>(dialog),list,menu,valid,render] {
@@ -10318,6 +10414,55 @@ private:
         dialog->move(call->geometry().center()-QPoint(dialog->width()/2,dialog->height()/2)); dialog->show();
     }
 
+    struct CallWindowSession {
+        std::string id;
+        QString peer;
+        bool incoming = false;
+        bool accepted_signal = false;
+        std::atomic<bool> accepted{false};
+        std::atomic<bool> closed{false};
+        std::atomic<bool> ended_remotely{false};
+    };
+
+    void apply_call_state_event(const backend::CallStateResult& event) {
+        const auto current = store_.current_user_id();
+        if (!event.ok || current.empty() || event.call_id.empty()) return;
+        const bool caller = event.caller_user_id == current;
+        const bool callee = event.callee_user_id == current;
+        if (!caller && !callee) return;
+        if (event.state == "ringing") {
+            if (callee && !native_call_window_
+                && (event.callee_device_id.empty() || event.callee_device_id == current_device_id_)) {
+                show_call_window(true, qstr(event.call_id), qstr(event.caller_user_id), event.kind == "video");
+            }
+            return;
+        }
+        const auto call = native_call_session_;
+        if (!call || !native_call_window_) return;
+        if (call->id.empty() && !call->incoming && caller && call->peer == qstr(event.callee_user_id)) {
+            call->id = event.call_id;
+        }
+        if (call->id != event.call_id) return;
+        if (event.state == "accepted" && (caller || event.callee_device_id == current_device_id_)) {
+            call->accepted_signal = true;
+            call->accepted.store(true);
+            if (auto* label = native_call_window_->findChild<QLabel*>("callStateLabel")) label->setText("Connecting…");
+            if (auto* answer = native_call_window_->findChild<QPushButton*>("callAnswer")) answer->hide();
+            if (auto* end = dynamic_cast<NativeCallControl*>(native_call_window_->findChild<QPushButton*>("callHangup"))) {
+                end->setAppearance("call_discard", "End Call", QColor("#d75a5a"));
+            }
+            return;
+        }
+        const QString notice = event.state == "accepted" ? QString("Answered on another device.")
+            : event.state == "declined" ? QString("Call declined.")
+            : event.state == "missed" ? (call->incoming ? QString("Missed call.") : QString("No answer."))
+            : (event.state == "canceled" || event.state == "ended") ? QString("Call ended.") : QString();
+        if (notice.isEmpty()) return;
+        call->ended_remotely.store(true);
+        native_call_window_->close();
+        show_native_toast(notice);
+    }
+
     void show_call_window(bool incoming=false,const QString& incoming_id={},const QString& explicit_peer={},bool video=false) {
         if(native_call_window_) { native_call_window_->showNormal(); native_call_window_->raise(); native_call_window_->activateWindow(); return; }
         const auto* selected=store_.selected_conversation();
@@ -10358,18 +10503,26 @@ private:
         auto* audioDevice=microphone->addDeviceButton("Audio devices"); audioDevice->setObjectName("callAudioDevices");
         QObject::connect(cameraDevice,&QPushButton::clicked,window,[this,window=QPointer<QMainWindow>(window),anchor=QPointer<QPushButton>(cameraDevice)] { show_call_device_menu(window,anchor,true); });
         QObject::connect(audioDevice,&QPushButton::clicked,window,[this,window=QPointer<QMainWindow>(window),anchor=QPointer<QPushButton>(audioDevice)] { show_call_device_menu(window,anchor,false); });
-        auto accepted=std::make_shared<std::atomic<bool>>(false);
-        auto client=client_; auto id=std::make_shared<std::string>(str(incoming_id)); auto cancelled=std::make_shared<std::atomic<bool>>(false);
+        auto call = std::make_shared<CallWindowSession>();
+        call->id = str(incoming_id);
+        call->peer = peer;
+        call->incoming = incoming;
+        native_call_session_ = call;
+        auto client=client_;
         auto* end=control("call_discard",incoming ? "Decline" : "End Call",QColor("#d75a5a")); end->setObjectName("callHangup"); row->addWidget(end);
         QObject::connect(end,&QPushButton::clicked,window,&QWidget::close);
         if(incoming) {
             auto* answer=control("call_answer","Answer",QColor("#66c95b")); answer->setObjectName("callAnswer"); row->addWidget(answer);
-            QObject::connect(answer,&QPushButton::clicked,window,[this,client,id,accepted,cancelled,answer,end,status=QPointer<QLabel>(status)] {
-                if(!client || answer->property("callAcceptPending").toBool() || accepted->load()) return;
+            QObject::connect(answer,&QPushButton::clicked,window,[this,client,call,answer,end,status=QPointer<QLabel>(status)] {
+                if(!client || answer->property("callAcceptPending").toBool() || call->accepted.load()) return;
                 answer->setProperty("callAcceptPending",true); answer->setEnabled(false);
-                const auto callId=*id; const auto generation=session_generation_; const QPointer<DesktopWindow> guard(this);
-                std::thread([this,guard,client,callId,accepted,cancelled,generation,answer=QPointer<QPushButton>(answer),end=QPointer<QPushButton>(end),status] {
-                    const auto result=client->call_accept(callId); if(result.ok) { accepted->store(true); if(cancelled->load()) { client->call_end(callId); return; } }
+                const auto callId=call->id; const auto generation=session_generation_; const QPointer<DesktopWindow> guard(this);
+                std::thread([this,guard,client,callId,call,generation,answer=QPointer<QPushButton>(answer),end=QPointer<QPushButton>(end),status] {
+                    const auto result=client->call_accept(callId);
+                    if(result.ok) {
+                        call->accepted.store(true);
+                        if(call->closed.load() && !call->ended_remotely.load()) { client->call_end(callId); return; }
+                    }
                     QMetaObject::invokeMethod(qApp,[this,guard,client,callId,generation,answer,end,status,result] {
                         if(!guard || client_!=client || session_generation_!=generation || !status || !answer) { if(result.ok) std::thread([client,callId] { client->call_end(callId); }).detach(); return; }
                         answer->setProperty("callAcceptPending",false); answer->setEnabled(!result.ok);
@@ -10380,17 +10533,30 @@ private:
             });
         }
         row->addWidget(microphone); row->addStretch(); body->syncGeometry();
-        QObject::connect(window,&QObject::destroyed,this,[client,id,cancelled,incoming,accepted] {
-            cancelled->store(true); const auto callId=*id;
-            if(client && !callId.empty()) std::thread([client,callId,incoming,accepted] { if(incoming && !accepted->load()) client->call_decline(callId); else client->call_end(callId); }).detach();
+        QObject::connect(window,&QObject::destroyed,this,[client,call] {
+            call->closed.store(true);
+            const auto callId = call->id;
+            if(client && !callId.empty() && !call->ended_remotely.load()) std::thread([client,callId,call] {
+                if(call->incoming && !call->accepted.load()) client->call_decline(callId);
+                else client->call_end(callId);
+            }).detach();
         });
         window->show();
-        if(!incoming && client && !group) std::thread([this,guard=QPointer<DesktopWindow>(this),client,peer,id,cancelled,status=QPointer<QLabel>(status),video,generation=session_generation_] {
-            const auto result=client->call_invite(str(peer),"desktop",video ? "video" : "audio");
-            if(cancelled->load() && result.ok) { client->call_end(result.call_id); return; }
-            QMetaObject::invokeMethod(qApp,[this,guard,client,result,id,status,generation] {
-                if(!guard || client_!=client || session_generation_!=generation || !status) { if(result.ok) std::thread([client,result] { client->call_end(result.call_id); }).detach(); return; }
-                *id=result.call_id; status->setText(result.ok ? "Calling…" : result.error_code=="preview_unavailable" ? "Calls are unavailable in the local preview." : "The call could not be started. Please try again.");
+        if(!incoming && client && !group) std::thread([this,guard=QPointer<DesktopWindow>(this),client,peer,call,status=QPointer<QLabel>(status),video,generation=session_generation_] {
+            const auto result=client->call_invite(str(peer),{},video ? "video" : "audio");
+            if(call->closed.load() && result.ok) {
+                if (!call->ended_remotely.load()) client->call_end(result.call_id);
+                return;
+            }
+            QMetaObject::invokeMethod(qApp,[this,guard,client,result,call,status,generation] {
+                if(!guard || client_!=client || session_generation_!=generation || !status) {
+                    if(result.ok && !call->ended_remotely.load()) std::thread([client,result] { client->call_end(result.call_id); }).detach();
+                    return;
+                }
+                call->id=result.call_id;
+                if (!call->accepted_signal && !call->ended_remotely.load()) {
+                    status->setText(result.ok ? "Calling…" : result.error_code=="preview_unavailable" ? "Calls are unavailable in the local preview." : "The call could not be started. Please try again.");
+                }
             },Qt::QueuedConnection);
         }).detach();
         else if(group && !incoming) status->setText("Video chats are not available for this account.");
@@ -11936,8 +12102,23 @@ private:
         }
     }
 
+    void refresh_open_call_history() {
+        if (auto* page = first_top_level("callsModal")) {
+            if (auto* action = page->findChild<QAction*>("callsReloadFromService")) action->trigger();
+        }
+    }
+
     void apply_frontend_push(const std::string& type,const std::string& envelope,bool update=true) {
         if(type=="typing_pulse") { handle_typing_pulse_push(envelope); return; }
+        if (type == "call_history_changed") { refresh_open_call_history(); return; }
+        if (type == "call_state") {
+            const auto event = transport::parse_call_state_event(envelope);
+            apply_call_state_event(event);
+            if (event.ok && (event.state == "ended" || event.state == "canceled" || event.state == "declined" || event.state == "missed")) {
+                refresh_open_call_history();
+            }
+            return;
+        }
         if (type == "conversation_access_revoked") {
             const auto payload = QJsonDocument::fromJson(QByteArray::fromStdString(envelope)).object().value("payload").toObject();
             const auto conversation = payload.value("conversation_id").toString();
@@ -19390,7 +19571,7 @@ protected:
     }
 
     bool has_project_direct_chat_service() const {
-        return client_ && args_.backend_provider == "project" && !desktop_ui::is_preview_backend(*client_)
+        return client_ && client_->is_connected() && args_.backend_provider == "project" && !desktop_ui::is_preview_backend(*client_)
             && !store_.current_user_id().empty();
     }
 
@@ -29202,6 +29383,91 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 sendFromComposer("Desktop message from public search");
                 std::cout << "[ok ] desktop searched for a public account, opened its profile and started a real chat\n";
             }
+            {
+                auto remote = backend::make_backend();
+                require(remote && remote->connect(str(host_->text()), static_cast<unsigned short>(port_->value()))
+                    && remote->login("bob", "bob_pw", "desktop-call-workflow-peer").ok, "call peer could not sign in");
+                auto accepted = std::make_shared<std::atomic<bool>>(false);
+                auto ended = std::make_shared<std::atomic<bool>>(false);
+                remote->set_push_handler([accepted, ended](const std::string& type, const std::string& envelope) {
+                    if (type != "call_state") return;
+                    const auto state = transport::parse_call_state_event(envelope);
+                    if (state.ok && state.state == "accepted") accepted->store(true);
+                    if (state.ok && state.state == "ended") ended->store(true);
+                });
+                const auto incoming = remote->call_invite(store_.current_user_id(), {}, "video");
+                require(incoming.ok && wait_for([this] { return native_call_window_ && native_call_window_->isVisible(); }),
+                    "real incoming call did not open its desktop panel");
+                auto* answer = native_call_window_->findChild<QPushButton*>("callAnswer");
+                auto* stateLabel = native_call_window_->findChild<QLabel*>("callStateLabel");
+                require(answer && answer->isVisible() && stateLabel && stateLabel->text() == "Incoming call",
+                    "incoming call window was missing its answer action");
+                answer->click();
+                require(wait_for([&] { return accepted->load() && !answer->isVisible() && stateLabel->text() == "Connecting…"; }),
+                    "desktop answer did not reach the caller");
+                require(remote->call_end(incoming.call_id).ok && wait_for([this] { return !native_call_window_; }),
+                    "remote hangup left the incoming call panel open");
+                std::cout << "[ok ] real incoming call opened, answered, notified caller and closed on remote hangup\n";
+
+                store_.set_selected_conversation("conv_alice_bob");
+                conversation_->setText("conv_alice_bob");
+                render_store();
+                require(header_call_ && header_call_->isVisible(), "private chat header did not show its Call action");
+                header_call_->click();
+                require(wait_for([this] { return native_call_window_ && native_call_session_ && !native_call_session_->id.empty(); }),
+                    "chat header call did not ring a remote device");
+                const auto dialed = native_call_session_->id;
+                require(remote->call_accept(dialed).ok, "call from the desktop could not be answered on the remote device");
+                auto* outgoing = native_call_window_->findChild<QLabel*>("callStateLabel");
+                auto* hangup = native_call_window_->findChild<QPushButton*>("callHangup");
+                require(outgoing && hangup && wait_for([outgoing] { return outgoing->text() == "Connecting…"; }),
+                    "remote answer did not update the outgoing call panel");
+                hangup->click();
+                require(wait_for([&] { return !native_call_window_ && ended->load(); }),
+                    "desktop hangup did not signal the remote participant");
+                std::cout << "[ok ] desktop dialed from the chat header, received remote answer and signaled hangup\n";
+
+                show_calls_dialog();
+                const QPointer<QWidget> history(first_top_level("callsModal"));
+                auto* log = history ? history->findChild<QListWidget*>("callsHistoryList") : nullptr;
+                auto* menuButton = history ? history->findChild<QToolButton*>("callsMore") : nullptr;
+                require(log && menuButton && wait_for([log] { return log->count() == 2; }),
+                    "Calls did not show the two real completed calls");
+                require(log->item(0)->data(Qt::UserRole).toString() == qstr(dialed)
+                    && log->item(0)->data(Qt::UserRole + 10).toInt() == 1
+                    && log->item(1)->data(Qt::UserRole).toString() == qstr(incoming.call_id)
+                    && log->item(1)->data(Qt::UserRole + 11).toBool(), "call history lost ordering, direction or video");
+                const auto openClear = [&] {
+                    QTimer::singleShot(0, this, [] {
+                        auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+                        if (!menu) return;
+                        QAction* action = nullptr;
+                        for (auto* entry : menu->actions()) if (entry->text() == "Clear All") action = entry;
+                        menu->close();
+                        if (action) action->trigger();
+                    });
+                    menuButton->click();
+                    return first_top_level("clearCallsModal");
+                };
+                auto* clearPage = openClear();
+                require(clearPage, "Calls menu did not offer Clear All");
+                auto* cancelClear = qobject_cast<QDialog*>(clearPage);
+                require(cancelClear, "Clear All was missing its cancelable confirmation");
+                cancelClear->reject();
+                require(wait_for([&] { return !first_top_level("clearCallsModal") && log->count() == 2; }),
+                    "canceling Clear All changed the call list");
+                clearPage = openClear();
+                auto* confirm = clearPage ? clearPage->findChild<QPushButton*>("callsClearConfirm") : nullptr;
+                auto* shared = clearPage ? clearPage->findChild<NativeCheckBox*>("callsDeleteForEveryone") : nullptr;
+                require(confirm && shared && !shared->isChecked(), "Clear All lacked account-only deletion by default");
+                confirm->click();
+                require(wait_for([&] { return !first_top_level("clearCallsModal") && log->count() == 0; }),
+                    "saving Clear All did not reload the account's Calls list");
+                const auto remoteHistory = remote->list_call_history({}, 20);
+                require(remoteHistory.ok && remoteHistory.entries.size() == 2, "clearing Alice's history deleted Bob's records");
+                if (history) history->findChild<QPushButton*>("callsClose")->click();
+                std::cout << "[ok ] Calls displayed real records and confirmed account-only clearing\n";
+            }
             const auto former_client = client_;
             const auto before_advanced = advanced_log_->toPlainText();
             auto advanced_complete = std::make_shared<std::atomic<bool>>(false);
@@ -36234,6 +36500,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     QPointer<NativeWalletPanel> wallet_panel_;
     QHash<QString,QString> preview_wallet_currencies_;
     QPointer<QMainWindow> native_call_window_;
+    std::shared_ptr<CallWindowSession> native_call_session_;
     std::vector<CallHistoryEntry> preview_calls_;
     std::weak_ptr<backend::ChatBackend> preview_calls_owner_;
     quint64 preview_calls_generation_=0;

@@ -2452,8 +2452,7 @@ RemoteRendezvousResult ControlPlaneClient::remote_rendezvous_request(
     return result;
 }
 
-namespace {
-CallStateResult parse_call_state(const std::string& response) {
+CallStateResult parse_call_state_event(const std::string& response) {
     CallStateResult result;
     auto payload_obj = parse_payload(response);
     const std::string type = extract_type(response);
@@ -2466,9 +2465,12 @@ CallStateResult parse_call_state(const std::string& response) {
     result.state = extract_string(*payload_obj, "state");
     result.kind = extract_string(*payload_obj, "kind");
     result.detail = extract_string(*payload_obj, "detail");
+    result.caller_user_id = extract_string(*payload_obj, "caller_user_id");
+    result.caller_device_id = extract_string(*payload_obj, "caller_device_id");
+    result.callee_user_id = extract_string(*payload_obj, "callee_user_id");
+    result.callee_device_id = extract_string(*payload_obj, "callee_device_id");
     return result;
 }
-}  // namespace
 
 CallStateResult ControlPlaneClient::call_invite(
     const std::string& callee_user_id,
@@ -2480,28 +2482,65 @@ CallStateResult ControlPlaneClient::call_invite(
         + ",\"kind\":" + quote(kind) + "}";
     auto response = send_and_wait("call_invite_request", payload);
     if (!response) { CallStateResult r; r.error_code = "transport_error"; return r; }
-    return parse_call_state(*response);
+    return parse_call_state_event(*response);
 }
 
 CallStateResult ControlPlaneClient::call_accept(const std::string& call_id) {
     const std::string payload = "{\"call_id\":" + quote(call_id) + "}";
     auto response = send_and_wait("call_accept_request", payload);
     if (!response) { CallStateResult r; r.error_code = "transport_error"; return r; }
-    return parse_call_state(*response);
+    return parse_call_state_event(*response);
 }
 
 CallStateResult ControlPlaneClient::call_decline(const std::string& call_id) {
     const std::string payload = "{\"call_id\":" + quote(call_id) + "}";
     auto response = send_and_wait("call_decline_request", payload);
     if (!response) { CallStateResult r; r.error_code = "transport_error"; return r; }
-    return parse_call_state(*response);
+    return parse_call_state_event(*response);
 }
 
 CallStateResult ControlPlaneClient::call_end(const std::string& call_id) {
     const std::string payload = "{\"call_id\":" + quote(call_id) + "}";
     auto response = send_and_wait("call_end_request", payload);
     if (!response) { CallStateResult r; r.error_code = "transport_error"; return r; }
-    return parse_call_state(*response);
+    return parse_call_state_event(*response);
+}
+
+backend::CallHistoryResult ControlPlaneClient::list_call_history(const std::string& before, int limit) {
+    backend::CallHistoryResult result;
+    const auto response = send_and_wait("call_history_list_request",
+        "{\"before\":" + quote(before) + ",\"limit\":" + std::to_string(limit) + "}");
+    if (!response) { result.error_code = "transport_error"; return result; }
+    const auto payload = parse_payload(*response);
+    if (extract_type(*response) != "call_history_response" || !payload) {
+        capture_error(result, payload ? &*payload : nullptr, "bad_response");
+        return result;
+    }
+    const auto* entries = find_member(*payload, "entries");
+    if (!entries || !entries->is_array()) { result.error_code = "bad_response"; return result; }
+    for (const auto& value : *entries->as_array()) {
+        const auto* row = value.as_object();
+        if (!row) continue;
+        backend::CallHistoryEntry entry;
+        entry.call_id = extract_string(*row, "call_id");
+        entry.peer_user_id = extract_string(*row, "peer_user_id");
+        entry.peer_display_name = extract_string(*row, "peer_display_name");
+        entry.outgoing = extract_bool(*row, "outgoing");
+        entry.kind = extract_string(*row, "kind");
+        entry.outcome = extract_string(*row, "outcome");
+        entry.started_at_ms = extract_number(*row, "started_at_ms");
+        entry.duration_ms = extract_number(*row, "duration_ms");
+        if (!entry.call_id.empty() && !entry.peer_user_id.empty()) result.entries.push_back(std::move(entry));
+    }
+    result.next_before = extract_string(*payload, "next_before");
+    result.ok = true;
+    return result;
+}
+
+AckResult ControlPlaneClient::delete_call_history(const std::string& call_id, bool delete_all, bool for_everyone) {
+    const std::string payload = "{\"call_id\":" + quote(call_id) + ",\"delete_all\":"
+        + (delete_all ? "true" : "false") + ",\"for_everyone\":" + (for_everyone ? "true}" : "false}");
+    return parse_ack_response(send_and_wait("call_history_delete_request", payload), "call_history_changed");
 }
 
 RemoteInputAckResult ControlPlaneClient::remote_input_event(

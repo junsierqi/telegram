@@ -169,6 +169,9 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "desktop added a contact and sent a message in a new private chat" in result.stdout
             assert "desktop opened and sent to real Saved Messages" in result.stdout
             assert "desktop searched for a public account, opened its profile and started a real chat" in result.stdout
+            assert "real incoming call opened, answered, notified caller and closed on remote hangup" in result.stdout
+            assert "desktop dialed from the chat header, received remote answer and signaled hangup" in result.stdout
+            assert "Calls displayed real records and confirmed account-only clearing" in result.stdout
             channel, = [record for record in app.state.conversations.values() if record.channel_username == "desktop_revised_feed"]
             assert channel.title == "Desktop revised channel"
             assert channel.channel_description == "Revised description saved from the desktop"
@@ -258,9 +261,11 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         from_search, = [record for record in restored.conversations.values()
                         if set(record.participant_user_ids) == {"u_alice", searched["user_id"]} and record.peer_kind == "user"]
         assert from_search.messages[-1]["text"] == "Desktop message from public search"
+        assert len(restored.call_history) == 2
+        assert all(record.hidden_for_user_ids == ["u_alice"] for record in restored.call_history.values())
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        print("passed 21/21 desktop UI workflow scenarios")
+        print("passed 24/24 desktop UI workflow scenarios")
         return 0
     finally:
         server.shutdown()

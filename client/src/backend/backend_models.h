@@ -488,8 +488,31 @@ struct CallStateResult {
     bool ok {false};
     std::string call_id;
     std::string state;        // ringing | accepted | declined | ended | canceled
-    std::string kind;         // audio | video (only set on the invite reply)
+    std::string kind;         // audio | video
     std::string detail;
+    std::string error_code;
+    std::string error_message;
+    std::string caller_user_id;
+    std::string caller_device_id;
+    std::string callee_user_id;
+    std::string callee_device_id;
+};
+
+struct CallHistoryEntry {
+    std::string call_id;
+    std::string peer_user_id;
+    std::string peer_display_name;
+    bool outgoing = false;
+    std::string kind;
+    std::string outcome;
+    long long started_at_ms = 0;
+    long long duration_ms = 0;
+};
+
+struct CallHistoryResult {
+    bool ok = false;
+    std::vector<CallHistoryEntry> entries;
+    std::string next_before;
     std::string error_code;
     std::string error_message;
 };

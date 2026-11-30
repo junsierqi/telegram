@@ -26,6 +26,8 @@
 
 namespace telegram_like::client::transport {
 
+[[nodiscard]] CallStateResult parse_call_state_event(const std::string& envelope);
+
 class ControlPlaneClient : public backend::ChatBackend {
 public:
     using PushHandler = std::function<void(const std::string& type, const std::string& envelope_json)>;
@@ -285,6 +287,8 @@ public:
     [[nodiscard]] CallStateResult call_accept(const std::string& call_id);
     [[nodiscard]] CallStateResult call_decline(const std::string& call_id);
     [[nodiscard]] CallStateResult call_end(const std::string& call_id);
+    [[nodiscard]] backend::CallHistoryResult list_call_history(const std::string& before, int limit) override;
+    [[nodiscard]] AckResult delete_call_history(const std::string& call_id, bool delete_all, bool for_everyone) override;
     // data_json must be a JSON object literal like '{"key":"a"}'
     [[nodiscard]] RemoteInputAckResult remote_input_event(
         const std::string& remote_session_id,
