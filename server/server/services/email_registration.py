@@ -36,7 +36,7 @@ def canonical_email(value: str) -> str:
     return normalized
 
 
-def configured_email_sender() -> Callable[[str, str], None] | None:
+def configured_email_sender(*, password_reset: bool = False) -> Callable[[str, str], None] | None:
     host = os.environ.get("TELEGRAM_EMAIL_SMTP_HOST", "").strip()
     if not host:
         return None
@@ -53,8 +53,9 @@ def configured_email_sender() -> Callable[[str, str], None] | None:
         message = EmailMessage()
         message["From"] = sender
         message["To"] = address
-        message["Subject"] = "Verify your account email"
-        message.set_content(f"Your account verification code is {code}. It expires in five minutes.")
+        message["Subject"] = "Reset your account password" if password_reset else "Verify your account email"
+        detail = "password reset" if password_reset else "account verification"
+        message.set_content(f"Your {detail} code is {code}. It expires in five minutes.")
         try:
             with smtplib.SMTP_SSL(host, port, timeout=5, context=ssl.create_default_context()) as smtp:
                 if username:
@@ -74,17 +75,24 @@ class _Challenge:
     delivered: bool = False
 
 
-class EmailRegistration:
-    def __init__(self, sender: Callable[[str, str], None] | None, *, clock: Callable[[], float] = time.time) -> None:
+class EmailChallenge:
+    def __init__(
+        self,
+        sender: Callable[[str, str], None] | None,
+        *,
+        unavailable: ErrorCode = ErrorCode.EMAIL_REGISTRATION_UNAVAILABLE,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
         self._sender = sender
         self._clock = clock
+        self._unavailable = unavailable
         self._lock = threading.Lock()
         self._pending: dict[str, _Challenge] = {}
 
     def request(self, email: str) -> tuple[int, int]:
         email = canonical_email(email)
         if self._sender is None:
-            raise ServiceError(ErrorCode.EMAIL_REGISTRATION_UNAVAILABLE)
+            raise ServiceError(self._unavailable)
 
         with self._lock:
             now = self._clock()
@@ -104,7 +112,7 @@ class EmailRegistration:
     @contextmanager
     def confirm(self, email: str, code: str) -> Iterator[None]:
         if self._sender is None:
-            raise ServiceError(ErrorCode.EMAIL_REGISTRATION_UNAVAILABLE)
+            raise ServiceError(self._unavailable)
         with self._lock:
             attempt = self._pending.get(email)
             if (not attempt or not attempt.delivered or self._clock() - attempt.issued_at >= _CODE_TTL

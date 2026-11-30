@@ -32,6 +32,8 @@ from .protocol import (
     LoginRequestPayload,
     EmailRegistrationCodeRequestPayload,
     EmailRegistrationCodeResponsePayload,
+    EmailPasswordResetRequestPayload,
+    EmailPasswordResetResponsePayload,
     LoginResponsePayload,
     RegisterRequestPayload,
     RegisterResponsePayload,
@@ -128,7 +130,7 @@ from .services.contacts import ContactsService
 from .services.input import InputService
 from .services.observability import Observability
 from .services.phone_otp import DisabledSender, PhoneOtpService, Sender
-from .services.email_registration import EmailRegistration, canonical_email
+from .services.email_registration import EmailChallenge, canonical_email
 from .services.rate_limiter import RateLimiter
 from .services.account_lifecycle import AccountLifecycleService
 from .services.block_mute import BlockMuteService
@@ -160,6 +162,7 @@ class ServerApplication:
         seed_defaults: bool = True,
         phone_otp_sender: Sender | None = None,
         email_sender: Callable[[str, str], None] | None = None,
+        password_reset_sender: Callable[[str, str], None] | None = None,
     ) -> None:
         self.state = InMemoryState(
             state_file=state_file,
@@ -194,7 +197,10 @@ class ServerApplication:
         if phone_otp_sender is None and not seed_defaults:
             phone_otp_sender = DisabledSender()
         self.phone_otp_service = PhoneOtpService(self.state, sender=phone_otp_sender, clock=self.clock)
-        self.email_registration = EmailRegistration(email_sender, clock=self.clock)
+        self.email_registration = EmailChallenge(email_sender, clock=self.clock)
+        self.email_password_reset = EmailChallenge(
+            password_reset_sender, unavailable=ErrorCode.EMAIL_RESET_UNAVAILABLE, clock=self.clock,
+        )
         self.observability = Observability(clock=self.clock)
         self.rate_limiter = RateLimiter()
         self.two_fa_service = TwoFAService(self.state, clock=self.clock)
@@ -305,21 +311,49 @@ class ServerApplication:
                     message=exc,
                 )
 
-        if message_type == MessageType.EMAIL_REGISTRATION_CODE_REQUEST:
+        if message_type in (MessageType.EMAIL_REGISTRATION_CODE_REQUEST, MessageType.EMAIL_PASSWORD_RESET_CODE_REQUEST):
             assert isinstance(payload, EmailRegistrationCodeRequestPayload)
             try:
                 address = canonical_email(payload.email)
+                reset_password = message_type == MessageType.EMAIL_PASSWORD_RESET_CODE_REQUEST
                 limited = self._rate_check(
-                    op="email_registration_code_request", key="all",
+                    op=message_type.value, key="all",
                     correlation_id=correlation_id, session_id="", actor_user_id="",
                 )
                 if limited is not None:
                     return limited
-                length, ttl = self.email_registration.request(address)
+                challenge = self.email_password_reset if reset_password else self.email_registration
+                length, ttl = challenge.request(address)
                 return make_response(
-                    MessageType.EMAIL_REGISTRATION_CODE_RESPONSE,
+                    MessageType.EMAIL_PASSWORD_RESET_CODE_RESPONSE if reset_password
+                    else MessageType.EMAIL_REGISTRATION_CODE_RESPONSE,
                     correlation_id=correlation_id, session_id="", actor_user_id="",
                     payload=EmailRegistrationCodeResponsePayload(code_length=length, expires_in_seconds=ttl),
+                ).to_dict()
+            except ServiceError as exc:
+                return self._error_response(
+                    correlation_id=correlation_id, session_id="", actor_user_id="", message=exc,
+                )
+
+        if message_type == MessageType.EMAIL_PASSWORD_RESET_REQUEST:
+            assert isinstance(payload, EmailPasswordResetRequestPayload)
+            try:
+                address = canonical_email(payload.email)
+                limited = self._rate_check(
+                    op=message_type.value, key=address, correlation_id=correlation_id,
+                    session_id="", actor_user_id="",
+                )
+                if limited is not None:
+                    return limited
+                with self.email_password_reset.confirm(address, payload.email_code):
+                    revoked = self.auth_service.reset_verified_email_password(
+                        address, payload.new_password, payload.two_fa_code,
+                    )
+                self._forget_revoked_sessions(revoked)
+                return make_response(
+                    MessageType.EMAIL_PASSWORD_RESET_RESPONSE, correlation_id=correlation_id,
+                    session_id="", actor_user_id="",
+                    payload=EmailPasswordResetResponsePayload(revoked_sessions=len(revoked)),
                 ).to_dict()
             except ServiceError as exc:
                 return self._error_response(
@@ -2705,6 +2739,7 @@ def create_app(
     seed_defaults: bool = True,
     phone_otp_sender: Sender | None = None,
     email_sender: Callable[[str, str], None] | None = None,
+    password_reset_sender: Callable[[str, str], None] | None = None,
 ) -> ServerApplication:
     return ServerApplication(
         state_file=state_file,
@@ -2716,4 +2751,5 @@ def create_app(
         seed_defaults=seed_defaults,
         phone_otp_sender=phone_otp_sender,
         email_sender=email_sender,
+        password_reset_sender=password_reset_sender,
     )

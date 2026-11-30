@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -15,6 +16,15 @@ from server.server.services.two_fa import generate_totp_code
 from scripts.validate_phone_otp import FakeClock
 
 
+def dispatch(app, kind, payload, account=None):
+    return app.dispatch({
+        **make_envelope(kind, correlation_id="email-fixture", sequence=1,
+                        session_id=account["session_id"] if account else "",
+                        actor_user_id=account["user_id"] if account else ""),
+        "payload": payload,
+    })
+
+
 def check_registration(**storage):
     messages = {}
     clock = FakeClock()
@@ -23,12 +33,7 @@ def check_registration(**storage):
     app = ServerApplication(email_sender=messages.__setitem__, clock=clock, **storage)
 
     def send(kind, payload, account=None):
-        return app.dispatch({
-            **make_envelope(kind, correlation_id="email-fixture", sequence=1,
-                            session_id=account["session_id"] if account else "",
-                            actor_user_id=account["user_id"] if account else ""),
-            "payload": payload,
-        })
+        return dispatch(app, kind, payload, account)
 
     request = MessageType.EMAIL_REGISTRATION_CODE_REQUEST
     register = MessageType.REGISTER_REQUEST
@@ -101,9 +106,34 @@ def check_delivery():
             raise AssertionError("SMTP error was not propagated to registration")
 
 
+def check_registration_transaction():
+    messages = {}
+    app = ServerApplication(email_sender=messages.__setitem__, seed_defaults=False)
+    email = "retry@example.test"
+    request = dispatch(app, MessageType.EMAIL_REGISTRATION_CODE_REQUEST, {"email": email})
+    assert request["type"] == "email_registration_code_response"
+    args = {"username": email, "password": "fixture-password", "display_name": "Retry",
+            "email_code": messages[email]}
+
+    with patch.object(app.state, "save_runtime_state", side_effect=OSError("fixture write failure")):
+        refused = dispatch(app, MessageType.REGISTER_REQUEST, {**args, "device_id": "failed"})
+        assert refused["type"] == "error"
+        assert not app.state.users and not app.state.devices and not app.state.sessions
+
+    def complete(device):
+        return dispatch(app, MessageType.REGISTER_REQUEST, {**args, "device_id": device})
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        replies = list(pool.map(complete, ["first", "second"]))
+    assert {response["type"] for response in replies} == {"register_response", "error"}
+    assert next(response for response in replies if response["type"] == "error")["payload"]["code"] == "invalid_email_code"
+    assert len(app.state.users) == len(app.state.devices) == len(app.state.sessions) == 1
+
+
 if __name__ == "__main__":
     check_delivery()
     check_registration()
+    check_registration_transaction()
     with TemporaryDirectory(prefix="email-registration-") as directory:
         check_registration(state_file=str(Path(directory) / "state.json"))
         check_registration(db_file=str(Path(directory) / "state.sqlite3"))

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import secrets
+import threading
 import time
 from typing import Callable, Optional, TYPE_CHECKING
 
@@ -61,6 +62,7 @@ class AuthService:
         self._clock = clock or time.time
         self._session_ttl_seconds = max(0.0, float(session_ttl_seconds))
         self._user_counter = self._next_user_counter()
+        self._credentials_lock = threading.Lock()
         # Optional write-through cache for issued sessions and presence touches.
         self._cache = redis_cache
 
@@ -91,6 +93,10 @@ class AuthService:
         return "auth service ready for credential validation, token issue and trusted devices"
 
     def login(self, username: str, password: str, device_id: str, *, two_fa_code: str = "") -> dict[str, str]:
+        with self._credentials_lock:
+            return self._login(username, password, device_id, two_fa_code)
+
+    def _login(self, username: str, password: str, device_id: str, two_fa_code: str) -> dict[str, str]:
         if not isinstance(username, str) or not username or not isinstance(password, str):
             raise ServiceError(ErrorCode.INVALID_CREDENTIALS)
         by_email = "@" in username
@@ -211,6 +217,29 @@ class AuthService:
             "display_name": display_name,
             "device_id": device_id,
         }
+
+    def reset_verified_email_password(self, address: str, password: str, two_fa_code: str) -> list[str]:
+        """Called after the dispatcher verifies a single-purpose email challenge."""
+        if not isinstance(password, str) or len(password) < MIN_PASSWORD_LENGTH:
+            raise ServiceError(ErrorCode.WEAK_PASSWORD)
+        with self._credentials_lock:
+            user = next((user for user in self._state.users.values() if user.email == address), None)
+            if user is None:
+                raise ServiceError(ErrorCode.INVALID_EMAIL_CODE)
+            require_second_factor(user, two_fa_code, self._clock())
+            new_hash = hash_password(password)
+            old_hash = user.password_hash
+            sessions = {record.session_id: record for record in self._state.sessions_for_user(user.user_id)}
+            user.password_hash = new_hash
+            for session_id in sessions:
+                self._state.sessions.pop(session_id, None)
+            try:
+                self._state.save_runtime_state()
+            except Exception:
+                user.password_hash = old_hash
+                self._state.sessions.update(sessions)
+                raise ServiceError(ErrorCode.UNKNOWN, "Could not save the new password. Try again.") from None
+            return list(sessions)
 
     def resolve_session(self, session_id: str) -> SessionRecord:
         # Numeric legacy IDs are guessable, including persisted or cached IDs.

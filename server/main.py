@@ -177,6 +177,7 @@ def main() -> None:
     try:
         phone_otp_sender = configured_sender()
         email_sender = configured_email_sender()
+        password_reset_sender = configured_email_sender(password_reset=True)
     except ValueError as exc:
         parser.error(str(exc))
 
@@ -210,6 +211,7 @@ def main() -> None:
         seed_defaults=not args.no_seed_data,
         phone_otp_sender=phone_otp_sender,
         email_sender=email_sender,
+        password_reset_sender=password_reset_sender,
     )
 
     screen_source = None
