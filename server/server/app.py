@@ -2851,6 +2851,7 @@ class ServerApplication:
             actor = session.user_id
             photo = message_type in (MessageType.PROFILE_PHOTO_PRIVACY_GET_REQUEST, MessageType.PROFILE_PHOTO_PRIVACY_UPDATE_REQUEST)
             privacy = self.chat_service.profile_photo_privacy if photo else self.chat_service.profile_bio_privacy
+            save = self.chat_service.update_profile_photo_privacy if photo else privacy.update
             viewers = self._profile_photo_viewers if photo else self._profile_bio_viewers
             notify = self._notify_profile_photo_change if photo else self._notify_profile_bio_change
             response_type = MessageType.PROFILE_PHOTO_PRIVACY_RESPONSE if photo else MessageType.PROFILE_BIO_PRIVACY_RESPONSE
@@ -2858,7 +2859,7 @@ class ServerApplication:
             try:
                 if message_type in (MessageType.PROFILE_PHOTO_PRIVACY_UPDATE_REQUEST, MessageType.PROFILE_BIO_PRIVACY_UPDATE_REQUEST):
                     previous = viewers(actor)
-                    result, changed = privacy.update(actor, payload)
+                    result, changed = save(actor, payload)
                     if changed:
                         self._fanout_to_users(user_ids=[actor], origin_session_id=session_id,
                             actor_user_id=actor, message_type=push_type,

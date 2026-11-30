@@ -22,9 +22,11 @@ class PeoplePrivacy:
             }
             if self._key == "presence_privacy":
                 result["hide_read_time"] = bool(saved.get("hide_read_time", False))
+            if self._key == "profile_photo_privacy":
+                result["public_avatar_attachment_id"] = saved.get("public_avatar_attachment_id", "")
             return result
 
-    def update(self, actor: str, request: object) -> tuple[dict, bool]:
+    def update(self, actor: str, request: object, *, public_photo_id: str | None = None) -> tuple[dict, bool]:
         invalid = ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, f"Choose a valid audience and exceptions for {self._title}.")
         if not isinstance(request, dict):
             raise invalid
@@ -48,6 +50,10 @@ class PeoplePrivacy:
                 if self._key != "presence_privacy" or type(request["hide_read_time"]) is not bool:
                     raise invalid
                 updated["hide_read_time"] = request["hide_read_time"]
+            if public_photo_id is not None:
+                if self._key != "profile_photo_privacy":
+                    raise invalid
+                updated["public_avatar_attachment_id"] = public_photo_id
             if current == updated:
                 return current, False
             updated["revision"] += 1

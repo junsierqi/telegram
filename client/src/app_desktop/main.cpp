@@ -18013,10 +18013,10 @@ protected:
         backend::PrivacyExceptions exceptions;
         bool can_edit = true;
         std::optional<bool> hide_read_time;
+        std::optional<std::string> public_avatar_attachment_id;
     };
 
-    using SavePeoplePrivacy = std::function<backend::AckResult(
-        backend::ChatBackend&, const std::string&, const backend::PrivacyExceptions&, std::optional<bool>)>;
+    using SavePeoplePrivacy = std::function<backend::AckResult(backend::ChatBackend&, backend::PeoplePrivacyRule)>;
 
     void show_project_birthday_privacy(std::function<void()> changed = {}) {
         if (!uses_project_backend()) return;
@@ -18029,10 +18029,10 @@ protected:
         show_project_people_privacy({"birthday", "Date of Birth", "Who can see my birthday",
                                      "Allow or restrict specific accounts.", stored.privacy.audience,
                                      stored.privacy.exceptions, true},
-            [revision](auto& api, const std::string& audience, const backend::PrivacyExceptions& exceptions, std::optional<bool>) {
+            [revision](auto& api, const backend::PeoplePrivacyRule& rule) {
                 backend::BirthdayUpdate update;
                 update.revision = revision;
-                update.privacy = backend::BirthdayPrivacy{audience, exceptions};
+                update.privacy = backend::BirthdayPrivacy{rule.audience, rule.exceptions};
                 const auto saved = api.birthday(update);
                 return backend::AckResult{saved.ok, saved.error_code, saved.error_message};
             }, [this, changed] {
@@ -18066,13 +18066,24 @@ protected:
         always->setObjectName("privacyRuleAlways");
         never->setObjectName("privacyRuleNever");
         NativeSettingsToggleRow* hide_read_time = nullptr;
+        NativeSettingsRow* public_photo = nullptr;
+        NativeSettingsRow* remove_public_photo = nullptr;
+        auto public_photo_draft = std::make_shared<std::optional<std::string>>();
         if (settings.hide_read_time) {
             hide_read_time = new NativeSettingsToggleRow("Hide read time");
             hide_read_time->setObjectName("projectHideReadTime");
             hide_read_time->toggleButton()->setChecked(*settings.hide_read_time);
             hide_read_time->setToolTip("Hide the exact time from people who cannot see your last seen.");
         }
-        const auto refresh = [audience, draft, always, never, hide_read_time] {
+        if (settings.public_avatar_attachment_id) {
+            public_photo = native_settings_row(sheet.body, "Set Public Photo", {}, "photo");
+            public_photo->setObjectName("projectPublicProfilePhoto");
+            public_photo->setToolTip("People outside the selected audience can see this photo.");
+            remove_public_photo = native_settings_row(sheet.body, "Remove Public Photo", {}, "delete");
+            remove_public_photo->setObjectName("projectPublicProfilePhotoRemove");
+        }
+        const auto refresh = [audience, draft, always, never, hide_read_time, public_photo, remove_public_photo,
+                              current_photo = settings.public_avatar_attachment_id, public_photo_draft] {
             const auto* checked = audience->checkedButton();
             const auto option = checked ? checked->property("privacyOption").toString() : QString();
             always->setVisible(option!="everybody");
@@ -18082,7 +18093,16 @@ protected:
             };
             always->setValue(label(draft->always_allow_user_ids));
             never->setValue(label(draft->never_allow_user_ids));
-            if (hide_read_time) hide_read_time->setVisible(option != "everybody" || !draft->never_allow_user_ids.empty());
+            const bool restricted = option != "everybody" || !draft->never_allow_user_ids.empty();
+            if (hide_read_time) hide_read_time->setVisible(restricted);
+            if (public_photo) {
+                const bool has_photo = public_photo_draft->has_value() ? !public_photo_draft->value().empty()
+                    : current_photo && !current_photo->empty();
+                public_photo->setText(has_photo ? "Update Public Photo" : "Set Public Photo");
+                public_photo->setAccessibleName(public_photo->text());
+                public_photo->setVisible(restricted);
+                remove_public_photo->setVisible(restricted && has_photo);
+            }
         };
         for (auto* item : audience->buttons()) connect(item, &QAbstractButton::toggled, page, [refresh](bool checked) { if (checked) refresh(); });
         const auto change = [this, page, draft, refresh](bool allow) {
@@ -18109,6 +18129,29 @@ protected:
             connect(premium, &QPushButton::clicked, page, [this] { show_native_premium_page(); });
         }
         if (hide_read_time) sheet.body->addWidget(hide_read_time);
+        if (public_photo) {
+            const auto is_current = own_photo_context(page);
+            connect(public_photo, &QPushButton::clicked, page, [this, page, public_photo_draft, refresh, is_current] {
+                if (!is_current()) return;
+                show_photo_selection(page, {}, "Done", true, [this, page = QPointer<QDialog>(page), public_photo_draft,
+                                                              refresh, is_current](QImage photo) {
+                    if (!page || !is_current() || photo.isNull()) return;
+                    photo = photo.scaled(512, 512, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+                    QByteArray bytes;
+                    QBuffer buffer(&bytes);
+                    if (!buffer.open(QIODevice::WriteOnly) || !photo.save(&buffer, "PNG")) {
+                        show_native_toast("Could not prepare the public photo.", page);
+                        return;
+                    }
+                    *public_photo_draft = bytes.toStdString();
+                    refresh();
+                });
+            });
+            connect(remove_public_photo, &QPushButton::clicked, page, [public_photo_draft, refresh] {
+                *public_photo_draft = std::string();
+                refresh();
+            });
+        }
         auto* actions = new QHBoxLayout();
         auto* cancel = new NativeBoxButton(settings.can_edit ? "Cancel" : "Close", page);
         auto* saveButton = new NativeBoxButton("Save", page);
@@ -18121,23 +18164,29 @@ protected:
         sheet.body->addStretch();
         sheet.body->addLayout(actions);
         connect(cancel, &QPushButton::clicked, page, &QDialog::reject);
-        connect(saveButton, &QPushButton::clicked, page, [this, page, audience, always, never, hide_read_time, draft, changed,
+        connect(saveButton, &QPushButton::clicked, page, [this, page, audience, always, never, hide_read_time,
+            public_photo, remove_public_photo, draft, public_photo_draft, changed,
             saveButton, submit=std::move(submit), actor=store_.current_user_id(), can_edit=settings.can_edit] {
             const auto* selected = audience->checkedButton();
             if (!can_edit || !selected || !client_ || !client_->is_connected() || actor!=store_.current_user_id()
                 || !modal_host_ || modal_host_->activeDialog() != page) return;
             const auto value = str(selected->property("privacyOption").toString());
-            const auto editable = [saveButton, audience, always, never, hide_read_time](bool enabled) {
+            const auto editable = [saveButton, audience, always, never, hide_read_time, public_photo, remove_public_photo](bool enabled) {
                 saveButton->setEnabled(enabled);
                 always->setEnabled(enabled);
                 never->setEnabled(enabled);
                 if (hide_read_time) hide_read_time->setEnabled(enabled);
+                if (public_photo) {
+                    public_photo->setEnabled(enabled);
+                    remove_public_photo->setEnabled(enabled);
+                }
                 for (auto* item : audience->buttons()) item->setEnabled(enabled);
             };
             editable(false);
             const auto hide = hide_read_time ? std::optional<bool>(hide_read_time->toggleButton()->isChecked()) : std::nullopt;
-            run_project_invite_task(page, [submit, value, exceptions=*draft, hide](auto& backend) {
-                return submit(backend, value, exceptions, hide);
+            run_project_invite_task(page, [submit, rule = backend::PeoplePrivacyRule{0, value, *draft, hide, *public_photo_draft}]
+                                    (auto& backend) {
+                return submit(backend, rule);
             },
                 [this, page, changed, editable](const auto& response) {
                     editable(true);
@@ -18157,8 +18206,8 @@ protected:
         if (!saved.ok || !saved.group_invite_exceptions || saved.user_id != store_.current_user_id()) return;
         show_project_people_privacy({"groups", "Groups & Channels", "Who can add me to groups and channels",
                 "These accounts override the invitation setting above.", saved.who_can_add_to_groups, *saved.group_invite_exceptions},
-            [actor=saved.user_id](auto& api, const auto& value, const auto& exceptions, std::optional<bool>) {
-                const auto response = api.set_group_invite_privacy(value, exceptions);
+            [actor=saved.user_id](auto& api, const backend::PeoplePrivacyRule& rule) {
+                const auto response = api.set_group_invite_privacy(rule.audience, rule.exceptions);
                 return backend::AckResult{response.ok && response.user_id == actor && response.group_invite_exceptions.has_value(),
                     response.error_code, response.error_message};
             }, std::move(changed));
@@ -18225,11 +18274,13 @@ protected:
                         return;
                     }
                     row->setValue(people_privacy_summary(saved.rule));
+                    const auto photo = rule.rpc == &backend::ChatBackend::profile_photo_privacy
+                        ? std::optional<std::string>(saved.public_avatar_attachment_id) : std::nullopt;
                     show_project_people_privacy({rule.id, rule.title, rule.question, rule.help,
-                            saved.rule.audience, saved.rule.exceptions, true, saved.rule.hide_read_time},
-                        [rpc = rule.rpc, revision = saved.rule.revision](auto& api, const auto& audience,
-                                                                        const auto& exceptions, std::optional<bool> hide) {
-                            return static_cast<backend::AckResult>((api.*rpc)(backend::PeoplePrivacyRule{revision, audience, exceptions, hide}));
+                            saved.rule.audience, saved.rule.exceptions, true, saved.rule.hide_read_time, photo},
+                        [rpc = rule.rpc, revision = saved.rule.revision](auto& api, backend::PeoplePrivacyRule update) {
+                            update.revision = revision;
+                            return static_cast<backend::AckResult>((api.*rpc)(update));
                         }, [page, refresh] { QTimer::singleShot(0, page, refresh); });
                 });
         });
@@ -18250,8 +18301,9 @@ protected:
                     show_project_people_privacy({"voices", "Voice Messages", "Who can send me voice and video messages",
                             "These accounts override your voice and video message setting.", saved.rule.audience,
                             saved.rule.exceptions, saved.premium},
-                        [revision=saved.rule.revision](auto& api, const auto& value, const auto& exceptions, std::optional<bool>) {
-                            return static_cast<backend::AckResult>(api.voice_privacy(backend::VoicePrivacyUpdate{revision, value, exceptions}));
+                        [revision=saved.rule.revision](auto& api, backend::PeoplePrivacyRule update) {
+                            update.revision = revision;
+                            return static_cast<backend::AckResult>(api.voice_privacy(update));
                         }, [this, page = QPointer<QDialog>(page), row = QPointer<NativeSettingsRow>(row)] {
                             if (!page || !row) return;
                             QTimer::singleShot(0, page, [this, page, row] {
@@ -35513,6 +35565,68 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 set_profile_field_privacy(photo_row, "photo", "nobody", "Nobody");
                 require(member->peer_profile_details("conv_alice_bob").avatar_attachment_id.empty()
                         && !member->fetch_attachment(shared_photo).ok, "the service still granted the cached photo identifier after revoke");
+                const auto open_public_photo_rule = [&] {
+                    photo_row->click();
+                    require(wait_for([] {
+                        const auto* panel = first_top_level("privacyRuleModal");
+                        return panel && panel->property("privacyRuleId").toString() == "photo";
+                    }), "the public photo rule could not reopen");
+                    return first_top_level("privacyRuleModal");
+                };
+                const QColor public_photo_color("#436d95");
+                const auto choose_public_photo = [&](QWidget* panel) {
+                    auto* photo_action = panel->findChild<QPushButton*>("projectPublicProfilePhoto");
+                    require(photo_action && photo_action->isVisible(), "restricted photos did not offer a public fallback");
+                    QImage public_sample(96, 96, QImage::Format_RGB32);
+                    public_sample.fill(public_photo_color);
+                    QApplication::clipboard()->setImage(public_sample);
+                    const auto pasted = std::make_shared<bool>(false);
+                    QTimer::singleShot(0, panel, [panel, pasted] {
+                        auto* menu = panel->findChild<QMenu*>("photoSourceMenu");
+                        if (!menu) return;
+                        for (auto* option : menu->actions()) {
+                            if (option->text() != "Paste from Clipboard") continue;
+                            option->trigger();
+                            *pasted = true;
+                            break;
+                        }
+                        menu->close();
+                    });
+                    photo_action->click();
+                    auto* crop = first_top_level("photoEditorModal");
+                    auto* apply = crop ? crop->findChild<QPushButton*>("photoEditorApply") : nullptr;
+                    require(*pasted && apply && apply->isEnabled(), "the clipboard photo did not reach the crop editor");
+                    apply->click();
+                    require(wait_for([&] {
+                        auto* remove = panel->findChild<QPushButton*>("projectPublicProfilePhotoRemove");
+                        return remove && remove->isVisible();
+                    }), "cropping the fallback photo did not stage it in the privacy editor");
+                };
+                auto* public_photo_rule = open_public_photo_rule();
+                choose_public_photo(public_photo_rule);
+                require(member->peer_profile_details("conv_alice_bob").avatar_attachment_id.empty(),
+                        "the crop step published a photo before the privacy settings were saved");
+                qobject_cast<QDialog*>(public_photo_rule)->reject();
+                public_photo_rule = open_public_photo_rule();
+                choose_public_photo(public_photo_rule);
+                public_photo_rule->findChild<QPushButton*>("privacyRuleSave")->click();
+                require(wait_for([] { return !first_top_level("privacyRuleModal"); }), "the public photo draft did not save");
+                const auto fallback_photo = member->peer_profile_details("conv_alice_bob").avatar_attachment_id;
+                require(!fallback_photo.empty() && fallback_photo != shared_photo && !member->fetch_attachment(shared_photo).ok,
+                        "the fallback exposed the primary photo to the restricted account");
+                const auto fallback_image = decode_project_avatar(member->fetch_attachment(fallback_photo));
+                require(!fallback_image.isNull() && fallback_image.pixelColor(fallback_image.width() / 2,
+                        fallback_image.height() / 2) == public_photo_color, "the fallback photo bytes did not match the crop");
+                public_photo_rule = open_public_photo_rule();
+                auto* remove_fallback = public_photo_rule->findChild<QPushButton*>("projectPublicProfilePhotoRemove");
+                require(remove_fallback && remove_fallback->isVisible(), "the saved photo could not be removed");
+                remove_fallback->click();
+                require(member->fetch_attachment(fallback_photo).ok, "staging removal deleted the saved photo");
+                public_photo_rule->findChild<QPushButton*>("privacyRuleSave")->click();
+                require(wait_for([] { return !first_top_level("privacyRuleModal"); })
+                    && member->peer_profile_details("conv_alice_bob").avatar_attachment_id.empty()
+                    && !member->fetch_attachment(fallback_photo).ok, "saving removal did not revoke the fallback photo");
+                std::cout << "[ok ] desktop cropped and saved a public fallback photo separately from the private original\n";
                 modal_host_->dismissAll();
 
                 QImage peer_photo_fixture(48, 48, QImage::Format_RGB32);

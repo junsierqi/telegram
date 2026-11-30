@@ -3046,6 +3046,8 @@ static std::string people_privacy_payload(const std::optional<backend::PeoplePri
         + ",\"always\":" + quote_string_array(update->exceptions.always_allow_user_ids)
         + ",\"never\":" + quote_string_array(update->exceptions.never_allow_user_ids);
     if (update->hide_read_time) payload += *update->hide_read_time ? ",\"hide_read_time\":true" : ",\"hide_read_time\":false";
+    if (update->public_photo_png)
+        payload += ",\"public_photo_content_b64\":" + quote(base64_encode(*update->public_photo_png));
     return payload + '}';
 }
 
@@ -3127,6 +3129,7 @@ backend::PeoplePrivacy ControlPlaneClient::profile_photo_privacy(const std::opti
     const auto body = parse_domain_response(send_and_wait(update ? "profile_photo_privacy_update_request" : "profile_photo_privacy_get_request",
         people_privacy_payload(update)), "profile_photo_privacy_response", result);
     result.ok = body && read_people_privacy(*body, result.rule);
+    if (result.ok) result.public_avatar_attachment_id = extract_string(*body, "public_avatar_attachment_id");
     return result;
 }
 

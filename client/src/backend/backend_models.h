@@ -550,12 +550,14 @@ struct PeoplePrivacyRule {
     std::string audience = "everybody";
     PrivacyExceptions exceptions;
     std::optional<bool> hide_read_time;
+    std::optional<std::string> public_photo_png;
 };
 
 using VoicePrivacyUpdate = PeoplePrivacyRule;
 
 struct PeoplePrivacy : AckResult {
     PeoplePrivacyRule rule;
+    std::string public_avatar_attachment_id;
 };
 using PresencePrivacy = PeoplePrivacy;
 

@@ -1303,17 +1303,19 @@ class ChatService:
     def fetch_attachment(
         self, *, attachment_id: str, requester_user_id: str
     ) -> AttachmentFetchResponsePayload:
-        photo = self._state.avatar_blobs.get(attachment_id)
-        if photo is not None:
-            if photo.conversation_id:
-                self._require_participant(photo.conversation_id, requester_user_id)
-            elif self.profile_photo_for(photo.user_id or "", requester_user_id) != attachment_id:
-                raise ServiceError(ErrorCode.ATTACHMENT_ACCESS_DENIED)
-            return AttachmentFetchResponsePayload(
-                attachment_id=attachment_id, conversation_id=photo.conversation_id or "", uploader_user_id=photo.user_id or "",
-                filename="avatar.png", mime_type="image/png", size_bytes=len(base64.b64decode(photo.content_b64)),
-                content_b64=photo.content_b64,
-            )
+        with self._membership_lock:
+            photo = self._state.avatar_blobs.get(attachment_id)
+            if photo is not None:
+                if photo.conversation_id:
+                    self._require_participant(photo.conversation_id, requester_user_id)
+                elif self.profile_photo_for(photo.user_id or "", requester_user_id) != attachment_id:
+                    if photo.user_id != requester_user_id or self._public_profile_photo(requester_user_id) != attachment_id:
+                        raise ServiceError(ErrorCode.ATTACHMENT_ACCESS_DENIED)
+                return AttachmentFetchResponsePayload(
+                    attachment_id=attachment_id, conversation_id=photo.conversation_id or "", uploader_user_id=photo.user_id or "",
+                    filename="avatar.png", mime_type="image/png", size_bytes=len(base64.b64decode(photo.content_b64)),
+                    content_b64=photo.content_b64,
+                )
         attachment = self._state.attachments.get(attachment_id)
         if attachment is None:
             raise ServiceError(ErrorCode.UNKNOWN_ATTACHMENT)
@@ -1349,14 +1351,21 @@ class ChatService:
         if not isinstance(viewer, str):
             return ""
         account = self._state.users.get(owner)
-        if account is None or not account.avatar_attachment_id:
+        if account is None:
             return ""
         if owner == viewer:
             return account.avatar_attachment_id
-        photo = self._state.avatar_blobs.get(account.avatar_attachment_id)
-        if photo is None or photo.user_id != owner or photo.conversation_id:
+        if self._blocks_profile_pair(owner, viewer):
             return ""
-        return photo.photo_id if self._share_profile_field(owner, viewer, self.profile_photo_privacy) else ""
+        photo = self._state.avatar_blobs.get(account.avatar_attachment_id)
+        if photo is not None and photo.user_id == owner and not photo.conversation_id and self.profile_photo_privacy.shares(owner, viewer):
+            return photo.photo_id
+        return self._public_profile_photo(owner)
+
+    def _public_profile_photo(self, owner: str) -> str:
+        photo_id = self.profile_photo_privacy.get(owner)["public_avatar_attachment_id"]
+        photo = self._state.avatar_blobs.get(photo_id)
+        return photo_id if photo is not None and photo.user_id == owner and not photo.conversation_id else ""
 
     def profile_bio_for(self, owner: str, viewer: str) -> str:
         account = self._state.users.get(owner)
@@ -1365,12 +1374,31 @@ class ChatService:
         return account.bio if self._share_profile_field(owner, viewer, self.profile_bio_privacy) else ""
 
     def _share_profile_field(self, owner: str, viewer: str, privacy: PeoplePrivacy) -> bool:
-        if owner == viewer:
-            return True
-        blocked = any(entry.target_user_id == other
-                      for user, other in ((owner, viewer), (viewer, owner))
-                      for entry in self._state.blocked_users.get(user, ()))
-        return not blocked and privacy.shares(owner, viewer)
+        return owner == viewer or (not self._blocks_profile_pair(owner, viewer) and privacy.shares(owner, viewer))
+
+    def _blocks_profile_pair(self, owner: str, viewer: str) -> bool:
+        return any(entry.target_user_id == other
+                   for user, other in ((owner, viewer), (viewer, owner))
+                   for entry in self._state.blocked_users.get(user, ()))
+
+    def update_profile_photo_privacy(self, actor: str, request: object) -> tuple[dict, bool]:
+        if not isinstance(request, dict) or "public_photo_content_b64" not in request:
+            return self.profile_photo_privacy.update(actor, request)
+        content = request["public_photo_content_b64"]
+        self._validate_avatar_image(content)
+        with self._membership_lock, self._state.account_settings_lock:
+            previous = self.profile_photo_privacy.get(actor)["public_avatar_attachment_id"]
+            replacement = "photo_" + secrets.token_hex(16) if content else ""
+            previous_blob = self._remove_bound_avatar(previous, actor, None)
+            if replacement:
+                self._state.avatar_blobs[replacement] = AvatarBlobRecord(replacement, actor, None, content)
+            try:
+                return self.profile_photo_privacy.update(actor, request, public_photo_id=replacement)
+            except Exception:
+                self._state.avatar_blobs.pop(replacement, None)
+                if previous_blob is not None:
+                    self._state.avatar_blobs[previous] = previous_blob
+                raise
 
     def _require_avatar_attachment(self, attachment_id: str, actor: str, conversation_id: str | None = None) -> None:
         if not isinstance(attachment_id, str):

@@ -217,6 +217,9 @@ class AccountLifecycleService:
         self._state.archived_conversations.pop(user_id, None)
 
         self._state.account_settings.pop(user_id, None)
+        for photo_id, photo in list(self._state.avatar_blobs.items()):
+            if photo.user_id == user_id and not photo.conversation_id:
+                self._state.avatar_blobs.pop(photo_id, None)
         for settings in self._state.account_settings.values():
             voices = settings.get("voice_privacy")
             if voices and (user_id in voices["always"] or user_id in voices["never"]):
