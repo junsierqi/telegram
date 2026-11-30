@@ -518,6 +518,7 @@ class ChatService:
                 continue
             if uid not in self._state.users:
                 raise ServiceError(ErrorCode.UNKNOWN_USER)
+            self._require_group_invite_allowed(creator_user_id, uid)
             participants.append(uid)
         if len(participants) < 2:
             raise ServiceError(ErrorCode.CONVERSATION_TOO_FEW_PARTICIPANTS)
@@ -553,10 +554,20 @@ class ChatService:
             raise ServiceError(ErrorCode.UNKNOWN_USER)
         if new_user_id in conversation.participant_user_ids:
             raise ServiceError(ErrorCode.CONVERSATION_PARTICIPANT_ALREADY_PRESENT)
+        self._require_group_invite_allowed(actor_user_id, new_user_id)
         conversation.participant_user_ids.append(new_user_id)
         self._record_change(conversation, kind="conversation_updated")
         self._state.save_runtime_state()
         return self._descriptor(conversation)
+
+    def _require_group_invite_allowed(self, inviter: str, invitee: str) -> None:
+        settings = self._state.account_settings.get(invitee, {})
+        audience = settings.get("who_can_add_to_groups", "everybody")
+        contacts = self._state.contacts.get(invitee, ())
+        blocked = self._state.blocked_users.get(invitee, ())
+        if (audience == "nobody" or (audience == "contacts" and inviter not in contacts)
+                or any(entry.target_user_id == inviter for entry in blocked)):
+            raise ServiceError(ErrorCode.GROUP_INVITE_RESTRICTED)
 
     def remove_participant(
         self, *, conversation_id: str, actor_user_id: str, target_user_id: str

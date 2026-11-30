@@ -79,6 +79,7 @@ class ErrorCode(StrEnum):
     EMAIL_RESET_UNAVAILABLE = "email_reset_unavailable"
     EMAIL_UPDATE_UNAVAILABLE = "email_update_unavailable"
     EMAIL_DELIVERY_FAILED = "email_delivery_failed"
+    GROUP_INVITE_RESTRICTED = "group_invite_restricted"
     RATE_LIMITED = "rate_limited"
     TWO_FA_ALREADY_ENABLED = "two_fa_already_enabled"
     TWO_FA_NOT_ENABLED = "two_fa_not_enabled"
@@ -176,6 +177,7 @@ _ERROR_MESSAGES: dict[ErrorCode, str] = {
     ErrorCode.EMAIL_RESET_UNAVAILABLE: "Password reset by email is unavailable on this server.",
     ErrorCode.EMAIL_UPDATE_UNAVAILABLE: "Email changes are unavailable on this server.",
     ErrorCode.EMAIL_DELIVERY_FAILED: "Could not send the verification email. Wait before retrying.",
+    ErrorCode.GROUP_INVITE_RESTRICTED: "A selected account does not allow this group invitation.",
     ErrorCode.RATE_LIMITED: "Too many requests for this session; slow down and retry.",
     ErrorCode.TWO_FA_ALREADY_ENABLED: "Two-factor authentication is already enabled for this account.",
     ErrorCode.TWO_FA_NOT_ENABLED: "Two-factor authentication is not enabled for this account.",
