@@ -22648,7 +22648,7 @@ protected:
                 photo.id = qstr(item.id);
                 photo.image = std::move(image);
                 if (video) {
-                    auto content = ::telegram_like::client::files::PreparedFileContent::fromBytes(
+                    auto content = desktop_ui::NativeStoryVideoAsset::Content::fromBytes(
                         QByteArray::fromStdString(result.contents));
                     auto asset = std::make_shared<const desktop_ui::NativeStoryVideoAsset>(std::move(content), QStringLiteral("story.mp4"));
                     photo.video = desktop_ui::NativeStoryVideo(std::move(asset), false);

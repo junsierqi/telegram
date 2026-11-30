@@ -9,9 +9,11 @@ namespace telegram_like::client::app_desktop {
 // Metadata copies share an immutable cache entry. Replacing this entry is an
 // explicit media change; view counts and captions do not restart its decoder.
 struct NativeStoryVideoAsset final {
-    NativeStoryVideoAsset(PreparedFileContent bytes,QString name)
+    using Content = PreparedFileContent;
+
+    NativeStoryVideoAsset(Content bytes,QString name)
         :content(std::move(bytes)),filename(std::move(name)){}
-    const PreparedFileContent content;
+    const Content content;
     const QString filename;
 };
 
