@@ -31,7 +31,7 @@ import uuid
 from typing import Callable
 
 from ..protocol import ErrorCode, ServiceError
-from ..state import InMemoryState
+from ..state import ConversationRecord, InMemoryState
 
 
 class PollsService:
@@ -40,9 +40,11 @@ class PollsService:
         state: InMemoryState,
         *,
         clock: Callable[[], float] | None = None,
+        commit_message: Callable[[ConversationRecord, dict, int], None] | None = None,
     ) -> None:
         self._state = state
         self._clock = clock or time.time
+        self._commit_message = commit_message
         self._lock = threading.Lock()
 
     # ---- create ------------------------------------------------------
@@ -82,9 +84,12 @@ class PollsService:
                 "votes": {},
             },
         }
-        with self._lock:
-            conv.messages.append(record)
-        self._state.save_runtime_state()
+        if self._commit_message is not None:
+            self._commit_message(conv, record, now_ms)
+        else:
+            with self._lock:
+                conv.messages.append(record)
+                self._state.save_runtime_state()
         return record
 
     # ---- vote --------------------------------------------------------
@@ -144,6 +149,9 @@ class PollsService:
         conv = self._state.conversations[conversation_id]
         if actor_user_id not in conv.participant_user_ids:
             raise ServiceError(ErrorCode.CONVERSATION_ACCESS_DENIED)
+        view = self._state.history_views.get((actor_user_id, conversation_id))
+        if view is not None and message_id in view.hidden_message_ids:
+            raise ServiceError(ErrorCode.UNKNOWN_MESSAGE)
         for m in conv.messages:
             if m.get("message_id") == message_id:
                 if not isinstance(m.get("poll"), dict):

@@ -121,6 +121,21 @@ class ConversationRecord:
 
 
 @dataclass(slots=True)
+class ConversationHistoryView:
+    user_id: str
+    conversation_id: str
+    version: int
+    hidden_from_list: bool
+    hidden_message_ids: set[str] = field(default_factory=set)
+
+    def to_payload(self) -> dict:
+        return {
+            "user_id": self.user_id, "conversation_id": self.conversation_id, "version": self.version,
+            "hidden_from_list": self.hidden_from_list, "hidden_message_ids": sorted(self.hidden_message_ids),
+        }
+
+
+@dataclass(slots=True)
 class RemoteSessionRecord:
     remote_session_id: str
     requester_user_id: str
@@ -322,6 +337,7 @@ class InMemoryState:
         # does NOT pin alice's view of the same conversation.
         self.pinned_conversations: dict[str, set[str]] = {}
         self.archived_conversations: dict[str, set[str]] = {}
+        self.history_views: dict[tuple[str, str], ConversationHistoryView] = {}
         self._load_runtime_state()
 
     @property
@@ -384,6 +400,7 @@ class InMemoryState:
             "conversations": [asdict(conversation) for conversation in self.conversations.values()],
             "remote_sessions": [asdict(session) for session in self.remote_sessions.values()],
             "call_history": [asdict(call) for call in self.call_history.values()],
+            "history_views": [view.to_payload() for view in self.history_views.values()],
             "sessions": [asdict(session) for session in self.sessions.values()],
             "contacts": {owner: list(targets) for owner, targets in self.contacts.items()},
             "contact_aliases": {
@@ -603,6 +620,12 @@ class InMemoryState:
             }
         self.avatar_blobs = {entry["photo_id"]: AvatarBlobRecord(**entry) for entry in payload.get("avatar_blobs", [])}
         self.call_history = {entry["call_id"]: CallHistoryRecord(**entry) for entry in payload.get("call_history", [])}
+        self.history_views = {
+            (row["user_id"], row["conversation_id"]): ConversationHistoryView(
+                user_id=row["user_id"], conversation_id=row["conversation_id"], version=int(row["version"]),
+                hidden_from_list=bool(row["hidden_from_list"]), hidden_message_ids=set(row["hidden_message_ids"]),
+            ) for row in payload.get("history_views", [])
+        }
 
     def sessions_for_user(self, user_id: str) -> list[SessionRecord]:
         return [session for session in self.sessions.values() if session.user_id == user_id]
@@ -673,6 +696,10 @@ class InMemoryState:
             CREATE TABLE IF NOT EXISTS account_settings (user_id TEXT PRIMARY KEY, payload TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS account_features (user_id TEXT PRIMARY KEY, payload TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS call_history (call_id TEXT PRIMARY KEY, payload TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS history_views (
+              user_id TEXT NOT NULL, conversation_id TEXT NOT NULL, payload TEXT NOT NULL,
+              PRIMARY KEY (user_id, conversation_id)
+            );
             CREATE TABLE IF NOT EXISTS push_tokens (user_id TEXT NOT NULL, device_id TEXT NOT NULL, platform TEXT NOT NULL, token TEXT NOT NULL, registered_at_ms BIGINT NOT NULL, PRIMARY KEY (user_id, device_id, platform));
             CREATE TABLE IF NOT EXISTS contacts (
               owner_user_id TEXT NOT NULL,
@@ -749,7 +776,7 @@ class InMemoryState:
             for table in ("users", "devices", "sessions", "conversations", "remote_sessions",
                           "contacts", "attachments", "blocked_users", "conversation_mutes",
                           "drafts", "conversation_flags", "contact_aliases",
-                          "conversation_reports", "account_settings", "account_features", "call_history", "push_tokens"):
+                          "conversation_reports", "account_settings", "account_features", "call_history", "history_views", "push_tokens"):
                 conn.execute(f"DELETE FROM {table}")
             conn.executemany(
                 "INSERT INTO contact_aliases (owner_user_id, target_user_id, display_name) VALUES (?, ?, ?)",
@@ -770,6 +797,10 @@ class InMemoryState:
             conn.executemany(
                 "INSERT INTO call_history (call_id, payload) VALUES (?, ?)",
                 [(key, json.dumps(asdict(call))) for key, call in self.call_history.items()],
+            )
+            conn.executemany(
+                "INSERT INTO history_views (user_id, conversation_id, payload) VALUES (?, ?, ?)",
+                [(user_id, cid, json.dumps(view.to_payload())) for (user_id, cid), view in self.history_views.items()],
             )
             conn.executemany(
                 "INSERT INTO push_tokens (user_id, device_id, platform, token, registered_at_ms) VALUES (?, ?, ?, ?, ?)",
@@ -1063,4 +1094,5 @@ class InMemoryState:
             account_features = {uid: json.loads(value) for uid, value in conn.execute("SELECT user_id, payload FROM account_features")}
             payload["account_features"] = account_features
             payload["call_history"] = [json.loads(row[0]) for row in conn.execute("SELECT payload FROM call_history")]
+            payload["history_views"] = [json.loads(row[0]) for row in conn.execute("SELECT payload FROM history_views")]
             self._apply_payload(payload)

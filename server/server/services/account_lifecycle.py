@@ -188,6 +188,9 @@ class AccountLifecycleService:
         for key in list(self._state.drafts):
             if key[0] == user_id:
                 self._state.drafts.pop(key, None)
+        for key in list(self._state.history_views):
+            if key[0] == user_id:
+                self._state.history_views.pop(key, None)
         self._state.pinned_conversations.pop(user_id, None)
         self._state.archived_conversations.pop(user_id, None)
 

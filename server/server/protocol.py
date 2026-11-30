@@ -290,6 +290,8 @@ class MessageType(StrEnum):
     CONVERSATION_OPEN_DIRECT_REQUEST = "conversation_open_direct_request"
     SAVED_MESSAGES_HISTORY_UPDATE_REQUEST = "saved_messages_history_update_request"
     SAVED_MESSAGES_HISTORY_UPDATED = "saved_messages_history_updated"
+    CONVERSATION_HISTORY_UPDATE_REQUEST = "conversation_history_update_request"
+    CONVERSATION_HISTORY_UPDATED = "conversation_history_updated"
     CONVERSATION_ADD_PARTICIPANT = "conversation_add_participant"
     CONVERSATION_ACCESS_REVOKED = "conversation_access_revoked"
     CHANNEL_LOOKUP_REQUEST = "channel_lookup_request"
@@ -1336,6 +1338,13 @@ class SavedMessagesHistoryUpdateRequestPayload:
 
 
 @dataclass(slots=True)
+class ConversationHistoryUpdateRequestPayload:
+    conversation_id: str
+    remove_conversation: bool
+    for_everyone: bool
+
+
+@dataclass(slots=True)
 class SavedMessagesHistoryUpdatedPayload:
     conversation_id: str
     removed: bool
@@ -1949,6 +1958,12 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
     if message_type == MessageType.SAVED_MESSAGES_HISTORY_UPDATE_REQUEST:
         return SavedMessagesHistoryUpdateRequestPayload(
             conversation_id=payload["conversation_id"], remove_conversation=payload.get("remove_conversation", False),
+        )
+    if message_type == MessageType.CONVERSATION_HISTORY_UPDATE_REQUEST:
+        return ConversationHistoryUpdateRequestPayload(
+            conversation_id=payload["conversation_id"],
+            remove_conversation=payload.get("remove_conversation", False),
+            for_everyone=payload.get("for_everyone", False),
         )
     if message_type in (MessageType.CHANNEL_LOOKUP_REQUEST, MessageType.CHANNEL_JOIN_REQUEST):
         return ChannelLookupRequestPayload(username=payload["username"])

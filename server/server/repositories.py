@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-POSTGRES_SCHEMA_VERSION = 19
+POSTGRES_SCHEMA_VERSION = 20
 
 
 class PostgresStateRepository:
@@ -193,6 +193,9 @@ class PostgresStateRepository:
                     """
                 )
                 cur.execute("CREATE TABLE IF NOT EXISTS call_history (call_id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
+                cur.execute("""CREATE TABLE IF NOT EXISTS history_views (
+                    user_id TEXT NOT NULL, conversation_id TEXT NOT NULL, payload TEXT NOT NULL,
+                    PRIMARY KEY (user_id, conversation_id))""")
                 cur.execute(
                     """
                     CREATE TABLE IF NOT EXISTS push_tokens (user_id TEXT NOT NULL, device_id TEXT NOT NULL, platform TEXT NOT NULL, token TEXT NOT NULL, registered_at_ms BIGINT NOT NULL, PRIMARY KEY (user_id, device_id, platform))
@@ -269,7 +272,7 @@ class PostgresStateRepository:
                     """,
                     (
                         POSTGRES_SCHEMA_VERSION,
-                        "persist call history",
+                        "persist per-user history views",
                     ),
                 )
 
@@ -389,6 +392,11 @@ class PostgresStateRepository:
                 cur.executemany(
                     "INSERT INTO call_history (call_id, payload) VALUES (%s, %s)",
                     [(row["call_id"], json.dumps(row)) for row in payload.get("call_history", [])],
+                )
+                cur.execute("DELETE FROM history_views")
+                cur.executemany(
+                    "INSERT INTO history_views (user_id, conversation_id, payload) VALUES (%s, %s, %s)",
+                    [(row["user_id"], row["conversation_id"], json.dumps(row)) for row in payload.get("history_views", [])],
                 )
                 cur.execute("DELETE FROM push_tokens")
                 cur.executemany(
@@ -803,6 +811,8 @@ class PostgresStateRepository:
                 account_features = {uid: json.loads(value) for uid, value in cur.fetchall()}
                 cur.execute("SELECT payload FROM call_history")
                 call_history = [json.loads(row[0]) for row in cur.fetchall()]
+                cur.execute("SELECT payload FROM history_views")
+                history_views = [json.loads(row[0]) for row in cur.fetchall()]
                 cur.execute("SELECT user_id, device_id, platform, token, registered_at_ms FROM push_tokens ORDER BY registered_at_ms")
                 push_tokens = [
                     dict(zip(("user_id", "device_id", "platform", "token", "registered_at_ms"), row))
@@ -817,6 +827,7 @@ class PostgresStateRepository:
                     "account_settings": account_settings,
                     "account_features": account_features,
                     "call_history": call_history,
+                    "history_views": history_views,
                     "conversation_flags": conversation_flags,
                     "drafts": drafts,
                     "blocked_users": blocked,

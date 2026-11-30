@@ -26,6 +26,7 @@ from .protocol import (
     ContactTargetRequestPayload,
     ConversationCreateRequestPayload,
     ConversationOpenDirectRequestPayload,
+    ConversationHistoryUpdateRequestPayload,
     SavedMessagesHistoryUpdateRequestPayload,
     ChannelLookupRequestPayload,
     ChannelUsernameUpdateRequestPayload,
@@ -214,6 +215,7 @@ class ServerApplication:
             self.state, attachment_store=AttachmentBlobStore(attachment_dir),
             archive_service=self.archive_service, on_preference_change=self._push_delivery_preferences,
             on_scheduled_delivery=self._push_scheduled_delivery,
+            on_history_reopened=self._push_reopened_history,
         )
         # M116: optional Redis hot-state cache. Default None preserves the
         # pre-M116 direct-state read path; callers (server/main.py) bind a
@@ -251,7 +253,7 @@ class ServerApplication:
         self.drafts_service = DraftsService(self.state, clock=self.clock)
         self.conversation_flags_service = ConversationFlagsService(self.state)
         self.chat_folders_service = ChatFoldersService(self.state)
-        self.polls_service = PollsService(self.state, clock=self.clock)
+        self.polls_service = PollsService(self.state, clock=self.clock, commit_message=self.chat_service.commit_poll_message)
         # Cheap default health check: state file load completed if we got here.
         self.observability.health.register("state_loaded", lambda: (True, "ok"))
         self.observability.health.register(
@@ -280,6 +282,15 @@ class ServerApplication:
                 labels={"type": message_type, "outcome": "exception"},
             )
             raise
+        if response.get("type") == MessageType.CONVERSATION_UPDATED.value:
+            descriptor = response.get("payload", {})
+            user = response.get("actor_user_id", "")
+            hidden = self.chat_service.hidden_message_ids(descriptor.get("conversation_id", ""), user)
+            if hidden:
+                descriptor["messages"] = [m for m in descriptor.get("messages", []) if m.get("message_id") not in hidden]
+                descriptor["changes"] = [c for c in descriptor.get("changes", [])
+                                         if c.get("message_id") not in hidden and c.get("last_read_message_id") not in hidden]
+                descriptor["read_markers"] = {uid: mid for uid, mid in descriptor.get("read_markers", {}).items() if mid not in hidden}
         outcome = "error" if response.get("type") == "error" else "ok"
         self.observability.metrics.inc(
             "dispatch_requests_total",
@@ -1166,8 +1177,7 @@ class ServerApplication:
                     sync_mode="delta" if (payload.cursors or payload.versions or payload.history_limits or payload.before_message_ids) else "snapshot",
                     removed_conversation_ids=sorted(
                         cid for cid in set(payload.cursors) | set(payload.versions)
-                        if cid not in self.state.conversations
-                        or session.user_id not in self.state.conversations[cid].participant_user_ids
+                        if not self.chat_service.conversation_visible(session.user_id, cid)
                     ),
                 ),
             ).to_dict()
@@ -1748,6 +1758,33 @@ class ServerApplication:
                 return make_response(
                     MessageType.CONVERSATION_UPDATED, correlation_id=correlation_id,
                     session_id=session_id, actor_user_id=session.user_id, payload=descriptor,
+                ).to_dict()
+            except ServiceError as exc:
+                return self._error_response(
+                    correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id, message=exc,
+                )
+
+        if message_type == MessageType.CONVERSATION_HISTORY_UPDATE_REQUEST:
+            try:
+                assert isinstance(payload, ConversationHistoryUpdateRequestPayload)
+                updated = self.chat_service.update_conversation_history(
+                    payload.conversation_id, session.user_id, payload.remove_conversation, payload.for_everyone,
+                )
+                result = None
+                for owner, update in updated:
+                    if update.conversation is not None:
+                        self._apply_conversation_preferences(owner, update.conversation)
+                    if owner == session.user_id:
+                        result = update
+                    self._fanout_to_users(
+                        user_ids=[owner], origin_session_id=session_id, actor_user_id=owner,
+                        message_type=MessageType.CONVERSATION_HISTORY_UPDATED, payload=update,
+                        correlation_id=f"push_history_{update.conversation_id}",
+                    )
+                assert result is not None
+                return make_response(
+                    MessageType.CONVERSATION_HISTORY_UPDATED, correlation_id=correlation_id, session_id=session_id,
+                    actor_user_id=session.user_id, payload=result,
                 ).to_dict()
             except ServiceError as exc:
                 return self._error_response(
@@ -2863,6 +2900,13 @@ class ServerApplication:
                 body_summary=delivery.text[:80],
             )
 
+    def _push_reopened_history(self, user_id: str, descriptor: ConversationDescriptor) -> None:
+        self._fanout_to_users(
+            user_ids=[user_id], origin_session_id="", actor_user_id=user_id,
+            message_type=MessageType.CONVERSATION_UPDATED, payload=descriptor,
+            correlation_id=f"push_history_reopened_{descriptor.conversation_id}",
+        )
+
     def _push_delivery_preferences(self, user_id: str, value: ConversationPreferencesChangedPayload) -> None:
         self._fanout_to_users(
             user_ids=[user_id], origin_session_id="", actor_user_id=user_id,
@@ -2872,6 +2916,12 @@ class ServerApplication:
 
     def _apply_conversation_preferences(self, user_id: str, descriptor: ConversationDescriptor) -> None:
         conversation_id = descriptor.conversation_id
+        hidden = self.chat_service.hidden_message_ids(conversation_id, user_id)
+        if hidden:
+            descriptor.messages = [message for message in descriptor.messages if message.message_id not in hidden]
+            descriptor.changes = [change for change in descriptor.changes if change.message_id not in hidden
+                                  and change.last_read_message_id not in hidden]
+            descriptor.read_markers = {uid: mid for uid, mid in descriptor.read_markers.items() if mid not in hidden}
         descriptor.pinned = self.conversation_flags_service.is_pinned(user_id, conversation_id)
         descriptor.archived = self.conversation_flags_service.is_archived(user_id, conversation_id)
         descriptor.muted_until_ms = self.block_mute_service.get_mute(user_id, conversation_id)
@@ -2936,6 +2986,10 @@ class ServerApplication:
         seen_sessions: set[str] = set()
         for user_id in user_ids:
             device = devices.get(user_id) if devices else None
+            conversation_id = getattr(payload, "conversation_id", "")
+            hidden = self.chat_service.hidden_message_ids(conversation_id, user_id)
+            if getattr(payload, "message_id", "") in hidden or getattr(payload, "last_read_message_id", "") in hidden:
+                continue
             user_payload = payload
             if isinstance(payload, ConversationDescriptor):
                 user_payload = replace(payload)

@@ -38,7 +38,10 @@ from ..protocol import (
     ServiceError,
     SharedMediaEntryDescriptor,
 )
-from ..state import AttachmentRecord, AvatarBlobRecord, ConversationRecord, InMemoryState, InviteLinkRecord, JoinRequestRecord
+from ..state import (
+    AttachmentRecord, AvatarBlobRecord, ConversationHistoryView, ConversationRecord,
+    InMemoryState, InviteLinkRecord, JoinRequestRecord,
+)
 from .attachment_store import AttachmentBlobStore
 from .archive import ArchiveService
 
@@ -87,15 +90,16 @@ class ChatService:
     def __init__(self, state: InMemoryState, attachment_store: AttachmentBlobStore | None = None, *,
                  archive_service: ArchiveService | None = None,
                  on_preference_change: Callable[[str, ConversationPreferencesChangedPayload], None] | None = None,
-                 on_scheduled_delivery: Callable[[MessageDeliverPayload], None] | None = None) -> None:
+                 on_scheduled_delivery: Callable[[MessageDeliverPayload], None] | None = None,
+                 on_history_reopened: Callable[[str, ConversationDescriptor], None] | None = None) -> None:
         self._state = state
         self._attachment_store = attachment_store or AttachmentBlobStore(None)
         self._archive_service = archive_service
         self._on_preference_change = on_preference_change
         self._on_scheduled_delivery = on_scheduled_delivery
+        self._on_history_reopened = on_history_reopened
         self._message_counter = self._next_message_counter()
         self._conversation_counter = self._next_conversation_counter()
-        self._attachment_counter = self._next_attachment_counter()
         self._upload_counter = 0
         self._uploads: dict[str, _UploadSession] = {}
         self._membership_lock = threading.Lock()
@@ -117,7 +121,7 @@ class ChatService:
         return [
             self._descriptor(conversation, viewer_user_id=user_id)
             for conversation in self._state.conversations.values()
-            if user_id in conversation.participant_user_ids
+            if self.conversation_visible(user_id, conversation.conversation_id)
         ]
 
     def sync_for_user_since(
@@ -134,7 +138,7 @@ class ChatService:
         self.release_due_scheduled()
         conversations: list[ConversationDescriptor] = []
         for conversation in self._state.conversations.values():
-            if user_id not in conversation.participant_user_ids:
+            if not self.conversation_visible(user_id, conversation.conversation_id):
                 continue
             history_limit = int(history_limits.get(conversation.conversation_id, 0))
             if history_limit > 0:
@@ -142,6 +146,7 @@ class ChatService:
                     conversation,
                     limit=history_limit,
                     before_message_id=before_message_ids.get(conversation.conversation_id, ""),
+                    viewer_user_id=user_id,
                 )
                 conversations.append(
                     self._descriptor(
@@ -155,10 +160,11 @@ class ChatService:
                 continue
             cursor = cursors.get(conversation.conversation_id, "")
             version = int(versions.get(conversation.conversation_id, 0))
-            if not cursor:
+            view = self._state.history_views.get((user_id, conversation.conversation_id))
+            if not cursor or (view is not None and version < view.version):
                 conversations.append(self._descriptor(conversation, viewer_user_id=user_id))
                 continue
-            messages = self._messages_after(conversation, cursor)
+            messages = self._messages_after(conversation, cursor, user_id)
             changes = self._changes_after(conversation, version)
             if messages is None or changes is None:
                 conversations.append(self._descriptor(conversation, viewer_user_id=user_id))
@@ -182,7 +188,7 @@ class ChatService:
         if not text.strip():
             raise ServiceError(ErrorCode.EMPTY_MESSAGE)
         if reply_to_message_id:
-            reply_to = self._find_visible_message(conversation, reply_to_message_id)
+            reply_to = self._find_visible_message(conversation, reply_to_message_id, sender_user_id)
             if reply_to.get("deleted"):
                 raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
         now_ms = self._now_ms()
@@ -224,7 +230,8 @@ class ChatService:
                     if self._archive_service is not None and not message.get("scheduled")
                     else nullcontext({})
                 )
-                with preferences as changes:
+                reveal = nullcontext(()) if message.get("scheduled") else self._reveal_history(conversation)
+                with preferences as changes, reveal as reopened:
                     conversation.messages.append(message)
                     try:
                         self._state.save_runtime_state()
@@ -241,6 +248,32 @@ class ChatService:
         if self._on_preference_change is not None:
             for user, value in changes.items():
                 self._on_preference_change(user, value)
+        self._publish_history_reopened(conversation, reopened)
+
+    def commit_poll_message(self, conversation: ConversationRecord, message: dict, now_ms: int) -> None:
+        self.require_message_delivery(conversation.conversation_id, message["sender_user_id"])
+        self._commit_new_message(conversation, message, now_ms)
+
+    @contextmanager
+    def _reveal_history(self, conversation: ConversationRecord):
+        previous = {}
+        conversation_id = conversation.conversation_id
+        for user_id in conversation.participant_user_ids:
+            key = (user_id, conversation_id)
+            view = self._state.history_views.get(key)
+            if view is not None and view.hidden_from_list:
+                previous[key] = view
+                self._state.history_views[key] = replace(view, hidden_from_list=False)
+        try:
+            yield [key[0] for key in previous]
+        except Exception:
+            self._state.history_views.update(previous)
+            raise
+
+    def _publish_history_reopened(self, conversation: ConversationRecord, users) -> None:
+        if self._on_history_reopened is not None:
+            for user_id in users:
+                self._on_history_reopened(user_id, self._descriptor(conversation, viewer_user_id=user_id))
 
     def service_command(
         self,
@@ -312,6 +345,7 @@ class ChatService:
         released: list[MessageDeliverPayload] = []
         deferred = []
         archive_updates = []
+        reopened_views = []
         with self._delivery_lock:
             while self._scheduled and self._scheduled[0][0] <= now:
                 due_at, conversation_id, message_id = heapq.heappop(self._scheduled)
@@ -327,17 +361,20 @@ class ChatService:
                     continue
                 try:
                     self.require_message_delivery(conversation_id, message["sender_user_id"])
-                    event, updates = self._deliver_scheduled_message(conversation, message, due_at, now)
+                    event, updates, reopened = self._deliver_scheduled_message(conversation, message, due_at, now)
                 except ServiceError:
                     deferred.append((due_at, conversation_id, message_id))
                     continue
                 released.append(event)
                 archive_updates.extend(updates.items())
+                reopened_views.append((conversation, reopened))
             for entry in deferred:
                 heapq.heappush(self._scheduled, entry)
         if self._on_preference_change is not None:
             for user, value in archive_updates:
                 self._on_preference_change(user, value)
+        for conversation, reopened in reopened_views:
+            self._publish_history_reopened(conversation, reopened)
         if self._on_scheduled_delivery is not None:
             for event in released:
                 self._on_scheduled_delivery(event)
@@ -377,22 +414,23 @@ class ChatService:
             conversation = self.require_message_delivery(conversation_id, actor)
             message = self._require_owned_schedule(conversation, message_id, actor)
             now = self._now_ms()
-            delivery, changes = self._deliver_scheduled_message(conversation, message, now, now)
+            delivery, changes, reopened = self._deliver_scheduled_message(conversation, message, now, now)
         if self._on_preference_change is not None:
             for user, value in changes.items():
                 self._on_preference_change(user, value)
+        self._publish_history_reopened(conversation, reopened)
         if self._on_scheduled_delivery is not None:
             self._on_scheduled_delivery(delivery)
         return delivery
 
     def _require_owned_schedule(self, conversation: ConversationRecord, message_id: str, actor: str) -> dict:
-        message = self._find_visible_message(conversation, message_id, actor)
+        message = self._find_visible_message(conversation, message_id, actor, allow_schedule=True)
         if not message.get("scheduled") or message.get("deleted"):
             raise ServiceError(ErrorCode.UNKNOWN_MESSAGE)
         return message
 
     def _deliver_scheduled_message(self, conversation: ConversationRecord, message: dict,
-                                   due_at: int, now: int) -> tuple[MessageDeliverPayload, dict]:
+                                   due_at: int, now: int) -> tuple[MessageDeliverPayload, dict, list[str]]:
         preferences = (
             self._archive_service.incoming_message(
                 conversation, message["sender_user_id"],
@@ -403,7 +441,7 @@ class ChatService:
         )
         timestamp = due_at if due_at > 0 else now
         try:
-            with preferences as changes:
+            with preferences as changes, self._reveal_history(conversation) as reopened:
                 previous = dict(message)
                 message.update(scheduled=False, scheduled_at_ms=0, created_at_ms=timestamp)
                 sequence, prior_changes = conversation.change_seq, list(conversation.changes)
@@ -427,7 +465,7 @@ class ChatService:
             conversation_id=conversation.conversation_id, message_id=message["message_id"],
             sender_user_id=message["sender_user_id"], text=message["text"], created_at_ms=timestamp,
             reply_to_message_id=str(message.get("reply_to_message_id", "")), silent=bool(message.get("silent")),
-        ), changes
+        ), changes, reopened
 
     # ---- chunked upload (M88) ----
 
@@ -519,7 +557,7 @@ class ChatService:
         # write through the blob store when it has a backing root, otherwise
         # keep the bytes inline so fetch_attachment can still serve them.
         decoded = bytes(session.buffer)
-        attachment_id = self._allocate_attachment_id(conversation)
+        attachment_id = "att_" + secrets.token_hex(16)
         storage_key = self._attachment_store.put(attachment_id, decoded)
         inline_b64 = "" if storage_key else base64.b64encode(decoded).decode("ascii")
         self._state.attachments[attachment_id] = AttachmentRecord(
@@ -582,7 +620,7 @@ class ChatService:
         if len(decoded) > MAX_ATTACHMENT_SIZE_BYTES:
             raise ServiceError(ErrorCode.ATTACHMENT_TOO_LARGE)
 
-        attachment_id = self._allocate_attachment_id(conversation)
+        attachment_id = "att_" + secrets.token_hex(16)
         storage_key = self._attachment_store.put(attachment_id, decoded)
         self._state.attachments[attachment_id] = AttachmentRecord(
             attachment_id=attachment_id,
@@ -644,11 +682,12 @@ class ChatService:
         if attachment is None:
             raise ServiceError(ErrorCode.UNKNOWN_ATTACHMENT)
         conversation = self._state.conversations.get(attachment.conversation_id)
-        if conversation is None or requester_user_id not in conversation.participant_user_ids:
+        if (conversation is None or requester_user_id not in conversation.participant_user_ids
+                or self.hidden_message_ids(attachment.conversation_id, requester_user_id)):
             visible_copy = any(
                 requester_user_id in peer.participant_user_ids and any(
                     entry.get("attachment_id") == attachment_id and not entry.get("deleted")
-                    and not entry.get("scheduled") for entry in peer.messages
+                    and not entry.get("scheduled") for entry in self._visible_history(peer, requester_user_id)
                 ) for peer in self._state.conversations.copy().values()
             )
             if not visible_copy:
@@ -851,9 +890,20 @@ class ChatService:
                             and set(conversation.participant_user_ids) == peers),
                            key=lambda conversation: conversation.conversation_id, default=None)
             if existing is not None:
-                return self._descriptor(existing, viewer_user_id=actor), []
+                key = (actor, existing.conversation_id)
+                view = self._state.history_views.get(key)
+                reopened = view is not None and view.hidden_from_list
+                if reopened:
+                    self._state.history_views[key] = replace(view, hidden_from_list=False)
+                    try:
+                        self._state.save_runtime_state()
+                    except Exception:
+                        self._state.history_views[key] = view
+                        raise ServiceError(ErrorCode.UNKNOWN, "Could not reopen the conversation. Try again.") from None
+                descriptor = self._descriptor(existing, viewer_user_id=actor)
+                return descriptor, [(actor, descriptor)] if reopened else []
             if actor == target:
-                conversation_id = "conv_" + secrets.token_hex(16)
+                conversation_id = "conv_saved_" + secrets.token_hex(16)
             else:
                 conversation_id = f"conv_{self._conversation_counter}"
                 self._conversation_counter += 1
@@ -941,6 +991,67 @@ class ChatService:
         return SavedMessagesHistoryUpdatedPayload(
             conversation_id, remove, None if remove else self._descriptor(conversation, viewer_user_id=actor),
         )
+
+    def update_conversation_history(self, conversation_id: str, actor: str, remove: bool,
+                                    for_everyone: bool) -> list[tuple[str, SavedMessagesHistoryUpdatedPayload]]:
+        if not isinstance(conversation_id, str) or type(remove) is not bool or type(for_everyone) is not bool:
+            raise ServiceError(ErrorCode.INVALID_CONVERSATION_KIND)
+        with self._membership_lock, self._delivery_lock:
+            conversation = self._require_participant(conversation_id, actor)
+            direct = conversation.effective_peer_kind == "user" and len(conversation.participant_user_ids) == 2
+            if not direct and (conversation.effective_peer_kind != "group" or for_everyone or remove):
+                raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED)
+            recipients = conversation.participant_user_ids if for_everyone else [actor]
+            cleared = [message for message in conversation.messages if not message.get("scheduled")]
+            ids = {message["message_id"] for message in cleared}
+            before = conversation.messages, conversation.read_markers, conversation.change_seq, list(conversation.changes)
+            previous = {uid: self._state.history_views.get((uid, conversation_id)) for uid in recipients}
+            draft_key = (actor, conversation_id)
+            old_draft = self._state.drafts.pop(draft_key, None) if remove else None
+            version = conversation.change_seq + 1
+            for uid in recipients:
+                view = previous[uid]
+                own = uid == actor
+                hidden = remove if own else bool(view and view.hidden_from_list)
+                old_ids = view.hidden_message_ids if view else set()
+                self._state.history_views[(uid, conversation_id)] = ConversationHistoryView(
+                    uid, conversation_id, version, hidden, old_ids | ids,
+                )
+            orphaned = {}
+            if for_everyone:
+                conversation.messages = [message for message in conversation.messages if message.get("scheduled")]
+                conversation.read_markers = {}
+                conversation.changes = []
+                removed_ids = {message.get("attachment_id") for message in cleared if message.get("attachment_id")}
+                referenced = {message.get("attachment_id") for record in self._state.conversations.copy().values()
+                              for message in record.messages if not message.get("deleted")}
+                for key in removed_ids - referenced:
+                    if key in self._state.attachments:
+                        orphaned[key] = self._state.attachments.pop(key)
+            try:
+                self._save_conversation_change(conversation)
+            except ServiceError:
+                conversation.messages, conversation.read_markers, conversation.change_seq, conversation.changes = before
+                self._state.attachments.update(orphaned)
+                if old_draft is not None:
+                    self._state.drafts[draft_key] = old_draft
+                for uid, view in previous.items():
+                    if view is None:
+                        self._state.history_views.pop((uid, conversation_id), None)
+                    else:
+                        self._state.history_views[(uid, conversation_id)] = view
+                raise
+            result = []
+            for uid in recipients:
+                hidden = not self.conversation_visible(uid, conversation_id)
+                descriptor = None if hidden else self._descriptor(conversation, viewer_user_id=uid)
+                result.append((uid, SavedMessagesHistoryUpdatedPayload(conversation_id, hidden, descriptor)))
+        for record in orphaned.values():
+            try:
+                self._attachment_store.discard(record.storage_key)
+            except OSError:
+                pass  # Durable attachment access is already removed.
+        return result
 
     def add_participant(
         self, *, conversation_id: str, actor_user_id: str, new_user_id: str
@@ -1348,7 +1459,7 @@ class ChatService:
     ) -> MessageEditedPayload:
         with self._delivery_lock:
             conversation = self.require_post_management(conversation_id, actor_user_id)
-            message = self._find_visible_message(conversation, message_id, actor_user_id)
+            message = self._find_visible_message(conversation, message_id, actor_user_id, allow_schedule=True)
             if message["sender_user_id"] != actor_user_id and conversation.effective_peer_kind != "channel":
                 raise ServiceError(ErrorCode.MESSAGE_EDIT_DENIED)
             if message.get("deleted"):
@@ -1383,7 +1494,7 @@ class ChatService:
     ) -> MessageDeletedPayload:
         with self._delivery_lock:
             conversation = self.require_post_management(conversation_id, actor_user_id)
-            message = self._find_visible_message(conversation, message_id, actor_user_id)
+            message = self._find_visible_message(conversation, message_id, actor_user_id, allow_schedule=True)
             if message["sender_user_id"] != actor_user_id and conversation.effective_peer_kind != "channel":
                 raise ServiceError(ErrorCode.MESSAGE_DELETE_DENIED)
             if message.get("deleted"):
@@ -1428,7 +1539,7 @@ class ChatService:
     ) -> MessageDeliverPayload:
         source_conversation = self._require_participant(source_conversation_id, actor_user_id)
         target_conversation = self.require_message_delivery(target_conversation_id, actor_user_id)
-        source = self._find_visible_message(source_conversation, source_message_id)
+        source = self._find_visible_message(source_conversation, source_message_id, actor_user_id)
         if source.get("deleted"):
             raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
         text = str(source.get("text", ""))
@@ -1471,7 +1582,7 @@ class ChatService:
         emoji: str,
     ) -> MessageReactionUpdatedPayload:
         conversation = self._require_participant(conversation_id, actor_user_id)
-        message = self._find_visible_message(conversation, message_id)
+        message = self._find_visible_message(conversation, message_id, actor_user_id)
         if message.get("deleted"):
             raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
         emoji = emoji.strip()
@@ -1518,7 +1629,7 @@ class ChatService:
         pinned: bool,
     ) -> MessagePinUpdatedPayload:
         conversation = self.require_post_management(conversation_id, actor_user_id)
-        message = self._find_visible_message(conversation, message_id)
+        message = self._find_visible_message(conversation, message_id, actor_user_id)
         if message.get("deleted"):
             raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
         message["pinned"] = bool(pinned)
@@ -1553,12 +1664,12 @@ class ChatService:
         offset = max(0, offset)
         matches: list[MessageSearchResultDescriptor] = []
         for conversation in self._state.conversations.values():
-            if user_id not in conversation.participant_user_ids:
+            if not self.conversation_visible(user_id, conversation.conversation_id):
                 continue
             if conversation_id and conversation.conversation_id != conversation_id:
                 continue
-            for message in conversation.messages:
-                if message.get("deleted") or message.get("scheduled"):
+            for message in self._visible_history(conversation, user_id):
+                if message.get("deleted"):
                     continue
                 haystack = " ".join(
                     [
@@ -1604,8 +1715,8 @@ class ChatService:
         offset = max(0, int(offset))
         limit = max(1, min(int(limit), 100))
         matches: list[SharedMediaEntryDescriptor] = []
-        for message in conversation.messages:
-            if message.get("deleted") or message.get("scheduled"):
+        for message in self._visible_history(conversation, user_id):
+            if message.get("deleted"):
                 continue
             filename, mime_type, size_bytes = self._attachment_meta(message)
             text = str(message.get("text", ""))
@@ -1637,11 +1748,30 @@ class ChatService:
         next_offset = offset + len(page)
         return page, next_offset, next_offset < len(matches)
 
-    def _find_visible_message(self, conversation: ConversationRecord, message_id: str, scheduled_owner: str = "") -> dict:
+    def _find_visible_message(self, conversation: ConversationRecord, message_id: str, actor: str = "",
+                              *, allow_schedule: bool = False) -> dict:
         message = self._find_message(conversation, message_id)
-        if message.get("scheduled") and (not scheduled_owner or scheduled_owner != message["sender_user_id"]):
+        if (message_id in self.hidden_message_ids(conversation.conversation_id, actor)
+                or (message.get("scheduled") and (not allow_schedule or actor != message["sender_user_id"]))):
             raise ServiceError(ErrorCode.UNKNOWN_MESSAGE)
         return message
+
+    def hidden_message_ids(self, conversation_id: str, user_id: str) -> set[str]:
+        view = self._state.history_views.get((user_id, conversation_id))
+        return view.hidden_message_ids if view is not None else set()
+
+    def _visible_history(self, conversation: ConversationRecord, user_id: str) -> list[dict]:
+        hidden = self.hidden_message_ids(conversation.conversation_id, user_id)
+        return [message for message in conversation.messages
+                if not message.get("scheduled") and message["message_id"] not in hidden]
+
+    def conversation_visible(self, user_id: str, conversation_id: str) -> bool:
+        conversation = self._state.conversations.get(conversation_id)
+        if conversation is None or user_id not in conversation.participant_user_ids:
+            return False
+        view = self._state.history_views.get((user_id, conversation_id))
+        return (view is None or not view.hidden_from_list
+                or any(not message.get("deleted") for message in self._visible_history(conversation, user_id)))
 
     def _find_message(self, conversation: ConversationRecord, message_id: str) -> dict:
         for message in conversation.messages:
@@ -1658,7 +1788,7 @@ class ChatService:
     ) -> MessageReadUpdatePayload:
         conversation = self._require_participant(conversation_id, reader_user_id)
         # Index map ensures forward-only advancement
-        index_by_id = {m["message_id"]: i for i, m in enumerate(conversation.messages) if not m.get("scheduled")}
+        index_by_id = {m["message_id"]: i for i, m in enumerate(self._visible_history(conversation, reader_user_id))}
         if message_id not in index_by_id:
             raise ServiceError(ErrorCode.UNKNOWN_MESSAGE)
         current = conversation.read_markers.get(reader_user_id)
@@ -1718,9 +1848,10 @@ class ChatService:
         has_more: bool = False,
     ) -> ConversationDescriptor:
         source_messages = conversation.messages if messages is None else messages
+        hidden = self.hidden_message_ids(conversation.conversation_id, viewer_user_id)
         visible_messages = [
             message for message in source_messages
-            if include_scheduled or not bool(message.get("scheduled", False))
+            if (include_scheduled or not message.get("scheduled")) and message["message_id"] not in hidden
         ]
         title = conversation.title
         if not title and viewer_user_id and conversation.effective_peer_kind == "user":
@@ -1756,7 +1887,7 @@ class ChatService:
                 for message in visible_messages
             ],
             title=title,
-            read_markers=dict(conversation.read_markers),
+            read_markers={user: mid for user, mid in conversation.read_markers.items() if mid not in hidden},
             version=conversation.change_seq,
             changes=[
                 ConversationChangeDescriptor(
@@ -1778,6 +1909,7 @@ class ChatService:
                     scheduled=bool(change.get("scheduled", False)),
                 )
                 for change in ([] if changes is None else changes)
+                if change.get("message_id") not in hidden and change.get("last_read_message_id") not in hidden
             ],
             next_before_message_id=next_before_message_id,
             has_more=has_more,
@@ -1795,12 +1927,10 @@ class ChatService:
         *,
         limit: int,
         before_message_id: str = "",
+        viewer_user_id: str = "",
     ) -> tuple[list[dict], str, bool]:
         limit = max(1, min(limit, 100))
-        visible_messages = [
-            message for message in conversation.messages
-            if not bool(message.get("scheduled", False))
-        ]
+        visible_messages = self._visible_history(conversation, viewer_user_id)
         end = len(visible_messages)
         if before_message_id:
             for index, message in enumerate(visible_messages):
@@ -1886,12 +2016,9 @@ class ChatService:
         )
 
     def _messages_after(
-        self, conversation: ConversationRecord, cursor_message_id: str
+        self, conversation: ConversationRecord, cursor_message_id: str, viewer_user_id: str = ""
     ) -> list[dict] | None:
-        visible_messages = [
-            message for message in conversation.messages
-            if not bool(message.get("scheduled", False))
-        ]
+        visible_messages = self._visible_history(conversation, viewer_user_id)
         for index, message in enumerate(visible_messages):
             if message.get("message_id") == cursor_message_id:
                 return visible_messages[index + 1 :]
@@ -1958,31 +2085,22 @@ class ChatService:
 
     def _allocate_message_id(self, conversation: ConversationRecord) -> str:
         if conversation.effective_peer_kind == "user" and len(conversation.participant_user_ids) == 1:
-            return "msg_" + secrets.token_hex(16)
+            return "msg_saved_" + secrets.token_hex(16)
         with self._delivery_lock:
             message_id = f"msg_{self._message_counter}"
             self._message_counter += 1
             return message_id
 
-    def _allocate_attachment_id(self, conversation: ConversationRecord) -> str:
-        if conversation.effective_peer_kind == "user" and len(conversation.participant_user_ids) == 1:
-            return "att_" + secrets.token_hex(16)
-        with self._delivery_lock:
-            attachment_id = f"att_{self._attachment_counter}"
-            self._attachment_counter += 1
-            return attachment_id
-
     def _next_message_counter(self) -> int:
+        known_ids = {message["message_id"] for record in self._state.conversations.values()
+                     for message in record.messages if message.get("message_id")}
+        for view in self._state.history_views.values():
+            known_ids.update(view.hidden_message_ids)
         highest = 1
-        for conversation in self._state.conversations.values():
-            for message in conversation.messages:
-                message_id = message.get("message_id", "")
-                if not message_id.startswith("msg_"):
-                    continue
-                try:
-                    highest = max(highest, int(message_id.removeprefix("msg_")))
-                except ValueError:
-                    continue
+        for message_id in known_ids:
+            suffix = message_id.removeprefix("msg_")
+            if message_id.startswith("msg_") and suffix.isascii() and suffix.isdecimal():
+                highest = max(highest, int(suffix))
         return highest + 1
 
     def _next_conversation_counter(self) -> int:
@@ -1993,17 +2111,6 @@ class ChatService:
             suffix = conversation_id.removeprefix("conv_")
             try:
                 highest = max(highest, int(suffix))
-            except ValueError:
-                continue
-        return highest + 1
-
-    def _next_attachment_counter(self) -> int:
-        highest = 0
-        for attachment_id in self._state.attachments:
-            if not attachment_id.startswith("att_"):
-                continue
-            try:
-                highest = max(highest, int(attachment_id.removeprefix("att_")))
             except ValueError:
                 continue
         return highest + 1
