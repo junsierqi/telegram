@@ -956,6 +956,8 @@ public:
     std::function<void(QMenu*)> configureFormattingMenu;
     std::function<bool()> formattingContextValid;
     std::function<void(NativeFormattingAction,int from,int till)> formattingEditRequested;
+signals:
+    void formattingChanged();
 public slots:
     void undo();
     void redo();

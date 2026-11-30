@@ -5712,8 +5712,8 @@ NativeTaggedTextEdit::NativeTaggedTextEdit(QWidget* parent):QTextEdit(parent),ri
 }
 NativeTaggedTextEdit::~NativeTaggedTextEdit() { disconnect(document(),nullptr,this,nullptr);disconnect(this,nullptr,this,nullptr);rich_->spoilerTimer.stop();rich_->spoilerFade.stop();if(rich_->menu) rich_->menu->close(); }
 void NativeTaggedTextEdit::insertPlainText(const QString& text) {auto transaction=textCursor();const bool grouped=rich_contains_emoji(QStringView(text)) || rich_->atQuoteBoundary() || (rich_->maximumLength>=0 && document()->characterCount()-1-transaction.selectedText().size()+text.size()>rich_->maximumLength);if(grouped) transaction.beginEditBlock();QTextEdit::insertPlainText(text);if(grouped) transaction.endEditBlock();}
-void NativeTaggedTextEdit::undo() {const QScopedValueRollback guard(rich_->performingUndoRedo,true);QTextEdit::undo();rich_->colors();rich_->refreshSpoilers();}
-void NativeTaggedTextEdit::redo() {const QScopedValueRollback guard(rich_->performingUndoRedo,true);QTextEdit::redo();rich_->colors();rich_->refreshSpoilers();}
+void NativeTaggedTextEdit::undo() {const QScopedValueRollback guard(rich_->performingUndoRedo,true);QTextEdit::undo();rich_->colors();rich_->refreshSpoilers();emit formattingChanged();}
+void NativeTaggedTextEdit::redo() {const QScopedValueRollback guard(rich_->performingUndoRedo,true);QTextEdit::redo();rich_->colors();rich_->refreshSpoilers();emit formattingChanged();}
 bool NativeTaggedTextEdit::quoteObjectsEnabled() const {return rich_->quoteObjects;}
 void NativeTaggedTextEdit::setNoNewlines(bool enabled) {if(rich_->noNewlines==enabled) return;rich_->noNewlines=enabled;rich_->normalizeRichDocument();}
 void NativeTaggedTextEdit::setMaximumLength(int maximum) {rich_->maximumLength=std::max(-1,maximum);rich_->limitLength(0,0);rich_->normalizeRichDocument();}
@@ -5819,6 +5819,7 @@ NativeRichTextState NativeTaggedTextEdit::richStateForDocumentRange(int from,int
 
 void NativeTaggedTextEdit::setPlainText(const QString& text) { NativeRichTextState state;state.text=text;setRichState(state); }
 void NativeTaggedTextEdit::setRichState(const NativeRichTextState& state) {
+    const auto notify=qScopeGuard([this] { emit formattingChanged(); });
     const auto reconcile=qScopeGuard([this] {rich_->normalizeRichDocument();document()->clearUndoRedoStacks();moveCursor(QTextCursor::End);rich_->colors();rich_->refreshSpoilers();});const QScopedValueRollback defer(rich_->deferObjects,true);
     const QScopedValueRollback updating(rich_->updating,true);
     auto raw=state.rawText;auto normalized=raw;normalized.replace(QChar::LineSeparator,QLatin1Char('\n'));
@@ -5884,6 +5885,7 @@ QString rich_without_links(QString tags) {
 }
 
 void NativeTaggedTextEdit::applyFormatting(NativeFormattingAction action) {
+    const auto notify=qScopeGuard([this] { emit formattingChanged(); });
     const QScopedValueRollback formatting(rich_->formattingChange,true);
     std::optional<std::pair<int,int>> logicalSelection;
     const auto reconcile=qScopeGuard([this,&logicalSelection] {rich_->normalizeRichDocument();if(logicalSelection && !rich_->deferObjects) {const auto [anchor,position]=*logicalSelection;QTextCursor cursor(document());cursor.setPosition(rich_physical_position(document(),anchor,anchor>=position));cursor.setPosition(rich_physical_position(document(),position,position>=anchor),QTextCursor::KeepAnchor);setTextCursor(cursor);}});const QScopedValueRollback defer(rich_->deferObjects,true);
@@ -5970,6 +5972,7 @@ void NativeTaggedTextEdit::applyFormatting(NativeFormattingAction action) {
 }
 
 void NativeTaggedTextEdit::commitRichLink(int from,int till,NativeRichTextState replacement,const QString& link) {
+    const auto notify=qScopeGuard([this] { emit formattingChanged(); });
     const auto reconcile=qScopeGuard([this] {rich_->normalizeRichDocument();});const QScopedValueRollback defer(rich_->deferObjects,true);
     if(!rich_->valid() || from<0 || till<from || till>document()->characterCount()-1 || replacement.text.isEmpty()) return;
     QTextCursor edit(document());edit.beginEditBlock();edit.setPosition(from);edit.setPosition(till,QTextCursor::KeepAnchor);
@@ -5984,6 +5987,7 @@ void NativeTaggedTextEdit::commitRichLink(int from,int till,NativeRichTextState 
     edit.endEditBlock();edit.setPosition(std::min(end,document()->characterCount()-1));setTextCursor(edit);ensureCursorVisible();
 }
 void NativeTaggedTextEdit::commitCodeLanguage(int position,const QString& language) {
+    const auto notify=qScopeGuard([this] { emit formattingChanged(); });
     const QScopedValueRollback formatting(rich_->formattingChange,true);
     const auto reconcile=qScopeGuard([this] {rich_->normalizeRichDocument();});const QScopedValueRollback defer(rich_->deferObjects,true);
     if(!rich_->valid() || position<0 || position>=document()->characterCount()) return;

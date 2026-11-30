@@ -9623,6 +9623,7 @@ public:
             show_service_command_suggestions(text);
         });
         QObject::connect(composer_->document(),&QTextDocument::contentsChanged,this,[this] { queue_server_draft(); });
+        QObject::connect(composer_,&NativeTaggedTextEdit::formattingChanged,this,[this] { queue_server_draft(); });
         QObject::connect(attach_, &QPushButton::clicked, [this] {
             QMenu menu(this);
             menu.setObjectName("attachmentMenu");
@@ -30209,6 +30210,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             require(fromServer.spans.size()==1 && fromServer.spans.front().tags=="**"
                 && fromServer.spans.front().length==5,"restoring a draft lost its bold span");
             composer_->setText("Draft edited on desktop");
+            require(wait_for([&] { return !draft_sync_in_flight_ && draft_sync_pending_.isEmpty(); }),
+                    "plain draft edit was not sent before changing its format");
             auto selection=composer_->textCursor();
             selection.setPosition(0);
             selection.setPosition(5,QTextCursor::KeepAnchor);
