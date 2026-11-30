@@ -435,6 +435,7 @@ class MessageType(StrEnum):
     # Chunked attachment upload (M88) — for files >1 MB the small-file
     # MESSAGE_SEND_ATTACHMENT path is bypassed in favour of init/chunk/complete.
     ATTACHMENT_UPLOAD_INIT_REQUEST = "attachment_upload_init_request"
+    ATTACHMENT_UPLOAD_INIT_CONFIGURED_REQUEST = "attachment_upload_init_configured_request"
     ATTACHMENT_UPLOAD_INIT_RESPONSE = "attachment_upload_init_response"
     ATTACHMENT_UPLOAD_CHUNK_REQUEST = "attachment_upload_chunk_request"
     ATTACHMENT_UPLOAD_CHUNK_ACK = "attachment_upload_chunk_ack"
@@ -1710,6 +1711,7 @@ class AttachmentUploadInitRequestPayload:
     filename: str
     mime_type: str
     total_size_bytes: int
+    options: dict[str, Any] | None = None
 
 
 @dataclass(slots=True)
@@ -2544,12 +2546,13 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         )
     if message_type == MessageType.PUSH_TOKEN_LIST_REQUEST:
         return {}
-    if message_type == MessageType.ATTACHMENT_UPLOAD_INIT_REQUEST:
+    if message_type in (MessageType.ATTACHMENT_UPLOAD_INIT_REQUEST, MessageType.ATTACHMENT_UPLOAD_INIT_CONFIGURED_REQUEST):
         return AttachmentUploadInitRequestPayload(
             conversation_id=payload.get("conversation_id", ""),
             filename=payload.get("filename", ""),
             mime_type=payload.get("mime_type", ""),
-            total_size_bytes=int(payload.get("total_size_bytes", 0)),
+            total_size_bytes=payload.get("total_size_bytes", 0),
+            options=payload.get("options") if message_type == MessageType.ATTACHMENT_UPLOAD_INIT_CONFIGURED_REQUEST else None,
         )
     if message_type == MessageType.ATTACHMENT_UPLOAD_CHUNK_REQUEST:
         return AttachmentUploadChunkRequestPayload(

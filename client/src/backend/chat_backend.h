@@ -1,6 +1,7 @@
 #pragma once
 
 #include "backend/backend_models.h"
+#include "backend/message_send_options.h"
 #include <cstddef>
 #include <functional>
 #include <memory>
@@ -101,6 +102,16 @@ public:
     virtual MessagePinResult set_message_pin(const std::string& conversation_id, const std::string& message_id, bool pinned) = 0;
     virtual MessageResult send_attachment(const std::string& conversation_id, const std::string& caption, const std::string& filename, const std::string& mime_type, const std::string& content) = 0;
     virtual MessageResult send_attachment_chunked(const std::string& conversation_id, const std::string& caption, const std::string& filename, const std::string& mime_type, const std::string& content, ChunkedUploadProgressCallback progress = {}, std::size_t chunk_size = 256 * 1024) = 0;
+    virtual MessageResult send_configured_attachment(const std::string& conversation_id, const std::string& caption,
+        const std::string& filename, const std::string& mime_type, const std::string& content,
+        const MessageSendOptions& options, const TextFormatting& formatting,
+        ChunkedUploadProgressCallback progress = {}, std::size_t chunk_size = 256 * 1024) {
+        if (options.is_default() && formatting.empty())
+            return send_attachment_chunked(conversation_id, caption, filename, mime_type, content, progress, chunk_size);
+        MessageResult result;
+        result.error_code = "unsupported_message_type";
+        return result;
+    }
     virtual AttachmentFetchResult fetch_attachment(const std::string& attachment_id) = 0;
     virtual AckResult mark_read(const std::string& conversation_id, const std::string& message_id) = 0;
     virtual AckResult send_typing_pulse(const std::string& conversation_id, bool is_typing) = 0;

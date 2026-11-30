@@ -80,11 +80,11 @@ class _UploadSession:
     """
     __slots__ = (
         "upload_id", "user_id", "conversation_id", "filename", "mime_type",
-        "total_size_bytes", "next_sequence", "buffer",
+        "total_size_bytes", "next_sequence", "buffer", "options",
     )
 
     def __init__(self, upload_id: str, user_id: str, conversation_id: str,
-                 filename: str, mime_type: str, total_size_bytes: int) -> None:
+                 filename: str, mime_type: str, total_size_bytes: int, options: dict | None = None) -> None:
         self.upload_id = upload_id
         self.user_id = user_id
         self.conversation_id = conversation_id
@@ -93,6 +93,7 @@ class _UploadSession:
         self.total_size_bytes = total_size_bytes
         self.next_sequence = 0
         self.buffer = bytearray()
+        self.options = options or {}
 
 
 class ChatService:
@@ -771,12 +772,14 @@ class ChatService:
                     message.update(scheduled_at_ms=due_at, created_at_ms=due_at)
                 self._schedule_revision += 1
                 heapq.heappush(self._scheduled, (due_at, conversation_id, message_id))
+            filename, mime, size = self._attachment_meta(message)
             return MessageDeliverPayload(
                 conversation_id=conversation_id, message_id=message_id, sender_user_id=actor, text=message["text"],
                 created_at_ms=due_at, reply_to_message_id=str(message.get("reply_to_message_id", "")),
                 silent=bool(message.get("silent")), scheduled_at_ms=due_at, scheduled=True,
                 formatting=message.get("formatting"),
                 checklist=self._checklist_descriptor(message),
+                attachment_id=str(message.get("attachment_id", "")), filename=filename, mime_type=mime, size_bytes=size,
             )
 
     def send_scheduled_now(self, conversation_id: str, message_id: str, actor: str) -> MessageDeliverPayload:
@@ -835,12 +838,14 @@ class ChatService:
                     raise
         except Exception:
             raise ServiceError(ErrorCode.UNKNOWN, "Could not release the scheduled message.") from None
+        filename, mime, size = self._attachment_meta(message)
         return MessageDeliverPayload(
             conversation_id=conversation.conversation_id, message_id=message["message_id"],
             sender_user_id=message["sender_user_id"], text=message["text"], created_at_ms=timestamp,
             reply_to_message_id=str(message.get("reply_to_message_id", "")), silent=bool(message.get("silent")),
             formatting=message.get("formatting"),
             checklist=self._checklist_descriptor(message),
+            attachment_id=str(message.get("attachment_id", "")), filename=filename, mime_type=mime, size_bytes=size,
         ), changes, reopened
 
     # ---- chunked upload (M88) ----
@@ -853,12 +858,27 @@ class ChatService:
         filename: str,
         mime_type: str,
         total_size_bytes: int,
+        options: dict | None = None,
     ) -> tuple[str, int]:
+        if not isinstance(conversation_id, str) or not isinstance(mime_type, str):
+            raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
         with self._delivery_lock:
-            self.require_message_delivery(conversation_id, user_id)
-            if not filename.strip():
+            conversation = self.require_message_delivery(conversation_id, user_id)
+            if not isinstance(filename, str) or not filename.strip():
                 raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
-            if total_size_bytes <= 0:
+            if options is not None:
+                keys = {"silent", "scheduled_at_ms", "reply_to_message_id", "formatting"}
+                if not isinstance(options, dict) or any(key not in keys for key in options):
+                    raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
+                scheduled = options.get("scheduled_at_ms", 0)
+                reply = options.get("reply_to_message_id", "")
+                if (type(options.get("silent", False)) is not bool or type(scheduled) is not int
+                        or (scheduled != 0 and not self._now_ms() < scheduled <= 253_402_300_799_999)
+                        or not isinstance(reply, str)):
+                    raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
+                if reply and self._find_visible_message(conversation, reply, user_id).get("deleted"):
+                    raise ServiceError(ErrorCode.UNKNOWN_MESSAGE)
+            if type(total_size_bytes) is not int or total_size_bytes <= 0:
                 raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
             if total_size_bytes > MAX_CHUNKED_UPLOAD_BYTES:
                 raise ServiceError(ErrorCode.UPLOAD_TOO_LARGE)
@@ -876,6 +896,7 @@ class ChatService:
                 filename=filename,
                 mime_type=mime_type or "application/octet-stream",
                 total_size_bytes=total_size_bytes,
+                options=options,
             )
             return upload_id, DEFAULT_CHUNK_SIZE_BYTES
 
@@ -917,6 +938,16 @@ class ChatService:
         user_id: str,
         caption: str,
     ) -> MessageDeliverPayload:
+        with self._delivery_lock:
+            try:
+                return self._complete_upload_locked(upload_id, user_id, caption)
+            except ServiceError:
+                session = self._uploads.get(upload_id)
+                if session is not None and session.user_id == user_id:
+                    self._uploads.pop(upload_id, None)
+                raise
+
+    def _complete_upload_locked(self, upload_id: str, user_id: str, caption: str) -> MessageDeliverPayload:
         session = self._uploads.get(upload_id)
         if session is None or session.user_id != user_id:
             raise ServiceError(ErrorCode.UNKNOWN_UPLOAD)
@@ -930,13 +961,29 @@ class ChatService:
         except ServiceError:
             self._uploads.pop(upload_id, None)
             raise
+        if not isinstance(caption, str):
+            raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
+        formatting = message_formatting(caption, session.options.get("formatting"))
+        now = self._now_ms()
+        scheduled_at = session.options.get("scheduled_at_ms", 0)
+        scheduled = scheduled_at > now
+        reply = session.options.get("reply_to_message_id", "")
+        if reply and self._find_visible_message(conversation, reply, user_id).get("deleted"):
+            raise ServiceError(ErrorCode.UNKNOWN_MESSAGE)
 
         # Same persistence path as the small-file send_attachment_message:
         # write through the blob store when it has a backing root, otherwise
         # keep the bytes inline so fetch_attachment can still serve them.
         decoded = bytes(session.buffer)
         attachment_id = "att_" + secrets.token_hex(16)
-        storage_key = self._attachment_store.put(attachment_id, decoded)
+        try:
+            storage_key = self._attachment_store.put(attachment_id, decoded)
+        except OSError:
+            try:
+                self._attachment_store.discard(f"{attachment_id}.bin")
+            except OSError:
+                pass
+            raise ServiceError(ErrorCode.UNKNOWN, "Could not save the attachment.") from None
         inline_b64 = "" if storage_key else base64.b64encode(decoded).decode("ascii")
         attachment = AttachmentRecord(
             attachment_id=attachment_id,
@@ -954,7 +1001,12 @@ class ChatService:
             "sender_user_id": user_id,
             "text": caption,
             "attachment_id": attachment_id,
-            "created_at_ms": self._now_ms(),
+            "created_at_ms": scheduled_at if scheduled else now,
+            "scheduled_at_ms": scheduled_at if scheduled else 0,
+            "scheduled": scheduled,
+            "silent": session.options.get("silent", False),
+            "reply_to_message_id": reply,
+            "formatting": formatting,
         }
         self._commit_attachment_message(conversation, message, attachment)
         # Session served its purpose; release memory.
@@ -969,6 +1021,11 @@ class ChatService:
             filename=session.filename,
             mime_type=session.mime_type,
             size_bytes=session.total_size_bytes,
+            scheduled_at_ms=message["scheduled_at_ms"],
+            scheduled=scheduled,
+            silent=message["silent"],
+            reply_to_message_id=reply,
+            formatting=formatting,
         )
 
     def send_attachment_message(
@@ -1038,7 +1095,7 @@ class ChatService:
         with self._delivery_lock:
             self._state.attachments[attachment.attachment_id] = attachment
             try:
-                self._commit_new_message(conversation, message, int(message["created_at_ms"]))
+                self._commit_new_message(conversation, message, self._now_ms())
             except ServiceError:
                 self._state.attachments.pop(attachment.attachment_id, None)
                 self._attachment_store.discard(attachment.storage_key)
@@ -1062,16 +1119,18 @@ class ChatService:
         if attachment is None:
             raise ServiceError(ErrorCode.UNKNOWN_ATTACHMENT)
         conversation = self._state.conversations.get(attachment.conversation_id)
-        if (conversation is None or requester_user_id not in conversation.participant_user_ids
-                or self.hidden_message_ids(attachment.conversation_id, requester_user_id)):
-            visible_copy = any(
-                requester_user_id in peer.participant_user_ids and any(
-                    entry.get("attachment_id") == attachment_id and not entry.get("deleted")
-                    and not entry.get("scheduled") for entry in self._visible_history(peer, requester_user_id)
-                ) for peer in self._state.conversations.copy().values()
-            )
-            if not visible_copy:
-                raise ServiceError(ErrorCode.ATTACHMENT_ACCESS_DENIED)
+        def allows(peer: ConversationRecord) -> bool:
+            if requester_user_id not in peer.participant_user_ids:
+                return False
+            hidden = self.hidden_message_ids(peer.conversation_id, requester_user_id)
+            return any(entry.get("attachment_id") == attachment_id and not entry.get("deleted")
+                       and entry["message_id"] not in hidden
+                       and (not entry.get("scheduled") or entry.get("sender_user_id") == requester_user_id)
+                       for entry in peer.messages)
+
+        if not (conversation and allows(conversation)) and not any(
+                allows(peer) for peer in self._state.conversations.copy().values() if peer is not conversation):
+            raise ServiceError(ErrorCode.ATTACHMENT_ACCESS_DENIED)
         content_b64 = attachment.content_b64
         if attachment.storage_key:
             content_b64 = base64.b64encode(

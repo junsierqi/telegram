@@ -239,6 +239,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "desktop published, opened and changed the profile placement of a private photo story" in result.stdout
             assert "desktop saved a notification category and privately added, removed and restored a chat exception" in result.stdout
             assert "desktop set timed and permanent emoji status and cleared the saved state" in result.stdout
+            assert "desktop scheduled and delivered a silent attachment with its formatted caption" in result.stdout
             account_archive, = list((Path(tmp) / "account-exports").iterdir())
             manifest = json.loads((account_archive / "result.json").read_text(encoding="utf-8"))
             assert set(manifest["account"]) == {"profile", "contacts", "devices", "sessions", "exported_at_ms"}
@@ -370,6 +371,11 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         scheduled, = [message for message in restored.conversations["conv_alice_bob"].messages
                       if message["text"] == "Scheduled by the desktop workflow"]
         assert not scheduled.get("scheduled") and scheduled["scheduled_at_ms"] == 0
+        released_file, = [message for message in restored.conversations["conv_alice_bob"].messages
+                          if message["text"] == "Review this attachment"]
+        assert released_file["silent"] and not released_file["scheduled"]
+        assert released_file["formatting"]["spans"] == [{"offset": 0, "length": 6, "tags": "**"}]
+        assert restored.attachments[released_file["attachment_id"]].filename == "workflow-attachment.txt"
         cleared, = [record for record in restored.conversations.values()
                     if set(record.participant_user_ids) == {"u_alice", history_peer["user_id"]}]
         assert cleared.messages == []
@@ -409,7 +415,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert report["message_ids"] == [reported_post["message_id"]]
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        scenarios = 49 + int(native_audio) + int(native_video) + int(native_share)
+        scenarios = 50 + int(native_audio) + int(native_video) + int(native_share)
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:

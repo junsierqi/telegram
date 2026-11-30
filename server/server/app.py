@@ -3020,15 +3020,18 @@ class ServerApplication:
                     message=exc,
                 )
 
-        if message_type == MessageType.ATTACHMENT_UPLOAD_INIT_REQUEST:
+        if message_type in (MessageType.ATTACHMENT_UPLOAD_INIT_REQUEST, MessageType.ATTACHMENT_UPLOAD_INIT_CONFIGURED_REQUEST):
             try:
                 assert isinstance(payload, AttachmentUploadInitRequestPayload)
+                if message_type == MessageType.ATTACHMENT_UPLOAD_INIT_CONFIGURED_REQUEST and not isinstance(payload.options, dict):
+                    raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
                 upload_id, chunk_size = self.chat_service.init_upload(
                     conversation_id=payload.conversation_id,
                     user_id=session.user_id,
                     filename=payload.filename,
                     mime_type=payload.mime_type,
                     total_size_bytes=payload.total_size_bytes,
+                    options=payload.options,
                 )
                 return make_response(
                     MessageType.ATTACHMENT_UPLOAD_INIT_RESPONSE,
@@ -3083,19 +3086,23 @@ class ServerApplication:
                     user_id=session.user_id,
                     caption=payload.caption,
                 )
-                self._fanout_to_conversation(
-                    conversation_id=message_result.conversation_id,
-                    origin_session_id=session_id,
-                    actor_user_id=session.user_id,
-                    message_type=MessageType.MESSAGE_DELIVER,
-                    payload=message_result,
-                    correlation_id=f"push_{message_result.message_id}",
-                )
-                self._enqueue_mock_pushes_for_offline_recipients(
-                    conversation_id=message_result.conversation_id,
-                    sender_user_id=session.user_id,
-                    body_summary=(message_result.text or message_result.filename or "")[:80],
-                )
+                if message_result.scheduled:
+                    self._push_scheduled_snapshot(message_result.conversation_id, session.user_id, session_id)
+                else:
+                    self._fanout_to_conversation(
+                        conversation_id=message_result.conversation_id,
+                        origin_session_id=session_id,
+                        actor_user_id=session.user_id,
+                        message_type=MessageType.MESSAGE_DELIVER,
+                        payload=message_result,
+                        correlation_id=f"push_{message_result.message_id}",
+                    )
+                    if not message_result.silent:
+                        self._enqueue_mock_pushes_for_offline_recipients(
+                            conversation_id=message_result.conversation_id,
+                            sender_user_id=session.user_id,
+                            body_summary=notification_text(message_result.text or message_result.filename, message_result.formatting),
+                        )
                 return make_response(
                     MessageType.MESSAGE_DELIVER,
                     correlation_id=correlation_id,

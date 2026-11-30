@@ -141,6 +141,10 @@ public:
         ChunkedUploadProgressCallback progress = {},
         std::size_t chunk_size = 256 * 1024);
     [[nodiscard]] AttachmentFetchResult fetch_attachment(const std::string& attachment_id);
+    [[nodiscard]] MessageResult send_configured_attachment(const std::string& conversation_id, const std::string& caption,
+        const std::string& filename, const std::string& mime_type, const std::string& content,
+        const backend::MessageSendOptions& options, const backend::TextFormatting& formatting,
+        ChunkedUploadProgressCallback progress = {}, std::size_t chunk_size = 256 * 1024) override;
     [[nodiscard]] AckResult mark_read(const std::string& conversation_id,
                                       const std::string& message_id);
     // M147: client-side typing pulse. Returns AckResult so callers can

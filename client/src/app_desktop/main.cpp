@@ -31814,6 +31814,71 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 std::cout << "[ok ] desktop scheduled, rescheduled and sent the same durable message now\n";
             }
             {
+                const auto peer = store_.selected_conversation_id();
+                const auto path = QDir(qstr(args_.smoke_save_dir)).filePath("workflow-attachment.txt");
+                QFile source(path);
+                const QByteArray contents("Desktop attachment original bytes");
+                require(source.open(QIODevice::WriteOnly) && source.write(contents) == contents.size(),
+                        "the scheduled attachment fixture could not be written");
+                source.close();
+                composer_->setText("**Review** this attachment");
+                send_attachment(path, false);
+                require(wait_for([] { return first_top_level("sendFilesModal"); }), "native file confirmation did not open");
+                auto* confirmation = dynamic_cast<NativeSendFilesDialog*>(first_top_level("sendFilesModal"));
+                require(confirmation, "attachment did not use the existing confirmation dialog");
+                show_prepared_send_menu(confirmation, confirmation->send->mapToGlobal(QPoint(1, 1)));
+                auto* menu = confirmation->findChild<QMenu*>("sendFilesSendMenu");
+                require(menu, "attachment send options did not open");
+                QAction* schedule = nullptr;
+                for (auto* action : menu->actions()) if (action->text() == "Schedule message") schedule = action;
+                require(schedule, "attachment options did not contain Schedule message");
+                menu->close();
+                schedule->trigger();
+                auto* picker = dynamic_cast<NativeDateTimeDialog*>(first_top_level("scheduleMessageModal"));
+                require(picker, "attachment did not open the normal Schedule picker");
+                picker->setDate(QDate::currentDate().addDays(1));
+                const auto due = picker->collect();
+                QMetaObject::invokeMethod(picker->submitButton(), "customContextMenuRequested", Qt::DirectConnection, Q_ARG(QPoint, QPoint(1, 1)));
+                auto* silent_menu = picker->findChild<QMenu*>("scheduleSilentMenu");
+                require(silent_menu && !silent_menu->actions().isEmpty(), "scheduled attachment omitted Send without sound");
+                silent_menu->close();
+                silent_menu->actions().front()->trigger();
+                require(wait_for([this] { return !first_top_level("sendFilesModal") && scheduled_button_->isVisible(); }),
+                        "scheduled attachment did not appear in the sender's queue");
+                const auto queue = client_->list_scheduled_messages(peer);
+                require(queue.ok && queue.messages.size() == 1, "upload created the wrong number of scheduled entries");
+                const auto queued = queue.messages.front();
+                require(queued.silent && queued.scheduled_at_ms == due && queued.text == "Review this attachment"
+                        && queued.formatting.spans.size() == 1 && !queued.attachment_id.empty(),
+                        "attachment caption formatting or selected delivery settings were not transmitted");
+                auto recipient = backend::make_backend("project");
+                require(recipient && recipient->connect(str(host_->text()), static_cast<unsigned short>(port_->value()))
+                        && recipient->login("bob","bob_pw","workflow-configured-upload-recipient").ok,
+                        "the attachment recipient could not connect");
+                require(recipient->fetch_attachment(queued.attachment_id).error_code == "attachment_access_denied",
+                        "the attachment could be read before delivery");
+                scheduled_button_->click();
+                require(wait_for([&] { return scheduled_history_active() && messages_->focusMessage(qstr(queued.message_id)); }),
+                        "the scheduled attachment was not shown in the normal scheduled pane");
+                messages_->selectMessage(qstr(queued.message_id));
+                QTimer::singleShot(0, this, [this] {
+                    if (auto* confirm = dynamic_cast<NativeMessageDialog*>(first_top_level("nativeMessageModal")))
+                        if (auto* proceed = confirm->standardButton(QMessageBox::Yes)) proceed->click();
+                });
+                message_selection_bar_->sendNow->click();
+                require(wait_for([&] {
+                    const auto* current = loaded_info_conversation(peer);
+                    return current && std::any_of(current->messages.begin(), current->messages.end(), [&](const auto& row) {
+                        return row.message_id == queued.message_id && !row.scheduled && row.attachment_id == queued.attachment_id;
+                    });
+                }), "desktop Send Now did not release the existing scheduled attachment");
+                const auto fetched = recipient->fetch_attachment(queued.attachment_id);
+                require(fetched.ok && QByteArray::fromStdString(fetched.content) == contents,
+                        "the recipient could not read the original bytes after desktop delivery");
+                narrow_back_->click();
+                std::cout << "[ok ] desktop scheduled and delivered a silent attachment with its formatted caption\n";
+            }
+            {
                 const std::string peer="conv_alice_bob";
                 const auto findText=[this,&peer](const std::string& text) -> const desktop_ui::DesktopMessage* {
                     const auto* chat=loaded_info_conversation(peer);
@@ -37367,7 +37432,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 }
                 page->accept();
                 if (result.scheduled) {
-                    if (scheduled_history_active()) refresh_project_scheduled_scope();
+                    request_project_scheduled_messages(id, true);
                     show_native_toast("Checklist scheduled", this);
                 } else {
                     store_.apply_sent_message(id, result);
@@ -37861,7 +37926,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         dialog->commit=[this,page=QPointer<NativeDateTimeDialog>(dialog),repeat=QPointer<NativeScheduleRepeatRow>(repeat),forcedSilent,stash,provider,generation,scope,key,scheduled,files](qint64 time) {
             if(!page || !repeat || (page->contextValid && !page->contextValid())) return false;
             if(stash && (provider!=client_ || generation!=session_generation_ || scope!=store_.account_scope() || key!=qstr(store_.selected_conversation_id()) || scheduled!=scheduled_history_active() || !compose_stash_allowed())) return false;
-            if(files) { const bool silent=std::exchange(*forcedSilent,false) || bool(page->submitModifiers() & Qt::ControlModifier) || bool(QApplication::keyboardModifiers() & Qt::ControlModifier); files->setScheduleDraft(time,repeat->value(),silent); show_native_toast("Scheduling attachments isn't available for this account yet. Your files and selected time have been kept.",page); return false; }
+            if(files) { const bool silent=std::exchange(*forcedSilent,false) || bool(page->submitModifiers() & Qt::ControlModifier) || bool(QApplication::keyboardModifiers() & Qt::ControlModifier); files->setScheduleDraft(time,repeat->value(),silent); if (uses_project_backend()) { files->send->click(); return files && !files->isVisible(); } show_native_toast("Scheduling attachments isn't available for this account yet. Your files and selected time have been kept.",page); return false; }
             if(repeat->value()) { show_native_toast("Repeating scheduled messages isn't available for this account yet.",page); return false; }
             const bool silent=std::exchange(*forcedSilent,false) || bool(page->submitModifiers() & Qt::ControlModifier) || bool(QApplication::keyboardModifiers() & Qt::ControlModifier);
             if(stash) return send_compose_stash(silent,time);
@@ -38735,10 +38800,11 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
     void send_attachments(const QStringList& supplied_paths,std::optional<bool> requested_photos=std::nullopt,bool choose=false,std::optional<ComposerSnapshot> mimeRestore=std::nullopt) {
         const bool as_photos=requested_photos.value_or(!QSettings().value("desktop/send_files/as_documents",true).toBool());
-        if(scheduled_history_active()) { show_native_toast("Scheduling attachments isn't available for this account yet."); return; }
+        const bool scheduled = scheduled_history_active();
+        if(scheduled && !uses_project_backend()) { show_native_toast("Scheduling attachments isn't available for this account yet."); return; }
         if(!client_ || !store_.selected_conversation() || selected_peer_read_only()) return;
         const auto owner=client_; const auto generation=session_generation_; const auto scope=store_.account_scope(),user=store_.current_user_id(),peer=store_.selected_conversation_id();
-        const auto valid=[this,owner,generation,scope,user,peer] { return owner==client_ && generation==session_generation_ && scope==store_.account_scope() && user==store_.current_user_id() && peer==store_.selected_conversation_id() && !scheduled_history_active() && !selected_peer_read_only(); };
+        const auto valid=[this,owner,generation,scope,user,peer,scheduled] { return owner==client_ && generation==session_generation_ && scope==store_.account_scope() && user==store_.current_user_id() && peer==store_.selected_conversation_id() && scheduled_history_active()==scheduled && !selected_peer_read_only(); };
         const auto paths=choose ? QFileDialog::getOpenFileNames(this,"Choose files",{},desktop_attachment_filter(as_photos)) : supplied_paths; if(paths.isEmpty() || !valid()) return;
         if(paths.size()==1 && QFileInfo(paths.front()).isDir()) {
             if(requested_photos==false) { const auto media=desktop_ui::prepared_folder_media_paths(paths.front()); if(media.isEmpty()) { show_native_toast("The folder contains no files that can be sent."); return; } send_attachments(media); }
@@ -38828,7 +38894,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         if(title && page->canArchiveAll()) add_peer_menu_action(menu,"Pack into ZIP archive","archive",[this,page,valid] { if(valid()) page->packArchive(page->archivableIndices(),desktop_attachment_limit()); });
         if(title && page->hasArchives()) add_peer_menu_action(menu,"Unpack archive","unarchive",[page,valid] { if(valid()) page->unpackArchives(); });
         const auto* peer=store_.selected_conversation(); const bool reminder=peer && is_saved_messages_peer(*peer),service=current_conversation_is_service();
-        if(!service && !reminder) add_peer_menu_action(menu,"Send without sound","mute",[this,page,valid] { if(valid()) { const auto first=page->files().front(); page->setScheduleDraft(first.schedule_draft_ms,first.schedule_repeat,true); show_native_toast("Sending attachments without sound isn't available for this account yet. Your files have been kept.",page); } });
+        if(!service && !reminder) add_peer_menu_action(menu,"Send without sound","mute",[this,page,valid] { if(valid()) { const auto first=page->files().front(); page->setScheduleDraft(first.schedule_draft_ms,first.schedule_repeat,true); if (uses_project_backend()) { page->send->click(); return; } show_native_toast("Sending attachments without sound isn't available for this account yet. Your files have been kept.",page); } });
         const bool hasTtl=std::any_of(page->files().begin(),page->files().end(),[](const auto& file) { return !file.as_document && file.ttl_seconds>0; });
         if(!service && !hasTtl) add_peer_menu_action(menu,reminder?"Set a reminder":"Schedule message","send_schedule",[this,page,valid] { if(valid()) show_schedule_message_dialog(false,page); });
         if((page->highQualityOption() || page->hasSpoilerOption() || page->captionPlacementOption()) && !menu->actions().isEmpty()) menu->addSeparator();
@@ -38839,9 +38905,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     QPointer<NativeSendFilesDialog> show_prepared_files(std::vector<PreparedDesktopFile> files,std::optional<ComposerSnapshot> mimeRestore=std::nullopt,QString insertOnCancel={},std::optional<QString> captionOverride=std::nullopt) {
-        if(files.empty() || !client_ || !store_.selected_conversation() || selected_peer_read_only() || scheduled_history_active()) return {};
+        const bool scheduled = scheduled_history_active();
+        if(files.empty() || !client_ || !store_.selected_conversation() || selected_peer_read_only() || (scheduled && !uses_project_backend())) return {};
         const auto owner=client_; const auto generation=session_generation_; const auto scope=store_.account_scope(),user=store_.current_user_id(),peer=store_.selected_conversation_id();
-        const auto valid=[this,owner,generation,scope,user,peer] { return owner==client_ && generation==session_generation_ && scope==store_.account_scope() && user==store_.current_user_id() && peer==store_.selected_conversation_id() && !scheduled_history_active() && !selected_peer_read_only(); };
+        const auto valid=[this,owner,generation,scope,user,peer,scheduled] { return owner==client_ && generation==session_generation_ && scope==store_.account_scope() && user==store_.current_user_id() && peer==store_.selected_conversation_id() && scheduled_history_active()==scheduled && !selected_peer_read_only(); };
         ensure_modal_host();
         const auto original=composer_snapshot(); auto* page=new NativeSendFilesDialog(std::move(files),captionOverride.value_or(original.text),this,captionOverride ? NativeRichTextState{} : composer_snapshot_state(original)); page->contextValid=valid;
         configure_rich_input(page->captionField()->editor(),false,[page=QPointer<NativeSendFilesDialog>(page),valid] {return page && page->isVisible() && valid();});
@@ -38900,15 +38967,32 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         };
         page->commit=[this,valid,unchanged,reply,page=QPointer<NativeSendFilesDialog>(page),peer](const std::vector<PreparedDesktopFile>& files,const QString& caption) {
             if(!page || !valid()) return false;
-            if(!reply->mode.isEmpty()) { show_native_toast("Replying or forwarding with attachments isn't available for this account yet.",page); return false; }
+            if((!reply->mode.isEmpty() && reply->mode!="Reply") || (reply->mode=="Reply" && reply->target.isEmpty())) { show_native_toast("This attachment reply or forwarding mode isn't available for this account yet.",page); return false; }
             if(files.empty()) return false;
-            if(page->captionField()->editor()->requiresRichSubmission() || prepared_files_have_formatting(files)) { show_native_toast("Sending formatted captions isn't available for this account yet. Your files have been kept.",page); return false; }
+            const bool live = uses_project_backend();
+            if (live && scheduled_history_active() && files.front().schedule_draft_ms == 0) {
+                QTimer::singleShot(0, page, [this, page, valid] { if (valid() && page) show_schedule_message_dialog(false, page); });
+                return false;
+            }
+            if(!live && (page->captionField()->editor()->requiresRichSubmission() || prepared_files_have_formatting(files))) { show_native_toast("Sending formatted captions isn't available for this account yet. Your files have been kept.",page); return false; }
             if((std::any_of(files.begin(),files.end(),prepared_desktop_media_options) || prepared_desktop_caption_option(files,caption))) { show_native_toast("Sending these media options isn't available for this account yet. Your files have been kept.",page); return false; }
             if(prepared_desktop_grouped(files)) { show_native_toast("Sending grouped files isn't available for this account yet. Your files have been kept.",page); return false; }
             if(std::any_of(files.begin(),files.end(),prepared_video_has_custom_cover)) { show_native_toast("Sending custom video covers isn't available for this account yet. Your files have been kept.",page); return false; }
             if(std::any_of(files.begin(),files.end(),prepared_video_requires_encoding)) { show_native_toast("Sending edited videos isn't available for this account yet. Your files have been kept.",page); return false; }
             if(std::any_of(files.begin(),files.end(),[](const auto& file) { return prepared_desktop_compressible_media(file) && file.as_document; })) { show_native_toast("Sending media as documents isn't available for this account yet. Your files have been kept.",page); return false; }
-            upload_prepared_attachments(files,caption,peer);
+            telegram_like::client::backend::MessageSendOptions options;
+            if(reply->mode=="Reply") options.reply_to_message_id=str(reply->target);
+            options.silent=files.front().silent_draft; options.scheduled_at_ms=files.front().schedule_draft_ms;
+            if(!telegram_like::client::backend::valid_message_send_options(options) || (options.scheduled_at_ms>0 && options.scheduled_at_ms<=QDateTime::currentMSecsSinceEpoch()) || std::any_of(files.begin(),files.end(),[&](const auto& file){return file.schedule_repeat || file.silent_draft!=options.silent || file.schedule_draft_ms!=options.scheduled_at_ms;})) { show_native_toast("These attachment send options aren't available. Your files and selected time have been kept.",page); return false; }
+            if(!live && !options.is_default()) { show_native_toast("Media send options are unavailable. Your files and selected time have been kept.",page); return false; }
+            const auto caption_state = live ? page->captionField()->editor()->appliedRichState() : NativeRichTextState{};
+            const auto restore_failed = [this, valid, options, caption_state](std::vector<PreparedDesktopFile> failed, QString caption) {
+                if (!valid() || failed.empty() || options.scheduled_at_ms <= 0) return;
+                auto restored = show_prepared_files(std::move(failed), {}, {}, caption);
+                if (restored && caption_state.text == caption) restored->captionField()->editor()->setRichState(caption_state);
+                if (restored) show_native_toast("Some files could not be scheduled. You can try again.", restored);
+            };
+            if(!upload_prepared_attachments(files,live ? caption_state.text : caption,peer,restore_failed,options,caption_state)) return false;
             if(unchanged()) { composer_->clear(); hide_composer_reply_bar(); } save_cache(); render_store(); return true;
         };
         connect(page,&QDialog::finished,this,[this,page,valid,unchanged,original,reply,mimeRestore,insertOnCancel](int code) {
@@ -39016,33 +39100,60 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     int attachment_uploads_=0;
-    void upload_prepared_attachments(const std::vector<PreparedDesktopFile>& files,const QString& captionText,const std::string& conversation,const std::function<void(std::vector<PreparedDesktopFile>,QString)>& completed={}) {
-        if(!client_ || files.empty()) return;
+    bool upload_prepared_attachments(const std::vector<PreparedDesktopFile>& files,const QString& captionText,const std::string& conversation,const std::function<void(std::vector<PreparedDesktopFile>,QString)>& completed={},const telegram_like::client::backend::MessageSendOptions& options={},const NativeRichTextState& captionState={}) {
+        if(!client_ || files.empty()) return false;
+        const bool live = uses_project_backend();
+        if(!telegram_like::client::backend::valid_message_send_options(options)||(!live&&!options.is_default())){show_native_toast("Media send options are unavailable. Your files have been kept.");return false;}
         const auto owner=client_; const auto generation=session_generation_; const auto scope=store_.account_scope(),user=store_.current_user_id();
         const auto remaining=std::make_shared<std::vector<PreparedDesktopFile>>(); const auto retainedCaption=std::make_shared<QString>(captionText); const auto outstanding=std::make_shared<int>(int(files.size()));
         std::vector<std::string> pending;
-        for(int i=0;i<int(files.size());++i) pending.push_back(store_.add_pending_attachment_message(conversation,i+1==int(files.size()) ? str(captionText) : str(files[i].caption),str(files[i].name),str(files[i].mime),files[i].content.size()));
+        for(int i=0;i<int(files.size());++i) {
+            if (live && options.scheduled_at_ms > 0) { pending.emplace_back(); continue; }
+            pending.push_back(store_.add_pending_attachment_message(conversation,i+1==int(files.size()) ? str(captionText) : str(files[i].caption),str(files[i].name),str(files[i].mime),files[i].content.size()));
+        }
         attachment_uploads_+=int(files.size()); save_cache(); render_store(); send_->setEnabled(false); attach_->setEnabled(false);
+        if(store_.selected_conversation_id()==conversation)messages_->scrollToBottom();
+
         // One worker preserves the selected document order. Every item retains
         // its own pending/failed row and acknowledges only its own upload.
-        std::thread([this,guard=QPointer<DesktopWindow>(this),owner,generation,scope,user,conversation,files,captionText,pending,completed,remaining,retainedCaption,outstanding] {
+        std::thread([this,guard=QPointer<DesktopWindow>(this),owner,generation,scope,user,conversation,files,captionText,pending,completed,remaining,retainedCaption,outstanding,options,captionState,live] {
             for(int i=0;i<int(files.size());++i) {
                 const auto& file=files[i]; QString readError; const auto bytes=file.content.read(&readError); const std::string content(bytes.constData(),static_cast<size_t>(bytes.size())); const auto caption=i+1==int(files.size()) ? str(captionText) : str(file.caption);
                 const auto progress=[this,guard,owner,generation,scope,user](size_t uploaded,size_t total) {
                     QMetaObject::invokeMethod(qApp,[this,guard,owner,generation,scope,user,uploaded,total] { if(!guard || shutting_down_ || owner!=client_ || generation!=session_generation_ || scope!=store_.account_scope() || user!=store_.current_user_id()) return; set_transfer_progress("Uploading "+std::to_string(uploaded)+" / "+std::to_string(total)+" B",total ? int(uploaded*100/total) : 0); },Qt::QueuedConnection);
                 };
-                auto result=transport::MessageResult{}; if(!readError.isEmpty()) { result.error_code="PREPARED_FILE_READ_FAILED"; result.error_message=str(readError); } else result=content.size()>1024*1024 ? owner->send_attachment_chunked(conversation,caption,str(file.name),str(file.mime),content,progress) : owner->send_attachment(conversation,caption,str(file.name),str(file.mime),content);
+                auto result=transport::MessageResult{}; if(!readError.isEmpty()) { result.error_code="PREPARED_FILE_READ_FAILED"; result.error_message=str(readError); }
+                else if(live) {
+                    const auto rich = i+1==int(files.size()) ? captionState
+                        : desktop_ui::native_apply_typed_markdown(NativeSendFilesDialog::fileCaptionState(file));
+                    const auto formatting = project_text_formatting(rich);
+                    if (!options.is_default() || !formatting.empty()) {
+                        result=owner->send_configured_attachment(conversation,rich.text.isEmpty() ? caption : str(rich.text),
+                            str(file.name),str(file.mime),content,options,formatting,progress);
+                    } else {
+                        result = content.size()>1024*1024 ? owner->send_attachment_chunked(conversation,caption,str(file.name),str(file.mime),content,progress)
+                            : owner->send_attachment(conversation,caption,str(file.name),str(file.mime),content);
+                    }
+                }
+                else result=content.size()>1024*1024 ? owner->send_attachment_chunked(conversation,caption,str(file.name),str(file.mime),content,progress) : owner->send_attachment(conversation,caption,str(file.name),str(file.mime),content);
                 QMetaObject::invokeMethod(qApp,[this,guard,owner,generation,scope,user,conversation,id=pending[i],result,file,completed,remaining,retainedCaption,outstanding,last=i+1==int(files.size())] {
                     if(!guard || shutting_down_ || owner!=client_ || generation!=session_generation_ || scope!=store_.account_scope() || user!=store_.current_user_id()) return;
                     attachment_uploads_=std::max(0,attachment_uploads_-1);
-                    if(result.ok) store_.resolve_pending_message(conversation,id,result); else store_.fail_pending_message(conversation,id,result.error_code+" "+result.error_message);
-                    if(!result.ok) remaining->push_back(file); else if(last) retainedCaption->clear();
-                    if(--*outstanding==0 && completed) completed(std::move(*remaining),*retainedCaption);
+                    if (result.ok && result.scheduled) {
+                        request_project_scheduled_messages(conversation, true);
+                        if (!scheduled_history_active() && store_.selected_conversation_id() == conversation)
+                            show_native_toast("Attachment scheduled", this);
+                    } else if (result.ok && id.empty()) store_.apply_sent_message(conversation,result);
+                    else if(result.ok) store_.resolve_pending_message(conversation,id,result);
+                    else if (!id.empty()) store_.fail_pending_message(conversation,id,result.error_code+" "+result.error_message);
+                    if(!result.ok){auto failed=file;failed.caption=last?*retainedCaption:file.caption;remaining->push_back(std::move(failed));}else if(last)retainedCaption->clear();
+                    if(--*outstanding==0 && completed){if(!remaining->empty())*retainedCaption=remaining->back().caption;completed(std::move(*remaining),*retainedCaption);}
                     save_cache(); render_store(); send_->setEnabled(!attachment_uploads_ && !forward_inflight_); attach_->setEnabled(!attachment_uploads_ && !selected_peer_read_only());
                     set_transfer_progress(result.ok ? "Uploaded "+result.filename : "Upload failed",result.ok ? 100 : 0);
                 },Qt::QueuedConnection);
             }
         }).detach();
+        return true;
     }
 
     void send_voice_attachment() {

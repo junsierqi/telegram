@@ -912,15 +912,41 @@ MessageResult ControlPlaneClient::send_attachment_chunked(
     const std::string& content,
     ChunkedUploadProgressCallback progress,
     std::size_t chunk_size) {
+    return send_configured_attachment(conversation_id, caption, filename, mime_type, content, {}, {}, progress, chunk_size);
+}
+
+MessageResult ControlPlaneClient::send_configured_attachment(
+    const std::string& conversation_id,
+    const std::string& caption,
+    const std::string& filename,
+    const std::string& mime_type,
+    const std::string& content,
+    const backend::MessageSendOptions& options,
+    const backend::TextFormatting& formatting,
+    ChunkedUploadProgressCallback progress,
+    std::size_t chunk_size) {
     MessageResult result;
 
     // ---- 1. init ----
-    const std::string init_payload =
+    std::string init_payload =
         "{\"conversation_id\":" + quote(conversation_id)
       + ",\"filename\":" + quote(filename)
       + ",\"mime_type\":" + quote(mime_type.empty() ? "application/octet-stream" : mime_type)
-      + ",\"total_size_bytes\":" + std::to_string(content.size()) + "}";
-    auto init_resp = send_and_wait("attachment_upload_init_request", init_payload);
+      + ",\"total_size_bytes\":" + std::to_string(content.size());
+    const bool configured = !options.is_default() || !formatting.empty();
+    if (configured) {
+        init_payload += ",\"options\":{\"silent\":" + std::string(options.silent ? "true" : "false")
+            + ",\"scheduled_at_ms\":" + std::to_string(options.scheduled_at_ms)
+            + ",\"reply_to_message_id\":" + quote(options.reply_to_message_id);
+        if (!formatting.empty()) {
+            std::ostringstream encoded;
+            write_text_formatting(encoded, formatting, [](auto& out, const auto& value) { out << quote(value); });
+            init_payload += ",\"formatting\":" + encoded.str();
+        }
+        init_payload += '}';
+    }
+    init_payload += '}';
+    auto init_resp = send_and_wait(configured ? "attachment_upload_init_configured_request" : "attachment_upload_init_request", init_payload);
     if (!init_resp) { result.error_code = "transport_error"; return result; }
     auto init_obj = parse_payload(*init_resp);
     if (!init_obj || extract_type(*init_resp) != "attachment_upload_init_response") {
