@@ -49,6 +49,7 @@ class ErrorCode(StrEnum):
     CONVERSATION_TOO_FEW_PARTICIPANTS = "conversation_too_few_participants"
     INVALID_CONVERSATION_KIND = "invalid_conversation_kind"
     CHANNEL_TITLE_REQUIRED = "channel_title_required"
+    INVALID_CHANNEL_DESCRIPTION = "invalid_channel_description"
     CHANNEL_POST_FORBIDDEN = "channel_post_forbidden"
     CHANNEL_OWNER_CANNOT_LEAVE = "channel_owner_cannot_leave"
     CHANNEL_NOT_FOUND = "channel_not_found"
@@ -158,6 +159,7 @@ _ERROR_MESSAGES: dict[ErrorCode, str] = {
     ErrorCode.CONVERSATION_TOO_FEW_PARTICIPANTS: "A conversation must have at least two participants.",
     ErrorCode.INVALID_CONVERSATION_KIND: "Choose a group or channel.",
     ErrorCode.CHANNEL_TITLE_REQUIRED: "Enter a channel title of one to 128 characters.",
+    ErrorCode.INVALID_CHANNEL_DESCRIPTION: "Enter a channel description of at most 255 characters.",
     ErrorCode.CHANNEL_POST_FORBIDDEN: "Only the channel owner and administrators can manage posts.",
     ErrorCode.CHANNEL_OWNER_CANNOT_LEAVE: "The owner cannot leave this channel.",
     ErrorCode.CHANNEL_NOT_FOUND: "No public channel has that username.",
@@ -927,6 +929,7 @@ class ConversationDescriptor:
     peer_kind: str = ""
     full_snapshot: bool = True
     channel_username: str = ""
+    channel_description: str = ""
 
 
 @dataclass(slots=True)
@@ -945,6 +948,7 @@ class ChannelLookupResponsePayload:
     title: str
     username: str
     joined: bool
+    description: str = ""
 
 
 @dataclass(slots=True)
@@ -1155,6 +1159,8 @@ class ConversationCreateRequestPayload:
     participant_user_ids: list[str]
     title: str = ""
     peer_kind: str = "group"
+    channel_username: str = ""
+    channel_description: str = ""
 
 
 @dataclass(slots=True)
@@ -1750,6 +1756,8 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
             participant_user_ids=payload.get("participant_user_ids", []),
             title=payload.get("title", ""),
             peer_kind=payload.get("peer_kind", "group"),
+            channel_username=payload.get("channel_username", ""),
+            channel_description=payload.get("channel_description", ""),
         )
     if message_type in (MessageType.CHANNEL_LOOKUP_REQUEST, MessageType.CHANNEL_JOIN_REQUEST):
         return ChannelLookupRequestPayload(username=payload["username"])

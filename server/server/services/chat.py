@@ -525,6 +525,8 @@ class ChatService:
         other_user_ids: list[str],
         title: str = "",
         peer_kind: str = "group",
+        channel_username: str = "",
+        channel_description: str = "",
     ) -> ConversationDescriptor:
         with self._membership_lock:
             if peer_kind not in ("group", "channel"):
@@ -535,6 +537,13 @@ class ChatService:
                 title = title.strip()
                 if not 1 <= len(title) <= 128:
                     raise ServiceError(ErrorCode.CHANNEL_TITLE_REQUIRED)
+                if not isinstance(channel_description, str) or len(channel_description.strip()) > 255:
+                    raise ServiceError(ErrorCode.INVALID_CHANNEL_DESCRIPTION)
+                if channel_username != "":
+                    channel_username = self._normalize_channel_username(channel_username)
+                    self._require_available_channel_username(channel_username)
+            elif channel_username != "" or channel_description != "":
+                raise ServiceError(ErrorCode.INVALID_CONVERSATION_KIND)
             participants: list[str] = [creator_user_id]
             for uid in other_user_ids:
                 if not isinstance(uid, str):
@@ -558,6 +567,8 @@ class ChatService:
                 messages=[],
                 title=title,
                 peer_kind=peer_kind,
+                channel_username=channel_username,
+                channel_description=channel_description.strip(),
             )
             # M103: creator becomes the owner. Other participants are
             # implicit members (no entry until promoted).
@@ -617,6 +628,7 @@ class ChatService:
                 title=channel.title,
                 username=channel.channel_username,
                 joined=user_id in channel.participant_user_ids,
+                description=channel.channel_description,
             )
 
     def join_public_channel(self, username: str, user_id: str) -> tuple[ConversationDescriptor, bool]:
@@ -639,8 +651,8 @@ class ChatService:
             normalized = "" if isinstance(username, str) and not username.strip() else self._normalize_channel_username(username)
             if normalized == channel.channel_username:
                 return self._descriptor(channel)
-            if normalized and any(candidate.channel_username == normalized for candidate in self._state.conversations.values()):
-                raise ServiceError(ErrorCode.CHANNEL_USERNAME_TAKEN)
+            if normalized:
+                self._require_available_channel_username(normalized)
             previous = channel.channel_username
             channel.channel_username = normalized
             try:
@@ -649,6 +661,10 @@ class ChatService:
                 channel.channel_username = previous
                 raise
             return self._descriptor(channel)
+
+    def _require_available_channel_username(self, username: str) -> None:
+        if any(candidate.channel_username == username for candidate in self._state.conversations.values()):
+            raise ServiceError(ErrorCode.CHANNEL_USERNAME_TAKEN)
 
     def transfer_channel_owner(self, conversation_id: str, actor: str, target_user_id: str) -> ConversationDescriptor:
         with self._membership_lock:
@@ -1332,6 +1348,7 @@ class ChatService:
             roles=dict(conversation.roles),
             peer_kind=conversation.effective_peer_kind,
             channel_username=conversation.channel_username,
+            channel_description=conversation.channel_description,
             full_snapshot=messages is None,
         )
 

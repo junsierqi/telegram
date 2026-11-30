@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-POSTGRES_SCHEMA_VERSION = 14
+POSTGRES_SCHEMA_VERSION = 15
 
 
 class PostgresStateRepository:
@@ -110,6 +110,7 @@ class PostgresStateRepository:
                 )
                 cur.execute("ALTER TABLE conversations ADD COLUMN IF NOT EXISTS peer_kind TEXT NOT NULL DEFAULT ''")
                 cur.execute("ALTER TABLE conversations ADD COLUMN IF NOT EXISTS channel_username TEXT NOT NULL DEFAULT ''")
+                cur.execute("ALTER TABLE conversations ADD COLUMN IF NOT EXISTS channel_description TEXT NOT NULL DEFAULT ''")
                 cur.execute("ALTER TABLE conversations ADD COLUMN IF NOT EXISTS invite_links JSONB NOT NULL DEFAULT '{}'::jsonb")
                 cur.execute("ALTER TABLE conversations ADD COLUMN IF NOT EXISTS join_requests JSONB NOT NULL DEFAULT '{}'::jsonb")
                 cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS conversations_channel_username "
@@ -256,7 +257,7 @@ class PostgresStateRepository:
                     """,
                     (
                         POSTGRES_SCHEMA_VERSION,
-                        "persist invitation links and join requests",
+                        "persist channel descriptions",
                     ),
                 )
 
@@ -453,8 +454,8 @@ class PostgresStateRepository:
                     """
                     INSERT INTO conversations
                     (conversation_id, title, participant_user_ids, read_markers, change_seq, roles, avatar_attachment_id,
-                     peer_kind, channel_username, invite_links, join_requests)
-                    VALUES (%s, %s, %s::jsonb, %s::jsonb, %s, %s::jsonb, %s, %s, %s, %s::jsonb, %s::jsonb)
+                     peer_kind, channel_username, invite_links, join_requests, channel_description)
+                    VALUES (%s, %s, %s::jsonb, %s::jsonb, %s, %s::jsonb, %s, %s, %s, %s::jsonb, %s::jsonb, %s)
                     """,
                     [
                         (
@@ -469,6 +470,7 @@ class PostgresStateRepository:
                             c.get("channel_username", ""),
                             json.dumps(c.get("invite_links", {})),
                             json.dumps(c.get("join_requests", {})),
+                            c.get("channel_description", ""),
                         )
                         for c in conversations
                     ],
@@ -624,7 +626,7 @@ class PostgresStateRepository:
                 cur.execute(
                     """
                     SELECT conversation_id, title, participant_user_ids, read_markers, change_seq, roles, avatar_attachment_id,
-                           peer_kind, channel_username, invite_links, join_requests
+                           peer_kind, channel_username, invite_links, join_requests, channel_description
                     FROM conversations
                     ORDER BY conversation_id
                     """
@@ -653,6 +655,7 @@ class PostgresStateRepository:
                             "channel_username": row[8],
                             "invite_links": json.loads(row[9]) if isinstance(row[9], str) else dict(row[9]),
                             "join_requests": json.loads(row[10]) if isinstance(row[10], str) else dict(row[10]),
+                            "channel_description": row[11],
                             "messages": [],
                             "changes": [],
                         }

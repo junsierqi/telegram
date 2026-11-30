@@ -1631,6 +1631,8 @@ class ServerApplication:
                     other_user_ids=payload.participant_user_ids,
                     title=payload.title,
                     peer_kind=payload.peer_kind,
+                    channel_username=payload.channel_username,
+                    channel_description=payload.channel_description,
                 )
                 self._fanout_to_conversation(
                     conversation_id=descriptor.conversation_id,

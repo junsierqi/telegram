@@ -145,7 +145,7 @@ def test_postgres_adapter_only():
             if self.query.startswith('SELECT conversation_id, title, participant_user_ids'):
                 assert 'change_seq, roles' in self.query, 'PG role select missing'
                 return [('fixture-group', 'Fixture', ['u_alice', 'u_bob', 'u_carol'], {}, 2,
-                         json.dumps(expected) if self.encoded else expected, "fixture-group-avatar", "", "", {}, {})]
+                         json.dumps(expected) if self.encoded else expected, "fixture-group-avatar", "", "", {}, {}, "")]
             return []
     for encoded in (False, True):
         cursor = Cursor(encoded)

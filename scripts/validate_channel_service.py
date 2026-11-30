@@ -110,7 +110,8 @@ def check_public_channel(**storage):
     with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
         alice.login("alice")
         bob.login("bob")
-        channel = alice.request(create, {"peer_kind": "channel", "title": "Public fixture"})["payload"]
+        channel = alice.request(create, {"peer_kind": "channel", "title": "Public fixture",
+                                         "channel_description": "Durable description"})["payload"]
         other = alice.request(create, {"peer_kind": "channel", "title": "Private fixture"})["payload"]
         channel_id = channel["conversation_id"]
         target = {"conversation_id": channel_id}
@@ -118,6 +119,10 @@ def check_public_channel(**storage):
         error(alice, change, {**target, "username": "!!"}, "invalid_channel_username")
         published = alice.request(change, {**target, "username": " @Fixture_Feed "})
         assert published["payload"]["channel_username"] == "fixture_feed"
+        before_conflict = set(app.state.conversations)
+        error(alice, create, {"peer_kind": "channel", "title": "Unsaved conflict", "channel_username": "@FIXTURE_FEED"},
+              "channel_username_taken")
+        assert set(app.state.conversations) == before_conflict
         error(alice, change, {"conversation_id": other["conversation_id"], **handle}, "channel_username_taken")
         error(bob, change, {**target, "username": ""}, "conversation_access_denied")
         error(alice, change, {"conversation_id": "conv_alice_bob", **handle}, "invalid_conversation_kind")
@@ -130,7 +135,8 @@ def check_public_channel(**storage):
         bob.login("bob")
         found = bob.request(lookup, {"username": "@Fixture_Feed"})
         assert found["type"] == "channel_lookup_response"
-        assert found["payload"] == {**target, "title": "Public fixture", **handle, "joined": False}
+        assert found["payload"] == {**target, "title": "Public fixture", **handle, "joined": False,
+                                    "description": "Durable description"}
         assert snapshot(bob, channel_id) is None
         before_join = app.state.conversations[channel_id].change_seq
         with patch.object(app.state, "save_runtime_state", side_effect=OSError("fixture write failed")):
