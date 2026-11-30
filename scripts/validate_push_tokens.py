@@ -15,6 +15,7 @@ Drives an in-process ServerApplication to verify:
 from __future__ import annotations
 
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -157,6 +158,40 @@ def scenario_token_replace_is_idempotent():
     print("[ok ] token rotation replaces in place")
 
 
+def scenario_registration_survives_reload_and_revocation():
+    with tempfile.TemporaryDirectory(prefix="push-registration-") as directory:
+        for options in (
+            {"state_file": str(Path(directory) / "state.json")},
+            {"db_file": str(Path(directory) / "state.sqlite")},
+        ):
+            app = ServerApplication(**options)
+            phone = _login(app, "alice", "alice_pw", "fixture-phone", 1)
+            desktop = _login(app, "alice", "alice_pw", "fixture-desktop", 2)
+            bob = _login(app, "bob", "bob_pw", "fixture-bob", 3)
+            _push_register(app, phone, "fcm", "fixture-token-v1", 4)
+            _push_register(app, phone, "fcm", "fixture-token-v2", 5)
+            _push_register(app, phone, "apns", "fixture-token-apns", 6)
+
+            restored = ServerApplication(**options)
+            stored = _push_list(restored, desktop, 7)["payload"]["tokens"]
+            assert {row["token"] for row in stored} == {"fixture-token-v2", "fixture-token-apns"}
+            assert _push_list(restored, bob, 8)["payload"]["tokens"] == []
+            _push_unregister(restored, phone, "apns", "fixture-token-apns", 9)
+
+            unregistered = ServerApplication(**options)
+            tokens = _push_list(unregistered, desktop, 10)["payload"]["tokens"]
+            assert len(tokens) == 1 and tokens[0]["platform"] == "fcm"
+            revoked = unregistered.dispatch({
+                **make_envelope(MessageType.DEVICE_REVOKE_REQUEST, correlation_id="fixture-revoke",
+                                session_id=desktop["session_id"], actor_user_id=desktop["user_id"], sequence=11),
+                "payload": {"device_id": "fixture-phone"},
+            })
+            assert revoked["type"] == "device_list_response"
+            after_revoke = ServerApplication(**options)
+            assert _push_list(after_revoke, desktop, 12)["payload"]["tokens"] == []
+    print("[ok ] registrations, rotation, removal and revoke survive reload")
+
+
 def main() -> int:
     scenarios = [
         scenario_register_returns_ack_and_persists,
@@ -165,6 +200,7 @@ def main() -> int:
         scenario_unregister_removes_token,
         scenario_empty_payload_rejected,
         scenario_token_replace_is_idempotent,
+        scenario_registration_survives_reload_and_revocation,
     ]
     for s in scenarios:
         s()

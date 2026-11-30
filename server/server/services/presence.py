@@ -222,6 +222,10 @@ class PresenceService:
             if not (session.user_id == user_id and session.device_id == device_id)
         }
         device.active = False
+        self._state.push_tokens = [
+            token for token in self._state.push_tokens
+            if (token.user_id, token.device_id) != (user_id, device_id)
+        ]
         self._state.save_runtime_state()
         # M116: drop the cached entry so the next read recomputes against the
         # newly trimmed sessions table.

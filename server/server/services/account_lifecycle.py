@@ -182,6 +182,12 @@ class AccountLifecycleService:
         self._state.pinned_conversations.pop(user_id, None)
         self._state.archived_conversations.pop(user_id, None)
 
+        self._state.account_settings.pop(user_id, None)
+        self._state.account_features.pop(user_id, None)
+        self._state.contact_aliases.pop(user_id, None)
+        for aliases in self._state.contact_aliases.values():
+            aliases.pop(user_id, None)
+
         self._state.users.pop(user_id, None)
         self._state.save_runtime_state()
 

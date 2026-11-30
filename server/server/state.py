@@ -161,8 +161,7 @@ class DraftRecord:
 class PushTokenRecord:
     """Mobile push registration: maps (user_id, device_id) to a platform-issued
     token (FCM/APNs/WNS). The server uses these to wake mobile clients when
-    their TCP control plane is offline. Persisted in-memory for now; future
-    work can add SQLite/Postgres rows alongside SessionRecord."""
+    their TCP control plane is offline."""
     user_id: str
     device_id: str
     platform: str
@@ -235,10 +234,7 @@ class InMemoryState:
         self.account_settings: dict[str, dict[str, object]] = {}
         self.account_features: dict[str, dict[str, object]] = {}
         self.attachments: dict[str, AttachmentRecord] = {}
-        # Push tokens are kept in a flat list because (user_id, device_id) can
-        # have multiple tokens (e.g., FCM rotates tokens) and we want fan-out
-        # to be O(N) anyway. Not persisted to JSON/SQLite/PG yet — see M84
-        # checkpoint and PA-008 in 08-atlas-task-library.md.
+        # One registration per account, device and platform.
         self.push_tokens: list[PushTokenRecord] = []
         # M98: per-user block relations and conversation mute preferences.
         self.blocked_users: dict[str, list[BlockedUserEntry]] = {}
@@ -319,6 +315,7 @@ class InMemoryState:
                 for owner, entries in self.blocked_users.items() for entry in entries
             ],
             "conversation_mutes": [asdict(entry) for entry in self.conversation_mutes.values()],
+            "push_tokens": [asdict(token) for token in self.push_tokens],
             "drafts": [asdict(draft) for draft in self.drafts.values()],
             "conversation_flags": self._conversation_flag_rows(),
         }
@@ -477,6 +474,7 @@ class InMemoryState:
             for entry in payload.get("conversation_mutes", [])
         }
 
+        self.push_tokens = [PushTokenRecord(**entry) for entry in payload.get("push_tokens", [])]
         self.drafts = {
             (entry["user_id"], entry["conversation_id"]): DraftRecord(**entry)
             for entry in payload.get("drafts", [])
@@ -569,6 +567,11 @@ class InMemoryState:
             CREATE TABLE IF NOT EXISTS conversation_mutes (user_id TEXT NOT NULL, conversation_id TEXT NOT NULL, muted_until_ms BIGINT NOT NULL, PRIMARY KEY (user_id, conversation_id));
             CREATE TABLE IF NOT EXISTS drafts (user_id TEXT NOT NULL, conversation_id TEXT NOT NULL, text TEXT NOT NULL, reply_to_message_id TEXT NOT NULL, updated_at_ms BIGINT NOT NULL, PRIMARY KEY (user_id, conversation_id));
             CREATE TABLE IF NOT EXISTS conversation_flags (user_id TEXT NOT NULL, conversation_id TEXT NOT NULL, flag TEXT NOT NULL, CHECK (flag IN ('pinned', 'archived')), PRIMARY KEY (user_id, conversation_id, flag));
+            CREATE TABLE IF NOT EXISTS contact_aliases (owner_user_id TEXT NOT NULL, target_user_id TEXT NOT NULL, display_name TEXT NOT NULL, PRIMARY KEY (owner_user_id, target_user_id));
+            CREATE TABLE IF NOT EXISTS conversation_reports (report_index BIGINT PRIMARY KEY, conversation_id TEXT NOT NULL, reporter_user_id TEXT NOT NULL, reason TEXT NOT NULL, comment TEXT NOT NULL, created_at_ms BIGINT NOT NULL);
+            CREATE TABLE IF NOT EXISTS account_settings (user_id TEXT PRIMARY KEY, payload TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS account_features (user_id TEXT PRIMARY KEY, payload TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS push_tokens (user_id TEXT NOT NULL, device_id TEXT NOT NULL, platform TEXT NOT NULL, token TEXT NOT NULL, registered_at_ms BIGINT NOT NULL, PRIMARY KEY (user_id, device_id, platform));
             CREATE TABLE IF NOT EXISTS contacts (
               owner_user_id TEXT NOT NULL,
               target_user_id TEXT NOT NULL,
@@ -617,8 +620,30 @@ class InMemoryState:
             conn.execute("BEGIN IMMEDIATE")
             for table in ("users", "devices", "sessions", "conversations", "remote_sessions",
                           "contacts", "attachments", "blocked_users", "conversation_mutes",
-                          "drafts", "conversation_flags"):
+                          "drafts", "conversation_flags", "contact_aliases",
+                          "conversation_reports", "account_settings", "account_features", "push_tokens"):
                 conn.execute(f"DELETE FROM {table}")
+            conn.executemany(
+                "INSERT INTO contact_aliases (owner_user_id, target_user_id, display_name) VALUES (?, ?, ?)",
+                [(owner, target, name) for owner, aliases in self.contact_aliases.items() for target, name in aliases.items()],
+            )
+            conn.executemany(
+                "INSERT INTO conversation_reports (report_index, conversation_id, reporter_user_id, reason, comment, created_at_ms) VALUES (?, ?, ?, ?, ?, ?)",
+                [(i, item["conversation_id"], item["reporter_user_id"], item["reason"], item.get("comment", ""), item.get("created_at_ms", 0)) for i, item in enumerate(self.conversation_reports)],
+            )
+            conn.executemany(
+                "INSERT INTO account_settings (user_id, payload) VALUES (?, ?)",
+                [(uid, json.dumps(value)) for uid, value in self.account_settings.items()],
+            )
+            conn.executemany(
+                "INSERT INTO account_features (user_id, payload) VALUES (?, ?)",
+                [(uid, json.dumps(value)) for uid, value in self.account_features.items()],
+            )
+            conn.executemany(
+                "INSERT INTO push_tokens (user_id, device_id, platform, token, registered_at_ms) VALUES (?, ?, ?, ?, ?)",
+                [(row.user_id, row.device_id, row.platform, row.token, row.registered_at_ms)
+                 for row in self.push_tokens],
+            )
             conn.executemany(
                 "INSERT INTO drafts (user_id, conversation_id, text, reply_to_message_id, updated_at_ms) VALUES (?, ?, ?, ?, ?)",
                 [(row["user_id"], row["conversation_id"], row["text"], row["reply_to_message_id"], row["updated_at_ms"]) for row in [asdict(draft) for draft in self.drafts.values()]],
@@ -852,6 +877,10 @@ class InMemoryState:
             ).fetchall():
                 contacts.setdefault(owner, []).append(target)
             payload["contacts"] = contacts
+            payload["push_tokens"] = [
+                dict(zip(("user_id", "device_id", "platform", "token", "registered_at_ms"), row))
+                for row in conn.execute("SELECT user_id, device_id, platform, token, registered_at_ms FROM push_tokens ORDER BY registered_at_ms")
+            ]
             payload["blocked_users"] = [
                 dict(zip(("owner_user_id", "target_user_id", "blocked_at_ms"), row))
                 for row in conn.execute(
@@ -870,4 +899,14 @@ class InMemoryState:
                 dict(zip(('user_id', 'conversation_id', 'flag'), row))
                 for row in conn.execute("SELECT user_id, conversation_id, flag FROM conversation_flags")
             ]
+            contact_aliases = {}
+            for owner, target, name in conn.execute("SELECT owner_user_id, target_user_id, display_name FROM contact_aliases"):
+                contact_aliases.setdefault(owner, {})[target] = name
+            payload["contact_aliases"] = contact_aliases
+            conversation_reports = [dict(zip(("conversation_id", "reporter_user_id", "reason", "comment", "created_at_ms"), row)) for row in conn.execute("SELECT conversation_id, reporter_user_id, reason, comment, created_at_ms FROM conversation_reports ORDER BY report_index")]
+            payload["conversation_reports"] = conversation_reports
+            account_settings = {uid: json.loads(value) for uid, value in conn.execute("SELECT user_id, payload FROM account_settings")}
+            payload["account_settings"] = account_settings
+            account_features = {uid: json.loads(value) for uid, value in conn.execute("SELECT user_id, payload FROM account_features")}
+            payload["account_features"] = account_features
             self._apply_payload(payload)

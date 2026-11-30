@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-POSTGRES_SCHEMA_VERSION = 8
+POSTGRES_SCHEMA_VERSION = 10
 
 
 class PostgresStateRepository:
@@ -163,6 +163,31 @@ class PostgresStateRepository:
                 )
                 cur.execute(
                     """
+                    CREATE TABLE IF NOT EXISTS contact_aliases (owner_user_id TEXT NOT NULL, target_user_id TEXT NOT NULL, display_name TEXT NOT NULL, PRIMARY KEY (owner_user_id, target_user_id))
+                    """
+                )
+                cur.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS conversation_reports (report_index BIGINT PRIMARY KEY, conversation_id TEXT NOT NULL, reporter_user_id TEXT NOT NULL, reason TEXT NOT NULL, comment TEXT NOT NULL, created_at_ms BIGINT NOT NULL)
+                    """
+                )
+                cur.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS account_settings (user_id TEXT PRIMARY KEY, payload TEXT NOT NULL)
+                    """
+                )
+                cur.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS account_features (user_id TEXT PRIMARY KEY, payload TEXT NOT NULL)
+                    """
+                )
+                cur.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS push_tokens (user_id TEXT NOT NULL, device_id TEXT NOT NULL, platform TEXT NOT NULL, token TEXT NOT NULL, registered_at_ms BIGINT NOT NULL, PRIMARY KEY (user_id, device_id, platform))
+                    """
+                )
+                cur.execute(
+                    """
                     CREATE TABLE IF NOT EXISTS contacts (
                       owner_user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
                       target_user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
@@ -223,7 +248,7 @@ class PostgresStateRepository:
                     """,
                     (
                         POSTGRES_SCHEMA_VERSION,
-                        "persist profile and conversation avatar references",
+                        "persist device push registrations",
                     ),
                 )
 
@@ -315,6 +340,31 @@ class PostgresStateRepository:
         rest_payload: dict[str, Any] = {}
         with self._connect() as conn:
             with conn.cursor() as cur:
+                cur.execute("DELETE FROM contact_aliases")
+                cur.executemany(
+                    "INSERT INTO contact_aliases (owner_user_id, target_user_id, display_name) VALUES (%s, %s, %s)",
+                    [(owner, target, name) for owner, aliases in payload.get("contact_aliases", {}).items() for target, name in aliases.items()],
+                )
+                cur.execute("DELETE FROM conversation_reports")
+                cur.executemany(
+                    "INSERT INTO conversation_reports (report_index, conversation_id, reporter_user_id, reason, comment, created_at_ms) VALUES (%s, %s, %s, %s, %s, %s)",
+                    [(i, item["conversation_id"], item["reporter_user_id"], item["reason"], item.get("comment", ""), item.get("created_at_ms", 0)) for i, item in enumerate(payload.get("conversation_reports", []))],
+                )
+                cur.execute("DELETE FROM account_settings")
+                cur.executemany(
+                    "INSERT INTO account_settings (user_id, payload) VALUES (%s, %s)",
+                    [(uid, json.dumps(value)) for uid, value in payload.get("account_settings", {}).items()],
+                )
+                cur.execute("DELETE FROM account_features")
+                cur.executemany(
+                    "INSERT INTO account_features (user_id, payload) VALUES (%s, %s)",
+                    [(uid, json.dumps(value)) for uid, value in payload.get("account_features", {}).items()],
+                )
+                cur.execute("DELETE FROM push_tokens")
+                cur.executemany(
+                    "INSERT INTO push_tokens (user_id, device_id, platform, token, registered_at_ms) VALUES (%(user_id)s, %(device_id)s, %(platform)s, %(token)s, %(registered_at_ms)s)",
+                    payload.get("push_tokens", []),
+                )
                 cur.execute("DELETE FROM drafts")
                 cur.executemany(
                     "INSERT INTO drafts (user_id, conversation_id, text, reply_to_message_id, updated_at_ms) VALUES (%(user_id)s, %(conversation_id)s, %(text)s, %(reply_to_message_id)s, %(updated_at_ms)s)",
@@ -688,7 +738,27 @@ class PostgresStateRepository:
                 drafts = [dict(zip(('user_id', 'conversation_id', 'text', 'reply_to_message_id', 'updated_at_ms'), row)) for row in cur.fetchall()]
                 cur.execute("SELECT user_id, conversation_id, flag FROM conversation_flags")
                 conversation_flags = [dict(zip(('user_id', 'conversation_id', 'flag'), row)) for row in cur.fetchall()]
+                cur.execute("SELECT owner_user_id, target_user_id, display_name FROM contact_aliases")
+                contact_aliases = {}
+                for owner, target, name in cur.fetchall():
+                    contact_aliases.setdefault(owner, {})[target] = name
+                cur.execute("SELECT conversation_id, reporter_user_id, reason, comment, created_at_ms FROM conversation_reports ORDER BY report_index")
+                conversation_reports = [dict(zip(("conversation_id", "reporter_user_id", "reason", "comment", "created_at_ms"), row)) for row in cur.fetchall()]
+                cur.execute("SELECT user_id, payload FROM account_settings")
+                account_settings = {uid: json.loads(value) for uid, value in cur.fetchall()}
+                cur.execute("SELECT user_id, payload FROM account_features")
+                account_features = {uid: json.loads(value) for uid, value in cur.fetchall()}
+                cur.execute("SELECT user_id, device_id, platform, token, registered_at_ms FROM push_tokens ORDER BY registered_at_ms")
+                push_tokens = [
+                    dict(zip(("user_id", "device_id", "platform", "token", "registered_at_ms"), row))
+                    for row in cur.fetchall()
+                ]
                 return {
+                    "push_tokens": push_tokens,
+                    "contact_aliases": contact_aliases,
+                    "conversation_reports": conversation_reports,
+                    "account_settings": account_settings,
+                    "account_features": account_features,
                     "conversation_flags": conversation_flags,
                     "drafts": drafts,
                     "blocked_users": blocked,

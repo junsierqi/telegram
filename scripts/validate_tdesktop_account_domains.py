@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -98,7 +99,32 @@ def scenario_account_features_roundtrip() -> None:
 def main() -> int:
     scenario_account_settings_roundtrip()
     scenario_account_features_roundtrip()
-    print("\nAll 2/2 tdesktop account-domain scenarios passed.")
+    with tempfile.TemporaryDirectory(prefix="account-metadata-") as directory:
+        from scripts.validate_tdesktop_parity_backend import dispatch as contact_dispatch
+        for options in (
+            {"state_file": str(Path(directory) / "state.json")},
+            {"db_file": str(Path(directory) / "state.sqlite")},
+        ):
+            app = ServerApplication(**options)
+            actor = login(app)
+            settings = dispatch(app, actor, MessageType.ACCOUNT_SETTINGS_UPDATE_REQUEST,
+                                {"notifications_enabled": False}, 2)
+            features = dispatch(app, actor, MessageType.ACCOUNT_FEATURES_UPDATE_REQUEST,
+                                {"emoji_status": "fixture"}, 3)
+            assert settings["type"] == "account_settings_response" and features["type"] == "account_features_response"
+            assert contact_dispatch(app, actor, MessageType.CONTACT_ADD, {"target_user_id": "u_bob"}, 4)["type"] == "contact_list_response"
+            contact_dispatch(app, actor, MessageType.CONTACT_EDIT, {"target_user_id": "u_bob", "display_name": "Fixture alias"}, 5)
+            report = dispatch(app, actor, MessageType.REPORT_CONVERSATION_REQUEST,
+                              {"conversation_id": "conv_alice_bob", "reason": "Spam", "comment": "fixture only"}, 6)
+            assert report["type"] == "report_conversation_response"
+            reports = list(app.state.conversation_reports)
+            restored = ServerApplication(**options)
+            assert dispatch(restored, actor, MessageType.ACCOUNT_SETTINGS_GET_REQUEST, {}, 7)["payload"] == settings["payload"]
+            assert dispatch(restored, actor, MessageType.ACCOUNT_FEATURES_GET_REQUEST, {}, 8)["payload"] == features["payload"]
+            contacts = contact_dispatch(restored, actor, MessageType.CONTACT_LIST_REQUEST, {}, 9)
+            assert contacts["payload"]["contacts"][0]["display_name"] == "Fixture alias"
+            assert restored.state.conversation_reports == reports
+    print("\nAll 3/3 tdesktop account-domain scenarios passed.")
     return 0
 
 
