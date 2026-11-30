@@ -1,0 +1,95 @@
+"""Verify private broadcast channels against the real TCP service and storage."""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from scripts.validate_connection_resume import Peer, local_server
+from server.server.app import ServerApplication
+from server.server.protocol import MessageType
+
+
+def error(peer, operation, payload, code):
+    reply = peer.request(operation, payload)
+    assert reply["type"] == "error" and reply["payload"]["code"] == code, (operation, reply["payload"])
+
+
+def snapshot(peer, channel_id):
+    reply = peer.request(MessageType.CONVERSATION_SYNC, {})
+    return next((row for row in reply["payload"]["conversations"] if row["conversation_id"] == channel_id), None)
+
+
+def check_channel(**storage):
+    app = ServerApplication(**storage)
+    create = MessageType.CONVERSATION_CREATE
+    send = MessageType.MESSAGE_SEND
+    roles = MessageType.CONVERSATION_ROLE_UPDATE_REQUEST
+    posting_denied = "channel_post_forbidden"
+    with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
+        alice.login("alice")
+        bob.login("bob")
+        error(alice, create, {"peer_kind": "unknown"}, "invalid_conversation_kind")
+        error(alice, create, {"peer_kind": "channel", "title": "  "}, "channel_title_required")
+        error(alice, create, {"peer_kind": "channel", "title": "Channel", "participant_user_ids": "u_bob"},
+              "invalid_registration_payload")
+        created = alice.request(create, {"peer_kind": "channel", "title": " Fixture channel "})
+        assert created["type"] == "conversation_updated"
+        channel = created["payload"]
+        assert channel["peer_kind"] == "channel" and channel["title"] == "Fixture channel"
+        assert channel["roles"] == {"u_alice": "owner"}
+        channel_id = channel["conversation_id"]
+        target = {"conversation_id": channel_id}
+        error(alice, MessageType.CONVERSATION_LEAVE_REQUEST, {**target, "confirmed": True}, "channel_owner_cannot_leave")
+        assert snapshot(bob, channel_id) is None
+        error(bob, send, {**target, "text": "unauthorized"}, "conversation_access_denied")
+
+        first = alice.request(send, {**target, "text": "Owner broadcast"})
+        assert first["type"] == "message_deliver"
+        post = {**target, "message_id": first["payload"]["message_id"]}
+        assert alice.request(MessageType.CONVERSATION_ADD_PARTICIPANT, {**target, "user_id": "u_bob"})["type"] == "conversation_updated"
+        assert snapshot(bob, channel_id)["messages"][0]["text"] == "Owner broadcast"
+        for method, params in (
+            (send, {**target, "text": "blocked", "scheduled_at_ms": 9_000_000_000_000}),
+            (MessageType.MESSAGE_FORWARD, {"source_conversation_id": channel_id, "source_message_id": post["message_id"],
+                                          "target_conversation_id": channel_id}),
+            (MessageType.MESSAGE_SEND_ATTACHMENT, {**target, "filename": "x.txt", "size_bytes": 1, "content_b64": "YQ=="}),
+            (MessageType.ATTACHMENT_UPLOAD_INIT_REQUEST, {**target, "filename": "x.txt", "total_size_bytes": 1}),
+            (MessageType.POLL_CREATE_REQUEST, {**target, "question": "Question", "options": ["A", "B"]}),
+            (MessageType.MESSAGE_PIN, post),
+        ):
+            error(bob, method, params, posting_denied)
+        assert bob.request(MessageType.MESSAGE_READ, {**target, "message_id": post["message_id"]})["type"] == "message_read_update"
+        promotion = alice.request(roles, {**target, "target_user_id": "u_bob", "role": "admin"})
+        assert promotion["payload"]["roles"]["u_bob"] == "admin"
+        poll = bob.request(MessageType.POLL_CREATE_REQUEST, {**target, "question": "Question", "options": ["A", "B"]})
+        assert poll["type"] == "poll_updated"
+        poll_id = poll["payload"]["message_id"]
+
+    if storage:
+        app = ServerApplication(**storage)
+    with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
+        alice.login("alice")
+        bob.login("bob")
+        restored = snapshot(bob, channel_id)
+        assert restored["peer_kind"] == "channel" and restored["roles"]["u_bob"] == "admin"
+        edited = bob.request(MessageType.MESSAGE_EDIT, {**post, "text": "Moderated"})
+        assert edited["type"] == "message_edited"
+        assert bob.request(send, {**target, "text": "Admin broadcast"})["type"] == "message_deliver"
+        assert alice.request(roles, {**target, "target_user_id": "u_bob", "role": "member"})["type"] == "conversation_updated"
+        error(bob, send, {**target, "text": "after demotion"}, posting_denied)
+        error(bob, MessageType.POLL_CLOSE_REQUEST, {**target, "message_id": poll_id}, posting_denied)
+        assert bob.request(MessageType.POLL_VOTE_REQUEST, {**target, "message_id": poll_id, "option_indices": [0]})["type"] == "poll_updated"
+        assert alice.request(MessageType.CONVERSATION_REMOVE_PARTICIPANT, {**target, "user_id": "u_bob"})["type"] == "conversation_updated"
+        assert snapshot(bob, channel_id) is None
+        assert snapshot(alice, channel_id)["peer_kind"] == "channel"
+        assert snapshot(alice, "conv_alice_bob")["peer_kind"] == "user"
+
+
+if __name__ == "__main__":
+    with TemporaryDirectory(prefix="channel-service-") as directory:
+        check_channel(state_file=str(Path(directory) / "state.json"))
+        check_channel(db_file=str(Path(directory) / "state.sqlite3"))
+    print("[ok] channel type, subscription, broadcasts, permissions and storage reload")

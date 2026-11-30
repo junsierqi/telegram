@@ -654,6 +654,7 @@ class ServerApplication:
                     )
                 else:
                     assert isinstance(payload, PollCloseRequestPayload)
+                    self.chat_service.require_post_management(payload.conversation_id, session.user_id)
                     msg = self.polls_service.close(
                         conversation_id=payload.conversation_id,
                         message_id=payload.message_id,
@@ -1503,6 +1504,7 @@ class ServerApplication:
                     creator_user_id=session.user_id,
                     other_user_ids=payload.participant_user_ids,
                     title=payload.title,
+                    peer_kind=payload.peer_kind,
                 )
                 self._fanout_to_conversation(
                     conversation_id=descriptor.conversation_id,

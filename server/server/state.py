@@ -88,6 +88,13 @@ class ConversationRecord:
     # default to "member" for backwards compatibility with old
     # conversations created before M103 (and seeded fixtures).
     roles: dict[str, str] = field(default_factory=dict)
+    peer_kind: str = ""
+
+    @property
+    def effective_peer_kind(self) -> str:
+        if self.peer_kind in ("user", "group", "channel"):
+            return self.peer_kind
+        return "group" if self.roles or len(self.participant_user_ids) > 2 else "user"
 
 
 @dataclass(slots=True)
@@ -422,6 +429,7 @@ class InMemoryState:
                     changes=[dict(change) for change in entry.get("changes", [])],
                     roles=dict(entry.get("roles", {})),
                     avatar_attachment_id=entry.get("avatar_attachment_id", ""),
+                    peer_kind=entry.get("peer_kind", ""),
                 )
                 for entry in conversations
             }
@@ -628,6 +636,8 @@ class InMemoryState:
             conn.execute("ALTER TABLE conversations ADD COLUMN changes_json TEXT NOT NULL DEFAULT '[]'")
         if "roles_json" not in columns:
             conn.execute("ALTER TABLE conversations ADD COLUMN roles_json TEXT NOT NULL DEFAULT '{}'")
+        if "peer_kind" not in columns:
+            conn.execute("ALTER TABLE conversations ADD COLUMN peer_kind TEXT NOT NULL DEFAULT ''")
         if "avatar_attachment_id" not in columns:
             conn.execute("ALTER TABLE conversations ADD COLUMN avatar_attachment_id TEXT NOT NULL DEFAULT ''")
         rs_columns = {
@@ -726,8 +736,8 @@ class InMemoryState:
                 """
                 INSERT INTO conversations
                 (conversation_id, participant_user_ids_json, messages_json, title, read_markers_json,
-                 change_seq, changes_json, roles_json, avatar_attachment_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 change_seq, changes_json, roles_json, avatar_attachment_id, peer_kind)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 [
                     (
@@ -740,6 +750,7 @@ class InMemoryState:
                         json.dumps(c.changes),
                         json.dumps(c.roles),
                         c.avatar_attachment_id,
+                        c.peer_kind,
                     )
                     for c in self.conversations.values()
                 ],
@@ -854,11 +865,12 @@ class InMemoryState:
                         "changes": json.loads(row[6]),
                         "roles": json.loads(row[7]),
                         "avatar_attachment_id": row[8],
+                        "peer_kind": row[9],
                     }
                     for row in conn.execute(
                         """
                         SELECT conversation_id, participant_user_ids_json, messages_json,
-                               title, read_markers_json, change_seq, changes_json, roles_json, avatar_attachment_id
+                               title, read_markers_json, change_seq, changes_json, roles_json, avatar_attachment_id, peer_kind
                         FROM conversations
                         """
                     ).fetchall()

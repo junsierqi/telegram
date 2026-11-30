@@ -509,9 +509,20 @@ class ChatService:
         creator_user_id: str,
         other_user_ids: list[str],
         title: str = "",
+        peer_kind: str = "group",
     ) -> ConversationDescriptor:
+        if peer_kind not in ("group", "channel"):
+            raise ServiceError(ErrorCode.INVALID_CONVERSATION_KIND)
+        if not isinstance(title, str) or not isinstance(other_user_ids, list):
+            raise ServiceError(ErrorCode.INVALID_REGISTRATION_PAYLOAD)
+        if peer_kind == "channel":
+            title = title.strip()
+            if not 1 <= len(title) <= 128:
+                raise ServiceError(ErrorCode.CHANNEL_TITLE_REQUIRED)
         participants: list[str] = [creator_user_id]
         for uid in other_user_ids:
+            if not isinstance(uid, str):
+                raise ServiceError(ErrorCode.INVALID_REGISTRATION_PAYLOAD)
             if uid == creator_user_id:
                 continue
             if uid in participants:
@@ -520,7 +531,7 @@ class ChatService:
                 raise ServiceError(ErrorCode.UNKNOWN_USER)
             self._require_group_invite_allowed(creator_user_id, uid)
             participants.append(uid)
-        if len(participants) < 2:
+        if peer_kind == "group" and len(participants) < 2:
             raise ServiceError(ErrorCode.CONVERSATION_TOO_FEW_PARTICIPANTS)
 
         conversation_id = f"conv_{self._conversation_counter}"
@@ -530,6 +541,7 @@ class ChatService:
             participant_user_ids=participants,
             messages=[],
             title=title,
+            peer_kind=peer_kind,
         )
         # M103: creator becomes the owner. Other participants are
         # implicit members (no entry until promoted).
@@ -546,7 +558,8 @@ class ChatService:
         # conversations with an empty roles map are exempt — gating
         # only applies once a conversation has been explicitly stamped
         # with roles via create_conversation, including two-person groups.
-        if conversation.roles and self._role_of(conversation, actor_user_id) not in ("owner", "admin"):
+        if ((conversation.roles or conversation.effective_peer_kind == "channel")
+                and self._role_of(conversation, actor_user_id) not in ("owner", "admin")):
             raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED)
         if new_user_id not in self._state.users:
             raise ServiceError(ErrorCode.UNKNOWN_USER)
@@ -573,11 +586,14 @@ class ChatService:
         conversation = self._require_participant(conversation_id, actor_user_id)
         if target_user_id not in conversation.participant_user_ids:
             raise ServiceError(ErrorCode.CONVERSATION_PARTICIPANT_NOT_PRESENT)
-        # M103: gate remove on role for groups. Self-removal (leaving)
-        # is always allowed. Owner can never be removed via this RPC —
+        if (conversation.effective_peer_kind == "channel" and target_user_id == actor_user_id
+                and self._role_of(conversation, target_user_id) == "owner"):
+            raise ServiceError(ErrorCode.CHANNEL_OWNER_CANNOT_LEAVE)
+        # Gate removal on roles for managed groups and channels. An owner
+        # cannot be removed by another member via this RPC —
         # they must transfer ownership first (out of scope for M103).
         # Legacy/seeded conversations (empty roles map) skip gating.
-        if conversation.roles and target_user_id != actor_user_id:
+        if (conversation.roles or conversation.effective_peer_kind == "channel") and target_user_id != actor_user_id:
             actor_role = self._role_of(conversation, actor_user_id)
             target_role = self._role_of(conversation, target_user_id)
             if actor_role not in ("owner", "admin"):
@@ -659,9 +675,9 @@ class ChatService:
         message_id: str,
         new_text: str,
     ) -> MessageEditedPayload:
-        conversation = self._require_participant(conversation_id, actor_user_id)
+        conversation = self.require_post_management(conversation_id, actor_user_id)
         message = self._find_message(conversation, message_id)
-        if message["sender_user_id"] != actor_user_id:
+        if message["sender_user_id"] != actor_user_id and conversation.effective_peer_kind != "channel":
             raise ServiceError(ErrorCode.MESSAGE_EDIT_DENIED)
         if message.get("deleted"):
             raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
@@ -691,9 +707,9 @@ class ChatService:
         actor_user_id: str,
         message_id: str,
     ) -> MessageDeletedPayload:
-        conversation = self._require_participant(conversation_id, actor_user_id)
+        conversation = self.require_post_management(conversation_id, actor_user_id)
         message = self._find_message(conversation, message_id)
-        if message["sender_user_id"] != actor_user_id:
+        if message["sender_user_id"] != actor_user_id and conversation.effective_peer_kind != "channel":
             raise ServiceError(ErrorCode.MESSAGE_DELETE_DENIED)
         if message.get("deleted"):
             raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
@@ -813,7 +829,7 @@ class ChatService:
         message_id: str,
         pinned: bool,
     ) -> MessagePinUpdatedPayload:
-        conversation = self._require_participant(conversation_id, actor_user_id)
+        conversation = self.require_post_management(conversation_id, actor_user_id)
         message = self._find_message(conversation, message_id)
         if message.get("deleted"):
             raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
@@ -971,12 +987,19 @@ class ChatService:
         )
 
     def require_message_delivery(self, conversation_id: str, user_id: str) -> ConversationRecord:
-        conversation = self._require_participant(conversation_id, user_id)
-        if len(conversation.participant_user_ids) != 2:
+        conversation = self.require_post_management(conversation_id, user_id)
+        if conversation.effective_peer_kind == "channel" or len(conversation.participant_user_ids) != 2:
             return conversation
         recipient = next((peer for peer in conversation.participant_user_ids if peer != user_id), "")
         if any(entry.target_user_id == user_id for entry in self._state.blocked_users.get(recipient, ())):
             raise ServiceError(ErrorCode.BLOCKED_BY_RECIPIENT)
+        return conversation
+
+    def require_post_management(self, conversation_id: str, user_id: str) -> ConversationRecord:
+        conversation = self._require_participant(conversation_id, user_id)
+        if (conversation.effective_peer_kind == "channel"
+                and self._role_of(conversation, user_id) not in ("owner", "admin")):
+            raise ServiceError(ErrorCode.CHANNEL_POST_FORBIDDEN)
         return conversation
 
     def _require_participant(
@@ -1059,7 +1082,7 @@ class ChatService:
             has_more=has_more,
             avatar_attachment_id=conversation.avatar_attachment_id,
             roles=dict(conversation.roles),
-            peer_kind="group" if conversation.roles or len(conversation.participant_user_ids) > 2 else "user",
+            peer_kind=conversation.effective_peer_kind,
             full_snapshot=messages is None,
         )
 

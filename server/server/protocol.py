@@ -47,6 +47,10 @@ class ErrorCode(StrEnum):
     CONVERSATION_PARTICIPANT_ALREADY_PRESENT = "conversation_participant_already_present"
     CONVERSATION_PARTICIPANT_NOT_PRESENT = "conversation_participant_not_present"
     CONVERSATION_TOO_FEW_PARTICIPANTS = "conversation_too_few_participants"
+    INVALID_CONVERSATION_KIND = "invalid_conversation_kind"
+    CHANNEL_TITLE_REQUIRED = "channel_title_required"
+    CHANNEL_POST_FORBIDDEN = "channel_post_forbidden"
+    CHANNEL_OWNER_CANNOT_LEAVE = "channel_owner_cannot_leave"
     UNKNOWN_MESSAGE = "unknown_message"
     MESSAGE_EDIT_DENIED = "message_edit_denied"
     MESSAGE_DELETE_DENIED = "message_delete_denied"
@@ -145,6 +149,10 @@ _ERROR_MESSAGES: dict[ErrorCode, str] = {
     ErrorCode.CONVERSATION_PARTICIPANT_ALREADY_PRESENT: "That user is already a participant in this conversation.",
     ErrorCode.CONVERSATION_PARTICIPANT_NOT_PRESENT: "That user is not a participant in this conversation.",
     ErrorCode.CONVERSATION_TOO_FEW_PARTICIPANTS: "A conversation must have at least two participants.",
+    ErrorCode.INVALID_CONVERSATION_KIND: "Choose a group or channel.",
+    ErrorCode.CHANNEL_TITLE_REQUIRED: "Enter a channel title of one to 128 characters.",
+    ErrorCode.CHANNEL_POST_FORBIDDEN: "Only the channel owner and administrators can manage posts.",
+    ErrorCode.CHANNEL_OWNER_CANNOT_LEAVE: "The owner cannot leave this channel.",
     ErrorCode.UNKNOWN_MESSAGE: "No message matches that id in this conversation.",
     ErrorCode.MESSAGE_EDIT_DENIED: "Only the original sender can edit this message.",
     ErrorCode.MESSAGE_DELETE_DENIED: "Only the original sender can delete this message.",
@@ -1013,6 +1021,7 @@ class MessageSearchResponsePayload:
 class ConversationCreateRequestPayload:
     participant_user_ids: list[str]
     title: str = ""
+    peer_kind: str = "group"
 
 
 @dataclass(slots=True)
@@ -1605,8 +1614,9 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         )
     if message_type == MessageType.CONVERSATION_CREATE:
         return ConversationCreateRequestPayload(
-            participant_user_ids=list(payload.get("participant_user_ids", [])),
+            participant_user_ids=payload.get("participant_user_ids", []),
             title=payload.get("title", ""),
+            peer_kind=payload.get("peer_kind", "group"),
         )
     if message_type in (
         MessageType.CONVERSATION_ADD_PARTICIPANT,
