@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import time
+from contextvars import ContextVar
 from dataclasses import asdict, replace
 from typing import Any, Callable
 
@@ -248,7 +249,7 @@ class ServerApplication:
             self.state, attachment_store=attachments, voice_privacy=self.voice_privacy,
             business_automation=self.business_automation,
             is_online=lambda user_id: self.presence_service.is_user_online(user_id),
-            on_business_reply=lambda delivery: self._publish_sent_message(delivery, ""),
+            on_business_reply=self._defer_business_reply,
             archive_service=self.archive_service, on_preference_change=self._push_delivery_preferences,
             on_scheduled_delivery=self._push_scheduled_delivery,
             on_auto_delete=self._push_auto_delete,
@@ -305,14 +306,17 @@ class ServerApplication:
         # set_push_dispatch_worker / a custom transport_for callback.
         self.push_dispatch_worker = PushDispatchWorker(self.push_token_service)
         self.connection_registry = connection_registry or ConnectionRegistry()
+        self._business_replies: ContextVar[list[MessageDeliverPayload] | None] = ContextVar("business_replies", default=None)
 
-    def dispatch(self, message: dict[str, Any]) -> dict[str, Any]:
+    def dispatch(self, message: dict[str, Any], *,
+                 business_replies: list[MessageDeliverPayload] | None = None) -> dict[str, Any]:
         # Wrap the real dispatcher so every inbound request gets a counter +
         # latency histogram tagged by message_type + outcome (ok|error).
         # Using the wall clock works because this is for monitoring, not
         # security; FakeClock is fine in tests too.
         start = time.time()
         message_type = message.get("type") or "unknown"
+        pending = self._business_replies.set(business_replies)
         try:
             response = self._dispatch_inner(message)
         except Exception:
@@ -321,6 +325,8 @@ class ServerApplication:
                 labels={"type": message_type, "outcome": "exception"},
             )
             raise
+        finally:
+            self._business_replies.reset(pending)
         if response.get("type") == MessageType.CONVERSATION_UPDATED.value:
             descriptor = response.get("payload", {})
             user = response.get("actor_user_id", "")
@@ -3321,6 +3327,17 @@ class ServerApplication:
                 conversation_id=message.conversation_id, sender_user_id=message.sender_user_id,
                 body_summary=notification_text(message.text, message.formatting),
             )
+
+    def _defer_business_reply(self, delivery: MessageDeliverPayload) -> None:
+        pending = self._business_replies.get()
+        if pending is None:
+            self._publish_sent_message(delivery, "")
+        else:
+            pending.append(delivery)
+
+    def publish_business_replies(self, replies: list[MessageDeliverPayload]) -> None:
+        for reply in replies:
+            self._publish_sent_message(reply, "")
 
     def _push_scheduled_snapshot(self, conversation_id: str, actor_user_id: str, origin_session_id: str) -> None:
         try:

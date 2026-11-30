@@ -34085,7 +34085,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                         "enabling an automatic reply did not reveal the template entry");
                     template_button->click();
                     auto* editor_page = qobject_cast<QDialog*>(first_top_level("businessTemplateModal"));
-                    auto* editor = editor_page ? editor_page->findChild<desktop_ui::NativeBusinessTemplateEditor*>() : nullptr;
+                    auto* editor = editor_page ? dynamic_cast<desktop_ui::NativeBusinessTemplateEditor*>(
+                        editor_page->findChild<QWidget*>("businessTemplateEditor")) : nullptr;
                     require(editor, "the automatic reply template editor did not open");
                     editor->composer()->setText(QString::fromUtf8(content));
                     editor_page->findChild<QPushButton*>("businessTemplateSend")->click();

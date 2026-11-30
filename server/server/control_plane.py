@@ -34,9 +34,10 @@ class _ControlPlaneHandler(socketserver.StreamRequestHandler):
                 if not raw_line:
                     return
 
+                business_replies = []
                 try:
                     message = json.loads(raw_line.decode("utf-8"))
-                    response = app.dispatch(message)
+                    response = app.dispatch(message, business_replies=business_replies)
                 except Exception as exc:  # pragma: no cover - debug path
                     response = make_response(
                         MessageType.ERROR,
@@ -71,7 +72,11 @@ class _ControlPlaneHandler(socketserver.StreamRequestHandler):
                             app.connection_registry.register(session_id, writer)
                             registered_session_id = session_id
 
-                writer(response)
+                try:
+                    writer(response)
+                finally:
+                    # The customer's send acknowledgement precedes the automatic responses on this socket.
+                    app.publish_business_replies(business_replies)
         finally:
             if registered_session_id is not None:
                 app.connection_registry.unregister(registered_session_id, writer)

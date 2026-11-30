@@ -60,10 +60,13 @@ def verify(**storage):
             with patch.object(app.state, "save_runtime_state", side_effect=OSError("test disk failure")):
                 error(bob, send, {**target, "text": "Failed before commit"}, "unknown")
             assert transcripts() == []
-            bob.request(send, {**target, "text": "First question"})
+            sent = bob.request(send, {**target, "text": "First question"})["payload"]
         rows = transcripts()
         assert [item["text"] for item in rows] == ["First question", "Hello customer"]
         assert rows[-1]["business_reply"] == "greeting"
+        assert not any(frame["type"] == "message_deliver" for frame in bob.pending)
+        assert alice.expect_delivery(sent["message_id"])["text"] == "First question"
+        assert alice.expect_delivery(rows[-1]["message_id"])["text"] == "Hello customer"
         delivered = bob.expect_delivery(rows[-1]["message_id"])
         assert delivered["sender_user_id"] == "u_alice" and delivered["formatting"] == formatting
 

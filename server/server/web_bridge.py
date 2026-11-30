@@ -224,8 +224,12 @@ class _BridgeHandler(BaseHTTPRequestHandler):
                         "payload": {"code": "invalid_envelope", "message": "expected JSON"},
                     }))
                     continue
-                response = self.server.app.dispatch(envelope)
-                send_text(json.dumps(response))
+                business_replies = []
+                response = self.server.app.dispatch(envelope, business_replies=business_replies)
+                try:
+                    send_text(json.dumps(response))
+                finally:
+                    self.server.app.publish_business_replies(business_replies)
         finally:
             try:
                 sock.close()
