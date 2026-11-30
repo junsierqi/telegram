@@ -10284,7 +10284,7 @@ private:
 
     void show_video_note_recorder() {
         if (!uses_project_backend() || scheduled_history_active() || selected_peer_read_only()) return;
-        if (voice_capture_->active()) return;
+        if (voice_capture_->active() || first_top_level("videoNoteRecorderModal")) return;
         const auto conversation = store_.selected_conversation_id();
         if (conversation.empty()) return;
         const auto provider = client_;
@@ -10294,7 +10294,8 @@ private:
         auto* page = sheet.dialog;
         const auto current = [this, provider, generation, scope, conversation] {
             return !shutting_down_ && provider == client_ && session_generation_ == generation
-                && store_.account_scope() == scope && store_.selected_conversation_id() == conversation;
+                && store_.account_scope() == scope && store_.selected_conversation_id() == conversation
+                && !selected_peer_read_only();
         };
         auto* snapshot = new QLabel();
         snapshot->setObjectName("videoNotePreview");
@@ -10343,7 +10344,7 @@ private:
         });
         connect(capture, &desktop_ui::VideoNoteCapture::finished, page,
             [this, page, current, conversation, provider, generation, scope](const QByteArray& content) {
-                if (!current() || selected_peer_read_only()) {
+                if (!current()) {
                     page->reject();
                     return;
                 }
