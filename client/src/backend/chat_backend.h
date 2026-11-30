@@ -231,6 +231,19 @@ public:
     virtual ArchiveSettingsResult set_archive_settings(long long, const std::string&, bool) {
         return {{false, "unsupported_provider", {}}, 0, {}, false};
     }
+    virtual ScheduledMessagesResult list_scheduled_messages(const std::string&) {
+        return {{false, "unsupported_provider", {}}, {}, {}, 0};
+    }
+    virtual MessageResult reschedule_pending_message(const std::string&, const std::string&, long long) {
+        MessageResult result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
+    virtual MessageResult send_pending_message_now(const std::string&, const std::string&) {
+        MessageResult result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
     virtual RemoteInputAckResult remote_input_event(const std::string& remote_session_id, const std::string& kind, const std::string& data_json) = 0;
     virtual const std::string& session_id() const noexcept = 0;
     virtual const std::string& user_id() const noexcept = 0;

@@ -542,6 +542,12 @@ struct ArchiveSettingsResult : AckResult {
     bool archive_and_mute = false;
 };
 
+struct ScheduledMessagesResult : AckResult {
+    std::string conversation_id;
+    std::vector<SyncedMessage> messages;
+    long long revision = 0;
+};
+
 struct RemoteRendezvousResult {
     bool ok {false};
     std::string remote_session_id;

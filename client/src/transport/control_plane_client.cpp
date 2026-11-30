@@ -2636,6 +2636,56 @@ backend::ArchiveSettingsResult ControlPlaneClient::set_archive_settings(long lon
     return parse_archive_settings_event(*response);
 }
 
+backend::ScheduledMessagesResult parse_scheduled_messages_event(const std::string& response) {
+    backend::ScheduledMessagesResult result;
+    const auto payload = parse_payload(response);
+    if (extract_type(response) != "scheduled_messages_response" || !payload) {
+        capture_error(result, payload ? &*payload : nullptr, "bad_response");
+        return result;
+    }
+    auto conversation = parse_conversation_descriptor(*payload);
+    result.conversation_id = std::move(conversation.conversation_id);
+    result.messages = std::move(conversation.messages);
+    result.revision = extract_number(*payload, "revision");
+    result.ok = !result.conversation_id.empty();
+    if (!result.ok) result.error_code = "bad_response";
+    return result;
+}
+
+backend::ScheduledMessagesResult ControlPlaneClient::list_scheduled_messages(const std::string& conversation_id) {
+    const auto response = send_and_wait("scheduled_messages_list_request", "{\"conversation_id\":" + quote(conversation_id) + "}");
+    if (!response) return {{false, "transport_error", {}}, {}, {}, 0};
+    return parse_scheduled_messages_event(*response);
+}
+
+namespace {
+MessageResult parse_scheduled_mutation(const std::optional<std::string>& response) {
+    MessageResult result;
+    if (!response) { result.error_code = "transport_error"; return result; }
+    const auto payload = parse_payload(*response);
+    if (extract_type(*response) != "message_deliver" || !payload) {
+        capture_error(result, payload ? &*payload : nullptr, "bad_response");
+        return result;
+    }
+    fill_message_result(result, *payload);
+    result.ok = !result.message_id.empty();
+    if (!result.ok) result.error_code = "bad_response";
+    return result;
+}
+}  // namespace
+
+MessageResult ControlPlaneClient::reschedule_pending_message(
+    const std::string& conversation_id, const std::string& message_id, long long due_at_ms) {
+    const std::string payload = "{\"conversation_id\":" + quote(conversation_id) + ",\"message_id\":" + quote(message_id)
+        + ",\"scheduled_at_ms\":" + std::to_string(due_at_ms) + "}";
+    return parse_scheduled_mutation(send_and_wait("scheduled_message_reschedule_request", payload));
+}
+
+MessageResult ControlPlaneClient::send_pending_message_now(const std::string& conversation_id, const std::string& message_id) {
+    const std::string payload = "{\"conversation_id\":" + quote(conversation_id) + ",\"message_id\":" + quote(message_id) + "}";
+    return parse_scheduled_mutation(send_and_wait("scheduled_message_send_now_request", payload));
+}
+
 RemoteInputAckResult ControlPlaneClient::remote_input_event(
     const std::string& remote_session_id,
     const std::string& kind,

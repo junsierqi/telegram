@@ -12110,6 +12110,10 @@ private:
 
     void apply_frontend_push(const std::string& type,const std::string& envelope,bool update=true) {
         if(type=="typing_pulse") { handle_typing_pulse_push(envelope); return; }
+        if (type == "scheduled_messages_response") {
+            apply_project_scheduled_snapshot(transport::parse_scheduled_messages_event(envelope), update);
+            return;
+        }
         if (type == "chat_folders_response") { apply_project_chat_folders(transport::parse_chat_folders_event(envelope)); return; }
         if (type == "archive_settings_response") {
             if (auto* page = first_top_level("archiveSettingsModal")) {
@@ -29942,6 +29946,60 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 done->click();
                 std::cout << "[ok ] Archive Settings changed how live messages move archived chats\n";
             }
+            {
+                const std::string peer = "conv_alice_bob";
+                const std::string text = "Scheduled by the desktop workflow";
+                store_.set_selected_conversation(peer);
+                conversation_->setText(qstr(peer));
+                render_store();
+                composer_->setText(qstr(text));
+                show_schedule_message_dialog();
+                auto* picker = dynamic_cast<NativeDateTimeDialog*>(first_top_level("scheduleMessageModal"));
+                require(picker, "the composer did not open its Schedule picker");
+                picker->setDate(QDate::currentDate().addDays(1));
+                const auto initialTime = picker->collect();
+                require(initialTime > QDateTime::currentMSecsSinceEpoch(), "could not choose a valid future send time");
+                picker->submitButton()->click();
+                require(wait_for([this] { return scheduled_button_ && scheduled_button_->isVisible(); }),
+                    "a persisted scheduled message did not expose the scheduled queue");
+                const auto entries = client_->list_scheduled_messages(peer);
+                require(entries.ok && entries.messages.size() == 1 && entries.messages.front().text == text
+                    && entries.messages.front().scheduled_at_ms == initialTime, "booking was not stored in the sender's queue");
+                const auto id = entries.messages.front().message_id;
+                scheduled_button_->click();
+                require(wait_for([this] { return scheduled_history_active() && chat_header_title_->text() == "Scheduled Messages"; }),
+                    "schedule button did not open the selected conversation's queue");
+                reschedule_scheduled_messages({qstr(id)});
+                auto* reschedule = dynamic_cast<NativeDateTimeDialog*>(first_top_level("rescheduleMessageModal"));
+                require(reschedule, "the scheduled item did not open the reschedule controls");
+                reschedule->setDate(QDate::currentDate().addDays(2));
+                const auto newTime = reschedule->collect();
+                require(newTime > initialTime, "could not choose a later time");
+                reschedule->submitButton()->click();
+                require(wait_for([&] { return !first_top_level("rescheduleMessageModal") && !scheduled_delete_inflight_; }),
+                    "the new time did not save");
+                const auto rescheduled = client_->list_scheduled_messages(peer);
+                require(rescheduled.ok && rescheduled.messages.size() == 1
+                    && rescheduled.messages.front().scheduled_at_ms == newTime, "service retained the old schedule");
+                messages_->selectMessage(qstr(id));
+                QTimer::singleShot(0, this, [this] {
+                    if (auto* box = dynamic_cast<NativeMessageDialog*>(first_top_level("nativeMessageModal"))) {
+                        if (auto* button = box->standardButton(QMessageBox::Yes)) button->click();
+                    }
+                });
+                message_selection_bar_->sendNow->click();
+                require(wait_for([&] {
+                    const auto* chat = loaded_info_conversation(peer);
+                    return !scheduled_delete_inflight_ && chat && std::any_of(chat->messages.begin(), chat->messages.end(), [&](const auto& message) {
+                        return message.message_id == id && !message.scheduled && message.text == text;
+                    });
+                }), "Send Now did not deliver the existing message to the conversation");
+                const auto emptied = client_->list_scheduled_messages(peer);
+                require(emptied.ok && emptied.messages.empty(), "Send Now left a pending copy");
+                narrow_back_->click();
+                require(!scheduled_history_active(), "Back did not return to the regular conversation");
+                std::cout << "[ok ] desktop scheduled, rescheduled and sent the same durable message now\n";
+            }
             const auto former_client = client_;
             const auto before_advanced = advanced_log_->toPlainText();
             auto advanced_complete = std::make_shared<std::atomic<bool>>(false);
@@ -32832,6 +32890,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         header_actions_->setVisible(!scheduled); scheduled_header_more_->setVisible(scheduled && (header_has_creation(*conversation) || (header_premium_.value_or(false) && conversation->peer_kind!="channel" && !read_only)));
         if(scheduled) { chat_header_title_->setText(saved_messages ? "Reminders" : "Scheduled Messages"); chat_header_title_->setVerified(false); chat_header_subtitle_->hide(); chat_header_subtitle_wrap_->hide(); }
         if(scheduled_button_) { scheduled_button_->setVisible(!scheduled && composer_reply_mode_!="Edit" && std::any_of(conversation->messages.begin(),conversation->messages.end(),[](const auto& message) { return message.scheduled && !message.deleted; })); scheduled_button_->setAccessibleName(saved_messages ? "Reminders" : "Scheduled Messages"); }
+        request_project_scheduled_messages(conversation->conversation_id);
         const bool input_empty=composer_->text().trimmed().isEmpty() && composer_reply_mode_!="Forward";
         send_->setVisible(!input_empty); voice_->setVisible(input_empty);
         const bool group_or_channel=group || peer_kind==DetailPeerKind::BroadcastChannel;
@@ -34147,6 +34206,55 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
 
     bool scheduled_history_active() const { return !scheduled_peer_.empty(); }
 
+    void refresh_project_scheduled_scope() {
+        if (project_schedule_generation_ == session_generation_) return;
+        project_schedule_generation_ = session_generation_;
+        project_schedule_requested_.clear();
+        project_schedule_loading_.clear();
+        project_schedule_revision_.clear();
+    }
+
+    void apply_project_scheduled_snapshot(const backend::ScheduledMessagesResult& result, bool update = true) {
+        if (!uses_project_account_provider() || !result.ok) return;
+        const auto* current = loaded_info_conversation(result.conversation_id);
+        if (!current) return;
+        refresh_project_scheduled_scope();
+        const auto peer = qstr(result.conversation_id);
+        if (project_schedule_revision_.value(peer, -1) > result.revision) return;
+        project_schedule_revision_[peer] = result.revision;
+        project_schedule_requested_.insert(peer);
+        if (result.messages.empty() && std::none_of(current->messages.begin(), current->messages.end(),
+                [](const auto& message) { return message.scheduled; })) return;
+        store_.apply_scheduled_snapshot(result);
+        if (update) {
+            save_cache();
+            if (store_.selected_conversation_id() == result.conversation_id) render_store();
+        }
+    }
+
+    void request_project_scheduled_messages(const std::string& conversation_id, bool force = false) {
+        if (!has_project_direct_chat_service() || conversation_id.empty()) return;
+        refresh_project_scheduled_scope();
+        const auto peer = qstr(conversation_id);
+        if (project_schedule_loading_.contains(peer) || (!force && project_schedule_requested_.contains(peer))) return;
+        project_schedule_loading_.insert(peer);
+        project_schedule_requested_.insert(peer);
+        const auto owner = QPointer<DesktopWindow>(this);
+        const auto provider = client_;
+        const auto generation = session_generation_;
+        const auto scope = store_.account_scope();
+        std::thread([owner, provider, generation, scope, peer, conversation_id] {
+            const auto result = provider->list_scheduled_messages(conversation_id);
+            QMetaObject::invokeMethod(qApp, [owner, provider, generation, scope, peer, result, conversation_id] {
+                if (!owner || owner->shutting_down_ || owner->client_ != provider || owner->session_generation_ != generation
+                    || owner->store_.account_scope() != scope) return;
+                owner->project_schedule_loading_.remove(peer);
+                if (result.ok && result.conversation_id == conversation_id) owner->apply_project_scheduled_snapshot(result);
+                else if (owner->scheduled_peer_ == conversation_id) owner->show_native_toast("Could not load scheduled messages.");
+            }, Qt::QueuedConnection);
+        }).detach();
+    }
+
     void show_scheduled_history() {
         if(!client_ || !store_.selected_conversation() || scheduled_history_active()) return;
         if(voice_recording_bar_ && voice_recording_bar_->isVisible()) finish_voice_capture(false);
@@ -34155,6 +34263,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         request_header_account_features(); scheduled_regular_draft_=composer_snapshot(); scheduled_regular_before_=composer_before_edit_;
         const auto draft=scheduled_drafts_.value(qstr(scheduled_peer_)); apply_composer_snapshot(draft.current); if(draft.current.mode=="Edit") composer_before_edit_=draft.before_edit; message_search_->clear(); if(search_row_wrap_) search_row_wrap_->hide();
         if(details_panel_) set_details_panel_visible(false); narrow_show_list_=false; render_store(); composer_->setFocus();
+        request_project_scheduled_messages(scheduled_peer_, true);
     }
 
     void leave_scheduled_history(bool render=true) {
@@ -34210,10 +34319,57 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     void send_selected_scheduled_now() {
-        const auto ids=messages_->selectedMessageIds(); const auto valid=scheduled_message_context(ids,true); if(scheduled_delete_inflight_ || !valid()) return;
+        confirm_send_scheduled_now(messages_->selectedMessageIds(), true);
+    }
+
+    void confirm_send_scheduled_now(const QStringList& ids, bool selected=false) {
+        const auto valid=scheduled_message_context(ids,selected); if(scheduled_delete_inflight_ || !valid()) return;
         const auto text=ids.size()==1 ? QStringLiteral("Send message now?") : "Send "+QString::number(ids.size())+" messages now?";
         const auto answer=ask_confirmation(this,{},text,"Send",false,QMessageBox::No);
-        if(answer==QMessageBox::Yes && valid()) show_native_toast("Sending scheduled messages now isn't available for this account yet.");
+        if(answer!=QMessageBox::Yes || !valid()) return;
+        if (!has_project_direct_chat_service()) {
+            show_native_toast("Sending scheduled messages now isn't available for this account yet.");
+            return;
+        }
+        change_project_scheduled_messages(ids, 0, {});
+    }
+
+    void change_project_scheduled_messages(const QStringList& ids, qint64 due_at, QPointer<NativeDateTimeDialog> page) {
+        if (scheduled_delete_inflight_ || ids.isEmpty()) return;
+        scheduled_delete_inflight_ = true;
+        if (page) page->submitButton()->setEnabled(false);
+        update_message_selection_bar();
+        const auto owner = QPointer<DesktopWindow>(this);
+        const auto provider = client_;
+        const auto generation = session_generation_;
+        const auto scope = store_.account_scope();
+        const auto peer = store_.selected_conversation_id();
+        std::thread([owner, provider, generation, scope, peer, ids, due_at, page] {
+            std::vector<backend::MessageResult> results;
+            for (const auto& id : ids) {
+                results.push_back(due_at == 0 ? provider->send_pending_message_now(peer, str(id))
+                    : provider->reschedule_pending_message(peer, str(id), due_at));
+            }
+            QMetaObject::invokeMethod(qApp, [owner, provider, generation, scope, peer, page, results = std::move(results)] {
+                if (!owner || owner->shutting_down_ || owner->client_ != provider || owner->session_generation_ != generation
+                    || owner->store_.account_scope() != scope) return;
+                owner->scheduled_delete_inflight_ = false;
+                QString error;
+                for (const auto& result : results) {
+                    if (result.ok) owner->store_.apply_sent_message(peer, result);
+                    else if (error.isEmpty()) error = result.error_message.empty()
+                        ? QString("Some scheduled messages could not be updated.") : qstr(result.error_message);
+                }
+                owner->save_cache();
+                owner->render_store();
+                owner->request_project_scheduled_messages(peer, true);
+                if (page) {
+                    page->submitButton()->setEnabled(true);
+                    if (error.isEmpty()) page->accept();
+                }
+                if (!error.isEmpty() && owner->scheduled_peer_ == peer) owner->show_native_toast(error, page);
+            }, Qt::QueuedConnection);
+        }).detach();
     }
 
     void reschedule_scheduled_messages(QStringList ids,bool selected=false) {
@@ -34223,7 +34379,12 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const bool reminder=is_saved_messages_peer(*store_.selected_conversation());
         auto* dialog=make_native_date_time_dialog("rescheduleMessageModal",reminder ? "Remind me on..." : ids.size()>1 ? "Send these messages on..." : "Send this message on...","Schedule",at);
         const auto prior=dialog->contextValid; dialog->contextValid=[valid,prior] { return valid() && (!prior || prior()); };
-        dialog->commit=[this,page=QPointer<NativeDateTimeDialog>(dialog)](qint64) { if(page) show_native_toast("Rescheduling isn't available for this account yet.",page); return false; }; present_dialog(dialog);
+        dialog->commit=[this,page=QPointer<NativeDateTimeDialog>(dialog),ids,valid](qint64 at) {
+            if (!page || !valid()) return false;
+            if (has_project_direct_chat_service()) change_project_scheduled_messages(ids, at, page);
+            else show_native_toast("Rescheduling isn't available for this account yet.",page);
+            return false;
+        }; present_dialog(dialog);
     }
 
     void delete_scheduled_messages(QStringList ids,bool selected=false) {
@@ -34251,7 +34412,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         } else {
             if(can_modify_message(str(messageId))) add_peer_menu_action(&menu,"Edit","edit",[this,valid,messageId] { if(valid()) { show_composer_reply_bar(messageId,"Edit"); composer_->setText(message_full_text_for(messageId)); composer_->setFocus(); } });
             add_peer_menu_action(&menu,"Copy Text","copy",[this,valid,messageId] { if(valid()) QApplication::clipboard()->setText(message_full_text_for(messageId)); });
-            add_peer_menu_action(&menu,"Send Now","scheduled_send_now",[this,valid] { if(!valid()) return; const auto answer=ask_confirmation(this,{},"Send message now?","Send",false,QMessageBox::No); if(answer==QMessageBox::Yes && valid()) show_native_toast("Sending scheduled messages now isn't available for this account yet."); });
+            add_peer_menu_action(&menu,"Send Now","scheduled_send_now",[this,valid,messageId] { if(valid()) confirm_send_scheduled_now({messageId}); });
             if(can_modify_message(str(messageId))) add_peer_menu_action(&menu,"Delete","delete",[this,valid,messageId] { if(valid()) delete_scheduled_messages({messageId}); },true);
             add_peer_menu_action(&menu,"Select","header_checklist",[this,valid,messageId] { if(valid()) { messages_->selectMessage(messageId); messages_->setFocus(); } });
             add_peer_menu_action(&menu,"Reschedule","scheduled_reschedule",[this,valid,messageId] { if(valid()) reschedule_scheduled_messages({messageId}); });
@@ -37092,6 +37253,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     QString native_folders_signature_;
     std::optional<backend::ChatFoldersResult> project_folders_;
     std::uint64_t project_folders_generation_ = 0;
+    quint64 project_schedule_generation_ = 0;
+    QSet<QString> project_schedule_requested_;
+    QSet<QString> project_schedule_loading_;
+    QHash<QString, qint64> project_schedule_revision_;
     QVector<QPointer<QPushButton>> native_folder_buttons_;
     SidebarFolder sidebar_folder_ {SidebarFolder::All};
     QPushButton* sidebar_all_tab_ {nullptr};

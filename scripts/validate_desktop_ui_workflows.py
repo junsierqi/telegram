@@ -174,6 +174,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "Calls displayed real records and confirmed account-only clearing" in result.stdout
             assert "Chat Folders saved a selected chat and synchronized changes from a second device" in result.stdout
             assert "Archive Settings changed how live messages move archived chats" in result.stdout
+            assert "desktop scheduled, rescheduled and sent the same durable message now" in result.stdout
             channel, = [record for record in app.state.conversations.values() if record.channel_username == "desktop_revised_feed"]
             assert channel.title == "Desktop revised channel"
             assert channel.channel_description == "Revised description saved from the desktop"
@@ -270,9 +271,12 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert restored.account_settings["u_alice"]["unarchive_policy"] == "any_unmuted"
         assert restored.account_settings["u_alice"]["archive_and_mute"]
         assert "conv_alice_bob" not in restored.archived_conversations.get("u_alice", set())
+        scheduled, = [message for message in restored.conversations["conv_alice_bob"].messages
+                      if message["text"] == "Scheduled by the desktop workflow"]
+        assert not scheduled.get("scheduled") and scheduled["scheduled_at_ms"] == 0
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        print("passed 26/26 desktop UI workflow scenarios")
+        print("passed 27/27 desktop UI workflow scenarios")
         return 0
     finally:
         server.shutdown()

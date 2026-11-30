@@ -29,6 +29,7 @@ namespace telegram_like::client::transport {
 [[nodiscard]] CallStateResult parse_call_state_event(const std::string& envelope);
 [[nodiscard]] backend::ChatFoldersResult parse_chat_folders_event(const std::string& envelope);
 [[nodiscard]] backend::ArchiveSettingsResult parse_archive_settings_event(const std::string& envelope);
+[[nodiscard]] backend::ScheduledMessagesResult parse_scheduled_messages_event(const std::string& envelope);
 
 class ControlPlaneClient : public backend::ChatBackend {
 public:
@@ -295,6 +296,10 @@ public:
     [[nodiscard]] backend::ChatFoldersResult set_chat_folders(long long revision, const std::vector<backend::ChatFolder>& folders) override;
     [[nodiscard]] backend::ArchiveSettingsResult get_archive_settings() override;
     [[nodiscard]] backend::ArchiveSettingsResult set_archive_settings(long long revision, const std::string& policy, bool archive_and_mute) override;
+    [[nodiscard]] backend::ScheduledMessagesResult list_scheduled_messages(const std::string& conversation_id) override;
+    [[nodiscard]] MessageResult reschedule_pending_message(const std::string& conversation_id, const std::string& message_id,
+                                                           long long due_at_ms) override;
+    [[nodiscard]] MessageResult send_pending_message_now(const std::string& conversation_id, const std::string& message_id) override;
     // data_json must be a JSON object literal like '{"key":"a"}'
     [[nodiscard]] RemoteInputAckResult remote_input_event(
         const std::string& remote_session_id,

@@ -508,6 +508,23 @@ void DesktopChatStore::apply_history_page(const backend::SyncResult& sync) {
     }
 }
 
+void DesktopChatStore::apply_scheduled_snapshot(const backend::ScheduledMessagesResult& result) {
+    if (!result.ok) return;
+    const auto conversation = std::find_if(conversations_.begin(), conversations_.end(), [&](const auto& value) {
+        return value.conversation_id == result.conversation_id;
+    });
+    if (conversation == conversations_.end()) return;
+    auto& messages = conversation->messages;
+    std::erase_if(messages, [](const auto& message) { return message.scheduled; });
+    for (const auto& incoming : result.messages) {
+        if (!incoming.scheduled || incoming.deleted || incoming.sender_user_id != current_user_id_ || incoming.message_id.empty()) continue;
+        const auto exists = std::find_if(messages.begin(), messages.end(), [&](const auto& current) {
+            return current.message_id == incoming.message_id;
+        });
+        if (exists == messages.end()) messages.push_back(message_from_synced(result.conversation_id, incoming));
+    }
+}
+
 void DesktopChatStore::apply_sent_message(const std::string& conversation_id,
                                           const backend::MessageResult& message) {
     if (!message.ok) return;

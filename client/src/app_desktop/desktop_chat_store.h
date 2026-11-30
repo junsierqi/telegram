@@ -103,6 +103,7 @@ public:
     void apply_sync(const backend::SyncResult& sync);
     void apply_incremental_sync(const backend::SyncResult& sync);
     void apply_history_page(const backend::SyncResult& sync);
+    void apply_scheduled_snapshot(const backend::ScheduledMessagesResult& result);
     void apply_sent_message(const std::string& conversation_id,
                             const backend::MessageResult& message);
     [[nodiscard]] std::string add_pending_message(const std::string& conversation_id,
