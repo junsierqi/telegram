@@ -35297,8 +35297,19 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 require(member_privacy.ok, "the other account could not read its presence privacy");
                 const auto hidden_member = member->presence_privacy(backend::PeoplePrivacyRule{
                     member_privacy.rule.revision, "nobody", {}, true});
-                require(hidden_member.ok && wait_for([&] { return presence_on_both_views("last seen unavailable"); }),
-                        "a peer privacy update left the old online status visible");
+                if (!hidden_member.ok) {
+                    std::cout << "[diagnostic] peer privacy update failed " << hidden_member.error_code << '\n';
+                }
+                require(hidden_member.ok, "the other account could not hide its presence");
+                const bool presence_masked = wait_for([&] { return presence_on_both_views("last seen unavailable"); });
+                if (!presence_masked) {
+                    const auto server_status = client_->presence_query({"u_bob"});
+                    std::cout << "[diagnostic] peer privacy labels chat=" << str(chat_header_subtitle_->text())
+                              << " profile=" << str(detail_subtitle_label_->text()) << " watching=" << project_presence_peers_.size()
+                              << " server_online=" << (!server_status.users.empty() && server_status.users.front().online)
+                              << " server_seen=" << (server_status.users.empty() ? -1 : server_status.users.front().last_seen_at_ms) << '\n';
+                }
+                require(presence_masked, "a peer privacy update left the old online status visible");
                 check_read_menu(false);
                 require(member->presence_privacy(backend::PeoplePrivacyRule{
                     hidden_member.rule.revision, member_privacy.rule.audience, member_privacy.rule.exceptions,
