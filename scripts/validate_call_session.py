@@ -302,6 +302,35 @@ def run_live_signaling() -> None:
         expect_events(bob, call_id, ["ringing", "accepted", "ended"])
 
 
+def run_unanswered_deadline() -> None:
+    scenario("Unanswered calls expire and notify both participants without a new request")
+    now = 400.0
+    app = ServerApplication(clock=lambda: now)
+    with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
+        alice.login("alice")
+        bob.login("bob")
+        invitation = alice.request(MessageType.CALL_INVITE_REQUEST, {"callee_user_id": bob.actor})
+        call_id = invitation["payload"]["call_id"]
+
+        def next_state(peer):
+            while True:
+                frame = peer.read()
+                if frame["type"] == "call_state" and frame["payload"]["call_id"] == call_id:
+                    return frame["payload"]["state"]
+
+        assert next_state(bob) == "ringing"
+        now += 46
+        assert next_state(alice) == "missed"
+        assert next_state(bob) == "missed"
+        late = bob.request(MessageType.CALL_ACCEPT_REQUEST, {"call_id": call_id})
+        assert late["type"] == "error" and late["payload"]["code"] == "call_not_ringing"
+        history = bob.request(MessageType.CALL_HISTORY_LIST_REQUEST, {})["payload"]["entries"]
+        assert [(entry["call_id"], entry["outcome"]) for entry in history] == [(call_id, "missed")]
+        now += 301
+        app.expire_ringing_calls()
+        assert call_id not in app.state.calls and call_id in app.state.call_history
+
+
 def main() -> int:
     scenarios = [
         run_happy_path,
@@ -311,6 +340,7 @@ def main() -> int:
         run_invalid_kind_rejected,
         run_audio_frame_transport,
         run_live_signaling,
+        run_unanswered_deadline,
     ]
     for fn in scenarios:
         fn()

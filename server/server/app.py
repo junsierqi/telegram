@@ -2157,6 +2157,7 @@ class ServerApplication:
             try:
                 assert isinstance(payload, CallActionRequestPayload)
                 with self.call_session_service.signaling_lock:
+                    self.expire_ringing_calls()
                     operation = {
                         MessageType.CALL_ACCEPT_REQUEST: self.call_session_service.accept,
                         MessageType.CALL_DECLINE_REQUEST: self.call_session_service.decline,
@@ -2737,6 +2738,11 @@ class ServerApplication:
             payload=payload,
             correlation_id=correlation_id,
         )
+
+    def expire_ringing_calls(self) -> None:
+        with self.call_session_service.signaling_lock:
+            for payload in self.call_session_service.expire_ringing():
+                self._notify_call_state(payload, "", payload.caller_user_id)
 
     def _notify_call_state(self, payload: CallStatePayload, session_id: str, actor_user_id: str) -> None:
         devices = self.call_session_service.notification_devices(payload.call_id)

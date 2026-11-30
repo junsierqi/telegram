@@ -6,6 +6,7 @@ State machine:
     ringing --accept--> accepted
     ringing --decline--> declined (terminal)
     ringing --end (by caller) --> canceled (terminal)
+    ringing --timeout--> missed (terminal)
     accepted --end (by either) --> ended (terminal)
 
 The same per-session AES-256-GCM relay key (M106) seals the call's media
@@ -39,7 +40,8 @@ _ACCEPTED = "accepted"
 _DECLINED = "declined"
 _ENDED = "ended"
 _CANCELED = "canceled"
-_TERMINAL = frozenset({_DECLINED, _ENDED, _CANCELED})
+_MISSED = "missed"
+_TERMINAL = frozenset({_DECLINED, _ENDED, _CANCELED, _MISSED})
 _ACTIVE = frozenset({_RINGING, _ACCEPTED})
 
 _SUPPORTED_KINDS = frozenset({"audio", "video"})
@@ -59,11 +61,12 @@ def _resolve_user_id_for_device(state: InMemoryState, device_id: str) -> str:
 
 class CallSessionService:
     def __init__(self, state: InMemoryState, *, default_relay: str = "relay.example.internal:5000",
-                 clock: Callable[[], float] = time.time) -> None:
+                 clock: Callable[[], float] = time.time, ring_timeout_ms: int = 45_000) -> None:
         self._state = state
         self.signaling_lock = state.calls_lock
         self._default_relay = default_relay
         self._clock = clock
+        self._ring_timeout_ms = ring_timeout_ms
 
     def describe(self) -> str:
         return "voice/video call session service (M109)"
@@ -113,7 +116,7 @@ class CallSessionService:
         record = self._lookup(call_id)
         if actor_user_id != record.callee_user_id or (record.callee_device_id and record.callee_device_id != device_id):
             raise ServiceError(ErrorCode.CALL_PARTICIPANT_DENIED)
-        if record.state != _RINGING:
+        if record.state != _RINGING or self._ring_expired(record, self._now_ms()):
             raise ServiceError(ErrorCode.CALL_NOT_RINGING)
         record.state = _ACCEPTED
         if not record.relay_key_b64:
@@ -126,7 +129,7 @@ class CallSessionService:
         record = self._lookup(call_id)
         if actor_user_id != record.callee_user_id or (record.callee_device_id and record.callee_device_id != device_id):
             raise ServiceError(ErrorCode.CALL_PARTICIPANT_DENIED)
-        if record.state != _RINGING:
+        if record.state != _RINGING or self._ring_expired(record, self._now_ms()):
             raise ServiceError(ErrorCode.CALL_NOT_RINGING)
         self._finish(record, _DECLINED)
         return self._to_state_payload(record, detail="declined_by_callee")
@@ -141,6 +144,8 @@ class CallSessionService:
             # Caller hung up while it was still ringing -> caller-side cancel.
             if actor_user_id != record.caller_user_id:
                 raise ServiceError(ErrorCode.CALL_NOT_ACTIVE)
+            if self._ring_expired(record, self._now_ms()):
+                raise ServiceError(ErrorCode.CALL_NOT_RINGING)
             self._finish(record, _CANCELED)
             detail = "canceled_by_caller"
         else:
@@ -182,6 +187,22 @@ class CallSessionService:
         page = records[:limit]
         next_before = f"{page[-1].ended_at_ms}:{page[-1].call_id}" if len(records) > limit else ""
         return CallHistoryResponsePayload([self._history_entry(record, user_id) for record in page], next_before)
+
+    def expire_ringing(self) -> list[CallStatePayload]:
+        now = self._now_ms()
+        expired = []
+        for record in list(self._state.calls.values()):
+            if record.state in _TERMINAL and now - record.finished_at_ms >= 300_000:
+                self._state.calls.pop(record.call_id, None)
+            elif record.state == _RINGING and self._ring_expired(record, now):
+                try:
+                    self._finish(record, _MISSED)
+                except ServiceError:
+                    # Keep the call pending until its result can be saved. The
+                    # periodic sweep will retry without sending a false event.
+                    continue
+                expired.append(self._to_state_payload(record, detail="ring_timeout"))
+        return expired
 
     def delete_history(self, user_id: str, call_id: str, delete_all: bool,
                        for_everyone: bool) -> dict[str, list[str]]:
@@ -229,10 +250,14 @@ class CallSessionService:
             self._state.call_history.pop(record.call_id, None)
             raise ServiceError(ErrorCode.UNKNOWN, "Could not save the call result. Try again.") from None
         record.state = outcome
+        record.finished_at_ms = history.ended_at_ms
         record.relay_key_b64 = ""
 
     def _now_ms(self) -> int:
         return int(self._clock() * 1000)
+
+    def _ring_expired(self, record: CallRecord, now_ms: int) -> bool:
+        return now_ms - record.started_at_ms >= self._ring_timeout_ms
 
     @staticmethod
     def _history_visible(record: CallHistoryRecord, user_id: str) -> bool:

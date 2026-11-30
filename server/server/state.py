@@ -157,6 +157,7 @@ class CallRecord:
     relay_key_b64: str = ""
     started_at_ms: int = 0
     accepted_at_ms: int = 0
+    finished_at_ms: int = 0
 
 
 @dataclass(slots=True)
