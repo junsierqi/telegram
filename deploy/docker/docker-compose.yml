@@ -156,8 +156,10 @@ services:
       TELEGRAM_SESSION_TTL_SECONDS: ${TELEGRAM_SESSION_TTL_SECONDS:-86400}
       # PA-008: drop a real FCM service-account JSON path here when procured.
       TELEGRAM_FCM_CREDENTIALS: ${TELEGRAM_FCM_CREDENTIALS:-}
-      # PA-009: real SMS gateway credentials.
-      TELEGRAM_SMS_PROVIDER: ${TELEGRAM_SMS_PROVIDER:-mock}
+      # PA-009: optional real SMS delivery.
+      TELEGRAM_SMS_PROVIDER: ${TELEGRAM_SMS_PROVIDER:-disabled}
+      TELEGRAM_SMS_ACCOUNT_SID: ${TELEGRAM_SMS_ACCOUNT_SID:-}
+      TELEGRAM_SMS_FROM_NUMBER: ${TELEGRAM_SMS_FROM_NUMBER:-}
       TELEGRAM_SMS_AUTH_TOKEN: ${TELEGRAM_SMS_AUTH_TOKEN:-}
       # PA-011: Redis hot-state cache endpoint.
       TELEGRAM_REDIS_URL: ${TELEGRAM_REDIS_URL:-}

@@ -67,6 +67,8 @@ class ErrorCode(StrEnum):
     UPLOAD_LIMIT_REACHED = "upload_limit_reached"
     INVALID_PHONE_NUMBER = "invalid_phone_number"
     PHONE_OTP_RATE_LIMITED = "phone_otp_rate_limited"
+    PHONE_OTP_UNAVAILABLE = "phone_otp_unavailable"
+    PHONE_OTP_DELIVERY_FAILED = "phone_otp_delivery_failed"
     INVALID_OTP_CODE = "invalid_otp_code"
     OTP_EXPIRED = "otp_expired"
     OTP_ATTEMPTS_EXHAUSTED = "otp_attempts_exhausted"
@@ -155,6 +157,8 @@ _ERROR_MESSAGES: dict[ErrorCode, str] = {
     ErrorCode.UPLOAD_LIMIT_REACHED: "Maximum concurrent uploads per user reached.",
     ErrorCode.INVALID_PHONE_NUMBER: "Phone number is missing or not in E.164 format.",
     ErrorCode.PHONE_OTP_RATE_LIMITED: "Too many OTP requests for this phone number; wait before retrying.",
+    ErrorCode.PHONE_OTP_UNAVAILABLE: "SMS sign-in is unavailable on this server.",
+    ErrorCode.PHONE_OTP_DELIVERY_FAILED: "Could not send the SMS code. Wait before requesting another code.",
     ErrorCode.INVALID_OTP_CODE: "OTP code does not match the most recent issued code.",
     ErrorCode.OTP_EXPIRED: "OTP code has expired; request a new one.",
     ErrorCode.OTP_ATTEMPTS_EXHAUSTED: "Too many OTP verification attempts; request a new code.",
@@ -1171,10 +1175,7 @@ class AttachmentUploadCompleteRequestPayload:
 
 @dataclass(slots=True)
 class PhoneOtpRequestPayload:
-    """Client asks the server to issue and 'send' an OTP to this phone number.
-    The actual SMS transport is pluggable (MockSender by default — code goes
-    to stderr/log + a test queue, perfect for first-party clients during
-    development; TwilioSender wires to a real gateway via PA-009)."""
+    """Request delivery of a sign-in code through the configured SMS provider."""
     phone_number: str  # E.164 format, e.g. "+15551234567"
 
 

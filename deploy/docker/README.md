@@ -105,9 +105,11 @@ swap in a real cert pair into `deploy/tls/certs/`).
 |---|---|---|
 | **PA-005** | Authenticode + Apple developer cert | Outside this stack — used during Windows installer + iOS build, not at server runtime. |
 | **PA-008** | FCM service-account JSON | Place file under `deploy/secrets/fcm.json`, mount into `telegram-server-prod` via a `volumes:` entry, set `TELEGRAM_FCM_CREDENTIALS=/run/secrets/fcm.json` in `.env`. |
-| **PA-009** | Twilio / Aliyun SMS token | `TELEGRAM_SMS_PROVIDER=twilio` + `TELEGRAM_SMS_AUTH_TOKEN=<token>` in `.env`. |
+| **PA-009** | Twilio SMS account | Set `TELEGRAM_SMS_PROVIDER=twilio`, `TELEGRAM_SMS_ACCOUNT_SID`, `TELEGRAM_SMS_AUTH_TOKEN`, and the registered sender `TELEGRAM_SMS_FROM_NUMBER` in `.env`. The default is `disabled`. |
 | **PA-010** | macOS host for iOS / macOS build | Outside this stack. |
 | **PA-011** | Redis endpoint + token | `TELEGRAM_REDIS_URL=https://<endpoint>` + `TELEGRAM_REDIS_TOKEN=<token>` in `.env`. |
+
+An existing environment with `TELEGRAM_SMS_PROVIDER=mock` must use `disabled` or a configured Twilio account before starting the service. SMS is accepted for delivery through Twilio's [Messages API](https://www.twilio.com/docs/messaging/api/message-resource); successful queueing does not confirm handset receipt.
 
 ### TLS cert swap
 

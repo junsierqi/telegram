@@ -8,6 +8,7 @@ from .server.app import create_app
 from .server.control_plane import serve_tcp
 from .server.media_plane import serve_udp_in_thread
 from .server.screen_source import make_test_pattern_source
+from .server.services.phone_otp import configured_sender
 from .server.state import InMemoryState
 from .server.web_bridge import serve_web_bridge_in_thread
 
@@ -172,6 +173,10 @@ def main() -> None:
         ),
     )
     args = parser.parse_args()
+    try:
+        phone_otp_sender = configured_sender()
+    except ValueError as exc:
+        parser.error(str(exc))
 
     persistence_anchor = args.db_file or args.state_file
     attachment_dir = args.attachment_dir or f"{persistence_anchor}.attachments"
@@ -201,6 +206,7 @@ def main() -> None:
         session_ttl_seconds=args.session_ttl_seconds,
         redis_cache=redis_cache,
         seed_defaults=not args.no_seed_data,
+        phone_otp_sender=phone_otp_sender,
     )
 
     screen_source = None

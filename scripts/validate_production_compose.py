@@ -233,6 +233,8 @@ def run_env_example_documents_pa_and_lifecycle() -> None:
         "TELEGRAM_FCM_CREDENTIALS",
         "TELEGRAM_SMS_PROVIDER",
         "TELEGRAM_SMS_AUTH_TOKEN",
+        "TELEGRAM_SMS_ACCOUNT_SID",
+        "TELEGRAM_SMS_FROM_NUMBER",
         "TELEGRAM_REDIS_URL",
         "TELEGRAM_REDIS_TOKEN",
     ):

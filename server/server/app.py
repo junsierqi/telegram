@@ -125,7 +125,7 @@ from .services.chat import ChatService
 from .services.contacts import ContactsService
 from .services.input import InputService
 from .services.observability import Observability
-from .services.phone_otp import PhoneOtpService
+from .services.phone_otp import DisabledSender, PhoneOtpService, Sender
 from .services.rate_limiter import RateLimiter
 from .services.account_lifecycle import AccountLifecycleService
 from .services.block_mute import BlockMuteService
@@ -155,6 +155,7 @@ class ServerApplication:
         attachment_dir: str | None = None,
         redis_cache=None,
         seed_defaults: bool = True,
+        phone_otp_sender: Sender | None = None,
     ) -> None:
         self.state = InMemoryState(
             state_file=state_file,
@@ -186,7 +187,9 @@ class ServerApplication:
         self.input_service = InputService(self.state)
         self.contacts_service = ContactsService(self.state, self.presence_service)
         self.push_token_service = PushTokenService(self.state, clock=self.clock)
-        self.phone_otp_service = PhoneOtpService(self.state, clock=self.clock)
+        if phone_otp_sender is None and not seed_defaults:
+            phone_otp_sender = DisabledSender()
+        self.phone_otp_service = PhoneOtpService(self.state, sender=phone_otp_sender, clock=self.clock)
         self.observability = Observability(clock=self.clock)
         self.rate_limiter = RateLimiter()
         self.two_fa_service = TwoFAService(self.state, clock=self.clock)
@@ -2649,6 +2652,7 @@ def create_app(
     session_ttl_seconds: float = 0.0,
     redis_cache=None,
     seed_defaults: bool = True,
+    phone_otp_sender: Sender | None = None,
 ) -> ServerApplication:
     return ServerApplication(
         state_file=state_file,
@@ -2658,4 +2662,5 @@ def create_app(
         session_ttl_seconds=session_ttl_seconds,
         redis_cache=redis_cache,
         seed_defaults=seed_defaults,
+        phone_otp_sender=phone_otp_sender,
     )

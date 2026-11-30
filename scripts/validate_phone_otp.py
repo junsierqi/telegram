@@ -15,16 +15,22 @@ Scenarios:
   5. request_code resend within 30s cooldown -> PHONE_OTP_RATE_LIMITED.
   6. expired code -> OTP_EXPIRED (drives the FakeClock past TTL).
   7. phone sessions authorize sync and enforce authenticator and device ownership.
+  8. real-provider HTTP request contract and unavailable/failed delivery handling.
 """
 from __future__ import annotations
 
 import sys
+from io import BytesIO
 from pathlib import Path
+from unittest.mock import MagicMock
+from urllib.error import HTTPError
+from urllib.parse import parse_qs
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from server.server.app import ServerApplication  # noqa: E402
 from server.server.protocol import MessageType, make_envelope  # noqa: E402
+from server.server.services.phone_otp import configured_sender  # noqa: E402
 from server.server.services.two_fa import generate_totp_code  # noqa: E402
 
 
@@ -188,6 +194,59 @@ def scenario_session_and_authenticator():
     print("[ok ] issued phone sessions can sync, and rejected factors create no credentials")
 
 
+def scenario_delivery_provider():
+    print("[scenario] SMS routing and delivery failure")
+    phone = "+15551234567"
+    disabled = ServerApplication(seed_defaults=False)
+    for result in (_request(disabled, phone, 1), _verify(disabled, phone, "123456", "", "", 2)):
+        assert result["payload"]["code"] == "phone_otp_unavailable", result
+    assert configured_sender({}).name == "disabled"
+    for env in ({"TELEGRAM_SMS_PROVIDER": "mock"}, {"TELEGRAM_SMS_PROVIDER": "twilio"}):
+        try:
+            configured_sender(env)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("invalid SMS provider configuration was accepted")
+
+    clock = FakeClock()
+    sender = configured_sender({
+        "TELEGRAM_SMS_PROVIDER": "twilio",
+        "TELEGRAM_SMS_ACCOUNT_SID": "AC" + "0" * 32,
+        "TELEGRAM_SMS_AUTH_TOKEN": "fixture",
+        "TELEGRAM_SMS_FROM_NUMBER": "+15550000000",
+    })
+    sender._opener = MagicMock()
+    opener = sender._opener
+    opener.open.side_effect = HTTPError("https://api.twilio.com", 503, "unavailable", {}, BytesIO())
+    app = ServerApplication(clock=clock, seed_defaults=False, phone_otp_sender=sender)
+    failed = _request(app, phone, 3)
+    assert failed["payload"]["code"] == "phone_otp_delivery_failed", failed
+    request = opener.open.call_args.args[0]
+    assert request.full_url == "https://api.twilio.com/2010-04-01/Accounts/AC" + "0" * 32 + "/Messages.json"
+    assert request.get_method() == "POST"
+    assert request.get_header("Authorization").startswith("Basic ")
+    assert opener.open.call_args.kwargs == {"timeout": 5}
+    params = parse_qs(request.data.decode("ascii"))
+    assert params["From"] == ["+15550000000"] and params["To"] == [phone]
+    assert params["ValidityPeriod"] == ["300"]
+    failed_code = params["Body"][0].split()[-1].strip(".")
+    refused = _verify(app, phone, failed_code, "", "", 4)
+    assert refused["payload"]["code"] == "invalid_otp_code", refused
+    assert not app.state.users and not app.state.sessions and not app.state.devices
+    assert _request(app, phone, 5)["payload"]["code"] == "phone_otp_rate_limited"
+
+    clock.advance(31)
+    opener.open.side_effect = None
+    opener.open.return_value.__enter__.return_value.status = 201
+    assert _request(app, phone, 6)["type"] == "phone_otp_request_response"
+    sent_params = parse_qs(opener.open.call_args.args[0].data.decode("ascii"))
+    code = sent_params["Body"][0].split()[-1].strip(".")
+    assert len(code) == 6 and code.isdecimal()
+    assert _verify(app, phone, code, "", "", 7)["type"] == "phone_otp_verify_response"
+    print("[ok ] disabled and failed deliveries issue no session; accepted delivery can sign in")
+
+
 def main() -> int:
     scenarios = [
         scenario_request_then_verify_creates_account,
@@ -196,6 +255,7 @@ def main() -> int:
         scenario_resend_cooldown,
         scenario_expired_code,
         scenario_session_and_authenticator,
+        scenario_delivery_provider,
     ]
     for s in scenarios:
         s()

@@ -1,34 +1,18 @@
-"""Phone-number + OTP authentication (M90).
-
-Pluggable Sender protocol so deployments can swap the transport:
-  * MockSender   — default; records every code in `outbox` for tests + writes
-                   one line to a configurable stream (stderr by default).
-  * TwilioSender — stub; activates when a real Twilio account SID + auth
-                   token are provided via env vars (PA-009 covers the
-                   credential procurement). The HTTP call is intentionally
-                   left to a future milestone — uses stdlib `urllib`.
-
-Service contract:
-  request_code(phone)   -> (length, ttl_seconds)
-  verify_code(phone, code, device_id, display_name)
-                        -> (user_record, session_id, new_account_bool)
-
-Request/verify rate limits:
-  - 1 code per phone per 30s (PHONE_OTP_RATE_LIMITED on flood)
-  - codes expire 5 minutes after issue (OTP_EXPIRED)
-  - 5 verify attempts per code, then INVALID_OTP_CODE flips to
-    OTP_ATTEMPTS_EXHAUSTED until the next request_code
-"""
+"""Phone OTP issuance, delivery and verification."""
 from __future__ import annotations
 
+import base64
 import os
 import re
 import secrets
-import sys
 import threading
 import time
-from dataclasses import dataclass, field
-from typing import Callable, Optional, Protocol
+from collections import deque
+from dataclasses import dataclass
+from typing import Callable, Mapping, Optional, Protocol
+from urllib.error import HTTPError
+from urllib.parse import urlencode
+from urllib.request import Request, build_opener, HTTPRedirectHandler
 
 from ..crypto import hash_password
 from ..protocol import ErrorCode, ServiceError
@@ -41,7 +25,7 @@ CODE_TTL_SECONDS = 300
 RESEND_COOLDOWN_SECONDS = 30
 MAX_VERIFY_ATTEMPTS = 5
 # E.164 allows up to 15 digits after the leading "+", at least 7 in practice.
-_PHONE_E164 = re.compile(r"^\+[1-9]\d{6,14}$")
+_PHONE_E164 = re.compile(r"^\+[1-9][0-9]{6,14}\Z")
 
 
 @dataclass
@@ -51,6 +35,7 @@ class _OtpRecord:
     expires_at: float
     attempts: int = 0
     exhausted: bool = False
+    delivered: bool = False
 
 
 @dataclass
@@ -69,20 +54,17 @@ class Sender(Protocol):
 
 
 class MockSender:
-    """Default sender. Records each (phone, code) into `outbox` and writes a
-    one-line summary to stream (stderr by default). Tests read `outbox` to
-    fish out the issued code without race conditions."""
+    """Local test sender. An optional explicit stream shows the fixture codes."""
 
     name = "mock"
 
     def __init__(self, stream=None) -> None:
-        self._stream = stream if stream is not None else sys.stderr
-        self.outbox: list[SentOtp] = []
+        self._stream = stream
+        self.outbox: deque[SentOtp] = deque(maxlen=256)
 
     def send(self, phone_number: str, code: str) -> None:
-        self._stream.write(
-            f"[otp:mock] -> {phone_number} code={code}\n"
-        )
+        if self._stream is not None:
+            self._stream.write(f"[otp:mock] -> {phone_number} code={code}\n")
         self.outbox.append(SentOtp(
             phone_number=phone_number,
             code=code,
@@ -94,6 +76,67 @@ class MockSender:
             if entry.phone_number == phone_number:
                 return entry
         return None
+
+
+class DisabledSender:
+    name = "disabled"
+
+    def send(self, phone_number: str, code: str) -> None:
+        raise ServiceError(ErrorCode.PHONE_OTP_UNAVAILABLE)
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+class TwilioSender:
+    name = "twilio"
+
+    def __init__(self, account_sid: str, auth_token: str, from_number: str) -> None:
+        if not re.fullmatch(r"AC[0-9a-fA-F]{32}", account_sid):
+            raise ValueError("TELEGRAM_SMS_ACCOUNT_SID must be a Twilio account SID.")
+        if not auth_token or not _PHONE_E164.fullmatch(from_number):
+            raise ValueError("Twilio requires TELEGRAM_SMS_AUTH_TOKEN and an E.164 TELEGRAM_SMS_FROM_NUMBER.")
+        self._url = f"https://api.twilio.com/2010-04-01/Accounts/{account_sid}/Messages.json"
+        self._authorization = "Basic " + base64.b64encode(f"{account_sid}:{auth_token}".encode()).decode("ascii")
+        self._from_number = from_number
+        self._opener = build_opener(_NoRedirect())
+
+    def send(self, phone_number: str, code: str) -> None:
+        body = urlencode({
+            "From": self._from_number,
+            "To": phone_number,
+            "Body": f"Your sign-in code is {code}.",
+            "ValidityPeriod": CODE_TTL_SECONDS,
+        }).encode("ascii")
+        request = Request(self._url, data=body, headers={
+            "Authorization": self._authorization,
+            "Content-Type": "application/x-www-form-urlencoded",
+        })
+        try:
+            with self._opener.open(request, timeout=5) as response:
+                if response.status == 201:
+                    return
+        except HTTPError as exc:
+            exc.close()
+        except OSError:
+            pass
+        raise ServiceError(ErrorCode.PHONE_OTP_DELIVERY_FAILED)
+
+
+def configured_sender(environment: Mapping[str, str] | None = None) -> Sender:
+    env = os.environ if environment is None else environment
+    provider = env.get("TELEGRAM_SMS_PROVIDER", "disabled").strip().lower()
+    if provider == "disabled":
+        return DisabledSender()
+    if provider == "twilio":
+        return TwilioSender(
+            env.get("TELEGRAM_SMS_ACCOUNT_SID", ""),
+            env.get("TELEGRAM_SMS_AUTH_TOKEN", ""),
+            env.get("TELEGRAM_SMS_FROM_NUMBER", ""),
+        )
+    raise ValueError("TELEGRAM_SMS_PROVIDER must be disabled or twilio.")
 
 
 class PhoneOtpService:
@@ -108,7 +151,6 @@ class PhoneOtpService:
         self._sender = sender or MockSender()
         self._clock = clock or time.time
         self._codes: dict[str, _OtpRecord] = {}
-        self._user_counter = 0
         # ThreadedTCPServer can run two dispatch calls in parallel. The
         # request_code / verify_code paths both mutate _codes (and verify
         # increments record.attempts non-atomically), so an unlocked path
@@ -126,6 +168,8 @@ class PhoneOtpService:
     def request_code(self, phone_number: str) -> tuple[int, int]:
         if not phone_number or not _PHONE_E164.match(phone_number):
             raise ServiceError(ErrorCode.INVALID_PHONE_NUMBER)
+        if isinstance(self._sender, DisabledSender):
+            raise ServiceError(ErrorCode.PHONE_OTP_UNAVAILABLE)
         now = self._clock()
         with self._lock:
             # Opportunistic purge: every request_code drops every entry that
@@ -141,12 +185,15 @@ class PhoneOtpService:
                 raise ServiceError(ErrorCode.PHONE_OTP_RATE_LIMITED)
             # secrets.choice gives uniform 0-9 digits without seeded RNG bias.
             code = "".join(secrets.choice("0123456789") for _ in range(CODE_LENGTH))
-            self._codes[phone_number] = _OtpRecord(
+            record = _OtpRecord(
                 code=code,
                 issued_at=now,
                 expires_at=now + CODE_TTL_SECONDS,
             )
+            self._codes[phone_number] = record
         self._sender.send(phone_number, code)
+        with self._lock:
+            record.delivered = True
         return CODE_LENGTH, CODE_TTL_SECONDS
 
     # ---- verify ----
@@ -157,10 +204,12 @@ class PhoneOtpService:
     ) -> tuple[UserRecord, str, bool]:
         if not phone_number or not _PHONE_E164.match(phone_number):
             raise ServiceError(ErrorCode.INVALID_PHONE_NUMBER)
+        if isinstance(self._sender, DisabledSender):
+            raise ServiceError(ErrorCode.PHONE_OTP_UNAVAILABLE)
         now = self._clock()
         with self._lock:
             record = self._codes.get(phone_number)
-            if record is None:
+            if record is None or not record.delivered:
                 raise ServiceError(ErrorCode.INVALID_OTP_CODE)
             if now > record.expires_at:
                 self._codes.pop(phone_number, None)
