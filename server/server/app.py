@@ -3850,7 +3850,7 @@ class ServerApplication:
         for (owner, viewer), was_visible in before.items():
             if was_visible != self.presence_service.privacy.visible(owner, viewer):
                 status = self.presence_service.status_for(owner, viewer)
-                self._send_presence(owner, [viewer], status.online, status.last_seen_at_ms)
+                self._send_presence(owner, [viewer], status.online, status.last_seen_at_ms, status.approximate)
 
     def _fanout_presence_transition(self, user_id: str, online: bool) -> None:
         with self._presence_updates:
@@ -3859,10 +3859,10 @@ class ServerApplication:
             if peers:
                 self._send_presence(user_id, peers, online, self.presence_service.last_seen_ms(user_id))
 
-    def _send_presence(self, user_id: str, peer_ids: list[str], online: bool, last_seen: int) -> None:
+    def _send_presence(self, user_id: str, peer_ids: list[str], online: bool, last_seen: int, approximate: str = "") -> None:
         self._fanout_to_users(user_ids=peer_ids, origin_session_id="", actor_user_id=user_id,
             message_type=MessageType.PRESENCE_UPDATE,
-            payload=PresenceUpdatePayload(user_id=user_id, online=online, last_seen_at_ms=last_seen),
+            payload=PresenceUpdatePayload(user_id=user_id, online=online, last_seen_at_ms=last_seen, approximate=approximate),
             correlation_id=f"push_presence_{user_id}_{'on' if online else 'off'}")
 
     def _profile_photo_viewers(self, owner: str) -> set[str]:

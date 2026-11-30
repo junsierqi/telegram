@@ -18234,7 +18234,7 @@ protected:
         };
         static constexpr Rule rules[] = {
             {"last_seen", "Last Seen & Online", "Who can see my last seen time",
-             "When you hide your last seen from someone, their last seen is also hidden from you unless you have Premium.",
+             "People outside your audience see an approximate time. If you hide your exact time from someone, theirs is hidden from you unless you have Premium.",
              "livePresencePrivacy", "projectPresencePrivacyReload", &backend::ChatBackend::presence_privacy},
             {"calls", "Calls", "Who can call me",
              "Your exceptions override this setting. Audio and video calls use a relay.",
@@ -35345,7 +35345,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 require(wait_for([&] { return !first_top_level("privacyRuleModal") && presence_row->value() == "Nobody"; }),
                         "the native last seen rule did not save");
                 const auto masked = alice_status();
-                require(!masked.online && masked.last_seen_at_ms == 0, "the last seen rule leaked the active account");
+                require(!masked.online && masked.last_seen_at_ms == 0
+                        && masked.approximation == backend::PresenceApproximation::Recently,
+                        "the last seen rule did not replace exact presence with a coarse time");
                 presence_rule = open_presence_rule();
                 read_time_toggle = dynamic_cast<NativeSettingsToggleRow*>(presence_rule->findChild<QWidget*>("projectHideReadTime"));
                 require(read_time_toggle && read_time_toggle->toggleButton()->isChecked(), "read time privacy did not survive reopening the editor");
@@ -35414,7 +35416,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     std::cout << "[diagnostic] peer privacy update failed " << hidden_member.error_code << '\n';
                 }
                 require(hidden_member.ok, "the other account could not hide its presence");
-                const bool presence_masked = wait_for([&] { return presence_on_both_views("last seen unavailable"); });
+                const bool presence_masked = wait_for([&] { return presence_on_both_views("last seen recently"); });
                 if (!presence_masked) {
                     const auto server_status = client_->presence_query({"u_bob"});
                     std::cout << "[diagnostic] peer privacy labels chat=" << str(chat_header_subtitle_->text())
@@ -39368,6 +39370,14 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         if (project_presence_owner_.lock() != client_ || project_presence_generation_ != session_generation_) return {};
         const auto status = project_presence_status_.find(id);
         if (status == project_presence_status_.end()) return {};
+        using Approximation = backend::PresenceApproximation;
+        switch (status->second.approximation) {
+            case Approximation::Recently: return QStringLiteral("last seen recently");
+            case Approximation::Week: return QStringLiteral("last seen within a week");
+            case Approximation::Month: return QStringLiteral("last seen within a month");
+            case Approximation::LongAgo: return QStringLiteral("last seen a long time ago");
+            case Approximation::Unknown: break;
+        }
         if (status->second.online) return QStringLiteral("online");
         if (status->second.last_seen_at_ms <= 0) return QStringLiteral("last seen unavailable");
         const auto seen = QDateTime::fromMSecsSinceEpoch(status->second.last_seen_at_ms);

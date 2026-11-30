@@ -2,6 +2,7 @@
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+import time
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -29,7 +30,7 @@ def verify(**storage):
     get = MessageType.PRESENCE_PRIVACY_GET_REQUEST
     update = MessageType.PRESENCE_PRIVACY_UPDATE_REQUEST
     alice_id, bob_id = "u_alice", "u_bob"
-    hidden = {"user_id": alice_id, "online": False, "last_seen_at_ms": 0}
+    hidden = {"user_id": alice_id, "online": False, "last_seen_at_ms": 0, "approximate": "recently"}
     with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob, Peer(endpoint) as companion:
         alice.login("alice")
         bob.login("bob")
@@ -75,7 +76,8 @@ def verify(**storage):
         assert status(bob, alice_id)["online"] and pulses(bob, alice_id)[-1]["online"]
         assert status(alice, bob_id)["online"]
         bob.request(MessageType.BLOCK_USER_REQUEST, {"target_user_id": alice_id})
-        assert status(bob, alice_id) == hidden and pulses(bob, alice_id)[-1] == hidden
+        blocked = {**hidden, "approximate": "long_ago"}
+        assert status(bob, alice_id) == blocked and pulses(bob, alice_id)[-1] == blocked
         bob.request(MessageType.UNBLOCK_USER_REQUEST, {"target_user_id": alice_id})
         assert status(bob, alice_id)["online"]
         selected = alice.request(update, {"revision": 1, "audience": "nobody", "always": [bob_id]})["payload"]
@@ -97,8 +99,28 @@ def verify(**storage):
         assert alice.request(get, {})["payload"] == {**selected, "always": [], "revision": 3}
 
 
+def verify_approximate_status():
+    now = [float(int(time.time()))]
+    started = now[0]
+    app = ServerApplication(clock=lambda: now[0])
+    with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
+        alice.login("alice")
+        bob.login("bob")
+        assert status(bob, alice.actor)["online"]
+        bob.pending.clear()
+        alice.request(MessageType.HEARTBEAT_PING, {"client_timestamp_ms": 0})
+        status(bob, alice.actor)
+        assert not pulses(bob, alice.actor), "A regular heartbeat was rebroadcast as a transition."
+        alice.request(MessageType.PRESENCE_PRIVACY_UPDATE_REQUEST, {"audience": "nobody", "revision": 0})
+        for days, expected in ((0, "recently"), (3, "week"), (7, "month"), (30, "long_ago")):
+            now[0] = started + days * 24 * 60 * 60
+            result = status(bob, alice.actor)
+            assert result == {"user_id": alice.actor, "online": False, "last_seen_at_ms": 0, "approximate": expected}
+
+
 if __name__ == "__main__":
     with TemporaryDirectory(prefix="presence-privacy-") as tmp:
         verify(db_file=str(Path(tmp) / "presence.sqlite"))
         verify(state_file=str(Path(tmp) / "presence.json"))
-    print("[ok] presence audience, reciprocity, masked pushes, blocked peers and restart")
+    verify_approximate_status()
+    print("[ok] presence audience, coarse time, reciprocity, masked pushes and restart")

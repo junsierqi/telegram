@@ -519,10 +519,13 @@ struct AccountFeaturesResult {
     std::string error_message;
 };
 
+enum class PresenceApproximation { Unknown, Recently, Week, Month, LongAgo };
+
 struct PresenceUser {
     std::string user_id;
     bool online {false};
     long long last_seen_at_ms {0};
+    PresenceApproximation approximation = PresenceApproximation::Unknown;
 };
 
 struct PresenceResult {

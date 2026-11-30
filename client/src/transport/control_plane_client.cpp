@@ -2102,6 +2102,18 @@ DeviceListResult ControlPlaneClient::update_device_trust(const std::string& devi
     return parse_device_list_response(*response);
 }
 
+static backend::PresenceUser read_presence_user(const JsonObject& body) {
+    backend::PresenceUser result{extract_string(body, "user_id"), extract_bool(body, "online"),
+                                 extract_number(body, "last_seen_at_ms")};
+    using Approximation = backend::PresenceApproximation;
+    const auto approximate = extract_string(body, "approximate");
+    if (approximate == "recently") result.approximation = Approximation::Recently;
+    else if (approximate == "week") result.approximation = Approximation::Week;
+    else if (approximate == "month") result.approximation = Approximation::Month;
+    else if (approximate == "long_ago") result.approximation = Approximation::LongAgo;
+    return result;
+}
+
 PresenceResult ControlPlaneClient::presence_query(const std::vector<std::string>& user_ids) {
     PresenceResult result;
     std::string payload = "{\"user_ids\":[";
@@ -2131,12 +2143,7 @@ PresenceResult ControlPlaneClient::presence_query(const std::vector<std::string>
     if (users && users->is_array()) {
         for (const auto& u_val : *users->as_array()) {
             if (!u_val.is_object()) continue;
-            const auto* u_obj = u_val.as_object();
-            PresenceUser u;
-            u.user_id = extract_string(*u_obj, "user_id");
-            u.online = extract_bool(*u_obj, "online");
-            u.last_seen_at_ms = extract_number(*u_obj, "last_seen_at_ms");
-            result.users.push_back(std::move(u));
+            result.users.push_back(read_presence_user(*u_val.as_object()));
         }
     }
     return result;
@@ -2146,10 +2153,9 @@ std::optional<backend::PresenceUser> parse_presence_event(const std::string& env
     if (extract_type(envelope) != "presence_update") return std::nullopt;
     const auto body = parse_payload(envelope);
     if (!body) return std::nullopt;
-    auto user_id = extract_string(*body, "user_id");
-    if (user_id.empty()) return std::nullopt;
-    return backend::PresenceUser{std::move(user_id), extract_bool(*body, "online"),
-                                 extract_number(*body, "last_seen_at_ms")};
+    auto status = read_presence_user(*body);
+    if (status.user_id.empty()) return std::nullopt;
+    return status;
 }
 
 AckResult ControlPlaneClient::heartbeat_ping() {

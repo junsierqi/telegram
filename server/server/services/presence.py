@@ -13,6 +13,7 @@ if TYPE_CHECKING:
 
 
 DEFAULT_TTL_SECONDS = 30.0
+DAY_MS = 24 * 60 * 60 * 1000
 
 
 class PresenceService:
@@ -72,7 +73,8 @@ class PresenceService:
         now = self._clock()
         if session is None:
             return now
-        was_online = self._is_user_online_excluding(session.user_id, session_id)
+        was_online = (now - session.last_seen_at <= self._ttl
+                      or self._is_user_online_excluding(session.user_id, session_id))
         session.last_seen_at = now
         self._state.save_runtime_state()
         # M116: keep the cache in sync so the next query gets the fresh
@@ -247,7 +249,18 @@ class PresenceService:
 
     def status_for(self, user_id: str, viewer: str | None = None) -> PresenceUserStatus:
         if viewer is not None and not self.privacy.visible(user_id, viewer):
-            return PresenceUserStatus(user_id=user_id, online=False, last_seen_at_ms=0)
+            approximate = "long_ago"
+            if not self.privacy.blocked_pair(user_id, viewer):
+                last_seen = self.last_seen_ms(user_id)
+                if last_seen > 0:
+                    elapsed = self.now_ms() - last_seen
+                    if elapsed < 3 * DAY_MS:
+                        approximate = "recently"
+                    elif elapsed < 7 * DAY_MS:
+                        approximate = "week"
+                    elif elapsed < 30 * DAY_MS:
+                        approximate = "month"
+            return PresenceUserStatus(user_id=user_id, online=False, last_seen_at_ms=0, approximate=approximate)
         online, last_seen = self._resolve_user_presence(user_id)
         return PresenceUserStatus(user_id=user_id, online=online, last_seen_at_ms=last_seen)
 

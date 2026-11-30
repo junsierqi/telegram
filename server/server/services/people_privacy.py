@@ -88,18 +88,18 @@ class PresencePrivacy(PeoplePrivacy):
     def visible(self, owner: str, viewer: str) -> bool:
         if owner == viewer:
             return True
-        if self._blocked_pair(owner, viewer) or not self.shares(owner, viewer):
+        if self.blocked_pair(owner, viewer) or not self.shares(owner, viewer):
             return False
         return self.shares(viewer, owner) or self._premium(viewer)
 
     def read_time_visible(self, owner: str, viewer: str) -> bool:
-        if self._blocked_pair(owner, viewer):
+        if self.blocked_pair(owner, viewer):
             return False
         if self.get(owner)["hide_read_time"] and not self.shares(owner, viewer):
             return False
         return self._premium(viewer) or not self.get(viewer)["hide_read_time"] or self.shares(viewer, owner)
 
-    def _blocked_pair(self, first: str, second: str) -> bool:
+    def blocked_pair(self, first: str, second: str) -> bool:
         return any(entry.target_user_id == peer
                    for owner, peer in ((first, second), (second, first))
                    for entry in self._state.blocked_users.get(owner, ()))

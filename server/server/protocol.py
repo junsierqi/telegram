@@ -1870,6 +1870,7 @@ class PresenceUserStatus:
     user_id: str
     online: bool
     last_seen_at_ms: int
+    approximate: str = ""
 
 
 @dataclass(slots=True)
@@ -2408,6 +2409,7 @@ class PresenceUpdatePayload:
     user_id: str
     online: bool
     last_seen_at_ms: int
+    approximate: str = ""
 
 
 def make_envelope(
