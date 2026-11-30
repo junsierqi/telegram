@@ -18382,7 +18382,7 @@ protected:
         if (auto* voice = sheet.dialog->findChild<NativeSettingsRow*>("liveVoicePrivacy")) {
             run_project_invite_task(sheet.dialog, [](auto& api) { return api.voice_privacy(); },
                 [row = QPointer<NativeSettingsRow>(voice)](const auto& result) {
-                    if (row && result.ok) row->setValue(voice_privacy_summary(result));
+                    if (row && result.ok) row->setValue(people_privacy_summary(result.rule));
                 });
         }
         if(projectTimer) run_project_invite_task(sheet.dialog,[](auto& backend) { return backend.auto_delete({}); },
