@@ -3,6 +3,7 @@
 #include "backend/backend_models.h"
 
 #include <QByteArray>
+#include <QImage>
 #include <QObject>
 #include <QString>
 
@@ -18,11 +19,15 @@ public:
 
     bool start(const backend::CallRendezvousResult& route, const QByteArray& input, const QByteArray& output, bool synthetic);
     void setDevices(const QByteArray& input, const QByteArray& output);
+    void setCamera(bool enabled, const QByteArray& device);
     void setMuted(bool muted);
     bool sendFrame(const QByteArray& monoPcm);
+    bool sendVideoFrame(const QImage& image);
 
     std::function<void(QString)> statusChanged;
     std::function<void(QByteArray)> frameReceived;
+    std::function<void(QImage)> videoFrameReceived;
+    std::function<void()> cameraUnavailable;
 
 private:
     struct State;

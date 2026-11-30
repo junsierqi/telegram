@@ -2094,19 +2094,35 @@ private:
 class NativeCallBody final : public QWidget {
 public:
     QLabel* photo=nullptr; QLabel* title=nullptr; QLabel* status=nullptr; QWidget* controls=nullptr;
+    QLabel* remoteVideo=nullptr;
     QPointer<QWidget> titleOverlay;
+    void showRemoteFrame(QImage image) { remoteFrame_=std::move(image); syncGeometry(); }
     void syncGeometry() {
         if(!photo || !title || !status || !controls) return;
         const int top=-8+(height()-87+8-284)/2;
-        photo->setGeometry((width()-160)/2,top+21,160,160);
-        title->setGeometry(12,top+221,std::max(1,width()-24),30);
+        const bool hasVideo=remoteVideo && !remoteFrame_.isNull();
+        photo->setVisible(!hasVideo);
+        if(remoteVideo) remoteVideo->setVisible(hasVideo);
+        if(hasVideo) {
+            const int topVideo=titleOverlay ? 28 : 12;
+            const QSize area(std::max(1,width()-24),std::max(1,height()-87-72-topVideo));
+            remoteVideo->setGeometry(QRect(QPoint(12,topVideo),area));
+            remoteVideo->setPixmap(QPixmap::fromImage(remoteFrame_.scaled(area,Qt::KeepAspectRatio,Qt::SmoothTransformation)));
+            title->setGeometry(12,height()-153,std::max(1,width()-24),30);
+            status->setGeometry(12,height()-121,std::max(1,width()-24),32);
+        } else {
+            photo->setGeometry((width()-160)/2,top+21,160,160);
+            title->setGeometry(12,top+221,std::max(1,width()-24),30);
+            status->setGeometry(12,top+254,std::max(1,width()-24),60);
+        }
         title->setText(title->fontMetrics().elidedText(title->property("callPeerTitle").toString(),Qt::ElideRight,std::max(1,width()-24)));
-        status->setGeometry(12,top+254,std::max(1,width()-24),60);
         controls->setGeometry(0,height()-87,width(),87);
         if(titleOverlay) { titleOverlay->setGeometry(0,0,width(),24); titleOverlay->raise(); }
     }
 protected:
     void resizeEvent(QResizeEvent* event) override { QWidget::resizeEvent(event); syncGeometry(); }
+private:
+    QImage remoteFrame_;
 };
 
 // calls.style/boxes.style:37px invite row,14px semibold at74/8,24px icon23/8.
@@ -10406,6 +10422,9 @@ private:
                         if(key.startsWith("media/call_") && native_call_session_ && native_call_session_->audio) {
                             native_call_session_->audio->setDevices(media_device_id("media/call_capture_device"),
                                                                     media_device_id("media/call_playback_device"));
+                        } else if(key=="media/camera_device" && native_call_session_ && native_call_session_->audio && native_call_window_) {
+                            if(auto* camera=native_call_window_->findChild<QPushButton*>("callCamera"))
+                                native_call_session_->audio->setCamera(camera->isChecked(),media_device_id(key));
                         }
 #endif
                     });
@@ -10480,6 +10499,8 @@ private:
                     || owner->native_call_session_!=call || call->closed.load()) return;
                 const QPointer<QLabel> status(window->findChild<QLabel*>("callStateLabel"));
                 const QPointer<QPushButton> microphone(window->findChild<QPushButton*>("callMicrophone"));
+                const QPointer<QPushButton> camera(window->findChild<QPushButton*>("callCamera"));
+                const QPointer<NativeCallBody> body(dynamic_cast<NativeCallBody*>(window->centralWidget()));
                 if (!status || !microphone) return;
                 if (!route.ok) {
                     status->setText("Call audio is unavailable.");
@@ -10488,8 +10509,23 @@ private:
                 auto* audio=new desktop_ui::NativeCallAudio(window);
                 call->audio=audio;
                 audio->statusChanged=[status](const QString& text) { if(status) status->setText(text); };
+                audio->videoFrameReceived=[body](QImage frame) { if(body) body->showRemoteFrame(std::move(frame)); };
                 audio->setMuted(microphone->isChecked());
                 QObject::connect(microphone,&QPushButton::toggled,audio,[audio](bool muted) { audio->setMuted(muted); });
+                if(camera) {
+                    audio->cameraUnavailable=[camera] {
+                        if(!camera) return;
+                        camera->setToolTip("Camera is unavailable.");
+                        QTimer::singleShot(0,camera,[camera] { if(camera) camera->setChecked(false); });
+                    };
+                    audio->setCamera(camera->isChecked(),owner->media_device_id("media/camera_device"));
+                    QObject::connect(camera,&QPushButton::toggled,audio,[audio,owner,camera](bool enabled) {
+                        if(owner && camera) {
+                            if(enabled) camera->setToolTip({});
+                            audio->setCamera(enabled,owner->media_device_id("media/camera_device"));
+                        }
+                    });
+                }
                 if (!audio->start(route,owner->media_device_id("media/call_capture_device"),
                                   owner->media_device_id("media/call_playback_device"),owner->args_.ui_workflow_smoke)) {
                     delete audio;
@@ -10562,10 +10598,11 @@ private:
         auto* body=new NativeCallBody(); window->setCentralWidget(body); body->setObjectName("callBody"); body->titleOverlay=caption; if(caption) caption->show();
         body->setStyleSheet("QWidget#callBody { background:#1b1f23;color:#ffffff; }");
         auto* photo=new QLabel(body); photo->setObjectName("callPhoto"); photo->setPixmap(avatar_pixmap_for(str(peer),name,160));
+        auto* videoDisplay=new QLabel(body); videoDisplay->setObjectName("callRemoteVideo"); videoDisplay->setAlignment(Qt::AlignCenter); videoDisplay->hide();
         auto* title=new QLabel(name,body); title->setObjectName("callPeerName"); title->setProperty("callPeerTitle",name); title->setTextFormat(Qt::PlainText); title->setAlignment(Qt::AlignHCenter|Qt::AlignTop); title->setStyleSheet("font-size:21px;font-weight:600;background:transparent;color:white;");
         auto* status=new QLabel(incoming ? "Incoming call" : "Calling\u2026",body); status->setObjectName("callStateLabel"); status->setTextFormat(Qt::PlainText); status->setWordWrap(true); status->setAlignment(Qt::AlignHCenter|Qt::AlignTop); status->setStyleSheet("font-size:14px;background:transparent;color:#aaabac;");
         auto* controls=new QWidget(body); controls->setObjectName("callControls"); controls->setStyleSheet("QWidget#callControls {background:transparent;}"); auto* row=new QHBoxLayout(controls); row->setContentsMargins(0,0,0,8); row->setSpacing(0); row->addStretch();
-        body->photo=photo; body->title=title; body->status=status; body->controls=controls;
+        body->photo=photo; body->title=title; body->status=status; body->controls=controls; body->remoteVideo=videoDisplay;
         auto control=[&](const QString& key,const QString& text,const QColor& background) {
             auto* button=new NativeCallControl(controls); button->setAppearance(key,text,background); return button;
         };
@@ -30285,6 +30322,29 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 require(audio->sendFrame(sentByDesktop), "unmuting did not restore microphone transmission");
                 audio->frameReceived={};
                 std::cout << "[ok ] desktop and peer exchanged encrypted audio and honored microphone mute\n";
+                auto* camera=native_call_window_->findChild<QPushButton*>("callCamera");
+                auto* video=native_call_window_->findChild<QLabel*>("callRemoteVideo");
+                require(camera && video && !video->isVisible(),"audio call exposed a video panel before receiving a frame");
+                camera->click();
+                remoteAudio.setCamera(true,{});
+                bool peerSawVideo=false, peerVideoStopped=false;
+                remoteAudio.videoFrameReceived=[&](const QImage& frame) {
+                    if(frame.isNull()) peerVideoStopped=true;
+                    else peerSawVideo=frame.width()<=320 && frame.height()<=240;
+                };
+                QImage frame(320,240,QImage::Format_RGB32);
+                for(int y=0;y<frame.height();++y) for(int x=0;x<frame.width();++x) {
+                    frame.setPixel(x,y,qRgb((x*7+y)%256,(x+y*5)%256,(x*2+y*7)%256));
+                }
+                require(camera->isChecked() && audio->sendVideoFrame(frame) && remoteAudio.sendVideoFrame(frame),
+                        "the accepted call could not send a video frame");
+                require(wait_for([&] { return peerSawVideo && video->isVisible() && !video->pixmap().isNull(); }),
+                        "two-way encrypted video did not reach the desktop call panel");
+                camera->click();
+                remoteAudio.setCamera(false,{});
+                require(wait_for([&] { return peerVideoStopped && !video->isVisible(); }),
+                        "switching off the cameras left a remote video frame visible");
+                std::cout << "[ok ] desktop and peer exchanged video and removed the remote frame on camera-off\n";
 #endif
                 hangup->click();
                 require(wait_for([&] { return !native_call_window_ && ended->load(); }),

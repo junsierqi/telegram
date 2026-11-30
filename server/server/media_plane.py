@@ -196,6 +196,20 @@ class ThreadedUdpMediaServer(socketserver.ThreadingUDPServer):
         self._call_peers: dict[str, tuple[tuple[str, int], str, float]] = {}
         self._call_challenge_key = token_bytes(32)
 
+    def process_request(self, request, client_address) -> None:
+        sender, _ = _unframe(request[0])
+        if not sender.startswith(CALL_MEDIA_PREFIX.encode("ascii")):
+            super().process_request(request, client_address)
+            return
+        # A call packet only does address validation and forwarding. Keeping
+        # this path on the relay loop avoids starting a thread per fragment.
+        try:
+            self.finish_request(request, client_address)
+        except Exception:
+            self.handle_error(request, client_address)
+        finally:
+            self.shutdown_request(request)
+
     def _call_challenge(self, sender: str, address: tuple[str, int], window: int) -> bytes:
         stamp = struct.pack(">Q", window)
         identity = sender.encode("ascii") + b"\x00" + address[0].encode("ascii") + struct.pack(">H", address[1])
