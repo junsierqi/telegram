@@ -1558,7 +1558,7 @@ class ChatService:
             if conversation_id and conversation.conversation_id != conversation_id:
                 continue
             for message in conversation.messages:
-                if message.get("deleted"):
+                if message.get("deleted") or message.get("scheduled"):
                     continue
                 haystack = " ".join(
                     [
@@ -1658,7 +1658,7 @@ class ChatService:
     ) -> MessageReadUpdatePayload:
         conversation = self._require_participant(conversation_id, reader_user_id)
         # Index map ensures forward-only advancement
-        index_by_id = {m["message_id"]: i for i, m in enumerate(conversation.messages)}
+        index_by_id = {m["message_id"]: i for i, m in enumerate(conversation.messages) if not m.get("scheduled")}
         if message_id not in index_by_id:
             raise ServiceError(ErrorCode.UNKNOWN_MESSAGE)
         current = conversation.read_markers.get(reader_user_id)

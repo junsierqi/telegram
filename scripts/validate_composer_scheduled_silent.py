@@ -164,6 +164,8 @@ def check_live_schedule(**storage) -> None:
         assert bob.expect_delivery(single["message_id"])["created_at_ms"] == now
         assert not any(msg["message_id"] == saved["message_id"] for msg in snapshot(bob, target)["messages"])
         assert not any(frame["type"] in ("message_edited", "message_deleted") for frame in bob.pending)
+        search = bob.request(MessageType.MESSAGE_SEARCH_REQUEST, {"conversation_id": target, "query": "Edited before delivery"})
+        assert search["type"] == "message_search_response" and search["payload"]["results"] == []
         visible = bob.request(MessageType.CONVERSATION_SYNC, {"versions": {target: 0}})["payload"]["conversations"]
         assert not any(change["message_id"] in (saved["message_id"], canceled["message_id"])
                        for row in visible for change in row["changes"])
