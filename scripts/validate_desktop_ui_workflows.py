@@ -204,8 +204,8 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             settings = app.state.account_settings["u_alice"]
             assert settings["who_can_add_to_groups"] == "contacts" and not settings["notifications_enabled"]
             assert settings["group_invite_always_allow_user_ids"] == ["u_bob"]
-            # Warmup, privacy picker, four explicit lists, Add, plus two note editor loads and the list returned by Edit.
-            assert len(contact_calls) == 10, f"Unexpected contact list requests, including Close: {contact_calls}"
+            # Warmup, privacy picker, four explicit lists, Add, two note editor loads, Edit, and the new group member picker.
+            assert len(contact_calls) == 11, f"Unexpected contact list requests, including Close: {contact_calls}"
             email_dir = Path(tmp) / "email"
             email_dir.mkdir()
             mailbox = email_dir / "mailbox.txt"
