@@ -21,12 +21,15 @@ sys.path.insert(0, str(REPO))
 
 from server.server.app import ServerApplication
 from server.server.control_plane import ThreadedControlPlaneServer
+from server.main import _build_call_media_grant
+from server.server.media_plane import ThreadedUdpMediaServer
 from server.server.state import ConversationRecord, InMemoryState
 from server.server.services.two_fa import generate_totp_code, verify_totp
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
+    parser.add_argument("--require-native-audio", action="store_true")
     parser.add_argument("--binary", type=Path)
     parser.add_argument('--qt-bin', type=Path, default=os.environ.get('TELEGRAM_QT_BIN'), help='Qt SDK bin directory; overrides the legacy default')
     parser.add_argument('--expected-qt-version', help='Require matching compiled and loaded Qt versions')
@@ -70,8 +73,11 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert recipient == updated_address and update_mailbox is not None
         update_mailbox.write_text(code, encoding="ascii")
 
+    relay = ThreadedUdpMediaServer(("127.0.0.1", 0), authorizer=lambda _: False)
     app = ServerApplication(db_file=database_path, email_sender=deliver_fixture, password_reset_sender=deliver_reset_fixture,
-                            email_update_sender=deliver_update_fixture)
+                            email_update_sender=deliver_update_fixture,
+                            call_relay_endpoint=f"127.0.0.1:{relay.server_address[1]}")
+    relay.call_grant = _build_call_media_grant(app.state)
     fixture_secret, _ = app.two_fa_service.begin_enable("u_alice")
     app.two_fa_service.confirm_enable("u_alice", generate_totp_code(fixture_secret))
     begin_enable = app.two_fa_service.begin_enable
@@ -125,7 +131,9 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
     app.contacts_service.list = delayed_contacts
     server = ThreadedControlPlaneServer(("127.0.0.1", 0), app)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
+    relay_thread = threading.Thread(target=relay.serve_forever, daemon=True)
     thread.start()
+    relay_thread.start()
     try:
         with tempfile.TemporaryDirectory(prefix="telegram-ui-workflows-") as tmp:
             env = os.environ.copy()
@@ -182,6 +190,9 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "desktop canceled then deleted a channel and removed subscriber access" in result.stdout
             assert "desktop saved and reopened a private contact note" in result.stdout
             assert "desktop saved, applied and disabled auto-delete and received a timed expiry" in result.stdout
+            native_audio = "desktop and peer exchanged encrypted audio and honored microphone mute" in result.stdout
+            if args.require_native_audio:
+                assert native_audio, "Windows desktop audio support was required for this run"
             channel, = [record for record in app.state.conversations.values() if record.channel_username == "desktop_revised_feed"]
             assert channel.title == "Desktop revised channel"
             assert channel.channel_description == "Revised description saved from the desktop"
@@ -291,12 +302,16 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert restored.conversations["conv_alice_bob"].auto_delete_seconds == 0
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        print("passed 32/32 desktop UI workflow scenarios")
+        scenarios = 32 + int(native_audio)
+        print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:
         server.shutdown()
         server.server_close()
         thread.join(timeout=3)
+        relay.shutdown()
+        relay.server_close()
+        relay_thread.join(timeout=3)
 
 
 if __name__ == "__main__":

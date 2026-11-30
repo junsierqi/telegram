@@ -293,6 +293,7 @@ public:
     [[nodiscard]] CallStateResult call_accept(const std::string& call_id);
     [[nodiscard]] CallStateResult call_decline(const std::string& call_id);
     [[nodiscard]] CallStateResult call_end(const std::string& call_id);
+    [[nodiscard]] backend::CallRendezvousResult call_media_rendezvous(const std::string& call_id) override;
     [[nodiscard]] backend::CallHistoryResult list_call_history(const std::string& before, int limit) override;
     [[nodiscard]] AckResult delete_call_history(const std::string& call_id, bool delete_all, bool for_everyone) override;
     [[nodiscard]] backend::ChatFoldersResult get_chat_folders() override;

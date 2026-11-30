@@ -519,6 +519,18 @@ struct CallStateResult {
     std::string callee_device_id;
 };
 
+struct CallRendezvousResult {
+    bool ok {false};
+    std::string call_id;
+    std::string endpoint;
+    std::string sender_id;
+    std::string recipient_id;
+    std::string registration;
+    std::string key_b64;
+    std::string error_code;
+    std::string error_message;
+};
+
 struct CallHistoryEntry {
     std::string call_id;
     std::string peer_user_id;

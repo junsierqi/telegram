@@ -217,6 +217,11 @@ public:
     virtual CallStateResult call_accept(const std::string& call_id) = 0;
     virtual CallStateResult call_decline(const std::string& call_id) = 0;
     virtual CallStateResult call_end(const std::string& call_id) = 0;
+    virtual CallRendezvousResult call_media_rendezvous(const std::string&) {
+        CallRendezvousResult result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
     virtual CallHistoryResult list_call_history(const std::string&, int) {
         return {false, {}, {}, "unsupported_provider", {}};
     }

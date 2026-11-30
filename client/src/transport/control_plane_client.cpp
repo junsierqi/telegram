@@ -2555,6 +2555,28 @@ CallStateResult ControlPlaneClient::call_end(const std::string& call_id) {
     return parse_call_state_event(*response);
 }
 
+backend::CallRendezvousResult ControlPlaneClient::call_media_rendezvous(const std::string& call_id) {
+    backend::CallRendezvousResult result;
+    const auto response = send_and_wait("call_rendezvous_request", "{\"call_id\":" + quote(call_id) + "}");
+    if (!response) { result.error_code = "transport_error"; return result; }
+    const auto payload = parse_payload(*response);
+    if (!payload || extract_type(*response) != "call_rendezvous_info") {
+        capture_error(result, payload ? &*payload : nullptr, "bad_response");
+        return result;
+    }
+    result.call_id = extract_string(*payload, "call_id");
+    result.endpoint = extract_string(*payload, "relay_endpoint");
+    result.sender_id = extract_string(*payload, "relay_sender_id");
+    result.recipient_id = extract_string(*payload, "relay_recipient_id");
+    result.registration = extract_string(*payload, "relay_registration");
+    result.key_b64 = extract_string(*payload, "relay_key_b64");
+    result.ok = result.call_id == call_id && extract_string(*payload, "state") == "accepted"
+        && !result.endpoint.empty() && !result.sender_id.empty() && !result.recipient_id.empty()
+        && result.sender_id != result.recipient_id && !result.registration.empty() && !result.key_b64.empty();
+    if (!result.ok) result.error_code = "invalid_relay_assignment";
+    return result;
+}
+
 backend::CallHistoryResult ControlPlaneClient::list_call_history(const std::string& before, int limit) {
     backend::CallHistoryResult result;
     const auto response = send_and_wait("call_history_list_request",

@@ -18,6 +18,8 @@ For remote control, the server side is intended to support a first-party remote 
 
 The server should not be assumed to carry all future high-throughput media streams. Remote-control relay and media forwarding may later move into a separate service better suited to sustained binary throughput.
 
+Voice calls use TCP for signaling and a separate UDP relay for media. Start a local relay with `--host 127.0.0.1 --udp-port 5000`. When using a wildcard bind address, set `TELEGRAM_CALL_RELAY_ENDPOINT` to the host and UDP port reachable by clients. The call control plane issues short-lived registration information only to the two accepted devices. The UDP relay forwards frames between their registered addresses. Calls can still ring and end when the relay is disabled.
+
 ## Service boundaries
 
 ### API and session gateway

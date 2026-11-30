@@ -7,6 +7,9 @@
 #include "app_desktop/desktop_profile_header.h"
 #include "app_desktop/desktop_stories_viewer.h"
 #include "app_desktop/desktop_media_playback.h"
+#ifdef TELEGRAM_NATIVE_CALL_AUDIO
+#include "app_desktop/native_call_audio.h"
+#endif
 #include "app_desktop/desktop_media_pip.h"
 #include "app_desktop/desktop_media_timestamps.h"
 #include "app_desktop/desktop_auto_download.h"
@@ -10434,7 +10437,53 @@ private:
         std::atomic<bool> accepted{false};
         std::atomic<bool> closed{false};
         std::atomic<bool> ended_remotely{false};
+#ifdef TELEGRAM_NATIVE_CALL_AUDIO
+        bool audio_requested = false;
+        QPointer<desktop_ui::NativeCallAudio> audio;
+#endif
     };
+
+    void start_call_audio(const std::shared_ptr<CallWindowSession>& call) {
+#ifdef TELEGRAM_NATIVE_CALL_AUDIO
+        if (!client_ || !native_call_window_ || call->audio_requested || call->id.empty()
+            || desktop_ui::is_preview_backend(*client_)) return;
+        call->audio_requested = true;
+        const auto client=client_;
+        const auto generation=session_generation_;
+        const auto id=call->id;
+        const QPointer<DesktopWindow> owner(this);
+        const QPointer<QMainWindow> window(native_call_window_);
+        std::thread([owner,window,client,generation,call,id] {
+            const auto route=client->call_media_rendezvous(id);
+            QMetaObject::invokeMethod(qApp,[owner,window,client,generation,call,route] {
+                if (!owner || !window || owner->client_!=client || owner->session_generation_!=generation
+                    || owner->native_call_session_!=call || call->closed.load()) return;
+                const QPointer<QLabel> status(window->findChild<QLabel*>("callStateLabel"));
+                const QPointer<QPushButton> microphone(window->findChild<QPushButton*>("callMicrophone"));
+                if (!status || !microphone) return;
+                if (!route.ok) {
+                    status->setText("Call audio is unavailable.");
+                    return;
+                }
+                auto* audio=new desktop_ui::NativeCallAudio(window);
+                call->audio=audio;
+                audio->statusChanged=[status](const QString& text) { if(status) status->setText(text); };
+                audio->setMuted(microphone->isChecked());
+                QObject::connect(microphone,&QPushButton::toggled,audio,[audio](bool muted) { audio->setMuted(muted); });
+                if (!audio->start(route,owner->media_device_id("media/call_capture_device"),
+                                  owner->media_device_id("media/call_playback_device"),owner->args_.ui_workflow_smoke)) {
+                    delete audio;
+                    status->setText("Could not initialize call audio.");
+                }
+            },Qt::QueuedConnection);
+        }).detach();
+#else
+        if (client_ && !desktop_ui::is_preview_backend(*client_) && native_call_window_) {
+            if (auto* label=native_call_window_->findChild<QLabel*>("callStateLabel")) label->setText("Call audio is unavailable on this build.");
+        }
+        (void)call;
+#endif
+    }
 
     void apply_call_state_event(const backend::CallStateResult& event) {
         const auto current = store_.current_user_id();
@@ -10463,6 +10512,7 @@ private:
             if (auto* end = dynamic_cast<NativeCallControl*>(native_call_window_->findChild<QPushButton*>("callHangup"))) {
                 end->setAppearance("call_discard", "End Call", QColor("#d75a5a"));
             }
+            start_call_audio(call);
             return;
         }
         const QString notice = event.state == "accepted" ? QString("Answered on another device.")
@@ -10535,11 +10585,13 @@ private:
                         call->accepted.store(true);
                         if(call->closed.load() && !call->ended_remotely.load()) { client->call_end(callId); return; }
                     }
-                    QMetaObject::invokeMethod(qApp,[this,guard,client,callId,generation,answer,end,status,result] {
+                    QMetaObject::invokeMethod(qApp,[this,guard,client,callId,generation,answer,end,status,result,call] {
                         if(!guard || client_!=client || session_generation_!=generation || !status || !answer) { if(result.ok) std::thread([client,callId] { client->call_end(callId); }).detach(); return; }
                         answer->setProperty("callAcceptPending",false); answer->setEnabled(!result.ok);
                         if(result.ok) { answer->hide(); if(end) if(auto* button=dynamic_cast<NativeCallControl*>(end.data())) button->setAppearance("call_discard","End Call",QColor("#d75a5a")); }
-                        status->setText(result.ok ? "Connecting\u2026" : "The call could not be accepted.");
+                        if(!result.ok) status->setText("The call could not be accepted.");
+                        else if(!call->accepted_signal) status->setText("Connecting\u2026");
+                        if(result.ok) start_call_audio(call);
                     },Qt::QueuedConnection);
                 }).detach();
             });
@@ -30001,7 +30053,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 require(answer && answer->isVisible() && stateLabel && stateLabel->text() == "Incoming call",
                     "incoming call window was missing its answer action");
                 answer->click();
-                require(wait_for([&] { return accepted->load() && !answer->isVisible() && stateLabel->text() == "Connecting…"; }),
+                require(wait_for([&] { return accepted->load() && !answer->isVisible() && stateLabel->text() != "Incoming call"; }),
                     "desktop answer did not reach the caller");
                 require(remote->call_end(incoming.call_id).ok && wait_for([this] { return !native_call_window_; }),
                     "remote hangup left the incoming call panel open");
@@ -30018,8 +30070,34 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 require(remote->call_accept(dialed).ok, "call from the desktop could not be answered on the remote device");
                 auto* outgoing = native_call_window_->findChild<QLabel*>("callStateLabel");
                 auto* hangup = native_call_window_->findChild<QPushButton*>("callHangup");
-                require(outgoing && hangup && wait_for([outgoing] { return outgoing->text() == "Connecting…"; }),
+                require(outgoing && hangup && wait_for([outgoing] { return outgoing->text() != "Calling…"; }),
                     "remote answer did not update the outgoing call panel");
+#ifdef TELEGRAM_NATIVE_CALL_AUDIO
+                const auto assignment=remote->call_media_rendezvous(dialed);
+                require(assignment.ok, "the remote device did not obtain its audio relay assignment");
+                desktop_ui::NativeCallAudio remoteAudio;
+                bool remoteReady=false;
+                QByteArray heardByDesktop, heardByPeer;
+                remoteAudio.statusChanged=[&](const QString& value) { remoteReady=value=="Connected"; };
+                remoteAudio.frameReceived=[&](QByteArray frame) { heardByPeer=std::move(frame); };
+                require(remoteAudio.start(assignment,{}, {},true)
+                    && wait_for([&] { return outgoing->text()=="Connected" && remoteReady && native_call_session_->audio; }),
+                    "desktop and remote media channels did not register with the relay");
+                const auto audio=native_call_session_->audio;
+                audio->frameReceived=[&](QByteArray frame) { heardByDesktop=std::move(frame); };
+                const QByteArray sentByDesktop(960,'d'), sentByPeer(960,'p');
+                require(audio->sendFrame(sentByDesktop) && remoteAudio.sendFrame(sentByPeer)
+                    && wait_for([&] { return heardByDesktop==sentByPeer && heardByPeer==sentByDesktop; }),
+                    "the encrypted call did not deliver audio in both directions");
+                auto* microphone=native_call_window_->findChild<QPushButton*>("callMicrophone");
+                require(microphone, "active call omitted its microphone control");
+                microphone->click();
+                require(!audio->sendFrame(sentByDesktop), "muted call could still transmit microphone samples");
+                microphone->click();
+                require(audio->sendFrame(sentByDesktop), "unmuting did not restore microphone transmission");
+                audio->frameReceived={};
+                std::cout << "[ok ] desktop and peer exchanged encrypted audio and honored microphone mute\n";
+#endif
                 hangup->click();
                 require(wait_for([&] { return !native_call_window_ && ended->load(); }),
                     "desktop hangup did not signal the remote participant");

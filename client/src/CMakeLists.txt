@@ -186,6 +186,7 @@ if(Qt6_FOUND)
         target_link_libraries(app_desktop PRIVATE Qt6::Multimedia)
         target_compile_definitions(app_desktop PRIVATE DESKTOP_HAVE_AUDIO_CAPTURE=1)
     endif()
+    include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/NativeCallAudio.cmake")
     file(GLOB_RECURSE TELEGRAM_NATIVE_ASSETS CONFIGURE_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/native/*")
     qt_add_resources(app_desktop desktop_native_assets PREFIX "/native"
