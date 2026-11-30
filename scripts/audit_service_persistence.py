@@ -39,8 +39,9 @@ def populate_fixture(state: InMemoryState) -> None:
                              'reader_user_id': 'u_bob', 'last_read_message_id': last}]
     device = next(key for key, value in state.devices.items() if value.user_id == 'u_alice')
     state.sessions['fixture-session'] = SessionRecord('fixture-session', 'u_alice', device, 1700000000.25)
+    bob_device = next(key for key, value in state.devices.items() if value.user_id == 'u_bob')
     state.remote_sessions['fixture-remote'] = RemoteSessionRecord(
-        'fixture-remote', 'u_alice', 'fixture-requester', 'u_bob', 'fixture-target',
+        'fixture-remote', 'u_alice', device, 'u_bob', bob_device,
         'active', '127.0.0.1:1', 'fixture', base64.b64encode(b'x' * 32).decode('ascii'))
     state.attachments['fixture-attachment'] = AttachmentRecord(
         'fixture-attachment', 'conv_alice_bob', 'u_alice', 'fixture.txt', 'text/plain',
@@ -51,7 +52,7 @@ def populate_fixture(state: InMemoryState) -> None:
                                    'reason': 'fixture', 'comment': '', 'created_at_ms': 1700000000000}]
     state.account_settings = {'u_alice': {'notifications_enabled': False}}
     state.account_features = {'u_alice': {'emoji_status': 'fixture'}}
-    state.push_tokens = [PushTokenRecord('u_alice', 'fixture-device', 'fcm', 'fixture-not-real-token', 1700000000000)]
+    state.push_tokens = [PushTokenRecord('u_alice', device, 'fcm', 'fixture-not-real-token', 1700000000000)]
     state.blocked_users = {'u_alice': [BlockedUserEntry('u_bob', 1700000000000)]}
     state.conversation_mutes = {('u_alice', 'conv_alice_bob'): ConversationMuteEntry('u_alice', 'conv_alice_bob', -1)}
     state.drafts = {('u_alice', 'conv_alice_bob'): DraftRecord('u_alice', 'conv_alice_bob', 'codec draft', '', 1700000000000)}

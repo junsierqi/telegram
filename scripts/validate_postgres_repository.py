@@ -282,12 +282,17 @@ def test_postgres_persists_contacts_attachments_remote_sessions() -> None:
     remote = remote_invite(app, alice, 43)
     assert remote["type"] == "remote_session_state", remote
     remote_session_id = remote["payload"]["remote_session_id"]
+    # An established relay field must survive a bulk snapshot and process reload.
+    relay_fixture = base64.b64encode(b"owned fixture relay bytes".ljust(32, b"_")).decode("ascii")
+    app.state.remote_sessions[remote_session_id].relay_key_b64 = relay_fixture
+    app.state.save_runtime_state()
 
     restarted = ServerApplication(pg_dsn=DSN)
     assert restarted.state.contacts.get("u_alice") == ["u_bob"], restarted.state.contacts
     assert attachment_id in restarted.state.attachments, restarted.state.attachments
     assert remote_session_id in restarted.state.remote_sessions, restarted.state.remote_sessions
     assert restarted.state.remote_sessions[remote_session_id].state == "awaiting_approval"
+    assert restarted.state.remote_sessions[remote_session_id].relay_key_b64 == relay_fixture
     fetched = fetch_attachment(restarted, alice, attachment_id, 44)
     assert fetched["type"] == "attachment_fetch_response", fetched
     assert base64.b64decode(fetched["payload"]["content_b64"]) == body

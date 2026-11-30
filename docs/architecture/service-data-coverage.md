@@ -37,7 +37,7 @@ python scripts/audit_service_persistence.py --output artifacts/service-data-cove
 
 历史基线曾记录 JSON 9 类和 SQLite 13 类丢失。现有迁移使用独立表或明确列。设置及功能状态分别保存于各自的数据表。旧 SQL 未保存的数据无法从现有记录恢复。
 
-PostgreSQL 已补对应映射。真实 PostgreSQL 的迁移、并发和部署恢复仍需独立验证。推送注册可以保存、轮换和撤销，实际系统通知仍需对接 FCM/APNs。
+本地隔离 PostgreSQL 16 实例也通过现有三组仓储测试及同一套 22 类代表数据的恢复检查。检查中修复了批量快照遗漏远程会话中继字段的问题。生产并发与部署恢复仍需独立验证。推送注册可以保存、轮换和撤销，实际系统通知仍需对接 FCM/APNs。
 
 ## 契约中已观察到的单位与边界
 

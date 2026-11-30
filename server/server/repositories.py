@@ -530,8 +530,8 @@ class PostgresStateRepository:
                     """
                     INSERT INTO remote_sessions
                     (remote_session_id, requester_user_id, requester_device_id, target_user_id,
-                     target_device_id, state, relay_endpoint, relay_region)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                     target_device_id, state, relay_endpoint, relay_region, relay_key_b64)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
                     """,
                     [
                         (
@@ -543,6 +543,7 @@ class PostgresStateRepository:
                             r["state"],
                             r.get("relay_endpoint", ""),
                             r.get("relay_region", ""),
+                            r.get("relay_key_b64", ""),
                         )
                         for r in payload.get("remote_sessions", [])
                     ],
@@ -708,7 +709,7 @@ class PostgresStateRepository:
                 cur.execute(
                     """
                     SELECT remote_session_id, requester_user_id, requester_device_id,
-                           target_user_id, target_device_id, state, relay_endpoint, relay_region
+                           target_user_id, target_device_id, state, relay_endpoint, relay_region, relay_key_b64
                     FROM remote_sessions
                     ORDER BY remote_session_id
                     """
@@ -723,6 +724,7 @@ class PostgresStateRepository:
                         "state": row[5],
                         "relay_endpoint": row[6],
                         "relay_region": row[7],
+                        "relay_key_b64": row[8],
                     }
                     for row in cur.fetchall()
                 ]
