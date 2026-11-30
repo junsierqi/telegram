@@ -548,6 +548,12 @@ struct ScheduledMessagesResult : AckResult {
     long long revision = 0;
 };
 
+struct SavedMessagesHistoryResult : AckResult {
+    std::string conversation_id;
+    bool removed = false;
+    std::optional<SyncedConversation> conversation;
+};
+
 struct RemoteRendezvousResult {
     bool ok {false};
     std::string remote_session_id;

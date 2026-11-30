@@ -12110,6 +12110,10 @@ private:
 
     void apply_frontend_push(const std::string& type,const std::string& envelope,bool update=true) {
         if(type=="typing_pulse") { handle_typing_pulse_push(envelope); return; }
+        if (type == "saved_messages_history_updated") {
+            apply_saved_messages_history(transport::parse_saved_messages_history_event(envelope), update);
+            return;
+        }
         if (type == "scheduled_messages_response") {
             apply_project_scheduled_snapshot(transport::parse_scheduled_messages_event(envelope), update);
             return;
@@ -30000,6 +30004,51 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 require(!scheduled_history_active(), "Back did not return to the regular conversation");
                 std::cout << "[ok ] desktop scheduled, rescheduled and sent the same durable message now\n";
             }
+            {
+                const auto savedSelected = [this] {
+                    const auto* peer = store_.selected_conversation();
+                    return peer && is_saved_messages_peer(*peer);
+                };
+                open_saved_messages_peer();
+                require(wait_for(savedSelected), "could not reopen the saved notes before clearing");
+                const auto previous = store_.selected_conversation_id();
+                const auto containsSaved = [this, &previous] {
+                    const auto* peer = loaded_info_conversation(previous);
+                    return peer && std::any_of(peer->messages.begin(), peer->messages.end(), [](const auto& message) {
+                        return message.text == "Desktop private saved note";
+                    });
+                };
+                require(containsSaved(), "saved notes were missing before history confirmation");
+                for (const bool confirm : {false, true}) {
+                    show_peer_history_removal(false);
+                    auto* box = dynamic_cast<NativeMessageDialog*>(first_top_level("peerClearHistoryModal"));
+                    auto* button = box ? box->standardButton(confirm ? QMessageBox::Yes : QMessageBox::No) : nullptr;
+                    require(button && button->isEnabled(), "Saved Messages Clear lacked a working confirmation");
+                    button->click();
+                    require(wait_for([this] { return !first_top_level("peerClearHistoryModal"); }),
+                        "Saved Messages Clear did not finish");
+                    require(containsSaved() != confirm && store_.selected_conversation_id() == previous,
+                        "cancel or confirm produced an incorrect Saved Messages history");
+                }
+                show_peer_history_removal(true);
+                auto* box = dynamic_cast<NativeMessageDialog*>(first_top_level("peerDeleteChatModal"));
+                auto* remove = box ? box->standardButton(QMessageBox::Yes) : nullptr;
+                require(remove && remove->isEnabled(), "Saved Messages Delete lacked a working confirmation");
+                remove->click();
+                require(wait_for([&] { return !loaded_info_conversation(previous) && !first_top_level("peerDeleteChatModal"); }),
+                    "Delete did not remove the old private conversation from the desktop");
+                open_saved_messages_peer();
+                require(wait_for([&] { return savedSelected() && store_.selected_conversation_id() != previous; }),
+                    "reopening Saved Messages reused a removed conversation");
+                composer_->setText("Desktop saved note after reopening");
+                send_->click();
+                require(wait_for([this] {
+                    const auto* peer = store_.selected_conversation();
+                    return peer && peer->messages.size() == 1 && peer->messages.front().text == "Desktop saved note after reopening"
+                        && composer_->text().isEmpty();
+                }), "could not send to the fresh Saved Messages conversation");
+                std::cout << "[ok ] desktop canceled, cleared, deleted and reopened real Saved Messages history\n";
+            }
             const auto former_client = client_;
             const auto before_advanced = advanced_log_->toPlainText();
             auto advanced_complete = std::make_shared<std::atomic<bool>>(false);
@@ -31863,6 +31912,43 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         statusBar()->showMessage(label + QStringLiteral(" is available from chat settings"), 2200);
     }
 
+    void apply_saved_messages_history(const backend::SavedMessagesHistoryResult& result, bool update = true) {
+        if (!uses_project_account_provider() || !result.ok) return;
+        const auto id = result.conversation_id;
+        const auto* existing = loaded_info_conversation(id);
+        if (!existing || !is_saved_messages_peer(*existing)
+            || (result.conversation && result.conversation->version < existing->sync_version)) return;
+        ++cleared_history_epochs_[qstr(id)];
+        history_loading_.erase(id);
+        const bool selected = store_.selected_conversation_id() == id;
+        if (selected) {
+            ++media_view_generation_;
+            load_older_->setEnabled(true);
+            hide_composer_reply_bar();
+            message_action_id_->clear();
+            attachment_id_->clear();
+        }
+        backend::SyncResult changed;
+        changed.ok = true;
+        if (result.removed) {
+            if (scheduled_peer_ == id) leave_scheduled_history(false);
+            changed.removed_conversation_ids.push_back(id);
+            composer_drafts_.remove(qstr(id));
+            scheduled_drafts_.remove(qstr(id));
+            if (selected) {
+                const QScopedValueRollback<bool> restoring(composer_restoring_, true);
+                composer_->clear();
+                composer_draft_peer_.clear();
+                conversation_->clear();
+            }
+        } else if (result.conversation) {
+            changed.conversations.push_back(*result.conversation);
+        }
+        store_.apply_incremental_sync(changed);
+        if (!result.removed) request_project_scheduled_messages(id, true);
+        if (update) { save_cache(); render_store(); }
+    }
+
     void show_peer_history_removal(bool deleteChat) {
         const auto* selected=store_.selected_conversation(); if(!selected || !client_) return;
         const auto peer=*selected; const auto id=peer.conversation_id; const auto provider=client_; const auto generation=session_generation_; const auto user=store_.current_user_id();
@@ -31901,11 +31987,27 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 },"peerAutoDeleteModal",true);
             });
         }
-        auto* submit=dialog->standardButton(QMessageBox::Yes); submit->setEnabled(preview);
-        if(!preview) submit->setToolTip("History removal isn't available for this account yet.");
-        dialog->setConfirmationHandler([this,page=QPointer<NativeMessageDialog>(dialog),revoke=QPointer<QCheckBox>(revoke),provider,generation,user,id,deleteChat] {
+        const bool projectSaved = self && has_project_direct_chat_service();
+        auto* submit=dialog->standardButton(QMessageBox::Yes); submit->setEnabled(preview || projectSaved);
+        if(!preview && !projectSaved) submit->setToolTip("History removal isn't available for this account yet.");
+        dialog->setConfirmationHandler([this,page=QPointer<NativeMessageDialog>(dialog),revoke=QPointer<QCheckBox>(revoke),provider,generation,user,id,deleteChat,projectSaved,submit] {
             if(!page) return;
             if(client_!=provider || session_generation_!=generation || store_.current_user_id()!=user || store_.selected_conversation_id()!=id) { page->reject(); return; }
+            if (projectSaved) {
+                submit->setEnabled(false);
+                run_project_invite_task(page, [id, deleteChat](auto& backend) { return backend.clear_saved_messages(id, deleteChat); },
+                    [this, page, submit](const auto& result) {
+                        if (!result.ok) {
+                            submit->setEnabled(true);
+                            page->setErrorMessage(result.error_message.empty() ? QString("Could not clear Saved Messages. Try again.")
+                                                                              : qstr(result.error_message));
+                            return;
+                        }
+                        apply_saved_messages_history(result);
+                        if (page) page->accept();
+                    }, false);
+                return;
+            }
             if(!desktop_ui::is_preview_backend(*provider)) return;
             const auto result=desktop_ui::preview_remove_history(*provider,id,deleteChat,revoke && revoke->isChecked());
             if(!result.ok) { page->setErrorMessage(qstr(result.error_message)); return; }
@@ -33685,12 +33787,15 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         if (history_loading_[conversation_id].lock()==client_) return;
         history_loading_[conversation_id]=client_;
         const auto before = store_.history_next_before_message_id(conversation_id);
+        const auto historyEpoch = cleared_history_epochs_.value(qstr(conversation_id));
+        const auto generation = session_generation_;
         load_older_->setEnabled(false);
         auto client = client_;
-        std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, conversation_id, before] {
+        std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, conversation_id, before, historyEpoch, generation] {
             const auto page = client->conversation_history_page(conversation_id, before, 25);
-            QMetaObject::invokeMethod(qApp, [this, conversation_id, page, window_guard, client] {
-                if (!window_guard) return;
+            QMetaObject::invokeMethod(qApp, [this, conversation_id, page, window_guard, client, historyEpoch, generation] {
+                if (!window_guard || session_generation_ != generation
+                    || historyEpoch != cleared_history_epochs_.value(qstr(conversation_id))) return;
                 const auto pending=history_loading_.find(conversation_id);
                 if(pending!=history_loading_.end() && pending->second.lock()==client) history_loading_.erase(pending);
                 if(client_ != client) return;
@@ -37257,6 +37362,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     QSet<QString> project_schedule_requested_;
     QSet<QString> project_schedule_loading_;
     QHash<QString, qint64> project_schedule_revision_;
+    QHash<QString, quint64> cleared_history_epochs_;
     QVector<QPointer<QPushButton>> native_folder_buttons_;
     SidebarFolder sidebar_folder_ {SidebarFolder::All};
     QPushButton* sidebar_all_tab_ {nullptr};

@@ -2686,6 +2686,31 @@ MessageResult ControlPlaneClient::send_pending_message_now(const std::string& co
     return parse_scheduled_mutation(send_and_wait("scheduled_message_send_now_request", payload));
 }
 
+backend::SavedMessagesHistoryResult parse_saved_messages_history_event(const std::string& response) {
+    backend::SavedMessagesHistoryResult result;
+    const auto payload = parse_payload(response);
+    if (extract_type(response) != "saved_messages_history_updated" || !payload) {
+        capture_error(result, payload ? &*payload : nullptr, "bad_response");
+        return result;
+    }
+    result.conversation_id = extract_string(*payload, "conversation_id");
+    result.removed = extract_bool(*payload, "removed");
+    if (const auto* conversation = find_member(*payload, "conversation"); conversation && conversation->is_object()) {
+        result.conversation = parse_conversation_descriptor(*conversation->as_object());
+    }
+    result.ok = !result.conversation_id.empty() && (result.removed ||
+        (result.conversation && result.conversation->conversation_id == result.conversation_id));
+    if (!result.ok) result.error_code = "bad_response";
+    return result;
+}
+
+backend::SavedMessagesHistoryResult ControlPlaneClient::clear_saved_messages(const std::string& conversation_id, bool remove) {
+    const auto response = send_and_wait("saved_messages_history_update_request", "{\"conversation_id\":" + quote(conversation_id)
+        + ",\"remove_conversation\":" + (remove ? "true}" : "false}"));
+    if (!response) return {{false, "transport_error", {}}, {}, false, std::nullopt};
+    return parse_saved_messages_history_event(*response);
+}
+
 RemoteInputAckResult ControlPlaneClient::remote_input_event(
     const std::string& remote_session_id,
     const std::string& kind,

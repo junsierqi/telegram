@@ -175,6 +175,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "Chat Folders saved a selected chat and synchronized changes from a second device" in result.stdout
             assert "Archive Settings changed how live messages move archived chats" in result.stdout
             assert "desktop scheduled, rescheduled and sent the same durable message now" in result.stdout
+            assert "desktop canceled, cleared, deleted and reopened real Saved Messages history" in result.stdout
             channel, = [record for record in app.state.conversations.values() if record.channel_username == "desktop_revised_feed"]
             assert channel.title == "Desktop revised channel"
             assert channel.channel_description == "Revised description saved from the desktop"
@@ -260,7 +261,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         saved, = [record for record in restored.conversations.values()
                   if record.participant_user_ids == ["u_alice"] and record.peer_kind == "user"]
         assert direct.messages[-1]["text"] == "Desktop message to a new contact"
-        assert saved.messages[-1]["text"] == "Desktop private saved note"
+        assert [message["text"] for message in saved.messages] == ["Desktop saved note after reopening"]
         from_search, = [record for record in restored.conversations.values()
                         if set(record.participant_user_ids) == {"u_alice", searched["user_id"]} and record.peer_kind == "user"]
         assert from_search.messages[-1]["text"] == "Desktop message from public search"
@@ -276,7 +277,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert not scheduled.get("scheduled") and scheduled["scheduled_at_ms"] == 0
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        print("passed 27/27 desktop UI workflow scenarios")
+        print("passed 28/28 desktop UI workflow scenarios")
         return 0
     finally:
         server.shutdown()
