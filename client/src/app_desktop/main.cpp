@@ -35778,7 +35778,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         if (snapshot.mode == "Edit" || snapshot.mode == "Forward") return;
         const auto rich = composer_snapshot_state(snapshot);
         draft_sync_pending_[peer] = backend::ConversationDraft{
-            composer_draft_peer_, str(snapshot.text), snapshot.mode == "Reply" ? str(snapshot.target) : "", 0};
+            composer_draft_peer_, str(snapshot.text), snapshot.mode == "Reply" ? str(snapshot.target) : "", 0,
+            project_text_formatting(rich)};
         const auto version = ++draft_sync_version_;
         QTimer::singleShot(350, this, [this, version] {
             if (version == draft_sync_version_) flush_server_drafts();

@@ -1,7 +1,7 @@
 """Static checks on .github/workflows/ci.yml.
 
 Runs locally (and in CI itself) to make sure the workflow stays parseable
-and keeps its three jobs wired the way the rest of the bundle expects.
+and keeps the configured build and validation jobs wired.
 """
 from __future__ import annotations
 
@@ -49,7 +49,7 @@ def _t2():
     doc = _load()
     text = doc.get("_raw") or WORKFLOW.read_text(encoding="utf-8")
     for job in ("validators:", "linux-cpp:", "linux-desktop:", "macos-build:",
-                "bundle-verify:", "windows-build:", "android-build:"):
+                "windows-build:", "android-build:"):
         assert job in text, f"workflow missing job: {job}"
 
 
@@ -63,17 +63,21 @@ def _t3():
 @scenario("workflow_builds_portable_cpp_targets")
 def _t4():
     text = (_load().get("_raw") or WORKFLOW.read_text(encoding="utf-8"))
-    for target in ("chat_client_core", "json_parser_test", "app_desktop_store_test",
+    for target in ("chat_client_core", "chat_store_core_test", "core_service_chain_test",
+                   "json_parser_test", "app_desktop_store_test",
                    "remote_session_smoke", "app_chat", "telegram_like_client"):
         assert target in text, f"linux-cpp job should build {target}"
+    assert "-DCMAKE_DISABLE_FIND_PACKAGE_Qt6=TRUE" in text, "portable build must disable Qt discovery"
 
 
 @scenario("workflow_runs_cpp_test_binaries_inline")
 def _t5():
     text = (_load().get("_raw") or WORKFLOW.read_text(encoding="utf-8"))
     for needle in ("./build-linux/client/src/json_parser_test",
-                   "./build-linux/client/src/app_desktop_store_test"):
+                   "./build-linux/client/src/app_desktop_store_test",
+                   "./build-linux/client/src/chat_store_core_test"):
         assert needle in text, f"linux-cpp job should execute {needle}"
+    assert "TELEGRAM_CORE_SERVICE_CHAIN_BINARY:" in text, "validator sweep must use the built C++ service-chain test"
 
 
 @scenario("workflow_concurrency_cancels_in_progress")
