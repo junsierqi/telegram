@@ -830,6 +830,7 @@ class ServerApplication:
                         options=payload.options,
                         multiple_choice=payload.multiple_choice,
                         settings=payload.settings,
+                        photo_b64=payload.photo_b64,
                     )
                 elif message_type == MessageType.POLL_VOTE_REQUEST:
                     assert isinstance(payload, PollVoteRequestPayload)
@@ -3706,8 +3707,15 @@ class ServerApplication:
     def _poll_update_payload(self, conversation: str, message: dict, viewer: str, created: bool) -> PollUpdatedPayload:
         poll = self.polls_service.wire_descriptor(message, viewer)
         assert poll is not None
-        return PollUpdatedPayload(conversation, message["message_id"], poll, message["sender_user_id"],
-                                  message["text"], message["created_at_ms"], created)
+        update = PollUpdatedPayload(conversation, message["message_id"], poll, message["sender_user_id"],
+                                    message["text"], message["created_at_ms"], created)
+        attachment = self.state.attachments.get(message.get("attachment_id", "")) if created else None
+        if attachment is not None:
+            update.attachment_id = attachment.attachment_id
+            update.filename = attachment.filename
+            update.mime_type = attachment.mime_type
+            update.size_bytes = attachment.size_bytes
+        return update
 
     def _push_poll_update(self, update: PollUpdatedPayload, origin: str, actor: str) -> None:
         self._fanout_to_conversation(

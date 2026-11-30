@@ -3335,6 +3335,10 @@ static PollActionResult parse_poll_action(const std::optional<std::string>& resp
     result.created_at_ms = extract_number(*payload_obj, "created_at_ms");
     result.created = extract_bool(*payload_obj, "created");
     result.poll = read_poll(*payload_obj);
+    result.attachment_id = extract_string(*payload_obj, "attachment_id");
+    result.filename = extract_string(*payload_obj, "filename");
+    result.mime_type = extract_string(*payload_obj, "mime_type");
+    result.size_bytes = extract_number(*payload_obj, "size_bytes");
     result.ok = result.poll.has_value() && !result.conversation_id.empty() && !result.message_id.empty();
     if (result.poll) result.closed = result.poll->closed;
     if (!result.ok) result.error_code = "bad_response";
@@ -3362,6 +3366,7 @@ PollActionResult ControlPlaneClient::create_configured_poll(const std::string& c
     const auto payload = "{\"conversation_id\":" + quote(conversation_id)
         + ",\"question\":" + quote(question) + ",\"options\":" + quote_string_array(options)
         + ",\"multiple_choice\":" + (multiple_choice ? "true" : "false")
+        + (settings.photo_b64.empty() ? "" : ",\"photo_b64\":" + quote(settings.photo_b64))
         + ",\"settings\":{\"description\":" + quote(settings.description)
         + ",\"revoting\":" + (settings.revoting ? "true" : "false")
         + ",\"close_at_ms\":" + std::to_string(settings.close_at_ms)

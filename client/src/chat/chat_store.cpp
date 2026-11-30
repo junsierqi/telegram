@@ -602,6 +602,10 @@ void ChatStore::apply_push(const std::string& type, const std::string& envelope_
         update.created_at_ms = extract_payload_number(envelope_json, "created_at_ms");
         update.created = created_flag && *created_flag;
         update.poll = transport::read_poll(*data);
+        update.attachment_id = string_or_empty(*data, "attachment_id");
+        update.filename = string_or_empty(*data, "filename");
+        update.mime_type = string_or_empty(*data, "mime_type");
+        update.size_bytes = extract_payload_number(envelope_json, "size_bytes");
         update.ok = update.poll.has_value();
         apply_poll_update(update);
         return;
@@ -1277,6 +1281,10 @@ void ChatStore::apply_poll_update(const backend::PollActionResult& update) {
     message.created_at_ms = update.created_at_ms;
     message.delivery_state = "sent";
     message.poll = update.poll;
+    message.attachment_id = update.attachment_id;
+    message.filename = update.filename;
+    message.mime_type = update.mime_type;
+    message.size_bytes = update.size_bytes;
     const bool unread = message.sender_user_id != current_user_id_
         && (message.conversation_id != selected_conversation_id_ || !selected_read_active_);
     upsert_message(std::move(message), unread);

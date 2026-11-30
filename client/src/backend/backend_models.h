@@ -145,6 +145,7 @@ struct PollSnapshot {
 
 struct PollSettings {
     std::string description;
+    std::string photo_b64;
     bool revoting {true};
     long long close_at_ms {0};
     bool hide_results {false};
@@ -1013,6 +1014,10 @@ struct PollActionResult {
     long long created_at_ms {0};
     bool created {false};
     std::optional<PollSnapshot> poll;
+    std::string attachment_id;
+    std::string filename;
+    std::string mime_type;
+    long long size_bytes {0};
 };
 
 struct RemoteSessionStateResult {

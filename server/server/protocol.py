@@ -2245,6 +2245,7 @@ class PollCreateRequestPayload:
     options: list[str]
     multiple_choice: bool = False
     settings: dict[str, Any] | None = None
+    photo_b64: str = ""
 
 
 @dataclass(slots=True)
@@ -2295,6 +2296,10 @@ class PollUpdatedPayload:
     question: str = ""
     created_at_ms: int = 0
     created: bool = False
+    attachment_id: str = ""
+    filename: str = ""
+    mime_type: str = ""
+    size_bytes: int = 0
 
 
 @dataclass(slots=True)
@@ -2973,6 +2978,7 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
             options=payload.get("options", []),
             multiple_choice=payload.get("multiple_choice", False),
             settings=payload.get("settings") if message_type == MessageType.POLL_CREATE_CONFIGURED_REQUEST else None,
+            photo_b64=payload.get("photo_b64", "") if message_type == MessageType.POLL_CREATE_CONFIGURED_REQUEST else "",
         )
     if message_type == MessageType.POLL_VOTE_REQUEST:
         return PollVoteRequestPayload(

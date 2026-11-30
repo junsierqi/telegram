@@ -273,15 +273,14 @@ class ChatService:
         actor = message["sender_user_id"]
         if self._role_of(conversation, actor) in ("owner", "admin"):
             return
+        required = GroupPermission.POLL if message.get("poll") else GroupPermission(0)
         if message.get("attachment_id"):
             filename, mime, _ = self._attachment_meta(message)
-            required = attachment_permission(filename, mime)
-        elif message.get("poll"):
-            required = GroupPermission.POLL
-        else:
+            required |= attachment_permission(filename, mime)
+        if not required:
             required = GroupPermission.TEXT
         policy = self._group_policy(conversation)
-        if not policy.allowed & required:
+        if (policy.allowed & required) != required:
             raise ServiceError(ErrorCode.GROUP_SEND_FORBIDDEN)
         if not enforce_interval or not policy.slowmode_seconds:
             return
@@ -704,9 +703,40 @@ class ChatService:
                     reply["text"], created_at_ms=reply["created_at_ms"], formatting=reply["formatting"],
                 ))
 
-    def commit_poll_message(self, conversation: ConversationRecord, message: dict, now_ms: int) -> None:
+    def commit_poll_message(self, conversation: ConversationRecord, message: dict, now_ms: int,
+                            photo_b64: str = "") -> None:
         self.require_message_delivery(conversation.conversation_id, message["sender_user_id"])
-        self._commit_new_message(conversation, message, now_ms)
+        if not photo_b64:
+            self._commit_new_message(conversation, message, now_ms)
+            return
+        limit = MAX_ATTACHMENT_SIZE_BYTES
+        if len(photo_b64) > ((limit + 2) // 3) * 4:
+            raise ServiceError(ErrorCode.ATTACHMENT_TOO_LARGE)
+        try:
+            image = base64.b64decode(photo_b64, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD) from exc
+        if len(image) > limit:
+            raise ServiceError(ErrorCode.ATTACHMENT_TOO_LARGE)
+        if (len(image) < 45 or not image.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+                or not image.endswith(b"\x00\x00\x00\x00IEND\xaeB`\x82")
+                or not 1 <= int.from_bytes(image[16:20], "big") <= 480
+                or not 1 <= int.from_bytes(image[20:24], "big") <= 480):
+            raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
+        attachment_id = "att_" + secrets.token_hex(16)
+        storage_key = self._attachment_store.put(attachment_id, image)
+        attachment = AttachmentRecord(
+            attachment_id=attachment_id,
+            conversation_id=conversation.conversation_id,
+            uploader_user_id=message["sender_user_id"],
+            filename="poll-photo.png",
+            mime_type="image/png",
+            size_bytes=len(image),
+            content_b64="" if storage_key else photo_b64,
+            storage_key=storage_key,
+        )
+        message["attachment_id"] = attachment_id
+        self._commit_attachment_message(conversation, message, attachment, now_ms=now_ms)
 
     def commit_poll_update(self, conversation: ConversationRecord, message: dict) -> None:
         with self._delivery_lock:
@@ -1298,11 +1328,11 @@ class ChatService:
         )
 
     def _commit_attachment_message(self, conversation: ConversationRecord, message: dict,
-                                   attachment: AttachmentRecord) -> None:
+                                   attachment: AttachmentRecord, *, now_ms: int | None = None) -> None:
         with self._delivery_lock:
             self._state.attachments[attachment.attachment_id] = attachment
             try:
-                self._commit_new_message(conversation, message, self._now_ms())
+                self._commit_new_message(conversation, message, self._now_ms() if now_ms is None else now_ms)
             except ServiceError:
                 self._state.attachments.pop(attachment.attachment_id, None)
                 self._attachment_store.discard(attachment.storage_key)

@@ -448,7 +448,10 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert timed_group.group_policy["member_tags"] == {"u_bob": "Reviewer"}
         assert timed_group.group_policy["tag_revision"] == 2
         assert timed_group.channel_description == "Description updated by a permitted member"
-        poll, = [message["poll"] for message in timed_group.messages if message["text"] == "Desktop workflow poll"]
+        poll_message, = [message for message in timed_group.messages if message["text"] == "Desktop workflow poll"]
+        photo = restored.attachments[poll_message["attachment_id"]]
+        assert photo.filename == "poll-photo.png" and photo.mime_type == "image/png" and photo.size_bytes > 0
+        poll = poll_message["poll"]
         assert poll["closed"] and poll["multiple_choice"] and poll["votes"] == {"u_bob": [1], "u_alice": [0, 1]}
         public_poll, = [message["poll"] for message in timed_group.messages if message["text"] == "Public votes from desktop"]
         assert public_poll["public_votes"] and public_poll["votes"] == {"u_bob": [0]}

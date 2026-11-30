@@ -144,11 +144,63 @@ def check_group_video_notes(**storage):
         assert bob.request(send_attachment, note)["type"] == "message_deliver"
 
 
+def check_group_poll_photo(**storage):
+    app = ServerApplication(**storage)
+    create = MessageType.POLL_CREATE_CONFIGURED_REQUEST
+    policy = MessageType.GROUP_POLICY_REQUEST
+    photo = base64.b64encode(png()).decode("ascii")
+
+    with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
+        alice.login("alice")
+        bob.login("bob")
+        group = alice.request(MessageType.CONVERSATION_CREATE, {
+            "title": "Poll photo fixture", "participant_user_ids": ["u_bob"],
+        })["payload"]
+        target = {"conversation_id": group["conversation_id"]}
+        request = {**target, "question": "Vote on this photo?", "options": ["Yes", "No"],
+                   "settings": {}, "photo_b64": photo}
+        error(bob, create, {**request, "photo_b64": "invalid!"}, "invalid_attachment_payload")
+        before = set(app.state.attachments)
+        for revision, allowed in enumerate((GroupPermission.PHOTO, GroupPermission.POLL)):
+            alice.request(policy, {**target, "allowed": int(allowed), "revision": revision, "slowmode_seconds": 0})
+            error(bob, create, request, "group_send_forbidden")
+        alice.request(policy, {**target, "allowed": int(GroupPermission.POLL | GroupPermission.PHOTO),
+                               "revision": 2, "slowmode_seconds": 0})
+        with patch.object(app.state, "save_runtime_state", side_effect=OSError("fixture write failed")):
+            error(bob, create, request, "unknown")
+        assert set(app.state.attachments) == before
+        created = bob.request(create, request)
+        assert created["type"] == "poll_updated", created
+        row = created["payload"]
+        assert row["filename"] == "poll-photo.png" and row["mime_type"] == "image/png"
+        vote = alice.request(MessageType.POLL_VOTE_REQUEST, {**target, "message_id": row["message_id"],
+                                                            "option_indices": [1]})
+        assert vote["payload"]["poll"]["my_choices"] == [1]
+        assert any(frame["type"] == "poll_updated" and frame["payload"].get("attachment_id") == row["attachment_id"]
+                   for frame in alice.pending)
+        fetch = {"attachment_id": row["attachment_id"]}
+        assert alice.request(MessageType.ATTACHMENT_FETCH_REQUEST, fetch)["payload"]["content_b64"] == photo
+
+    with local_server(ServerApplication(**storage)) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
+        alice.login("alice")
+        bob.login("bob")
+        restored = next(item for item in snapshot(alice, target["conversation_id"])["messages"]
+                        if item["message_id"] == row["message_id"])
+        assert restored["attachment_id"] == row["attachment_id"] and restored["poll"]["options"][1]["vote_count"] == 1
+        assert bob.request(MessageType.ATTACHMENT_FETCH_REQUEST, fetch)["payload"]["content_b64"] == photo
+        left = bob.request(MessageType.CONVERSATION_LEAVE_REQUEST, {**target, "confirmed": True})
+        assert left["type"] == "conversation_updated" and not left["payload"]["participant_user_ids"], left
+        error(bob, MessageType.ATTACHMENT_FETCH_REQUEST, fetch, "attachment_access_denied")
+
+
 if __name__ == "__main__":
     with TemporaryDirectory(prefix="group-policy-") as temp:
         check_group_policy(db_file=str(Path(temp) / "groups.sqlite"))
         check_group_policy(state_file=str(Path(temp) / "groups.json"))
         check_group_video_notes(db_file=str(Path(temp) / "group-video.sqlite"))
         check_group_video_notes(state_file=str(Path(temp) / "group-video.json"))
+        check_group_poll_photo(db_file=str(Path(temp) / "group-poll-photo.sqlite"))
+        check_group_poll_photo(state_file=str(Path(temp) / "group-poll-photo.json"))
     print("[ok] group permissions, profile editing, conflict, slow mode, live fanout and storage reload")
     print("[ok] legacy video permissions, independent video notes and storage reload")
+    print("[ok] poll photo permission intersection, rollback, live delivery, voting and storage reload")

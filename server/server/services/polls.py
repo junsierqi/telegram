@@ -45,7 +45,7 @@ class PollsService:
         state: InMemoryState,
         *,
         clock: Callable[[], float] | None = None,
-        commit_message: Callable[[ConversationRecord, dict, int], None] | None = None,
+        commit_message: Callable[[ConversationRecord, dict, int, str], None] | None = None,
         commit_update: Callable[[ConversationRecord, dict], None] | None = None,
     ) -> None:
         self._state = state
@@ -72,12 +72,15 @@ class PollsService:
         options: list[str],
         multiple_choice: bool,
         settings: dict | None = None,
+        photo_b64: str = "",
     ) -> dict:
         if conversation_id not in self._state.conversations:
             raise ServiceError(ErrorCode.UNKNOWN_CONVERSATION)
         conv = self._state.conversations[conversation_id]
         if sender_user_id not in conv.participant_user_ids:
             raise ServiceError(ErrorCode.CONVERSATION_ACCESS_DENIED)
+        if not isinstance(photo_b64, str) or (photo_b64 and self._commit_message is None):
+            raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
         if not isinstance(question, str) or type(multiple_choice) is not bool:
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
         if not isinstance(options, list) or len(options) > MAX_POLL_OPTIONS or any(not isinstance(option, str) for option in options):
@@ -114,7 +117,7 @@ class PollsService:
         }
         with self._lock:
             if self._commit_message is not None:
-                self._commit_message(conv, record, now_ms)
+                self._commit_message(conv, record, now_ms, photo_b64)
             else:
                 conv.messages.append(record)
                 try:

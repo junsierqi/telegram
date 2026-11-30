@@ -34748,6 +34748,18 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 poll_editor->findChild<QTextEdit*>("pollQuestion")->setPlainText("Desktop workflow poll");
                 poll_editor->findChildren<QTextEdit*>("pollOption").front()->setPlainText("First");
                 poll_editor->findChildren<QTextEdit*>("pollOption")[1]->setPlainText("Second");
+                QTemporaryDir poll_files;
+                require(poll_files.isValid(), "could not prepare the poll photo fixture");
+                const auto poll_file = poll_files.filePath("question.png");
+                QImage question_image(720, 450, QImage::Format_RGB32);
+                question_image.fill(QColor("#6496b4"));
+                require(question_image.save(poll_file), "could not save the poll photo fixture");
+                auto* poll_photo = dynamic_cast<NativePollMediaButton*>(
+                    poll_editor->findChild<QAbstractButton*>("pollDescriptionAttach"));
+                require(poll_photo && poll_photo->loadLocalFile(poll_file), "the editor could not select a photo");
+                question_image = question_image.copy(20, 30, 600, 360);
+                question_image.fill(QColor("#a25876"));
+                poll_photo->setEditedImage(question_image);
                 poll_editor->findChild<QAbstractButton*>("pollMultiple")->click();
                 poll_editor->findChild<QPushButton*>("pollCreate")->click();
                 const auto find_poll = [&]() -> const desktop_ui::DesktopMessage* {
@@ -34761,6 +34773,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                         "poll creation did not put the live poll into the desktop timeline");
                 const auto poll_id = find_poll()->message_id;
                 require(find_poll()->poll->multiple_choice, "poll lost its multiple-answer setting");
+                const auto peer_photo = decode_project_avatar(member->fetch_attachment(find_poll()->attachment_id));
+                require(peer_photo.size() == QSize(480, 288) && peer_photo.pixelColor(0, 0) == QColor("#a25876"),
+                        "the service did not retain the edited photo or its aspect ratio");
                 require(member->get_poll(groupId, poll_id).ok && member->vote_poll(groupId, poll_id, {1}).ok,
                         "another account could not read or vote on the new poll");
                 require(wait_for([&] { return find_poll() && find_poll()->poll->options[1].vote_count == 1; }),
@@ -34774,6 +34789,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 auto* results = first_top_level("pollResultsModal");
                 require(results && wait_for([&] { return results->findChild<QAbstractButton*>("pollChoice1"); }),
                         "voting controls did not load");
+                require(wait_for([&] {
+                    const auto* photo = results->findChild<QLabel*>("pollResultsPhoto");
+                    return photo && photo->isVisible() && !photo->pixmap().isNull();
+                }), "the live poll result did not display its photo");
                 results->findChild<QAbstractButton*>("pollChoice0")->click();
                 results->findChild<QAbstractButton*>("pollChoice1")->click();
                 results->findChild<QPushButton*>("pollVote")->click();
@@ -42033,6 +42052,21 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             });
         };
         native_settings_section(sheet.body, qstr(message->text));
+        if (!message->attachment_id.empty() && message->mime_type == "image/png") {
+            auto* photo = new QLabel();
+            photo->setObjectName("pollResultsPhoto");
+            photo->setAccessibleName("Poll photo");
+            photo->setAlignment(Qt::AlignCenter);
+            photo->hide();
+            sheet.body->addWidget(photo);
+            run_project_invite_task(page, [attachment = message->attachment_id](auto& backend) {
+                return decode_project_avatar(backend.fetch_attachment(attachment));
+            }, [valid, photo](QImage image) {
+                if (!valid() || image.isNull()) return;
+                photo->setPixmap(QPixmap::fromImage(image.scaled(396, 220, Qt::KeepAspectRatio, Qt::SmoothTransformation)));
+                photo->show();
+            });
+        }
         auto* description = new QLabel();
         auto* explanation = new QLabel();
         auto* deadline = new QLabel();
@@ -42355,8 +42389,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 fail("Creating polls isn't available for this account yet.");
                 return;
             }
+            const auto& media = state->descriptionMedia->media();
             if (scheduled_history_active() || rich_choices || state->question->requiresRichSubmission()
-                    || state->description->requiresRichSubmission() || state->descriptionMedia->media().present()
+                    || state->description->requiresRichSubmission()
+                    || (media.present() && media.kind != NativePollMediaData::Kind::Photo)
                     || (state->quiz->isChecked() && (state->solution->requiresRichSubmission() || state->solutionMedia->media().present()))) {
                 fail("This poll includes an option the account service does not support yet.");
                 return;
@@ -42364,6 +42400,17 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             const auto description = state->description->richState().text.trimmed();
             if (description.size() > 1024) { fail("Please shorten the description.", state->description); return; }
             settings.description = str(description);
+            if (media.present()) {
+                const auto photo = media.image.width() > 480 || media.image.height() > 480
+                    ? media.image.scaled(480, 480, Qt::KeepAspectRatio, Qt::SmoothTransformation) : media.image;
+                QByteArray bytes;
+                QBuffer output(&bytes);
+                if (!output.open(QIODevice::WriteOnly) || !photo.save(&output, "PNG") || bytes.size() > 1024 * 1024) {
+                    fail("This photo couldn't be prepared for the poll.", state->description);
+                    return;
+                }
+                settings.photo_b64 = bytes.toBase64().toStdString();
+            }
             settings.revoting = state->revoting->isChecked();
             settings.public_votes = state->publicVotes && state->publicVotes->isChecked();
             settings.open_answers = state->addOptions && state->addOptions->isChecked();
@@ -42374,7 +42421,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     : QDateTime::currentMSecsSinceEpoch() + qint64(state->closePeriod) * 1000;
                 settings.hide_results = state->hideResults->toggleButton()->isChecked();
             }
-            const bool configured = !settings.description.empty() || !settings.revoting || settings.public_votes
+            const bool configured = !settings.description.empty() || !settings.photo_b64.empty()
+                || !settings.revoting || settings.public_votes
                 || settings.open_answers || settings.shuffle_options
                 || !settings.correct_options.empty() || settings.close_at_ms > 0;
             create->setEnabled(false);
