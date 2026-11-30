@@ -545,10 +545,8 @@ class ChatService:
         # M103: only admins/owner may add members. Legacy/seeded
         # conversations with an empty roles map are exempt — gating
         # only applies once a conversation has been explicitly stamped
-        # with roles via create_conversation. 1:1 conversations also
-        # skip gating: no concept of admin makes sense there.
-        if conversation.roles and len(conversation.participant_user_ids) > 2 \
-                and self._role_of(conversation, actor_user_id) not in ("owner", "admin"):
+        # with roles via create_conversation, including two-person groups.
+        if conversation.roles and self._role_of(conversation, actor_user_id) not in ("owner", "admin"):
             raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED)
         if new_user_id not in self._state.users:
             raise ServiceError(ErrorCode.UNKNOWN_USER)
@@ -579,8 +577,7 @@ class ChatService:
         # is always allowed. Owner can never be removed via this RPC —
         # they must transfer ownership first (out of scope for M103).
         # Legacy/seeded conversations (empty roles map) skip gating.
-        if conversation.roles and len(conversation.participant_user_ids) > 2 \
-                and target_user_id != actor_user_id:
+        if conversation.roles and target_user_id != actor_user_id:
             actor_role = self._role_of(conversation, actor_user_id)
             target_role = self._role_of(conversation, target_user_id)
             if actor_role not in ("owner", "admin"):

@@ -19,6 +19,7 @@ from .protocol import (
     ContactTargetRequestPayload,
     ConversationCreateRequestPayload,
     ConversationDescriptor,
+    ConversationAccessRevokedPayload,
     ConversationParticipantRequestPayload,
     ConversationLeaveRequestPayload,
     ConversationSyncRequestPayload,
@@ -1565,25 +1566,22 @@ class ServerApplication:
                     actor_user_id=session.user_id,
                     target_user_id=payload.user_id,
                 )
-                # Push to the remaining participants AND the just-removed user
-                # (they should know they were kicked) via an explicit user set.
-                notify_user_ids = list(descriptor.participant_user_ids)
-                if payload.user_id not in notify_user_ids:
-                    notify_user_ids.append(payload.user_id)
                 self._fanout_to_users(
-                    user_ids=notify_user_ids,
+                    user_ids=descriptor.participant_user_ids,
                     origin_session_id=session_id,
                     actor_user_id=session.user_id,
                     message_type=MessageType.CONVERSATION_UPDATED,
                     payload=descriptor,
                     correlation_id=f"push_remove_{descriptor.conversation_id}_{payload.user_id}",
                 )
+                self._notify_conversation_access_revoked(descriptor.conversation_id, payload.user_id, session_id, session.user_id)
+                response = descriptor if session.user_id in descriptor.participant_user_ids else self._removed_conversation_ack(descriptor.conversation_id)
                 return make_response(
                     MessageType.CONVERSATION_UPDATED,
                     correlation_id=correlation_id,
                     session_id=session_id,
                     actor_user_id=session.user_id,
-                    payload=descriptor,
+                    payload=response,
                 ).to_dict()
             except ValueError as exc:
                 return self._error_response(
@@ -1601,23 +1599,21 @@ class ServerApplication:
                     actor_user_id=session.user_id,
                     confirmed=payload.confirmed,
                 )
-                notify_user_ids = list(descriptor.participant_user_ids)
-                if session.user_id not in notify_user_ids:
-                    notify_user_ids.append(session.user_id)
                 self._fanout_to_users(
-                    user_ids=notify_user_ids,
+                    user_ids=descriptor.participant_user_ids,
                     origin_session_id=session_id,
                     actor_user_id=session.user_id,
                     message_type=MessageType.CONVERSATION_UPDATED,
                     payload=descriptor,
                     correlation_id=f"push_leave_{descriptor.conversation_id}_{session.user_id}",
                 )
+                self._notify_conversation_access_revoked(descriptor.conversation_id, session.user_id, session_id, session.user_id)
                 return make_response(
                     MessageType.CONVERSATION_UPDATED,
                     correlation_id=correlation_id,
                     session_id=session_id,
                     actor_user_id=session.user_id,
-                    payload=descriptor,
+                    payload=self._removed_conversation_ack(descriptor.conversation_id),
                 ).to_dict()
             except ValueError as exc:
                 return self._error_response(
@@ -2484,6 +2480,20 @@ class ServerApplication:
 
     def _email_account_id(self, address: str) -> str:
         return next((user.user_id for user in self.state.users.values() if user.email == address), "")
+
+    @staticmethod
+    def _removed_conversation_ack(conversation_id: str) -> ConversationDescriptor:
+        return ConversationDescriptor(conversation_id=conversation_id, participant_user_ids=[], messages=[], full_snapshot=False)
+
+    def _notify_conversation_access_revoked(
+        self, conversation_id: str, former_member: str, origin_session_id: str, actor_user_id: str,
+    ) -> None:
+        self._fanout_to_users(
+            user_ids=[former_member], origin_session_id=origin_session_id, actor_user_id=actor_user_id,
+            message_type=MessageType.CONVERSATION_ACCESS_REVOKED,
+            payload=ConversationAccessRevokedPayload(conversation_id=conversation_id),
+            correlation_id=f"push_revoke_{conversation_id}_{former_member}",
+        )
 
     def _fanout_to_conversation(
         self,

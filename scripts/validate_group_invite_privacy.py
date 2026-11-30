@@ -66,7 +66,70 @@ def scenario(**storage):
         assert carol.actor in restored.state.conversations[group_id].participant_user_ids
 
 
+def check_membership_revocation(**storage):
+    app = ServerApplication(**storage)
+    with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob, Peer(endpoint) as other_device:
+        alice.login("alice")
+        bob.login("bob")
+        other = other_device.request(MessageType.LOGIN_REQUEST, {
+            "username": "bob", "password": "bob_pw", "device_id": "revocation-other-device",
+        })
+        other_device.actor = other["payload"]["user_id"]
+        other_device.credential = other["payload"]["session_id"]
+        assert other["type"] == "login_response"
+        created = alice.request(MessageType.CONVERSATION_CREATE, {
+            "participant_user_ids": ["u_bob"], "title": "Revocation group",
+        })
+        group_id = created["payload"]["conversation_id"]
+        sent = alice.request(MessageType.MESSAGE_SEND, {"conversation_id": group_id, "text": "Group fixture history"})
+        assert sent["type"] == "message_deliver"
+        cannot_remove = bob.request(MessageType.CONVERSATION_REMOVE_PARTICIPANT, {
+            "conversation_id": group_id, "user_id": "u_alice",
+        })
+        assert cannot_remove["payload"]["code"] == "conversation_permission_denied"
+
+        def flush(peer):
+            peer.request(MessageType.CONVERSATION_SYNC, {})
+            peer.pending.clear()
+
+        def check_revoked(peer):
+            sync = peer.request(MessageType.CONVERSATION_SYNC, {})
+            assert all(item["conversation_id"] != group_id for item in sync["payload"]["conversations"])
+            events = [event for event in peer.pending if event["payload"].get("conversation_id") == group_id]
+            assert len(events) == 1 and events[0]["type"] == "conversation_access_revoked"
+            assert events[0]["payload"] == {"conversation_id": group_id}
+            peer.pending.clear()
+
+        flush(bob)
+        flush(other_device)
+        removed = alice.request(MessageType.CONVERSATION_REMOVE_PARTICIPANT, {
+            "conversation_id": group_id, "user_id": "u_bob",
+        })
+        assert removed["type"] == "conversation_updated" and removed["payload"]["messages"]
+        check_revoked(bob)
+        check_revoked(other_device)
+        assert alice.request(MessageType.CONVERSATION_ADD_PARTICIPANT, {
+            "conversation_id": group_id, "user_id": "u_bob",
+        })["type"] == "conversation_updated"
+        flush(bob)
+        flush(other_device)
+        left = bob.request(MessageType.CONVERSATION_LEAVE_REQUEST, {"conversation_id": group_id, "confirmed": True})
+        assert left["type"] == "conversation_updated", left["type"]
+        assert left["payload"]["messages"] == [] and left["payload"]["read_markers"] == {}
+        check_revoked(other_device)
+
+    if storage:
+        restored = ServerApplication(**storage)
+        with local_server(restored) as endpoint, Peer(endpoint) as bob:
+            bob.login("bob")
+            snapshot = bob.request(MessageType.CONVERSATION_SYNC, {})["payload"]["conversations"]
+            assert all(item["conversation_id"] != group_id for item in snapshot)
+            assert restored.state.conversations[group_id].participant_user_ids == ["u_alice"]
+
+
 if __name__ == "__main__":
     with TemporaryDirectory(prefix="group-invite-privacy-") as directory:
         scenario(db_file=str(Path(directory) / "state.sqlite3"))
+        check_membership_revocation(db_file=str(Path(directory) / "revocation.sqlite3"))
     print("[ok] creation and member addition enforce the invitee's privacy and block list after reload")
+    print("[ok] revocation removes access on multiple devices without sending chat history")

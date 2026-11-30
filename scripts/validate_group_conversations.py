@@ -227,11 +227,13 @@ def test_message_fanout_in_group_and_update_push() -> None:
     assert push_b is not None and push_b["payload"]["text"] == "hi team"
     assert push_c is not None and push_c["payload"]["text"] == "hi team"
 
-    # remove carol — carol gets a push even though she's no longer a participant
+    # The remaining members get updated state; Carol only gets revocation.
     _remove(app, alice, conv_id, carol["user_id"], seq=6)
-    removed_push = inbox_carol.pop_type("conversation_updated")
+    removed_push = inbox_carol.pop_type("conversation_access_revoked")
     assert removed_push is not None
-    assert carol["user_id"] not in removed_push["payload"]["participant_user_ids"]
+    assert removed_push["payload"] == {"conversation_id": conv_id}
+    assert inbox_carol.pop_type("conversation_updated") is None
+    assert inbox_bob.pop_type("conversation_updated") is not None
 
 
 def test_group_persists_across_restart() -> None:

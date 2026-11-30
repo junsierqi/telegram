@@ -248,6 +248,7 @@ class MessageType(StrEnum):
     CONVERSATION_SYNC = "conversation_sync"
     CONVERSATION_CREATE = "conversation_create"
     CONVERSATION_ADD_PARTICIPANT = "conversation_add_participant"
+    CONVERSATION_ACCESS_REVOKED = "conversation_access_revoked"
     CONVERSATION_REMOVE_PARTICIPANT = "conversation_remove_participant"
     CONVERSATION_UPDATED = "conversation_updated"
     MESSAGE_SEND = "message_send"
@@ -882,6 +883,11 @@ class ConversationDescriptor:
 
     peer_kind: str = ""
     full_snapshot: bool = True
+
+
+@dataclass(slots=True)
+class ConversationAccessRevokedPayload:
+    conversation_id: str
 
 
 @dataclass(slots=True)
