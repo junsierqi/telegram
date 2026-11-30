@@ -165,33 +165,60 @@ def test_contacts_persist() -> None:
 
 def check_named_contact_transaction(**storage) -> None:
     app = ServerApplication(**storage)
-    request = {"target_user_id": "u_bob", "display_name": "  Work Bob  "}
-    with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
+    note = {"text": "Work 😀", "spans": [{"offset": 5, "length": 2, "tags": "**"}], "blocks": []}
+    request = {"target_user_id": "u_bob", "display_name": "  Work Bob  ", "note": note}
+    with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob, Peer(endpoint) as other_device:
         alice.login("alice")
         bob.login("bob")
+        login = other_device.request(MessageType.LOGIN_REQUEST, {
+            "username": "alice", "password": "alice_pw", "device_id": "alice-notes-other-device",
+        })
+        assert login["type"] == "login_response"
+        other_device.credential = login["payload"]["session_id"]
+        other_device.actor = login["payload"]["user_id"]
         invalid = alice.request(MessageType.CONTACT_ADD, {**request, "display_name": "x" * 65})
         assert invalid["type"] == "error" and invalid["payload"]["code"] == "invalid_registration_payload"
+        split_emoji = {"text": "😀", "spans": [{"offset": 1, "length": 1, "tags": "**"}]}
+        invalid = alice.request(MessageType.CONTACT_ADD, {**request, "note": split_emoji})
+        assert invalid["payload"]["code"] == "invalid_registration_payload"
         with patch.object(app.state, "save_runtime_state", side_effect=OSError("fixture write failure")):
             failed = alice.request(MessageType.CONTACT_ADD, request)
             assert failed["payload"]["code"] == "unknown"
         assert not app.state.contacts.get("u_alice") and not app.state.contact_aliases.get("u_alice")
         saved = alice.request(MessageType.CONTACT_ADD, request)
         assert saved["type"] == "contact_list_response" and saved["payload"]["contacts"][0]["display_name"] == "Work Bob"
-        assert not bob.request(MessageType.CONTACT_LIST_REQUEST, {})["payload"]["contacts"]
+        assert saved["payload"]["contacts"][0]["note"] == note
+        assert other_device.request(MessageType.CONTACT_LIST_REQUEST, {})["payload"]["contacts"][0]["note"] == note
+        bob_contacts = bob.request(MessageType.CONTACT_ADD, {"target_user_id": "u_alice"})["payload"]["contacts"]
+        assert all(contact["note"] is None for contact in bob_contacts)
+        shared = alice.request(MessageType.CONTACT_SHARE_REQUEST, {"target_user_id": "u_bob"})["payload"]
+        assert "note" not in shared
+        exported = alice.request(MessageType.ACCOUNT_EXPORT_REQUEST, {})["payload"]
+        assert exported["contacts"] == [{"target_user_id": "u_bob", "note": note}]
+        exported = bob.request(MessageType.ACCOUNT_EXPORT_REQUEST, {})["payload"]
+        assert exported["contacts"] == [{"target_user_id": "u_alice"}]
         assert app.state.users["u_bob"].display_name == "Bob"
         with patch.object(app.state, "save_runtime_state", side_effect=OSError("fixture write failure")):
-            assert alice.request(MessageType.CONTACT_EDIT, {**request, "display_name": "Unsaved"})["payload"]["code"] == "unknown"
+            invalid = {**request, "display_name": "Unsaved", "note": {"text": ""}}
+            assert alice.request(MessageType.CONTACT_EDIT, invalid)["payload"]["code"] == "unknown"
             assert alice.request(MessageType.CONTACT_REMOVE, {"target_user_id": "u_bob"})["payload"]["code"] == "unknown"
         assert app.state.contacts["u_alice"] == ["u_bob"] and app.state.contact_aliases["u_alice"]["u_bob"] == "Work Bob"
+        unchanged = alice.request(MessageType.CONTACT_EDIT, {"target_user_id": "u_bob", "display_name": "Work Bob"})
+        assert unchanged["payload"]["contacts"][0]["note"] == note
     if storage:
         app = ServerApplication(**storage)
     with local_server(app) as endpoint, Peer(endpoint) as alice:
         alice.login("alice")
-        assert alice.request(MessageType.CONTACT_LIST_REQUEST, {})["payload"]["contacts"][0]["display_name"] == "Work Bob"
+        restored = alice.request(MessageType.CONTACT_LIST_REQUEST, {})["payload"]["contacts"][0]
+        assert restored["display_name"] == "Work Bob" and restored["note"] == note
+        cleared = alice.request(MessageType.CONTACT_EDIT, {**request, "note": {"text": ""}})
+        assert cleared["payload"]["contacts"][0]["note"] is None
+        assert alice.request(MessageType.CONTACT_EDIT, request)["payload"]["contacts"][0]["note"] == note
         assert alice.request(MessageType.CONTACT_REMOVE, {"target_user_id": "u_bob"})["type"] == "contact_list_response"
     if storage:
         app = ServerApplication(**storage)
     assert not app.state.contacts.get("u_alice") and not app.state.contact_aliases.get("u_alice")
+    assert not app.state.contact_notes.get("u_alice")
 
 
 def test_named_contact_transaction() -> None:

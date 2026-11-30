@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-POSTGRES_SCHEMA_VERSION = 20
+POSTGRES_SCHEMA_VERSION = 21
 
 
 class PostgresStateRepository:
@@ -177,6 +177,12 @@ class PostgresStateRepository:
                     CREATE TABLE IF NOT EXISTS contact_aliases (owner_user_id TEXT NOT NULL, target_user_id TEXT NOT NULL, display_name TEXT NOT NULL, PRIMARY KEY (owner_user_id, target_user_id))
                     """
                 )
+                cur.execute("""
+                    CREATE TABLE IF NOT EXISTS contact_notes (
+                        owner_user_id TEXT NOT NULL, target_user_id TEXT NOT NULL, payload TEXT NOT NULL,
+                        PRIMARY KEY (owner_user_id, target_user_id)
+                    )
+                """)
                 cur.execute(
                     """
                     CREATE TABLE IF NOT EXISTS conversation_reports (report_index BIGINT PRIMARY KEY, conversation_id TEXT NOT NULL, reporter_user_id TEXT NOT NULL, reason TEXT NOT NULL, comment TEXT NOT NULL, created_at_ms BIGINT NOT NULL)
@@ -372,6 +378,11 @@ class PostgresStateRepository:
                 cur.executemany(
                     "INSERT INTO contact_aliases (owner_user_id, target_user_id, display_name) VALUES (%s, %s, %s)",
                     [(owner, target, name) for owner, aliases in payload.get("contact_aliases", {}).items() for target, name in aliases.items()],
+                )
+                cur.execute("DELETE FROM contact_notes")
+                cur.executemany(
+                    "INSERT INTO contact_notes (owner_user_id, target_user_id, payload) VALUES (%s, %s, %s)",
+                    [(owner, target, json.dumps(note)) for owner, notes in payload.get("contact_notes", {}).items() for target, note in notes.items()],
                 )
                 cur.execute("DELETE FROM conversation_reports")
                 cur.executemany(
@@ -803,6 +814,10 @@ class PostgresStateRepository:
                 contact_aliases = {}
                 for owner, target, name in cur.fetchall():
                     contact_aliases.setdefault(owner, {})[target] = name
+                cur.execute("SELECT owner_user_id, target_user_id, payload FROM contact_notes")
+                contact_notes = {}
+                for owner, target, note in cur.fetchall():
+                    contact_notes.setdefault(owner, {})[target] = json.loads(note)
                 cur.execute("SELECT conversation_id, reporter_user_id, reason, comment, created_at_ms FROM conversation_reports ORDER BY report_index")
                 conversation_reports = [dict(zip(("conversation_id", "reporter_user_id", "reason", "comment", "created_at_ms"), row)) for row in cur.fetchall()]
                 cur.execute("SELECT user_id, payload FROM account_settings")
@@ -823,6 +838,7 @@ class PostgresStateRepository:
                 return {
                     "push_tokens": push_tokens,
                     "contact_aliases": contact_aliases,
+                    "contact_notes": contact_notes,
                     "conversation_reports": conversation_reports,
                     "account_settings": account_settings,
                     "account_features": account_features,

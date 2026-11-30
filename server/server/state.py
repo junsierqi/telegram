@@ -316,6 +316,7 @@ class InMemoryState:
         # Per-owner contact display aliases, matching Telegram's edit-contact
         # model without changing the target user's global profile name.
         self.contact_aliases: dict[str, dict[str, str]] = {}
+        self.contact_notes: dict[str, dict[str, dict[str, object]]] = {}
         self.contacts_lock = RLock()
         self.conversation_reports: list[dict[str, object]] = []
         self.account_settings: dict[str, dict[str, object]] = {}
@@ -407,6 +408,7 @@ class InMemoryState:
                 owner: dict(aliases)
                 for owner, aliases in self.contact_aliases.items()
             },
+            "contact_notes": {owner: dict(notes) for owner, notes in self.contact_notes.items()},
             "conversation_reports": [dict(report) for report in self.conversation_reports],
             "account_settings": {
                 user_id: dict(settings)
@@ -558,6 +560,7 @@ class InMemoryState:
                 for owner, aliases in contact_aliases.items()
                 if isinstance(aliases, dict)
             }
+        self.contact_notes = {owner: dict(notes) for owner, notes in payload.get("contact_notes", {}).items()}
         reports = payload.get("conversation_reports", [])
         if reports:
             self.conversation_reports = [
@@ -692,6 +695,7 @@ class InMemoryState:
             CREATE TABLE IF NOT EXISTS drafts (user_id TEXT NOT NULL, conversation_id TEXT NOT NULL, text TEXT NOT NULL, reply_to_message_id TEXT NOT NULL, updated_at_ms BIGINT NOT NULL, PRIMARY KEY (user_id, conversation_id));
             CREATE TABLE IF NOT EXISTS conversation_flags (user_id TEXT NOT NULL, conversation_id TEXT NOT NULL, flag TEXT NOT NULL, CHECK (flag IN ('pinned', 'archived')), PRIMARY KEY (user_id, conversation_id, flag));
             CREATE TABLE IF NOT EXISTS contact_aliases (owner_user_id TEXT NOT NULL, target_user_id TEXT NOT NULL, display_name TEXT NOT NULL, PRIMARY KEY (owner_user_id, target_user_id));
+            CREATE TABLE IF NOT EXISTS contact_notes (owner_user_id TEXT NOT NULL, target_user_id TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY (owner_user_id, target_user_id));
             CREATE TABLE IF NOT EXISTS conversation_reports (report_index BIGINT PRIMARY KEY, conversation_id TEXT NOT NULL, reporter_user_id TEXT NOT NULL, reason TEXT NOT NULL, comment TEXT NOT NULL, created_at_ms BIGINT NOT NULL);
             CREATE TABLE IF NOT EXISTS account_settings (user_id TEXT PRIMARY KEY, payload TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS account_features (user_id TEXT PRIMARY KEY, payload TEXT NOT NULL);
@@ -775,12 +779,16 @@ class InMemoryState:
             conn.execute("BEGIN IMMEDIATE")
             for table in ("users", "devices", "sessions", "conversations", "remote_sessions",
                           "contacts", "attachments", "blocked_users", "conversation_mutes",
-                          "drafts", "conversation_flags", "contact_aliases",
+                          "drafts", "conversation_flags", "contact_aliases", "contact_notes",
                           "conversation_reports", "account_settings", "account_features", "call_history", "history_views", "push_tokens"):
                 conn.execute(f"DELETE FROM {table}")
             conn.executemany(
                 "INSERT INTO contact_aliases (owner_user_id, target_user_id, display_name) VALUES (?, ?, ?)",
                 [(owner, target, name) for owner, aliases in self.contact_aliases.items() for target, name in aliases.items()],
+            )
+            conn.executemany(
+                "INSERT INTO contact_notes (owner_user_id, target_user_id, payload) VALUES (?, ?, ?)",
+                [(owner, target, json.dumps(note)) for owner, notes in self.contact_notes.items() for target, note in notes.items()],
             )
             conn.executemany(
                 "INSERT INTO conversation_reports (report_index, conversation_id, reporter_user_id, reason, comment, created_at_ms) VALUES (?, ?, ?, ?, ?, ?)",
@@ -1087,6 +1095,10 @@ class InMemoryState:
             for owner, target, name in conn.execute("SELECT owner_user_id, target_user_id, display_name FROM contact_aliases"):
                 contact_aliases.setdefault(owner, {})[target] = name
             payload["contact_aliases"] = contact_aliases
+            contact_notes = {}
+            for owner, target, note in conn.execute("SELECT owner_user_id, target_user_id, payload FROM contact_notes"):
+                contact_notes.setdefault(owner, {})[target] = json.loads(note)
+            payload["contact_notes"] = contact_notes
             conversation_reports = [dict(zip(("conversation_id", "reporter_user_id", "reason", "comment", "created_at_ms"), row)) for row in conn.execute("SELECT conversation_id, reporter_user_id, reason, comment, created_at_ms FROM conversation_reports ORDER BY report_index")]
             payload["conversation_reports"] = conversation_reports
             account_settings = {uid: json.loads(value) for uid, value in conn.execute("SELECT user_id, payload FROM account_settings")}

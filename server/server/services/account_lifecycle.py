@@ -71,7 +71,12 @@ class AccountLifecycleService:
             for s in self._state.sessions.values()
             if s.user_id == user_id
         ]
-        contacts_for_me = list(self._state.contacts.get(user_id, []))
+        with self._state.contacts_lock:
+            contact_notes = self._state.contact_notes.get(user_id, {})
+            contacts = [
+                {"target_user_id": target, **({"note": contact_notes[target]} if target in contact_notes else {})}
+                for target in self._state.contacts.get(user_id, [])
+            ]
         # also list users who have me as a contact (read-only — we don't
         # leak who, just that there are inbound references)
         push_tokens = [
@@ -100,7 +105,7 @@ class AccountLifecycleService:
             "profile": profile,
             "devices": devices,
             "sessions": sessions,
-            "contacts": [{"target_user_id": cid} for cid in contacts_for_me],
+            "contacts": contacts,
             "push_tokens": push_tokens,
             "authored_messages": authored_messages,
             "call_history": call_history,
@@ -203,6 +208,9 @@ class AccountLifecycleService:
         self._state.contact_aliases.pop(user_id, None)
         for aliases in self._state.contact_aliases.values():
             aliases.pop(user_id, None)
+        self._state.contact_notes.pop(user_id, None)
+        for notes in self._state.contact_notes.values():
+            notes.pop(user_id, None)
 
         with self._state.calls_lock:
             self._state.users.pop(user_id, None)

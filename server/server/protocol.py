@@ -782,18 +782,21 @@ class ContactDescriptor:
     user_id: str
     display_name: str
     online: bool
+    note: dict[str, object] | None = None
 
 
 @dataclass(slots=True)
 class ContactTargetRequestPayload:
     target_user_id: str
     display_name: str | None = None
+    note: dict[str, object] | None = None
 
 
 @dataclass(slots=True)
 class ContactEditRequestPayload:
     target_user_id: str
     display_name: str
+    note: dict[str, object] | None = None
 
 
 @dataclass(slots=True)
@@ -2183,11 +2186,13 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
             gift_recipient_user_id=payload.get("gift_recipient_user_id", ""),
         )
     if message_type in (MessageType.CONTACT_ADD, MessageType.CONTACT_REMOVE):
-        return ContactTargetRequestPayload(target_user_id=payload["target_user_id"], display_name=payload.get("display_name"))
+        return ContactTargetRequestPayload(target_user_id=payload["target_user_id"],
+                                           display_name=payload.get("display_name"), note=payload.get("note"))
     if message_type == MessageType.CONTACT_EDIT:
         return ContactEditRequestPayload(
             target_user_id=payload["target_user_id"],
             display_name=payload.get("display_name", ""),
+            note=payload.get("note"),
         )
     if message_type == MessageType.CONTACT_SHARE_REQUEST:
         return ContactShareRequestPayload(target_user_id=payload["target_user_id"])

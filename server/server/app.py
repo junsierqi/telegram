@@ -833,6 +833,7 @@ class ServerApplication:
                     owner_user_id=session.user_id,
                     target_user_id=payload.target_user_id,
                     display_name=payload.display_name,
+                    note=payload.note,
                 )
                 return make_response(
                     MessageType.CONTACT_LIST_RESPONSE,
@@ -878,6 +879,7 @@ class ServerApplication:
                     owner_user_id=session.user_id,
                     target_user_id=payload.target_user_id,
                     display_name=payload.display_name,
+                    note=payload.note,
                 )
                 return make_response(
                     MessageType.CONTACT_LIST_RESPONSE,
