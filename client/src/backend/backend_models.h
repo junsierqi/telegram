@@ -1,6 +1,7 @@
 #pragma once
 
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -308,6 +309,11 @@ struct SharedMediaPageResult {
     std::string error_message;
 };
 
+struct GroupInviteExceptions {
+    std::vector<std::string> always_allow_user_ids;
+    std::vector<std::string> never_allow_user_ids;
+};
+
 struct AccountSettingsResult {
     bool ok {false};
     std::string user_id;
@@ -323,6 +329,7 @@ struct AccountSettingsResult {
     std::string proxy_secret;
     std::string error_code;
     std::string error_message;
+    std::optional<GroupInviteExceptions> group_invite_exceptions;
 };
 
 struct AccountFeaturesResult {

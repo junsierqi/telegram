@@ -167,8 +167,9 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert joined_fixture.participant_user_ids == ["u_bob"], "leaving from the desktop did not update membership"
             settings = app.state.account_settings["u_alice"]
             assert settings["who_can_add_to_groups"] == "contacts" and not settings["notifications_enabled"]
-            # One guarded status warmup and three explicit list requests from the first process.
-            assert len(contact_calls) == 4, f"Close issued unexpected contact RPC: {contact_calls}"
+            assert settings["group_invite_always_allow_user_ids"] == ["u_bob"]
+            # Guarded warmup, privacy picker and three explicit list requests from the first process.
+            assert len(contact_calls) == 5, f"Close issued unexpected contact RPC: {contact_calls}"
             email_dir = Path(tmp) / "email"
             email_dir.mkdir()
             mailbox = email_dir / "mailbox.txt"
@@ -224,6 +225,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert not private_fixture.channel_username and set(private_fixture.participant_user_ids) == {"u_alice", "u_bob"}
         assert restored.conversations[joined_fixture.conversation_id].participant_user_ids == ["u_bob"]
         assert restored.users[created_account.user_id].email == updated_address
+        assert restored.account_settings["u_alice"]["group_invite_always_allow_user_ids"] == ["u_bob"]
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
         print("passed 14/14 desktop UI workflow scenarios")

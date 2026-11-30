@@ -86,7 +86,8 @@ public:
     virtual ContactListResult edit_contact(const std::string& target_user_id, const std::string& display_name) = 0;
     virtual ContactShareResult share_contact(const std::string& target_user_id) = 0;
     virtual AccountSettingsResult account_settings_get() = 0;
-    virtual AccountSettingsResult set_group_invite_privacy(const std::string&) {
+    virtual AccountSettingsResult set_group_invite_privacy(const std::string&,
+        const std::optional<GroupInviteExceptions>& = std::nullopt) {
         AccountSettingsResult result;
         result.error_code = "unsupported";
         result.error_message = "Group invitation privacy is unavailable.";

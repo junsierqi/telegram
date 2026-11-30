@@ -149,7 +149,8 @@ public:
                                                  const std::string& display_name);
     [[nodiscard]] ContactShareResult share_contact(const std::string& target_user_id);
     [[nodiscard]] AccountSettingsResult account_settings_get();
-    [[nodiscard]] AccountSettingsResult set_group_invite_privacy(const std::string& audience) override;
+    [[nodiscard]] AccountSettingsResult set_group_invite_privacy(const std::string& audience,
+        const std::optional<backend::GroupInviteExceptions>& exceptions = std::nullopt) override;
     [[nodiscard]] AccountSettingsResult account_settings_update(
         bool notifications_enabled,
         bool message_preview_enabled,

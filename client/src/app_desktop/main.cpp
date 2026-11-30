@@ -16079,6 +16079,171 @@ protected:
         if(!preview) native_settings_help(sheet.body,"Default auto-delete settings aren't available for this account yet."); sheet.body->addStretch(); present_dialog(sheet.dialog);
     }
 
+    void pick_group_invite_accounts(QDialog* owner, const QString& title, const std::vector<std::string>& selected,
+                                    std::function<void(std::vector<std::string>)> saved) {
+        const auto sheet = native_settings_sheet(title, "privacyExceptionsModal", 540);
+        auto* page = sheet.dialog;
+        auto* filter = new QLineEdit();
+        filter->setPlaceholderText("Search contacts");
+        filter->setAccessibleName("Search invitation exceptions");
+        auto* list = new QListWidget();
+        list->setObjectName("birthdayExceptionPeers");
+        list->setAccessibleName(title);
+        list->setSelectionMode(QAbstractItemView::MultiSelection);
+        list->setMinimumHeight(240);
+        auto* status = new QLabel();
+        status->setTextFormat(Qt::PlainText);
+        auto* save = new NativeBoxButton("Save", page);
+        auto* cancel = new NativeBoxButton("Cancel", page);
+        style_native_box_button(save);
+        style_native_box_button(cancel);
+        auto* actions = new QHBoxLayout();
+        actions->addStretch();
+        actions->addWidget(cancel);
+        actions->addWidget(save);
+        sheet.body->addWidget(filter);
+        sheet.body->addWidget(list);
+        sheet.body->addWidget(status);
+        sheet.body->addLayout(actions);
+        const auto actor = store_.current_user_id();
+        const auto provider = client_;
+        const auto generation = session_generation_;
+        const auto scope = store_.account_scope();
+        const auto seen = std::make_shared<QSet<QString>>();
+        const auto add = [this, list, actor, selected, seen](const std::string& id, const QString& name) {
+            const auto user = qstr(id);
+            if (id.empty() || id==actor || seen->contains(user)) return;
+            seen->insert(user);
+            const auto label = name.isEmpty() ? user : name;
+            auto* item = new QListWidgetItem(QIcon(avatar_pixmap_for(id, label, 36)), label, list);
+            item->setData(Qt::UserRole, user);
+            item->setSelected(std::find(selected.begin(), selected.end(), id) != selected.end());
+        };
+        for (const auto& peer : store_.conversation_view()) {
+            if (peer.peer_kind=="user") add(str(peer_user_id_for(peer)), peer_display_title(peer));
+        }
+        for (const auto& id : selected) add(id, sender_names_.value(qstr(id)));
+        const auto search = [list](const QString& query) {
+            for (int row = 0; row < list->count(); ++row) {
+                auto* item = list->item(row);
+                item->setHidden(!item->text().contains(query.trimmed(), Qt::CaseInsensitive));
+            }
+        };
+        connect(filter, &QLineEdit::textChanged, page, search);
+        connect(cancel, &QPushButton::clicked, page, &QDialog::reject);
+        connect(owner, &QDialog::finished, page, &QDialog::reject);
+        connect(save, &QPushButton::clicked, page, [this, page, owner=QPointer<QDialog>(owner), list, saved, provider, generation, scope] {
+            if (!owner || provider!=client_ || generation!=session_generation_ || scope!=store_.account_scope()) {
+                page->reject();
+                return;
+            }
+            std::vector<std::string> users;
+            for (const auto* item : list->selectedItems()) users.push_back(str(item->data(Qt::UserRole).toString()));
+            saved(std::move(users));
+            page->accept();
+        });
+        present_dialog(page);
+        filter->setFocus();
+        status->setText("Loading contacts...");
+        run_project_invite_task(page, [](auto& backend) { return backend.list_contacts(); },
+            [add, list, status, search, filter](const auto& response) {
+                if (!response.ok) {
+                    status->setText(response.error_message.empty() ? "Could not load contacts." : qstr(response.error_message));
+                    return;
+                }
+                for (const auto& contact : response.contacts) add(contact.user_id, qstr(contact.display_name));
+                search(filter->text());
+                status->setText(list->count() ? QString() : QString("No contacts found."));
+            });
+    }
+
+    void show_project_group_invite_privacy(const backend::AccountSettingsResult& saved, std::function<void()> changed) {
+        if (!saved.ok || !saved.group_invite_exceptions || saved.user_id!=store_.current_user_id()
+            || !client_ || !client_->is_connected()) return;
+        const auto sheet = native_settings_sheet("Groups & Channels", "privacyRuleModal", 560);
+        auto* page = sheet.dialog;
+        auto* audience = new QButtonGroup(page);
+        const auto draft = std::make_shared<backend::GroupInviteExceptions>(*saved.group_invite_exceptions);
+        native_settings_section(sheet.body, "Who can add me to groups and channels");
+        for (const auto& [value, label] : QVector<QPair<QString,QString>>{
+            {"everybody", "Everybody"}, {"contacts", "My Contacts"}, {"nobody", "Nobody"}}) {
+            auto* item = new NativeRadioButton(label);
+            item->setObjectName("privacyRuleOption");
+            item->setProperty("privacyOption", value);
+            item->setContentsMargins(22, 8, 16, 8);
+            audience->addButton(item);
+            item->setChecked(value == qstr(saved.who_can_add_to_groups));
+            sheet.body->addWidget(item);
+        }
+        native_settings_section(sheet.body, "Add exceptions");
+        auto* always = native_settings_row(sheet.body, "Always allow");
+        auto* never = native_settings_row(sheet.body, "Never allow");
+        always->setObjectName("privacyRuleAlways");
+        never->setObjectName("privacyRuleNever");
+        const auto refresh = [audience, draft, always, never] {
+            const auto* checked = audience->checkedButton();
+            const auto option = checked ? checked->property("privacyOption").toString() : QString();
+            always->setVisible(option!="everybody");
+            never->setVisible(option!="nobody");
+            const auto label = [](const auto& users) {
+                return users.empty() ? QString("Add users") : QString::number(users.size()) + (users.size()==1 ? " user" : " users");
+            };
+            always->setValue(label(draft->always_allow_user_ids));
+            never->setValue(label(draft->never_allow_user_ids));
+        };
+        for (auto* item : audience->buttons()) connect(item, &QAbstractButton::toggled, page, [refresh](bool checked) { if (checked) refresh(); });
+        const auto change = [this, page, draft, refresh](bool allow) {
+            auto& users = allow ? draft->always_allow_user_ids : draft->never_allow_user_ids;
+            pick_group_invite_accounts(page, allow ? "Always allow" : "Never allow", users,
+                [draft, allow, refresh, page=QPointer<QDialog>(page)](auto picked) {
+                    if (!page) return;
+                    auto& selected = allow ? draft->always_allow_user_ids : draft->never_allow_user_ids;
+                    auto& opposite = allow ? draft->never_allow_user_ids : draft->always_allow_user_ids;
+                    selected = std::move(picked);
+                    std::erase_if(opposite, [&selected](const auto& id) { return std::find(selected.begin(), selected.end(), id) != selected.end(); });
+                    refresh();
+                });
+        };
+        connect(always, &QPushButton::clicked, page, [change] { change(true); });
+        connect(never, &QPushButton::clicked, page, [change] { change(false); });
+        native_settings_help(sheet.body, "These accounts override the invitation setting above.");
+        auto* actions = new QHBoxLayout();
+        auto* cancel = new NativeBoxButton("Cancel", page);
+        auto* saveButton = new NativeBoxButton("Save", page);
+        saveButton->setObjectName("privacyRuleSave");
+        for (auto* button : {cancel, saveButton}) style_native_box_button(button);
+        actions->addStretch();
+        actions->addWidget(cancel);
+        actions->addWidget(saveButton);
+        sheet.body->addStretch();
+        sheet.body->addLayout(actions);
+        connect(cancel, &QPushButton::clicked, page, &QDialog::reject);
+        connect(saveButton, &QPushButton::clicked, page, [this, page, audience, always, never, draft, changed, saveButton, actor=saved.user_id] {
+            const auto* selected = audience->checkedButton();
+            if (!selected || !client_ || !client_->is_connected() || actor!=store_.current_user_id()) return;
+            const auto value = str(selected->property("privacyOption").toString());
+            const auto editable = [saveButton, audience, always, never](bool enabled) {
+                saveButton->setEnabled(enabled);
+                always->setEnabled(enabled);
+                never->setEnabled(enabled);
+                for (auto* item : audience->buttons()) item->setEnabled(enabled);
+            };
+            editable(false);
+            run_project_invite_task(page, [value, exceptions=*draft](auto& backend) { return backend.set_group_invite_privacy(value, exceptions); },
+                [this, page, changed, editable, actor](const auto& response) {
+                    editable(true);
+                    if (!response.ok || response.user_id!=actor || !response.group_invite_exceptions) {
+                        show_native_toast(response.error_message.empty() ? "Could not save group invitation privacy." : qstr(response.error_message), page);
+                        return;
+                    }
+                    if (changed) changed();
+                    page->accept();
+                });
+        });
+        refresh();
+        present_dialog(page);
+    }
+
     void bind_group_invite_privacy(QDialog* page, NativeSettingsRow* row) {
         const auto owner = QPointer<DesktopWindow>(this);
         const auto dialog = QPointer<QDialog>(page);
@@ -16093,18 +16258,20 @@ protected:
         const QStringList labels{"Everybody", "My Contacts", "Nobody"};
         const QStringList values{"everybody", "contacts", "nobody"};
         const auto selection = std::make_shared<QString>();
-        const auto request = [owner, dialog, control, provider, current, selection, labels, values](const QString& value) {
+        const auto saved = std::make_shared<std::optional<backend::AccountSettingsResult>>();
+        const auto request = [owner, dialog, control, provider, current, selection, saved, labels, values](const QString& value) {
             if (!current()) return;
             control->setEnabled(false);
             control->setValue(value.isEmpty() ? "Loading..." : "Saving...");
-            std::thread([owner, dialog, control, provider, current, selection, labels, values, value] {
+            std::thread([owner, dialog, control, provider, current, selection, saved, labels, values, value] {
                 const auto result = value.isEmpty() ? provider->account_settings_get()
                                                      : provider->set_group_invite_privacy(str(value));
-                QMetaObject::invokeMethod(qApp, [owner, dialog, control, current, selection, labels, values, result, value] {
+                QMetaObject::invokeMethod(qApp, [owner, dialog, control, current, selection, saved, labels, values, result, value] {
                     if (!current()) return;
                     const int selected = values.indexOf(qstr(result.who_can_add_to_groups));
                     if (result.ok && selected >= 0) {
                         *selection = labels[selected];
+                        *saved = result;
                     } else if (!value.isEmpty() && dialog->isVisible()) {
                         owner->show_native_toast(result.error_message.empty() ? "Could not save group invitation privacy."
                                                                                : qstr(result.error_message), dialog);
@@ -16114,10 +16281,14 @@ protected:
                 }, Qt::QueuedConnection);
             }).detach();
         };
-        connect(row, &QPushButton::clicked, page, [this, current, selection, labels, values, request] {
+        connect(row, &QPushButton::clicked, page, [this, current, selection, saved, labels, values, request] {
             if (!current()) return;
             if (selection->isEmpty()) {
                 request({});
+                return;
+            }
+            if (*saved && (*saved)->group_invite_exceptions) {
+                show_project_group_invite_privacy(**saved, [request] { request({}); });
                 return;
             }
             native_settings_choice("Group Invitations", labels, *selection, true, [labels, values, request](const QString& label) {
@@ -27870,18 +28041,38 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             require(groupInvites && wait_for([&] { return groupInvites->isEnabled() && groupInvites->value() == "Everybody"; }),
                     "group invitation settings did not load the server state");
             groupInvites->click();
-            auto* groupChoice = first_top_level("settingsChoiceModal");
+            auto* groupChoice = first_top_level("privacyRuleModal");
             require(groupChoice, "group invitation settings did not open their editor");
             for (auto* choice : groupChoice->findChildren<QRadioButton*>())
-                if (choice->text() == "My Contacts") choice->click();
-            QPushButton* saveGroupChoice = nullptr;
-            for (auto* button : groupChoice->findChildren<QPushButton*>())
-                if (button->text() == "Save") saveGroupChoice = button;
+                if (choice->property("privacyOption") == "contacts") choice->click();
+            auto* alwaysAllow = groupChoice->findChild<QPushButton*>("privacyRuleAlways");
+            require(alwaysAllow && alwaysAllow->isVisible(), "contacts-only privacy omitted its allow exceptions");
+            alwaysAllow->click();
+            auto* picker = first_top_level("privacyExceptionsModal");
+            auto* accounts = picker ? picker->findChild<QListWidget*>("birthdayExceptionPeers") : nullptr;
+            require(accounts, "group invitation exceptions did not open an account picker");
+            QListWidgetItem* exceptionAccount = nullptr;
+            for (int row = 0; row < accounts->count(); ++row) {
+                auto* item = accounts->item(row);
+                if (item->data(Qt::UserRole).toString() == "u_bob") exceptionAccount = item;
+            }
+            require(exceptionAccount, "known individual account was missing from privacy exceptions");
+            exceptionAccount->setSelected(true);
+            QPushButton* saveAccount = nullptr;
+            for (auto* button : picker->findChildren<QPushButton*>()) {
+                if (button->text() == "Save") saveAccount = button;
+            }
+            require(saveAccount, "privacy exception picker omitted Save");
+            saveAccount->click();
+            auto* saveGroupChoice = groupChoice->findChild<QPushButton*>("privacyRuleSave");
             require(saveGroupChoice && saveGroupChoice->isEnabled(), "group invitation privacy could not be saved");
             saveGroupChoice->click();
             require(wait_for([&] { return groupInvites->value() == "My Contacts"; }), "saved group invitation privacy did not refresh");
             const auto updatedPrivacy = client_->account_settings_get();
-            require(updatedPrivacy.ok && updatedPrivacy.who_can_add_to_groups == "contacts" && !updatedPrivacy.notifications_enabled,
+            require(updatedPrivacy.ok && updatedPrivacy.who_can_add_to_groups == "contacts" && !updatedPrivacy.notifications_enabled
+                    && updatedPrivacy.group_invite_exceptions
+                    && updatedPrivacy.group_invite_exceptions->always_allow_user_ids == std::vector<std::string>{"u_bob"}
+                    && updatedPrivacy.group_invite_exceptions->never_allow_user_ids.empty(),
                     "group invitation privacy affected other account settings");
             modal_host_->dismissAll();
             std::cout << "[ok ] group invitation privacy updated without overwriting other preferences\n";

@@ -1197,6 +1197,18 @@ AccountSettingsResult parse_account_settings(const std::string& response) {
     result.proxy_host = extract_string(*payload_obj, "proxy_host");
     result.proxy_port = static_cast<int>(extract_number(*payload_obj, "proxy_port"));
     result.proxy_secret = extract_string(*payload_obj, "proxy_secret");
+    const auto* allowed = find_member(*payload_obj, "group_invite_always_allow_user_ids");
+    const auto* denied = find_member(*payload_obj, "group_invite_never_allow_user_ids");
+    if (allowed && allowed->is_array() && denied && denied->is_array()) {
+        const auto ids = [](const JsonValue& value) {
+            std::vector<std::string> users;
+            for (const auto& item : *value.as_array()) {
+                if (item.is_string()) users.push_back(*item.as_string());
+            }
+            return users;
+        };
+        result.group_invite_exceptions = backend::GroupInviteExceptions{ids(*allowed), ids(*denied)};
+    }
     return result;
 }
 
@@ -1413,8 +1425,14 @@ AccountSettingsResult ControlPlaneClient::account_settings_get() {
     return parse_account_settings(*response);
 }
 
-AccountSettingsResult ControlPlaneClient::set_group_invite_privacy(const std::string& audience) {
-    const auto response = send_and_wait("group_invite_privacy_update_request", "{\"audience\":" + quote(audience) + "}");
+AccountSettingsResult ControlPlaneClient::set_group_invite_privacy(const std::string& audience,
+    const std::optional<backend::GroupInviteExceptions>& exceptions) {
+    auto payload = "{\"audience\":" + quote(audience);
+    if (exceptions) {
+        payload += ",\"always_allow_user_ids\":" + quote_string_array(exceptions->always_allow_user_ids)
+            + ",\"never_allow_user_ids\":" + quote_string_array(exceptions->never_allow_user_ids);
+    }
+    const auto response = send_and_wait("group_invite_privacy_update_request", payload + "}");
     if (!response) {
         AccountSettingsResult result;
         result.error_code = "transport_error";
