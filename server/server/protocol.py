@@ -89,6 +89,7 @@ class ErrorCode(StrEnum):
     BIRTHDAY_CONFLICT = "birthday_conflict"
     PRESENCE_PRIVACY_CONFLICT = "presence_privacy_conflict"
     CALL_PRIVACY_CONFLICT = "call_privacy_conflict"
+    FORWARD_PRIVACY_CONFLICT = "forward_privacy_conflict"
     GROUP_MEMBER_TAG_CONFLICT = "group_member_tag_conflict"
     STORY_ALBUM_CONFLICT = "story_album_conflict"
     CONTACT_SELF_NOT_ALLOWED = "contact_self_not_allowed"
@@ -477,6 +478,10 @@ class MessageType(StrEnum):
     CALL_PRIVACY_UPDATE_REQUEST = "call_privacy_update_request"
     CALL_PRIVACY_RESPONSE = "call_privacy_response"
     CALL_PRIVACY_CHANGED = "call_privacy_changed"
+    FORWARD_PRIVACY_GET_REQUEST = "forward_privacy_get_request"
+    FORWARD_PRIVACY_UPDATE_REQUEST = "forward_privacy_update_request"
+    FORWARD_PRIVACY_RESPONSE = "forward_privacy_response"
+    FORWARD_PRIVACY_CHANGED = "forward_privacy_changed"
     BUSINESS_TIMEZONES_REQUEST = "business_timezones_request"
     BUSINESS_TIMEZONES_RESPONSE = "business_timezones_response"
     PEER_BUSINESS_HOURS_REQUEST = "peer_business_hours_request"
@@ -1294,6 +1299,7 @@ class MessageDescriptor:
     contact_card: ContactCardPayload | None = None
     formatting: dict[str, Any] | None = None
     story_reply_to_id: str = ""
+    forwarded_from_name: str = ""
 
 
 @dataclass(slots=True)
@@ -1317,6 +1323,7 @@ class ConversationChangeDescriptor:
     formatting: dict[str, Any] | None = None
     poll: PollDescriptor | None = None
     checklist: "ChecklistDescriptor | None" = None
+    forwarded_from_name: str = ""
 
 
 @dataclass(slots=True)
@@ -1739,6 +1746,7 @@ class MessageDeliverPayload:
     formatting: dict[str, Any] | None = None
     checklist: "ChecklistDescriptor | None" = None
     story_reply_to_id: str = ""
+    forwarded_from_name: str = ""
 
 
 @dataclass(slots=True)

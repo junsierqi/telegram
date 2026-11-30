@@ -67,7 +67,9 @@ QJsonObject message_json(const backend::SyncedMessage& message, const QString& f
         {"text", from_string(message.text)}, {"date_unix_ms", static_cast<qint64>(message.created_at_ms)},
         {"edited", message.edited}, {"formatting", QJsonObject{{"spans", spans}, {"blocks", blocks}}}};
     if (!message.reply_to_message_id.empty()) row.insert("reply_to_message_id", from_string(message.reply_to_message_id));
-    if (!message.forwarded_from_message_id.empty()) {
+    if (!message.forwarded_from_name.empty()) {
+        row.insert("forwarded_from", QJsonObject{{"name", from_string(message.forwarded_from_name)}});
+    } else if (!message.forwarded_from_message_id.empty()) {
         row.insert("forwarded_from", QJsonObject{{"message_id", from_string(message.forwarded_from_message_id)},
             {"sender_id", from_string(message.forwarded_from_sender_user_id)},
             {"conversation_id", from_string(message.forwarded_from_conversation_id)}});

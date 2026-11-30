@@ -40,6 +40,7 @@ struct Message {
     std::optional<backend::PollSnapshot> poll;
     std::optional<backend::ChecklistSnapshot> checklist;
     std::string story_reply_to_id;
+    std::string forwarded_from_name;
 };
 
 struct Conversation {

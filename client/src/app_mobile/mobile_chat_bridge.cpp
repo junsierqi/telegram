@@ -710,7 +710,7 @@ QVariantList MobileChatBridge::selectedMessages() const {
                                     : id_to_text.count(m.reply_to_message_id)
                                         ? id_to_text[m.reply_to_message_id]
                                         : std::string("(") + m.reply_to_message_id + ")");
-        row["forwardedFrom"] = to_q(m.forwarded_from_sender_user_id.empty()
+        row["forwardedFrom"] = to_q(!m.forwarded_from_name.empty() ? m.forwarded_from_name : m.forwarded_from_sender_user_id.empty()
                                     ? m.forwarded_from_conversation_id
                                     : m.forwarded_from_sender_user_id);
         row["reactions"]     = to_q(m.reaction_summary);

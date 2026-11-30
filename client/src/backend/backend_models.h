@@ -208,6 +208,7 @@ struct MessageResult {
     std::optional<ChecklistSnapshot> checklist;
     std::string story_reply_to_id;
     std::string conversation_id;
+    std::string forwarded_from_name;
 };
 
 struct MessageReactionResult {
@@ -284,6 +285,7 @@ struct SyncedMessage {
     std::optional<PollSnapshot> poll;
     std::optional<ChecklistSnapshot> checklist;
     std::string story_reply_to_id;
+    std::string forwarded_from_name;
 };
 
 struct ReadMarker {
@@ -311,6 +313,7 @@ struct SyncedChange {
     TextFormatting formatting;
     std::optional<PollSnapshot> poll;
     std::optional<ChecklistSnapshot> checklist;
+    std::string forwarded_from_name;
 };
 
 struct GroupPolicy {

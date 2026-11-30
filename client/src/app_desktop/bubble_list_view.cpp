@@ -599,7 +599,9 @@ QVariant BubbleMessageModel::data(const QModelIndex& index, int role) const {
         if(sample_metadata_enabled_ && (m.text.rfind("[system]",0)==0 || other.text.rfind("[system]",0)==0 || m.text.rfind("[date]",0)==0 || other.text.rfind("[date]",0)==0)) return false;
         const auto time=scheduled_mode_ ? m.scheduled_at_ms : m.created_at_ms,otherTime=scheduled_mode_ ? other.scheduled_at_ms : other.created_at_ms;
         if(std::max(time,otherTime)-std::min(time,otherTime)>=900000) return false;
-        if(conversation_id_==current_user_id_ && (m.forwarded_from_sender_user_id!=other.forwarded_from_sender_user_id || m.forwarded_from_conversation_id!=other.forwarded_from_conversation_id)) return false;
+        if(conversation_id_==current_user_id_ && (m.forwarded_from_sender_user_id!=other.forwarded_from_sender_user_id
+            || m.forwarded_from_conversation_id!=other.forwarded_from_conversation_id
+            || m.forwarded_from_name!=other.forwarded_from_name)) return false;
         return true;
     };
     switch (role) {
@@ -680,11 +682,12 @@ QVariant BubbleMessageModel::data(const QModelIndex& index, int role) const {
             return QString::fromStdString(other.text);
         }
         case ForwardedFromRole: {
-            if (m.deleted || m.forwarded_from_message_id.empty()) return QString();
-            std::string s = m.forwarded_from_sender_user_id.empty()
-                ? m.forwarded_from_conversation_id
-                : m.forwarded_from_sender_user_id;
-            return QString::fromStdString(s);
+            if (m.deleted) return QString();
+            if (!m.forwarded_from_name.empty()) return QString::fromStdString(m.forwarded_from_name);
+            if (m.forwarded_from_message_id.empty()) return QString();
+            const auto id = QString::fromStdString(m.forwarded_from_sender_user_id.empty()
+                ? m.forwarded_from_conversation_id : m.forwarded_from_sender_user_id);
+            return sender_names_.value(id, id);
         }
         case ReactionsRole:    return m.deleted ? QString() : QString::fromStdString(m.reaction_summary);
         case PinnedRole:       return m.pinned && !m.deleted;

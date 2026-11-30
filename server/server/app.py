@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Iterable
+from contextlib import nullcontext
 from contextvars import ContextVar
 from dataclasses import asdict, replace
 from threading import RLock
@@ -2830,19 +2831,24 @@ class ServerApplication:
                     message=exc,
                 )
 
-        if message_type in (MessageType.CALL_PRIVACY_GET_REQUEST, MessageType.CALL_PRIVACY_UPDATE_REQUEST):
+        if message_type in (MessageType.CALL_PRIVACY_GET_REQUEST, MessageType.CALL_PRIVACY_UPDATE_REQUEST,
+                            MessageType.FORWARD_PRIVACY_GET_REQUEST, MessageType.FORWARD_PRIVACY_UPDATE_REQUEST):
             actor = session.user_id
+            calls = message_type in (MessageType.CALL_PRIVACY_GET_REQUEST, MessageType.CALL_PRIVACY_UPDATE_REQUEST)
+            privacy = self.call_session_service.privacy if calls else self.chat_service.forward_privacy
+            response_type = MessageType.CALL_PRIVACY_RESPONSE if calls else MessageType.FORWARD_PRIVACY_RESPONSE
+            push_type = MessageType.CALL_PRIVACY_CHANGED if calls else MessageType.FORWARD_PRIVACY_CHANGED
             try:
-                if message_type == MessageType.CALL_PRIVACY_UPDATE_REQUEST:
-                    with self.call_session_service.signaling_lock:
-                        result, changed = self.call_session_service.privacy.update(actor, payload)
+                if message_type in (MessageType.CALL_PRIVACY_UPDATE_REQUEST, MessageType.FORWARD_PRIVACY_UPDATE_REQUEST):
+                    with self.call_session_service.signaling_lock if calls else nullcontext():
+                        result, changed = privacy.update(actor, payload)
                         if changed:
                             self._fanout_to_users(user_ids=[actor], origin_session_id=session_id,
-                                actor_user_id=actor, message_type=MessageType.CALL_PRIVACY_CHANGED,
-                                payload=result, correlation_id="push_call_privacy")
+                                actor_user_id=actor, message_type=push_type,
+                                payload=result, correlation_id="push_" + push_type.value)
                 else:
-                    result = self.call_session_service.privacy.get(actor)
-                return make_response(MessageType.CALL_PRIVACY_RESPONSE, correlation_id=correlation_id,
+                    result = privacy.get(actor)
+                return make_response(response_type, correlation_id=correlation_id,
                                      session_id=session_id, actor_user_id=actor, payload=result).to_dict()
             except ServiceError as exc:
                 return self._error_response(correlation_id=correlation_id, session_id=session_id,

@@ -11169,6 +11169,11 @@ private:
             });
             if (!message->story_reply_to_id.empty()) add("View Replied Story", "story_recent",
                 [this, id = message->story_reply_to_id] { open_project_replied_story(id); });
+            if (!message->forwarded_from_sender_user_id.empty() && message->forwarded_from_sender_user_id != user) {
+                add("View Original Sender", "account", [this, id = qstr(message->forwarded_from_sender_user_id)] {
+                    open_info_user(id, sender_names_.value(id, id));
+                });
+            }
         }
         constexpr qint64 read_time_window_ms = 7LL * 24 * 60 * 60 * 1000;
         if (uses_project_backend() && peer->peer_kind == "user" && !is_saved_messages_peer(*peer)
@@ -12676,9 +12681,10 @@ private:
             }
             return;
         }
-        if (type == "presence_privacy_changed" || type == "call_privacy_changed") {
+        if (type == "presence_privacy_changed" || type == "call_privacy_changed" || type == "forward_privacy_changed") {
             if (auto* page = first_top_level("privacySettingsModal")) {
-                const auto id = type == "call_privacy_changed" ? "projectCallPrivacyReload" : "projectPresencePrivacyReload";
+                const auto id = type == "call_privacy_changed" ? "projectCallPrivacyReload"
+                    : type == "forward_privacy_changed" ? "projectForwardPrivacyReload" : "projectPresencePrivacyReload";
                 if (auto* reload = page->findChild<QAction*>(id)) reload->trigger();
             }
             return;
@@ -18141,10 +18147,12 @@ protected:
         return summary;
     }
 
-    void bind_project_people_privacy(QDialog* page, NativeSettingsRow* row, bool calls) {
-        row->setObjectName(calls ? "liveCallPrivacy" : "livePresencePrivacy");
+    void bind_project_people_privacy(QDialog* page, NativeSettingsRow* row, const QString& id) {
+        const bool calls = id == "calls", forwards = id == "forwards";
+        row->setObjectName(calls ? "liveCallPrivacy" : forwards ? "liveForwardPrivacy" : "livePresencePrivacy");
         row->setValue({});
-        const auto rpc = calls ? &backend::ChatBackend::call_privacy : &backend::ChatBackend::presence_privacy;
+        const auto rpc = calls ? &backend::ChatBackend::call_privacy
+            : forwards ? &backend::ChatBackend::forward_privacy : &backend::ChatBackend::presence_privacy;
         const auto read = [rpc](backend::ChatBackend& api) { return (api.*rpc)(std::nullopt); };
         const auto refresh = [this, read, page = QPointer<QDialog>(page), row = QPointer<NativeSettingsRow>(row)] {
             if (!page || !row) return;
@@ -18152,22 +18160,25 @@ protected:
                 [row](const auto& saved) { if (row && saved.ok) row->setValue(people_privacy_summary(saved.rule)); });
         };
         auto* reload = new QAction(page);
-        reload->setObjectName(calls ? "projectCallPrivacyReload" : "projectPresencePrivacyReload");
+        reload->setObjectName(calls ? "projectCallPrivacyReload" : forwards ? "projectForwardPrivacyReload" : "projectPresencePrivacyReload");
         connect(reload, &QAction::triggered, page, refresh);
         refresh();
-        connect(row, &QPushButton::clicked, page, [this, page, row, refresh, calls, rpc, read] {
+        connect(row, &QPushButton::clicked, page, [this, page, row, refresh, calls, forwards, rpc, read] {
             row->setEnabled(false);
             run_project_invite_task(page, read,
-                [this, page, row, refresh, calls, rpc](const auto& saved) {
+                [this, page, row, refresh, calls, forwards, rpc](const auto& saved) {
                     row->setEnabled(true);
                     if (!saved.ok) {
-                        show_native_toast(calls ? "Could not load call privacy." : "Could not load last seen privacy.", page);
+                        show_native_toast("Could not load these privacy settings.", page);
                         return;
                     }
                     row->setValue(people_privacy_summary(saved.rule));
                     const auto settings = calls
                         ? ProjectPeoplePrivacy{"calls", "Calls", "Who can call me",
                             "Your exceptions override this setting. Audio and video calls use a relay.",
+                            saved.rule.audience, saved.rule.exceptions}
+                        : forwards ? ProjectPeoplePrivacy{"forwards", "Forwarded Messages", "Who can link to my account when forwarding my messages",
+                            "People outside this audience can forward a message with your display name.",
                             saved.rule.audience, saved.rule.exceptions}
                         : ProjectPeoplePrivacy{"last_seen", "Last Seen & Online", "Who can see my last seen time",
                             "Your exceptions override this setting. When you hide your last seen from someone, their last seen is also hidden from you unless you have Premium.",
@@ -18413,8 +18424,10 @@ protected:
                 bind_group_invite_privacy(sheet.dialog, row);
                 continue;
             }
-            if ((title == "Last Seen & Online" || title == "Calls") && uses_project_backend()) {
-                bind_project_people_privacy(sheet.dialog, native_settings_row(sheet.body, title), title == "Calls");
+            if ((title == "Last Seen & Online" || title == "Calls" || title == "Forwarded Messages") && uses_project_backend()) {
+                const auto id = title == "Calls" ? QStringLiteral("calls") :
+                    title == "Forwarded Messages" ? QStringLiteral("forwards") : QStringLiteral("last_seen");
+                bind_project_people_privacy(sheet.dialog, native_settings_row(sheet.body, title), id);
                 continue;
             }
             if (title == "Date of Birth" && uses_project_backend()) {
@@ -35373,6 +35386,53 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 require(member->delete_call_history(allowed_invite.call_id, false, true).ok,
                         "could not remove the fixture call from both accounts");
                 std::cout << "[ok ] desktop enforced call privacy and rang only for the permitted caller\n";
+                show_native_privacy_page();
+                auto* forwards_page = first_top_level("privacySettingsModal");
+                auto* forwards_row = forwards_page ? forwards_page->findChild<NativeSettingsRow*>("liveForwardPrivacy") : nullptr;
+                require(forwards_row && wait_for([&] { return forwards_row->value() == "Everybody"; }),
+                        "the real Forwarded Messages setting was not loaded");
+                const auto set_forward_privacy = [&](const QString& option, const QString& label) {
+                    forwards_row->click();
+                    require(wait_for([] {
+                        const auto* panel = first_top_level("privacyRuleModal");
+                        return panel && panel->property("privacyRuleId").toString() == "forwards";
+                    }), "the Forwarded Messages privacy editor did not open");
+                    auto* panel = first_top_level("privacyRuleModal");
+                    QAbstractButton* selected_rule = nullptr;
+                    for (auto* item : panel->findChildren<QAbstractButton*>("privacyRuleOption"))
+                        if (item->property("privacyOption").toString() == option) selected_rule = item;
+                    require(selected_rule, "the Forwarded Messages editor omitted the requested audience");
+                    selected_rule->click();
+                    panel->findChild<QPushButton*>("privacyRuleSave")->click();
+                    require(wait_for([&] { return !first_top_level("privacyRuleModal") && forwards_row->value() == label; }),
+                            "the Forwarded Messages settings did not save");
+                };
+                set_forward_privacy("nobody", "Nobody");
+                const auto named_forward = member->forward_message("conv_alice_bob", receipt_id, "conv_alice_bob");
+                require(named_forward.ok && !named_forward.forwarded_from_name.empty()
+                        && named_forward.forwarded_from_sender_user_id.empty() && named_forward.forwarded_from_message_id.empty()
+                        && named_forward.forwarded_from_conversation_id.empty(),
+                        "the forward delivered private origin identifiers after the desktop changed privacy");
+                const auto forwarded_label = [&](const std::string& id) {
+                    const auto* model = messages_->model();
+                    for (int row = 0; row < model->rowCount(); ++row) {
+                        const auto index = model->index(row, 0);
+                        if (index.data(desktop_ui::BubbleMessageModel::MessageIdRole).toString() == qstr(id))
+                            return index.data(desktop_ui::BubbleMessageModel::ForwardedFromRole).toString();
+                    }
+                    return QString();
+                };
+                require(wait_for([&] { return forwarded_label(named_forward.message_id) == qstr(named_forward.forwarded_from_name); }),
+                    "the real forwarded bubble did not present the name-only attribution");
+                set_forward_privacy("everybody", "Everybody");
+                const auto linked_forward = member->forward_message("conv_alice_bob", receipt_id, "conv_alice_bob");
+                require(linked_forward.ok && linked_forward.forwarded_from_sender_user_id == "u_alice"
+                        && linked_forward.forwarded_from_message_id == receipt_id && linked_forward.forwarded_from_name.empty(),
+                        "allowing links did not restore the canonical sender for later forwards");
+                require(forwarded_label(named_forward.message_id) == qstr(named_forward.forwarded_from_name),
+                    "allowing links changed an existing name-only forward");
+                modal_host_->dismissAll();
+                std::cout << "[ok ] desktop saved forwarded message privacy and displayed name-only attribution for remote forwards\n";
                 const auto open_status = [&] {
                     show_account_drawer();
                     auto* drawer_status = account_drawer_ ? account_drawer_->findChild<QLabel*>("drawerStatus") : nullptr;

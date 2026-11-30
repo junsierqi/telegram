@@ -52,6 +52,7 @@ from .archive import ArchiveService
 from .rich_text import message_formatting
 from .voice_privacy import VoicePrivacyService
 from .business_automation import BusinessAutomationService
+from .people_privacy import PeoplePrivacy
 from .group_policy import (
     DEFAULT_GROUP_PERMISSIONS, GROUP_MEDIA_PERMISSIONS_VERSION, GROUP_SLOW_MODE_INTERVALS, SUPPORTED_GROUP_PERMISSIONS,
     GroupPermission, attachment_permission,
@@ -116,6 +117,7 @@ class ChatService:
         self._archive_service = archive_service
         self._voice_privacy = voice_privacy or VoicePrivacyService(state)
         self._business_automation = business_automation
+        self.forward_privacy = PeoplePrivacy(state, "forward_privacy", ErrorCode.FORWARD_PRIVACY_CONFLICT, "forwarded message privacy")
         self._is_online = is_online or (lambda _: False)
         self._on_business_reply = on_business_reply
         self._on_preference_change = on_preference_change
@@ -609,7 +611,8 @@ class ChatService:
                 created_at_ms=message["created_at_ms"], formatting=formatting, story_reply_to_id=story_id,
             ), updates, replayed
 
-    def _commit_new_messages(self, conversation: ConversationRecord, messages: list[dict], now_ms: int) -> None:
+    def _commit_new_messages(self, conversation: ConversationRecord, messages: list[dict], now_ms: int,
+                             *, forward_source: tuple[str, str] | None = None) -> None:
         first = messages[0]
         scheduled = first.get("scheduled")
         try:
@@ -620,10 +623,10 @@ class ChatService:
                 for message in messages:
                     self._require_voice_delivery(conversation, message)
                     self._require_group_send(conversation, message, now_ms, enforce_interval=not scheduled)
-                    if source_id := message.get("forwarded_from_conversation_id"):
-                        source = self._require_participant(source_id, actor)
-                        if self._find_visible_message(source, message["forwarded_from_message_id"], actor).get("deleted"):
-                            raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
+                if forward_source is not None:
+                    source = self._require_participant(forward_source[0], actor)
+                    if self._find_visible_message(source, forward_source[1], actor).get("deleted"):
+                        raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
                 replies = [] if scheduled else self._business_responses(conversation, actor, now_ms)
                 messages = [*messages, *replies]
                 preferences = (
@@ -2334,14 +2337,13 @@ class ChatService:
         text = str(source.get("text", ""))
         if not text.strip() and not source.get("attachment_id"):
             raise ServiceError(ErrorCode.EMPTY_MESSAGE)
+        attribution = self._forward_attribution(source, source_conversation_id, source_message_id, actor_user_id)
         message = {
             "message_id": self._allocate_message_id(target_conversation),
             "sender_user_id": actor_user_id,
             "text": text,
             "created_at_ms": self._now_ms(),
-            "forwarded_from_conversation_id": source_conversation_id,
-            "forwarded_from_message_id": source_message_id,
-            "forwarded_from_sender_user_id": str(source.get("sender_user_id", "")),
+            **attribution,
         }
         if source.get("attachment_id"):
             message["attachment_id"] = str(source.get("attachment_id", ""))
@@ -2349,7 +2351,8 @@ class ChatService:
             message["contact_card"] = dict(source["contact_card"])
         if source.get("formatting"):
             message["formatting"] = source["formatting"]
-        self._commit_new_message(target_conversation, message, int(message["created_at_ms"]))
+        self._commit_new_messages(target_conversation, [message], int(message["created_at_ms"]),
+                                  forward_source=(source_conversation_id, source_message_id))
         filename, mime_type, size_bytes = self._attachment_meta(message)
         return MessageDeliverPayload(
             conversation_id=target_conversation_id,
@@ -2361,12 +2364,26 @@ class ChatService:
             filename=filename,
             mime_type=mime_type,
             size_bytes=size_bytes,
-            forwarded_from_conversation_id=source_conversation_id,
-            forwarded_from_message_id=source_message_id,
-            forwarded_from_sender_user_id=str(source.get("sender_user_id", "")),
             contact_card=self._contact_card(message),
             formatting=message.get("formatting"),
+            **attribution,
         )
+
+    def _forward_attribution(self, source: dict, conversation: str, message: str, actor: str) -> dict:
+        if name := source.get("forwarded_from_name"):
+            return {"forwarded_from_name": name}
+        author = source.get("forwarded_from_sender_user_id") or source["sender_user_id"]
+        account = self._state.users.get(author)
+        if account is None:
+            return {"forwarded_from_name": "Deleted account"}
+        blocked = any(entry.target_user_id == actor for entry in self._state.blocked_users.get(author, ()))
+        if author != actor and (blocked or not self.forward_privacy.shares(author, actor)):
+            return {"forwarded_from_name": account.public_display_name}
+        return {
+            "forwarded_from_conversation_id": source.get("forwarded_from_conversation_id") or conversation,
+            "forwarded_from_message_id": source.get("forwarded_from_message_id") or message,
+            "forwarded_from_sender_user_id": author,
+        }
 
     def toggle_reaction(
         self,
@@ -2724,6 +2741,7 @@ class ChatService:
                     forwarded_from_conversation_id=str(message.get("forwarded_from_conversation_id", "")),
                     forwarded_from_message_id=str(message.get("forwarded_from_message_id", "")),
                     forwarded_from_sender_user_id=str(message.get("forwarded_from_sender_user_id", "")),
+                    forwarded_from_name=str(message.get("forwarded_from_name", "")),
                     reaction_summary=self._reaction_summary(message),
                     pinned=bool(message.get("pinned", False)),
                     poll=self._poll_descriptor(message, viewer_user_id),
@@ -2753,6 +2771,7 @@ class ChatService:
                     forwarded_from_conversation_id=str(change.get("forwarded_from_conversation_id", "")),
                     forwarded_from_message_id=str(change.get("forwarded_from_message_id", "")),
                     forwarded_from_sender_user_id=str(change.get("forwarded_from_sender_user_id", "")),
+                    forwarded_from_name=str(change.get("forwarded_from_name", "")),
                     reaction_summary=str(change.get("reaction_summary", "")),
                     pinned=bool(change.get("pinned", False)),
                     silent=bool(change.get("silent", False)),

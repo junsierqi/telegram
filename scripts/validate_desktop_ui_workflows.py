@@ -270,6 +270,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "desktop chat and profile refreshed real presence after the peer changed privacy" in result.stdout
             assert "desktop saved read time privacy and rendered the private timestamp only when permitted" in result.stdout
             assert "desktop enforced call privacy and rang only for the permitted caller" in result.stdout
+            assert "desktop saved forwarded message privacy and displayed name-only attribution for remote forwards" in result.stdout
             assert "desktop set timed and permanent emoji status and cleared the saved state" in result.stdout
             assert "desktop created, reopened and renamed a durable rich quick reply" in result.stdout
             assert "desktop used a partial slash command to send the full rich quick reply to a real private chat" in result.stdout
@@ -530,8 +531,12 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             "audience": "nobody", "always": ["u_bob"], "never": [], "revision": 2, "hide_read_time": True,
         }
         receipt, = [row for row in restored.conversations["conv_alice_bob"].messages
-                    if row["text"] == "Desktop private read time fixture"]
+                    if row["text"] == "Desktop private read time fixture" and row["sender_user_id"] == "u_alice"]
         assert receipt["private_read_at_ms"] >= receipt["created_at_ms"]
+        forwarded_receipt, = [row for row in restored.conversations["conv_alice_bob"].messages
+                              if row["text"] == receipt["text"] and row.get("forwarded_from_name")]
+        assert "forwarded_from_sender_user_id" not in forwarded_receipt and "forwarded_from_message_id" not in forwarded_receipt
+        assert restored.account_settings["u_alice"]["forward_privacy"]["revision"] == 2
         assert restored.account_settings["u_alice"]["call_privacy"] == {
             "audience": "nobody", "always": ["u_bob"], "never": [], "revision": 2,
         }
@@ -542,7 +547,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert report["message_ids"] == [reported_post["message_id"]]
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        scenarios = 77 + int(native_audio) + int(native_video) + int(native_share)
+        scenarios = 78 + int(native_audio) + int(native_video) + int(native_share)
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:

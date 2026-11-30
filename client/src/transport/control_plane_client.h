@@ -299,6 +299,7 @@ public:
     [[nodiscard]] backend::PresencePrivacy presence_privacy(const std::optional<backend::PeoplePrivacyRule>& update = {}) override;
     [[nodiscard]] backend::PrivateReadTime private_read_time(const std::string& conversation, const std::string& message) override;
     [[nodiscard]] backend::PeoplePrivacy call_privacy(const std::optional<backend::PeoplePrivacyRule>& update = {}) override;
+    [[nodiscard]] backend::PeoplePrivacy forward_privacy(const std::optional<backend::PeoplePrivacyRule>& update = {}) override;
     [[nodiscard]] AckResult account_delete(const std::string& password,
                                            const std::string& two_fa_code = {});
     [[nodiscard]] backend::BlockedUsersResult list_blocked_users() override;

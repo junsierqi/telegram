@@ -194,6 +194,7 @@ void fill_message_result(MessageResult& result, const JsonObject& payload) {
     result.forwarded_from_conversation_id = extract_string(payload, "forwarded_from_conversation_id");
     result.forwarded_from_message_id = extract_string(payload, "forwarded_from_message_id");
     result.forwarded_from_sender_user_id = extract_string(payload, "forwarded_from_sender_user_id");
+    result.forwarded_from_name = extract_string(payload, "forwarded_from_name");
     result.reaction_summary = extract_string(payload, "reaction_summary");
     result.pinned = extract_bool(payload, "pinned");
     result.silent = extract_bool(payload, "silent");
@@ -307,6 +308,7 @@ SyncedConversation parse_conversation_descriptor(const JsonObject& object) {
             m.forwarded_from_conversation_id = extract_string(*m_obj, "forwarded_from_conversation_id");
             m.forwarded_from_message_id = extract_string(*m_obj, "forwarded_from_message_id");
             m.forwarded_from_sender_user_id = extract_string(*m_obj, "forwarded_from_sender_user_id");
+            m.forwarded_from_name = extract_string(*m_obj, "forwarded_from_name");
             m.reaction_summary = extract_string(*m_obj, "reaction_summary");
             m.pinned = extract_bool(*m_obj, "pinned");
             m.silent = extract_bool(*m_obj, "silent");
@@ -342,6 +344,7 @@ SyncedConversation parse_conversation_descriptor(const JsonObject& object) {
             change.forwarded_from_conversation_id = extract_string(*change_obj, "forwarded_from_conversation_id");
             change.forwarded_from_message_id = extract_string(*change_obj, "forwarded_from_message_id");
             change.forwarded_from_sender_user_id = extract_string(*change_obj, "forwarded_from_sender_user_id");
+            change.forwarded_from_name = extract_string(*change_obj, "forwarded_from_name");
             change.reaction_summary = extract_string(*change_obj, "reaction_summary");
             change.pinned = extract_bool(*change_obj, "pinned");
             change.silent = extract_bool(*change_obj, "silent");
@@ -3105,6 +3108,14 @@ backend::PeoplePrivacy ControlPlaneClient::call_privacy(const std::optional<back
     backend::PeoplePrivacy result;
     const auto body = parse_domain_response(send_and_wait(update ? "call_privacy_update_request" : "call_privacy_get_request",
         people_privacy_payload(update)), "call_privacy_response", result);
+    result.ok = body && read_people_privacy(*body, result.rule);
+    return result;
+}
+
+backend::PeoplePrivacy ControlPlaneClient::forward_privacy(const std::optional<backend::PeoplePrivacyRule>& update) {
+    backend::PeoplePrivacy result;
+    const auto body = parse_domain_response(send_and_wait(update ? "forward_privacy_update_request" : "forward_privacy_get_request",
+        people_privacy_payload(update)), "forward_privacy_response", result);
     result.ok = body && read_people_privacy(*body, result.rule);
     return result;
 }

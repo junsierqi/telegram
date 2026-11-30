@@ -217,6 +217,7 @@ Message message_from_synced(const std::string& conversation_id,
     message.forwarded_from_conversation_id = source.forwarded_from_conversation_id;
     message.forwarded_from_message_id = source.forwarded_from_message_id;
     message.forwarded_from_sender_user_id = source.forwarded_from_sender_user_id;
+    message.forwarded_from_name = source.forwarded_from_name;
     message.reaction_summary = source.reaction_summary;
     message.pinned = source.pinned;
     message.silent = source.silent;
@@ -248,6 +249,7 @@ Message message_from_result(const std::string& conversation_id,
     message.forwarded_from_conversation_id = source.forwarded_from_conversation_id;
     message.forwarded_from_message_id = source.forwarded_from_message_id;
     message.forwarded_from_sender_user_id = source.forwarded_from_sender_user_id;
+    message.forwarded_from_name = source.forwarded_from_name;
     message.reaction_summary = source.reaction_summary;
     message.pinned = source.pinned;
     message.silent = source.silent;
@@ -625,6 +627,7 @@ void ChatStore::apply_push(const std::string& type, const std::string& envelope_
         message.forwarded_from_conversation_id = extract_payload_string(envelope_json, "forwarded_from_conversation_id");
         message.forwarded_from_message_id = extract_payload_string(envelope_json, "forwarded_from_message_id");
         message.forwarded_from_sender_user_id = extract_payload_string(envelope_json, "forwarded_from_sender_user_id");
+        message.forwarded_from_name = extract_payload_string(envelope_json, "forwarded_from_name");
         const bool unread = message.sender_user_id != current_user_id_
                          && (conversation_id != selected_conversation_id_ || !selected_read_active_);
         upsert_message(std::move(message), unread);
@@ -1004,6 +1007,8 @@ bool ChatStore::save_to_stream(std::ostream& out, std::string* error) const {
             write_string(out, message.forwarded_from_message_id);
             out << ",\"forwarded_from_sender_user_id\":";
             write_string(out, message.forwarded_from_sender_user_id);
+            out << ",\"forwarded_from_name\":";
+            write_string(out, message.forwarded_from_name);
             out << ",\"reaction_summary\":";
             write_string(out, message.reaction_summary);
             out << ",\"pinned\":" << (message.pinned ? "true" : "false");
@@ -1151,6 +1156,7 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
                     message.forwarded_from_conversation_id = string_or_empty(msg_object, "forwarded_from_conversation_id");
                     message.forwarded_from_message_id = string_or_empty(msg_object, "forwarded_from_message_id");
                     message.forwarded_from_sender_user_id = string_or_empty(msg_object, "forwarded_from_sender_user_id");
+                    message.forwarded_from_name = string_or_empty(msg_object, "forwarded_from_name");
                     message.reaction_summary = string_or_empty(msg_object, "reaction_summary");
                     message.pinned = extract_bool(msg_object, "pinned");
                     message.silent = extract_bool(msg_object, "silent");
