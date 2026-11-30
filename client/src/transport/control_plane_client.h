@@ -59,6 +59,8 @@ public:
     [[nodiscard]] LoginResult login(const std::string& username,
                                     const std::string& password,
                                     const std::string& device_id);
+    [[nodiscard]] LoginResult login_with_two_factor(const std::string& username, const std::string& password,
+                                                    const std::string& device_id, const std::string& code) override;
     [[nodiscard]] RegisterResult register_user(const std::string& username,
                                                const std::string& password,
                                                const std::string& display_name,
@@ -186,6 +188,7 @@ public:
                                                const std::string& code,
                                                const std::string& device_id,
                                                const std::string& display_name = {});
+    [[nodiscard]] backend::TwoFaStatusResult two_fa_status() override;
     [[nodiscard]] TwoFaSetupResult two_fa_begin_enable();
     [[nodiscard]] AckResult two_fa_confirm_enable(const std::string& code);
     [[nodiscard]] AckResult two_fa_disable(const std::string& code);

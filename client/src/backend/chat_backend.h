@@ -30,6 +30,13 @@ public:
     virtual void start_heartbeat(unsigned interval_ms) = 0;
     virtual void set_timeout_ms(unsigned ms) = 0;
     virtual LoginResult login(const std::string& username, const std::string& password, const std::string& device_id) = 0;
+    virtual LoginResult login_with_two_factor(const std::string& username, const std::string& password,
+                                                const std::string& device_id, const std::string& code) {
+        if (code.empty()) return login(username, password, device_id);
+        LoginResult result;
+        result.error_code = "unsupported";
+        return result;
+    }
     virtual RegisterResult register_user(const std::string& username, const std::string& password, const std::string& display_name, const std::string& device_id) = 0;
     virtual ProfileResult profile_get() = 0;
     virtual ProfileResult profile_update(const std::string& display_name) = 0;
@@ -73,6 +80,9 @@ public:
     virtual AckResult heartbeat_ping() = 0;
     virtual AckResult phone_otp_request(const std::string& phone_number) = 0;
     virtual LoginResult phone_otp_verify(const std::string& phone_number, const std::string& code, const std::string& device_id, const std::string& display_name = {}) = 0;
+    virtual TwoFaStatusResult two_fa_status() {
+        return {false, false, "Authenticator codes are unavailable for this account service."};
+    }
     virtual TwoFaSetupResult two_fa_begin_enable() = 0;
     virtual AckResult two_fa_confirm_enable(const std::string& code) = 0;
     virtual AckResult two_fa_disable(const std::string& code) = 0;

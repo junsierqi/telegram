@@ -12866,6 +12866,24 @@ protected:
             phone_to_qr->setText("Other sign-in options");
             login_modes->setTabText(1, "Account");
         }
+        if (!(args_.gui_smoke || args_.ui_preview) && !secondary) {
+            auto* verification = new QLineEdit(phone_step);
+            login_two_factor_ = verification;
+            verification->setObjectName("loginTwoFactorCode");
+            verification->setAccessibleName("Authenticator code");
+            verification->setPlaceholderText("6-digit authenticator code");
+            verification->setInputMethodHints(Qt::ImhDigitsOnly | Qt::ImhSensitiveData);
+            verification->setEchoMode(QLineEdit::Password);
+            verification->setMaxLength(6);
+            verification->setValidator(new QRegularExpressionValidator(QRegularExpression("[0-9]{6}"), verification));
+            phone_layout->insertWidget(6, verification);
+            verification->hide();
+            connect(verification, &QLineEdit::returnPressed, phone_next, &QPushButton::click);
+            connect(phone_input, &QLineEdit::textChanged, verification, [verification] {
+                verification->clear();
+                verification->hide();
+            });
+        }
         if (secondary) { user->clear(); pass->clear(); phone_input->clear(); }
         auto* status = new QLabel();
         login_status_ = status;
@@ -12917,6 +12935,11 @@ protected:
                 status->setText("Enter your username and password.");
                 return;
             }
+            if (login_two_factor_ && login_two_factor_->isVisible() && !login_two_factor_->hasAcceptableInput()) {
+                status->setText("Enter the six-digit code from your authenticator.");
+                login_two_factor_->setFocus();
+                return;
+            }
             status->setText("Connecting to server...");
             if (login_submit_) login_submit_->setEnabled(false);
             if (login_register_) login_register_->setEnabled(false);
@@ -12952,6 +12975,7 @@ protected:
             if (login_dialog_ && login_dialog_.data()!=dlg) return;
             login_dialog_.clear();
             login_status_.clear();
+            login_two_factor_.clear();
             login_submit_.clear();
             login_register_.clear();
             login_next_.clear();
@@ -15327,14 +15351,130 @@ protected:
         }
         if(!preview) native_settings_help(sheet.body,"Privacy controls will be available when supported by your account service.");
         native_settings_section(sheet.body,"Security");
-        for(const auto& title:{QString("Local Passcode"),QString("Two-Step Verification")}) { auto* row=native_settings_row(sheet.body,title,"Unavailable"); QObject::connect(row,&QPushButton::clicked,sheet.dialog,[this,title] { show_native_security_form(title); }); }
+        for(const auto& title:{QString("Local Passcode"),QString("Two-Step Verification")}) { auto* row=native_settings_row(sheet.body,title,title=="Two-Step Verification" && client_ && !preview ? QString() : QStringLiteral("Unavailable")); QObject::connect(row,&QPushButton::clicked,sheet.dialog,[this,title] { show_native_security_form(title); }); }
         auto* sessions=native_settings_row(sheet.body,"Active Sessions"); QObject::connect(sessions,&QPushButton::clicked,sheet.dialog,[this] { show_native_devices_page(); });
         auto* ttl=native_settings_row(sheet.body,"Auto-Delete Messages",preview ? (desktop_ui::preview_default_history_ttl(*client_) ? native_history_ttl_label(desktop_ui::preview_default_history_ttl(*client_)) : QString("Off")) : QString("Unavailable"),"auto_delete"); ttl->setObjectName("privacyGlobalTtl");
         QObject::connect(ttl,&QPushButton::clicked,sheet.dialog,[this,ttl=QPointer<NativeSettingsRow>(ttl),provider=client_,generation=session_generation_] { show_global_history_ttl(); if(auto* page=qobject_cast<QDialog*>(first_top_level("globalTtlSettingsModal"))) QObject::connect(page,&QDialog::finished,this,[this,ttl,provider,generation] { if(ttl && provider && client_==provider && generation==session_generation_ && desktop_ui::is_preview_backend(*provider)) { const int value=desktop_ui::preview_default_history_ttl(*provider); ttl->setValue(value ? native_history_ttl_label(value) : QString("Off")); } }); });
         sheet.body->addStretch(); present_dialog(sheet.dialog);
     }
 
+    void show_authenticator_settings() {
+        const auto provider = client_;
+        if (!provider) return;
+        const auto generation = session_generation_;
+        auto sheet = native_settings_sheet("Authenticator app", "authenticatorSettingsModal", 560);
+        const QPointer<QDialog> page(sheet.dialog);
+        const QPointer<DesktopWindow> owner(this);
+        const auto status = QPointer(new QLabel("Loading verification settings…", page));
+        status->setTextFormat(Qt::PlainText);
+        status->setMargin(16);
+        status->setWordWrap(true);
+        sheet.body->addWidget(status);
+        const auto key = QPointer(new QLabel(page));
+        key->setTextFormat(Qt::PlainText);
+        key->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
+        key->setAccessibleName("Authenticator setup key");
+        key->setMargin(16);
+        key->hide();
+        sheet.body->addWidget(key);
+        const auto code = QPointer(new QLineEdit(page));
+        code->setObjectName("authenticatorSettingsCode");
+        code->setPlaceholderText("6-digit authenticator code");
+        code->setAccessibleName("Authenticator code");
+        code->setEchoMode(QLineEdit::Password);
+        code->setMaxLength(6);
+        code->setInputMethodHints(Qt::ImhDigitsOnly | Qt::ImhSensitiveData);
+        code->setValidator(new QRegularExpressionValidator(QRegularExpression("[0-9]{6}"), code));
+        code->hide();
+        sheet.body->addWidget(code);
+        const auto action = QPointer(new NativeBoxButton("Retry", page));
+        action->setObjectName("authenticatorSettingsAction");
+        style_native_box_button(action);
+        sheet.body->addWidget(action);
+        sheet.body->addStretch();
+
+        enum class Task { Load, Begin, Enable, Disable };
+        struct State {
+            Task next = Task::Load;
+            bool busy = false;
+        };
+        const auto state = std::make_shared<State>();
+        const auto current = [owner, page, provider, generation] {
+            return owner && page && !owner->shutting_down_ && owner->client_ == provider &&
+                   owner->session_generation_ == generation;
+        };
+        const auto request = [state, current, provider, status, key, code, action](Task task) {
+            if (!current() || state->busy || !code || !action) return;
+            const bool verify = task == Task::Enable || task == Task::Disable;
+            if (verify && !code->hasAcceptableInput()) {
+                status->setText("Enter the six-digit code from your authenticator.");
+                code->setFocus();
+                return;
+            }
+            auto submitted = verify ? str(code->text()) : std::string{};
+            code->clear();
+            state->busy = true;
+            action->setEnabled(false);
+            std::thread([state, current, provider, status, key, code, action, task, submitted = std::move(submitted)] {
+                backend::TwoFaStatusResult result;
+                std::string setup_key;
+                if (task == Task::Load) {
+                    result = provider->two_fa_status();
+                } else if (task == Task::Begin) {
+                    auto setup = provider->two_fa_begin_enable();
+                    result.ok = setup.ok && !setup.secret.empty();
+                    result.error_message = std::move(setup.error_message);
+                    setup_key = std::move(setup.secret);
+                } else {
+                    const auto ack = task == Task::Enable ? provider->two_fa_confirm_enable(submitted)
+                                                          : provider->two_fa_disable(submitted);
+                    result = {ack.ok, task == Task::Enable, ack.error_message};
+                }
+                QMetaObject::invokeMethod(qApp, [state, current, status, key, code, action, task,
+                                                result = std::move(result), setup_key = std::move(setup_key)] {
+                    if (!current() || !status || !key || !code || !action) return;
+                    state->busy = false;
+                    action->setEnabled(true);
+                    if (!result.ok) {
+                        status->setText(result.error_message.empty() ? "Could not update verification. Try again." : qstr(result.error_message));
+                        return;
+                    }
+                    if (task == Task::Begin) {
+                        status->setText("Add this setup key to your authenticator app, then enter the generated code.");
+                        key->setText(qstr(setup_key));
+                        key->show();
+                        code->show();
+                        code->setFocus();
+                        state->next = Task::Enable;
+                        action->setText("Enable");
+                        return;
+                    }
+                    key->clear();
+                    key->hide();
+                    code->setVisible(result.enabled);
+                    state->next = result.enabled ? Task::Disable : Task::Begin;
+                    status->setText(result.enabled ? "Authenticator codes are enabled. Enter your current code to turn them off."
+                                                   : "Require an authenticator code when signing in.");
+                    action->setText(result.enabled ? "Turn Off" : "Set Up");
+                }, Qt::QueuedConnection);
+            }).detach();
+        };
+        QObject::connect(action, &QPushButton::clicked, page, [state, request] { request(state->next); });
+        QObject::connect(code, &QLineEdit::returnPressed, action, &QPushButton::click);
+        QObject::connect(page, &QDialog::finished, page, [key, code] {
+            if (key) key->clear();
+            if (code) code->clear();
+        });
+        present_dialog(page);
+        request(Task::Load);
+    }
+
     void show_native_security_form(const QString& title) {
+        if (title == "Two-Step Verification" && client_ && client_->is_connected() &&
+            args_.backend_provider == "project" && !desktop_ui::is_preview_backend(*client_)) {
+            show_authenticator_settings();
+            return;
+        }
         const bool local=title=="Local Passcode"; auto sheet=native_settings_sheet(local ? "Local passcode" : "Two-Step Verification","securitySetupModal",600);
         auto* flow=new NativeSecurityFlow(local,sheet.dialog); sheet.body->addWidget(flow); sheet.body->addStretch();
         const auto owner=client_; const auto generation=session_generation_; const auto scope=store_.account_scope(),user=store_.current_user_id(); const QPointer<QDialog> page(sheet.dialog);
@@ -26759,7 +26899,48 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             require(user_->text() == account->text(), "visible username was ignored");
             password->setText(qstr(args_.password));
             login_next_->click();
+            const auto expectedFactor = qEnvironmentVariable("TELEGRAM_WORKFLOW_FACTOR");
+            if (!expectedFactor.isEmpty()) {
+                require(wait_for([this] { return !connecting_ && login_two_factor_ && login_two_factor_->isVisible(); }),
+                        "authenticator challenge was not shown");
+                login_two_factor_->setText(qEnvironmentVariable("TELEGRAM_WORKFLOW_WRONG_FACTOR"));
+                login_next_->click();
+                require(wait_for([this] {
+                    return !connecting_ && last_connection_error_.contains("authenticator code was rejected");
+                }), "wrong authenticator code was accepted or could not be retried");
+                require(login_two_factor_ && login_two_factor_->text().isEmpty(), "rejected code was retained");
+                login_two_factor_->setText(expectedFactor);
+                login_next_->click();
+            }
             require(wait_for([this] { return logged_in_ && client_; }), "account retry did not log in");
+            if (!expectedFactor.isEmpty()) {
+                std::cout << "[ok ] real authenticator challenge and retry\n";
+                show_native_security_form("Two-Step Verification");
+                auto* settings = first_top_level("authenticatorSettingsModal");
+                require(settings, "authenticator settings did not open");
+                auto* action = settings->findChild<QPushButton*>("authenticatorSettingsAction");
+                auto* code = settings->findChild<QLineEdit*>("authenticatorSettingsCode");
+                require(action && code && wait_for([&] { return action->isEnabled() && action->text() == "Turn Off"; }),
+                        "enabled authenticator status was not loaded");
+                code->setText(expectedFactor);
+                action->click();
+                require(wait_for([&] { return action->isEnabled() && action->text() == "Set Up"; }),
+                        "authenticator could not be disabled from settings");
+                const auto status = client_->two_fa_status();
+                require(status.ok && !status.enabled, "authenticator settings did not disable verification");
+                action->click();
+                require(wait_for([&] { return action->isEnabled() && action->text() == "Enable" && code->isVisible(); }),
+                        "authenticator enrollment did not start");
+                code->setText(expectedFactor);
+                action->click();
+                require(wait_for([&] { return action->isEnabled() && action->text() == "Turn Off"; }),
+                        "authenticator enrollment did not confirm");
+                const auto confirmed = client_->two_fa_status();
+                require(confirmed.ok && confirmed.enabled, "authenticator settings did not update the service");
+                settings->close();
+                qApp->processEvents();
+                std::cout << "[ok ] authenticator settings updated the service\n";
+            }
             require(!QSettings().contains(QStringLiteral("auth/password")), "plaintext password persisted in settings");
             std::cout << "[ok ] visible account login and failed-attempt retry; no fake QR\n";
             show_suggest_birthday_dialog("blake","Hello Blake"); auto* unavailable_birthday=first_top_level("suggestBirthdayModal"); require(unavailable_birthday,"normal-provider birthday picker missing"); QPushButton* unavailable_suggest=nullptr; for(auto* action:unavailable_birthday->findChildren<QPushButton*>()) if(action->text()=="Suggest") unavailable_suggest=action; require(unavailable_suggest && !unavailable_suggest->isEnabled(),"unmapped production birthday suggestion can report success"); unavailable_birthday->close(); qApp->processEvents();
@@ -30629,9 +30810,12 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
 
         const auto provider = args_.backend_provider;
         const bool ui_preview = args_.ui_preview;
+        const auto two_factor_code = !create_account && login_two_factor_ && login_two_factor_->isVisible()
+            ? str(login_two_factor_->text()) : std::string{};
+        if (login_two_factor_) login_two_factor_->clear();
         const QPointer<DesktopWindow> window_guard(this);
         std::thread([this, provider, ui_preview, auth_generation, window_guard, host, port, use_tls, tls_insecure, tls_server_name,
-                     user, password, display_name, device, selected_conversation, cursors, cached_user_id, create_account] {
+                     user, password, two_factor_code, display_name, device, selected_conversation, cursors, cached_user_id, create_account] {
             auto fail = [window_guard, auth_generation](std::string message) {
                 QMetaObject::invokeMethod(qApp, [window_guard, auth_generation, message = std::move(message)] {
                     if (window_guard) window_guard->post_error(message, auth_generation);
@@ -30653,8 +30837,22 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             }
             const auto auth = create_account
                 ? next_client->register_user(user, password, display_name, device)
-                : next_client->login(user, password, device);
+                : next_client->login_with_two_factor(user, password, device, two_factor_code);
             if (!auth.ok) {
+                if (auth.error_code == "two_fa_required" || auth.error_code == "invalid_two_fa_code") {
+                    QMetaObject::invokeMethod(qApp, [window_guard, auth_generation] {
+                        if (!window_guard || window_guard->session_generation_ != auth_generation ||
+                            window_guard->shutting_down_) return;
+                        if (!window_guard->login_dialog_) window_guard->show_login_dialog();
+                        if (window_guard->login_two_factor_) {
+                            window_guard->login_two_factor_->show();
+                            window_guard->login_two_factor_->setFocus();
+                        }
+                    }, Qt::QueuedConnection);
+                    fail(auth.error_code == "two_fa_required" ? "Enter the code from your authenticator."
+                                                             : "The authenticator code was rejected. Try a new code.");
+                    return;
+                }
                 fail(std::string(create_account ? "register failed: " : "login failed: ")
                            + auth.error_code + " " + auth.error_message);
                 return;
@@ -33907,6 +34105,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     QPointer<QDialog> login_dialog_;
     QPointer<QLabel> login_status_;
     QPointer<QPushButton> login_submit_;
+    QPointer<QLineEdit> login_two_factor_;
     QPointer<QPushButton> login_register_;
     QPointer<QPushButton> login_next_;
     QHash<QString, quint64> media_request_generations_;

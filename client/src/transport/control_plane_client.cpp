@@ -426,11 +426,17 @@ std::optional<std::string> ControlPlaneClient::send_and_wait(const std::string& 
 LoginResult ControlPlaneClient::login(const std::string& username,
                                       const std::string& password,
                                       const std::string& device_id) {
+    return login_with_two_factor(username, password, device_id, {});
+}
+
+LoginResult ControlPlaneClient::login_with_two_factor(const std::string& username, const std::string& password,
+                                                     const std::string& device_id, const std::string& code) {
     LoginResult result;
     std::string payload = "{";
     payload += "\"username\":" + quote(username);
     payload += ",\"password\":" + quote(password);
     payload += ",\"device_id\":" + quote(device_id);
+    if (!code.empty()) payload += ",\"two_fa_code\":" + quote(code);
     payload += "}";
     auto response = send_and_wait("login_request", payload);
     if (!response) {
@@ -1698,6 +1704,18 @@ LoginResult ControlPlaneClient::phone_otp_verify(const std::string& phone_number
     session_id_ = result.session_id;
     user_id_ = result.user_id;
     return result;
+}
+
+backend::TwoFaStatusResult ControlPlaneClient::two_fa_status() {
+    const auto response = send_and_wait("two_fa_status_request", "{}");
+    if (!response) return {};
+    const auto payload = parse_payload(*response);
+    if (!payload) return {};
+    if (extract_type(*response) != "two_fa_status_response")
+        return {false, false, extract_string(*payload, "message")};
+    const auto* enabled = find_member(*payload, "enabled");
+    if (!enabled || !std::holds_alternative<bool>(enabled->storage)) return {};
+    return {true, extract_bool(*payload, "enabled"), {}};
 }
 
 TwoFaSetupResult ControlPlaneClient::two_fa_begin_enable() {

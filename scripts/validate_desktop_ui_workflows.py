@@ -14,6 +14,7 @@ import sys
 import tempfile
 import threading
 import time
+from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
@@ -21,6 +22,7 @@ sys.path.insert(0, str(REPO))
 from server.server.app import ServerApplication
 from server.server.control_plane import ThreadedControlPlaneServer
 from server.server.state import ConversationRecord
+from server.server.services.two_fa import generate_totp_code, verify_totp
 
 
 def main() -> int:
@@ -44,6 +46,17 @@ def main() -> int:
         return 0
 
     app = ServerApplication()
+    fixture_secret, _ = app.two_fa_service.begin_enable("u_alice")
+    app.two_fa_service.confirm_enable("u_alice", generate_totp_code(fixture_secret))
+    begin_enable = app.two_fa_service.begin_enable
+
+    def fixture_enrollment(user_id):
+        # Pin the enrollment key only for this local integration fixture.
+        # The actual service still creates pending enrollment and verifies the code.
+        with patch("server.server.services.two_fa._generate_secret_b32", return_value=fixture_secret):
+            return begin_enable(user_id)
+
+    app.two_fa_service.begin_enable = fixture_enrollment
     app.drafts_service.save("u_alice", "conv_alice_bob", "Draft from another device")
     app.contacts_service.add(owner_user_id="u_alice", target_user_id="u_bob")
     for index in range(65):
@@ -90,6 +103,11 @@ def main() -> int:
                 if args.qt_bin:
                     env["QT_PLUGIN_PATH"] = str(qt_bin.parent / "plugins")
                     env["QML_IMPORT_PATH"] = str(qt_bin.parent / "qml")
+            env["TELEGRAM_WORKFLOW_FACTOR"] = generate_totp_code(fixture_secret)
+            env["TELEGRAM_WORKFLOW_WRONG_FACTOR"] = next(
+                code for code in ("000000", "111111", "222222", "333333")
+                if not verify_totp(fixture_secret, code)
+            )
             command = [str(binary.resolve()), "--ui-workflow-smoke",
                        "--host", "127.0.0.1", "--port", str(server.server_address[1]),
                        "--user", "alice", "--password", "alice_pw",
@@ -104,7 +122,9 @@ def main() -> int:
             qt_verified = not args.expected_qt_version or bool(qt_match and qt_match.group(1) == qt_match.group(2) == args.expected_qt_version)
             if not qt_verified:
                 print(f"[FAIL] expected compiled/loaded Qt {args.expected_qt_version}, observed {qt_versions}")
-            if result.returncode or not qt_verified or "desktop ui workflow smoke ok" not in result.stdout:
+            if (result.returncode or not qt_verified or "desktop ui workflow smoke ok" not in result.stdout
+                    or "real authenticator challenge and retry" not in result.stdout
+                    or "authenticator settings updated the service" not in result.stdout):
                 print(f"[FAIL] UI workflow process exited {result.returncode}")
                 return 1
         assert offsets == [0, 30, 60], offsets

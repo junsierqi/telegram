@@ -344,6 +344,12 @@ struct AckResult {
     std::string error_message;
 };
 
+struct TwoFaStatusResult {
+    bool ok {false};
+    bool enabled {false};
+    std::string error_message;
+};
+
 struct TwoFaSetupResult {
     bool ok {false};
     std::string secret;
