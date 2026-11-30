@@ -21,6 +21,7 @@ from __future__ import annotations
 import time
 from dataclasses import replace
 from typing import Callable
+from secrets import token_urlsafe
 from uuid import uuid4
 
 from ..media_crypto import generate_key_b64
@@ -60,7 +61,7 @@ def _resolve_user_id_for_device(state: InMemoryState, device_id: str) -> str:
 
 
 class CallSessionService:
-    def __init__(self, state: InMemoryState, *, default_relay: str = "relay.example.internal:5000",
+    def __init__(self, state: InMemoryState, *, default_relay: str = "",
                  clock: Callable[[], float] = time.time, ring_timeout_ms: int = 45_000) -> None:
         self._state = state
         self.signaling_lock = state.calls_lock
@@ -160,12 +161,24 @@ class CallSessionService:
             raise ServiceError(ErrorCode.CALL_PARTICIPANT_DENIED)
         if record.state != _ACCEPTED:
             raise ServiceError(ErrorCode.CALL_NOT_ACTIVE)
+        if not record.relay_endpoint:
+            raise ServiceError(ErrorCode.CALL_MEDIA_UNAVAILABLE)
+        sender_is_caller = actor_user_id == record.caller_user_id
+        own_side, peer_side = ("a", "b") if sender_is_caller else ("b", "a")
+        registration = token_urlsafe(24)
+        if sender_is_caller:
+            record.caller_media_registration = registration
+        else:
+            record.callee_media_registration = registration
         return CallRendezvousInfoPayload(
             call_id=call_id,
             state=record.state,
             relay_region=record.relay_region,
             relay_endpoint=record.relay_endpoint,
             relay_key_b64=record.relay_key_b64,
+            relay_sender_id=f"call-media-{call_id}-{own_side}",
+            relay_recipient_id=f"call-media-{call_id}-{peer_side}",
+            relay_registration=registration,
         )
 
     def list_history(self, user_id: str, before: str, limit: int) -> CallHistoryResponsePayload:

@@ -18,11 +18,17 @@ from __future__ import annotations
 
 import socket
 import threading
+from hmac import digest
 from typing import Callable, Optional
 
 from .media_crypto import decrypt as _aead_decrypt
 from .media_crypto import encrypt as _aead_encrypt
 from .media_plane import (
+    CALL_CHALLENGE,
+    CALL_CHALLENGE_BYTES,
+    CALL_HELLO,
+    CALL_REGISTER_PREFIX,
+    CALL_REGISTERED,
     MAX_PACKET_SIZE,
     build_hello_payload,
     build_relay_payload,
@@ -49,6 +55,7 @@ class RelayPeerSession:
         tx_loss: Optional[LossFilter] = None,
         rx_loss: Optional[LossFilter] = None,
         relay_key_b64: str = "",
+        relay_registration: str = "",
     ) -> None:
         self._relay_addr = (relay_host, relay_port)
         self._my_sid = my_session_id
@@ -65,9 +72,14 @@ class RelayPeerSession:
         self._channel = ReliableChannel(self._send_raw)
         self._stop = threading.Event()
         # HELLO so the relay's peer registry knows where to forward to us.
-        self._sock.sendto(
-            frame(my_session_id, build_hello_payload()), self._relay_addr
-        )
+        if relay_registration:
+            try:
+                self._register_call_route(relay_registration)
+            except (OSError, ValueError):
+                self._sock.close()
+                raise
+        else:
+            self._sock.sendto(frame(my_session_id, build_hello_payload()), self._relay_addr)
         self._reader = threading.Thread(target=self._reader_loop, daemon=True)
         self._reader.start()
 
@@ -130,6 +142,26 @@ class RelayPeerSession:
             return self._channel.expected_next_seq
 
     # ---- internals ----
+
+    def _register_call_route(self, registration: str) -> None:
+        for _ in range(3):
+            self._sock.sendto(frame(self._my_sid, CALL_HELLO), self._relay_addr)
+            try:
+                datagram, _ = self._sock.recvfrom(MAX_PACKET_SIZE)
+                sender, body = _unframe(datagram)
+                if sender != self._my_sid.encode() or not body.startswith(CALL_CHALLENGE):
+                    continue
+                challenge = body[len(CALL_CHALLENGE):]
+                if len(challenge) != CALL_CHALLENGE_BYTES:
+                    continue
+                proof = digest(registration.encode("ascii"), challenge, "sha256")
+                self._sock.sendto(frame(self._my_sid, CALL_REGISTER_PREFIX + challenge + proof), self._relay_addr)
+                datagram, _ = self._sock.recvfrom(MAX_PACKET_SIZE)
+                if _unframe(datagram) == (sender, CALL_REGISTERED):
+                    return
+            except socket.timeout:
+                continue
+        raise TimeoutError("Call media registration did not complete")
 
     def _send_raw(self, packet: bytes) -> None:
         # Called from inside self._lock (send / tick_retransmit / ingest).

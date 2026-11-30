@@ -200,6 +200,7 @@ class ServerApplication:
         email_sender: Callable[[str, str], None] | None = None,
         password_reset_sender: Callable[[str, str], None] | None = None,
         email_update_sender: Callable[[str, str], None] | None = None,
+        call_relay_endpoint: str = "",
     ) -> None:
         self.state = InMemoryState(
             state_file=state_file,
@@ -234,7 +235,7 @@ class ServerApplication:
         )
         self.presence_service.set_transition_handler(self._fanout_presence_transition)
         self.remote_session_service = RemoteSessionService(self.state)
-        self.call_session_service = CallSessionService(self.state, clock=self.clock)
+        self.call_session_service = CallSessionService(self.state, clock=self.clock, default_relay=call_relay_endpoint)
         self.input_service = InputService(self.state)
         self.contacts_service = ContactsService(self.state, self.presence_service)
         self.push_token_service = PushTokenService(self.state, clock=self.clock)
@@ -3348,6 +3349,7 @@ def create_app(
     email_sender: Callable[[str, str], None] | None = None,
     password_reset_sender: Callable[[str, str], None] | None = None,
     email_update_sender: Callable[[str, str], None] | None = None,
+    call_relay_endpoint: str = "",
 ) -> ServerApplication:
     return ServerApplication(
         state_file=state_file,
@@ -3361,4 +3363,5 @@ def create_app(
         email_sender=email_sender,
         password_reset_sender=password_reset_sender,
         email_update_sender=email_update_sender,
+        call_relay_endpoint=call_relay_endpoint,
     )

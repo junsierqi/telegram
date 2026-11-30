@@ -20,10 +20,14 @@ import socket
 import socketserver
 import struct
 import threading
+import time
+from hmac import compare_digest, digest
+from secrets import token_bytes
 from typing import Callable, Optional
 
 
 SessionAuthorizer = Callable[[str], bool]
+CallMediaGrant = Callable[[str], tuple[str, str] | None]
 
 
 MAX_PACKET_SIZE = 1500  # classic MTU ceiling — keep packets tiny for now.
@@ -43,6 +47,14 @@ ACK_SEP = b":"
 SUBSCRIBE_PREFIX = b"SUB:"
 RELAY_PREFIX = b"RELAY:"
 HELLO_PREFIX = b"HELLO"  # no body after it; register-only probe
+CALL_MEDIA_PREFIX = "call-media-"
+CALL_HELLO = b"CALLHELLO"
+CALL_CHALLENGE = b"CALLCHALLENGE:"
+CALL_REGISTER_PREFIX = b"CALLAUTH:"
+CALL_REGISTERED = b"CALLREADY"
+CALL_KEEPALIVE = b"CALLPING"
+CALL_ROUTE_IDLE_SECONDS = 120
+CALL_CHALLENGE_BYTES = 40
 FRAME_CHUNK_KIND = b"F"
 DEFAULT_FRAME_COUNT = 5
 MAX_FRAME_COUNT = 32
@@ -85,6 +97,10 @@ class _UdpEchoHandler(socketserver.DatagramRequestHandler):
         session_id, payload = _unframe(data)
 
         sid_str = session_id.decode("utf-8", errors="replace")
+        if sid_str.startswith(CALL_MEDIA_PREFIX):
+            self._drop = True
+            self.server.handle_call_media(sid_str, payload, self.client_address)
+            return
         authorizer: Optional[SessionAuthorizer] = getattr(self.server, "authorizer", None)
         if authorizer is not None:
             try:
@@ -166,15 +182,79 @@ class ThreadedUdpMediaServer(socketserver.ThreadingUDPServer):
         server_address: tuple[str, int],
         authorizer: Optional[SessionAuthorizer] = None,
         screen_source=None,
+        call_grant: CallMediaGrant | None = None,
     ) -> None:
         super().__init__(server_address, _UdpEchoHandler)
         self.authorizer = authorizer
+        self.call_grant = call_grant
         # Duck-typed: anything with .next_frame(seq, cookie) -> bytes works.
         self.screen_source = screen_source
         # session_id -> last-seen (host, port). Any authorized packet refreshes
         # the entry; relay lookups read from it.
         self.peer_registry: dict[str, tuple[str, int]] = {}
         self._peer_registry_lock = threading.Lock()
+        self._call_peers: dict[str, tuple[tuple[str, int], str, float]] = {}
+        self._call_challenge_key = token_bytes(32)
+
+    def _call_challenge(self, sender: str, address: tuple[str, int], window: int) -> bytes:
+        stamp = struct.pack(">Q", window)
+        identity = sender.encode("ascii") + b"\x00" + address[0].encode("ascii") + struct.pack(">H", address[1])
+        return stamp + digest(self._call_challenge_key, identity + stamp, "sha256")
+
+    def handle_call_media(self, sender: str, payload: bytes, address: tuple[str, int]) -> None:
+        grant = self.call_grant(sender) if self.call_grant is not None else None
+        if grant is None:
+            return
+        peer, token = grant
+        if not token:
+            return
+        now = time.monotonic()
+        stamp = int(now) // 10
+        if payload == CALL_HELLO:
+            challenge = self._call_challenge(sender, address, stamp)
+            self.socket.sendto(frame(sender, CALL_CHALLENGE + challenge), address)
+            return
+        if payload.startswith(CALL_REGISTER_PREFIX):
+            proof = payload[len(CALL_REGISTER_PREFIX):]
+            if len(proof) != CALL_CHALLENGE_BYTES + 32:
+                return
+            challenge, mac = proof[:CALL_CHALLENGE_BYTES], proof[CALL_CHALLENGE_BYTES:]
+            candidate, = struct.unpack(">Q", challenge[:8])
+            if candidate not in (stamp, stamp - 1):
+                return
+            if (not compare_digest(challenge, self._call_challenge(sender, address, candidate))
+                    or not compare_digest(mac, digest(token.encode("ascii"), challenge, "sha256"))):
+                return
+            with self._peer_registry_lock:
+                for session, (_, _, last_seen) in list(self._call_peers.items()):
+                    if now - last_seen >= CALL_ROUTE_IDLE_SECONDS:
+                        self._call_peers.pop(session)
+                prior = self._call_peers.get(sender)
+                if prior is not None and prior[1] == token and prior[0] != address:
+                    return
+                self._call_peers[sender] = (address, token, now)
+            self.socket.sendto(frame(sender, CALL_REGISTERED), address)
+            return
+        if payload == CALL_KEEPALIVE:
+            with self._peer_registry_lock:
+                present = self._call_peers.get(sender)
+                if present is not None and present[:2] == (address, token):
+                    self._call_peers[sender] = (address, token, now)
+            return
+        target_bytes, separator, body = payload[len(RELAY_PREFIX):].partition(b":")
+        if not payload.startswith(RELAY_PREFIX) or not separator or target_bytes != peer.encode("ascii") or len(body) < 28:
+            return
+        peer_grant = self.call_grant(peer)
+        if peer_grant is None or peer_grant[0] != sender:
+            return
+        with self._peer_registry_lock:
+            source = self._call_peers.get(sender)
+            target = self._call_peers.get(peer)
+            if (source is None or source[:2] != (address, token) or now - source[2] >= CALL_ROUTE_IDLE_SECONDS
+                    or target is None or target[1] != peer_grant[1] or now - target[2] >= CALL_ROUTE_IDLE_SECONDS):
+                return
+            self._call_peers[sender] = (address, token, now)
+        self.socket.sendto(frame(sender, body), target[0])
 
     def register_peer(self, session_id: str, address: tuple[str, int]) -> None:
         with self._peer_registry_lock:
@@ -276,9 +356,10 @@ def serve_udp(
     *,
     authorizer: Optional[SessionAuthorizer] = None,
     screen_source=None,
+    call_grant: CallMediaGrant | None = None,
 ) -> None:
     server = ThreadedUdpMediaServer(
-        (host, port), authorizer=authorizer, screen_source=screen_source
+        (host, port), authorizer=authorizer, screen_source=screen_source, call_grant=call_grant
     )
     print(f"[server] udp media plane listening on {host}:{port}"
           + (" (auth on)" if authorizer is not None else " (no auth)")
@@ -292,13 +373,14 @@ def serve_udp_in_thread(
     *,
     authorizer: Optional[SessionAuthorizer] = None,
     screen_source=None,
+    call_grant: CallMediaGrant | None = None,
 ) -> tuple[threading.Thread, ThreadedUdpMediaServer]:
     """Start the UDP echo server on a background daemon thread.
 
     Returns the thread + server so callers can shut it down cleanly.
     """
     server = ThreadedUdpMediaServer(
-        (host, port), authorizer=authorizer, screen_source=screen_source
+        (host, port), authorizer=authorizer, screen_source=screen_source, call_grant=call_grant
     )
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()

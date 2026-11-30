@@ -19,7 +19,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from server.main import _build_session_authorizer  # noqa: E402
+from server.main import _build_call_media_grant, _build_session_authorizer  # noqa: E402
 from server.server.app import ServerApplication  # noqa: E402
 from server.server.media_codec import (  # noqa: E402
     AUDIO_HEADER_SIZE, CODEC_PASSTHROUGH,
@@ -60,12 +60,16 @@ def _make_call(app, alice, bob):
                         session_id=bob["session_id"], actor_user_id=bob["user_id"], sequence=4),
         "payload": {"call_id": call_id},
     })
-    rv = app.dispatch({
-        **make_envelope(MessageType.CALL_RENDEZVOUS_REQUEST, correlation_id="rv",
-                        session_id=alice["session_id"], actor_user_id=alice["user_id"], sequence=5),
-        "payload": {"call_id": call_id},
-    })
-    return call_id, rv["payload"]["relay_key_b64"]
+    routes = []
+    for sequence, actor in enumerate((alice, bob), start=5):
+        response = app.dispatch({
+            **make_envelope(MessageType.CALL_RENDEZVOUS_REQUEST, correlation_id=f"rv_{sequence}",
+                            session_id=actor["session_id"], actor_user_id=actor["user_id"], sequence=sequence),
+            "payload": {"call_id": call_id},
+        })
+        assert response["type"] == "call_rendezvous_info"
+        routes.append(response["payload"])
+    return routes
 
 
 def scenario(label):
@@ -125,15 +129,17 @@ def run_synthetic_source_finishes():
 
 def run_end_to_end_codec_relay_aead():
     scenario("E2E: synthetic source -> encode -> AEAD relay -> decode -> sink")
-    app = ServerApplication()
+    port = _free_port()
+    app = ServerApplication(call_relay_endpoint=f"127.0.0.1:{port}")
     alice = _login(app, "alice", "alice_pw", "dev_alice_codec", 1)
     bob = _login(app, "bob", "bob_pw", "dev_bob_codec", 2)
-    call_id, relay_key = _make_call(app, alice, bob)
+    alice_route, bob_route = _make_call(app, alice, bob)
+    relay_key = alice_route["relay_key_b64"]
     assert relay_key
 
-    port = _free_port()
     thread, server = serve_udp_in_thread(
-        "127.0.0.1", port, authorizer=_build_session_authorizer(app.state)
+        "127.0.0.1", port, authorizer=_build_session_authorizer(app.state),
+        call_grant=_build_call_media_grant(app.state),
     )
     try:
         time.sleep(0.05)
@@ -143,10 +149,10 @@ def run_end_to_end_codec_relay_aead():
         def a_observe(packet):
             captured.append(packet)
             return True
-        a = RelayPeerSession("127.0.0.1", port, alice["session_id"], bob["session_id"],
-                             relay_key_b64=relay_key, tx_loss=a_observe)
-        b = RelayPeerSession("127.0.0.1", port, bob["session_id"], alice["session_id"],
-                             relay_key_b64=relay_key)
+        a = RelayPeerSession("127.0.0.1", port, alice_route["relay_sender_id"], alice_route["relay_recipient_id"],
+                             relay_key_b64=relay_key, relay_registration=alice_route["relay_registration"], tx_loss=a_observe)
+        b = RelayPeerSession("127.0.0.1", port, bob_route["relay_sender_id"], bob_route["relay_recipient_id"],
+                             relay_key_b64=relay_key, relay_registration=bob_route["relay_registration"])
         time.sleep(0.05)
         try:
             sink = MemoryAudioSink(samples_per_frame=240)
@@ -178,7 +184,7 @@ def run_end_to_end_codec_relay_aead():
         app.dispatch({
             **make_envelope(MessageType.CALL_END_REQUEST, correlation_id="ce",
                             session_id=alice["session_id"], actor_user_id=alice["user_id"], sequence=10),
-            "payload": {"call_id": call_id},
+            "payload": {"call_id": alice_route["call_id"]},
         })
     finally:
         server.shutdown()

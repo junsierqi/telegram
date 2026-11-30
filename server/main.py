@@ -6,7 +6,7 @@ from pathlib import Path
 
 from .server.app import create_app
 from .server.control_plane import serve_tcp
-from .server.media_plane import serve_udp_in_thread
+from .server.media_plane import CALL_MEDIA_PREFIX, serve_udp_in_thread
 from .server.screen_source import make_test_pattern_source
 from .server.services.phone_otp import configured_sender
 from .server.services.email_registration import configured_email_sender
@@ -15,18 +15,8 @@ from .server.web_bridge import serve_web_bridge_in_thread
 
 
 _ACTIVE_REMOTE_STATES = {"approved", "negotiating", "connecting", "streaming", "controlling"}
-# M109: voice/video calls in 'accepted' state authorize their participants
-# on the media plane the same way remote-control sessions do.
-_ACTIVE_CALL_STATES = {"accepted"}
-
-
 def _build_session_authorizer(state: InMemoryState):
-    """session_id is authorized when it points at a logged-in user who
-    is currently a participant in at least one active (post-approval,
-    pre-terminal) remote session OR an accepted voice/video call.
-    Being only logged-in is not enough — the media plane only carries
-    traffic tied to an approved remote session or an accepted call.
-    """
+    """Authorize the existing remote-control media transport."""
 
     def authorize(session_id: str) -> bool:
         record = state.sessions.get(session_id)
@@ -37,14 +27,27 @@ def _build_session_authorizer(state: InMemoryState):
                 continue
             if record.user_id in (remote.requester_user_id, remote.target_user_id):
                 return True
-        for call in state.calls.values():
-            if call.state not in _ACTIVE_CALL_STATES:
-                continue
-            if record.user_id in (call.caller_user_id, call.callee_user_id):
-                return True
         return False
 
     return authorize
+
+
+def _build_call_media_grant(state: InMemoryState):
+    def grant(sender: str) -> tuple[str, str] | None:
+        if not sender.startswith(CALL_MEDIA_PREFIX):
+            return None
+        call_id, _, side = sender.removeprefix(CALL_MEDIA_PREFIX).rpartition("-")
+        if side not in ("a", "b"):
+            return None
+        with state.calls_lock:
+            call = state.calls.get(call_id)
+            if call is None or call.state != "accepted":
+                return None
+            if side == "a":
+                return f"{CALL_MEDIA_PREFIX}{call_id}-b", call.caller_media_registration
+            return f"{CALL_MEDIA_PREFIX}{call_id}-a", call.callee_media_registration
+
+    return grant
 
 
 def main() -> None:
@@ -117,6 +120,11 @@ def main() -> None:
         help="Optional UDP media-plane echo port. 0 = disabled.",
     )
     parser.add_argument(
+        "--call-relay-endpoint",
+        default=os.getenv("TELEGRAM_CALL_RELAY_ENDPOINT", ""),
+        help="Reachable host:port to advertise to callers when binding UDP to a wildcard address.",
+    )
+    parser.add_argument(
         "--screen-source",
         default="",
         help=(
@@ -174,6 +182,9 @@ def main() -> None:
         ),
     )
     args = parser.parse_args()
+    relay_endpoint = args.call_relay_endpoint
+    if not relay_endpoint and args.udp_port and args.host not in ("", "0.0.0.0", "::"):
+        relay_endpoint = f"{args.host}:{args.udp_port}"
     try:
         phone_otp_sender = configured_sender()
         email_sender = configured_email_sender()
@@ -214,6 +225,7 @@ def main() -> None:
         email_sender=email_sender,
         password_reset_sender=password_reset_sender,
         email_update_sender=email_update_sender,
+        call_relay_endpoint=relay_endpoint if args.udp_port else "",
     )
 
     screen_source = None
@@ -230,6 +242,7 @@ def main() -> None:
         serve_udp_in_thread(
             args.host,
             args.udp_port,
+            call_grant=_build_call_media_grant(app.state),
             authorizer=_build_session_authorizer(app.state),
             screen_source=screen_source,
         )

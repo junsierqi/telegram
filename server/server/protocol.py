@@ -124,6 +124,7 @@ class ErrorCode(StrEnum):
     CALL_NOT_RINGING = "call_not_ringing"
     CALL_ALREADY_TERMINAL = "call_already_terminal"
     CALL_NOT_ACTIVE = "call_not_active"
+    CALL_MEDIA_UNAVAILABLE = "call_media_unavailable"
     CALL_INVALID_KIND = "call_invalid_kind"
 
 
@@ -238,6 +239,7 @@ _ERROR_MESSAGES: dict[ErrorCode, str] = {
     ErrorCode.CALL_NOT_RINGING: "This call is not in a ringing state.",
     ErrorCode.CALL_ALREADY_TERMINAL: "This call is already in a terminal state.",
     ErrorCode.CALL_NOT_ACTIVE: "This call is not in an active (accepted) state.",
+    ErrorCode.CALL_MEDIA_UNAVAILABLE: "This service has no reachable call relay configured.",
     ErrorCode.CALL_INVALID_KIND: "Call kind must be 'audio' or 'video'.",
 }
 
@@ -715,6 +717,9 @@ class CallRendezvousInfoPayload:
     relay_region: str
     relay_endpoint: str
     relay_key_b64: str  # AES-256-GCM session key, same wire format as M106
+    relay_sender_id: str = ""
+    relay_recipient_id: str = ""
+    relay_registration: str = ""
 
 
 @dataclass(slots=True)

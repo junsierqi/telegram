@@ -174,6 +174,8 @@ class CallRecord:
     started_at_ms: int = 0
     accepted_at_ms: int = 0
     finished_at_ms: int = 0
+    caller_media_registration: str = ""
+    callee_media_registration: str = ""
 
 
 @dataclass(slots=True)

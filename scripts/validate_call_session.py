@@ -20,7 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from server.main import _build_session_authorizer  # noqa: E402
+from server.main import _build_call_media_grant, _build_session_authorizer  # noqa: E402
 from server.server.app import ServerApplication  # noqa: E402
 from server.server.media_plane import serve_udp_in_thread  # noqa: E402
 from server.server.protocol import MessageType, make_envelope  # noqa: E402
@@ -85,7 +85,7 @@ def scenario(label: str) -> None:
 
 def run_happy_path() -> None:
     scenario("Invite -> accept -> rendezvous (shared key) -> end")
-    app = ServerApplication()
+    app = ServerApplication(call_relay_endpoint="127.0.0.1:1")
     alice = _login(app, "alice", "alice_pw", "dev_alice_call", 1)
     bob = _login(app, "bob", "bob_pw", "dev_bob_call", 2)
 
@@ -195,7 +195,8 @@ def run_invalid_kind_rejected() -> None:
 
 def run_audio_frame_transport() -> None:
     scenario("After accept, AEAD-sealed PCM frames round-trip over the relay")
-    app = ServerApplication()
+    port = _free_port()
+    app = ServerApplication(call_relay_endpoint=f"127.0.0.1:{port}")
     alice = _login(app, "alice", "alice_pw", "dev_alice_call", 1)
     bob = _login(app, "bob", "bob_pw", "dev_bob_call", 2)
     # Approve a remote_session too, since the media_plane authorizer is keyed
@@ -204,22 +205,28 @@ def run_audio_frame_transport() -> None:
     call_id = inv["payload"]["call_id"]
     _call_action(app, msg_type=MessageType.CALL_ACCEPT_REQUEST, actor=bob, call_id=call_id, seq=4)
     rv = _call_action(app, msg_type=MessageType.CALL_RENDEZVOUS_REQUEST, actor=alice, call_id=call_id, seq=5)
+    rv_other = _call_action(app, msg_type=MessageType.CALL_RENDEZVOUS_REQUEST, actor=bob, call_id=call_id, seq=6)
+    alice_route, bob_route = rv["payload"], rv_other["payload"]
     relay_key = rv["payload"]["relay_key_b64"]
-    assert relay_key
+    assert relay_key and relay_key == bob_route["relay_key_b64"]
+    assert alice_route["relay_sender_id"] == bob_route["relay_recipient_id"]
+    assert bob_route["relay_sender_id"] == alice_route["relay_recipient_id"]
+    assert alice_route["relay_registration"] != bob_route["relay_registration"]
+    assert not _build_session_authorizer(app.state)(alice["session_id"])
 
-    port = _free_port()
     thread, server = serve_udp_in_thread(
-        "127.0.0.1", port, authorizer=_build_session_authorizer(app.state)
+        "127.0.0.1", port, authorizer=_build_session_authorizer(app.state),
+        call_grant=_build_call_media_grant(app.state),
     )
     try:
         time.sleep(0.05)
         a = RelayPeerSession(
-            "127.0.0.1", port, alice["session_id"], bob["session_id"],
-            relay_key_b64=relay_key,
+            "127.0.0.1", port, alice_route["relay_sender_id"], alice_route["relay_recipient_id"],
+            relay_key_b64=relay_key, relay_registration=alice_route["relay_registration"],
         )
         b = RelayPeerSession(
-            "127.0.0.1", port, bob["session_id"], alice["session_id"],
-            relay_key_b64=relay_key,
+            "127.0.0.1", port, bob_route["relay_sender_id"], bob_route["relay_recipient_id"],
+            relay_key_b64=relay_key, relay_registration=bob_route["relay_registration"],
         )
         time.sleep(0.05)
         try:
@@ -247,7 +254,7 @@ def run_audio_frame_transport() -> None:
 
 def run_live_signaling() -> None:
     scenario("Authenticated call signaling reaches the right devices in order")
-    app = ServerApplication()
+    app = ServerApplication(call_relay_endpoint="127.0.0.1:1")
 
     def extra_device(peer, username, device_id):
         reply = peer.request(MessageType.LOGIN_REQUEST, {
@@ -331,6 +338,20 @@ def run_unanswered_deadline() -> None:
         assert call_id not in app.state.calls and call_id in app.state.call_history
 
 
+def run_signaling_without_media_configuration() -> None:
+    scenario("Signaling works with no relay configured and media availability is explicit")
+    app = ServerApplication()
+    with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
+        alice.login("alice")
+        bob.login("bob")
+        invite = alice.request(MessageType.CALL_INVITE_REQUEST, {"callee_user_id": bob.actor})
+        call = {"call_id": invite["payload"]["call_id"]}
+        assert bob.request(MessageType.CALL_ACCEPT_REQUEST, call)["payload"]["state"] == "accepted"
+        response = alice.request(MessageType.CALL_RENDEZVOUS_REQUEST, call)
+        assert response["type"] == "error" and response["payload"]["code"] == "call_media_unavailable"
+        assert alice.request(MessageType.CALL_END_REQUEST, call)["payload"]["state"] == "ended"
+
+
 def main() -> int:
     scenarios = [
         run_happy_path,
@@ -341,6 +362,7 @@ def main() -> int:
         run_audio_frame_transport,
         run_live_signaling,
         run_unanswered_deadline,
+        run_signaling_without_media_configuration,
     ]
     for fn in scenarios:
         fn()
