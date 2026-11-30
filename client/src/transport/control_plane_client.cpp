@@ -676,8 +676,10 @@ MessageResult ControlPlaneClient::send_contact_card(const std::string& conversat
         + ",\"target_user_id\":" + quote(target_user_id) + "}");
     if (!response) { result.error_code = "transport_error"; return result; }
     const auto payload = parse_payload(*response);
-    if (!payload || extract_type(*response) != "message_deliver") {
-        capture_error(result, payload ? &*payload : nullptr, "bad_response");
+    if (!payload) { result.error_code = "bad_response"; return result; }
+    if (extract_type(*response) != "message_deliver") {
+        result.error_code = extract_string(*payload, "code");
+        result.error_message = extract_string(*payload, "message");
         return result;
     }
     result.ok = true;
