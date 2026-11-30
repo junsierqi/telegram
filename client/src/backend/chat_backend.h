@@ -307,6 +307,7 @@ public:
     virtual PeoplePrivacy forward_privacy(const std::optional<PeoplePrivacyRule>& = {}) { return {}; }
     virtual PeoplePrivacy profile_photo_privacy(const std::optional<PeoplePrivacyRule>& = {}) { return {}; }
     virtual PeoplePrivacy profile_bio_privacy(const std::optional<PeoplePrivacyRule>& = {}) { return {}; }
+    virtual MessagePrivacy message_privacy(const std::optional<MessagePrivacyUpdate>& = {}) { return {}; }
     virtual AckResult account_delete(const std::string& password, const std::string& two_fa_code = {}) = 0;
     virtual BlockedUsersResult list_blocked_users() {
         return {false, {}, "unsupported", "Blocked users are unavailable for this account service."};

@@ -564,6 +564,16 @@ struct PeoplePrivacy : AckResult {
 };
 using PresencePrivacy = PeoplePrivacy;
 
+struct MessagePrivacyUpdate {
+    int revision = 0;
+    std::string audience = "everybody";
+};
+
+struct MessagePrivacy : AckResult {
+    MessagePrivacyUpdate rule;
+    bool premium = false;
+};
+
 enum class PrivateReadTimeState { Unavailable, Hidden, Available };
 
 struct PrivateReadTime : AckResult {

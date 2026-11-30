@@ -12703,6 +12703,12 @@ private:
             }
             return;
         }
+        if (type == "message_privacy_changed") {
+            if (auto* page = first_top_level("privacySettingsModal")) {
+                if (auto* reload = page->findChild<QAction*>("projectMessagePrivacyReload")) reload->trigger();
+            }
+            return;
+        }
         if (type == "presence_privacy_changed" || type == "call_privacy_changed"
             || type == "forward_privacy_changed" || type == "profile_photo_privacy_changed"
             || type == "profile_bio_privacy_changed") {
@@ -18316,6 +18322,95 @@ protected:
         });
     }
 
+    void show_project_message_privacy(const backend::MessagePrivacy& settings, std::function<void()> changed) {
+        const auto sheet = native_settings_sheet("Messages", "projectMessagePrivacyModal", 560);
+        auto* page = sheet.dialog;
+        native_settings_section(sheet.body, "Who can send me messages");
+        auto* choices = new QButtonGroup(page);
+        auto* everybody = new NativeRadioButton("Everybody");
+        auto* restricted = new NativeRadioButton("My Contacts and Premium Users");
+        everybody->setObjectName("projectMessagesEverybody");
+        restricted->setObjectName("projectMessagesRestricted");
+        for (auto* option : {everybody, restricted}) {
+            option->setContentsMargins(22, 8, 16, 8);
+            choices->addButton(option);
+            sheet.body->addWidget(option);
+        }
+        const bool is_restricted = settings.rule.audience == "contacts_or_premium";
+        restricted->setChecked(is_restricted);
+        everybody->setChecked(!is_restricted);
+        restricted->setEnabled(settings.premium);
+        native_settings_help(sheet.body,
+            "Contacts, Premium users and people you have already messaged can start or continue a private chat with you.");
+        if (!settings.premium) {
+            auto* premium = native_settings_row(sheet.body, "Telegram Premium", {}, "premium");
+            connect(premium, &QPushButton::clicked, page, [this] { show_native_premium_page(); });
+            native_settings_help(sheet.body, "Premium is required to restrict new private messages.");
+        }
+        auto* buttons = new QHBoxLayout();
+        auto* cancel = new NativeBoxButton("Cancel", page);
+        auto* save = new NativeBoxButton("Save", page);
+        save->setObjectName("projectMessagePrivacySave");
+        for (auto* button : {cancel, save}) style_native_box_button(button);
+        buttons->addStretch();
+        buttons->addWidget(cancel);
+        buttons->addWidget(save);
+        sheet.body->addStretch();
+        sheet.body->addLayout(buttons);
+        connect(cancel, &QPushButton::clicked, page, &QDialog::reject);
+        connect(save, &QPushButton::clicked, page, [this, page, everybody, restricted, save, settings, changed] {
+            if (!modal_host_ || modal_host_->activeDialog() != page || !uses_project_backend()) return;
+            save->setEnabled(false);
+            everybody->setEnabled(false);
+            restricted->setEnabled(false);
+            const backend::MessagePrivacyUpdate update{
+                settings.rule.revision, restricted->isChecked() ? "contacts_or_premium" : "everybody"};
+            run_project_invite_task(page, [update](auto& api) { return api.message_privacy(update); },
+                [this, page, everybody, restricted, save, settings, changed](const auto& result) {
+                    if (result.ok) {
+                        if (changed) changed();
+                        page->accept();
+                    } else {
+                        save->setEnabled(true);
+                        everybody->setEnabled(true);
+                        restricted->setEnabled(settings.premium);
+                        show_native_toast(result.error_message.empty() ? "Could not save message privacy." : qstr(result.error_message), page);
+                    }
+                });
+        });
+        present_dialog(page);
+    }
+
+    void bind_message_privacy(QDialog* page, NativeSettingsRow* row) {
+        row->setObjectName("liveMessagePrivacy");
+        const auto read = [](auto& api) { return api.message_privacy(); };
+        const auto label = [](const auto& result) {
+            return result.rule.audience == "contacts_or_premium" ? "My Contacts and Premium Users" : "Everybody";
+        };
+        const auto refresh = [this, page = QPointer<QDialog>(page), row = QPointer<NativeSettingsRow>(row), read, label] {
+            if (!page || !row) return;
+            run_project_invite_task(page, read, [row, label](const auto& result) {
+                if (row && result.ok) row->setValue(label(result));
+            });
+        };
+        auto* reload = new QAction(page);
+        reload->setObjectName("projectMessagePrivacyReload");
+        connect(reload, &QAction::triggered, page, refresh);
+        refresh();
+        connect(row, &QPushButton::clicked, page, [this, page, row, read, label, refresh] {
+            row->setEnabled(false);
+            run_project_invite_task(page, read, [this, page, row, label, refresh](const auto& result) {
+                row->setEnabled(true);
+                if (!result.ok) {
+                    show_native_toast("Could not load message privacy.", page);
+                    return;
+                }
+                row->setValue(label(result));
+                show_project_message_privacy(result, [page, refresh] { QTimer::singleShot(0, page, refresh); });
+            });
+        });
+    }
+
     void bind_group_invite_privacy(QDialog* page, NativeSettingsRow* row) {
         const auto owner = QPointer<DesktopWindow>(this);
         const auto dialog = QPointer<QDialog>(page);
@@ -18544,6 +18639,7 @@ protected:
                 native_settings_choice(title,{"Everybody","My Contacts","Nobody"},preview ? native_setting_choices_.value(key,"My Contacts") : QString(),preview,[this,row,key](const QString& selected) { native_setting_choices_[key]=selected; if(row) row->setValue(selected); });
             });
         }
+        if (uses_project_backend()) bind_message_privacy(sheet.dialog, native_settings_row(sheet.body, "Messages"));
         if(!preview) native_settings_help(sheet.body,"Privacy controls will be available when supported by your account service.");
         native_settings_section(sheet.body,"Security");
         for(const auto& title:{QString("Local Passcode"),QString("Two-Step Verification")}) { auto* row=native_settings_row(sheet.body,title,title=="Two-Step Verification" && client_ && !preview ? QString() : QStringLiteral("Unavailable")); QObject::connect(row,&QPushButton::clicked,sheet.dialog,[this,title] { show_native_security_form(title); }); }
@@ -35687,6 +35783,44 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                         "the open profile retained the revoked bio");
                 set_details_panel_visible(false);
                 std::cout << "[ok ] desktop Bio privacy published, updated and withdrew the real peer bio\n";
+                show_native_privacy_page();
+                auto* message_settings = first_top_level("privacySettingsModal");
+                auto* message_privacy = message_settings ? message_settings->findChild<NativeSettingsRow*>("liveMessagePrivacy") : nullptr;
+                require(message_privacy && wait_for([&] { return message_privacy->value() == "Everybody"; }),
+                        "the current private message setting did not load");
+                const auto save_message_audience = [&](bool restrict) {
+                    message_privacy->click();
+                    require(wait_for([] { return first_top_level("projectMessagePrivacyModal") != nullptr; }),
+                            "the Messages privacy editor did not open");
+                    auto* page = first_top_level("projectMessagePrivacyModal");
+                    auto* option = page->findChild<QAbstractButton*>(restrict ? "projectMessagesRestricted" : "projectMessagesEverybody");
+                    require(option && option->isEnabled(), "the Messages editor did not offer the account's available choice");
+                    option->click();
+                    page->findChild<QPushButton*>("projectMessagePrivacySave")->click();
+                    require(wait_for([&] {
+                        return !first_top_level("projectMessagePrivacyModal")
+                            && message_privacy->value() == (restrict ? "My Contacts and Premium Users" : "Everybody");
+                    }), "the Messages privacy editor did not save");
+                };
+                save_message_audience(true);
+                auto unknown_sender = backend::make_backend();
+                require(unknown_sender && unknown_sender->connect(str(host_->text()), static_cast<unsigned short>(port_->value())),
+                        "the independent sender could not connect");
+                const auto new_account = unknown_sender->register_user("privacy_new_sender", "FixturePassword8!",
+                    "Workflow New Sender", "workflow-new-message-privacy");
+                require(new_account.ok, "the independent sender could not create an account");
+                const auto new_chat = unknown_sender->open_direct_conversation("u_alice");
+                require(new_chat.ok, "the new sender could not open the target conversation");
+                const auto refused = unknown_sender->send_message(new_chat.conversation_id, "A restricted first message");
+                require(!refused.ok && refused.error_code == "messages_restricted",
+                        "the account allowed a restricted sender after the desktop saved message privacy");
+                require(client_->send_message(new_chat.conversation_id, "Alice is starting this conversation").ok
+                        && unknown_sender->send_message(new_chat.conversation_id, "Reply to Alice").ok,
+                        "the protected account could not initiate a conversation with the new sender");
+                save_message_audience(false);
+                unknown_sender->disconnect();
+                modal_host_->dismissAll();
+                std::cout << "[ok ] desktop Messages privacy protected new conversations and allowed replies to the owner\n";
                 const auto open_status = [&] {
                     show_account_drawer();
                     auto* drawer_status = account_drawer_ ? account_drawer_->findChild<QLabel*>("drawerStatus") : nullptr;

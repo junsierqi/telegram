@@ -274,6 +274,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "desktop profile photo privacy published and immediately withdrew real peer image bytes" in result.stdout
             assert "desktop cropped and saved a public fallback photo separately from the private original" in result.stdout
             assert "desktop Bio privacy published, updated and withdrew the real peer bio" in result.stdout
+            assert "desktop Messages privacy protected new conversations and allowed replies to the owner" in result.stdout
             assert "desktop set timed and permanent emoji status and cleared the saved state" in result.stdout
             assert "desktop created, reopened and renamed a durable rich quick reply" in result.stdout
             assert "desktop used a partial slash command to send the full rich quick reply to a real private chat" in result.stdout
@@ -547,6 +548,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             "audience": "nobody", "always": [], "never": [], "revision": 2,
         }
         assert restored.users["u_bob"].bio == "Updated peer bio"
+        assert restored.account_settings["u_alice"]["message_privacy"] == {"audience": "everybody", "revision": 2}
         assert restored.account_settings["u_alice"]["call_privacy"] == {
             "audience": "nobody", "always": ["u_bob"], "never": [], "revision": 2,
         }
@@ -557,7 +559,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert report["message_ids"] == [reported_post["message_id"]]
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        scenarios = 81 + int(native_audio) + int(native_video) + int(native_share)
+        scenarios = 82 + int(native_audio) + int(native_video) + int(native_share)
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:

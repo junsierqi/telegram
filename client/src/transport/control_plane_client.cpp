@@ -3147,6 +3147,22 @@ backend::PeoplePrivacy ControlPlaneClient::profile_bio_privacy(const std::option
     return result;
 }
 
+backend::MessagePrivacy ControlPlaneClient::message_privacy(const std::optional<backend::MessagePrivacyUpdate>& update) {
+    backend::MessagePrivacy result;
+    const auto payload = update
+        ? "{\"revision\":" + std::to_string(update->revision) + ",\"audience\":" + quote(update->audience) + '}'
+        : "{}";
+    const auto body = parse_domain_response(send_and_wait(update ? "message_privacy_update_request" : "message_privacy_get_request",
+        payload), "message_privacy_response", result);
+    if (!body) return result;
+    const auto audience = extract_string(*body, "audience");
+    if (audience != "everybody" && audience != "contacts_or_premium") return result;
+    result.rule = {int(std::clamp(extract_number(*body, "revision"), 0LL, 2147483647LL)), audience};
+    result.premium = extract_bool(*body, "premium");
+    result.ok = true;
+    return result;
+}
+
 AckResult ControlPlaneClient::account_delete(const std::string& password,
                                              const std::string& two_fa_code) {
     const std::string payload = "{\"password\":" + quote(password)

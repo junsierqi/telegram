@@ -2846,6 +2846,23 @@ class ServerApplication:
                     message=exc,
                 )
 
+        if message_type in (MessageType.MESSAGE_PRIVACY_GET_REQUEST, MessageType.MESSAGE_PRIVACY_UPDATE_REQUEST):
+            actor = session.user_id
+            try:
+                if message_type == MessageType.MESSAGE_PRIVACY_UPDATE_REQUEST:
+                    result, changed = self.chat_service.update_message_privacy(actor, payload)
+                    if changed:
+                        self._fanout_to_users(user_ids=[actor], origin_session_id=session_id,
+                            actor_user_id=actor, message_type=MessageType.MESSAGE_PRIVACY_CHANGED,
+                            payload=result, correlation_id="push_message_privacy")
+                else:
+                    result = self.chat_service.message_privacy.get(actor)
+                return make_response(MessageType.MESSAGE_PRIVACY_RESPONSE, correlation_id=correlation_id,
+                    session_id=session_id, actor_user_id=actor, payload=result).to_dict()
+            except ServiceError as exc:
+                return self._error_response(correlation_id=correlation_id, session_id=session_id,
+                    actor_user_id=actor, message=exc)
+
         if message_type in (MessageType.PROFILE_PHOTO_PRIVACY_GET_REQUEST, MessageType.PROFILE_PHOTO_PRIVACY_UPDATE_REQUEST,
                             MessageType.PROFILE_BIO_PRIVACY_GET_REQUEST, MessageType.PROFILE_BIO_PRIVACY_UPDATE_REQUEST):
             actor = session.user_id

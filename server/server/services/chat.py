@@ -53,6 +53,7 @@ from .rich_text import message_formatting
 from .voice_privacy import VoicePrivacyService
 from .business_automation import BusinessAutomationService
 from .people_privacy import PeoplePrivacy
+from .message_privacy import MessagePrivacy
 from .group_policy import (
     DEFAULT_GROUP_PERMISSIONS, GROUP_MEDIA_PERMISSIONS_VERSION, GROUP_SLOW_MODE_INTERVALS, SUPPORTED_GROUP_PERMISSIONS,
     GroupPermission, attachment_permission,
@@ -122,6 +123,7 @@ class ChatService:
             ErrorCode.PROFILE_PHOTO_PRIVACY_CONFLICT, "profile photo privacy", default_audience="nobody")
         self.profile_bio_privacy = PeoplePrivacy(state, "profile_bio_privacy",
             ErrorCode.PROFILE_BIO_PRIVACY_CONFLICT, "profile bio privacy", default_audience="nobody")
+        self.message_privacy = MessagePrivacy(state)
         self._is_online = is_online or (lambda _: False)
         self._on_business_reply = on_business_reply
         self._on_preference_change = on_preference_change
@@ -249,6 +251,10 @@ class ChatService:
                 raise
             result["revision"] = revision + 1
             return result, self._descriptor(conversation)
+
+    def update_message_privacy(self, actor: str, request: object) -> tuple[dict, bool]:
+        with self._delivery_lock:
+            return self.message_privacy.update(actor, request)
 
     def _require_voice_delivery(self, conversation: ConversationRecord, message: dict) -> None:
         if (conversation.effective_peer_kind != "user" or len(conversation.participant_user_ids) != 2
@@ -624,6 +630,7 @@ class ChatService:
                 actor = first["sender_user_id"]
                 if self.require_message_delivery(conversation.conversation_id, actor) is not conversation:
                     raise ServiceError(ErrorCode.UNKNOWN_CONVERSATION)
+                self.message_privacy.require_delivery(conversation, actor)
                 for message in messages:
                     self._require_voice_delivery(conversation, message)
                     self._require_group_send(conversation, message, now_ms, enforce_interval=not scheduled)
@@ -994,6 +1001,7 @@ class ChatService:
 
     def _deliver_scheduled_message(self, conversation: ConversationRecord, message: dict,
                                    due_at: int, now: int) -> tuple[MessageDeliverPayload, dict, list[str], list[dict]]:
+        self.message_privacy.require_delivery(conversation, message["sender_user_id"])
         self._require_voice_delivery(conversation, message)
         self._require_group_send(conversation, message, now)
         replies = self._business_responses(conversation, message["sender_user_id"], now)
