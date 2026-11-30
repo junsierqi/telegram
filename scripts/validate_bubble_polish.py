@@ -5,7 +5,7 @@ after the M137 refactor:
 
   1. desktop_chat_store.h: DesktopBubblePalette struct exists with the 10
      expected color fields; render_selected_timeline_html accepts a palette
-     parameter; DesktopChatStore exposes a delivery_tick() member.
+     parameter; ChatStore exposes a delivery_tick() member.
   2. desktop_chat_store.cpp: the timeline CSS uses palette tokens (no stray
      literal hex apart from a few neutral state colors), and the tick span
      is emitted for outgoing messages.
@@ -29,18 +29,23 @@ REPO = Path(__file__).resolve().parent.parent
 STORE_H = REPO / "client" / "src" / "app_desktop" / "desktop_chat_store.h"
 STORE_CPP = REPO / "client" / "src" / "app_desktop" / "desktop_chat_store.cpp"
 DESKTOP_MAIN = REPO / "client" / "src" / "app_desktop" / "main.cpp"
+CORE_H = REPO / "client" / "src" / "chat" / "chat_store.h"
+CORE_CPP = REPO / "client" / "src" / "chat" / "chat_store.cpp"
 BRIDGE = REPO / "client" / "src" / "app_mobile" / "mobile_chat_bridge.cpp"
 CHAT_QML = REPO / "client" / "src" / "app_mobile" / "qml" / "ChatPage.qml"
 
 
 def main() -> int:
-    for path in (STORE_H, STORE_CPP, DESKTOP_MAIN, BRIDGE, CHAT_QML):
+    for path in (STORE_H, STORE_CPP, CORE_H, CORE_CPP, DESKTOP_MAIN, BRIDGE, CHAT_QML):
         if not path.exists():
             print(f"[FAIL] missing {path}")
             return 1
 
-    h = STORE_H.read_text(encoding="utf-8")
+    h = STORE_H.read_text(encoding="utf-8") + "\n" + CORE_H.read_text(encoding="utf-8")
     cpp = STORE_CPP.read_text(encoding="utf-8")
+    core_cpp = CORE_CPP.read_text(encoding="utf-8")
+    assert "DesktopBubblePalette" not in CORE_H.read_text(encoding="utf-8")
+    assert "render_selected_timeline_html" not in core_cpp
     desktop = DESKTOP_MAIN.read_text(encoding="utf-8")
     bridge = BRIDGE.read_text(encoding="utf-8")
     qml = CHAT_QML.read_text(encoding="utf-8")
@@ -118,7 +123,7 @@ def main() -> int:
     sb = sel_match.group("body")
     assert 'row["deliveryTick"]' in sb, "selectedMessages must publish deliveryTick"
     assert "store_.delivery_tick(" in sb, "deliveryTick must be sourced from store_.delivery_tick"
-    print("[ok ] bridge exposes deliveryTick via DesktopChatStore::delivery_tick")
+    print("[ok ] bridge exposes deliveryTick via shared ChatStore::delivery_tick")
 
     print("[scenario] ChatPage.qml uses theme tokens, gradient, and tick label")
     assert "page.palette" in qml, "ChatPage.qml must read from page.palette (root theme)"
@@ -133,10 +138,10 @@ def main() -> int:
     assert "#eeffde" not in qml, "ChatPage.qml still has the legacy `#eeffde` outgoing fill"
     print("[ok ] gradient + theme tokens + tick glyphs all present; legacy color removed")
 
-    print("[scenario] DesktopChatStore::delivery_tick implementation returns 5-state vocabulary")
+    print("[scenario] shared ChatStore::delivery_tick implementation returns 5-state vocabulary")
     dt_match = re.search(
-        r"std::string\s+DesktopChatStore::delivery_tick\s*\(.*?\n\}\n",
-        cpp, re.DOTALL,
+        r"std::string\s+ChatStore::delivery_tick\s*\(.*?\n\}\n",
+        core_cpp, re.DOTALL,
     )
     assert dt_match, "could not locate delivery_tick body"
     body = dt_match.group(0)

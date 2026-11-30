@@ -57,7 +57,8 @@ jobs:
         run: |
           cmake -S . -B build-linux -GNinja \
             -DCMAKE_BUILD_TYPE=Release \
-            -DTELEGRAM_LIKE_SKIP_WINDEPLOYQT=ON
+            -DTELEGRAM_LIKE_SKIP_WINDEPLOYQT=ON \
+            -DCMAKE_DISABLE_FIND_PACKAGE_Qt6=TRUE
 
       - name: Build portable targets
         # Qt-dependent targets (app_desktop, app_mobile) auto-disable when
@@ -67,6 +68,8 @@ jobs:
             chat_client_core \
             telegram_like_client \
             app_chat \
+            core_service_chain_test \
+            chat_store_core_test \
             app_desktop_store_test \
             json_parser_test \
             remote_session_smoke
@@ -75,8 +78,11 @@ jobs:
         run: |
           ./build-linux/client/src/json_parser_test
           ./build-linux/client/src/app_desktop_store_test
+          ./build-linux/client/src/chat_store_core_test "$RUNNER_TEMP/telegram-core-cache.json"
 
       - name: Re-run validator sweep with built C++ binaries
+        env:
+          TELEGRAM_CORE_SERVICE_CHAIN_BINARY: build-linux/client/src/core_service_chain_test
         run: |
           python -m pip install --upgrade pip
           python -m pip install cryptography

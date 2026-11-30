@@ -18,7 +18,7 @@ Static analysis on the desktop sources to confirm:
        setSearchHighlight (no setHtml left as the primary view path)
   4. CMakeLists.txt registers bubble_list_view.cpp/.h on app_desktop and
      turns AUTOMOC on so Q_OBJECT generates moc_*.cpp.
-  5. desktop_chat_store.h exposes current_user_id() (used by main.cpp to
+  5. chat_store.h exposes current_user_id() (used by main.cpp to
      pass the user_id into the model).
 
 Pure static — runs without Qt. The actual Qt build is verified by the
@@ -36,7 +36,7 @@ HEADER = REPO / "client" / "src" / "app_desktop" / "bubble_list_view.h"
 SRC = REPO / "client" / "src" / "app_desktop" / "bubble_list_view.cpp"
 MAIN = REPO / "client" / "src" / "app_desktop" / "main.cpp"
 CMAKE = REPO / "client" / "src" / "CMakeLists.txt"
-STORE_H = REPO / "client" / "src" / "app_desktop" / "desktop_chat_store.h"
+STORE_H = REPO / "client" / "src" / "chat" / "chat_store.h"
 
 
 def main() -> int:
@@ -131,9 +131,9 @@ def main() -> int:
         "app_desktop must have AUTOMOC ON"
     print("[ok ] CMake target updated + AUTOMOC enabled")
 
-    print("[scenario] DesktopChatStore exposes current_user_id() for the model")
+    print("[scenario] ChatStore exposes current_user_id() for the model")
     assert re.search(r"const\s+std::string&\s+current_user_id\s*\(\s*\)\s*const", store_h), \
-        "DesktopChatStore must expose `const std::string& current_user_id() const`"
+        "ChatStore must expose `const std::string& current_user_id() const`"
     print("[ok ] current_user_id() public getter present")
 
     print("\nAll 6/6 scenarios passed.")

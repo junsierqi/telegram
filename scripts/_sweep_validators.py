@@ -28,6 +28,7 @@ EXTERNAL_ONLY = {
 # exist somewhere under build-*/client/src/{Debug,Release,}/ for the
 # validator to be runnable.
 NEEDS_BINARY = {
+    "validate_core_service_chain.py":   ["core_service_chain_test"],
     "validate_cpp_chat_e2e.py":         ["app_chat"],
     "validate_cpp_tls_client.py":       ["app_chat"],
     "validate_cpp_remote_session.py":   ["remote_session_smoke"],
