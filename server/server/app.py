@@ -2087,6 +2087,21 @@ class ServerApplication:
                     message=exc,
                 )
 
+        if message_type == MessageType.PRIVATE_READ_TIME_REQUEST:
+            try:
+                assert isinstance(payload, MessageReadRequestPayload)
+                peer, timestamp = self.chat_service.private_read_time(
+                    payload.conversation_id, session.user_id, payload.message_id, int(self.clock() * 1000))
+                visible = bool(peer) and self.presence_service.privacy.read_time_visible(peer, session.user_id)
+                result = {"state": "unavailable", "read_at_ms": 0}
+                if timestamp:
+                    result = {"state": "available" if visible else "hidden", "read_at_ms": timestamp if visible else 0}
+                return make_response(MessageType.PRIVATE_READ_TIME_RESPONSE, correlation_id=correlation_id,
+                    session_id=session_id, actor_user_id=session.user_id, payload=result).to_dict()
+            except ServiceError as exc:
+                return self._error_response(correlation_id=correlation_id, session_id=session_id,
+                    actor_user_id=session.user_id, message=exc)
+
         if message_type == MessageType.MESSAGE_READ:
             try:
                 assert isinstance(payload, MessageReadRequestPayload)
@@ -2094,6 +2109,7 @@ class ServerApplication:
                     conversation_id=payload.conversation_id,
                     reader_user_id=session.user_id,
                     message_id=payload.message_id,
+                    now_ms=int(self.clock() * 1000),
                 )
                 self._fanout_to_conversation(
                     conversation_id=payload.conversation_id,

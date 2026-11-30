@@ -12,12 +12,15 @@ class PeoplePrivacy:
     def get(self, actor: str) -> dict:
         with self._state.account_settings_lock:
             saved = self._state.account_settings.get(actor, {}).get(self._key, {})
-            return {
+            result = {
                 "audience": saved.get("audience", "everybody"),
                 "always": list(saved.get("always", ())),
                 "never": list(saved.get("never", ())),
                 "revision": saved.get("revision", 0),
             }
+            if self._key == "presence_privacy":
+                result["hide_read_time"] = bool(saved.get("hide_read_time", False))
+            return result
 
     def update(self, actor: str, request: object) -> tuple[dict, bool]:
         invalid = ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, f"Choose a valid audience and exceptions for {self._title}.")
@@ -38,7 +41,11 @@ class PeoplePrivacy:
             current = self.get(actor)
             if revision != current["revision"]:
                 raise ServiceError(self._conflict, f"The {self._title} settings changed on another device.")
-            updated = {"audience": audience, "always": sorted(always), "never": sorted(never), "revision": revision}
+            updated = {**current, "audience": audience, "always": sorted(always), "never": sorted(never)}
+            if "hide_read_time" in request:
+                if self._key != "presence_privacy" or type(request["hide_read_time"]) is not bool:
+                    raise invalid
+                updated["hide_read_time"] = request["hide_read_time"]
             if current == updated:
                 return current, False
             updated["revision"] += 1
@@ -73,10 +80,21 @@ class PresencePrivacy(PeoplePrivacy):
     def visible(self, owner: str, viewer: str) -> bool:
         if owner == viewer:
             return True
-        if any(entry.target_user_id == viewer for entry in self._state.blocked_users.get(owner, ())):
+        if self._blocked_pair(owner, viewer) or not self.shares(owner, viewer):
             return False
-        if any(entry.target_user_id == owner for entry in self._state.blocked_users.get(viewer, ())):
+        return self.shares(viewer, owner) or self._premium(viewer)
+
+    def read_time_visible(self, owner: str, viewer: str) -> bool:
+        if self._blocked_pair(owner, viewer):
             return False
-        if not self.shares(owner, viewer):
+        if self.get(owner)["hide_read_time"] and not self.shares(owner, viewer):
             return False
-        return self.shares(viewer, owner) or bool(self._state.account_features.get(viewer, {}).get("premium"))
+        return self._premium(viewer) or not self.get(viewer)["hide_read_time"] or self.shares(viewer, owner)
+
+    def _blocked_pair(self, first: str, second: str) -> bool:
+        return any(entry.target_user_id == peer
+                   for owner, peer in ((first, second), (second, first))
+                   for entry in self._state.blocked_users.get(owner, ()))
+
+    def _premium(self, user: str) -> bool:
+        return bool(self._state.account_features.get(user, {}).get("premium"))

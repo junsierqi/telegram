@@ -11170,6 +11170,39 @@ private:
             if (!message->story_reply_to_id.empty()) add("View Replied Story", "story_recent",
                 [this, id = message->story_reply_to_id] { open_project_replied_story(id); });
         }
+        constexpr qint64 read_time_window_ms = 7LL * 24 * 60 * 60 * 1000;
+        if (uses_project_backend() && peer->peer_kind == "user" && !is_saved_messages_peer(*peer)
+            && message->sender_user_id == user && !message->scheduled
+            && message->delivery_state != "pending" && message->delivery_state != "failed"
+            && message->created_at_ms > QDateTime::currentMSecsSinceEpoch() - read_time_window_ms) {
+            const auto marker = std::find_if(peer->read_markers.begin(), peer->read_markers.end(), [&user](const auto& value) {
+                return value.user_id != user && !value.last_read_message_id.empty();
+            });
+            if (marker != peer->read_markers.end()) {
+                const auto read = std::find_if(peer->messages.begin(), peer->messages.end(), [marker](const auto& value) {
+                    return value.message_id == marker->last_read_message_id;
+                });
+                if (read == peer->messages.end() || read >= message) {
+                    auto* item = menu->addAction("Read");
+                    item->setObjectName("projectPrivateReadTime");
+                    item->setEnabled(false);
+                    item->setVisible(false);
+                    std::thread([owner, peerId, id = str(messageId), valid, row = QPointer<QAction>(item)] {
+                        const auto result = owner->private_read_time(peerId, id);
+                        QMetaObject::invokeMethod(qApp, [result, row, valid] {
+                            if (!row || !valid() || !result.ok || result.state == backend::PrivateReadTimeState::Unavailable) return;
+                            if (result.state == backend::PrivateReadTimeState::Available) {
+                                const auto date = QDateTime::fromMSecsSinceEpoch(result.read_at_ms);
+                                row->setText(QStringLiteral("Read %1").arg(native_photo_date(date)));
+                            } else {
+                                row->setToolTip("The exact time is hidden by privacy settings.");
+                            }
+                            row->setVisible(true);
+                        }, Qt::QueuedConnection);
+                    }).detach();
+                }
+            }
+        }
         add("Reply","reply",[this,messageId] { show_composer_reply_bar(messageId,"Reply"); composer_->setFocus(); });
         const bool own=can_modify_message(str(messageId));
         if(own && !message->contact_card && !message->poll && !message->checklist) add("Edit","edit",[this,messageId] { show_composer_reply_bar(messageId,"Edit"); load_message_into_composer(messageId); });
@@ -17947,10 +17980,11 @@ protected:
         std::string audience;
         backend::PrivacyExceptions exceptions;
         bool can_edit = true;
+        std::optional<bool> hide_read_time;
     };
 
     using SavePeoplePrivacy = std::function<backend::AckResult(
-        backend::ChatBackend&, const std::string&, const backend::PrivacyExceptions&)>;
+        backend::ChatBackend&, const std::string&, const backend::PrivacyExceptions&, std::optional<bool>)>;
 
     void show_project_birthday_privacy(std::function<void()> changed = {}) {
         if (!uses_project_backend()) return;
@@ -17963,7 +17997,7 @@ protected:
         show_project_people_privacy({"birthday", "Date of Birth", "Who can see my birthday",
                                      "Allow or restrict specific accounts.", stored.privacy.audience,
                                      stored.privacy.exceptions, true},
-            [revision](auto& api, const std::string& audience, const backend::PrivacyExceptions& exceptions) {
+            [revision](auto& api, const std::string& audience, const backend::PrivacyExceptions& exceptions, std::optional<bool>) {
                 backend::BirthdayUpdate update;
                 update.revision = revision;
                 update.privacy = backend::BirthdayPrivacy{audience, exceptions};
@@ -17999,7 +18033,14 @@ protected:
         auto* never = native_settings_row(sheet.body, "Never allow");
         always->setObjectName("privacyRuleAlways");
         never->setObjectName("privacyRuleNever");
-        const auto refresh = [audience, draft, always, never] {
+        NativeSettingsToggleRow* hide_read_time = nullptr;
+        if (settings.hide_read_time) {
+            hide_read_time = new NativeSettingsToggleRow("Hide read time");
+            hide_read_time->setObjectName("projectHideReadTime");
+            hide_read_time->toggleButton()->setChecked(*settings.hide_read_time);
+            hide_read_time->setToolTip("Hide the exact time from people who cannot see your last seen.");
+        }
+        const auto refresh = [audience, draft, always, never, hide_read_time] {
             const auto* checked = audience->checkedButton();
             const auto option = checked ? checked->property("privacyOption").toString() : QString();
             always->setVisible(option!="everybody");
@@ -18009,6 +18050,7 @@ protected:
             };
             always->setValue(label(draft->always_allow_user_ids));
             never->setValue(label(draft->never_allow_user_ids));
+            if (hide_read_time) hide_read_time->setVisible(option != "everybody" || !draft->never_allow_user_ids.empty());
         };
         for (auto* item : audience->buttons()) connect(item, &QAbstractButton::toggled, page, [refresh](bool checked) { if (checked) refresh(); });
         const auto change = [this, page, draft, refresh](bool allow) {
@@ -18034,6 +18076,7 @@ protected:
             premium->setObjectName("voicePrivacySubscribe");
             connect(premium, &QPushButton::clicked, page, [this] { show_native_premium_page(); });
         }
+        if (hide_read_time) sheet.body->addWidget(hide_read_time);
         auto* actions = new QHBoxLayout();
         auto* cancel = new NativeBoxButton(settings.can_edit ? "Cancel" : "Close", page);
         auto* saveButton = new NativeBoxButton("Save", page);
@@ -18046,20 +18089,24 @@ protected:
         sheet.body->addStretch();
         sheet.body->addLayout(actions);
         connect(cancel, &QPushButton::clicked, page, &QDialog::reject);
-        connect(saveButton, &QPushButton::clicked, page, [this, page, audience, always, never, draft, changed,
+        connect(saveButton, &QPushButton::clicked, page, [this, page, audience, always, never, hide_read_time, draft, changed,
             saveButton, submit=std::move(submit), actor=store_.current_user_id(), can_edit=settings.can_edit] {
             const auto* selected = audience->checkedButton();
             if (!can_edit || !selected || !client_ || !client_->is_connected() || actor!=store_.current_user_id()
                 || !modal_host_ || modal_host_->activeDialog() != page) return;
             const auto value = str(selected->property("privacyOption").toString());
-            const auto editable = [saveButton, audience, always, never](bool enabled) {
+            const auto editable = [saveButton, audience, always, never, hide_read_time](bool enabled) {
                 saveButton->setEnabled(enabled);
                 always->setEnabled(enabled);
                 never->setEnabled(enabled);
+                if (hide_read_time) hide_read_time->setEnabled(enabled);
                 for (auto* item : audience->buttons()) item->setEnabled(enabled);
             };
             editable(false);
-            run_project_invite_task(page, [submit, value, exceptions=*draft](auto& backend) { return submit(backend, value, exceptions); },
+            const auto hide = hide_read_time ? std::optional<bool>(hide_read_time->toggleButton()->isChecked()) : std::nullopt;
+            run_project_invite_task(page, [submit, value, exceptions=*draft, hide](auto& backend) {
+                return submit(backend, value, exceptions, hide);
+            },
                 [this, page, changed, editable](const auto& response) {
                     editable(true);
                     if (!response.ok) {
@@ -18078,7 +18125,7 @@ protected:
         if (!saved.ok || !saved.group_invite_exceptions || saved.user_id != store_.current_user_id()) return;
         show_project_people_privacy({"groups", "Groups & Channels", "Who can add me to groups and channels",
                 "These accounts override the invitation setting above.", saved.who_can_add_to_groups, *saved.group_invite_exceptions},
-            [actor=saved.user_id](auto& api, const auto& value, const auto& exceptions) {
+            [actor=saved.user_id](auto& api, const auto& value, const auto& exceptions, std::optional<bool>) {
                 const auto response = api.set_group_invite_privacy(value, exceptions);
                 return backend::AckResult{response.ok && response.user_id == actor && response.group_invite_exceptions.has_value(),
                     response.error_code, response.error_message};
@@ -18124,10 +18171,10 @@ protected:
                             saved.rule.audience, saved.rule.exceptions}
                         : ProjectPeoplePrivacy{"last_seen", "Last Seen & Online", "Who can see my last seen time",
                             "Your exceptions override this setting. When you hide your last seen from someone, their last seen is also hidden from you unless you have Premium.",
-                            saved.rule.audience, saved.rule.exceptions};
+                            saved.rule.audience, saved.rule.exceptions, true, saved.rule.hide_read_time};
                     show_project_people_privacy(settings,
-                        [rpc, revision=saved.rule.revision](auto& api, const auto& audience, const auto& exceptions) {
-                            return static_cast<backend::AckResult>((api.*rpc)(backend::PeoplePrivacyRule{revision, audience, exceptions}));
+                        [rpc, revision=saved.rule.revision](auto& api, const auto& audience, const auto& exceptions, std::optional<bool> hide) {
+                            return static_cast<backend::AckResult>((api.*rpc)(backend::PeoplePrivacyRule{revision, audience, exceptions, hide}));
                         }, [page, refresh] { QTimer::singleShot(0, page, refresh); });
                 });
         });
@@ -18148,7 +18195,7 @@ protected:
                     show_project_people_privacy({"voices", "Voice Messages", "Who can send me voice and video messages",
                             "These accounts override your voice and video message setting.", saved.rule.audience,
                             saved.rule.exceptions, saved.premium},
-                        [revision=saved.rule.revision](auto& api, const auto& value, const auto& exceptions) {
+                        [revision=saved.rule.revision](auto& api, const auto& value, const auto& exceptions, std::optional<bool>) {
                             return static_cast<backend::AckResult>(api.voice_privacy(backend::VoicePrivacyUpdate{revision, value, exceptions}));
                         }, [this, page = QPointer<QDialog>(page), row = QPointer<NativeSettingsRow>(row)] {
                             if (!page || !row) return;
@@ -35177,13 +35224,19 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 for (auto* option : presence_rule->findChildren<QAbstractButton*>("privacyRuleOption"))
                     if (option->property("privacyOption").toString() == "nobody") presence_nobody = option;
                 require(presence_nobody, "the last seen editor omitted Nobody");
+                auto* read_time_toggle = dynamic_cast<NativeSettingsToggleRow*>(presence_rule->findChild<QWidget*>("projectHideReadTime"));
+                require(read_time_toggle && read_time_toggle->isHidden(), "read time privacy appeared for unrestricted last seen");
                 presence_nobody->click();
+                require(read_time_toggle->isVisible(), "restricted last seen did not offer read time privacy");
+                read_time_toggle->toggleButton()->click();
                 presence_rule->findChild<QPushButton*>("privacyRuleSave")->click();
                 require(wait_for([&] { return !first_top_level("privacyRuleModal") && presence_row->value() == "Nobody"; }),
                         "the native last seen rule did not save");
                 const auto masked = alice_status();
                 require(!masked.online && masked.last_seen_at_ms == 0, "the last seen rule leaked the active account");
                 presence_rule = open_presence_rule();
+                read_time_toggle = dynamic_cast<NativeSettingsToggleRow*>(presence_rule->findChild<QWidget*>("projectHideReadTime"));
+                require(read_time_toggle && read_time_toggle->toggleButton()->isChecked(), "read time privacy did not survive reopening the editor");
                 presence_rule->findChild<QPushButton*>("privacyRuleAlways")->click();
                 auto* presence_picker = first_top_level("privacyExceptionsModal");
                 auto* presence_accounts = presence_picker ? presence_picker->findChild<QListWidget*>("birthdayExceptionPeers") : nullptr;
@@ -35214,18 +35267,48 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 };
                 require(wait_for([&] { return presence_on_both_views("online"); }),
                         "the chat header and profile did not show the real online status");
+                composer_->setText("Desktop private read time fixture");
+                send_->click();
+                std::string receipt_id;
+                require(wait_for([&] {
+                    const auto* conversation = store_.selected_conversation();
+                    if (!conversation) return false;
+                    for (const auto& row : conversation->messages) {
+                        if (row.text == "Desktop private read time fixture" && row.delivery_state != "pending") receipt_id = row.message_id;
+                    }
+                    return !receipt_id.empty();
+                }), "the desktop receipt test message was not delivered");
+                require(member->mark_read("conv_alice_bob", receipt_id).ok, "the other account could not read the test message");
+                require(wait_for([&] {
+                    const auto* conversation = store_.selected_conversation();
+                    return conversation && std::any_of(conversation->read_markers.begin(), conversation->read_markers.end(),
+                        [&](const auto& marker) { return marker.user_id == "u_bob" && marker.last_read_message_id == receipt_id; });
+                }), "the sender did not receive the read mark");
+                const auto check_read_menu = [&](bool exact) {
+                    QMenu menu(this);
+                    populate_message_context_menu(&menu, qstr(receipt_id));
+                    auto* read_row = menu.findChild<QAction*>("projectPrivateReadTime");
+                    require(read_row && wait_for([&] { return read_row->isVisible(); })
+                            && (exact ? read_row->text().startsWith("Read ") : read_row->text() == "Read"),
+                            "the message menu did not honor the reader's exact time policy");
+                };
+                check_read_menu(true);
                 const auto member_privacy = member->presence_privacy();
                 require(member_privacy.ok, "the other account could not read its presence privacy");
                 const auto hidden_member = member->presence_privacy(backend::PeoplePrivacyRule{
-                    member_privacy.rule.revision, "nobody", {}});
+                    member_privacy.rule.revision, "nobody", {}, true});
                 require(hidden_member.ok && wait_for([&] { return presence_on_both_views("last seen unavailable"); }),
                         "a peer privacy update left the old online status visible");
+                check_read_menu(false);
                 require(member->presence_privacy(backend::PeoplePrivacyRule{
-                    hidden_member.rule.revision, member_privacy.rule.audience, member_privacy.rule.exceptions}).ok
+                    hidden_member.rule.revision, member_privacy.rule.audience, member_privacy.rule.exceptions,
+                    member_privacy.rule.hide_read_time}).ok
                     && wait_for([&] { return presence_on_both_views("online"); }),
                     "the chat and profile did not restore the peer's permitted status");
+                check_read_menu(true);
                 set_details_panel_visible(false);
                 std::cout << "[ok ] desktop chat and profile refreshed real presence after the peer changed privacy\n";
+                std::cout << "[ok ] desktop saved read time privacy and rendered the private timestamp only when permitted\n";
                 show_native_privacy_page();
                 auto* calls_page = first_top_level("privacySettingsModal");
                 auto* calls_row = calls_page ? calls_page->findChild<NativeSettingsRow*>("liveCallPrivacy") : nullptr;

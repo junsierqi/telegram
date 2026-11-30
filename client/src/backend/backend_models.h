@@ -546,6 +546,7 @@ struct PeoplePrivacyRule {
     int revision = 0;
     std::string audience = "everybody";
     PrivacyExceptions exceptions;
+    std::optional<bool> hide_read_time;
 };
 
 using VoicePrivacyUpdate = PeoplePrivacyRule;
@@ -554,6 +555,13 @@ struct PeoplePrivacy : AckResult {
     PeoplePrivacyRule rule;
 };
 using PresencePrivacy = PeoplePrivacy;
+
+enum class PrivateReadTimeState { Unavailable, Hidden, Available };
+
+struct PrivateReadTime : AckResult {
+    PrivateReadTimeState state = PrivateReadTimeState::Unavailable;
+    long long read_at_ms = 0;
+};
 
 struct VoicePrivacy : AckResult {
     VoicePrivacyUpdate rule;

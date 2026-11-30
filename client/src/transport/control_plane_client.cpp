@@ -3039,7 +3039,9 @@ static std::string people_privacy_payload(const std::optional<backend::PeoplePri
     if (!update) return "{}";
     return "{\"revision\":" + std::to_string(update->revision) + ",\"audience\":" + quote(update->audience)
         + ",\"always\":" + quote_string_array(update->exceptions.always_allow_user_ids)
-        + ",\"never\":" + quote_string_array(update->exceptions.never_allow_user_ids) + '}';
+        + ",\"never\":" + quote_string_array(update->exceptions.never_allow_user_ids);
+    if (update->hide_read_time) payload += *update->hide_read_time ? ",\"hide_read_time\":true" : ",\"hide_read_time\":false";
+    return payload + '}';
 }
 
 static bool read_people_privacy(const JsonObject& body, backend::PeoplePrivacyRule& rule) {
@@ -3074,6 +3076,28 @@ backend::PresencePrivacy ControlPlaneClient::presence_privacy(const std::optiona
     const auto body = parse_domain_response(send_and_wait(update ? "presence_privacy_update_request" : "presence_privacy_get_request",
         people_privacy_payload(update)), "presence_privacy_response", result);
     result.ok = body && read_people_privacy(*body, result.rule);
+    if (result.ok && find_member(*body, "hide_read_time")) result.rule.hide_read_time = extract_bool(*body, "hide_read_time");
+    return result;
+}
+
+backend::PrivateReadTime ControlPlaneClient::private_read_time(const std::string& conversation, const std::string& message) {
+    backend::PrivateReadTime result;
+    const auto body = parse_domain_response(send_and_wait("private_read_time_request",
+        "{\"conversation_id\":" + quote(conversation) + ",\"message_id\":" + quote(message) + '}'),
+        "private_read_time_response", result);
+    if (!body) return result;
+    const auto state = extract_string(*body, "state");
+    if (state == "available") {
+        const auto read_at = extract_number(*body, "read_at_ms");
+        if (read_at <= 0) return result;
+        result.state = backend::PrivateReadTimeState::Available;
+        result.read_at_ms = read_at;
+    } else if (state == "hidden") {
+        result.state = backend::PrivateReadTimeState::Hidden;
+    } else if (state != "unavailable") {
+        return result;
+    }
+    result.ok = true;
     return result;
 }
 

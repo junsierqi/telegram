@@ -471,6 +471,8 @@ class MessageType(StrEnum):
     PRESENCE_PRIVACY_UPDATE_REQUEST = "presence_privacy_update_request"
     PRESENCE_PRIVACY_RESPONSE = "presence_privacy_response"
     PRESENCE_PRIVACY_CHANGED = "presence_privacy_changed"
+    PRIVATE_READ_TIME_REQUEST = "private_read_time_request"
+    PRIVATE_READ_TIME_RESPONSE = "private_read_time_response"
     CALL_PRIVACY_GET_REQUEST = "call_privacy_get_request"
     CALL_PRIVACY_UPDATE_REQUEST = "call_privacy_update_request"
     CALL_PRIVACY_RESPONSE = "call_privacy_response"
@@ -2557,7 +2559,7 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
             conversation_id=payload["conversation_id"],
             user_id=payload["user_id"],
         )
-    if message_type == MessageType.MESSAGE_READ:
+    if message_type in (MessageType.MESSAGE_READ, MessageType.PRIVATE_READ_TIME_REQUEST):
         return MessageReadRequestPayload(
             conversation_id=payload["conversation_id"],
             message_id=payload["message_id"],

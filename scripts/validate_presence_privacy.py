@@ -34,7 +34,9 @@ def verify(**storage):
         alice.login("alice")
         bob.login("bob")
         companion.login("alice")
-        assert alice.request(get, {})["payload"] == {"audience": "everybody", "always": [], "never": [], "revision": 0}
+        assert alice.request(get, {})["payload"] == {
+            "audience": "everybody", "always": [], "never": [], "revision": 0, "hide_read_time": False,
+        }
         bob.request(MessageType.CONTACT_ADD, {"target_user_id": alice_id})
         assert status(bob, alice_id)["online"]
         bob.pending.clear()
@@ -46,7 +48,7 @@ def verify(**storage):
         assert status(bob, alice_id)["online"]
 
         saved = alice.request(update, draft)["payload"]
-        assert saved == {**draft, "revision": 1, "always": [], "never": []}
+        assert saved == {**draft, "revision": 1, "always": [], "never": [], "hide_read_time": False}
         assert companion.request(get, {})["payload"] == saved
         assert any(event["type"] == "presence_privacy_changed" and event["payload"] == saved for event in companion.pending)
         assert status(bob, alice_id) == hidden

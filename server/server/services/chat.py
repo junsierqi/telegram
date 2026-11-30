@@ -60,6 +60,7 @@ from .group_policy import (
 MAX_ATTACHMENT_SIZE_BYTES = 1_048_576  # 1 MB
 MAX_AVATAR_SIZE_BYTES = 2 * 1_048_576
 MAX_CONVERSATION_CHANGES = 512
+PRIVATE_READ_TIME_WINDOW_MS = 7 * 24 * 60 * 60 * 1000
 CHANNEL_USERNAME_PATTERN = re.compile(r"[a-z][a-z0-9_]{4,31}", re.ASCII)
 INVITE_TOKEN_PATTERN = re.compile(r"iv1_[A-Za-z0-9_-]{32}", re.ASCII)
 
@@ -2600,30 +2601,59 @@ class ChatService:
         conversation_id: str,
         reader_user_id: str,
         message_id: str,
+        now_ms: int | None = None,
     ) -> MessageReadUpdatePayload:
-        conversation = self._require_participant(conversation_id, reader_user_id)
-        # Index map ensures forward-only advancement
-        index_by_id = {m["message_id"]: i for i, m in enumerate(self._visible_history(conversation, reader_user_id))}
-        if message_id not in index_by_id:
-            raise ServiceError(ErrorCode.UNKNOWN_MESSAGE)
-        current = conversation.read_markers.get(reader_user_id)
-        current_idx = index_by_id[current] if current in index_by_id else -1
-        new_idx = index_by_id[message_id]
-        effective_id = message_id if new_idx >= current_idx else current  # type: ignore[assignment]
-        conversation.read_markers[reader_user_id] = effective_id
-        if effective_id != current:
-            self._record_change(
-                conversation,
-                kind="read_marker",
-                reader_user_id=reader_user_id,
-                last_read_message_id=effective_id,
-            )
-        self._state.save_runtime_state()
+        with self._membership_lock, self._delivery_lock:
+            conversation = self._require_participant(conversation_id, reader_user_id)
+            history = self._visible_history(conversation, reader_user_id)
+            index_by_id = {message["message_id"]: i for i, message in enumerate(history)}
+            if message_id not in index_by_id:
+                raise ServiceError(ErrorCode.UNKNOWN_MESSAGE)
+            current = conversation.read_markers.get(reader_user_id)
+            current_idx = index_by_id.get(current, -1)
+            new_idx = index_by_id[message_id]
+            effective_id = message_id if current is None or new_idx > current_idx else current
+            if effective_id != current:
+                changes, version = list(conversation.changes), conversation.change_seq
+                stamped = []
+                if conversation.effective_peer_kind == "user" and len(conversation.participant_user_ids) == 2:
+                    timestamp = self._now_ms() if now_ms is None else now_ms
+                    for message in history[current_idx + 1:new_idx + 1]:
+                        if (message["sender_user_id"] != reader_user_id and not message.get("deleted")
+                                and not message.get("private_read_at_ms")
+                                and message.get("created_at_ms", 0) > timestamp - PRIVATE_READ_TIME_WINDOW_MS):
+                            message["private_read_at_ms"] = timestamp
+                            stamped.append(message)
+                conversation.read_markers[reader_user_id] = effective_id
+                self._record_change(conversation, kind="read_marker", reader_user_id=reader_user_id,
+                                    last_read_message_id=effective_id)
+                try:
+                    self._state.save_runtime_state()
+                except Exception:
+                    conversation.changes, conversation.change_seq = changes, version
+                    if current is None:
+                        conversation.read_markers.pop(reader_user_id, None)
+                    else:
+                        conversation.read_markers[reader_user_id] = current
+                    for message in stamped:
+                        message.pop("private_read_at_ms", None)
+                    raise ServiceError(ErrorCode.UNKNOWN, "The read receipt could not be saved.") from None
         return MessageReadUpdatePayload(
             conversation_id=conversation_id,
             reader_user_id=reader_user_id,
             last_read_message_id=effective_id,
         )
+
+    def private_read_time(self, conversation_id: str, actor: str, message_id: str, now_ms: int) -> tuple[str, int]:
+        with self._membership_lock, self._delivery_lock:
+            conversation = self._require_participant(conversation_id, actor)
+            message = self._find_visible_message(conversation, message_id, actor)
+            if (conversation.effective_peer_kind != "user" or len(conversation.participant_user_ids) != 2
+                    or message["sender_user_id"] != actor or message.get("deleted")
+                    or message.get("created_at_ms", 0) <= now_ms - PRIVATE_READ_TIME_WINDOW_MS):
+                return "", 0
+            reader = next(user for user in conversation.participant_user_ids if user != actor)
+            return reader, int(message.get("private_read_at_ms", 0))
 
     def require_message_delivery(self, conversation_id: str, user_id: str) -> ConversationRecord:
         conversation = self.require_post_management(conversation_id, user_id)
