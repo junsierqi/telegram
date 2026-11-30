@@ -67,6 +67,7 @@ int main(int argc,char** argv){
         store.apply_push("checklist_updated", R"({"payload":{"conversation_id":"room","message_id":"checklist-message","checklist":{"revision":2,"allow_add":true,"allow_mark":true,"tasks":[{"task_id":1,"text":"Run tests","done_by":"blake","done_at_ms":1700000008000}]}}})");
         store.apply_checklist_update("room", checklist);
         store.apply_push("message_deliver", R"({"payload":{"conversation_id":"room","message_id":"story-reply","sender_user_id":"blake","text":"Reply","story_reply_to_id":"original-story"}})");
+        store.apply_push("message_deliver", R"({"payload":{"conversation_id":"room","message_id":"private-attribution","sender_user_id":"blake","text":"Forwarded text","forwarded_from_name":"Original Name"}})");
         store.apply_push("conversation_updated", R"({"payload":{"conversation_id":"room","group_member_tag_revision":2,"group_member_tags":{"blake":"Reviewer"}}})");
         store.apply_push("conversation_updated", R"({"payload":{"conversation_id":"room","group_member_tag_revision":1,"group_member_tags":{"blake":"Old tag"}}})");
         std::string error;require(store.save_to_file(argv[1],&error),"Shared cache save failed");chat::ChatStore loaded;loaded.set_account_scope("scope-a");loaded.set_current_user("alice");require(loaded.load_from_file(argv[1],&error)&&loaded.selected_conversation_id()=="room"&&loaded.delivery_state("room","ack_opaque").readers==std::vector<std::string>({"blake","charlie"}),"Shared cache lost identity/read facts");
@@ -86,6 +87,12 @@ int main(int argc,char** argv){
             [](const auto& message) { return message.message_id == "story-reply"; });
         require(story_reply != messages.end() && story_reply->story_reply_to_id == "original-story",
             "The shared message cache lost the story reference");
+        const auto forwarded = std::find_if(messages.begin(), messages.end(),
+            [](const auto& message) { return message.message_id == "private-attribution"; });
+        require(forwarded != messages.end() && forwarded->forwarded_from_name == "Original Name"
+            && forwarded->forwarded_from_sender_user_id.empty() && forwarded->forwarded_from_message_id.empty()
+            && forwarded->forwarded_from_conversation_id.empty(),
+            "The shared message cache lost the forward label or displayed a private source identifier");
         require(loaded.selected_conversation()->group_member_tags.revision == 2
             && loaded.selected_conversation()->group_member_tags.tags.at("blake") == "Reviewer",
             "The shared cache lost the current group tags or accepted a stale push");

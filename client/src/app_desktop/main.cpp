@@ -35306,6 +35306,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                             "the message menu did not honor the reader's exact time policy");
                 };
                 check_read_menu(true);
+                set_details_panel_visible(true);
                 const auto member_privacy = member->presence_privacy();
                 require(member_privacy.ok, "the other account could not read its presence privacy");
                 const auto hidden_member = member->presence_privacy(backend::PeoplePrivacyRule{
@@ -35324,6 +35325,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 }
                 require(presence_masked, "a peer privacy update left the old online status visible");
                 check_read_menu(false);
+                set_details_panel_visible(true);
                 require(member->presence_privacy(backend::PeoplePrivacyRule{
                     hidden_member.rule.revision, member_privacy.rule.audience, member_privacy.rule.exceptions,
                     member_privacy.rule.hide_read_time}).ok
