@@ -34335,6 +34335,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     return page && page->findChild<QWidget*>("projectStoryViewer");
                 }), "the reference did not return to the authorized story viewer");
                 modal_host_->dismissAll();
+                std::cout << "[ok ] desktop sent a private rich story reply and reopened the original story from the chat\n";
                 set_details_panel_visible(false);
                 show_project_story_collection();
                 auto* video_collection = first_top_level("projectStoryCollection");
