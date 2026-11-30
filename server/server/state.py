@@ -37,6 +37,17 @@ class UserRecord:
     # bytes via the existing ATTACHMENT_FETCH RPC.
     avatar_attachment_id: str = ""
 
+    @property
+    def public_username(self) -> str:
+        return "" if self.username.startswith("phone:") else self.username
+
+    @property
+    def public_display_name(self) -> str:
+        # Older phone sign-ups put the verified number in the display name.
+        if self.username.startswith("phone:") and self.display_name == self.username.removeprefix("phone:"):
+            return "New user"
+        return self.display_name
+
 
 @dataclass(slots=True)
 class DeviceRecord:

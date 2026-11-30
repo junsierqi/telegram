@@ -387,7 +387,7 @@ class ServerApplication:
                     payload=PhoneOtpVerifyResponsePayload(
                         session_id=sid,
                         user_id=user.user_id,
-                        display_name=user.display_name,
+                        display_name=user.public_display_name,
                         device_id=self.state.sessions[sid].device_id,
                         new_account=new_account,
                     ),
@@ -428,8 +428,8 @@ class ServerApplication:
                 actor_user_id=session.user_id,
                 payload=ProfileResponsePayload(
                     user_id=user.user_id,
-                    username=user.username,
-                    display_name=user.display_name,
+                    username=user.public_username,
+                    display_name=user.public_display_name,
                     avatar_attachment_id=user.avatar_attachment_id,
                 ),
             ).to_dict()
@@ -450,8 +450,8 @@ class ServerApplication:
                     actor_user_id=session.user_id,
                     payload=ProfileResponsePayload(
                         user_id=user.user_id,
-                        username=user.username,
-                        display_name=user.display_name,
+                        username=user.public_username,
+                        display_name=user.public_display_name,
                         avatar_attachment_id=user.avatar_attachment_id,
                     ),
                 ).to_dict()
@@ -597,14 +597,21 @@ class ServerApplication:
                 for user in sorted(self.state.users.values(), key=lambda item: item.username):
                     if user.user_id == session.user_id:
                         continue
-                    haystack = " ".join([user.user_id, user.username, user.display_name]).casefold()
+                    search_id = user.user_id
+                    if not user.public_username:
+                        legacy_id = "u_phone_" + user.username.removeprefix("phone:+")
+                        if search_id == legacy_id or search_id.startswith(legacy_id + "_"):
+                            if user.user_id not in contact_ids:
+                                continue
+                            search_id = ""
+                    haystack = " ".join([search_id, user.public_username, user.public_display_name]).casefold()
                     if query not in haystack:
                         continue
                     results.append(
                         UserSearchResultDescriptor(
                             user_id=user.user_id,
-                            username=user.username,
-                            display_name=user.display_name,
+                            username=user.public_username,
+                            display_name=user.public_display_name,
                             online=self.presence_service.is_user_online(user.user_id),
                             is_contact=user.user_id in contact_ids,
                         )
@@ -2083,7 +2090,7 @@ class ServerApplication:
                         BlockedUserDescriptor(
                             user_id=e.target_user_id,
                             blocked_at_ms=e.blocked_at_ms,
-                            display_name=user.display_name if (user := self.state.users.get(e.target_user_id)) else "",
+                            display_name=user.public_display_name if (user := self.state.users.get(e.target_user_id)) else "",
                         )
                         for e in entries
                     ],

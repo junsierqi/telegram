@@ -230,10 +230,10 @@ class PhoneOtpService:
                 raise ServiceError(ErrorCode.DEVICE_ID_TAKEN)
 
             session_id = new_session_id(self._state)
-            self._codes.pop(phone_number, None)
             new_account = user is None
             if user is None:
                 user = self._create_phone_user(phone_number, display_name)
+            self._codes.pop(phone_number, None)
             device = self._upsert_device(user.user_id, device_id)
             self._state.sessions[session_id] = SessionRecord(
                 session_id=session_id,
@@ -251,14 +251,17 @@ class PhoneOtpService:
         return next((user for user in self._state.users.values() if user.username == username), None)
 
     def _create_phone_user(self, phone_number: str, display_name: str) -> UserRecord:
-        user_id = self._next_user_id(phone_number)
+        display_name = display_name.strip()
+        if len(display_name) > 64:
+            raise ServiceError(ErrorCode.INVALID_REGISTRATION_PAYLOAD)
+        user_id = self._next_user_id()
         user = UserRecord(
             user_id=user_id,
             username=f"phone:{phone_number}",
             # No password — phone-OTP-only accounts can't password-login.
             # Hash an unguessable random token so verify_password always fails.
             password_hash=hash_password(secrets.token_hex(32)),
-            display_name=display_name or phone_number,
+            display_name=display_name or "New user",
         )
         self._state.users[user_id] = user
         return user
@@ -276,18 +279,12 @@ class PhoneOtpService:
         self._state.devices[record.device_id] = record
         return record
 
-    def _next_user_id(self, phone_number: str) -> str:
-        # Stable per-phone id: u_phone_<digits-only> so reads stay readable.
-        digits = "".join(c for c in phone_number if c.isdigit())
-        candidate = f"u_phone_{digits}"
-        if candidate not in self._state.users:
-            return candidate
-        # collision-avoidance for unlucky duplicates (shouldn't happen with
-        # E.164 uniqueness, but keep deterministic fallback)
-        suffix = 1
-        while f"{candidate}_{suffix}" in self._state.users:
-            suffix += 1
-        return f"{candidate}_{suffix}"
+    def _next_user_id(self) -> str:
+        for _ in range(8):
+            candidate = f"u_phone_{secrets.token_hex(16)}"
+            if candidate not in self._state.users:
+                return candidate
+        raise ServiceError(ErrorCode.UNKNOWN, "An account identifier could not be created. Try again.")
 
     def describe(self) -> str:
         return (

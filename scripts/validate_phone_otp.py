@@ -16,6 +16,7 @@ Scenarios:
   6. expired code -> OTP_EXPIRED (drives the FakeClock past TTL).
   7. phone sessions authorize sync and enforce authenticator and device ownership.
   8. real-provider HTTP request contract and unavailable/failed delivery handling.
+  9. new public identities and directory queries omit verified phone numbers.
 """
 from __future__ import annotations
 
@@ -30,6 +31,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from server.server.app import ServerApplication  # noqa: E402
 from server.server.protocol import MessageType, make_envelope  # noqa: E402
+from server.server.state import UserRecord  # noqa: E402
 from server.server.services.phone_otp import configured_sender  # noqa: E402
 from server.server.services.two_fa import generate_totp_code  # noqa: E402
 
@@ -82,7 +84,7 @@ def scenario_request_then_verify_creates_account():
     assert payload["display_name"] == "Carol"
     assert payload["session_id"] in app.state.sessions
     user_id = payload["user_id"]
-    assert user_id == "u_phone_15551234567"
+    assert user_id.startswith("u_phone_") and "15551234567" not in user_id
     # Second pass: same phone, no new account.
     clock.advance(60.0)
     _request(app, "+15551234567", 3)
@@ -247,6 +249,52 @@ def scenario_delivery_provider():
     print("[ok ] disabled and failed deliveries issue no session; accepted delivery can sign in")
 
 
+def scenario_phone_identity_privacy():
+    print("[scenario] phone numbers stay out of new public identities and directory queries")
+    app = ServerApplication(clock=FakeClock())
+    bob = app.auth_service.login("bob", "bob_pw", "privacy-bob")
+    phone = "+15551234567"
+    _request(app, phone, 1)
+    signup = _verify(app, phone, app.phone_otp_service.sender.latest_for(phone).code, "", "", 2)["payload"]
+    assert signup["display_name"] == "New user"
+    assert phone[1:] not in signup["user_id"]
+
+    legacy_phone = "+15551230000"
+    legacy_id = "u_phone_" + legacy_phone[1:]
+    app.state.users[legacy_id] = UserRecord(legacy_id, f"phone:{legacy_phone}", "", legacy_phone)
+
+    def request(kind, payload, account, sequence):
+        return app.dispatch({
+            **make_envelope(kind, correlation_id=f"privacy_{sequence}", sequence=sequence,
+                            session_id=account["session_id"], actor_user_id=account["user_id"]),
+            "payload": payload,
+        })
+
+    for number in (phone, legacy_phone):
+        results = request(MessageType.USER_SEARCH_REQUEST, {"query": number[1:]}, bob, 3)
+        assert results["type"] == "user_search_response"
+        assert not results["payload"]["results"]
+
+    results = request(MessageType.USER_SEARCH_REQUEST, {"query": "new user"}, bob, 4)
+    assert {row["user_id"] for row in results["payload"]["results"]} == {signup["user_id"]}
+    results = request(MessageType.USER_SEARCH_REQUEST, {"query": signup["user_id"]}, bob, 5)
+    row, = results["payload"]["results"]
+    assert row["user_id"] == signup["user_id"] and row["username"] == ""
+    own_profile = request(MessageType.PROFILE_GET_REQUEST, {}, signup, 6)
+    assert own_profile["payload"]["username"] == ""
+
+    for peer in (signup["user_id"], legacy_id):
+        app.contacts_service.add(owner_user_id=bob["user_id"], target_user_id=peer)
+        name, handle, text = app.contacts_service.share(owner_user_id=bob["user_id"], target_user_id=peer)
+        assert (name, handle, text) == ("New user", "", "New user")
+
+    _request(app, legacy_phone, 7)
+    legacy = _verify(app, legacy_phone, app.phone_otp_service.sender.latest_for(legacy_phone).code, "", "", 8)["payload"]
+    assert legacy["user_id"] == legacy_id and not legacy["new_account"]
+    assert legacy["display_name"] == "New user"
+    print("[ok ] new identities omit the verified number; legacy accounts can still sign in")
+
+
 def main() -> int:
     scenarios = [
         scenario_request_then_verify_creates_account,
@@ -256,6 +304,7 @@ def main() -> int:
         scenario_expired_code,
         scenario_session_and_authenticator,
         scenario_delivery_provider,
+        scenario_phone_identity_privacy,
     ]
     for s in scenarios:
         s()

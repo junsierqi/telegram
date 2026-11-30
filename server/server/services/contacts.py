@@ -56,9 +56,9 @@ class ContactsService:
         if user is None:
             raise ServiceError(ErrorCode.UNKNOWN_USER)
         alias = self._state.contact_aliases.get(owner_user_id, {}).get(target_user_id)
-        display_name = alias or user.display_name
-        username = user.username
-        share_text = f"{display_name} (@{username})"
+        display_name = alias or user.public_display_name
+        username = user.public_username
+        share_text = f"{display_name} (@{username})" if username else display_name
         return display_name, username, share_text
 
     def list(self, owner_user_id: str) -> list[ContactDescriptor]:
@@ -71,7 +71,7 @@ class ContactsService:
             descriptors.append(
                 ContactDescriptor(
                     user_id=target_user_id,
-                    display_name=aliases.get(target_user_id, user.display_name),
+                    display_name=aliases.get(target_user_id, user.public_display_name),
                     online=self._presence.is_user_online(target_user_id),
                 )
             )

@@ -52,6 +52,12 @@ python scripts/audit_service_persistence.py --output artifacts/service-data-cove
 | account inactivity.days | 天，现有正式服务未声明可用能力 | 不与会话自动终止的7天或调度秒数混用 |
 | 本地 pending ID 与服务端 message ID | ACK 后替换并按 canonical ID 合并 | 当前发送协议没有幂等键；重复 delta 不等于发送重试不重复 |
 
+## 认证与提供器边界
+
+Telegram 的开源客户端与公开 API 为功能与兼容接口提供参考。项目的 Python 服务负责自有账号、权限、消息、同步和持久化。将来连接 Telegram 官方云服务时，由单独的客户端适配器提供能力，经公共 C++ 接口供各端使用。参见 [Telegram FAQ](https://telegram.org/faq#q-can-i-get-telegram-39s-server-side-code) 和 [Telegram API](https://core.telegram.org/api)。
+
+用户名和手机号登录使用同一种不透明凭证，并在签发前检查已启用的两步验证。新手机号账号使用随机 ID，公开资料不返回内部手机号登录名。旧账号保留原 ID 以维持现有引用，并对公共搜索隐藏含手机号的旧 ID。已有会话和联系人引用中的旧 ID 需要单独迁移。未配置短信供应商的服务关闭短信登录。真实短信投递需要部署环境和测试手机号验收。
+
 ## 后续验收
 
 逐项验证跨设备同步、请求冲突和写入失败恢复。头像引用与附件字节的授权、清理和一致性需要实际上传与下载链路。账号 features 的容器恢复覆盖现有字段，完整的 Stories、礼物和其他业务仍需各自的数据模型与服务。桌面继续逐页接通已支持的权限、偏好与编辑操作，并验收导航、加载、失败和保存状态。Wallet 保持最后讨论。
