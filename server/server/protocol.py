@@ -476,6 +476,7 @@ class MessageType(StrEnum):
     AVATAR_UPLOAD_RESPONSE = "avatar_upload_response"
     # M102 polls (live as a special message type in conversation history)
     POLL_CREATE_REQUEST = "poll_create_request"
+    POLL_CREATE_CONFIGURED_REQUEST = "poll_create_configured_request"
     POLL_VOTE_REQUEST = "poll_vote_request"
     POLL_CLOSE_REQUEST = "poll_close_request"
     POLL_GET_REQUEST = "poll_get_request"
@@ -1037,6 +1038,13 @@ class PollDescriptor:
     total_voters: int = 0
     revision: int = 0
     my_choices: list[int] | None = None
+    description: str = ""
+    revoting: bool = True
+    close_at_ms: int = 0
+    results_hidden: bool = False
+    quiz: bool = False
+    correct_options: list[int] = field(default_factory=list)
+    explanation: str = ""
 
 
 @dataclass(slots=True)
@@ -1967,6 +1975,7 @@ class PollCreateRequestPayload:
     question: str
     options: list[str]
     multiple_choice: bool = False
+    settings: dict[str, Any] | None = None
 
 
 @dataclass(slots=True)
@@ -2505,12 +2514,13 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
             conversation_id=payload.get("conversation_id", ""),
             avatar_attachment_id=payload.get("avatar_attachment_id", ""),
         )
-    if message_type == MessageType.POLL_CREATE_REQUEST:
+    if message_type in (MessageType.POLL_CREATE_REQUEST, MessageType.POLL_CREATE_CONFIGURED_REQUEST):
         return PollCreateRequestPayload(
             conversation_id=payload.get("conversation_id", ""),
             question=payload.get("question", ""),
             options=payload.get("options", []),
             multiple_choice=payload.get("multiple_choice", False),
+            settings=payload.get("settings") if message_type == MessageType.POLL_CREATE_CONFIGURED_REQUEST else None,
         )
     if message_type == MessageType.POLL_VOTE_REQUEST:
         return PollVoteRequestPayload(

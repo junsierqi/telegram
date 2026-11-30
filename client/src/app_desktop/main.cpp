@@ -31515,6 +31515,49 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 require(composer_->toPlainText() == draft_before_poll, "poll controls changed the composer draft");
                 modal_host_->dismissAll();
                 std::cout << "[ok ] desktop created, voted on and closed a live multi-answer poll\n";
+                create_poll_action->trigger();
+                auto* quiz_editor = first_top_level("createPollModal");
+                require(quiz_editor, "timed quiz editor could not be opened");
+                quiz_editor->findChild<QTextEdit*>("pollQuestion")->setPlainText("Desktop timed quiz");
+                quiz_editor->findChild<QTextEdit*>("pollDescription")->setPlainText("Quiz description from desktop");
+                quiz_editor->findChildren<QTextEdit*>("pollOption").front()->setPlainText("Correct");
+                quiz_editor->findChildren<QTextEdit*>("pollOption")[1]->setPlainText("Other");
+                quiz_editor->findChild<QPushButton*>("pollQuiz")->click();
+                quiz_editor->findChildren<QCheckBox*>("pollCorrectOption").front()->click();
+                quiz_editor->findChild<QTextEdit*>("pollSolution")->setPlainText("Quiz explanation from desktop");
+                quiz_editor->findChild<QPushButton*>("pollDuration")->click();
+                auto* hidden = dynamic_cast<NativeSettingsToggleRow*>(quiz_editor->findChild<QWidget*>("pollHideResults"));
+                require(hidden, "timed quiz did not offer a result privacy switch");
+                hidden->toggleButton()->click();
+                quiz_editor->findChild<QPushButton*>("pollCreate")->click();
+                std::string quiz_id;
+                require(wait_for([&] {
+                    if (first_top_level("createPollModal")) return false;
+                    for (const auto& item : store_.selected_conversation()->messages) {
+                        if (item.text == "Desktop timed quiz" && item.poll && item.poll->quiz) quiz_id = item.message_id;
+                    }
+                    return !quiz_id.empty();
+                }), "desktop did not create the configured quiz");
+                const auto hidden_quiz = member->get_poll(groupId, quiz_id);
+                require(hidden_quiz.poll && hidden_quiz.poll->results_hidden && !hidden_quiz.poll->revoting
+                        && hidden_quiz.poll->close_at_ms > QDateTime::currentMSecsSinceEpoch() + 23 * 3600 * 1000
+                        && hidden_quiz.poll->correct_options.empty() && hidden_quiz.poll->explanation.empty(),
+                        "timed quiz did not persist its deadline or leaked the answer");
+                const auto answer = member->vote_poll(groupId, quiz_id, {1});
+                require(answer.poll && answer.poll->my_choices == std::vector<int>{1}
+                        && answer.poll->correct_options == std::vector<int>{0}
+                        && answer.poll->explanation == "Quiz explanation from desktop" && answer.poll->total_voters == 0
+                        && !member->vote_poll(groupId, quiz_id, {0}).ok,
+                        "quiz feedback, hidden totals or one-vote rule did not match the desktop settings");
+                show_poll_results(qstr(quiz_id));
+                auto* quiz_results = first_top_level("pollResultsModal");
+                require(quiz_results && wait_for([&] {
+                    return quiz_results->findChild<QLabel*>("pollResultsStatus")->text() == "Results will appear when voting ends."
+                        && quiz_results->findChild<QLabel*>("pollResultsDescription")->text() == "Quiz description from desktop"
+                        && quiz_results->findChild<QLabel*>("pollResultsDeadline")->isVisible();
+                }), "desktop results did not show the saved description, deadline or result privacy");
+                modal_host_->dismissAll();
+                std::cout << "[ok ] desktop created a timed quiz with private results and saved feedback\n";
             }
             const auto former_client = client_;
             const auto before_advanced = advanced_log_->toPlainText();
@@ -36327,12 +36370,21 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             });
         };
         native_settings_section(sheet.body, qstr(message->text));
+        auto* description = new QLabel();
+        auto* explanation = new QLabel();
+        auto* deadline = new QLabel();
         auto* status = new QLabel("Loading poll…");
         status->setObjectName("pollResultsStatus");
-        status->setWordWrap(true);
-        status->setTextFormat(Qt::PlainText);
-        status->setContentsMargins(22, 8, 22, 8);
-        sheet.body->addWidget(status);
+        description->setObjectName("pollResultsDescription");
+        explanation->setObjectName("pollResultsExplanation");
+        deadline->setObjectName("pollResultsDeadline");
+        for (auto* label : {description, deadline, status, explanation}) {
+            label->setWordWrap(true);
+            label->setTextFormat(Qt::PlainText);
+            label->setContentsMargins(22, 8, 22, 8);
+            label->setVisible(label == status);
+            sheet.body->addWidget(label);
+        }
         auto* list = new QWidget();
         auto* options = new QVBoxLayout(list);
         options->setContentsMargins(22, 0, 22, 0);
@@ -36350,7 +36402,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         controls->addStretch();
         controls->addWidget(vote);
         sheet.body->addLayout(controls);
-        const auto show = [this, page, valid, status, vote, end, is_author, group, options](const backend::PollActionResult& result) {
+        const auto show = [this, page, valid, status, description, explanation, deadline, vote, end, is_author, group, options](
+                              const backend::PollActionResult& result) {
             if (!valid()) { if (page) page->reject(); return; }
             if (!result.ok || !result.poll) {
                 status->setText(qstr(result.error_message.empty() ? "Could not load or update this poll." : result.error_message));
@@ -36368,23 +36421,36 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 delete item;
             }
             const auto& poll = *result.poll;
-            status->setText((poll.closed ? QString("Poll ended · ") : QString()) +
-                (poll.total_voters == 1 ? QString("1 voter") : QString("%1 voters").arg(poll.total_voters)));
+            const auto text = poll.results_hidden ? QString("Results will appear when voting ends.")
+                : poll.total_voters == 1 ? QString("1 voter") : QString("%1 voters").arg(poll.total_voters);
+            status->setText((poll.closed ? QString("Poll ended · ") : QString()) + text);
+            page->setProperty("pollClosed", poll.closed);
+            description->setText(qstr(poll.description));
+            description->setVisible(!poll.description.empty());
+            explanation->setText(qstr(poll.explanation));
+            explanation->setVisible(!poll.explanation.empty());
+            deadline->setVisible(!poll.closed && poll.close_at_ms > 0);
+            if (deadline->isVisible())
+                deadline->setText("Ends " + QLocale().toString(QDateTime::fromMSecsSinceEpoch(poll.close_at_ms), QLocale::ShortFormat));
+            const bool may_vote = !poll.closed && (poll.revoting || !poll.my_choices || poll.my_choices->empty());
             group->setExclusive(!poll.multiple_choice);
             for (int index = 0; index < int(poll.options.size()); ++index) {
                 const auto& option = poll.options[index];
-                const auto title = qstr(option.text) + "  ·  " + QString::number(option.vote_count);
+                auto title = qstr(option.text);
+                if (!poll.results_hidden) title += "  ·  " + QString::number(option.vote_count);
+                if (std::find(poll.correct_options.begin(), poll.correct_options.end(), index) != poll.correct_options.end())
+                    title += "  ·  Correct answer";
                 QAbstractButton* button = poll.multiple_choice
                     ? static_cast<QAbstractButton*>(new NativeCheckBox(title)) : new NativeRadioButton(title);
                 button->setObjectName("pollChoice" + QString::number(index));
-                button->setEnabled(!poll.closed);
+                button->setEnabled(may_vote);
                 if (poll.my_choices && std::find(poll.my_choices->begin(), poll.my_choices->end(), index) != poll.my_choices->end())
                     button->setChecked(true);
                 group->addButton(button, index);
                 options->addWidget(button);
             }
-            vote->setVisible(!poll.closed);
-            vote->setEnabled(!poll.closed);
+            vote->setVisible(may_vote);
+            vote->setEnabled(may_vote);
             end->setVisible(is_author && !poll.closed);
             end->setEnabled(!poll.closed);
         };
@@ -36420,6 +36486,25 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             present_dialog(confirmation);
         });
         present_dialog(page);
+        auto* updates = new QTimer(page);
+        updates->setInterval(250);
+        connect(updates, &QTimer::timeout, page, [this, valid, page, conversation, target, show] {
+            if (!page->isVisible()) return;
+            if (!valid()) { page->reject(); return; }
+            if (page->property("pollClosed").toBool()) return;
+            const auto* current = store_.selected_conversation();
+            for (const auto& row : current->messages) {
+                if (row.message_id != target || !row.poll || !row.poll->closed) continue;
+                backend::PollActionResult update;
+                update.ok = true;
+                update.conversation_id = conversation;
+                update.message_id = target;
+                update.poll = row.poll;
+                show(update);
+                break;
+            }
+        });
+        updates->start();
         run_project_invite_task(page, [conversation, target](auto& backend) {
             return backend.get_poll(conversation, target);
         }, show);
@@ -36497,18 +36582,18 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 return;
             }
             std::vector<std::string> choices;
-            int correct = 0;
+            backend::PollSettings settings;
             bool rich_choices = false;
             for (const auto& answer : state->answers) {
                 rich_choices |= answer.attach->media().present() || answer.field->requiresRichSubmission();
                 const auto option = answer.field->richState().text.trimmed();
                 if (option.isEmpty()) continue;
                 if (option.size() > 100) { fail("Please shorten this option.", answer.field); return; }
+                if (state->quiz->isChecked() && answer.correct->isChecked()) settings.correct_options.push_back(int(choices.size()));
                 choices.push_back(str(option));
-                correct += answer.correct->isChecked();
             }
             if (choices.size() < 2) { fail("Please enter at least two options.", state->answers.front().field); return; }
-            if (state->quiz->isChecked() && !correct) { fail("Please choose the correct answer."); return; }
+            if (state->quiz->isChecked() && settings.correct_options.empty()) { fail("Please choose the correct answer."); return; }
             if (state->quiz->isChecked() && state->solution->richState().text.trimmed().size() > 200) {
                 fail("Please shorten the explanation.", state->solution);
                 return;
@@ -36522,17 +36607,32 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 return;
             }
             if (scheduled_history_active() || rich_choices || state->question->requiresRichSubmission()
-                    || !state->description->richState().text.trimmed().isEmpty() || state->descriptionMedia->media().present()
+                    || state->description->requiresRichSubmission() || state->descriptionMedia->media().present()
                     || (state->publicVotes && state->publicVotes->isChecked()) || (state->addOptions && state->addOptions->isChecked())
-                    || !state->revoting->isChecked() || state->shuffle->isChecked() || state->quiz->isChecked() || state->duration->isChecked()) {
-                fail("The service supports immediate anonymous polls with one or multiple answers.");
+                    || state->shuffle->isChecked()
+                    || (state->quiz->isChecked() && (state->solution->requiresRichSubmission() || state->solutionMedia->media().present()))) {
+                fail("This poll includes an option the account service does not support yet.");
                 return;
             }
+            const auto description = state->description->richState().text.trimmed();
+            if (description.size() > 1024) { fail("Please shorten the description.", state->description); return; }
+            settings.description = str(description);
+            settings.revoting = state->revoting->isChecked();
+            if (state->quiz->isChecked()) settings.explanation = str(state->solution->richState().text.trimmed());
+            if (state->duration->isChecked()) {
+                settings.close_at_ms = state->closeDate ? state->closeDate
+                    : QDateTime::currentMSecsSinceEpoch() + qint64(state->closePeriod) * 1000;
+                settings.hide_results = state->hideResults->toggleButton()->isChecked();
+            }
+            const bool configured = !settings.description.empty() || !settings.revoting
+                || !settings.correct_options.empty() || settings.close_at_ms > 0;
             create->setEnabled(false);
             scroll->setEnabled(false);
             const auto page = QPointer<NativePollDialog>(dialog);
-            run_project_invite_task(page, [id, question = str(question), choices, multiple = state->multiple->isChecked()](auto& backend) {
-                return backend.create_poll(id, question, choices, multiple);
+            run_project_invite_task(page, [id, question = str(question), choices, multiple = state->multiple->isChecked(),
+                                               configured, settings](auto& backend) {
+                return configured ? backend.create_configured_poll(id, question, choices, multiple, settings)
+                    : backend.create_poll(id, question, choices, multiple);
             }, [this, page, create, scroll, valid, id, user, question](auto result) {
                 if (!valid()) { page->reject(); return; }
                 if (!result.ok || result.conversation_id != id) {

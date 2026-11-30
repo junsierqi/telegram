@@ -79,10 +79,17 @@ QJsonObject message_json(const backend::SyncedMessage& message, const QString& f
     }
     if (const auto& poll = message.poll) {
         QJsonArray choices;
-        for (const auto& option : poll->options)
-            choices.append(QJsonObject{{"text", from_string(option.text)}, {"votes", option.vote_count}});
-        row.insert("poll", QJsonObject{{"choices", choices}, {"total_voters", poll->total_voters},
-            {"multiple_choice", poll->multiple_choice}, {"closed", poll->closed}});
+        for (const auto& option : poll->options) {
+            QJsonObject choice{{"text", from_string(option.text)}};
+            if (!poll->results_hidden) choice.insert("votes", option.vote_count);
+            choices.append(choice);
+        }
+        QJsonObject result{{"choices", choices}, {"multiple_choice", poll->multiple_choice},
+            {"closed", poll->closed}, {"results_hidden", poll->results_hidden}};
+        if (!poll->results_hidden) result.insert("total_voters", poll->total_voters);
+        if (!poll->description.empty()) result.insert("description", from_string(poll->description));
+        if (poll->close_at_ms > 0) result.insert("deadline_unix_ms", static_cast<qint64>(poll->close_at_ms));
+        row.insert("poll", result);
     }
     return row;
 }
@@ -96,8 +103,9 @@ QByteArray message_html(const backend::SyncedMessage& message, const QString& fi
     if (const auto& poll = message.poll) {
         html += poll->closed ? "<p>Poll ended</p><ul>" : "<p>Poll</p><ul>";
         for (const auto& option : poll->options) {
-            html += "<li>" + QString::fromStdString(option.text).toHtmlEscaped()
-                + " (" + QString::number(option.vote_count) + ")</li>";
+            html += "<li>" + QString::fromStdString(option.text).toHtmlEscaped();
+            if (!poll->results_hidden) html += " (" + QString::number(option.vote_count) + ")";
+            html += "</li>";
         }
         html += "</ul>";
     }

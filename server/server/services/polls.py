@@ -25,13 +25,14 @@ distinct indices per request; single-choice polls require exactly one.
 """
 from __future__ import annotations
 
+import heapq
 import threading
 import time
 import uuid
 from copy import deepcopy
 from typing import Callable
 
-from ..protocol import ErrorCode, ServiceError
+from ..protocol import ErrorCode, PollDescriptor, PollOptionDescriptor, ServiceError
 from ..state import ConversationRecord, InMemoryState
 
 
@@ -49,6 +50,13 @@ class PollsService:
         self._commit_message = commit_message
         self._commit_update = commit_update or (lambda _conversation, _message: self._state.save_runtime_state())
         self._lock = threading.Lock()
+        self._deadlines = [
+            (message["poll"]["close_at_ms"], conversation.conversation_id, message["message_id"])
+            for conversation in self._state.conversations.values() for message in conversation.messages
+            if isinstance(message.get("poll"), dict) and message["poll"].get("close_at_ms")
+            and not message["poll"].get("closed") and not message.get("deleted")
+        ]
+        heapq.heapify(self._deadlines)
 
     # ---- create ------------------------------------------------------
 
@@ -60,6 +68,7 @@ class PollsService:
         question: str,
         options: list[str],
         multiple_choice: bool,
+        settings: dict | None = None,
     ) -> dict:
         if conversation_id not in self._state.conversations:
             raise ServiceError(ErrorCode.UNKNOWN_CONVERSATION)
@@ -83,6 +92,7 @@ class PollsService:
 
         message_id = f"msg_poll_{uuid.uuid4().hex[:12]}"
         now_ms = int(self._clock() * 1000)
+        configuration = self._configuration(settings, len(cleaned_options), multiple_choice, now_ms)
         record = {
             "message_id": message_id,
             "sender_user_id": sender_user_id,
@@ -94,15 +104,47 @@ class PollsService:
                 "closed": False,
                 "votes": {},
                 "revision": 1,
+                **configuration,
             },
         }
-        if self._commit_message is not None:
-            self._commit_message(conv, record, now_ms)
-        else:
-            with self._lock:
+        with self._lock:
+            if self._commit_message is not None:
+                self._commit_message(conv, record, now_ms)
+            else:
                 conv.messages.append(record)
-                self._state.save_runtime_state()
+                try:
+                    self._state.save_runtime_state()
+                except Exception:
+                    conv.messages.remove(record)
+                    raise
+            if deadline := configuration.get("close_at_ms"):
+                heapq.heappush(self._deadlines, (deadline, conversation_id, message_id))
         return record
+
+    @staticmethod
+    def _configuration(settings: dict | None, count: int, multiple_choice: bool, now: int) -> dict:
+        if settings is None:
+            return {}
+        allowed = {"description", "revoting", "correct_options", "explanation", "close_at_ms", "hide_results"}
+        if not isinstance(settings, dict) or any(key not in allowed for key in settings):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        description = settings.get("description", "")
+        explanation = settings.get("explanation", "")
+        correct = settings.get("correct_options", [])
+        revoting = settings.get("revoting", True)
+        close = settings.get("close_at_ms", 0)
+        hide = settings.get("hide_results", False)
+        if (not isinstance(description, str) or len(description.encode("utf-16-le", errors="surrogatepass")) > 2048
+                or not isinstance(explanation, str) or len(explanation.encode("utf-16-le", errors="surrogatepass")) > 400
+                or not isinstance(correct, list) or len(correct) > (count if multiple_choice else 1)
+                or any(type(index) is not int or not 0 <= index < count for index in correct)
+                or type(revoting) is not bool or type(hide) is not bool or type(close) is not int
+                or (close != 0 and not now < close <= now + 365 * 86400 * 1000)
+                or (hide and not close) or (explanation and not correct)):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        return {"description": description.strip(), "explanation": explanation.strip(),
+                "correct_options": sorted(set(correct)), "revoting": revoting,
+                "close_at_ms": close, "hide_results": hide}
 
     # ---- vote --------------------------------------------------------
 
@@ -121,7 +163,7 @@ class PollsService:
         with self._lock:
             msg, conversation = self._lookup_poll(conversation_id, message_id, voter_user_id)
             poll = msg["poll"]
-            if poll["closed"]:
+            if self._ended(poll):
                 raise ServiceError(ErrorCode.POLL_CLOSED)
             opt_count = len(poll["options"])
             if any(i < 0 or i >= opt_count for i in unique) or (not poll["multiple_choice"] and len(unique) != 1):
@@ -129,6 +171,8 @@ class PollsService:
             previous = poll["votes"].get(voter_user_id)
             if previous == unique:
                 return deepcopy(msg)
+            if previous is not None and not poll.get("revoting", True):
+                raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "This poll allows one vote per person.")
             revision = poll.get("revision", 0)
             poll["votes"][voter_user_id] = unique
             poll["revision"] = revision + 1
@@ -158,20 +202,50 @@ class PollsService:
             msg, conversation = self._lookup_poll(conversation_id, message_id, actor_user_id)
             if msg["sender_user_id"] != actor_user_id:
                 raise ServiceError(ErrorCode.POLL_CLOSE_DENIED)
-            if msg["poll"]["closed"]:
-                return deepcopy(msg)
-            revision = msg["poll"].get("revision", 0)
-            msg["poll"]["closed"] = True
-            msg["poll"]["revision"] = revision + 1
-            try:
-                self._commit_update(conversation, msg)
-            except Exception as error:
-                msg["poll"]["closed"] = False
-                msg["poll"]["revision"] = revision
-                if isinstance(error, ServiceError):
-                    raise
-                raise ServiceError(ErrorCode.UNKNOWN, "Could not close this poll. Try again.") from None
+            self._close_locked(conversation, msg)
             return deepcopy(msg)
+
+    def _ended(self, poll: dict) -> bool:
+        deadline = poll.get("close_at_ms", 0)
+        return poll["closed"] or bool(deadline and deadline <= int(self._clock() * 1000))
+
+    def _close_locked(self, conversation: ConversationRecord, message: dict) -> None:
+        poll = message["poll"]
+        if poll["closed"]:
+            return
+        revision = poll.get("revision", 0)
+        poll["closed"], poll["revision"] = True, revision + 1
+        try:
+            self._commit_update(conversation, message)
+        except Exception as error:
+            poll["closed"], poll["revision"] = False, revision
+            if isinstance(error, ServiceError):
+                raise
+            raise ServiceError(ErrorCode.UNKNOWN, "Could not close this poll. Try again.") from None
+
+    def expire_due(self) -> list[tuple[str, dict]]:
+        expired = []
+        retry = []
+        now = int(self._clock() * 1000)
+        with self._lock:
+            while self._deadlines and self._deadlines[0][0] <= now:
+                due, conversation_id, message_id = heapq.heappop(self._deadlines)
+                conversation = self._state.conversations.get(conversation_id)
+                if conversation is None:
+                    continue
+                message = next((item for item in conversation.messages if item["message_id"] == message_id), None)
+                poll = message.get("poll") if message is not None else None
+                if not isinstance(poll, dict) or poll.get("closed") or message.get("deleted"):
+                    continue
+                try:
+                    self._close_locked(conversation, message)
+                except ServiceError:
+                    retry.append((due, conversation_id, message_id))
+                    continue
+                expired.append((conversation_id, deepcopy(message)))
+            for entry in retry:
+                heapq.heappush(self._deadlines, entry)
+        return expired
 
     def get(self, conversation_id: str, message_id: str, viewer: str) -> dict:
         with self._lock:
@@ -199,6 +273,14 @@ class PollsService:
         raise ServiceError(ErrorCode.UNKNOWN_MESSAGE)
 
     @staticmethod
+    def wire_descriptor(message: dict, viewer: str = "") -> PollDescriptor | None:
+        raw = PollsService.descriptor_from_message(message, viewer)
+        if raw is None:
+            return None
+        options = [PollOptionDescriptor(**option) for option in raw.pop("options")]
+        return PollDescriptor(options=options, **raw)
+
+    @staticmethod
     def descriptor_from_message(message: dict, viewer: str = "") -> dict | None:
         """Build the wire-shape PollDescriptor (as a dict) for clients.
         Returns None for non-poll messages so MessageDescriptor can leave
@@ -207,8 +289,11 @@ class PollsService:
         if not isinstance(poll, dict) or message.get("deleted") or message.get("scheduled"):
             return None
         votes = poll.get("votes", {}).copy()
+        available = not poll.get("hide_results", False) or poll["closed"]
+        correct = poll.get("correct_options", [])
+        reveal_quiz = poll["closed"] or bool(viewer and (viewer in votes or viewer == message["sender_user_id"]))
         tallies = [0] * len(poll.get("options", []))
-        for picks in votes.values():
+        for picks in votes.values() if available else ():
             for idx in picks:
                 if 0 <= idx < len(tallies):
                     tallies[idx] += 1
@@ -219,9 +304,16 @@ class PollsService:
             ],
             "multiple_choice": bool(poll.get("multiple_choice", False)),
             "closed": bool(poll.get("closed", False)),
-            "total_voters": len(votes),
+            "total_voters": len(votes) if available else 0,
             "revision": int(poll.get("revision", 0)),
             "my_choices": list(votes.get(viewer, ())) if viewer else None,
+            "description": str(poll.get("description", "")),
+            "revoting": bool(poll.get("revoting", True)),
+            "close_at_ms": int(poll.get("close_at_ms", 0)),
+            "results_hidden": not available,
+            "quiz": bool(correct),
+            "correct_options": list(correct) if reveal_quiz else [],
+            "explanation": str(poll.get("explanation", "")) if reveal_quiz else "",
         }
 
     def describe(self) -> str:

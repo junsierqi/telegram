@@ -2447,6 +2447,20 @@ PollActionResult ControlPlaneClient::get_poll(const std::string& conversation_id
     return parse_poll_action(send_and_wait("poll_get_request", payload));
 }
 
+PollActionResult ControlPlaneClient::create_configured_poll(const std::string& conversation_id, const std::string& question,
+    const std::vector<std::string>& options, bool multiple_choice, const backend::PollSettings& settings) {
+    const auto payload = "{\"conversation_id\":" + quote(conversation_id)
+        + ",\"question\":" + quote(question) + ",\"options\":" + quote_string_array(options)
+        + ",\"multiple_choice\":" + (multiple_choice ? "true" : "false")
+        + ",\"settings\":{\"description\":" + quote(settings.description)
+        + ",\"revoting\":" + (settings.revoting ? "true" : "false")
+        + ",\"close_at_ms\":" + std::to_string(settings.close_at_ms)
+        + ",\"hide_results\":" + (settings.hide_results ? "true" : "false")
+        + ",\"correct_options\":" + int_array(settings.correct_options)
+        + ",\"explanation\":" + quote(settings.explanation) + "}}";
+    return parse_poll_action(send_and_wait("poll_create_configured_request", payload));
+}
+
 PollActionResult ControlPlaneClient::vote_poll(const std::string& conversation_id,
                                                const std::string& message_id,
                                                const std::vector<int>& option_indices) {

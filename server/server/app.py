@@ -141,8 +141,6 @@ from .protocol import (
     PollVoteRequestPayload,
     PollCloseRequestPayload,
     PollUpdatedPayload,
-    PollDescriptor,
-    PollOptionDescriptor,
     ConversationRoleUpdateRequestPayload,
     RemoteApproveRequestPayload,
     RemoteDisconnectRequestPayload,
@@ -709,13 +707,17 @@ class ServerApplication:
 
         if message_type in (
             MessageType.POLL_CREATE_REQUEST,
+            MessageType.POLL_CREATE_CONFIGURED_REQUEST,
             MessageType.POLL_VOTE_REQUEST,
             MessageType.POLL_CLOSE_REQUEST,
             MessageType.POLL_GET_REQUEST,
         ):
             try:
-                if message_type == MessageType.POLL_CREATE_REQUEST:
+                created = message_type in (MessageType.POLL_CREATE_REQUEST, MessageType.POLL_CREATE_CONFIGURED_REQUEST)
+                if created:
                     assert isinstance(payload, PollCreateRequestPayload)
+                    if message_type == MessageType.POLL_CREATE_CONFIGURED_REQUEST and not isinstance(payload.settings, dict):
+                        raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
                     self.chat_service.require_message_delivery(payload.conversation_id, session.user_id)
                     msg = self.polls_service.create(
                         conversation_id=payload.conversation_id,
@@ -723,6 +725,7 @@ class ServerApplication:
                         question=payload.question,
                         options=payload.options,
                         multiple_choice=payload.multiple_choice,
+                        settings=payload.settings,
                     )
                 elif message_type == MessageType.POLL_VOTE_REQUEST:
                     assert isinstance(payload, PollVoteRequestPayload)
@@ -743,46 +746,9 @@ class ServerApplication:
                 else:
                     assert isinstance(payload, PollCloseRequestPayload)
                     msg = self.polls_service.get(payload.conversation_id, payload.message_id, session.user_id)
-                # Build the canonical post-state PollDescriptor.
-                raw = self.polls_service.descriptor_from_message(msg)
-                assert raw is not None
-                poll_desc = PollDescriptor(
-                    options=[
-                        PollOptionDescriptor(text=o["text"], vote_count=o["vote_count"])
-                        for o in raw["options"]
-                    ],
-                    multiple_choice=raw["multiple_choice"],
-                    closed=raw["closed"],
-                    total_voters=raw["total_voters"],
-                    revision=raw["revision"],
-                )
-                conv_id = (
-                    payload.conversation_id
-                    if hasattr(payload, "conversation_id")
-                    else ""
-                )
-                update = PollUpdatedPayload(
-                    conversation_id=conv_id,
-                    message_id=msg["message_id"],
-                    poll=poll_desc,
-                    sender_user_id=msg["sender_user_id"],
-                    question=msg["text"],
-                    created_at_ms=msg["created_at_ms"],
-                    created=message_type == MessageType.POLL_CREATE_REQUEST,
-                )
-                own_choices = list(msg["poll"]["votes"].get(session.user_id, ()))
-                update = replace(update, poll=replace(poll_desc, my_choices=own_choices))
-                # Fanout to every participant — same channel chat
-                # messages travel on, so subscribers receive one push.
+                update = self._poll_update_payload(payload.conversation_id, msg, session.user_id, created)
                 if message_type != MessageType.POLL_GET_REQUEST:
-                    self._fanout_to_conversation(
-                        conversation_id=conv_id,
-                        origin_session_id=session_id,
-                        actor_user_id=session.user_id,
-                        message_type=MessageType.POLL_UPDATED,
-                        payload=update,
-                        correlation_id=f"push_poll_{msg['message_id']}",
-                    )
+                    self._push_poll_update(update, session_id, session.user_id)
                 return make_response(
                     MessageType.POLL_UPDATED,
                     correlation_id=correlation_id,
@@ -3133,6 +3099,22 @@ class ServerApplication:
             correlation_id=correlation_id,
         )
 
+    def _poll_update_payload(self, conversation: str, message: dict, viewer: str, created: bool) -> PollUpdatedPayload:
+        poll = self.polls_service.wire_descriptor(message, viewer)
+        assert poll is not None
+        return PollUpdatedPayload(conversation, message["message_id"], poll, message["sender_user_id"],
+                                  message["text"], message["created_at_ms"], created)
+
+    def _push_poll_update(self, update: PollUpdatedPayload, origin: str, actor: str) -> None:
+        self._fanout_to_conversation(
+            conversation_id=update.conversation_id, origin_session_id=origin, actor_user_id=actor,
+            message_type=MessageType.POLL_UPDATED, payload=update, correlation_id=f"push_poll_{update.message_id}",
+        )
+
+    def expire_polls(self) -> None:
+        for conversation, message in self.polls_service.expire_due():
+            self._push_poll_update(self._poll_update_payload(conversation, message, "", False), "", message["sender_user_id"])
+
     def expire_ringing_calls(self) -> None:
         with self.call_session_service.signaling_lock:
             for payload in self.call_session_service.expire_ringing():
@@ -3180,7 +3162,10 @@ class ServerApplication:
                 user_payload = replace(payload)
                 self._apply_conversation_preferences(user_id, user_payload)
             elif isinstance(payload, PollUpdatedPayload) and user_id != actor_user_id:
-                user_payload = replace(payload, poll=replace(payload.poll, my_choices=None))
+                poll = payload.poll
+                user_payload = replace(payload, poll=replace(poll, my_choices=None,
+                    correct_options=poll.correct_options if poll.closed else [],
+                    explanation=poll.explanation if poll.closed else ""))
             for session in self.state.sessions_for_user(user_id):
                 if session.session_id == origin_session_id:
                     continue

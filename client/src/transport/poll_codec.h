@@ -20,16 +20,25 @@ inline std::optional<backend::PollSnapshot> read_poll(const JsonObject& parent) 
         return number && *number >= 0 && *number <= (std::numeric_limits<int>::max)()
             && std::floor(*number) == *number ? int(*number) : 0;
     };
-    const auto flag = [&](std::string_view key) {
+    const auto flag = [&](std::string_view key, bool fallback = false) {
         const auto* item = find_member(*object, key);
         const auto* boolean = item ? std::get_if<bool>(&item->storage) : nullptr;
-        return boolean && *boolean;
+        return boolean ? *boolean : fallback;
     };
     backend::PollSnapshot result;
     result.multiple_choice = flag("multiple_choice");
     result.closed = flag("closed");
     result.revision = integer(find_member(*object, "revision"));
     result.total_voters = integer(find_member(*object, "total_voters"));
+    result.description = string_or_empty(*object, "description");
+    result.explanation = string_or_empty(*object, "explanation");
+    result.revoting = flag("revoting", true);
+    result.results_hidden = flag("results_hidden");
+    result.quiz = flag("quiz");
+    const auto* deadline_field = find_member(*object, "close_at_ms");
+    const auto* deadline = deadline_field ? std::get_if<double>(&deadline_field->storage) : nullptr;
+    if (deadline && *deadline >= 0 && *deadline <= 9007199254740991.0 && std::floor(*deadline) == *deadline)
+        result.close_at_ms = static_cast<long long>(*deadline);
     for (const auto& choice : *options->as_array()) {
         const auto* entry = choice.as_object();
         if (!entry) return {};
@@ -37,14 +46,19 @@ inline std::optional<backend::PollSnapshot> read_poll(const JsonObject& parent) 
         if (text.empty()) return {};
         result.options.push_back({std::move(text), integer(find_member(*entry, "vote_count"))});
     }
-    if (const auto* picks = find_member(*object, "my_choices"); picks && picks->is_array() && picks->as_array()->size() <= 12) {
-        result.my_choices.emplace();
+    const auto read_choices = [&](std::string_view key) -> std::optional<std::vector<int>> {
+        const auto* picks = find_member(*object, key);
+        if (!picks || !picks->is_array() || picks->as_array()->size() > 12) return {};
+        std::vector<int> selected;
         for (const auto& pick : *picks->as_array()) {
             const auto* number = std::get_if<double>(&pick.storage);
             if (number && *number >= 0 && *number < double(result.options.size()) && std::floor(*number) == *number)
-                result.my_choices->push_back(int(*number));
+                selected.push_back(int(*number));
         }
-    }
+        return selected;
+    };
+    result.my_choices = read_choices("my_choices");
+    if (auto correct = read_choices("correct_options")) result.correct_options = std::move(*correct);
     return result;
 }
 
@@ -60,14 +74,23 @@ void write_poll(std::ostream& out, const backend::PollSnapshot& poll, WriteStrin
         out << ",\"vote_count\":" << poll.options[i].vote_count << '}';
     }
     out << ']';
-    if (poll.my_choices) {
-        out << ",\"my_choices\":[";
-        for (std::size_t i = 0; i < poll.my_choices->size(); ++i) {
+    const auto write_choices = [&out](const char* key, const std::vector<int>& choices) {
+        out << ",\"" << key << "\":[";
+        for (std::size_t i = 0; i < choices.size(); ++i) {
             if (i) out << ',';
-            out << (*poll.my_choices)[i];
+            out << choices[i];
         }
         out << ']';
-    }
+    };
+    if (poll.my_choices) write_choices("my_choices", *poll.my_choices);
+    if (!poll.correct_options.empty()) write_choices("correct_options", poll.correct_options);
+    out << ",\"revoting\":" << (poll.revoting ? "true" : "false")
+        << ",\"results_hidden\":" << (poll.results_hidden ? "true" : "false")
+        << ",\"quiz\":" << (poll.quiz ? "true" : "false") << ",\"close_at_ms\":" << poll.close_at_ms
+        << ",\"description\":";
+    write_string(out, poll.description);
+    out << ",\"explanation\":";
+    write_string(out, poll.explanation);
     out << '}';
 }
 

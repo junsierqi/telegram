@@ -224,6 +224,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert not list((Path(tmp) / "denied-export").iterdir())
             assert "desktop exported selected account data from Advanced settings" in result.stdout
             assert "desktop created, voted on and closed a live multi-answer poll" in result.stdout
+            assert "desktop created a timed quiz with private results and saved feedback" in result.stdout
             account_archive, = list((Path(tmp) / "account-exports").iterdir())
             manifest = json.loads((account_archive / "result.json").read_text(encoding="utf-8"))
             assert set(manifest["account"]) == {"profile", "contacts", "devices", "sessions", "exported_at_ms"}
@@ -363,6 +364,8 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert timed_group.group_policy["slowmode_seconds"] == 10 and timed_group.group_policy["revision"] == 2
         poll, = [message["poll"] for message in timed_group.messages if message["text"] == "Desktop workflow poll"]
         assert poll["closed"] and poll["multiple_choice"] and poll["votes"] == {"u_bob": [1], "u_alice": [0, 1]}
+        quiz, = [message["poll"] for message in timed_group.messages if message["text"] == "Desktop timed quiz"]
+        assert quiz["hide_results"] and quiz["correct_options"] == [0] and quiz["votes"] == {"u_bob": [1]}
         report, = [record for record in restored.conversation_reports
                    if record["comment"] == "Report this post from the actual desktop menu"]
         reported_post, = [message for message in joined_fixture.messages if message["text"] == "Broadcast from the owner"]
@@ -370,7 +373,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert report["message_ids"] == [reported_post["message_id"]]
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        scenarios = 44 + int(native_audio) + int(native_video) + int(native_share)
+        scenarios = 45 + int(native_audio) + int(native_video) + int(native_share)
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:

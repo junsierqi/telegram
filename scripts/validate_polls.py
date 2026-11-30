@@ -44,14 +44,15 @@ def _login(app, user, pw, dev, seq):
     return resp["payload"]
 
 
-def _create(app, sess, conv, q, options, seq, *, multi=False):
+def _create(app, sess, conv, q, options, seq, *, multi=False, settings=None):
+    operation = MessageType.POLL_CREATE_REQUEST if settings is None else MessageType.POLL_CREATE_CONFIGURED_REQUEST
     return app.dispatch({
-        **make_envelope(MessageType.POLL_CREATE_REQUEST,
+        **make_envelope(operation,
                         correlation_id=f"corr_pc_{seq}",
                         session_id=sess["session_id"],
                         actor_user_id=sess["user_id"], sequence=seq),
         "payload": {"conversation_id": conv, "question": q,
-                    "options": options, "multiple_choice": multi},
+                    "options": options, "multiple_choice": multi, "settings": settings},
     })
 
 
@@ -269,6 +270,41 @@ def scenario_durable_vote_and_delta():
     print("[ok ] malformed inputs, SQLite/JSON recovery, failed writes, private choices and hidden history")
 
 
+def scenario_timed_quiz_keeps_results_private():
+    print("[scenario] timed quiz hides totals, exposes feedback to its voter and closes after restart")
+    with tempfile.TemporaryDirectory(prefix="telegram-quiz-test-") as directory:
+        storage = {"db_file": str(Path(directory) / "quiz.sqlite")}
+        now = 1_800_000_000
+        app = ServerApplication(clock=lambda: now, **storage)
+        alice = _login(app, "alice", "alice_pw", "quiz-alice", 1)
+        bob = _login(app, "bob", "bob_pw", "quiz-bob", 2)
+        chat = "conv_alice_bob"
+        rejected = _create(app, alice, chat, "No deadline", ["Yes", "No"], 3, settings={"hide_results": True})
+        assert rejected["payload"]["code"] == "invalid_input_payload"
+        created = _create(app, alice, chat, "Timed quiz?", ["Yes", "No"], 4,
+                          settings={"description": "Read carefully.", "revoting": False, "correct_options": [0],
+                                    "explanation": "Yes is correct.", "close_at_ms": (now + 90) * 1000,
+                                    "hide_results": True})["payload"]
+        poll_id = created["message_id"]
+        before = _find_poll_msg(_sync(app, bob, 5), chat, poll_id)["poll"]
+        assert before["quiz"] and before["results_hidden"] and not before["correct_options"] and not before["explanation"]
+        response = _vote(app, bob, chat, poll_id, [1], 6)["payload"]["poll"]
+        assert response["my_choices"] == [1] and response["correct_options"] == [0] and response["explanation"] == "Yes is correct."
+        assert response["results_hidden"] and response["total_voters"] == 0
+        assert _vote(app, bob, chat, poll_id, [0], 7)["type"] == "error"
+        now += 91
+        app = ServerApplication(clock=lambda: now, **storage)
+        alice = _login(app, "alice", "alice_pw", "quiz-alice-later", 8)
+        assert _vote(app, alice, chat, poll_id, [0], 9)["payload"]["code"] == "poll_closed"
+        with patch.object(app.state, "save_runtime_state", side_effect=OSError("fixture deadline write failed")):
+            assert not app.polls_service.expire_due()
+        app.expire_polls()
+        results = _find_poll_msg(_sync(app, alice, 10), chat, poll_id)["poll"]
+        assert results["closed"] and not results["results_hidden"] and results["options"][1]["vote_count"] == 1
+        assert not app.polls_service.expire_due()
+    print("[ok ] deadline restart, write retry, hidden counts and one-vote enforcement")
+
+
 def main() -> int:
     scenarios = [
         scenario_create_then_sync,
@@ -282,6 +318,7 @@ def main() -> int:
         scenario_unknown_message,
         scenario_non_poll_message,
         scenario_durable_vote_and_delta,
+        scenario_timed_quiz_keeps_results_private,
     ]
     for s in scenarios:
         s()

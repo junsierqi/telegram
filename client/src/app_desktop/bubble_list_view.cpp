@@ -630,8 +630,9 @@ QVariant BubbleMessageModel::data(const QModelIndex& index, int role) const {
                 return title+QStringLiteral("\nContact");
             }
             if (m.poll) {
-                const auto status = m.poll->closed ? QStringLiteral("Poll ended") : QStringLiteral("Poll");
-                return QString::fromStdString(m.text) + "\n" + status + " · " + QString::number(m.poll->total_voters);
+                auto status = m.poll->closed ? QStringLiteral("Poll ended") : m.poll->quiz ? QStringLiteral("Quiz") : QStringLiteral("Poll");
+                if (!m.poll->results_hidden) status += " · " + QString::number(m.poll->total_voters);
+                return QString::fromStdString(m.text) + "\n" + status;
             }
             return QString::fromStdString(m.text);
         case ContactProfileRole: return !m.deleted && m.contact_card && !m.contact_card->user_id.empty();

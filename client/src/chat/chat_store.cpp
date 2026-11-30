@@ -1173,7 +1173,13 @@ void ChatStore::apply_poll_snapshot(const std::string& conversation_id, const st
     if (message == peer->messages.end() || message->deleted) return;
     if (message->poll) {
         if (message->poll->revision > poll.revision) return;
-        if (!poll.my_choices) poll.my_choices = message->poll->my_choices;
+        if (!poll.my_choices) {
+            poll.my_choices = message->poll->my_choices;
+            if (poll.correct_options.empty()) {
+                poll.correct_options = message->poll->correct_options;
+                poll.explanation = message->poll->explanation;
+            }
+        }
     }
     message->poll = std::move(poll);
 }

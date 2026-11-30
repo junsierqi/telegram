@@ -2429,27 +2429,9 @@ class ChatService:
         return ",".join(parts)
 
     def _poll_descriptor(self, message: dict, viewer: str):
-        # Imports here to avoid a top-of-module cycle: protocol imports
-        # state/chat for some types and we don't need PollsService at
-        # parse-time. Returns a PollDescriptor dataclass or None for
-        # non-poll messages so the field stays None on the wire.
-        from ..protocol import PollDescriptor, PollOptionDescriptor
         from .polls import PollsService
 
-        raw = PollsService.descriptor_from_message(message, viewer)
-        if raw is None:
-            return None
-        return PollDescriptor(
-            options=[
-                PollOptionDescriptor(text=o["text"], vote_count=o["vote_count"])
-                for o in raw["options"]
-            ],
-            multiple_choice=raw["multiple_choice"],
-            closed=raw["closed"],
-            total_voters=raw["total_voters"],
-            revision=raw["revision"],
-            my_choices=raw["my_choices"],
-        )
+        return PollsService.wire_descriptor(message, viewer)
 
     def _messages_after(
         self, conversation: ConversationRecord, cursor_message_id: str, viewer_user_id: str = ""

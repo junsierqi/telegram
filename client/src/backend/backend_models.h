@@ -124,6 +124,22 @@ struct PollSnapshot {
     int total_voters {0};
     int revision {0};
     std::optional<std::vector<int>> my_choices;
+    std::string description;
+    bool revoting {true};
+    long long close_at_ms {0};
+    bool results_hidden {false};
+    bool quiz {false};
+    std::vector<int> correct_options;
+    std::string explanation;
+};
+
+struct PollSettings {
+    std::string description;
+    bool revoting {true};
+    long long close_at_ms {0};
+    bool hide_results {false};
+    std::vector<int> correct_options;
+    std::string explanation;
 };
 
 struct MessageResult {
