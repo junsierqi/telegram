@@ -189,6 +189,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "desktop cleared history for one account, reopened the chat and cleared history for both" in result.stdout
             assert "desktop canceled then deleted a channel and removed subscriber access" in result.stdout
             assert "desktop saved and reopened a private contact note" in result.stdout
+            assert "desktop shared a contact into another chat and opened the card's profile" in result.stdout
             assert "desktop saved, applied and disabled auto-delete and received a timed expiry" in result.stdout
             assert "desktop created a group with the selected auto-delete period" in result.stdout
             native_audio = "desktop and peer exchanged encrypted audio and honored microphone mute" in result.stdout
@@ -204,8 +205,8 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             settings = app.state.account_settings["u_alice"]
             assert settings["who_can_add_to_groups"] == "contacts" and not settings["notifications_enabled"]
             assert settings["group_invite_always_allow_user_ids"] == ["u_bob"]
-            # Warmup, privacy picker, four explicit lists, Add, two note editor loads, Edit, and the new group member picker.
-            assert len(contact_calls) == 11, f"Unexpected contact list requests, including Close: {contact_calls}"
+            # Existing checks plus loading the Contacts menu for sharing.
+            assert len(contact_calls) == 12, f"Unexpected contact list requests, including Close: {contact_calls}"
             email_dir = Path(tmp) / "email"
             email_dir.mkdir()
             mailbox = email_dir / "mailbox.txt"
@@ -275,6 +276,8 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert restored.account_settings["u_alice"]["group_invite_always_allow_user_ids"] == ["u_bob"]
         assert restored.contact_aliases["u_alice"][friend_id] == "Personal contact alias"
         assert restored.contact_notes["u_alice"][friend_id]["text"] == "Private desktop contact note"
+        card, = [row["contact_card"] for row in restored.conversations["conv_alice_bob"].messages if row.get("contact_card")]
+        assert card["user_id"] == friend_id and card["display_name"] != "Personal contact alias"
         direct, = [record for record in restored.conversations.values()
                    if set(record.participant_user_ids) == {"u_alice", friend_id} and record.peer_kind == "user"]
         saved, = [record for record in restored.conversations.values()
@@ -306,7 +309,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert timed_group.auto_delete_seconds == 604_800 and set(timed_group.participant_user_ids) == {"u_alice", "u_bob"}
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        scenarios = 33 + int(native_audio)
+        scenarios = 34 + int(native_audio)
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:

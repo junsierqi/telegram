@@ -574,7 +574,15 @@ QVariant BubbleMessageModel::data(const QModelIndex& index, int role) const {
             const QString id=QString::fromStdString(m.sender_user_id);
             return sender_names_.value(id,conv->peer_kind=="channel" ? QString::fromStdString(conv->title) : id);
         }
-        case TextRole:         return m.deleted ? QStringLiteral("<deleted>") : QString::fromStdString(m.text);
+        case TextRole:
+            if (m.deleted) return QStringLiteral("<deleted>");
+            if (const auto& card=m.contact_card) {
+                auto title=QString::fromStdString(card->display_name);
+                if(!card->username.empty()) title+=QStringLiteral("\n@")+QString::fromStdString(card->username);
+                return title+QStringLiteral("\nContact");
+            }
+            return QString::fromStdString(m.text);
+        case ContactProfileRole: return !m.deleted && m.contact_card && !m.contact_card->user_id.empty();
         case CreatedAtMsRole:  return static_cast<qlonglong>(scheduled_mode_ && !m.message_id.empty() ? m.scheduled_at_ms : m.created_at_ms);
         case TickRole: {
             if(scheduled_mode_) return QString();
@@ -821,6 +829,20 @@ QRect BubbleDelegate::attachmentCardRect(const QStyleOptionViewItem& original,co
     const int y=option.rect.top()+message_top_padding(index)+kBubblePaddingY+layout.senderHeight+layout.forwardedHeight+layout.replyHeight+layout.pinnedHeight+layout.thumbnailHeight+layout.systemHeight;
     const int topMinus=native_document(index)&&layout.senderHeight+layout.forwardedHeight+layout.replyHeight>0?6:0;
     return QRect(x+kBubblePaddingX+(native_document(index)?1:0),y-topMinus,layout.bubbleSize.width()-2*kBubblePaddingX,44);
+}
+
+QRect BubbleDelegate::contactCardRect(const QStyleOptionViewItem& original,const QModelIndex& index) const {
+    if(!index.isValid() || !index.data(BubbleMessageModel::ContactProfileRole).toBool()) return {};
+    auto option=original;
+    option.rect.setTop(option.rect.top()+topPadding(original,index));
+    const auto layout=measure(index,option.rect.width());
+    const bool outgoing=index.data(BubbleMessageModel::OutgoingRole).toBool();
+    const bool avatar=!index.data(BubbleMessageModel::AvatarSeedRole).toString().isEmpty();
+    const int x=outgoing ? option.rect.right()-kSideMargin-layout.bubbleSize.width()
+                         : option.rect.left()+kSideMargin+(avatar ? kAvatarSize+kAvatarBubbleGap-1 : 0);
+    const int y=option.rect.top()+message_top_padding(index)+kBubblePaddingY
+        +layout.senderHeight+layout.forwardedHeight+layout.replyHeight+layout.pinnedHeight;
+    return QRect(x+kBubblePaddingX,y,layout.bubbleSize.width()-2*kBubblePaddingX,layout.textHeight);
 }
 
 QRect BubbleDelegate::actionButtonRect(const QStyleOptionViewItem& original_option,
@@ -1961,7 +1983,7 @@ void BubbleListView::mouseMoveEvent(QMouseEvent* event) {
         initViewItemOption(&option);
         option.rect = visualRect(idx);
         for(const auto& reaction:delegate_->reactionRects(option,idx)) if(reaction.second.contains(event->pos())) overAction=true;
-        overAction = overAction || delegate_->actionButtonRect(option, idx).contains(event->pos()) || delegate_->attachmentCardRect(option,idx).contains(event->pos()) || delegate_->photoRect(option,idx).contains(event->pos());
+        overAction = overAction || delegate_->actionButtonRect(option, idx).contains(event->pos()) || delegate_->attachmentCardRect(option,idx).contains(event->pos()) || delegate_->photoRect(option,idx).contains(event->pos()) || delegate_->contactCardRect(option,idx).contains(event->pos());
     }
     if (overAction) {
         viewport()->setCursor(Qt::PointingHandCursor);
@@ -2008,6 +2030,7 @@ void BubbleListView::mouseReleaseEvent(QMouseEvent* event) {
             if(!focusMessage(target)) { if(remember) reply_returns_.removeLast(); emit replyTargetUnavailable(target); }
             event->accept(); return;
         }
+        if(delegate_->contactCardRect(option,idx).contains(event->pos())) { emit contactProfileRequested(model_->messageIdAt(idx.row())); event->accept(); return; }
         if(delegate_->photoRect(option,idx).contains(event->pos())) { emit attachmentDownloadRequested(model_->messageIdAt(idx.row())); event->accept(); return; }
         const auto media=delegate_->attachmentCardRect(option,idx);
         if(media.contains(event->pos())) { const auto id=model_->messageIdAt(idx.row()); if(idx.data(BubbleMessageModel::AttachmentMimeRole).toString().startsWith("audio/")) { const qreal progress=event->pos().x()<media.left()+56 ? -1.0 : std::clamp(qreal(event->pos().x()-media.left()-56)/std::max(1,media.width()-56),qreal(0),qreal(1)); emit voicePlaybackRequested(id,progress); } else emit attachmentDownloadRequested(id); event->accept(); return; }

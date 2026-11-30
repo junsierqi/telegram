@@ -34,6 +34,7 @@ struct DesktopMessage {
     bool silent {false};
     long long scheduled_at_ms {0};
     bool scheduled {false};
+    std::optional<backend::ContactCard> contact_card;
 };
 
 struct DesktopConversation {

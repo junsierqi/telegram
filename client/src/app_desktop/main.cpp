@@ -8526,6 +8526,17 @@ public:
         QObject::connect(voice_playback_,&VoicePlayback::stateChanged,this,[update_voice](bool) { update_voice(); });
         QObject::connect(voice_playback_,&VoicePlayback::failed,this,[this](const QString& error) { voice_playback_loading_=false; statusBar()->showMessage(error,5000); });
         QObject::connect(messages_,&telegram_like::client::app_desktop::BubbleListView::voicePlaybackRequested,this,[this](const QString& id,qreal progress) { toggle_voice_playback(id,progress); });
+        QObject::connect(messages_,&desktop_ui::BubbleListView::contactProfileRequested,this,[this](const QString& id) {
+            const auto* peer=store_.selected_conversation();
+            if(!peer || scheduled_history_active()) return;
+            const auto found=std::find_if(peer->messages.begin(),peer->messages.end(),[&](const auto& row) {
+                return qstr(row.message_id)==id && !row.deleted && row.contact_card && !row.contact_card->user_id.empty();
+            });
+            if(found!=peer->messages.end()) {
+                const auto card=*found->contact_card;
+                open_info_user(qstr(card.user_id),qstr(card.display_name));
+            }
+        });
         QObject::connect(messages_,&telegram_like::client::app_desktop::BubbleListView::attachmentDownloadRequested,this,[this](const QString& id) {
             const auto* peer=store_.selected_conversation();
             if(peer)for(const auto& message:peer->messages)if(qstr(message.message_id)==id&&message.mime_type=="image/gif"&&gif_preview_infos_.value(qstr(message.attachment_id)).kind!=0){toggle_inline_gif(id);return;}
@@ -13996,6 +14007,81 @@ protected:
         if(first->toPlainText().trimmed().isEmpty() && last->toPlainText().trimmed().isEmpty()) first->setFocus(); else last->setFocus();
     }
 
+    void show_contact_card_recipient(const std::string& contact) {
+        if(!uses_project_account_provider() || contact.empty()) return;
+        auto sheet=native_settings_sheet("Share Contact","projectContactShareModal",490);
+        const QPointer<QDialog> page(sheet.dialog);
+        auto* search=new NativeListSearchInput();
+        search->setPlaceholderText("Search chats");
+        search->setObjectName("projectContactShareSearch");
+        sheet.body->addWidget(search);
+        auto* recipients=new NativeConversationList();
+        recipients->setObjectName("projectContactShareRecipients");
+        recipients->setPeerListStyle(true);
+        recipients->setItemDelegate(new ContactsDelegate(recipients));
+        recipients->setSelectionMode(QAbstractItemView::SingleSelection);
+        sheet.body->addWidget(recipients,1);
+        auto peers=store_.conversations();
+        std::stable_partition(peers.begin(),peers.end(),[this](const auto& peer) { return is_saved_messages_peer(peer); });
+        for(const auto& peer:peers) {
+            if(peer.peer_kind=="service") continue;
+            if(peer.peer_kind=="channel") {
+                const auto role=peer.roles.find(store_.current_user_id());
+                if(role==peer.roles.end() || (role->second!="owner" && role->second!="admin")) continue;
+            }
+            const auto name=peer_display_title(peer);
+            auto* row=new QListWidgetItem(QIcon(avatar_pixmap_for(peer_avatar_seed(peer),name,42)),name,recipients);
+            row->setData(Qt::UserRole,qstr(peer.conversation_id));
+            row->setSizeHint(QSize(0,56));
+        }
+        if(!recipients->count()) recipients->setStatus("No chats found");
+        auto* send=new NativeBoxButton("Send",page);
+        send->setObjectName("projectContactShareSend");
+        style_native_box_button(send);
+        send->setEnabled(false);
+        sheet.body->addWidget(send,0,Qt::AlignRight);
+        connect(recipients,&QListWidget::itemSelectionChanged,page,[recipients,send] {
+            send->setEnabled(!recipients->selectedItems().isEmpty());
+        });
+        connect(search,&QLineEdit::textChanged,page,[recipients](const QString& filter) {
+            int shown=0;
+            for(int row=0;row<recipients->count();++row) {
+                auto* item=recipients->item(row);
+                const bool matches=item->text().contains(filter.trimmed(),Qt::CaseInsensitive);
+                if(!matches) item->setSelected(false);
+                item->setHidden(!matches);
+                shown+=matches;
+            }
+            recipients->setStatus(shown ? QString() : QString("No chats found"));
+        });
+        connect(send,&QPushButton::clicked,page,[this,page,recipients,send,contact] {
+            const auto selected=recipients->selectedItems();
+            if(selected.isEmpty() || page->property("projectContactSharing").toBool()) return;
+            const auto destination=str(selected.front()->data(Qt::UserRole).toString());
+            page->setProperty("projectContactSharing",true);
+            send->setEnabled(false);
+            run_project_invite_task(page,[destination,contact](auto& backend) {
+                return backend.send_contact_card(destination,contact);
+            },[this,page,send,destination](const auto& result) {
+                page->setProperty("projectContactSharing",false);
+                if(!result.ok) {
+                    send->setEnabled(true);
+                    show_native_toast(qstr(result.error_message.empty() ? "Could not share this contact." : result.error_message),page);
+                    return;
+                }
+                store_.apply_sent_message(destination,result);
+                if(modal_host_) modal_host_->dismissAll();
+                store_.set_selected_conversation(destination);
+                conversation_->setText(qstr(destination));
+                narrow_show_list_=false;
+                save_cache();
+                render_store();
+            });
+        });
+        present_dialog(page);
+        search->setFocus();
+    }
+
     void show_contacts_dialog() {
         QPointer<QDialog> dlg = new QDialog(this);
         dlg->setObjectName("contactsModal");
@@ -14236,6 +14322,10 @@ protected:
                 return;
             }
             if (!client_) return;
+            if (uses_project_account_provider()) {
+                show_contact_card_recipient(str(user_id));
+                return;
+            }
             status->setText("Preparing shared contact...");
             const std::string target = str(user_id);
             auto client = client_;
@@ -30028,6 +30118,67 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     qobject_cast<QDialog*>(opened.data())->reject();
                     std::cout << "[ok ] desktop saved and reopened a private contact note\n";
                 }
+                {
+                    show_contacts_dialog();
+                    auto* shareContacts=first_top_level("contactsModal");
+                    auto* contactsList=shareContacts ? shareContacts->findChild<QListWidget*>("contactsModalList") : nullptr;
+                    const auto sharedRow=[&]() -> QListWidgetItem* {
+                        if(contactsList) for(int row=0;row<contactsList->count();++row)
+                            if(contactsList->item(row)->data(Qt::UserRole).toString()==qstr(target)) return contactsList->item(row);
+                        return nullptr;
+                    };
+                    require(wait_for([&] { return sharedRow()!=nullptr; }), "contacts list did not reload for sharing");
+                    contactsList->scrollToItem(sharedRow());
+                    QTimer::singleShot(0,contactsList,[] {
+                        auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());
+                        if(!menu) return;
+                        const auto options=menu->actions();
+                        for(auto* action:options) if(action->text()=="Share Contact") {
+                            menu->close();
+                            action->trigger();
+                            break;
+                        }
+                    });
+                    const auto position=contactsList->visualItemRect(sharedRow()).center();
+                    QMetaObject::invokeMethod(contactsList,"customContextMenuRequested",Qt::DirectConnection,Q_ARG(QPoint,position));
+                    auto* chooser=first_top_level("projectContactShareModal");
+                    auto* recipients=chooser ? chooser->findChild<QListWidget*>("projectContactShareRecipients") : nullptr;
+                    auto* sendCard=chooser ? chooser->findChild<QPushButton*>("projectContactShareSend") : nullptr;
+                    require(recipients && sendCard && !sendCard->isEnabled(), "contact sharing omitted recipient selection");
+                    for(int row=0;row<recipients->count();++row)
+                        if(recipients->item(row)->data(Qt::UserRole)=="conv_alice_bob") recipients->item(row)->setSelected(true);
+                    require(sendCard->isEnabled(), "the selected chat could not receive a contact card");
+                    sendCard->click();
+                    QString cardId;
+                    require(wait_for([&] {
+                        const auto* dialog=store_.selected_conversation();
+                        if(!dialog || dialog->conversation_id!="conv_alice_bob") return false;
+                        for(const auto& row:dialog->messages) if(row.contact_card && row.contact_card->user_id==target) {
+                            require(row.contact_card->display_name!="Personal contact alias", "shared card exposed the private contact alias");
+                            cardId=qstr(row.message_id);
+                            return true;
+                        }
+                        return false;
+                    }), "contact card did not arrive in its destination chat");
+                    QModelIndex cardIndex;
+                    for(int row=0;row<messages_->model()->rowCount();++row)
+                        if(messages_->messageIdAtRow(row)==cardId) cardIndex=messages_->model()->index(row,0);
+                    auto* delegate=dynamic_cast<desktop_ui::BubbleDelegate*>(messages_->itemDelegate());
+                    require(cardIndex.isValid() && delegate,"contact card row missing from the visible timeline");
+                    messages_->scrollTo(cardIndex,QAbstractItemView::PositionAtCenter);
+                    QStyleOptionViewItem style;
+                    style.initFrom(messages_);
+                    style.rect=messages_->visualRect(cardIndex);
+                    const auto area=delegate->contactCardRect(style,cardIndex);
+                    require(!area.isEmpty() && messages_->viewport()->rect().contains(area.center()),"contact card had no usable profile target");
+                    const QPointF local=area.center(), screen=messages_->viewport()->mapToGlobal(area.center());
+                    QMouseEvent click(QEvent::MouseButtonRelease,local,screen,Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
+                    QApplication::sendEvent(messages_->viewport(),&click);
+                    require(wait_for([&] { return info_subject_ && info_subject_->user_id==target; }),
+                        "contact card did not open the shared person's profile");
+                    set_details_panel_visible(false);
+                    std::cout << "[ok ] desktop shared a contact into another chat and opened the card's profile\n";
+                }
                 open_saved_messages_peer();
                 require(wait_for([this] {
                     const auto* peer = store_.selected_conversation();
@@ -33356,6 +33507,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             return;
         }
         if (action == QLatin1String("share_contact")) {
+            if (uses_project_account_provider()) {
+                show_contact_card_recipient(str(target_user_id));
+                return;
+            }
             statusBar()->showMessage("Preparing shared contact...");
             auto client = client_;
             const std::string target = str(target_user_id);

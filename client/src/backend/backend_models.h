@@ -69,6 +69,12 @@ struct MessageSearchResult {
     std::string error_message;
 };
 
+struct ContactCard {
+    std::string user_id;
+    std::string display_name;
+    std::string username;
+};
+
 struct MessageResult {
     bool ok {false};
     std::string message_id;
@@ -91,6 +97,7 @@ struct MessageResult {
     bool scheduled {false};
     std::string error_code;
     std::string error_message;
+    std::optional<ContactCard> contact_card;
 };
 
 struct MessageReactionResult {
@@ -162,6 +169,7 @@ struct SyncedMessage {
     bool silent {false};
     long long scheduled_at_ms {0};
     bool scheduled {false};
+    std::optional<ContactCard> contact_card;
 };
 
 struct ReadMarker {

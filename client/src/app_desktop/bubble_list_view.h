@@ -95,6 +95,7 @@ public:
         GifLoadedRole,
         GifErrorRole,
         MediaDimensionsRole,
+        ContactProfileRole,
     };
 
     explicit BubbleMessageModel(QObject* parent = nullptr);
@@ -182,6 +183,7 @@ public:
     QRect replyRect(const QStyleOptionViewItem& option,const QModelIndex& index) const;
     QVector<QPair<QString,QRect>> reactionRects(const QStyleOptionViewItem& option,const QModelIndex& index) const;
     QRect attachmentCardRect(const QStyleOptionViewItem& option,const QModelIndex& index) const;
+    QRect contactCardRect(const QStyleOptionViewItem& option,const QModelIndex& index) const;
     QRect photoRect(const QStyleOptionViewItem& option,const QModelIndex& index) const;
     QRect actionButtonRect(const QStyleOptionViewItem& option,
                            const QModelIndex& index) const;
@@ -270,6 +272,7 @@ signals:
     void messageSelectionChanged();
     void voicePlaybackRequested(const QString& message_id,qreal progress);
     void attachmentDownloadRequested(const QString& message_id);
+    void contactProfileRequested(const QString& message_id);
     void olderHistoryRequested();
     void replyTargetUnavailable(const QString& message_id);
 

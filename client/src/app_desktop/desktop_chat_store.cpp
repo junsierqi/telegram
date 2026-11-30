@@ -1,6 +1,7 @@
 #include "app_desktop/desktop_chat_store.h"
 
 #include "transport/json_value.h"
+#include "transport/contact_card_codec.h"
 
 #include <algorithm>
 #include <cctype>
@@ -279,6 +280,7 @@ DesktopMessage message_from_synced(const std::string& conversation_id,
     message.silent = source.silent;
     message.scheduled_at_ms = source.scheduled_at_ms;
     message.scheduled = source.scheduled;
+    message.contact_card = source.contact_card;
     return message;
 }
 
@@ -305,6 +307,7 @@ DesktopMessage message_from_result(const std::string& conversation_id,
     message.silent = source.silent;
     message.scheduled_at_ms = source.scheduled_at_ms;
     message.scheduled = source.scheduled;
+    message.contact_card = source.contact_card;
     return message;
 }
 
@@ -612,6 +615,7 @@ void DesktopChatStore::apply_push(const std::string& type, const std::string& en
         message.message_id = extract_payload_string(envelope_json, "message_id");
         message.sender_user_id = extract_payload_string(envelope_json, "sender_user_id");
         message.text = extract_payload_string(envelope_json, "text");
+        message.contact_card = transport::read_envelope_contact_card(envelope_json);
         message.created_at_ms = extract_payload_number(envelope_json, "created_at_ms");
         message.delivery_state = "sent";
         message.attachment_id = extract_payload_string(envelope_json, "attachment_id");
@@ -1129,6 +1133,15 @@ bool DesktopChatStore::save_to_file(const std::string& path, std::string* error)
             out << ",\"silent\":" << (message.silent ? "true" : "false");
             out << ",\"scheduled_at_ms\":" << message.scheduled_at_ms;
             out << ",\"scheduled\":" << (message.scheduled ? "true" : "false");
+            if (const auto& card = message.contact_card) {
+                out << ",\"contact_card\":{\"user_id\":";
+                write_string(out, card->user_id);
+                out << ",\"display_name\":";
+                write_string(out, card->display_name);
+                out << ",\"username\":";
+                write_string(out, card->username);
+                out << '}';
+            }
             out << "}";
         }
         out << "]}";
@@ -1243,6 +1256,7 @@ bool DesktopChatStore::load_from_file(const std::string& path, std::string* erro
                     message.silent = extract_bool(msg_object, "silent");
                     message.scheduled_at_ms = extract_number(msg_object, "scheduled_at_ms");
                     message.scheduled = extract_bool(msg_object, "scheduled");
+                    message.contact_card = transport::read_contact_card(msg_object);
                     preserve_message_deletion(message); conversation.messages.push_back(std::move(message));
                 }
             }
@@ -1279,7 +1293,10 @@ void DesktopChatStore::preserve_message_deletion(DesktopMessage& message) {
     if(message.message_id.empty()) return;
     if(message.deleted) deleted_message_ids_[message.conversation_id].insert(message.message_id);
     else if(const auto known=deleted_message_ids_.find(message.conversation_id);known!=deleted_message_ids_.end() && known->second.contains(message.message_id)) message.deleted=true;
-    if(message.deleted) message.text.clear();
+    if(message.deleted) {
+        message.text.clear();
+        message.contact_card.reset();
+    }
 }
 
 void DesktopChatStore::upsert_message(DesktopMessage message, bool count_unread) {

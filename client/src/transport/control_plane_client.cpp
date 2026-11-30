@@ -1,4 +1,5 @@
 #include "transport/control_plane_client.h"
+#include "transport/contact_card_codec.h"
 
 #include "transport/json_value.h"
 
@@ -173,6 +174,7 @@ std::string text_preview(std::string_view content, std::size_t limit = 80) {
 }
 
 void fill_message_result(MessageResult& result, const JsonObject& payload) {
+    result.contact_card = read_contact_card(payload);
     result.ok = true;
     result.message_id = extract_string(payload, "message_id");
     result.sender_user_id = extract_string(payload, "sender_user_id");
@@ -282,6 +284,7 @@ SyncedConversation parse_conversation_descriptor(const JsonObject& object) {
             m.mime_type = extract_string(*m_obj, "mime_type");
             m.size_bytes = extract_number(*m_obj, "size_bytes");
             m.reply_to_message_id = extract_string(*m_obj, "reply_to_message_id");
+            m.contact_card = read_contact_card(*m_obj);
             m.forwarded_from_conversation_id = extract_string(*m_obj, "forwarded_from_conversation_id");
             m.forwarded_from_message_id = extract_string(*m_obj, "forwarded_from_message_id");
             m.forwarded_from_sender_user_id = extract_string(*m_obj, "forwarded_from_sender_user_id");
@@ -665,6 +668,21 @@ MessageResult ControlPlaneClient::send_message(const std::string& conversation_i
                                                bool silent,
                                                long long scheduled_at_ms) {
     return reply_message(conversation_id, "", text, silent, scheduled_at_ms);
+}
+
+MessageResult ControlPlaneClient::send_contact_card(const std::string& conversation_id, const std::string& target_user_id) {
+    MessageResult result;
+    const auto response = send_and_wait("message_send_contact", "{\"conversation_id\":" + quote(conversation_id)
+        + ",\"target_user_id\":" + quote(target_user_id) + "}");
+    if (!response) { result.error_code = "transport_error"; return result; }
+    const auto payload = parse_payload(*response);
+    if (!payload || extract_type(*response) != "message_deliver") {
+        capture_error(result, payload ? &*payload : nullptr, "bad_response");
+        return result;
+    }
+    result.ok = true;
+    fill_message_result(result, *payload);
+    return result;
 }
 
 MessageResult ControlPlaneClient::service_command(const std::string& conversation_id,
