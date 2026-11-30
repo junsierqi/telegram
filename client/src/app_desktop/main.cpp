@@ -32063,8 +32063,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         if (!uses_project_account_provider() || !result.ok) return;
         const auto id = result.conversation_id;
         const auto* existing = loaded_info_conversation(id);
-        if (!existing || !is_saved_messages_peer(*existing)
-            || (result.conversation && result.conversation->version < existing->sync_version)) return;
+        if (!existing || (result.conversation && result.conversation->version < existing->sync_version)) return;
         ++cleared_history_epochs_[qstr(id)];
         history_loading_.erase(id);
         const bool selected = store_.selected_conversation_id() == id;
