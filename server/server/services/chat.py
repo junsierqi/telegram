@@ -30,6 +30,7 @@ from ..protocol import (
     MessageEditedPayload,
     MessagePinUpdatedPayload,
     MessageSearchResultDescriptor,
+    ScheduledMessagesResponsePayload,
     MessageReadUpdatePayload,
     MessageReactionUpdatedPayload,
     ServiceError,
@@ -97,6 +98,7 @@ class ChatService:
         self._uploads: dict[str, _UploadSession] = {}
         self._membership_lock = threading.Lock()
         self._delivery_lock = threading.RLock()
+        self._schedule_revision = 0
         self._scheduled = [
             (int(message.get("scheduled_at_ms", 0) or 0), conversation.conversation_id, message["message_id"])
             for conversation in self._state.conversations.values()
@@ -228,6 +230,7 @@ class ChatService:
                         conversation.messages.remove(message)
                         raise
                 if message.get("scheduled"):
+                    self._schedule_revision += 1
                     heapq.heappush(self._scheduled, (
                         message["scheduled_at_ms"], conversation.conversation_id, message["message_id"],
                     ))
@@ -317,7 +320,8 @@ class ChatService:
                     message = self._find_message(conversation, message_id)
                 except ServiceError:
                     continue
-                if not message.get("scheduled") or message.get("deleted"):
+                if (not message.get("scheduled") or message.get("deleted")
+                        or int(message.get("scheduled_at_ms", 0) or 0) != due_at):
                     continue
                 try:
                     self.require_message_delivery(conversation_id, message["sender_user_id"])
@@ -336,6 +340,54 @@ class ChatService:
             for event in released:
                 self._on_scheduled_delivery(event)
         return released
+
+    def list_scheduled(self, conversation_id: str, actor: str) -> ScheduledMessagesResponsePayload:
+        with self._delivery_lock:
+            conversation = self._require_participant(conversation_id, actor)
+            rows = sorted(
+                (message for message in conversation.messages if message.get("scheduled")
+                 and not message.get("deleted") and message["sender_user_id"] == actor),
+                key=lambda message: int(message["scheduled_at_ms"]),
+            )
+            descriptor = self._descriptor(conversation, messages=rows, include_scheduled=True)
+            return ScheduledMessagesResponsePayload(conversation_id, descriptor.messages, self._schedule_revision)
+
+    def reschedule_message(self, conversation_id: str, message_id: str, actor: str, due_at: int) -> MessageDeliverPayload:
+        now = self._now_ms()
+        if type(due_at) is not int or not now < due_at <= 253_402_300_799_999:
+            raise ServiceError(ErrorCode.INVALID_REGISTRATION_PAYLOAD, "Choose a future time for this message.")
+        with self._delivery_lock:
+            conversation = self.require_post_management(conversation_id, actor)
+            message = self._require_owned_schedule(conversation, message_id, actor)
+            if message["scheduled_at_ms"] != due_at:
+                with self._save_message_mutation(conversation, message):
+                    message.update(scheduled_at_ms=due_at, created_at_ms=due_at)
+                self._schedule_revision += 1
+                heapq.heappush(self._scheduled, (due_at, conversation_id, message_id))
+            return MessageDeliverPayload(
+                conversation_id=conversation_id, message_id=message_id, sender_user_id=actor, text=message["text"],
+                created_at_ms=due_at, reply_to_message_id=str(message.get("reply_to_message_id", "")),
+                silent=bool(message.get("silent")), scheduled_at_ms=due_at, scheduled=True,
+            )
+
+    def send_scheduled_now(self, conversation_id: str, message_id: str, actor: str) -> MessageDeliverPayload:
+        with self._delivery_lock:
+            conversation = self.require_message_delivery(conversation_id, actor)
+            message = self._require_owned_schedule(conversation, message_id, actor)
+            now = self._now_ms()
+            delivery, changes = self._deliver_scheduled_message(conversation, message, now, now)
+        if self._on_preference_change is not None:
+            for user, value in changes.items():
+                self._on_preference_change(user, value)
+        if self._on_scheduled_delivery is not None:
+            self._on_scheduled_delivery(delivery)
+        return delivery
+
+    def _require_owned_schedule(self, conversation: ConversationRecord, message_id: str, actor: str) -> dict:
+        message = self._find_visible_message(conversation, message_id, actor)
+        if not message.get("scheduled") or message.get("deleted"):
+            raise ServiceError(ErrorCode.UNKNOWN_MESSAGE)
+        return message
 
     def _deliver_scheduled_message(self, conversation: ConversationRecord, message: dict,
                                    due_at: int, now: int) -> tuple[MessageDeliverPayload, dict]:
@@ -361,6 +413,7 @@ class ChatService:
                         silent=bool(message.get("silent")),
                     )
                     self._state.save_runtime_state()
+                    self._schedule_revision += 1
                 except Exception:
                     message.clear()
                     message.update(previous)
@@ -1221,12 +1274,14 @@ class ChatService:
             scheduled = bool(message.get("scheduled"))
             with self._save_message_mutation(conversation, message):
                 message["text"] = new_text
-                message["edited"] = True
                 if not scheduled:
+                    message["edited"] = True
                     self._record_change(
                         conversation, kind="message_edited", message_id=message_id,
                         sender_user_id=actor_user_id, text=new_text,
                     )
+            if scheduled:
+                self._schedule_revision += 1
             return MessageEditedPayload(
                 conversation_id=conversation_id,
                 message_id=message_id,
@@ -1257,6 +1312,8 @@ class ChatService:
                     self._record_change(
                         conversation, kind="message_deleted", message_id=message_id, sender_user_id=actor_user_id,
                     )
+            if scheduled:
+                self._schedule_revision += 1
             return MessageDeletedPayload(
                 conversation_id=conversation_id,
                 message_id=message_id,
@@ -1572,13 +1629,14 @@ class ChatService:
         viewer_user_id: str = "",
         messages: list[dict] | None = None,
         changes: list[dict[str, object]] | None = None,
+        include_scheduled: bool = False,
         next_before_message_id: str = "",
         has_more: bool = False,
     ) -> ConversationDescriptor:
         source_messages = conversation.messages if messages is None else messages
         visible_messages = [
             message for message in source_messages
-            if not bool(message.get("scheduled", False))
+            if include_scheduled or not bool(message.get("scheduled", False))
         ]
         title = conversation.title
         if not title and viewer_user_id and conversation.effective_peer_kind == "user":

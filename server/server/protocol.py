@@ -311,6 +311,10 @@ class MessageType(StrEnum):
     CONVERSATION_REMOVE_PARTICIPANT = "conversation_remove_participant"
     CONVERSATION_UPDATED = "conversation_updated"
     MESSAGE_SEND = "message_send"
+    SCHEDULED_MESSAGES_LIST_REQUEST = "scheduled_messages_list_request"
+    SCHEDULED_MESSAGES_RESPONSE = "scheduled_messages_response"
+    SCHEDULED_MESSAGE_RESCHEDULE_REQUEST = "scheduled_message_reschedule_request"
+    SCHEDULED_MESSAGE_SEND_NOW_REQUEST = "scheduled_message_send_now_request"
     MESSAGE_DELIVER = "message_deliver"
     SERVICE_COMMAND = "service_command"
     MESSAGE_READ = "message_read"
@@ -1210,6 +1214,25 @@ class MessageEditedPayload:
 
 
 @dataclass(slots=True)
+class ScheduledMessagesListRequestPayload:
+    conversation_id: str
+
+
+@dataclass(slots=True)
+class ScheduledMessagesResponsePayload:
+    conversation_id: str
+    messages: list[MessageDescriptor]
+    revision: int
+
+
+@dataclass(slots=True)
+class ScheduledMessageRescheduleRequestPayload:
+    conversation_id: str
+    message_id: str
+    scheduled_at_ms: int
+
+
+@dataclass(slots=True)
 class MessageDeleteRequestPayload:
     conversation_id: str
     message_id: str
@@ -1950,13 +1973,20 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
             is_typing=bool(payload.get("is_typing", True)),
             sender_user_id=str(payload.get("sender_user_id", "")),
         )
+    if message_type == MessageType.SCHEDULED_MESSAGES_LIST_REQUEST:
+        return ScheduledMessagesListRequestPayload(conversation_id=payload["conversation_id"])
+    if message_type == MessageType.SCHEDULED_MESSAGE_RESCHEDULE_REQUEST:
+        return ScheduledMessageRescheduleRequestPayload(
+            conversation_id=payload["conversation_id"], message_id=payload["message_id"],
+            scheduled_at_ms=payload["scheduled_at_ms"],
+        )
     if message_type == MessageType.MESSAGE_EDIT:
         return MessageEditRequestPayload(
             conversation_id=payload["conversation_id"],
             message_id=payload["message_id"],
             text=payload["text"],
         )
-    if message_type == MessageType.MESSAGE_DELETE:
+    if message_type in (MessageType.MESSAGE_DELETE, MessageType.SCHEDULED_MESSAGE_SEND_NOW_REQUEST):
         return MessageDeleteRequestPayload(
             conversation_id=payload["conversation_id"],
             message_id=payload["message_id"],

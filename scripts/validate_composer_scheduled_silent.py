@@ -116,9 +116,13 @@ def check_live_schedule(**storage) -> None:
     target = "conv_alice_bob"
     app = ServerApplication(**storage)
     app.chat_service._now_ms = lambda: now
-    with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
+    with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob, Peer(endpoint) as other_device:
         alice.login("alice")
         bob.login("bob")
+        mobile = other_device.request(MessageType.LOGIN_REQUEST, {
+            "username": "alice", "password": "alice_pw", "device_id": "fixture-scheduled-secondary",
+        })["payload"]
+        other_device.credential, other_device.actor = mobile["session_id"], mobile["user_id"]
         saved = alice.request(MessageType.MESSAGE_SEND, {
             "conversation_id": target, "text": "Persistent scheduled message",
             "scheduled_at_ms": now + 5000, "silent": True,
@@ -139,6 +143,25 @@ def check_live_schedule(**storage) -> None:
             "conversation_id": target, "message_id": saved["message_id"], "text": "Edited before delivery",
         })
         assert edited["type"] == "message_edited" and edited["payload"]["scheduled"]
+        pending = MessageType.SCHEDULED_MESSAGES_LIST_REQUEST
+        assert bob.request(pending, {"conversation_id": target})["payload"]["messages"] == []
+        own = other_device.request(pending, {"conversation_id": target})["payload"]
+        assert [entry["message_id"] for entry in own["messages"]] == [saved["message_id"]]
+        assert any(frame["type"] == "scheduled_messages_response" for frame in other_device.pending)
+        assert not any(frame["type"] == "scheduled_messages_response" for frame in bob.pending)
+        moved = other_device.request(MessageType.SCHEDULED_MESSAGE_RESCHEDULE_REQUEST, {
+            "conversation_id": target, "message_id": saved["message_id"], "scheduled_at_ms": now + 8000,
+        })
+        assert moved["type"] == "message_deliver" and moved["payload"]["scheduled_at_ms"] == 108_000
+        assert alice.request(pending, {"conversation_id": target})["payload"]["messages"][0]["scheduled_at_ms"] == 108_000
+        now += 5001
+        assert not app.chat_service.release_due_scheduled(now_ms=now), "the old time released a rescheduled item"
+        single = alice.request(MessageType.MESSAGE_SEND, {"conversation_id": target, "text": "Send now",
+                              "scheduled_at_ms": now + 4000})["payload"]
+        order = {"conversation_id": target, "message_id": single["message_id"]}
+        assert bob.request(MessageType.SCHEDULED_MESSAGE_SEND_NOW_REQUEST, order)["payload"]["code"] == "unknown_message"
+        assert other_device.request(MessageType.SCHEDULED_MESSAGE_SEND_NOW_REQUEST, order)["payload"]["scheduled"] is False
+        assert bob.expect_delivery(single["message_id"])["created_at_ms"] == now
         assert not any(msg["message_id"] == saved["message_id"] for msg in snapshot(bob, target)["messages"])
         assert not any(frame["type"] in ("message_edited", "message_deleted") for frame in bob.pending)
         visible = bob.request(MessageType.CONVERSATION_SYNC, {"versions": {target: 0}})["payload"]["conversations"]
@@ -150,11 +173,11 @@ def check_live_schedule(**storage) -> None:
     with local_server(restarted) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
         alice.login("alice")
         bob.login("bob")
-        now += 5001
+        now = 108_001
         for peer in (alice, bob):
             event = peer.expect_delivery(saved["message_id"])
             assert not event["scheduled"] and event["scheduled_at_ms"] == 0
-            assert event["created_at_ms"] == 105_000 and event["silent"] and event["text"] == "Edited before delivery"
+            assert event["created_at_ms"] == 108_000 and event["silent"] and event["text"] == "Edited before delivery"
         stored = snapshot(bob, target)["messages"]
         assert sum(msg["message_id"] == saved["message_id"] for msg in stored) == 1
         assert all(msg["message_id"] != canceled["message_id"] for msg in stored)

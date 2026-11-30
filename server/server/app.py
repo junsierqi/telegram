@@ -74,6 +74,8 @@ from .protocol import (
     MessageSearchResponsePayload,
     MessageSendAttachmentRequestPayload,
     MessageSendRequestPayload,
+    ScheduledMessageRescheduleRequestPayload,
+    ScheduledMessagesListRequestPayload,
     MessageType,
     ReportConversationRequestPayload,
     ReportConversationResponsePayload,
@@ -1169,6 +1171,37 @@ class ServerApplication:
                 ),
             ).to_dict()
 
+        if message_type in (
+            MessageType.SCHEDULED_MESSAGES_LIST_REQUEST,
+            MessageType.SCHEDULED_MESSAGE_RESCHEDULE_REQUEST,
+            MessageType.SCHEDULED_MESSAGE_SEND_NOW_REQUEST,
+        ):
+            try:
+                if message_type == MessageType.SCHEDULED_MESSAGES_LIST_REQUEST:
+                    assert isinstance(payload, ScheduledMessagesListRequestPayload)
+                    pending = self.chat_service.list_scheduled(payload.conversation_id, session.user_id)
+                    return make_response(
+                        MessageType.SCHEDULED_MESSAGES_RESPONSE, correlation_id=correlation_id, session_id=session_id,
+                        actor_user_id=session.user_id, payload=pending,
+                    ).to_dict()
+                if message_type == MessageType.SCHEDULED_MESSAGE_RESCHEDULE_REQUEST:
+                    assert isinstance(payload, ScheduledMessageRescheduleRequestPayload)
+                    delivery = self.chat_service.reschedule_message(
+                        payload.conversation_id, payload.message_id, session.user_id, payload.scheduled_at_ms,
+                    )
+                    self._push_scheduled_snapshot(payload.conversation_id, session.user_id, session_id)
+                else:
+                    assert isinstance(payload, MessageDeleteRequestPayload)
+                    delivery = self.chat_service.send_scheduled_now(payload.conversation_id, payload.message_id, session.user_id)
+                return make_response(
+                    MessageType.MESSAGE_DELIVER, correlation_id=correlation_id,
+                    session_id=session_id, actor_user_id=session.user_id, payload=delivery,
+                ).to_dict()
+            except ServiceError as exc:
+                return self._error_response(
+                    correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id, message=exc,
+                )
+
         if message_type == MessageType.MESSAGE_SEND:
             limited = self._rate_check(
                 op="message_send", key=session_id,
@@ -1202,6 +1235,8 @@ class ServerApplication:
                             sender_user_id=session.user_id,
                             body_summary=message_result.text[:80],
                         )
+                else:
+                    self._push_scheduled_snapshot(payload.conversation_id, session.user_id, session_id)
                 # M99: a successful send clears any draft this user had for
                 # the conversation — Telegram parity. Silent no-op if no
                 # draft exists.
@@ -2777,9 +2812,20 @@ class ServerApplication:
         common = dict(origin_session_id=origin_session_id, actor_user_id=actor_user_id,
                       message_type=message_type, payload=payload, correlation_id=correlation_id)
         if payload.scheduled:
-            self._fanout_to_users(user_ids=[actor_user_id], **common)
+            self._push_scheduled_snapshot(payload.conversation_id, actor_user_id, origin_session_id)
         else:
             self._fanout_to_conversation(conversation_id=payload.conversation_id, **common)
+
+    def _push_scheduled_snapshot(self, conversation_id: str, actor_user_id: str, origin_session_id: str) -> None:
+        try:
+            pending = self.chat_service.list_scheduled(conversation_id, actor_user_id)
+        except ServiceError:
+            return
+        self._fanout_to_users(
+            user_ids=[actor_user_id], origin_session_id=origin_session_id, actor_user_id=actor_user_id,
+            message_type=MessageType.SCHEDULED_MESSAGES_RESPONSE, payload=pending,
+            correlation_id=f"push_scheduled_{conversation_id}",
+        )
 
     def _push_scheduled_delivery(self, delivery: MessageDeliverPayload) -> None:
         self._fanout_to_conversation(
@@ -2787,6 +2833,7 @@ class ServerApplication:
             message_type=MessageType.MESSAGE_DELIVER, payload=delivery,
             correlation_id=f"push_{delivery.message_id}",
         )
+        self._push_scheduled_snapshot(delivery.conversation_id, delivery.sender_user_id, "")
         if not delivery.silent:
             self._enqueue_mock_pushes_for_offline_recipients(
                 conversation_id=delivery.conversation_id, sender_user_id=delivery.sender_user_id,
