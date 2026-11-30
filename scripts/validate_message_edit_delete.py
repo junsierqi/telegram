@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -214,6 +215,56 @@ def test_edit_unknown_message_rejected() -> None:
     assert resp["payload"]["code"] == "unknown_message"
 
 
+def test_formatted_messages_round_trip() -> None:
+    with TemporaryDirectory() as temp:
+        database = str(Path(temp) / "formatted.sqlite")
+        app = ServerApplication(db_file=database, connection_registry=ConnectionRegistry())
+        alice = _login(app, "alice", "alice_pw", "formatted_alice", 1)
+        bob = _login(app, "bob", "bob_pw", "formatted_bob", 2)
+        inbox = Inbox()
+        app.connection_registry.register(bob["session_id"], inbox.writer)
+        conversation_id = "conv_alice_bob"
+        layout = {"spans": [{"offset": 1, "length": 2, "tags": "**"}], "blocks": []}
+
+        def request(kind, seq, **payload):
+            return app.dispatch({
+                **make_envelope(kind, correlation_id=f"formatted_{seq}", session_id=alice["session_id"],
+                                actor_user_id=alice["user_id"], sequence=seq),
+                "payload": {"conversation_id": conversation_id, **payload},
+            })
+
+        bad = {"spans": [{"offset": 2, "length": 1, "tags": "**"}]}
+        assert request(MessageType.MESSAGE_SEND_FORMATTED, 3, text="A🙂Z", formatting=bad)["type"] == "error"
+        assert inbox.pop_type("message_deliver") is None
+        sent = request(MessageType.MESSAGE_SEND_FORMATTED, 4, text="A🙂Z", formatting=layout)
+        assert sent["type"] == "message_deliver" and sent["payload"]["formatting"] == layout
+        mid = sent["payload"]["message_id"]
+        assert inbox.pop_type("message_deliver")["payload"]["formatting"] == layout
+        reply = request(MessageType.MESSAGE_SEND_FORMATTED, 5, text="B🙂Y", formatting=layout,
+                        reply_to_message_id=mid, scheduled_at_ms=2_000_000_000_000)
+        assert reply["payload"]["scheduled"] and reply["payload"]["reply_to_message_id"] == mid
+        scheduled = reply["payload"]["message_id"]
+        assert inbox.pop_type("message_deliver") is None
+
+        edited_layout = {"spans": [{"offset": 0, "length": 1, "tags": "__"}], "blocks": []}
+        edited = request(MessageType.MESSAGE_EDIT_FORMATTED, 6, message_id=mid,
+                         text="Updated", formatting=edited_layout)
+        assert edited["payload"]["formatting"] == edited_layout
+        assert inbox.pop_type("message_edited")["payload"]["formatting"] == edited_layout
+        state = app.state.conversations[conversation_id]
+        assert state.changes[-1]["formatting"] == edited_layout
+
+        restored = ServerApplication(db_file=database)
+        messages = {row["message_id"]: row for row in restored.state.conversations[conversation_id].messages}
+        assert messages[mid]["formatting"] == edited_layout and messages[scheduled]["formatting"] == layout
+        assert restored.chat_service.send_scheduled_now(conversation_id, scheduled, alice["user_id"]).formatting == layout
+        restored_alice = _login(restored, "alice", "alice_pw", "formatted_alice", 1)
+        assert _edit(restored, restored_alice, conversation_id, mid, "Plain again", 2)["payload"]["formatting"] is None
+        assert "formatting" not in messages[mid]
+        assert _delete(restored, restored_alice, conversation_id, scheduled, 3)["type"] == "message_deleted"
+        assert "formatting" not in messages[scheduled]
+
+
 SCENARIOS = [
     ("edit_own_message_pushes_update", test_edit_own_message_pushes_update),
     ("edit_others_message_denied", test_edit_others_message_denied),
@@ -223,6 +274,7 @@ SCENARIOS = [
     ("edit_after_delete_rejected", test_edit_after_delete_rejected),
     ("delete_others_denied", test_delete_others_denied),
     ("edit_unknown_message_rejected", test_edit_unknown_message_rejected),
+    ("formatted_messages_round_trip", test_formatted_messages_round_trip),
 ]
 
 

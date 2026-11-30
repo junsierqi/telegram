@@ -1247,7 +1247,7 @@ class ServerApplication:
                     correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id, message=exc,
                 )
 
-        if message_type == MessageType.MESSAGE_SEND:
+        if message_type in (MessageType.MESSAGE_SEND, MessageType.MESSAGE_SEND_FORMATTED):
             limited = self._rate_check(
                 op="message_send", key=session_id,
                 correlation_id=correlation_id,
@@ -1264,6 +1264,7 @@ class ServerApplication:
                     reply_to_message_id=payload.reply_to_message_id,
                     silent=payload.silent,
                     scheduled_at_ms=payload.scheduled_at_ms,
+                    formatting=payload.formatting,
                 )
                 if not message_result.scheduled:
                     self._fanout_to_conversation(
@@ -1559,7 +1560,7 @@ class ServerApplication:
                     message=exc,
                 )
 
-        if message_type == MessageType.MESSAGE_EDIT:
+        if message_type in (MessageType.MESSAGE_EDIT, MessageType.MESSAGE_EDIT_FORMATTED):
             try:
                 assert isinstance(payload, MessageEditRequestPayload)
                 edited = self.chat_service.edit_message(
@@ -1567,6 +1568,7 @@ class ServerApplication:
                     actor_user_id=session.user_id,
                     message_id=payload.message_id,
                     new_text=payload.text,
+                    formatting=payload.formatting,
                 )
                 self._fanout_message_mutation(
                     origin_session_id=session_id,

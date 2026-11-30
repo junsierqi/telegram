@@ -322,6 +322,7 @@ class MessageType(StrEnum):
     CONVERSATION_REMOVE_PARTICIPANT = "conversation_remove_participant"
     CONVERSATION_UPDATED = "conversation_updated"
     MESSAGE_SEND = "message_send"
+    MESSAGE_SEND_FORMATTED = "message_send_formatted"
     SCHEDULED_MESSAGES_LIST_REQUEST = "scheduled_messages_list_request"
     SCHEDULED_MESSAGES_RESPONSE = "scheduled_messages_response"
     SCHEDULED_MESSAGE_RESCHEDULE_REQUEST = "scheduled_message_reschedule_request"
@@ -331,6 +332,7 @@ class MessageType(StrEnum):
     MESSAGE_READ = "message_read"
     MESSAGE_READ_UPDATE = "message_read_update"
     MESSAGE_EDIT = "message_edit"
+    MESSAGE_EDIT_FORMATTED = "message_edit_formatted"
     MESSAGE_EDITED = "message_edited"
     MESSAGE_DELETE = "message_delete"
     MESSAGE_DELETED = "message_deleted"
@@ -655,6 +657,7 @@ class MessageSendRequestPayload:
     reply_to_message_id: str = ""
     silent: bool = False
     scheduled_at_ms: int = 0
+    formatting: dict[str, Any] | None = None
 
 
 @dataclass(slots=True)
@@ -1040,6 +1043,7 @@ class MessageDescriptor:
     # one round-trip surfaces both the chat history and the poll status.
     poll: "PollDescriptor | None" = None
     contact_card: ContactCardPayload | None = None
+    formatting: dict[str, Any] | None = None
 
 
 @dataclass(slots=True)
@@ -1060,6 +1064,7 @@ class ConversationChangeDescriptor:
     silent: bool = False
     scheduled_at_ms: int = 0
     scheduled: bool = False
+    formatting: dict[str, Any] | None = None
 
 
 @dataclass(slots=True)
@@ -1234,6 +1239,7 @@ class MessageEditRequestPayload:
     conversation_id: str
     message_id: str
     text: str
+    formatting: dict[str, Any] | None = None
 
 
 @dataclass(slots=True)
@@ -1244,6 +1250,7 @@ class MessageEditedPayload:
     sender_user_id: str
     edited: bool = True
     scheduled: bool = False
+    formatting: dict[str, Any] | None = None
 
 
 @dataclass(slots=True)
@@ -1440,6 +1447,7 @@ class MessageDeliverPayload:
     scheduled_at_ms: int = 0
     scheduled: bool = False
     contact_card: ContactCardPayload | None = None
+    formatting: dict[str, Any] | None = None
 
 
 @dataclass(slots=True)
@@ -2071,11 +2079,12 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
             conversation_id=payload["conversation_id"], message_id=payload["message_id"],
             scheduled_at_ms=payload["scheduled_at_ms"],
         )
-    if message_type == MessageType.MESSAGE_EDIT:
+    if message_type in (MessageType.MESSAGE_EDIT, MessageType.MESSAGE_EDIT_FORMATTED):
         return MessageEditRequestPayload(
             conversation_id=payload["conversation_id"],
             message_id=payload["message_id"],
             text=payload["text"],
+            formatting=payload["formatting"] if message_type == MessageType.MESSAGE_EDIT_FORMATTED else None,
         )
     if message_type in (MessageType.MESSAGE_DELETE, MessageType.SCHEDULED_MESSAGE_SEND_NOW_REQUEST):
         return MessageDeleteRequestPayload(
@@ -2259,13 +2268,14 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
             device_id=payload["device_id"],
             trusted=bool(payload["trusted"]),
         )
-    if message_type == MessageType.MESSAGE_SEND:
+    if message_type in (MessageType.MESSAGE_SEND, MessageType.MESSAGE_SEND_FORMATTED):
         return MessageSendRequestPayload(
             conversation_id=payload["conversation_id"],
             text=payload["text"],
             reply_to_message_id=payload.get("reply_to_message_id", ""),
             silent=bool(payload.get("silent", False)),
             scheduled_at_ms=int(payload.get("scheduled_at_ms", 0) or 0),
+            formatting=payload["formatting"] if message_type == MessageType.MESSAGE_SEND_FORMATTED else None,
         )
     if message_type == MessageType.SERVICE_COMMAND:
         return ServiceCommandRequestPayload(

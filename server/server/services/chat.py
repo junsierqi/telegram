@@ -45,6 +45,7 @@ from ..state import (
 )
 from .attachment_store import AttachmentBlobStore
 from .archive import ArchiveService
+from .rich_text import message_formatting
 
 MAX_ATTACHMENT_SIZE_BYTES = 1_048_576  # 1 MB
 MAX_AVATAR_SIZE_BYTES = 2 * 1_048_576
@@ -334,10 +335,12 @@ class ChatService:
         reply_to_message_id: str = "",
         silent: bool = False,
         scheduled_at_ms: int = 0,
+        formatting: dict | None = None,
     ) -> MessageDeliverPayload:
         conversation = self.require_message_delivery(conversation_id, sender_user_id)
         if not text.strip():
             raise ServiceError(ErrorCode.EMPTY_MESSAGE)
+        formatting = message_formatting(text, formatting)
         if reply_to_message_id:
             reply_to = self._find_visible_message(conversation, reply_to_message_id, sender_user_id)
             if reply_to.get("deleted"):
@@ -356,6 +359,8 @@ class ChatService:
         }
         if reply_to_message_id:
             message["reply_to_message_id"] = reply_to_message_id
+        if formatting:
+            message["formatting"] = formatting
         self._commit_new_message(conversation, message, now_ms)
         return MessageDeliverPayload(
             conversation_id=conversation_id,
@@ -367,6 +372,7 @@ class ChatService:
             silent=bool(message.get("silent", False)),
             scheduled_at_ms=int(message.get("scheduled_at_ms", 0) or 0),
             scheduled=bool(message.get("scheduled", False)),
+            formatting=formatting,
         )
 
     def send_contact_card(self, conversation_id: str, actor: str, contact: ContactCardPayload) -> MessageDeliverPayload:
@@ -589,6 +595,7 @@ class ChatService:
                 conversation_id=conversation_id, message_id=message_id, sender_user_id=actor, text=message["text"],
                 created_at_ms=due_at, reply_to_message_id=str(message.get("reply_to_message_id", "")),
                 silent=bool(message.get("silent")), scheduled_at_ms=due_at, scheduled=True,
+                formatting=message.get("formatting"),
             )
 
     def send_scheduled_now(self, conversation_id: str, message_id: str, actor: str) -> MessageDeliverPayload:
@@ -650,6 +657,7 @@ class ChatService:
             conversation_id=conversation.conversation_id, message_id=message["message_id"],
             sender_user_id=message["sender_user_id"], text=message["text"], created_at_ms=timestamp,
             reply_to_message_id=str(message.get("reply_to_message_id", "")), silent=bool(message.get("silent")),
+            formatting=message.get("formatting"),
         ), changes, reopened
 
     # ---- chunked upload (M88) ----
@@ -1713,6 +1721,7 @@ class ChatService:
         actor_user_id: str,
         message_id: str,
         new_text: str,
+        formatting: dict | None = None,
     ) -> MessageEditedPayload:
         with self._delivery_lock:
             conversation = self.require_post_management(conversation_id, actor_user_id)
@@ -1725,14 +1734,20 @@ class ChatService:
                 raise ServiceError(ErrorCode.MESSAGE_EDIT_DENIED)
             if not new_text.strip():
                 raise ServiceError(ErrorCode.EMPTY_MESSAGE)
+            formatting = message_formatting(new_text, formatting)
             scheduled = bool(message.get("scheduled"))
             with self._save_message_mutation(conversation, message):
                 message["text"] = new_text
+                if formatting is None:
+                    message.pop("formatting", None)
+                else:
+                    message["formatting"] = formatting
                 if not scheduled:
                     message["edited"] = True
                     self._record_change(
                         conversation, kind="message_edited", message_id=message_id,
                         sender_user_id=actor_user_id, text=new_text,
+                        formatting=formatting,
                     )
             if scheduled:
                 self._schedule_revision += 1
@@ -1742,6 +1757,7 @@ class ChatService:
                 text=new_text,
                 sender_user_id=actor_user_id,
                 scheduled=scheduled,
+                formatting=formatting,
             )
 
     def delete_message(
@@ -1763,6 +1779,7 @@ class ChatService:
                 message["deleted"] = True
                 message["text"] = ""
                 message.pop("contact_card", None)
+                message.pop("formatting", None)
                 if not scheduled:
                     self._record_change(
                         conversation, kind="message_deleted", message_id=message_id, sender_user_id=actor_user_id,
@@ -1818,6 +1835,8 @@ class ChatService:
             message["attachment_id"] = str(source.get("attachment_id", ""))
         if source.get("contact_card"):
             message["contact_card"] = dict(source["contact_card"])
+        if source.get("formatting"):
+            message["formatting"] = source["formatting"]
         self._commit_new_message(target_conversation, message, int(message["created_at_ms"]))
         filename, mime_type, size_bytes = self._attachment_meta(message)
         return MessageDeliverPayload(
@@ -1834,6 +1853,7 @@ class ChatService:
             forwarded_from_message_id=source_message_id,
             forwarded_from_sender_user_id=str(source.get("sender_user_id", "")),
             contact_card=self._contact_card(message),
+            formatting=message.get("formatting"),
         )
 
     def toggle_reaction(
@@ -2144,6 +2164,7 @@ class ChatService:
                     pinned=bool(message.get("pinned", False)),
                     poll=self._poll_descriptor(message),
                     contact_card=self._contact_card(message),
+                    formatting=message.get("formatting") if not message.get("deleted") else None,
                     silent=bool(message.get("silent", False)),
                     scheduled_at_ms=int(message.get("scheduled_at_ms", 0) or 0),
                     scheduled=bool(message.get("scheduled", False)),
@@ -2171,6 +2192,7 @@ class ChatService:
                     silent=bool(change.get("silent", False)),
                     scheduled_at_ms=int(change.get("scheduled_at_ms", 0) or 0),
                     scheduled=bool(change.get("scheduled", False)),
+                    formatting=change.get("formatting"),
                 )
                 for change in ([] if changes is None else changes)
                 if change.get("message_id") not in hidden and change.get("last_read_message_id") not in hidden
@@ -2320,6 +2342,7 @@ class ChatService:
         silent: bool = False,
         scheduled_at_ms: int = 0,
         scheduled: bool = False,
+        formatting: dict | None = None,
     ) -> None:
         conversation.change_seq += 1
         conversation.changes.append(
@@ -2340,6 +2363,7 @@ class ChatService:
                 "silent": silent,
                 "scheduled_at_ms": scheduled_at_ms,
                 "scheduled": scheduled,
+                **({"formatting": formatting} if formatting is not None else {}),
             }
         )
         if len(conversation.changes) > MAX_CONVERSATION_CHANGES:
