@@ -212,6 +212,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "desktop created a group with the selected auto-delete period" in result.stdout
             assert "desktop created a group with its selected avatar bytes" in result.stdout
             assert "desktop saved group permissions and enforced slow mode for another account" in result.stdout
+            assert "desktop created a public poll and loaded another account in the option's voter list" in result.stdout
             assert "desktop edited group info and granted another member permission to update it" in result.stdout
             assert "desktop restored a rich draft and another device read its updated spans" in result.stdout
             assert "desktop opened private and public channels through the same wizard and uploaded its selected photo" in result.stdout
@@ -399,6 +400,8 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert timed_group.channel_description == "Description updated by a permitted member"
         poll, = [message["poll"] for message in timed_group.messages if message["text"] == "Desktop workflow poll"]
         assert poll["closed"] and poll["multiple_choice"] and poll["votes"] == {"u_bob": [1], "u_alice": [0, 1]}
+        public_poll, = [message["poll"] for message in timed_group.messages if message["text"] == "Public votes from desktop"]
+        assert public_poll["public_votes"] and public_poll["votes"] == {"u_bob": [0]}
         quiz, = [message["poll"] for message in timed_group.messages if message["text"] == "Desktop timed quiz"]
         assert quiz["hide_results"] and quiz["correct_options"] == [0] and quiz["votes"] == {"u_bob": [1]}
         checklist, = [message["checklist"] for message in timed_group.messages if message["text"] == "Workflow checklist"]
@@ -437,7 +440,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert report["message_ids"] == [reported_post["message_id"]]
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        scenarios = 55 + int(native_audio) + int(native_video) + int(native_share)
+        scenarios = 56 + int(native_audio) + int(native_video) + int(native_share)
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:

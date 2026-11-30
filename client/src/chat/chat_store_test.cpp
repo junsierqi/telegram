@@ -47,10 +47,12 @@ int main(int argc,char** argv){
         poll.poll->revision = 2;
         poll.poll->options = {{"Monday", 0}, {"Friday", 1}};
         poll.poll->my_choices = std::vector<int>{1};
+        poll.poll->public_votes = true;
         store.apply_poll_update(poll);
-        store.apply_push("poll_updated", R"({"payload":{"conversation_id":"room","message_id":"poll-message","poll":{"revision":3,"options":[{"text":"Monday","vote_count":1},{"text":"Friday","vote_count":1}],"total_voters":2}}})");
+        store.apply_push("poll_updated", R"({"payload":{"conversation_id":"room","message_id":"poll-message","poll":{"revision":3,"options":[{"text":"Monday","vote_count":1},{"text":"Friday","vote_count":1}],"total_voters":2,"public_votes":true}}})");
         poll.created = false;
         store.apply_poll_update(poll);
+        store.apply_push("conversation_updated", R"({"payload":{"conversation_id":"room","group_policy":{"allowed":8192}}})");
         backend::MessageResult checklist;
         checklist.ok = true;
         checklist.message_id = "checklist-message";
@@ -63,9 +65,12 @@ int main(int argc,char** argv){
         store.apply_checklist_update("room", checklist);
         std::string error;require(store.save_to_file(argv[1],&error),"Shared cache save failed");chat::ChatStore loaded;loaded.set_account_scope("scope-a");loaded.set_current_user("alice");require(loaded.load_from_file(argv[1],&error)&&loaded.selected_conversation_id()=="room"&&loaded.delivery_state("room","ack_opaque").readers==std::vector<std::string>({"blake","charlie"}),"Shared cache lost identity/read facts");
         const auto& messages = loaded.selected_conversation()->messages;
+        require(loaded.selected_conversation()->group_permissions == backend::GroupPolicy::kChangeInfo,
+            "The shared cache lost the group permission updated by the service");
         const auto saved_poll = std::find_if(messages.begin(), messages.end(), [&](const auto& message) { return message.message_id == poll.message_id; });
         require(saved_poll != messages.end() && saved_poll->poll && saved_poll->poll->revision == 3
-            && saved_poll->poll->total_voters == 2 && saved_poll->poll->my_choices == std::vector<int>{1},
+            && saved_poll->poll->total_voters == 2 && saved_poll->poll->public_votes
+            && saved_poll->poll->my_choices == std::vector<int>{1},
             "Cached poll lost newer tallies or the current account's choices");
         const auto saved_checklist = std::find_if(messages.begin(), messages.end(), [&](const auto& message) { return message.message_id == checklist.message_id; });
         require(saved_checklist != messages.end() && saved_checklist->checklist && saved_checklist->checklist->revision == 2

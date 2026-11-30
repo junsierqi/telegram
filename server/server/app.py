@@ -764,6 +764,15 @@ class ServerApplication:
                 return self._error_response(correlation_id=correlation_id, session_id=session_id,
                                             actor_user_id=session.user_id, message=exc)
 
+        if message_type == MessageType.POLL_VOTERS_REQUEST:
+            try:
+                result = self.polls_service.voters(session.user_id, payload)
+                return make_response(MessageType.POLL_VOTERS_RESPONSE, correlation_id=correlation_id,
+                                     session_id=session_id, actor_user_id=session.user_id, payload=result).to_dict()
+            except ServiceError as exc:
+                return self._error_response(correlation_id=correlation_id, session_id=session_id,
+                                            actor_user_id=session.user_id, message=exc)
+
         if message_type in (
             MessageType.POLL_CREATE_REQUEST,
             MessageType.POLL_CREATE_CONFIGURED_REQUEST,

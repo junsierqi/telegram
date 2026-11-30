@@ -32,7 +32,7 @@ import uuid
 from copy import deepcopy
 from typing import Callable
 
-from ..protocol import ErrorCode, PollDescriptor, PollOptionDescriptor, ServiceError
+from ..protocol import ErrorCode, PollDescriptor, PollOptionDescriptor, PollVotersRequestPayload, ServiceError
 from ..state import ConversationRecord, InMemoryState
 
 
@@ -93,6 +93,8 @@ class PollsService:
         message_id = f"msg_poll_{uuid.uuid4().hex[:12]}"
         now_ms = int(self._clock() * 1000)
         configuration = self._configuration(settings, len(cleaned_options), multiple_choice, now_ms)
+        if configuration.get("public_votes") and conv.effective_peer_kind == "channel":
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Broadcast channel polls are anonymous.")
         record = {
             "message_id": message_id,
             "sender_user_id": sender_user_id,
@@ -125,7 +127,7 @@ class PollsService:
     def _configuration(settings: dict | None, count: int, multiple_choice: bool, now: int) -> dict:
         if settings is None:
             return {}
-        allowed = {"description", "revoting", "correct_options", "explanation", "close_at_ms", "hide_results"}
+        allowed = {"description", "revoting", "correct_options", "explanation", "close_at_ms", "hide_results", "public_votes"}
         if not isinstance(settings, dict) or any(key not in allowed for key in settings):
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
         description = settings.get("description", "")
@@ -134,17 +136,47 @@ class PollsService:
         revoting = settings.get("revoting", True)
         close = settings.get("close_at_ms", 0)
         hide = settings.get("hide_results", False)
+        public_votes = settings.get("public_votes", False)
         if (not isinstance(description, str) or len(description.encode("utf-16-le", errors="surrogatepass")) > 2048
                 or not isinstance(explanation, str) or len(explanation.encode("utf-16-le", errors="surrogatepass")) > 400
                 or not isinstance(correct, list) or len(correct) > (count if multiple_choice else 1)
                 or any(type(index) is not int or not 0 <= index < count for index in correct)
-                or type(revoting) is not bool or type(hide) is not bool or type(close) is not int
+                or type(revoting) is not bool or type(hide) is not bool or type(close) is not int or type(public_votes) is not bool
                 or (close != 0 and not now < close <= now + 365 * 86400 * 1000)
                 or (hide and not close) or (explanation and not correct)):
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
         return {"description": description.strip(), "explanation": explanation.strip(),
                 "correct_options": sorted(set(correct)), "revoting": revoting,
-                "close_at_ms": close, "hide_results": hide}
+                "close_at_ms": close, "hide_results": hide, "public_votes": public_votes}
+
+    def voters(self, actor: str, request: PollVotersRequestPayload) -> dict:
+        if (not isinstance(request.conversation_id, str) or not isinstance(request.message_id, str)
+                or type(request.option) is not int or type(request.offset) is not int
+                or type(request.limit) is not int or type(request.revision) is not int
+                or request.offset < 0 or not 1 <= request.limit <= 100
+                or request.revision < 0 or (request.offset and not request.revision)):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        with self._lock:
+            message, _ = self._lookup_poll(request.conversation_id, request.message_id, actor)
+            poll = message["poll"]
+            if not poll.get("public_votes") or (poll.get("hide_results") and not poll["closed"]):
+                raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED, "The voters for this poll are private.")
+            if not 0 <= request.option < len(poll["options"]):
+                raise ServiceError(ErrorCode.POLL_INVALID_OPTION)
+            revision = poll["revision"]
+            if request.revision and request.revision != revision:
+                raise ServiceError(ErrorCode.POLL_VOTER_LIST_CHANGED, "The poll changed. Reload its voters.")
+            selected = sorted(user for user, picks in poll["votes"].items() if request.option in picks)
+            page = []
+            end = request.offset + request.limit
+            for user_id in selected[request.offset:end]:
+                profile = self._state.users.get(user_id)
+                page.append({"user_id": user_id if profile else "",
+                             "display_name": profile.public_display_name if profile else "Deleted Account"})
+            return {
+                "option": request.option, "revision": revision, "voters": page, "total": len(selected),
+                "next_offset": end if end < len(selected) else 0,
+            }
 
     # ---- vote --------------------------------------------------------
 
@@ -314,6 +346,7 @@ class PollsService:
             "quiz": bool(correct),
             "correct_options": list(correct) if reveal_quiz else [],
             "explanation": str(poll.get("explanation", "")) if reveal_quiz else "",
+            "public_votes": bool(poll.get("public_votes", False)),
         }
 
     def describe(self) -> str:

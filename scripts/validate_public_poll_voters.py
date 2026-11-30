@@ -1,0 +1,76 @@
+"""Check real TCP voter-list paging and poll privacy."""
+from __future__ import annotations
+
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from scripts.validate_channel_service import error
+from scripts.validate_connection_resume import Peer, local_server
+from server.server.app import ServerApplication
+from server.server.protocol import MessageType
+
+
+def verify(**storage):
+    now = 1_800_000_000
+    app = ServerApplication(clock=lambda: now, **storage)
+    app.auth_service.register(username="outsider", password="outsider_pw",
+                              display_name="Poll fixture outsider", device_id="outsider-register")
+    voters = MessageType.POLL_VOTERS_REQUEST
+    public = MessageType.POLL_CREATE_CONFIGURED_REQUEST
+    with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob, Peer(endpoint) as outsider:
+        alice.login("alice")
+        bob.login("bob")
+        outsider.login("outsider")
+        group = alice.request(MessageType.CONVERSATION_CREATE, {
+            "title": "Public poll group", "participant_user_ids": ["u_bob"],
+        })["payload"]["conversation_id"]
+        create = {"conversation_id": group, "question": "Which days?", "options": ["Monday", "Tuesday"],
+                  "multiple_choice": True}
+        changes = {"conversation_id": group}
+        anonymous = alice.request(MessageType.POLL_CREATE_REQUEST, create)["payload"]
+        assert anonymous["poll"]["public_votes"] is False
+        error(alice, voters, {**changes, "message_id": anonymous["message_id"], "option": 0},
+              "conversation_permission_denied")
+        created = alice.request(public, {**create, "settings": {"public_votes": True}})["payload"]
+        assert created["poll"]["public_votes"] and "voters" not in created["poll"]
+        changes["message_id"] = created["message_id"]
+        for account, picks in [(alice, [0, 1]), (bob, [0])]:
+            assert account.request(MessageType.POLL_VOTE_REQUEST, {**changes, "option_indices": picks})["type"] != "error"
+        request = {**changes, "option": 0, "limit": 1}
+        first = alice.request(voters, request)["payload"]
+        assert first["total"] == 2 and first["next_offset"] == 1 and first["voters"][0]["user_id"] == "u_alice"
+        next_page = {**request, "offset": 1, "revision": first["revision"]}
+        second = alice.request(voters, next_page)["payload"]
+        assert second["next_offset"] == 0 and second["voters"][0]["user_id"] == "u_bob"
+        assert second["voters"][0]["display_name"]
+        error(outsider, voters, request, "conversation_access_denied")
+        error(alice, voters, {**request, "option": 2}, "poll_invalid_option")
+        error(alice, voters, {**request, "offset": 1}, "invalid_input_payload")
+        assert bob.request(MessageType.POLL_VOTE_REQUEST, {**changes, "option_indices": [1]})["type"] != "error"
+        error(alice, voters, next_page, "poll_voter_list_changed")
+
+        hidden = alice.request(public, {**create, "settings": {
+            "public_votes": True, "hide_results": True, "close_at_ms": (now + 3600) * 1000,
+        }})["payload"]
+        hidden_request = {"conversation_id": group, "message_id": hidden["message_id"], "option": 0}
+        assert bob.request(MessageType.POLL_VOTE_REQUEST, {**hidden_request, "option_indices": [0]})["type"] != "error"
+        error(alice, voters, hidden_request, "conversation_permission_denied")
+        error(bob, voters, hidden_request, "conversation_permission_denied")
+        assert alice.request(MessageType.POLL_CLOSE_REQUEST, hidden_request)["type"] != "error"
+        assert alice.request(voters, hidden_request)["payload"]["voters"][0]["user_id"] == "u_bob"
+
+    with local_server(ServerApplication(clock=lambda: now, **storage)) as endpoint, Peer(endpoint) as alice:
+        alice.login("alice")
+        assert alice.request(voters, hidden_request)["payload"]["voters"][0]["user_id"] == "u_bob"
+        assert alice.request(voters, {**request, "option": 1})["payload"]["total"] == 2
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(prefix="telegram-public-polls-") as directory:
+        verify(db_file=str(Path(directory) / "voters.sqlite"))
+        print("[ok ] SQLite public poll voter lists, hidden results, paging and restart")
+        verify(state_file=str(Path(directory) / "voters.json"))
+        print("[ok ] JSON public poll voter lists, hidden results, paging and restart")

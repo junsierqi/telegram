@@ -127,6 +127,7 @@ class ErrorCode(StrEnum):
     POLL_INVALID_OPTION = "poll_invalid_option"
     POLL_TOO_FEW_OPTIONS = "poll_too_few_options"
     POLL_CLOSE_DENIED = "poll_close_denied"
+    POLL_VOTER_LIST_CHANGED = "poll_voter_list_changed"
     CHECKLIST_CONFLICT = "checklist_conflict"
     # M103 group permissions + admin roles
     CONVERSATION_PERMISSION_DENIED = "conversation_permission_denied"
@@ -516,6 +517,8 @@ class MessageType(StrEnum):
     POLL_VOTE_REQUEST = "poll_vote_request"
     POLL_CLOSE_REQUEST = "poll_close_request"
     POLL_GET_REQUEST = "poll_get_request"
+    POLL_VOTERS_REQUEST = "poll_voters_request"
+    POLL_VOTERS_RESPONSE = "poll_voters_response"
     CHECKLIST_CREATE_REQUEST = "checklist_create_request"
     CHECKLIST_GET_REQUEST = "checklist_get_request"
     CHECKLIST_UPDATE_REQUEST = "checklist_update_request"
@@ -1140,6 +1143,7 @@ class PollDescriptor:
     quiz: bool = False
     correct_options: list[int] = field(default_factory=list)
     explanation: str = ""
+    public_votes: bool = False
 
 
 @dataclass(slots=True)
@@ -2097,6 +2101,16 @@ class PollVoteRequestPayload:
 
 
 @dataclass(slots=True)
+class PollVotersRequestPayload:
+    conversation_id: str
+    message_id: str
+    option: int
+    offset: int
+    limit: int
+    revision: int
+
+
+@dataclass(slots=True)
 class PollCloseRequestPayload:
     """Close voting. Only the poll author may invoke; everyone else
     receives POLL_CLOSE_DENIED."""
@@ -2240,6 +2254,11 @@ def parse_request(message: dict[str, Any]) -> RequestMessage:
 
 
 def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) -> Any:
+    if message_type == MessageType.POLL_VOTERS_REQUEST:
+        return PollVotersRequestPayload(
+            payload.get("conversation_id", ""), payload.get("message_id", ""),
+            payload.get("option", -1), payload.get("offset", 0), payload.get("limit", 20), payload.get("revision", 0),
+        )
     if message_type == MessageType.GROUP_PROFILE_UPDATE_REQUEST:
         return GroupProfileUpdateRequestPayload(payload.get("conversation_id", ""), payload.get("title", ""),
                                                 payload.get("description", ""), payload.get("version", -1))

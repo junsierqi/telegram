@@ -2820,8 +2820,33 @@ PollActionResult ControlPlaneClient::create_configured_poll(const std::string& c
         + ",\"close_at_ms\":" + std::to_string(settings.close_at_ms)
         + ",\"hide_results\":" + (settings.hide_results ? "true" : "false")
         + ",\"correct_options\":" + int_array(settings.correct_options)
-        + ",\"explanation\":" + quote(settings.explanation) + "}}";
+        + ",\"explanation\":" + quote(settings.explanation)
+        + (settings.public_votes ? ",\"public_votes\":true" : "") + "}}";
     return parse_poll_action(send_and_wait("poll_create_configured_request", payload));
+}
+
+backend::PollVotersResult ControlPlaneClient::poll_voters(const std::string& conversation_id, const std::string& message_id,
+                                                         int option, int offset, int revision) {
+    const auto payload = "{\"conversation_id\":" + quote(conversation_id) + ",\"message_id\":" + quote(message_id)
+        + ",\"option\":" + std::to_string(option) + ",\"offset\":" + std::to_string(offset)
+        + ",\"revision\":" + std::to_string(revision) + '}';
+    backend::PollVotersResult result;
+    const auto body = parse_domain_response(send_and_wait("poll_voters_request", payload), "poll_voters_response", result);
+    if (!body) return result;
+    const auto* rows = find_member(*body, "voters");
+    result.option = static_cast<int>(extract_number(*body, "option"));
+    result.revision = static_cast<int>(extract_number(*body, "revision"));
+    result.total = static_cast<int>(extract_number(*body, "total"));
+    result.next_offset = static_cast<int>(extract_number(*body, "next_offset"));
+    if (!rows || !rows->is_array() || result.option != option || result.revision <= 0
+        || result.total < 0 || (result.next_offset && result.next_offset <= offset)) return result;
+    for (const auto& value : *rows->as_array()) {
+        const auto* voter = value.as_object();
+        if (!voter) return result;
+        result.voters.push_back({extract_string(*voter, "user_id"), extract_string(*voter, "display_name")});
+    }
+    result.ok = true;
+    return result;
 }
 
 static MessageResult parse_checklist_result(const std::optional<std::string>& response,

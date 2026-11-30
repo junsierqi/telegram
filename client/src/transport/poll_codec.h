@@ -34,6 +34,7 @@ inline std::optional<backend::PollSnapshot> read_poll(const JsonObject& parent) 
     result.explanation = string_or_empty(*object, "explanation");
     result.revoting = flag("revoting", true);
     result.results_hidden = flag("results_hidden");
+    result.public_votes = flag("public_votes");
     result.quiz = flag("quiz");
     const auto* deadline_field = find_member(*object, "close_at_ms");
     const auto* deadline = deadline_field ? std::get_if<double>(&deadline_field->storage) : nullptr;
@@ -86,6 +87,7 @@ void write_poll(std::ostream& out, const backend::PollSnapshot& poll, WriteStrin
     if (!poll.correct_options.empty()) write_choices("correct_options", poll.correct_options);
     out << ",\"revoting\":" << (poll.revoting ? "true" : "false")
         << ",\"results_hidden\":" << (poll.results_hidden ? "true" : "false")
+        << ",\"public_votes\":" << (poll.public_votes ? "true" : "false")
         << ",\"quiz\":" << (poll.quiz ? "true" : "false") << ",\"close_at_ms\":" << poll.close_at_ms
         << ",\"description\":";
     write_string(out, poll.description);

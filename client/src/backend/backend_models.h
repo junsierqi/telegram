@@ -131,6 +131,7 @@ struct PollSnapshot {
     bool quiz {false};
     std::vector<int> correct_options;
     std::string explanation;
+    bool public_votes = false;
 };
 
 struct PollSettings {
@@ -140,6 +141,12 @@ struct PollSettings {
     bool hide_results {false};
     std::vector<int> correct_options;
     std::string explanation;
+    bool public_votes = false;
+};
+
+struct PollVoter {
+    std::string user_id;
+    std::string display_name;
 };
 
 struct ChecklistTask {
@@ -498,6 +505,14 @@ struct AckResult {
     bool ok {false};
     std::string error_code;
     std::string error_message;
+};
+
+struct PollVotersResult : AckResult {
+    std::vector<PollVoter> voters;
+    int option = 0;
+    int revision = 0;
+    int total = 0;
+    int next_offset = 0;
 };
 
 struct AvatarUploadResult : AckResult {

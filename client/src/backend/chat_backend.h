@@ -310,6 +310,7 @@ public:
         result.error_code = "unsupported_message_type";
         return result;
     }
+    virtual PollVotersResult poll_voters(const std::string&, const std::string&, int, int, int) { return {}; }
     virtual MessageResult create_checklist(const std::string&, const std::string&,
         const std::vector<std::string>&, bool, bool, bool, long long) {
         MessageResult result;
