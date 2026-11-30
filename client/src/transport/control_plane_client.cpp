@@ -1677,16 +1677,24 @@ LoginResult ControlPlaneClient::phone_otp_verify(const std::string& phone_number
                                                  const std::string& code,
                                                  const std::string& device_id,
                                                  const std::string& display_name) {
+    return phone_otp_verify_with_two_factor(phone_number, code, device_id, display_name, {});
+}
+
+LoginResult ControlPlaneClient::phone_otp_verify_with_two_factor(const std::string& phone_number, const std::string& code,
+                                                               const std::string& device_id, const std::string& display_name,
+                                                               const std::string& factor) {
     LoginResult result;
     if (!session_id_.empty()) {
         result.error_code = "auth_flow_required";
         result.error_message = "Phone sign-in requires a separate unauthenticated backend session.";
         return result;
     }
-    const std::string payload = "{\"phone_number\":" + quote(phone_number)
+    std::string payload = "{\"phone_number\":" + quote(phone_number)
         + ",\"code\":" + quote(code)
         + ",\"device_id\":" + quote(device_id)
-        + ",\"display_name\":" + quote(display_name) + "}";
+        + ",\"display_name\":" + quote(display_name);
+    if (!factor.empty()) payload += ",\"two_fa_code\":" + quote(factor);
+    payload += "}";
     auto response = send_and_wait("phone_otp_verify_request", payload);
     if (!response) { result.error_code = "transport_error"; return result; }
     auto payload_obj = parse_payload(*response);

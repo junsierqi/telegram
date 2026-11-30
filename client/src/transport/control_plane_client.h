@@ -188,6 +188,9 @@ public:
                                                const std::string& code,
                                                const std::string& device_id,
                                                const std::string& display_name = {});
+    [[nodiscard]] LoginResult phone_otp_verify_with_two_factor(const std::string& phone_number, const std::string& code,
+                                                            const std::string& device_id, const std::string& display_name,
+                                                            const std::string& factor) override;
     [[nodiscard]] backend::TwoFaStatusResult two_fa_status() override;
     [[nodiscard]] TwoFaSetupResult two_fa_begin_enable();
     [[nodiscard]] AckResult two_fa_confirm_enable(const std::string& code);

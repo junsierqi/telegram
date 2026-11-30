@@ -80,6 +80,14 @@ public:
     virtual AckResult heartbeat_ping() = 0;
     virtual AckResult phone_otp_request(const std::string& phone_number) = 0;
     virtual LoginResult phone_otp_verify(const std::string& phone_number, const std::string& code, const std::string& device_id, const std::string& display_name = {}) = 0;
+    virtual LoginResult phone_otp_verify_with_two_factor(const std::string& phone_number, const std::string& code,
+                                                        const std::string& device_id, const std::string& display_name,
+                                                        const std::string& factor) {
+        if (factor.empty()) return phone_otp_verify(phone_number, code, device_id, display_name);
+        LoginResult result;
+        result.error_code = "unsupported";
+        return result;
+    }
     virtual TwoFaStatusResult two_fa_status() {
         return {false, false, "Authenticator codes are unavailable for this account service."};
     }
