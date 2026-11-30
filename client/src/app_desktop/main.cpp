@@ -12511,6 +12511,10 @@ private:
             refresh_project_notification_rules();
             return;
         }
+        if (type == "emoji_status_changed") {
+            request_project_emoji_status();
+            return;
+        }
         if (type == "saved_messages_history_updated" || type == "conversation_history_updated") {
             apply_conversation_history_update(transport::parse_conversation_history_event(envelope), update);
             return;
@@ -12656,6 +12660,10 @@ private:
         auto* reset_scale_top=new QPushButton("100%",header); reset_scale_top->setObjectName("drawerResetScaleButton"); reset_scale_top->setGeometry(panelW-80,2,76,40); reset_scale_top->hide();
         auto* name=new QLabel(drawer_display,header); name->setTextFormat(Qt::PlainText); name->setObjectName("drawerName"); name->setGeometry(26,84,panelW-72,20); name->setAttribute(Qt::WA_TransparentForMouseEvents);
         auto* status=new QLabel("Set Emoji Status",header); status->setObjectName("drawerStatus"); status->setGeometry(26,103,panelW-80,22); status->setCursor(Qt::PointingHandCursor); status->setProperty("drawerEmojiStatusAction",true); status->installEventFilter(this);
+        refresh_drawer_emoji_status();
+        request_project_emoji_status();
+        auto* statusTimer=new QTimer(drawer); statusTimer->setInterval(1000);
+        QObject::connect(statusTimer,&QTimer::timeout,drawer,[this] { refresh_drawer_emoji_status(); }); statusTimer->start();
         auto* account_switch_row=new NativeAccountToggle(header); account_switch_row->setObjectName("drawerAccountSwitchRow"); account_switch_row->setGeometry(0,84,panelW,50); account_switch_row->setExpanded(drawer_accounts_expanded_); account_switch_row->setToolTip("Switch Accounts"); status->raise();
         root->insertWidget(0,header); content_layout->addSpacing(6);
 
@@ -21058,7 +21066,164 @@ protected:
         request_open_chat_focus();
     }
 
+    struct ProjectEmojiStatus {
+        std::weak_ptr<backend::ChatBackend> provider;
+        long long generation = -1;
+        std::string actor;
+        backend::EmojiStatus status;
+    };
+    ProjectEmojiStatus project_emoji_status_;
+
+    const backend::EmojiStatus* stored_emoji_status() const {
+        const auto& state = project_emoji_status_;
+        return state.status.ok && state.provider.lock() == client_ && state.generation == session_generation_
+            && state.actor == store_.current_user_id() ? &state.status : nullptr;
+    }
+
+    void accept_emoji_status(const backend::EmojiStatus& status) {
+        const auto* previous = stored_emoji_status();
+        if (!status.ok || (previous && previous->revision > status.revision)) return;
+        project_emoji_status_ = {client_, static_cast<long long>(session_generation_), store_.current_user_id(), status};
+        refresh_drawer_emoji_status();
+    }
+
+    void request_project_emoji_status() {
+        if (!uses_project_backend() || store_.current_user_id().empty()) return;
+        const auto provider = client_;
+        const auto generation = session_generation_;
+        const auto actor = store_.current_user_id();
+        std::thread([guard = QPointer<DesktopWindow>(this), provider, generation, actor] {
+            const auto status = provider->emoji_status();
+            QMetaObject::invokeMethod(qApp, [guard, provider, generation, actor, status] {
+                if (guard && !guard->shutting_down_ && guard->client_ == provider && guard->session_generation_ == generation
+                        && guard->store_.current_user_id() == actor) guard->accept_emoji_status(status);
+            }, Qt::QueuedConnection);
+        }).detach();
+    }
+
+    void refresh_drawer_emoji_status() {
+        if(!account_drawer_) return;
+        auto* label=account_drawer_->findChild<QLabel*>("drawerStatus"); if(!label) return;
+        QString text="Set Emoji Status";
+        if (uses_project_backend()) {
+            const auto* status = stored_emoji_status();
+            if (status && !status->text.empty() &&
+                    (status->expires_at_ms == 0 || status->expires_at_ms > QDateTime::currentMSecsSinceEpoch())) {
+                text = qstr(status->text) + " Change Emoji Status";
+                if (status->expires_at_ms > 0) text += " · "
+                    + QLocale().toString(QDateTime::fromMSecsSinceEpoch(status->expires_at_ms), QLocale::ShortFormat);
+                label->setText(qstr(status->text) + " Change Emoji Status");
+            } else {
+                label->setText(text);
+            }
+            label->setToolTip(text);
+            return;
+        }
+    }
+
+    void show_project_emoji_status() {
+        const auto sheet = native_settings_sheet("Emoji Status", "projectEmojiStatus", 440);
+        const auto page = QPointer<QDialog>(sheet.dialog);
+        const auto provider = client_;
+        const auto actor = store_.current_user_id();
+        const auto generation = session_generation_;
+        const auto valid = [this, page, provider, actor, generation] {
+            return page && !shutting_down_ && client_ == provider && store_.current_user_id() == actor && session_generation_ == generation;
+        };
+        auto* form = new QWidget();
+        auto* fields = new QVBoxLayout(form);
+        fields->setContentsMargins(22, 10, 22, 8);
+        auto* input = new QLineEdit();
+        input->setObjectName("liveEmojiStatusText");
+        input->setAccessibleName("Emoji status");
+        input->setPlaceholderText("Choose or enter an emoji");
+        input->setMaxLength(16);
+        fields->addWidget(input);
+        auto* choices = new QHBoxLayout();
+        for (const auto& [symbol, label] : std::array<std::pair<QString, QString>, 5>{
+                std::pair{QString("🙂"), QString("Available")}, {QString("💼"), QString("Working")},
+                {QString("☕"), QString("On a break")}, {QString("🏠"), QString("At home")},
+                {QString("🌙"), QString("Away")}}) {
+            auto* choice = new NativeBoxButton(symbol);
+            choice->setAccessibleName(label);
+            choice->setObjectName("liveEmojiStatus" + label);
+            choices->addWidget(choice);
+            connect(choice, &QPushButton::clicked, page, [input, symbol] { input->setText(symbol); });
+        }
+        fields->addLayout(choices);
+        auto* duration = new QComboBox();
+        duration->setObjectName("liveEmojiStatusDuration");
+        duration->setAccessibleName("Status duration");
+        duration->addItem("Until I remove it", 0);
+        for (const auto value : {900, 3600, 28800, 86400, 604800, 2678400})
+            duration->addItem(native_mute_duration_label(value), value);
+        fields->addWidget(duration);
+        sheet.body->addWidget(form);
+        auto* status = new QLabel("Loading status…");
+        status->setObjectName("liveEmojiStatusMessage");
+        status->setTextFormat(Qt::PlainText);
+        status->setContentsMargins(22, 8, 22, 8);
+        status->setWordWrap(true);
+        sheet.body->addWidget(status);
+        auto* actions = new QHBoxLayout();
+        actions->setContentsMargins(12, 8, 12, 8);
+        auto* clear = new NativeBoxButton("Remove Status");
+        clear->setObjectName("liveEmojiStatusClear");
+        auto* confirm = new NativeBoxButton("Set Status");
+        confirm->setObjectName("liveEmojiStatusSave");
+        actions->addWidget(clear);
+        actions->addStretch();
+        actions->addWidget(confirm);
+        sheet.body->addLayout(actions);
+        const auto set_enabled = [form, clear, confirm](const backend::EmojiStatus& current) {
+            form->setEnabled(current.ok && current.premium);
+            confirm->setEnabled(current.ok && current.premium);
+            clear->setEnabled(current.ok && !current.text.empty());
+        };
+        set_enabled({});
+        const auto submit = [this, page, valid, input, duration, status, set_enabled](bool remove) {
+            const auto* current = stored_emoji_status();
+            if (!valid() || !current) return;
+            const auto text = remove ? QString() : input->text().trimmed();
+            if (!remove && text.isEmpty()) { status->setText("Choose an emoji first."); return; }
+            const backend::EmojiStatusUpdate update{str(text), remove ? 0 : duration->currentData().toInt(), current->revision};
+            set_enabled({});
+            run_project_invite_task(page, [update](auto& backend) {
+                auto result = backend.emoji_status(update);
+                if (result.error_code != "emoji_status_conflict") return result;
+                auto fresh = backend.emoji_status();
+                if (!fresh.ok) return result;
+                fresh.error_code = result.error_code;
+                fresh.error_message = result.error_message;
+                return fresh;
+            }, [this, page, valid, status, set_enabled, remove](const auto& result) {
+                if (!valid()) return;
+                accept_emoji_status(result);
+                if (!result.ok || !result.error_code.empty()) {
+                    if (const auto* current = stored_emoji_status()) set_enabled(*current);
+                    status->setText(qstr(result.error_message.empty() ? "The status could not be saved." : result.error_message));
+                    return;
+                }
+                page->accept();
+                show_native_toast(remove ? "Emoji status removed." : "Emoji status set.", this);
+            });
+        };
+        connect(clear, &QPushButton::clicked, page, [submit] { submit(true); });
+        connect(confirm, &QPushButton::clicked, page, [submit] { submit(false); });
+        present_dialog(page);
+        run_project_invite_task(page, [](auto& backend) { return backend.emoji_status(); },
+            [this, valid, input, status, set_enabled](const auto& result) {
+                if (!valid()) return;
+                accept_emoji_status(result);
+                input->setText(qstr(result.text));
+                set_enabled(result);
+                status->setText(!result.ok ? "Emoji status is unavailable." : result.premium
+                    ? QString() : QString("Setting a status requires Premium."));
+            });
+    }
+
     void update_emoji_status_from_dialog() {
+        if (uses_project_backend()) { show_project_emoji_status(); return; }
         if (!client_) {
             statusBar()->showMessage("Emoji Status requires login", 2200);
             return;
@@ -32354,6 +32519,51 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 add_live_exception();
                 modal_host_->dismissAll();
                 std::cout << "[ok ] desktop saved a notification category and privately added, removed and restored a chat exception\n";
+                const auto open_status = [&] {
+                    show_account_drawer();
+                    auto* drawer_status = account_drawer_ ? account_drawer_->findChild<QLabel*>("drawerStatus") : nullptr;
+                    require(drawer_status, "account drawer omitted its emoji status entry");
+                    const auto local = drawer_status->rect().center();
+                    QMouseEvent press(QEvent::MouseButtonPress, QPointF(local), QPointF(drawer_status->mapToGlobal(local)),
+                        Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                    QApplication::sendEvent(drawer_status, &press);
+                    QMouseEvent release(QEvent::MouseButtonRelease, QPointF(local), QPointF(drawer_status->mapToGlobal(local)),
+                        Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                    QApplication::sendEvent(drawer_status, &release);
+                    auto* picker = first_top_level("projectEmojiStatus");
+                    require(picker, "drawer status action did not open the real picker");
+                    return picker;
+                };
+                auto* status_picker = open_status();
+                auto* save_status = status_picker->findChild<QPushButton*>("liveEmojiStatusSave");
+                require(save_status && wait_for([&] { return save_status->isEnabled(); }), "status entitlement did not load");
+                status_picker->findChild<QPushButton*>("liveEmojiStatusAway")->click();
+                auto* status_duration = status_picker->findChild<QComboBox*>("liveEmojiStatusDuration");
+                status_duration->setCurrentIndex(status_duration->findData(3600));
+                save_status->click();
+                require(wait_for([] { return !first_top_level("projectEmojiStatus"); }), "timed status did not save");
+                const auto timed_status = client_->emoji_status();
+                require(timed_status.ok && timed_status.text == str(QString("🌙")) && timed_status.revision == 1
+                        && timed_status.expires_at_ms > QDateTime::currentMSecsSinceEpoch() + 3590 * 1000,
+                        "the service did not preserve the selected emoji and duration");
+                status_picker = open_status();
+                auto* status_text = status_picker->findChild<QLineEdit*>("liveEmojiStatusText");
+                require(wait_for([&] { return status_text->text() == "🌙"; }), "reopening status lost the verified selection");
+                status_picker->findChild<QPushButton*>("liveEmojiStatusClear")->click();
+                require(wait_for([] { return !first_top_level("projectEmojiStatus"); }) && client_->emoji_status().text.empty(),
+                        "clearing status did not update the service");
+                status_picker = open_status();
+                save_status = status_picker->findChild<QPushButton*>("liveEmojiStatusSave");
+                require(wait_for([&] { return save_status->isEnabled(); }), "status editor could not reopen after clearing");
+                status_picker->findChild<QPushButton*>("liveEmojiStatusWorking")->click();
+                save_status->click();
+                require(wait_for([] { return !first_top_level("projectEmojiStatus"); }), "permanent status did not save");
+                const auto saved_status = client_->emoji_status();
+                require(saved_status.ok && saved_status.text == str(QString("💼")) && saved_status.expires_at_ms == 0,
+                        "the service kept the previous duration when saving a permanent status");
+                modal_host_->dismissAll();
+                if (native_toast_) native_toast_->hide();
+                std::cout << "[ok ] desktop set timed and permanent emoji status and cleared the saved state\n";
             }
             const auto former_client = client_;
             const auto before_advanced = advanced_log_->toPlainText();

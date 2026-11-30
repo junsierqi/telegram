@@ -253,6 +253,11 @@ public:
         result.error_code = "unsupported_message_type";
         return result;
     }
+    virtual EmojiStatus emoji_status(const std::optional<EmojiStatusUpdate>& = {}) {
+        EmojiStatus status;
+        status.error_code = "unsupported_message_type";
+        return status;
+    }
     virtual AckResult account_delete(const std::string& password, const std::string& two_fa_code = {}) = 0;
     virtual BlockedUsersResult list_blocked_users() {
         return {false, {}, "unsupported", "Blocked users are unavailable for this account service."};

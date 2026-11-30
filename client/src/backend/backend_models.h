@@ -636,6 +636,19 @@ struct NotificationRulesUpdate {
     std::vector<NotificationException> exceptions;
 };
 
+struct EmojiStatus : AckResult {
+    std::string text;
+    long long expires_at_ms {0};
+    int revision {0};
+    bool premium {false};
+};
+
+struct EmojiStatusUpdate {
+    std::string text;
+    int duration_seconds {0};
+    int revision {0};
+};
+
 struct PollActionResult {
     bool ok {false};
     std::string conversation_id;

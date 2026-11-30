@@ -2414,6 +2414,21 @@ backend::NotificationRules ControlPlaneClient::notification_rules(const std::opt
     return result;
 }
 
+backend::EmojiStatus ControlPlaneClient::emoji_status(const std::optional<backend::EmojiStatusUpdate>& update) {
+    const auto payload = update ? "{\"text\":" + quote(update->text) + ",\"duration_seconds\":" + std::to_string(update->duration_seconds)
+        + ",\"revision\":" + std::to_string(update->revision) + '}' : "{}";
+    backend::EmojiStatus status;
+    const auto response = send_and_wait(update ? "emoji_status_set_request" : "emoji_status_get_request", payload);
+    const auto body = parse_domain_response(response, "emoji_status_response", status);
+    if (!body) return status;
+    status.text = extract_string(*body, "text");
+    status.revision = int(std::clamp(extract_number(*body, "revision"), 0LL, 2147483647LL));
+    status.expires_at_ms = extract_number(*body, "expires_at_ms");
+    status.premium = extract_bool(*body, "premium");
+    status.ok = true;
+    return status;
+}
+
 AckResult ControlPlaneClient::account_delete(const std::string& password,
                                              const std::string& two_fa_code) {
     const std::string payload = "{\"password\":" + quote(password)

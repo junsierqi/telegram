@@ -23,6 +23,7 @@ from .protocol import (
     CallStatePayload,
     ChecklistCreateRequestPayload,
     ChecklistUpdateRequestPayload,
+    EmojiStatusSetRequestPayload,
     StoryListRequestPayload,
     StoryManageRequestPayload,
     StoryPhotoRequestPayload,
@@ -170,6 +171,7 @@ from .connection_registry import ConnectionRegistry
 from .services.auth import AuthService
 from .services.attachment_store import AttachmentBlobStore
 from .services.stories import StoriesService
+from .services.emoji_status import EmojiStatusService
 from .services.notification_rules import NotificationRulesService
 from .services.chat import ChatService
 from .services.rich_text import notification_text
@@ -232,6 +234,7 @@ class ServerApplication:
         attachments = AttachmentBlobStore(attachment_dir)
         self.stories_service = StoriesService(self.state, attachments, clock=self.clock)
         self.notification_rules = NotificationRulesService(self.state)
+        self.emoji_status = EmojiStatusService(self.state)
         self.chat_service = ChatService(
             self.state, attachment_store=attachments,
             archive_service=self.archive_service, on_preference_change=self._push_delivery_preferences,
@@ -1155,6 +1158,24 @@ class ServerApplication:
                 else:
                     result = self.notification_rules.get(session.user_id)
                 return make_response(MessageType.NOTIFICATION_RULES_RESPONSE, correlation_id=correlation_id,
+                                     session_id=session_id, actor_user_id=session.user_id, payload=result).to_dict()
+            except ServiceError as exc:
+                return self._error_response(correlation_id=correlation_id, session_id=session_id,
+                                            actor_user_id=session.user_id, message=exc)
+
+        if message_type in (MessageType.EMOJI_STATUS_GET_REQUEST, MessageType.EMOJI_STATUS_SET_REQUEST):
+            try:
+                now = int(self.clock() * 1000)
+                if message_type == MessageType.EMOJI_STATUS_SET_REQUEST:
+                    assert isinstance(payload, EmojiStatusSetRequestPayload)
+                    result = self.emoji_status.update(session.user_id, payload.text, payload.duration_seconds,
+                                                     payload.revision, now)
+                    self._fanout_to_users(user_ids=[session.user_id], origin_session_id=session_id,
+                        actor_user_id=session.user_id, message_type=MessageType.EMOJI_STATUS_CHANGED,
+                        payload=result, correlation_id="push_emoji_status")
+                else:
+                    result = self.emoji_status.get(session.user_id, now)
+                return make_response(MessageType.EMOJI_STATUS_RESPONSE, correlation_id=correlation_id,
                                      session_id=session_id, actor_user_id=session.user_id, payload=result).to_dict()
             except ServiceError as exc:
                 return self._error_response(correlation_id=correlation_id, session_id=session_id,

@@ -73,6 +73,7 @@ class ErrorCode(StrEnum):
     INVALID_ARCHIVE_SETTINGS = "invalid_archive_settings"
     ARCHIVE_SETTINGS_CONFLICT = "archive_settings_conflict"
     NOTIFICATION_RULES_CONFLICT = "notification_rules_conflict"
+    EMOJI_STATUS_CONFLICT = "emoji_status_conflict"
     CONTACT_SELF_NOT_ALLOWED = "contact_self_not_allowed"
     CONTACT_ALREADY_ADDED = "contact_already_added"
     CONTACT_NOT_PRESENT = "contact_not_present"
@@ -199,6 +200,7 @@ _ERROR_MESSAGES: dict[ErrorCode, str] = {
     ErrorCode.INVALID_ARCHIVE_SETTINGS: "Choose valid archive settings.",
     ErrorCode.ARCHIVE_SETTINGS_CONFLICT: "Your archive settings changed on another device. Reload and try again.",
     ErrorCode.NOTIFICATION_RULES_CONFLICT: "Notification rules changed on another device. Reload and try again.",
+    ErrorCode.EMOJI_STATUS_CONFLICT: "The status changed on another device. Reload and try again.",
     ErrorCode.CONTACT_SELF_NOT_ALLOWED: "A user cannot add themselves as a contact.",
     ErrorCode.CONTACT_ALREADY_ADDED: "That user is already in your contact list.",
     ErrorCode.CONTACT_NOT_PRESENT: "That user is not in your contact list.",
@@ -401,6 +403,10 @@ class MessageType(StrEnum):
     CONVERSATION_PREFERENCES_CHANGED = "conversation_preferences_changed"
     ACCOUNT_FEATURES_GET_REQUEST = "account_features_get_request"
     ACCOUNT_FEATURES_UPDATE_REQUEST = "account_features_update_request"
+    EMOJI_STATUS_GET_REQUEST = "emoji_status_get_request"
+    EMOJI_STATUS_SET_REQUEST = "emoji_status_set_request"
+    EMOJI_STATUS_RESPONSE = "emoji_status_response"
+    EMOJI_STATUS_CHANGED = "emoji_status_changed"
     ACCOUNT_FEATURES_RESPONSE = "account_features_response"
     REPORT_CONVERSATION_REQUEST = "report_conversation_request"
     REPORT_CONVERSATION_RESPONSE = "report_conversation_response"
@@ -879,6 +885,13 @@ class ContactShareResponsePayload:
 @dataclass(slots=True)
 class ContactListResponsePayload:
     contacts: list[ContactDescriptor]
+
+
+@dataclass(slots=True)
+class EmojiStatusSetRequestPayload:
+    text: str
+    duration_seconds: int
+    revision: int
 
 
 @dataclass(slots=True)
@@ -2163,6 +2176,10 @@ def parse_request(message: dict[str, Any]) -> RequestMessage:
 
 
 def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) -> Any:
+    if message_type == MessageType.EMOJI_STATUS_SET_REQUEST:
+        return EmojiStatusSetRequestPayload(
+            payload.get("text", ""), payload.get("duration_seconds", 0), payload.get("revision", -1),
+        )
     if message_type == MessageType.NOTIFICATION_RULES_GET_REQUEST:
         return {}
     if message_type == MessageType.NOTIFICATION_RULES_UPDATE_REQUEST:
