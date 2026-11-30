@@ -1083,6 +1083,29 @@ AckResult ControlPlaneClient::delete_message(const std::string& conversation_id,
 }
 
 namespace {
+backend::ContactNote read_contact_note(const JsonObject& value) {
+    backend::ContactNote note;
+    note.text = extract_string(value, "text");
+    if (const auto* spans = find_member(value, "spans"); spans && spans->is_array()) {
+        for (const auto& span : *spans->as_array()) {
+            if (const auto* entry = span.as_object()) {
+                note.spans.push_back({static_cast<int>(extract_number(*entry, "offset")),
+                                      static_cast<int>(extract_number(*entry, "length")), extract_string(*entry, "tags")});
+            }
+        }
+    }
+    if (const auto* blocks = find_member(value, "blocks"); blocks && blocks->is_array()) {
+        for (const auto& block : *blocks->as_array()) {
+            if (const auto* entry = block.as_object()) {
+                note.blocks.push_back({static_cast<int>(extract_number(*entry, "position")),
+                                       static_cast<int>(extract_number(*entry, "length")), extract_string(*entry, "tag"),
+                                       static_cast<int>(extract_number(*entry, "quote_id"))});
+            }
+        }
+    }
+    return note;
+}
+
 ContactListResult parse_contact_list(const std::string& response) {
     ContactListResult result;
     auto payload_obj = parse_payload(response);
@@ -1106,6 +1129,9 @@ ContactListResult parse_contact_list(const std::string& response) {
             e.user_id = extract_string(*c_obj, "user_id");
             e.display_name = extract_string(*c_obj, "display_name");
             e.online = extract_bool(*c_obj, "online");
+            if (const auto* note = find_member(*c_obj, "note"); note && note->is_object()) {
+                e.note = read_contact_note(*note->as_object());
+            }
             result.contacts.push_back(std::move(e));
         }
     }
@@ -1399,6 +1425,28 @@ ContactListResult ControlPlaneClient::remove_contact(const std::string& target_u
         return r;
     }
     return parse_contact_list(*response);
+}
+
+ContactListResult ControlPlaneClient::save_contact_with_note(const std::string& target_user_id,
+    const std::string& display_name, const backend::ContactNote& note, bool editing) {
+    std::ostringstream payload;
+    payload << "{\"target_user_id\":" << quote(target_user_id) << ",\"display_name\":" << quote(display_name)
+            << ",\"note\":{\"text\":" << quote(note.text) << ",\"spans\":[";
+    for (std::size_t i = 0; i != note.spans.size(); ++i) {
+        const auto& span = note.spans[i];
+        if (i) payload << ',';
+        payload << "{\"offset\":" << span.offset << ",\"length\":" << span.length << ",\"tags\":" << quote(span.tags) << '}';
+    }
+    payload << "],\"blocks\":[";
+    for (std::size_t i = 0; i != note.blocks.size(); ++i) {
+        const auto& block = note.blocks[i];
+        if (i) payload << ',';
+        payload << "{\"position\":" << block.position << ",\"length\":" << block.length << ",\"tag\":" << quote(block.tag)
+                << ",\"quote_id\":" << block.quote_id << '}';
+    }
+    payload << "]}}";
+    const auto response = send_and_wait(editing ? "contact_edit" : "contact_add", payload.str());
+    return response ? parse_contact_list(*response) : ContactListResult{false, {}, "transport_error", {}};
 }
 
 ContactListResult ControlPlaneClient::edit_contact(const std::string& target_user_id,

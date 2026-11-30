@@ -13726,6 +13726,22 @@ protected:
         present_dialog(dialog); first->setFocus();
     }
 
+    static backend::ContactNote project_contact_note(const NativeRichTextState& value) {
+        backend::ContactNote note;
+        note.text = str(value.text);
+        for (const auto& span : value.spans) note.spans.push_back({span.offset, span.length, str(span.tags)});
+        for (const auto& block : value.blocks) note.blocks.push_back({block.position, block.length, str(block.tag), block.quoteId});
+        return note;
+    }
+
+    static NativeRichTextState project_contact_note_editor(const backend::ContactNote& value) {
+        NativeRichTextState note;
+        note.text = qstr(value.text);
+        for (const auto& span : value.spans) note.spans.push_back({span.offset, span.length, qstr(span.tags)});
+        for (const auto& block : value.blocks) note.blocks.push_back({block.position, block.length, block.quote_id, qstr(block.tag)});
+        return note;
+    }
+
     void show_peer_contact_form(const QString& target, bool editing=false, const QString& name_override={}, std::function<void(const transport::ContactListResult&)> saved={}) {
         ensure_modal_host();
         auto* dialog=new QDialog(this); dialog->setObjectName("peerContactModal"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->resize(364,532);
@@ -13769,7 +13785,11 @@ protected:
         QObject::connect(note_panel,&NativeEmojiPanel::tokenSelected,dialog,[this,note=QPointer<NativeTaggedTextEdit>(note),note_context](const QString& token) {
             if(!note||!note_context())return;remember_recent_composer_token(token);note->insertPlainText(token);
         });
-        const bool notes_supported=client_ && desktop_ui::is_preview_backend(*client_); note->setEnabled(notes_supported); emoji->setEnabled(notes_supported);
+        const bool projectNotes = uses_project_account_provider();
+        const auto loadedNote = std::make_shared<NativeRichTextState>();
+        const bool notes_supported = projectNotes || (client_ && desktop_ui::is_preview_backend(*client_));
+        note->setEnabled(notes_supported && !(projectNotes && editing));
+        emoji->setEnabled(note->isEnabled());
         auto* note_help=new NativeSettingsHelpDivider(notes_supported ? "Notes are only visible to you." : "Notes are unavailable for this account service."); note_help->setObjectName("peerContactNoteHelp"); content->addWidget(note_help);
         if(editing) {
             content->addSpacing(6);
@@ -13809,7 +13829,7 @@ protected:
         content->addStretch();
         auto* buttons=new QHBoxLayout(); buttons->setContentsMargins(18,6,18,10); buttons->addStretch(); auto* cancel=new QPushButton("Cancel"); cancel->setObjectName("ghost"); buttons->addWidget(cancel); auto* done=new QPushButton("Done"); done->setObjectName("ghost"); buttons->addWidget(done); root->addLayout(buttons);
         QObject::connect(cancel,&QPushButton::clicked,dialog,&QDialog::reject);
-        QObject::connect(done,&QPushButton::clicked,dialog,[this,dialog,first,last,firstField,note,note_field,share,done,note_key,target,editing,remove_contact,saved,owner=client_,generation=session_generation_] {
+        QObject::connect(done,&QPushButton::clicked,dialog,[this,dialog,first,last,firstField,note,note_field,share,done,note_key,target,editing,projectNotes,loadedNote,remove_contact,saved,owner=client_,generation=session_generation_] {
             if(first->toPlainText().trimmed().isEmpty() && last->toPlainText().trimmed().isEmpty()) { firstField->showError("Enter a name"); return; }
             const int excess=-note_field->remainingCharacters();
             if(note->isEnabled() && excess>0) {
@@ -13819,17 +13839,26 @@ protected:
             const auto alias=str((first->toPlainText().trimmed()+" "+last->toPlainText().trimmed()).trimmed());
             const auto note_raw=note->richState(); const auto note_rich=note->appliedRichState(); const auto note_value=note_rich.text; const bool share_value=share->isChecked();
             dialog->setAccessibleDescription({}); done->setEnabled(false); if(remove_contact) remove_contact->setEnabled(false);
-            run_detail_contact_list_action(editing ? "Saving contact name..." : "Adding contact...",[target=str(target),display=alias,editing](auto* client) {
+            const auto noteToSave = projectNotes && note->isEnabled() && (!editing || note_rich != *loadedNote)
+                ? std::optional<backend::ContactNote>(project_contact_note(note_rich)) : std::nullopt;
+            run_detail_contact_list_action(editing ? "Saving contact..." : "Adding contact...",[target=str(target),display=alias,editing,noteToSave](auto* client) {
+                if (noteToSave) return client->save_contact_with_note(target, display, *noteToSave, editing);
                 return editing ? client->edit_contact(target, display) : client->add_contact_with_alias(target, display);
             },
-                [this,dialog=QPointer<QDialog>(dialog),done=QPointer<QPushButton>(done),note_key,note_value,note_rich,note_raw,note=QPointer<NativeTaggedTextEdit>(note),first=QPointer<NativeTaggedTextEdit>(first),last=QPointer<NativeTaggedTextEdit>(last),share=QPointer<QCheckBox>(share),alias,share_value,saved,remove_contact=QPointer<NativeSettingsRow>(remove_contact)](const auto& result) {
+                [this,dialog=QPointer<QDialog>(dialog),done=QPointer<QPushButton>(done),note_key,note_value,note_rich,note_raw,note=QPointer<NativeTaggedTextEdit>(note),first=QPointer<NativeTaggedTextEdit>(first),last=QPointer<NativeTaggedTextEdit>(last),share=QPointer<QCheckBox>(share),alias,share_value,saved,projectNotes,loadedNote,remove_contact=QPointer<NativeSettingsRow>(remove_contact)](const auto& result) {
                     if(!dialog) return;
                     if(done) done->setEnabled(true); if(remove_contact) remove_contact->setEnabled(true);
                     if(!result.ok) {
                         const auto error=qstr(result.error_message.empty() ? "Could not save this contact. Please try again." : result.error_message);
                         dialog->setAccessibleDescription(error); show_native_toast(error); return;
                     }
-                    private_contact_notes_[note_key]=note_value; private_contact_note_formats_[note_key]=note_rich; contact_phone_preferences_[note_key]=share_value; if(saved) saved(result);
+                    *loadedNote = note_rich;
+                    if (!projectNotes) {
+                        private_contact_notes_[note_key]=note_value;
+                        private_contact_note_formats_[note_key]=note_rich;
+                        contact_phone_preferences_[note_key]=share_value;
+                    }
+                    if(saved) saved(result);
                     const bool same=note && first && last && share && note->richState()==note_raw && str((first->toPlainText().trimmed()+" "+last->toPlainText().trimmed()).trimmed())==alias && share->isChecked()==share_value;
                     if(dialog && !same) {show_native_toast("Contact saved. Your newer changes have been kept.",dialog);return;}
                     if(dialog) dialog->accept();
@@ -13866,6 +13895,30 @@ protected:
         QObject::connect(first,&NativeTaggedTextEdit::textChanged,resize_timer,[resize_timer] { resize_timer->start(0); });
         body->setMinimumHeight(content->sizeHint().height()); root->activate(); dialog->resize(364,std::max(532,48+content->sizeHint().height()+buttons->sizeHint().height()));
         present_dialog(dialog);
+        if (projectNotes && editing) {
+            done->setEnabled(false);
+            if (remove_contact) remove_contact->setEnabled(false);
+            run_project_invite_task(dialog, [](auto& backend) { return backend.list_contacts(); },
+                [target=str(target), note, emoji, note_help, done, first, last, known_name, loadedNote, remove_contact](const auto& result) {
+                    done->setEnabled(true);
+                    if (remove_contact) remove_contact->setEnabled(true);
+                    const auto contact = std::find_if(result.contacts.begin(), result.contacts.end(),
+                        [&](const auto& entry) { return entry.user_id == target; });
+                    if (!result.ok || contact == result.contacts.end()) {
+                        note_help->setText("Could not load notes. Reopen the contact to try again.");
+                        return;
+                    }
+                    if (first->toPlainText() == known_name.section(' ',0,0) && last->toPlainText() == known_name.section(' ',1)) {
+                        const auto name = qstr(contact->display_name);
+                        first->setPlainText(name.section(' ',0,0));
+                        last->setPlainText(name.section(' ',1));
+                    }
+                    note->setRichState(contact->note ? project_contact_note_editor(*contact->note) : NativeRichTextState{});
+                    *loadedNote = note->appliedRichState();
+                    note->setEnabled(true);
+                    emoji->setEnabled(true);
+                });
+        }
         resize_timer->start(0);
         if(first->toPlainText().trimmed().isEmpty() && last->toPlainText().trimmed().isEmpty()) first->setFocus(); else last->setFocus();
     }
@@ -29778,6 +29831,25 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 };
                 sendFromComposer("Desktop message to a new contact");
                 std::cout << "[ok ] desktop added a contact and sent a message in a new private chat\n";
+                const auto editNote = [&] {
+                    show_peer_contact_form(qstr(target), true, "Personal contact alias");
+                    const QPointer<QWidget> editor(first_top_level("peerContactModal"));
+                    auto* notes = editor ? editor->findChild<NativeTaggedTextEdit*>("peerContactNote") : nullptr;
+                    require(notes && wait_for([&] { return editor && notes->isEnabled(); }), "contact note did not load from the service");
+                    return std::make_pair(editor, notes);
+                };
+                {
+                    const auto [editor, notes] = editNote();
+                    notes->setPlainText("Private desktop contact note");
+                    auto* done = labeledButton(editor, "Done");
+                    require(done && done->isEnabled(), "contact note could not be saved");
+                    done->click();
+                    require(wait_for([&] { return !editor || !editor->isVisible(); }), "contact note write did not complete");
+                    const auto [opened, restoredNote] = editNote();
+                    require(restoredNote->toPlainText() == "Private desktop contact note", "reopening the contact lost the persisted note");
+                    qobject_cast<QDialog*>(opened.data())->reject();
+                    std::cout << "[ok ] desktop saved and reopened a private contact note\n";
+                }
                 open_saved_messages_peer();
                 require(wait_for([this] {
                     const auto* peer = store_.selected_conversation();

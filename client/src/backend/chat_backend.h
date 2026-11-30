@@ -105,6 +105,10 @@ public:
         return result;
     }
     virtual ContactShareResult share_contact(const std::string& target_user_id) = 0;
+    virtual ContactListResult save_contact_with_note(const std::string&, const std::string&,
+                                                     const ContactNote&, bool) {
+        return {false, {}, "unsupported_provider", {}};
+    }
     virtual AccountSettingsResult account_settings_get() = 0;
     virtual AccountSettingsResult set_group_invite_privacy(const std::string&,
         const std::optional<GroupInviteExceptions>& = std::nullopt) {

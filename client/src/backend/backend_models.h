@@ -241,10 +241,30 @@ struct SyncCursor {
     int version {0};
 };
 
+struct ContactNoteSpan {
+    int offset {0};
+    int length {0};
+    std::string tags;
+};
+
+struct ContactNoteBlock {
+    int position {0};
+    int length {0};
+    std::string tag;
+    int quote_id {0};
+};
+
+struct ContactNote {
+    std::string text;
+    std::vector<ContactNoteSpan> spans;
+    std::vector<ContactNoteBlock> blocks;
+};
+
 struct ContactEntry {
     std::string user_id;
     std::string display_name;
     bool online {false};
+    std::optional<ContactNote> note;
 };
 
 struct ConversationDraft {

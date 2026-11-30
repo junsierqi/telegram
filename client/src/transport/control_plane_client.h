@@ -154,6 +154,8 @@ public:
     [[nodiscard]] ContactListResult list_contacts();
     [[nodiscard]] ContactListResult add_contact(const std::string& target_user_id);
     [[nodiscard]] ContactListResult add_contact_with_alias(const std::string& target_user_id, const std::string& display_name) override;
+    [[nodiscard]] ContactListResult save_contact_with_note(const std::string& target_user_id, const std::string& display_name,
+                                                         const backend::ContactNote& note, bool editing) override;
     [[nodiscard]] ContactListResult remove_contact(const std::string& target_user_id);
     [[nodiscard]] ContactListResult edit_contact(const std::string& target_user_id,
                                                  const std::string& display_name);
