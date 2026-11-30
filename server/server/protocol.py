@@ -51,6 +51,7 @@ class ErrorCode(StrEnum):
     CHANNEL_TITLE_REQUIRED = "channel_title_required"
     INVALID_CHANNEL_DESCRIPTION = "invalid_channel_description"
     INVALID_PROFILE_BIO = "invalid_profile_bio"
+    INVALID_PROFILE_USERNAME = "invalid_profile_username"
     CHANNEL_POST_FORBIDDEN = "channel_post_forbidden"
     CHANNEL_OWNER_CANNOT_LEAVE = "channel_owner_cannot_leave"
     CHANNEL_NOT_FOUND = "channel_not_found"
@@ -162,6 +163,7 @@ _ERROR_MESSAGES: dict[ErrorCode, str] = {
     ErrorCode.CHANNEL_TITLE_REQUIRED: "Enter a channel title of one to 128 characters.",
     ErrorCode.INVALID_CHANNEL_DESCRIPTION: "Enter a channel description of at most 255 characters.",
     ErrorCode.INVALID_PROFILE_BIO: "Your bio is longer than the allowed limit or contains invalid text.",
+    ErrorCode.INVALID_PROFILE_USERNAME: "Use 5 to 32 letters, digits or underscores, starting with a letter.",
     ErrorCode.CHANNEL_POST_FORBIDDEN: "Only the channel owner and administrators can manage posts.",
     ErrorCode.CHANNEL_OWNER_CANNOT_LEAVE: "The owner cannot leave this channel.",
     ErrorCode.CHANNEL_NOT_FOUND: "No public channel has that username.",
@@ -264,6 +266,9 @@ class MessageType(StrEnum):
     PROFILE_GET_REQUEST = "profile_get_request"
     PROFILE_UPDATE_REQUEST = "profile_update_request"
     PROFILE_BIO_UPDATE_REQUEST = "profile_bio_update_request"
+    PROFILE_USERNAME_CHECK_REQUEST = "profile_username_check_request"
+    PROFILE_USERNAME_CHECK_RESPONSE = "profile_username_check_response"
+    PROFILE_USERNAME_UPDATE_REQUEST = "profile_username_update_request"
     PROFILE_RESPONSE = "profile_response"
     USER_SEARCH_REQUEST = "user_search_request"
     USER_SEARCH_RESPONSE = "user_search_response"
@@ -571,6 +576,11 @@ class ProfileBioUpdateRequestPayload:
 
 
 @dataclass(slots=True)
+class ProfileUsernamePayload:
+    username: str
+
+
+@dataclass(slots=True)
 class ProfileResponsePayload:
     user_id: str
     username: str
@@ -579,6 +589,7 @@ class ProfileResponsePayload:
     email: str = ""
     bio: str = ""
     bio_limit: int = 70
+    can_change_username: bool = True
 
 
 @dataclass(slots=True)
@@ -1910,6 +1921,8 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         return ProfileUpdateRequestPayload(display_name=payload["display_name"])
     if message_type == MessageType.PROFILE_BIO_UPDATE_REQUEST:
         return ProfileBioUpdateRequestPayload(bio=payload["bio"])
+    if message_type in (MessageType.PROFILE_USERNAME_CHECK_REQUEST, MessageType.PROFILE_USERNAME_UPDATE_REQUEST):
+        return ProfileUsernamePayload(username=payload["username"])
     if message_type == MessageType.USER_SEARCH_REQUEST:
         return UserSearchRequestPayload(
             query=payload.get("query", ""),

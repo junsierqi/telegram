@@ -208,6 +208,65 @@ def test_bio_persistence() -> None:
         check_bio_persistence(db_file=str(Path(directory) / "bio.sqlite3"))
         check_bio_persistence(state_file=str(Path(directory) / "bio.json"))
 
+def check_profile_username(**storage) -> None:
+    app = ServerApplication(**storage)
+    check = MessageType.PROFILE_USERNAME_CHECK_REQUEST
+    update = MessageType.PROFILE_USERNAME_UPDATE_REQUEST
+    search = MessageType.USER_SEARCH_REQUEST
+    email = "username-owner@example.test"
+    fixture = app.auth_service.register(username="", password="fixture_password", display_name="Email Fixture",
+                                        device_id="username-email-fixture", verified_email=email)
+
+    def login_email(peer):
+        response = peer.request(MessageType.LOGIN_REQUEST, {"username": email.upper(), "password": "fixture_password",
+                                                            "device_id": "username-email-fixture"})
+        assert response["type"] == "login_response" and response["payload"]["user_id"] == fixture["user_id"]
+        peer.credential = response["payload"]["session_id"]
+        peer.actor = response["payload"]["user_id"]
+
+    with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob, Peer(endpoint) as email_owner:
+        alice.login("alice")
+        bob.login("bob")
+        login_email(email_owner)
+        get = MessageType.PROFILE_GET_REQUEST
+        profile = email_owner.request(get, {})["payload"]
+        assert profile["email"] == email and not profile["username"] and profile["can_change_username"]
+        handle = {"username": "@ALICE_Public"}
+        assert alice.request(check, handle)["payload"]["username"] == "alice_public"
+        assert not bob.request(search, {"query": "@alice_public"})["payload"]["results"]
+        assert alice.request(update, handle)["payload"]["username"] == "alice_public"
+        match, = bob.request(search, {"query": "@ALICE_PUB"})["payload"]["results"]
+        assert match["user_id"] == "u_alice" and match["username"] == "alice_public" and "email" not in match
+        for operation in (check, update):
+            collision = bob.request(operation, handle)
+            assert collision["type"] == "error" and collision["payload"]["code"] == "username_taken"
+        assert bob.request(check, {"username": "invalid@hotmail.test"})["payload"]["code"] == "invalid_profile_username"
+        with patch.object(app.state, "save_runtime_state", side_effect=OSError("fixture write failed")):
+            rejected = alice.request(update, {"username": "new_alias"})
+            assert rejected["payload"]["code"] == "unknown"
+        assert alice.request(get, {})["payload"]["username"] == "alice_public"
+        saved = email_owner.request(update, {"username": "email_public"})["payload"]
+        assert saved["username"] == "email_public" and saved["email"] == email
+        assert not bob.request(search, {"query": email})["payload"]["results"]
+    if storage:
+        app = ServerApplication(**storage)
+    with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as email_owner, Peer(endpoint) as stranger:
+        alice.login("alice")
+        login_email(email_owner)
+        assert email_owner.request(get, {})["payload"]["username"] == "email_public"
+        assert alice.request(get, {})["payload"]["username"] == "alice_public"
+        denied = stranger.request(MessageType.LOGIN_REQUEST, {"username": "email_public", "password": "fixture_password",
+                                                               "device_id": "username-public-login"})
+        assert denied["type"] == "error" and denied["payload"]["code"] == "invalid_credentials"
+        assert email_owner.request(update, {"username": ""})["payload"]["username"] == ""
+        assert not alice.request(search, {"query": "@email_public"})["payload"]["results"]
+
+
+def test_profile_username() -> None:
+    with tempfile.TemporaryDirectory(prefix="profile-username-") as directory:
+        check_profile_username(db_file=str(Path(directory) / "username.sqlite3"))
+        check_profile_username(state_file=str(Path(directory) / "username.json"))
+
 
 SCENARIOS = [
     ("profile_get_and_update", test_profile_get_and_update),
@@ -216,6 +275,7 @@ SCENARIOS = [
     ("user_search_contact_and_online_flags", test_user_search_contact_and_online_flags),
     ("profile_update_persists_json_state", test_profile_update_persists_json_state),
     ("profile_bio_limits_ownership_rollback_and_storage", test_bio_persistence),
+    ("public_profile_username_is_separate_from_login", test_profile_username),
 ]
 
 

@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 
 
 USERNAME_PATTERN = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{2,31}$")
+PROFILE_USERNAME_PATTERN = re.compile(r"[a-z][a-z0-9_]{4,31}", re.ASCII)
 MIN_PASSWORD_LENGTH = 8
 SESSION_ENTROPY_BYTES = 32
 LEGACY_SESSION_ID = re.compile(r"sess_[0-9]+")
@@ -106,7 +107,7 @@ class AuthService:
             except ServiceError:
                 raise ServiceError(ErrorCode.INVALID_CREDENTIALS) from None
         for user in self._state.users.values():
-            identifier = user.email if by_email else user.public_username
+            identifier = user.email if by_email else user.login_username
             if identifier != username:
                 continue
             if not verify_password(password, user.password_hash):
@@ -175,7 +176,7 @@ class AuthService:
             for existing in self._state.users.values():
                 if verified_email and existing.email == verified_email:
                     raise ServiceError(ErrorCode.EMAIL_TAKEN)
-                if not verified_email and existing.username.lower() == username.lower():
+                if not verified_email and username.casefold() in (existing.login_username.casefold(), existing.public_username.casefold()):
                     raise ServiceError(ErrorCode.USERNAME_TAKEN)
             if device_id in self._state.devices:
                 raise ServiceError(ErrorCode.DEVICE_ID_TAKEN)
@@ -295,6 +296,39 @@ class AuthService:
             except Exception:
                 user.bio = previous
                 raise ServiceError(ErrorCode.UNKNOWN, "Could not save your bio. Try again.") from None
+            return user
+
+    def _available_profile_username(self, user_id: str, requested: str) -> str:
+        if not isinstance(requested, str) or not requested.isascii():
+            raise ServiceError(ErrorCode.INVALID_PROFILE_USERNAME)
+        value = requested.strip()
+        if not value:
+            return ""
+        value = value.removeprefix("@").lower()
+        if not PROFILE_USERNAME_PATTERN.fullmatch(value):
+            raise ServiceError(ErrorCode.INVALID_PROFILE_USERNAME)
+        if any(user.user_id != user_id and value in (user.public_username.casefold(), user.login_username.casefold())
+               for user in self._state.users.values()):
+            raise ServiceError(ErrorCode.USERNAME_TAKEN)
+        return value
+
+    def check_profile_username(self, user_id: str, requested: str) -> str:
+        with self._credentials_lock:
+            return self._available_profile_username(user_id, requested)
+
+    def update_profile_username(self, user_id: str, requested: str) -> UserRecord:
+        with self._credentials_lock:
+            value = self._available_profile_username(user_id, requested)
+            user = self._state.users[user_id]
+            if user.public_username == value:
+                return user
+            previous = user.profile_username
+            user.profile_username = value
+            try:
+                self._state.save_runtime_state()
+            except Exception:
+                user.profile_username = previous
+                raise ServiceError(ErrorCode.UNKNOWN, "Could not save the username. Try again.") from None
             return user
 
     def resolve_session(self, session_id: str) -> SessionRecord:

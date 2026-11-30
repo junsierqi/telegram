@@ -38,9 +38,14 @@ class UserRecord:
     avatar_attachment_id: str = ""
     email: str = ""
     bio: str = ""
+    profile_username: str | None = None
 
     @property
     def public_username(self) -> str:
+        return self.login_username if self.profile_username is None else self.profile_username
+
+    @property
+    def login_username(self) -> str:
         return "" if self.username.startswith(("phone:", "email:")) else self.username
 
     @property
@@ -422,6 +427,7 @@ class InMemoryState:
                     avatar_attachment_id=entry.get("avatar_attachment_id", ""),
                     email=entry.get("email", ""),
                     bio=entry.get("bio", ""),
+                    profile_username=entry.get("profile_username"),
                 )
                 for entry in users
             }
@@ -706,6 +712,8 @@ class InMemoryState:
             conn.execute("ALTER TABLE users ADD COLUMN email TEXT NOT NULL DEFAULT ''")
         if "bio" not in user_columns:
             conn.execute("ALTER TABLE users ADD COLUMN bio TEXT NOT NULL DEFAULT ''")
+        if "profile_username" not in user_columns:
+            conn.execute("ALTER TABLE users ADD COLUMN profile_username TEXT")
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS users_email ON users(email) WHERE email <> ''")
 
     def _save_sqlite_state(self) -> None:
@@ -757,8 +765,8 @@ class InMemoryState:
                  for entry in self.conversation_mutes.values()],
             )
             conn.executemany(
-                "INSERT INTO users (user_id, username, password_hash, display_name, two_fa_secret, avatar_attachment_id, email, bio) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                [(u.user_id, u.username, u.password_hash, u.display_name, u.two_fa_secret, u.avatar_attachment_id, u.email, u.bio) for u in self.users.values()],
+                "INSERT INTO users (user_id, username, password_hash, display_name, two_fa_secret, avatar_attachment_id, email, bio, profile_username) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [(u.user_id, u.username, u.password_hash, u.display_name, u.two_fa_secret, u.avatar_attachment_id, u.email, u.bio, u.profile_username) for u in self.users.values()],
             )
             conn.executemany(
                 """
@@ -870,7 +878,7 @@ class InMemoryState:
             self._ensure_sqlite_schema(conn)
             conn.execute("BEGIN")
             user_rows = conn.execute(
-                "SELECT user_id, username, password_hash, display_name, two_fa_secret, avatar_attachment_id, email, bio FROM users"
+                "SELECT user_id, username, password_hash, display_name, two_fa_secret, avatar_attachment_id, email, bio, profile_username FROM users"
             ).fetchall()
             if not user_rows:
                 return
@@ -886,6 +894,7 @@ class InMemoryState:
                         "avatar_attachment_id": row[5],
                         "email": row[6],
                         "bio": row[7],
+                        "profile_username": row[8],
                     }
                     for row in user_rows
                 ],

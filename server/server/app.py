@@ -53,6 +53,7 @@ from .protocol import (
     ProfileResponsePayload,
     ProfileUpdateRequestPayload,
     ProfileBioUpdateRequestPayload,
+    ProfileUsernamePayload,
     MessageDeleteRequestPayload,
     MessageEditRequestPayload,
     MessageForwardRequestPayload,
@@ -549,7 +550,19 @@ class ServerApplication:
                     correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id, message=exc,
                 )
 
-        if message_type in (MessageType.PROFILE_GET_REQUEST, MessageType.PROFILE_UPDATE_REQUEST, MessageType.PROFILE_BIO_UPDATE_REQUEST):
+        if message_type == MessageType.PROFILE_USERNAME_CHECK_REQUEST:
+            try:
+                assert isinstance(payload, ProfileUsernamePayload)
+                username = self.auth_service.check_profile_username(session.user_id, payload.username)
+                return make_response(
+                    MessageType.PROFILE_USERNAME_CHECK_RESPONSE, correlation_id=correlation_id, session_id=session_id,
+                    actor_user_id=session.user_id, payload=ProfileUsernamePayload(username),
+                ).to_dict()
+            except ServiceError as exc:
+                return self._error_response(correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id, message=exc)
+
+        if message_type in (MessageType.PROFILE_GET_REQUEST, MessageType.PROFILE_UPDATE_REQUEST,
+                            MessageType.PROFILE_BIO_UPDATE_REQUEST, MessageType.PROFILE_USERNAME_UPDATE_REQUEST):
             try:
                 if message_type == MessageType.PROFILE_UPDATE_REQUEST:
                     assert isinstance(payload, ProfileUpdateRequestPayload)
@@ -557,6 +570,9 @@ class ServerApplication:
                 elif message_type == MessageType.PROFILE_BIO_UPDATE_REQUEST:
                     assert isinstance(payload, ProfileBioUpdateRequestPayload)
                     user = self.auth_service.update_profile_bio(session.user_id, payload.bio)
+                elif message_type == MessageType.PROFILE_USERNAME_UPDATE_REQUEST:
+                    assert isinstance(payload, ProfileUsernamePayload)
+                    user = self.auth_service.update_profile_username(session.user_id, payload.username)
                 else:
                     user = self.state.users[session.user_id]
                 return make_response(
@@ -729,6 +745,9 @@ class ServerApplication:
             try:
                 assert isinstance(payload, UserSearchRequestPayload)
                 query = payload.query.strip().casefold()
+                by_username = query.startswith("@")
+                if by_username:
+                    query = query[1:]
                 limit = max(1, min(int(payload.limit), 50))
                 if not query:
                     raise ServiceError(ErrorCode.INVALID_REGISTRATION_PAYLOAD)
@@ -745,7 +764,8 @@ class ServerApplication:
                                 continue
                             search_id = ""
                     haystack = " ".join([search_id, user.public_username, user.public_display_name]).casefold()
-                    if query not in haystack:
+                    matches = user.public_username.casefold().startswith(query) if by_username else query in haystack
+                    if not matches:
                         continue
                     results.append(
                         UserSearchResultDescriptor(
