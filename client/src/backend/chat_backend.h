@@ -103,6 +103,9 @@ public:
     virtual ConversationActionResult update_channel_profile(const std::string&, const std::string&, const std::string&, const std::string&) {
         return {false, {}, "unsupported", "Channel editing is unavailable."};
     }
+    virtual ConversationActionResult transfer_channel_ownership(const std::string&, const std::string&) {
+        return {false, {}, "unsupported", "Channel ownership transfer is unavailable."};
+    }
     virtual ChannelLookupResult lookup_channel(const std::string&) {
         ChannelLookupResult result;
         result.error_message = "Channel search is unavailable.";

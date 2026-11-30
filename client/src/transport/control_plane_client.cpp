@@ -1629,6 +1629,14 @@ ConversationActionResult ControlPlaneClient::join_channel(const std::string& use
     return parse_conversation_action_response(*response);
 }
 
+ConversationActionResult ControlPlaneClient::transfer_channel_ownership(const std::string& conversation_id,
+    const std::string& target_user_id) {
+    const auto response = send_and_wait("channel_transfer_owner_request", "{\"conversation_id\":" + quote(conversation_id)
+        + ",\"target_user_id\":" + quote(target_user_id) + "}");
+    if (!response) return {false, {}, "transport_error", {}};
+    return parse_conversation_action_response(*response);
+}
+
 namespace {
 std::optional<JsonObject> invitation_payload(AckResult& result, const std::optional<std::string>& response,
                                              std::string_view expected_type) {

@@ -179,6 +179,8 @@ public:
                                                             const std::string& username) override;
     [[nodiscard]] ConversationActionResult update_channel_profile(const std::string& conversation_id,
         const std::string& title, const std::string& description, const std::string& username) override;
+    [[nodiscard]] ConversationActionResult transfer_channel_ownership(const std::string& conversation_id,
+        const std::string& target_user_id) override;
     [[nodiscard]] backend::ChannelLookupResult lookup_channel(const std::string& username) override;
     [[nodiscard]] ConversationActionResult join_channel(const std::string& username) override;
     [[nodiscard]] backend::CreateConversationInviteResult create_conversation_invite(

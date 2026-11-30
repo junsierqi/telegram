@@ -15131,13 +15131,14 @@ protected:
             controls->setEnabled(false);
             run_project_invite_task(page, [id, user, approved](auto& backend) {
                 return backend.resolve_conversation_join_request(id, user, approved);
-            }, [controls, status, list, approved](const auto& result) {
+            }, [this, controls, status, list, approved](const auto& result) {
                 controls->setEnabled(true);
                 if (!result.ok) {
                     status->setText(result.error_message.empty() ? "Could not update the join request." : qstr(result.error_message));
                     return;
                 }
                 status->setText(approved ? "Request approved." : "Request declined.");
+                if (approved) sync_after_server_mutation();
                 list();
             });
         };
@@ -15193,6 +15194,84 @@ protected:
         connect(token, &QLineEdit::returnPressed, join, &QPushButton::click);
         present_dialog(page);
         token->setFocus();
+    }
+
+    void show_project_channel_ownership(QDialog* editor, const std::string& id) {
+        const auto* channel = loaded_info_conversation(id);
+        if (!channel || !project_channel_owned(*channel) || !client_->is_connected()) return;
+        const auto actor = store_.current_user_id();
+        const auto sheet = native_settings_sheet("Transfer Ownership", "projectChannelOwnershipModal", 520);
+        auto* page = sheet.dialog;
+        page->setProperty("projectInviteManagedPeer", qstr(id));
+        auto* members = new QListWidget();
+        members->setObjectName("projectChannelOwnershipMembers");
+        members->setAccessibleName("New channel owner");
+        members->setMinimumHeight(170);
+        for (const auto& uid : channel->participant_user_ids) {
+            if (uid==actor) continue;
+            const auto user = qstr(uid);
+            const auto name = sender_names_.value(user, user);
+            auto* item = new QListWidgetItem(QIcon(avatar_pixmap_for(uid, name, 40)), name, members);
+            item->setData(Qt::UserRole, user);
+        }
+        auto* status = new QLabel(members->count()==0 ? "Add a member before transferring this channel." : QString());
+        status->setTextFormat(Qt::PlainText);
+        status->setWordWrap(true);
+        auto* next = new NativeBoxButton("Continue", page);
+        next->setObjectName("projectChannelOwnershipContinue");
+        next->setEnabled(false);
+        style_native_box_button(next);
+        native_settings_help(sheet.body, "Choose a current member. After the transfer, you will be an administrator.");
+        sheet.body->addWidget(members);
+        sheet.body->addWidget(status);
+        sheet.body->addWidget(next);
+        sheet.body->addStretch();
+        connect(editor, &QDialog::finished, page, &QDialog::reject);
+        connect(members, &QListWidget::currentItemChanged, page, [next](auto* item, auto*) { next->setEnabled(item != nullptr); });
+        const auto valid = [this, id, actor, provider=client_, generation=session_generation_, scope=store_.account_scope()] {
+            if (client_!=provider || generation!=session_generation_ || store_.account_scope()!=scope
+                || store_.current_user_id()!=actor) return false;
+            const auto* channel = loaded_info_conversation(id);
+            return channel && project_channel_owned(*channel);
+        };
+        connect(next, &QPushButton::clicked, page, [this, page, editor=QPointer<QDialog>(editor), id, members, status, next, valid] {
+            const auto* selection = members->currentItem();
+            if (!selection || !valid()) return;
+            const auto target = str(selection->data(Qt::UserRole).toString());
+            auto* confirmation = new NativeMessageDialog(this, "Confirm Ownership Transfer",
+                QString("Transfer ownership to %1?").arg(selection->text()), QMessageBox::Yes | QMessageBox::No,
+                QMessageBox::No, "Transfer", "Cancel", true);
+            confirmation->setObjectName("projectChannelOwnershipConfirmation");
+            confirmation->setAttribute(Qt::WA_DeleteOnClose);
+            confirmation->setConfirmationHandler([this, page=QPointer<QDialog>(page), editor, confirmation,
+                                                    id, target, members, status, next, valid] {
+                if (!page || !editor || !valid()) {
+                    confirmation->reject();
+                    return;
+                }
+                members->setEnabled(false);
+                next->setEnabled(false);
+                status->setText("Transferring ownership...");
+                run_project_invite_task(page, [id, target](auto& backend) { return backend.transfer_channel_ownership(id, target); },
+                    [this, page, editor, id, target, members, status, next](const auto& response) {
+                        const auto role = response.conversation.roles.find(target);
+                        if (!response.ok || response.conversation.conversation_id!=id
+                            || role==response.conversation.roles.end() || role->second!="owner") {
+                            members->setEnabled(true);
+                            next->setEnabled(true);
+                            status->setText(response.error_message.empty() ? "Could not transfer ownership." : qstr(response.error_message));
+                            return;
+                        }
+                        apply_conversation_action(response, false);
+                        page->accept();
+                        if (editor) editor->accept();
+                        show_native_toast("Channel ownership transferred.");
+                    });
+                confirmation->accept();
+            });
+            present_dialog(confirmation);
+        });
+        present_dialog(page);
     }
 
     void show_project_channel_form(ProjectChannelForm mode, const QString& initial_username = {},
@@ -15257,6 +15336,13 @@ protected:
             sheet.body->addWidget(invites);
             connect(invites, &QPushButton::clicked, page, [this, current, edit_id] {
                 if (current()) show_project_invite_manager(edit_id);
+            });
+            auto* transfer = new NativeBoxButton("Transfer Ownership", page);
+            transfer->setObjectName("projectChannelTransferOwnership");
+            style_native_box_button(transfer);
+            sheet.body->addWidget(transfer);
+            connect(transfer, &QPushButton::clicked, page, [this, page, current, edit_id] {
+                if (current()) show_project_channel_ownership(page, edit_id);
             });
         }
         sheet.body->addStretch();
@@ -28258,6 +28344,11 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 const auto admitted = other->redeem_conversation_invite(str(token->text()));
                 require(admitted.ok && !admitted.pending && admitted.conversation.conversation_id == ownedId,
                         "desktop approval did not grant access to the subscriber");
+                require(wait_for([this, &ownedId] {
+                    const auto* peer = loaded_info_conversation(ownedId);
+                    return peer && std::find(peer->participant_user_ids.begin(), peer->participant_user_ids.end(), "u_bob")
+                        != peer->participant_user_ids.end();
+                }), "approving a request did not refresh the channel's member list");
                 std::cout << "[ok ] desktop declined and later approved the applicant" << std::endl;
                 const auto approvedCode = str(token->text());
                 for (const bool confirmed : {false, true}) {
@@ -28293,6 +28384,44 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     return store_.selected_conversation_id() == privateChannel.conversation.conversation_id && selected_peer_read_only();
                 }), "desktop invite redemption did not open the private channel as a subscriber");
                 modal_host_->dismissAll();
+                store_.set_selected_conversation(ownedId);
+                conversation_->setText(qstr(ownedId));
+                render_store();
+                show_peer_management();
+                auto* channelEditor = first_top_level("projectChannelEditModal");
+                auto* transfer = channelEditor ? channelEditor->findChild<QPushButton*>("projectChannelTransferOwnership") : nullptr;
+                require(transfer, "owner editor omitted ownership transfer");
+                transfer->click();
+                auto* transferPage = first_top_level("projectChannelOwnershipModal");
+                auto* members = transferPage ? transferPage->findChild<QListWidget*>("projectChannelOwnershipMembers") : nullptr;
+                auto* nextTransfer = transferPage ? transferPage->findChild<QPushButton*>("projectChannelOwnershipContinue") : nullptr;
+                require(members && nextTransfer, "ownership transfer controls are missing");
+                require(members->count()==1, "transfer page offered someone other than the current member");
+                require(members->item(0)->data(Qt::UserRole).toString()=="u_bob", "transfer page lost the selected member's identity");
+                members->setCurrentRow(0);
+                for (const bool confirm : {false, true}) {
+                    nextTransfer->click();
+                    auto* box = dynamic_cast<NativeMessageDialog*>(first_top_level("projectChannelOwnershipConfirmation"));
+                    auto* button = box ? box->standardButton(confirm ? QMessageBox::Yes : QMessageBox::No) : nullptr;
+                    require(button, "ownership transfer did not require confirmation");
+                    button->click();
+                    if (!confirm) require(project_channel_owned(*store_.selected_conversation()), "cancelled transfer changed ownership");
+                }
+                require(wait_for([this, &ownedId] {
+                    const auto* peer = store_.selected_conversation();
+                    return peer && peer->conversation_id==ownedId && peer->roles.contains("u_bob") && peer->roles.at("u_bob")=="owner"
+                        && peer->roles.contains("u_alice") && peer->roles.at("u_alice")=="admin";
+                }), "desktop did not refresh ownership and administrator roles after transfer");
+                const auto newOwner = other->conversation_sync();
+                const auto newRole = std::find_if(newOwner.conversations.begin(), newOwner.conversations.end(), [&ownedId](const auto& peer) {
+                    return peer.conversation_id==ownedId && peer.roles.contains("u_bob") && peer.roles.at("u_bob")=="owner";
+                });
+                require(newOwner.ok && newRole!=newOwner.conversations.end(), "transferred ownership was invisible to the receiving account");
+                show_peer_management();
+                require(first_top_level("projectInviteManagerModal") && !first_top_level("projectChannelEditModal"),
+                        "former owner retained owner-only desktop controls");
+                modal_host_->dismissAll();
+                std::cout << "[ok ] desktop transferred channel ownership and revoked the former owner's edit action\n";
                 store_.set_selected_conversation(previous);
                 conversation_->setText(qstr(previous));
                 render_store();
