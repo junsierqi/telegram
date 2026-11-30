@@ -17,12 +17,14 @@ Scenarios:
   7. phone sessions authorize sync and enforce authenticator and device ownership.
   8. real-provider HTTP request contract and unavailable/failed delivery handling.
   9. new public identities and directory queries omit verified phone numbers.
+  10. phone identity, device, session and authenticator survive durable reload.
 """
 from __future__ import annotations
 
 import sys
 from io import BytesIO
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import MagicMock
 from urllib.error import HTTPError
 from urllib.parse import parse_qs
@@ -32,7 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from server.server.app import ServerApplication  # noqa: E402
 from server.server.protocol import MessageType, make_envelope  # noqa: E402
 from server.server.state import UserRecord  # noqa: E402
-from server.server.services.phone_otp import configured_sender  # noqa: E402
+from server.server.services.phone_otp import MockSender, configured_sender  # noqa: E402
 from server.server.services.two_fa import generate_totp_code  # noqa: E402
 
 
@@ -109,14 +111,15 @@ def scenario_wrong_code_then_attempts_exhausted():
     print("[scenario] wrong code 5x -> OTP_ATTEMPTS_EXHAUSTED")
     app = ServerApplication()
     _request(app, "+15551234567", 1)
+    real = app.phone_otp_service.sender.latest_for("+15551234567").code
+    wrong = "000000" if real != "000000" else "000001"
     for i in range(4):
-        resp = _verify(app, "+15551234567", "000000", "dev_x", "", 2 + i)
+        resp = _verify(app, "+15551234567", wrong, "dev_x", "", 2 + i)
         assert resp["type"] == "error", resp
         assert resp["payload"]["code"] == "invalid_otp_code", resp
-    last = _verify(app, "+15551234567", "000000", "dev_x", "", 6)
+    last = _verify(app, "+15551234567", wrong, "dev_x", "", 6)
     assert last["payload"]["code"] == "otp_attempts_exhausted", last
     # Even with the right code, attempts are exhausted now.
-    real = app.phone_otp_service.sender.latest_for("+15551234567").code
     after = _verify(app, "+15551234567", real, "dev_x", "", 7)
     assert after["payload"]["code"] == "otp_attempts_exhausted", after
     print("[ok ] attempts cap fires + locks subsequent verifies")
@@ -295,6 +298,41 @@ def scenario_phone_identity_privacy():
     print("[ok ] new identities omit the verified number; legacy accounts can still sign in")
 
 
+def check_phone_restart(**storage):
+    clock = FakeClock()
+    phone = "+15551234567"
+    app = ServerApplication(clock=clock, seed_defaults=False, phone_otp_sender=MockSender(), **storage)
+    assert _request(app, phone, 1)["type"] == "phone_otp_request_response"
+    first = _verify(app, phone, app.phone_otp_service.sender.latest_for(phone).code, "", "Casey", 2)["payload"]
+    assert first["new_account"]
+    secret, _ = app.two_fa_service.begin_enable(first["user_id"])
+    app.two_fa_service.confirm_enable(first["user_id"], generate_totp_code(secret, at=clock()))
+
+    restored = ServerApplication(clock=clock, seed_defaults=False, phone_otp_sender=MockSender(), **storage)
+    session = restored.auth_service.resolve_session(first["session_id"])
+    assert session.user_id == first["user_id"]
+    assert session.device_id == first["device_id"]
+    assert restored.state.users[session.user_id].public_display_name == "Casey"
+    assert _request(restored, phone, 3)["type"] == "phone_otp_request_response"
+    sms = restored.phone_otp_service.sender.latest_for(phone).code
+    missing = _verify(restored, phone, sms, session.device_id, "", 4)
+    assert missing["payload"]["code"] == "two_fa_required"
+    factor = generate_totp_code(secret, at=clock())
+    second = _verify(restored, phone, sms, session.device_id, "", 5, factor=factor)["payload"]
+    assert not second["new_account"]
+    assert (second["user_id"], second["device_id"]) == (first["user_id"], first["device_id"])
+    assert second["session_id"] != first["session_id"]
+    assert len(restored.state.users) == len(restored.state.devices) == 1
+
+
+def scenario_account_after_restart():
+    print("[scenario] phone account identity and authenticator are stable after reload")
+    with TemporaryDirectory(prefix="phone-auth-reload-") as directory:
+        check_phone_restart(state_file=str(Path(directory) / "state.json"))
+        check_phone_restart(db_file=str(Path(directory) / "state.sqlite3"))
+    print("[ok ] real JSON and SQLite reload keep phone identity, device, session and authenticator")
+
+
 def main() -> int:
     scenarios = [
         scenario_request_then_verify_creates_account,
@@ -305,6 +343,7 @@ def main() -> int:
         scenario_session_and_authenticator,
         scenario_delivery_provider,
         scenario_phone_identity_privacy,
+        scenario_account_after_restart,
     ]
     for s in scenarios:
         s()

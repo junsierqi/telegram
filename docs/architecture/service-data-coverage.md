@@ -56,7 +56,7 @@ python scripts/audit_service_persistence.py --output artifacts/service-data-cove
 
 Telegram 的开源客户端与公开 API 为功能与兼容接口提供参考。项目的 Python 服务负责自有账号、权限、消息、同步和持久化。将来连接 Telegram 官方云服务时，由单独的客户端适配器提供能力，经公共 C++ 接口供各端使用。参见 [Telegram FAQ](https://telegram.org/faq#q-can-i-get-telegram-39s-server-side-code) 和 [Telegram API](https://core.telegram.org/api)。
 
-用户名和手机号登录使用同一种不透明凭证，并在签发前检查已启用的两步验证。新手机号账号使用随机 ID，公开资料不返回内部手机号登录名。旧账号保留原 ID 以维持现有引用，并对公共搜索隐藏含手机号的旧 ID。已有会话和联系人引用中的旧 ID 需要单独迁移。未配置短信供应商的服务关闭短信登录。真实短信投递需要部署环境和测试手机号验收。
+用户名和手机号登录使用同一种不透明凭证，并在签发前检查已启用的两步验证。新手机号账号使用随机 ID，公开资料不返回内部手机号登录名。旧账号保留原 ID 以维持现有引用，并对公共搜索隐藏含手机号的旧 ID。已有会话和联系人引用中的旧 ID 需要单独迁移。未配置短信供应商的服务关闭短信登录。JSON、SQLite 和隔离 PostgreSQL 均验证重载后可以使用同一手机号、设备及两步验证重新登录。真实短信投递需要部署环境和测试手机号验收。
 
 ## 后续验收
 
