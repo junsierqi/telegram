@@ -30,6 +30,7 @@ def verify(**storage):
         companion.login("alice")
         assert alice.request(get, {})["payload"] == {
             "audience": "nobody", "always": [], "never": [], "revision": 0, "public_avatar_attachment_id": "",
+            "always_group_ids": [], "never_group_ids": [],
         }
         photo = alice.request(upload, {"content_b64": AVATAR_FIXTURE})["payload"]["avatar_attachment_id"]
         assert alice.request(fetch, {"attachment_id": photo})["payload"]["content_b64"] == AVATAR_FIXTURE

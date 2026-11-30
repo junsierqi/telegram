@@ -29,7 +29,10 @@ def verify(**storage):
         alice.login("alice")
         bob.login("bob")
         companion.login("alice")
-        assert alice.request(get, {})["payload"] == {"audience": "everybody", "always": [], "never": [], "revision": 0}
+        assert alice.request(get, {})["payload"] == {
+            "audience": "everybody", "always": [], "never": [], "revision": 0,
+            "always_group_ids": [], "never_group_ids": [],
+        }
         allowed(bob, alice, "audio")
         draft = {"audience": "contacts", "revision": 0}
         error(alice, update, {**draft, "always": [bob.actor, bob.actor]}, "invalid_input_payload")

@@ -2,6 +2,9 @@ from ..protocol import ErrorCode, ServiceError
 from ..state import InMemoryState
 
 
+_GROUP_KEYS = ("always_group_ids", "never_group_ids")
+
+
 class PeoplePrivacy:
     def __init__(self, state: InMemoryState, key: str, conflict: ErrorCode, title: str,
                  *, default_audience: str = "everybody"):
@@ -19,6 +22,7 @@ class PeoplePrivacy:
                 "always": list(saved.get("always", ())),
                 "never": list(saved.get("never", ())),
                 "revision": saved.get("revision", 0),
+                **{key: list(saved.get(key, ())) for key in _GROUP_KEYS},
             }
             if self._key == "presence_privacy":
                 result["hide_read_time"] = bool(saved.get("hide_read_time", False))
@@ -46,6 +50,16 @@ class PeoplePrivacy:
             if revision != current["revision"]:
                 raise ServiceError(self._conflict, f"The {self._title} settings changed on another device.")
             updated = {**current, "audience": audience, "always": sorted(always), "never": sorted(never)}
+            for key in _GROUP_KEYS:
+                groups = request.get(key, current[key])
+                if (not isinstance(groups, list) or len(groups) > 100
+                        or any(not isinstance(group, str) or (
+                            group not in current[key] and not self._in_group(group, actor)) for group in groups)
+                        or len(set(groups)) != len(groups)):
+                    raise invalid
+                updated[key] = sorted(groups)
+            if set(updated[_GROUP_KEYS[0]]) & set(updated[_GROUP_KEYS[1]]):
+                raise invalid
             if "hide_read_time" in request:
                 if self._key != "presence_privacy" or type(request["hide_read_time"]) is not bool:
                     raise invalid
@@ -73,12 +87,22 @@ class PeoplePrivacy:
         rule = self.get(owner)
         if viewer in rule["never"]:
             return False
-        if viewer in rule["always"] or rule["audience"] == "everybody":
+        if viewer in rule["always"]:
+            return True
+        if any(self._in_group(group, owner, viewer) for group in rule["never_group_ids"]):
+            return False
+        if rule["audience"] == "everybody" or any(
+                self._in_group(group, owner, viewer) for group in rule["always_group_ids"]):
             return True
         if rule["audience"] == "contacts":
             with self._state.contacts_lock:
                 return viewer in self._state.contacts.get(owner, ())
         return False
+
+    def _in_group(self, group_id: str, *members: str) -> bool:
+        group = self._state.conversations.get(group_id)
+        return (group is not None and group.effective_peer_kind in ("group", "supergroup", "megagroup")
+                and all(user in group.participant_user_ids for user in members))
 
 
 class PresencePrivacy(PeoplePrivacy):

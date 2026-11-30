@@ -483,6 +483,8 @@ struct SharedMediaPageResult {
 struct PrivacyExceptions {
     std::vector<std::string> always_allow_user_ids;
     std::vector<std::string> never_allow_user_ids;
+    std::vector<std::string> always_allow_group_ids;
+    std::vector<std::string> never_allow_group_ids;
 };
 using GroupInviteExceptions = PrivacyExceptions;
 
@@ -554,6 +556,7 @@ struct PeoplePrivacyRule {
     PrivacyExceptions exceptions;
     std::optional<bool> hide_read_time;
     std::optional<std::string> public_photo_png;
+    bool supports_group_exceptions = false;
 };
 
 using VoicePrivacyUpdate = PeoplePrivacyRule;

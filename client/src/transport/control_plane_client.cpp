@@ -3054,6 +3054,10 @@ static std::string people_privacy_payload(const std::optional<backend::PeoplePri
     if (update->hide_read_time) payload += *update->hide_read_time ? ",\"hide_read_time\":true" : ",\"hide_read_time\":false";
     if (update->public_photo_png)
         payload += ",\"public_photo_content_b64\":" + quote(base64_encode(*update->public_photo_png));
+    if (update->supports_group_exceptions) {
+        payload += ",\"always_group_ids\":" + quote_string_array(update->exceptions.always_allow_group_ids);
+        payload += ",\"never_group_ids\":" + quote_string_array(update->exceptions.never_allow_group_ids);
+    }
     return payload + '}';
 }
 
@@ -3061,17 +3065,21 @@ static bool read_people_privacy(const JsonObject& body, backend::PeoplePrivacyRu
     rule.revision = int(std::clamp(extract_number(body, "revision"), 0LL, 2147483647LL));
     rule.audience = extract_string(body, "audience");
     if (rule.audience != "everybody" && rule.audience != "contacts" && rule.audience != "nobody") return false;
-    for (const auto& [name, output] : {std::pair{"always", &rule.exceptions.always_allow_user_ids},
-                                      std::pair{"never", &rule.exceptions.never_allow_user_ids}}) {
+    const auto read = [&body](const char* name, std::vector<std::string>& output) {
         const auto* values = find_member(body, name);
         if (!values || !values->is_array()) return false;
         for (const auto& entry : *values->as_array()) {
             const auto* id = entry.as_string();
             if (!id || id->empty()) return false;
-            output->push_back(*id);
+            output.push_back(*id);
         }
-    }
-    return true;
+        return true;
+    };
+    if (!read("always", rule.exceptions.always_allow_user_ids) || !read("never", rule.exceptions.never_allow_user_ids))
+        return false;
+    rule.supports_group_exceptions = find_member(body, "always_group_ids") || find_member(body, "never_group_ids");
+    return !rule.supports_group_exceptions || (read("always_group_ids", rule.exceptions.always_allow_group_ids)
+        && read("never_group_ids", rule.exceptions.never_allow_group_ids));
 }
 
 backend::VoicePrivacy ControlPlaneClient::voice_privacy(const std::optional<backend::VoicePrivacyUpdate>& update) {

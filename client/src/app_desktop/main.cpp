@@ -12766,10 +12766,27 @@ private:
             }
             return;
         }
+        const auto shared_group_changed = [this](const auto& previous, const auto& current) {
+            const auto actor = store_.current_user_id();
+            const auto shares = [&actor](const auto& members, const auto& peer) {
+                return std::find(members.begin(), members.end(), actor) != members.end()
+                    && std::find(members.begin(), members.end(), peer) != members.end();
+            };
+            return std::any_of(project_presence_peers_.begin(), project_presence_peers_.end(), [&](const auto& peer) {
+                return shares(previous, peer) != shares(current, peer);
+            });
+        };
+        const std::vector<std::string> no_members;
+        bool group_membership_changed = false;
         if (type == "conversation_access_revoked") {
             const auto payload = QJsonDocument::fromJson(QByteArray::fromStdString(envelope)).object().value("payload").toObject();
             const auto conversation = payload.value("conversation_id").toString();
             if (conversation.isEmpty()) return;
+            if (const auto* group = loaded_info_conversation(str(conversation))) {
+                group_membership_changed = (group->peer_kind == "group" || group->peer_kind == "supergroup"
+                    || group->peer_kind == "megagroup")
+                    && shared_group_changed(group->participant_user_ids, no_members);
+            }
             const auto previous = store_.selected_conversation_id();
             const bool keepSelection = !previous.empty() && previous != str(conversation);
             const bool wasReading = store_.selected_read_active();
@@ -12785,8 +12802,27 @@ private:
             if (conversation_->text() == conversation) conversation_->clear();
             if (info_subject_ && right_info_peer_id() == str(conversation)) go_info_back();
         } else {
+            if (type == "conversation_updated") {
+                const auto payload = QJsonDocument::fromJson(QByteArray::fromStdString(envelope)).object().value("payload").toObject();
+                const auto kind = payload.value("peer_kind").toString();
+                const auto participants = payload.value("participant_user_ids");
+                if ((kind == "group" || kind == "supergroup" || kind == "megagroup") && participants.isArray()) {
+                    std::vector<std::string> members;
+                    for (const auto& member : participants.toArray()) members.push_back(str(member.toString()));
+                    const auto* existing = loaded_info_conversation(str(payload.value("conversation_id").toString()));
+                    group_membership_changed = shared_group_changed(existing ? existing->participant_user_ids : no_members, members);
+                }
+            }
             clear_typing_for_delivered_message(type,envelope);
             store_.apply_push(type,envelope);
+        }
+        if (update && group_membership_changed && uses_project_backend()) {
+            ++project_presence_revision_;
+            project_presence_status_.clear();
+            clear_project_peer_profile_sections();
+            watch_project_presence();
+            refresh_project_presence();
+            refresh_project_peer_profile_sections();
         }
         if(update) { save_cache(); render_store(); }
     }
@@ -17936,11 +17972,11 @@ protected:
     }
 
     void pick_privacy_accounts(QDialog* owner, const QString& title, const std::vector<std::string>& selected,
-                                    std::function<void(std::vector<std::string>)> saved) {
+                                    std::function<void(std::vector<std::string>)> saved, bool allow_groups = false) {
         const auto sheet = native_settings_sheet(title, "privacyExceptionsModal", 540);
         auto* page = sheet.dialog;
         auto* filter = new QLineEdit();
-        filter->setPlaceholderText("Search contacts");
+        filter->setPlaceholderText(allow_groups ? "Search contacts and groups" : "Search contacts");
         filter->setAccessibleName("Search exception accounts");
         auto* list = new QListWidget();
         list->setObjectName("birthdayExceptionPeers");
@@ -17948,6 +17984,7 @@ protected:
         list->setSelectionMode(QAbstractItemView::MultiSelection);
         list->setMinimumHeight(240);
         auto* status = new QLabel();
+        status->setObjectName("privacyExceptionStatus");
         status->setTextFormat(Qt::PlainText);
         auto* save = new NativeBoxButton("Save", page);
         auto* cancel = new NativeBoxButton("Cancel", page);
@@ -17977,8 +18014,15 @@ protected:
         };
         for (const auto& peer : store_.conversation_view()) {
             if (peer.peer_kind=="user") add(str(peer_user_id_for(peer)), peer_display_title(peer));
+            if (allow_groups && (peer.peer_kind == "group" || peer.peer_kind == "supergroup" || peer.peer_kind == "megagroup")
+                && std::find(peer.participant_user_ids.begin(), peer.participant_user_ids.end(), actor) != peer.participant_user_ids.end()) {
+                add("group:" + peer.conversation_id, peer_display_title(peer) + QStringLiteral(" · Group"));
+            }
         }
-        for (const auto& id : selected) add(id, sender_names_.value(qstr(id)));
+        for (const auto& id : selected) {
+            if (allow_groups && id.starts_with("group:")) add(id, "Unavailable group");
+            else add(id, sender_names_.value(qstr(id)));
+        }
         const auto search = [list](const QString& query) {
             for (int row = 0; row < list->count(); ++row) {
                 auto* item = list->item(row);
@@ -18020,6 +18064,7 @@ protected:
         bool can_edit = true;
         std::optional<bool> hide_read_time;
         std::optional<std::string> public_avatar_attachment_id;
+        bool allow_group_exceptions = false;
     };
 
     using SavePeoplePrivacy = std::function<backend::AckResult(backend::ChatBackend&, backend::PeoplePrivacyRule)>;
@@ -18089,17 +18134,21 @@ protected:
             remove_public_photo->setObjectName("projectPublicProfilePhotoRemove");
         }
         const auto refresh = [audience, draft, always, never, hide_read_time, public_photo, remove_public_photo,
-                              current_photo = settings.public_avatar_attachment_id, public_photo_draft] {
+                              current_photo = settings.public_avatar_attachment_id, public_photo_draft,
+                              allow_groups = settings.allow_group_exceptions] {
             const auto* checked = audience->checkedButton();
             const auto option = checked ? checked->property("privacyOption").toString() : QString();
             always->setVisible(option!="everybody");
             never->setVisible(option!="nobody");
-            const auto label = [](const auto& users) {
-                return users.empty() ? QString("Add users") : QString::number(users.size()) + (users.size()==1 ? " user" : " users");
+            const auto label = [allow_groups](const auto& users, const auto& groups) {
+                QStringList parts;
+                if (!users.empty()) parts.push_back(QString::number(users.size()) + (users.size()==1 ? " user" : " users"));
+                if (!groups.empty()) parts.push_back(QString::number(groups.size()) + (groups.size()==1 ? " group" : " groups"));
+                return parts.empty() ? QString(allow_groups ? "Add users or groups" : "Add users") : parts.join(", ");
             };
-            always->setValue(label(draft->always_allow_user_ids));
-            never->setValue(label(draft->never_allow_user_ids));
-            const bool restricted = option != "everybody" || !draft->never_allow_user_ids.empty();
+            always->setValue(label(draft->always_allow_user_ids, draft->always_allow_group_ids));
+            never->setValue(label(draft->never_allow_user_ids, draft->never_allow_group_ids));
+            const bool restricted = option != "everybody" || !draft->never_allow_user_ids.empty() || !draft->never_allow_group_ids.empty();
             if (hide_read_time) hide_read_time->setVisible(restricted);
             if (public_photo) {
                 const bool has_photo = public_photo_draft->has_value() ? !public_photo_draft->value().empty()
@@ -18111,17 +18160,30 @@ protected:
             }
         };
         for (auto* item : audience->buttons()) connect(item, &QAbstractButton::toggled, page, [refresh](bool checked) { if (checked) refresh(); });
-        const auto change = [this, page, draft, refresh](bool allow) {
-            auto& users = allow ? draft->always_allow_user_ids : draft->never_allow_user_ids;
-            pick_privacy_accounts(page, allow ? "Always allow" : "Never allow", users,
+        const auto change = [this, page, draft, refresh, allow_groups = settings.allow_group_exceptions](bool allow) {
+            auto selected = allow ? draft->always_allow_user_ids : draft->never_allow_user_ids;
+            const auto& groups = allow ? draft->always_allow_group_ids : draft->never_allow_group_ids;
+            for (const auto& group : groups) selected.push_back("group:" + group);
+            pick_privacy_accounts(page, allow ? "Always allow" : "Never allow", selected,
                 [draft, allow, refresh, page=QPointer<QDialog>(page)](auto picked) {
                     if (!page) return;
-                    auto& selected = allow ? draft->always_allow_user_ids : draft->never_allow_user_ids;
-                    auto& opposite = allow ? draft->never_allow_user_ids : draft->always_allow_user_ids;
-                    selected = std::move(picked);
-                    std::erase_if(opposite, [&selected](const auto& id) { return std::find(selected.begin(), selected.end(), id) != selected.end(); });
+                    auto& selected_users = allow ? draft->always_allow_user_ids : draft->never_allow_user_ids;
+                    auto& selected_groups = allow ? draft->always_allow_group_ids : draft->never_allow_group_ids;
+                    selected_users.clear();
+                    selected_groups.clear();
+                    for (auto& id : picked) {
+                        if (id.starts_with("group:")) selected_groups.push_back(id.substr(6));
+                        else selected_users.push_back(std::move(id));
+                    }
+                    const auto remove_overlap = [](auto& opposite, const auto& chosen) {
+                        std::erase_if(opposite, [&chosen](const auto& id) {
+                            return std::find(chosen.begin(), chosen.end(), id) != chosen.end();
+                        });
+                    };
+                    remove_overlap(allow ? draft->never_allow_user_ids : draft->always_allow_user_ids, selected_users);
+                    remove_overlap(allow ? draft->never_allow_group_ids : draft->always_allow_group_ids, selected_groups);
                     refresh();
-                });
+                }, allow_groups);
         };
         connect(always, &QPushButton::clicked, page, [change] { change(true); });
         connect(never, &QPushButton::clicked, page, [change] { change(false); });
@@ -18172,7 +18234,8 @@ protected:
         connect(cancel, &QPushButton::clicked, page, &QDialog::reject);
         connect(saveButton, &QPushButton::clicked, page, [this, page, audience, always, never, hide_read_time,
             public_photo, remove_public_photo, draft, public_photo_draft, changed,
-            saveButton, submit=std::move(submit), actor=store_.current_user_id(), can_edit=settings.can_edit] {
+            saveButton, submit=std::move(submit), actor=store_.current_user_id(), can_edit=settings.can_edit,
+            allow_groups=settings.allow_group_exceptions] {
             const auto* selected = audience->checkedButton();
             if (!can_edit || !selected || !client_ || !client_->is_connected() || actor!=store_.current_user_id()
                 || !modal_host_ || modal_host_->activeDialog() != page) return;
@@ -18190,7 +18253,8 @@ protected:
             };
             editable(false);
             const auto hide = hide_read_time ? std::optional<bool>(hide_read_time->toggleButton()->isChecked()) : std::nullopt;
-            run_project_invite_task(page, [submit, rule = backend::PeoplePrivacyRule{0, value, *draft, hide, *public_photo_draft}]
+            run_project_invite_task(page, [submit, rule = backend::PeoplePrivacyRule{0, value, *draft, hide,
+                                                                                      *public_photo_draft, allow_groups}]
                                     (auto& backend) {
                 return submit(backend, rule);
             },
@@ -18222,8 +18286,8 @@ protected:
     static QString people_privacy_summary(const backend::PeoplePrivacyRule& rule) {
         QString summary = rule.audience == "contacts" ? "My Contacts"
             : rule.audience == "nobody" ? "Nobody" : "Everybody";
-        const auto allow = rule.exceptions.always_allow_user_ids.size();
-        const auto deny = rule.exceptions.never_allow_user_ids.size();
+        const auto allow = rule.exceptions.always_allow_user_ids.size() + rule.exceptions.always_allow_group_ids.size();
+        const auto deny = rule.exceptions.never_allow_user_ids.size() + rule.exceptions.never_allow_group_ids.size();
         if (allow || deny) summary += QString(" (+%1, -%2)").arg(allow).arg(deny);
         return summary;
     }
@@ -18283,7 +18347,8 @@ protected:
                     const auto photo = rule.rpc == &backend::ChatBackend::profile_photo_privacy
                         ? std::optional<std::string>(saved.public_avatar_attachment_id) : std::nullopt;
                     show_project_people_privacy({rule.id, rule.title, rule.question, rule.help,
-                            saved.rule.audience, saved.rule.exceptions, true, saved.rule.hide_read_time, photo},
+                            saved.rule.audience, saved.rule.exceptions, true, saved.rule.hide_read_time, photo,
+                            saved.rule.supports_group_exceptions},
                         [rpc = rule.rpc, revision = saved.rule.revision](auto& api, backend::PeoplePrivacyRule update) {
                             update.revision = revision;
                             return static_cast<backend::AckResult>((api.*rpc)(update));
@@ -35821,6 +35886,68 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 unknown_sender->disconnect();
                 modal_host_->dismissAll();
                 std::cout << "[ok ] desktop Messages privacy protected new conversations and allowed replies to the owner\n";
+                const auto exception_group = client_->create_conversation({"u_bob"}, "Profile privacy group fixture");
+                require(exception_group.ok, "the shared privacy exception group could not be created");
+                const auto exception_group_id = exception_group.conversation.conversation_id;
+                backend::SyncResult created_for_picker;
+                created_for_picker.ok = true;
+                created_for_picker.full_snapshot = false;
+                created_for_picker.conversations.push_back(exception_group.conversation);
+                store_.apply_incremental_sync(created_for_picker);
+                show_native_privacy_page();
+                auto* group_privacy_page = first_top_level("privacySettingsModal");
+                auto* group_privacy_row = group_privacy_page
+                    ? group_privacy_page->findChild<NativeSettingsRow*>("liveProfileBioPrivacy") : nullptr;
+                require(group_privacy_row && wait_for([&] { return group_privacy_row->value() == "Nobody"; }),
+                        "the profile privacy row did not load its current rules");
+                group_privacy_row->click();
+                require(wait_for([] {
+                    const auto* panel = first_top_level("privacyRuleModal");
+                    return panel && panel->property("privacyRuleId").toString() == "bio";
+                }), "the group-enabled privacy editor did not open");
+                auto* group_rule = first_top_level("privacyRuleModal");
+                group_rule->findChild<QPushButton*>("privacyRuleAlways")->click();
+                auto* group_picker = first_top_level("privacyExceptionsModal");
+                auto* group_rows = group_picker ? group_picker->findChild<QListWidget*>("birthdayExceptionPeers") : nullptr;
+                auto* group_status = group_picker ? group_picker->findChild<QLabel*>("privacyExceptionStatus") : nullptr;
+                require(group_rows && group_status && wait_for([&] { return group_status->text() != "Loading contacts..."; }),
+                        "the user and group exception picker did not finish loading");
+                QListWidgetItem* shared_group_row = nullptr;
+                for (int i = 0; i < group_rows->count(); ++i) {
+                    if (group_rows->item(i)->data(Qt::UserRole).toString() == qstr("group:" + exception_group_id))
+                        shared_group_row = group_rows->item(i);
+                }
+                require(shared_group_row, "the actual joined group was unavailable in the privacy picker");
+                shared_group_row->setSelected(true);
+                QPushButton* group_picker_save = nullptr;
+                for (auto* option : group_picker->findChildren<QPushButton*>())
+                    if (option->text() == "Save") group_picker_save = option;
+                require(group_picker_save, "the group exception picker omitted Save");
+                group_picker_save->click();
+                group_rule->findChild<QPushButton*>("privacyRuleSave")->click();
+                require(wait_for([&] { return !first_top_level("privacyRuleModal") && group_privacy_row->value().contains("+1"); })
+                        && member->peer_profile_details("conv_alice_bob").bio == own_bio.bio,
+                        "group membership did not grant the selected profile permission");
+                modal_host_->dismissAll();
+
+                const auto bob_group_settings = member->profile_bio_privacy();
+                backend::PeoplePrivacyRule bob_group_rule{bob_group_settings.rule.revision, "nobody", {}};
+                bob_group_rule.supports_group_exceptions = true;
+                bob_group_rule.exceptions.always_allow_group_ids.push_back(exception_group_id);
+                require(bob_group_settings.ok && member->profile_bio_privacy(bob_group_rule).ok,
+                        "the peer could not publish to the shared group");
+                store_.set_selected_conversation("conv_alice_bob");
+                conversation_->setText("conv_alice_bob");
+                render_store();
+                set_details_panel_visible(true);
+                require(wait_for([&] { return detail_project_bio_->isVisible() && detail_project_bio_->text().contains("Updated peer bio"); }),
+                        "the active profile did not honor the shared group exception");
+                require(member->leave_conversation(exception_group_id, true).ok, "the peer could not leave the group");
+                require(wait_for([&] { return !detail_project_bio_->isVisible() && detail_project_bio_->text().isEmpty(); })
+                        && member->peer_profile_details("conv_alice_bob").bio.empty(),
+                        "the group-based permission survived after the shared membership ended");
+                set_details_panel_visible(false);
+                std::cout << "[ok ] desktop picked a real group privacy exception and revoked visibility after membership ended\n";
                 const auto open_status = [&] {
                     show_account_drawer();
                     auto* drawer_status = account_drawer_ ? account_drawer_->findChild<QLabel*>("drawerStatus") : nullptr;

@@ -275,6 +275,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "desktop cropped and saved a public fallback photo separately from the private original" in result.stdout
             assert "desktop Bio privacy published, updated and withdrew the real peer bio" in result.stdout
             assert "desktop Messages privacy protected new conversations and allowed replies to the owner" in result.stdout
+            assert "desktop picked a real group privacy exception and revoked visibility after membership ended" in result.stdout
             assert "desktop set timed and permanent emoji status and cleared the saved state" in result.stdout
             assert "desktop created, reopened and renamed a durable rich quick reply" in result.stdout
             assert "desktop used a partial slash command to send the full rich quick reply to a real private chat" in result.stdout
@@ -331,7 +332,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert settings["who_can_add_to_groups"] == "contacts" and not settings["notifications_enabled"]
             assert settings["group_invite_always_allow_user_ids"] == ["u_bob"]
             # Each account privacy exception picker loads the contact directory once.
-            assert contact_calls == ["u_alice"] * 16, f"Unexpected contact list requests, including Close: {contact_calls}"
+            assert contact_calls == ["u_alice"] * 17, f"Unexpected contact list requests, including Close: {contact_calls}"
             email_dir = Path(tmp) / "email"
             email_dir.mkdir()
             mailbox = email_dir / "mailbox.txt"
@@ -533,6 +534,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         }
         assert restored.account_settings["u_alice"]["presence_privacy"] == {
             "audience": "nobody", "always": ["u_bob"], "never": [], "revision": 2, "hide_read_time": True,
+            "always_group_ids": [], "never_group_ids": [],
         }
         receipt, = [row for row in restored.conversations["conv_alice_bob"].messages
                     if row["text"] == "Desktop private read time fixture" and row["sender_user_id"] == "u_alice"]
@@ -543,14 +545,18 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert restored.account_settings["u_alice"]["forward_privacy"]["revision"] == 2
         assert restored.account_settings["u_alice"]["profile_photo_privacy"] == {
             "audience": "nobody", "always": [], "never": [], "revision": 4, "public_avatar_attachment_id": "",
+            "always_group_ids": [], "never_group_ids": [],
         }
+        privacy_group, = [group for group in restored.conversations.values() if group.title == "Profile privacy group fixture"]
         assert restored.account_settings["u_alice"]["profile_bio_privacy"] == {
-            "audience": "nobody", "always": [], "never": [], "revision": 2,
+            "audience": "nobody", "always": [], "never": [], "revision": 3,
+            "always_group_ids": [privacy_group.conversation_id], "never_group_ids": [],
         }
         assert restored.users["u_bob"].bio == "Updated peer bio"
         assert restored.account_settings["u_alice"]["message_privacy"] == {"audience": "everybody", "revision": 2}
         assert restored.account_settings["u_alice"]["call_privacy"] == {
             "audience": "nobody", "always": ["u_bob"], "never": [], "revision": 2,
+            "always_group_ids": [], "never_group_ids": [],
         }
         report, = [record for record in restored.conversation_reports
                    if record["comment"] == "Report this post from the actual desktop menu"]
@@ -559,7 +565,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert report["message_ids"] == [reported_post["message_id"]]
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        scenarios = 82 + int(native_audio) + int(native_video) + int(native_share)
+        scenarios = 83 + int(native_audio) + int(native_video) + int(native_share)
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:

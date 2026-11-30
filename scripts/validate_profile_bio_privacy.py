@@ -31,7 +31,10 @@ def verify(**storage):
         assert alice.request(edit, {"bio": bio})["payload"]["bio"] == bio
         assert not bob.request(details, chat)["payload"]["bio"]
         assert not changes(bob)
-        assert alice.request(get, {})["payload"] == {"audience": "nobody", "always": [], "never": [], "revision": 0}
+        assert alice.request(get, {})["payload"] == {
+            "audience": "nobody", "always": [], "never": [], "revision": 0,
+            "always_group_ids": [], "never_group_ids": [],
+        }
         draft = {"revision": 0, "audience": "contacts"}
         with patch.object(app.state, "save_runtime_state", side_effect=OSError("disk")):
             error(alice, update, draft, "unknown")
