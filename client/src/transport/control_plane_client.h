@@ -279,6 +279,7 @@ public:
                                                const std::string& question,
                                                const std::vector<std::string>& options,
                                                bool multiple_choice = false);
+    [[nodiscard]] PollActionResult get_poll(const std::string& conversation_id, const std::string& message_id) override;
     [[nodiscard]] PollActionResult vote_poll(const std::string& conversation_id,
                                              const std::string& message_id,
                                              const std::vector<int>& option_indices);

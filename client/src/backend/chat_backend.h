@@ -249,6 +249,11 @@ public:
         return {{false, "unsupported", "Uploading photos is unavailable."}, {}};
     }
     virtual PollActionResult create_poll(const std::string& conversation_id, const std::string& question, const std::vector<std::string>& options, bool multiple_choice = false) = 0;
+    virtual PollActionResult get_poll(const std::string&, const std::string&) {
+        PollActionResult result;
+        result.error_code = "unsupported_message_type";
+        return result;
+    }
     virtual PollActionResult vote_poll(const std::string& conversation_id, const std::string& message_id, const std::vector<int>& option_indices) = 0;
     virtual PollActionResult close_poll(const std::string& conversation_id, const std::string& message_id) = 0;
     virtual RemoteSessionStateResult remote_invite(const std::string& requester_device_id, const std::string& target_device_id) = 0;

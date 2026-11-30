@@ -513,6 +513,20 @@ class ChatService:
         self.require_message_delivery(conversation.conversation_id, message["sender_user_id"])
         self._commit_new_message(conversation, message, now_ms)
 
+    def commit_poll_update(self, conversation: ConversationRecord, message: dict) -> None:
+        with self._delivery_lock:
+            if (self._state.conversations.get(conversation.conversation_id) is not conversation
+                    or not any(item is message for item in conversation.messages)
+                    or message.get("deleted")):
+                raise ServiceError(ErrorCode.UNKNOWN_MESSAGE)
+            sequence, changes = conversation.change_seq, list(conversation.changes)
+            self._record_change(conversation, kind="poll_updated", message_id=message["message_id"])
+            try:
+                self._state.save_runtime_state()
+            except Exception:
+                conversation.change_seq, conversation.changes = sequence, changes
+                raise
+
     @contextmanager
     def _reveal_history(self, conversation: ConversationRecord):
         previous = {}
@@ -2262,6 +2276,9 @@ class ChatService:
         has_more: bool = False,
     ) -> ConversationDescriptor:
         source_messages = conversation.messages if messages is None else messages
+        changed_polls = {}
+        if changes and any(change.get("kind") == "poll_updated" for change in changes):
+            changed_polls = {message["message_id"]: message for message in conversation.messages if "poll" in message}
         hidden = self.hidden_message_ids(conversation.conversation_id, viewer_user_id)
         visible_messages = [
             message for message in source_messages
@@ -2289,7 +2306,7 @@ class ChatService:
                     forwarded_from_sender_user_id=str(message.get("forwarded_from_sender_user_id", "")),
                     reaction_summary=self._reaction_summary(message),
                     pinned=bool(message.get("pinned", False)),
-                    poll=self._poll_descriptor(message),
+                    poll=self._poll_descriptor(message, viewer_user_id),
                     contact_card=self._contact_card(message),
                     formatting=message.get("formatting") if not message.get("deleted") else None,
                     silent=bool(message.get("silent", False)),
@@ -2320,6 +2337,8 @@ class ChatService:
                     scheduled_at_ms=int(change.get("scheduled_at_ms", 0) or 0),
                     scheduled=bool(change.get("scheduled", False)),
                     formatting=change.get("formatting"),
+                    poll=self._poll_descriptor(changed_polls.get(change.get("message_id"), {}), viewer_user_id)
+                    if change.get("kind") == "poll_updated" else None,
                 )
                 for change in ([] if changes is None else changes)
                 if change.get("message_id") not in hidden and change.get("last_read_message_id") not in hidden
@@ -2409,7 +2428,7 @@ class ChatService:
             parts.append(f"{emoji}:{len(users)}")
         return ",".join(parts)
 
-    def _poll_descriptor(self, message: dict):
+    def _poll_descriptor(self, message: dict, viewer: str):
         # Imports here to avoid a top-of-module cycle: protocol imports
         # state/chat for some types and we don't need PollsService at
         # parse-time. Returns a PollDescriptor dataclass or None for
@@ -2417,7 +2436,7 @@ class ChatService:
         from ..protocol import PollDescriptor, PollOptionDescriptor
         from .polls import PollsService
 
-        raw = PollsService.descriptor_from_message(message)
+        raw = PollsService.descriptor_from_message(message, viewer)
         if raw is None:
             return None
         return PollDescriptor(
@@ -2428,6 +2447,8 @@ class ChatService:
             multiple_choice=raw["multiple_choice"],
             closed=raw["closed"],
             total_voters=raw["total_voters"],
+            revision=raw["revision"],
+            my_choices=raw["my_choices"],
         )
 
     def _messages_after(

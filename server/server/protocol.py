@@ -478,6 +478,7 @@ class MessageType(StrEnum):
     POLL_CREATE_REQUEST = "poll_create_request"
     POLL_VOTE_REQUEST = "poll_vote_request"
     POLL_CLOSE_REQUEST = "poll_close_request"
+    POLL_GET_REQUEST = "poll_get_request"
     POLL_UPDATED = "poll_updated"
     # M103 group permissions + admin roles
     CONVERSATION_ROLE_UPDATE_REQUEST = "conversation_role_update_request"
@@ -1034,6 +1035,8 @@ class PollDescriptor:
     multiple_choice: bool = False
     closed: bool = False
     total_voters: int = 0
+    revision: int = 0
+    my_choices: list[int] | None = None
 
 
 @dataclass(slots=True)
@@ -1085,6 +1088,7 @@ class ConversationChangeDescriptor:
     scheduled_at_ms: int = 0
     scheduled: bool = False
     formatting: dict[str, Any] | None = None
+    poll: PollDescriptor | None = None
 
 
 @dataclass(slots=True)
@@ -1992,6 +1996,10 @@ class PollUpdatedPayload:
     conversation_id: str
     message_id: str
     poll: PollDescriptor
+    sender_user_id: str = ""
+    question: str = ""
+    created_at_ms: int = 0
+    created: bool = False
 
 
 # ---- M103 group permissions + admin roles ----
@@ -2501,16 +2509,16 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         return PollCreateRequestPayload(
             conversation_id=payload.get("conversation_id", ""),
             question=payload.get("question", ""),
-            options=list(payload.get("options", [])),
-            multiple_choice=bool(payload.get("multiple_choice", False)),
+            options=payload.get("options", []),
+            multiple_choice=payload.get("multiple_choice", False),
         )
     if message_type == MessageType.POLL_VOTE_REQUEST:
         return PollVoteRequestPayload(
             conversation_id=payload.get("conversation_id", ""),
             message_id=payload.get("message_id", ""),
-            option_indices=[int(i) for i in payload.get("option_indices", [])],
+            option_indices=payload.get("option_indices", []),
         )
-    if message_type == MessageType.POLL_CLOSE_REQUEST:
+    if message_type in (MessageType.POLL_CLOSE_REQUEST, MessageType.POLL_GET_REQUEST):
         return PollCloseRequestPayload(
             conversation_id=payload.get("conversation_id", ""),
             message_id=payload.get("message_id", ""),

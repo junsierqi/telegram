@@ -2,6 +2,7 @@
 
 #include "transport/contact_card_codec.h"
 #include "transport/text_formatting_codec.h"
+#include "transport/poll_codec.h"
 #include "transport/json_value.h"
 
 #include <algorithm>
@@ -211,6 +212,7 @@ Message message_from_synced(const std::string& conversation_id,
     message.scheduled = source.scheduled;
     message.contact_card = source.contact_card;
     message.formatting = source.formatting;
+    message.poll = source.poll;
     return message;
 }
 
@@ -389,6 +391,8 @@ void ChatStore::apply_incremental_sync(const backend::SyncResult& sync) {
                 apply_pin_state(source.conversation_id,
                                 change.message_id,
                                 change.pinned);
+            } else if (change.kind == "poll_updated" && change.poll) {
+                apply_poll_snapshot(source.conversation_id, change.message_id, *change.poll);
             }
             if (change.version > conversation.sync_version) {
                 conversation.sync_version = change.version;
@@ -541,6 +545,27 @@ void ChatStore::fail_pending_message(const std::string& conversation_id,
 void ChatStore::apply_push(const std::string& type, const std::string& envelope_json) {
     const std::string conversation_id = extract_payload_string(envelope_json, "conversation_id");
     if (conversation_id.empty()) return;
+
+    if (type == "poll_updated") {
+        JsonValue root;
+        if (!JsonParser(envelope_json).parse(root) || !root.is_object()) return;
+        const auto* value = find_member(*root.as_object(), "payload");
+        const auto* data = value ? value->as_object() : nullptr;
+        if (!data) return;
+        const auto* created = find_member(*data, "created");
+        const auto* created_flag = created ? std::get_if<bool>(&created->storage) : nullptr;
+        backend::PollActionResult update;
+        update.conversation_id = conversation_id;
+        update.message_id = string_or_empty(*data, "message_id");
+        update.sender_user_id = string_or_empty(*data, "sender_user_id");
+        update.question = string_or_empty(*data, "question");
+        update.created_at_ms = extract_payload_number(envelope_json, "created_at_ms");
+        update.created = created_flag && *created_flag;
+        update.poll = transport::read_poll(*data);
+        update.ok = update.poll.has_value();
+        apply_poll_update(update);
+        return;
+    }
 
     if (type == "message_deliver") {
         Message message;
@@ -940,6 +965,10 @@ bool ChatStore::save_to_stream(std::ostream& out, std::string* error) const {
                 out << ",\"formatting\":";
                 transport::write_text_formatting(out, message.formatting, write_string);
             }
+            if (message.poll) {
+                out << ",\"poll\":";
+                transport::write_poll(out, *message.poll, write_string);
+            }
             out << "}";
         }
         out << "]}";
@@ -1064,6 +1093,7 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
                     message.scheduled = extract_bool(msg_object, "scheduled");
                     message.contact_card = transport::read_contact_card(msg_object);
                     message.formatting = transport::read_text_formatting(msg_object);
+                    message.poll = transport::read_poll(msg_object);
                     preserve_message_deletion(message); conversation.messages.push_back(std::move(message));
                 }
             }
@@ -1104,6 +1134,7 @@ void ChatStore::preserve_message_deletion(Message& message) {
         message.text.clear();
         message.contact_card.reset();
         message.formatting = {};
+        message.poll.reset();
     }
 }
 
@@ -1120,12 +1151,50 @@ void ChatStore::upsert_message(Message message, bool count_unread) {
         }
         if(count_unread && !conversation.messages.back().deleted) ++conversation.unread_count;
     } else {
+        if (!message.deleted && it->poll) {
+            if (!message.poll || message.poll->revision < it->poll->revision) message.poll = it->poll;
+            else if (!message.poll->my_choices) message.poll->my_choices = it->poll->my_choices;
+        }
         *it = std::move(message);
         if (!conversation.messages.empty()) {
             const auto& last_id = conversation.messages.back().message_id;
             if (last_id.rfind("local_", 0) != 0) conversation.last_message_id = last_id;
         }
     }
+}
+
+void ChatStore::apply_poll_snapshot(const std::string& conversation_id, const std::string& message_id,
+                                  backend::PollSnapshot poll) {
+    auto peer = std::find_if(conversations_.begin(), conversations_.end(),
+        [&](const auto& item) { return item.conversation_id == conversation_id; });
+    if (peer == conversations_.end()) return;
+    auto message = std::find_if(peer->messages.begin(), peer->messages.end(),
+        [&](const auto& item) { return item.message_id == message_id; });
+    if (message == peer->messages.end() || message->deleted) return;
+    if (message->poll) {
+        if (message->poll->revision > poll.revision) return;
+        if (!poll.my_choices) poll.my_choices = message->poll->my_choices;
+    }
+    message->poll = std::move(poll);
+}
+
+void ChatStore::apply_poll_update(const backend::PollActionResult& update) {
+    if (!update.ok || !update.poll || update.conversation_id.empty() || update.message_id.empty()) return;
+    if (!update.created || update.sender_user_id.empty() || update.question.empty() || update.created_at_ms <= 0) {
+        apply_poll_snapshot(update.conversation_id, update.message_id, *update.poll);
+        return;
+    }
+    Message message;
+    message.conversation_id = update.conversation_id;
+    message.message_id = update.message_id;
+    message.sender_user_id = update.sender_user_id;
+    message.text = update.question;
+    message.created_at_ms = update.created_at_ms;
+    message.delivery_state = "sent";
+    message.poll = update.poll;
+    const bool unread = message.sender_user_id != current_user_id_
+        && (message.conversation_id != selected_conversation_id_ || !selected_read_active_);
+    upsert_message(std::move(message), unread);
 }
 
 void ChatStore::apply_message_deleted(const std::string& conversation_id,const std::string& message_id) {

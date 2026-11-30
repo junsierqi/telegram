@@ -25,7 +25,9 @@ Scenarios:
 from __future__ import annotations
 
 import sys
+import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -74,14 +76,14 @@ def _close(app, sess, conv, msg_id, seq):
     })
 
 
-def _sync(app, sess, seq):
+def _sync(app, sess, seq, **values):
     return app.dispatch({
         **make_envelope(MessageType.CONVERSATION_SYNC,
                         correlation_id=f"corr_sync_{seq}",
                         session_id=sess["session_id"],
                         actor_user_id=sess["user_id"], sequence=seq),
         "payload": {"cursors": {}, "versions": {},
-                    "history_limits": {}, "before_message_ids": {}},
+                    "history_limits": {}, "before_message_ids": {}, **values},
     })
 
 
@@ -228,6 +230,45 @@ def scenario_non_poll_message():
     print("[ok ] non-poll vote rejected")
 
 
+def scenario_durable_vote_and_delta():
+    print("[scenario] votes survive restart, failed writes roll back, sync returns only the viewer's choices")
+    with tempfile.TemporaryDirectory(prefix="telegram-poll-test-") as directory:
+        for keyword, filename in (("db_file", "poll.sqlite"), ("state_file", "poll.json")):
+            storage = {keyword: str(Path(directory) / filename)}
+            app = ServerApplication(**storage)
+            chat = "conv_alice_bob"
+            alice = _login(app, "alice", "alice_pw", "alice-vote", 1)
+            bob = _login(app, "bob", "bob_pw", "bob-vote", 2)
+            assert _create(app, alice, chat, "🙂" * 128, ["One", "Two"], 3)["payload"]["code"] == "invalid_input_payload"
+            assert _create(app, alice, chat, "Options", "wrong type", 4)["payload"]["code"] == "poll_invalid_option"
+            poll = _create(app, alice, chat, "Durable?", ["Yes", "No"], 5)["payload"]["message_id"]
+            initial_version = app.state.conversations[chat].change_seq
+            assert _vote(app, bob, chat, poll, ["1"], 6)["payload"]["code"] == "poll_invalid_option"
+            with patch.object(app.state, "save_runtime_state", side_effect=OSError("fixture write failed")):
+                assert _vote(app, bob, chat, poll, [1], 7)["type"] == "error"
+                assert _close(app, alice, chat, poll, 8)["type"] == "error"
+            assert app.state.conversations[chat].change_seq == initial_version
+            original = _find_poll_msg(_sync(app, alice, 9), chat, poll)["poll"]
+            assert not original["closed"] and original["total_voters"] == 0
+            assert _vote(app, bob, chat, poll, [1], 10)["payload"]["poll"]["my_choices"] == [1]
+
+            def delta(server, viewer, sequence):
+                body = _sync(server, viewer, sequence, cursors={chat: poll}, versions={chat: initial_version})["payload"]
+                [current] = [row for row in body["conversations"] if row["conversation_id"] == chat]
+                [change] = [change for change in current["changes"] if change["kind"] == "poll_updated"]
+                return change["poll"]
+
+            assert delta(app, alice, 11)["my_choices"] == []
+            assert delta(app, bob, 12)["my_choices"] == [1]
+            recovered = ServerApplication(**storage)
+            bob = _login(recovered, "bob", "bob_pw", "bob-later", 13)
+            saved = delta(recovered, bob, 14)
+            assert saved["my_choices"] == [1] and saved["revision"] == 2 and saved["total_voters"] == 1
+            recovered.chat_service.update_conversation_history(chat, "u_bob", False, False)
+            assert _vote(recovered, bob, chat, poll, [0], 15)["payload"]["code"] == "unknown_message"
+    print("[ok ] malformed inputs, SQLite/JSON recovery, failed writes, private choices and hidden history")
+
+
 def main() -> int:
     scenarios = [
         scenario_create_then_sync,
@@ -240,6 +281,7 @@ def main() -> int:
         scenario_too_few_options,
         scenario_unknown_message,
         scenario_non_poll_message,
+        scenario_durable_vote_and_delta,
     ]
     for s in scenarios:
         s()

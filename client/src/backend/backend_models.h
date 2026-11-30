@@ -112,6 +112,20 @@ struct TextFormatting {
     }
 };
 
+struct PollOption {
+    std::string text;
+    int vote_count {0};
+};
+
+struct PollSnapshot {
+    std::vector<PollOption> options;
+    bool multiple_choice {false};
+    bool closed {false};
+    int total_voters {0};
+    int revision {0};
+    std::optional<std::vector<int>> my_choices;
+};
+
 struct MessageResult {
     bool ok {false};
     std::string message_id;
@@ -209,6 +223,7 @@ struct SyncedMessage {
     bool scheduled {false};
     std::optional<ContactCard> contact_card;
     TextFormatting formatting;
+    std::optional<PollSnapshot> poll;
 };
 
 struct ReadMarker {
@@ -234,6 +249,7 @@ struct SyncedChange {
     long long scheduled_at_ms {0};
     bool scheduled {false};
     TextFormatting formatting;
+    std::optional<PollSnapshot> poll;
 };
 
 struct GroupPolicy {
@@ -529,6 +545,11 @@ struct PollActionResult {
     bool closed {false};
     std::string error_code;
     std::string error_message;
+    std::string sender_user_id;
+    std::string question;
+    long long created_at_ms {0};
+    bool created {false};
+    std::optional<PollSnapshot> poll;
 };
 
 struct RemoteSessionStateResult {

@@ -629,8 +629,13 @@ QVariant BubbleMessageModel::data(const QModelIndex& index, int role) const {
                 if(!card->username.empty()) title+=QStringLiteral("\n@")+QString::fromStdString(card->username);
                 return title+QStringLiteral("\nContact");
             }
+            if (m.poll) {
+                const auto status = m.poll->closed ? QStringLiteral("Poll ended") : QStringLiteral("Poll");
+                return QString::fromStdString(m.text) + "\n" + status + " · " + QString::number(m.poll->total_voters);
+            }
             return QString::fromStdString(m.text);
         case ContactProfileRole: return !m.deleted && m.contact_card && !m.contact_card->user_id.empty();
+        case PollMessageRole: return !m.deleted && m.poll.has_value();
         case TextFormattingRole:
             return !m.deleted && !m.formatting.empty() ? QVariant::fromValue(m.formatting) : QVariant();
         case CreatedAtMsRole:  return static_cast<qlonglong>(scheduled_mode_ && !m.message_id.empty() ? m.scheduled_at_ms : m.created_at_ms);
@@ -883,7 +888,8 @@ QRect BubbleDelegate::attachmentCardRect(const QStyleOptionViewItem& original,co
 }
 
 QRect BubbleDelegate::contactCardRect(const QStyleOptionViewItem& original,const QModelIndex& index) const {
-    if(!index.isValid() || !index.data(BubbleMessageModel::ContactProfileRole).toBool()) return {};
+    if(!index.isValid() || (!index.data(BubbleMessageModel::ContactProfileRole).toBool()
+            && !index.data(BubbleMessageModel::PollMessageRole).toBool())) return {};
     auto option=original;
     option.rect.setTop(option.rect.top()+topPadding(original,index));
     const auto layout=measure(index,option.rect.width());
@@ -2137,7 +2143,13 @@ void BubbleListView::mouseReleaseEvent(QMouseEvent* event) {
             if(!focusMessage(target)) { if(remember) reply_returns_.removeLast(); emit replyTargetUnavailable(target); }
             event->accept(); return;
         }
-        if(delegate_->contactCardRect(option,idx).contains(event->pos())) { emit contactProfileRequested(model_->messageIdAt(idx.row())); event->accept(); return; }
+        if(delegate_->contactCardRect(option,idx).contains(event->pos())) {
+            const auto id = model_->messageIdAt(idx.row());
+            if (idx.data(BubbleMessageModel::PollMessageRole).toBool()) emit pollRequested(id);
+            else emit contactProfileRequested(id);
+            event->accept();
+            return;
+        }
         if(delegate_->photoRect(option,idx).contains(event->pos())) { emit attachmentDownloadRequested(model_->messageIdAt(idx.row())); event->accept(); return; }
         const auto media=delegate_->attachmentCardRect(option,idx);
         if(media.contains(event->pos())) { const auto id=model_->messageIdAt(idx.row()); if(idx.data(BubbleMessageModel::AttachmentMimeRole).toString().startsWith("audio/")) { const qreal progress=event->pos().x()<media.left()+56 ? -1.0 : std::clamp(qreal(event->pos().x()-media.left()-56)/std::max(1,media.width()-56),qreal(0),qreal(1)); emit voicePlaybackRequested(id,progress); } else emit attachmentDownloadRequested(id); event->accept(); return; }

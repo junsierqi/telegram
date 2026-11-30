@@ -1,4 +1,5 @@
 #include "transport/control_plane_client.h"
+#include "transport/poll_codec.h"
 #include "transport/contact_card_codec.h"
 #include "transport/text_formatting_codec.h"
 
@@ -288,6 +289,7 @@ SyncedConversation parse_conversation_descriptor(const JsonObject& object) {
             m.reply_to_message_id = extract_string(*m_obj, "reply_to_message_id");
             m.contact_card = read_contact_card(*m_obj);
             m.formatting = read_text_formatting(*m_obj);
+            m.poll = read_poll(*m_obj);
             m.forwarded_from_conversation_id = extract_string(*m_obj, "forwarded_from_conversation_id");
             m.forwarded_from_message_id = extract_string(*m_obj, "forwarded_from_message_id");
             m.forwarded_from_sender_user_id = extract_string(*m_obj, "forwarded_from_sender_user_id");
@@ -332,6 +334,7 @@ SyncedConversation parse_conversation_descriptor(const JsonObject& object) {
             change.scheduled_at_ms = extract_number(*change_obj, "scheduled_at_ms");
             change.scheduled = extract_bool(*change_obj, "scheduled");
             change.formatting = read_text_formatting(*change_obj);
+            change.poll = read_poll(*change_obj);
             c.changes.push_back(std::move(change));
         }
     }
@@ -2405,16 +2408,8 @@ backend::AvatarUploadResult ControlPlaneClient::upload_avatar(const std::string&
     return result;
 }
 
-PollActionResult ControlPlaneClient::create_poll(const std::string& conversation_id,
-                                                 const std::string& question,
-                                                 const std::vector<std::string>& options,
-                                                 bool multiple_choice) {
+static PollActionResult parse_poll_action(const std::optional<std::string>& response) {
     PollActionResult result;
-    const std::string payload = "{\"conversation_id\":" + quote(conversation_id)
-        + ",\"question\":" + quote(question)
-        + ",\"options\":" + quote_string_array(options)
-        + ",\"multiple_choice\":" + (multiple_choice ? "true" : "false") + "}";
-    auto response = send_and_wait("poll_create_request", payload);
     if (!response) { result.error_code = "transport_error"; return result; }
     auto payload_obj = parse_payload(*response);
     if (!payload_obj) { result.error_code = "bad_response"; return result; }
@@ -2423,61 +2418,49 @@ PollActionResult ControlPlaneClient::create_poll(const std::string& conversation
         result.error_message = extract_string(*payload_obj, "message");
         return result;
     }
-    result.ok = true;
     result.conversation_id = extract_string(*payload_obj, "conversation_id");
     result.message_id = extract_string(*payload_obj, "message_id");
-    if (const auto* poll = find_member(*payload_obj, "poll"); poll && poll->is_object()) {
-        result.closed = extract_bool(*poll->as_object(), "closed");
-    }
+    result.sender_user_id = extract_string(*payload_obj, "sender_user_id");
+    result.question = extract_string(*payload_obj, "question");
+    result.created_at_ms = extract_number(*payload_obj, "created_at_ms");
+    result.created = extract_bool(*payload_obj, "created");
+    result.poll = read_poll(*payload_obj);
+    result.ok = result.poll.has_value() && !result.conversation_id.empty() && !result.message_id.empty();
+    if (result.poll) result.closed = result.poll->closed;
+    if (!result.ok) result.error_code = "bad_response";
     return result;
+}
+
+PollActionResult ControlPlaneClient::create_poll(const std::string& conversation_id,
+                                                 const std::string& question,
+                                                 const std::vector<std::string>& options,
+                                                 bool multiple_choice) {
+    const std::string payload = "{\"conversation_id\":" + quote(conversation_id)
+        + ",\"question\":" + quote(question)
+        + ",\"options\":" + quote_string_array(options)
+        + ",\"multiple_choice\":" + (multiple_choice ? "true" : "false") + "}";
+    return parse_poll_action(send_and_wait("poll_create_request", payload));
+}
+
+PollActionResult ControlPlaneClient::get_poll(const std::string& conversation_id, const std::string& message_id) {
+    const std::string payload = "{\"conversation_id\":" + quote(conversation_id) + ",\"message_id\":" + quote(message_id) + "}";
+    return parse_poll_action(send_and_wait("poll_get_request", payload));
 }
 
 PollActionResult ControlPlaneClient::vote_poll(const std::string& conversation_id,
                                                const std::string& message_id,
                                                const std::vector<int>& option_indices) {
-    PollActionResult result;
     const std::string payload = "{\"conversation_id\":" + quote(conversation_id)
         + ",\"message_id\":" + quote(message_id)
         + ",\"option_indices\":" + int_array(option_indices) + "}";
-    auto response = send_and_wait("poll_vote_request", payload);
-    if (!response) { result.error_code = "transport_error"; return result; }
-    auto payload_obj = parse_payload(*response);
-    if (!payload_obj) { result.error_code = "bad_response"; return result; }
-    if (extract_type(*response) != "poll_updated") {
-        result.error_code = extract_string(*payload_obj, "code");
-        result.error_message = extract_string(*payload_obj, "message");
-        return result;
-    }
-    result.ok = true;
-    result.conversation_id = extract_string(*payload_obj, "conversation_id");
-    result.message_id = extract_string(*payload_obj, "message_id");
-    if (const auto* poll = find_member(*payload_obj, "poll"); poll && poll->is_object()) {
-        result.closed = extract_bool(*poll->as_object(), "closed");
-    }
-    return result;
+    return parse_poll_action(send_and_wait("poll_vote_request", payload));
 }
 
 PollActionResult ControlPlaneClient::close_poll(const std::string& conversation_id,
                                                 const std::string& message_id) {
-    PollActionResult result;
     const std::string payload = "{\"conversation_id\":" + quote(conversation_id)
         + ",\"message_id\":" + quote(message_id) + "}";
-    auto response = send_and_wait("poll_close_request", payload);
-    if (!response) { result.error_code = "transport_error"; return result; }
-    auto payload_obj = parse_payload(*response);
-    if (!payload_obj) { result.error_code = "bad_response"; return result; }
-    if (extract_type(*response) != "poll_updated") {
-        result.error_code = extract_string(*payload_obj, "code");
-        result.error_message = extract_string(*payload_obj, "message");
-        return result;
-    }
-    result.ok = true;
-    result.conversation_id = extract_string(*payload_obj, "conversation_id");
-    result.message_id = extract_string(*payload_obj, "message_id");
-    if (const auto* poll = find_member(*payload_obj, "poll"); poll && poll->is_object()) {
-        result.closed = extract_bool(*poll->as_object(), "closed");
-    }
-    return result;
+    return parse_poll_action(send_and_wait("poll_close_request", payload));
 }
 
 void ControlPlaneClient::dispatcher_loop() {

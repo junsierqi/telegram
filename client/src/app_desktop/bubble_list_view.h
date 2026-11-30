@@ -97,6 +97,7 @@ public:
         MediaDimensionsRole,
         ContactProfileRole,
         TextFormattingRole,
+        PollMessageRole,
     };
 
     explicit BubbleMessageModel(QObject* parent = nullptr);
@@ -277,6 +278,7 @@ signals:
     void voicePlaybackRequested(const QString& message_id,qreal progress);
     void attachmentDownloadRequested(const QString& message_id);
     void contactProfileRequested(const QString& message_id);
+    void pollRequested(const QString& message_id);
     void olderHistoryRequested();
     void replyTargetUnavailable(const QString& message_id);
 

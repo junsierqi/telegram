@@ -77,6 +77,13 @@ QJsonObject message_json(const backend::SyncedMessage& message, const QString& f
             {"mime_type", from_string(message.mime_type)}, {"size_bytes", static_cast<qint64>(message.size_bytes)},
             {"file", file.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(file)}});
     }
+    if (const auto& poll = message.poll) {
+        QJsonArray choices;
+        for (const auto& option : poll->options)
+            choices.append(QJsonObject{{"text", from_string(option.text)}, {"votes", option.vote_count}});
+        row.insert("poll", QJsonObject{{"choices", choices}, {"total_voters", poll->total_voters},
+            {"multiple_choice", poll->multiple_choice}, {"closed", poll->closed}});
+    }
     return row;
 }
 
@@ -86,6 +93,14 @@ QByteArray message_html(const backend::SyncedMessage& message, const QString& fi
     const auto body = QString::fromStdString(message.text).toHtmlEscaped();
     const auto name = QString::fromStdString(message.filename).toHtmlEscaped();
     QString html = "<article><p><strong>" + sender + "</strong> <time>" + date + "</time></p><div>" + body + "</div>";
+    if (const auto& poll = message.poll) {
+        html += poll->closed ? "<p>Poll ended</p><ul>" : "<p>Poll</p><ul>";
+        for (const auto& option : poll->options) {
+            html += "<li>" + QString::fromStdString(option.text).toHtmlEscaped()
+                + " (" + QString::number(option.vote_count) + ")</li>";
+        }
+        html += "</ul>";
+    }
     if (!file.isEmpty()) html += "<p><a download href=\"" + file + "\">" + name + "</a></p>";
     else if (!message.attachment_id.empty()) html += "<p>" + name + " (not included)</p>";
     return (html + "</article>\n").toUtf8();

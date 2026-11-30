@@ -37,6 +37,7 @@ struct Message {
     bool scheduled {false};
     std::optional<backend::ContactCard> contact_card;
     backend::TextFormatting formatting;
+    std::optional<backend::PollSnapshot> poll;
 };
 
 struct Conversation {
@@ -95,6 +96,7 @@ public:
     void apply_sync(const backend::SyncResult& sync);
     void apply_incremental_sync(const backend::SyncResult& sync);
     void apply_history_page(const backend::SyncResult& sync);
+    void apply_poll_update(const backend::PollActionResult& update);
     void apply_scheduled_snapshot(const backend::ScheduledMessagesResult& result);
     void apply_sent_message(const std::string& conversation_id,
                             const backend::MessageResult& message);
@@ -165,6 +167,8 @@ public:
 private:
     [[nodiscard]] Conversation& ensure_conversation(const std::string& conversation_id);
     void upsert_message(Message message, bool count_unread);
+    void apply_poll_snapshot(const std::string& conversation_id, const std::string& message_id,
+                             backend::PollSnapshot poll);
     void preserve_message_deletion(Message& message);
     void apply_read_marker(const std::string& conversation_id,
                            const std::string& reader_user_id,

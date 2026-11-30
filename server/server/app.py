@@ -265,7 +265,8 @@ class ServerApplication:
         self.drafts_service = DraftsService(self.state, clock=self.clock)
         self.conversation_flags_service = ConversationFlagsService(self.state)
         self.chat_folders_service = ChatFoldersService(self.state)
-        self.polls_service = PollsService(self.state, clock=self.clock, commit_message=self.chat_service.commit_poll_message)
+        self.polls_service = PollsService(self.state, clock=self.clock, commit_message=self.chat_service.commit_poll_message,
+                                          commit_update=self.chat_service.commit_poll_update)
         # Cheap default health check: state file load completed if we got here.
         self.observability.health.register("state_loaded", lambda: (True, "ok"))
         self.observability.health.register(
@@ -710,6 +711,7 @@ class ServerApplication:
             MessageType.POLL_CREATE_REQUEST,
             MessageType.POLL_VOTE_REQUEST,
             MessageType.POLL_CLOSE_REQUEST,
+            MessageType.POLL_GET_REQUEST,
         ):
             try:
                 if message_type == MessageType.POLL_CREATE_REQUEST:
@@ -730,7 +732,7 @@ class ServerApplication:
                         voter_user_id=session.user_id,
                         option_indices=payload.option_indices,
                     )
-                else:
+                elif message_type == MessageType.POLL_CLOSE_REQUEST:
                     assert isinstance(payload, PollCloseRequestPayload)
                     self.chat_service.require_post_management(payload.conversation_id, session.user_id)
                     msg = self.polls_service.close(
@@ -738,6 +740,9 @@ class ServerApplication:
                         message_id=payload.message_id,
                         actor_user_id=session.user_id,
                     )
+                else:
+                    assert isinstance(payload, PollCloseRequestPayload)
+                    msg = self.polls_service.get(payload.conversation_id, payload.message_id, session.user_id)
                 # Build the canonical post-state PollDescriptor.
                 raw = self.polls_service.descriptor_from_message(msg)
                 assert raw is not None
@@ -749,6 +754,7 @@ class ServerApplication:
                     multiple_choice=raw["multiple_choice"],
                     closed=raw["closed"],
                     total_voters=raw["total_voters"],
+                    revision=raw["revision"],
                 )
                 conv_id = (
                     payload.conversation_id
@@ -759,17 +765,24 @@ class ServerApplication:
                     conversation_id=conv_id,
                     message_id=msg["message_id"],
                     poll=poll_desc,
+                    sender_user_id=msg["sender_user_id"],
+                    question=msg["text"],
+                    created_at_ms=msg["created_at_ms"],
+                    created=message_type == MessageType.POLL_CREATE_REQUEST,
                 )
+                own_choices = list(msg["poll"]["votes"].get(session.user_id, ()))
+                update = replace(update, poll=replace(poll_desc, my_choices=own_choices))
                 # Fanout to every participant — same channel chat
                 # messages travel on, so subscribers receive one push.
-                self._fanout_to_conversation(
-                    conversation_id=conv_id,
-                    origin_session_id=session_id,
-                    actor_user_id=session.user_id,
-                    message_type=MessageType.POLL_UPDATED,
-                    payload=update,
-                    correlation_id=f"poll_{msg['message_id']}",
-                )
+                if message_type != MessageType.POLL_GET_REQUEST:
+                    self._fanout_to_conversation(
+                        conversation_id=conv_id,
+                        origin_session_id=session_id,
+                        actor_user_id=session.user_id,
+                        message_type=MessageType.POLL_UPDATED,
+                        payload=update,
+                        correlation_id=f"push_poll_{msg['message_id']}",
+                    )
                 return make_response(
                     MessageType.POLL_UPDATED,
                     correlation_id=correlation_id,
@@ -3166,6 +3179,8 @@ class ServerApplication:
             if isinstance(payload, ConversationDescriptor):
                 user_payload = replace(payload)
                 self._apply_conversation_preferences(user_id, user_payload)
+            elif isinstance(payload, PollUpdatedPayload) and user_id != actor_user_id:
+                user_payload = replace(payload, poll=replace(payload.poll, my_choices=None))
             for session in self.state.sessions_for_user(user_id):
                 if session.session_id == origin_session_id:
                     continue
