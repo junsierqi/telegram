@@ -684,6 +684,9 @@ class InMemoryState:
     def _ensure_sqlite_schema(self, conn: sqlite3.Connection) -> None:
         conn.executescript(
             """
+            CREATE TABLE IF NOT EXISTS runtime_snapshots (
+              snapshot_key TEXT PRIMARY KEY
+            );
             CREATE TABLE IF NOT EXISTS users (
               user_id TEXT PRIMARY KEY,
               username TEXT NOT NULL,
@@ -826,6 +829,7 @@ class InMemoryState:
         with self._connect_sqlite() as conn:
             self._ensure_sqlite_schema(conn)
             conn.execute("BEGIN IMMEDIATE")
+            conn.execute("INSERT OR IGNORE INTO runtime_snapshots (snapshot_key) VALUES ('main')")
             for table in ("users", "devices", "sessions", "conversations", "remote_sessions",
                           "contacts", "attachments", "blocked_users", "conversation_mutes",
                           "drafts", "conversation_flags", "contact_aliases", "contact_notes",
@@ -1010,7 +1014,9 @@ class InMemoryState:
             user_rows = conn.execute(
                 "SELECT user_id, username, password_hash, display_name, two_fa_secret, avatar_attachment_id, email, bio, profile_username FROM users"
             ).fetchall()
-            if not user_rows:
+            if not user_rows and conn.execute(
+                "SELECT 1 FROM runtime_snapshots WHERE snapshot_key = 'main'"
+            ).fetchone() is None:
                 return
 
             payload = {

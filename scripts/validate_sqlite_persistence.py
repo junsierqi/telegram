@@ -183,10 +183,24 @@ def test_snapshot_failure_preserves_prior_state():
         assert ServerApplication(db_file=str(sqlite_path)).state.users["u_alice"].display_name == "Saved Before Failure"
 
 
+def test_saved_empty_snapshot_does_not_seed_accounts():
+    with tempfile.TemporaryDirectory(prefix="empty-snapshot-") as tmp:
+        for storage in ({"db_file": str(Path(tmp) / "empty.sqlite")},
+                        {"state_file": str(Path(tmp) / "empty.json")}):
+            initial = ServerApplication(**storage, seed_defaults=False)
+            assert not initial.state.users and not initial.state.devices
+            initial.state.save_runtime_state()
+
+            restored = ServerApplication(**storage)
+            assert not restored.state.users and not restored.state.devices
+            assert not restored.state.sessions and not restored.state.conversations
+
+
 SCENARIOS = [
     ("snapshot_failure_preserves_prior_state", test_snapshot_failure_preserves_prior_state),
     ("sqlite_persists_core_state", test_sqlite_persists_core_state),
     ("json_mode_still_works", test_json_mode_still_works),
+    ("saved_empty_snapshot_does_not_seed_accounts", test_saved_empty_snapshot_does_not_seed_accounts),
 ]
 
 
