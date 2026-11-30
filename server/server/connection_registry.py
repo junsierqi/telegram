@@ -26,11 +26,17 @@ class ConnectionRegistry:
         with self._lock:
             self._writers[session_id] = writer
 
-    def unregister(self, session_id: str) -> None:
+    def unregister(self, session_id: str, writer: Writer | None = None) -> None:
+        """Release a writer's route, or unconditionally revoke with no owner.
+
+        A superseded connection must not remove its replacement on close or
+        failed delivery. Compare the callable by identity under the same lock.
+        """
         if not session_id:
             return
         with self._lock:
-            self._writers.pop(session_id, None)
+            if writer is None or self._writers.get(session_id) is writer:
+                self._writers.pop(session_id, None)
 
     def push(self, session_id: str, message: dict[str, Any]) -> bool:
         with self._lock:
@@ -41,8 +47,7 @@ class ConnectionRegistry:
             writer(message)
             return True
         except Exception:
-            with self._lock:
-                self._writers.pop(session_id, None)
+            self.unregister(session_id, writer)
             return False
 
     def active_sessions(self) -> list[str]:

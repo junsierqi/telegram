@@ -7,7 +7,7 @@ import threading
 from typing import Any
 
 from .app import ServerApplication
-from .protocol import ErrorCode, ErrorResponsePayload, MessageType, make_response
+from .protocol import ErrorCode, ErrorResponsePayload, MessageType, ServiceError, make_response
 
 
 class _ControlPlaneHandler(socketserver.StreamRequestHandler):
@@ -47,20 +47,34 @@ class _ControlPlaneHandler(socketserver.StreamRequestHandler):
                         ),
                     ).to_dict()
 
+                # Successful authenticated requests can resume an existing
+                # credential without logging in again. Error envelopes echo
+                # untrusted request metadata and must never acquire a route.
+                session_id = response.get("session_id")
+                actor_user_id = response.get("actor_user_id")
                 if (
-                    registered_session_id is None
-                    and response.get("type") == MessageType.LOGIN_RESPONSE.value
+                    response.get("type") != MessageType.ERROR.value
+                    and isinstance(session_id, str) and session_id
+                    and isinstance(actor_user_id, str) and actor_user_id
+                    and session_id != registered_session_id
                 ):
-                    payload = response.get("payload") or {}
-                    session_id = payload.get("session_id")
-                    if session_id:
-                        app.connection_registry.register(session_id, writer)
-                        registered_session_id = session_id
+                    try:
+                        session = app.auth_service.resolve_session(session_id)
+                    except ServiceError:
+                        # For example, successful account deletion has already
+                        # invalidated the credential by the time it returns.
+                        pass
+                    else:
+                        if session.user_id == actor_user_id:
+                            if registered_session_id is not None:
+                                app.connection_registry.unregister(registered_session_id, writer)
+                            app.connection_registry.register(session_id, writer)
+                            registered_session_id = session_id
 
                 writer(response)
         finally:
             if registered_session_id is not None:
-                app.connection_registry.unregister(registered_session_id)
+                app.connection_registry.unregister(registered_session_id, writer)
 
 
 class ThreadedControlPlaneServer(socketserver.ThreadingTCPServer):

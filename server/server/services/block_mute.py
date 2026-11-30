@@ -12,9 +12,7 @@ Two related but independent surfaces:
     don't filter pushes on the server because the muted user still wants
     badge counts and history.
 
-Both states are in-memory only for now (matching push_tokens). Persistence
-to SQLite/Postgres follows the same pattern when the rest of the per-user
-state moves to durable storage.
+Both preferences are included in state persistence.
 """
 from __future__ import annotations
 
@@ -107,15 +105,15 @@ class BlockMuteService:
         return stored
 
     def get_mute(self, user_id: str, conversation_id: str) -> int:
-        entry = self._state.conversation_mutes.get((user_id, conversation_id))
-        if entry is None:
-            return 0
-        # Auto-clear if expiry already passed (client sees 0 = not muted).
-        if entry.muted_until_ms > 0 and entry.muted_until_ms < int(self._clock() * 1000):
-            with self._lock:
-                self._state.conversation_mutes.pop((user_id, conversation_id), None)
-            return 0
-        return entry.muted_until_ms
+        with self._lock:
+            key = (user_id, conversation_id)
+            entry = self._state.conversation_mutes.get(key)
+            if entry is None:
+                return 0
+            if 0 < entry.muted_until_ms <= int(self._clock() * 1000):
+                self._state.conversation_mutes.pop(key, None)
+                return 0
+            return entry.muted_until_ms
 
     def describe(self) -> str:
         return (

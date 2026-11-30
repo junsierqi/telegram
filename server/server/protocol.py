@@ -1286,6 +1286,7 @@ class BlockUserAckPayload:
 class BlockedUserDescriptor:
     user_id: str
     blocked_at_ms: int
+    display_name: str = ""
 
 
 @dataclass(slots=True)

@@ -240,10 +240,7 @@ class InMemoryState:
         # to be O(N) anyway. Not persisted to JSON/SQLite/PG yet — see M84
         # checkpoint and PA-008 in 08-atlas-task-library.md.
         self.push_tokens: list[PushTokenRecord] = []
-        # M98: per-(blocker, target) block list + per-(user, conversation)
-        # mute state. Held in-memory; serialised to disk only when JSON
-        # state-file is enabled (covered by save_runtime_state's defensive
-        # JSON path); SQLite/PG persistence can come later.
+        # M98: per-user block relations and conversation mute preferences.
         self.blocked_users: dict[str, list[BlockedUserEntry]] = {}
         self.conversation_mutes: dict[tuple[str, str], ConversationMuteEntry] = {}
         # M99: per-(user, conversation) drafts.
@@ -317,6 +314,11 @@ class InMemoryState:
                 for user_id, features in self.account_features.items()
             },
             "attachments": [asdict(att) for att in self.attachments.values()],
+            "blocked_users": [
+                {"owner_user_id": owner, **asdict(entry)}
+                for owner, entries in self.blocked_users.items() for entry in entries
+            ],
+            "conversation_mutes": [asdict(entry) for entry in self.conversation_mutes.values()],
         }
 
     def _load_runtime_state(self) -> None:
@@ -347,6 +349,7 @@ class InMemoryState:
                     password_hash=entry.get("password_hash")
                     or hash_password(entry["password"]),
                     display_name=entry["display_name"],
+                    two_fa_secret=entry.get("two_fa_secret", ""),
                 )
                 for entry in users
             }
@@ -380,6 +383,7 @@ class InMemoryState:
                     read_markers=dict(entry.get("read_markers", {})),
                     change_seq=int(entry.get("change_seq", 0)),
                     changes=[dict(change) for change in entry.get("changes", [])],
+                    roles=dict(entry.get("roles", {})),
                 )
                 for entry in conversations
             }
@@ -451,6 +455,16 @@ class InMemoryState:
                 if isinstance(features, dict)
             }
 
+        self.blocked_users = {}
+        for entry in payload.get("blocked_users", []):
+            self.blocked_users.setdefault(entry["owner_user_id"], []).append(
+                BlockedUserEntry(entry["target_user_id"], entry["blocked_at_ms"])
+            )
+        self.conversation_mutes = {
+            (entry["user_id"], entry["conversation_id"]): ConversationMuteEntry(**entry)
+            for entry in payload.get("conversation_mutes", [])
+        }
+
         attachments = payload.get("attachments", [])
         if attachments:
             self.attachments = {
@@ -485,7 +499,8 @@ class InMemoryState:
               user_id TEXT PRIMARY KEY,
               username TEXT NOT NULL,
               password_hash TEXT NOT NULL,
-              display_name TEXT NOT NULL
+              display_name TEXT NOT NULL,
+              two_fa_secret TEXT NOT NULL DEFAULT ''
             );
             CREATE TABLE IF NOT EXISTS devices (
               device_id TEXT PRIMARY KEY,
@@ -510,7 +525,8 @@ class InMemoryState:
               title TEXT NOT NULL,
               read_markers_json TEXT NOT NULL,
               change_seq INTEGER NOT NULL DEFAULT 0,
-              changes_json TEXT NOT NULL DEFAULT '[]'
+              changes_json TEXT NOT NULL DEFAULT '[]',
+              roles_json TEXT NOT NULL DEFAULT '{}'
             );
             CREATE TABLE IF NOT EXISTS remote_sessions (
               remote_session_id TEXT PRIMARY KEY,
@@ -523,6 +539,8 @@ class InMemoryState:
               relay_region TEXT NOT NULL,
               relay_key_b64 TEXT NOT NULL DEFAULT ''
             );
+            CREATE TABLE IF NOT EXISTS blocked_users (owner_user_id TEXT NOT NULL, target_user_id TEXT NOT NULL, blocked_at_ms BIGINT NOT NULL, PRIMARY KEY (owner_user_id, target_user_id));
+            CREATE TABLE IF NOT EXISTS conversation_mutes (user_id TEXT NOT NULL, conversation_id TEXT NOT NULL, muted_until_ms BIGINT NOT NULL, PRIMARY KEY (user_id, conversation_id));
             CREATE TABLE IF NOT EXISTS contacts (
               owner_user_id TEXT NOT NULL,
               target_user_id TEXT NOT NULL,
@@ -548,6 +566,8 @@ class InMemoryState:
             conn.execute("ALTER TABLE conversations ADD COLUMN change_seq INTEGER NOT NULL DEFAULT 0")
         if "changes_json" not in columns:
             conn.execute("ALTER TABLE conversations ADD COLUMN changes_json TEXT NOT NULL DEFAULT '[]'")
+        if "roles_json" not in columns:
+            conn.execute("ALTER TABLE conversations ADD COLUMN roles_json TEXT NOT NULL DEFAULT '{}'")
         rs_columns = {
             row[1]
             for row in conn.execute("PRAGMA table_info(remote_sessions)").fetchall()
@@ -555,23 +575,30 @@ class InMemoryState:
         if "relay_key_b64" not in rs_columns:
             conn.execute("ALTER TABLE remote_sessions ADD COLUMN relay_key_b64 TEXT NOT NULL DEFAULT ''")
 
+        user_columns = {row[1] for row in conn.execute("PRAGMA table_info(users)").fetchall()}
+        if "two_fa_secret" not in user_columns:
+            conn.execute("ALTER TABLE users ADD COLUMN two_fa_secret TEXT NOT NULL DEFAULT ''")
+
     def _save_sqlite_state(self) -> None:
         with self._connect_sqlite() as conn:
             self._ensure_sqlite_schema(conn)
-            conn.executescript(
-                """
-                DELETE FROM users;
-                DELETE FROM devices;
-                DELETE FROM sessions;
-                DELETE FROM conversations;
-                DELETE FROM remote_sessions;
-                DELETE FROM contacts;
-                DELETE FROM attachments;
-                """
+            conn.execute("BEGIN IMMEDIATE")
+            for table in ("users", "devices", "sessions", "conversations", "remote_sessions",
+                          "contacts", "attachments", "blocked_users", "conversation_mutes"):
+                conn.execute(f"DELETE FROM {table}")
+            conn.executemany(
+                "INSERT INTO blocked_users VALUES (?, ?, ?)",
+                [(owner, entry.target_user_id, entry.blocked_at_ms)
+                 for owner, entries in self.blocked_users.items() for entry in entries],
             )
             conn.executemany(
-                "INSERT INTO users (user_id, username, password_hash, display_name) VALUES (?, ?, ?, ?)",
-                [(u.user_id, u.username, u.password_hash, u.display_name) for u in self.users.values()],
+                "INSERT INTO conversation_mutes VALUES (?, ?, ?)",
+                [(entry.user_id, entry.conversation_id, entry.muted_until_ms)
+                 for entry in self.conversation_mutes.values()],
+            )
+            conn.executemany(
+                "INSERT INTO users (user_id, username, password_hash, display_name, two_fa_secret) VALUES (?, ?, ?, ?, ?)",
+                [(u.user_id, u.username, u.password_hash, u.display_name, u.two_fa_secret) for u in self.users.values()],
             )
             conn.executemany(
                 """
@@ -601,8 +628,8 @@ class InMemoryState:
                 """
                 INSERT INTO conversations
                 (conversation_id, participant_user_ids_json, messages_json, title, read_markers_json,
-                 change_seq, changes_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                 change_seq, changes_json, roles_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 [
                     (
@@ -613,6 +640,7 @@ class InMemoryState:
                         json.dumps(c.read_markers),
                         c.change_seq,
                         json.dumps(c.changes),
+                        json.dumps(c.roles),
                     )
                     for c in self.conversations.values()
                 ],
@@ -671,7 +699,7 @@ class InMemoryState:
         with self._connect_sqlite() as conn:
             self._ensure_sqlite_schema(conn)
             user_rows = conn.execute(
-                "SELECT user_id, username, password_hash, display_name FROM users"
+                "SELECT user_id, username, password_hash, display_name, two_fa_secret FROM users"
             ).fetchall()
             if not user_rows:
                 return
@@ -683,6 +711,7 @@ class InMemoryState:
                         "username": row[1],
                         "password_hash": row[2],
                         "display_name": row[3],
+                        "two_fa_secret": row[4],
                     }
                     for row in user_rows
                 ],
@@ -721,11 +750,12 @@ class InMemoryState:
                         "read_markers": json.loads(row[4]),
                         "change_seq": row[5],
                         "changes": json.loads(row[6]),
+                        "roles": json.loads(row[7]),
                     }
                     for row in conn.execute(
                         """
                         SELECT conversation_id, participant_user_ids_json, messages_json,
-                               title, read_markers_json, change_seq, changes_json
+                               title, read_markers_json, change_seq, changes_json, roles_json
                         FROM conversations
                         """
                     ).fetchall()
@@ -778,4 +808,14 @@ class InMemoryState:
             ).fetchall():
                 contacts.setdefault(owner, []).append(target)
             payload["contacts"] = contacts
+            payload["blocked_users"] = [
+                dict(zip(("owner_user_id", "target_user_id", "blocked_at_ms"), row))
+                for row in conn.execute(
+                    "SELECT owner_user_id, target_user_id, blocked_at_ms FROM blocked_users ORDER BY blocked_at_ms, target_user_id"
+                )
+            ]
+            payload["conversation_mutes"] = [
+                dict(zip(("user_id", "conversation_id", "muted_until_ms"), row))
+                for row in conn.execute("SELECT user_id, conversation_id, muted_until_ms FROM conversation_mutes")
+            ]
             self._apply_payload(payload)

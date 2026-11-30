@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import re
+import secrets
 import time
 from typing import Callable, Optional, TYPE_CHECKING
 
 from ..crypto import hash_password, verify_password
 from ..protocol import ErrorCode, ServiceError
 from ..state import DeviceRecord, InMemoryState, SessionRecord, UserRecord
+from .two_fa import verify_totp
 
 if TYPE_CHECKING:
     from ..redis_cache import RedisCacheBridge
@@ -14,6 +16,8 @@ if TYPE_CHECKING:
 
 USERNAME_PATTERN = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{2,31}$")
 MIN_PASSWORD_LENGTH = 8
+SESSION_ENTROPY_BYTES = 32
+LEGACY_SESSION_ID = re.compile(r"sess_[0-9]+")
 
 # Cap the auth-cache TTL even when the operator hasn't configured an explicit
 # session_ttl_seconds (which defaults to 0 = "no expiry"). Without a cap the
@@ -34,7 +38,6 @@ class AuthService:
         self._state = state
         self._clock = clock or time.time
         self._session_ttl_seconds = max(0.0, float(session_ttl_seconds))
-        self._session_counter = self._next_session_counter()
         self._user_counter = self._next_user_counter()
         # M117: optional Redis hot-state cache. When set, resolve_session
         # checks the cache first; login / register write through; the TTL
@@ -51,16 +54,17 @@ class AuthService:
             return max(1, int(self._session_ttl_seconds))
         return _DEFAULT_AUTH_CACHE_TTL_SECONDS
 
-    def _next_session_counter(self) -> int:
-        highest = 0
-        for session_id in self._state.sessions:
-            if not session_id.startswith("sess_"):
-                continue
+    def _new_session_id(self) -> str:
+        # Bearer credentials must be unpredictable and opaque to clients.
+        # Keep a format marker so old counter credentials can be rejected.
+        for _ in range(8):
             try:
-                highest = max(highest, int(session_id.removeprefix("sess_")))
-            except ValueError:
-                continue
-        return highest + 1
+                candidate = "sess_v2_" + secrets.token_urlsafe(SESSION_ENTROPY_BYTES)
+            except Exception:
+                raise ServiceError(ErrorCode.UNKNOWN, "A secure session could not be created. Try again.") from None
+            if candidate not in self._state.sessions:
+                return candidate
+        raise ServiceError(ErrorCode.UNKNOWN, "A secure session could not be created. Try again.")
 
     def _next_user_counter(self) -> int:
         highest = 0
@@ -76,15 +80,25 @@ class AuthService:
     def describe(self) -> str:
         return "auth service ready for credential validation, token issue and trusted devices"
 
-    def login(self, username: str, password: str, device_id: str) -> dict[str, str]:
+    def login(self, username: str, password: str, device_id: str, *, two_fa_code: str = "") -> dict[str, str]:
         for user in self._state.users.values():
             if user.username != username:
                 continue
             if not verify_password(password, user.password_hash):
                 raise ServiceError(ErrorCode.INVALID_CREDENTIALS)
+            # Finish authentication before issuing a credential or writing any
+            # device/session/cache state. A later memory-only rollback cannot
+            # undo a persisted session or an auth-cache entry.
+            factor_secret = user.two_fa_secret
+            if factor_secret:
+                if not two_fa_code:
+                    raise ServiceError(ErrorCode.TWO_FA_REQUIRED)
+                if not verify_totp(factor_secret, two_fa_code, at=self._clock()):
+                    raise ServiceError(ErrorCode.INVALID_TWO_FA_CODE)
             existing_device = self._state.devices.get(device_id)
             if existing_device is not None and existing_device.user_id != user.user_id:
                 raise ServiceError(ErrorCode.DEVICE_ID_TAKEN)
+            session_id = self._new_session_id()
             if existing_device is None:
                 self._state.devices[device_id] = DeviceRecord(
                     device_id=device_id,
@@ -93,8 +107,6 @@ class AuthService:
                     platform="unknown",
                 )
 
-            session_id = f"sess_{self._session_counter}"
-            self._session_counter += 1
             now = self._clock()
             self._state.sessions[session_id] = SessionRecord(
                 session_id=session_id,
@@ -141,6 +153,7 @@ class AuthService:
         if device_id in self._state.devices:
             raise ServiceError(ErrorCode.DEVICE_ID_TAKEN)
 
+        session_id = self._new_session_id()
         user_id = f"u_auto_{self._user_counter}"
         self._user_counter += 1
         self._state.users[user_id] = UserRecord(
@@ -156,8 +169,6 @@ class AuthService:
             platform=platform,
         )
 
-        session_id = f"sess_{self._session_counter}"
-        self._session_counter += 1
         now = self._clock()
         self._state.sessions[session_id] = SessionRecord(
             session_id=session_id,
@@ -175,6 +186,10 @@ class AuthService:
         }
 
     def resolve_session(self, session_id: str) -> SessionRecord:
+        # Numeric legacy IDs are guessable, including persisted or cached IDs.
+        # Refuse them before any cache fast path; users must authenticate again.
+        if not isinstance(session_id, str) or not session_id or LEGACY_SESSION_ID.fullmatch(session_id):
+            raise ServiceError(ErrorCode.INVALID_SESSION)
         # M117: cache fast path. On hit we trust the cached fields and only
         # apply the TTL freshness check; on miss we fall through to the
         # in-memory state and write back. The cache TTL is bounded by the

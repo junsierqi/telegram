@@ -2,13 +2,14 @@
 
 Scenarios:
 - login → destroy server instance → new instance loads same state-file → old session_id still resolves
-- counter recovers from highest persisted sess_N (no duplicate IDs after restart)
+- opaque session credentials stay unique and all previous credentials resolve after restart
 - no state-file → sessions are in-memory only (regression guard)
 - typed error code surfaces when a session that was never persisted is reused
 """
 from __future__ import annotations
 
 import sys
+import re
 import tempfile
 from pathlib import Path
 
@@ -68,24 +69,26 @@ def run_session_survives_restart() -> None:
         assert response["type"] == "conversation_sync", response
 
 
-def run_counter_recovers() -> None:
-    scenario("restart picks counter past the highest persisted sess_N")
+def run_ids_remain_unique_after_restart() -> None:
+    scenario("opaque credentials stay unique and previous sessions survive restart")
     with tempfile.TemporaryDirectory() as tmp:
         state_path = Path(tmp) / "runtime.json"
         app1 = ServerApplication(state_file=str(state_path))
         a1 = login(app1, "alice", "alice_pw", "dev_alice_win", 1)
         a2 = login(app1, "bob", "bob_pw", "dev_bob_win", 2)
         a3 = login(app1, "alice", "alice_pw", "dev_alice_win", 3)
-        assert a1["session_id"] == "sess_1"
-        assert a2["session_id"] == "sess_2"
-        assert a3["session_id"] == "sess_3"
+        issued = {a1["session_id"], a2["session_id"], a3["session_id"]}
+        assert len(issued) == 3, "Session credentials collided"
+        assert all(re.fullmatch(r"sess_v2_[A-Za-z0-9_-]{43}", sid) for sid in issued), "Session credential format is not opaque"
         del app1
 
         app2 = ServerApplication(state_file=str(state_path))
         a4 = login(app2, "bob", "bob_pw", "dev_bob_win", 1)
-        assert a4["session_id"] == "sess_4", (
-            f"counter collision: new login got {a4['session_id']}, expected sess_4"
-        )
+        assert a4["session_id"] not in issued, "Restart reused an existing credential"
+        assert re.fullmatch(r"sess_v2_[A-Za-z0-9_-]{43}", a4["session_id"]), "Restart issued a non-opaque credential"
+        for previous in (a1, a2, a3):
+            response = conv_sync_as(app2, previous["session_id"], previous["user_id"], 2)
+            assert response["type"] == "conversation_sync", "Restart lost a previous valid session"
 
 
 def run_no_state_file_is_in_memory_only() -> None:
@@ -165,7 +168,7 @@ def run_conversation_and_remote_session_survive_too() -> None:
 def main() -> int:
     scenarios = [
         run_session_survives_restart,
-        run_counter_recovers,
+        run_ids_remain_unique_after_restart,
         run_no_state_file_is_in_memory_only,
         run_unknown_session_still_typed_error,
         run_conversation_and_remote_session_survive_too,

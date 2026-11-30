@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-POSTGRES_SCHEMA_VERSION = 3
+POSTGRES_SCHEMA_VERSION = 6
 
 
 class PostgresStateRepository:
@@ -45,8 +45,14 @@ class PostgresStateRepository:
                       user_id TEXT PRIMARY KEY,
                       username TEXT NOT NULL UNIQUE,
                       password_hash TEXT NOT NULL,
-                      display_name TEXT NOT NULL
+                      display_name TEXT NOT NULL,
+                      two_fa_secret TEXT NOT NULL DEFAULT ''
                     )
+                    """
+                )
+                cur.execute(
+                    """
+                    ALTER TABLE users ADD COLUMN IF NOT EXISTS two_fa_secret TEXT NOT NULL DEFAULT ''
                     """
                 )
                 cur.execute(
@@ -80,8 +86,14 @@ class PostgresStateRepository:
                       title TEXT NOT NULL,
                       participant_user_ids JSONB NOT NULL,
                       read_markers JSONB NOT NULL,
-                      change_seq INTEGER NOT NULL
+                      change_seq INTEGER NOT NULL,
+                      roles JSONB NOT NULL DEFAULT '{}'::jsonb
                     )
+                    """
+                )
+                cur.execute(
+                    """
+                    ALTER TABLE conversations ADD COLUMN IF NOT EXISTS roles JSONB NOT NULL DEFAULT '{}'::jsonb
                     """
                 )
                 cur.execute(
@@ -117,6 +129,16 @@ class PostgresStateRepository:
                     """
                     CREATE INDEX IF NOT EXISTS idx_conversation_changes_version
                     ON conversation_changes (conversation_id, version)
+                    """
+                )
+                cur.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS blocked_users (owner_user_id TEXT NOT NULL, target_user_id TEXT NOT NULL, blocked_at_ms BIGINT NOT NULL, PRIMARY KEY (owner_user_id, target_user_id))
+                    """
+                )
+                cur.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS conversation_mutes (user_id TEXT NOT NULL, conversation_id TEXT NOT NULL, muted_until_ms BIGINT NOT NULL, PRIMARY KEY (user_id, conversation_id))
                     """
                 )
                 cur.execute(
@@ -181,7 +203,7 @@ class PostgresStateRepository:
                     """,
                     (
                         POSTGRES_SCHEMA_VERSION,
-                        "normalized runtime domain repository",
+                        "persist per-user block and mute preferences",
                     ),
                 )
 
@@ -209,14 +231,16 @@ class PostgresStateRepository:
             with conn.cursor() as cur:
                 cur.execute(
                     """
-                    INSERT INTO users (user_id, username, password_hash, display_name)
-                    VALUES (%(user_id)s, %(username)s, %(password_hash)s, %(display_name)s)
+                    INSERT INTO users (user_id, username, password_hash, display_name, two_fa_secret)
+                    VALUES (%(user_id)s, %(username)s, %(password_hash)s, %(display_name)s,
+                            COALESCE(%(two_fa_secret)s, ''))
                     ON CONFLICT (user_id) DO UPDATE SET
                         username = EXCLUDED.username,
                         password_hash = EXCLUDED.password_hash,
-                        display_name = EXCLUDED.display_name
+                        display_name = EXCLUDED.display_name,
+                        two_fa_secret = COALESCE(%(two_fa_secret)s, users.two_fa_secret)
                     """,
-                    record,
+                    {**record, "two_fa_secret": record.get("two_fa_secret")},
                 )
 
     def upsert_session(self, record: dict[str, Any]) -> None:
@@ -269,6 +293,16 @@ class PostgresStateRepository:
         rest_payload: dict[str, Any] = {}
         with self._connect() as conn:
             with conn.cursor() as cur:
+                cur.execute("DELETE FROM blocked_users")
+                cur.execute("DELETE FROM conversation_mutes")
+                cur.executemany(
+                    "INSERT INTO blocked_users VALUES (%(owner_user_id)s, %(target_user_id)s, %(blocked_at_ms)s)",
+                    payload.get("blocked_users", []),
+                )
+                cur.executemany(
+                    "INSERT INTO conversation_mutes VALUES (%(user_id)s, %(conversation_id)s, %(muted_until_ms)s)",
+                    payload.get("conversation_mutes", []),
+                )
                 cur.execute("DELETE FROM remote_sessions")
                 cur.execute("DELETE FROM attachments")
                 cur.execute("DELETE FROM contacts")
@@ -280,11 +314,11 @@ class PostgresStateRepository:
                 cur.execute("DELETE FROM conversations")
                 cur.executemany(
                     """
-                    INSERT INTO users (user_id, username, password_hash, display_name)
-                    VALUES (%s, %s, %s, %s)
+                    INSERT INTO users (user_id, username, password_hash, display_name, two_fa_secret)
+                    VALUES (%s, %s, %s, %s, %s)
                     """,
                     [
-                        (u["user_id"], u["username"], u["password_hash"], u["display_name"])
+                        (u["user_id"], u["username"], u["password_hash"], u["display_name"], u.get("two_fa_secret", ""))
                         for u in payload.get("users", [])
                     ],
                 )
@@ -327,8 +361,8 @@ class PostgresStateRepository:
                 cur.executemany(
                     """
                     INSERT INTO conversations
-                    (conversation_id, title, participant_user_ids, read_markers, change_seq)
-                    VALUES (%s, %s, %s::jsonb, %s::jsonb, %s)
+                    (conversation_id, title, participant_user_ids, read_markers, change_seq, roles)
+                    VALUES (%s, %s, %s::jsonb, %s::jsonb, %s, %s::jsonb)
                     """,
                     [
                         (
@@ -337,6 +371,7 @@ class PostgresStateRepository:
                             json.dumps(c.get("participant_user_ids", [])),
                             json.dumps(c.get("read_markers", {})),
                             int(c.get("change_seq", 0)),
+                            json.dumps(c.get("roles", {})),
                         )
                         for c in conversations
                     ],
@@ -443,13 +478,14 @@ class PostgresStateRepository:
         self.ensure_schema()
         with self._connect() as conn:
             with conn.cursor() as cur:
-                cur.execute("SELECT user_id, username, password_hash, display_name FROM users")
+                cur.execute("SELECT user_id, username, password_hash, display_name, two_fa_secret FROM users")
                 users = [
                     {
                         "user_id": row[0],
                         "username": row[1],
                         "password_hash": row[2],
                         "display_name": row[3],
+                        "two_fa_secret": row[4],
                     }
                     for row in cur.fetchall()
                 ]
@@ -486,7 +522,7 @@ class PostgresStateRepository:
                 ]
                 cur.execute(
                     """
-                    SELECT conversation_id, title, participant_user_ids, read_markers, change_seq
+                    SELECT conversation_id, title, participant_user_ids, read_markers, change_seq, roles
                     FROM conversations
                     ORDER BY conversation_id
                     """
@@ -499,6 +535,9 @@ class PostgresStateRepository:
                     read_markers = row[3]
                     if isinstance(read_markers, str):
                         read_markers = json.loads(read_markers)
+                    roles = row[5]
+                    if isinstance(roles, str):
+                        roles = json.loads(roles)
                     conversations.append(
                         {
                             "conversation_id": row[0],
@@ -506,6 +545,7 @@ class PostgresStateRepository:
                             "participant_user_ids": list(participant_user_ids),
                             "read_markers": dict(read_markers),
                             "change_seq": int(row[4]),
+                            "roles": dict(roles),
                             "messages": [],
                             "changes": [],
                         }
@@ -603,7 +643,15 @@ class PostgresStateRepository:
                 ]
                 if not remote_sessions:
                     remote_sessions = snapshot.get("remote_sessions", [])
+                cur.execute("SELECT owner_user_id, target_user_id, blocked_at_ms FROM blocked_users ORDER BY blocked_at_ms, target_user_id")
+                blocked = [dict(zip(("owner_user_id", "target_user_id", "blocked_at_ms"), row))
+                           for row in cur.fetchall()]
+                cur.execute("SELECT user_id, conversation_id, muted_until_ms FROM conversation_mutes")
+                mutes = [dict(zip(("user_id", "conversation_id", "muted_until_ms"), row))
+                         for row in cur.fetchall()]
                 return {
+                    "blocked_users": blocked,
+                    "conversation_mutes": mutes,
                     "users": users,
                     "devices": devices,
                     "sessions": sessions,

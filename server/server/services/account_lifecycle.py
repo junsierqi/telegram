@@ -165,6 +165,17 @@ class AccountLifecycleService:
             self._two_fa.discard_pending_enrollment(user_id)
 
         # Finally drop the user record itself.
+        self._state.blocked_users.pop(user_id, None)
+        for owner, entries in list(self._state.blocked_users.items()):
+            remaining = [entry for entry in entries if entry.target_user_id != user_id]
+            if remaining:
+                self._state.blocked_users[owner] = remaining
+            else:
+                self._state.blocked_users.pop(owner)
+        for key in list(self._state.conversation_mutes):
+            if key[0] == user_id:
+                self._state.conversation_mutes.pop(key, None)
+
         self._state.users.pop(user_id, None)
         self._state.save_runtime_state()
 

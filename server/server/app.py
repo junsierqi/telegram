@@ -262,31 +262,9 @@ class ServerApplication:
             try:
                 assert isinstance(payload, LoginRequestPayload)
                 login_result = self.auth_service.login(
-                    payload.username, payload.password, payload.device_id
+                    payload.username, payload.password, payload.device_id,
+                    two_fa_code=payload.two_fa_code,
                 )
-                # M94: if the user has 2FA on, require + verify the code
-                # before issuing the session. We do this AFTER password
-                # verification so we don't leak which usernames have 2FA.
-                user_id = login_result["user_id"]
-                if self.two_fa_service.is_enabled(user_id):
-                    if not payload.two_fa_code:
-                        # Roll back the freshly-issued session so the failed
-                        # login doesn't count against the session count.
-                        self.state.sessions.pop(login_result["session_id"], None)
-                        return self._error_response(
-                            correlation_id=correlation_id,
-                            session_id=session_id,
-                            actor_user_id=actor_user_id,
-                            message=ServiceError(ErrorCode.TWO_FA_REQUIRED),
-                        )
-                    if not self.two_fa_service.verify_login_code(user_id, payload.two_fa_code):
-                        self.state.sessions.pop(login_result["session_id"], None)
-                        return self._error_response(
-                            correlation_id=correlation_id,
-                            session_id=session_id,
-                            actor_user_id=actor_user_id,
-                            message=ServiceError(ErrorCode.INVALID_TWO_FA_CODE),
-                        )
                 self.presence_service.notify_session_started(login_result["session_id"])
                 return make_response(
                     MessageType.LOGIN_RESPONSE,
@@ -2102,6 +2080,7 @@ class ServerApplication:
                         BlockedUserDescriptor(
                             user_id=e.target_user_id,
                             blocked_at_ms=e.blocked_at_ms,
+                            display_name=user.display_name if (user := self.state.users.get(e.target_user_id)) else "",
                         )
                         for e in entries
                     ],

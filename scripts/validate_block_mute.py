@@ -15,6 +15,7 @@ Scenarios:
 from __future__ import annotations
 
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -177,6 +178,35 @@ def scenario_mute_unknown_conversation():
     print("[ok ] unknown conversation rejected")
 
 
+def scenario_preferences_survive_reload():
+    conversation = "conv_alice_bob"
+    with tempfile.TemporaryDirectory(prefix="privacy-reload-") as directory:
+        for options in (
+            {"state_file": str(Path(directory) / "state.json")},
+            {"db_file": str(Path(directory) / "state.sqlite")},
+        ):
+            app = ServerApplication(**options)
+            alice = _login(app, "alice", "alice_pw", "privacy-alice", 1)
+            bob = _login(app, "bob", "bob_pw", "privacy-bob", 2)
+            assert _block(app, bob, "u_alice", 3)["type"] == "block_user_ack"
+            assert _set_mute(app, alice, conversation, -1, 4)["payload"]["muted_until_ms"] == -1
+
+            restored = ServerApplication(**options)
+            assert _list_blocked(restored, bob, 5)["payload"]["blocked"][0]["user_id"] == "u_alice"
+            assert _list_blocked(restored, alice, 6)["payload"]["blocked"] == []
+            assert _send(restored, alice, conversation, "blocked after reload", 7)["payload"]["code"] == "blocked_by_recipient"
+            assert restored.block_mute_service.get_mute("u_alice", conversation) == -1
+            assert restored.block_mute_service.get_mute("u_bob", conversation) == 0
+
+            assert _unblock(restored, bob, "u_alice", 8)["type"] == "block_user_ack"
+            assert _set_mute(restored, alice, conversation, 0, 9)["payload"]["muted_until_ms"] == 0
+            cleared = ServerApplication(**options)
+            assert _list_blocked(cleared, bob, 10)["payload"]["blocked"] == []
+            assert cleared.block_mute_service.get_mute("u_alice", conversation) == 0
+            assert _send(cleared, alice, conversation, "allowed after reload", 11)["type"] == "message_deliver"
+    print("[ok ] block/mute and unblock/unmute survive JSON and SQLite reload")
+
+
 def main() -> int:
     scenarios = [
         scenario_block_then_list,
@@ -185,6 +215,7 @@ def main() -> int:
         scenario_group_send_unaffected_by_block,
         scenario_mute_round_trip,
         scenario_mute_unknown_conversation,
+        scenario_preferences_survive_reload,
     ]
     for s in scenarios:
         s()
