@@ -2425,8 +2425,13 @@ backend::MessageResult ControlPlaneClient::send_story_reply(const std::string& i
     const auto request = "{\"story_id\":" + quote(id) + ",\"text\":" + quote(text)
         + ",\"send_key\":" + quote(send_key) + ",\"formatting\":" + encoded.str() + '}';
     backend::MessageResult result;
-    const auto payload = parse_domain_response(send_and_wait("story_reply_request", request), "message_deliver", result);
-    if (!payload) return result;
+    backend::AckResult status;
+    const auto payload = parse_domain_response(send_and_wait("story_reply_request", request), "message_deliver", status);
+    if (!payload) {
+        result.error_code = std::move(status.error_code);
+        result.error_message = std::move(status.error_message);
+        return result;
+    }
     fill_message_result(result, *payload);
     result.conversation_id = extract_string(*payload, "conversation_id");
     result.ok = result.story_reply_to_id == id && !result.message_id.empty() && !result.conversation_id.empty();
