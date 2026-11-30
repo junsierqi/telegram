@@ -5,6 +5,7 @@ class GroupPermission(IntFlag):
     TEXT = 1 << 0
     PHOTO = 1 << 1
     VIDEO = 1 << 2
+    VIDEO_NOTE = 1 << 3
     MUSIC = 1 << 4
     VOICE = 1 << 5
     FILE = 1 << 6
@@ -16,21 +17,23 @@ class GroupPermission(IntFlag):
 
 
 DEFAULT_GROUP_PERMISSIONS = int(
-    GroupPermission.TEXT | GroupPermission.PHOTO | GroupPermission.VIDEO | GroupPermission.MUSIC
+    GroupPermission.TEXT | GroupPermission.PHOTO | GroupPermission.VIDEO | GroupPermission.VIDEO_NOTE | GroupPermission.MUSIC
     | GroupPermission.VOICE | GroupPermission.FILE | GroupPermission.GIF | GroupPermission.POLL | GroupPermission.PIN
 )
 SUPPORTED_GROUP_PERMISSIONS = DEFAULT_GROUP_PERMISSIONS | GroupPermission.ADD_MEMBERS | GroupPermission.CHANGE_INFO
 GROUP_SLOW_MODE_INTERVALS = (0, 10, 30, 60, 300, 900, 3600)
+GROUP_MEDIA_PERMISSIONS_VERSION = 2
 
 
 def attachment_permission(filename: str, mime_type: str) -> GroupPermission:
+    name = filename.lower()
     mime = mime_type.split(";", 1)[0].strip().lower()
     if mime in ("image/gif", "application/x-tgsticker", "application/x-telegram-sticker"):
         return GroupPermission.GIF
     if mime.startswith("image/"):
         return GroupPermission.PHOTO
     if mime.startswith("video/"):
-        return GroupPermission.VIDEO
+        return GroupPermission.VIDEO_NOTE if name.startswith("video-message.") else GroupPermission.VIDEO
     if mime.startswith("audio/"):
-        return GroupPermission.VOICE if filename.lower().startswith("voice-message.") else GroupPermission.MUSIC
+        return GroupPermission.VOICE if name.startswith("voice-message.") else GroupPermission.MUSIC
     return GroupPermission.FILE

@@ -32975,6 +32975,13 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 page=openPermissions();
                 textRow=dynamic_cast<NativeSettingsToggleRow*>(page->findChild<QWidget*>("groupPermission0"));
                 slowmode=page->findChild<QSlider*>("groupPermissionSlowmode");
+                page->findChild<QPushButton*>("groupPermissionMediaExpand")->click();
+                auto* videoFiles=page->findChild<QCheckBox*>("groupPermission2");
+                auto* videoNotes=page->findChild<QCheckBox*>("groupPermission3");
+                require(videoFiles && videoNotes && videoFiles->isEnabled() && videoFiles->isChecked()
+                    && videoNotes->isEnabled() && videoNotes->isChecked(),
+                    "the server did not expose separate video permissions");
+                videoNotes->click();
                 textRow->toggleButton()->click();
                 slowmode->setValue(1);
                 page->findChild<QPushButton*>("groupPermissionsSave")->click();
@@ -32986,6 +32993,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 require(restricted.ok && !(restricted.policy.allowed&1) && restricted.policy.slowmode_seconds==10
                     && member->send_message(groupId,"Forbidden by the desktop group settings").error_code=="group_send_forbidden",
                     "member did not receive or obey the desktop group permissions");
+                require((restricted.policy.allowed & (1u << 2)) && !(restricted.policy.allowed & (1u << 3)),
+                    "the desktop did not save the video note permission independently of video files");
                 const auto member_snapshot = [&] {
                     const auto result = member->conversation_history_page(groupId, {}, 1);
                     const auto found = std::find_if(result.conversations.begin(), result.conversations.end(), [&](const auto& item) {

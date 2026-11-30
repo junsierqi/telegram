@@ -27,7 +27,7 @@ def verify(**storage):
     get, update = MessageType.VOICE_PRIVACY_GET_REQUEST, MessageType.VOICE_PRIVACY_SET_REQUEST
     send = MessageType.MESSAGE_SEND_ATTACHMENT
     app = ServerApplication(**storage)
-    app.rate_limiter.configure("message_send", rate=5.0, burst=20)
+    app.rate_limiter.configure("message_send_attachment", rate=5.0, burst=20)
     app.state.account_features["u_alice"] = {"premium": True}
     request = {"revision": 0, "audience": "nobody", "always": [], "never": []}
     attachment = {"conversation_id": "conv_alice_bob", "content_b64": base64.b64encode(content).decode("ascii"),

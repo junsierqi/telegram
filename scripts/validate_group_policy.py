@@ -45,6 +45,7 @@ def check_group_policy(**storage):
         default = bob.request(policy, target)["payload"]
         assert default == created["group_policy"] and default["revision"] == 0
         assert not default["allowed"] & GroupPermission.ADD_MEMBERS
+        assert default["allowed"] & GroupPermission.VIDEO_NOTE
         wanted = {**target, "allowed": int(GroupPermission.TEXT | GroupPermission.FILE),
                   "slowmode_seconds": 10, "revision": 0}
         error(bob, policy, wanted, "conversation_permission_denied")
@@ -97,8 +98,57 @@ def check_group_policy(**storage):
         assert snapshot(bob, cid)["avatar_attachment_id"] == photo_result["payload"]["avatar_attachment_id"]
 
 
+def check_group_video_notes(**storage):
+    app = ServerApplication(**storage)
+    policy = MessageType.GROUP_POLICY_REQUEST
+    send_attachment = MessageType.MESSAGE_SEND_ATTACHMENT
+    with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
+        alice.login("alice")
+        bob.login("bob")
+        groups = [alice.request(MessageType.CONVERSATION_CREATE, {
+            "title": title, "participant_user_ids": ["u_bob"],
+        })["payload"] for title in ("Legacy allowed video", "Legacy denied video")]
+        for group, allowed in zip(groups, (GroupPermission.VIDEO, GroupPermission.FILE)):
+            app.state.conversations[group["conversation_id"]].group_policy = {
+                "allowed": int(allowed), "slowmode_seconds": 0, "revision": 1,
+            }
+        app.state.save_runtime_state()
+    if storage:
+        app = ServerApplication(**storage)
+    with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
+        alice.login("alice")
+        bob.login("bob")
+        target = {"conversation_id": groups[0]["conversation_id"]}
+        denied = {"conversation_id": groups[1]["conversation_id"]}
+        previous = bob.request(policy, target)["payload"]
+        assert previous["allowed"] == int(GroupPermission.VIDEO | GroupPermission.VIDEO_NOTE)
+        assert not bob.request(policy, denied)["payload"]["allowed"] & (GroupPermission.VIDEO | GroupPermission.VIDEO_NOTE)
+        note = {**target, "filename": "video-message.mp4", "mime_type": "video/mp4", "size_bytes": 1, "content_b64": "YQ=="}
+        ordinary = {**note, "filename": "clip.mp4"}
+        assert bob.request(send_attachment, note)["type"] == "message_deliver"
+        error(bob, send_attachment, {**note, **denied}, "group_send_forbidden")
+        saved = alice.request(policy, {**target, "allowed": int(GroupPermission.VIDEO),
+                                       "slowmode_seconds": 0, "revision": previous["revision"]})["payload"]
+        error(bob, send_attachment, note, "group_send_forbidden")
+        assert bob.request(send_attachment, ordinary)["type"] == "message_deliver"
+    if storage:
+        app = ServerApplication(**storage)
+    with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
+        alice.login("alice")
+        bob.login("bob")
+        assert bob.request(policy, target)["payload"] == saved
+        error(bob, send_attachment, note, "group_send_forbidden")
+        alice.request(policy, {**target, "allowed": int(GroupPermission.VIDEO_NOTE), "slowmode_seconds": 0,
+                               "revision": saved["revision"]})
+        error(bob, send_attachment, ordinary, "group_send_forbidden")
+        assert bob.request(send_attachment, note)["type"] == "message_deliver"
+
+
 if __name__ == "__main__":
     with TemporaryDirectory(prefix="group-policy-") as temp:
         check_group_policy(db_file=str(Path(temp) / "groups.sqlite"))
         check_group_policy(state_file=str(Path(temp) / "groups.json"))
+        check_group_video_notes(db_file=str(Path(temp) / "group-video.sqlite"))
+        check_group_video_notes(state_file=str(Path(temp) / "group-video.json"))
     print("[ok] group permissions, profile editing, conflict, slow mode, live fanout and storage reload")
+    print("[ok] legacy video permissions, independent video notes and storage reload")

@@ -51,7 +51,7 @@ from .archive import ArchiveService
 from .rich_text import message_formatting
 from .voice_privacy import VoicePrivacyService
 from .group_policy import (
-    DEFAULT_GROUP_PERMISSIONS, GROUP_SLOW_MODE_INTERVALS, SUPPORTED_GROUP_PERMISSIONS,
+    DEFAULT_GROUP_PERMISSIONS, GROUP_MEDIA_PERMISSIONS_VERSION, GROUP_SLOW_MODE_INTERVALS, SUPPORTED_GROUP_PERMISSIONS,
     GroupPermission, attachment_permission,
 )
 
@@ -143,7 +143,11 @@ class ChatService:
         if not conversation.roles:
             default |= int(GroupPermission.ADD_MEMBERS)
         policy = conversation.group_policy
-        return GroupPolicyPayload(conversation.conversation_id, policy.get("allowed", default),
+        allowed = policy.get("allowed", default)
+        # Existing rules controlled both video types with the same bit.
+        if policy.get("media_version", 1) < GROUP_MEDIA_PERMISSIONS_VERSION and allowed & GroupPermission.VIDEO:
+            allowed |= int(GroupPermission.VIDEO_NOTE)
+        return GroupPolicyPayload(conversation.conversation_id, allowed,
                                   int(SUPPORTED_GROUP_PERMISSIONS), policy.get("slowmode_seconds", 0),
                                   policy.get("revision", 0))
 
@@ -169,7 +173,10 @@ class ChatService:
             if allowed == current.allowed and slowmode_seconds == current.slowmode_seconds:
                 return current, None
             previous = conversation.group_policy
-            conversation.group_policy = {"allowed": allowed, "slowmode_seconds": slowmode_seconds, "revision": revision + 1}
+            conversation.group_policy = {
+                "allowed": allowed, "slowmode_seconds": slowmode_seconds, "revision": revision + 1,
+                "media_version": GROUP_MEDIA_PERMISSIONS_VERSION,
+            }
             try:
                 self._save_conversation_change(conversation)
             except ServiceError:
@@ -182,10 +189,7 @@ class ChatService:
                 or not message.get("attachment_id")):
             return
         filename, mime, _ = self._attachment_meta(message)
-        name = filename.lower()
-        media = mime.split(";", 1)[0].strip().lower()
-        if ((media.startswith("audio/") and name.startswith("voice-message."))
-                or (media.startswith("video/") and name.startswith("video-message."))):
+        if attachment_permission(filename, mime) in (GroupPermission.VOICE, GroupPermission.VIDEO_NOTE):
             sender = message["sender_user_id"]
             recipient = next(user for user in conversation.participant_user_ids if user != sender)
             self._voice_privacy.require_delivery(recipient, sender)
