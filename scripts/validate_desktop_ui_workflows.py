@@ -195,6 +195,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "desktop saved, applied and disabled auto-delete and received a timed expiry" in result.stdout
             assert "desktop created a group with the selected auto-delete period" in result.stdout
             assert "desktop created a group with its selected avatar bytes" in result.stdout
+            assert "desktop opened private and public channels through the same wizard and uploaded its selected photo" in result.stdout
             native_audio = "desktop and peer exchanged encrypted audio and honored microphone mute" in result.stdout
             native_video = "desktop and peer exchanged video and removed the remote frame on camera-off" in result.stdout
             native_share = "desktop confirmed, cancelled and stopped screen sharing through the call relay" in result.stdout
@@ -318,7 +319,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert avatar.conversation_id == timed_group.conversation_id and avatar.content_b64
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        scenarios = 37 + int(native_audio) + int(native_video) + int(native_share)
+        scenarios = 38 + int(native_audio) + int(native_video) + int(native_share)
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:

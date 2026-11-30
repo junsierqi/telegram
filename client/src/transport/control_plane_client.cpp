@@ -1756,8 +1756,21 @@ ConversationActionResult ControlPlaneClient::open_direct_conversation(const std:
 
 ConversationActionResult ControlPlaneClient::create_channel(
     const std::string& title, const std::string& description, const std::string& username) {
-    const auto response = send_and_wait("conversation_create", "{\"peer_kind\":\"channel\",\"title\":" + quote(title)
-        + ",\"channel_description\":" + quote(description) + ",\"channel_username\":" + quote(username) + "}");
+    return create_channel_request(title,description,username,{});
+}
+
+ConversationActionResult ControlPlaneClient::create_channel_with_avatar(const std::string& title,
+    const std::string& description, const std::string& username, const std::string& photo_png) {
+    if (photo_png.empty()) return {false, {}, "invalid_attachment_payload", {}};
+    return create_channel_request(title,description,username,photo_png);
+}
+
+ConversationActionResult ControlPlaneClient::create_channel_request(const std::string& title,
+    const std::string& description, const std::string& username, const std::string& photo_png) {
+    auto payload="{\"peer_kind\":\"channel\",\"title\":" + quote(title)
+        + ",\"channel_description\":" + quote(description) + ",\"channel_username\":" + quote(username);
+    if (!photo_png.empty()) payload += ",\"avatar_content_b64\":" + quote(base64_encode(photo_png));
+    const auto response = send_and_wait(photo_png.empty() ? "conversation_create" : "conversation_create_with_avatar",payload + "}");
     if (!response) return {false, {}, "transport_error", {}};
     return parse_conversation_action_response(*response);
 }

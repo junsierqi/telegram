@@ -153,6 +153,10 @@ public:
         const std::string&, std::optional<int>, const std::string&) {
         return {false, {}, "unsupported_provider", {}};
     }
+    virtual ConversationActionResult create_channel_with_avatar(const std::string&, const std::string&,
+        const std::string&, const std::string&) {
+        return {false, {}, "unsupported_provider", {}};
+    }
     virtual ConversationActionResult update_channel_profile(const std::string&, const std::string&, const std::string&, const std::string&) {
         return {false, {}, "unsupported", "Channel editing is unavailable."};
     }

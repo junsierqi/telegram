@@ -15536,7 +15536,7 @@ protected:
         dialog->resize(320,root->sizeHint().height()); present_dialog(dialog); picker->setFocus();
     }
 
-    enum class ProjectChannelForm { Create, Lookup, Edit };
+    enum class ProjectChannelForm { Lookup, Edit };
 
     template <typename Call, typename Complete>
     void run_project_invite_task(QDialog* dialog, Call call, Complete complete, bool require_visible=true) {
@@ -15974,11 +15974,11 @@ protected:
         const auto generation = session_generation_;
         const auto scope = store_.account_scope();
         const bool editing = mode == ProjectChannelForm::Edit;
-        const bool has_profile_fields = mode != ProjectChannelForm::Lookup;
+        const bool has_profile_fields = editing;
         const auto* existing = editing ? loaded_info_conversation(edit_id) : nullptr;
         if (editing && (!existing || !project_channel_owned(*existing))) return;
-        auto sheet = native_settings_sheet(editing ? "Edit Channel" : has_profile_fields ? "New Channel" : "Find Channel",
-            editing ? "projectChannelEditModal" : has_profile_fields ? "projectChannelCreateModal" : "projectChannelLookupModal", 520);
+        auto sheet = native_settings_sheet(editing ? "Edit Channel" : "Find Channel",
+            editing ? "projectChannelEditModal" : "projectChannelLookupModal", 520);
         const auto page = QPointer<QDialog>(sheet.dialog);
         const auto owner = QPointer<DesktopWindow>(this);
         const auto current = [owner, page, provider, generation, scope] {
@@ -16012,7 +16012,7 @@ protected:
         status->setTextFormat(Qt::PlainText);
         status->setWordWrap(true);
         status->setObjectName("projectChannelStatus");
-        auto* action = new NativeBoxButton(editing ? "Save" : has_profile_fields ? "Create Channel" : "Find Channel", page);
+        auto* action = new NativeBoxButton(editing ? "Save" : "Find Channel", page);
         action->setObjectName("projectChannelAction");
         style_native_box_button(action);
         sheet.body->addWidget(title);
@@ -16092,22 +16092,21 @@ protected:
             const bool joining = !has_profile_fields && found->ok;
             action->setEnabled(false);
             username->setEnabled(false);
-            status->setText(editing ? "Saving channel..." : has_profile_fields ? "Creating channel..."
+            status->setText(editing ? "Saving channel..."
                 : joining ? "Opening channel..." : "Finding channel...");
-            std::thread([current, owner, page, provider, editing, has_profile_fields, edit_id, joining, publish, found,
+            std::thread([current, owner, page, provider, editing, edit_id, joining, publish, found,
                          name, about, handle, username, status, action] {
                 backend::ConversationActionResult result;
                 backend::ChannelLookupResult lookup;
                 if (editing) result = provider->update_channel_profile(edit_id, str(name), str(about), publish ? str(handle) : std::string{});
-                else if (has_profile_fields) result = provider->create_channel(str(name), str(about), publish ? str(handle) : std::string{});
                 else if (joining) result = provider->join_channel(str(handle));
                 else lookup = provider->lookup_channel(str(handle));
-                QMetaObject::invokeMethod(qApp, [current, owner, page, editing, has_profile_fields, joining, found, username, status, action,
+                QMetaObject::invokeMethod(qApp, [current, owner, page, editing, joining, found, username, status, action,
                                                  result = std::move(result), lookup = std::move(lookup)] {
                     if (!current()) return;
                     action->setEnabled(true);
                     username->setEnabled(true);
-                    if (!has_profile_fields && !joining) {
+                    if (!editing && !joining) {
                         *found = lookup;
                         if (!lookup.ok) {
                             status->setText(lookup.error_message.empty() ? "Could not find the channel." : qstr(lookup.error_message));
@@ -16134,12 +16133,14 @@ protected:
         else username->setFocus();
     }
 
+    static QByteArray encode_conversation_photo(const QImage& photo) {
+        QByteArray png;
+        QBuffer buffer(&png);
+        const auto image=photo.scaled(512,512,Qt::IgnoreAspectRatio,Qt::SmoothTransformation);
+        return buffer.open(QIODevice::WriteOnly) && image.save(&buffer,"PNG") ? png : QByteArray();
+    }
+
     void show_conversation_create_dialog(bool channel_mode) {
-        if (channel_mode && client_ && client_->is_connected()
-            && args_.backend_provider == "project" && !desktop_ui::is_preview_backend(*client_)) {
-            show_project_channel_form(ProjectChannelForm::Create);
-            return;
-        }
         auto* dlg = new QDialog(this);
         if (channel_mode) {
             dlg->setObjectName("newChannelModal");
@@ -16181,7 +16182,11 @@ protected:
         auto* nameField=new NativeRichDialogField(channel_mode ? "Channel name" : "Group name",true,dlg);nameField->setObjectName("telegramCreateInputField");auto* name=nameField->editor;name->setObjectName("telegramCreateInput");name->setHardLimit(128);name->setProperty("nativeSingleLineSubmit",true);fields->addWidget(nameField);
         auto* participants = new QLineEdit(dlg); participants->setObjectName("groupMemberIds"); participants->setPlaceholderText("Members"); participants->hide();
         NativeContactNoteField* description=nullptr;
-        if(channel_mode) { description=new NativeContactNoteField(dlg); description->setChannelDescriptionMode(); }
+        if(channel_mode) {
+            description=new NativeContactNoteField(dlg);
+            description->setObjectName("channelCreateDescription");
+            description->setChannelDescriptionMode();
+        }
         top_layout->addLayout(fields, 1);
         auto* more = new NativeTopBarButton("more",dlg); more->setObjectName("createMoreButton"); more->setProperty("nativeBoxTopMenu",true); more->setAccessibleName("More options"); more->setGeometry(316,0,48,54); more->raise(); more->setVisible(!channel_mode);
         const bool projectGroupTimer=!channel_mode && project_auto_delete_available();
@@ -16260,7 +16265,7 @@ protected:
             [this, dlg, name, nameField, participants, description, members, member_step, create, status, channel_mode,first_row,member_header,member_search_wrap,member_search,more,root,member_spacer_index,actions,avatar] {
                 if (channel_mode) {
                     if (name->toPlainText().trimmed().isEmpty()) { nameField->showError("Enter a channel name"); status->hide(); name->setFocus(); return; }
-                    show_channel_type_dialog(name->toPlainText().trimmed(), description->editor()->toPlainText().trimmed(), dlg);
+                    show_channel_type_dialog(name->toPlainText().trimmed(), description->editor()->toPlainText().trimmed(), dlg,avatar->property("selectedAvatarImage").value<QImage>());
                     return;
                 }
                 if (!client_) return;
@@ -16333,10 +16338,8 @@ protected:
                     if(photo.isNull()) {
                         result=client->create_group(ids,title,timer);
                     } else {
-                        QByteArray png;
-                        QBuffer buffer(&png);
-                        const auto image=photo.scaled(512,512,Qt::IgnoreAspectRatio,Qt::SmoothTransformation);
-                        if(buffer.open(QIODevice::WriteOnly) && image.save(&buffer,"PNG")) {
+                        const auto png=encode_conversation_photo(photo);
+                        if(!png.isEmpty()) {
                             result=client->create_group_with_avatar(ids,title,timer,png.toStdString());
                         } else {
                             result.error_message="Could not prepare the group photo.";
@@ -16383,9 +16386,10 @@ protected:
             },false);
     }
 
-    void show_channel_type_dialog(const QString& title,const QString& description,QDialog* previous) {
+    void show_channel_type_dialog(const QString& title,const QString& description,QDialog* previous,const QImage& photo={}) {
         auto* dlg=new QDialog(this); dlg->setObjectName("channelTypeModal");
         dlg->setAttribute(Qt::WA_DeleteOnClose);
+        const auto provider=client_; const auto generation=session_generation_; const auto actor=store_.current_user_id(),scope=store_.account_scope();
         auto* root=new QVBoxLayout(dlg); root->setContentsMargins(0,0,0,0); root->setSpacing(0);
         auto* body=new QWidget(dlg); root->addWidget(body);
         const auto& theme=desktop_ui::design::active_theme();
@@ -16409,18 +16413,55 @@ protected:
         body->setFixedHeight(linkY+32+21);
         QObject::connect(private_type,&QRadioButton::toggled,dlg,[link,invite,link_title,status,dlg](bool checked) { link->setVisible(!checked); invite->setVisible(checked); link_title->setText(checked ? "Invite link" : "Link"); status->clear(); if(!checked) link->setFocus(); else dlg->setFocus(); });
         QObject::connect(link,&QLineEdit::textChanged,status,&QLabel::clear);
+        if(previous) {
+            const QPointer<QDialog> draft(previous);
+            QObject::connect(public_type,&QRadioButton::toggled,dlg,[draft](bool on) { if(draft) draft->setProperty("channelDraftPublic",on); });
+            QObject::connect(link,&QLineEdit::textChanged,dlg,[draft](const QString& value) { if(draft) draft->setProperty("channelDraftUsername",value); });
+            link->setText(previous->property("channelDraftUsername").toString());
+            if(previous->property("channelDraftPublic").isValid() && !previous->property("channelDraftPublic").toBool()) private_type->setChecked(true);
+        }
         auto* footer=new QWidget(dlg); footer->setFixedHeight(54); root->addWidget(footer); auto* row=new QHBoxLayout(footer); row->setContentsMargins(24,10,24,10); row->setSpacing(0); auto* back=new QPushButton("Back"); back->setObjectName("ghost"); row->addWidget(back); row->addStretch();
-        auto* save=new QPushButton("Create"); save->setObjectName("ghost"); row->addWidget(save);
+        auto* save=new QPushButton("Create"); save->setObjectName("ghost"); save->setProperty("channelTypeCreate",true); row->addWidget(save);
         QObject::connect(back,&QPushButton::clicked,dlg,&QDialog::reject);
         const QPointer<QDialog> previous_guard(previous);
-        QObject::connect(save,&QPushButton::clicked,dlg,[this,dlg,previous_guard,title,description,public_type,link,status] {
+        QObject::connect(save,&QPushButton::clicked,dlg,[this,dlg,previous_guard,title,description,public_type,link,status,photo,provider,generation,actor,scope,save,back] {
+            if(provider!=client_ || generation!=session_generation_ || actor!=store_.current_user_id() || scope!=store_.account_scope() || shutting_down_) { dlg->reject(); return; }
             if(public_type->isChecked() && !QRegularExpression("^[A-Za-z][A-Za-z0-9_]{4,31}$").match(link->text().trimmed()).hasMatch()) { status->setText("Invalid link"); link->showError("Use 5–32 letters, numbers or underscores. Start with a letter."); return; }
-            if(!client_ || !desktop_ui::is_preview_backend(*client_)) { status->setText("Creating channels is not available for this account."); return; }
-            const auto result=desktop_ui::preview_create_channel(*client_,str(title),str(description));
-            if(!result.ok) { status->setText(qstr(result.error_message)); return; }
-            apply_conversation_action(result); store_.set_selected_conversation(result.conversation.conversation_id);
-            conversation_->setText(qstr(result.conversation.conversation_id)); narrow_show_list_=false; render_store();
-            dlg->accept(); if(previous_guard) previous_guard->accept(); request_open_chat_focus();
+            if(!client_ || !save->isEnabled()) return;
+            const auto completed=[this,dlg,previous_guard,status,save,back](const backend::ConversationActionResult& result) {
+                save->setEnabled(true);
+                back->setEnabled(true);
+                if(!result.ok) {
+                    status->setText(result.error_message.empty() ? "Could not create the channel." : qstr(result.error_message));
+                    return;
+                }
+                apply_conversation_action(result);
+                store_.set_selected_conversation(result.conversation.conversation_id);
+                conversation_->setText(qstr(result.conversation.conversation_id));
+                narrow_show_list_=false;
+                render_store();
+                dlg->accept();
+                if(previous_guard) previous_guard->accept();
+                request_open_chat_focus();
+            };
+            const auto username=public_type->isChecked() ? str(link->text().trimmed()) : std::string();
+            if(desktop_ui::is_preview_backend(*client_)) {
+                if(!photo.isNull()) {
+                    status->setText("Channel photos require a connected service.");
+                    return;
+                }
+                completed(desktop_ui::preview_create_channel(*client_,str(title),str(description)));
+                return;
+            }
+            save->setEnabled(false);
+            back->setEnabled(false);
+            status->setText("Creating…");
+            run_project_invite_task(dlg,[title=str(title),description=str(description),username,photo](auto& api) {
+                if(photo.isNull()) return api.create_channel(title,description,username);
+                const auto png=encode_conversation_photo(photo);
+                if(png.isEmpty()) return backend::ConversationActionResult{false,{},"invalid_attachment_payload","Could not prepare the channel photo."};
+                return api.create_channel_with_avatar(title,description,username,png.toStdString());
+            },completed);
         });
         QObject::connect(link,&QLineEdit::returnPressed,save,&QPushButton::click);
         dlg->resize(364,body->height()+54); present_dialog(dlg); link->setFocus();
@@ -29643,28 +29684,53 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     "group invitation privacy affected other account settings");
             modal_host_->dismissAll();
             std::cout << "[ok ] group invitation privacy updated without overwriting other preferences\n";
+            const auto createChannelThroughWizard=[this,&require](const QString& name,const QString& description,
+                                                         const QString& username,const QImage& photo) {
+                show_conversation_create_dialog(true);
+                auto* creation=first_top_level("newChannelModal");
+                auto* title=creation ? creation->findChild<NativeTaggedTextEdit*>("telegramCreateInput") : nullptr;
+                auto* about=creation ? creation->findChild<NativeContactNoteField*>("channelCreateDescription") : nullptr;
+                auto* avatar=creation ? creation->findChild<QLabel*>("createAvatarCircle") : nullptr;
+                auto* next=creation ? creation->findChild<QPushButton*>("channelCreateAction") : nullptr;
+                require(title && about && avatar && next,"channel first step missed its fields");
+                title->setPlainText(name);
+                about->editor()->setPlainText(description);
+                avatar->setProperty("selectedAvatarImage",photo);
+                next->click();
+                auto* type=first_top_level("channelTypeModal");
+                auto* handle=type ? type->findChild<QLineEdit*>("channelPublicLink") : nullptr;
+                auto* privateType=type ? type->findChild<QRadioButton*>("channelPrivateType") : nullptr;
+                QPushButton* create=nullptr;
+                if(type) for(auto* button:type->findChildren<QPushButton*>()) {
+                    if(button->property("channelTypeCreate").toBool()) create=button;
+                }
+                require(handle && privateType && create,"channel second step missed its controls");
+                if(username.isEmpty()) privateType->click();
+                else handle->setText(username);
+                create->click();
+            };
             {
                 const auto previous = store_.selected_conversation_id();
-                show_conversation_create_dialog(true);
-                auto* creation = first_top_level("projectChannelCreateModal");
-                require(creation, "desktop channel creation did not open");
-                auto* title = creation->findChild<QLineEdit*>("projectChannelTitle");
-                auto* description = creation->findChild<QTextEdit*>("projectChannelDescription");
-                auto* publicChannel = creation->findChild<QCheckBox*>("projectChannelPublic");
-                auto* handle = creation->findChild<QLineEdit*>("projectChannelUsername");
-                auto* create = creation->findChild<QPushButton*>("projectChannelAction");
-                require(title && description && publicChannel && handle && create, "channel creation controls are missing");
-                title->setText("Desktop service channel");
-                description->setPlainText("Description saved from the desktop");
-                publicChannel->setChecked(true);
-                handle->setText("desktop_service_feed");
-                create->click();
+                createChannelThroughWizard("Private channel from the desktop","Group updates",{}, {});
+                require(wait_for([this] {
+                    const auto* channel=store_.selected_conversation();
+                    return channel && channel->peer_kind=="channel" && channel->title=="Private channel from the desktop"
+                        && channel->channel_username.empty() && channel->channel_description=="Group updates";
+                }),"private channel type did not reach the service");
+                QImage photo(96,96,QImage::Format_RGB32);
+                photo.fill(QColor("#339867"));
+                createChannelThroughWizard("Desktop service channel","Description saved from the desktop","desktop_service_feed",photo);
                 require(wait_for([this] {
                     const auto* peer = store_.selected_conversation();
                     return peer && peer->channel_username == "desktop_service_feed" && !selected_peer_read_only();
                 }), "created channel did not open with owner rights");
                 require(store_.selected_conversation()->channel_description == "Description saved from the desktop",
                         "desktop channel description was lost");
+                const auto initialAvatar=client_->fetch_attachment(store_.selected_conversation()->avatar_attachment_id);
+                const auto decodedPhoto=QImage::fromData(QByteArray::fromStdString(initialAvatar.content),"PNG");
+                require(initialAvatar.ok && !decodedPhoto.isNull() && decodedPhoto.pixelColor(255,255)==QColor("#339867"),
+                        "public channel wizard did not persist the selected avatar");
+                std::cout << "[ok ] desktop opened private and public channels through the same wizard and uploaded its selected photo\n";
                 const auto ownedChannel = store_.selected_conversation_id();
                 composer_->setText("Broadcast published from desktop");
                 send_->click();
@@ -30858,13 +30924,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 std::cout << "[ok ] desktop cleared history for one account, reopened the chat and cleared history for both\n";
             }
             {
-                show_conversation_create_dialog(true);
-                auto* creation = first_top_level("projectChannelCreateModal");
-                require(creation, "channel deletion fixture did not open its creation form");
-                creation->findChild<QLineEdit*>("projectChannelTitle")->setText("Channel to delete from the desktop");
-                creation->findChild<QCheckBox*>("projectChannelPublic")->setChecked(true);
-                creation->findChild<QLineEdit*>("projectChannelUsername")->setText("desktop_delete_fixture");
-                creation->findChild<QPushButton*>("projectChannelAction")->click();
+                createChannelThroughWizard("Channel to delete from the desktop",{},"desktop_delete_fixture",{});
                 require(wait_for([&] {
                     const auto* selected = store_.selected_conversation();
                     return selected && selected->channel_username == "desktop_delete_fixture";
