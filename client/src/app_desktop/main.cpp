@@ -9621,8 +9621,8 @@ public:
             if (voice_ != nullptr) voice_->setVisible(empty && logged_in_);
             if (send_ != nullptr) send_->setVisible(!empty);
             show_service_command_suggestions(text);
-            queue_server_draft();
         });
+        QObject::connect(composer_->document(),&QTextDocument::contentsChanged,this,[this] { queue_server_draft(); });
         QObject::connect(attach_, &QPushButton::clicked, [this] {
             QMenu menu(this);
             menu.setObjectName("attachmentMenu");
@@ -30208,10 +30208,14 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             const auto fromServer=composer_->richState();
             require(fromServer.spans.size()==1 && fromServer.spans.front().tags=="**"
                 && fromServer.spans.front().length==5,"restoring a draft lost its bold span");
-            NativeRichTextState draftEdit;
-            draftEdit.text="Draft edited on desktop";
-            draftEdit.spans={{0,5,"__"}};
-            composer_->setRichState(draftEdit);
+            composer_->setText("Draft edited on desktop");
+            auto selection=composer_->textCursor();
+            selection.setPosition(0);
+            selection.setPosition(5,QTextCursor::KeepAnchor);
+            composer_->setTextCursor(selection);
+            composer_->applyFormatting(NativeFormattingAction::Italic);
+            require(composer_->richState().spans.size()==1 && composer_->richState().spans.front().tags=="__",
+                "desktop editor did not apply the requested draft format");
             require(wait_for([&] { return !draft_sync_in_flight_ && draft_sync_pending_.isEmpty(); }),
                     "edited desktop draft was not sent");
             auto anotherDevice=backend::make_backend();
