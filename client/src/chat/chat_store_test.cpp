@@ -36,7 +36,40 @@ int main(int argc,char** argv){
         // Replay stale content without replacing independent authoritative read
         // markers. Deleted metadata remains internal, excluded from searches.
         store.apply_message_deleted("room","opaque_a");auto contentOnly=initial;contentOnly.conversations[0].read_markers.clear();store.apply_incremental_sync(contentOnly);const auto* conversation=store.selected_conversation();require(conversation,"Shared selected conversation disappeared");const auto deleted=std::find_if(conversation->messages.begin(),conversation->messages.end(),[](const auto& message){return message.message_id=="opaque_a";});require(deleted!=conversation->messages.end()&&deleted->deleted&&deleted->text.empty()&&store.search_selected_messages("image.png").empty()&&store.filtered_conversations("image/png").empty(),"Stale content resurrected a tombstone or exposed deleted attachment metadata");
+        backend::PollActionResult poll;
+        poll.ok = poll.created = true;
+        poll.conversation_id = "room";
+        poll.message_id = "poll-message";
+        poll.sender_user_id = "blake";
+        poll.question = "Preferred day?";
+        poll.created_at_ms = 1700000006000;
+        poll.poll.emplace();
+        poll.poll->revision = 2;
+        poll.poll->options = {{"Monday", 0}, {"Friday", 1}};
+        poll.poll->my_choices = std::vector<int>{1};
+        store.apply_poll_update(poll);
+        store.apply_push("poll_updated", R"({"payload":{"conversation_id":"room","message_id":"poll-message","poll":{"revision":3,"options":[{"text":"Monday","vote_count":1},{"text":"Friday","vote_count":1}],"total_voters":2}}})");
+        poll.created = false;
+        store.apply_poll_update(poll);
+        backend::MessageResult checklist;
+        checklist.ok = true;
+        checklist.message_id = "checklist-message";
+        checklist.text = "Release checklist";
+        checklist.sender_user_id = "alice";
+        checklist.created_at_ms = 1700000007000;
+        checklist.checklist = backend::ChecklistSnapshot{{{1, "Run tests", {}, 0}}, true, true, 1};
+        store.apply_sent_message("room", checklist);
+        store.apply_push("checklist_updated", R"({"payload":{"conversation_id":"room","message_id":"checklist-message","checklist":{"revision":2,"allow_add":true,"allow_mark":true,"tasks":[{"task_id":1,"text":"Run tests","done_by":"blake","done_at_ms":1700000008000}]}}})");
+        store.apply_checklist_update("room", checklist);
         std::string error;require(store.save_to_file(argv[1],&error),"Shared cache save failed");chat::ChatStore loaded;loaded.set_account_scope("scope-a");loaded.set_current_user("alice");require(loaded.load_from_file(argv[1],&error)&&loaded.selected_conversation_id()=="room"&&loaded.delivery_state("room","ack_opaque").readers==std::vector<std::string>({"blake","charlie"}),"Shared cache lost identity/read facts");
+        const auto& messages = loaded.selected_conversation()->messages;
+        const auto saved_poll = std::find_if(messages.begin(), messages.end(), [&](const auto& message) { return message.message_id == poll.message_id; });
+        require(saved_poll != messages.end() && saved_poll->poll && saved_poll->poll->revision == 3
+            && saved_poll->poll->total_voters == 2 && saved_poll->poll->my_choices == std::vector<int>{1},
+            "Cached poll lost newer tallies or the current account's choices");
+        const auto saved_checklist = std::find_if(messages.begin(), messages.end(), [&](const auto& message) { return message.message_id == checklist.message_id; });
+        require(saved_checklist != messages.end() && saved_checklist->checklist && saved_checklist->checklist->revision == 2
+            && saved_checklist->checklist->tasks.front().done_by == "blake", "Cached checklist lost a newer task completion");
         chat::ChatStore other;other.set_account_scope("scope-b");other.set_current_user("bob");require(!other.load_from_file(argv[1],&error)&&other.conversation_view().empty(),"Another account loaded shared cached data");
         loaded.set_current_user("bob");require(loaded.conversation_view().empty()&&loaded.selected_conversation_id().empty()&&loaded.delivery_tick("room","ack_opaque").empty(),"Actor change retained prior account state");loaded.set_account_scope("scope-c");require(loaded.current_user_id().empty()&&loaded.account_scope()=="scope-c","Scope change failed to clear actor state");
         std::cout<<"[ok] shared Qt-free chat store canonical delivery/readers/opaque IDs/pending-failure-ACK/search/tombstones/cache/actor-scope isolation\n";

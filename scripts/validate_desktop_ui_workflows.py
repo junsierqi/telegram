@@ -252,6 +252,13 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert subscribed["messages"] == [] and manifest["unavailable_sections"] == []
             account_index = (account_archive / "index.html").read_text(encoding="utf-8")
             assert all(entry["html"] in account_index for entry in exported_channels.values())
+            stories_archive, = list((Path(tmp) / "story-exports").iterdir())
+            stories_manifest = json.loads((stories_archive / "result.json").read_text(encoding="utf-8"))
+            exported_story, = stories_manifest["stories"]
+            assert exported_story["caption"] == "Story posted from desktop" and not exported_story["on_profile"]
+            published_story, = list(app.state.stories.values())
+            assert (stories_archive / exported_story["file"]).read_bytes() == b64decode(published_story.content_b64)
+            assert exported_story["file"] in (stories_archive / "index.html").read_text(encoding="utf-8")
             native_audio = "desktop and peer exchanged encrypted audio and honored microphone mute" in result.stdout
             native_video = "desktop and peer exchanged video and removed the remote frame on camera-off" in result.stdout
             native_share = "desktop confirmed, cancelled and stopped screen sharing through the call relay" in result.stdout

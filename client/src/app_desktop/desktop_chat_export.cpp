@@ -253,7 +253,7 @@ ChatExportResult export_account_archive(backend::ChatBackend& service, const std
     using namespace exports::data;
     const ChatExportResult write_error{{}, "The account archive could not be written to the selected folder."};
     if (cancelled.load()) return {};
-    if (!exports::can_start(options) || !(options.types & ~(stories | profile_music))) {
+    if (!exports::can_start(options) || !(options.types & ~profile_music)) {
         return {{}, "Select account data available for export."};
     }
     if (path.isEmpty() || !QDir().mkpath(path)) return write_error;
@@ -327,10 +327,50 @@ ChatExportResult export_account_archive(backend::ChatBackend& service, const std
         cursor = last;
     }
 
+    QJsonArray story_entries;
+    QString story_rows;
+    if (options.types & stories) {
+        std::set<std::string> seen;
+        for (const std::string section : {"active", "archive"}) {
+            std::set<std::string> story_cursors;
+            std::string before;
+            do {
+                if (cancelled.load()) return {};
+                const auto page = service.list_stories(user_id, section, before);
+                if (!page.ok) return {{}, "Your story archive could not be read."};
+                for (const auto& story : page.stories) {
+                    if (cancelled.load()) return {};
+                    if (story.owner_user_id != user_id || story.id.empty()) return {{}, "The service returned an invalid story archive."};
+                    if (!seen.insert(story.id).second) continue;
+                    const auto photo = service.story_photo(story.id, false);
+                    if (!photo.ok) return {{}, "A story photo could not be downloaded."};
+                    QString file;
+                    if (photo.contents.size() <= static_cast<std::size_t>(options.media_size_limit)) {
+                        if (!output.exists("stories") && !output.mkdir("stories")) return write_error;
+                        file = "stories/" + QString::number(story_entries.size() + 1) + ".png";
+                        if (!write_file(output.filePath(file), QByteArray::fromStdString(photo.contents))) return write_error;
+                    }
+                    const auto caption = QString::fromStdString(story.caption);
+                    story_entries.append(QJsonObject{{"id", QString::fromStdString(story.id)}, {"caption", caption},
+                        {"created_at_ms", static_cast<qint64>(story.created_at_ms)},
+                        {"expires_at_ms", static_cast<qint64>(story.expires_at_ms)}, {"on_profile", story.on_profile},
+                        {"file", file.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(file)}});
+                    if (html) {
+                        const auto text = caption.isEmpty() ? QString("Photo Story") : caption.toHtmlEscaped();
+                        story_rows += file.isEmpty() ? "<li>" + text + " (photo not included)</li>\n"
+                            : "<li><a href=\"" + file + "\">" + text + "</a></li>\n";
+                    }
+                }
+                before = page.next_before;
+                if (!before.empty() && !story_cursors.insert(before).second)
+                    return {{}, "The service returned an invalid story archive cursor."};
+            } while (!before.empty());
+        }
+    }
     QJsonArray unavailable;
-    if (options.types & stories) unavailable.append("Stories");
     if (options.types & profile_music) unavailable.append("Profile music");
     QJsonObject manifest{{"account", metadata}, {"chats", entries}, {"unavailable_sections", unavailable}};
+    if (options.types & stories) manifest.insert("stories", story_entries);
     if (json && !write_file(output.filePath("result.json"), QJsonDocument(manifest).toJson())) return write_error;
     if (html) {
         QString info;
@@ -340,6 +380,7 @@ ChatExportResult export_account_archive(backend::ChatBackend& service, const std
             for (const auto& section : unavailable) missing.push_back(section.toString());
             info += "<p>Unavailable sections: " + missing.join(", ").toHtmlEscaped() + "</p>";
         }
+        if (options.types & stories) info += "<h2>Stories</h2><ul>" + story_rows + "</ul>";
         const auto details = QString::fromUtf8(QJsonDocument(metadata).toJson()).toHtmlEscaped();
         const auto index = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Account data</title>"
             "<body><h1>Account data</h1>" + info + "<pre>" + details + "</pre><ul>" + html_links + "</ul></body></html>";

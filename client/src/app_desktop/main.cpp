@@ -31989,6 +31989,12 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 require(wait_for([] { return !first_top_level("projectStoryPhoto"); })
                         && client_->list_stories("u_alice", "profile").stories.empty(),
                         "removing a story from the profile did not update the service");
+                telegram_like::client::exports::ExportOptions story_export_options;
+                story_export_options.types = telegram_like::client::exports::data::stories;
+                story_export_options.format = telegram_like::client::exports::Format::Both;
+                const auto story_export = desktop_ui::export_account_archive(*client_, store_.current_user_id(), story_export_options,
+                    QDir(qstr(args_.smoke_save_dir)).filePath("story-exports"), std::atomic_bool(false));
+                require(story_export.error.isEmpty() && !story_export.directory.isEmpty(), "the account archive did not include this story");
                 modal_host_->dismissAll();
                 if (native_toast_) native_toast_->hide();
                 std::cout << "[ok ] desktop published, opened and changed the profile placement of a private photo story\n";
