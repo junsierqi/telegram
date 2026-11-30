@@ -31834,7 +31834,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 require(schedule, "attachment options did not contain Schedule message");
                 menu->close();
                 schedule->trigger();
-                auto* picker = dynamic_cast<NativeDateTimeDialog*>(first_top_level("scheduleMessageModal"));
+                auto* picker = dynamic_cast<NativeDateTimeDialog*>(first_top_level("sendFilesScheduleModal"));
                 require(picker, "attachment did not open the normal Schedule picker");
                 picker->setDate(QDate::currentDate().addDays(1));
                 const auto due = picker->collect();
