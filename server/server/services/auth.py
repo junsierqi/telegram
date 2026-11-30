@@ -26,6 +26,27 @@ LEGACY_SESSION_ID = re.compile(r"sess_[0-9]+")
 _DEFAULT_AUTH_CACHE_TTL_SECONDS = 60
 
 
+def new_session_id(state: InMemoryState) -> str:
+    # Bearer credentials must be unpredictable and opaque to clients.
+    # Keep a format marker so old counter credentials can be rejected.
+    for _ in range(8):
+        try:
+            candidate = "sess_v2_" + secrets.token_urlsafe(SESSION_ENTROPY_BYTES)
+        except Exception:
+            raise ServiceError(ErrorCode.UNKNOWN, "A secure session could not be created. Try again.") from None
+        if candidate not in state.sessions:
+            return candidate
+    raise ServiceError(ErrorCode.UNKNOWN, "A secure session could not be created. Try again.")
+
+def require_second_factor(user: UserRecord, code: str, now: float) -> None:
+    factor_secret = user.two_fa_secret
+    if factor_secret:
+        if not code:
+            raise ServiceError(ErrorCode.TWO_FA_REQUIRED)
+        if not verify_totp(factor_secret, code, at=now):
+            raise ServiceError(ErrorCode.INVALID_TWO_FA_CODE)
+
+
 class AuthService:
     def __init__(
         self,
@@ -52,16 +73,7 @@ class AuthService:
         return _DEFAULT_AUTH_CACHE_TTL_SECONDS
 
     def _new_session_id(self) -> str:
-        # Bearer credentials must be unpredictable and opaque to clients.
-        # Keep a format marker so old counter credentials can be rejected.
-        for _ in range(8):
-            try:
-                candidate = "sess_v2_" + secrets.token_urlsafe(SESSION_ENTROPY_BYTES)
-            except Exception:
-                raise ServiceError(ErrorCode.UNKNOWN, "A secure session could not be created. Try again.") from None
-            if candidate not in self._state.sessions:
-                return candidate
-        raise ServiceError(ErrorCode.UNKNOWN, "A secure session could not be created. Try again.")
+        return new_session_id(self._state)
 
     def _next_user_counter(self) -> int:
         highest = 0
@@ -86,12 +98,7 @@ class AuthService:
             # Finish authentication before issuing a credential or writing any
             # device/session/cache state. A later memory-only rollback cannot
             # undo a persisted session or an auth-cache entry.
-            factor_secret = user.two_fa_secret
-            if factor_secret:
-                if not two_fa_code:
-                    raise ServiceError(ErrorCode.TWO_FA_REQUIRED)
-                if not verify_totp(factor_secret, two_fa_code, at=self._clock()):
-                    raise ServiceError(ErrorCode.INVALID_TWO_FA_CODE)
+            require_second_factor(user, two_fa_code, self._clock())
             existing_device = self._state.devices.get(device_id)
             if existing_device is not None and existing_device.user_id != user.user_id:
                 raise ServiceError(ErrorCode.DEVICE_ID_TAKEN)

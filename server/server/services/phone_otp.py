@@ -33,6 +33,7 @@ from typing import Callable, Optional, Protocol
 from ..crypto import hash_password
 from ..protocol import ErrorCode, ServiceError
 from ..state import DeviceRecord, InMemoryState, SessionRecord, UserRecord
+from .auth import new_session_id, require_second_factor
 
 
 CODE_LENGTH = 6
@@ -152,6 +153,7 @@ class PhoneOtpService:
 
     def verify_code(
         self, phone_number: str, code: str, *, device_id: str, display_name: str = "",
+        two_fa_code: str = "",
     ) -> tuple[UserRecord, str, bool]:
         if not phone_number or not _PHONE_E164.match(phone_number):
             raise ServiceError(ErrorCode.INVALID_PHONE_NUMBER)
@@ -165,57 +167,59 @@ class PhoneOtpService:
                 raise ServiceError(ErrorCode.OTP_EXPIRED)
             if record.exhausted:
                 raise ServiceError(ErrorCode.OTP_ATTEMPTS_EXHAUSTED)
-            if not secrets.compare_digest(record.code, code or ""):
+            if not isinstance(code, str) or not code.isascii() or not secrets.compare_digest(record.code, code):
                 record.attempts += 1
                 if record.attempts >= MAX_VERIFY_ATTEMPTS:
                     record.exhausted = True
                     raise ServiceError(ErrorCode.OTP_ATTEMPTS_EXHAUSTED)
                 raise ServiceError(ErrorCode.INVALID_OTP_CODE)
-            # success — burn the code under lock to prevent a parallel
-            # verify from reusing it.
-            self._codes.pop(phone_number, None)
+            user = self._phone_user(phone_number)
+            if user is not None:
+                require_second_factor(user, two_fa_code, now)
+            existing_device = self._state.devices.get(device_id)
+            if existing_device is not None and (user is None or existing_device.user_id != user.user_id):
+                raise ServiceError(ErrorCode.DEVICE_ID_TAKEN)
 
-        user, new_account = self._upsert_phone_user(phone_number, display_name)
-        device = self._upsert_device(user.user_id, device_id)
-        session_id = self._next_session_id()
-        self._state.sessions[session_id] = SessionRecord(
-            session_id=session_id,
-            user_id=user.user_id,
-            device_id=device.device_id,
-            last_seen_at=now,
-        )
-        self._state.save_runtime_state()
-        return user, session_id, new_account
+            session_id = new_session_id(self._state)
+            self._codes.pop(phone_number, None)
+            new_account = user is None
+            if user is None:
+                user = self._create_phone_user(phone_number, display_name)
+            device = self._upsert_device(user.user_id, device_id)
+            self._state.sessions[session_id] = SessionRecord(
+                session_id=session_id,
+                user_id=user.user_id,
+                device_id=device.device_id,
+                last_seen_at=now,
+            )
+            self._state.save_runtime_state()
+            return user, session_id, new_account
 
     # ---- helpers ----
 
-    def _upsert_phone_user(self, phone_number: str, display_name: str) -> tuple[UserRecord, bool]:
-        # Phone-registered users get a synthetic username "phone:<E.164>" so
-        # they don't collide with username/password registrations and the
-        # auth pathway can still read .username deterministically.
-        synthetic_username = f"phone:{phone_number}"
-        for user in self._state.users.values():
-            if user.username == synthetic_username:
-                return user, False
+    def _phone_user(self, phone_number: str) -> Optional[UserRecord]:
+        username = f"phone:{phone_number}"
+        return next((user for user in self._state.users.values() if user.username == username), None)
+
+    def _create_phone_user(self, phone_number: str, display_name: str) -> UserRecord:
         user_id = self._next_user_id(phone_number)
         user = UserRecord(
             user_id=user_id,
-            username=synthetic_username,
+            username=f"phone:{phone_number}",
             # No password — phone-OTP-only accounts can't password-login.
             # Hash an unguessable random token so verify_password always fails.
             password_hash=hash_password(secrets.token_hex(32)),
             display_name=display_name or phone_number,
         )
         self._state.users[user_id] = user
-        return user, True
+        return user
 
     def _upsert_device(self, user_id: str, device_id: str) -> DeviceRecord:
         existing = self._state.devices.get(device_id)
         if existing is not None and existing.user_id == user_id:
             return existing
-        # New or reassigned device — create / replace.
         record = DeviceRecord(
-            device_id=device_id or f"dev_phone_{secrets.token_hex(4)}",
+            device_id=device_id or f"dev_phone_{secrets.token_hex(16)}",
             user_id=user_id,
             label="Phone client",
             platform="phone",
@@ -235,11 +239,6 @@ class PhoneOtpService:
         while f"{candidate}_{suffix}" in self._state.users:
             suffix += 1
         return f"{candidate}_{suffix}"
-
-    def _next_session_id(self) -> str:
-        # Counter-based id matches AuthService.login style ("sess_N").
-        existing = sum(1 for sid in self._state.sessions if sid.startswith("sess_"))
-        return f"sess_{existing + 1}"
 
     def describe(self) -> str:
         return (

@@ -14,6 +14,7 @@ Scenarios:
      attempts -> OTP_ATTEMPTS_EXHAUSTED.
   5. request_code resend within 30s cooldown -> PHONE_OTP_RATE_LIMITED.
   6. expired code -> OTP_EXPIRED (drives the FakeClock past TTL).
+  7. phone sessions authorize sync and enforce authenticator and device ownership.
 """
 from __future__ import annotations
 
@@ -24,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from server.server.app import ServerApplication  # noqa: E402
 from server.server.protocol import MessageType, make_envelope  # noqa: E402
+from server.server.services.two_fa import generate_totp_code  # noqa: E402
 
 
 class FakeClock:
@@ -44,7 +46,7 @@ def _request(app, phone, seq):
     })
 
 
-def _verify(app, phone, code, device, display_name, seq):
+def _verify(app, phone, code, device, display_name, seq, *, factor=""):
     return app.dispatch({
         **make_envelope(MessageType.PHONE_OTP_VERIFY_REQUEST, correlation_id=f"corr_otpv_{seq}", sequence=seq),
         "payload": {
@@ -52,6 +54,7 @@ def _verify(app, phone, code, device, display_name, seq):
             "code": code,
             "device_id": device,
             "display_name": display_name,
+            "two_fa_code": factor,
         },
     })
 
@@ -139,6 +142,52 @@ def scenario_expired_code():
     print("[ok ] expired code rejected")
 
 
+def scenario_session_and_authenticator():
+    print("[scenario] phone login issues normal sessions and respects authenticator enrollment")
+    clock = FakeClock()
+    app = ServerApplication(clock=clock)
+    phone = "+15551234567"
+    _request(app, phone, 1)
+    sms = app.phone_otp_service.sender.latest_for(phone).code
+    claimed_device = app.state.devices["dev_alice_win"]
+    conflict = _verify(app, phone, sms, claimed_device.device_id, "", 2)
+    assert conflict["payload"]["code"] == "device_id_taken", conflict
+    assert app.state.devices[claimed_device.device_id] is claimed_device
+
+    first = _verify(app, phone, sms, "", "", 3)["payload"]
+    session = app.state.sessions[first["session_id"]]
+    assert first["device_id"] == session.device_id
+    assert app.state.devices[session.device_id].user_id == first["user_id"]
+
+    user = app.state.users[first["user_id"]]
+    user.two_fa_secret = "JBSWY3DPEHPK3PXP"
+    clock.advance(61)
+    _request(app, phone, 4)
+    sms = app.phone_otp_service.sender.latest_for(phone).code
+    sessions = set(app.state.sessions)
+    devices = set(app.state.devices)
+    missing = _verify(app, phone, sms, "dev_phone_factor", "", 5)
+    assert missing["payload"]["code"] == "two_fa_required", missing
+    wrong = _verify(app, phone, sms, "dev_phone_factor", "", 6, factor="invalid")
+    assert wrong["payload"]["code"] == "invalid_two_fa_code", wrong
+    assert set(app.state.sessions) == sessions
+    assert set(app.state.devices) == devices
+
+    valid_code = generate_totp_code(user.two_fa_secret, at=clock())
+    final = _verify(app, phone, sms, "dev_phone_factor", "", 7, factor=valid_code)
+    assert final["type"] == "phone_otp_verify_response", final
+    for index, payload in enumerate([first, final["payload"]], start=8):
+        synced = app.dispatch({
+            **make_envelope(MessageType.CONVERSATION_SYNC, correlation_id=f"sync_{index}",
+                            sequence=index, session_id=payload["session_id"],
+                            actor_user_id=payload["user_id"]),
+            "payload": {},
+        })
+        assert synced["type"] == "conversation_sync", synced
+        assert synced["payload"]["conversations"] == []
+    print("[ok ] issued phone sessions can sync, and rejected factors create no credentials")
+
+
 def main() -> int:
     scenarios = [
         scenario_request_then_verify_creates_account,
@@ -146,6 +195,7 @@ def main() -> int:
         scenario_wrong_code_then_attempts_exhausted,
         scenario_resend_cooldown,
         scenario_expired_code,
+        scenario_session_and_authenticator,
     ]
     for s in scenarios:
         s()

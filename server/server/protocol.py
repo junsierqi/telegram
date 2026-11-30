@@ -1194,6 +1194,7 @@ class PhoneOtpVerifyRequestPayload:
     code: str
     device_id: str
     display_name: str = ""
+    two_fa_code: str = ""
 
 
 @dataclass(slots=True)
@@ -1798,6 +1799,7 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
             code=payload.get("code", ""),
             device_id=payload.get("device_id", ""),
             display_name=payload.get("display_name", ""),
+            two_fa_code=payload.get("two_fa_code", ""),
         )
     if message_type in (MessageType.TWO_FA_STATUS_REQUEST, MessageType.TWO_FA_ENABLE_REQUEST):
         return {}

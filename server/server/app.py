@@ -370,6 +370,7 @@ class ServerApplication:
                     payload.phone_number, payload.code,
                     device_id=payload.device_id,
                     display_name=payload.display_name,
+                    two_fa_code=payload.two_fa_code,
                 )
                 # New phone-registered users + new sessions both count as
                 # an offline -> online presence transition. Reuse the same
@@ -384,7 +385,7 @@ class ServerApplication:
                         session_id=sid,
                         user_id=user.user_id,
                         display_name=user.display_name,
-                        device_id=payload.device_id,
+                        device_id=self.state.sessions[sid].device_id,
                         new_account=new_account,
                     ),
                 ).to_dict()
