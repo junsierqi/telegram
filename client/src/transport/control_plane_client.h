@@ -261,6 +261,7 @@ public:
     [[nodiscard]] AckResult save_draft(const std::string& conversation_id,
                                        const std::string& text,
                                        const std::string& reply_to_message_id = {});
+    [[nodiscard]] AckResult save_formatted_draft(const backend::ConversationDraft& draft) override;
     [[nodiscard]] AckResult clear_draft(const std::string& conversation_id);
     [[nodiscard]] AckResult set_conversation_pinned(const std::string& conversation_id,
                                                     bool pinned);

@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -33,11 +35,16 @@ def _login(app, user, pw, dev, seq):
     return resp["payload"]
 
 
-def _save(app, sess, conv, text, seq, *, reply_to=""):
+def _save(app, sess, conv, text, seq, *, reply_to="", formatting=None):
+    payload = {"conversation_id": conv, "text": text, "reply_to_message_id": reply_to}
+    kind = MessageType.DRAFT_SAVE_REQUEST
+    if formatting is not None:
+        payload["formatting"] = formatting
+        kind = MessageType.FORMATTED_DRAFT_SAVE_REQUEST
     return app.dispatch({
-        **make_envelope(MessageType.DRAFT_SAVE_REQUEST, correlation_id=f"corr_s_{seq}",
+        **make_envelope(kind, correlation_id=f"corr_s_{seq}",
                         session_id=sess["session_id"], actor_user_id=sess["user_id"], sequence=seq),
-        "payload": {"conversation_id": conv, "text": text, "reply_to_message_id": reply_to},
+        "payload": payload,
     })
 
 
@@ -174,6 +181,46 @@ def scenario_list_per_user_isolation():
     print("[ok ] each user sees only their own drafts")
 
 
+def check_formatted_draft(**storage):
+    app = ServerApplication(**storage)
+    alice = _login(app, "alice", "alice_pw", "rich_draft_desktop", 1)
+    bob = _login(app, "bob", "bob_pw", "rich_draft_other", 2)
+    cid = "conv_alice_bob"
+    formatting = {"spans": [{"offset": 1, "length": 2, "tags": "**"}], "blocks": []}
+    saved = _save(app, alice, cid, "A🙂B", 3, reply_to="msg_seed_1", formatting=formatting)["payload"]["draft"]
+    assert saved["formatting"] == formatting and saved["reply_to_message_id"] == "msg_seed_1"
+    invalid = {"spans": [{"offset": 2, "length": 1, "tags": "**"}]}
+    assert _save(app, alice, cid, "A🙂B", 4, formatting=invalid)["type"] == "error"
+    with patch.object(app.state, "save_runtime_state", side_effect=OSError("fixture write failed")):
+        assert _save(app, alice, cid, "A🙂C", 5, formatting=formatting)["type"] == "error"
+        assert _clear(app, alice, cid, 6)["type"] == "error"
+    assert _list(app, bob, 7)["payload"]["drafts"] == []
+    if storage:
+        app = ServerApplication(**storage)
+    desktop_two = _login(app, "alice", "alice_pw", "rich_draft_second", 8)
+    assert _list(app, desktop_two, 9)["payload"]["drafts"] == [saved]
+
+    def save_before_ack(**kwargs):
+        result = send(**kwargs)
+        app.drafts_service.save(alice["user_id"], cid, "A🙂C", formatting=formatting)
+        return result
+
+    send = app.chat_service.send_message
+    with patch.object(app.chat_service, "send_message", side_effect=save_before_ack):
+        assert _send(app, desktop_two, cid, "Old draft sent by another device", 10)["type"] == "message_deliver"
+    draft, = _list(app, desktop_two, 11)["payload"]["drafts"]
+    assert draft["formatting"] == formatting and draft["text"] == "A🙂C"
+    assert _send(app, desktop_two, cid, "Send the current draft", 12)["type"] == "message_deliver"
+    assert _list(app, desktop_two, 13)["payload"]["drafts"] == []
+
+
+def scenario_formatted_draft():
+    with TemporaryDirectory() as root:
+        check_formatted_draft(db_file=str(Path(root) / "formatted-drafts.sqlite3"))
+        check_formatted_draft(state_file=str(Path(root) / "formatted-drafts.json"))
+    print("[ok ] formatted private draft restored across devices and protected from a late send")
+
+
 def main() -> int:
     scenarios = [
         scenario_save_then_list,
@@ -183,6 +230,7 @@ def main() -> int:
         scenario_save_non_participant,
         scenario_message_send_clears_draft,
         scenario_list_per_user_isolation,
+        scenario_formatted_draft,
     ]
     for s in scenarios:
         s()

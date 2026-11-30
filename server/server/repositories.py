@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-POSTGRES_SCHEMA_VERSION = 23
+POSTGRES_SCHEMA_VERSION = 24
 
 
 class PostgresStateRepository:
@@ -169,6 +169,7 @@ class PostgresStateRepository:
                     CREATE TABLE IF NOT EXISTS drafts (user_id TEXT NOT NULL, conversation_id TEXT NOT NULL, text TEXT NOT NULL, reply_to_message_id TEXT NOT NULL, updated_at_ms BIGINT NOT NULL, PRIMARY KEY (user_id, conversation_id))
                     """
                 )
+                cur.execute("ALTER TABLE drafts ADD COLUMN IF NOT EXISTS formatting JSONB")
                 cur.execute(
                     """
                     CREATE TABLE IF NOT EXISTS conversation_flags (user_id TEXT NOT NULL, conversation_id TEXT NOT NULL, flag TEXT NOT NULL, CHECK (flag IN ('pinned', 'archived')), PRIMARY KEY (user_id, conversation_id, flag))
@@ -280,7 +281,7 @@ class PostgresStateRepository:
                     """,
                     (
                         POSTGRES_SCHEMA_VERSION,
-                        "persist group member permissions and slow mode",
+                        "persist rich formatting in private drafts",
                     ),
                 )
 
@@ -418,8 +419,9 @@ class PostgresStateRepository:
                 )
                 cur.execute("DELETE FROM drafts")
                 cur.executemany(
-                    "INSERT INTO drafts (user_id, conversation_id, text, reply_to_message_id, updated_at_ms) VALUES (%(user_id)s, %(conversation_id)s, %(text)s, %(reply_to_message_id)s, %(updated_at_ms)s)",
-                    payload.get("drafts", []),
+                    """INSERT INTO drafts (user_id, conversation_id, text, reply_to_message_id, updated_at_ms, formatting)
+                    VALUES (%(user_id)s, %(conversation_id)s, %(text)s, %(reply_to_message_id)s, %(updated_at_ms)s, %(formatting)s::jsonb)""",
+                    [{**draft, "formatting": json.dumps(draft.get("formatting"))} for draft in payload.get("drafts", [])],
                 )
                 cur.execute("DELETE FROM conversation_flags")
                 cur.executemany(
@@ -814,8 +816,10 @@ class PostgresStateRepository:
                 cur.execute("SELECT user_id, conversation_id, muted_until_ms FROM conversation_mutes")
                 mutes = [dict(zip(("user_id", "conversation_id", "muted_until_ms"), row))
                          for row in cur.fetchall()]
-                cur.execute("SELECT user_id, conversation_id, text, reply_to_message_id, updated_at_ms FROM drafts")
-                drafts = [dict(zip(('user_id', 'conversation_id', 'text', 'reply_to_message_id', 'updated_at_ms'), row)) for row in cur.fetchall()]
+                cur.execute("SELECT user_id, conversation_id, text, reply_to_message_id, updated_at_ms, formatting FROM drafts")
+                drafts = [dict(zip(("user_id", "conversation_id", "text", "reply_to_message_id", "updated_at_ms"), row[:5]),
+                               formatting=json.loads(row[5]) if isinstance(row[5], str) else row[5])
+                          for row in cur.fetchall()]
                 cur.execute("SELECT user_id, conversation_id, flag FROM conversation_flags")
                 conversation_flags = [dict(zip(('user_id', 'conversation_id', 'flag'), row)) for row in cur.fetchall()]
                 cur.execute("SELECT owner_user_id, target_user_id, display_name FROM contact_aliases")

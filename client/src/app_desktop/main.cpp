@@ -30205,14 +30205,27 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             set_right_info_mode(RightInfoMode::Media);
             render_store();
             require(composer_->text() == "Draft from another device", "saved server draft was not restored in the composer");
-            composer_->setText("Draft edited on desktop");
+            const auto fromServer=composer_->richState();
+            require(fromServer.spans.size()==1 && fromServer.spans.front().tags=="**"
+                && fromServer.spans.front().length==5,"restoring a draft lost its bold span");
+            NativeRichTextState draftEdit;
+            draftEdit.text="Draft edited on desktop";
+            draftEdit.spans={{0,5,"__"}};
+            composer_->setRichState(draftEdit);
             require(wait_for([&] { return !draft_sync_in_flight_ && draft_sync_pending_.isEmpty(); }),
                     "edited desktop draft was not sent");
-            auto updatedDrafts = client_->list_drafts();
+            auto anotherDevice=backend::make_backend();
+            require(anotherDevice && anotherDevice->connect(str(host_->text()),static_cast<unsigned short>(port_->value()))
+                && anotherDevice->login_with_two_factor("alice","alice_pw","desktop-rich-draft-second",
+                    str(qEnvironmentVariable("TELEGRAM_WORKFLOW_FACTOR"))).ok,
+                "second device could not sign in to read synced drafts");
+            const auto updatedDrafts = anotherDevice->list_drafts();
             require(updatedDrafts.ok && std::any_of(updatedDrafts.drafts.begin(), updatedDrafts.drafts.end(),
                 [](const auto& draft) { return draft.conversation_id == "conv_alice_bob" &&
-                                              draft.text == "Draft edited on desktop"; }),
+                                              draft.text == "Draft edited on desktop" && draft.formatting.spans.size()==1
+                                              && draft.formatting.spans.front().tags=="__"; }),
                     "desktop edit was not visible on the server");
+            std::cout << "[ok ] desktop restored a rich draft and another device read its updated spans\n";
             composer_->clear();
             require(wait_for([&] { return !draft_sync_in_flight_ && draft_sync_pending_.isEmpty(); }),
                     "desktop draft clear was not sent");
@@ -35756,10 +35769,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const auto snapshot = composer_snapshot();
         const auto peer = qstr(composer_draft_peer_);
         if (snapshot.mode == "Edit" || snapshot.mode == "Forward") return;
-        if (native_requires_rich_submission(composer_snapshot_state(snapshot))) {
-            draft_sync_pending_.remove(peer);
-            return;
-        }
+        const auto rich = composer_snapshot_state(snapshot);
         draft_sync_pending_[peer] = backend::ConversationDraft{
             composer_draft_peer_, str(snapshot.text), snapshot.mode == "Reply" ? str(snapshot.target) : "", 0};
         const auto version = ++draft_sync_version_;
@@ -35779,7 +35789,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         std::thread([owner, provider, generation, pending = std::move(pending)] {
             bool failed = false;
             for (const auto& draft : pending) {
-                const auto result = provider->save_draft(draft.conversation_id, draft.text, draft.reply_to_message_id);
+                const auto result = draft.formatting.empty()
+                    ? provider->save_draft(draft.conversation_id,draft.text,draft.reply_to_message_id)
+                    : provider->save_formatted_draft(draft);
                 failed |= !result.ok;
             }
             QMetaObject::invokeMethod(qApp, [owner, provider, generation, failed] {
@@ -35804,6 +35816,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
 
             ComposerSnapshot snapshot;
             snapshot.text = qstr(draft.text);
+            snapshot.rich = project_contact_note_editor({draft.text,draft.formatting.spans,draft.formatting.blocks});
             snapshot.target = qstr(draft.reply_to_message_id);
             if (!snapshot.target.isEmpty()) snapshot.mode = "Reply";
             snapshot.position = snapshot.anchor = static_cast<int>(snapshot.text.size());

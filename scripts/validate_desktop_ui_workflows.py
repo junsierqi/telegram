@@ -89,7 +89,8 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             return begin_enable(user_id)
 
     app.two_fa_service.begin_enable = fixture_enrollment
-    app.drafts_service.save("u_alice", "conv_alice_bob", "Draft from another device")
+    app.drafts_service.save("u_alice", "conv_alice_bob", "Draft from another device",
+                            formatting={"spans": [{"offset": 0, "length": 5, "tags": "**"}], "blocks": []})
     app.state.account_settings["u_alice"] = {"notifications_enabled": False}
     app.contacts_service.add(owner_user_id="u_alice", target_user_id="u_bob")
     friend = app.auth_service.register(username="contacts_ui_friend", password="fixture-contact-password",
@@ -196,6 +197,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "desktop created a group with the selected auto-delete period" in result.stdout
             assert "desktop created a group with its selected avatar bytes" in result.stdout
             assert "desktop saved group permissions and enforced slow mode for another account" in result.stdout
+            assert "desktop restored a rich draft and another device read its updated spans" in result.stdout
             assert "desktop opened private and public channels through the same wizard and uploaded its selected photo" in result.stdout
             native_audio = "desktop and peer exchanged encrypted audio and honored microphone mute" in result.stdout
             native_video = "desktop and peer exchanged video and removed the remote frame on camera-off" in result.stdout
@@ -321,7 +323,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert timed_group.group_policy["slowmode_seconds"] == 10 and timed_group.group_policy["revision"] == 2
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        scenarios = 39 + int(native_audio) + int(native_video) + int(native_share)
+        scenarios = 40 + int(native_audio) + int(native_video) + int(native_share)
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:

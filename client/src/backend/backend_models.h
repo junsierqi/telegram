@@ -322,6 +322,7 @@ struct ConversationDraft {
     std::string text;
     std::string reply_to_message_id;
     long long updated_at_ms {0};
+    TextFormatting formatting;
 };
 
 struct DraftListResult {

@@ -251,6 +251,7 @@ class DraftRecord:
     text: str
     reply_to_message_id: str
     updated_at_ms: int
+    formatting: dict | None = None
 
 
 @dataclass(slots=True)
@@ -763,6 +764,8 @@ class InMemoryState:
             conn.execute("ALTER TABLE conversations ADD COLUMN auto_delete_seconds INTEGER NOT NULL DEFAULT 0")
         if "group_policy_json" not in columns:
             conn.execute("ALTER TABLE conversations ADD COLUMN group_policy_json TEXT NOT NULL DEFAULT '{}'")
+        if not any(row[1] == "formatting_json" for row in conn.execute("PRAGMA table_info(drafts)")):
+            conn.execute("ALTER TABLE drafts ADD COLUMN formatting_json TEXT NOT NULL DEFAULT 'null'")
         if "invite_links_json" not in columns:
             conn.execute("ALTER TABLE conversations ADD COLUMN invite_links_json TEXT NOT NULL DEFAULT '{}'")
         if "join_requests_json" not in columns:
@@ -834,8 +837,10 @@ class InMemoryState:
                  for row in self.push_tokens],
             )
             conn.executemany(
-                "INSERT INTO drafts (user_id, conversation_id, text, reply_to_message_id, updated_at_ms) VALUES (?, ?, ?, ?, ?)",
-                [(row["user_id"], row["conversation_id"], row["text"], row["reply_to_message_id"], row["updated_at_ms"]) for row in [asdict(draft) for draft in self.drafts.values()]],
+                """INSERT INTO drafts (user_id, conversation_id, text, reply_to_message_id, updated_at_ms, formatting_json)
+                VALUES (?, ?, ?, ?, ?, ?)""",
+                [(draft.user_id, draft.conversation_id, draft.text, draft.reply_to_message_id, draft.updated_at_ms,
+                  json.dumps(draft.formatting)) for draft in self.drafts.values()],
             )
             conn.executemany(
                 "INSERT INTO conversation_flags (user_id, conversation_id, flag) VALUES (?, ?, ?)",
@@ -1107,8 +1112,9 @@ class InMemoryState:
                 for row in conn.execute("SELECT user_id, conversation_id, muted_until_ms FROM conversation_mutes")
             ]
             payload["drafts"] = [
-                dict(zip(('user_id', 'conversation_id', 'text', 'reply_to_message_id', 'updated_at_ms'), row))
-                for row in conn.execute("SELECT user_id, conversation_id, text, reply_to_message_id, updated_at_ms FROM drafts")
+                dict(zip(("user_id", "conversation_id", "text", "reply_to_message_id", "updated_at_ms"), row[:5]),
+                     formatting=json.loads(row[5]))
+                for row in conn.execute("SELECT user_id, conversation_id, text, reply_to_message_id, updated_at_ms, formatting_json FROM drafts")
             ]
             payload["conversation_flags"] = [
                 dict(zip(('user_id', 'conversation_id', 'flag'), row))

@@ -228,6 +228,9 @@ public:
     virtual AckResult set_conversation_mute(const std::string& conversation_id, long long muted_until_ms) = 0;
     virtual DraftListResult list_drafts() { return {false, {}, "unsupported"}; }
     virtual AckResult save_draft(const std::string& conversation_id, const std::string& text, const std::string& reply_to_message_id = {}) = 0;
+    virtual AckResult save_formatted_draft(const ConversationDraft&) {
+        return {false,"unsupported_provider",{}};
+    }
     virtual AckResult clear_draft(const std::string& conversation_id) = 0;
     virtual AckResult set_conversation_pinned(const std::string& conversation_id, bool pinned) = 0;
     virtual AckResult set_conversation_archived(const std::string& conversation_id, bool archived) = 0;

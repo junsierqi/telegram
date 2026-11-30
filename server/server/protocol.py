@@ -449,6 +449,7 @@ class MessageType(StrEnum):
     CONVERSATION_MUTE_UPDATE_RESPONSE = "conversation_mute_update_response"
     # M99 server-side drafts
     DRAFT_SAVE_REQUEST = "draft_save_request"
+    FORMATTED_DRAFT_SAVE_REQUEST = "formatted_draft_save_request"
     DRAFT_SAVE_RESPONSE = "draft_save_response"
     DRAFT_LIST_REQUEST = "draft_list_request"
     DRAFT_LIST_RESPONSE = "draft_list_response"
@@ -1827,6 +1828,7 @@ class DraftSaveRequestPayload:
     conversation_id: str
     text: str
     reply_to_message_id: str = ""
+    formatting: dict[str, Any] | None = None
 
 
 @dataclass(slots=True)
@@ -1835,6 +1837,7 @@ class DraftDescriptor:
     text: str
     reply_to_message_id: str
     updated_at_ms: int
+    formatting: dict[str, Any] | None = None
 
 
 @dataclass(slots=True)
@@ -2434,11 +2437,12 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
             conversation_id=payload.get("conversation_id", ""),
             muted_until_ms=int(payload.get("muted_until_ms", 0)),
         )
-    if message_type == MessageType.DRAFT_SAVE_REQUEST:
+    if message_type in (MessageType.DRAFT_SAVE_REQUEST, MessageType.FORMATTED_DRAFT_SAVE_REQUEST):
         return DraftSaveRequestPayload(
             conversation_id=payload.get("conversation_id", ""),
             text=payload.get("text", ""),
             reply_to_message_id=payload.get("reply_to_message_id", ""),
+            formatting=payload["formatting"] if message_type == MessageType.FORMATTED_DRAFT_SAVE_REQUEST else None,
         )
     if message_type == MessageType.DRAFT_LIST_REQUEST:
         return {}

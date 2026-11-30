@@ -2281,7 +2281,7 @@ backend::DraftListResult ControlPlaneClient::list_drafts() {
         if (id.empty()) return {false, {}, "bad_response"};
         result.drafts.push_back({std::move(id), extract_string(*object, "text"),
                                 extract_string(*object, "reply_to_message_id"),
-                                extract_number(*object, "updated_at_ms")});
+                                extract_number(*object, "updated_at_ms"),read_text_formatting(*object)});
     }
     result.ok = true;
     return result;
@@ -2301,6 +2301,16 @@ AckResult ControlPlaneClient::clear_draft(const std::string& conversation_id) {
     return parse_ack_response(
         send_and_wait("draft_clear_request", "{\"conversation_id\":" + quote(conversation_id) + "}"),
         "draft_clear_response");
+}
+
+AckResult ControlPlaneClient::save_formatted_draft(const backend::ConversationDraft& draft) {
+    std::ostringstream formatting;
+    write_text_formatting(formatting,draft.formatting,[](auto& out,const auto& string) { out << quote(string); });
+    const std::string payload="{\"conversation_id\":" + quote(draft.conversation_id)
+        + ",\"text\":" + quote(draft.text)
+        + ",\"reply_to_message_id\":" + quote(draft.reply_to_message_id)
+        + ",\"formatting\":" + formatting.str() + "}";
+    return parse_ack_response(send_and_wait("formatted_draft_save_request",payload),"draft_save_response");
 }
 
 AckResult ControlPlaneClient::set_conversation_pinned(const std::string& conversation_id,

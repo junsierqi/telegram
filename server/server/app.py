@@ -1259,6 +1259,7 @@ class ServerApplication:
                 return limited
             try:
                 assert isinstance(payload, MessageSendRequestPayload)
+                draft_before_send = self.drafts_service.get(session.user_id, payload.conversation_id)
                 message_result = self.chat_service.send_message(
                     conversation_id=payload.conversation_id,
                     sender_user_id=session.user_id,
@@ -1288,7 +1289,11 @@ class ServerApplication:
                 # M99: a successful send clears any draft this user had for
                 # the conversation — Telegram parity. Silent no-op if no
                 # draft exists.
-                self.drafts_service.clear(session.user_id, payload.conversation_id)
+                try:
+                    self.drafts_service.clear_if_current(draft_before_send)
+                except ServiceError:
+                    # The delivered message has already been committed and fanned out.
+                    pass
                 return make_response(
                     MessageType.MESSAGE_DELIVER,
                     correlation_id=correlation_id,
@@ -2745,7 +2750,7 @@ class ServerApplication:
                     message=exc,
                 )
 
-        if message_type == MessageType.DRAFT_SAVE_REQUEST:
+        if message_type in (MessageType.DRAFT_SAVE_REQUEST, MessageType.FORMATTED_DRAFT_SAVE_REQUEST):
             try:
                 assert isinstance(payload, DraftSaveRequestPayload)
                 record, cleared = self.drafts_service.save(
@@ -2753,6 +2758,7 @@ class ServerApplication:
                     payload.conversation_id,
                     payload.text,
                     reply_to_message_id=payload.reply_to_message_id,
+                    formatting=payload.formatting,
                 )
                 return make_response(
                     MessageType.DRAFT_SAVE_RESPONSE,
@@ -2765,6 +2771,7 @@ class ServerApplication:
                             text=record.text,
                             reply_to_message_id=record.reply_to_message_id,
                             updated_at_ms=record.updated_at_ms,
+                            formatting=record.formatting,
                         ),
                         cleared=cleared,
                     ),
@@ -2791,6 +2798,7 @@ class ServerApplication:
                             text=d.text,
                             reply_to_message_id=d.reply_to_message_id,
                             updated_at_ms=d.updated_at_ms,
+                            formatting=d.formatting,
                         )
                         for d in drafts
                     ],
@@ -2799,7 +2807,12 @@ class ServerApplication:
 
         if message_type == MessageType.DRAFT_CLEAR_REQUEST:
             assert isinstance(payload, DraftClearRequestPayload)
-            removed = self.drafts_service.clear(session.user_id, payload.conversation_id)
+            try:
+                removed = self.drafts_service.clear(session.user_id, payload.conversation_id)
+            except ServiceError as exc:
+                return self._error_response(
+                    correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id, message=exc,
+                )
             return make_response(
                 MessageType.DRAFT_CLEAR_RESPONSE,
                 correlation_id=correlation_id,
