@@ -564,8 +564,10 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
                            if row["sender_user_id"] == "u_alice"
                            and (attachment := restored.attachments.get(row.get("attachment_id", ""))) is not None
                            and attachment.filename == "video-message.mp4"]
-            video_bytes = restored.chat_service.fetch_attachment(attachment_id=video_note["attachment_id"], requester_user_id="u_bob")
-            assert video_bytes.mime_type == "video/mp4" and video_bytes.size_bytes > 16
+            recording = restored.attachments[video_note["attachment_id"]]
+            content = b64decode(recording.content_b64, validate=True)
+            assert recording.mime_type == "video/mp4" and len(content) == recording.size_bytes > 16
+            assert content[4:8] == b"ftyp"
         assert restored.account_settings["u_alice"]["call_privacy"] == {
             "audience": "nobody", "always": ["u_bob"], "never": [], "revision": 2,
             "always_group_ids": [], "never_group_ids": [],
