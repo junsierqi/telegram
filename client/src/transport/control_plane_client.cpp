@@ -2139,6 +2139,16 @@ PresenceResult ControlPlaneClient::presence_query(const std::vector<std::string>
     return result;
 }
 
+std::optional<backend::PresenceUser> parse_presence_event(const std::string& envelope) {
+    if (extract_type(envelope) != "presence_update") return std::nullopt;
+    const auto body = parse_payload(envelope);
+    if (!body) return std::nullopt;
+    auto user_id = extract_string(*body, "user_id");
+    if (user_id.empty()) return std::nullopt;
+    return backend::PresenceUser{std::move(user_id), extract_bool(*body, "online"),
+                                 extract_number(*body, "last_seen_at_ms")};
+}
+
 AckResult ControlPlaneClient::heartbeat_ping() {
     AckResult result;
     auto response = send_and_wait("heartbeat_ping", "{\"client_timestamp_ms\":0}");

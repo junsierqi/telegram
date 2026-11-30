@@ -267,6 +267,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "desktop saved a Business location and read, copied and hid an authorized peer address" in result.stdout
             assert "desktop saved and removed an account birthday with a private audience and a real exception" in result.stdout
             assert "desktop saved last seen privacy and restored exact presence for a real exception" in result.stdout
+            assert "desktop chat and profile refreshed real presence after the peer changed privacy" in result.stdout
             assert "desktop set timed and permanent emoji status and cleared the saved state" in result.stdout
             assert "desktop created, reopened and renamed a durable rich quick reply" in result.stdout
             assert "desktop used a partial slash command to send the full rich quick reply to a real private chat" in result.stdout
@@ -533,7 +534,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert report["message_ids"] == [reported_post["message_id"]]
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        scenarios = 74 + int(native_audio) + int(native_video) + int(native_share)
+        scenarios = 75 + int(native_audio) + int(native_video) + int(native_share)
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:

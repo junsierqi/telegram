@@ -12630,6 +12630,16 @@ private:
 
     void apply_frontend_push(const std::string& type,const std::string& envelope,bool update=true) {
         if(type=="typing_pulse") { handle_typing_pulse_push(envelope); return; }
+        if (type == "presence_update") {
+            if (const auto status = transport::parse_presence_event(envelope);
+                status && project_presence_owner_.lock() == client_ && project_presence_generation_ == session_generation_
+                && std::find(project_presence_peers_.begin(), project_presence_peers_.end(), status->user_id) != project_presence_peers_.end()) {
+                ++project_presence_revision_;
+                project_presence_status_[status->user_id] = *status;
+                refresh_project_presence_labels();
+            }
+            return;
+        }
         if (type == "birthday_changed") {
             request_project_birthday();
             return;
@@ -35174,6 +35184,28 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     && alice_status().online, "the saved last seen exception did not restore Bob's visibility");
                 modal_host_->dismissAll();
                 std::cout << "[ok ] desktop saved last seen privacy and restored exact presence for a real exception\n";
+                require(member->heartbeat_ping().ok, "the other account could not renew its active session");
+                store_.set_selected_conversation("conv_alice_bob");
+                conversation_->setText("conv_alice_bob");
+                render_store();
+                set_details_panel_visible(true);
+                const auto presence_on_both_views = [&](const QString& text) {
+                    return chat_header_subtitle_->text() == text && detail_subtitle_label_->text() == text;
+                };
+                require(wait_for([&] { return presence_on_both_views("online"); }),
+                        "the chat header and profile did not show the real online status");
+                const auto member_privacy = member->presence_privacy();
+                require(member_privacy.ok, "the other account could not read its presence privacy");
+                const auto hidden_member = member->presence_privacy(backend::PeoplePrivacyRule{
+                    member_privacy.rule.revision, "nobody", {}});
+                require(hidden_member.ok && wait_for([&] { return presence_on_both_views("last seen unavailable"); }),
+                        "a peer privacy update left the old online status visible");
+                require(member->presence_privacy(backend::PeoplePrivacyRule{
+                    hidden_member.rule.revision, member_privacy.rule.audience, member_privacy.rule.exceptions}).ok
+                    && wait_for([&] { return presence_on_both_views("online"); }),
+                    "the chat and profile did not restore the peer's permitted status");
+                set_details_panel_visible(false);
+                std::cout << "[ok ] desktop chat and profile refreshed real presence after the peer changed privacy\n";
                 const auto open_status = [&] {
                     show_account_drawer();
                     auto* drawer_status = account_drawer_ ? account_drawer_->findChild<QLabel*>("drawerStatus") : nullptr;
@@ -36825,6 +36857,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     void update_details_profile_panel() {
         if (detail_title_label_ == nullptr) return;
         sync_info_owner();
+        watch_project_presence();
         const auto* conv = right_info_peer();
         const auto memberSearchPeer=conv ? qstr(conv->conversation_id) : QString();
         if(detail_member_search_ && detail_member_search_peer_!=memberSearchPeer) {
@@ -36898,6 +36931,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         detail_title_label_->setText(title);
         detail_title_label_->setVerified((args_.gui_smoke || args_.ui_preview) && conv->conversation_id=="ref_service_telegram" && conv->peer_kind=="service");
         detail_subtitle_label_->setText(reference_subtitle_for(*conv));
+        if (const auto id = project_presence_peer(conv); !id.empty())
+            detail_subtitle_label_->setText(project_presence_label(id));
         if(peer_kind==DetailPeerKind::User && (args_.gui_smoke || args_.ui_preview)) {
             const auto details=client_ ? desktop_ui::preview_peer_details(*client_,conv->conversation_id) : desktop_ui::PreviewPeerDetails{};
             detail_subtitle_label_->setText(details.online ? QStringLiteral("online") : details.last_seen.empty() ? QStringLiteral("last seen recently") : qstr(details.last_seen));
@@ -38819,10 +38854,100 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         return details.can_send.has_value() && !*details.can_send;
     }
 
+    std::string project_presence_peer(const desktop_ui::DesktopConversation* peer) const {
+        if (!uses_project_backend() || !peer || peer->peer_kind != "user" || is_saved_messages_peer(*peer))
+            return {};
+        return str(peer_user_id_for(*peer));
+    }
+
+    QString project_presence_label(const std::string& id) const {
+        if (project_presence_owner_.lock() != client_ || project_presence_generation_ != session_generation_) return {};
+        const auto status = project_presence_status_.find(id);
+        if (status == project_presence_status_.end()) return {};
+        if (status->second.online) return QStringLiteral("online");
+        if (status->second.last_seen_at_ms <= 0) return QStringLiteral("last seen unavailable");
+        const auto seen = QDateTime::fromMSecsSinceEpoch(status->second.last_seen_at_ms);
+        return QStringLiteral("last seen %1").arg(QLocale().toString(seen, QLocale::ShortFormat));
+    }
+
+    void refresh_project_presence_labels() {
+        if (!scheduled_history_active()) {
+            const auto id = project_presence_peer(store_.selected_conversation());
+            if (!id.empty()) chat_header_subtitle_->setText(project_presence_label(id));
+        }
+        if (details_panel_ && !details_panel_->isHidden() && right_info_mode_ == RightInfoMode::Profile && info_context_valid()) {
+            const auto id = project_presence_peer(right_info_peer());
+            if (!id.empty()) {
+                const auto text = project_presence_label(id);
+                if (detail_subtitle_label_->text() != text) {
+                    detail_subtitle_label_->setText(text);
+                    position_info_header_controls();
+                }
+            }
+        }
+    }
+
+    void refresh_project_presence() {
+        if (!uses_project_backend() || project_presence_peers_.empty() || shutting_down_) return;
+        const auto provider = client_;
+        const auto generation = session_generation_;
+        const auto revision = ++project_presence_revision_;
+        const auto requested = project_presence_peers_;
+        std::thread([this, guard = QPointer<DesktopWindow>(this), provider, generation, revision, requested] {
+            const auto result = provider->presence_query(requested);
+            QMetaObject::invokeMethod(qApp, [this, guard, provider, generation, revision, requested, result] {
+                if (!guard || shutting_down_ || provider != client_ || generation != session_generation_
+                    || revision != project_presence_revision_) return;
+                project_presence_status_.clear();
+                if (result.ok) {
+                    for (const auto& status : result.users) {
+                        if (std::binary_search(requested.begin(), requested.end(), status.user_id))
+                            project_presence_status_[status.user_id] = status;
+                    }
+                }
+                refresh_project_presence_labels();
+            }, Qt::QueuedConnection);
+        }).detach();
+    }
+
+    void watch_project_presence() {
+        std::vector<std::string> peers;
+        const auto add = [this, &peers](const desktop_ui::DesktopConversation* peer) {
+            auto id = project_presence_peer(peer);
+            if (!id.empty()) peers.push_back(std::move(id));
+        };
+        if (!scheduled_history_active()) add(store_.selected_conversation());
+        if (details_panel_ && !details_panel_->isHidden() && right_info_mode_ == RightInfoMode::Profile && info_context_valid())
+            add(right_info_peer());
+        std::sort(peers.begin(), peers.end());
+        peers.erase(std::unique(peers.begin(), peers.end()), peers.end());
+        const bool same_owner = project_presence_owner_.lock() == client_ && project_presence_generation_ == session_generation_;
+        if (same_owner && peers == project_presence_peers_) return;
+        project_presence_owner_ = client_;
+        project_presence_generation_ = session_generation_;
+        project_presence_peers_ = std::move(peers);
+        ++project_presence_revision_;
+        if (!same_owner) project_presence_status_.clear();
+        std::erase_if(project_presence_status_, [this](const auto& entry) {
+            return !std::binary_search(project_presence_peers_.begin(), project_presence_peers_.end(), entry.first);
+        });
+        if (!project_presence_timer_) {
+            project_presence_timer_ = new QTimer(this);
+            project_presence_timer_->setSingleShot(true);
+            connect(project_presence_timer_, &QTimer::timeout, this, [this] {
+                refresh_project_presence();
+                if (uses_project_backend() && !project_presence_peers_.empty()) project_presence_timer_->start(15000);
+            });
+        }
+        if (project_presence_peers_.empty()) project_presence_timer_->stop();
+        else project_presence_timer_->start(100);
+    }
+
     void update_chat_header() {
         const auto* conversation = store_.selected_conversation();
         const bool selected=conversation!=nullptr;
         const bool scheduled=scheduled_history_active();
+        watch_project_presence();
         auto* back=static_cast<NativeTopBarButton*>(narrow_back_); back->setNativeIconKey(scheduled ? "settings_back" : "back"); back->setProperty("nativeHistoryBack",scheduled); back->setFixedWidth(scheduled ? 52 : 36); back->setAccessibleName(scheduled ? "Back to chat" : "Back to chats");
         if(auto* header=findChild<QWidget*>("chatHeader")) header->layout()->setContentsMargins(scheduled ? 0 : 17,0,0,0);
         const bool saved_messages=selected && is_saved_messages_peer(*conversation);
@@ -38887,6 +39012,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         chat_header_title_->setText(title);
         chat_header_title_->setVerified((args_.gui_smoke || args_.ui_preview) && conversation->conversation_id=="ref_service_telegram" && conversation->peer_kind=="service");
         chat_header_subtitle_->setText(saved_messages ? QString() : reference_subtitle_for(*conversation));
+        if (const auto id = project_presence_peer(conversation); !scheduled && !id.empty())
+            chat_header_subtitle_->setText(project_presence_label(id));
         if(!saved_messages && conversation->peer_kind=="user" && (args_.gui_smoke || args_.ui_preview)) {
             const auto details=client_ ? desktop_ui::preview_peer_details(*client_,conversation->conversation_id) : desktop_ui::PreviewPeerDetails{};
             chat_header_subtitle_->setText(details.online ? QStringLiteral("online") : details.last_seen.empty() ? QStringLiteral("last seen recently") : qstr(details.last_seen));
@@ -38933,6 +39060,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             tdstyle::kColumnMinimalWidthThird,
             tdstyle::kColumnMaximalWidthThird);
         details_panel_->setVisible(visible);
+        watch_project_presence();
         if (visible && details_stack_ != nullptr) {
             details_stack_->setCurrentIndex(0);
             set_right_info_mode(RightInfoMode::Profile);
@@ -43984,6 +44112,12 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     qint64 last_typing_sent_ms_ {0};
     QTimer* typing_decay_timer_ {nullptr};
     QTimer* typing_list_timer_ {nullptr};
+    QTimer* project_presence_timer_ = nullptr;
+    std::weak_ptr<backend::ChatBackend> project_presence_owner_;
+    quint64 project_presence_generation_ = 0;
+    quint64 project_presence_revision_ = 0;
+    std::vector<std::string> project_presence_peers_;
+    std::map<std::string, backend::PresenceUser> project_presence_status_;
     // M148: image thumbnail cache keyed by attachment_id. Populated lazily
     // by request_thumbnails_for_visible_messages — render_store iterates
     // image attachments and kicks a worker per cache miss; on success the
