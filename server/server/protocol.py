@@ -486,6 +486,13 @@ class MessageType(StrEnum):
     CHECKLIST_GET_REQUEST = "checklist_get_request"
     CHECKLIST_UPDATE_REQUEST = "checklist_update_request"
     CHECKLIST_UPDATED = "checklist_updated"
+    STORY_PUBLISH_REQUEST = "story_publish_request"
+    STORY_MANAGE_REQUEST = "story_manage_request"
+    STORY_UPDATED = "story_updated"
+    STORY_LIST_REQUEST = "story_list_request"
+    STORY_LIST_RESPONSE = "story_list_response"
+    STORY_PHOTO_REQUEST = "story_photo_request"
+    STORY_PHOTO_RESPONSE = "story_photo_response"
     POLL_UPDATED = "poll_updated"
     # M103 group permissions + admin roles
     CONVERSATION_ROLE_UPDATE_REQUEST = "conversation_role_update_request"
@@ -2057,6 +2064,35 @@ class ChecklistUpdateRequestPayload:
     new_task: str
 
 
+@dataclass(slots=True)
+class StoryPublishRequestPayload:
+    caption: str
+    audience: str
+    selected_user_ids: list[str]
+    duration_hours: int
+    on_profile: bool
+    content_b64: str
+
+
+@dataclass(slots=True)
+class StoryListRequestPayload:
+    owner_user_id: str
+    section: str
+    before: str
+
+
+@dataclass(slots=True)
+class StoryPhotoRequestPayload:
+    story_id: str
+    mark_viewed: bool
+
+
+@dataclass(slots=True)
+class StoryManageRequestPayload:
+    story_id: str
+    operation: str
+
+
 # ---- M103 group permissions + admin roles ----
 
 @dataclass(slots=True)
@@ -2590,6 +2626,18 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
             payload.get("conversation_id", ""), payload.get("message_id", ""), payload.get("revision", 0),
             payload.get("task_id", 0), payload.get("done"), payload.get("new_task", ""),
         )
+    if message_type == MessageType.STORY_PUBLISH_REQUEST:
+        return StoryPublishRequestPayload(
+            payload.get("caption", ""), payload.get("audience", "contacts"),
+            payload.get("selected_user_ids", []), payload.get("duration_hours", 24),
+            payload.get("on_profile", True), payload.get("content_b64", ""),
+        )
+    if message_type == MessageType.STORY_LIST_REQUEST:
+        return StoryListRequestPayload(payload.get("owner_user_id", ""), payload.get("section", "active"), payload.get("before", ""))
+    if message_type == MessageType.STORY_PHOTO_REQUEST:
+        return StoryPhotoRequestPayload(payload.get("story_id", ""), payload.get("mark_viewed", False))
+    if message_type == MessageType.STORY_MANAGE_REQUEST:
+        return StoryManageRequestPayload(payload.get("story_id", ""), payload.get("operation", ""))
     if message_type == MessageType.CONVERSATION_ROLE_UPDATE_REQUEST:
         return ConversationRoleUpdateRequestPayload(
             conversation_id=payload.get("conversation_id", ""),

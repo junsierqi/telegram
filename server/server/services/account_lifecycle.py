@@ -18,7 +18,7 @@ this runs in O(N) over the user's data.
 from __future__ import annotations
 
 import time
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from typing import Callable, Optional
 
 from ..crypto import verify_password
@@ -38,6 +38,7 @@ class AccountLifecycleService:
         *,
         clock: Callable[[], float] | None = None,
         two_fa_service: Optional[TwoFAService] = None,
+        discard_story_media: Callable[[str], None] | None = None,
     ) -> None:
         self._state = state
         self._clock = clock or time.time
@@ -45,6 +46,7 @@ class AccountLifecycleService:
         # any pending 2FA enrollment that never confirmed (M97 leak fix).
         # Optional because legacy tests construct the service standalone.
         self._two_fa = two_fa_service
+        self._discard_story_media = discard_story_media
 
     # ---- export ----
 
@@ -223,13 +225,31 @@ class AccountLifecycleService:
         for notes in self._state.contact_notes.values():
             notes.pop(user_id, None)
 
-        with self._state.calls_lock:
+        orphaned_story_media = []
+        with self._state.stories_lock, self._state.calls_lock:
             self._state.users.pop(user_id, None)
             for records in (self._state.calls, self._state.call_history):
                 for call_id, call in list(records.items()):
                     if user_id in (call.caller_user_id, call.callee_user_id):
                         records.pop(call_id)
-            self._state.save_runtime_state()
+            previous_stories = self._state.stories.copy()
+            for story_id, story in previous_stories.items():
+                if story.owner_user_id == user_id:
+                    del self._state.stories[story_id]
+                    orphaned_story_media.append(story.storage_key)
+                elif user_id in story.views or user_id in story.allowed_user_ids:
+                    self._state.stories[story_id] = replace(story,
+                        views={viewer: viewed for viewer, viewed in story.views.items() if viewer != user_id},
+                        allowed_user_ids=[viewer for viewer in story.allowed_user_ids if viewer != user_id],
+                    )
+            try:
+                self._state.save_runtime_state()
+            except Exception:
+                self._state.stories = previous_stories
+                raise
+        if self._discard_story_media:
+            for key in orphaned_story_media:
+                self._discard_story_media(key)
 
         return {
             "user_id": user_id,

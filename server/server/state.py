@@ -201,6 +201,21 @@ class CallHistoryRecord:
 
 
 @dataclass(slots=True)
+class StoryRecord:
+    story_id: str
+    owner_user_id: str
+    caption: str
+    audience: str
+    allowed_user_ids: list[str]
+    created_at_ms: int
+    expires_at_ms: int
+    on_profile: bool
+    content_b64: str
+    views: dict[str, int] = field(default_factory=dict)
+    storage_key: str = ""
+
+
+@dataclass(slots=True)
 class AttachmentRecord:
     attachment_id: str
     conversation_id: str
@@ -336,6 +351,8 @@ class InMemoryState:
         self.account_settings_lock = RLock()
         self.conversation_preferences_lock = RLock()
         self.account_features: dict[str, dict[str, object]] = {}
+        self.stories: dict[str, StoryRecord] = {}
+        self.stories_lock = RLock()
         self.attachments: dict[str, AttachmentRecord] = {}
         self.avatar_blobs: dict[str, AvatarBlobRecord] = {}
         # One registration per account, device and platform.
@@ -431,6 +448,7 @@ class InMemoryState:
                 user_id: dict(features)
                 for user_id, features in self.account_features.items()
             },
+            "stories": [asdict(story) for story in self.stories.copy().values()],
             "attachments": [asdict(att) for att in self.attachments.values()],
             "avatar_blobs": [asdict(photo) for photo in self.avatar_blobs.values()],
             "blocked_users": [
@@ -597,6 +615,7 @@ class InMemoryState:
                 for user_id, features in account_features.items()
                 if isinstance(features, dict)
             }
+        self.stories = {entry["story_id"]: StoryRecord(**entry) for entry in payload.get("stories", [])}
 
         self.blocked_users = {}
         for entry in payload.get("blocked_users", []):
@@ -714,6 +733,7 @@ class InMemoryState:
             CREATE TABLE IF NOT EXISTS conversation_reports (report_index BIGINT PRIMARY KEY, conversation_id TEXT NOT NULL, reporter_user_id TEXT NOT NULL, reason TEXT NOT NULL, comment TEXT NOT NULL, created_at_ms BIGINT NOT NULL);
             CREATE TABLE IF NOT EXISTS account_settings (user_id TEXT PRIMARY KEY, payload TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS account_features (user_id TEXT PRIMARY KEY, payload TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS stories (story_id TEXT PRIMARY KEY, owner_user_id TEXT NOT NULL, payload TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS call_history (call_id TEXT PRIMARY KEY, payload TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS history_views (
               user_id TEXT NOT NULL, conversation_id TEXT NOT NULL, payload TEXT NOT NULL,
@@ -803,7 +823,7 @@ class InMemoryState:
             for table in ("users", "devices", "sessions", "conversations", "remote_sessions",
                           "contacts", "attachments", "blocked_users", "conversation_mutes",
                           "drafts", "conversation_flags", "contact_aliases", "contact_notes",
-                          "conversation_reports", "account_settings", "account_features", "call_history", "history_views", "push_tokens"):
+                          "conversation_reports", "account_settings", "account_features", "stories", "call_history", "history_views", "push_tokens"):
                 conn.execute(f"DELETE FROM {table}")
             conn.executemany(
                 "INSERT INTO contact_aliases (owner_user_id, target_user_id, display_name) VALUES (?, ?, ?)",
@@ -828,6 +848,10 @@ class InMemoryState:
             conn.executemany(
                 "INSERT INTO account_features (user_id, payload) VALUES (?, ?)",
                 [(uid, json.dumps(value)) for uid, value in self.account_features.items()],
+            )
+            conn.executemany(
+                "INSERT INTO stories (story_id, owner_user_id, payload) VALUES (?, ?, ?)",
+                [(story.story_id, story.owner_user_id, json.dumps(asdict(story))) for story in self.stories.copy().values()],
             )
             conn.executemany(
                 "INSERT INTO call_history (call_id, payload) VALUES (?, ?)",
@@ -1145,6 +1169,7 @@ class InMemoryState:
             payload["account_settings"] = account_settings
             account_features = {uid: json.loads(value) for uid, value in conn.execute("SELECT user_id, payload FROM account_features")}
             payload["account_features"] = account_features
+            payload["stories"] = [json.loads(row[0]) for row in conn.execute("SELECT payload FROM stories")]
             payload["call_history"] = [json.loads(row[0]) for row in conn.execute("SELECT payload FROM call_history")]
             payload["history_views"] = [json.loads(row[0]) for row in conn.execute("SELECT payload FROM history_views")]
             self._apply_payload(payload)

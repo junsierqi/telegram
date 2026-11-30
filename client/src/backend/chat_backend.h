@@ -228,6 +228,26 @@ public:
         result.error_code = "unsupported_message_type";
         return result;
     }
+    virtual StoryResult publish_story(const StoryOptions&, const std::string&) {
+        StoryResult result;
+        result.error_code = "unsupported_message_type";
+        return result;
+    }
+    virtual StoryListResult list_stories(const std::string&, const std::string&, const std::string& = {}) {
+        StoryListResult result;
+        result.error_code = "unsupported_message_type";
+        return result;
+    }
+    virtual StoryPhotoResult story_photo(const std::string&, bool) {
+        StoryPhotoResult result;
+        result.error_code = "unsupported_message_type";
+        return result;
+    }
+    virtual StoryResult manage_story(const std::string&, const std::string&) {
+        StoryResult result;
+        result.error_code = "unsupported_message_type";
+        return result;
+    }
     virtual AckResult account_delete(const std::string& password, const std::string& two_fa_code = {}) = 0;
     virtual BlockedUsersResult list_blocked_users() {
         return {false, {}, "unsupported", "Blocked users are unavailable for this account service."};

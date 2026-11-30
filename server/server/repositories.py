@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-POSTGRES_SCHEMA_VERSION = 25
+POSTGRES_SCHEMA_VERSION = 26
 
 
 class PostgresStateRepository:
@@ -202,6 +202,7 @@ class PostgresStateRepository:
                     CREATE TABLE IF NOT EXISTS account_features (user_id TEXT PRIMARY KEY, payload TEXT NOT NULL)
                     """
                 )
+                cur.execute("CREATE TABLE IF NOT EXISTS stories (story_id TEXT PRIMARY KEY, owner_user_id TEXT NOT NULL, payload TEXT NOT NULL)")
                 cur.execute("CREATE TABLE IF NOT EXISTS call_history (call_id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
                 cur.execute("""CREATE TABLE IF NOT EXISTS history_views (
                     user_id TEXT NOT NULL, conversation_id TEXT NOT NULL, payload TEXT NOT NULL,
@@ -408,6 +409,11 @@ class PostgresStateRepository:
                     [(uid, json.dumps(value)) for uid, value in payload.get("account_features", {}).items()],
                 )
                 cur.execute("DELETE FROM call_history")
+                cur.execute("DELETE FROM stories")
+                cur.executemany(
+                    "INSERT INTO stories (story_id, owner_user_id, payload) VALUES (%s, %s, %s)",
+                    [(row["story_id"], row["owner_user_id"], json.dumps(row)) for row in payload.get("stories", [])],
+                )
                 cur.executemany(
                     "INSERT INTO call_history (call_id, payload) VALUES (%s, %s)",
                     [(row["call_id"], json.dumps(row)) for row in payload.get("call_history", [])],
@@ -846,6 +852,8 @@ class PostgresStateRepository:
                 account_settings = {uid: json.loads(value) for uid, value in cur.fetchall()}
                 cur.execute("SELECT user_id, payload FROM account_features")
                 account_features = {uid: json.loads(value) for uid, value in cur.fetchall()}
+                cur.execute("SELECT payload FROM stories")
+                stories = [json.loads(row[0]) for row in cur.fetchall()]
                 cur.execute("SELECT payload FROM call_history")
                 call_history = [json.loads(row[0]) for row in cur.fetchall()]
                 cur.execute("SELECT payload FROM history_views")
@@ -864,6 +872,7 @@ class PostgresStateRepository:
                     "conversation_reports": conversation_reports,
                     "account_settings": account_settings,
                     "account_features": account_features,
+                    "stories": stories,
                     "call_history": call_history,
                     "history_views": history_views,
                     "conversation_flags": conversation_flags,

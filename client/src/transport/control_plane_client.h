@@ -254,6 +254,11 @@ public:
     [[nodiscard]] AccountExportResult account_export();
     [[nodiscard]] backend::AccountArchiveIndex account_archive_index(const std::string& after_chat_id,
         bool include_chats, const std::vector<std::string>& sections) override;
+    [[nodiscard]] backend::StoryResult publish_story(const backend::StoryOptions& options, const std::string& png) override;
+    [[nodiscard]] backend::StoryListResult list_stories(const std::string& owner, const std::string& section,
+        const std::string& before = {}) override;
+    [[nodiscard]] backend::StoryPhotoResult story_photo(const std::string& id, bool mark_viewed) override;
+    [[nodiscard]] backend::StoryResult manage_story(const std::string& id, const std::string& operation) override;
     [[nodiscard]] AckResult account_delete(const std::string& password,
                                            const std::string& two_fa_code = {});
     [[nodiscard]] backend::BlockedUsersResult list_blocked_users() override;

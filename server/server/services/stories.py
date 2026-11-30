@@ -1,0 +1,191 @@
+from __future__ import annotations
+
+import base64
+import binascii
+import secrets
+import struct
+import time
+from dataclasses import replace
+from typing import Callable
+
+from ..protocol import ErrorCode, ServiceError
+from ..state import InMemoryState, StoryRecord
+from .attachment_store import AttachmentBlobStore
+
+
+class StoriesService:
+    def __init__(self, state: InMemoryState, blobs: AttachmentBlobStore, clock: Callable[[], float] = time.time):
+        self._state = state
+        self._blobs = blobs
+        self._clock = clock
+
+    def _now(self) -> int:
+        return int(self._clock() * 1000)
+
+    @staticmethod
+    def _png(encoded: str) -> bytes:
+        if not isinstance(encoded, str) or not encoded or len(encoded) > 12 * 1024 * 1024:
+            raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD, "Choose a PNG image of up to 8 MB.")
+        try:
+            image = base64.b64decode(encoded, validate=True)
+        except (ValueError, binascii.Error) as error:
+            raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD) from error
+        if (not 45 <= len(image) <= 8 * 1024 * 1024 or not image.startswith(b"\x89PNG\r\n\x1a\n")
+                or image[8:16] != b"\x00\x00\x00\x0dIHDR"
+                or not image.endswith(b"\x00\x00\x00\x00IEND\xaeB\x60\x82")):
+            raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD, "Choose a valid PNG image.")
+        width, height = struct.unpack(">II", image[16:24])
+        if not 0 < width <= 4096 or not 0 < height <= 4096:
+            raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD, "Choose a photo up to 4096 pixels on either side.")
+        return image
+
+    def publish(self, viewer: str, caption: str, audience: str, selected: list[str], hours: int,
+                on_profile: bool, photo: str) -> dict:
+        if (not isinstance(caption, str) or len(caption.encode("utf-16-le", errors="surrogatepass")) > 4096
+                or not isinstance(audience, str) or audience not in {"public", "contacts", "selected", "only_me"}
+                or type(hours) is not int or hours not in {6, 12, 24, 48} or type(on_profile) is not bool
+                or not isinstance(selected, list) or len(selected) > 100
+                or any(not isinstance(target, str) or target == viewer or target not in self._state.users for target in selected)
+                or (audience == "selected") != bool(selected)):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Choose a valid story audience and expiration.")
+        contents = self._png(photo)
+        now = self._now()
+        story_id = "story_" + secrets.token_hex(16)
+        record = StoryRecord(story_id, viewer, caption, audience, sorted(set(selected)), now,
+                             now + hours * 3600_000, on_profile, photo)
+        with self._state.stories_lock:
+            if viewer not in self._state.users:
+                raise ServiceError(ErrorCode.UNKNOWN_USER)
+            try:
+                key = self._blobs.put(story_id, contents)
+            except OSError:
+                raise ServiceError(ErrorCode.UNKNOWN, "The photo could not be saved.") from None
+            if key:
+                record = replace(record, storage_key=key, content_b64="")
+            self._state.stories[story_id] = record
+            try:
+                self._save()
+            except ServiceError:
+                del self._state.stories[story_id]
+                self.discard_media(key)
+                raise
+            return self._descriptor(record, viewer)
+
+    def list(self, viewer: str, owner: str, section: str, before: str) -> dict:
+        if (not isinstance(owner, str) or not isinstance(section, str) or section not in {"active", "profile", "archive"}
+                or not isinstance(before, str) or len(before) > 64
+                or (section != "active" and not owner)):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        if section == "archive" and viewer != owner:
+            raise ServiceError(ErrorCode.CONVERSATION_ACCESS_DENIED)
+        cursor = None
+        if before:
+            timestamp, separator, story_id = before.partition(".")
+            if not separator or not timestamp.isascii() or not timestamp.isdigit() or len(story_id) != 38:
+                raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+            cursor = (int(timestamp), story_id)
+        now = self._now()
+        with self._state.stories_lock:
+            contacts = set(self._state.contacts.get(viewer, ())) | {viewer}
+            rows = [
+                story for story in self._state.stories.values()
+                if (story.owner_user_id == owner if owner else story.owner_user_id in contacts)
+                and (cursor is None or (story.created_at_ms, story.story_id) < cursor)
+                and self._visible(story, viewer, now)
+                and ((section == "active" and now < story.expires_at_ms)
+                     or (section == "profile" and story.on_profile)
+                     or (section == "archive" and now >= story.expires_at_ms))
+            ]
+            rows.sort(key=lambda item: (item.created_at_ms, item.story_id), reverse=True)
+            page = rows[:50]
+            return {"stories": [self._descriptor(story, viewer) for story in page],
+                    "next_before": f"{page[-1].created_at_ms}.{page[-1].story_id}" if len(rows) > len(page) else ""}
+
+    def photo(self, viewer: str, story_id: str, mark_viewed: bool) -> str:
+        if type(mark_viewed) is not bool:
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        with self._state.stories_lock:
+            now = self._now()
+            story = self._require(story_id)
+            if not self._visible(story, viewer, now):
+                raise ServiceError(ErrorCode.UNKNOWN_MESSAGE)
+            try:
+                photo = base64.b64encode(self._blobs.get(story.storage_key)).decode("ascii") if story.storage_key else story.content_b64
+            except OSError:
+                raise ServiceError(ErrorCode.UNKNOWN, "The story photo could not be loaded.") from None
+            if mark_viewed and viewer != story.owner_user_id and viewer not in story.views:
+                views = {**story.views, viewer: now}
+                self._replace(story, replace(story, views=views))
+            return photo
+
+    def manage(self, owner: str, story_id: str, operation: str) -> dict:
+        if not isinstance(operation, str) or operation not in {"delete", "add_to_profile", "remove_from_profile"}:
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        with self._state.stories_lock:
+            story = self._require(story_id)
+            if story.owner_user_id != owner:
+                raise ServiceError(ErrorCode.UNKNOWN_MESSAGE)
+            if operation == "delete":
+                del self._state.stories[story_id]
+                try:
+                    self._save()
+                except ServiceError:
+                    self._state.stories[story_id] = story
+                    raise
+                self.discard_media(story.storage_key)
+                return {"story_id": story_id, "removed": True}
+            updated = replace(story, on_profile=operation == "add_to_profile")
+            self._replace(story, updated)
+            return {**self._descriptor(updated, owner), "removed": False}
+
+    def _visible(self, story: StoryRecord, viewer: str, now: int) -> bool:
+        owner = story.owner_user_id
+        if owner == viewer:
+            return True
+        if (owner not in self._state.users or (now >= story.expires_at_ms and not story.on_profile)
+                or any(entry.target_user_id == viewer for entry in self._state.blocked_users.get(owner, ()))
+                or any(entry.target_user_id == owner for entry in self._state.blocked_users.get(viewer, ()))):
+            return False
+        if story.audience == "contacts":
+            return viewer in self._state.contacts.get(owner, ())
+        if story.audience == "selected":
+            return viewer in story.allowed_user_ids
+        return story.audience == "public"
+
+    def _require(self, story_id: str) -> StoryRecord:
+        if not isinstance(story_id, str) or len(story_id) != 38:
+            raise ServiceError(ErrorCode.UNKNOWN_MESSAGE)
+        story = self._state.stories.get(story_id)
+        if story is None:
+            raise ServiceError(ErrorCode.UNKNOWN_MESSAGE)
+        return story
+
+    @staticmethod
+    def _descriptor(story: StoryRecord, viewer: str) -> dict:
+        own = viewer == story.owner_user_id
+        return {
+            "story_id": story.story_id, "owner_user_id": story.owner_user_id, "caption": story.caption,
+            "created_at_ms": story.created_at_ms, "expires_at_ms": story.expires_at_ms,
+            "on_profile": story.on_profile, "viewed": own or viewer in story.views,
+            "audience": story.audience if own else "", "view_count": len(story.views) if own else -1,
+        }
+
+    def _save(self) -> None:
+        try:
+            self._state.save_runtime_state()
+        except Exception:
+            raise ServiceError(ErrorCode.UNKNOWN, "The story could not be saved. Try again.") from None
+
+    def _replace(self, previous: StoryRecord, updated: StoryRecord) -> None:
+        self._state.stories[previous.story_id] = updated
+        try:
+            self._save()
+        except ServiceError:
+            self._state.stories[previous.story_id] = previous
+            raise
+
+    def discard_media(self, storage_key: str) -> None:
+        try:
+            self._blobs.discard(storage_key)
+        except OSError:
+            pass

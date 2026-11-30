@@ -15570,6 +15570,13 @@ protected:
         auto* content=new QWidget();content->setObjectName("profileModalContent");auto* contentLayout=new QVBoxLayout(content);contentLayout->setContentsMargins(0,0,0,0);contentLayout->setSpacing(0);contentLayout->addSpacing(128);scroll->setWidget(content);
         auto* fields_block=new QWidget(content);fields_block->setObjectName("profileModalFields");auto* fields_layout=new QVBoxLayout(fields_block);fields_layout->setContentsMargins(0,7,0,13);fields_layout->setSpacing(0);contentLayout->addWidget(fields_block);
         auto* divider=new NativeSettingsDivider();divider->setObjectName("profileDivider");contentLayout->addWidget(divider);
+        if (uses_project_backend()) {
+            auto* project_stories = native_settings_row(contentLayout, "Stories", {}, "story_recent");
+            project_stories->setObjectName("projectProfileStories");
+            connect(project_stories, &QPushButton::clicked, dlg, [this, valid] {
+                if (valid()) show_project_story_collection();
+            });
+        }
         auto* archive=new NativeSettingsRow("Story Archive",{},line_icon("story_archive",32,native_settings_body_ink()));archive->setObjectName("profileStoryArchive");archive->setProperty("nativeSettingsIcon","story_archive");archive->setProperty("nativeSettingsIconTone","body");archive->setFixedHeight(38);archive->setProperty("nativeSettingsTextFontSize",13);archive->setProperty("nativeSettingsValueFontSize",14);archive->setProperty("nativeSettingsValueTextTop",10);archive->setProperty("nativeSettingsTextLeft",79);archive->setProperty("nativeSettingsTextTop",10);archive->setProperty("nativeSettingsRightPadding",8);archive->setProperty("nativeSettingsValueRightPadding",23);archive->setProperty("nativeSettingsIconSize",32);archive->setProperty("nativeSettingsIconLeft",20);archive->setTrailingChevron(false);archive->setStyleSheet("QPushButton {background:transparent;border:none;padding:0;min-height:0;}");archive->hide();contentLayout->addWidget(archive);
         QObject::connect(archive,&QPushButton::clicked,dlg,[this,page=QPointer<QDialog>(dlg),valid]{if(page&&valid())show_own_story_archive(page);});
         auto* recent=new NativeSettingsRow("Recent Stories",{},line_icon("story_recent",32,native_settings_body_ink()));recent->setObjectName("profileStoryRecent");recent->setProperty("nativeSettingsIcon","story_recent");recent->setProperty("nativeSettingsIconTone","body");recent->setFixedHeight(38);recent->setProperty("nativeSettingsTextFontSize",13);recent->setProperty("nativeSettingsTextLeft",79);recent->setProperty("nativeSettingsTextTop",10);recent->setProperty("nativeSettingsIconSize",32);recent->setProperty("nativeSettingsIconLeft",20);recent->setTrailingChevron(false);recent->setStyleSheet("QPushButton {background:transparent;border:none;padding:0;min-height:0;}");recent->hide();contentLayout->addWidget(recent);auto* strip=new desktop_ui::NativeStoryRecentThumbnails(recent);strip->setObjectName("profileStoryRecentThumbnails");
@@ -20769,32 +20776,331 @@ protected:
         }).detach();
     }
 
-    void publish_story_from_dialog() {
-        if (!client_) {
-            statusBar()->showMessage("Stories require login", 2200);
-            return;
-        }
-        bool ok = false;
-        const QString title = get_text(
-            this, "New Story", "Title", QLineEdit::Normal, QStringLiteral("Desktop story"), &ok);
-        if (!ok || title.trimmed().isEmpty()) return;
-        const QString text = get_text(
-            this, "New Story", "Text", QLineEdit::Normal, QString(), &ok);
-        if (!ok) return;
-        auto client = client_;
-        std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, title = str(title.trimmed()), text = str(text)] {
-            const auto result = client->account_features_update("", title, text, "", "");
-            QMetaObject::invokeMethod(qApp, [this, result, window_guard, client] {
-                if (!window_guard || client_ != client) return;
-                if (!result.ok) {
-                    statusBar()->showMessage("Story failed: "
-                        + qstr(result.error_code + " " + result.error_message), 3200);
+    void publish_story_from_dialog(std::function<void()> refreshed = {}) {
+        if (!uses_project_backend() || store_.current_user_id().empty()) return;
+        const auto sheet = native_settings_sheet("Post Story", "projectStoryPublish", 580);
+        const auto page = QPointer<QDialog>(sheet.dialog);
+        const auto client = client_;
+        const auto actor = store_.current_user_id();
+        const auto generation = session_generation_;
+        const auto valid = [this, page, client, actor, generation] {
+            return page && !shutting_down_ && client_ == client && session_generation_ == generation && store_.current_user_id() == actor;
+        };
+        auto* choose = native_settings_row(sheet.body, "Choose photo", {}, "story_save");
+        choose->setObjectName("storyChoosePhoto");
+        auto* preview = new QLabel();
+        preview->setObjectName("storyPhotoPreview");
+        preview->setAlignment(Qt::AlignCenter);
+        preview->hide();
+        sheet.body->addWidget(preview);
+        const auto png = std::make_shared<QByteArray>();
+        auto* status = new QLabel();
+        status->setObjectName("storyPublishStatus");
+        status->setWordWrap(true);
+        status->setTextFormat(Qt::PlainText);
+        status->setContentsMargins(22, 6, 22, 6);
+        auto* controls = new QWidget();
+        auto* fields = new QVBoxLayout(controls);
+        fields->setContentsMargins(22, 8, 22, 8);
+        auto* caption = new QTextEdit();
+        caption->setObjectName("storyCaption");
+        caption->setPlaceholderText("Add a caption");
+        caption->setAcceptRichText(false);
+        caption->setFixedHeight(75);
+        fields->addWidget(caption);
+        auto* audience = new QComboBox();
+        audience->setObjectName("storyAudience");
+        audience->setAccessibleName("Who can see this story");
+        audience->addItem("My Contacts", "contacts");
+        audience->addItem("Everyone", "public");
+        audience->addItem("Selected Contacts", "selected");
+        audience->addItem("Only Me", "only_me");
+        fields->addWidget(audience);
+        auto* recipients = new QListWidget();
+        recipients->setObjectName("storyRecipients");
+        recipients->setAccessibleName("Contacts who can see this story");
+        recipients->setSelectionMode(QAbstractItemView::MultiSelection);
+        recipients->setMaximumHeight(150);
+        recipients->hide();
+        fields->addWidget(recipients);
+        auto* duration = new QComboBox();
+        duration->setObjectName("storyDuration");
+        duration->setAccessibleName("Story duration");
+        for (const int hours : {6, 12, 24, 48}) duration->addItem(QString("%1 hours").arg(hours), hours);
+        duration->setCurrentIndex(2);
+        fields->addWidget(duration);
+        auto* profile = new NativeCheckBox("Keep on My Profile");
+        profile->setChecked(true);
+        profile->setObjectName("storyKeepOnProfile");
+        fields->addWidget(profile);
+        sheet.body->addWidget(controls);
+        sheet.body->addWidget(status);
+        auto* publish = new NativeBoxButton("Post Story");
+        publish->setObjectName("storyPublish");
+        publish->setEnabled(false);
+        sheet.body->addWidget(publish, 0, Qt::AlignRight);
+        connect(choose, &QPushButton::clicked, page, [this, page, valid, preview, status, png, publish] {
+            if (!valid()) return;
+            const auto path = args_.ui_workflow_smoke && !args_.smoke_save_dir.empty()
+                ? QDir(qstr(args_.smoke_save_dir)).filePath("story-publish.png")
+                : QFileDialog::getOpenFileName(page, "Choose photo", {}, "Images (*.png *.jpg *.jpeg *.webp)");
+            if (path.isEmpty() || !valid()) return;
+            QImageReader reader(path);
+            reader.setAutoTransform(true);
+            const auto size = reader.size();
+            if (size.width() > 1920 || size.height() > 1920) reader.setScaledSize(size.scaled(1920, 1920, Qt::KeepAspectRatio));
+            auto image = reader.read();
+            const auto encode = [](const QImage& photo) {
+                QByteArray bytes;
+                QBuffer buffer(&bytes);
+                if (!buffer.open(QIODevice::WriteOnly) || !photo.save(&buffer, "PNG")) bytes.clear();
+                return bytes;
+            };
+            auto bytes = image.isNull() ? QByteArray() : encode(image);
+            if (bytes.size() > 8 * 1024 * 1024) {
+                image = image.scaled(1280, 1280, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+                bytes = encode(image);
+            }
+            if (bytes.isEmpty()) { status->setText("This photo could not be loaded."); return; }
+            *png = std::move(bytes);
+            preview->setPixmap(QPixmap::fromImage(image.scaled(280, 140, Qt::KeepAspectRatio, Qt::SmoothTransformation)));
+            preview->show();
+            preview->setProperty("storyPhotoSelected", true);
+            publish->setEnabled(true);
+            status->clear();
+        });
+        connect(audience, &QComboBox::currentIndexChanged, page, [this, page, valid, audience, recipients, status] {
+            const bool selected = audience->currentData().toString() == "selected";
+            recipients->setVisible(selected);
+            if (!selected || !valid() || recipients->count()) return;
+            run_project_invite_task(page, [](auto& backend) { return backend.list_contacts(); },
+                [valid, recipients, status](const auto& result) {
+                    if (!valid()) return;
+                    if (!result.ok) { status->setText("Contacts could not be loaded."); return; }
+                    for (const auto& contact : result.contacts) {
+                        auto* row = new QListWidgetItem(qstr(contact.display_name), recipients);
+                        row->setData(Qt::UserRole, qstr(contact.user_id));
+                    }
+                });
+        });
+        connect(publish, &QPushButton::clicked, page, [this, page, valid, actor, refreshed, choose, controls, publish,
+                                                      status, caption, audience, recipients, duration, profile, png] {
+            if (!valid() || png->isEmpty()) return;
+            const auto text = caption->toPlainText();
+            if (text.size() > 2048) { status->setText("Shorten the caption to 2048 characters."); return; }
+            backend::StoryOptions options;
+            options.caption = str(text);
+            options.audience = str(audience->currentData().toString());
+            options.duration_hours = duration->currentData().toInt();
+            options.on_profile = profile->isChecked();
+            if (options.audience == "selected") {
+                for (const auto* row : recipients->selectedItems()) options.selected_user_ids.push_back(str(row->data(Qt::UserRole).toString()));
+                if (options.selected_user_ids.empty() || options.selected_user_ids.size() > 100) {
+                    status->setText("Select between 1 and 100 contacts.");
                     return;
                 }
-                statusBar()->showMessage(
-                    QStringLiteral("Story published: %1 total").arg(result.stories_count), 2400);
-            }, Qt::QueuedConnection);
-        }).detach();
+            }
+            publish->setEnabled(false);
+            choose->setEnabled(false);
+            controls->setEnabled(false);
+            status->setText("Uploading photo…");
+            run_project_invite_task(page, [options, bytes = png->toStdString()](auto& backend) {
+                return backend.publish_story(options, bytes);
+            }, [this, page, valid, actor, refreshed, choose, controls, publish, status](const auto& result) {
+                if (!valid()) return;
+                if (!result.ok || result.story.owner_user_id != actor) {
+                    status->setText(qstr(result.error_message.empty() ? "The story could not be published." : result.error_message));
+                    choose->setEnabled(true);
+                    controls->setEnabled(true);
+                    publish->setEnabled(true);
+                    return;
+                }
+                page->accept();
+                if (refreshed) refreshed();
+                show_native_toast("Story posted", this);
+            });
+        });
+        present_dialog(page);
+    }
+
+    void show_project_story_photo(const backend::StoryItem& item, std::function<void()> refreshed) {
+        const auto sheet = native_settings_sheet("Story", "projectStoryPhoto", 640);
+        const auto page = QPointer<QDialog>(sheet.dialog);
+        const auto provider = client_;
+        const auto actor = store_.current_user_id();
+        const auto generation = session_generation_;
+        const auto valid = [this, page, provider, actor, generation] {
+            return page && !shutting_down_ && client_ == provider && session_generation_ == generation && store_.current_user_id() == actor;
+        };
+        auto* status = new QLabel("Loading photo…");
+        status->setObjectName("projectStoryPhotoStatus");
+        status->setTextFormat(Qt::PlainText);
+        status->setWordWrap(true);
+        status->setContentsMargins(22, 8, 22, 8);
+        sheet.body->addWidget(status);
+        auto* actions = new QWidget();
+        actions->hide();
+        auto* footer = new QHBoxLayout(actions);
+        footer->setContentsMargins(16, 8, 16, 8);
+        auto* profile = new NativeBoxButton(item.on_profile ? "Remove from Profile" : "Add to Profile");
+        auto* remove = new NativeBoxButton("Delete Story");
+        profile->setObjectName("projectStoryProfile");
+        remove->setObjectName("projectStoryDelete");
+        footer->addWidget(profile);
+        footer->addStretch();
+        footer->addWidget(remove);
+        sheet.body->addWidget(actions);
+        const auto manage = [this, page, valid, item, refreshed, actions, status](std::string operation) {
+            if (!valid() || !actions->isEnabled()) return;
+            actions->setEnabled(false);
+            run_project_invite_task(page, [id = item.id, operation](auto& backend) {
+                return backend.manage_story(id, operation);
+            }, [page, valid, refreshed, actions, status](const auto& result) {
+                if (!valid()) return;
+                if (!result.ok) {
+                    actions->setEnabled(true);
+                    status->setText(qstr(result.error_message.empty() ? "The story could not be updated." : result.error_message));
+                    return;
+                }
+                page->accept();
+                if (refreshed) refreshed();
+            });
+        };
+        connect(profile, &QPushButton::clicked, page, [item, manage] {
+            manage(item.on_profile ? "remove_from_profile" : "add_to_profile");
+        });
+        connect(remove, &QPushButton::clicked, page, [this, page, valid, manage] {
+            if (!valid()) return;
+            auto* confirm = new NativeMessageDialog(this, {}, "Delete this story?", QMessageBox::Yes | QMessageBox::No,
+                QMessageBox::NoButton, "Delete", "Cancel");
+            confirm->setObjectName("deleteProjectStory");
+            confirm->setAttribute(Qt::WA_DeleteOnClose);
+            connect(page, &QDialog::finished, confirm, &QDialog::reject);
+            confirm->setConfirmationHandler([guard = QPointer<NativeMessageDialog>(confirm), manage] {
+                if (!guard) return;
+                guard->accept();
+                manage("delete");
+            });
+            present_dialog(confirm);
+        });
+        present_dialog(page);
+        run_project_invite_task(page, [id = item.id](auto& backend) { return backend.story_photo(id, true); },
+            [this, page, valid, item, actor, status, actions, body = sheet.body](const auto& result) {
+                if (!valid()) return;
+                auto image = result.ok ? QImage::fromData(QByteArray::fromStdString(result.contents), "PNG") : QImage();
+                if (image.isNull()) {
+                    status->setText(qstr(result.error_message.empty() ? "This story is no longer available." : result.error_message));
+                    return;
+                }
+                desktop_ui::NativeStoryPhoto photo;
+                photo.id = qstr(item.id);
+                photo.image = std::move(image);
+                photo.posted = QDateTime::fromMSecsSinceEpoch(item.created_at_ms);
+                photo.caption.text = qstr(item.caption);
+                if (item.view_count >= 0) photo.views = item.view_count;
+                auto* viewer = new desktop_ui::NativeStoriesPhotoViewer({photo}, 0, {}, page);
+                viewer->setObjectName("projectStoryViewer");
+                viewer->setMinimumHeight(390);
+                viewer->contextValid = valid;
+                viewer->closedRequested = [page] { if (page) page->reject(); };
+                viewer->setPaused(true);
+                body->insertWidget(0, viewer);
+                status->clear();
+                actions->setVisible(item.owner_user_id == actor);
+            });
+    }
+
+    void show_project_story_collection() {
+        if (!uses_project_backend() || store_.current_user_id().empty()) return;
+        const auto sheet = native_settings_sheet("Stories", "projectStoryCollection", 560);
+        const auto page = QPointer<QDialog>(sheet.dialog);
+        const auto actor = store_.current_user_id();
+        const auto provider = client_;
+        const auto generation = session_generation_;
+        const auto valid = [this, page, actor, provider, generation] {
+            return page && !shutting_down_ && client_ == provider && session_generation_ == generation && store_.current_user_id() == actor;
+        };
+        auto* toolbar = new QWidget();
+        auto* layout = new QHBoxLayout(toolbar);
+        layout->setContentsMargins(22, 8, 22, 8);
+        auto* filter = new QComboBox();
+        filter->setObjectName("projectStoryFilter");
+        filter->setAccessibleName("Story collection");
+        filter->addItem("Recent Stories", "active");
+        filter->addItem("On My Profile", "profile");
+        filter->addItem("Story Archive", "archive");
+        filter->addItem("Contacts", "feed");
+        auto* post = new NativeBoxButton("Post Story");
+        post->setObjectName("newProjectStory");
+        layout->addWidget(filter, 1);
+        layout->addWidget(post);
+        sheet.body->addWidget(toolbar);
+        auto* status = new QLabel();
+        status->setObjectName("projectStoriesStatus");
+        status->setTextFormat(Qt::PlainText);
+        status->setWordWrap(true);
+        status->setContentsMargins(22, 8, 22, 8);
+        sheet.body->addWidget(status);
+        auto* articles = new QWidget();
+        auto* rows = new QVBoxLayout(articles);
+        rows->setContentsMargins(0, 0, 0, 0);
+        rows->setSpacing(0);
+        sheet.body->addWidget(articles);
+        auto* more = new NativeBoxButton("Show more");
+        more->setObjectName("moreProjectStories");
+        more->hide();
+        sheet.body->addWidget(more, 0, Qt::AlignHCenter);
+        struct Collection { int generation = 0; std::string before; bool pending = false; };
+        const auto state = std::make_shared<Collection>();
+        auto load = std::make_shared<std::function<void(bool)>>();
+        const std::weak_ptr<std::function<void(bool)>> weak = load;
+        *load = [this, page, valid, state, actor, filter, status, rows, more, weak](bool append) {
+            if (!valid() || (append && (state->pending || state->before.empty()))) return;
+            const auto section = str(filter->currentData().toString());
+            if (!append) {
+                while (auto* item = rows->takeAt(0)) {
+                    if (auto* widget = item->widget()) { widget->hide(); widget->deleteLater(); }
+                    delete item;
+                }
+                state->before.clear();
+            }
+            const auto cursor = state->before;
+            const auto request = ++state->generation;
+            state->pending = true;
+            status->setText("Loading stories…");
+            more->setEnabled(false);
+            run_project_invite_task(page, [actor, section, cursor](auto& backend) {
+                return backend.list_stories(section == "feed" ? std::string() : actor, section == "feed" ? "active" : section, cursor);
+            }, [this, page, valid, state, status, rows, more, weak, request, cursor](const auto& result) {
+                if (!valid() || request != state->generation) return;
+                state->pending = false;
+                if (!result.ok || (!result.next_before.empty() && result.next_before == cursor)) {
+                    status->setText(qstr(result.error_message.empty() ? "Stories could not be loaded." : result.error_message));
+                    more->setEnabled(true);
+                    return;
+                }
+                for (const auto& item : result.stories) {
+                    const auto label = item.caption.empty() ? QString("Photo Story") : qstr(item.caption);
+                    const auto posted = QLocale().toString(QDateTime::fromMSecsSinceEpoch(item.created_at_ms), QLocale::ShortFormat);
+                    auto* row = native_settings_row(rows, label, posted, "story_recent");
+                    row->setObjectName("storyEntry_" + qstr(item.id));
+                    connect(row, &QPushButton::clicked, page, [this, valid, item, weak] {
+                        if (valid()) show_project_story_photo(item, [weak] { if (const auto refresh = weak.lock()) (*refresh)(false); });
+                    });
+                }
+                state->before = result.next_before;
+                status->setText(rows->count() ? QString() : QString("No stories here yet."));
+                more->setVisible(!state->before.empty());
+                more->setEnabled(true);
+            });
+        };
+        connect(filter, &QComboBox::currentIndexChanged, page, [load] { (*load)(false); });
+        connect(more, &QPushButton::clicked, page, [load] { (*load)(true); });
+        connect(post, &QPushButton::clicked, page, [this, load, valid] {
+            if (valid()) publish_story_from_dialog([load] { (*load)(false); });
+        });
+        present_dialog(page);
+        (*load)(false);
     }
 
     void send_gift_to_selected_chat() {
@@ -31634,6 +31940,58 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 modal_host_->dismissAll();
                 if (native_toast_) native_toast_->hide();
                 std::cout << "[ok ] desktop created, updated and scheduled live checklists\n";
+                QImage story_fixture(8, 6, QImage::Format_RGB32);
+                story_fixture.fill(QColor("#4477bb"));
+                require(story_fixture.save(QDir(qstr(args_.smoke_save_dir)).filePath("story-publish.png"), "PNG"),
+                        "story photo fixture could not be prepared");
+                show_profile_reference_dialog();
+                auto* story_profile = first_top_level("profileModal");
+                auto* story_entry = story_profile ? story_profile->findChild<QPushButton*>("projectProfileStories") : nullptr;
+                require(story_entry, "My Profile omitted its real Stories entry");
+                story_entry->click();
+                auto* stories = first_top_level("projectStoryCollection");
+                require(stories, "Stories did not open from My Profile");
+                auto* new_story = stories->findChild<QPushButton*>("newProjectStory");
+                require(new_story, "Stories omitted the Post Story action");
+                new_story->click();
+                auto* story_editor = first_top_level("projectStoryPublish");
+                require(story_editor, "Story editor did not open");
+                story_editor->findChild<QPushButton*>("storyChoosePhoto")->click();
+                require(story_editor->findChild<QLabel*>("storyPhotoPreview")->property("storyPhotoSelected").toBool(),
+                        "Story editor did not preview the selected photo");
+                story_editor->findChild<QTextEdit*>("storyCaption")->setPlainText("Story posted from desktop");
+                auto* audience = story_editor->findChild<QComboBox*>("storyAudience");
+                audience->setCurrentIndex(audience->findData("only_me"));
+                story_editor->findChild<QPushButton*>("storyPublish")->click();
+                require(wait_for([] { return !first_top_level("projectStoryPublish"); }),
+                        "publishing the story from desktop was not acknowledged");
+                const auto live_stories = client_->list_stories("u_alice", "active");
+                require(live_stories.ok && live_stories.stories.size() == 1, "the story was not visible to its owner");
+                const auto story = live_stories.stories.front();
+                require(story.caption == "Story posted from desktop" && story.audience == "only_me" && story.on_profile
+                        && member->story_photo(story.id, true).error_code == "unknown_message",
+                        "story publication widened the selected audience or failed to keep it on the profile");
+                const auto row_id = "storyEntry_" + qstr(story.id);
+                require(wait_for([&] { return stories->findChild<QPushButton*>(row_id); }), "published story did not refresh its collection");
+                stories->findChild<QPushButton*>(row_id)->click();
+                auto* story_photo = first_top_level("projectStoryPhoto");
+                require(story_photo && wait_for([&] { return story_photo->findChild<QWidget*>("projectStoryViewer"); }),
+                        "published story photo could not be opened");
+                auto* viewer = dynamic_cast<desktop_ui::NativeStoriesPhotoViewer*>(story_photo->findChild<QWidget*>("projectStoryViewer"));
+                require(viewer && viewer->currentMediaFrame().pixelColor(2, 2) == QColor("#4477bb"),
+                        "story viewer did not display the photo returned by the service");
+                story_photo->findChild<QPushButton*>("projectStoryDelete")->click();
+                auto* delete_story = dynamic_cast<NativeMessageDialog*>(first_top_level("deleteProjectStory"));
+                require(delete_story, "story deletion did not ask for confirmation");
+                delete_story->standardButton(QMessageBox::No)->click();
+                require(client_->story_photo(story.id, false).ok, "cancelling story deletion removed the photo");
+                story_photo->findChild<QPushButton*>("projectStoryProfile")->click();
+                require(wait_for([] { return !first_top_level("projectStoryPhoto"); })
+                        && client_->list_stories("u_alice", "profile").stories.empty(),
+                        "removing a story from the profile did not update the service");
+                modal_host_->dismissAll();
+                if (native_toast_) native_toast_->hide();
+                std::cout << "[ok ] desktop published, opened and changed the profile placement of a private photo story\n";
             }
             const auto former_client = client_;
             const auto before_advanced = advanced_log_->toPlainText();

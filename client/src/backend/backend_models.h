@@ -578,6 +578,40 @@ struct AccountArchiveIndex : AckResult {
     std::string next_after_chat_id;
 };
 
+struct StoryItem {
+    std::string id;
+    std::string owner_user_id;
+    std::string caption;
+    std::string audience;
+    long long created_at_ms {0};
+    long long expires_at_ms {0};
+    bool on_profile {false};
+    bool viewed {false};
+    int view_count {-1};
+};
+
+struct StoryOptions {
+    std::string caption;
+    std::string audience {"contacts"};
+    std::vector<std::string> selected_user_ids;
+    int duration_hours {24};
+    bool on_profile {true};
+};
+
+struct StoryResult : AckResult {
+    StoryItem story;
+    bool removed {false};
+};
+
+struct StoryListResult : AckResult {
+    std::vector<StoryItem> stories;
+    std::string next_before;
+};
+
+struct StoryPhotoResult : AckResult {
+    std::string contents;
+};
+
 struct PollActionResult {
     bool ok {false};
     std::string conversation_id;

@@ -2265,6 +2265,100 @@ backend::AccountArchiveIndex ControlPlaneClient::account_archive_index(const std
     return result;
 }
 
+static std::optional<JsonObject> story_payload(const std::optional<std::string>& response,
+    std::string_view expected_type, AckResult& result) {
+    if (!response) { result.error_code = "transport_error"; return {}; }
+    auto body = parse_payload(*response);
+    if (!body) { result.error_code = "bad_response"; return {}; }
+    if (extract_type(*response) != expected_type) {
+        result.error_code = extract_string(*body, "code");
+        result.error_message = extract_string(*body, "message");
+        return {};
+    }
+    return body;
+}
+
+static backend::StoryItem story_item(const JsonObject& body) {
+    backend::StoryItem item;
+    item.id = extract_string(body, "story_id");
+    item.owner_user_id = extract_string(body, "owner_user_id");
+    item.caption = extract_string(body, "caption");
+    item.audience = extract_string(body, "audience");
+    item.created_at_ms = extract_number(body, "created_at_ms");
+    item.expires_at_ms = extract_number(body, "expires_at_ms");
+    item.on_profile = extract_bool(body, "on_profile");
+    item.viewed = extract_bool(body, "viewed");
+    item.view_count = static_cast<int>(std::clamp(extract_number(body, "view_count"), -1LL, 2147483647LL));
+    return item;
+}
+
+backend::StoryResult ControlPlaneClient::publish_story(const backend::StoryOptions& options, const std::string& png) {
+    const auto request = "{\"caption\":" + quote(options.caption) + ",\"audience\":" + quote(options.audience)
+        + ",\"selected_user_ids\":" + quote_string_array(options.selected_user_ids)
+        + ",\"duration_hours\":" + std::to_string(options.duration_hours)
+        + ",\"on_profile\":" + (options.on_profile ? "true" : "false")
+        + ",\"content_b64\":" + quote(base64_encode(png)) + '}';
+    backend::StoryResult result;
+    const auto payload = story_payload(send_and_wait("story_publish_request", request), "story_updated", result);
+    if (!payload) return result;
+    result.story = story_item(*payload);
+    result.ok = !result.story.id.empty() && !result.story.owner_user_id.empty();
+    if (!result.ok) result.error_code = "bad_response";
+    return result;
+}
+
+backend::StoryListResult ControlPlaneClient::list_stories(const std::string& owner, const std::string& section,
+    const std::string& before) {
+    const auto request = "{\"owner_user_id\":" + quote(owner) + ",\"section\":" + quote(section)
+        + ",\"before\":" + quote(before) + '}';
+    backend::StoryListResult result;
+    const auto payload = story_payload(send_and_wait("story_list_request", request), "story_list_response", result);
+    if (!payload) return result;
+    const auto* rows = find_member(*payload, "stories");
+    if (!rows || !rows->is_array() || rows->as_array()->size() > 50) { result.error_code = "bad_response"; return result; }
+    for (const auto& row : *rows->as_array()) {
+        const auto* body = row.as_object();
+        if (!body) { result.error_code = "bad_response"; return result; }
+        auto item = story_item(*body);
+        if (item.id.empty() || item.owner_user_id.empty() || (!owner.empty() && item.owner_user_id != owner)) {
+            result.error_code = "bad_response";
+            return result;
+        }
+        result.stories.push_back(std::move(item));
+    }
+    result.next_before = extract_string(*payload, "next_before");
+    result.ok = true;
+    return result;
+}
+
+backend::StoryPhotoResult ControlPlaneClient::story_photo(const std::string& id, bool mark_viewed) {
+    const auto request = "{\"story_id\":" + quote(id) + ",\"mark_viewed\":" + (mark_viewed ? "true}" : "false}");
+    backend::StoryPhotoResult result;
+    const auto payload = story_payload(send_and_wait("story_photo_request", request), "story_photo_response", result);
+    if (!payload) return result;
+    const auto content = extract_string(*payload, "content_b64");
+    if (extract_string(*payload, "story_id") != id || content.size() > 12 * 1024 * 1024) {
+        result.error_code = "bad_response";
+        return result;
+    }
+    result.contents = base64_decode(content);
+    result.ok = !result.contents.empty() && result.contents.size() <= 8 * 1024 * 1024;
+    if (!result.ok) result.error_code = "bad_response";
+    return result;
+}
+
+backend::StoryResult ControlPlaneClient::manage_story(const std::string& id, const std::string& operation) {
+    const auto request = "{\"story_id\":" + quote(id) + ",\"operation\":" + quote(operation) + '}';
+    backend::StoryResult result;
+    const auto payload = story_payload(send_and_wait("story_manage_request", request), "story_updated", result);
+    if (!payload) return result;
+    result.story = story_item(*payload);
+    result.removed = extract_bool(*payload, "removed");
+    result.ok = result.story.id == id && (result.removed || !result.story.owner_user_id.empty());
+    if (!result.ok) result.error_code = "bad_response";
+    return result;
+}
+
 AckResult ControlPlaneClient::account_delete(const std::string& password,
                                              const std::string& two_fa_code) {
     const std::string payload = "{\"password\":" + quote(password)

@@ -22,6 +22,10 @@ from .protocol import (
     CallStatePayload,
     ChecklistCreateRequestPayload,
     ChecklistUpdateRequestPayload,
+    StoryListRequestPayload,
+    StoryManageRequestPayload,
+    StoryPhotoRequestPayload,
+    StoryPublishRequestPayload,
     ContactListResponsePayload,
     ContactEditRequestPayload,
     ContactShareRequestPayload,
@@ -164,6 +168,7 @@ from .protocol import (
 from .connection_registry import ConnectionRegistry
 from .services.auth import AuthService
 from .services.attachment_store import AttachmentBlobStore
+from .services.stories import StoriesService
 from .services.chat import ChatService
 from .services.rich_text import notification_text
 from .services.contacts import ContactsService
@@ -222,8 +227,10 @@ class ServerApplication:
             redis_cache=redis_cache,
         )
         self.archive_service = ArchiveService(self.state)
+        attachments = AttachmentBlobStore(attachment_dir)
+        self.stories_service = StoriesService(self.state, attachments, clock=self.clock)
         self.chat_service = ChatService(
-            self.state, attachment_store=AttachmentBlobStore(attachment_dir),
+            self.state, attachment_store=attachments,
             archive_service=self.archive_service, on_preference_change=self._push_delivery_preferences,
             on_scheduled_delivery=self._push_scheduled_delivery,
             on_auto_delete=self._push_auto_delete,
@@ -260,6 +267,7 @@ class ServerApplication:
         self.two_fa_service = TwoFAService(self.state, clock=self.clock)
         self.account_lifecycle_service = AccountLifecycleService(
             self.state, clock=self.clock, two_fa_service=self.two_fa_service,
+            discard_story_media=self.stories_service.discard_media,
         )
         self.block_mute_service = BlockMuteService(self.state, clock=self.clock)
         self.drafts_service = DraftsService(self.state, clock=self.clock)
@@ -1091,6 +1099,32 @@ class ServerApplication:
                     actor_user_id=session.user_id,
                     payload=self._account_settings_payload(session.user_id),
                 ).to_dict()
+
+        if message_type in (MessageType.STORY_PUBLISH_REQUEST, MessageType.STORY_LIST_REQUEST,
+                            MessageType.STORY_PHOTO_REQUEST, MessageType.STORY_MANAGE_REQUEST):
+            try:
+                if message_type == MessageType.STORY_PUBLISH_REQUEST:
+                    assert isinstance(payload, StoryPublishRequestPayload)
+                    story = self.stories_service.publish(session.user_id, payload.caption, payload.audience,
+                        payload.selected_user_ids, payload.duration_hours, payload.on_profile, payload.content_b64)
+                    result, kind = story, MessageType.STORY_UPDATED
+                elif message_type == MessageType.STORY_LIST_REQUEST:
+                    assert isinstance(payload, StoryListRequestPayload)
+                    result = self.stories_service.list(session.user_id, payload.owner_user_id, payload.section, payload.before)
+                    kind = MessageType.STORY_LIST_RESPONSE
+                elif message_type == MessageType.STORY_PHOTO_REQUEST:
+                    assert isinstance(payload, StoryPhotoRequestPayload)
+                    contents = self.stories_service.photo(session.user_id, payload.story_id, payload.mark_viewed)
+                    result, kind = {"story_id": payload.story_id, "content_b64": contents}, MessageType.STORY_PHOTO_RESPONSE
+                else:
+                    assert isinstance(payload, StoryManageRequestPayload)
+                    result = self.stories_service.manage(session.user_id, payload.story_id, payload.operation)
+                    kind = MessageType.STORY_UPDATED
+                return make_response(kind, correlation_id=correlation_id, session_id=session_id,
+                                     actor_user_id=session.user_id, payload=result).to_dict()
+            except ServiceError as exc:
+                return self._error_response(correlation_id=correlation_id, session_id=session_id,
+                                            actor_user_id=session.user_id, message=exc)
 
         if message_type == MessageType.ACCOUNT_FEATURES_GET_REQUEST:
             return make_response(
