@@ -80,6 +80,7 @@ from .protocol import (
     MessageSearchResponsePayload,
     MessageSendAttachmentRequestPayload,
     MessageSendRequestPayload,
+    MessageSendContactRequestPayload,
     ScheduledMessageRescheduleRequestPayload,
     ScheduledMessagesListRequestPayload,
     MessageType,
@@ -794,13 +795,9 @@ class ServerApplication:
                 for user in sorted(self.state.users.values(), key=lambda item: item.username):
                     if user.user_id == session.user_id:
                         continue
-                    search_id = user.user_id
-                    if user.username.startswith("phone:"):
-                        legacy_id = "u_phone_" + user.username.removeprefix("phone:+")
-                        if search_id == legacy_id or search_id.startswith(legacy_id + "_"):
-                            if user.user_id not in contact_ids:
-                                continue
-                            search_id = ""
+                    search_id = user.public_user_id
+                    if not search_id and user.user_id not in contact_ids:
+                        continue
                     haystack = " ".join([search_id, user.public_username, user.public_display_name]).casefold()
                     matches = user.public_username.casefold().startswith(query) if by_username else query in haystack
                     if not matches:
@@ -1215,6 +1212,35 @@ class ServerApplication:
                 return make_response(
                     MessageType.MESSAGE_DELIVER, correlation_id=correlation_id,
                     session_id=session_id, actor_user_id=session.user_id, payload=delivery,
+                ).to_dict()
+            except ServiceError as exc:
+                return self._error_response(
+                    correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id, message=exc,
+                )
+
+        if message_type == MessageType.MESSAGE_SEND_CONTACT:
+            limited = self._rate_check(
+                op="message_send", key=session_id, correlation_id=correlation_id,
+                session_id=session_id, actor_user_id=session.user_id,
+            )
+            if limited is not None:
+                return limited
+            try:
+                assert isinstance(payload, MessageSendContactRequestPayload)
+                contact = self.contacts_service.contact_card(session.user_id, payload.target_user_id)
+                delivery = self.chat_service.send_contact_card(payload.conversation_id, session.user_id, contact)
+                self._fanout_to_conversation(
+                    conversation_id=delivery.conversation_id, origin_session_id=session_id,
+                    actor_user_id=session.user_id, message_type=MessageType.MESSAGE_DELIVER,
+                    payload=delivery, correlation_id=f"push_{delivery.message_id}",
+                )
+                self._enqueue_mock_pushes_for_offline_recipients(
+                    conversation_id=delivery.conversation_id, sender_user_id=session.user_id,
+                    body_summary=delivery.text[:80],
+                )
+                return make_response(
+                    MessageType.MESSAGE_DELIVER, correlation_id=correlation_id, session_id=session_id,
+                    actor_user_id=session.user_id, payload=delivery,
                 ).to_dict()
             except ServiceError as exc:
                 return self._error_response(

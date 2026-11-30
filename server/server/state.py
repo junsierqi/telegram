@@ -50,6 +50,14 @@ class UserRecord:
         return "" if self.username.startswith(("phone:", "email:")) else self.username
 
     @property
+    def public_user_id(self) -> str:
+        if self.username.startswith("phone:"):
+            legacy_id = "u_phone_" + self.username.removeprefix("phone:+")
+            if self.user_id == legacy_id or self.user_id.startswith(legacy_id + "_"):
+                return ""
+        return self.user_id
+
+    @property
     def public_display_name(self) -> str:
         # Older phone sign-ups put the verified number in the display name.
         if self.username.startswith("phone:") and self.display_name == self.username.removeprefix("phone:"):

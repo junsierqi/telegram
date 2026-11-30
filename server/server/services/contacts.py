@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from ..protocol import ContactDescriptor, ErrorCode, ServiceError
+from ..protocol import ContactCardPayload, ContactDescriptor, ErrorCode, ServiceError
 from ..state import InMemoryState
 from .presence import PresenceService
 
@@ -135,6 +135,17 @@ class ContactsService:
         username = user.public_username
         share_text = f"{display_name} (@{username})" if username else display_name
         return display_name, username, share_text
+
+    def contact_card(self, owner_user_id: str, target_user_id: str) -> ContactCardPayload:
+        if not isinstance(target_user_id, str) or not target_user_id:
+            raise ServiceError(ErrorCode.UNKNOWN_USER)
+        with self._lock:
+            if target_user_id not in self._state.contacts.get(owner_user_id, ()):
+                raise ServiceError(ErrorCode.CONTACT_NOT_PRESENT)
+            target = self._state.users.get(target_user_id)
+            if target is None:
+                raise ServiceError(ErrorCode.UNKNOWN_USER)
+            return ContactCardPayload(target.public_user_id, target.public_display_name, target.public_username)
 
     def list(self, owner_user_id: str) -> list[ContactDescriptor]:
         descriptors: list[ContactDescriptor] = []

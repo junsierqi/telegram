@@ -3,7 +3,7 @@ from __future__ import annotations
 import base64
 import binascii
 import heapq
-from dataclasses import replace
+from dataclasses import asdict, replace
 import hashlib
 import re
 import secrets
@@ -15,6 +15,7 @@ from typing import Callable
 from ..protocol import (
     AttachmentFetchResponsePayload,
     ChannelLookupResponsePayload,
+    ContactCardPayload,
     ConversationChangeDescriptor,
     ConversationDescriptor,
     ConversationPreferencesChangedPayload,
@@ -367,6 +368,24 @@ class ChatService:
             scheduled_at_ms=int(message.get("scheduled_at_ms", 0) or 0),
             scheduled=bool(message.get("scheduled", False)),
         )
+
+    def send_contact_card(self, conversation_id: str, actor: str, contact: ContactCardPayload) -> MessageDeliverPayload:
+        if not isinstance(conversation_id, str) or not conversation_id:
+            raise ServiceError(ErrorCode.INVALID_CONVERSATION_KIND)
+        conversation = self.require_message_delivery(conversation_id, actor)
+        text = f"{contact.display_name} (@{contact.username})" if contact.username else contact.display_name
+        now = self._now_ms()
+        mid = self._allocate_message_id(conversation)
+        self._commit_new_message(conversation, {
+            "message_id": mid, "sender_user_id": actor, "text": text, "created_at_ms": now,
+            "contact_card": asdict(contact),
+        }, now)
+        return MessageDeliverPayload(conversation_id, mid, actor, text, created_at_ms=now, contact_card=contact)
+
+    @staticmethod
+    def _contact_card(message: dict) -> ContactCardPayload | None:
+        card = message.get("contact_card")
+        return ContactCardPayload(**card) if card and not message.get("deleted") else None
 
     def _commit_new_message(self, conversation: ConversationRecord, message: dict, now_ms: int) -> None:
         try:
@@ -1700,6 +1719,8 @@ class ChatService:
             message = self._find_visible_message(conversation, message_id, actor_user_id, allow_schedule=True)
             if message["sender_user_id"] != actor_user_id and conversation.effective_peer_kind != "channel":
                 raise ServiceError(ErrorCode.MESSAGE_EDIT_DENIED)
+            if message.get("contact_card"):
+                raise ServiceError(ErrorCode.MESSAGE_EDIT_DENIED)
             if message.get("deleted"):
                 raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
             if not new_text.strip():
@@ -1794,6 +1815,8 @@ class ChatService:
         }
         if source.get("attachment_id"):
             message["attachment_id"] = str(source.get("attachment_id", ""))
+        if source.get("contact_card"):
+            message["contact_card"] = dict(source["contact_card"])
         self._commit_new_message(target_conversation, message, int(message["created_at_ms"]))
         filename, mime_type, size_bytes = self._attachment_meta(message)
         return MessageDeliverPayload(
@@ -1809,6 +1832,7 @@ class ChatService:
             forwarded_from_conversation_id=source_conversation_id,
             forwarded_from_message_id=source_message_id,
             forwarded_from_sender_user_id=str(source.get("sender_user_id", "")),
+            contact_card=self._contact_card(message),
         )
 
     def toggle_reaction(
@@ -2118,6 +2142,7 @@ class ChatService:
                     reaction_summary=self._reaction_summary(message),
                     pinned=bool(message.get("pinned", False)),
                     poll=self._poll_descriptor(message),
+                    contact_card=self._contact_card(message),
                     silent=bool(message.get("silent", False)),
                     scheduled_at_ms=int(message.get("scheduled_at_ms", 0) or 0),
                     scheduled=bool(message.get("scheduled", False)),

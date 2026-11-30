@@ -349,6 +349,7 @@ class MessageType(StrEnum):
     MESSAGE_SEARCH_REQUEST = "message_search_request"
     MESSAGE_SEARCH_RESPONSE = "message_search_response"
     MESSAGE_SEND_ATTACHMENT = "message_send_attachment"
+    MESSAGE_SEND_CONTACT = "message_send_contact"
     ATTACHMENT_FETCH_REQUEST = "attachment_fetch_request"
     ATTACHMENT_FETCH_RESPONSE = "attachment_fetch_response"
     DEVICE_LIST_REQUEST = "device_list_request"
@@ -654,6 +655,19 @@ class MessageSendRequestPayload:
     reply_to_message_id: str = ""
     silent: bool = False
     scheduled_at_ms: int = 0
+
+
+@dataclass(slots=True)
+class MessageSendContactRequestPayload:
+    conversation_id: str
+    target_user_id: str
+
+
+@dataclass(slots=True)
+class ContactCardPayload:
+    user_id: str
+    display_name: str
+    username: str
 
 
 @dataclass(slots=True)
@@ -1025,6 +1039,7 @@ class MessageDescriptor:
     # current tallies, vote rule, and closed flag. Embedded directly so
     # one round-trip surfaces both the chat history and the poll status.
     poll: "PollDescriptor | None" = None
+    contact_card: ContactCardPayload | None = None
 
 
 @dataclass(slots=True)
@@ -1424,6 +1439,7 @@ class MessageDeliverPayload:
     silent: bool = False
     scheduled_at_ms: int = 0
     scheduled: bool = False
+    contact_card: ContactCardPayload | None = None
 
 
 @dataclass(slots=True)
@@ -2098,6 +2114,9 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
             offset=int(payload.get("offset", 0)),
             limit=int(payload.get("limit", 30)),
         )
+    if message_type == MessageType.MESSAGE_SEND_CONTACT:
+        return MessageSendContactRequestPayload(conversation_id=payload["conversation_id"],
+                                                target_user_id=payload["target_user_id"])
     if message_type == MessageType.MESSAGE_SEND_ATTACHMENT:
         return MessageSendAttachmentRequestPayload(
             conversation_id=payload["conversation_id"],
