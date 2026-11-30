@@ -213,6 +213,7 @@ class StoryRecord:
     content_b64: str
     views: dict[str, int] = field(default_factory=dict)
     storage_key: str = ""
+    likes: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass(slots=True)

@@ -607,6 +607,8 @@ struct StoryItem {
     bool on_profile {false};
     bool viewed {false};
     int view_count {-1};
+    bool liked = false;
+    int like_count = -1;
 };
 
 struct StoryOptions {

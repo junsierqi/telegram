@@ -237,9 +237,10 @@ class AccountLifecycleService:
                 if story.owner_user_id == user_id:
                     del self._state.stories[story_id]
                     orphaned_story_media.append(story.storage_key)
-                elif user_id in story.views or user_id in story.allowed_user_ids:
+                elif user_id in story.views or user_id in story.allowed_user_ids or user_id in story.likes:
                     self._state.stories[story_id] = replace(story,
                         views={viewer: viewed for viewer, viewed in story.views.items() if viewer != user_id},
+                        likes={viewer: liked for viewer, liked in story.likes.items() if viewer != user_id},
                         allowed_user_ids=[viewer for viewer in story.allowed_user_ids if viewer != user_id],
                     )
             try:

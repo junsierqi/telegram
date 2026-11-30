@@ -241,6 +241,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "desktop created a timed quiz with private results and saved feedback" in result.stdout
             assert "desktop created, updated and scheduled live checklists" in result.stdout
             assert "desktop published, opened and changed the profile placement of a private photo story" in result.stdout
+            assert "desktop opened a peer's published story and verified Like and Unlike with its author" in result.stdout
             assert "desktop saved a notification category and privately added, removed and restored a chat exception" in result.stdout
             assert "desktop set timed and permanent emoji status and cleared the saved state" in result.stdout
             assert "desktop created, reopened and renamed a durable rich quick reply" in result.stdout
@@ -412,9 +413,12 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert checklist["tasks"][2]["text"] == "Review changes"
         queued_checklist, = [message for message in timed_group.messages if message["text"] == "Scheduled desktop checklist"]
         assert queued_checklist["scheduled"] and queued_checklist["checklist"]["tasks"][0]["text"] == "Queue this task"
-        story, = list(restored.stories.values())
+        story, = [item for item in restored.stories.values() if item.owner_user_id == "u_alice"]
         assert story.owner_user_id == "u_alice" and story.audience == "only_me" and not story.on_profile
         assert story.caption == "Story posted from desktop" and story.content_b64
+        peer_story, = [item for item in restored.stories.values() if item.owner_user_id == "u_bob"]
+        assert peer_story.caption == "Profile story shared by peer" and set(peer_story.likes) == {"u_alice"}
+        assert set(peer_story.views) == {"u_alice"}
         notification_rules = restored.account_settings["u_alice"]["notification_rules"]
         assert not notification_rules["categories"]["groups"]
         assert notification_rules["exceptions"][timed_group.conversation_id] == {
@@ -442,7 +446,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert report["message_ids"] == [reported_post["message_id"]]
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        scenarios = 57 + int(native_audio) + int(native_video) + int(native_share)
+        scenarios = 58 + int(native_audio) + int(native_video) + int(native_share)
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:

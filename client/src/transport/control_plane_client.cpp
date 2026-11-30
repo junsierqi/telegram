@@ -2325,6 +2325,9 @@ static backend::StoryItem story_item(const JsonObject& body) {
     item.on_profile = extract_bool(body, "on_profile");
     item.viewed = extract_bool(body, "viewed");
     item.view_count = static_cast<int>(std::clamp(extract_number(body, "view_count"), -1LL, 2147483647LL));
+    item.liked = extract_bool(body, "liked");
+    if (find_member(body, "like_count"))
+        item.like_count = static_cast<int>(std::clamp(extract_number(body, "like_count"), -1LL, 2147483647LL));
     return item;
 }
 
@@ -2391,6 +2394,17 @@ backend::StoryResult ControlPlaneClient::manage_story(const std::string& id, con
     result.story = story_item(*payload);
     result.removed = extract_bool(*payload, "removed");
     result.ok = result.story.id == id && (result.removed || !result.story.owner_user_id.empty());
+    if (!result.ok) result.error_code = "bad_response";
+    return result;
+}
+
+backend::StoryResult ControlPlaneClient::set_story_like(const std::string& id, bool liked) {
+    const auto request = "{\"story_id\":" + quote(id) + ",\"liked\":" + (liked ? "true" : "false") + '}';
+    backend::StoryResult result;
+    const auto payload = parse_domain_response(send_and_wait("story_like_request", request), "story_updated", result);
+    if (!payload) return result;
+    result.story = story_item(*payload);
+    result.ok = result.story.id == id && !result.story.owner_user_id.empty() && result.story.liked == liked;
     if (!result.ok) result.error_code = "bad_response";
     return result;
 }

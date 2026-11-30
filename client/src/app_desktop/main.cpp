@@ -8774,6 +8774,20 @@ public:
         detail_business_hours_section_->hide();
         info_layout->addWidget(detail_business_hours_section_);
 
+        detail_project_stories_ = new NativeSettingsRow("Stories", {}, line_icon("story_recent", 22, native_settings_muted_ink()));
+        detail_project_stories_->setObjectName("detailProjectStories");
+        detail_project_stories_->setTrailingChevron(true);
+        detail_project_stories_->hide();
+        info_layout->addWidget(detail_project_stories_);
+        connect(detail_project_stories_, &QPushButton::clicked, this, [this] {
+            const auto* peer = right_info_peer();
+            if (!info_context_valid() || !detail_project_stories_->isVisible() || !peer
+                || peer->conversation_id != peer_business_hours_conversation_) return;
+            const auto user = str(peer_user_id_for(*peer));
+            if (!user.empty() && user != store_.current_user_id())
+                show_project_story_collection(user, detail_project_stories_->property("profileStoriesOnly").toBool());
+        });
+
         auto* detail_media = new QWidget();
         detail_media_section_ = detail_media;
         detail_media->setObjectName("detailSection");
@@ -21744,8 +21758,11 @@ protected:
         const auto provider = client_;
         const auto actor = store_.current_user_id();
         const auto generation = session_generation_;
-        const auto valid = [this, page, provider, actor, generation] {
-            return page && !shutting_down_ && client_ == provider && session_generation_ == generation && store_.current_user_id() == actor;
+        const auto scope = store_.account_scope();
+        const bool own = item.owner_user_id == actor;
+        const auto valid = [this, page, provider, actor, generation, scope] {
+            return page && !shutting_down_ && client_ == provider && session_generation_ == generation
+                && store_.current_user_id() == actor && store_.account_scope() == scope;
         };
         auto* status = new QLabel("Loading photo…");
         status->setObjectName("projectStoryPhotoStatus");
@@ -21759,14 +21776,22 @@ protected:
         footer->setContentsMargins(16, 8, 16, 8);
         auto* profile = new NativeBoxButton(item.on_profile ? "Remove from Profile" : "Add to Profile");
         auto* remove = new NativeBoxButton("Delete Story");
+        auto* like = new NativeBoxButton(item.liked ? "Liked" : "Like");
         profile->setObjectName("projectStoryProfile");
         remove->setObjectName("projectStoryDelete");
+        like->setObjectName("projectStoryLike");
+        like->setCheckable(true);
+        like->setChecked(item.liked);
+        profile->setVisible(own);
+        remove->setVisible(own);
+        like->setVisible(!own);
         footer->addWidget(profile);
         footer->addStretch();
+        footer->addWidget(like);
         footer->addWidget(remove);
         sheet.body->addWidget(actions);
-        const auto manage = [this, page, valid, item, refreshed, actions, status](std::string operation) {
-            if (!valid() || !actions->isEnabled()) return;
+        const auto manage = [this, page, valid, item, refreshed, actions, status, own](std::string operation) {
+            if (!valid() || !own || !actions->isEnabled()) return;
             actions->setEnabled(false);
             run_project_invite_task(page, [id = item.id, operation](auto& backend) {
                 return backend.manage_story(id, operation);
@@ -21784,8 +21809,8 @@ protected:
         connect(profile, &QPushButton::clicked, page, [item, manage] {
             manage(item.on_profile ? "remove_from_profile" : "add_to_profile");
         });
-        connect(remove, &QPushButton::clicked, page, [this, page, valid, manage] {
-            if (!valid()) return;
+        connect(remove, &QPushButton::clicked, page, [this, page, valid, manage, own] {
+            if (!valid() || !own) return;
             auto* confirm = new NativeMessageDialog(this, {}, "Delete this story?", QMessageBox::Yes | QMessageBox::No,
                 QMessageBox::NoButton, "Delete", "Cancel");
             confirm->setObjectName("deleteProjectStory");
@@ -21798,9 +21823,34 @@ protected:
             });
             present_dialog(confirm);
         });
+        const auto liked = std::make_shared<bool>(item.liked);
+        const auto changed = std::make_shared<bool>(false);
+        connect(page, &QDialog::finished, page, [changed, refreshed] {
+            if (*changed && refreshed) refreshed();
+        });
+        connect(like, &QPushButton::clicked, page, [this, page, like, own, valid, status, actions, id = item.id, liked, changed](bool desired) {
+            like->setChecked(*liked);
+            if (!valid() || own || !actions->isVisible() || !like->isEnabled()) return;
+            like->setEnabled(false);
+            status->clear();
+            run_project_invite_task(page, [id, desired](auto& backend) {
+                return backend.set_story_like(id, desired);
+            }, [like, valid, status, liked, changed](const auto& result) {
+                if (!valid()) return;
+                like->setEnabled(true);
+                if (!result.ok) {
+                    status->setText(qstr(result.error_message.empty() ? "Could not update your story reaction." : result.error_message));
+                    return;
+                }
+                *liked = result.story.liked;
+                *changed = true;
+                like->setChecked(*liked);
+                like->setText(*liked ? "Liked" : "Like");
+            });
+        });
         present_dialog(page);
         run_project_invite_task(page, [id = item.id](auto& backend) { return backend.story_photo(id, true); },
-            [this, page, valid, item, actor, status, actions, body = sheet.body](const auto& result) {
+            [this, page, valid, item, own, status, actions, body = sheet.body](const auto& result) {
                 if (!valid()) return;
                 auto image = result.ok ? QImage::fromData(QByteArray::fromStdString(result.contents), "PNG") : QImage();
                 if (image.isNull()) {
@@ -21820,16 +21870,19 @@ protected:
                 viewer->closedRequested = [page] { if (page) page->reject(); };
                 viewer->setPaused(true);
                 body->insertWidget(0, viewer);
-                status->clear();
-                actions->setVisible(item.owner_user_id == actor);
+                status->setText(own && item.like_count > 0
+                    ? item.like_count == 1 ? QString("1 like") : QString("%1 likes").arg(item.like_count) : QString());
+                actions->show();
             });
     }
 
-    void show_project_story_collection() {
+    void show_project_story_collection(std::string owner = {}, bool profile_first = false) {
         if (!uses_project_backend() || store_.current_user_id().empty()) return;
         const auto sheet = native_settings_sheet("Stories", "projectStoryCollection", 560);
         const auto page = QPointer<QDialog>(sheet.dialog);
         const auto actor = store_.current_user_id();
+        if (owner.empty()) owner = actor;
+        const bool own = owner == actor;
         const auto provider = client_;
         const auto generation = session_generation_;
         const auto valid = [this, page, actor, provider, generation] {
@@ -21842,13 +21895,17 @@ protected:
         filter->setObjectName("projectStoryFilter");
         filter->setAccessibleName("Story collection");
         filter->addItem("Recent Stories", "active");
-        filter->addItem("On My Profile", "profile");
-        filter->addItem("Story Archive", "archive");
-        filter->addItem("Contacts", "feed");
+        filter->addItem(own ? "On My Profile" : "On Profile", "profile");
+        if (own) {
+            filter->addItem("Story Archive", "archive");
+            filter->addItem("Contacts", "feed");
+        }
+        if (profile_first) filter->setCurrentIndex(filter->findData("profile"));
         auto* post = new NativeBoxButton("Post Story");
         post->setObjectName("newProjectStory");
         layout->addWidget(filter, 1);
         layout->addWidget(post);
+        post->setVisible(own);
         sheet.body->addWidget(toolbar);
         auto* status = new QLabel();
         status->setObjectName("projectStoriesStatus");
@@ -21869,7 +21926,7 @@ protected:
         const auto state = std::make_shared<Collection>();
         auto load = std::make_shared<std::function<void(bool)>>();
         const std::weak_ptr<std::function<void(bool)>> weak = load;
-        *load = [this, page, valid, state, actor, filter, status, rows, more, weak](bool append) {
+        *load = [this, page, valid, state, owner, filter, status, rows, more, weak](bool append) {
             if (!valid() || (append && (state->pending || state->before.empty()))) return;
             const auto section = str(filter->currentData().toString());
             if (!append) {
@@ -21884,8 +21941,8 @@ protected:
             state->pending = true;
             status->setText("Loading stories…");
             more->setEnabled(false);
-            run_project_invite_task(page, [actor, section, cursor](auto& backend) {
-                return backend.list_stories(section == "feed" ? std::string() : actor, section == "feed" ? "active" : section, cursor);
+            run_project_invite_task(page, [owner, section, cursor](auto& backend) {
+                return backend.list_stories(section == "feed" ? std::string() : owner, section == "feed" ? "active" : section, cursor);
             }, [this, page, valid, state, status, rows, more, weak, request, cursor](const auto& result) {
                 if (!valid() || request != state->generation) return;
                 state->pending = false;
@@ -21911,8 +21968,8 @@ protected:
         };
         connect(filter, &QComboBox::currentIndexChanged, page, [load] { (*load)(false); });
         connect(more, &QPushButton::clicked, page, [load] { (*load)(true); });
-        connect(post, &QPushButton::clicked, page, [this, load, valid] {
-            if (valid()) publish_story_from_dialog([load] { (*load)(false); });
+        connect(post, &QPushButton::clicked, page, [this, load, valid, own] {
+            if (own && valid()) publish_story_from_dialog([load] { (*load)(false); });
         });
         present_dialog(page);
         (*load)(false);
@@ -32988,6 +33045,53 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 modal_host_->dismissAll();
                 if (native_toast_) native_toast_->hide();
                 std::cout << "[ok ] desktop published, opened and changed the profile placement of a private photo story\n";
+                backend::StoryOptions peer_options;
+                peer_options.caption = "Profile story shared by peer";
+                peer_options.audience = "public";
+                const auto peer_story = member->publish_story(peer_options, client_->story_photo(story.id, false).contents);
+                require(peer_story.ok, "the second account could not publish its profile story");
+                store_.set_selected_conversation("conv_alice_bob");
+                conversation_->setText("conv_alice_bob");
+                render_store();
+                set_details_panel_visible(true);
+                require(wait_for([&] { return detail_project_stories_->isVisible(); }),
+                        "the peer profile did not expose the authorized story collection");
+                detail_project_stories_->click();
+                auto* peer_collection = first_top_level("projectStoryCollection");
+                require(peer_collection && !peer_collection->findChild<QPushButton*>("newProjectStory")->isVisible(),
+                        "the peer story collection offered an owner action");
+                const auto peer_row = "storyEntry_" + qstr(peer_story.story.id);
+                require(wait_for([&] { return peer_collection->findChild<QPushButton*>(peer_row) != nullptr; }),
+                        "the peer story collection did not list the actual published photo");
+                peer_collection->findChild<QPushButton*>(peer_row)->click();
+                auto* peer_photo = first_top_level("projectStoryPhoto");
+                auto* like_button = peer_photo ? peer_photo->findChild<QPushButton*>("projectStoryLike") : nullptr;
+                require(like_button && wait_for([&] { return like_button->isVisible(); })
+                        && !peer_photo->findChild<QPushButton*>("projectStoryDelete")->isVisible(),
+                        "the viewer did not expose the peer-only Like action");
+                const auto peer_like_count = [&] {
+                    const auto rows = member->list_stories("u_bob", "profile");
+                    const auto entry = std::find_if(rows.stories.begin(), rows.stories.end(), [&](const auto& item) {
+                        return item.id == peer_story.story.id;
+                    });
+                    require(rows.ok && entry != rows.stories.end(), "the author could not see the story's current totals");
+                    return entry->like_count;
+                };
+                const auto toggle_story_like = [&](bool expected) {
+                    like_button->click();
+                    require(wait_for([&] { return like_button->isEnabled() && like_button->isChecked() == expected; })
+                            && peer_like_count() == int(expected),
+                            "the UI reaction did not match the author's durable count");
+                };
+                toggle_story_like(true);
+                toggle_story_like(false);
+                toggle_story_like(true);
+                modal_host_->dismissAll();
+                set_details_panel_visible(false);
+                store_.set_selected_conversation(groupId);
+                conversation_->setText(qstr(groupId));
+                render_store();
+                std::cout << "[ok ] desktop opened a peer's published story and verified Like and Unlike with its author\n";
                 show_native_notifications_page();
                 auto* notifications = first_top_level("notificationSettingsModal");
                 auto* group_row = notifications ? notifications->findChild<desktop_ui::NativeNotificationTypeRow*>("notificationType_Groups") : nullptr;
@@ -34834,24 +34938,25 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         if(changed) restore_info_scroll(mode==RightInfoMode::Profile ? info_profile_scroll_ : 0);
     }
 
-    void clear_project_peer_business_hours() {
+    void clear_project_peer_profile_sections() {
         if (peer_business_hours_conversation_.empty()) return;
         ++peer_business_hours_request_;
         peer_business_hours_conversation_.clear();
         peer_business_hours_checked_ = 0;
         detail_business_hours_schedule_->hide();
         detail_business_hours_section_->hide();
+        detail_project_stories_->hide();
     }
 
-    void refresh_project_peer_business_hours() {
+    void refresh_project_peer_profile_sections() {
         const auto* peer = right_info_peer();
         if (!uses_project_backend() || !details_panel_ || details_panel_->isHidden() || !info_context_valid()
             || right_info_mode_ != RightInfoMode::Profile || !peer || peer->peer_kind != "user" || peer->conversation_id.empty()) {
-            clear_project_peer_business_hours();
+            clear_project_peer_profile_sections();
             return;
         }
         const auto conversation = peer->conversation_id;
-        if (peer_business_hours_conversation_ != conversation) clear_project_peer_business_hours();
+        if (peer_business_hours_conversation_ != conversation) clear_project_peer_profile_sections();
         const auto now = QDateTime::currentMSecsSinceEpoch();
         if (peer_business_hours_checked_ && now - peer_business_hours_checked_ < 60000) return;
         peer_business_hours_conversation_ = conversation;
@@ -34860,12 +34965,29 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const auto generation = session_generation_;
         const auto scope = store_.account_scope();
         const auto request = ++peer_business_hours_request_;
-        std::thread([this, owner = QPointer<DesktopWindow>(this), provider, generation, scope, conversation, request] {
+        const auto story_owner = str(peer_user_id_for(*peer));
+        const bool can_have_peer_stories = !story_owner.empty() && story_owner != store_.current_user_id();
+        std::thread([this, owner = QPointer<DesktopWindow>(this), provider, generation, scope, conversation, request,
+                     story_owner, can_have_peer_stories] {
             const auto result = provider->peer_business_hours(conversation);
-            QMetaObject::invokeMethod(qApp, [this, owner, provider, generation, scope, conversation, request, result] {
+            bool has_visible_stories = false;
+            bool profile_stories_only = false;
+            if (can_have_peer_stories) {
+                const auto recent = provider->list_stories(story_owner, "active");
+                has_visible_stories = recent.ok && !recent.stories.empty();
+                if (!has_visible_stories) {
+                    const auto profile = provider->list_stories(story_owner, "profile");
+                    has_visible_stories = profile.ok && !profile.stories.empty();
+                    profile_stories_only = has_visible_stories;
+                }
+            }
+            QMetaObject::invokeMethod(qApp, [this, owner, provider, generation, scope, conversation, request, result,
+                                          has_visible_stories, profile_stories_only] {
                 if (!owner || shutting_down_ || client_ != provider || session_generation_ != generation
                     || store_.account_scope() != scope || request != peer_business_hours_request_
                     || peer_business_hours_conversation_ != conversation || !info_context_valid()) return;
+                detail_project_stories_->setVisible(has_visible_stories);
+                detail_project_stories_->setProperty("profileStoriesOnly", profile_stories_only);
                 const bool visible = result.ok && result.available;
                 detail_business_hours_section_->setVisible(visible);
                 if (visible) {
@@ -34888,7 +35010,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 QTimer::singleShot(60000, this, [this, request] {
                     if (request != peer_business_hours_request_) return;
                     peer_business_hours_checked_ = 0;
-                    refresh_project_peer_business_hours();
+                    refresh_project_peer_profile_sections();
                 });
             }, Qt::QueuedConnection);
         }).detach();
@@ -34922,7 +35044,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         detail_link_label_->setVisible(!detail_link_label_->text().isEmpty());
         detail_description_label_->setVisible(!detail_description_label_->text().isEmpty());
         detail_identity_section_->setVisible(profile && (!detail_link_label_->text().isEmpty() || !detail_description_label_->text().isEmpty() || (detail_add_contact_link_ && !detail_add_contact_link_->isHidden())));
-        refresh_project_peer_business_hours();
+        refresh_project_peer_profile_sections();
         apply_info_cover_layout();
         detail_media_section_->setVisible(media || (profile && detail_media_list_->count()>0));
         const bool broadcast_profile=profile && peer_kind==DetailPeerKind::BroadcastChannel;
@@ -36443,7 +36565,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     void set_details_panel_visible(bool visible) {
         if(!emoji_dock_switching_&&emoji_dock_enabled_){emoji_dock_enabled_=false;detach_emoji_selector(false);}
         if (details_panel_ == nullptr) return;
-        if (!visible) clear_project_peer_business_hours();
+        if (!visible) clear_project_peer_profile_sections();
         reset_info_navigation();
         if(responsive_info_hidden_ && !visible) { responsive_info_hidden_=false; details_window_extended_by_=0; }
         if(visible) responsive_info_hidden_=false;
@@ -41649,6 +41771,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     QWidget* detail_business_hours_section_ = nullptr;
     NativeSettingsRow* detail_business_hours_row_ = nullptr;
     QLabel* detail_business_hours_schedule_ = nullptr;
+    NativeSettingsRow* detail_project_stories_ = nullptr;
     std::string peer_business_hours_conversation_;
     std::uint64_t peer_business_hours_request_ = 0;
     qint64 peer_business_hours_checked_ = 0;

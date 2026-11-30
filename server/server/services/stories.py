@@ -118,6 +118,28 @@ class StoriesService:
                 self._replace(story, replace(story, views=views))
             return photo
 
+    def set_like(self, viewer: str, story_id: str, liked: bool) -> dict:
+        if type(liked) is not bool:
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        with self._state.stories_lock:
+            now = self._now()
+            story = self._require(story_id)
+            if not self._visible(story, viewer, now):
+                raise ServiceError(ErrorCode.UNKNOWN_MESSAGE)
+            if story.owner_user_id == viewer:
+                raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED, "You can't like your own story.")
+            if liked != (viewer in story.likes):
+                likes = dict(story.likes)
+                if liked:
+                    likes[viewer] = now
+                else:
+                    del likes[viewer]
+                views = {**story.views, viewer: story.views.get(viewer, now)} if liked else story.views
+                updated = replace(story, likes=likes, views=views)
+                self._replace(story, updated)
+                story = updated
+            return self._descriptor(story, viewer)
+
     def manage(self, owner: str, story_id: str, operation: str) -> dict:
         if not isinstance(operation, str) or operation not in {"delete", "add_to_profile", "remove_from_profile"}:
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
@@ -168,6 +190,7 @@ class StoriesService:
             "created_at_ms": story.created_at_ms, "expires_at_ms": story.expires_at_ms,
             "on_profile": story.on_profile, "viewed": own or viewer in story.views,
             "audience": story.audience if own else "", "view_count": len(story.views) if own else -1,
+            "liked": viewer in story.likes, "like_count": len(story.likes) if own else -1,
         }
 
     def _save(self) -> None:
