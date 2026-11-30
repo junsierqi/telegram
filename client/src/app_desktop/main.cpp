@@ -12611,12 +12611,18 @@ protected:
         event->ignore();
     }
 
-    void show_email_password_reset(QDialog* loginPage, QLineEdit* loginEmail, QLineEdit* loginPassword,
-                                   QLabel* loginStatus, const QString& host, unsigned short port) {
-        if (logged_in_ || connecting_ || login_dialog_ != loginPage) return;
-        auto sheet = native_settings_sheet("Reset Password", "emailPasswordResetModal", 490);
+    void show_verified_email_form(QDialog* parentPage, QLineEdit* loginEmail, QLineEdit* loginPassword,
+                                  QLabel* loginStatus, const QString& host, unsigned short port,
+                                  NativeSettingsRow* updateRow = nullptr) {
+        const bool changingEmail = updateRow != nullptr;
+        const auto provider = changingEmail ? client_ : nullptr;
+        if (connecting_ || (changingEmail ? (!logged_in_ || !provider) : (logged_in_ || login_dialog_ != parentPage))) return;
+        auto sheet = native_settings_sheet(changingEmail ? "Change Email" : "Reset Password",
+                                          changingEmail ? "emailAddressUpdateModal" : "emailPasswordResetModal", 490);
         auto* body = sheet.body;
-        auto* status = new QLabel("Enter the email address for your account.", sheet.dialog);
+        const auto prompt = changingEmail ? QString("Enter the new email address for your account.")
+                                          : QString("Enter the email address for your account.");
+        auto* status = new QLabel(prompt, sheet.dialog);
         status->setObjectName("emailResetStatus");
         status->setTextFormat(Qt::PlainText);
         status->setWordWrap(true);
@@ -12634,9 +12640,9 @@ protected:
             return input;
         };
         auto* email = field("emailResetAddress", "Email address", false);
-        if (loginEmail->text().contains('@')) email->setText(loginEmail->text());
+        if (loginEmail && loginEmail->text().contains('@')) email->setText(loginEmail->text());
         auto* code = field("emailResetCode", "Email verification code", true);
-        auto* password = field("emailResetPassword", "New password", true);
+        auto* password = field("emailResetPassword", changingEmail ? "Current password" : "New password", true);
         auto* factor = field("emailResetFactor", "Authenticator code", true);
         for (auto* input : {code, factor}) {
             input->setMaxLength(6);
@@ -12647,7 +12653,7 @@ protected:
         send->setObjectName("emailResetSend");
         style_native_box_button(send);
         body->addWidget(send);
-        auto* submit = new NativeBoxButton("Reset Password", sheet.dialog);
+        auto* submit = new NativeBoxButton(changingEmail ? "Save Email" : "Reset Password", sheet.dialog);
         submit->setObjectName("emailResetSubmit");
         style_native_box_button(submit);
         body->addWidget(submit);
@@ -12656,37 +12662,48 @@ protected:
 
         const auto requested = std::make_shared<QString>();
         const auto page = QPointer<QDialog>(sheet.dialog);
-        const auto login = QPointer<QDialog>(loginPage);
+        const auto context = QPointer<QDialog>(parentPage);
+        const auto row = QPointer<NativeSettingsRow>(updateRow);
         const auto owner = QPointer<DesktopWindow>(this);
         const auto generation = session_generation_;
         const auto tls = tls_->isChecked();
         const auto insecure = tls_insecure_->isChecked();
         const auto serverName = args_.tls_server_name;
-        const auto doRequest = [owner, page, login, loginEmail, loginPassword, loginStatus, generation, host, port,
-                                tls, insecure, serverName, status, email, code, password, factor, send, submit, requested](bool requestCode) {
-            if (!owner || !page || !login || owner->login_dialog_ != login || owner->session_generation_ != generation) return;
+        const auto current = [owner, page, context, row, provider, generation, changingEmail] {
+            if (!owner || !page || !page->isVisible() || !context || owner->session_generation_ != generation
+                || owner->shutting_down_) return false;
+            return changingEmail ? (row && owner->logged_in_ && owner->client_ == provider)
+                                 : (!owner->logged_in_ && owner->login_dialog_ == context);
+        };
+        const auto doRequest = [owner, page, row, current, provider, changingEmail, loginEmail, loginPassword, loginStatus,
+                                host, port, tls, insecure, serverName, status, email, code, password, factor, send, submit,
+                                requested](bool requestCode) {
+            if (!current() || !send->isEnabled()) return;
             const auto address = email->text().trimmed().toLower();
             if (!address.contains('@')) {
                 status->setText("Enter a valid email address.");
                 return;
             }
-            if (!requestCode && (*requested != address || !code->hasAcceptableInput() || password->text().size() < 8
+            const bool validPassword = changingEmail ? !password->text().isEmpty() : password->text().size() >= 8;
+            if (!requestCode && (*requested != address || !code->hasAcceptableInput() || !validPassword
                                  || (factor->isVisible() && !factor->hasAcceptableInput()))) {
-                status->setText("Enter the requested codes and a new password with at least eight characters.");
+                status->setText(changingEmail ? "Enter the requested codes and your current password."
+                                               : "Enter the requested codes and a new password with at least eight characters.");
                 return;
             }
             email->setEnabled(false);
             send->setEnabled(false);
             submit->setEnabled(false);
-            status->setText(requestCode ? "Sending verification email..." : "Changing your password...");
+            status->setText(requestCode ? "Sending verification email..." :
+                            changingEmail ? "Saving your email..." : "Changing your password...");
             const auto verification = requestCode ? std::string{} : str(code->text());
             const auto newPassword = requestCode ? std::string{} : str(password->text());
             const auto secondFactor = requestCode ? std::string{} : str(factor->text());
             factor->clear();
-            const auto complete = [owner, page, login, loginEmail, loginPassword, loginStatus, generation, status, email,
-                                   code, password, factor, send, submit, requested, address, requestCode](const backend::AckResult& result) {
-                if (!owner || !page || !page->isVisible() || !login || owner->login_dialog_ != login
-                    || owner->session_generation_ != generation || owner->shutting_down_) return;
+            const auto complete = [owner, page, row, current, changingEmail, loginEmail, loginPassword, loginStatus,
+                                   status, email, code, password, factor, send, submit, requested, address,
+                                   requestCode](const backend::AckResult& result) {
+                if (!current()) return;
                 email->setEnabled(true);
                 send->setEnabled(true);
                 submit->setEnabled(true);
@@ -12706,20 +12723,33 @@ protected:
                     code->show();
                     password->show();
                     submit->show();
-                    status->setText("Enter the email verification code and choose a new password.");
+                    status->setText(changingEmail ? "Enter the verification code and your current password."
+                                                   : "Enter the email verification code and choose a new password.");
                     code->setFocus();
                     return;
                 }
-                loginEmail->setText(address);
-                loginPassword->clear();
-                loginStatus->setText("Password changed. Sign in with your new password.");
-                page->accept();
-                if (loginPassword->isVisible()) loginPassword->setFocus();
+                if (changingEmail) {
+                    row->setValue(address);
+                    if (owner->user_->text().contains('@')) {
+                        owner->user_->setText(address);
+                        QSettings().setValue("auth/user", address);
+                    }
+                    page->accept();
+                } else {
+                    loginEmail->setText(address);
+                    loginPassword->clear();
+                    loginStatus->setText("Password changed. Sign in with your new password.");
+                    page->accept();
+                    if (loginPassword->isVisible()) loginPassword->setFocus();
+                }
             };
             std::thread([host, port, tls, insecure, serverName, address, verification, newPassword, secondFactor, requestCode, complete] {
                 const auto api = backend::make_backend("project");
                 backend::AckResult result;
-                if (api) {
+                if (provider) {
+                    result = requestCode ? provider->request_email_address_update_code(str(address))
+                                         : provider->update_email_address(str(address), verification, newPassword, secondFactor);
+                } else if (const auto api = backend::make_backend("project")) {
                     api->set_timeout_ms(7000);
                     const bool connected = tls ? api->connect_tls(str(host), port, insecure, serverName)
                                                : api->connect(str(host), port);
@@ -12732,14 +12762,14 @@ protected:
                 QMetaObject::invokeMethod(qApp, [complete, result = std::move(result)] { complete(result); }, Qt::QueuedConnection);
             }).detach();
         };
-        connect(email, &QLineEdit::textChanged, page, [requested, code, password, factor, send, submit, status] {
+        connect(email, &QLineEdit::textChanged, page, [requested, code, password, factor, send, submit, status, prompt] {
             requested->clear();
             code->clear();
             password->clear();
             factor->clear();
             for (QWidget* widget : std::array<QWidget*, 4>{code, password, factor, submit}) widget->hide();
             send->setText("Send code");
-            status->setText("Enter the email address for your account.");
+            status->setText(prompt);
         });
         connect(send, &QPushButton::clicked, page, [doRequest] { doRequest(true); });
         connect(submit, &QPushButton::clicked, page, [doRequest] { doRequest(false); });
@@ -13095,7 +13125,7 @@ protected:
             resetPassword->setObjectName("loginForgotPassword");
             phone_layout->addWidget(resetPassword, 0, Qt::AlignHCenter);
             connect(resetPassword, &QPushButton::clicked, dlg, [this, dlg, phone_input, pass, status, host, port] {
-                show_email_password_reset(dlg, phone_input, pass, status, host->text().trimmed(),
+                show_verified_email_form(dlg, phone_input, pass, status, host->text().trimmed(),
                                           static_cast<unsigned short>(port->value()));
             });
             auto* name = new QLineEdit(phone_page);
@@ -15491,6 +15521,26 @@ protected:
         auto row=[&](const QString& label,const QString& value,const QString& key,const char* object) { auto* result=native_settings_row(sheet.body,label,value,key); result->setTrailingChevron(false); result->setObjectName(object); return result; };
         auto* nameRow=row("Name",display,"profile","accountInformationNameRow");
         QObject::connect(nameRow,&QPushButton::clicked,sheet.dialog,[this,name=QPointer<QLabel>(name),nameRow=QPointer<NativeSettingsRow>(nameRow),page=QPointer<QDialog>(sheet.dialog),owner,generation] { if(!name || !page || owner!=client_ || generation!=session_generation_) return; show_edit_profile_dialog(name); if(auto* form=qobject_cast<QDialog*>(first_top_level("editProfileModal"))) QObject::connect(form,&QDialog::finished,page,[this,name,nameRow,page,owner,generation] { if(!name || !nameRow || !page || owner!=client_ || generation!=session_generation_) return; nameRow->setValue(name->text()); if(auto* color=page->findChild<desktop_ui::NativePeerColorRow*>("accountInformationColor")) color->setSample(name->text(),account_name_color(),account_profile_color()); }); });
+        if (owner && !preview && args_.backend_provider == "project") {
+            auto* email = row("Email", "Loading...", {}, "accountInformationEmail");
+            const auto control = QPointer<NativeSettingsRow>(email);
+            const auto page = QPointer<QDialog>(sheet.dialog);
+            const auto window = QPointer<DesktopWindow>(this);
+            const auto current = [window, control, page, owner, generation] {
+                return window && control && page && window->client_ == owner && window->session_generation_ == generation
+                    && !window->shutting_down_;
+            };
+            connect(email, &QPushButton::clicked, sheet.dialog, [this, current, page, control] {
+                if (current()) show_verified_email_form(page, nullptr, nullptr, nullptr, {}, 0, control);
+            });
+            std::thread([owner, current, control] {
+                const auto profile = owner->profile_get();
+                QMetaObject::invokeMethod(qApp, [current, control, profile] {
+                    if (current()) control->setValue(profile.ok ? (profile.email.empty() ? QString("Add") : qstr(profile.email))
+                                                                : QString("Could not load"));
+                }, Qt::QueuedConnection);
+            }).detach();
+        }
         auto* phone=row("Phone number",preview ? "+1 302 276 8530" : QString(),"settings_account_phone","accountInformationPhone");
         QObject::connect(phone,&QPushButton::clicked,sheet.dialog,[this] { show_information(this,"Phone number","Changing your phone number is unavailable for this account."); });
         auto* username=row(account_username().isEmpty() ? "t.me/username" : "Username",account_username().isEmpty() ? "Add" : "@"+account_username(),"settings_account_username","accountInformationUsername");
@@ -27181,6 +27231,43 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 require(wait_for([this] { return logged_in_ && client_ && !login_dialog_; }), "new password did not sign in");
                 require(client_->profile_get().display_name == "Desktop Email Fixture", "password recovery changed account identity");
                 std::cout << "[ok ] email password recovery and 2FA sign-in through the service\n";
+                const auto updateMail = qEnvironmentVariable("TELEGRAM_WORKFLOW_EMAIL_UPDATE_OUTBOX");
+                if (!updateMail.isEmpty()) {
+                    show_account_information_dialog();
+                    auto* information = first_top_level("accountInformationModal");
+                    require(information, "account information did not open");
+                    auto* emailRow = information->findChild<NativeSettingsRow*>("accountInformationEmail");
+                    require(emailRow && wait_for([&] { return emailRow->value() == qstr(args_.user); }),
+                            "account editor did not show its owner's verified email");
+                    emailRow->click();
+                    auto* update = first_top_level("emailAddressUpdateModal");
+                    require(update, "change email form did not open");
+                    auto* input = update->findChild<QLineEdit*>("emailResetAddress");
+                    auto* verification = update->findChild<QLineEdit*>("emailResetCode");
+                    auto* currentPassword = update->findChild<QLineEdit*>("emailResetPassword");
+                    auto* secondFactor = update->findChild<QLineEdit*>("emailResetFactor");
+                    auto* request = update->findChild<QPushButton*>("emailResetSend");
+                    auto* save = update->findChild<QPushButton*>("emailResetSubmit");
+                    require(input && verification && currentPassword && secondFactor && request && save, "change email controls are missing");
+                    const auto newEmail = qEnvironmentVariable("TELEGRAM_WORKFLOW_UPDATED_EMAIL");
+                    input->setText(newEmail);
+                    request->click();
+                    require(wait_for([&] { return verification->isVisible() && save->isEnabled(); }),
+                            "change email form did not request a verification code");
+                    QFile updateMailbox(updateMail);
+                    require(updateMailbox.open(QIODevice::ReadOnly), "email change fixture did not receive the code");
+                    verification->setText(QString::fromLatin1(updateMailbox.readAll()).trimmed());
+                    currentPassword->setText(qstr(args_.password));
+                    save->click();
+                    require(wait_for([&] { return secondFactor->isVisible() && save->isEnabled(); }), "email change did not require 2FA");
+                    secondFactor->setText(qEnvironmentVariable("TELEGRAM_WORKFLOW_RESET_FACTOR"));
+                    save->click();
+                    require(wait_for([&] { return emailRow->value() == newEmail; }), "account editor did not refresh the changed email");
+                    const auto updated = client_->profile_get();
+                    require(updated.ok && updated.email == str(newEmail) && updated.user_id == store_.current_user_id(),
+                            "email change did not retain the active account");
+                    std::cout << "[ok ] account editor changed the verified email without changing identity\n";
+                }
                 qApp->exit(0);
                 return;
             }

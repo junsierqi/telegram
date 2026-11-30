@@ -69,6 +69,9 @@ public:
     [[nodiscard]] AckResult request_email_password_reset_code(const std::string& email) override;
     [[nodiscard]] AckResult reset_email_password(const std::string& email, const std::string& verification_code,
                                                   const std::string& password, const std::string& factor) override;
+    [[nodiscard]] AckResult request_email_address_update_code(const std::string& email) override;
+    [[nodiscard]] AckResult update_email_address(const std::string& email, const std::string& verification_code,
+                                                 const std::string& password, const std::string& factor) override;
     [[nodiscard]] RegisterResult register_email(const std::string& email, const std::string& password,
                                                 const std::string& display_name, const std::string& device_id,
                                                 const std::string& code) override;

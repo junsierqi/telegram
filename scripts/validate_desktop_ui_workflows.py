@@ -48,7 +48,9 @@ def main() -> int:
     email_outbox = []
     mailbox = None
     reset_mailbox = None
+    update_mailbox = None
     address = "desktop-workflow@example.test"
+    updated_address = "updated-desktop-workflow@example.test"
 
     def deliver_fixture(recipient, code):
         assert recipient == address and mailbox is not None
@@ -59,7 +61,12 @@ def main() -> int:
         assert recipient == address and reset_mailbox is not None
         reset_mailbox.write_text(code, encoding="ascii")
 
-    app = ServerApplication(email_sender=deliver_fixture, password_reset_sender=deliver_reset_fixture)
+    def deliver_update_fixture(recipient, code):
+        assert recipient == updated_address and update_mailbox is not None
+        update_mailbox.write_text(code, encoding="ascii")
+
+    app = ServerApplication(email_sender=deliver_fixture, password_reset_sender=deliver_reset_fixture,
+                            email_update_sender=deliver_update_fixture)
     fixture_secret, _ = app.two_fa_service.begin_enable("u_alice")
     app.two_fa_service.confirm_enable("u_alice", generate_totp_code(fixture_secret))
     begin_enable = app.two_fa_service.begin_enable
@@ -163,11 +170,14 @@ def main() -> int:
             reset_dir = Path(tmp) / "reset"
             reset_dir.mkdir()
             reset_mailbox = reset_dir / "mailbox.txt"
+            update_mailbox = reset_dir / "updated-email-mailbox.txt"
             secret, _ = app.two_fa_service.begin_enable(created_account.user_id)
             code = generate_totp_code(secret)
             app.two_fa_service.confirm_enable(created_account.user_id, code)
             reset_env = {**env, "TELEGRAM_WORKFLOW_EMAIL_RESET_OUTBOX": str(reset_mailbox),
-                         "TELEGRAM_WORKFLOW_RESET_FACTOR": code}
+                         "TELEGRAM_WORKFLOW_RESET_FACTOR": code,
+                         "TELEGRAM_WORKFLOW_EMAIL_UPDATE_OUTBOX": str(update_mailbox),
+                         "TELEGRAM_WORKFLOW_UPDATED_EMAIL": updated_address}
             reset_command = [str(binary.resolve()), "--ui-workflow-smoke", "--host", "127.0.0.1",
                              "--port", str(server.server_address[1]), "--user", address,
                              "--password", "changed-fixture-password", "--cache-file", "",
@@ -177,13 +187,15 @@ def main() -> int:
             print(reset_result.stdout, end="")
             assert reset_result.returncode == 0, "desktop email password recovery workflow failed"
             assert "email password recovery and 2FA sign-in through the service" in reset_result.stdout
+            assert "account editor changed the verified email without changing identity" in reset_result.stdout
+            assert created_account.email == updated_address
         assert offsets == [0, 30, 60], offsets
         created = [c for c in app.state.conversations.values()
                    if c.title == "Workflow Smoke Group"]
         assert len(created) == 1, created
         assert set(created[0].participant_user_ids) == {"u_alice", "u_bob"}
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        print("passed 9/9 desktop UI workflow scenarios")
+        print("passed 10/10 desktop UI workflow scenarios")
         return 0
     finally:
         server.shutdown()

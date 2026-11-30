@@ -24,6 +24,7 @@ struct ProfileResult {
     std::string display_name;
     std::string error_code;
     std::string error_message;
+    std::string email;
 };
 
 struct UserSearchEntry {

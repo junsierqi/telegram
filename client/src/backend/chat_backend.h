@@ -47,6 +47,12 @@ public:
     virtual AckResult reset_email_password(const std::string&, const std::string&, const std::string&, const std::string&) {
         return {false, "unsupported", "Email password reset is unavailable."};
     }
+    virtual AckResult request_email_address_update_code(const std::string&) {
+        return {false, "unsupported", "Changing your email is unavailable."};
+    }
+    virtual AckResult update_email_address(const std::string&, const std::string&, const std::string&, const std::string&) {
+        return {false, "unsupported", "Changing your email is unavailable."};
+    }
     virtual RegisterResult register_email(const std::string&, const std::string&, const std::string&,
                                           const std::string&, const std::string&) {
         RegisterResult result;

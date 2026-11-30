@@ -486,6 +486,22 @@ AckResult ControlPlaneClient::reset_email_password(const std::string& email, con
     return parse_ack_response(send_and_wait("email_password_reset_request", payload), "email_password_reset_response");
 }
 
+AckResult ControlPlaneClient::request_email_address_update_code(const std::string& email) {
+    return parse_ack_response(
+        send_and_wait("email_address_update_code_request", "{\"email\":" + quote(email) + "}"),
+        "email_address_update_code_response");
+}
+
+AckResult ControlPlaneClient::update_email_address(const std::string& email, const std::string& verification_code,
+                                                   const std::string& password, const std::string& factor) {
+    std::string payload = "{\"email\":" + quote(email)
+        + ",\"email_code\":" + quote(verification_code)
+        + ",\"password\":" + quote(password);
+    if (!factor.empty()) payload += ",\"two_fa_code\":" + quote(factor);
+    payload += "}";
+    return parse_ack_response(send_and_wait("email_address_update_request", payload), "email_address_update_response");
+}
+
 RegisterResult ControlPlaneClient::register_user(const std::string& username,
                                                  const std::string& password,
                                                  const std::string& display_name,
@@ -1220,6 +1236,7 @@ ProfileResult parse_profile_response(const std::string& response) {
     result.user_id = extract_string(*payload_obj, "user_id");
     result.username = extract_string(*payload_obj, "username");
     result.display_name = extract_string(*payload_obj, "display_name");
+    result.email = extract_string(*payload_obj, "email");
     return result;
 }
 
