@@ -32789,16 +32789,17 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 modal_host_->dismissAll();
                 std::cout << "[ok ] desktop created a timed quiz with private results and saved feedback\n";
                 header_features_owner_.reset();
-                std::clog << "[scenario] create and inspect a public poll" << std::endl;
-                show_native_poll_dialog();
+                create_poll_action->trigger();
                 auto* public_editor = first_top_level("createPollModal");
                 require(public_editor, "group menu failed to open the public poll editor");
                 auto* question = public_editor->findChild<QTextEdit*>("pollQuestion");
-                const auto public_options = public_editor->findChildren<QTextEdit*>("pollOption");
+                auto* first_option = public_editor->findChild<QTextEdit*>("pollOption");
                 auto* create_public = public_editor->findChild<QPushButton*>("pollCreate");
-                require(question && public_options.size() >= 2 && create_public, "public poll form controls were missing");
+                require(question && first_option && create_public, "public poll form controls were missing");
                 question->setPlainText("Public votes from desktop");
-                public_options[0]->setPlainText("East");
+                first_option->setPlainText("East");
+                const auto public_options = public_editor->findChildren<QTextEdit*>("pollOption");
+                require(public_options.size() >= 2, "the public poll did not add its second option field");
                 public_options[1]->setPlainText("West");
                 auto* public_votes = public_editor->findChild<QAbstractButton*>("pollPublicVotes");
                 require(public_votes, "the group poll editor omitted Show Who Voted");
@@ -32806,7 +32807,6 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 auto* allow_options = public_editor->findChild<QAbstractButton*>("pollAddOptions");
                 require(allow_options && allow_options->isCheckable(), "public voting did not enable the new option setting");
                 allow_options->click();
-                std::clog << "[scenario] submit the public poll" << std::endl;
                 create_public->click();
                 std::string public_id;
                 require(wait_for([&] {
@@ -32816,7 +32816,6 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     }
                     return !public_id.empty() && !first_top_level("createPollModal");
                 }), "the desktop public poll flag did not come back from the service");
-                std::clog << "[scenario] load the real voter list" << std::endl;
                 require(member->vote_poll(groupId, public_id, {0}).ok, "another account could not vote in the public poll");
                 show_poll_results(qstr(public_id));
                 auto* public_results = first_top_level("pollResultsModal");
