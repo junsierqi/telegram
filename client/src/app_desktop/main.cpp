@@ -21775,6 +21775,82 @@ protected:
         present_dialog(page);
     }
 
+    void show_project_story_viewers(const std::string& id, const std::function<bool()>& story_valid) {
+        if (!story_valid()) return;
+        const auto sheet = native_settings_sheet("Story Viewers", "projectStoryViewersModal", 460);
+        auto* page = sheet.dialog;
+        auto* filter = new QCheckBox("Liked this story");
+        filter->setObjectName("projectStoryViewersLiked");
+        sheet.body->addWidget(filter);
+        auto* status = new QLabel("Loading viewers…");
+        status->setTextFormat(Qt::PlainText);
+        status->setWordWrap(true);
+        status->setContentsMargins(22, 6, 22, 6);
+        sheet.body->addWidget(status);
+        auto* list = new QListWidget();
+        list->setObjectName("projectStoryViewersList");
+        list->setAccessibleName("Story viewers");
+        list->setMinimumHeight(160);
+        sheet.body->addWidget(list);
+        auto* more = new NativeBoxButton("Show more");
+        more->setObjectName("projectStoryViewersMore");
+        style_native_box_button(more);
+        more->hide();
+        sheet.body->addWidget(more, 0, Qt::AlignHCenter);
+        struct Paging { std::string before; unsigned request = 0; };
+        const auto paging = std::make_shared<Paging>();
+        const auto load = [this, page, id, story_valid, filter, list, status, more, paging](bool append) {
+            if (!story_valid() || !modal_host_ || modal_host_->activeDialog() != page) return;
+            if (!append) {
+                paging->before.clear();
+                list->clear();
+            }
+            const auto before = paging->before;
+            const auto request = ++paging->request;
+            const bool liked_only = filter->isChecked();
+            more->setEnabled(false);
+            status->setText("Loading viewers…");
+            run_project_invite_task(page, [id, liked_only, before](auto& backend) {
+                return backend.story_viewers(id, liked_only, before);
+            }, [page, story_valid, request, paging, before, list, status, more](const auto& result) {
+                if (!story_valid()) { page->reject(); return; }
+                if (request != paging->request) return;
+                if (!result.ok || (!result.next_before.empty() && result.next_before == before)) {
+                    status->setText(qstr(result.error_message.empty() ? "Could not load story viewers." : result.error_message));
+                    more->setText("Retry");
+                    more->setEnabled(true);
+                    more->show();
+                    return;
+                }
+                for (const auto& row : result.viewers) {
+                    const auto time = QLocale().toString(QDateTime::fromMSecsSinceEpoch(row.viewed_at_ms), QLocale::ShortFormat);
+                    const auto name = qstr(row.display_name);
+                    auto* item = new QListWidgetItem(name + "  ·  " + time + (row.liked ? "  ·  Liked" : ""), list);
+                    item->setData(Qt::UserRole, qstr(row.user_id));
+                    item->setData(Qt::UserRole + 1, name);
+                }
+                status->setText(result.total == 1 ? "1 viewer" : QString("%1 viewers").arg(result.total));
+                paging->before = result.next_before;
+                more->setText("Show more");
+                more->setEnabled(true);
+                more->setVisible(!paging->before.empty());
+            });
+        };
+        connect(filter, &QCheckBox::toggled, page, [load] { load(false); });
+        connect(more, &QPushButton::clicked, page, [load, paging] { load(!paging->before.empty()); });
+        connect(list, &QListWidget::itemActivated, page, [this, story_valid](QListWidgetItem* item) {
+            if (!story_valid()) return;
+            const auto user = item->data(Qt::UserRole).toString();
+            if (user.isEmpty()) return;
+            const auto name = item->data(Qt::UserRole + 1).toString();
+            modal_host_->dismissAll();
+            set_details_panel_visible(true);
+            open_info_user(user, name);
+        });
+        present_dialog(page);
+        load(false);
+    }
+
     void show_project_story_photo(const backend::StoryItem& item, std::function<void()> refreshed) {
         const auto sheet = native_settings_sheet("Story", "projectStoryPhoto", 640);
         const auto page = QPointer<QDialog>(sheet.dialog);
@@ -21800,19 +21876,26 @@ protected:
         auto* profile = new NativeBoxButton(item.on_profile ? "Remove from Profile" : "Add to Profile");
         auto* remove = new NativeBoxButton("Delete Story");
         auto* like = new NativeBoxButton(item.liked ? "Liked" : "Like");
+        auto* viewers = new NativeBoxButton("Viewers");
         profile->setObjectName("projectStoryProfile");
         remove->setObjectName("projectStoryDelete");
         like->setObjectName("projectStoryLike");
+        viewers->setObjectName("projectStoryViewers");
         like->setCheckable(true);
         like->setChecked(item.liked);
         profile->setVisible(own);
         remove->setVisible(own);
         like->setVisible(!own);
+        viewers->setVisible(own);
         footer->addWidget(profile);
+        footer->addWidget(viewers);
         footer->addStretch();
         footer->addWidget(like);
         footer->addWidget(remove);
         sheet.body->addWidget(actions);
+        connect(viewers, &QPushButton::clicked, page, [this, own, id = item.id, valid, actions] {
+            if (own && valid() && actions->isVisible()) show_project_story_viewers(id, valid);
+        });
         const auto manage = [this, page, valid, item, refreshed, actions, status, own](std::string operation) {
             if (!valid() || !own || !actions->isEnabled()) return;
             actions->setEnabled(false);
@@ -33065,6 +33148,49 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 const auto story_export = desktop_ui::export_account_archive(*client_, store_.current_user_id(), story_export_options,
                     QDir(qstr(args_.smoke_save_dir)).filePath("story-exports"), std::atomic_bool(false));
                 require(story_export.error.isEmpty() && !story_export.directory.isEmpty(), "the account archive did not include this story");
+                backend::StoryOptions viewer_fixture;
+                viewer_fixture.caption = "Story viewer fixture";
+                viewer_fixture.audience = "public";
+                const auto published_for_viewers = client_->publish_story(viewer_fixture, client_->story_photo(story.id, false).contents);
+                require(published_for_viewers.ok && member->story_photo(published_for_viewers.story.id, true).ok,
+                        "the viewer fixture could not publish and open a story");
+                require(!member->story_viewers(published_for_viewers.story.id, false).ok,
+                        "an ordinary viewer accessed the author's viewing history");
+                auto* story_filter = stories->findChild<QComboBox*>("projectStoryFilter");
+                require(story_filter, "story collection filter was missing");
+                story_filter->setCurrentIndex(story_filter->findData("profile"));
+                const auto owner_story_row = "storyEntry_" + qstr(published_for_viewers.story.id);
+                require(wait_for([&] { return stories->findChild<QPushButton*>(owner_story_row) != nullptr; }),
+                        "the authored story did not appear in its profile archive");
+                stories->findChild<QPushButton*>(owner_story_row)->click();
+                auto* viewer_story = first_top_level("projectStoryPhoto");
+                auto* open_viewers = viewer_story ? viewer_story->findChild<QPushButton*>("projectStoryViewers") : nullptr;
+                require(open_viewers && wait_for([&] { return open_viewers->isVisible(); }), "the author's story had no Viewers action");
+                open_viewers->click();
+                auto* viewers_page = qobject_cast<QDialog*>(first_top_level("projectStoryViewersModal"));
+                auto* viewer_rows = viewers_page ? viewers_page->findChild<QListWidget*>("projectStoryViewersList") : nullptr;
+                auto* likes_only = viewers_page ? viewers_page->findChild<QCheckBox*>("projectStoryViewersLiked") : nullptr;
+                require(viewer_rows && likes_only && wait_for([&] { return viewer_rows->count() == 1; })
+                        && viewer_rows->item(0)->data(Qt::UserRole).toString() == "u_bob",
+                        "the author did not see the account that viewed the real story");
+                likes_only->click();
+                require(wait_for([&] { return viewer_rows->count() == 0; }), "the likes filter kept a viewer who did not like the story");
+                require(member->set_story_like(published_for_viewers.story.id, true).ok,
+                        "the viewer could not like the story fixture");
+                likes_only->click();
+                likes_only->click();
+                require(wait_for([&] {
+                    return viewer_rows->count() == 1 && viewer_rows->item(0)->text().contains("Liked");
+                }), "the filtered viewer page did not reload the real like");
+                viewers_page->reject();
+                viewer_story->findChild<QPushButton*>("projectStoryDelete")->click();
+                delete_story = dynamic_cast<NativeMessageDialog*>(first_top_level("deleteProjectStory"));
+                require(delete_story && delete_story->standardButton(QMessageBox::Yes), "the author could not confirm story deletion");
+                delete_story->standardButton(QMessageBox::Yes)->click();
+                require(wait_for([] { return !first_top_level("projectStoryPhoto"); })
+                        && !member->story_photo(published_for_viewers.story.id, false).ok,
+                        "confirmed deletion did not remove the story and its viewing history");
+                std::cout << "[ok ] desktop opened the author's story viewers, filtered likes and confirmed deletion\n";
                 modal_host_->dismissAll();
                 if (native_toast_) native_toast_->hide();
                 std::cout << "[ok ] desktop published, opened and changed the profile placement of a private photo story\n";

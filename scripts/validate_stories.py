@@ -5,6 +5,7 @@ import base64
 import struct
 import sys
 import tempfile
+from dataclasses import replace
 import zlib
 from pathlib import Path
 from unittest.mock import patch
@@ -33,6 +34,7 @@ def verify(attachment_dir, **storage):
     publish, fetch, listing, manage = (MessageType.STORY_PUBLISH_REQUEST, MessageType.STORY_PHOTO_REQUEST,
                                        MessageType.STORY_LIST_REQUEST, MessageType.STORY_MANAGE_REQUEST)
     like = MessageType.STORY_LIKE_REQUEST
+    viewers = MessageType.STORY_VIEWERS_REQUEST
     with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob, Peer(endpoint) as watcher:
         alice.login("alice")
         bob.login("bob")
@@ -53,6 +55,8 @@ def verify(attachment_dir, **storage):
         reaction = {**address, "liked": True}
         assert watcher.request(like, reaction)["payload"]["code"] == "unknown_message"
         assert alice.request(like, reaction)["payload"]["code"] == "conversation_permission_denied"
+        assert bob.request(viewers, address)["payload"]["code"] == "unknown_message"
+        assert alice.request(viewers, {**address, "before": "broken"})["payload"]["code"] == "invalid_input_payload"
         assert bob.request(like, {**reaction, "liked": "true"})["payload"]["code"] == "invalid_input_payload"
         with patch.object(app.state, "save_runtime_state", side_effect=OSError("write failed")):
             assert bob.request(like, reaction)["type"] == "error"
@@ -63,6 +67,28 @@ def verify(attachment_dir, **storage):
         assert alice.request(listing, {"owner_user_id": "u_alice"})["payload"]["stories"][0]["like_count"] == 1
         assert not bob.request(like, {**reaction, "liked": False})["payload"]["liked"]
         assert alice.request(listing, {"owner_user_id": "u_alice"})["payload"]["stories"][0]["like_count"] == 0
+        all_views = alice.request(viewers, address)["payload"]
+        assert all_views["total"] == 1 and all_views["next_before"] == "" and all_views["viewers"][0]["user_id"] == "u_bob"
+        assert all_views["viewers"][0]["display_name"] and not all_views["viewers"][0]["liked"]
+        assert alice.request(viewers, {**address, "liked_only": True})["payload"]["total"] == 0
+        fixtures = {
+            f"fixture_viewer_{index:02}": replace(app.state.users["u_bob"], user_id=f"fixture_viewer_{index:02}")
+            for index in range(32)
+        }
+        record = app.state.stories[story["story_id"]]
+        with patch.dict(app.state.users, fixtures), patch.object(record, "views", {key: now * 1000 for key in fixtures}):
+            first_page = alice.request(viewers, address)["payload"]
+            last_page = alice.request(viewers, {**address, "before": first_page["next_before"]})["payload"]
+            names = [entry["user_id"] for entry in first_page["viewers"] + last_page["viewers"]]
+            assert first_page["total"] == 32 and len(first_page["viewers"]) == 30 and last_page["next_before"] == ""
+            assert names == sorted(fixtures, reverse=True)
+        legacy_phone = "+15550102020"
+        private_id = "u_phone_" + legacy_phone[1:]
+        legacy = replace(app.state.users["u_bob"], user_id=private_id, username="phone:" + legacy_phone,
+                         display_name=legacy_phone)
+        with patch.dict(app.state.users, {private_id: legacy}), patch.object(record, "views", {private_id: now * 1000}):
+            row, = alice.request(viewers, address)["payload"]["viewers"]
+            assert row["user_id"] == "" and row["display_name"] == "New user"
         assert bob.request(like, reaction)["payload"]["liked"]
         assert bob.request(fetch, {**address, "mark_viewed": True})["payload"]["content_b64"] == photo
         assert bob.request(fetch, {**address, "mark_viewed": True})["payload"]["content_b64"] == photo
@@ -81,6 +107,8 @@ def verify(attachment_dir, **storage):
         archived = alice.request(listing, {"owner_user_id": "u_alice", "section": "archive"})["payload"]["stories"]
         assert len(archived) == 2 and next(row for row in archived if row["story_id"] == story["story_id"])["view_count"] == 1
         assert next(row for row in archived if row["story_id"] == story["story_id"])["like_count"] == 1
+        liked_viewer, = alice.request(viewers, {**address, "liked_only": True})["payload"]["viewers"]
+        assert liked_viewer["user_id"] == "u_bob" and liked_viewer["liked"] and liked_viewer["viewed_at_ms"] < now * 1000
         assert not bob.request(listing, {"owner_user_id": "u_alice"})["payload"]["stories"]
         assert bob.request(fetch, address)["type"] == "error"
         assert bob.request(like, {**address, "liked": False})["payload"]["code"] == "unknown_message"
@@ -94,6 +122,7 @@ def verify(attachment_dir, **storage):
         assert alice.request(fetch, address)["payload"]["content_b64"] == photo
         restored.account_lifecycle_service.delete("u_bob", password="bob_pw")
         assert not restored.state.stories[story["story_id"]].likes and not restored.state.stories[story["story_id"]].views
+        assert alice.request(viewers, address)["payload"]["total"] == 0
         restored.account_lifecycle_service.delete("u_alice", password="alice_pw")
         assert not restored.state.stories and not list(Path(attachment_dir).glob("story_*.bin"))
     assert not ServerApplication(attachment_dir=attachment_dir, **storage).state.stories

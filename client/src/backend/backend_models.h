@@ -629,6 +629,19 @@ struct StoryListResult : AckResult {
     std::string next_before;
 };
 
+struct StoryViewer {
+    std::string user_id;
+    std::string display_name;
+    long long viewed_at_ms = 0;
+    bool liked = false;
+};
+
+struct StoryViewers : AckResult {
+    std::vector<StoryViewer> viewers;
+    std::string next_before;
+    int total = 0;
+};
+
 struct StoryPhotoResult : AckResult {
     std::string contents;
 };

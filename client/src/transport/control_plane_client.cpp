@@ -2409,6 +2409,26 @@ backend::StoryResult ControlPlaneClient::set_story_like(const std::string& id, b
     return result;
 }
 
+backend::StoryViewers ControlPlaneClient::story_viewers(const std::string& id, bool liked_only, const std::string& before) {
+    const auto request = "{\"story_id\":" + quote(id) + ",\"liked_only\":" + (liked_only ? "true" : "false")
+        + ",\"before\":" + quote(before) + '}';
+    backend::StoryViewers result;
+    const auto payload = parse_domain_response(send_and_wait("story_viewers_request", request), "story_viewers_response", result);
+    if (!payload) return result;
+    const auto* viewers = find_member(*payload, "viewers");
+    if (!viewers || !viewers->is_array()) return result;
+    result.total = static_cast<int>(std::clamp(extract_number(*payload, "total"), 0LL, 2147483647LL));
+    result.next_before = extract_string(*payload, "next_before");
+    for (const auto& value : *viewers->as_array()) {
+        const auto* viewer = value.as_object();
+        if (!viewer) return result;
+        result.viewers.push_back({extract_string(*viewer, "user_id"), extract_string(*viewer, "display_name"),
+                                  extract_number(*viewer, "viewed_at_ms"), extract_bool(*viewer, "liked")});
+    }
+    result.ok = true;
+    return result;
+}
+
 backend::NotificationRules ControlPlaneClient::notification_rules(const std::optional<backend::NotificationRulesUpdate>& update) {
     std::string payload = "{}";
     if (update) {

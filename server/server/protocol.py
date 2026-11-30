@@ -529,6 +529,8 @@ class MessageType(StrEnum):
     STORY_PUBLISH_REQUEST = "story_publish_request"
     STORY_MANAGE_REQUEST = "story_manage_request"
     STORY_LIKE_REQUEST = "story_like_request"
+    STORY_VIEWERS_REQUEST = "story_viewers_request"
+    STORY_VIEWERS_RESPONSE = "story_viewers_response"
     STORY_UPDATED = "story_updated"
     STORY_LIST_REQUEST = "story_list_request"
     STORY_LIST_RESPONSE = "story_list_response"
@@ -2205,6 +2207,13 @@ class StoryPhotoRequestPayload:
 
 
 @dataclass(slots=True)
+class StoryViewersRequestPayload:
+    story_id: str
+    liked_only: bool
+    before: str
+
+
+@dataclass(slots=True)
 class StoryLikeRequestPayload:
     story_id: str
     liked: bool
@@ -2802,6 +2811,9 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         return StoryListRequestPayload(payload.get("owner_user_id", ""), payload.get("section", "active"), payload.get("before", ""))
     if message_type == MessageType.STORY_PHOTO_REQUEST:
         return StoryPhotoRequestPayload(payload.get("story_id", ""), payload.get("mark_viewed", False))
+    if message_type == MessageType.STORY_VIEWERS_REQUEST:
+        return StoryViewersRequestPayload(payload.get("story_id", ""), payload.get("liked_only", False),
+                                          payload.get("before", ""))
     if message_type == MessageType.STORY_LIKE_REQUEST:
         return StoryLikeRequestPayload(payload.get("story_id", ""), payload.get("liked"))
     if message_type == MessageType.STORY_MANAGE_REQUEST:

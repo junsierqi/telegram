@@ -266,6 +266,8 @@ public:
     [[nodiscard]] backend::StoryPhotoResult story_photo(const std::string& id, bool mark_viewed) override;
     [[nodiscard]] backend::StoryResult manage_story(const std::string& id, const std::string& operation) override;
     [[nodiscard]] backend::StoryResult set_story_like(const std::string& id, bool liked) override;
+    [[nodiscard]] backend::StoryViewers story_viewers(const std::string& id, bool liked_only,
+                                                       const std::string& before = {}) override;
     [[nodiscard]] backend::NotificationRules notification_rules(
         const std::optional<backend::NotificationRulesUpdate>& update = {}) override;
     [[nodiscard]] backend::BusinessHours business_hours(const std::optional<backend::BusinessHoursUpdate>& update = {}) override;

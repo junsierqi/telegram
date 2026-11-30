@@ -1140,7 +1140,8 @@ class ServerApplication:
                 ).to_dict()
 
         if message_type in (MessageType.STORY_PUBLISH_REQUEST, MessageType.STORY_LIST_REQUEST,
-                            MessageType.STORY_PHOTO_REQUEST, MessageType.STORY_MANAGE_REQUEST, MessageType.STORY_LIKE_REQUEST):
+                            MessageType.STORY_PHOTO_REQUEST, MessageType.STORY_MANAGE_REQUEST, MessageType.STORY_LIKE_REQUEST,
+                            MessageType.STORY_VIEWERS_REQUEST):
             try:
                 if message_type == MessageType.STORY_PUBLISH_REQUEST:
                     assert isinstance(payload, StoryPublishRequestPayload)
@@ -1158,6 +1159,9 @@ class ServerApplication:
                 elif message_type == MessageType.STORY_LIKE_REQUEST:
                     result = self.stories_service.set_like(session.user_id, payload.story_id, payload.liked)
                     kind = MessageType.STORY_UPDATED
+                elif message_type == MessageType.STORY_VIEWERS_REQUEST:
+                    result = self.stories_service.viewers(session.user_id, payload.story_id, payload.liked_only, payload.before)
+                    kind = MessageType.STORY_VIEWERS_RESPONSE
                 else:
                     assert isinstance(payload, StoryManageRequestPayload)
                     result = self.stories_service.manage(session.user_id, payload.story_id, payload.operation)

@@ -242,6 +242,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "desktop created, updated and scheduled live checklists" in result.stdout
             assert "desktop published, opened and changed the profile placement of a private photo story" in result.stdout
             assert "desktop opened a peer's published story and verified Like and Unlike with its author" in result.stdout
+            assert "desktop opened the author's story viewers, filtered likes and confirmed deletion" in result.stdout
             assert "desktop saved a notification category and privately added, removed and restored a chat exception" in result.stdout
             assert "desktop set timed and permanent emoji status and cleared the saved state" in result.stdout
             assert "desktop created, reopened and renamed a durable rich quick reply" in result.stdout
@@ -447,7 +448,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert report["message_ids"] == [reported_post["message_id"]]
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        scenarios = 59 + int(native_audio) + int(native_video) + int(native_share)
+        scenarios = 60 + int(native_audio) + int(native_video) + int(native_share)
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:

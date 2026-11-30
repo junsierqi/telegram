@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections import Counter
+
 import base64
 import binascii
 import secrets
@@ -117,6 +119,45 @@ class StoriesService:
                 views = {**story.views, viewer: now}
                 self._replace(story, replace(story, views=views))
             return photo
+
+    def viewers(self, owner: str, story_id: str, liked_only: bool, before: str) -> dict:
+        invalid = ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Invalid story viewers page.")
+        if type(liked_only) is not bool or not isinstance(before, str) or len(before) > 160:
+            raise invalid
+        cursor = None
+        if before:
+            stamp, separator, rank = before.partition(".")
+            if (not separator or not stamp.isascii() or not stamp.isdecimal()
+                    or not rank.isascii() or not rank.isdecimal()):
+                raise invalid
+            cursor = (int(stamp), int(rank))
+        with self._state.stories_lock:
+            story = self._require(story_id)
+            if story.owner_user_id != owner:
+                raise ServiceError(ErrorCode.UNKNOWN_MESSAGE)
+            profiles = self._state.users.copy()
+            entries = sorted(
+                ((stamp, viewer) for viewer, stamp in story.views.items()
+                 if viewer in profiles and (not liked_only or viewer in story.likes)),
+                reverse=True,
+            )
+            counts = Counter()
+            page = []
+            for stamp, viewer in entries:
+                rank = counts[stamp]
+                counts[stamp] += 1
+                if cursor is None or (-stamp, rank) > (-cursor[0], cursor[1]):
+                    page.append((stamp, viewer, rank))
+                    if len(page) == 31:
+                        break
+            has_more = len(page) == 31
+            page = page[:30]
+            return {"viewers": [
+                {"user_id": profiles[viewer].public_user_id, "display_name": profiles[viewer].public_display_name,
+                 "viewed_at_ms": stamp, "liked": viewer in story.likes}
+                for stamp, viewer, _ in page
+            ], "total": len(entries),
+                "next_before": f"{page[-1][0]}.{page[-1][2]}" if has_more else ""}
 
     def set_like(self, viewer: str, story_id: str, liked: bool) -> dict:
         if type(liked) is not bool:

@@ -263,6 +263,7 @@ public:
         return result;
     }
     virtual StoryResult set_story_like(const std::string&, bool) { return {}; }
+    virtual StoryViewers story_viewers(const std::string&, bool, const std::string& = {}) { return {}; }
     virtual NotificationRules notification_rules(const std::optional<NotificationRulesUpdate>& = {}) {
         NotificationRules result;
         result.error_code = "unsupported_message_type";
