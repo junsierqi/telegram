@@ -1278,6 +1278,14 @@ public:
             const auto message=std::find_if(next.messages.begin(),next.messages.end(),[&](const auto& value){return value.id==request.message_id;});
             if(message==next.messages.end())return template_error("template_message_deleted","This message is no longer available.");
             if(request.operation==Op::Edit)message->body=std::move(request.body);else next.messages.erase(message);
+        }else if(request.operation==Op::DeleteMessages){
+            std::set<std::string> ids;
+            for(const auto& messageId:request.message_ids){
+                if(messageId.empty()||!ids.insert(messageId).second)return template_error("template_selection_invalid","Invalid message selection.");
+                if(std::none_of(next.messages.begin(),next.messages.end(),[&](const auto& message){return message.id==messageId;}))return template_error("template_message_deleted","This message is no longer available.");
+            }
+            if(ids.empty())return template_error("template_selection_invalid","No messages are selected.");
+            std::erase_if(next.messages,[&](const auto& message){return ids.contains(message.id);});
         }else if(request.operation==Op::Rename){
             if(!nativeBusinessShortcutNameValid(request.name))return template_error("template_name_invalid","Invalid shortcut name.");
             for(const auto& [otherId,other]:business_templates_)if(otherId!=id&&other.name==request.name)return template_error("shortcut_occupied","This shortcut name is already in use.");

@@ -32781,7 +32781,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 editor_page->findChild<QPushButton*>("businessTemplateSend")->click();
                 const auto saved = client_->quick_reply(str(id));
                 require(saved.ok && saved.messages.size() == 1 && saved.messages[0].text == "Quick response"
-                        && saved.messages[0].formatting == project_text_formatting(rich)
+                        && saved.messages[0].formatting.spans.size() == 1
+                        && saved.messages[0].formatting.spans[0].offset == 0
+                        && saved.messages[0].formatting.spans[0].length == 5
+                        && saved.messages[0].formatting.spans[0].tags == "**"
                         && editor->composer()->text().isEmpty(), "shortcut did not save the formatted message");
                 editor_page->reject();
                 page->reject();

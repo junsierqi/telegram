@@ -27,12 +27,13 @@ struct PreviewBusinessTemplateSnapshot {
     int message_limit=20,max_text_length=8192;
     bool premium=true;
 };
-enum class PreviewBusinessTemplateOperation {Append,Edit,DeleteMessage,Rename,DeleteShortcut};
+enum class PreviewBusinessTemplateOperation {Append,Edit,DeleteMessage,Rename,DeleteShortcut,DeleteMessages};
 struct PreviewBusinessTemplateMutation {
     PreviewBusinessTemplateOperation operation=PreviewBusinessTemplateOperation::Append;
     std::string message_id;
     NativeRichTextState body;
     QString name;
+    std::vector<std::string> message_ids;
 };
 struct PreviewBusinessTemplateResult {
     backend::AckResult ack;
