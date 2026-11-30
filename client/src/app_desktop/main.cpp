@@ -16182,11 +16182,7 @@ protected:
         auto* nameField=new NativeRichDialogField(channel_mode ? "Channel name" : "Group name",true,dlg);nameField->setObjectName("telegramCreateInputField");auto* name=nameField->editor;name->setObjectName("telegramCreateInput");name->setHardLimit(128);name->setProperty("nativeSingleLineSubmit",true);fields->addWidget(nameField);
         auto* participants = new QLineEdit(dlg); participants->setObjectName("groupMemberIds"); participants->setPlaceholderText("Members"); participants->hide();
         NativeContactNoteField* description=nullptr;
-        if(channel_mode) {
-            description=new NativeContactNoteField(dlg);
-            description->setObjectName("channelCreateDescription");
-            description->setChannelDescriptionMode();
-        }
+        if(channel_mode) { description=new NativeContactNoteField(dlg); description->setChannelDescriptionMode(); }
         top_layout->addLayout(fields, 1);
         auto* more = new NativeTopBarButton("more",dlg); more->setObjectName("createMoreButton"); more->setProperty("nativeBoxTopMenu",true); more->setAccessibleName("More options"); more->setGeometry(316,0,48,54); more->raise(); more->setVisible(!channel_mode);
         const bool projectGroupTimer=!channel_mode && project_auto_delete_available();
@@ -29689,13 +29685,12 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 show_conversation_create_dialog(true);
                 auto* creation=first_top_level("newChannelModal");
                 auto* title=creation ? creation->findChild<NativeTaggedTextEdit*>("telegramCreateInput") : nullptr;
-                auto* about=creation ? dynamic_cast<NativeContactNoteField*>(
-                    creation->findChild<QWidget*>("channelCreateDescription")) : nullptr;
+                auto* about=creation ? creation->findChild<NativeTaggedTextEdit*>("telegramCreateDescription") : nullptr;
                 auto* avatar=creation ? creation->findChild<QLabel*>("createAvatarCircle") : nullptr;
                 auto* next=creation ? creation->findChild<QPushButton*>("channelCreateAction") : nullptr;
                 require(title && about && avatar && next,"channel first step missed its fields");
                 title->setPlainText(name);
-                about->editor()->setPlainText(description);
+                about->setPlainText(description);
                 avatar->setProperty("selectedAvatarImage",photo);
                 next->click();
                 auto* type=first_top_level("channelTypeModal");
