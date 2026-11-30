@@ -976,14 +976,15 @@ class ChatService:
     def _require_group_invite_allowed(self, inviter: str, invitee: str) -> None:
         settings = self._state.account_settings.get(invitee, {})
         audience = settings.get("who_can_add_to_groups", "everybody")
-        contacts = self._state.contacts.get(invitee, ())
+        with self._state.contacts_lock:
+            is_contact = inviter in self._state.contacts.get(invitee, ())
         blocked = self._state.blocked_users.get(invitee, ())
         if (inviter in settings.get("group_invite_never_allow_user_ids", ())
                 or any(entry.target_user_id == inviter for entry in blocked)):
             raise ServiceError(ErrorCode.GROUP_INVITE_RESTRICTED)
         if inviter in settings.get("group_invite_always_allow_user_ids", ()):
             return
-        if audience == "nobody" or (audience == "contacts" and inviter not in contacts):
+        if audience == "nobody" or (audience == "contacts" and not is_contact):
             raise ServiceError(ErrorCode.GROUP_INVITE_RESTRICTED)
 
     def remove_participant(

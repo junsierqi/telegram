@@ -4,11 +4,13 @@ from __future__ import annotations
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from server.server.app import ServerApplication  # noqa: E402
 from server.server.protocol import MessageType, make_envelope  # noqa: E402
+from scripts.validate_connection_resume import Peer, local_server  # noqa: E402
 
 
 class FakeClock:
@@ -161,6 +163,42 @@ def test_contacts_persist() -> None:
     finally:
         Path(path).unlink(missing_ok=True)
 
+def check_named_contact_transaction(**storage) -> None:
+    app = ServerApplication(**storage)
+    request = {"target_user_id": "u_bob", "display_name": "  Work Bob  "}
+    with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
+        alice.login("alice")
+        bob.login("bob")
+        invalid = alice.request(MessageType.CONTACT_ADD, {**request, "display_name": "x" * 65})
+        assert invalid["type"] == "error" and invalid["payload"]["code"] == "invalid_registration_payload"
+        with patch.object(app.state, "save_runtime_state", side_effect=OSError("fixture write failure")):
+            failed = alice.request(MessageType.CONTACT_ADD, request)
+            assert failed["payload"]["code"] == "unknown"
+        assert not app.state.contacts.get("u_alice") and not app.state.contact_aliases.get("u_alice")
+        saved = alice.request(MessageType.CONTACT_ADD, request)
+        assert saved["type"] == "contact_list_response" and saved["payload"]["contacts"][0]["display_name"] == "Work Bob"
+        assert not bob.request(MessageType.CONTACT_LIST_REQUEST, {})["payload"]["contacts"]
+        assert app.state.users["u_bob"].display_name == "Bob"
+        with patch.object(app.state, "save_runtime_state", side_effect=OSError("fixture write failure")):
+            assert alice.request(MessageType.CONTACT_EDIT, {**request, "display_name": "Unsaved"})["payload"]["code"] == "unknown"
+            assert alice.request(MessageType.CONTACT_REMOVE, {"target_user_id": "u_bob"})["payload"]["code"] == "unknown"
+        assert app.state.contacts["u_alice"] == ["u_bob"] and app.state.contact_aliases["u_alice"]["u_bob"] == "Work Bob"
+    if storage:
+        app = ServerApplication(**storage)
+    with local_server(app) as endpoint, Peer(endpoint) as alice:
+        alice.login("alice")
+        assert alice.request(MessageType.CONTACT_LIST_REQUEST, {})["payload"]["contacts"][0]["display_name"] == "Work Bob"
+        assert alice.request(MessageType.CONTACT_REMOVE, {"target_user_id": "u_bob"})["type"] == "contact_list_response"
+    if storage:
+        app = ServerApplication(**storage)
+    assert not app.state.contacts.get("u_alice") and not app.state.contact_aliases.get("u_alice")
+
+
+def test_named_contact_transaction() -> None:
+    with tempfile.TemporaryDirectory(prefix="named-contact-") as directory:
+        check_named_contact_transaction(db_file=str(Path(directory) / "state.sqlite3"))
+        check_named_contact_transaction(state_file=str(Path(directory) / "state.json"))
+
 
 SCENARIOS = [
     ("add_then_list_shows_contact", test_add_then_list_shows_contact),
@@ -171,6 +209,7 @@ SCENARIOS = [
     ("directed_not_mutual", test_directed_not_mutual),
     ("online_flag_mirrors_presence_ttl", test_online_flag_mirrors_presence_ttl),
     ("contacts_persist", test_contacts_persist),
+    ("named_contact_commit_rollback_and_reload", test_named_contact_transaction),
 ]
 
 

@@ -6,6 +6,7 @@ import sqlite3
 import tempfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from threading import RLock
 
 from .crypto import hash_password
 from .repositories import PostgresStateRepository
@@ -281,6 +282,7 @@ class InMemoryState:
         # Per-owner contact display aliases, matching Telegram's edit-contact
         # model without changing the target user's global profile name.
         self.contact_aliases: dict[str, dict[str, str]] = {}
+        self.contacts_lock = RLock()
         self.conversation_reports: list[dict[str, object]] = []
         self.account_settings: dict[str, dict[str, object]] = {}
         self.account_features: dict[str, dict[str, object]] = {}

@@ -719,6 +719,7 @@ class ContactDescriptor:
 @dataclass(slots=True)
 class ContactTargetRequestPayload:
     target_user_id: str
+    display_name: str | None = None
 
 
 @dataclass(slots=True)
@@ -1987,7 +1988,7 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
             gift_recipient_user_id=payload.get("gift_recipient_user_id", ""),
         )
     if message_type in (MessageType.CONTACT_ADD, MessageType.CONTACT_REMOVE):
-        return ContactTargetRequestPayload(target_user_id=payload["target_user_id"])
+        return ContactTargetRequestPayload(target_user_id=payload["target_user_id"], display_name=payload.get("display_name"))
     if message_type == MessageType.CONTACT_EDIT:
         return ContactEditRequestPayload(
             target_user_id=payload["target_user_id"],
