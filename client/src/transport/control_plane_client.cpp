@@ -252,6 +252,7 @@ SyncedConversation parse_conversation_descriptor(const JsonObject& object) {
     c.muted_until_ms = extract_number(object, "muted_until_ms");
     c.channel_username = extract_string(object, "channel_username");
     c.channel_description = extract_string(object, "channel_description");
+    c.avatar_attachment_id = extract_string(object, "avatar_attachment_id");
     if (const auto* roles = find_member(object, "roles"); roles && roles->is_object()) {
         for (const auto& [user, role] : *roles->as_object()) {
             if (role.is_string()) c.roles.emplace(user, *role.as_string());
@@ -1256,6 +1257,7 @@ ProfileResult parse_profile_response(const std::string& response) {
     result.username = extract_string(*payload_obj, "username");
     result.display_name = extract_string(*payload_obj, "display_name");
     result.email = extract_string(*payload_obj, "email");
+    result.avatar_attachment_id = extract_string(*payload_obj, "avatar_attachment_id");
     return result;
 }
 
@@ -2130,6 +2132,20 @@ AckResult ControlPlaneClient::update_conversation_avatar(const std::string& conv
         + ",\"avatar_attachment_id\":" + quote(attachment_id) + "}";
     return parse_ack_response(send_and_wait("conversation_avatar_update_request", payload),
                               "conversation_avatar_update_response");
+}
+
+backend::AvatarUploadResult ControlPlaneClient::upload_avatar(const std::string& conversation_id, const std::string& png_bytes) {
+    backend::AvatarUploadResult result;
+    const auto response = send_and_wait("avatar_upload_request", "{\"conversation_id\":" + quote(conversation_id)
+        + ",\"content_b64\":" + quote(base64_encode(png_bytes)) + "}");
+    const auto payload = invitation_payload(result, response, "avatar_upload_response");
+    if (!payload) return result;
+    result.attachment_id = extract_string(*payload, "avatar_attachment_id");
+    if (extract_string(*payload, "conversation_id") != conversation_id || png_bytes.empty() != result.attachment_id.empty()) {
+        result.ok = false;
+        result.error_code = "bad_response";
+    }
+    return result;
 }
 
 PollActionResult ControlPlaneClient::create_poll(const std::string& conversation_id,

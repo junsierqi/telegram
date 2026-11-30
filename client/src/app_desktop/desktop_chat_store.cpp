@@ -368,6 +368,7 @@ void DesktopChatStore::apply_sync(const backend::SyncResult& sync) {
         conversation.roles = source.roles;
         conversation.channel_username = source.channel_username;
         conversation.channel_description = source.channel_description;
+        conversation.avatar_attachment_id = source.avatar_attachment_id;
         conversation.participant_user_ids = source.participant_user_ids;
         conversation.read_markers = source.read_markers;
         conversation.sync_version = source.version;
@@ -417,6 +418,7 @@ void DesktopChatStore::apply_incremental_sync(const backend::SyncResult& sync) {
         conversation.roles = source.roles;
         conversation.channel_username = source.channel_username;
         conversation.channel_description = source.channel_description;
+        conversation.avatar_attachment_id = source.avatar_attachment_id;
         conversation.participant_user_ids = source.participant_user_ids;
         if (!source.read_markers.empty()) {
             conversation.read_markers = source.read_markers;
@@ -478,6 +480,7 @@ void DesktopChatStore::apply_history_page(const backend::SyncResult& sync) {
         conversation.roles = source.roles;
         conversation.channel_username = source.channel_username;
         conversation.channel_description = source.channel_description;
+        conversation.avatar_attachment_id = source.avatar_attachment_id;
         conversation.participant_user_ids = source.participant_user_ids;
         if (!source.read_markers.empty()) {
             conversation.read_markers = source.read_markers;
@@ -670,6 +673,7 @@ void DesktopChatStore::apply_push(const std::string& type, const std::string& en
         }
         if (find_member(fields, "channel_username")) conversation.channel_username = string_or_empty(fields, "channel_username");
         if (find_member(fields, "channel_description")) conversation.channel_description = string_or_empty(fields, "channel_description");
+        if (find_member(fields, "avatar_attachment_id")) conversation.avatar_attachment_id = string_or_empty(fields, "avatar_attachment_id");
         const std::string title = string_or_empty(*payload->as_object(), "title");
         if (!title.empty()) conversation.title = title;
         if (const auto* participants = find_member(*payload->as_object(), "participant_user_ids");
@@ -1017,6 +1021,8 @@ bool DesktopChatStore::save_to_file(const std::string& path, std::string* error)
         write_string(out, conversation.channel_username);
         out << ",\"channel_description\":";
         write_string(out, conversation.channel_description);
+        out << ",\"avatar_attachment_id\":";
+        write_string(out, conversation.avatar_attachment_id);
         out << ",\"roles\":{";
         bool first_role = true;
         for (const auto& [user, role] : conversation.roles) {
@@ -1149,6 +1155,7 @@ bool DesktopChatStore::load_from_file(const std::string& path, std::string* erro
             conversation.peer_kind = string_or_empty(conv_object, "peer_kind");
             conversation.channel_username = string_or_empty(conv_object, "channel_username");
             conversation.channel_description = string_or_empty(conv_object, "channel_description");
+            conversation.avatar_attachment_id = string_or_empty(conv_object, "avatar_attachment_id");
             if (const auto* roles = find_member(conv_object, "roles"); roles && roles->is_object()) {
                 for (const auto& [user, role] : *roles->as_object()) {
                     if (role.is_string()) conversation.roles.emplace(user, *role.as_string());

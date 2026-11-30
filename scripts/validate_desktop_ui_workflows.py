@@ -159,6 +159,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "desktop created, found and joined real channels with posting permissions" in result.stdout
             assert "desktop approved a channel invitation and joined a private channel by code" in result.stdout
             assert "desktop transferred channel ownership and revoked the former owner's edit action" in result.stdout
+            assert "desktop cropped, saved and rendered real channel and account avatars" in result.stdout
             channel, = [record for record in app.state.conversations.values() if record.channel_username == "desktop_revised_feed"]
             assert channel.title == "Desktop revised channel"
             assert channel.channel_description == "Revised description saved from the desktop"
@@ -222,6 +223,11 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert any(message["text"] == "Broadcast published from desktop" for message in saved_channel.messages)
         assert set(saved_channel.participant_user_ids) == {"u_alice", "u_bob"}
         assert saved_channel.roles == {"u_alice": "admin", "u_bob": "owner"}
+        channel_avatar = restored.avatar_blobs[saved_channel.avatar_attachment_id]
+        account_avatar = restored.avatar_blobs[restored.users["u_alice"].avatar_attachment_id]
+        assert channel_avatar.conversation_id == saved_channel.conversation_id and channel_avatar.user_id is None
+        assert account_avatar.user_id == "u_alice" and account_avatar.conversation_id is None
+        assert len(saved_channel.messages) == 1, "avatar upload wrote into the channel timeline"
         assert not saved_channel.join_requests and not saved_channel.invite_links
         private_fixture, = [record for record in restored.conversations.values() if record.title == "Private invitation fixture"]
         assert not private_fixture.channel_username and set(private_fixture.participant_user_ids) == {"u_alice", "u_bob"}
@@ -230,7 +236,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert restored.account_settings["u_alice"]["group_invite_always_allow_user_ids"] == ["u_bob"]
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        print("passed 15/15 desktop UI workflow scenarios")
+        print("passed 16/16 desktop UI workflow scenarios")
         return 0
     finally:
         server.shutdown()

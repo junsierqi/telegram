@@ -27,6 +27,7 @@ struct ProfileResult {
     std::string error_code;
     std::string error_message;
     std::string email;
+    std::string avatar_attachment_id;
 };
 
 struct UserSearchEntry {
@@ -202,6 +203,7 @@ struct SyncedConversation {
     std::map<std::string, std::string> roles;
     std::string channel_username;
     std::string channel_description;
+    std::string avatar_attachment_id;
 };
 
 struct SyncResult {
@@ -364,6 +366,10 @@ struct AckResult {
     bool ok {false};
     std::string error_code;
     std::string error_message;
+};
+
+struct AvatarUploadResult : AckResult {
+    std::string attachment_id;
 };
 
 struct ConversationInvite {

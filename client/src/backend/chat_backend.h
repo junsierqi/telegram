@@ -173,6 +173,9 @@ public:
     virtual AckResult set_conversation_archived(const std::string& conversation_id, bool archived) = 0;
     virtual AckResult update_profile_avatar(const std::string& attachment_id) = 0;
     virtual AckResult update_conversation_avatar(const std::string& conversation_id, const std::string& attachment_id) = 0;
+    virtual AvatarUploadResult upload_avatar(const std::string&, const std::string&) {
+        return {{false, "unsupported", "Uploading photos is unavailable."}, {}};
+    }
     virtual PollActionResult create_poll(const std::string& conversation_id, const std::string& question, const std::vector<std::string>& options, bool multiple_choice = false) = 0;
     virtual PollActionResult vote_poll(const std::string& conversation_id, const std::string& message_id, const std::vector<int>& option_indices) = 0;
     virtual PollActionResult close_poll(const std::string& conversation_id, const std::string& message_id) = 0;

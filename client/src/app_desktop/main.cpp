@@ -11984,6 +11984,9 @@ private:
         }
         // All info entry points use the same native profile surface.
         set_details_panel_visible(true);
+        if (detail_avatar_label_ && detail_avatar_label_->property("projectAvatarFailed").toBool()) {
+            detail_avatar_label_->setProperty("projectAvatarRequest", QVariant());
+        }
         set_right_info_mode(RightInfoMode::Profile);
         update_details_profile_panel();
     }
@@ -14070,6 +14073,10 @@ protected:
     }
     void choose_own_photo(QDialog* page,std::function<bool()> valid) {
         if(!valid()||!page->isVisible())return;
+        if (uses_project_avatars()) {
+            choose_project_avatar(page, {});
+            return;
+        }
         show_photo_selection(page,{},"Done",true,[this,valid](QImage image){if(!valid()||image.isNull())return;own_photo_preview_={std::move(image),client_,session_generation_,store_.current_user_id(),store_.account_scope()};refresh_own_photo_preview();show_native_toast(args_.ui_preview||args_.gui_smoke?"Local photo preview":"Photo preview updated. Saving profile photos is unavailable for this account.");});
     }
     std::vector<NativePhotoViewerItem> own_photo_gallery_items(const desktop_ui::PreviewOwnPhotosMetadata& metadata,NativePhotoViewer* viewer=nullptr)const {
@@ -14193,7 +14200,20 @@ protected:
         viewer->select(0);viewer->show();viewer->raise();viewer->activateWindow();viewer->setFocus();
     }
     NativeOwnPhotoAction* attach_own_photo_action(QLabel* label,QDialog* page,bool changeOverlay,const QString& name) {
-        bind_own_photo_label(label);auto valid=own_photo_context(page);auto* action=new NativeOwnPhotoAction(changeOverlay,label);action->setObjectName(name);action->setGeometry(label->rect());action->contextValid=valid;action->hasPhoto=[this]{return own_photo_can_open();};action->openPhoto=[this,valid]{open_own_photo(valid);};action->choosePhoto=[this,page=QPointer<QDialog>(page),valid]{if(page)choose_own_photo(page,valid);};action->refreshAvailability();return action;
+        bind_own_photo_label(label);auto valid=own_photo_context(page);auto* action=new NativeOwnPhotoAction(changeOverlay,label);action->setObjectName(name);action->setGeometry(label->rect());action->contextValid=valid;action->hasPhoto=[this]{return own_photo_can_open();};action->openPhoto=[this,valid]{open_own_photo(valid);};action->choosePhoto=[this,page=QPointer<QDialog>(page),valid]{if(page)choose_own_photo(page,valid);};action->refreshAvailability();
+        if (uses_project_avatars()) {
+            action->setContextMenuPolicy(Qt::CustomContextMenu);
+            connect(action, &QWidget::customContextMenuRequested, page, [this, page=QPointer<QDialog>(page), action, valid](const QPoint& at) {
+                if (!page || !valid() || own_local_photo_image().isNull()) return;
+                QMenu menu(page);
+                configure_telegram_menu(&menu);
+                menu.addAction("Remove Photo", &menu, [this, page, valid] {
+                    if (page && valid()) confirm_remove_project_avatar(page, {});
+                });
+                menu.exec(action->mapToGlobal(at));
+            });
+        }
+        return action;
     }
 
     void attach_photo_picker(QLabel* avatar) {
@@ -14858,7 +14878,7 @@ protected:
         auto* avatar = new QLabel(hero); avatar->setObjectName("profileModalAvatar"); avatar->setGeometry(156,24,80,80);
         const QString display = args_.gui_smoke ? QStringLiteral("XZMQ") : display_name_->text().isEmpty() ? user_->text() : display_name_->text();
         avatar->setPixmap(avatar_pixmap_for(str(user_->text()), display, 80));
-        attach_own_photo_action(avatar,dlg,false,"profileModalPhotoAction");
+        attach_own_photo_action(avatar,dlg,uses_project_avatars(),"profileModalPhotoAction");
         auto* name = new desktop_ui::NativeProfileHeaderLabel(display,hero);name->setTextFormat(Qt::PlainText);name->setTextInteractionFlags(Qt::TextSelectableByMouse|Qt::TextSelectableByKeyboard);name->setContextMenuPolicy(Qt::CustomContextMenu);name->setObjectName("profileModalName");
         name->setGeometry(24,113,344,20); name->setAlignment(Qt::AlignCenter);install_self_name_menu(name,dlg);
         auto* online = new desktop_ui::NativeProfileHeaderLabel("online",hero); online->setObjectName("profileModalOnline");
@@ -14913,6 +14933,22 @@ protected:
         QObject::connect(qApp,&QGuiApplication::applicationStateChanged,clock,[clock](Qt::ApplicationState state){if(state==Qt::ApplicationActive)clock->poll();});
         new desktop_ui::NativeProfileHeader(scroll,{hero,avatar,name,online,hero->findChild<QWidget*>("profileModalBack"),edit,close},[scroll](int top){scroll->setOverlayTopSkip(top);},dlg);
         present_dialog(dlg);
+        if (uses_project_avatars()) {
+            const auto revision = project_profile_photo_revision_;
+            run_project_invite_task(dlg, [actor](auto& backend) {
+                const auto profile = backend.profile_get();
+                QImage image;
+                if (profile.ok && profile.user_id==actor && !profile.avatar_attachment_id.empty()) {
+                    image = decode_project_avatar(backend.fetch_attachment(profile.avatar_attachment_id));
+                }
+                return std::pair{profile, image};
+            }, [this, avatar, actor, revision](const auto& photo) {
+                if (revision!=project_profile_photo_revision_ || !photo.first.ok || photo.first.user_id!=actor) return;
+                own_photo_preview_ = {photo.second, client_, session_generation_, store_.current_user_id(), store_.account_scope()};
+                refresh_own_photo_preview();
+                avatar->setProperty("projectAvatarLoadedAttachment", photo.second.isNull() ? QString() : qstr(photo.first.avatar_attachment_id));
+            });
+        }
     }
 
     static QString native_auto_delete_tiny(int seconds) {
@@ -15274,6 +15310,70 @@ protected:
         present_dialog(page);
     }
 
+    bool uses_project_avatars() const {
+        return client_ && client_->is_connected() && args_.backend_provider=="project" && !desktop_ui::is_preview_backend(*client_);
+    }
+
+    void save_project_avatar(QDialog* page, const std::string& id, QImage image) {
+        if (!page || !uses_project_avatars() || page->property("projectAvatarBusy").toBool()) return;
+        if (!id.empty()) {
+            const auto* peer = loaded_info_conversation(id);
+            if (!peer || !can_manage_project_invites(*peer)) return;
+        }
+        QByteArray bytes;
+        if (!image.isNull()) {
+            image = image.scaled(512, 512, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+            QBuffer buffer(&bytes);
+            if (!buffer.open(QIODevice::WriteOnly) || !image.save(&buffer, "PNG")) {
+                show_native_toast("Could not prepare the photo.", page);
+                return;
+            }
+        }
+        page->setProperty("projectAvatarBusy", true);
+        if (id.empty()) ++project_profile_photo_revision_;
+        run_project_invite_task(page, [id, content=bytes.toStdString()](auto& backend) { return backend.upload_avatar(id, content); },
+            [this, page, id, image=std::move(image)](const auto& result) {
+                page->setProperty("projectAvatarBusy", false);
+                if (!result.ok) {
+                    show_native_toast(result.error_message.empty() ? "Could not save the photo." : qstr(result.error_message), page);
+                    return;
+                }
+                if (id.empty()) {
+                    own_photo_preview_ = {image, client_, session_generation_, store_.current_user_id(), store_.account_scope()};
+                    refresh_own_photo_preview();
+                    if (auto* avatar = page->findChild<QLabel*>("profileModalAvatar")) {
+                        avatar->setProperty("projectAvatarLoadedAttachment", qstr(result.attachment_id));
+                    }
+                } else {
+                    if (auto* remove = page->findChild<QPushButton*>("projectChannelRemovePhoto")) remove->setVisible(!image.isNull());
+                    sync_after_server_mutation();
+                }
+                show_native_toast(image.isNull() ? "Photo removed." : "Photo saved.", page);
+            });
+    }
+
+    void choose_project_avatar(QDialog* page, const std::string& id) {
+        if (!page || !uses_project_avatars() || page->property("projectAvatarBusy").toBool()) return;
+        show_photo_selection(page, {}, "Save Photo", true, [this, page=QPointer<QDialog>(page), id](QImage photo) {
+            if (page && !photo.isNull()) save_project_avatar(page, id, std::move(photo));
+        });
+    }
+
+    void confirm_remove_project_avatar(QDialog* page, const std::string& id) {
+        if (!page || !uses_project_avatars() || page->property("projectAvatarBusy").toBool()) return;
+        auto* confirm = new NativeMessageDialog(this, "Remove Photo", "Remove the current photo?", QMessageBox::Yes | QMessageBox::No,
+            QMessageBox::No, "Remove", "Cancel", true);
+        confirm->setObjectName("projectAvatarRemoveConfirmation");
+        confirm->setAttribute(Qt::WA_DeleteOnClose);
+        const auto provider = client_;
+        const auto generation = session_generation_;
+        confirm->setConfirmationHandler([this, page=QPointer<QDialog>(page), id, confirm, provider, generation] {
+            if (page && client_==provider && session_generation_==generation) save_project_avatar(page, id, {});
+            confirm->accept();
+        });
+        present_dialog(confirm);
+    }
+
     void show_project_channel_form(ProjectChannelForm mode, const QString& initial_username = {},
                                    const std::string& edit_id = {}) {
         const auto provider = client_;
@@ -15330,6 +15430,23 @@ protected:
         sheet.body->addWidget(status);
         sheet.body->addWidget(action);
         if (editing) {
+            auto* changePhoto = new NativeBoxButton("Change Photo", page);
+            changePhoto->setObjectName("projectChannelChangePhoto");
+            style_native_box_button(changePhoto);
+            sheet.body->addWidget(changePhoto);
+            connect(changePhoto, &QPushButton::clicked, page, [this, page, current, edit_id] {
+                if (current()) choose_project_avatar(page, edit_id);
+            });
+            auto* removePhoto = new NativeBoxButton("Remove Photo", page);
+            removePhoto->setObjectName("projectChannelRemovePhoto");
+            style_native_box_button(removePhoto);
+            sheet.body->addWidget(removePhoto);
+            removePhoto->setVisible(existing && !existing->avatar_attachment_id.empty());
+            connect(removePhoto, &QPushButton::clicked, page, [this, page, current, edit_id] {
+                if (!current()) return;
+                const auto* peer = loaded_info_conversation(edit_id);
+                if (peer && !peer->avatar_attachment_id.empty()) confirm_remove_project_avatar(page, edit_id);
+            });
             auto* invites = new NativeBoxButton("Invitations", page);
             invites->setObjectName("projectChannelInvitations");
             style_native_box_button(invites);
@@ -28391,6 +28508,34 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 auto* channelEditor = first_top_level("projectChannelEditModal");
                 auto* transfer = channelEditor ? channelEditor->findChild<QPushButton*>("projectChannelTransferOwnership") : nullptr;
                 require(transfer, "owner editor omitted ownership transfer");
+                const auto chooseAvatar = [this, &require](QAbstractButton* button, const QColor& color) {
+                    require(button && button->isVisible() && button->isEnabled(), "project photo editor entry point is unavailable");
+                    QImage image(700, 700, QImage::Format_ARGB32);
+                    image.fill(color);
+                    QApplication::clipboard()->setImage(image);
+                    QTimer::singleShot(0, this, [] {
+                        auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+                        if (!menu) return;
+                        QAction* paste = nullptr;
+                        for (auto* action : menu->actions()) if (action->text()=="Paste from Clipboard") paste=action;
+                        menu->close();
+                        if (paste) paste->trigger();
+                    });
+                    if (auto* overlay = dynamic_cast<NativeOwnPhotoAction*>(button)) {
+                        overlay->dispatch(overlay->changeRect().center());
+                    } else {
+                        button->click();
+                    }
+                    auto* crop = first_top_level("photoEditorModal");
+                    auto* apply = crop ? crop->findChild<QPushButton*>("photoEditorApply") : nullptr;
+                    require(apply && apply->isEnabled(), "project photo did not open the native crop editor");
+                    apply->click();
+                };
+                chooseAvatar(channelEditor->findChild<QPushButton*>("projectChannelChangePhoto"), QColor("#cc2852"));
+                require(wait_for([this, &ownedId] {
+                    const auto* peer = loaded_info_conversation(ownedId);
+                    return peer && !peer->avatar_attachment_id.empty();
+                }), "desktop did not save the cropped channel photo");
                 transfer->click();
                 auto* transferPage = first_top_level("projectChannelOwnershipModal");
                 auto* members = transferPage ? transferPage->findChild<QListWidget*>("projectChannelOwnershipMembers") : nullptr;
@@ -28422,6 +28567,24 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                         "former owner retained owner-only desktop controls");
                 modal_host_->dismissAll();
                 std::cout << "[ok ] desktop transferred channel ownership and revoked the former owner's edit action\n";
+                const auto photoId = store_.selected_conversation()->avatar_attachment_id;
+                show_chat_info_dialog();
+                require(wait_for([this, &photoId] {
+                    return !photoId.empty() && detail_avatar_label_->property("projectAvatarLoadedAttachment").toString()==qstr(photoId);
+                }), "channel profile did not show the stored avatar image");
+                set_details_panel_visible(false);
+                show_profile_reference_dialog();
+                auto* accountProfile = first_top_level("profileModal");
+                auto* accountPhoto = accountProfile ? accountProfile->findChild<QLabel*>("profileModalAvatar") : nullptr;
+                chooseAvatar(accountProfile ? accountProfile->findChild<QToolButton*>("profileModalPhotoAction") : nullptr, QColor("#287b63"));
+                require(accountPhoto && wait_for([&] {
+                    return !accountPhoto->property("projectAvatarLoadedAttachment").toString().isEmpty();
+                }), "My Profile did not show the uploaded account portrait");
+                const auto portrait = client_->profile_get();
+                require(portrait.ok && !portrait.avatar_attachment_id.empty() && portrait.avatar_attachment_id!=photoId,
+                        "the profile upload did not persist a distinct portrait");
+                modal_host_->dismissAll();
+                std::cout << "[ok ] desktop cropped, saved and rendered real channel and account avatars\n";
                 store_.set_selected_conversation(previous);
                 conversation_->setText(qstr(previous));
                 render_store();
@@ -29785,8 +29948,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         detail_leave_button_->setIcon(footerIcon("leave",native_resolved_color("infoIconFg",QColor("#999999"))));
         detail_report_button_->setIcon(footerIcon("report",native_attention_ink()));
         detail_leave_button_->setAccessibleName(detail_leave_button_->text()); detail_report_button_->setAccessibleName(detail_report_button_->text());
-        detail_avatar_label_->setPixmap(avatar_pixmap_for(
-            peer_avatar_seed(*conv), title, tdstyle::kInfoProfilePhotoSize));
+        update_conversation_profile_avatar(*conv, title);
         detail_title_label_->setText(title);
         detail_title_label_->setVerified((args_.gui_smoke || args_.ui_preview) && conv->conversation_id=="ref_service_telegram" && conv->peer_kind=="service");
         detail_subtitle_label_->setText(reference_subtitle_for(*conv));
@@ -31546,6 +31708,70 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }
         setGeometry(next);
         details_window_extended_by_=std::max(0,width()-before_width);
+    }
+
+    static QImage decode_project_avatar(const backend::AttachmentFetchResult& result) {
+        if (!result.ok || !result.mime_type.starts_with("image/") || result.content.empty()
+            || result.content.size()>8*1024*1024) return {};
+        QByteArray bytes(result.content.data(), qsizetype(result.content.size()));
+        QBuffer buffer(&bytes);
+        if (!buffer.open(QIODevice::ReadOnly)) return {};
+        QImageReader reader(&buffer);
+        reader.setAutoTransform(true);
+        const auto dimensions = reader.size();
+        if (!dimensions.isValid() || dimensions.width()>8192 || dimensions.height()>8192) return {};
+        if (dimensions.width()>512 || dimensions.height()>512) reader.setScaledSize(dimensions.scaled(512, 512, Qt::KeepAspectRatio));
+        return reader.read();
+    }
+
+    static QPixmap project_avatar_pixmap(const QImage& photo, int side) {
+        const auto scale = qApp->devicePixelRatio();
+        QPixmap pixmap(qRound(side*scale), qRound(side*scale));
+        pixmap.setDevicePixelRatio(scale);
+        pixmap.fill(Qt::transparent);
+        QPainter painter(&pixmap);
+        painter.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
+        QPainterPath clip;
+        clip.addEllipse(QRectF(0,0,side,side));
+        painter.setClipPath(clip);
+        const auto edge = std::min(photo.width(), photo.height());
+        painter.drawImage(QRectF(0,0,side,side), photo, QRectF((photo.width()-edge)/2., (photo.height()-edge)/2., edge, edge));
+        return pixmap;
+    }
+
+    void update_conversation_profile_avatar(const desktop_ui::DesktopConversation& peer, const QString& title) {
+        auto* label = detail_avatar_label_;
+        const auto seed = peer_avatar_seed(peer);
+        const auto attachment = peer.avatar_attachment_id;
+        if (attachment.empty() || !client_ || args_.backend_provider!="project" || desktop_ui::is_preview_backend(*client_)) {
+            label->setProperty("projectAvatarRequest", QVariant());
+            label->setProperty("projectAvatarLoadedAttachment", QVariant());
+            label->setProperty("projectAvatarFailed", false);
+            label->setPixmap(avatar_pixmap_for(seed, title, tdstyle::kInfoProfilePhotoSize));
+            return;
+        }
+        const auto provider = client_;
+        const auto generation = session_generation_;
+        const auto scope = store_.account_scope();
+        const auto request = QString::number(generation) + QLatin1Char('/') + qstr(attachment);
+        if (label->property("projectAvatarRequest").toString()==request) return;
+        label->setPixmap(avatar_pixmap_for(seed, title, tdstyle::kInfoProfilePhotoSize));
+        label->setProperty("projectAvatarLoadedAttachment", QVariant());
+        if (!provider->is_connected() || !details_panel_->isVisible()) return;
+        label->setProperty("projectAvatarRequest", request);
+        label->setProperty("projectAvatarFailed", false);
+        std::thread([owner=QPointer<DesktopWindow>(this), label=QPointer<QLabel>(label), provider, generation,
+                     scope, request, attachment] {
+            const auto image = decode_project_avatar(provider->fetch_attachment(attachment));
+            QMetaObject::invokeMethod(qApp, [owner, label, provider, generation, scope, request, attachment, image] {
+                if (!owner || !label || owner->shutting_down_ || owner->client_!=provider || owner->session_generation_!=generation
+                    || owner->store_.account_scope()!=scope || label->property("projectAvatarRequest").toString()!=request) return;
+                label->setProperty("projectAvatarFailed", image.isNull());
+                if (image.isNull()) return;
+                label->setPixmap(project_avatar_pixmap(image, tdstyle::kInfoProfilePhotoSize));
+                label->setProperty("projectAvatarLoadedAttachment", qstr(attachment));
+            }, Qt::QueuedConnection);
+        }).detach();
     }
 
     static QPixmap avatar_pixmap_for(const std::string& seed,
@@ -35946,6 +36172,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     std::map<std::string,std::weak_ptr<backend::ChatBackend>> history_loading_;
     std::shared_ptr<backend::ChatBackend> client_;
     struct OwnPhotoPreview {QImage image;std::weak_ptr<backend::ChatBackend> owner;quint64 generation=0;std::string actor,scope;};
+    quint64 project_profile_photo_revision_ {0};
     OwnPhotoPreview own_photo_preview_;
     QWidget* contact_status_bar_=nullptr;
     std::weak_ptr<backend::ChatBackend> contact_cache_owner_;

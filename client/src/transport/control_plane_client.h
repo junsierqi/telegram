@@ -243,6 +243,7 @@ public:
     [[nodiscard]] AckResult update_profile_avatar(const std::string& attachment_id);
     [[nodiscard]] AckResult update_conversation_avatar(const std::string& conversation_id,
                                                        const std::string& attachment_id);
+    [[nodiscard]] backend::AvatarUploadResult upload_avatar(const std::string& conversation_id, const std::string& png_bytes) override;
     [[nodiscard]] PollActionResult create_poll(const std::string& conversation_id,
                                                const std::string& question,
                                                const std::vector<std::string>& options,

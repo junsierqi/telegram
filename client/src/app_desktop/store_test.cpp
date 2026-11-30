@@ -514,10 +514,11 @@ int main() {
         channel.peer_kind = "channel";
         channel.channel_username = "channel_fixture";
         channel.channel_description = "Durable description";
+        channel.avatar_attachment_id = "old-photo";
         channel.roles = {{"u_alice", "owner"}, {"u_bob", "admin"}};
         channelSnapshot.conversations = {channel};
         channelStore.apply_sync(channelSnapshot);
-        channelStore.apply_push("conversation_updated", R"({"payload":{"conversation_id":"channel-fixture","roles":{"u_alice":"owner"}}})");
+        channelStore.apply_push("conversation_updated", R"({"payload":{"conversation_id":"channel-fixture","roles":{"u_alice":"owner"},"avatar_attachment_id":"new-photo"}})");
         const auto channelCache = cache_path + ".channel";
         require(channelStore.save_to_file(channelCache), "channel metadata cache save failed");
         DesktopChatStore restoredChannel;
@@ -525,7 +526,8 @@ int main() {
         require(restoredChannel.load_from_file(channelCache), "channel metadata cache reload failed");
         const auto* retained = restoredChannel.selected_conversation();
         require(retained && retained->roles.size() == 1 && retained->roles.at("u_alice") == "owner"
-                && retained->channel_username == "channel_fixture" && retained->channel_description == "Durable description",
+                && retained->channel_username == "channel_fixture" && retained->channel_description == "Durable description"
+                && retained->avatar_attachment_id == "new-photo",
                 "channel cache lost metadata or retained a demoted administrator");
         std::remove(channelCache.c_str());
 
