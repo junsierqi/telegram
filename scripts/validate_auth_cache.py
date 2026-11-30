@@ -4,8 +4,7 @@ Scenarios:
 - No cache bound: resolve_session works exactly as pre-M117 (regression).
 - login writes the new session to the cache.
 - register writes the new session to the cache.
-- resolve_session cache-hit short-circuits the state lookup (proven by
-  wiping the underlying state.sessions and confirming resolve still works).
+- A warm cache cannot authorize a session removed from the server registry.
 - TTL expiry on cached session evicts the cache entry AND the state entry.
 - Unknown session_id invalidates the (possibly stale) cache entry.
 - Transport failures on get / set / delete fall back to the state path
@@ -90,20 +89,21 @@ def run_register_writes_session_cache() -> None:
     assert cached is not None and cached["device_id"] == "dev_n", cached
 
 
-def run_cache_hit_skips_state_lookup() -> None:
-    scenario("Cache hit short-circuits the state.sessions lookup")
+def run_cache_cannot_restore_removed_session() -> None:
+    scenario("Warm cache cannot restore a removed session")
     state = InMemoryState()
-    transport = FakeRedisTransport()
-    bridge = RedisCacheBridge(transport)
-    clock = _ManualClock()
-    svc = AuthService(state, clock=clock, redis_cache=bridge)
-    info = svc.login("alice", "alice_pw", "dev_a")
-    sid = info["session_id"]
-    # Wipe the underlying state -- resolve_session must still succeed
-    # because the cache holds the truth.
-    state.sessions.clear()
-    rec = svc.resolve_session(sid)
-    assert rec.session_id == sid and rec.user_id == "u_alice", rec
+    bridge = RedisCacheBridge(FakeRedisTransport())
+    service = AuthService(state, redis_cache=bridge)
+    sid = service.login("alice", "alice_pw", "dev_a")["session_id"]
+    assert bridge.get_session(sid) is not None
+    state.sessions.pop(sid)
+    try:
+        service.resolve_session(sid)
+    except ServiceError as error:
+        assert error.code == ErrorCode.INVALID_SESSION
+    else:
+        raise AssertionError("Removed session was accepted")
+    assert bridge.get_session(sid) is None
 
 
 def run_ttl_expiry_evicts_cache_and_state() -> None:
@@ -139,11 +139,6 @@ def run_unknown_session_invalidates_cache() -> None:
     bridge.set_session(
         "sess_phantom", user_id="u_x", device_id="dev_x", last_seen_at=clock.now
     )
-    # Cache hit returns the phantom session -- but state has no entry, so
-    # if we then drop the cache (e.g. after a state-truth recheck during
-    # operations), resolve must surface INVALID_SESSION.
-    # Simulate that by clearing cache directly + calling resolve.
-    bridge.invalidate_session("sess_phantom")
     raised = False
     try:
         svc.resolve_session("sess_phantom")
@@ -171,7 +166,7 @@ def run_transport_failure_falls_back() -> None:
     svc = AuthService(state, clock=clock, redis_cache=bridge)
     info = svc.login("alice", "alice_pw", "dev_a")  # set raises -> swallow
     sid = info["session_id"]
-    rec = svc.resolve_session(sid)  # get raises -> falls through to state
+    rec = svc.resolve_session(sid)
     assert rec.user_id == "u_alice"
 
 
@@ -206,7 +201,7 @@ def main() -> int:
         run_no_cache_regression,
         run_login_writes_session_cache,
         run_register_writes_session_cache,
-        run_cache_hit_skips_state_lookup,
+        run_cache_cannot_restore_removed_session,
         run_ttl_expiry_evicts_cache_and_state,
         run_unknown_session_invalidates_cache,
         run_transport_failure_falls_back,

@@ -256,10 +256,39 @@ def test_process_restart_and_incremental_push():
                 assert bob.expect_delivery(fresh['message_id'])['text'] == fresh['text'], 'Restarted resumed socket missed new push'
 
 
+def test_revoke_device_removes_session_and_push_route():
+    from server.server.redis_cache import FakeRedisTransport, RedisCacheBridge
+
+    with tempfile.TemporaryDirectory(prefix="revoked-device-") as directory:
+        options = {"db_file": str(Path(directory) / "state.sqlite")}
+        cache = RedisCacheBridge(FakeRedisTransport())
+        app = ServerApplication(**options, redis_cache=cache)
+        with local_server(app) as address, Peer(address) as owner, Peer(address) as other:
+            owner.login("alice")
+            login = other.request(MessageType.LOGIN_REQUEST, {
+                "username": "alice", "password": "alice_pw", "device_id": "fixture-revoked-device"})
+            assert login["type"] == "login_response"
+            other.credential, other.actor = login["payload"]["session_id"], "u_alice"
+            assert cache.get_session(other.credential) is not None
+            assert other.credential in app.connection_registry.active_sessions()
+
+            revoked = owner.request(MessageType.DEVICE_REVOKE_REQUEST, {"device_id": "fixture-revoked-device"})
+            assert revoked["type"] == "device_list_response"
+            assert cache.get_session(other.credential) is None
+            assert other.credential not in app.connection_registry.active_sessions()
+            assert owner.credential in app.connection_registry.active_sessions()
+            rejected = other.request(MessageType.CONVERSATION_SYNC, {})
+            assert rejected["type"] == "error" and rejected["payload"]["code"] == "invalid_session"
+
+        restored = ServerApplication(**options, redis_cache=cache)
+        assert other.credential not in restored.state.sessions
+        assert owner.credential in restored.state.sessions
+
+
 def main():
     cases = [test_registry_ownership, test_tcp_resume_and_old_close,
              test_invalid_requests_cannot_steal_route, test_registration_and_account_switch,
-             test_process_restart_and_incremental_push]
+             test_process_restart_and_incremental_push, test_revoke_device_removes_session_and_push_route]
     for case in cases:
         case()
         print('[ok] ' + case.__name__)

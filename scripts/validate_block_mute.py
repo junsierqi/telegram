@@ -207,6 +207,58 @@ def scenario_preferences_survive_reload():
     print("[ok ] block/mute and unblock/unmute survive JSON and SQLite reload")
 
 
+def scenario_block_applies_to_message_payloads():
+    app = ServerApplication()
+    alice = _login(app, "alice", "alice_pw", "privacy-media-alice", 1)
+    bob = _login(app, "bob", "bob_pw", "privacy-media-bob", 2)
+    conversation = "conv_alice_bob"
+
+    def request(kind, payload, sequence):
+        return app.dispatch({
+            **make_envelope(kind, correlation_id=f"privacy_{sequence}", sequence=sequence,
+                            session_id=alice["session_id"], actor_user_id=alice["user_id"]),
+            "payload": payload,
+        })
+
+    init = {"conversation_id": conversation, "filename": "fixture.txt",
+            "mime_type": "text/plain", "total_size_bytes": 1}
+    upload = request(MessageType.ATTACHMENT_UPLOAD_INIT_REQUEST, init, 3)
+    upload_id = upload["payload"]["upload_id"]
+    chunk = request(MessageType.ATTACHMENT_UPLOAD_CHUNK_REQUEST,
+                    {"upload_id": upload_id, "sequence": 0, "content_b64": "YQ=="}, 4)
+    assert chunk["type"] == "attachment_upload_chunk_ack"
+    due = app.chat_service._now_ms() + 60_000
+    scheduled = request(MessageType.MESSAGE_SEND,
+                        {"conversation_id": conversation, "text": "Scheduled fixture", "scheduled_at_ms": due}, 21)
+    assert scheduled["payload"]["scheduled"]
+    assert _block(app, bob, "u_alice", 5)["type"] == "block_user_ack"
+    before = len(app.state.conversations[conversation].messages)
+    attachments = set(app.state.attachments)
+
+    operations = [
+        (MessageType.MESSAGE_SEND_ATTACHMENT,
+         {"conversation_id": conversation, "filename": "fixture.txt", "mime_type": "text/plain",
+          "caption": "", "content_b64": "YQ==", "size_bytes": 1}),
+        (MessageType.MESSAGE_FORWARD,
+         {"source_conversation_id": conversation, "source_message_id": "msg_seed_1",
+          "target_conversation_id": conversation}),
+        (MessageType.ATTACHMENT_UPLOAD_INIT_REQUEST, init),
+        (MessageType.ATTACHMENT_UPLOAD_COMPLETE_REQUEST, {"upload_id": upload_id, "caption": ""}),
+        (MessageType.POLL_CREATE_REQUEST,
+         {"conversation_id": conversation, "question": "Fixture question", "options": ["One", "Two"]}),
+    ]
+    for sequence, (kind, payload) in enumerate(operations, 6):
+        response = request(kind, payload, sequence)
+        assert response["type"] == "error" and response["payload"]["code"] == "blocked_by_recipient", kind
+    assert len(app.state.conversations[conversation].messages) == before
+    assert set(app.state.attachments) == attachments
+    assert app.chat_service.release_due_scheduled(now_ms=due) == []
+    assert _unblock(app, bob, "u_alice", 22)["type"] == "block_user_ack"
+    delivered = app.chat_service.release_due_scheduled(now_ms=due + 1)
+    assert len(delivered) == 1 and delivered[0].message_id == scheduled["payload"]["message_id"]
+    print("[ok ] blocked private delivery rejects attachments, forwarding, polls and chunked uploads")
+
+
 def main() -> int:
     scenarios = [
         scenario_block_then_list,
@@ -216,6 +268,7 @@ def main() -> int:
         scenario_mute_round_trip,
         scenario_mute_unknown_conversation,
         scenario_preferences_survive_reload,
+        scenario_block_applies_to_message_payloads,
     ]
     for s in scenarios:
         s()

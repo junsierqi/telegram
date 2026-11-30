@@ -511,6 +511,7 @@ class ServerApplication:
             try:
                 if message_type == MessageType.POLL_CREATE_REQUEST:
                     assert isinstance(payload, PollCreateRequestPayload)
+                    self.chat_service.require_message_delivery(payload.conversation_id, session.user_id)
                     msg = self.polls_service.create(
                         conversation_id=payload.conversation_id,
                         sender_user_id=session.user_id,
@@ -812,9 +813,14 @@ class ServerApplication:
         if message_type == MessageType.DEVICE_REVOKE_REQUEST:
             assert isinstance(payload, DeviceRevokeRequestPayload)
             try:
+                revoked = [
+                    item.session_id for item in self.state.sessions_for_user(session.user_id)
+                    if item.device_id == payload.device_id
+                ]
                 devices = self.presence_service.revoke_device(
                     session.user_id, session.session_id, payload.device_id
                 )
+                self._forget_revoked_sessions(revoked)
             except ServiceError as exc:
                 return self._error_response(
                     correlation_id=correlation_id,
@@ -896,24 +902,6 @@ class ServerApplication:
                 return limited
             try:
                 assert isinstance(payload, MessageSendRequestPayload)
-                # M98: 1-on-1 send is rejected when the recipient has the
-                # sender on their block list. Group sends are unaffected:
-                # Telegram doesn't silently drop blocked users from groups.
-                conv = self.state.conversations.get(payload.conversation_id)
-                if conv is not None and len(conv.participant_user_ids) == 2:
-                    other_id = next(
-                        (uid for uid in conv.participant_user_ids
-                         if uid != session.user_id),
-                        None,
-                    )
-                    if other_id and self.block_mute_service.is_blocked_by(
-                            other_id, session.user_id):
-                        return self._error_response(
-                            correlation_id=correlation_id,
-                            session_id=session_id,
-                            actor_user_id=session.user_id,
-                            message=ServiceError(ErrorCode.BLOCKED_BY_RECIPIENT),
-                        )
                 message_result = self.chat_service.send_message(
                     conversation_id=payload.conversation_id,
                     sender_user_id=session.user_id,
@@ -1996,11 +1984,13 @@ class ServerApplication:
                 assert isinstance(payload, AccountDeleteRequestPayload)
                 # Capture the user id before delete() drops the record.
                 target_user_id = session.user_id
+                revoked = [item.session_id for item in self.state.sessions_for_user(target_user_id)]
                 summary = self.account_lifecycle_service.delete(
                     target_user_id,
                     password=payload.password,
                     two_fa_code=payload.two_fa_code,
                 )
+                self._forget_revoked_sessions(revoked)
                 return make_response(
                     MessageType.ACCOUNT_DELETE_RESPONSE,
                     correlation_id=correlation_id,
@@ -2321,6 +2311,11 @@ class ServerApplication:
             message=f"Unsupported message type: {message_type.value}",
             code=ErrorCode.UNSUPPORTED_MESSAGE_TYPE,
         )
+
+    def _forget_revoked_sessions(self, session_ids: list[str]) -> None:
+        for session_id in session_ids:
+            self.connection_registry.unregister(session_id)
+            self.auth_service.invalidate_session_cache(session_id)
 
     def _fanout_to_conversation(
         self,

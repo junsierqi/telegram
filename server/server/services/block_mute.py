@@ -87,8 +87,11 @@ class BlockMuteService:
         """
         if not conversation_id:
             raise ServiceError(ErrorCode.UNKNOWN_CONVERSATION)
-        if conversation_id not in self._state.conversations:
+        conversation = self._state.conversations.get(conversation_id)
+        if conversation is None:
             raise ServiceError(ErrorCode.UNKNOWN_CONVERSATION)
+        if user_id not in conversation.participant_user_ids:
+            raise ServiceError(ErrorCode.CONVERSATION_ACCESS_DENIED)
         with self._lock:
             key = (user_id, conversation_id)
             if muted_until_ms == 0:

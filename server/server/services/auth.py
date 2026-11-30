@@ -39,10 +39,7 @@ class AuthService:
         self._clock = clock or time.time
         self._session_ttl_seconds = max(0.0, float(session_ttl_seconds))
         self._user_counter = self._next_user_counter()
-        # M117: optional Redis hot-state cache. When set, resolve_session
-        # checks the cache first; login / register write through; the TTL
-        # eviction path invalidates. Without it, behaviour is identical to
-        # pre-M117.
+        # Optional write-through cache for issued sessions and presence touches.
         self._cache = redis_cache
 
     def bind_redis_cache(self, cache: "Optional[RedisCacheBridge]") -> None:
@@ -187,47 +184,18 @@ class AuthService:
 
     def resolve_session(self, session_id: str) -> SessionRecord:
         # Numeric legacy IDs are guessable, including persisted or cached IDs.
-        # Refuse them before any cache fast path; users must authenticate again.
+        # Refuse them before resolving persisted sessions.
         if not isinstance(session_id, str) or not session_id or LEGACY_SESSION_ID.fullmatch(session_id):
             raise ServiceError(ErrorCode.INVALID_SESSION)
-        # M117: cache fast path. On hit we trust the cached fields and only
-        # apply the TTL freshness check; on miss we fall through to the
-        # in-memory state and write back. The cache TTL is bounded by the
-        # configured session_ttl (or 60s if unlimited) so a stale cached
-        # last_seen can't delay a touch-driven refresh by more than the
-        # cache TTL — which is also why the dispatch layer doesn't need an
-        # explicit cross-service touch-fanout for single-process deployments.
-        if self._cache is not None:
-            try:
-                cached = self._cache.get_session(session_id)
-            except Exception:
-                cached = None
-            if cached is not None:
-                last_seen_at = float(cached.get("last_seen_at", 0.0))
-                if (
-                    self._session_ttl_seconds > 0
-                    and self._clock() - last_seen_at > self._session_ttl_seconds
-                ):
-                    self._evict_session(session_id)
-                    raise ServiceError(ErrorCode.INVALID_SESSION)
-                return SessionRecord(
-                    session_id=str(cached.get("session_id", session_id)),
-                    user_id=str(cached.get("user_id", "")),
-                    device_id=str(cached.get("device_id", "")),
-                    last_seen_at=last_seen_at,
-                )
-
+        # The local session registry is authoritative for this service
+        # process. Cached presence or session data cannot restore a revocation.
         session = self._state.sessions.get(session_id)
         if session is None:
-            self._invalidate_session_cache(session_id)
+            self.invalidate_session_cache(session_id)
             raise ServiceError(ErrorCode.INVALID_SESSION)
         if self._session_ttl_seconds > 0 and self._clock() - session.last_seen_at > self._session_ttl_seconds:
             self._evict_session(session_id)
             raise ServiceError(ErrorCode.INVALID_SESSION)
-        # Hot path miss -> write back so the next call short-circuits.
-        self._write_session_cache(
-            session.session_id, session.user_id, session.device_id, session.last_seen_at
-        )
         return session
 
     # ---- M117 cache helpers ----
@@ -259,7 +227,7 @@ class AuthService:
         except Exception:
             pass
 
-    def _invalidate_session_cache(self, session_id: str) -> None:
+    def invalidate_session_cache(self, session_id: str) -> None:
         if self._cache is None:
             return
         try:
@@ -273,4 +241,4 @@ class AuthService:
         forced to re-authenticate."""
         self._state.sessions.pop(session_id, None)
         self._state.save_runtime_state()
-        self._invalidate_session_cache(session_id)
+        self.invalidate_session_cache(session_id)

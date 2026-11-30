@@ -139,11 +139,7 @@ class ChatService:
         silent: bool = False,
         scheduled_at_ms: int = 0,
     ) -> MessageDeliverPayload:
-        conversation = self._state.conversations.get(conversation_id)
-        if conversation is None:
-            raise ServiceError(ErrorCode.UNKNOWN_CONVERSATION)
-        if sender_user_id not in conversation.participant_user_ids:
-            raise ServiceError(ErrorCode.CONVERSATION_ACCESS_DENIED)
+        conversation = self.require_message_delivery(conversation_id, sender_user_id)
         if not text.strip():
             raise ServiceError(ErrorCode.EMPTY_MESSAGE)
         if reply_to_message_id:
@@ -256,6 +252,12 @@ class ChatService:
                 due_at = int(message.get("scheduled_at_ms", 0) or 0)
                 if due_at > now:
                     continue
+                sender_id = str(message.get("sender_user_id", ""))
+                try:
+                    self.require_message_delivery(conversation.conversation_id, sender_id)
+                except ServiceError:
+                    # Keep the scheduled item pending while delivery is denied.
+                    continue
                 message["scheduled"] = False
                 message["scheduled_at_ms"] = 0
                 message["created_at_ms"] = due_at if due_at > 0 else now
@@ -294,7 +296,7 @@ class ChatService:
         mime_type: str,
         total_size_bytes: int,
     ) -> tuple[str, int]:
-        self._require_participant(conversation_id, user_id)
+        self.require_message_delivery(conversation_id, user_id)
         if not filename.strip():
             raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
         if total_size_bytes <= 0:
@@ -363,6 +365,12 @@ class ChatService:
             self._uploads.pop(upload_id, None)
             raise ServiceError(ErrorCode.UPLOAD_SIZE_MISMATCH)
 
+        try:
+            conversation = self.require_message_delivery(session.conversation_id, user_id)
+        except ServiceError:
+            self._uploads.pop(upload_id, None)
+            raise
+
         # Same persistence path as the small-file send_attachment_message:
         # write through the blob store when it has a backing root, otherwise
         # keep the bytes inline so fetch_attachment can still serve them.
@@ -390,7 +398,6 @@ class ChatService:
             "attachment_id": attachment_id,
             "created_at_ms": self._now_ms(),
         }
-        conversation = self._require_participant(session.conversation_id, user_id)
         conversation.messages.append(message)
         self._state.save_runtime_state()
         # Session served its purpose; release memory.
@@ -418,7 +425,7 @@ class ChatService:
         content_b64: str,
         declared_size_bytes: int,
     ) -> MessageDeliverPayload:
-        conversation = self._require_participant(conversation_id, sender_user_id)
+        conversation = self.require_message_delivery(conversation_id, sender_user_id)
         if not filename.strip():
             raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
         if declared_size_bytes < 0 or declared_size_bytes > MAX_ATTACHMENT_SIZE_BYTES:
@@ -706,7 +713,7 @@ class ChatService:
         actor_user_id: str,
     ) -> MessageDeliverPayload:
         source_conversation = self._require_participant(source_conversation_id, actor_user_id)
-        target_conversation = self._require_participant(target_conversation_id, actor_user_id)
+        target_conversation = self.require_message_delivery(target_conversation_id, actor_user_id)
         source = self._find_message(source_conversation, source_message_id)
         if source.get("deleted"):
             raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
@@ -954,6 +961,15 @@ class ChatService:
             reader_user_id=reader_user_id,
             last_read_message_id=effective_id,
         )
+
+    def require_message_delivery(self, conversation_id: str, user_id: str) -> ConversationRecord:
+        conversation = self._require_participant(conversation_id, user_id)
+        if len(conversation.participant_user_ids) != 2:
+            return conversation
+        recipient = next((peer for peer in conversation.participant_user_ids if peer != user_id), "")
+        if any(entry.target_user_id == user_id for entry in self._state.blocked_users.get(recipient, ())):
+            raise ServiceError(ErrorCode.BLOCKED_BY_RECIPIENT)
+        return conversation
 
     def _require_participant(
         self, conversation_id: str, user_id: str
