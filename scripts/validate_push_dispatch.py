@@ -31,6 +31,7 @@ from server.server.services.push_dispatch import (  # noqa: E402
     PushDispatchWorker,
 )
 from server.server.services.push_tokens import PendingDelivery  # noqa: E402
+from server.server.state import ConversationMuteEntry  # noqa: E402
 
 
 def _login(app, user, password, device, seq):
@@ -171,6 +172,39 @@ def scenario_end_to_end_offline_send_through_worker():
     print("[ok ] end-to-end offline -> queue -> worker -> transport")
 
 
+def scenario_offline_dispatch_respects_preferences():
+    app = ServerApplication()
+    bob = _login(app, "bob", "bob_pw", "quiet_device", 1)
+    _push_register(app, bob, "fcm", "fixture_token_quiet_device", 2)
+    del app.state.sessions[bob["session_id"]]
+    alice = _login(app, "alice", "alice_pw", "sender_device", 3)
+    cid = "conv_alice_bob"
+    mute_key = ("u_bob", cid)
+
+    def send(seq, **options):
+        reply = app.dispatch({
+            **make_envelope(MessageType.MESSAGE_SEND, correlation_id=f"quiet_send_{seq}",
+                            session_id=alice["session_id"], actor_user_id=alice["user_id"], sequence=seq),
+            "payload": {"conversation_id": cid, "text": "Private preview content", **options},
+        })
+        assert reply["type"] == "message_deliver"
+
+    app.state.account_settings["u_bob"] = {"notifications_enabled": False}
+    send(4)
+    assert not app.push_token_service.pending_deliveries
+    app.state.account_settings["u_bob"] = {"message_preview_enabled": False}
+    app.state.conversation_mutes[mute_key] = ConversationMuteEntry("u_bob", cid, -1)
+    send(5)
+    assert not app.push_token_service.pending_deliveries
+    app.state.conversation_mutes[mute_key] = ConversationMuteEntry("u_bob", cid, 1)
+    send(6, silent=True)
+    assert not app.push_token_service.pending_deliveries
+    send(7)
+    queued, = app.push_token_service.pending_deliveries
+    assert queued.user_id == "u_bob" and queued.body_summary == "New message"
+    print("[ok ] offline push respects account preferences, chat mute, silent sends and preview privacy")
+
+
 def main() -> int:
     scenarios = [
         scenario_empty_queue_yields_empty_report,
@@ -178,6 +212,7 @@ def main() -> int:
         scenario_default_fallback_used_when_no_transport,
         scenario_fcm_http_transport_dry_run,
         scenario_end_to_end_offline_send_through_worker,
+        scenario_offline_dispatch_respects_preferences,
     ]
     for s in scenarios:
         s()

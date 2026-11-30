@@ -3183,15 +3183,22 @@ class ServerApplication:
         conversation = self.state.conversations.get(conversation_id)
         if conversation is None:
             return
+        now_ms = int(self.clock() * 1000)
         for user_id in conversation.participant_user_ids:
             if user_id == sender_user_id:
                 continue
             if self.presence_service.is_user_online(user_id):
                 continue
+            settings = self.state.account_settings.get(user_id, {})
+            if not settings.get("notifications_enabled", True):
+                continue
+            mute = self.state.conversation_mutes.get((user_id, conversation_id))
+            if mute and (mute.muted_until_ms < 0 or mute.muted_until_ms > now_ms):
+                continue
             self.push_token_service.notify_offline_recipient(
                 user_id=user_id,
                 kind="message_deliver",
-                body_summary=body_summary,
+                body_summary=body_summary if settings.get("message_preview_enabled", True) else "New message",
             )
 
     def _fanout_presence_transition(self, user_id: str, online: bool) -> None:
