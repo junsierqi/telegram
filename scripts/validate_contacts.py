@@ -268,10 +268,16 @@ def check_contact_card(**storage) -> None:
         assert legacy["contact_card"] == {"user_id": "", "display_name": "New user", "username": "old_friend"}
         assert number[1:] not in str(legacy)
     app = ServerApplication(**storage)
-    with local_server(app) as endpoint, Peer(endpoint) as bob:
+    with local_server(app) as endpoint, Peer(endpoint) as bob, Peer(endpoint) as alice:
         bob.login("bob")
+        alice.login("alice")
         assert next(row for row in snapshot(bob, conversation)["messages"] if row["message_id"] == message_id)["contact_card"] == card
         assert snapshot(bob, saved)["messages"][0]["contact_card"] == card
+        assert alice.request(MessageType.MESSAGE_DELETE, {"conversation_id": conversation, "message_id": message_id})["type"] == "message_deleted"
+        assert snapshot(bob, saved)["messages"][0]["contact_card"] == card
+    app = ServerApplication(**storage)
+    deleted = next(row for row in app.state.conversations[conversation].messages if row["message_id"] == message_id)
+    assert deleted["deleted"] and "contact_card" not in deleted and deleted["text"] == ""
 
 
 def test_contact_card() -> None:

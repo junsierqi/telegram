@@ -10869,7 +10869,12 @@ private:
         }
         add("Reply","reply",[this,messageId] { show_composer_reply_bar(messageId,"Reply"); composer_->setFocus(); });
         const bool own=can_modify_message(str(messageId));
-        if(own) add("Edit","edit",[this,messageId] { show_composer_reply_bar(messageId,"Edit"); composer_->setText(message_full_text_for(messageId)); composer_->setFocus(); });
+        if(own && !message->contact_card) add("Edit","edit",[this,messageId] { show_composer_reply_bar(messageId,"Edit"); composer_->setText(message_full_text_for(messageId)); composer_->setFocus(); });
+        if(const auto& card=message->contact_card; card && !card->user_id.empty()) {
+            add("View Contact","account",[this,id=qstr(card->user_id),name=qstr(card->display_name)] {
+                open_info_user(id,name);
+            });
+        }
         const bool pinned=message->pinned;
         add(pinned ? "Unpin" : "Pin",pinned ? "unpin" : "pin",[this,messageId,pinned] { pin_message(!pinned,messageId); });
         const auto attachment=attachment_id_for_message(messageId);

@@ -1719,10 +1719,10 @@ class ChatService:
             message = self._find_visible_message(conversation, message_id, actor_user_id, allow_schedule=True)
             if message["sender_user_id"] != actor_user_id and conversation.effective_peer_kind != "channel":
                 raise ServiceError(ErrorCode.MESSAGE_EDIT_DENIED)
-            if message.get("contact_card"):
-                raise ServiceError(ErrorCode.MESSAGE_EDIT_DENIED)
             if message.get("deleted"):
                 raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
+            if message.get("contact_card"):
+                raise ServiceError(ErrorCode.MESSAGE_EDIT_DENIED)
             if not new_text.strip():
                 raise ServiceError(ErrorCode.EMPTY_MESSAGE)
             scheduled = bool(message.get("scheduled"))
@@ -1762,6 +1762,7 @@ class ChatService:
             with self._save_message_mutation(conversation, message):
                 message["deleted"] = True
                 message["text"] = ""
+                message.pop("contact_card", None)
                 if not scheduled:
                     self._record_change(
                         conversation, kind="message_deleted", message_id=message_id, sender_user_id=actor_user_id,
