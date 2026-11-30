@@ -34773,8 +34773,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                         "poll creation did not put the live poll into the desktop timeline");
                 const auto poll_id = find_poll()->message_id;
                 require(find_poll()->poll->multiple_choice, "poll lost its multiple-answer setting");
-                const auto peer_photo = decode_project_avatar(member->fetch_attachment(find_poll()->attachment_id));
-                require(peer_photo.size() == QSize(480, 288) && peer_photo.pixelColor(0, 0) == QColor("#a25876"),
+                const auto delivered_poll_photo = decode_project_avatar(member->fetch_attachment(find_poll()->attachment_id));
+                require(delivered_poll_photo.size() == QSize(480, 288)
+                        && delivered_poll_photo.pixelColor(0, 0) == QColor("#a25876"),
                         "the service did not retain the edited photo or its aspect ratio");
                 require(member->get_poll(groupId, poll_id).ok && member->vote_poll(groupId, poll_id, {1}).ok,
                         "another account could not read or vote on the new poll");
