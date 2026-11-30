@@ -5626,13 +5626,14 @@ public:
     void setPollPlaceholder(QString text) { placeholder_=std::move(text); viewport()->update(); }
     int limit() const { return limit_; }
     std::function<void()> changed,submitted,backspaceInFront,emojiFocused,emojiEntered;
+    std::function<bool(Qt::KeyboardModifiers)> submitForModifiers;
 protected:
     void focusInEvent(QFocusEvent* event) override { NativeTaggedTextEdit::focusInEvent(event); showEmoji(true); if(emojiFocused) emojiFocused(); for(auto* ancestor=parentWidget();ancestor;ancestor=ancestor->parentWidget()) if(auto* area=qobject_cast<QScrollArea*>(ancestor)) { QTimer::singleShot(0,this,[field=QPointer<NativePollInput>(this),scroll=QPointer<QScrollArea>(area)] { if(field && scroll && field->hasFocus()) scroll->ensureWidgetVisible(field,0,0); }); break; } }
     void focusOutEvent(QFocusEvent* event) override { NativeTaggedTextEdit::focusOutEvent(event); showEmoji(false); }
     bool eventFilter(QObject* watched,QEvent* event) override { if(watched==emojiButton_ && (event->type()==QEvent::Enter || event->type()==QEvent::Leave)) { emojiHover_=event->type()==QEvent::Enter; updateEmojiIcon(); if(emojiHover_ && emojiEntered) emojiEntered(); } return NativeTaggedTextEdit::eventFilter(watched,event); }
     void resizeEvent(QResizeEvent* event) override { NativeTaggedTextEdit::resizeEvent(event); refreshHeight(); }
     void paintEvent(QPaintEvent* event) override { NativeTaggedTextEdit::paintEvent(event); if(toPlainText().isEmpty()) { QPainter painter(viewport()); painter.setFont(font()); painter.setPen(native_resolved_color(hasFocus() ? "placeholderFgActive" : "placeholderFg",Qt::gray)); painter.drawText(QRect(2,0,std::max(1,viewport()->width()-4),viewport()->height()),Qt::AlignLeft|Qt::AlignTop|Qt::TextWordWrap,placeholder_); } }
-    void keyPressEvent(QKeyEvent* event) override { if(event->key()==Qt::Key_Backspace && toPlainText().isEmpty() && backspaceInFront) { backspaceInFront(); event->accept(); return; } if((event->key()==Qt::Key_Return || event->key()==Qt::Key_Enter) && (!(event->modifiers() & Qt::ShiftModifier) || (event->modifiers() & (Qt::ControlModifier|Qt::MetaModifier)) || property("nativePollNoNewlines").toBool())) { if(submitted) submitted(); event->accept(); return; } NativeTaggedTextEdit::keyPressEvent(event); }
+    void keyPressEvent(QKeyEvent* event) override { if(event->key()==Qt::Key_Backspace && toPlainText().isEmpty() && backspaceInFront) { backspaceInFront(); event->accept(); return; } if((event->key()==Qt::Key_Return || event->key()==Qt::Key_Enter) && (!(event->modifiers() & Qt::ShiftModifier) || (event->modifiers() & (Qt::ControlModifier|Qt::MetaModifier)) || property("nativePollNoNewlines").toBool())) { if(submitForModifiers && !submitForModifiers(event->modifiers())) { NativeTaggedTextEdit::keyPressEvent(event); return; } if(submitted) submitted(); event->accept(); return; } NativeTaggedTextEdit::keyPressEvent(event); }
 private:
     void updateEmojiIcon() { if(emojiButton_) emojiButton_->setIcon(desktop_assets::native_icon("smile",24,native_resolved_color(emojiHover_ ? "historyComposeIconFgOver" : "historyComposeIconFg",Qt::gray))); }
     void showEmoji(bool shown) { if(emojiButton_) emojiButton_->setFieldFocused(shown); }
@@ -34288,7 +34289,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 page->findChild<QPushButton*>("businessChatLinkCreate")->click();
                 auto* editor = first_top_level("businessChatLinkEditorModal");
                 require(editor, "the real chat link editor did not open");
-                const auto linkBody = desktop_ui::NativeRichTextState{"Desktop link preset", {{0, 7, "**"}}, {}};
+                desktop_ui::NativeRichTextState linkBody;
+                linkBody.text = "Desktop link preset";
+                linkBody.spans = {{0, 7, "**"}};
                 editor->findChild<NativeTaggedTextEdit*>("businessChatLinkMessage")->setRichState(linkBody);
                 editor->findChild<QLineEdit*>("businessChatLinkName")->setText("Desk inquiries");
                 editor->findChild<QPushButton*>("businessChatLinkSave")->click();
@@ -34332,7 +34335,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 backend::BusinessLinkMutation preset;
                 preset.link.title = "Ask Bob";
                 preset.link.text = "Question from a chat link";
-                preset.link.formatting = project_text_formatting({"Question from a chat link", {{0, 8, "**"}}, {}});
+                desktop_ui::NativeRichTextState recipientBody;
+                recipientBody.text = qstr(preset.link.text);
+                recipientBody.spans = {{0, 8, "**"}};
+                preset.link.formatting = project_text_formatting(recipientBody);
                 const auto peer_links = peer->business_links(preset);
                 require(peer_links.ok && peer_links.links.size() == 1, "the second account could not create a chat link");
                 const auto shared = peer->send_message("conv_slow", peer_links.links[0].url);
