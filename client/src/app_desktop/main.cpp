@@ -12111,6 +12111,21 @@ private:
     void apply_frontend_push(const std::string& type,const std::string& envelope,bool update=true) {
         if(type=="typing_pulse") { handle_typing_pulse_push(envelope); return; }
         if (type == "chat_folders_response") { apply_project_chat_folders(transport::parse_chat_folders_event(envelope)); return; }
+        if (type == "archive_settings_response") {
+            if (auto* page = first_top_level("archiveSettingsModal")) {
+                if (auto* reload = page->findChild<QAction*>("projectArchiveReload")) reload->trigger();
+            }
+            return;
+        }
+        if (type == "conversation_preferences_changed") {
+            const auto value = QJsonDocument::fromJson(QByteArray::fromStdString(envelope)).object().value("payload").toObject();
+            const auto id = str(value.value("conversation_id").toString());
+            const auto* peer = loaded_info_conversation(id);
+            if (!peer || !value.value("archived").isBool() || !value.value("muted_until_ms").isDouble()) return;
+            store_.apply_conversation_flags(id, peer->pinned, value.value("archived").toBool(), value.value("muted_until_ms").toInteger());
+            if (update) { save_cache(); render_store(); }
+            return;
+        }
         if (type == "call_history_changed") { refresh_open_call_history(); return; }
         if (type == "call_state") {
             const auto event = transport::parse_call_state_event(envelope);
@@ -12323,8 +12338,7 @@ private:
             menu.addAction(line_icon("settings", 22, QColor("#7d8790")), "Archive Settings",
                            [this, close_drawer] {
                                close_drawer();
-                               open_settings_page_by_name(QStringLiteral("Chat Tools"));
-                               statusBar()->showMessage("Archive settings are in Chat Tools", 2200);
+                               show_archive_settings_dialog();
                            });
             menu.exec(archive_row->mapToGlobal(pos));
         });
@@ -16920,6 +16934,136 @@ protected:
             });
         });
         request({});
+    }
+
+    void show_archive_settings_dialog() {
+        using Policy=desktop_ui::PreviewUnarchivePolicy;
+        const auto provider=client_;
+        const auto user=store_.current_user_id();
+        const auto scope=store_.account_scope();
+        const auto generation=session_generation_;
+        const bool project = uses_project_account_provider();
+        auto state=std::make_shared<std::optional<desktop_ui::PreviewArchiveSettings>>(
+            provider ? desktop_ui::preview_archive_settings(*provider,user) : std::nullopt);
+        auto* dialog=new QDialog(this);
+        dialog->setObjectName("archiveSettingsModal");
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        dialog->setWindowTitle("Archive Settings");
+        dialog->setFixedWidth(420);
+        auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,10); root->setSpacing(0);
+        auto* heading=new NativeSettingsTitle("Archive Settings");
+        heading->setContentsMargins(22,0,22,0); heading->setFixedHeight(56); root->addWidget(heading);
+        auto* scroll=new NativeSettingsScrollArea(); scroll->setWidgetResizable(true);
+        scroll->setFrameShape(QFrame::NoFrame); scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        auto* content=new QWidget(); auto* body=new QVBoxLayout(content); body->setContentsMargins(0,0,0,0); body->setSpacing(0);
+        scroll->setWidget(content); root->addWidget(scroll,1);
+        native_settings_section(body,"Unmuted chats");
+        auto* unmuted=new NativeSettingsToggleRow("Always keep archived");
+        unmuted->setObjectName("archiveKeepUnmuted"); body->addWidget(unmuted);
+        body->addWidget(new NativeSettingsHelpDivider("Keep archived chats in the Archive even if they are unmuted and get a new message."));
+        auto* folders=new QWidget(); folders->setObjectName("archiveFoldersSection");
+        auto* folderBody=new QVBoxLayout(folders); folderBody->setContentsMargins(0,0,0,0); folderBody->setSpacing(0);
+        native_settings_section(folderBody,"Chats from folders");
+        auto* folderToggle=new NativeSettingsToggleRow("Always keep archived");
+        folderToggle->setObjectName("archiveKeepFolders"); folderBody->addWidget(folderToggle);
+        folderBody->addWidget(new NativeSettingsHelpDivider("Keep archived chats from folders in the Archive even if they are unmuted and get a new message."));
+        body->addWidget(folders);
+        auto* unknown=new QWidget(); unknown->setObjectName("archiveUnknownSection");
+        auto* unknownBody=new QVBoxLayout(unknown); unknownBody->setContentsMargins(0,0,0,0); unknownBody->setSpacing(0);
+        native_settings_section(unknownBody,"New chats from unknown users");
+        auto* autoArchive=new NativeSettingsToggleRow("Archive and Mute");
+        autoArchive->setObjectName("archiveAndMute"); unknownBody->addWidget(autoArchive);
+        unknownBody->addWidget(new NativeSettingsHelpDivider("Automatically archive and mute new chats, groups and channels from non-contacts."));
+        body->addWidget(unknown);
+        auto* error=new QLabel(); error->setObjectName("archiveSettingsError"); error->setWordWrap(true);
+        error->setContentsMargins(22,10,22,10); error->setTextFormat(Qt::PlainText); body->addWidget(error);
+        body->addStretch();
+        const auto refresh=[state,unmuted,folderToggle,autoArchive,folders,unknown,error,project,dialog] {
+            const bool available=state->has_value();
+            for(auto* row:{unmuted,folderToggle,autoArchive}) row->setEnabled(available && !dialog->property("archiveSettingsSaving").toBool());
+            const QSignalBlocker first(unmuted->toggleButton()),second(folderToggle->toggleButton()),third(autoArchive->toggleButton());
+            if(available) {
+                const auto& value=state->value();
+                unmuted->toggleButton()->setChecked(value.policy==Policy::None);
+                folderToggle->toggleButton()->setChecked(value.policy!=Policy::AnyUnmuted);
+                autoArchive->toggleButton()->setChecked(value.archive_and_mute);
+                for(auto* row:{unmuted,folderToggle,autoArchive}) row->setAccessibleDescription(row->toggleButton()->isChecked() ? "On" : "Off");
+                folders->setVisible(value.policy!=Policy::None);
+                unknown->setVisible(value.show_archive_and_mute);
+            } else {
+                folders->show(); unknown->hide();
+                for(auto* row:{unmuted,folderToggle}) row->setAccessibleDescription("Unavailable");
+                error->setText(project ? "Loading archive settings..." : "Archive settings are unavailable for this account.");
+            }
+        };
+        const QPointer<QDialog> page(dialog);
+        const auto acceptProject = [page, state, refresh, error, user, scope](const backend::ArchiveSettingsResult& result) {
+            if (!page) return;
+            if (result.ok && (!*state || static_cast<unsigned long long>(result.revision) >= (*state)->revision)) {
+                const auto policy = result.unarchive_policy == "none" ? Policy::None
+                    : result.unarchive_policy == "not_in_folders_unmuted" ? Policy::NotInFoldersUnmuted : Policy::AnyUnmuted;
+                *state = desktop_ui::PreviewArchiveSettings{user, scope, static_cast<unsigned long long>(result.revision),
+                    policy, true, result.archive_and_mute};
+            }
+            refresh();
+            error->setText(result.ok ? QString() : result.error_message.empty()
+                ? QString("Could not load or save archive settings. Try again.") : qstr(result.error_message));
+        };
+        const auto reload = [this, page, acceptProject] {
+            if (page) run_project_invite_task(page, [](auto& backend) { return backend.get_archive_settings(); }, acceptProject, false);
+        };
+        const auto apply=[this,page,provider,user,scope,generation,state,refresh,error,project,acceptProject,reload,
+                          unmuted,folderToggle,autoArchive](Policy policy,bool archiveAndMute) {
+            if(!page) return;
+            if(provider!=client_ || generation!=session_generation_ || user!=store_.current_user_id() || scope!=store_.account_scope()) { page->reject(); return; }
+            if(!provider || !*state) return;
+            if (project) {
+                if (page->property("archiveSettingsSaving").toBool()) return;
+                if (!provider->is_connected()) {
+                    refresh();
+                    error->setText("Connect to save your archive settings.");
+                    return;
+                }
+                page->setProperty("archiveSettingsSaving", true);
+                for (auto* row : {unmuted,folderToggle,autoArchive}) row->setEnabled(false);
+                const std::string id = policy == Policy::None ? "none"
+                    : policy == Policy::NotInFoldersUnmuted ? "not_in_folders_unmuted" : "any_unmuted";
+                run_project_invite_task(page, [revision=static_cast<long long>((*state)->revision),id,archiveAndMute](auto& backend) {
+                    return backend.set_archive_settings(revision, id, archiveAndMute);
+                }, [page, acceptProject, reload](const auto& result) {
+                    page->setProperty("archiveSettingsSaving", false);
+                    acceptProject(result);
+                    if (result.error_code == "archive_settings_conflict") reload();
+                }, false);
+                return;
+            }
+            const auto result=desktop_ui::preview_update_archive_settings(*provider,state->value(),policy,archiveAndMute);
+            *state=desktop_ui::preview_archive_settings(*provider,user);
+            refresh();
+            error->setText(result.ok ? QString() : qstr(result.error_message));
+        };
+        QObject::connect(unmuted->toggleButton(),&QPushButton::toggled,dialog,[state,folderToggle,apply](bool on) {
+            if(*state) apply(on ? Policy::None : folderToggle->toggleButton()->isChecked() ? Policy::NotInFoldersUnmuted : Policy::AnyUnmuted,state->value().archive_and_mute);
+        });
+        QObject::connect(folderToggle->toggleButton(),&QPushButton::toggled,dialog,[state,apply](bool on) {
+            if(*state) apply(on ? Policy::NotInFoldersUnmuted : Policy::AnyUnmuted,state->value().archive_and_mute);
+        });
+        QObject::connect(autoArchive->toggleButton(),&QPushButton::toggled,dialog,[state,apply](bool on) {
+            if(*state) apply(state->value().policy,on);
+        });
+        auto* footer=new QHBoxLayout(); footer->setContentsMargins(16,4,16,0); footer->addStretch();
+        auto* done=new NativeBoxButton("Done"); done->setObjectName("archiveSettingsDone");
+        done->setProperty("nativeCallFooter",true); style_native_box_button(done);
+        done->setFixedHeight(34); done->setAutoDefault(false); footer->addWidget(done); root->addLayout(footer);
+        QObject::connect(done,&QPushButton::clicked,dialog,&QDialog::accept);
+        refresh(); dialog->resize(420,560); present_dialog(dialog);
+        if (project) {
+            auto* update = new QAction(dialog);
+            update->setObjectName("projectArchiveReload");
+            QObject::connect(update, &QAction::triggered, dialog, reload);
+            if (provider->is_connected()) reload();
+            else error->setText("Connect to load your archive settings.");
+        }
     }
 
     void show_native_privacy_page() {
@@ -29750,6 +29894,53 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 }), "the live desktop folder tab ignored the update from another device");
                 set_sidebar_folder(SidebarFolder::All);
                 std::cout << "[ok ] Chat Folders saved a selected chat and synchronized changes from a second device\n";
+            }
+            {
+                show_archive_settings_dialog();
+                auto* archivePage = first_top_level("archiveSettingsModal");
+                auto* keep = archivePage ? dynamic_cast<NativeSettingsToggleRow*>(archivePage->findChild<QWidget*>("archiveKeepUnmuted")) : nullptr;
+                auto* folders = archivePage ? dynamic_cast<NativeSettingsToggleRow*>(archivePage->findChild<QWidget*>("archiveKeepFolders")) : nullptr;
+                auto* automatic = archivePage ? dynamic_cast<NativeSettingsToggleRow*>(archivePage->findChild<QWidget*>("archiveAndMute")) : nullptr;
+                require(keep && folders && automatic && wait_for([keep, automatic] { return keep->isEnabled() && automatic->isVisible(); }),
+                    "Archive Settings did not load the live account policy");
+                require(!keep->toggleButton()->isChecked() && !folders->toggleButton()->isChecked(), "default archive rule was not shown");
+                automatic->toggleButton()->click();
+                require(wait_for([automatic] { return automatic->isEnabled() && automatic->toggleButton()->isChecked(); }),
+                    "Archive and Mute did not save");
+                keep->toggleButton()->click();
+                require(wait_for([keep, folders] { return keep->isEnabled() && keep->toggleButton()->isChecked() && !folders->isVisible(); }),
+                    "keeping all unmuted chats archived did not hide folder exceptions");
+                const std::string peer = "conv_alice_bob";
+                const auto archived = [&](bool expected) {
+                    const auto* chat = loaded_info_conversation(peer);
+                    return chat && chat->archived == expected;
+                };
+                run_conversation_flag_action(peer, ConversationFlagOp::Archive, false, true, 0);
+                require(wait_for([&] { return archived(true); }), "manual archive did not update the actual chat list");
+                auto remote = backend::make_backend();
+                require(remote && remote->connect(str(host_->text()), static_cast<unsigned short>(port_->value()))
+                    && remote->login("bob", "bob_pw", "desktop-archive-peer").ok, "archive sender could not sign in");
+                const auto received = [&](const std::string& text) {
+                    const auto* chat = loaded_info_conversation(peer);
+                    return chat && std::any_of(chat->messages.begin(), chat->messages.end(), [&](const auto& message) {
+                        return message.text == text;
+                    });
+                };
+                const std::string retained = "Live message kept archived";
+                require(remote->send_message(peer, retained).ok && wait_for([&] { return received(retained); }) && archived(true),
+                    "an incoming message overrode the Keep Archived setting");
+                keep->toggleButton()->click();
+                require(wait_for([folders] { return folders->isVisible() && folders->isEnabled(); }), "folder rule did not become available");
+                if (folders->toggleButton()->isChecked()) folders->toggleButton()->click();
+                require(wait_for([folders] { return folders->isEnabled() && !folders->toggleButton()->isChecked(); }),
+                    "default unarchive policy did not save from the folder toggle");
+                const std::string following = "Live message returned the chat";
+                require(remote->send_message(peer, following).ok && wait_for([&] { return received(following) && archived(false); }),
+                    "the account's live archive event did not return the unmuted chat to the list");
+                auto* done = archivePage->findChild<QPushButton*>("archiveSettingsDone");
+                require(done, "Archive Settings Done was missing");
+                done->click();
+                std::cout << "[ok ] Archive Settings changed how live messages move archived chats\n";
             }
             const auto former_client = client_;
             const auto before_advanced = advanced_log_->toPlainText();

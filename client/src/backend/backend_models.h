@@ -536,6 +536,12 @@ struct ChatFoldersResult {
     std::string error_message;
 };
 
+struct ArchiveSettingsResult : AckResult {
+    long long revision = 0;
+    std::string unarchive_policy;
+    bool archive_and_mute = false;
+};
+
 struct RemoteRendezvousResult {
     bool ok {false};
     std::string remote_session_id;

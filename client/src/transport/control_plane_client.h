@@ -28,6 +28,7 @@ namespace telegram_like::client::transport {
 
 [[nodiscard]] CallStateResult parse_call_state_event(const std::string& envelope);
 [[nodiscard]] backend::ChatFoldersResult parse_chat_folders_event(const std::string& envelope);
+[[nodiscard]] backend::ArchiveSettingsResult parse_archive_settings_event(const std::string& envelope);
 
 class ControlPlaneClient : public backend::ChatBackend {
 public:
@@ -292,6 +293,8 @@ public:
     [[nodiscard]] AckResult delete_call_history(const std::string& call_id, bool delete_all, bool for_everyone) override;
     [[nodiscard]] backend::ChatFoldersResult get_chat_folders() override;
     [[nodiscard]] backend::ChatFoldersResult set_chat_folders(long long revision, const std::vector<backend::ChatFolder>& folders) override;
+    [[nodiscard]] backend::ArchiveSettingsResult get_archive_settings() override;
+    [[nodiscard]] backend::ArchiveSettingsResult set_archive_settings(long long revision, const std::string& policy, bool archive_and_mute) override;
     // data_json must be a JSON object literal like '{"key":"a"}'
     [[nodiscard]] RemoteInputAckResult remote_input_event(
         const std::string& remote_session_id,

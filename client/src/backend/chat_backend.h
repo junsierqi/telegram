@@ -225,6 +225,12 @@ public:
     virtual ChatFoldersResult set_chat_folders(long long, const std::vector<ChatFolder>&) {
         return {false, 0, {}, "unsupported_provider", {}};
     }
+    virtual ArchiveSettingsResult get_archive_settings() {
+        return {{false, "unsupported_provider", {}}, 0, {}, false};
+    }
+    virtual ArchiveSettingsResult set_archive_settings(long long, const std::string&, bool) {
+        return {{false, "unsupported_provider", {}}, 0, {}, false};
+    }
     virtual RemoteInputAckResult remote_input_event(const std::string& remote_session_id, const std::string& kind, const std::string& data_json) = 0;
     virtual const std::string& session_id() const noexcept = 0;
     virtual const std::string& user_id() const noexcept = 0;

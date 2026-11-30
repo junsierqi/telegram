@@ -2605,6 +2605,37 @@ backend::ChatFoldersResult ControlPlaneClient::set_chat_folders(
     return parse_chat_folders_event(*response);
 }
 
+backend::ArchiveSettingsResult parse_archive_settings_event(const std::string& response) {
+    backend::ArchiveSettingsResult result;
+    const auto payload = parse_payload(response);
+    if (extract_type(response) != "archive_settings_response" || !payload) {
+        capture_error(result, payload ? &*payload : nullptr, "bad_response");
+        return result;
+    }
+    result.revision = extract_number(*payload, "revision");
+    result.unarchive_policy = extract_string(*payload, "unarchive_policy");
+    result.archive_and_mute = extract_bool(*payload, "archive_and_mute");
+    result.ok = result.unarchive_policy == "any_unmuted" || result.unarchive_policy == "not_in_folders_unmuted"
+        || result.unarchive_policy == "none";
+    if (!result.ok) result.error_code = "bad_response";
+    return result;
+}
+
+backend::ArchiveSettingsResult ControlPlaneClient::get_archive_settings() {
+    const auto response = send_and_wait("archive_settings_get_request", "{}");
+    if (!response) return {{false, "transport_error", {}}, 0, {}, false};
+    return parse_archive_settings_event(*response);
+}
+
+backend::ArchiveSettingsResult ControlPlaneClient::set_archive_settings(long long revision, const std::string& policy,
+                                                                        bool archive_and_mute) {
+    const std::string payload = "{\"expected_revision\":" + std::to_string(revision)
+        + ",\"unarchive_policy\":" + quote(policy) + ",\"archive_and_mute\":" + (archive_and_mute ? "true}" : "false}");
+    const auto response = send_and_wait("archive_settings_update_request", payload);
+    if (!response) return {{false, "transport_error", {}}, 0, {}, false};
+    return parse_archive_settings_event(*response);
+}
+
 RemoteInputAckResult ControlPlaneClient::remote_input_event(
     const std::string& remote_session_id,
     const std::string& kind,

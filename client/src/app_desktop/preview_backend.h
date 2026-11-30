@@ -348,6 +348,17 @@ struct PreviewPeerDetails {
     backend::SyncResult initial_state = {},
     std::string current_user = "alice");
 
+enum class PreviewUnarchivePolicy { AnyUnmuted, NotInFoldersUnmuted, None };
+struct PreviewArchiveSettings {
+    std::string actor, account_scope;
+    unsigned long long revision=0;
+    PreviewUnarchivePolicy policy=PreviewUnarchivePolicy::AnyUnmuted;
+    bool show_archive_and_mute=true, archive_and_mute=false;
+    bool operator==(const PreviewArchiveSettings&)const=default;
+};
+[[nodiscard]] std::optional<PreviewArchiveSettings> preview_archive_settings(const backend::ChatBackend&,const std::string& actor);
+[[nodiscard]] backend::AckResult preview_update_archive_settings(backend::ChatBackend&,const PreviewArchiveSettings& expected,PreviewUnarchivePolicy,bool archive_and_mute);
+
 [[nodiscard]] bool is_preview_backend(const backend::ChatBackend& backend);
 
 // One-shot local UI-test outcome; returns false for every production provider.

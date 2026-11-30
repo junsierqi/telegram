@@ -317,6 +317,33 @@ public:
 
 class PreviewBackend final : public PreviewDefaults {
 public:
+    std::optional<PreviewArchiveSettings> archive_settings(const std::string& actor) const {
+        std::lock_guard lock(mutex_);
+        if(actor!=user_id_) return std::nullopt;
+        auto result=archive_settings_;
+        result.actor=user_id_;
+        result.account_scope="preview-archive:"+user_id_;
+        return result;
+    }
+    AckResult update_archive_settings(const PreviewArchiveSettings& expected,PreviewUnarchivePolicy policy,bool archiveAndMute) {
+        std::lock_guard lock(mutex_);
+        AckResult result;
+        if(expected.actor!=user_id_ || expected.account_scope!="preview-archive:"+user_id_) {
+            result.error_code="archive_account_changed"; result.error_message="This account is no longer available.";
+        } else if(expected.revision!=archive_settings_.revision) {
+            result.error_code="archive_settings_changed"; result.error_message="Archive settings changed. Reopen this page and try again.";
+        } else if((policy!=PreviewUnarchivePolicy::AnyUnmuted && policy!=PreviewUnarchivePolicy::NotInFoldersUnmuted && policy!=PreviewUnarchivePolicy::None)
+                  || (archiveAndMute && !archive_settings_.show_archive_and_mute)) {
+            result.error_code="archive_policy_unavailable"; result.error_message="These archive settings are unavailable.";
+        } else {
+            archive_settings_.policy=policy;
+            archive_settings_.archive_and_mute=archiveAndMute;
+            ++archive_settings_.revision;
+            result.ok=true;
+        }
+        return result;
+    }
+
     PreviewBackend(SyncResult initial, std::string current_user)
         : user_id_(current_user.empty() ? "alice" : std::move(current_user)),
           conversations_(std::move(initial.conversations)) {
@@ -1641,6 +1668,7 @@ private:
     }
 
     std::vector<PreviewGiftAttempt> gift_attempts_;
+    PreviewArchiveSettings archive_settings_{{},{},1};
     mutable std::recursive_mutex mutex_;
     bool connected_ {true};
     const std::string session_id_ {"local-ui-preview-session"};
@@ -1710,6 +1738,16 @@ private:
 
 std::shared_ptr<backend::ChatBackend> make_preview_backend(backend::SyncResult initial_state, std::string current_user) {
     return std::make_shared<PreviewBackend>(std::move(initial_state), std::move(current_user));
+}
+
+std::optional<PreviewArchiveSettings> preview_archive_settings(const backend::ChatBackend& backend,const std::string& actor) {
+    if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend)) return preview->archive_settings(actor);
+    return std::nullopt;
+}
+
+backend::AckResult preview_update_archive_settings(backend::ChatBackend& backend,const PreviewArchiveSettings& expected,PreviewUnarchivePolicy policy,bool archiveAndMute) {
+    if(auto* preview=dynamic_cast<PreviewBackend*>(&backend)) return preview->update_archive_settings(expected,policy,archiveAndMute);
+    return preview_error<backend::AckResult>("archive_settings_unavailable","Archive settings are unavailable for this account.");
 }
 
 bool is_preview_backend(const backend::ChatBackend& backend) {
