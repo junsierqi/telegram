@@ -766,6 +766,8 @@ class InMemoryState:
             conn.execute("ALTER TABLE conversations ADD COLUMN group_policy_json TEXT NOT NULL DEFAULT '{}'")
         if not any(row[1] == "formatting_json" for row in conn.execute("PRAGMA table_info(drafts)")):
             conn.execute("ALTER TABLE drafts ADD COLUMN formatting_json TEXT NOT NULL DEFAULT 'null'")
+        if not any(row[1] == "message_ids_json" for row in conn.execute("PRAGMA table_info(conversation_reports)")):
+            conn.execute("ALTER TABLE conversation_reports ADD COLUMN message_ids_json TEXT NOT NULL DEFAULT '[]'")
         if "invite_links_json" not in columns:
             conn.execute("ALTER TABLE conversations ADD COLUMN invite_links_json TEXT NOT NULL DEFAULT '{}'")
         if "join_requests_json" not in columns:
@@ -812,8 +814,12 @@ class InMemoryState:
                 [(owner, target, json.dumps(note)) for owner, notes in self.contact_notes.items() for target, note in notes.items()],
             )
             conn.executemany(
-                "INSERT INTO conversation_reports (report_index, conversation_id, reporter_user_id, reason, comment, created_at_ms) VALUES (?, ?, ?, ?, ?, ?)",
-                [(i, item["conversation_id"], item["reporter_user_id"], item["reason"], item.get("comment", ""), item.get("created_at_ms", 0)) for i, item in enumerate(self.conversation_reports)],
+                """INSERT INTO conversation_reports
+                   (report_index, conversation_id, reporter_user_id, reason, comment, created_at_ms, message_ids_json)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                [(i, item["conversation_id"], item["reporter_user_id"], item["reason"], item.get("comment", ""),
+                  item.get("created_at_ms", 0), json.dumps(item.get("message_ids", [])))
+                 for i, item in enumerate(self.conversation_reports)],
             )
             conn.executemany(
                 "INSERT INTO account_settings (user_id, payload) VALUES (?, ?)",
@@ -1128,7 +1134,12 @@ class InMemoryState:
             for owner, target, note in conn.execute("SELECT owner_user_id, target_user_id, payload FROM contact_notes"):
                 contact_notes.setdefault(owner, {})[target] = json.loads(note)
             payload["contact_notes"] = contact_notes
-            conversation_reports = [dict(zip(("conversation_id", "reporter_user_id", "reason", "comment", "created_at_ms"), row)) for row in conn.execute("SELECT conversation_id, reporter_user_id, reason, comment, created_at_ms FROM conversation_reports ORDER BY report_index")]
+            conversation_reports = [
+                dict(zip(("conversation_id", "reporter_user_id", "reason", "comment", "created_at_ms"), row[:5]),
+                     **({"message_ids": ids} if (ids := json.loads(row[5])) else {}))
+                for row in conn.execute("""SELECT conversation_id, reporter_user_id, reason, comment, created_at_ms,
+                                           message_ids_json FROM conversation_reports ORDER BY report_index""")
+            ]
             payload["conversation_reports"] = conversation_reports
             account_settings = {uid: json.loads(value) for uid, value in conn.execute("SELECT user_id, payload FROM account_settings")}
             payload["account_settings"] = account_settings

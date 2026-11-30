@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -102,6 +104,44 @@ def scenario_report_leave_confirmation() -> None:
     print("[ok ] report and leave use explicit backend contracts")
 
 
+def check_selected_message_reports(**storage) -> None:
+    app = ServerApplication(**storage)
+    alice = login(app, "alice", "alice_pw", "report_owner", 1)
+    bob = login(app, "bob", "bob_pw", "report_viewer", 2)
+    cid = "conv_alice_bob"
+    request = MessageType.REPORT_MESSAGES_REQUEST
+    target = {"conversation_id": cid, "reason": "Spam", "comment": "Selected records only"}
+    sent_by_alice = dispatch(app, alice, MessageType.MESSAGE_SEND, {"conversation_id": cid, "text": "Own"}, 3)
+    own = sent_by_alice["payload"]["message_id"]
+    first = dispatch(app, bob, MessageType.MESSAGE_SEND, {"conversation_id": cid, "text": "First selection"}, 4)
+    second = dispatch(app, bob, MessageType.MESSAGE_SEND, {"conversation_id": cid, "text": "Second selection"}, 5)
+    message_ids = [first["payload"]["message_id"], second["payload"]["message_id"]]
+    for seq, selected, expected in (
+        (6, None, "invalid_report_payload"), (7, [], "invalid_report_payload"),
+        (8, [own], "message_report_denied"), (9, ["missing-message"], "unknown_message"),
+    ):
+        result = dispatch(app, alice, request, {**target, "message_ids": selected}, seq)
+        assert result["type"] == "error" and result["payload"]["code"] == expected
+    with patch.object(app.state, "save_runtime_state", side_effect=OSError("fixture write failed")):
+        assert dispatch(app, alice, request, {**target, "message_ids": message_ids}, 10)["type"] == "error"
+    assert app.state.conversation_reports == []
+    for seq, selected in ((11, message_ids), (12, list(reversed(message_ids)) + [message_ids[0]])):
+        result = dispatch(app, alice, request, {**target, "message_ids": selected}, seq)
+        assert result["type"] == "report_conversation_response" and result["payload"]["accepted"]
+    if storage:
+        app = ServerApplication(**storage)
+    row, = app.state.conversation_reports
+    assert row["reporter_user_id"] == "u_alice" and row["conversation_id"] == cid
+    assert row["message_ids"] == sorted(message_ids) and row["comment"] == target["comment"]
+
+
+def scenario_selected_message_reports() -> None:
+    with TemporaryDirectory() as root:
+        check_selected_message_reports(db_file=str(Path(root) / "reports.sqlite3"))
+        check_selected_message_reports(state_file=str(Path(root) / "reports.json"))
+    print("[ok ] selected-message reports enforce scope, retry without duplication and survive reload")
+
+
 def scenario_shared_media_pagination() -> None:
     print("[scenario] shared media provider pagination")
     app = ServerApplication()
@@ -170,13 +210,15 @@ def scenario_shared_media_pagination() -> None:
 
 
 def main() -> int:
-    for scenario in (
+    scenarios = (
         scenario_contact_edit_share_delete,
         scenario_report_leave_confirmation,
+        scenario_selected_message_reports,
         scenario_shared_media_pagination,
-    ):
+    )
+    for scenario in scenarios:
         scenario()
-    print("\nAll 3/3 tdesktop parity backend scenarios passed.")
+    print(f"\nAll {len(scenarios)}/{len(scenarios)} tdesktop parity backend scenarios passed.")
     return 0
 
 

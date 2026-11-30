@@ -1753,22 +1753,43 @@ class ChatService:
         )
 
     def report_conversation(
-        self, *, conversation_id: str, actor_user_id: str, reason: str, comment: str = ""
+        self, *, conversation_id: str, actor_user_id: str, reason: str, comment: str = "",
+        message_ids: list[str] | None = None,
     ) -> None:
-        self._require_participant(conversation_id, actor_user_id)
+        if (not isinstance(conversation_id, str) or not isinstance(reason, str) or not isinstance(comment, str)
+                or len(reason) > 128 or len(comment) > 4096):
+            raise ServiceError(ErrorCode.INVALID_REPORT_PAYLOAD)
         normalized_reason = reason.strip()
         if not normalized_reason:
             raise ServiceError(ErrorCode.REPORT_REASON_REQUIRED)
-        self._state.conversation_reports.append(
-            {
+        if message_ids is not None and (not isinstance(message_ids, list) or not 1 <= len(message_ids) <= 100
+                                        or any(not isinstance(mid, str) or not mid for mid in message_ids)):
+            raise ServiceError(ErrorCode.INVALID_REPORT_PAYLOAD)
+        with self._membership_lock, self._delivery_lock:
+            conversation = self._require_participant(conversation_id, actor_user_id)
+            record = {
                 "conversation_id": conversation_id,
                 "reporter_user_id": actor_user_id,
                 "reason": normalized_reason,
                 "comment": comment.strip(),
-                "created_at_ms": self._now_ms(),
             }
-        )
-        self._state.save_runtime_state()
+            if message_ids is not None:
+                selected = sorted(set(message_ids))
+                for mid in selected:
+                    message = self._find_visible_message(conversation, mid, actor_user_id)
+                    if message.get("deleted") or message["sender_user_id"] == actor_user_id:
+                        raise ServiceError(ErrorCode.MESSAGE_REPORT_DENIED)
+                record["message_ids"] = selected
+                if any(all(existing.get(key) == value for key, value in record.items())
+                       for existing in self._state.conversation_reports):
+                    return
+            record["created_at_ms"] = self._now_ms()
+            self._state.conversation_reports.append(record)
+            try:
+                self._state.save_runtime_state()
+            except Exception:
+                self._state.conversation_reports.pop()
+                raise ServiceError(ErrorCode.UNKNOWN, "Could not save the report. Try again.") from None
 
     # ---- M103 role management ---------------------------------------
 

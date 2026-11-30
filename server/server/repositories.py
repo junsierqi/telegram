@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-POSTGRES_SCHEMA_VERSION = 24
+POSTGRES_SCHEMA_VERSION = 25
 
 
 class PostgresStateRepository:
@@ -191,6 +191,7 @@ class PostgresStateRepository:
                     CREATE TABLE IF NOT EXISTS conversation_reports (report_index BIGINT PRIMARY KEY, conversation_id TEXT NOT NULL, reporter_user_id TEXT NOT NULL, reason TEXT NOT NULL, comment TEXT NOT NULL, created_at_ms BIGINT NOT NULL)
                     """
                 )
+                cur.execute("ALTER TABLE conversation_reports ADD COLUMN IF NOT EXISTS message_ids JSONB NOT NULL DEFAULT '[]'::jsonb")
                 cur.execute(
                     """
                     CREATE TABLE IF NOT EXISTS account_settings (user_id TEXT PRIMARY KEY, payload TEXT NOT NULL)
@@ -281,7 +282,7 @@ class PostgresStateRepository:
                     """,
                     (
                         POSTGRES_SCHEMA_VERSION,
-                        "persist rich formatting in private drafts",
+                        "persist message selections on chat reports",
                     ),
                 )
 
@@ -389,8 +390,12 @@ class PostgresStateRepository:
                 )
                 cur.execute("DELETE FROM conversation_reports")
                 cur.executemany(
-                    "INSERT INTO conversation_reports (report_index, conversation_id, reporter_user_id, reason, comment, created_at_ms) VALUES (%s, %s, %s, %s, %s, %s)",
-                    [(i, item["conversation_id"], item["reporter_user_id"], item["reason"], item.get("comment", ""), item.get("created_at_ms", 0)) for i, item in enumerate(payload.get("conversation_reports", []))],
+                    """INSERT INTO conversation_reports
+                       (report_index, conversation_id, reporter_user_id, reason, comment, created_at_ms, message_ids)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb)""",
+                    [(i, item["conversation_id"], item["reporter_user_id"], item["reason"], item.get("comment", ""),
+                      item.get("created_at_ms", 0), json.dumps(item.get("message_ids", [])))
+                     for i, item in enumerate(payload.get("conversation_reports", []))],
                 )
                 cur.execute("DELETE FROM account_settings")
                 cur.executemany(
@@ -830,8 +835,13 @@ class PostgresStateRepository:
                 contact_notes = {}
                 for owner, target, note in cur.fetchall():
                     contact_notes.setdefault(owner, {})[target] = json.loads(note)
-                cur.execute("SELECT conversation_id, reporter_user_id, reason, comment, created_at_ms FROM conversation_reports ORDER BY report_index")
-                conversation_reports = [dict(zip(("conversation_id", "reporter_user_id", "reason", "comment", "created_at_ms"), row)) for row in cur.fetchall()]
+                cur.execute("""SELECT conversation_id, reporter_user_id, reason, comment, created_at_ms,
+                               message_ids FROM conversation_reports ORDER BY report_index""")
+                conversation_reports = [
+                    dict(zip(("conversation_id", "reporter_user_id", "reason", "comment", "created_at_ms"), row[:5]),
+                         **({"message_ids": row[5]} if row[5] else {}))
+                    for row in cur.fetchall()
+                ]
                 cur.execute("SELECT user_id, payload FROM account_settings")
                 account_settings = {uid: json.loads(value) for uid, value in cur.fetchall()}
                 cur.execute("SELECT user_id, payload FROM account_features")

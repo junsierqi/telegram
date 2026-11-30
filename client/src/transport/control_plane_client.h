@@ -225,6 +225,8 @@ public:
     [[nodiscard]] AckResult report_conversation(const std::string& conversation_id,
                                                 const std::string& reason,
                                                 const std::string& comment = {});
+    [[nodiscard]] AckResult report_messages(const std::string& conversation_id,
+        const std::vector<std::string>& message_ids, const std::string& reason, const std::string& comment = {}) override;
     [[nodiscard]] SharedMediaPageResult shared_media_page(const std::string& conversation_id,
                                                           const std::string& kind,
                                                           int offset = 0,

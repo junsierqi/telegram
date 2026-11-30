@@ -196,6 +196,10 @@ public:
     virtual ConversationActionResult remove_conversation_participant(const std::string& conversation_id, const std::string& user_id) = 0;
     virtual ConversationActionResult leave_conversation(const std::string& conversation_id, bool confirmed) = 0;
     virtual AckResult report_conversation(const std::string& conversation_id, const std::string& reason, const std::string& comment = {}) = 0;
+    virtual AckResult report_messages(const std::string&, const std::vector<std::string>&,
+                                      const std::string&, const std::string& = {}) {
+        return {false,"unsupported_provider",{}};
+    }
     virtual SharedMediaPageResult shared_media_page(const std::string& conversation_id, const std::string& kind, int offset = 0, int limit = 30) = 0;
     virtual DeviceListResult list_devices() = 0;
     virtual DeviceListResult revoke_device(const std::string& device_id) = 0;

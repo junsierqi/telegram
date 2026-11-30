@@ -11234,14 +11234,28 @@ private:
         const auto submit=[this,page=QPointer<QDialog>(dialog),options,owner,id,reason,messageIds,optional,field,send,valid] {
             if(!valid() || !send->isEnabled()) return;
             const auto comment=field->editor()->toPlainText(); if(!optional && comment.trimmed().isEmpty()) { field->setError(true); field->editor()->setFocus(); return; }
-            if(!messageIds.isEmpty()) { show_native_toast("Reporting selected messages isn't available for this account yet.",page); return; }
+            if(!messageIds.isEmpty() && desktop_ui::is_preview_backend(*owner)) {
+                show_native_toast("Reporting selected messages isn't available in this preview.",page);
+                return;
+            }
+            std::vector<std::string> targets;
+            targets.reserve(messageIds.size());
+            for(const auto& messageId:messageIds) targets.push_back(str(messageId));
             send->setEnabled(false);
-            std::thread([this,guard=QPointer<DesktopWindow>(this),page,options,owner,id,reason,comment,send=QPointer<QPushButton>(send),valid] {
-                const auto result=owner->report_conversation(id,reason,str(comment));
+            std::thread([this,guard=QPointer<DesktopWindow>(this),page,options,owner,id,reason,comment,send=QPointer<QPushButton>(send),valid,targets=std::move(targets)] {
+                const auto result=targets.empty() ? owner->report_conversation(id,reason,str(comment))
+                                                 : owner->report_messages(id,targets,reason,str(comment));
                 QMetaObject::invokeMethod(qApp,[this,guard,page,options,send,result,valid] {
                     if(!guard || shutting_down_ || !send || !valid()) return;
-                    send->setEnabled(true); if(!result.ok) { show_native_toast("Couldn't submit your report. Please try again.",page); return; }
-                    QObject::disconnect(options,&QDialog::finished,page,&QDialog::reject); page->accept(); options->accept(); show_native_toast("Thank you! Your report will be reviewed by our team.",nullptr,4000);
+                    send->setEnabled(true);
+                    if(!result.ok) {
+                        show_native_toast(result.error_message.empty() ? "Couldn't submit your report. Please try again." : qstr(result.error_message),page);
+                        return;
+                    }
+                    QObject::disconnect(options,&QDialog::finished,page,&QDialog::reject);
+                    page->accept();
+                    options->accept();
+                    show_native_toast("Report submitted.",nullptr,4000);
                 },Qt::QueuedConnection);
             }).detach();
         };
@@ -29847,7 +29861,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                         && other->login("bob", "bob_pw", "desktop-channel-owner").ok, "channel lookup fixture did not connect");
                 const auto remote = other->create_channel("Public service fixture", "Public description", "desktop_lookup_feed");
                 require(remote.ok, "lookup fixture channel was not created");
-                require(other->send_message(remote.conversation.conversation_id, "Broadcast from the owner").ok,
+                const auto reportedPost=other->send_message(remote.conversation.conversation_id,"Broadcast from the owner");
+                require(reportedPost.ok,
                         "channel owner could not publish");
                 show_search_results_dialog("@desktop_lookup_feed");
                 auto* search = first_top_level("searchResultsModal");
@@ -29867,6 +29882,30 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 }), "joined channel did not open read-only for a subscriber");
                 require(!store_.selected_conversation()->messages.empty(), "joined channel did not load its broadcast history");
                 modal_host_->dismissAll();
+                QMenu messageMenu(this);
+                populate_message_context_menu(&messageMenu,qstr(reportedPost.message_id));
+                QAction* report=nullptr;
+                for(auto* menuAction:messageMenu.actions()) if(menuAction->text()=="Report") report=menuAction;
+                require(report,"subscriber message menu omitted its Report action");
+                report->trigger();
+                auto* reportOptions=first_top_level("reportOptionsModal");
+                QPushButton* spam=nullptr;
+                if(reportOptions) for(auto* option:reportOptions->findChildren<QPushButton*>()) {
+                    if(option->property("reportReason").toString()=="Spam") spam=option;
+                }
+                require(spam,"report dialog omitted the selected message reason options");
+                spam->click();
+                auto* reportDetails=first_top_level("reportCommentModal");
+                auto* details=reportDetails ? reportDetails->findChild<NativeTaggedTextEdit*>("reportComment") : nullptr;
+                auto* submit=reportDetails ? reportDetails->findChild<QPushButton*>("reportSubmit") : nullptr;
+                require(details && submit,"message report omitted its comment or submit control");
+                details->setPlainText("Report this post from the actual desktop menu");
+                submit->click();
+                require(wait_for([] {
+                    return !first_top_level("reportCommentModal") && !first_top_level("reportOptionsModal");
+                }),"report completion did not close both dialogs");
+                if(native_toast_) native_toast_->hide();
+                std::cout << "[ok ] desktop reported one broadcast from its message menu\n";
                 require(channel_compose_action_->isVisible() && channel_compose_action_->text() == "MUTE",
                         "subscriber notification control was not available");
                 channel_compose_action_->click();

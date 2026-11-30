@@ -199,6 +199,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "desktop saved group permissions and enforced slow mode for another account" in result.stdout
             assert "desktop restored a rich draft and another device read its updated spans" in result.stdout
             assert "desktop opened private and public channels through the same wizard and uploaded its selected photo" in result.stdout
+            assert "desktop reported one broadcast from its message menu" in result.stdout
             native_audio = "desktop and peer exchanged encrypted audio and honored microphone mute" in result.stdout
             native_video = "desktop and peer exchanged video and removed the remote frame on camera-off" in result.stdout
             native_share = "desktop confirmed, cancelled and stopped screen sharing through the call relay" in result.stdout
@@ -321,9 +322,14 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         avatar = restored.avatar_blobs[timed_group.avatar_attachment_id]
         assert avatar.conversation_id == timed_group.conversation_id and avatar.content_b64
         assert timed_group.group_policy["slowmode_seconds"] == 10 and timed_group.group_policy["revision"] == 2
+        report, = [record for record in restored.conversation_reports
+                   if record["comment"] == "Report this post from the actual desktop menu"]
+        reported_post, = [message for message in joined_fixture.messages if message["text"] == "Broadcast from the owner"]
+        assert report["conversation_id"] == joined_fixture.conversation_id and report["reporter_user_id"] == "u_alice"
+        assert report["message_ids"] == [reported_post["message_id"]]
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        scenarios = 40 + int(native_audio) + int(native_video) + int(native_share)
+        scenarios = 41 + int(native_audio) + int(native_video) + int(native_share)
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:

@@ -1990,6 +1990,14 @@ AckResult ControlPlaneClient::report_conversation(const std::string& conversatio
                               "report_conversation_response");
 }
 
+AckResult ControlPlaneClient::report_messages(const std::string& conversation_id,
+    const std::vector<std::string>& message_ids, const std::string& reason, const std::string& comment) {
+    const auto payload="{\"conversation_id\":" + quote(conversation_id)
+        + ",\"message_ids\":" + quote_string_array(message_ids)
+        + ",\"reason\":" + quote(reason) + ",\"comment\":" + quote(comment) + "}";
+    return parse_ack_response(send_and_wait("report_messages_request",payload),"report_conversation_response");
+}
+
 SharedMediaPageResult ControlPlaneClient::shared_media_page(const std::string& conversation_id,
                                                             const std::string& kind,
                                                             int offset,

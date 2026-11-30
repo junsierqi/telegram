@@ -76,6 +76,8 @@ class ErrorCode(StrEnum):
     CONTACT_ALREADY_ADDED = "contact_already_added"
     CONTACT_NOT_PRESENT = "contact_not_present"
     REPORT_REASON_REQUIRED = "report_reason_required"
+    MESSAGE_REPORT_DENIED = "message_report_denied"
+    INVALID_REPORT_PAYLOAD = "invalid_report_payload"
     LEAVE_CONFIRMATION_REQUIRED = "leave_confirmation_required"
     CHANNEL_DELETE_CONFIRMATION_REQUIRED = "channel_delete_confirmation_required"
     ATTACHMENT_TOO_LARGE = "attachment_too_large"
@@ -198,6 +200,8 @@ _ERROR_MESSAGES: dict[ErrorCode, str] = {
     ErrorCode.CONTACT_ALREADY_ADDED: "That user is already in your contact list.",
     ErrorCode.CONTACT_NOT_PRESENT: "That user is not in your contact list.",
     ErrorCode.REPORT_REASON_REQUIRED: "A report must include a reason.",
+    ErrorCode.MESSAGE_REPORT_DENIED: "You can report visible messages written by another account.",
+    ErrorCode.INVALID_REPORT_PAYLOAD: "The report details or selected messages are invalid.",
     ErrorCode.LEAVE_CONFIRMATION_REQUIRED: "Leaving a conversation requires confirmation.",
     ErrorCode.CHANNEL_DELETE_CONFIRMATION_REQUIRED: "Deleting a channel requires confirmation.",
     ErrorCode.ATTACHMENT_TOO_LARGE: "Attachment exceeds the maximum allowed size.",
@@ -392,6 +396,7 @@ class MessageType(StrEnum):
     ACCOUNT_FEATURES_RESPONSE = "account_features_response"
     REPORT_CONVERSATION_REQUEST = "report_conversation_request"
     REPORT_CONVERSATION_RESPONSE = "report_conversation_response"
+    REPORT_MESSAGES_REQUEST = "report_messages_request"
     CONVERSATION_LEAVE_REQUEST = "conversation_leave_request"
     SHARED_MEDIA_PAGE_REQUEST = "shared_media_page_request"
     SHARED_MEDIA_PAGE_RESPONSE = "shared_media_page_response"
@@ -961,6 +966,7 @@ class ReportConversationRequestPayload:
     conversation_id: str
     reason: str
     comment: str = ""
+    message_ids: list[str] | None = None
 
 
 @dataclass(slots=True)
@@ -2288,11 +2294,12 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         )
     if message_type == MessageType.CONTACT_SHARE_REQUEST:
         return ContactShareRequestPayload(target_user_id=payload["target_user_id"])
-    if message_type == MessageType.REPORT_CONVERSATION_REQUEST:
+    if message_type in (MessageType.REPORT_CONVERSATION_REQUEST, MessageType.REPORT_MESSAGES_REQUEST):
         return ReportConversationRequestPayload(
             conversation_id=payload["conversation_id"],
             reason=payload.get("reason", ""),
             comment=payload.get("comment", ""),
+            message_ids=payload["message_ids"] if message_type == MessageType.REPORT_MESSAGES_REQUEST else None,
         )
     if message_type == MessageType.CONVERSATION_LEAVE_REQUEST:
         return ConversationLeaveRequestPayload(

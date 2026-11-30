@@ -2083,14 +2083,17 @@ class ServerApplication:
                     message=exc,
                 )
 
-        if message_type == MessageType.REPORT_CONVERSATION_REQUEST:
+        if message_type in (MessageType.REPORT_CONVERSATION_REQUEST, MessageType.REPORT_MESSAGES_REQUEST):
             try:
                 assert isinstance(payload, ReportConversationRequestPayload)
+                if message_type == MessageType.REPORT_MESSAGES_REQUEST and payload.message_ids is None:
+                    raise ServiceError(ErrorCode.INVALID_REPORT_PAYLOAD)
                 self.chat_service.report_conversation(
                     conversation_id=payload.conversation_id,
                     actor_user_id=session.user_id,
                     reason=payload.reason,
                     comment=payload.comment,
+                    message_ids=payload.message_ids,
                 )
                 return make_response(
                     MessageType.REPORT_CONVERSATION_RESPONSE,
