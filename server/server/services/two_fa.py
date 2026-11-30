@@ -61,7 +61,7 @@ def generate_totp_code(secret_b32: str, *, at: float | None = None,
 
 def verify_totp(secret_b32: str, code: str, *, at: float | None = None,
                 tolerance: int = WINDOW_TOLERANCE) -> bool:
-    if not code or len(code) != DIGITS or not code.isdigit():
+    if not isinstance(code, str) or len(code) != DIGITS or not code.isascii() or not code.isdigit():
         return False
     now = at if at is not None else time.time()
     for delta in range(-tolerance, tolerance + 1):

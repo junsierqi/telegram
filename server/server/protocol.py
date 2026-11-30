@@ -299,6 +299,8 @@ class MessageType(StrEnum):
     PHONE_OTP_VERIFY_REQUEST = "phone_otp_verify_request"
     PHONE_OTP_VERIFY_RESPONSE = "phone_otp_verify_response"
     # M94 TOTP 2FA
+    TWO_FA_STATUS_REQUEST = "two_fa_status_request"
+    TWO_FA_STATUS_RESPONSE = "two_fa_status_response"
     TWO_FA_ENABLE_REQUEST = "two_fa_enable_request"
     TWO_FA_ENABLE_RESPONSE = "two_fa_enable_response"
     TWO_FA_VERIFY_REQUEST = "two_fa_verify_request"
@@ -1797,7 +1799,7 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
             device_id=payload.get("device_id", ""),
             display_name=payload.get("display_name", ""),
         )
-    if message_type == MessageType.TWO_FA_ENABLE_REQUEST:
+    if message_type in (MessageType.TWO_FA_STATUS_REQUEST, MessageType.TWO_FA_ENABLE_REQUEST):
         return {}
     if message_type == MessageType.TWO_FA_VERIFY_REQUEST:
         return TwoFaVerifyRequestPayload(code=payload.get("code", ""))

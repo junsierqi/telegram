@@ -1900,6 +1900,15 @@ class ServerApplication:
             ).to_dict()
 
         # ---- TOTP 2FA ----
+        if message_type == MessageType.TWO_FA_STATUS_REQUEST:
+            return make_response(
+                MessageType.TWO_FA_STATUS_RESPONSE,
+                correlation_id=correlation_id,
+                session_id=session_id,
+                actor_user_id=session.user_id,
+                payload=TwoFaVerifyResponsePayload(enabled=self.two_fa_service.is_enabled(session.user_id)),
+            ).to_dict()
+
         if message_type == MessageType.TWO_FA_ENABLE_REQUEST:
             try:
                 secret, uri = self.two_fa_service.begin_enable(session.user_id)

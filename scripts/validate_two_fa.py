@@ -59,6 +59,32 @@ def _disable(app, sess, code, seq):
     })
 
 
+def scenario_status_tracks_verified_enrollment():
+    app = ServerApplication()
+    alice = _login(app, "alice", "alice_pw", "fixture-status", 1)["payload"]
+
+    def status(sequence):
+        response = app.dispatch({
+            **make_envelope(MessageType.TWO_FA_STATUS_REQUEST, correlation_id=f"status_{sequence}",
+                            session_id=alice["session_id"], actor_user_id=alice["user_id"], sequence=sequence),
+            "payload": {},
+        })
+        assert response["type"] == "two_fa_status_response"
+        return response["payload"]
+
+    assert status(2) == {"enabled": False}
+    enrollment = _enable_request(app, alice, 3)
+    secret = enrollment["payload"]["secret"]
+    assert status(4) == {"enabled": False}
+    malformed = _verify_enable(app, alice, "\u0661" * 6, 5)
+    assert malformed["type"] == "error" and malformed["payload"]["code"] == "invalid_two_fa_code"
+    code = generate_totp_code(secret)
+    assert _verify_enable(app, alice, code, 6)["payload"]["enabled"]
+    assert status(7) == {"enabled": True}
+    assert not _disable(app, alice, code, 8)["payload"]["enabled"]
+    assert status(9) == {"enabled": False}
+
+
 def scenario_full_lifecycle():
     print("[scenario] enroll -> verify -> login required -> disable")
     app = ServerApplication()
@@ -135,6 +161,7 @@ def main() -> int:
     import traceback
     scenarios = [
         scenario_full_lifecycle,
+        scenario_status_tracks_verified_enrollment,
         scenario_double_enable_rejected,
         scenario_disable_without_2fa_rejected,
         scenario_verify_without_pending_rejected,
