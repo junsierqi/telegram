@@ -41,8 +41,39 @@ class StoriesService:
             raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD, "Choose a photo up to 4096 pixels on either side.")
         return image
 
+    @staticmethod
+    def _mp4(encoded: str) -> bytes:
+        invalid = ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD, "Choose a valid MP4 video of up to 8 MB.")
+        if not isinstance(encoded, str) or not encoded or len(encoded) > 12 * 1024 * 1024:
+            raise invalid
+        try:
+            content = base64.b64decode(encoded, validate=True)
+        except (ValueError, binascii.Error):
+            raise invalid from None
+        if not 32 <= len(content) <= 8 * 1024 * 1024 or content[4:8] != b"ftyp":
+            raise invalid
+        position, found, boxes = 0, set(), 0
+        while position + 8 <= len(content):
+            boxes += 1
+            if boxes > 4096:
+                raise invalid
+            size, kind = struct.unpack_from(">I4s", content, position)
+            header = 8
+            if size == 1 and position + 16 <= len(content):
+                size = struct.unpack_from(">Q", content, position + 8)[0]
+                header = 16
+            if size == 0:
+                size = len(content) - position
+            if size < header or (kind in (b"ftyp", b"mdat", b"moov") and size == header) or position + size > len(content):
+                raise invalid
+            found.add(kind)
+            position += size
+        if position != len(content) or not {b"ftyp", b"mdat", b"moov"}.issubset(found):
+            raise invalid
+        return content
+
     def publish(self, viewer: str, caption: str, audience: str, selected: list[str], hours: int,
-                on_profile: bool, photo: str) -> dict:
+                on_profile: bool, content_b64: str, mime_type: str = "image/png") -> dict:
         if (not isinstance(caption, str) or len(caption.encode("utf-16-le", errors="surrogatepass")) > 4096
                 or not isinstance(audience, str) or audience not in {"public", "contacts", "selected", "only_me"}
                 or type(hours) is not int or hours not in {6, 12, 24, 48} or type(on_profile) is not bool
@@ -50,18 +81,23 @@ class StoriesService:
                 or any(not isinstance(target, str) or target == viewer or target not in self._state.users for target in selected)
                 or (audience == "selected") != bool(selected)):
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Choose a valid story audience and expiration.")
-        contents = self._png(photo)
+        if mime_type == "image/png":
+            contents = self._png(content_b64)
+        elif mime_type == "video/mp4":
+            contents = self._mp4(content_b64)
+        else:
+            raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD, "Choose a PNG image or an MP4 video.")
         now = self._now()
         story_id = "story_" + secrets.token_hex(16)
         record = StoryRecord(story_id, viewer, caption, audience, sorted(set(selected)), now,
-                             now + hours * 3600_000, on_profile, photo)
+                             now + hours * 3600_000, on_profile, content_b64, mime_type=mime_type)
         with self._state.stories_lock:
             if viewer not in self._state.users:
                 raise ServiceError(ErrorCode.UNKNOWN_USER)
             try:
                 key = self._blobs.put(story_id, contents)
             except OSError:
-                raise ServiceError(ErrorCode.UNKNOWN, "The photo could not be saved.") from None
+                raise ServiceError(ErrorCode.UNKNOWN, "The story media could not be saved.") from None
             if key:
                 record = replace(record, storage_key=key, content_b64="")
             self._state.stories[story_id] = record
@@ -104,6 +140,9 @@ class StoriesService:
                     "next_before": f"{page[-1].created_at_ms}.{page[-1].story_id}" if len(rows) > len(page) else ""}
 
     def photo(self, viewer: str, story_id: str, mark_viewed: bool) -> str:
+        return self.media(viewer, story_id, mark_viewed, photos_only=True)["content_b64"]
+
+    def media(self, viewer: str, story_id: str, mark_viewed: bool, *, photos_only: bool = False) -> dict:
         if type(mark_viewed) is not bool:
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
         with self._state.stories_lock:
@@ -111,14 +150,16 @@ class StoriesService:
             story = self._require(story_id)
             if not self._visible(story, viewer, now):
                 raise ServiceError(ErrorCode.UNKNOWN_MESSAGE)
+            if photos_only and story.mime_type != "image/png":
+                raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD, "This story contains a video.")
             try:
                 photo = base64.b64encode(self._blobs.get(story.storage_key)).decode("ascii") if story.storage_key else story.content_b64
             except OSError:
-                raise ServiceError(ErrorCode.UNKNOWN, "The story photo could not be loaded.") from None
+                raise ServiceError(ErrorCode.UNKNOWN, "The story media could not be loaded.") from None
             if mark_viewed and viewer != story.owner_user_id and viewer not in story.views:
                 views = {**story.views, viewer: now}
                 self._replace(story, replace(story, views=views))
-            return photo
+            return {"story_id": story_id, "mime_type": story.mime_type, "content_b64": photo}
 
     def viewers(self, owner: str, story_id: str, liked_only: bool, before: str) -> dict:
         invalid = ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Invalid story viewers page.")
@@ -232,6 +273,7 @@ class StoriesService:
             "on_profile": story.on_profile, "viewed": own or viewer in story.views,
             "audience": story.audience if own else "", "view_count": len(story.views) if own else -1,
             "liked": viewer in story.likes, "like_count": len(story.likes) if own else -1,
+            "mime_type": story.mime_type,
         }
 
     def _save(self) -> None:

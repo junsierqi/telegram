@@ -156,6 +156,8 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
     relay_thread.start()
     try:
         with tempfile.TemporaryDirectory(prefix="telegram-ui-workflows-") as tmp:
+            story_fixture = REPO / "scripts" / "fixtures" / "story-blue.mp4"
+            (Path(tmp) / "story-publish.mp4").write_bytes(story_fixture.read_bytes())
             env = os.environ.copy()
             env.setdefault("QT_QPA_PLATFORM", "offscreen")
             qt_bin = args.qt_bin or Path("C:/Qt/6.11.0/msvc2022_64/bin")
@@ -281,9 +283,16 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             stories_manifest = json.loads((stories_archive / "result.json").read_text(encoding="utf-8"))
             exported_story, = stories_manifest["stories"]
             assert exported_story["caption"] == "Story posted from desktop" and not exported_story["on_profile"]
-            published_story, = [item for item in app.state.stories.values() if item.owner_user_id == "u_alice"]
+            published_story, = [item for item in app.state.stories.values()
+                                if item.owner_user_id == "u_alice" and item.mime_type == "image/png"]
             assert (stories_archive / exported_story["file"]).read_bytes() == b64decode(published_story.content_b64)
             assert exported_story["file"] in (stories_archive / "index.html").read_text(encoding="utf-8")
+            assert "desktop published and played a durable video story and exported the original file" in result.stdout
+            story_video_manifest, = list((Path(tmp) / "story-video-exports").rglob("result.json"))
+            exported_video, = [item for item in json.loads(story_video_manifest.read_text(encoding="utf-8"))["stories"]
+                               if item["mime_type"] == "video/mp4"]
+            assert exported_video["file"].endswith(".mp4") and exported_video["caption"] == "Video story posted from desktop"
+            assert (story_video_manifest.parent / exported_video["file"]).read_bytes() == story_fixture.read_bytes()
             native_audio = "desktop and peer exchanged encrypted audio and honored microphone mute" in result.stdout
             native_video = "desktop and peer exchanged video and removed the remote frame on camera-off" in result.stdout
             native_share = "desktop confirmed, cancelled and stopped screen sharing through the call relay" in result.stdout
@@ -488,7 +497,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert report["message_ids"] == [reported_post["message_id"]]
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        scenarios = 67 + int(native_audio) + int(native_video) + int(native_share)
+        scenarios = 68 + int(native_audio) + int(native_video) + int(native_share)
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:

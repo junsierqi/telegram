@@ -22284,14 +22284,15 @@ protected:
         const auto valid = [this, page, client, actor, generation] {
             return page && !shutting_down_ && client_ == client && session_generation_ == generation && store_.current_user_id() == actor;
         };
-        auto* choose = native_settings_row(sheet.body, "Choose photo", {}, "story_save");
+        auto* choose = native_settings_row(sheet.body, "Choose photo or video", {}, "story_save");
         choose->setObjectName("storyChoosePhoto");
         auto* preview = new QLabel();
         preview->setObjectName("storyPhotoPreview");
         preview->setAlignment(Qt::AlignCenter);
         preview->hide();
         sheet.body->addWidget(preview);
-        const auto png = std::make_shared<QByteArray>();
+        const auto media = std::make_shared<QByteArray>();
+        const auto mime = std::make_shared<std::string>("image/png");
         auto* status = new QLabel();
         status->setObjectName("storyPublishStatus");
         status->setWordWrap(true);
@@ -22337,12 +22338,37 @@ protected:
         publish->setObjectName("storyPublish");
         publish->setEnabled(false);
         sheet.body->addWidget(publish, 0, Qt::AlignRight);
-        connect(choose, &QPushButton::clicked, page, [this, page, valid, preview, status, png, publish] {
+        connect(choose, &QPushButton::clicked, page, [this, page, valid, preview, status, media, mime, publish] {
             if (!valid()) return;
             const auto path = args_.ui_workflow_smoke && !args_.smoke_save_dir.empty()
-                ? QDir(qstr(args_.smoke_save_dir)).filePath("story-publish.png")
-                : QFileDialog::getOpenFileName(page, "Choose photo", {}, "Images (*.png *.jpg *.jpeg *.webp)");
+                ? QDir(qstr(args_.smoke_save_dir)).filePath(page->property("projectStoryVideoFixture").toBool()
+                    ? "story-publish.mp4" : "story-publish.png")
+                : QFileDialog::getOpenFileName(page, "Choose photo or video", {}, "Stories (*.png *.jpg *.jpeg *.webp *.mp4)");
             if (path.isEmpty() || !valid()) return;
+            const QFileInfo file(path);
+            if (file.suffix().compare("mp4", Qt::CaseInsensitive) == 0) {
+                QFile video(path);
+                constexpr auto limit = 8 * 1024 * 1024;
+                if (file.size() <= 0 || file.size() > limit || !video.open(QIODevice::ReadOnly)) {
+                    status->setText("Choose a readable MP4 video of up to 8 MB.");
+                    return;
+                }
+                auto bytes = video.read(limit + 1);
+                if (bytes.size() < 32 || bytes.size() > limit || bytes.mid(4, 4) != "ftyp") {
+                    status->setText("This MP4 video could not be loaded.");
+                    return;
+                }
+                *media = std::move(bytes);
+                *mime = "video/mp4";
+                preview->setText(file.fileName());
+                preview->setTextFormat(Qt::PlainText);
+                preview->show();
+                preview->setProperty("storyPhotoSelected", false);
+                preview->setProperty("storyVideoSelected", true);
+                publish->setEnabled(true);
+                status->clear();
+                return;
+            }
             QImageReader reader(path);
             reader.setAutoTransform(true);
             const auto size = reader.size();
@@ -22360,10 +22386,12 @@ protected:
                 bytes = encode(image);
             }
             if (bytes.isEmpty()) { status->setText("This photo could not be loaded."); return; }
-            *png = std::move(bytes);
+            *media = std::move(bytes);
+            *mime = "image/png";
             preview->setPixmap(QPixmap::fromImage(image.scaled(280, 140, Qt::KeepAspectRatio, Qt::SmoothTransformation)));
             preview->show();
             preview->setProperty("storyPhotoSelected", true);
+            preview->setProperty("storyVideoSelected", false);
             publish->setEnabled(true);
             status->clear();
         });
@@ -22382,8 +22410,8 @@ protected:
                 });
         });
         connect(publish, &QPushButton::clicked, page, [this, page, valid, actor, refreshed, choose, controls, publish,
-                                                      status, caption, audience, recipients, duration, profile, png] {
-            if (!valid() || png->isEmpty()) return;
+                                                      status, caption, audience, recipients, duration, profile, media, mime] {
+            if (!valid() || media->isEmpty()) return;
             const auto text = caption->toPlainText();
             if (text.size() > 2048) { status->setText("Shorten the caption to 2048 characters."); return; }
             backend::StoryOptions options;
@@ -22391,6 +22419,7 @@ protected:
             options.audience = str(audience->currentData().toString());
             options.duration_hours = duration->currentData().toInt();
             options.on_profile = profile->isChecked();
+            options.mime_type = *mime;
             if (options.audience == "selected") {
                 for (const auto* row : recipients->selectedItems()) options.selected_user_ids.push_back(str(row->data(Qt::UserRole).toString()));
                 if (options.selected_user_ids.empty() || options.selected_user_ids.size() > 100) {
@@ -22401,8 +22430,8 @@ protected:
             publish->setEnabled(false);
             choose->setEnabled(false);
             controls->setEnabled(false);
-            status->setText("Uploading photo…");
-            run_project_invite_task(page, [options, bytes = png->toStdString()](auto& backend) {
+            status->setText(options.mime_type == "video/mp4" ? "Uploading video…" : "Uploading photo…");
+            run_project_invite_task(page, [options, bytes = media->toStdString()](auto& backend) {
                 return backend.publish_story(options, bytes);
             }, [this, page, valid, actor, refreshed, choose, controls, publish, status](const auto& result) {
                 if (!valid()) return;
@@ -22509,7 +22538,7 @@ protected:
             return page && !shutting_down_ && client_ == provider && session_generation_ == generation
                 && store_.current_user_id() == actor && store_.account_scope() == scope;
         };
-        auto* status = new QLabel("Loading photo…");
+        auto* status = new QLabel(item.mime_type == "video/mp4" ? "Loading video…" : "Loading photo…");
         status->setObjectName("projectStoryPhotoStatus");
         status->setTextFormat(Qt::PlainText);
         status->setWordWrap(true);
@@ -22601,17 +22630,30 @@ protected:
             });
         });
         present_dialog(page);
-        run_project_invite_task(page, [id = item.id](auto& backend) { return backend.story_photo(id, true); },
+        run_project_invite_task(page, [id = item.id, video = item.mime_type == "video/mp4"](auto& backend) {
+            if (video) return backend.story_media(id, true);
+            backend::StoryMediaResult result;
+            static_cast<backend::StoryPhotoResult&>(result) = backend.story_photo(id, true);
+            return result;
+        },
             [this, page, valid, item, own, status, actions, body = sheet.body](const auto& result) {
                 if (!valid()) return;
-                auto image = result.ok ? QImage::fromData(QByteArray::fromStdString(result.contents), "PNG") : QImage();
-                if (image.isNull()) {
+                const bool video = result.mime_type == "video/mp4";
+                auto image = result.ok && !video ? QImage::fromData(QByteArray::fromStdString(result.contents), "PNG") : QImage();
+                if (!result.ok || (!video && image.isNull())) {
                     status->setText(qstr(result.error_message.empty() ? "This story is no longer available." : result.error_message));
                     return;
                 }
                 desktop_ui::NativeStoryPhoto photo;
                 photo.id = qstr(item.id);
                 photo.image = std::move(image);
+                if (video) {
+                    auto content = ::telegram_like::client::files::PreparedFileContent::fromBytes(
+                        QByteArray::fromStdString(result.contents));
+                    auto asset = std::make_shared<const desktop_ui::NativeStoryVideoAsset>(std::move(content), QStringLiteral("story.mp4"));
+                    photo.video = desktop_ui::NativeStoryVideo(std::move(asset), false);
+                    photo.load = desktop_ui::NativeStoryLoadState::Ready;
+                }
                 photo.posted = QDateTime::fromMSecsSinceEpoch(item.created_at_ms);
                 photo.caption.text = qstr(item.caption);
                 if (item.view_count >= 0) photo.views = item.view_count;
@@ -22704,7 +22746,7 @@ protected:
                     return;
                 }
                 for (const auto& item : result.stories) {
-                    const auto label = item.caption.empty() ? QString("Photo Story") : qstr(item.caption);
+                    const auto label = item.caption.empty() ? QString(item.mime_type == "video/mp4" ? "Video Story" : "Photo Story") : qstr(item.caption);
                     const auto posted = QLocale().toString(QDateTime::fromMSecsSinceEpoch(item.created_at_ms), QLocale::ShortFormat);
                     auto* row = native_settings_row(rows, label, posted, "story_recent");
                     row->setObjectName("storyEntry_" + qstr(item.id));
@@ -33971,6 +34013,44 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 toggle_story_like(true);
                 modal_host_->dismissAll();
                 set_details_panel_visible(false);
+                show_project_story_collection();
+                auto* video_collection = first_top_level("projectStoryCollection");
+                require(video_collection, "the video story collection did not open");
+                video_collection->findChild<QPushButton*>("newProjectStory")->click();
+                auto* video_editor = first_top_level("projectStoryPublish");
+                require(video_editor, "the real story editor did not open for video");
+                video_editor->setProperty("projectStoryVideoFixture", true);
+                video_editor->findChild<QPushButton*>("storyChoosePhoto")->click();
+                require(video_editor->findChild<QLabel*>("storyPhotoPreview")->property("storyVideoSelected").toBool(),
+                    "the editor did not accept the synthetic MP4");
+                video_editor->findChild<QTextEdit*>("storyCaption")->setPlainText("Video story posted from desktop");
+                auto* video_audience = video_editor->findChild<QComboBox*>("storyAudience");
+                video_audience->setCurrentIndex(video_audience->findData("public"));
+                video_editor->findChild<QPushButton*>("storyPublish")->click();
+                require(wait_for([] { return !first_top_level("projectStoryPublish"); }), "the real video story did not publish");
+                const auto visible_videos = member->list_stories("u_alice", "profile");
+                const auto video = std::find_if(visible_videos.stories.begin(), visible_videos.stories.end(),
+                    [](const auto& item) { return item.caption == "Video story posted from desktop"; });
+                require(visible_videos.ok && video != visible_videos.stories.end() && video->mime_type == "video/mp4"
+                    && member->story_media(video->id, true).ok, "the published video was not available to a second account");
+                const auto video_row = "storyEntry_" + qstr(video->id);
+                require(wait_for([&] { return video_collection->findChild<QPushButton*>(video_row) != nullptr; }),
+                    "the posted video did not appear in the story collection");
+                video_collection->findChild<QPushButton*>(video_row)->click();
+                auto* video_page = first_top_level("projectStoryPhoto");
+                require(video_page && wait_for([&] { return video_page->findChild<QWidget*>("projectStoryViewer") != nullptr; }),
+                    "the story viewer could not load the video from the service");
+                auto* player = dynamic_cast<desktop_ui::NativeStoriesPhotoViewer*>(video_page->findChild<QWidget*>("projectStoryViewer"));
+                require(player, "the real video did not create a story player");
+                auto* play = player->findChild<QAbstractButton*>("storyVideoPlayPause");
+                require(play, "the video story did not offer a playback control");
+                play->click();
+                require(wait_for([&] { return player->imageReady(); }), "the native story player never decoded a video frame");
+                modal_host_->dismissAll();
+                const auto video_export = desktop_ui::export_account_archive(*client_, store_.current_user_id(), story_export_options,
+                    QDir(qstr(args_.smoke_save_dir)).filePath("story-video-exports"), std::atomic_bool(false));
+                require(video_export.error.isEmpty() && !video_export.directory.isEmpty(), "the archive could not include the story video");
+                std::cout << "[ok ] desktop published and played a durable video story and exported the original file\n";
                 store_.set_selected_conversation(groupId);
                 conversation_->setText(qstr(groupId));
                 render_store();

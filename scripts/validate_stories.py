@@ -13,6 +13,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from scripts.validate_connection_resume import Peer, local_server
+from scripts.validate_channel_service import error
 from server.server.app import ServerApplication
 from server.server.protocol import MessageType
 
@@ -128,6 +129,45 @@ def verify(attachment_dir, **storage):
     assert not ServerApplication(attachment_dir=attachment_dir, **storage).state.stories
 
 
+def verify_video(attachment_dir, **storage):
+    now = 1_800_000_000
+    app = ServerApplication(clock=lambda: now, attachment_dir=attachment_dir, **storage)
+    content = (Path(__file__).parent / "fixtures" / "story-blue.mp4").read_bytes()
+    encoded = base64.b64encode(content).decode("ascii")
+    payload = {"caption": "Synthetic clip", "audience": "selected", "selected_user_ids": ["u_bob"],
+               "on_profile": True, "content_b64": encoded, "mime_type": "video/mp4"}
+    publish = MessageType.STORY_PUBLISH_REQUEST
+    media = MessageType.STORY_MEDIA_REQUEST
+    photo = MessageType.STORY_PHOTO_REQUEST
+    with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
+        alice.login("alice")
+        bob.login("bob")
+        error(alice, publish, {**payload, "content_b64": base64.b64encode(content[:-4]).decode("ascii")},
+              "invalid_attachment_payload")
+        error(alice, publish, {**payload, "mime_type": "video/webm"}, "invalid_attachment_payload")
+        with patch.object(app.state, "save_runtime_state", side_effect=OSError("write failed")):
+            error(alice, publish, payload, "unknown")
+        assert app.state.stories == {} and not list(Path(attachment_dir).glob("story_*.bin"))
+        story = alice.request(publish, payload)["payload"]
+        address = {"story_id": story["story_id"], "mark_viewed": True}
+        assert story["mime_type"] == "video/mp4" and story["view_count"] == 0
+        error(bob, photo, address, "invalid_attachment_payload")
+        received = bob.request(media, address)["payload"]
+        assert received["content_b64"] == encoded and received["mime_type"] == story["mime_type"]
+        app.block_mute_service.block("u_alice", "u_bob")
+        error(bob, media, address, "unknown_message")
+        app.block_mute_service.unblock("u_alice", "u_bob")
+    app = ServerApplication(clock=lambda: now, attachment_dir=attachment_dir, **storage)
+    with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
+        alice.login("alice")
+        bob.login("bob")
+        assert bob.request(media, address)["payload"] == received
+        assert alice.request(MessageType.STORY_VIEWERS_REQUEST, address)["payload"]["total"] == 1
+        alice.request(MessageType.STORY_MANAGE_REQUEST, {**address, "operation": "delete"})
+        error(bob, media, address, "unknown_message")
+        assert not list(Path(attachment_dir).glob("story_*.bin"))
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="telegram-stories-") as directory:
         root = Path(directory)
@@ -135,3 +175,6 @@ if __name__ == "__main__":
         print("[ok ] SQLite story visibility, original bytes, unique views, likes, expiry, archive and deletion")
         verify(root / "json-blobs", state_file=str(root / "stories.json"))
         print("[ok ] JSON story visibility, original bytes, unique views, likes, expiry, archive and deletion")
+        verify_video(root / "sqlite-video", db_file=str(root / "video.sqlite"))
+        verify_video(root / "json-video", state_file=str(root / "video.json"))
+        print("[ok ] SQLite and JSON video stories, original bytes, validation, viewing permissions and restart")

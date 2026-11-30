@@ -560,6 +560,8 @@ class MessageType(StrEnum):
     STORY_LIST_RESPONSE = "story_list_response"
     STORY_PHOTO_REQUEST = "story_photo_request"
     STORY_PHOTO_RESPONSE = "story_photo_response"
+    STORY_MEDIA_REQUEST = "story_media_request"
+    STORY_MEDIA_RESPONSE = "story_media_response"
     POLL_UPDATED = "poll_updated"
     # M103 group permissions + admin roles
     CONVERSATION_ROLE_UPDATE_REQUEST = "conversation_role_update_request"
@@ -2252,6 +2254,7 @@ class StoryPublishRequestPayload:
     duration_hours: int
     on_profile: bool
     content_b64: str
+    mime_type: str = "image/png"
 
 
 @dataclass(slots=True)
@@ -2882,10 +2885,11 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
             payload.get("caption", ""), payload.get("audience", "contacts"),
             payload.get("selected_user_ids", []), payload.get("duration_hours", 24),
             payload.get("on_profile", True), payload.get("content_b64", ""),
+            payload.get("mime_type", "image/png"),
         )
     if message_type == MessageType.STORY_LIST_REQUEST:
         return StoryListRequestPayload(payload.get("owner_user_id", ""), payload.get("section", "active"), payload.get("before", ""))
-    if message_type == MessageType.STORY_PHOTO_REQUEST:
+    if message_type in (MessageType.STORY_PHOTO_REQUEST, MessageType.STORY_MEDIA_REQUEST):
         return StoryPhotoRequestPayload(payload.get("story_id", ""), payload.get("mark_viewed", False))
     if message_type == MessageType.STORY_VIEWERS_REQUEST:
         return StoryViewersRequestPayload(payload.get("story_id", ""), payload.get("liked_only", False),

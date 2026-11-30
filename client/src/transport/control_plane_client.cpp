@@ -2328,15 +2328,17 @@ static backend::StoryItem story_item(const JsonObject& body) {
     item.liked = extract_bool(body, "liked");
     if (find_member(body, "like_count"))
         item.like_count = static_cast<int>(std::clamp(extract_number(body, "like_count"), -1LL, 2147483647LL));
+    if (find_member(body, "mime_type")) item.mime_type = extract_string(body, "mime_type");
     return item;
 }
 
-backend::StoryResult ControlPlaneClient::publish_story(const backend::StoryOptions& options, const std::string& png) {
+backend::StoryResult ControlPlaneClient::publish_story(const backend::StoryOptions& options, const std::string& contents) {
     const auto request = "{\"caption\":" + quote(options.caption) + ",\"audience\":" + quote(options.audience)
         + ",\"selected_user_ids\":" + quote_string_array(options.selected_user_ids)
         + ",\"duration_hours\":" + std::to_string(options.duration_hours)
         + ",\"on_profile\":" + (options.on_profile ? "true" : "false")
-        + ",\"content_b64\":" + quote(base64_encode(png)) + '}';
+        + ",\"mime_type\":" + quote(options.mime_type)
+        + ",\"content_b64\":" + quote(base64_encode(contents)) + '}';
     backend::StoryResult result;
     const auto payload = parse_domain_response(send_and_wait("story_publish_request", request), "story_updated", result);
     if (!payload) return result;
@@ -2377,6 +2379,24 @@ backend::StoryPhotoResult ControlPlaneClient::story_photo(const std::string& id,
     if (!payload) return result;
     const auto content = extract_string(*payload, "content_b64");
     if (extract_string(*payload, "story_id") != id || content.size() > 12 * 1024 * 1024) {
+        result.error_code = "bad_response";
+        return result;
+    }
+    result.contents = base64_decode(content);
+    result.ok = !result.contents.empty() && result.contents.size() <= 8 * 1024 * 1024;
+    if (!result.ok) result.error_code = "bad_response";
+    return result;
+}
+
+backend::StoryMediaResult ControlPlaneClient::story_media(const std::string& id, bool mark_viewed) {
+    const auto request = "{\"story_id\":" + quote(id) + ",\"mark_viewed\":" + (mark_viewed ? "true}" : "false}");
+    backend::StoryMediaResult result;
+    const auto payload = parse_domain_response(send_and_wait("story_media_request", request), "story_media_response", result);
+    if (!payload) return result;
+    const auto content = extract_string(*payload, "content_b64");
+    result.mime_type = extract_string(*payload, "mime_type");
+    if (extract_string(*payload, "story_id") != id || content.size() > 12 * 1024 * 1024
+        || (result.mime_type != "image/png" && result.mime_type != "video/mp4")) {
         result.error_code = "bad_response";
         return result;
     }

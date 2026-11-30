@@ -214,6 +214,7 @@ class StoryRecord:
     views: dict[str, int] = field(default_factory=dict)
     storage_key: str = ""
     likes: dict[str, int] = field(default_factory=dict)
+    mime_type: str = "image/png"
 
 
 @dataclass(slots=True)

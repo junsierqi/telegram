@@ -252,6 +252,11 @@ public:
         result.error_code = "unsupported_message_type";
         return result;
     }
+    virtual StoryMediaResult story_media(const std::string& id, bool mark_viewed) {
+        StoryMediaResult result;
+        static_cast<StoryPhotoResult&>(result) = story_photo(id, mark_viewed);
+        return result;
+    }
     virtual StoryPhotoResult story_photo(const std::string&, bool) {
         StoryPhotoResult result;
         result.error_code = "unsupported_message_type";

@@ -630,6 +630,7 @@ struct StoryItem {
     int view_count {-1};
     bool liked = false;
     int like_count = -1;
+    std::string mime_type = "image/png";
 };
 
 struct StoryOptions {
@@ -638,6 +639,7 @@ struct StoryOptions {
     std::vector<std::string> selected_user_ids;
     int duration_hours {24};
     bool on_profile {true};
+    std::string mime_type = "image/png";
 };
 
 struct StoryResult : AckResult {
@@ -665,6 +667,10 @@ struct StoryViewers : AckResult {
 
 struct StoryPhotoResult : AckResult {
     std::string contents;
+};
+
+struct StoryMediaResult : StoryPhotoResult {
+    std::string mime_type = "image/png";
 };
 
 struct NotificationException {

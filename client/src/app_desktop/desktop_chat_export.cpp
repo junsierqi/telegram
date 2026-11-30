@@ -342,22 +342,25 @@ ChatExportResult export_account_archive(backend::ChatBackend& service, const std
                     if (cancelled.load()) return {};
                     if (story.owner_user_id != user_id || story.id.empty()) return {{}, "The service returned an invalid story archive."};
                     if (!seen.insert(story.id).second) continue;
-                    const auto photo = service.story_photo(story.id, false);
-                    if (!photo.ok) return {{}, "A story photo could not be downloaded."};
+                    const bool video = story.mime_type == "video/mp4";
+                    const backend::StoryPhotoResult media = video ? service.story_media(story.id, false)
+                        : service.story_photo(story.id, false);
+                    if (!media.ok) return {{}, "A story file could not be downloaded."};
                     QString file;
-                    if (photo.contents.size() <= static_cast<std::size_t>(options.media_size_limit)) {
+                    if (media.contents.size() <= static_cast<std::size_t>(options.media_size_limit)) {
                         if (!output.exists("stories") && !output.mkdir("stories")) return write_error;
-                        file = "stories/" + QString::number(story_entries.size() + 1) + ".png";
-                        if (!write_file(output.filePath(file), QByteArray::fromStdString(photo.contents))) return write_error;
+                        file = "stories/" + QString::number(story_entries.size() + 1) + (video ? ".mp4" : ".png");
+                        if (!write_file(output.filePath(file), QByteArray::fromStdString(media.contents))) return write_error;
                     }
                     const auto caption = QString::fromStdString(story.caption);
                     story_entries.append(QJsonObject{{"id", QString::fromStdString(story.id)}, {"caption", caption},
                         {"created_at_ms", static_cast<qint64>(story.created_at_ms)},
                         {"expires_at_ms", static_cast<qint64>(story.expires_at_ms)}, {"on_profile", story.on_profile},
+                        {"mime_type", QString::fromStdString(story.mime_type)},
                         {"file", file.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(file)}});
                     if (html) {
-                        const auto text = caption.isEmpty() ? QString("Photo Story") : caption.toHtmlEscaped();
-                        story_rows += file.isEmpty() ? "<li>" + text + " (photo not included)</li>\n"
+                        const auto text = caption.isEmpty() ? QString(video ? "Video Story" : "Photo Story") : caption.toHtmlEscaped();
+                        story_rows += file.isEmpty() ? "<li>" + text + " (media not included)</li>\n"
                             : "<li><a href=\"" + file + "\">" + text + "</a></li>\n";
                     }
                 }

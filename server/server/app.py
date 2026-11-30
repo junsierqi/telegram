@@ -1175,12 +1175,13 @@ class ServerApplication:
 
         if message_type in (MessageType.STORY_PUBLISH_REQUEST, MessageType.STORY_LIST_REQUEST,
                             MessageType.STORY_PHOTO_REQUEST, MessageType.STORY_MANAGE_REQUEST, MessageType.STORY_LIKE_REQUEST,
-                            MessageType.STORY_VIEWERS_REQUEST):
+                            MessageType.STORY_VIEWERS_REQUEST, MessageType.STORY_MEDIA_REQUEST):
             try:
                 if message_type == MessageType.STORY_PUBLISH_REQUEST:
                     assert isinstance(payload, StoryPublishRequestPayload)
                     story = self.stories_service.publish(session.user_id, payload.caption, payload.audience,
-                        payload.selected_user_ids, payload.duration_hours, payload.on_profile, payload.content_b64)
+                        payload.selected_user_ids, payload.duration_hours, payload.on_profile,
+                        payload.content_b64, payload.mime_type)
                     result, kind = story, MessageType.STORY_UPDATED
                 elif message_type == MessageType.STORY_LIST_REQUEST:
                     assert isinstance(payload, StoryListRequestPayload)
@@ -1190,6 +1191,9 @@ class ServerApplication:
                     assert isinstance(payload, StoryPhotoRequestPayload)
                     contents = self.stories_service.photo(session.user_id, payload.story_id, payload.mark_viewed)
                     result, kind = {"story_id": payload.story_id, "content_b64": contents}, MessageType.STORY_PHOTO_RESPONSE
+                elif message_type == MessageType.STORY_MEDIA_REQUEST:
+                    result = self.stories_service.media(session.user_id, payload.story_id, payload.mark_viewed)
+                    kind = MessageType.STORY_MEDIA_RESPONSE
                 elif message_type == MessageType.STORY_LIKE_REQUEST:
                     result = self.stories_service.set_like(session.user_id, payload.story_id, payload.liked)
                     kind = MessageType.STORY_UPDATED
