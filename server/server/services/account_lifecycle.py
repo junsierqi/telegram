@@ -176,6 +176,12 @@ class AccountLifecycleService:
             if key[0] == user_id:
                 self._state.conversation_mutes.pop(key, None)
 
+        for key in list(self._state.drafts):
+            if key[0] == user_id:
+                self._state.drafts.pop(key, None)
+        self._state.pinned_conversations.pop(user_id, None)
+        self._state.archived_conversations.pop(user_id, None)
+
         self._state.users.pop(user_id, None)
         self._state.save_runtime_state()
 

@@ -319,7 +319,17 @@ class InMemoryState:
                 for owner, entries in self.blocked_users.items() for entry in entries
             ],
             "conversation_mutes": [asdict(entry) for entry in self.conversation_mutes.values()],
+            "drafts": [asdict(draft) for draft in self.drafts.values()],
+            "conversation_flags": self._conversation_flag_rows(),
         }
+
+    def _conversation_flag_rows(self) -> list[dict[str, str]]:
+        return [
+            {"user_id": user_id, "conversation_id": conversation_id, "flag": kind}
+            for kind, owners in (("pinned", self.pinned_conversations), ("archived", self.archived_conversations))
+            for user_id, conversations in owners.items()
+            for conversation_id in sorted(conversations)
+        ]
 
     def _load_runtime_state(self) -> None:
         if self._pg_repository is not None:
@@ -465,6 +475,18 @@ class InMemoryState:
             for entry in payload.get("conversation_mutes", [])
         }
 
+        self.drafts = {
+            (entry["user_id"], entry["conversation_id"]): DraftRecord(**entry)
+            for entry in payload.get("drafts", [])
+        }
+        self.pinned_conversations = {}
+        self.archived_conversations = {}
+        flags = {"pinned": self.pinned_conversations, "archived": self.archived_conversations}
+        for entry in payload.get("conversation_flags", []):
+            owners = flags.get(entry["flag"])
+            if owners is not None:
+                owners.setdefault(entry["user_id"], set()).add(entry["conversation_id"])
+
         attachments = payload.get("attachments", [])
         if attachments:
             self.attachments = {
@@ -541,6 +563,8 @@ class InMemoryState:
             );
             CREATE TABLE IF NOT EXISTS blocked_users (owner_user_id TEXT NOT NULL, target_user_id TEXT NOT NULL, blocked_at_ms BIGINT NOT NULL, PRIMARY KEY (owner_user_id, target_user_id));
             CREATE TABLE IF NOT EXISTS conversation_mutes (user_id TEXT NOT NULL, conversation_id TEXT NOT NULL, muted_until_ms BIGINT NOT NULL, PRIMARY KEY (user_id, conversation_id));
+            CREATE TABLE IF NOT EXISTS drafts (user_id TEXT NOT NULL, conversation_id TEXT NOT NULL, text TEXT NOT NULL, reply_to_message_id TEXT NOT NULL, updated_at_ms BIGINT NOT NULL, PRIMARY KEY (user_id, conversation_id));
+            CREATE TABLE IF NOT EXISTS conversation_flags (user_id TEXT NOT NULL, conversation_id TEXT NOT NULL, flag TEXT NOT NULL, CHECK (flag IN ('pinned', 'archived')), PRIMARY KEY (user_id, conversation_id, flag));
             CREATE TABLE IF NOT EXISTS contacts (
               owner_user_id TEXT NOT NULL,
               target_user_id TEXT NOT NULL,
@@ -584,8 +608,17 @@ class InMemoryState:
             self._ensure_sqlite_schema(conn)
             conn.execute("BEGIN IMMEDIATE")
             for table in ("users", "devices", "sessions", "conversations", "remote_sessions",
-                          "contacts", "attachments", "blocked_users", "conversation_mutes"):
+                          "contacts", "attachments", "blocked_users", "conversation_mutes",
+                          "drafts", "conversation_flags"):
                 conn.execute(f"DELETE FROM {table}")
+            conn.executemany(
+                "INSERT INTO drafts (user_id, conversation_id, text, reply_to_message_id, updated_at_ms) VALUES (?, ?, ?, ?, ?)",
+                [(row["user_id"], row["conversation_id"], row["text"], row["reply_to_message_id"], row["updated_at_ms"]) for row in [asdict(draft) for draft in self.drafts.values()]],
+            )
+            conn.executemany(
+                "INSERT INTO conversation_flags (user_id, conversation_id, flag) VALUES (?, ?, ?)",
+                [(row["user_id"], row["conversation_id"], row["flag"]) for row in self._conversation_flag_rows()],
+            )
             conn.executemany(
                 "INSERT INTO blocked_users VALUES (?, ?, ?)",
                 [(owner, entry.target_user_id, entry.blocked_at_ms)
@@ -817,5 +850,13 @@ class InMemoryState:
             payload["conversation_mutes"] = [
                 dict(zip(("user_id", "conversation_id", "muted_until_ms"), row))
                 for row in conn.execute("SELECT user_id, conversation_id, muted_until_ms FROM conversation_mutes")
+            ]
+            payload["drafts"] = [
+                dict(zip(('user_id', 'conversation_id', 'text', 'reply_to_message_id', 'updated_at_ms'), row))
+                for row in conn.execute("SELECT user_id, conversation_id, text, reply_to_message_id, updated_at_ms FROM drafts")
+            ]
+            payload["conversation_flags"] = [
+                dict(zip(('user_id', 'conversation_id', 'flag'), row))
+                for row in conn.execute("SELECT user_id, conversation_id, flag FROM conversation_flags")
             ]
             self._apply_payload(payload)

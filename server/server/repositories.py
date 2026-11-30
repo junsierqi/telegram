@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-POSTGRES_SCHEMA_VERSION = 6
+POSTGRES_SCHEMA_VERSION = 7
 
 
 class PostgresStateRepository:
@@ -143,6 +143,16 @@ class PostgresStateRepository:
                 )
                 cur.execute(
                     """
+                    CREATE TABLE IF NOT EXISTS drafts (user_id TEXT NOT NULL, conversation_id TEXT NOT NULL, text TEXT NOT NULL, reply_to_message_id TEXT NOT NULL, updated_at_ms BIGINT NOT NULL, PRIMARY KEY (user_id, conversation_id))
+                    """
+                )
+                cur.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS conversation_flags (user_id TEXT NOT NULL, conversation_id TEXT NOT NULL, flag TEXT NOT NULL, CHECK (flag IN ('pinned', 'archived')), PRIMARY KEY (user_id, conversation_id, flag))
+                    """
+                )
+                cur.execute(
+                    """
                     CREATE TABLE IF NOT EXISTS contacts (
                       owner_user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
                       target_user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
@@ -203,7 +213,7 @@ class PostgresStateRepository:
                     """,
                     (
                         POSTGRES_SCHEMA_VERSION,
-                        "persist per-user block and mute preferences",
+                        "persist drafts and conversation flags",
                     ),
                 )
 
@@ -293,6 +303,16 @@ class PostgresStateRepository:
         rest_payload: dict[str, Any] = {}
         with self._connect() as conn:
             with conn.cursor() as cur:
+                cur.execute("DELETE FROM drafts")
+                cur.executemany(
+                    "INSERT INTO drafts (user_id, conversation_id, text, reply_to_message_id, updated_at_ms) VALUES (%(user_id)s, %(conversation_id)s, %(text)s, %(reply_to_message_id)s, %(updated_at_ms)s)",
+                    payload.get("drafts", []),
+                )
+                cur.execute("DELETE FROM conversation_flags")
+                cur.executemany(
+                    "INSERT INTO conversation_flags (user_id, conversation_id, flag) VALUES (%(user_id)s, %(conversation_id)s, %(flag)s)",
+                    payload.get("conversation_flags", []),
+                )
                 cur.execute("DELETE FROM blocked_users")
                 cur.execute("DELETE FROM conversation_mutes")
                 cur.executemany(
@@ -649,7 +669,13 @@ class PostgresStateRepository:
                 cur.execute("SELECT user_id, conversation_id, muted_until_ms FROM conversation_mutes")
                 mutes = [dict(zip(("user_id", "conversation_id", "muted_until_ms"), row))
                          for row in cur.fetchall()]
+                cur.execute("SELECT user_id, conversation_id, text, reply_to_message_id, updated_at_ms FROM drafts")
+                drafts = [dict(zip(('user_id', 'conversation_id', 'text', 'reply_to_message_id', 'updated_at_ms'), row)) for row in cur.fetchall()]
+                cur.execute("SELECT user_id, conversation_id, flag FROM conversation_flags")
+                conversation_flags = [dict(zip(('user_id', 'conversation_id', 'flag'), row)) for row in cur.fetchall()]
                 return {
+                    "conversation_flags": conversation_flags,
+                    "drafts": drafts,
                     "blocked_users": blocked,
                     "conversation_mutes": mutes,
                     "users": users,

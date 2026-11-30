@@ -15,6 +15,7 @@ Scenarios:
 from __future__ import annotations
 
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -165,6 +166,41 @@ def scenario_re_pin_idempotent():
     print("[ok ] re-pin is idempotent")
 
 
+def scenario_preferences_survive_reload():
+    from scripts.validate_drafts import _save, _list, _clear
+
+    conversation = "conv_alice_bob"
+    with tempfile.TemporaryDirectory(prefix="conversation-preferences-") as directory:
+        for options in (
+            {"state_file": str(Path(directory) / "state.json")},
+            {"db_file": str(Path(directory) / "state.sqlite")},
+        ):
+            app = ServerApplication(**options)
+            alice = _login(app, "alice", "alice_pw", "prefs-alice", 1)
+            bob = _login(app, "bob", "bob_pw", "prefs-bob", 2)
+            draft = _save(app, alice, conversation, "draft across reload", 3,
+                          reply_to="msg_seed_1")["payload"]["draft"]
+            assert _toggle_pin(app, alice, conversation, True, 4)["payload"]["pinned"]
+            assert _toggle_archive(app, alice, conversation, True, 5)["payload"]["archived"]
+
+            restored = ServerApplication(**options)
+            assert _list(restored, alice, 6)["payload"]["drafts"] == [draft]
+            assert _list(restored, bob, 7)["payload"]["drafts"] == []
+            alice_conv = _conv_in_sync(_sync(restored, alice, 8), conversation)
+            bob_conv = _conv_in_sync(_sync(restored, bob, 9), conversation)
+            assert alice_conv["pinned"] and alice_conv["archived"]
+            assert not bob_conv["pinned"] and not bob_conv["archived"]
+
+            assert _clear(restored, alice, conversation, 10)["payload"]["cleared"]
+            assert not _toggle_pin(restored, alice, conversation, False, 11)["payload"]["pinned"]
+            assert not _toggle_archive(restored, alice, conversation, False, 12)["payload"]["archived"]
+            cleared = ServerApplication(**options)
+            assert _list(cleared, alice, 13)["payload"]["drafts"] == []
+            final_conv = _conv_in_sync(_sync(cleared, alice, 14), conversation)
+            assert not final_conv["pinned"] and not final_conv["archived"]
+    print("[ok ] draft and per-user flags survive reload and clear")
+
+
 def main() -> int:
     scenarios = [
         scenario_pin_round_trip,
@@ -173,6 +209,7 @@ def main() -> int:
         scenario_non_participant_rejected,
         scenario_unknown_conversation,
         scenario_re_pin_idempotent,
+        scenario_preferences_survive_reload,
     ]
     for s in scenarios:
         s()
