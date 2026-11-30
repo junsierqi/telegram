@@ -51,6 +51,9 @@ class ErrorCode(StrEnum):
     CHANNEL_TITLE_REQUIRED = "channel_title_required"
     CHANNEL_POST_FORBIDDEN = "channel_post_forbidden"
     CHANNEL_OWNER_CANNOT_LEAVE = "channel_owner_cannot_leave"
+    CHANNEL_NOT_FOUND = "channel_not_found"
+    INVALID_CHANNEL_USERNAME = "invalid_channel_username"
+    CHANNEL_USERNAME_TAKEN = "channel_username_taken"
     UNKNOWN_MESSAGE = "unknown_message"
     MESSAGE_EDIT_DENIED = "message_edit_denied"
     MESSAGE_DELETE_DENIED = "message_delete_denied"
@@ -153,6 +156,9 @@ _ERROR_MESSAGES: dict[ErrorCode, str] = {
     ErrorCode.CHANNEL_TITLE_REQUIRED: "Enter a channel title of one to 128 characters.",
     ErrorCode.CHANNEL_POST_FORBIDDEN: "Only the channel owner and administrators can manage posts.",
     ErrorCode.CHANNEL_OWNER_CANNOT_LEAVE: "The owner cannot leave this channel.",
+    ErrorCode.CHANNEL_NOT_FOUND: "No public channel has that username.",
+    ErrorCode.INVALID_CHANNEL_USERNAME: "Use 5 to 32 letters, digits or underscores starting with a letter.",
+    ErrorCode.CHANNEL_USERNAME_TAKEN: "That channel username is already in use.",
     ErrorCode.UNKNOWN_MESSAGE: "No message matches that id in this conversation.",
     ErrorCode.MESSAGE_EDIT_DENIED: "Only the original sender can edit this message.",
     ErrorCode.MESSAGE_DELETE_DENIED: "Only the original sender can delete this message.",
@@ -257,6 +263,10 @@ class MessageType(StrEnum):
     CONVERSATION_CREATE = "conversation_create"
     CONVERSATION_ADD_PARTICIPANT = "conversation_add_participant"
     CONVERSATION_ACCESS_REVOKED = "conversation_access_revoked"
+    CHANNEL_LOOKUP_REQUEST = "channel_lookup_request"
+    CHANNEL_LOOKUP_RESPONSE = "channel_lookup_response"
+    CHANNEL_JOIN_REQUEST = "channel_join_request"
+    CHANNEL_USERNAME_UPDATE_REQUEST = "channel_username_update_request"
     CONVERSATION_REMOVE_PARTICIPANT = "conversation_remove_participant"
     CONVERSATION_UPDATED = "conversation_updated"
     MESSAGE_SEND = "message_send"
@@ -891,11 +901,31 @@ class ConversationDescriptor:
 
     peer_kind: str = ""
     full_snapshot: bool = True
+    channel_username: str = ""
 
 
 @dataclass(slots=True)
 class ConversationAccessRevokedPayload:
     conversation_id: str
+
+
+@dataclass(slots=True)
+class ChannelLookupRequestPayload:
+    username: str
+
+
+@dataclass(slots=True)
+class ChannelLookupResponsePayload:
+    conversation_id: str
+    title: str
+    username: str
+    joined: bool
+
+
+@dataclass(slots=True)
+class ChannelUsernameUpdateRequestPayload:
+    conversation_id: str
+    username: str
 
 
 @dataclass(slots=True)
@@ -1618,6 +1648,10 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
             title=payload.get("title", ""),
             peer_kind=payload.get("peer_kind", "group"),
         )
+    if message_type in (MessageType.CHANNEL_LOOKUP_REQUEST, MessageType.CHANNEL_JOIN_REQUEST):
+        return ChannelLookupRequestPayload(username=payload["username"])
+    if message_type == MessageType.CHANNEL_USERNAME_UPDATE_REQUEST:
+        return ChannelUsernameUpdateRequestPayload(conversation_id=payload["conversation_id"], username=payload["username"])
     if message_type in (
         MessageType.CONVERSATION_ADD_PARTICIPANT,
         MessageType.CONVERSATION_REMOVE_PARTICIPANT,

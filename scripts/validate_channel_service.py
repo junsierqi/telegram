@@ -4,6 +4,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -35,6 +36,10 @@ def check_channel(**storage):
         error(alice, create, {"peer_kind": "channel", "title": "  "}, "channel_title_required")
         error(alice, create, {"peer_kind": "channel", "title": "Channel", "participant_user_ids": "u_bob"},
               "invalid_registration_payload")
+        before_create = set(app.state.conversations)
+        with patch.object(app.state, "save_runtime_state", side_effect=OSError("fixture write failed")):
+            error(alice, create, {"peer_kind": "channel", "title": "Unsaved channel"}, "unknown")
+        assert set(app.state.conversations) == before_create
         created = alice.request(create, {"peer_kind": "channel", "title": " Fixture channel "})
         assert created["type"] == "conversation_updated"
         channel = created["payload"]
@@ -49,6 +54,10 @@ def check_channel(**storage):
         first = alice.request(send, {**target, "text": "Owner broadcast"})
         assert first["type"] == "message_deliver"
         post = {**target, "message_id": first["payload"]["message_id"]}
+        members = {**target, "user_id": "u_bob"}
+        with patch.object(app.state, "save_runtime_state", side_effect=OSError("fixture write failed")):
+            error(alice, MessageType.CONVERSATION_ADD_PARTICIPANT, members, "unknown")
+            assert snapshot(bob, channel_id) is None
         assert alice.request(MessageType.CONVERSATION_ADD_PARTICIPANT, {**target, "user_id": "u_bob"})["type"] == "conversation_updated"
         assert snapshot(bob, channel_id)["messages"][0]["text"] == "Owner broadcast"
         for method, params in (
@@ -62,6 +71,9 @@ def check_channel(**storage):
         ):
             error(bob, method, params, posting_denied)
         assert bob.request(MessageType.MESSAGE_READ, {**target, "message_id": post["message_id"]})["type"] == "message_read_update"
+        with patch.object(app.state, "save_runtime_state", side_effect=OSError("fixture write failed")):
+            error(alice, roles, {**target, "target_user_id": "u_bob", "role": "admin"}, "unknown")
+            assert "u_bob" not in snapshot(bob, channel_id)["roles"]
         promotion = alice.request(roles, {**target, "target_user_id": "u_bob", "role": "admin"})
         assert promotion["payload"]["roles"]["u_bob"] == "admin"
         poll = bob.request(MessageType.POLL_CREATE_REQUEST, {**target, "question": "Question", "options": ["A", "B"]})
@@ -88,8 +100,62 @@ def check_channel(**storage):
         assert snapshot(alice, "conv_alice_bob")["peer_kind"] == "user"
 
 
+def check_public_channel(**storage):
+    app = ServerApplication(**storage)
+    create = MessageType.CONVERSATION_CREATE
+    change = MessageType.CHANNEL_USERNAME_UPDATE_REQUEST
+    lookup = MessageType.CHANNEL_LOOKUP_REQUEST
+    join = MessageType.CHANNEL_JOIN_REQUEST
+    handle = {"username": "fixture_feed"}
+    with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
+        alice.login("alice")
+        bob.login("bob")
+        channel = alice.request(create, {"peer_kind": "channel", "title": "Public fixture"})["payload"]
+        other = alice.request(create, {"peer_kind": "channel", "title": "Private fixture"})["payload"]
+        channel_id = channel["conversation_id"]
+        target = {"conversation_id": channel_id}
+        error(bob, lookup, handle, "channel_not_found")
+        error(alice, change, {**target, "username": "!!"}, "invalid_channel_username")
+        published = alice.request(change, {**target, "username": " @Fixture_Feed "})
+        assert published["payload"]["channel_username"] == "fixture_feed"
+        error(alice, change, {"conversation_id": other["conversation_id"], **handle}, "channel_username_taken")
+        error(bob, change, {**target, "username": ""}, "conversation_access_denied")
+        error(alice, change, {"conversation_id": "conv_alice_bob", **handle}, "invalid_conversation_kind")
+        assert alice.request(MessageType.MESSAGE_SEND, {**target, "text": "Public broadcast"})["type"] == "message_deliver"
+
+    if storage:
+        app = ServerApplication(**storage)
+    with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
+        alice.login("alice")
+        bob.login("bob")
+        found = bob.request(lookup, {"username": "@Fixture_Feed"})
+        assert found["type"] == "channel_lookup_response"
+        assert found["payload"] == {**target, "title": "Public fixture", **handle, "joined": False}
+        assert snapshot(bob, channel_id) is None
+        before_join = app.state.conversations[channel_id].change_seq
+        with patch.object(app.state, "save_runtime_state", side_effect=OSError("fixture write failed")):
+            error(bob, join, handle, "unknown")
+            assert not bob.request(lookup, handle)["payload"]["joined"]
+        assert app.state.conversations[channel_id].change_seq == before_join
+        joined = bob.request(join, handle)
+        assert joined["payload"]["messages"][0]["text"] == "Public broadcast"
+        before_retry = app.state.conversations[channel_id].change_seq
+        assert bob.request(join, handle)["type"] == "conversation_updated"
+        assert app.state.conversations[channel_id].participant_user_ids.count("u_bob") == 1
+        assert app.state.conversations[channel_id].change_seq == before_retry
+        assert bob.request(lookup, handle)["payload"]["joined"]
+        error(bob, change, {**target, "username": ""}, "conversation_permission_denied")
+        assert alice.request(change, {**target, "username": ""})["type"] == "conversation_updated"
+        error(bob, lookup, handle, "channel_not_found")
+        assert snapshot(bob, channel_id)["channel_username"] == ""
+        assert bob.request(MessageType.CONVERSATION_LEAVE_REQUEST, {**target, "confirmed": True})["type"] == "conversation_updated"
+        error(bob, join, handle, "channel_not_found")
+
+
 if __name__ == "__main__":
     with TemporaryDirectory(prefix="channel-service-") as directory:
         check_channel(state_file=str(Path(directory) / "state.json"))
         check_channel(db_file=str(Path(directory) / "state.sqlite3"))
+        check_public_channel(db_file=str(Path(directory) / "public.sqlite3"))
     print("[ok] channel type, subscription, broadcasts, permissions and storage reload")
+    print("[ok] public channel usernames, safe lookup, idempotent join and return to private")

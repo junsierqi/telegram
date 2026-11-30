@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-POSTGRES_SCHEMA_VERSION = 12
+POSTGRES_SCHEMA_VERSION = 13
 
 
 class PostgresStateRepository:
@@ -109,6 +109,9 @@ class PostgresStateRepository:
                     """
                 )
                 cur.execute("ALTER TABLE conversations ADD COLUMN IF NOT EXISTS peer_kind TEXT NOT NULL DEFAULT ''")
+                cur.execute("ALTER TABLE conversations ADD COLUMN IF NOT EXISTS channel_username TEXT NOT NULL DEFAULT ''")
+                cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS conversations_channel_username "
+                            "ON conversations(channel_username) WHERE channel_username <> ''")
                 cur.execute(
                     """
                     CREATE TABLE IF NOT EXISTS conversation_messages (
@@ -251,7 +254,7 @@ class PostgresStateRepository:
                     """,
                     (
                         POSTGRES_SCHEMA_VERSION,
-                        "persist explicit conversation type",
+                        "persist unique public channel usernames",
                     ),
                 )
 
@@ -447,8 +450,9 @@ class PostgresStateRepository:
                 cur.executemany(
                     """
                     INSERT INTO conversations
-                    (conversation_id, title, participant_user_ids, read_markers, change_seq, roles, avatar_attachment_id, peer_kind)
-                    VALUES (%s, %s, %s::jsonb, %s::jsonb, %s, %s::jsonb, %s, %s)
+                    (conversation_id, title, participant_user_ids, read_markers, change_seq, roles, avatar_attachment_id,
+                     peer_kind, channel_username)
+                    VALUES (%s, %s, %s::jsonb, %s::jsonb, %s, %s::jsonb, %s, %s, %s)
                     """,
                     [
                         (
@@ -460,6 +464,7 @@ class PostgresStateRepository:
                             json.dumps(c.get("roles", {})),
                             c.get("avatar_attachment_id", ""),
                             c.get("peer_kind", ""),
+                            c.get("channel_username", ""),
                         )
                         for c in conversations
                     ],
@@ -614,7 +619,8 @@ class PostgresStateRepository:
                 ]
                 cur.execute(
                     """
-                    SELECT conversation_id, title, participant_user_ids, read_markers, change_seq, roles, avatar_attachment_id, peer_kind
+                    SELECT conversation_id, title, participant_user_ids, read_markers, change_seq, roles, avatar_attachment_id,
+                           peer_kind, channel_username
                     FROM conversations
                     ORDER BY conversation_id
                     """
@@ -640,6 +646,7 @@ class PostgresStateRepository:
                             "roles": dict(roles),
                             "avatar_attachment_id": row[6],
                             "peer_kind": row[7],
+                            "channel_username": row[8],
                             "messages": [],
                             "changes": [],
                         }

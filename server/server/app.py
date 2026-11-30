@@ -18,6 +18,8 @@ from .protocol import (
     ContactShareResponsePayload,
     ContactTargetRequestPayload,
     ConversationCreateRequestPayload,
+    ChannelLookupRequestPayload,
+    ChannelUsernameUpdateRequestPayload,
     ConversationDescriptor,
     ConversationAccessRevokedPayload,
     ConversationParticipantRequestPayload,
@@ -1495,6 +1497,40 @@ class ServerApplication:
                     session_id=session_id,
                     actor_user_id=session.user_id,
                     message=exc,
+                )
+
+        if message_type in (MessageType.CHANNEL_LOOKUP_REQUEST, MessageType.CHANNEL_JOIN_REQUEST,
+                            MessageType.CHANNEL_USERNAME_UPDATE_REQUEST):
+            try:
+                if message_type == MessageType.CHANNEL_LOOKUP_REQUEST:
+                    assert isinstance(payload, ChannelLookupRequestPayload)
+                    result = self.chat_service.lookup_public_channel(payload.username, session.user_id)
+                    return make_response(
+                        MessageType.CHANNEL_LOOKUP_RESPONSE, correlation_id=correlation_id,
+                        session_id=session_id, actor_user_id=session.user_id, payload=result,
+                    ).to_dict()
+                if message_type == MessageType.CHANNEL_JOIN_REQUEST:
+                    assert isinstance(payload, ChannelLookupRequestPayload)
+                    descriptor, changed = self.chat_service.join_public_channel(payload.username, session.user_id)
+                else:
+                    assert isinstance(payload, ChannelUsernameUpdateRequestPayload)
+                    descriptor = self.chat_service.set_public_channel_username(
+                        payload.conversation_id, session.user_id, payload.username,
+                    )
+                    changed = True
+                if changed:
+                    self._fanout_to_conversation(
+                        conversation_id=descriptor.conversation_id, origin_session_id=session_id,
+                        actor_user_id=session.user_id, message_type=MessageType.CONVERSATION_UPDATED,
+                        payload=descriptor, correlation_id=f"push_channel_{descriptor.conversation_id}",
+                    )
+                return make_response(
+                    MessageType.CONVERSATION_UPDATED, correlation_id=correlation_id,
+                    session_id=session_id, actor_user_id=session.user_id, payload=descriptor,
+                ).to_dict()
+            except ServiceError as exc:
+                return self._error_response(
+                    correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id, message=exc,
                 )
 
         if message_type == MessageType.CONVERSATION_CREATE:

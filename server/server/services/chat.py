@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import base64
 import binascii
+import re
+import threading
 import time
 
 from ..protocol import (
     AttachmentFetchResponsePayload,
+    ChannelLookupResponsePayload,
     ConversationChangeDescriptor,
     ConversationDescriptor,
     ErrorCode,
@@ -25,6 +28,7 @@ from .attachment_store import AttachmentBlobStore
 
 MAX_ATTACHMENT_SIZE_BYTES = 1_048_576  # 1 MB
 MAX_CONVERSATION_CHANGES = 512
+CHANNEL_USERNAME_PATTERN = re.compile(r"[a-z][a-z0-9_]{4,31}", re.ASCII)
 
 # Chunked upload tunables (M88).
 DEFAULT_CHUNK_SIZE_BYTES = 1_048_576       # 1 MB suggested chunk
@@ -70,6 +74,7 @@ class ChatService:
         self._attachment_counter = self._next_attachment_counter()
         self._upload_counter = 0
         self._uploads: dict[str, _UploadSession] = {}
+        self._membership_lock = threading.Lock()
 
     def describe(self) -> str:
         return "chat service ready for conversation membership, message persistence and fan-out"
@@ -511,65 +516,145 @@ class ChatService:
         title: str = "",
         peer_kind: str = "group",
     ) -> ConversationDescriptor:
-        if peer_kind not in ("group", "channel"):
-            raise ServiceError(ErrorCode.INVALID_CONVERSATION_KIND)
-        if not isinstance(title, str) or not isinstance(other_user_ids, list):
-            raise ServiceError(ErrorCode.INVALID_REGISTRATION_PAYLOAD)
-        if peer_kind == "channel":
-            title = title.strip()
-            if not 1 <= len(title) <= 128:
-                raise ServiceError(ErrorCode.CHANNEL_TITLE_REQUIRED)
-        participants: list[str] = [creator_user_id]
-        for uid in other_user_ids:
-            if not isinstance(uid, str):
+        with self._membership_lock:
+            if peer_kind not in ("group", "channel"):
+                raise ServiceError(ErrorCode.INVALID_CONVERSATION_KIND)
+            if not isinstance(title, str) or not isinstance(other_user_ids, list):
                 raise ServiceError(ErrorCode.INVALID_REGISTRATION_PAYLOAD)
-            if uid == creator_user_id:
-                continue
-            if uid in participants:
-                continue
-            if uid not in self._state.users:
-                raise ServiceError(ErrorCode.UNKNOWN_USER)
-            self._require_group_invite_allowed(creator_user_id, uid)
-            participants.append(uid)
-        if peer_kind == "group" and len(participants) < 2:
-            raise ServiceError(ErrorCode.CONVERSATION_TOO_FEW_PARTICIPANTS)
+            if peer_kind == "channel":
+                title = title.strip()
+                if not 1 <= len(title) <= 128:
+                    raise ServiceError(ErrorCode.CHANNEL_TITLE_REQUIRED)
+            participants: list[str] = [creator_user_id]
+            for uid in other_user_ids:
+                if not isinstance(uid, str):
+                    raise ServiceError(ErrorCode.INVALID_REGISTRATION_PAYLOAD)
+                if uid == creator_user_id:
+                    continue
+                if uid in participants:
+                    continue
+                if uid not in self._state.users:
+                    raise ServiceError(ErrorCode.UNKNOWN_USER)
+                self._require_group_invite_allowed(creator_user_id, uid)
+                participants.append(uid)
+            if peer_kind == "group" and len(participants) < 2:
+                raise ServiceError(ErrorCode.CONVERSATION_TOO_FEW_PARTICIPANTS)
 
-        conversation_id = f"conv_{self._conversation_counter}"
-        self._conversation_counter += 1
-        record = ConversationRecord(
-            conversation_id=conversation_id,
-            participant_user_ids=participants,
-            messages=[],
-            title=title,
-            peer_kind=peer_kind,
-        )
-        # M103: creator becomes the owner. Other participants are
-        # implicit members (no entry until promoted).
-        record.roles[creator_user_id] = "owner"
-        self._state.conversations[conversation_id] = record
-        self._state.save_runtime_state()
-        return self._descriptor(record)
+            conversation_id = f"conv_{self._conversation_counter}"
+            self._conversation_counter += 1
+            record = ConversationRecord(
+                conversation_id=conversation_id,
+                participant_user_ids=participants,
+                messages=[],
+                title=title,
+                peer_kind=peer_kind,
+            )
+            # M103: creator becomes the owner. Other participants are
+            # implicit members (no entry until promoted).
+            record.roles[creator_user_id] = "owner"
+            self._state.conversations[conversation_id] = record
+            try:
+                self._state.save_runtime_state()
+            except Exception:
+                self._state.conversations.pop(conversation_id, None)
+                raise ServiceError(ErrorCode.UNKNOWN, "Could not create the conversation. Try again.") from None
+            return self._descriptor(record)
 
     def add_participant(
         self, *, conversation_id: str, actor_user_id: str, new_user_id: str
     ) -> ConversationDescriptor:
-        conversation = self._require_participant(conversation_id, actor_user_id)
-        # M103: only admins/owner may add members. Legacy/seeded
-        # conversations with an empty roles map are exempt — gating
-        # only applies once a conversation has been explicitly stamped
-        # with roles via create_conversation, including two-person groups.
-        if ((conversation.roles or conversation.effective_peer_kind == "channel")
-                and self._role_of(conversation, actor_user_id) not in ("owner", "admin")):
-            raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED)
-        if new_user_id not in self._state.users:
-            raise ServiceError(ErrorCode.UNKNOWN_USER)
-        if new_user_id in conversation.participant_user_ids:
-            raise ServiceError(ErrorCode.CONVERSATION_PARTICIPANT_ALREADY_PRESENT)
-        self._require_group_invite_allowed(actor_user_id, new_user_id)
-        conversation.participant_user_ids.append(new_user_id)
+        with self._membership_lock:
+            conversation = self._require_participant(conversation_id, actor_user_id)
+            # M103: only admins/owner may add members. Legacy/seeded
+            # conversations with an empty roles map are exempt — gating
+            # only applies once a conversation has been explicitly stamped
+            # with roles via create_conversation, including two-person groups.
+            if ((conversation.roles or conversation.effective_peer_kind == "channel")
+                    and self._role_of(conversation, actor_user_id) not in ("owner", "admin")):
+                raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED)
+            if new_user_id not in self._state.users:
+                raise ServiceError(ErrorCode.UNKNOWN_USER)
+            if new_user_id in conversation.participant_user_ids:
+                raise ServiceError(ErrorCode.CONVERSATION_PARTICIPANT_ALREADY_PRESENT)
+            self._require_group_invite_allowed(actor_user_id, new_user_id)
+            conversation.participant_user_ids.append(new_user_id)
+            try:
+                self._save_conversation_change(conversation)
+            except ServiceError:
+                conversation.participant_user_ids.remove(new_user_id)
+                raise
+            return self._descriptor(conversation)
+
+    @staticmethod
+    def _normalize_channel_username(username: str) -> str:
+        if not isinstance(username, str) or not username.isascii():
+            raise ServiceError(ErrorCode.INVALID_CHANNEL_USERNAME)
+        normalized = username.strip().removeprefix("@").lower()
+        if not CHANNEL_USERNAME_PATTERN.fullmatch(normalized):
+            raise ServiceError(ErrorCode.INVALID_CHANNEL_USERNAME)
+        return normalized
+
+    def _public_channel(self, username: str) -> ConversationRecord:
+        username = self._normalize_channel_username(username)
+        channel = next((candidate for candidate in self._state.conversations.values()
+                        if candidate.channel_username == username and candidate.effective_peer_kind == "channel"), None)
+        if channel is None:
+            raise ServiceError(ErrorCode.CHANNEL_NOT_FOUND)
+        return channel
+
+    def lookup_public_channel(self, username: str, user_id: str) -> ChannelLookupResponsePayload:
+        with self._membership_lock:
+            channel = self._public_channel(username)
+            return ChannelLookupResponsePayload(
+                conversation_id=channel.conversation_id,
+                title=channel.title,
+                username=channel.channel_username,
+                joined=user_id in channel.participant_user_ids,
+            )
+
+    def join_public_channel(self, username: str, user_id: str) -> tuple[ConversationDescriptor, bool]:
+        with self._membership_lock:
+            channel = self._public_channel(username)
+            if user_id in channel.participant_user_ids:
+                return self._descriptor(channel), False
+            channel.participant_user_ids.append(user_id)
+            try:
+                self._save_conversation_change(channel)
+            except ServiceError:
+                channel.participant_user_ids.remove(user_id)
+                raise
+            return self._descriptor(channel), True
+
+    def set_public_channel_username(self, conversation_id: str, user_id: str, username: str) -> ConversationDescriptor:
+        with self._membership_lock:
+            channel = self._require_participant(conversation_id, user_id)
+            if channel.effective_peer_kind != "channel":
+                raise ServiceError(ErrorCode.INVALID_CONVERSATION_KIND)
+            if self._role_of(channel, user_id) != "owner":
+                raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED)
+            normalized = "" if isinstance(username, str) and not username.strip() else self._normalize_channel_username(username)
+            if normalized == channel.channel_username:
+                return self._descriptor(channel)
+            if normalized and any(candidate.channel_username == normalized for candidate in self._state.conversations.values()):
+                raise ServiceError(ErrorCode.CHANNEL_USERNAME_TAKEN)
+            previous = channel.channel_username
+            channel.channel_username = normalized
+            try:
+                self._save_conversation_change(channel)
+            except ServiceError:
+                channel.channel_username = previous
+                raise
+            return self._descriptor(channel)
+
+    def _save_conversation_change(self, conversation: ConversationRecord) -> None:
+        sequence, changes = conversation.change_seq, list(conversation.changes)
         self._record_change(conversation, kind="conversation_updated")
-        self._state.save_runtime_state()
-        return self._descriptor(conversation)
+        try:
+            self._state.save_runtime_state()
+        except Exception:
+            conversation.change_seq = sequence
+            conversation.changes = changes
+            raise ServiceError(ErrorCode.UNKNOWN, "Could not save the conversation change. Try again.") from None
 
     def _require_group_invite_allowed(self, inviter: str, invitee: str) -> None:
         settings = self._state.account_settings.get(invitee, {})
@@ -583,32 +668,38 @@ class ChatService:
     def remove_participant(
         self, *, conversation_id: str, actor_user_id: str, target_user_id: str
     ) -> ConversationDescriptor:
-        conversation = self._require_participant(conversation_id, actor_user_id)
-        if target_user_id not in conversation.participant_user_ids:
-            raise ServiceError(ErrorCode.CONVERSATION_PARTICIPANT_NOT_PRESENT)
-        if (conversation.effective_peer_kind == "channel" and target_user_id == actor_user_id
-                and self._role_of(conversation, target_user_id) == "owner"):
-            raise ServiceError(ErrorCode.CHANNEL_OWNER_CANNOT_LEAVE)
-        # Gate removal on roles for managed groups and channels. An owner
-        # cannot be removed by another member via this RPC —
-        # they must transfer ownership first (out of scope for M103).
-        # Legacy/seeded conversations (empty roles map) skip gating.
-        if (conversation.roles or conversation.effective_peer_kind == "channel") and target_user_id != actor_user_id:
-            actor_role = self._role_of(conversation, actor_user_id)
-            target_role = self._role_of(conversation, target_user_id)
-            if actor_role not in ("owner", "admin"):
-                raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED)
-            if target_role == "owner":
-                raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED)
-            # Admins can't kick other admins; only the owner can.
-            if target_role == "admin" and actor_role != "owner":
-                raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED)
-        conversation.participant_user_ids.remove(target_user_id)
-        # Drop the role entry too — it's meaningless once they're gone.
-        conversation.roles.pop(target_user_id, None)
-        self._record_change(conversation, kind="conversation_updated")
-        self._state.save_runtime_state()
-        return self._descriptor(conversation)
+        with self._membership_lock:
+            conversation = self._require_participant(conversation_id, actor_user_id)
+            if target_user_id not in conversation.participant_user_ids:
+                raise ServiceError(ErrorCode.CONVERSATION_PARTICIPANT_NOT_PRESENT)
+            if (conversation.effective_peer_kind == "channel" and target_user_id == actor_user_id
+                    and self._role_of(conversation, target_user_id) == "owner"):
+                raise ServiceError(ErrorCode.CHANNEL_OWNER_CANNOT_LEAVE)
+            # Gate removal on roles for managed groups and channels. An owner
+            # cannot be removed by another member via this RPC —
+            # they must transfer ownership first (out of scope for M103).
+            # Legacy/seeded conversations (empty roles map) skip gating.
+            if (conversation.roles or conversation.effective_peer_kind == "channel") and target_user_id != actor_user_id:
+                actor_role = self._role_of(conversation, actor_user_id)
+                target_role = self._role_of(conversation, target_user_id)
+                if actor_role not in ("owner", "admin"):
+                    raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED)
+                if target_role == "owner":
+                    raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED)
+                # Admins can't kick other admins; only the owner can.
+                if target_role == "admin" and actor_role != "owner":
+                    raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED)
+            participants, roles = list(conversation.participant_user_ids), dict(conversation.roles)
+            conversation.participant_user_ids.remove(target_user_id)
+            # Drop the role entry too — it's meaningless once they're gone.
+            conversation.roles.pop(target_user_id, None)
+            try:
+                self._save_conversation_change(conversation)
+            except ServiceError:
+                conversation.participant_user_ids = participants
+                conversation.roles = roles
+                raise
+            return self._descriptor(conversation)
 
     def leave_conversation(
         self, *, conversation_id: str, actor_user_id: str, confirmed: bool
@@ -647,22 +738,27 @@ class ChatService:
         self, *, conversation_id: str, actor_user_id: str,
         target_user_id: str, role: str,
     ) -> ConversationDescriptor:
-        conversation = self._require_participant(conversation_id, actor_user_id)
-        if role not in self._VALID_ROLES:
-            raise ServiceError(ErrorCode.CONVERSATION_INVALID_ROLE)
-        if target_user_id not in conversation.participant_user_ids:
-            raise ServiceError(ErrorCode.CONVERSATION_PARTICIPANT_NOT_PRESENT)
-        if self._role_of(conversation, actor_user_id) != "owner":
-            raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED)
-        if self._role_of(conversation, target_user_id) == "owner":
-            raise ServiceError(ErrorCode.CONVERSATION_OWNER_ROLE_IMMUTABLE)
-        if role == "member":
-            conversation.roles.pop(target_user_id, None)
-        else:
-            conversation.roles[target_user_id] = role
-        self._record_change(conversation, kind="conversation_updated")
-        self._state.save_runtime_state()
-        return self._descriptor(conversation)
+        with self._membership_lock:
+            conversation = self._require_participant(conversation_id, actor_user_id)
+            if role not in self._VALID_ROLES:
+                raise ServiceError(ErrorCode.CONVERSATION_INVALID_ROLE)
+            if target_user_id not in conversation.participant_user_ids:
+                raise ServiceError(ErrorCode.CONVERSATION_PARTICIPANT_NOT_PRESENT)
+            if self._role_of(conversation, actor_user_id) != "owner":
+                raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED)
+            if self._role_of(conversation, target_user_id) == "owner":
+                raise ServiceError(ErrorCode.CONVERSATION_OWNER_ROLE_IMMUTABLE)
+            previous = dict(conversation.roles)
+            if role == "member":
+                conversation.roles.pop(target_user_id, None)
+            else:
+                conversation.roles[target_user_id] = role
+            try:
+                self._save_conversation_change(conversation)
+            except ServiceError:
+                conversation.roles = previous
+                raise
+            return self._descriptor(conversation)
 
     def _role_of(self, conversation: ConversationRecord, user_id: str) -> str:
         return conversation.roles.get(user_id, "member")
@@ -1083,6 +1179,7 @@ class ChatService:
             avatar_attachment_id=conversation.avatar_attachment_id,
             roles=dict(conversation.roles),
             peer_kind=conversation.effective_peer_kind,
+            channel_username=conversation.channel_username,
             full_snapshot=messages is None,
         )
 
