@@ -25847,9 +25847,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         for(int reason=0;reason<4;++reason){
             seed();viewer=open();viewer->findChild<QToolButton*>("storyHeaderInfo")->click();qApp->processEvents();
             auto* sheet=viewer->findChild<DesktopModalHost*>("storyModalHost")->activeDialog();require(sheet&&sheet->objectName()=="storyShortInfoModal","compact stale-case sheet absent");
-            auto* body=dynamic_cast<desktop_ui::NativeShortInfoContent*>(sheet->findChild<QWidget*>("nativeShortInfoContent"));require(body,"compact stale body absent");const auto copy=body->copyRequested;const auto activate=body->linkActivated;const auto priorPeer=store_.selected_conversation_id();QPointer<QDialog> guardedSheet(sheet);QPointer<desktop_ui::NativeStoriesPhotoViewer> guardedPlayer(viewer);
+            auto* body=dynamic_cast<desktop_ui::NativeShortInfoContent*>(sheet->findChild<QWidget*>("nativeShortInfoContent"));require(body,"compact stale body absent");const auto copy=body->copyRequested;const auto activate=body->linkActivated;QPointer<QDialog> guardedSheet(sheet);QPointer<desktop_ui::NativeStoriesPhotoViewer> guardedPlayer(viewer);
             QApplication::clipboard()->setText("keep stale compact copy");
             if(reason==0)++session_generation_;else if(reason==1)store_.set_account_scope(scope+"-compact-stale");else if(reason==2)store_.set_current_user("bob");else client_=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),actor);
+            const auto priorPeer=store_.selected_conversation_id();
             activate("https://t.me/heyblake");require(store_.selected_conversation_id()==priorPeer,"stale compact link changed peer");copy("must not copy old identity");require(QApplication::clipboard()->text()=="keep stale compact copy","compact stale context copied old identity");
             require(wait([&]{return !guardedSheet||!guardedSheet->isVisible();})&&(!guardedPlayer||guardedPlayer->closed()),"compact stale layer/player retained old account");
             closeAll();client_=provider;store_=savedStore;session_generation_=generation;
