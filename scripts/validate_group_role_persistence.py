@@ -141,11 +141,11 @@ def test_postgres_adapter_only():
 
         def fetchall(self):
             if 'FROM users' in self.query:
-                return [(user, user, 'owned-fixture-hash', user, '') for user in ('u_alice', 'u_bob', 'u_carol')]
+                return [(user, user, 'owned-fixture-hash', user, '', '') for user in ('u_alice', 'u_bob', 'u_carol')]
             if self.query.startswith('SELECT conversation_id, title, participant_user_ids'):
                 assert 'change_seq, roles' in self.query, 'PG role select missing'
                 return [('fixture-group', 'Fixture', ['u_alice', 'u_bob', 'u_carol'], {}, 2,
-                         json.dumps(expected) if self.encoded else expected)]
+                         json.dumps(expected) if self.encoded else expected, "fixture-group-avatar")]
             return []
     for encoded in (False, True):
         cursor = Cursor(encoded)
@@ -156,8 +156,10 @@ def test_postgres_adapter_only():
         with patch.object(repository, '_connect', side_effect=lambda: nullcontext(Connection())):
             repository.save({'conversations': [{'conversation_id': 'fixture-group', 'roles': expected}]})
             bulk = [params for sql, params, many in cursor.calls if many and sql.startswith('INSERT INTO conversations')]
-            assert bulk and json.loads(bulk[-1][0][-1]) == expected, 'PG role bulk arguments lost map'
-            assert repository.load()['conversations'][0]['roles'] == expected, 'PG role row decode lost map'
+            assert bulk and json.loads(bulk[-1][0][-2]) == expected, 'PG role bulk arguments lost map'
+            row = repository.load()['conversations'][0]
+            assert row['roles'] == expected, 'PG role row decode lost map'
+            assert row['avatar_attachment_id'] == 'fixture-group-avatar'
             assert any('ALTER TABLE conversations ADD COLUMN IF NOT EXISTS roles JSONB' in sql for sql, _, _ in cursor.calls), 'PG additive role migration absent'
             assert any('INSERT INTO schema_migrations' in sql and params[0] == POSTGRES_SCHEMA_VERSION for sql, params, _ in cursor.calls)
 

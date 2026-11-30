@@ -360,6 +360,7 @@ class InMemoryState:
                     or hash_password(entry["password"]),
                     display_name=entry["display_name"],
                     two_fa_secret=entry.get("two_fa_secret", ""),
+                    avatar_attachment_id=entry.get("avatar_attachment_id", ""),
                 )
                 for entry in users
             }
@@ -394,6 +395,7 @@ class InMemoryState:
                     change_seq=int(entry.get("change_seq", 0)),
                     changes=[dict(change) for change in entry.get("changes", [])],
                     roles=dict(entry.get("roles", {})),
+                    avatar_attachment_id=entry.get("avatar_attachment_id", ""),
                 )
                 for entry in conversations
             }
@@ -522,7 +524,8 @@ class InMemoryState:
               username TEXT NOT NULL,
               password_hash TEXT NOT NULL,
               display_name TEXT NOT NULL,
-              two_fa_secret TEXT NOT NULL DEFAULT ''
+              two_fa_secret TEXT NOT NULL DEFAULT '',
+              avatar_attachment_id TEXT NOT NULL DEFAULT ''
             );
             CREATE TABLE IF NOT EXISTS devices (
               device_id TEXT PRIMARY KEY,
@@ -548,7 +551,8 @@ class InMemoryState:
               read_markers_json TEXT NOT NULL,
               change_seq INTEGER NOT NULL DEFAULT 0,
               changes_json TEXT NOT NULL DEFAULT '[]',
-              roles_json TEXT NOT NULL DEFAULT '{}'
+              roles_json TEXT NOT NULL DEFAULT '{}',
+              avatar_attachment_id TEXT NOT NULL DEFAULT ''
             );
             CREATE TABLE IF NOT EXISTS remote_sessions (
               remote_session_id TEXT PRIMARY KEY,
@@ -592,6 +596,8 @@ class InMemoryState:
             conn.execute("ALTER TABLE conversations ADD COLUMN changes_json TEXT NOT NULL DEFAULT '[]'")
         if "roles_json" not in columns:
             conn.execute("ALTER TABLE conversations ADD COLUMN roles_json TEXT NOT NULL DEFAULT '{}'")
+        if "avatar_attachment_id" not in columns:
+            conn.execute("ALTER TABLE conversations ADD COLUMN avatar_attachment_id TEXT NOT NULL DEFAULT ''")
         rs_columns = {
             row[1]
             for row in conn.execute("PRAGMA table_info(remote_sessions)").fetchall()
@@ -602,6 +608,8 @@ class InMemoryState:
         user_columns = {row[1] for row in conn.execute("PRAGMA table_info(users)").fetchall()}
         if "two_fa_secret" not in user_columns:
             conn.execute("ALTER TABLE users ADD COLUMN two_fa_secret TEXT NOT NULL DEFAULT ''")
+        if "avatar_attachment_id" not in user_columns:
+            conn.execute("ALTER TABLE users ADD COLUMN avatar_attachment_id TEXT NOT NULL DEFAULT ''")
 
     def _save_sqlite_state(self) -> None:
         with self._connect_sqlite() as conn:
@@ -630,8 +638,8 @@ class InMemoryState:
                  for entry in self.conversation_mutes.values()],
             )
             conn.executemany(
-                "INSERT INTO users (user_id, username, password_hash, display_name, two_fa_secret) VALUES (?, ?, ?, ?, ?)",
-                [(u.user_id, u.username, u.password_hash, u.display_name, u.two_fa_secret) for u in self.users.values()],
+                "INSERT INTO users (user_id, username, password_hash, display_name, two_fa_secret, avatar_attachment_id) VALUES (?, ?, ?, ?, ?, ?)",
+                [(u.user_id, u.username, u.password_hash, u.display_name, u.two_fa_secret, u.avatar_attachment_id) for u in self.users.values()],
             )
             conn.executemany(
                 """
@@ -661,8 +669,8 @@ class InMemoryState:
                 """
                 INSERT INTO conversations
                 (conversation_id, participant_user_ids_json, messages_json, title, read_markers_json,
-                 change_seq, changes_json, roles_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                 change_seq, changes_json, roles_json, avatar_attachment_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 [
                     (
@@ -674,6 +682,7 @@ class InMemoryState:
                         c.change_seq,
                         json.dumps(c.changes),
                         json.dumps(c.roles),
+                        c.avatar_attachment_id,
                     )
                     for c in self.conversations.values()
                 ],
@@ -732,7 +741,7 @@ class InMemoryState:
         with self._connect_sqlite() as conn:
             self._ensure_sqlite_schema(conn)
             user_rows = conn.execute(
-                "SELECT user_id, username, password_hash, display_name, two_fa_secret FROM users"
+                "SELECT user_id, username, password_hash, display_name, two_fa_secret, avatar_attachment_id FROM users"
             ).fetchall()
             if not user_rows:
                 return
@@ -745,6 +754,7 @@ class InMemoryState:
                         "password_hash": row[2],
                         "display_name": row[3],
                         "two_fa_secret": row[4],
+                        "avatar_attachment_id": row[5],
                     }
                     for row in user_rows
                 ],
@@ -784,11 +794,12 @@ class InMemoryState:
                         "change_seq": row[5],
                         "changes": json.loads(row[6]),
                         "roles": json.loads(row[7]),
+                        "avatar_attachment_id": row[8],
                     }
                     for row in conn.execute(
                         """
                         SELECT conversation_id, participant_user_ids_json, messages_json,
-                               title, read_markers_json, change_seq, changes_json, roles_json
+                               title, read_markers_json, change_seq, changes_json, roles_json, avatar_attachment_id
                         FROM conversations
                         """
                     ).fetchall()

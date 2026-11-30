@@ -20,6 +20,7 @@ Scenarios:
 from __future__ import annotations
 
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -151,12 +152,37 @@ def scenario_conv_avatar_unknown():
     print("[ok ] unknown conversation rejected")
 
 
+def scenario_avatars_survive_reload():
+    conversation = "conv_alice_bob"
+    with tempfile.TemporaryDirectory(prefix="avatar-reload-") as directory:
+        for options in (
+            {"state_file": str(Path(directory) / "state.json")},
+            {"db_file": str(Path(directory) / "state.sqlite")},
+        ):
+            app = ServerApplication(**options)
+            alice = _login(app, "alice", "alice_pw", "avatars-alice", 1)
+            assert _set_profile_avatar(app, alice, "fixture-user-avatar", 2)["type"] == "profile_avatar_update_response"
+            assert _set_conv_avatar(app, alice, conversation, "fixture-chat-avatar", 3)["type"] == "conversation_avatar_update_response"
+
+            restored = ServerApplication(**options)
+            assert _profile(restored, alice, 4)["payload"]["avatar_attachment_id"] == "fixture-user-avatar"
+            assert _conv_in_sync(_sync(restored, alice, 5), conversation)["avatar_attachment_id"] == "fixture-chat-avatar"
+            assert _set_profile_avatar(restored, alice, "", 6)["type"] == "profile_avatar_update_response"
+            assert _set_conv_avatar(restored, alice, conversation, "", 7)["type"] == "conversation_avatar_update_response"
+
+            cleared = ServerApplication(**options)
+            assert _profile(cleared, alice, 8)["payload"]["avatar_attachment_id"] == ""
+            assert _conv_in_sync(_sync(cleared, alice, 9), conversation)["avatar_attachment_id"] == ""
+    print("[ok ] profile and conversation avatar references survive reload and clear")
+
+
 def main() -> int:
     scenarios = [
         scenario_profile_avatar_round_trip,
         scenario_conversation_avatar_round_trip,
         scenario_conv_avatar_non_participant,
         scenario_conv_avatar_unknown,
+        scenario_avatars_survive_reload,
     ]
     for s in scenarios:
         s()

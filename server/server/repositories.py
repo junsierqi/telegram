@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-POSTGRES_SCHEMA_VERSION = 7
+POSTGRES_SCHEMA_VERSION = 8
 
 
 class PostgresStateRepository:
@@ -57,6 +57,11 @@ class PostgresStateRepository:
                 )
                 cur.execute(
                     """
+                    ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_attachment_id TEXT NOT NULL DEFAULT ''
+                    """
+                )
+                cur.execute(
+                    """
                     CREATE TABLE IF NOT EXISTS devices (
                       device_id TEXT PRIMARY KEY,
                       user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
@@ -94,6 +99,11 @@ class PostgresStateRepository:
                 cur.execute(
                     """
                     ALTER TABLE conversations ADD COLUMN IF NOT EXISTS roles JSONB NOT NULL DEFAULT '{}'::jsonb
+                    """
+                )
+                cur.execute(
+                    """
+                    ALTER TABLE conversations ADD COLUMN IF NOT EXISTS avatar_attachment_id TEXT NOT NULL DEFAULT ''
                     """
                 )
                 cur.execute(
@@ -213,7 +223,7 @@ class PostgresStateRepository:
                     """,
                     (
                         POSTGRES_SCHEMA_VERSION,
-                        "persist drafts and conversation flags",
+                        "persist profile and conversation avatar references",
                     ),
                 )
 
@@ -241,16 +251,18 @@ class PostgresStateRepository:
             with conn.cursor() as cur:
                 cur.execute(
                     """
-                    INSERT INTO users (user_id, username, password_hash, display_name, two_fa_secret)
+                    INSERT INTO users (user_id, username, password_hash, display_name, two_fa_secret, avatar_attachment_id)
                     VALUES (%(user_id)s, %(username)s, %(password_hash)s, %(display_name)s,
-                            COALESCE(%(two_fa_secret)s, ''))
+                            COALESCE(%(two_fa_secret)s, ''), COALESCE(%(avatar_attachment_id)s, ''))
                     ON CONFLICT (user_id) DO UPDATE SET
                         username = EXCLUDED.username,
                         password_hash = EXCLUDED.password_hash,
                         display_name = EXCLUDED.display_name,
-                        two_fa_secret = COALESCE(%(two_fa_secret)s, users.two_fa_secret)
+                        two_fa_secret = COALESCE(%(two_fa_secret)s, users.two_fa_secret),
+                        avatar_attachment_id = COALESCE(%(avatar_attachment_id)s, users.avatar_attachment_id)
                     """,
-                    {**record, "two_fa_secret": record.get("two_fa_secret")},
+                    {**record, "two_fa_secret": record.get("two_fa_secret"),
+                     "avatar_attachment_id": record.get("avatar_attachment_id")},
                 )
 
     def upsert_session(self, record: dict[str, Any]) -> None:
@@ -334,11 +346,11 @@ class PostgresStateRepository:
                 cur.execute("DELETE FROM conversations")
                 cur.executemany(
                     """
-                    INSERT INTO users (user_id, username, password_hash, display_name, two_fa_secret)
-                    VALUES (%s, %s, %s, %s, %s)
+                    INSERT INTO users (user_id, username, password_hash, display_name, two_fa_secret, avatar_attachment_id)
+                    VALUES (%s, %s, %s, %s, %s, %s)
                     """,
                     [
-                        (u["user_id"], u["username"], u["password_hash"], u["display_name"], u.get("two_fa_secret", ""))
+                        (u["user_id"], u["username"], u["password_hash"], u["display_name"], u.get("two_fa_secret", ""), u.get("avatar_attachment_id", ""))
                         for u in payload.get("users", [])
                     ],
                 )
@@ -381,8 +393,8 @@ class PostgresStateRepository:
                 cur.executemany(
                     """
                     INSERT INTO conversations
-                    (conversation_id, title, participant_user_ids, read_markers, change_seq, roles)
-                    VALUES (%s, %s, %s::jsonb, %s::jsonb, %s, %s::jsonb)
+                    (conversation_id, title, participant_user_ids, read_markers, change_seq, roles, avatar_attachment_id)
+                    VALUES (%s, %s, %s::jsonb, %s::jsonb, %s, %s::jsonb, %s)
                     """,
                     [
                         (
@@ -392,6 +404,7 @@ class PostgresStateRepository:
                             json.dumps(c.get("read_markers", {})),
                             int(c.get("change_seq", 0)),
                             json.dumps(c.get("roles", {})),
+                            c.get("avatar_attachment_id", ""),
                         )
                         for c in conversations
                     ],
@@ -498,7 +511,7 @@ class PostgresStateRepository:
         self.ensure_schema()
         with self._connect() as conn:
             with conn.cursor() as cur:
-                cur.execute("SELECT user_id, username, password_hash, display_name, two_fa_secret FROM users")
+                cur.execute("SELECT user_id, username, password_hash, display_name, two_fa_secret, avatar_attachment_id FROM users")
                 users = [
                     {
                         "user_id": row[0],
@@ -506,6 +519,7 @@ class PostgresStateRepository:
                         "password_hash": row[2],
                         "display_name": row[3],
                         "two_fa_secret": row[4],
+                        "avatar_attachment_id": row[5],
                     }
                     for row in cur.fetchall()
                 ]
@@ -542,7 +556,7 @@ class PostgresStateRepository:
                 ]
                 cur.execute(
                     """
-                    SELECT conversation_id, title, participant_user_ids, read_markers, change_seq, roles
+                    SELECT conversation_id, title, participant_user_ids, read_markers, change_seq, roles, avatar_attachment_id
                     FROM conversations
                     ORDER BY conversation_id
                     """
@@ -566,6 +580,7 @@ class PostgresStateRepository:
                             "read_markers": dict(read_markers),
                             "change_seq": int(row[4]),
                             "roles": dict(roles),
+                            "avatar_attachment_id": row[6],
                             "messages": [],
                             "changes": [],
                         }
