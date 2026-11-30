@@ -14011,16 +14011,20 @@ protected:
         if(!uses_project_account_provider() || contact.empty()) return;
         auto sheet=native_settings_sheet("Share Contact","projectContactShareModal",490);
         const QPointer<QDialog> page(sheet.dialog);
-        auto* search=new NativeListSearchInput();
+        auto* searchWrap=new NativeMemberSearch([this](const QString& id,const QString& name) {
+            return avatar_pixmap_for(str(id),name,32);
+        },page);
+        auto* search=searchWrap->searchField();
         search->setPlaceholderText("Search chats");
         search->setObjectName("projectContactShareSearch");
-        sheet.body->addWidget(search);
+        sheet.body->addWidget(searchWrap);
         auto* recipients=new NativeConversationList();
         recipients->setObjectName("projectContactShareRecipients");
         recipients->setPeerListStyle(true);
         recipients->setItemDelegate(new ContactsDelegate(recipients));
         recipients->setSelectionMode(QAbstractItemView::SingleSelection);
         sheet.body->addWidget(recipients,1);
+        searchWrap->bind(recipients);
         auto peers=store_.conversations();
         std::stable_partition(peers.begin(),peers.end(),[this](const auto& peer) { return is_saved_messages_peer(peer); });
         for(const auto& peer:peers) {
