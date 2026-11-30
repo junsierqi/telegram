@@ -31,6 +31,22 @@ class BusinessHoursService:
                 "premium": bool(features.get("premium")),
             }
 
+    def published(self, actor: str, now: float) -> dict:
+        schedule = self.get(actor)
+        if not schedule["enabled"] or not schedule["premium"]:
+            return {"available": False}
+        zone = _timezones().get(schedule["timezone"])
+        if zone is None:
+            return {"available": False}
+        local = datetime.fromtimestamp(now, zone)
+        minute = local.weekday() * 1440 + local.hour * 60 + local.minute
+        return {
+            "available": True,
+            "timezone": schedule["timezone"],
+            "week": schedule["week"],
+            "open_now": any(item["start"] <= minute < item["end"] for item in schedule["week"]),
+        }
+
     @staticmethod
     def timezones(now: float) -> dict:
         instant = datetime.fromtimestamp(now, timezone.utc)

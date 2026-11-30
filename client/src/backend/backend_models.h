@@ -653,6 +653,13 @@ struct BusinessHours : AckResult {
     bool premium = false;
 };
 
+struct PeerBusinessHours : AckResult {
+    bool available = false;
+    bool open_now = false;
+    std::string timezone;
+    std::vector<BusinessHoursInterval> week;
+};
+
 struct BusinessTimezone {
     std::string id;
     std::string name;

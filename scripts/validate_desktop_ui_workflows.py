@@ -103,6 +103,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         if values["sender_user_id"] == "u_alice" and values["question"] == "Desktop timed quiz":
             # Exercise the free account first, then provision the checklist entitlement.
             app.state.account_features.setdefault("u_alice", {})["premium"] = True
+            app.state.account_features.setdefault("u_bob", {})["premium"] = True
         return message
 
     app.polls_service.create = provision_checklist_fixture
@@ -242,6 +243,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "desktop created, reopened and renamed a durable rich quick reply" in result.stdout
             assert "desktop used a partial slash command to send the full rich quick reply to a real private chat" in result.stdout
             assert "desktop saved and reloaded Business Hours with a real IANA time zone" in result.stdout
+            assert "desktop displayed a peer's published weekly business hours and hid them after withdrawal" in result.stdout
             assert "desktop scheduled and delivered a silent attachment with its formatted caption" in result.stdout
             account_archive, = list((Path(tmp) / "account-exports").iterdir())
             manifest = json.loads((account_archive / "result.json").read_text(encoding="utf-8"))
@@ -422,6 +424,9 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert restored.account_features["u_alice"]["business_hours"] == {
             "enabled": True, "timezone": "America/New_York", "revision": 1, "week": [{"start": 0, "end": 1440}],
         }
+        assert restored.account_features["u_bob"]["business_hours"] == {
+            "enabled": False, "timezone": "UTC", "revision": 2, "week": [{"start": 0, "end": 10080}],
+        }
         report, = [record for record in restored.conversation_reports
                    if record["comment"] == "Report this post from the actual desktop menu"]
         reported_post, = [message for message in joined_fixture.messages if message["text"] == "Broadcast from the owner"]
@@ -429,7 +434,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert report["message_ids"] == [reported_post["message_id"]]
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        scenarios = 53 + int(native_audio) + int(native_video) + int(native_share)
+        scenarios = 54 + int(native_audio) + int(native_video) + int(native_share)
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:

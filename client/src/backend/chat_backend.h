@@ -266,6 +266,7 @@ public:
     }
     virtual BusinessHours business_hours(const std::optional<BusinessHoursUpdate>& = {}) { return {}; }
     virtual BusinessTimezones business_timezones() { return {}; }
+    virtual PeerBusinessHours peer_business_hours(const std::string&) { return {}; }
     virtual QuickReplies list_quick_replies() { return {}; }
     virtual QuickReply quick_reply(const std::string&, const std::optional<QuickReplyUpdate>& = {}) { return {}; }
     virtual QuickReplySendResult send_quick_reply(const std::string&, const std::string&, long long, const std::string&) { return {}; }

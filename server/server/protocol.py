@@ -423,6 +423,8 @@ class MessageType(StrEnum):
     BUSINESS_HOURS_CHANGED = "business_hours_changed"
     BUSINESS_TIMEZONES_REQUEST = "business_timezones_request"
     BUSINESS_TIMEZONES_RESPONSE = "business_timezones_response"
+    PEER_BUSINESS_HOURS_REQUEST = "peer_business_hours_request"
+    PEER_BUSINESS_HOURS_RESPONSE = "peer_business_hours_response"
     ACCOUNT_FEATURES_RESPONSE = "account_features_response"
     REPORT_CONVERSATION_REQUEST = "report_conversation_request"
     REPORT_CONVERSATION_RESPONSE = "report_conversation_response"
@@ -902,6 +904,11 @@ class ContactShareResponsePayload:
 @dataclass(slots=True)
 class ContactListResponsePayload:
     contacts: list[ContactDescriptor]
+
+
+@dataclass(slots=True)
+class PeerBusinessHoursRequestPayload:
+    conversation_id: str
 
 
 @dataclass(slots=True)
@@ -2222,6 +2229,8 @@ def parse_request(message: dict[str, Any]) -> RequestMessage:
 
 
 def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) -> Any:
+    if message_type == MessageType.PEER_BUSINESS_HOURS_REQUEST:
+        return PeerBusinessHoursRequestPayload(payload.get("conversation_id", ""))
     if message_type == MessageType.BUSINESS_HOURS_UPDATE_REQUEST:
         return BusinessHoursUpdateRequestPayload(payload.get("enabled"), payload.get("timezone", ""),
                                                  payload.get("week"), payload.get("revision", -1))

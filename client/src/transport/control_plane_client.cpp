@@ -2440,6 +2440,19 @@ backend::NotificationRules ControlPlaneClient::notification_rules(const std::opt
     return result;
 }
 
+static bool read_business_week(const JsonObject& body, std::vector<backend::BusinessHoursInterval>& result) {
+    const auto* week = find_member(body, "week");
+    if (!week || !week->is_array()) return false;
+    for (const auto& value : *week->as_array()) {
+        const auto* interval = value.as_object();
+        if (!interval) return false;
+        const auto start = extract_number(*interval, "start"), end = extract_number(*interval, "end");
+        if (start < 0 || end <= start || end > 10080) return false;
+        result.push_back({int(start), int(end)});
+    }
+    return true;
+}
+
 backend::BusinessHours ControlPlaneClient::business_hours(const std::optional<backend::BusinessHoursUpdate>& update) {
     std::string payload = "{}";
     if (update) {
@@ -2457,21 +2470,12 @@ backend::BusinessHours ControlPlaneClient::business_hours(const std::optional<ba
     const auto body = parse_domain_response(send_and_wait(update ? "business_hours_update_request" : "business_hours_get_request", payload),
         "business_hours_response", result);
     if (!body) return result;
-    const auto* week = find_member(*body, "week");
-    if (!week || !week->is_array()) return result;
     auto& schedule = result.schedule;
     schedule.enabled = extract_bool(*body, "enabled");
     schedule.timezone = extract_string(*body, "timezone");
     schedule.revision = extract_number(*body, "revision");
     result.premium = extract_bool(*body, "premium");
-    for (const auto& value : *week->as_array()) {
-        const auto* interval = value.as_object();
-        if (!interval) return result;
-        const auto start = extract_number(*interval, "start"), end = extract_number(*interval, "end");
-        if (start < 0 || end <= start || end > 10080) return result;
-        schedule.week.push_back({int(start), int(end)});
-    }
-    result.ok = true;
+    result.ok = read_business_week(*body, schedule.week);
     return result;
 }
 
@@ -2490,6 +2494,22 @@ backend::BusinessTimezones ControlPlaneClient::business_timezones() {
         result.timezones.push_back({std::move(id), std::move(name), int(offset)});
     }
     result.ok = !result.timezones.empty();
+    return result;
+}
+
+backend::PeerBusinessHours ControlPlaneClient::peer_business_hours(const std::string& conversation_id) {
+    backend::PeerBusinessHours result;
+    const auto body = parse_domain_response(
+        send_and_wait("peer_business_hours_request", "{\"conversation_id\":" + quote(conversation_id) + '}'),
+        "peer_business_hours_response", result);
+    if (!body) return result;
+    result.available = extract_bool(*body, "available");
+    if (result.available) {
+        result.open_now = extract_bool(*body, "open_now");
+        result.timezone = extract_string(*body, "timezone");
+        if (result.timezone.empty() || !read_business_week(*body, result.week)) return result;
+    }
+    result.ok = true;
     return result;
 }
 

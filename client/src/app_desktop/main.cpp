@@ -8752,6 +8752,28 @@ public:
         QObject::connect(detail_add_contact_link_,&QPushButton::clicked,this,[this] { if(!info_context_valid()) return; if(const auto* selected=right_info_peer()) show_peer_contact_form(peer_user_id_for(*selected)); });
         info_layout->addWidget(detail_identity);
 
+        detail_business_hours_section_ = new QWidget();
+        detail_business_hours_section_->setObjectName("detailBusinessHoursSection");
+        auto* hours_layout = new QVBoxLayout(detail_business_hours_section_);
+        hours_layout->setContentsMargins(0, 0, 0, 0);
+        hours_layout->setSpacing(0);
+        detail_business_hours_row_ = new NativeSettingsRow("Business Hours");
+        detail_business_hours_row_->setObjectName("detailBusinessHoursRow");
+        hours_layout->addWidget(detail_business_hours_row_);
+        detail_business_hours_schedule_ = new QLabel();
+        detail_business_hours_schedule_->setObjectName("detailBusinessHoursSchedule");
+        detail_business_hours_schedule_->setTextFormat(Qt::PlainText);
+        detail_business_hours_schedule_->setContentsMargins(24, 0, 20, 14);
+        detail_business_hours_schedule_->setWordWrap(true);
+        detail_business_hours_schedule_->hide();
+        hours_layout->addWidget(detail_business_hours_schedule_);
+        connect(detail_business_hours_row_, &QPushButton::clicked, this, [this] {
+            if (info_context_valid())
+                detail_business_hours_schedule_->setVisible(detail_business_hours_schedule_->isHidden());
+        });
+        detail_business_hours_section_->hide();
+        info_layout->addWidget(detail_business_hours_section_);
+
         auto* detail_media = new QWidget();
         detail_media_section_ = detail_media;
         detail_media->setObjectName("detailSection");
@@ -33008,6 +33030,38 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 modal_host_->dismissAll();
                 std::cout << "[ok ] desktop saved and reloaded Business Hours with a real IANA time zone\n";
             }
+            {
+                auto peer = backend::make_backend("project");
+                require(peer && peer->connect(str(host_->text()), static_cast<unsigned short>(port_->value()))
+                        && peer->login("bob", "bob_pw", "workflow-peer-business-hours").ok,
+                        "the second account could not connect for the profile hours test");
+                backend::BusinessHoursUpdate publish;
+                publish.enabled = true;
+                publish.timezone = "UTC";
+                publish.week = {{0, 10080}};
+                require(peer->business_hours(publish).ok, "the second account could not publish its schedule");
+                store_.set_selected_conversation("conv_alice_bob");
+                conversation_->setText("conv_alice_bob");
+                render_store();
+                set_details_panel_visible(true);
+                require(wait_for([&] {
+                    return detail_business_hours_section_->isVisible() && detail_business_hours_row_->value() == "Open now";
+                }), "the peer profile did not show the other account's live open state");
+                detail_business_hours_row_->click();
+                require(detail_business_hours_schedule_->isVisible()
+                        && detail_business_hours_schedule_->text().contains("UTC")
+                        && detail_business_hours_schedule_->text().contains(desktop_ui::nativeBusinessLabel("lng_hours_monday")),
+                        "the peer profile did not expand the weekly hours and time zone");
+                set_details_panel_visible(false);
+                publish.enabled = false;
+                publish.revision = 1;
+                require(peer->business_hours(publish).ok && !client_->peer_business_hours("conv_alice_bob").available,
+                        "disabling the public schedule continued returning weekly hours");
+                set_details_panel_visible(true);
+                require(!detail_business_hours_section_->isVisible(), "the profile reused the previous schedule on reopening");
+                set_details_panel_visible(false);
+                std::cout << "[ok ] desktop displayed a peer's published weekly business hours and hid them after withdrawal\n";
+            }
             const auto former_client = client_;
             const auto before_advanced = advanced_log_->toPlainText();
             auto advanced_complete = std::make_shared<std::atomic<bool>>(false);
@@ -34573,6 +34627,66 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         if(changed) restore_info_scroll(mode==RightInfoMode::Profile ? info_profile_scroll_ : 0);
     }
 
+    void clear_project_peer_business_hours() {
+        if (peer_business_hours_conversation_.empty()) return;
+        ++peer_business_hours_request_;
+        peer_business_hours_conversation_.clear();
+        peer_business_hours_checked_ = 0;
+        detail_business_hours_schedule_->hide();
+        detail_business_hours_section_->hide();
+    }
+
+    void refresh_project_peer_business_hours() {
+        const auto* peer = right_info_peer();
+        if (!uses_project_backend() || !details_panel_ || details_panel_->isHidden() || !info_context_valid()
+            || right_info_mode_ != RightInfoMode::Profile || !peer || peer->peer_kind != "user" || peer->conversation_id.empty()) {
+            clear_project_peer_business_hours();
+            return;
+        }
+        const auto conversation = peer->conversation_id;
+        if (peer_business_hours_conversation_ != conversation) clear_project_peer_business_hours();
+        const auto now = QDateTime::currentMSecsSinceEpoch();
+        if (peer_business_hours_checked_ && now - peer_business_hours_checked_ < 60000) return;
+        peer_business_hours_conversation_ = conversation;
+        peer_business_hours_checked_ = now;
+        const auto provider = client_;
+        const auto generation = session_generation_;
+        const auto scope = store_.account_scope();
+        const auto request = ++peer_business_hours_request_;
+        std::thread([this, owner = QPointer<DesktopWindow>(this), provider, generation, scope, conversation, request] {
+            const auto result = provider->peer_business_hours(conversation);
+            QMetaObject::invokeMethod(qApp, [this, owner, provider, generation, scope, conversation, request, result] {
+                if (!owner || shutting_down_ || client_ != provider || session_generation_ != generation
+                    || store_.account_scope() != scope || request != peer_business_hours_request_
+                    || peer_business_hours_conversation_ != conversation || !info_context_valid()) return;
+                const bool visible = result.ok && result.available;
+                detail_business_hours_section_->setVisible(visible);
+                if (visible) {
+                    detail_business_hours_row_->setValue(result.open_now ? "Open now" : "Closed");
+                    desktop_ui::NativeBusinessIntervals week;
+                    for (const auto& interval : result.week) week.push_back({interval.start, interval.end});
+                    static const char* day_labels[] = {
+                        "lng_hours_monday", "lng_hours_tuesday", "lng_hours_wednesday", "lng_hours_thursday",
+                        "lng_hours_friday", "lng_hours_saturday", "lng_hours_sunday",
+                    };
+                    QStringList lines{qstr(result.timezone).replace('_', ' ')};
+                    for (int day = 0; day != 7; ++day) {
+                        lines.push_back(desktop_ui::nativeBusinessLabel(day_labels[day]) + "  "
+                            + desktop_ui::nativeBusinessDayStatus(desktop_ui::nativeBusinessDay(week, day)));
+                    }
+                    detail_business_hours_schedule_->setText(lines.join('\n'));
+                } else {
+                    detail_business_hours_schedule_->hide();
+                }
+                QTimer::singleShot(60000, this, [this, request] {
+                    if (request != peer_business_hours_request_) return;
+                    peer_business_hours_checked_ = 0;
+                    refresh_project_peer_business_hours();
+                });
+            }, Qt::QueuedConnection);
+        }).detach();
+    }
+
     void apply_right_info_mode_visibility() {
         if (detail_identity_section_ == nullptr
             || detail_media_section_ == nullptr
@@ -34601,6 +34715,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         detail_link_label_->setVisible(!detail_link_label_->text().isEmpty());
         detail_description_label_->setVisible(!detail_description_label_->text().isEmpty());
         detail_identity_section_->setVisible(profile && (!detail_link_label_->text().isEmpty() || !detail_description_label_->text().isEmpty() || (detail_add_contact_link_ && !detail_add_contact_link_->isHidden())));
+        refresh_project_peer_business_hours();
         apply_info_cover_layout();
         detail_media_section_->setVisible(media || (profile && detail_media_list_->count()>0));
         const bool broadcast_profile=profile && peer_kind==DetailPeerKind::BroadcastChannel;
@@ -36121,6 +36236,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     void set_details_panel_visible(bool visible) {
         if(!emoji_dock_switching_&&emoji_dock_enabled_){emoji_dock_enabled_=false;detach_emoji_selector(false);}
         if (details_panel_ == nullptr) return;
+        if (!visible) clear_project_peer_business_hours();
         reset_info_navigation();
         if(responsive_info_hidden_ && !visible) { responsive_info_hidden_=false; details_window_extended_by_=0; }
         if(visible) responsive_info_hidden_=false;
@@ -41172,6 +41288,12 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     QLabel* detail_subtitle_label_ {nullptr};
     QPushButton* detail_add_contact_link_=nullptr;
     QToolButton* detail_peer_qr_=nullptr;
+    QWidget* detail_business_hours_section_ = nullptr;
+    NativeSettingsRow* detail_business_hours_row_ = nullptr;
+    QLabel* detail_business_hours_schedule_ = nullptr;
+    std::string peer_business_hours_conversation_;
+    std::uint64_t peer_business_hours_request_ = 0;
+    qint64 peer_business_hours_checked_ = 0;
     QLabel* detail_link_label_ {nullptr};
     QLabel* detail_description_label_ {nullptr};
     QWidget* detail_identity_section_ {nullptr};

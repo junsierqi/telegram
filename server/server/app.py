@@ -1167,6 +1167,21 @@ class ServerApplication:
                 return self._error_response(correlation_id=correlation_id, session_id=session_id,
                                             actor_user_id=session.user_id, message=exc)
 
+        if message_type == MessageType.PEER_BUSINESS_HOURS_REQUEST:
+            try:
+                if not isinstance(payload.conversation_id, str) or len(payload.conversation_id) > 128:
+                    raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Invalid conversation.")
+                conversation = self.chat_service.require_message_delivery(payload.conversation_id, session.user_id)
+                if conversation.effective_peer_kind != "user":
+                    raise ServiceError(ErrorCode.INVALID_CONVERSATION_KIND)
+                target = next((user for user in conversation.participant_user_ids if user != session.user_id), session.user_id)
+                result = self.business_hours.published(target, self.clock())
+                return make_response(MessageType.PEER_BUSINESS_HOURS_RESPONSE, correlation_id=correlation_id,
+                                     session_id=session_id, actor_user_id=session.user_id, payload=result).to_dict()
+            except ServiceError as exc:
+                return self._error_response(correlation_id=correlation_id, session_id=session_id,
+                                            actor_user_id=session.user_id, message=exc)
+
         if message_type in (MessageType.BUSINESS_HOURS_GET_REQUEST, MessageType.BUSINESS_HOURS_UPDATE_REQUEST,
                             MessageType.BUSINESS_TIMEZONES_REQUEST):
             try:

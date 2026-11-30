@@ -21,6 +21,8 @@ def verify(**storage):
     get = MessageType.BUSINESS_HOURS_GET_REQUEST
     update = MessageType.BUSINESS_HOURS_UPDATE_REQUEST
     timezones = MessageType.BUSINESS_TIMEZONES_REQUEST
+    peer_hours = MessageType.PEER_BUSINESS_HOURS_REQUEST
+    alice_chat = {"conversation_id": "conv_alice_bob"}
     request = {
         "enabled": True, "timezone": "America/New_York", "revision": 0,
         "week": [{"start": 10020, "end": 10140}, {"start": 50, "end": 90}, {"start": 500, "end": 700}],
@@ -34,6 +36,7 @@ def verify(**storage):
         assert alice.request(get, {})["payload"] == {
             "enabled": False, "timezone": "", "week": [], "revision": 0, "premium": True,
         }
+        assert bob.request(peer_hours, alice_chat)["payload"] == {"available": False}
         winter = {zone["id"]: zone["utc_offset"] for zone in alice.request(timezones, {})["payload"]["timezones"]}
         assert winter["America/New_York"] == -5 * 3600 and winter["UTC"] == 0
         now = datetime(2026, 7, 15, tzinfo=timezone.utc).timestamp()
@@ -54,6 +57,16 @@ def verify(**storage):
         assert second.request(update, request)["payload"]["code"] == "business_hours_conflict"
         assert not any(frame["type"] == "business_hours_changed" for frame in bob.pending)
         assert alice.request(update, {**request, "revision": 1})["payload"] == saved
+        now = datetime(2026, 7, 20, 14, tzinfo=timezone.utc).timestamp()
+        assert bob.request(peer_hours, alice_chat)["payload"] == {
+            "available": True, "timezone": "America/New_York", "week": expected, "open_now": True,
+        }
+        now += 2 * 3600
+        assert not bob.request(peer_hours, alice_chat)["payload"]["open_now"]
+        assert alice.request(MessageType.BLOCK_USER_REQUEST, {"target_user_id": "u_bob"})["type"] != "error"
+        assert bob.request(peer_hours, alice_chat)["payload"]["code"] == "blocked_by_recipient"
+        assert alice.request(MessageType.UNBLOCK_USER_REQUEST, {"target_user_id": "u_bob"})["type"] != "error"
+        assert bob.request(peer_hours, alice_chat)["payload"]["available"]
 
     restored = ServerApplication(**storage)
     with local_server(restored) as endpoint, Peer(endpoint) as alice:
@@ -61,6 +74,9 @@ def verify(**storage):
         assert alice.request(get, {})["payload"] == saved
         disabled = alice.request(update, {**request, "enabled": False, "revision": 1})["payload"]
         assert not disabled["enabled"] and disabled["week"] == expected and disabled["revision"] == 2
+        with Peer(endpoint) as bob:
+            bob.login("bob")
+            assert bob.request(peer_hours, alice_chat)["payload"] == {"available": False}
 
     with local_server(ServerApplication(**storage)) as endpoint, Peer(endpoint) as alice:
         alice.login("alice")
