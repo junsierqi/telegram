@@ -153,6 +153,18 @@ int main(int argc, char** argv) {
         bob.await_message(b, sent.message_id);
         require(message(b, sent.message_id).text == original_text(), "Actual push changed text");
         require(message(b, sent.message_id).formatting.spans.size() == 1, "Actual push lost message formatting");
+        backend::PollSettings settings;
+        settings.photo_b64 =
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMQVVgLAAEwAOPvCBQSAAAAAElFTkSuQmCC";
+        const auto poll = alice.api->create_configured_poll(peer, "Shared core photo poll", {"Yes", "No"}, false, settings);
+        require(poll.ok && poll.poll && poll.created && !poll.attachment_id.empty() && poll.mime_type == "image/png",
+                "The real poll response lost its photo descriptor");
+        a.apply_poll_update(poll);
+        bob.await_message(b, poll.message_id);
+        const auto& pushed = message(b, poll.message_id);
+        require(pushed.attachment_id == poll.attachment_id && pushed.filename == poll.filename
+                && pushed.mime_type == poll.mime_type && pushed.size_bytes == poll.size_bytes && pushed.poll,
+                "The real poll push lost its photo or voting controls");
         catch_up(alice, a); catch_up(bob, b);
         require(a.save_to_file((directory / "alice.json").string()) && b.save_to_file((directory / "bob.json").string()), "Cache save failed");
         alice.api->disconnect(); bob.api->disconnect();
@@ -164,6 +176,16 @@ int main(int argc, char** argv) {
         recover(bob, restored_b, directory / "bob.json", port_number(new_port), original, offline);
         require(restored_a.current_user_id() == "u_alice" && restored_a.account_scope() == "core-chain/alice", "Cache account identity lost");
         require(restored_b.current_user_id() == "u_bob" && restored_b.account_scope() == "core-chain/bob", "Bob cache identity lost");
+        const auto& saved_poll = message(restored_b, poll.message_id);
+        require(saved_poll.attachment_id == poll.attachment_id && saved_poll.poll && saved_poll.size_bytes == poll.size_bytes,
+                "The restored poll lost its photo or voting controls");
+        const auto photo = bob.api->fetch_attachment(saved_poll.attachment_id);
+        require(photo.ok && photo.content.starts_with("\x89PNG\r\n\x1a\n")
+                && photo.content.size() == static_cast<std::size_t>(poll.size_bytes),
+                "The restarted service could not deliver the poll photo");
+        const auto vote = bob.api->vote_poll(peer, poll.message_id, {1});
+        require(vote.ok && vote.poll && vote.poll->my_choices == std::vector<int>{1},
+                "The restored poll rejected a valid vote");
         require(restored_a.delivery_state(peer, original).state == chat::DeliveryState::Read, "Shared core delivery state missed read marker");
         require(message(restored_a, original).formatting.spans.size() == 1
             && message(restored_b, original).formatting.spans.size() == 1, "Cache or restart lost message formatting");
