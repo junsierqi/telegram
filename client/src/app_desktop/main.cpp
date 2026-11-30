@@ -36364,7 +36364,6 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         if (quick_reply_suggestions_ && !project_quick_reply_chat()) quick_reply_suggestions_->hide();
         if (quick_reply_suggestions_ && store_.selected_conversation_id() != quick_reply_suggestion_conversation_)
             quick_reply_suggestions_->hide();
-        refresh_native_window_title();
         const auto restoreEmojiDock=qScopeGuard([this]{sync_emoji_dock();});
         if(native_emoji_popup_){
             if(native_emoji_actor_valid_&&!native_emoji_actor_valid_()){emoji_dock_enabled_=false;detach_emoji_selector(true);native_emoji_popup_->hide();native_emoji_popup_->deleteLater();native_emoji_popup_=nullptr;native_emoji_actor_valid_={};}
