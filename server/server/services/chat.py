@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import heapq
 import hashlib
 import re
 import secrets
@@ -82,11 +83,13 @@ class _UploadSession:
 class ChatService:
     def __init__(self, state: InMemoryState, attachment_store: AttachmentBlobStore | None = None, *,
                  archive_service: ArchiveService | None = None,
-                 on_preference_change: Callable[[str, ConversationPreferencesChangedPayload], None] | None = None) -> None:
+                 on_preference_change: Callable[[str, ConversationPreferencesChangedPayload], None] | None = None,
+                 on_scheduled_delivery: Callable[[MessageDeliverPayload], None] | None = None) -> None:
         self._state = state
         self._attachment_store = attachment_store or AttachmentBlobStore(None)
         self._archive_service = archive_service
         self._on_preference_change = on_preference_change
+        self._on_scheduled_delivery = on_scheduled_delivery
         self._message_counter = self._next_message_counter()
         self._conversation_counter = self._next_conversation_counter()
         self._attachment_counter = self._next_attachment_counter()
@@ -94,6 +97,13 @@ class ChatService:
         self._uploads: dict[str, _UploadSession] = {}
         self._membership_lock = threading.Lock()
         self._delivery_lock = threading.RLock()
+        self._scheduled = [
+            (int(message.get("scheduled_at_ms", 0) or 0), conversation.conversation_id, message["message_id"])
+            for conversation in self._state.conversations.values()
+            for message in conversation.messages
+            if message.get("scheduled") and not message.get("deleted")
+        ]
+        heapq.heapify(self._scheduled)
 
     def describe(self) -> str:
         return "chat service ready for conversation membership, message persistence and fan-out"
@@ -168,14 +178,14 @@ class ChatService:
         if not text.strip():
             raise ServiceError(ErrorCode.EMPTY_MESSAGE)
         if reply_to_message_id:
-            reply_to = self._find_message(conversation, reply_to_message_id)
+            reply_to = self._find_visible_message(conversation, reply_to_message_id)
             if reply_to.get("deleted"):
                 raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
         now_ms = self._now_ms()
         scheduled_at_ms = max(0, int(scheduled_at_ms or 0))
         is_scheduled = scheduled_at_ms > now_ms
         message = {
-            "message_id": f"msg_{self._message_counter}",
+            "message_id": self._allocate_message_id(),
             "sender_user_id": sender_user_id,
             "text": text,
             "created_at_ms": scheduled_at_ms if is_scheduled else now_ms,
@@ -185,7 +195,6 @@ class ChatService:
         }
         if reply_to_message_id:
             message["reply_to_message_id"] = reply_to_message_id
-        self._message_counter += 1
         self._commit_new_message(conversation, message, now_ms)
         return MessageDeliverPayload(
             conversation_id=conversation_id,
@@ -218,6 +227,10 @@ class ChatService:
                     except Exception:
                         conversation.messages.remove(message)
                         raise
+                if message.get("scheduled"):
+                    heapq.heappush(self._scheduled, (
+                        message["scheduled_at_ms"], conversation.conversation_id, message["message_id"],
+                    ))
         except Exception:
             raise ServiceError(ErrorCode.UNKNOWN, "Could not save the message. Try again.") from None
         if self._on_preference_change is not None:
@@ -250,20 +263,18 @@ class ChatService:
         )
         now_ms = self._now_ms()
         user_message = {
-            "message_id": f"msg_{self._message_counter}",
+            "message_id": self._allocate_message_id(),
             "sender_user_id": sender_user_id,
             "text": normalized,
             "created_at_ms": now_ms,
         }
-        self._message_counter += 1
         service_message = {
-            "message_id": f"msg_{self._message_counter}",
+            "message_id": self._allocate_message_id(),
             "sender_user_id": "telegram",
             "text": reply_text,
             "created_at_ms": now_ms + 1,
             "reply_to_message_id": user_message["message_id"],
         }
-        self._message_counter += 1
         conversation.messages.append(user_message)
         conversation.messages.append(service_message)
         self._record_change(
@@ -294,45 +305,74 @@ class ChatService:
     def release_due_scheduled(self, *, now_ms: int | None = None) -> list[MessageDeliverPayload]:
         now = self._now_ms() if now_ms is None else int(now_ms)
         released: list[MessageDeliverPayload] = []
-        for conversation in self._state.conversations.values():
-            for message in conversation.messages:
-                if not bool(message.get("scheduled", False)):
+        deferred = []
+        archive_updates = []
+        with self._delivery_lock:
+            while self._scheduled and self._scheduled[0][0] <= now:
+                due_at, conversation_id, message_id = heapq.heappop(self._scheduled)
+                conversation = self._state.conversations.get(conversation_id)
+                if conversation is None:
                     continue
-                due_at = int(message.get("scheduled_at_ms", 0) or 0)
-                if due_at > now:
-                    continue
-                sender_id = str(message.get("sender_user_id", ""))
                 try:
-                    self.require_message_delivery(conversation.conversation_id, sender_id)
+                    message = self._find_message(conversation, message_id)
                 except ServiceError:
-                    # Keep the scheduled item pending while delivery is denied.
                     continue
-                message["scheduled"] = False
-                message["scheduled_at_ms"] = 0
-                message["created_at_ms"] = due_at if due_at > 0 else now
-                self._record_change(
-                    conversation,
-                    kind="message_deliver",
-                    message_id=str(message.get("message_id", "")),
-                    sender_user_id=str(message.get("sender_user_id", "")),
-                    text=str(message.get("text", "")),
-                    reply_to_message_id=str(message.get("reply_to_message_id", "")),
-                    silent=bool(message.get("silent", False)),
-                )
-                released.append(
-                    MessageDeliverPayload(
-                        conversation_id=conversation.conversation_id,
-                        message_id=str(message.get("message_id", "")),
-                        sender_user_id=str(message.get("sender_user_id", "")),
-                        text=str(message.get("text", "")),
-                        created_at_ms=int(message.get("created_at_ms", 0)),
-                        reply_to_message_id=str(message.get("reply_to_message_id", "")),
-                        silent=bool(message.get("silent", False)),
-                    )
-                )
-        if released:
-            self._state.save_runtime_state()
+                if not message.get("scheduled") or message.get("deleted"):
+                    continue
+                try:
+                    self.require_message_delivery(conversation_id, message["sender_user_id"])
+                    event, updates = self._deliver_scheduled_message(conversation, message, due_at, now)
+                except ServiceError:
+                    deferred.append((due_at, conversation_id, message_id))
+                    continue
+                released.append(event)
+                archive_updates.extend(updates.items())
+            for entry in deferred:
+                heapq.heappush(self._scheduled, entry)
+        if self._on_preference_change is not None:
+            for user, value in archive_updates:
+                self._on_preference_change(user, value)
+        if self._on_scheduled_delivery is not None:
+            for event in released:
+                self._on_scheduled_delivery(event)
         return released
+
+    def _deliver_scheduled_message(self, conversation: ConversationRecord, message: dict,
+                                   due_at: int, now: int) -> tuple[MessageDeliverPayload, dict]:
+        preferences = (
+            self._archive_service.incoming_message(
+                conversation, message["sender_user_id"],
+                first=not any(not item.get("scheduled") for item in conversation.messages),
+                now_ms=now,
+            )
+            if self._archive_service is not None else nullcontext({})
+        )
+        timestamp = due_at if due_at > 0 else now
+        try:
+            with preferences as changes:
+                previous = dict(message)
+                message.update(scheduled=False, scheduled_at_ms=0, created_at_ms=timestamp)
+                sequence, prior_changes = conversation.change_seq, list(conversation.changes)
+                try:
+                    self._record_change(
+                        conversation, kind="message_deliver", message_id=message["message_id"],
+                        sender_user_id=message["sender_user_id"], text=message["text"],
+                        reply_to_message_id=str(message.get("reply_to_message_id", "")),
+                        silent=bool(message.get("silent")),
+                    )
+                    self._state.save_runtime_state()
+                except Exception:
+                    message.clear()
+                    message.update(previous)
+                    conversation.change_seq, conversation.changes = sequence, prior_changes
+                    raise
+        except Exception:
+            raise ServiceError(ErrorCode.UNKNOWN, "Could not release the scheduled message.") from None
+        return MessageDeliverPayload(
+            conversation_id=conversation.conversation_id, message_id=message["message_id"],
+            sender_user_id=message["sender_user_id"], text=message["text"], created_at_ms=timestamp,
+            reply_to_message_id=str(message.get("reply_to_message_id", "")), silent=bool(message.get("silent")),
+        ), changes
 
     # ---- chunked upload (M88) ----
 
@@ -438,8 +478,7 @@ class ChatService:
             content_b64=inline_b64,
             storage_key=storage_key,
         )
-        message_id = f"msg_{self._message_counter}"
-        self._message_counter += 1
+        message_id = self._allocate_message_id()
         message = {
             "message_id": message_id,
             "sender_user_id": user_id,
@@ -503,8 +542,7 @@ class ChatService:
             storage_key=storage_key,
         )
 
-        message_id = f"msg_{self._message_counter}"
-        self._message_counter += 1
+        message_id = self._allocate_message_id()
         message = {
             "message_id": message_id,
             "sender_user_id": sender_user_id,
@@ -1171,30 +1209,31 @@ class ChatService:
         message_id: str,
         new_text: str,
     ) -> MessageEditedPayload:
-        conversation = self.require_post_management(conversation_id, actor_user_id)
-        message = self._find_message(conversation, message_id)
-        if message["sender_user_id"] != actor_user_id and conversation.effective_peer_kind != "channel":
-            raise ServiceError(ErrorCode.MESSAGE_EDIT_DENIED)
-        if message.get("deleted"):
-            raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
-        if not new_text.strip():
-            raise ServiceError(ErrorCode.EMPTY_MESSAGE)
-        message["text"] = new_text
-        message["edited"] = True
-        self._record_change(
-            conversation,
-            kind="message_edited",
-            message_id=message_id,
-            sender_user_id=actor_user_id,
-            text=new_text,
-        )
-        self._state.save_runtime_state()
-        return MessageEditedPayload(
-            conversation_id=conversation_id,
-            message_id=message_id,
-            text=new_text,
-            sender_user_id=actor_user_id,
-        )
+        with self._delivery_lock:
+            conversation = self.require_post_management(conversation_id, actor_user_id)
+            message = self._find_visible_message(conversation, message_id, actor_user_id)
+            if message["sender_user_id"] != actor_user_id and conversation.effective_peer_kind != "channel":
+                raise ServiceError(ErrorCode.MESSAGE_EDIT_DENIED)
+            if message.get("deleted"):
+                raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
+            if not new_text.strip():
+                raise ServiceError(ErrorCode.EMPTY_MESSAGE)
+            scheduled = bool(message.get("scheduled"))
+            with self._save_message_mutation(conversation, message):
+                message["text"] = new_text
+                message["edited"] = True
+                if not scheduled:
+                    self._record_change(
+                        conversation, kind="message_edited", message_id=message_id,
+                        sender_user_id=actor_user_id, text=new_text,
+                    )
+            return MessageEditedPayload(
+                conversation_id=conversation_id,
+                message_id=message_id,
+                text=new_text,
+                sender_user_id=actor_user_id,
+                scheduled=scheduled,
+            )
 
     def delete_message(
         self,
@@ -1203,26 +1242,40 @@ class ChatService:
         actor_user_id: str,
         message_id: str,
     ) -> MessageDeletedPayload:
-        conversation = self.require_post_management(conversation_id, actor_user_id)
-        message = self._find_message(conversation, message_id)
-        if message["sender_user_id"] != actor_user_id and conversation.effective_peer_kind != "channel":
-            raise ServiceError(ErrorCode.MESSAGE_DELETE_DENIED)
-        if message.get("deleted"):
-            raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
-        message["deleted"] = True
-        message["text"] = ""
-        self._record_change(
-            conversation,
-            kind="message_deleted",
-            message_id=message_id,
-            sender_user_id=actor_user_id,
-        )
-        self._state.save_runtime_state()
-        return MessageDeletedPayload(
-            conversation_id=conversation_id,
-            message_id=message_id,
-            sender_user_id=actor_user_id,
-        )
+        with self._delivery_lock:
+            conversation = self.require_post_management(conversation_id, actor_user_id)
+            message = self._find_visible_message(conversation, message_id, actor_user_id)
+            if message["sender_user_id"] != actor_user_id and conversation.effective_peer_kind != "channel":
+                raise ServiceError(ErrorCode.MESSAGE_DELETE_DENIED)
+            if message.get("deleted"):
+                raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
+            scheduled = bool(message.get("scheduled"))
+            with self._save_message_mutation(conversation, message):
+                message["deleted"] = True
+                message["text"] = ""
+                if not scheduled:
+                    self._record_change(
+                        conversation, kind="message_deleted", message_id=message_id, sender_user_id=actor_user_id,
+                    )
+            return MessageDeletedPayload(
+                conversation_id=conversation_id,
+                message_id=message_id,
+                sender_user_id=actor_user_id,
+                scheduled=scheduled,
+            )
+
+    @contextmanager
+    def _save_message_mutation(self, conversation: ConversationRecord, message: dict):
+        previous = dict(message)
+        sequence, changes = conversation.change_seq, list(conversation.changes)
+        try:
+            yield
+            self._state.save_runtime_state()
+        except Exception:
+            message.clear()
+            message.update(previous)
+            conversation.change_seq, conversation.changes = sequence, changes
+            raise ServiceError(ErrorCode.UNKNOWN, "Could not save the message change. Try again.") from None
 
     def forward_message(
         self,
@@ -1234,14 +1287,14 @@ class ChatService:
     ) -> MessageDeliverPayload:
         source_conversation = self._require_participant(source_conversation_id, actor_user_id)
         target_conversation = self.require_message_delivery(target_conversation_id, actor_user_id)
-        source = self._find_message(source_conversation, source_message_id)
+        source = self._find_visible_message(source_conversation, source_message_id)
         if source.get("deleted"):
             raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
         text = str(source.get("text", ""))
         if not text.strip() and not source.get("attachment_id"):
             raise ServiceError(ErrorCode.EMPTY_MESSAGE)
         message = {
-            "message_id": f"msg_{self._message_counter}",
+            "message_id": self._allocate_message_id(),
             "sender_user_id": actor_user_id,
             "text": text,
             "created_at_ms": self._now_ms(),
@@ -1251,7 +1304,6 @@ class ChatService:
         }
         if source.get("attachment_id"):
             message["attachment_id"] = str(source.get("attachment_id", ""))
-        self._message_counter += 1
         self._commit_new_message(target_conversation, message, int(message["created_at_ms"]))
         filename, mime_type, size_bytes = self._attachment_meta(message)
         return MessageDeliverPayload(
@@ -1278,7 +1330,7 @@ class ChatService:
         emoji: str,
     ) -> MessageReactionUpdatedPayload:
         conversation = self._require_participant(conversation_id, actor_user_id)
-        message = self._find_message(conversation, message_id)
+        message = self._find_visible_message(conversation, message_id)
         if message.get("deleted"):
             raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
         emoji = emoji.strip()
@@ -1325,7 +1377,7 @@ class ChatService:
         pinned: bool,
     ) -> MessagePinUpdatedPayload:
         conversation = self.require_post_management(conversation_id, actor_user_id)
-        message = self._find_message(conversation, message_id)
+        message = self._find_visible_message(conversation, message_id)
         if message.get("deleted"):
             raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
         message["pinned"] = bool(pinned)
@@ -1443,6 +1495,12 @@ class ChatService:
         page = matches[offset: offset + limit]
         next_offset = offset + len(page)
         return page, next_offset, next_offset < len(matches)
+
+    def _find_visible_message(self, conversation: ConversationRecord, message_id: str, scheduled_owner: str = "") -> dict:
+        message = self._find_message(conversation, message_id)
+        if message.get("scheduled") and (not scheduled_owner or scheduled_owner != message["sender_user_id"]):
+            raise ServiceError(ErrorCode.UNKNOWN_MESSAGE)
+        return message
 
     def _find_message(self, conversation: ConversationRecord, message_id: str) -> dict:
         for message in conversation.messages:
@@ -1755,6 +1813,12 @@ class ChatService:
 
     def _now_ms(self) -> int:
         return int(time.time() * 1000)
+
+    def _allocate_message_id(self) -> str:
+        with self._delivery_lock:
+            message_id = f"msg_{self._message_counter}"
+            self._message_counter += 1
+            return message_id
 
     def _next_message_counter(self) -> int:
         highest = 1

@@ -1206,6 +1206,7 @@ class MessageEditedPayload:
     text: str
     sender_user_id: str
     edited: bool = True
+    scheduled: bool = False
 
 
 @dataclass(slots=True)
@@ -1220,6 +1221,7 @@ class MessageDeletedPayload:
     message_id: str
     sender_user_id: str
     deleted: bool = True
+    scheduled: bool = False
 
 
 @dataclass(slots=True)

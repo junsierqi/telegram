@@ -64,6 +64,7 @@ from .protocol import (
     ProfileBioUpdateRequestPayload,
     ProfileUsernamePayload,
     MessageDeleteRequestPayload,
+    MessageDeliverPayload,
     MessageEditRequestPayload,
     MessageForwardRequestPayload,
     MessagePinRequestPayload,
@@ -209,6 +210,7 @@ class ServerApplication:
         self.chat_service = ChatService(
             self.state, attachment_store=AttachmentBlobStore(attachment_dir),
             archive_service=self.archive_service, on_preference_change=self._push_delivery_preferences,
+            on_scheduled_delivery=self._push_scheduled_delivery,
         )
         # M116: optional Redis hot-state cache. Default None preserves the
         # pre-M116 direct-state read path; callers (server/main.py) bind a
@@ -1486,8 +1488,7 @@ class ServerApplication:
                     message_id=payload.message_id,
                     new_text=payload.text,
                 )
-                self._fanout_to_conversation(
-                    conversation_id=payload.conversation_id,
+                self._fanout_message_mutation(
                     origin_session_id=session_id,
                     actor_user_id=session.user_id,
                     message_type=MessageType.MESSAGE_EDITED,
@@ -1517,8 +1518,7 @@ class ServerApplication:
                     actor_user_id=session.user_id,
                     message_id=payload.message_id,
                 )
-                self._fanout_to_conversation(
-                    conversation_id=payload.conversation_id,
+                self._fanout_message_mutation(
                     origin_session_id=session_id,
                     actor_user_id=session.user_id,
                     message_type=MessageType.MESSAGE_DELETED,
@@ -2771,6 +2771,27 @@ class ServerApplication:
             payload=ConversationAccessRevokedPayload(conversation_id=conversation_id),
             correlation_id=f"push_revoke_{conversation_id}_{former_member}",
         )
+
+    def _fanout_message_mutation(self, *, origin_session_id: str, actor_user_id: str, message_type: MessageType,
+                                 payload: Any, correlation_id: str) -> None:
+        common = dict(origin_session_id=origin_session_id, actor_user_id=actor_user_id,
+                      message_type=message_type, payload=payload, correlation_id=correlation_id)
+        if payload.scheduled:
+            self._fanout_to_users(user_ids=[actor_user_id], **common)
+        else:
+            self._fanout_to_conversation(conversation_id=payload.conversation_id, **common)
+
+    def _push_scheduled_delivery(self, delivery: MessageDeliverPayload) -> None:
+        self._fanout_to_conversation(
+            conversation_id=delivery.conversation_id, origin_session_id="", actor_user_id=delivery.sender_user_id,
+            message_type=MessageType.MESSAGE_DELIVER, payload=delivery,
+            correlation_id=f"push_{delivery.message_id}",
+        )
+        if not delivery.silent:
+            self._enqueue_mock_pushes_for_offline_recipients(
+                conversation_id=delivery.conversation_id, sender_user_id=delivery.sender_user_id,
+                body_summary=delivery.text[:80],
+            )
 
     def _push_delivery_preferences(self, user_id: str, value: ConversationPreferencesChangedPayload) -> None:
         self._fanout_to_users(

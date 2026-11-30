@@ -6,6 +6,7 @@ and scheduled sends stay hidden from sync until their due timestamp.
 """
 from __future__ import annotations
 
+import tempfile
 import time
 from pathlib import Path
 import sys
@@ -14,6 +15,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from server.server.app import ServerApplication  # noqa: E402
 from server.server.protocol import MessageType, make_envelope  # noqa: E402
+from scripts.validate_channel_service import snapshot  # noqa: E402
+from scripts.validate_connection_resume import Peer, local_server  # noqa: E402
 
 
 def _login(app: ServerApplication, user: str, password: str, device: str, seq: int) -> dict:
@@ -107,10 +110,65 @@ def scenario_scheduled_send_hidden_until_due() -> None:
     print("[ok ] future message is hidden, then visible after due release")
 
 
+def check_live_schedule(**storage) -> None:
+    """The transport broadcasts once at the due time, including after a restart."""
+    now = 100_000
+    target = "conv_alice_bob"
+    app = ServerApplication(**storage)
+    app.chat_service._now_ms = lambda: now
+    with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
+        alice.login("alice")
+        bob.login("bob")
+        saved = alice.request(MessageType.MESSAGE_SEND, {
+            "conversation_id": target, "text": "Persistent scheduled message",
+            "scheduled_at_ms": now + 5000, "silent": True,
+        })["payload"]
+        canceled = alice.request(MessageType.MESSAGE_SEND, {
+            "conversation_id": target, "text": "Canceled scheduled message", "scheduled_at_ms": now + 4000,
+        })["payload"]
+        canceled_response = alice.request(MessageType.MESSAGE_DELETE, {
+            "conversation_id": target, "message_id": canceled["message_id"],
+        })
+        assert canceled_response["type"] == "message_deleted"
+        assert saved["scheduled"] and saved["silent"]
+        denied = bob.request(MessageType.MESSAGE_EDIT, {
+            "conversation_id": target, "message_id": saved["message_id"], "text": "foreign change",
+        })
+        assert denied["type"] == "error" and denied["payload"]["code"] == "unknown_message"
+        edited = alice.request(MessageType.MESSAGE_EDIT, {
+            "conversation_id": target, "message_id": saved["message_id"], "text": "Edited before delivery",
+        })
+        assert edited["type"] == "message_edited" and edited["payload"]["scheduled"]
+        assert not any(msg["message_id"] == saved["message_id"] for msg in snapshot(bob, target)["messages"])
+        assert not any(frame["type"] in ("message_edited", "message_deleted") for frame in bob.pending)
+        visible = bob.request(MessageType.CONVERSATION_SYNC, {"versions": {target: 0}})["payload"]["conversations"]
+        assert not any(change["message_id"] in (saved["message_id"], canceled["message_id"])
+                       for row in visible for change in row["changes"])
+
+    restarted = ServerApplication(**storage)
+    restarted.chat_service._now_ms = lambda: now
+    with local_server(restarted) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
+        alice.login("alice")
+        bob.login("bob")
+        now += 5001
+        for peer in (alice, bob):
+            event = peer.expect_delivery(saved["message_id"])
+            assert not event["scheduled"] and event["scheduled_at_ms"] == 0
+            assert event["created_at_ms"] == 105_000 and event["silent"] and event["text"] == "Edited before delivery"
+        stored = snapshot(bob, target)["messages"]
+        assert sum(msg["message_id"] == saved["message_id"] for msg in stored) == 1
+        assert all(msg["message_id"] != canceled["message_id"] for msg in stored)
+        assert restarted.chat_service.release_due_scheduled(now_ms=now) == []
+
+
 def main() -> int:
     scenario_silent_send_suppresses_offline_push()
     scenario_scheduled_send_hidden_until_due()
-    print("\nAll 2/2 composer scheduled/silent scenarios passed.")
+    with tempfile.TemporaryDirectory(prefix="telegram-scheduled-delivery-") as directory:
+        check_live_schedule(db_file=str(Path(directory) / "runtime.sqlite3"))
+        check_live_schedule(state_file=str(Path(directory) / "runtime.json"))
+    print("[ok ] scheduled and canceled messages survived SQLite/JSON restart and ran without a new request")
+    print("\nAll 3/3 composer scheduled/silent scenarios passed.")
     return 0
 
 
