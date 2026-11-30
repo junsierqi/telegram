@@ -35494,12 +35494,12 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                         && !member->fetch_attachment(shared_photo).ok, "the service still granted the cached photo identifier after revoke");
                 modal_host_->dismissAll();
 
-                QImage peer_photo(48, 48, QImage::Format_RGB32);
+                QImage peer_photo_fixture(48, 48, QImage::Format_RGB32);
                 const QColor peer_photo_color("#8b3c7e");
-                peer_photo.fill(peer_photo_color);
+                peer_photo_fixture.fill(peer_photo_color);
                 QByteArray peer_photo_bytes;
                 QBuffer peer_photo_buffer(&peer_photo_bytes);
-                require(peer_photo_buffer.open(QIODevice::WriteOnly) && peer_photo.save(&peer_photo_buffer, "PNG")
+                require(peer_photo_buffer.open(QIODevice::WriteOnly) && peer_photo_fixture.save(&peer_photo_buffer, "PNG")
                         && member->upload_avatar({}, peer_photo_bytes.toStdString()).ok, "the other profile could not upload its photo");
                 store_.set_selected_conversation("conv_alice_bob");
                 conversation_->setText("conv_alice_bob");
