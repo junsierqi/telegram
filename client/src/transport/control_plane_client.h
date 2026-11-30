@@ -259,6 +259,8 @@ public:
         const std::string& before = {}) override;
     [[nodiscard]] backend::StoryPhotoResult story_photo(const std::string& id, bool mark_viewed) override;
     [[nodiscard]] backend::StoryResult manage_story(const std::string& id, const std::string& operation) override;
+    [[nodiscard]] backend::NotificationRules notification_rules(
+        const std::optional<backend::NotificationRulesUpdate>& update = {}) override;
     [[nodiscard]] AckResult account_delete(const std::string& password,
                                            const std::string& two_fa_code = {});
     [[nodiscard]] backend::BlockedUsersResult list_blocked_users() override;

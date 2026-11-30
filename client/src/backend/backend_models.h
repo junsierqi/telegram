@@ -612,6 +612,30 @@ struct StoryPhotoResult : AckResult {
     std::string contents;
 };
 
+struct NotificationException {
+    std::string conversation_id;
+    std::string category;
+    std::optional<long long> muted_until_ms;
+    bool sound_enabled {true};
+    std::optional<bool> preview_enabled;
+    bool remove {false};
+};
+
+struct NotificationRules : AckResult {
+    int revision {0};
+    bool account_enabled {true};
+    bool account_previews {true};
+    std::map<std::string, bool> categories;
+    std::vector<NotificationException> exceptions;
+};
+
+struct NotificationRulesUpdate {
+    int revision {0};
+    std::string category;
+    std::optional<bool> enabled;
+    std::vector<NotificationException> exceptions;
+};
+
 struct PollActionResult {
     bool ok {false};
     std::string conversation_id;

@@ -72,6 +72,7 @@ class ErrorCode(StrEnum):
     CHAT_FOLDERS_CONFLICT = "chat_folders_conflict"
     INVALID_ARCHIVE_SETTINGS = "invalid_archive_settings"
     ARCHIVE_SETTINGS_CONFLICT = "archive_settings_conflict"
+    NOTIFICATION_RULES_CONFLICT = "notification_rules_conflict"
     CONTACT_SELF_NOT_ALLOWED = "contact_self_not_allowed"
     CONTACT_ALREADY_ADDED = "contact_already_added"
     CONTACT_NOT_PRESENT = "contact_not_present"
@@ -197,6 +198,7 @@ _ERROR_MESSAGES: dict[ErrorCode, str] = {
     ErrorCode.CHAT_FOLDERS_CONFLICT: "Your chat folders changed on another device. Reload and try again.",
     ErrorCode.INVALID_ARCHIVE_SETTINGS: "Choose valid archive settings.",
     ErrorCode.ARCHIVE_SETTINGS_CONFLICT: "Your archive settings changed on another device. Reload and try again.",
+    ErrorCode.NOTIFICATION_RULES_CONFLICT: "Notification rules changed on another device. Reload and try again.",
     ErrorCode.CONTACT_SELF_NOT_ALLOWED: "A user cannot add themselves as a contact.",
     ErrorCode.CONTACT_ALREADY_ADDED: "That user is already in your contact list.",
     ErrorCode.CONTACT_NOT_PRESENT: "That user is not in your contact list.",
@@ -390,6 +392,10 @@ class MessageType(StrEnum):
     CHAT_FOLDERS_UPDATE_REQUEST = "chat_folders_update_request"
     CHAT_FOLDERS_RESPONSE = "chat_folders_response"
     ARCHIVE_SETTINGS_GET_REQUEST = "archive_settings_get_request"
+    NOTIFICATION_RULES_GET_REQUEST = "notification_rules_get_request"
+    NOTIFICATION_RULES_UPDATE_REQUEST = "notification_rules_update_request"
+    NOTIFICATION_RULES_RESPONSE = "notification_rules_response"
+    NOTIFICATION_RULES_CHANGED = "notification_rules_changed"
     ARCHIVE_SETTINGS_UPDATE_REQUEST = "archive_settings_update_request"
     ARCHIVE_SETTINGS_RESPONSE = "archive_settings_response"
     CONVERSATION_PREFERENCES_CHANGED = "conversation_preferences_changed"
@@ -873,6 +879,14 @@ class ContactShareResponsePayload:
 @dataclass(slots=True)
 class ContactListResponsePayload:
     contacts: list[ContactDescriptor]
+
+
+@dataclass(slots=True)
+class NotificationRulesUpdateRequestPayload:
+    revision: int
+    category: str
+    enabled: bool | None
+    exceptions: list[dict[str, Any]]
 
 
 @dataclass(slots=True)
@@ -2149,6 +2163,13 @@ def parse_request(message: dict[str, Any]) -> RequestMessage:
 
 
 def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) -> Any:
+    if message_type == MessageType.NOTIFICATION_RULES_GET_REQUEST:
+        return {}
+    if message_type == MessageType.NOTIFICATION_RULES_UPDATE_REQUEST:
+        return NotificationRulesUpdateRequestPayload(
+            payload.get("revision", -1), payload.get("category", ""), payload.get("enabled"),
+            payload.get("exceptions", []),
+        )
     if message_type == MessageType.LOGIN_REQUEST:
         return LoginRequestPayload(
             username=payload["username"],

@@ -9915,7 +9915,11 @@ private:
         const char* borders[]={"#f1f1f1","#f1f1f1","#17212b","#282e33"},*service[]={"#168acd","#168acd","#73b9f5","#ebebeb"};
         const auto border=desktop_ui::design::colorize_theme_color(QColor(borders[scheme]),variant); const auto hiddenInk=desktop_ui::design::colorize_theme_color(QColor(service[scheme]),variant);
         notice->setStyleSheet(QString("QPushButton#desktopNotification {background:%1;border:1px solid %2;border-radius:0;padding:0;}").arg(QString::fromUtf8(theme.surface),border.name()));
-        const bool names=QSettings().value("notifications/Show sender names",true).toBool(); const bool previews=names && QSettings().value("notifications/Show message previews",true).toBool();
+        const bool names=QSettings().value("notifications/Show sender names",true).toBool();
+        const auto rule=project_notification_exception(conversation.conversation_id,{});
+        const auto* settings=project_notification_rules();
+        const bool previews=names && (!settings || settings->account_previews) && rule.preview_enabled.value_or(true)
+            && QSettings().value("notifications/Show message previews",true).toBool();
         const bool reminder=message.scheduled && is_saved_messages_peer(conversation);
         auto* photo=notice->findChild<QLabel*>("notificationPhoto"); if(!photo) { photo=new QLabel(notice); photo->setObjectName("notificationPhoto"); } photo->setGeometry(9,9,62,62); photo->setAttribute(Qt::WA_TransparentForMouseEvents); photo->setPixmap(names ? reminder ? native_saved_messages_avatar(62,notice->devicePixelRatioF()) : avatar_pixmap_for(peer_avatar_seed(conversation),peer_display_title(conversation),62) : QIcon(":/native/art/logo_256_no_margin.png").pixmap(QSize(62,62),notice->devicePixelRatioF()));
         if(auto* calendar=notice->findChild<QLabel*>("notificationScheduledIcon")) calendar->hide(); if(auto* type=notice->findChild<QLabel*>("notificationChatType")) type->hide();
@@ -9980,6 +9984,74 @@ private:
         if(until>0 && until<=QDateTime::currentMSecsSinceEpoch()) { prefs.remove(untilKey); prefs.setValue("notifications/"+category,true); return true; }
         return prefs.value("notifications/"+category,true).toBool() && until<=0;
     }
+
+    struct ProjectNotificationState {
+        std::weak_ptr<backend::ChatBackend> provider;
+        long long generation = -1;
+        std::string actor;
+        backend::NotificationRules rules;
+    };
+    ProjectNotificationState project_notification_state_;
+
+    const backend::NotificationRules* project_notification_rules() const {
+        const auto& state = project_notification_state_;
+        return state.rules.ok && state.provider.lock() == client_ && state.generation == session_generation_
+            && state.actor == store_.current_user_id() ? &state.rules : nullptr;
+    }
+
+    static std::string project_notification_category(const QString& category) {
+        if (category == "Groups") return "groups";
+        if (category == "Channels") return "channels";
+        return "private";
+    }
+
+    void save_project_notification_snapshot(const backend::NotificationRules& rules) {
+        const auto* previous = project_notification_rules();
+        if (rules.ok && (!previous || rules.revision >= previous->revision)) {
+            project_notification_state_ = {client_, static_cast<long long>(session_generation_), store_.current_user_id(), rules};
+            refresh_native_notification_displays();
+        }
+    }
+
+    void refresh_project_notification_rules() {
+        if (!uses_project_backend() || store_.current_user_id().empty()) return;
+        const auto provider = client_;
+        const auto generation = session_generation_;
+        const auto actor = store_.current_user_id();
+        std::thread([guard = QPointer<DesktopWindow>(this), provider, generation, actor] {
+            const auto rules = provider->notification_rules();
+            QMetaObject::invokeMethod(qApp, [guard, provider, generation, actor, rules] {
+                if (guard && !guard->shutting_down_ && guard->client_ == provider && guard->session_generation_ == generation
+                        && guard->store_.current_user_id() == actor) guard->save_project_notification_snapshot(rules);
+            }, Qt::QueuedConnection);
+        }).detach();
+    }
+
+    backend::NotificationException project_notification_exception(const std::string& conversation, const std::string& category) const {
+        if (const auto* rules = project_notification_rules()) {
+            for (const auto& entry : rules->exceptions) if (entry.conversation_id == conversation) return entry;
+        }
+        backend::NotificationException result;
+        result.conversation_id = conversation;
+        result.category = category;
+        return result;
+    }
+
+    void change_project_notification_rules(QDialog* page, backend::NotificationRulesUpdate request,
+        std::function<void(const backend::NotificationRules&)> complete) {
+        run_project_invite_task(page, [request = std::move(request)](auto& backend) {
+            auto result = backend.notification_rules(request);
+            if (result.error_code != "notification_rules_conflict") return result;
+            auto current = backend.notification_rules();
+            if (!current.ok) return result;
+            current.error_code = result.error_code;
+            current.error_message = result.error_message;
+            return current;
+        }, [this, complete = std::move(complete)](const auto& rules) {
+            save_project_notification_snapshot(rules);
+            complete(rules);
+        });
+    }
     static void remember_notification_mute_period(int seconds) {
         if(seconds<=0) return; QSettings prefs; const auto previous=prefs.value("notifications/mute_periods").toList(); QVariantList next; if(previous.isEmpty() || previous.back().toInt()==seconds) next=previous.isEmpty() ? QVariantList{seconds} : previous; else { const int last=previous.back().toInt(); next={std::min(last,seconds),std::max(last,seconds)}; } prefs.setValue("notifications/mute_periods",next);
     }
@@ -10000,14 +10072,21 @@ private:
     void refresh_native_notifications() {
         if(args_.gui_smoke || args_.preview_smoke || args_.ui_workflow_smoke) return;
         if(!logged_in_ || !client_) { notification_seeded_=false; notification_seen_.clear(); for(const auto& notice:desktop_notices_) if(notice) notice->close(); return; }
-        if(!notification_seeded_ || notification_generation_!=session_generation_) { notification_seen_.clear(); for(const auto& notice:desktop_notices_) if(notice) notice->close(); for(const auto& conversation:store_.conversations()) if(!conversation.messages.empty()) notification_seen_[qstr(conversation.conversation_id)]=qstr(conversation.messages.back().message_id); notification_seeded_=true; notification_generation_=session_generation_; return; }
+        if(!notification_seeded_ || notification_generation_!=session_generation_) { notification_seen_.clear(); for(const auto& notice:desktop_notices_) if(notice) notice->close(); for(const auto& conversation:store_.conversations()) if(!conversation.messages.empty()) notification_seen_[qstr(conversation.conversation_id)]=qstr(conversation.messages.back().message_id); notification_seeded_=true; notification_generation_=session_generation_; refresh_project_notification_rules(); return; }
         QSettings prefs; const auto now=QDateTime::currentMSecsSinceEpoch();
         for(const auto& conversation:store_.conversations()) {
             if(conversation.messages.empty()) continue; const auto& message=conversation.messages.back(); const auto id=qstr(conversation.conversation_id); const auto mid=qstr(message.message_id); if(notification_seen_.value(id)==mid) continue; notification_seen_[id]=mid;
             if(message.deleted || message.sender_user_id==store_.current_user_id() || message.created_at_ms<notification_started_at_ || isActiveWindow() || (conversation.muted_until_ms!=0 && (conversation.muted_until_ms<0 || conversation.muted_until_ms>now))) continue;
-            const QString type=conversation.peer_kind=="channel" ? "Channels" : conversation.peer_kind=="group" || conversation.peer_kind=="supergroup" ? "Groups" : "Private chats"; if(!notification_category_enabled(type)) continue;
+            const QString type=conversation.peer_kind=="channel" ? "Channels" : conversation.peer_kind=="group" || conversation.peer_kind=="supergroup" ? "Groups" : "Private chats";
+            const auto category=project_notification_category(type);
+            const auto rule=project_notification_exception(conversation.conversation_id,category);
+            const auto* rules=project_notification_rules();
+            const bool inherited=rules ? rules->categories.at(category) : notification_category_enabled(type);
+            const auto until=rule.muted_until_ms;
+            const bool enabled=until==0 || ((!until || (*until>0 && *until<=now)) && inherited);
+            if(!enabled || (rules && !rules->account_enabled)) continue;
             bool read=false; for(const auto& marker:conversation.read_markers) if(marker.user_id==store_.current_user_id() && marker.last_read_message_id==message.message_id) read=true; if(read) continue;
-            if(!message.silent && prefs.value("notifications/Play a sound",true).toBool() && peer_notification_sound_enabled(conversation)) QApplication::beep(); if(prefs.value("notifications/Flash the taskbar icon",true).toBool()) QApplication::alert(this);
+            if(!message.silent && rule.sound_enabled && prefs.value("notifications/Play a sound",true).toBool() && peer_notification_sound_enabled(conversation)) QApplication::beep(); if(prefs.value("notifications/Flash the taskbar icon",true).toBool()) QApplication::alert(this);
             if(!prefs.value("notifications/Desktop notifications",true).toBool()) continue;
             auto* notice=make_native_message_notification(conversation,message); desktop_notices_.push_back(notice); const int maximum=std::clamp(prefs.value("notifications/maximum",3).toInt(),1,5); while(desktop_notices_.size()>maximum) { const auto oldest=desktop_notices_.takeFirst(); if(oldest) oldest->close(); }
             QObject::connect(notice,&QObject::destroyed,this,[this] { if(!shutting_down_) position_native_notifications(); }); position_native_notifications(); notice->show();
@@ -12428,6 +12507,10 @@ private:
 
     void apply_frontend_push(const std::string& type,const std::string& envelope,bool update=true) {
         if(type=="typing_pulse") { handle_typing_pulse_push(envelope); return; }
+        if (type == "notification_rules_changed") {
+            refresh_project_notification_rules();
+            return;
+        }
         if (type == "saved_messages_history_updated" || type == "conversation_history_updated") {
             apply_conversation_history_update(transport::parse_conversation_history_event(envelope), update);
             return;
@@ -18633,6 +18716,195 @@ protected:
     static void erase_notification_exception_settings(const QString& peerKey) {
         QSettings prefs; prefs.remove("notifications/"+peerKey); prefs.remove("notifications/muted_until/"+peerKey); prefs.remove("notifications/sound/"+peerKey); prefs.remove("preview/notifications/volume/"+peerKey);
     }
+    void edit_project_notification_exception(const QString& label, const std::string& selected) {
+        const auto category = project_notification_category(label);
+        const auto sheet = native_settings_sheet("Notification Exception", "projectNotificationException", 460);
+        const auto page = QPointer<QDialog>(sheet.dialog);
+        const auto owner = client_;
+        const auto generation = session_generation_;
+        const auto valid = [this, page, owner, generation] {
+            return page && !shutting_down_ && client_ == owner && session_generation_ == generation;
+        };
+        auto* controls = new QWidget();
+        auto* fields = new QVBoxLayout(controls);
+        fields->setContentsMargins(22, 12, 22, 8);
+        auto* peer = new QComboBox();
+        peer->setObjectName("notificationExceptionPeer");
+        peer->setAccessibleName("Choose a chat");
+        for (const auto& chat : store_.conversations()) {
+            if (notification_exception_matches(chat, label) && !is_saved_messages_peer(chat))
+                peer->addItem(peer_display_title(chat), qstr(chat.conversation_id));
+        }
+        if (!selected.empty()) peer->setCurrentIndex(peer->findData(qstr(selected)));
+        peer->setEnabled(selected.empty());
+        fields->addWidget(peer);
+        auto* mode = new QComboBox();
+        mode->setObjectName("notificationExceptionMode");
+        mode->setAccessibleName("Notification behavior");
+        mode->addItem("Follow category", "inherit");
+        mode->addItem("Always notify", "always");
+        mode->addItem("Mute forever", "muted");
+        mode->addItem("Mute for 1 hour", "3600");
+        mode->addItem("Mute for 1 day", "86400");
+        fields->addWidget(mode);
+        auto* sound = new NativeCheckBox("Play a sound");
+        sound->setObjectName("notificationExceptionSound");
+        fields->addWidget(sound);
+        auto* preview = new NativeCheckBox("Show message previews");
+        preview->setObjectName("notificationExceptionPreview");
+        fields->addWidget(preview);
+        auto* status = new QLabel();
+        status->setObjectName("notificationExceptionStatus");
+        status->setTextFormat(Qt::PlainText);
+        status->setWordWrap(true);
+        fields->addWidget(status);
+        sheet.body->addWidget(controls);
+        auto* footer = new QHBoxLayout();
+        footer->setContentsMargins(16, 8, 16, 8);
+        auto* remove = new NativeBoxButton("Remove");
+        auto* cancel = new NativeBoxButton("Cancel");
+        auto* save = new NativeBoxButton("Save");
+        remove->setObjectName("removeNotificationException");
+        save->setObjectName("saveNotificationException");
+        remove->setVisible(!selected.empty());
+        footer->addWidget(remove);
+        footer->addStretch();
+        footer->addWidget(cancel);
+        footer->addWidget(save);
+        sheet.body->addLayout(footer);
+        const auto display = [this, peer, mode, sound, preview, save, category] {
+            if (mode->count() > 5) mode->removeItem(5);
+            const auto entry = project_notification_exception(str(peer->currentData().toString()), category);
+            const auto now = QDateTime::currentMSecsSinceEpoch();
+            int index = 0;
+            if (entry.muted_until_ms == 0) index = 1;
+            else if (entry.muted_until_ms == -1) index = 2;
+            else if (entry.muted_until_ms && *entry.muted_until_ms > now) {
+                mode->addItem("Keep existing mute until " +
+                    QLocale().toString(QDateTime::fromMSecsSinceEpoch(*entry.muted_until_ms), QLocale::ShortFormat), "keep");
+                index = 5;
+            }
+            mode->setCurrentIndex(index);
+            sound->setChecked(entry.sound_enabled);
+            preview->setChecked(entry.preview_enabled.value_or(true));
+            save->setEnabled(peer->currentIndex() >= 0);
+        };
+        connect(peer, &QComboBox::currentIndexChanged, page, display);
+        const auto submit = [this, page, valid, category, peer, mode, sound, preview, controls, save, remove, status](bool erase) {
+            if (!valid()) return;
+            const auto* rules = project_notification_rules();
+            const auto id = str(peer->currentData().toString());
+            if (!rules || id.empty()) { status->setText("Notification rules are unavailable."); return; }
+            auto entry = project_notification_exception(id, category);
+            entry.remove = erase;
+            entry.sound_enabled = sound->isChecked();
+            entry.preview_enabled = preview->isChecked();
+            const auto action = mode->currentData().toString();
+            if (action == "inherit") entry.muted_until_ms.reset();
+            else if (action == "always") entry.muted_until_ms = 0;
+            else if (action == "muted") entry.muted_until_ms = -1;
+            else if (action != "keep") entry.muted_until_ms = QDateTime::currentMSecsSinceEpoch() + action.toLongLong() * 1000;
+            controls->setEnabled(false);
+            save->setEnabled(false);
+            remove->setEnabled(false);
+            change_project_notification_rules(page, {rules->revision, {}, {}, {entry}}, [page, valid, controls, save, remove, status](const auto& result) {
+                if (!valid()) return;
+                if (result.ok && result.error_code.empty()) { page->accept(); return; }
+                controls->setEnabled(true);
+                save->setEnabled(true);
+                remove->setEnabled(true);
+                status->setText(qstr(result.error_message.empty() ? "The exception could not be saved." : result.error_message));
+            });
+        };
+        connect(cancel, &QPushButton::clicked, page, &QDialog::reject);
+        connect(save, &QPushButton::clicked, page, [submit] { submit(false); });
+        connect(remove, &QPushButton::clicked, page, [submit] { submit(true); });
+        display();
+        present_dialog(page);
+    }
+
+    void show_project_notification_category(const QString& category_label, const QString& title) {
+        const auto category = project_notification_category(category_label);
+        const auto sheet = native_settings_sheet(title, "projectNotificationCategory", 580);
+        const auto page = QPointer<QDialog>(sheet.dialog);
+        auto* enabled = new NativeSettingsToggleRow("Notifications");
+        enabled->setObjectName("projectCategoryNotifications");
+        enabled->setEnabled(false);
+        sheet.body->addWidget(enabled);
+        auto* sound = new NativeSettingsToggleRow("Play a sound");
+        sound->toggleButton()->setChecked(QSettings().value("notifications/sound/" + category_label, true).toBool());
+        sheet.body->addWidget(sound);
+        auto* tone = native_settings_row(sheet.body, "Select tone", {}, "notify_sound_select");
+        connect(sound->toggleButton(), &QPushButton::toggled, page, [category_label](bool on) {
+            QSettings().setValue("notifications/sound/" + category_label, on);
+        });
+        connect(tone, &QPushButton::clicked, page, [this, page, category_label, toggle = QPointer<NightModeToggle>(sound->toggleButton())] {
+            if (page) show_notification_tone_box(page, category_label, [toggle](bool on) { if (toggle) toggle->setChecked(on); });
+        });
+        auto* status = new QLabel("Loading notification settings…");
+        status->setObjectName("projectNotificationStatus");
+        status->setTextFormat(Qt::PlainText);
+        status->setContentsMargins(22, 8, 22, 8);
+        status->setWordWrap(true);
+        sheet.body->addWidget(status);
+        native_settings_section(sheet.body, "Exceptions");
+        auto* add = native_settings_row(sheet.body, "Add Exception", {}, "add");
+        add->setObjectName("projectNotificationAdd");
+        add->setEnabled(false);
+        auto* rows = new QListWidget();
+        rows->setObjectName("projectNotificationExceptions");
+        rows->setAccessibleName("Conversation notification exceptions");
+        rows->setMinimumHeight(140);
+        sheet.body->addWidget(rows);
+        auto revision = std::make_shared<int>(-1);
+        const auto display = [this, category, enabled, add, rows, revision, status] {
+            const auto* rules = project_notification_rules();
+            if (!rules || *revision == rules->revision) return;
+            *revision = rules->revision;
+            const QSignalBlocker block(enabled->toggleButton());
+            enabled->toggleButton()->setChecked(rules->categories.at(category));
+            enabled->setEnabled(true);
+            add->setEnabled(true);
+            rows->clear();
+            for (const auto& item : rules->exceptions) {
+                if (item.category != category) continue;
+                auto* row = new QListWidgetItem(qstr(item.conversation_id), rows);
+                for (const auto& peer : store_.conversations()) if (peer.conversation_id == item.conversation_id) {
+                    row->setText(peer_display_title(peer));
+                    break;
+                }
+                row->setData(Qt::UserRole, qstr(item.conversation_id));
+            }
+            status->clear();
+        };
+        connect(enabled->toggleButton(), &QPushButton::clicked, page, [this, page, category, enabled, status, display, revision](bool on) {
+            const auto* rules = project_notification_rules();
+            if (!rules) return;
+            enabled->setEnabled(false);
+            change_project_notification_rules(page, {rules->revision, category, on, {}}, [enabled, display, status, revision](const auto& result) {
+                *revision = -1;
+                display();
+                if (!result.error_code.empty())
+                    status->setText(qstr(result.error_message.empty() ? "Notification settings could not be saved." : result.error_message));
+            });
+        });
+        connect(add, &QPushButton::clicked, page, [this, category_label] { edit_project_notification_exception(category_label, {}); });
+        connect(rows, &QListWidget::itemActivated, page, [this, category_label](QListWidgetItem* item) {
+            edit_project_notification_exception(category_label, str(item->data(Qt::UserRole).toString()));
+        });
+        auto* timer = new QTimer(page);
+        timer->setInterval(250);
+        connect(timer, &QTimer::timeout, page, display);
+        timer->start();
+        present_dialog(page);
+        run_project_invite_task(page, [](auto& backend) { return backend.notification_rules(); },
+            [this, display, status](const auto& result) {
+                save_project_notification_snapshot(result);
+                display();
+                if (!result.ok) status->setText("Notification settings could not be loaded.");
+            });
+    }
+
     void show_notification_exception_menu(QDialog* owner,const QString& category,const QString& peer,std::function<void()> changed,bool viewInfo=false) {
         if(!owner || !client_ || !desktop_ui::is_preview_backend(*client_)) return;
         const auto listKey=notification_exception_list_key(category),peerKey=notification_exception_peer_key(category,peer);
@@ -18706,6 +18978,7 @@ protected:
     }
 
     void show_native_notifications_page() {
+        refresh_project_notification_rules();
         using desktop_ui::NativeNotificationPreview; using desktop_ui::NativeNotificationTypeRow;
         using desktop_ui::NativeNotificationPosition; using desktop_ui::NativeNotificationCountSlider; using desktop_ui::NativeSlideWrap;
         auto sheet=native_settings_sheet("Notifications and Sounds","notificationSettingsModal",580);
@@ -18743,6 +19016,40 @@ protected:
             auto* row=new NativeNotificationTypeRow(spec[0],line_icon(spec[2],24,native_settings_muted_ink()),check); row->setObjectName("notificationType_"+spec[1]); row->setDetails("Click here to change"); sheet.body->addWidget(row);
             if(spec[1]=="Reactions") { QStringList details; if(QSettings().value("preview/notifications/reactions/messages",2).toInt()) details<<"Messages"; if(QSettings().value("preview/notifications/reactions/polls",2).toInt()) details<<"Poll votes"; if(!details.isEmpty()) row->setDetails(details.join(", ")); check->setChecked(!details.isEmpty()); }
             if(spec[1]=="Reactions" && !fixture) { row->toggleArea()->setEnabled(false); row->setToolTip("Reaction notification preferences are unavailable from your account service."); }
+            if (uses_project_backend() && spec[1] != "Reactions") {
+                const auto page = QPointer<QDialog>(sheet.dialog);
+                const auto category = project_notification_category(spec[1]);
+                const auto sync = [this, category, row, check] {
+                    const auto* rules = project_notification_rules();
+                    row->toggleArea()->setEnabled(rules != nullptr);
+                    if (!rules) return;
+                    const QSignalBlocker block(check);
+                    check->setChecked(rules->categories.at(category));
+                };
+                connect(row, &NativeNotificationTypeRow::enabledChanged, page, [this, page, row, category, sync](bool on) {
+                    const auto* rules = project_notification_rules();
+                    if (!rules) return;
+                    row->toggleArea()->setEnabled(false);
+                    row->setProperty("projectNotificationPending", true);
+                    change_project_notification_rules(page, {rules->revision, category, on, {}}, [this, page, row, sync](const auto& result) {
+                        row->setProperty("projectNotificationPending", false);
+                        sync();
+                        if (!result.error_code.empty())
+                            show_native_toast(qstr(result.error_message.empty() ? "Notification settings could not be saved." : result.error_message), page);
+                    });
+                });
+                connect(row, &NativeNotificationTypeRow::detailsRequested, page, [this, title = spec[0], label = spec[1]] {
+                    show_project_notification_category(label, title);
+                });
+                auto* tracker = new QTimer(row);
+                tracker->setInterval(250);
+                connect(tracker, &QTimer::timeout, row, [row, sync] {
+                    if (!row->property("projectNotificationPending").toBool()) sync();
+                });
+                tracker->start();
+                sync();
+                continue;
+            }
             QObject::connect(row,&NativeNotificationTypeRow::enabledChanged,sheet.dialog,[key,row,category=spec[1],reactions=spec[1]=="Reactions"](bool checked) { QSettings().setValue(key,checked); if(reactions) { QSettings().setValue("preview/notifications/reactions/messages",checked ? 2 : 0); QSettings().setValue("preview/notifications/reactions/polls",checked ? 2 : 0); row->setDetails(checked ? "Messages, Poll votes" : "Click here to change"); } else QSettings().remove("notifications/muted_until/"+category); });
             if(spec[1]!="Reactions") { auto* timer=new QTimer(row); timer->setInterval(1000); QObject::connect(timer,&QTimer::timeout,row,[check,category=spec[1]] { const bool enabled=notification_category_enabled(category); if(check->isChecked()!=enabled) { const QSignalBlocker block(check); check->setChecked(enabled); } }); timer->start(); }
             QObject::connect(row,&NativeNotificationTypeRow::detailsRequested,sheet.dialog,[this,label=spec[0],category=spec[1],check=QPointer<NightModeToggle>(check),parentRow=QPointer<NativeNotificationTypeRow>(row),title,toggle,section,fixture] {
@@ -31998,6 +32305,55 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 modal_host_->dismissAll();
                 if (native_toast_) native_toast_->hide();
                 std::cout << "[ok ] desktop published, opened and changed the profile placement of a private photo story\n";
+                show_native_notifications_page();
+                auto* notifications = first_top_level("notificationSettingsModal");
+                auto* group_row = notifications ? notifications->findChild<desktop_ui::NativeNotificationTypeRow*>("notificationType_Groups") : nullptr;
+                require(group_row, "Notifications omitted the Group settings row");
+                group_row->detailsButton()->click();
+                auto* category = first_top_level("projectNotificationCategory");
+                auto* group_enabled = category ? dynamic_cast<NativeSettingsToggleRow*>(
+                    category->findChild<QWidget*>("projectCategoryNotifications")) : nullptr;
+                require(group_enabled && wait_for([&] { return group_enabled->isEnabled(); }),
+                        "group notification category did not load the real service settings");
+                require(group_enabled->toggleButton()->isChecked(), "live group notifications did not start enabled");
+                group_enabled->toggleButton()->click();
+                require(wait_for([&] {
+                    const auto* current = project_notification_rules();
+                    return current && !current->categories.at("groups") && group_enabled->isEnabled();
+                }), "desktop did not save the group notification category to the service");
+                auto* add_exception = category->findChild<QPushButton*>("projectNotificationAdd");
+                require(add_exception && add_exception->isEnabled(), "loaded category omitted its Add Exception control");
+                auto add_live_exception = [&] {
+                    add_exception->click();
+                    auto* exception = first_top_level("projectNotificationException");
+                    require(exception, "the add-exception form did not open");
+                    auto* peer = exception->findChild<QComboBox*>("notificationExceptionPeer");
+                    auto* mode = exception->findChild<QComboBox*>("notificationExceptionMode");
+                    require(peer && mode && peer->findData(qstr(groupId)) >= 0, "exception picker did not offer the real group");
+                    peer->setCurrentIndex(peer->findData(qstr(groupId)));
+                    mode->setCurrentIndex(mode->findData("always"));
+                    exception->findChild<QCheckBox*>("notificationExceptionSound")->setChecked(false);
+                    exception->findChild<QCheckBox*>("notificationExceptionPreview")->setChecked(false);
+                    exception->findChild<QPushButton*>("saveNotificationException")->click();
+                    require(wait_for([] { return !first_top_level("projectNotificationException"); }), "real chat exception did not save");
+                };
+                add_live_exception();
+                const auto rules = client_->notification_rules();
+                require(rules.ok && rules.exceptions.size() == 1 && rules.exceptions.front().conversation_id == groupId
+                        && rules.exceptions.front().muted_until_ms == 0 && !rules.exceptions.front().sound_enabled
+                        && rules.exceptions.front().preview_enabled == false && member->notification_rules().exceptions.empty(),
+                        "notification exception did not persist privately with the selected options");
+                auto* exceptions = category->findChild<QListWidget*>("projectNotificationExceptions");
+                require(exceptions && wait_for([&] { return exceptions->count() == 1; }), "saved exception did not enter its category list");
+                QMetaObject::invokeMethod(exceptions, "itemActivated", Qt::DirectConnection, Q_ARG(QListWidgetItem*, exceptions->item(0)));
+                auto* edit_exception = first_top_level("projectNotificationException");
+                require(edit_exception, "saved exception could not be reopened for editing");
+                edit_exception->findChild<QPushButton*>("removeNotificationException")->click();
+                require(wait_for([&] { return !first_top_level("projectNotificationException") && exceptions->count() == 0; })
+                        && client_->notification_rules().exceptions.empty(), "removing the exception did not restore the category default");
+                add_live_exception();
+                modal_host_->dismissAll();
+                std::cout << "[ok ] desktop saved a notification category and privately added, removed and restored a chat exception\n";
             }
             const auto former_client = client_;
             const auto before_advanced = advanced_log_->toPlainText();

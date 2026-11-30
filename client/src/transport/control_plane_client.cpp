@@ -2265,7 +2265,7 @@ backend::AccountArchiveIndex ControlPlaneClient::account_archive_index(const std
     return result;
 }
 
-static std::optional<JsonObject> story_payload(const std::optional<std::string>& response,
+static std::optional<JsonObject> parse_domain_response(const std::optional<std::string>& response,
     std::string_view expected_type, AckResult& result) {
     if (!response) { result.error_code = "transport_error"; return {}; }
     auto body = parse_payload(*response);
@@ -2299,7 +2299,7 @@ backend::StoryResult ControlPlaneClient::publish_story(const backend::StoryOptio
         + ",\"on_profile\":" + (options.on_profile ? "true" : "false")
         + ",\"content_b64\":" + quote(base64_encode(png)) + '}';
     backend::StoryResult result;
-    const auto payload = story_payload(send_and_wait("story_publish_request", request), "story_updated", result);
+    const auto payload = parse_domain_response(send_and_wait("story_publish_request", request), "story_updated", result);
     if (!payload) return result;
     result.story = story_item(*payload);
     result.ok = !result.story.id.empty() && !result.story.owner_user_id.empty();
@@ -2312,7 +2312,7 @@ backend::StoryListResult ControlPlaneClient::list_stories(const std::string& own
     const auto request = "{\"owner_user_id\":" + quote(owner) + ",\"section\":" + quote(section)
         + ",\"before\":" + quote(before) + '}';
     backend::StoryListResult result;
-    const auto payload = story_payload(send_and_wait("story_list_request", request), "story_list_response", result);
+    const auto payload = parse_domain_response(send_and_wait("story_list_request", request), "story_list_response", result);
     if (!payload) return result;
     const auto* rows = find_member(*payload, "stories");
     if (!rows || !rows->is_array() || rows->as_array()->size() > 50) { result.error_code = "bad_response"; return result; }
@@ -2334,7 +2334,7 @@ backend::StoryListResult ControlPlaneClient::list_stories(const std::string& own
 backend::StoryPhotoResult ControlPlaneClient::story_photo(const std::string& id, bool mark_viewed) {
     const auto request = "{\"story_id\":" + quote(id) + ",\"mark_viewed\":" + (mark_viewed ? "true}" : "false}");
     backend::StoryPhotoResult result;
-    const auto payload = story_payload(send_and_wait("story_photo_request", request), "story_photo_response", result);
+    const auto payload = parse_domain_response(send_and_wait("story_photo_request", request), "story_photo_response", result);
     if (!payload) return result;
     const auto content = extract_string(*payload, "content_b64");
     if (extract_string(*payload, "story_id") != id || content.size() > 12 * 1024 * 1024) {
@@ -2350,12 +2350,67 @@ backend::StoryPhotoResult ControlPlaneClient::story_photo(const std::string& id,
 backend::StoryResult ControlPlaneClient::manage_story(const std::string& id, const std::string& operation) {
     const auto request = "{\"story_id\":" + quote(id) + ",\"operation\":" + quote(operation) + '}';
     backend::StoryResult result;
-    const auto payload = story_payload(send_and_wait("story_manage_request", request), "story_updated", result);
+    const auto payload = parse_domain_response(send_and_wait("story_manage_request", request), "story_updated", result);
     if (!payload) return result;
     result.story = story_item(*payload);
     result.removed = extract_bool(*payload, "removed");
     result.ok = result.story.id == id && (result.removed || !result.story.owner_user_id.empty());
     if (!result.ok) result.error_code = "bad_response";
+    return result;
+}
+
+backend::NotificationRules ControlPlaneClient::notification_rules(const std::optional<backend::NotificationRulesUpdate>& update) {
+    std::string payload = "{}";
+    if (update) {
+        const auto boolean = [](const std::optional<bool>& value) { return value ? (*value ? "true" : "false") : "null"; };
+        payload = "{\"revision\":" + std::to_string(update->revision) + ",\"category\":" + quote(update->category)
+            + ",\"enabled\":" + boolean(update->enabled) + ",\"exceptions\":[";
+        bool first = true;
+        for (const auto& entry : update->exceptions) {
+            if (!first) payload += ',';
+            first = false;
+            payload += "{\"conversation_id\":" + quote(entry.conversation_id)
+                + ",\"remove\":" + (entry.remove ? "true" : "false")
+                + ",\"muted_until_ms\":" + (entry.muted_until_ms ? std::to_string(*entry.muted_until_ms) : "null")
+                + ",\"sound_enabled\":" + (entry.sound_enabled ? "true" : "false")
+                + ",\"preview_enabled\":" + boolean(entry.preview_enabled) + '}';
+        }
+        payload += "]}";
+    }
+    backend::NotificationRules result;
+    const auto response = send_and_wait(update ? "notification_rules_update_request" : "notification_rules_get_request", payload);
+    const auto body = parse_domain_response(response, "notification_rules_response", result);
+    if (!body) return result;
+    const auto* raw_categories = find_member(*body, "categories");
+    const auto* raw_exceptions = find_member(*body, "exceptions");
+    if (!raw_categories || !raw_categories->is_object() || !raw_exceptions || !raw_exceptions->is_array()) {
+        result.error_code = "bad_response";
+        return result;
+    }
+    result.revision = int(std::clamp(extract_number(*body, "revision"), 0LL, 2147483647LL));
+    result.account_enabled = extract_bool(*body, "account_enabled", true);
+    result.account_previews = extract_bool(*body, "account_previews", true);
+    for (const auto category : {"private", "groups", "channels"}) {
+        result.categories[category] = extract_bool(*raw_categories->as_object(), category, true);
+    }
+    for (const auto& row : *raw_exceptions->as_array()) {
+        const auto* entry = row.as_object();
+        if (!entry) { result.error_code = "bad_response"; return result; }
+        backend::NotificationException exception;
+        exception.conversation_id = extract_string(*entry, "conversation_id");
+        exception.category = extract_string(*entry, "category");
+        if (exception.conversation_id.empty() || !result.categories.contains(exception.category)) {
+            result.error_code = "bad_response";
+            return result;
+        }
+        if (const auto* value = find_member(*entry, "muted_until_ms"); value && std::holds_alternative<double>(value->storage))
+            exception.muted_until_ms = extract_number(*entry, "muted_until_ms");
+        if (const auto* value = find_member(*entry, "preview_enabled"); value && std::holds_alternative<bool>(value->storage))
+            exception.preview_enabled = std::get<bool>(value->storage);
+        exception.sound_enabled = extract_bool(*entry, "sound_enabled", true);
+        result.exceptions.push_back(std::move(exception));
+    }
+    result.ok = true;
     return result;
 }
 

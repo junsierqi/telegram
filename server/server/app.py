@@ -7,6 +7,7 @@ from typing import Any, Callable
 
 from .protocol import (
     AccountFeaturesResponsePayload,
+    NotificationRulesUpdateRequestPayload,
     AccountFeaturesUpdateRequestPayload,
     AttachmentFetchRequestPayload,
     AccountSettingsResponsePayload,
@@ -169,6 +170,7 @@ from .connection_registry import ConnectionRegistry
 from .services.auth import AuthService
 from .services.attachment_store import AttachmentBlobStore
 from .services.stories import StoriesService
+from .services.notification_rules import NotificationRulesService
 from .services.chat import ChatService
 from .services.rich_text import notification_text
 from .services.contacts import ContactsService
@@ -229,6 +231,7 @@ class ServerApplication:
         self.archive_service = ArchiveService(self.state)
         attachments = AttachmentBlobStore(attachment_dir)
         self.stories_service = StoriesService(self.state, attachments, clock=self.clock)
+        self.notification_rules = NotificationRulesService(self.state)
         self.chat_service = ChatService(
             self.state, attachment_store=attachments,
             archive_service=self.archive_service, on_preference_change=self._push_delivery_preferences,
@@ -1073,8 +1076,9 @@ class ServerApplication:
         if message_type == MessageType.ACCOUNT_SETTINGS_UPDATE_REQUEST:
             with self.state.account_settings_lock:
                 assert isinstance(payload, AccountSettingsUpdateRequestPayload)
+                previous = self.state.account_settings.get(session.user_id)
                 settings = {
-                    **self.state.account_settings.get(session.user_id, {}),
+                    **(previous or {}),
                     "notifications_enabled": bool(payload.notifications_enabled),
                     "message_preview_enabled": bool(payload.message_preview_enabled),
                     "who_can_add_to_groups": payload.who_can_add_to_groups
@@ -1091,7 +1095,20 @@ class ServerApplication:
                     "proxy_secret": payload.proxy_secret.strip()[:128],
                 }
                 self.state.account_settings[session.user_id] = settings
-                self.state.save_runtime_state()
+                try:
+                    self.state.save_runtime_state()
+                except Exception:
+                    if previous is None:
+                        self.state.account_settings.pop(session.user_id, None)
+                    else:
+                        self.state.account_settings[session.user_id] = previous
+                    return self._error_response(correlation_id=correlation_id, session_id=session_id,
+                        actor_user_id=session.user_id, message=ServiceError(ErrorCode.UNKNOWN, "Account settings could not be saved."))
+                if any(settings[key] != (previous or {}).get(key, True)
+                       for key in ("notifications_enabled", "message_preview_enabled")):
+                    self._fanout_to_users(user_ids=[session.user_id], origin_session_id=session_id,
+                        actor_user_id=session.user_id, message_type=MessageType.NOTIFICATION_RULES_CHANGED,
+                        payload=self.notification_rules.get(session.user_id), correlation_id="push_notification_rules")
                 return make_response(
                     MessageType.ACCOUNT_SETTINGS_RESPONSE,
                     correlation_id=correlation_id,
@@ -1122,6 +1139,23 @@ class ServerApplication:
                     kind = MessageType.STORY_UPDATED
                 return make_response(kind, correlation_id=correlation_id, session_id=session_id,
                                      actor_user_id=session.user_id, payload=result).to_dict()
+            except ServiceError as exc:
+                return self._error_response(correlation_id=correlation_id, session_id=session_id,
+                                            actor_user_id=session.user_id, message=exc)
+
+        if message_type in (MessageType.NOTIFICATION_RULES_GET_REQUEST, MessageType.NOTIFICATION_RULES_UPDATE_REQUEST):
+            try:
+                if message_type == MessageType.NOTIFICATION_RULES_UPDATE_REQUEST:
+                    assert isinstance(payload, NotificationRulesUpdateRequestPayload)
+                    result = self.notification_rules.update(session.user_id, payload.revision, payload.category,
+                        payload.enabled, payload.exceptions, int(self.clock() * 1000))
+                    self._fanout_to_users(user_ids=[session.user_id], origin_session_id=session_id,
+                        actor_user_id=session.user_id, message_type=MessageType.NOTIFICATION_RULES_CHANGED,
+                        payload=result, correlation_id="push_notification_rules")
+                else:
+                    result = self.notification_rules.get(session.user_id)
+                return make_response(MessageType.NOTIFICATION_RULES_RESPONSE, correlation_id=correlation_id,
+                                     session_id=session_id, actor_user_id=session.user_id, payload=result).to_dict()
             except ServiceError as exc:
                 return self._error_response(correlation_id=correlation_id, session_id=session_id,
                                             actor_user_id=session.user_id, message=exc)
@@ -3305,16 +3339,14 @@ class ServerApplication:
                 continue
             if self.presence_service.is_user_online(user_id):
                 continue
-            settings = self.state.account_settings.get(user_id, {})
-            if not settings.get("notifications_enabled", True):
-                continue
-            mute = self.state.conversation_mutes.get((user_id, conversation_id))
-            if mute and (mute.muted_until_ms < 0 or mute.muted_until_ms > now_ms):
+            enabled, sound, preview = self.notification_rules.effective(user_id, conversation, now_ms)
+            if not enabled:
                 continue
             self.push_token_service.notify_offline_recipient(
                 user_id=user_id,
                 kind="message_deliver",
-                body_summary=body_summary if settings.get("message_preview_enabled", True) else "New message",
+                body_summary=body_summary if preview else "New message",
+                sound_enabled=sound,
             )
 
     def _fanout_presence_transition(self, user_id: str, online: bool) -> None:

@@ -138,7 +138,8 @@ class FCMHttpTransport:
                         "title": "Telegram-like",
                         "body": d.body_summary or d.kind,
                     },
-                    "data": {"kind": d.kind, "user_id": d.user_id},
+                    "data": {"kind": d.kind, "user_id": d.user_id,
+                             "sound_enabled": "true" if d.sound_enabled else "false"},
                 }
             }
             if self.dry_run:
