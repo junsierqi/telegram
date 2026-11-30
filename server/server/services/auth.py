@@ -275,6 +275,28 @@ class AuthService:
                 raise ServiceError(ErrorCode.UNKNOWN, "Could not save your name. Try again.") from None
             return user
 
+    def profile_bio_limit(self, user_id: str) -> int:
+        return 140 if self._state.account_features.get(user_id, {}).get("premium") is True else 70
+
+    def update_profile_bio(self, user_id: str, bio: str) -> UserRecord:
+        if not isinstance(bio, str):
+            raise ServiceError(ErrorCode.INVALID_PROFILE_BIO)
+        bio = bio.replace("\r\n", " ").replace("\r", " ").replace("\n", " ").strip()
+        with self._credentials_lock:
+            if len(bio) > self.profile_bio_limit(user_id) or "\x00" in bio:
+                raise ServiceError(ErrorCode.INVALID_PROFILE_BIO)
+            user = self._state.users[user_id]
+            previous = user.bio
+            if previous == bio:
+                return user
+            user.bio = bio
+            try:
+                self._state.save_runtime_state()
+            except Exception:
+                user.bio = previous
+                raise ServiceError(ErrorCode.UNKNOWN, "Could not save your bio. Try again.") from None
+            return user
+
     def resolve_session(self, session_id: str) -> SessionRecord:
         # Numeric legacy IDs are guessable, including persisted or cached IDs.
         # Refuse them before resolving persisted sessions.

@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-POSTGRES_SCHEMA_VERSION = 16
+POSTGRES_SCHEMA_VERSION = 17
 
 
 class PostgresStateRepository:
@@ -61,6 +61,7 @@ class PostgresStateRepository:
                     """
                 )
                 cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS email TEXT NOT NULL DEFAULT ''")
+                cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS bio TEXT NOT NULL DEFAULT ''")
                 cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS users_email ON users(email) WHERE email <> ''")
                 cur.execute(
                     """
@@ -294,19 +295,20 @@ class PostgresStateRepository:
             with conn.cursor() as cur:
                 cur.execute(
                     """
-                    INSERT INTO users (user_id, username, password_hash, display_name, two_fa_secret, avatar_attachment_id, email)
+                    INSERT INTO users (user_id, username, password_hash, display_name, two_fa_secret, avatar_attachment_id, email, bio)
                     VALUES (%(user_id)s, %(username)s, %(password_hash)s, %(display_name)s,
-                            COALESCE(%(two_fa_secret)s, ''), COALESCE(%(avatar_attachment_id)s, ''), COALESCE(%(email)s, ''))
+                            COALESCE(%(two_fa_secret)s, ''), COALESCE(%(avatar_attachment_id)s, ''), COALESCE(%(email)s, ''), COALESCE(%(bio)s, ''))
                     ON CONFLICT (user_id) DO UPDATE SET
                         username = EXCLUDED.username,
                         password_hash = EXCLUDED.password_hash,
                         display_name = EXCLUDED.display_name,
                         two_fa_secret = COALESCE(%(two_fa_secret)s, users.two_fa_secret),
                         avatar_attachment_id = COALESCE(%(avatar_attachment_id)s, users.avatar_attachment_id),
-                        email = COALESCE(%(email)s, users.email)
+                        email = COALESCE(%(email)s, users.email),
+                        bio = COALESCE(%(bio)s, users.bio)
                     """,
                     {**record, "two_fa_secret": record.get("two_fa_secret"),
-                     "avatar_attachment_id": record.get("avatar_attachment_id"), "email": record.get("email")},
+                     "avatar_attachment_id": record.get("avatar_attachment_id"), "email": record.get("email"), "bio": record.get("bio")},
                 )
 
     def upsert_session(self, record: dict[str, Any]) -> None:
@@ -416,11 +418,11 @@ class PostgresStateRepository:
                 cur.execute("DELETE FROM conversations")
                 cur.executemany(
                     """
-                    INSERT INTO users (user_id, username, password_hash, display_name, two_fa_secret, avatar_attachment_id, email)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s)
+                    INSERT INTO users (user_id, username, password_hash, display_name, two_fa_secret, avatar_attachment_id, email, bio)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                     """,
                     [
-                        (u["user_id"], u["username"], u["password_hash"], u["display_name"], u.get("two_fa_secret", ""), u.get("avatar_attachment_id", ""), u.get("email", ""))
+                        (u["user_id"], u["username"], u["password_hash"], u["display_name"], u.get("two_fa_secret", ""), u.get("avatar_attachment_id", ""), u.get("email", ""), u.get("bio", ""))
                         for u in payload.get("users", [])
                     ],
                 )
@@ -593,7 +595,7 @@ class PostgresStateRepository:
         with self._connect() as conn:
             with conn.cursor() as cur:
                 cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-                cur.execute("SELECT user_id, username, password_hash, display_name, two_fa_secret, avatar_attachment_id, email FROM users")
+                cur.execute("SELECT user_id, username, password_hash, display_name, two_fa_secret, avatar_attachment_id, email, bio FROM users")
                 users = [
                     {
                         "user_id": row[0],
@@ -603,6 +605,7 @@ class PostgresStateRepository:
                         "two_fa_secret": row[4],
                         "avatar_attachment_id": row[5],
                         "email": row[6],
+                        "bio": row[7],
                     }
                     for row in cur.fetchall()
                 ]

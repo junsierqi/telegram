@@ -50,6 +50,7 @@ class ErrorCode(StrEnum):
     INVALID_CONVERSATION_KIND = "invalid_conversation_kind"
     CHANNEL_TITLE_REQUIRED = "channel_title_required"
     INVALID_CHANNEL_DESCRIPTION = "invalid_channel_description"
+    INVALID_PROFILE_BIO = "invalid_profile_bio"
     CHANNEL_POST_FORBIDDEN = "channel_post_forbidden"
     CHANNEL_OWNER_CANNOT_LEAVE = "channel_owner_cannot_leave"
     CHANNEL_NOT_FOUND = "channel_not_found"
@@ -160,6 +161,7 @@ _ERROR_MESSAGES: dict[ErrorCode, str] = {
     ErrorCode.INVALID_CONVERSATION_KIND: "Choose a group or channel.",
     ErrorCode.CHANNEL_TITLE_REQUIRED: "Enter a channel title of one to 128 characters.",
     ErrorCode.INVALID_CHANNEL_DESCRIPTION: "Enter a channel description of at most 255 characters.",
+    ErrorCode.INVALID_PROFILE_BIO: "Your bio is longer than the allowed limit or contains invalid text.",
     ErrorCode.CHANNEL_POST_FORBIDDEN: "Only the channel owner and administrators can manage posts.",
     ErrorCode.CHANNEL_OWNER_CANNOT_LEAVE: "The owner cannot leave this channel.",
     ErrorCode.CHANNEL_NOT_FOUND: "No public channel has that username.",
@@ -261,6 +263,7 @@ class MessageType(StrEnum):
     REGISTER_RESPONSE = "register_response"
     PROFILE_GET_REQUEST = "profile_get_request"
     PROFILE_UPDATE_REQUEST = "profile_update_request"
+    PROFILE_BIO_UPDATE_REQUEST = "profile_bio_update_request"
     PROFILE_RESPONSE = "profile_response"
     USER_SEARCH_REQUEST = "user_search_request"
     USER_SEARCH_RESPONSE = "user_search_response"
@@ -563,12 +566,19 @@ class ProfileUpdateRequestPayload:
 
 
 @dataclass(slots=True)
+class ProfileBioUpdateRequestPayload:
+    bio: str
+
+
+@dataclass(slots=True)
 class ProfileResponsePayload:
     user_id: str
     username: str
     display_name: str
     avatar_attachment_id: str = ""  # M101
     email: str = ""
+    bio: str = ""
+    bio_limit: int = 70
 
 
 @dataclass(slots=True)
@@ -1898,6 +1908,8 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         )
     if message_type == MessageType.PROFILE_UPDATE_REQUEST:
         return ProfileUpdateRequestPayload(display_name=payload["display_name"])
+    if message_type == MessageType.PROFILE_BIO_UPDATE_REQUEST:
+        return ProfileBioUpdateRequestPayload(bio=payload["bio"])
     if message_type == MessageType.USER_SEARCH_REQUEST:
         return UserSearchRequestPayload(
             query=payload.get("query", ""),

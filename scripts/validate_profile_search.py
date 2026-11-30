@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from server.server.app import ServerApplication  # noqa: E402
 from server.server.protocol import MessageType, make_envelope  # noqa: E402
+from scripts.validate_connection_resume import Peer, local_server  # noqa: E402
 
 
 class FakeClock:
@@ -167,12 +168,54 @@ def test_profile_update_persists_json_state() -> None:
         Path(path).unlink(missing_ok=True)
 
 
+def check_bio_persistence(**storage) -> None:
+    app = ServerApplication(**storage)
+    get = MessageType.PROFILE_GET_REQUEST
+    update = MessageType.PROFILE_BIO_UPDATE_REQUEST
+    ordinary = "🙂" * 70
+    longer = "🙂" * 140
+    with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
+        alice.login("alice")
+        bob.login("bob")
+        assert alice.request(get, {})["payload"]["bio_limit"] == 70
+        assert alice.request(update, {"bio": ordinary})["payload"]["bio"] == ordinary
+        for text in (ordinary + "x", True, "null\0byte"):
+            reply = alice.request(update, {"bio": text})
+            assert reply["type"] == "error" and reply["payload"]["code"] == "invalid_profile_bio"
+        assert bob.request(update, {"bio": "Bob\r\nBio", "user_id": "u_alice"})["payload"]["bio"] == "Bob Bio"
+        assert alice.request(get, {})["payload"]["bio"] == ordinary
+        with patch.object(app.state, "save_runtime_state", side_effect=OSError("fixture write failed")):
+            reply = alice.request(update, {"bio": "Unsaved bio"})
+            assert reply["type"] == "error" and reply["payload"]["code"] == "unknown"
+        assert alice.request(get, {})["payload"]["bio"] == ordinary
+        app.state.account_features["u_alice"] = {"premium": True}
+        saved = alice.request(update, {"bio": longer})["payload"]
+        assert saved["bio"] == longer and saved["bio_limit"] == 140 and saved["display_name"] == "Alice"
+    if storage:
+        app = ServerApplication(**storage)
+    with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
+        alice.login("alice")
+        bob.login("bob")
+        assert alice.request(get, {})["payload"]["bio"] == longer
+        assert bob.request(get, {})["payload"]["bio"] == "Bob Bio"
+        assert alice.request(update, {"bio": ""})["payload"]["bio"] == ""
+    if storage:
+        assert ServerApplication(**storage).state.users["u_alice"].bio == ""
+
+
+def test_bio_persistence() -> None:
+    with tempfile.TemporaryDirectory(prefix="profile-bio-") as directory:
+        check_bio_persistence(db_file=str(Path(directory) / "bio.sqlite3"))
+        check_bio_persistence(state_file=str(Path(directory) / "bio.json"))
+
+
 SCENARIOS = [
     ("profile_get_and_update", test_profile_get_and_update),
     ("profile_update_validates_display_name", test_profile_update_validates_display_name),
     ("user_search_finds_username_display_and_excludes_self", test_user_search_finds_username_display_and_excludes_self),
     ("user_search_contact_and_online_flags", test_user_search_contact_and_online_flags),
     ("profile_update_persists_json_state", test_profile_update_persists_json_state),
+    ("profile_bio_limits_ownership_rollback_and_storage", test_bio_persistence),
 ]
 
 

@@ -52,6 +52,7 @@ from .protocol import (
     RegisterResponsePayload,
     ProfileResponsePayload,
     ProfileUpdateRequestPayload,
+    ProfileBioUpdateRequestPayload,
     MessageDeleteRequestPayload,
     MessageEditRequestPayload,
     MessageForwardRequestPayload,
@@ -548,26 +549,16 @@ class ServerApplication:
                     correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id, message=exc,
                 )
 
-        if message_type == MessageType.PROFILE_GET_REQUEST:
-            user = self.state.users[session.user_id]
-            return make_response(
-                MessageType.PROFILE_RESPONSE,
-                correlation_id=correlation_id,
-                session_id=session_id,
-                actor_user_id=session.user_id,
-                payload=ProfileResponsePayload(
-                    user_id=user.user_id,
-                    username=user.public_username,
-                    display_name=user.public_display_name,
-                    avatar_attachment_id=user.avatar_attachment_id,
-                    email=user.email,
-                ),
-            ).to_dict()
-
-        if message_type == MessageType.PROFILE_UPDATE_REQUEST:
+        if message_type in (MessageType.PROFILE_GET_REQUEST, MessageType.PROFILE_UPDATE_REQUEST, MessageType.PROFILE_BIO_UPDATE_REQUEST):
             try:
-                assert isinstance(payload, ProfileUpdateRequestPayload)
-                user = self.auth_service.update_display_name(session.user_id, payload.display_name)
+                if message_type == MessageType.PROFILE_UPDATE_REQUEST:
+                    assert isinstance(payload, ProfileUpdateRequestPayload)
+                    user = self.auth_service.update_display_name(session.user_id, payload.display_name)
+                elif message_type == MessageType.PROFILE_BIO_UPDATE_REQUEST:
+                    assert isinstance(payload, ProfileBioUpdateRequestPayload)
+                    user = self.auth_service.update_profile_bio(session.user_id, payload.bio)
+                else:
+                    user = self.state.users[session.user_id]
                 return make_response(
                     MessageType.PROFILE_RESPONSE,
                     correlation_id=correlation_id,
@@ -579,6 +570,8 @@ class ServerApplication:
                         display_name=user.public_display_name,
                         avatar_attachment_id=user.avatar_attachment_id,
                         email=user.email,
+                        bio=user.bio,
+                        bio_limit=self.auth_service.profile_bio_limit(user.user_id),
                     ),
                 ).to_dict()
             except ServiceError as exc:
