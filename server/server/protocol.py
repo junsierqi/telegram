@@ -289,6 +289,7 @@ class MessageType(StrEnum):
     CONTACT_LIST_RESPONSE = "contact_list_response"
     ACCOUNT_SETTINGS_GET_REQUEST = "account_settings_get_request"
     ACCOUNT_SETTINGS_UPDATE_REQUEST = "account_settings_update_request"
+    GROUP_INVITE_PRIVACY_UPDATE_REQUEST = "group_invite_privacy_update_request"
     ACCOUNT_SETTINGS_RESPONSE = "account_settings_response"
     ACCOUNT_FEATURES_GET_REQUEST = "account_features_get_request"
     ACCOUNT_FEATURES_UPDATE_REQUEST = "account_features_update_request"
@@ -690,6 +691,11 @@ class AccountSettingsUpdateRequestPayload:
     proxy_host: str = ""
     proxy_port: int = 0
     proxy_secret: str = ""
+
+
+@dataclass(slots=True)
+class GroupInvitePrivacyUpdateRequestPayload:
+    audience: str
 
 
 @dataclass(slots=True)
@@ -1732,6 +1738,8 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         MessageType.ACCOUNT_FEATURES_GET_REQUEST,
     ):
         return EmptyPayload()
+    if message_type == MessageType.GROUP_INVITE_PRIVACY_UPDATE_REQUEST:
+        return GroupInvitePrivacyUpdateRequestPayload(audience=payload["audience"])
     if message_type == MessageType.ACCOUNT_SETTINGS_UPDATE_REQUEST:
         return AccountSettingsUpdateRequestPayload(
             notifications_enabled=bool(payload.get("notifications_enabled", True)),

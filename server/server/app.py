@@ -9,6 +9,7 @@ from .protocol import (
     AttachmentFetchRequestPayload,
     AccountSettingsResponsePayload,
     AccountSettingsUpdateRequestPayload,
+    GroupInvitePrivacyUpdateRequestPayload,
     CallActionRequestPayload,
     CallInviteRequestPayload,
     ContactListResponsePayload,
@@ -863,6 +864,31 @@ class ServerApplication:
                 session_id=session_id,
                 actor_user_id=session.user_id,
                 payload=self._account_settings_payload(session.user_id),
+            ).to_dict()
+
+        if message_type == MessageType.GROUP_INVITE_PRIVACY_UPDATE_REQUEST:
+            assert isinstance(payload, GroupInvitePrivacyUpdateRequestPayload)
+            if payload.audience not in ("everybody", "contacts", "nobody"):
+                return self._error_response(
+                    correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id,
+                    message="Choose a supported group invitation audience.", code=ErrorCode.INVALID_REGISTRATION_PAYLOAD,
+                )
+            previous = self.state.account_settings.get(session.user_id)
+            self.state.account_settings[session.user_id] = {**(previous or {}), "who_can_add_to_groups": payload.audience}
+            try:
+                self.state.save_runtime_state()
+            except Exception:
+                if previous is None:
+                    self.state.account_settings.pop(session.user_id, None)
+                else:
+                    self.state.account_settings[session.user_id] = previous
+                return self._error_response(
+                    correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id,
+                    message="Could not save group invitation privacy. Try again.", code=ErrorCode.UNKNOWN,
+                )
+            return make_response(
+                MessageType.ACCOUNT_SETTINGS_RESPONSE, correlation_id=correlation_id, session_id=session_id,
+                actor_user_id=session.user_id, payload=self._account_settings_payload(session.user_id),
             ).to_dict()
 
         if message_type == MessageType.ACCOUNT_SETTINGS_UPDATE_REQUEST:

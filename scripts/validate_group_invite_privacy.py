@@ -4,6 +4,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -12,9 +13,9 @@ from server.server.app import ServerApplication
 from server.server.protocol import MessageType
 
 
-def scenario(database: Path):
-    app = ServerApplication(db_file=str(database))
-    settings = MessageType.ACCOUNT_SETTINGS_UPDATE_REQUEST
+def scenario(**storage):
+    app = ServerApplication(**storage)
+    settings = MessageType.GROUP_INVITE_PRIVACY_UPDATE_REQUEST
     create = MessageType.CONVERSATION_CREATE
     add = MessageType.CONVERSATION_ADD_PARTICIPANT
     with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
@@ -28,7 +29,15 @@ def scenario(database: Path):
             assert registered["type"] == "register_response"
             carol.actor = registered["payload"]["user_id"]
             carol.credential = registered["payload"]["session_id"]
-            assert carol.request(settings, {"who_can_add_to_groups": "contacts"})["payload"]["who_can_add_to_groups"] == "contacts"
+            carol.request(MessageType.ACCOUNT_SETTINGS_UPDATE_REQUEST, {"notifications_enabled": False})
+            preference = carol.request(settings, {"audience": "contacts"})["payload"]
+            assert preference["who_can_add_to_groups"] == "contacts" and not preference["notifications_enabled"]
+            invalid = carol.request(settings, {"audience": "invalid"})
+            assert invalid["payload"]["code"] == "invalid_registration_payload"
+            with patch.object(app.state, "save_runtime_state", side_effect=OSError("fixture write failure")):
+                assert carol.request(settings, {"audience": "everybody"})["type"] == "error"
+            retained = carol.request(MessageType.ACCOUNT_SETTINGS_GET_REQUEST, {})["payload"]
+            assert retained["who_can_add_to_groups"] == "contacts" and not retained["notifications_enabled"]
             # Only the invitee's contacts decide the exception.
             alice.request(MessageType.CONTACT_ADD, {"target_user_id": carol.actor})
             bad_create = alice.request(create, {"participant_user_ids": ["u_bob", carol.actor], "title": "Rejected group"})
@@ -47,9 +56,9 @@ def scenario(database: Path):
             assert alice.request(add, invite)["payload"]["code"] == "group_invite_restricted"
             carol.request(MessageType.UNBLOCK_USER_REQUEST, {"target_user_id": "u_alice"})
             assert alice.request(add, invite)["type"] == "conversation_updated"
-            carol.request(settings, {"who_can_add_to_groups": "nobody"})
+            carol.request(settings, {"audience": "nobody"})
 
-    restored = ServerApplication(db_file=str(database))
+    restored = ServerApplication(**storage)
     with local_server(restored) as endpoint, Peer(endpoint) as alice:
         alice.login("alice")
         rejected = alice.request(create, {"participant_user_ids": [carol.actor], "title": "Rejected after reload"})
@@ -59,5 +68,5 @@ def scenario(database: Path):
 
 if __name__ == "__main__":
     with TemporaryDirectory(prefix="group-invite-privacy-") as directory:
-        scenario(Path(directory) / "state.sqlite3")
+        scenario(db_file=str(Path(directory) / "state.sqlite3"))
     print("[ok] creation and member addition enforce the invitee's privacy and block list after reload")
