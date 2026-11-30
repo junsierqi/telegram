@@ -618,6 +618,7 @@ signals:
 
 private:
     void captureFrame();
+    void completeRecording();
     struct Recording;
     std::unique_ptr<Recording> recording_;
     QTimer* frames_;

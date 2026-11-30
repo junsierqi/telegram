@@ -2384,6 +2384,8 @@ struct VideoNoteCapture::Recording {
     QImage camera_frame;
     QElapsedTimer elapsed;
     bool synthetic = false;
+    bool finishing = false;
+    bool send = false;
     int frames = 0;
     std::unique_ptr<QCamera> camera;
     std::unique_ptr<QAudioInput> microphone;
@@ -2477,6 +2479,11 @@ bool VideoNoteCapture::start(bool synthetic) {
     state.output_session.setRecorder(&state.recorder);
     connect(&state.recorder, &QMediaRecorder::errorOccurred, this,
         [fail](QMediaRecorder::Error error, const QString& message) { if (error != QMediaRecorder::NoError) fail(message); });
+    connect(&state.recorder, &QMediaRecorder::recorderStateChanged, this,
+        [this, revision](QMediaRecorder::RecorderState value) {
+            if (value == QMediaRecorder::StoppedState && revision == revision_
+                && recording_ && recording_->finishing) completeRecording();
+        }, Qt::QueuedConnection);
     recording_ = std::move(capture);
     state.elapsed.start();
     state.recorder.record();
@@ -2522,17 +2529,41 @@ void VideoNoteCapture::captureFrame() {
 
 void VideoNoteCapture::finish(bool send) {
     frames_->stop();
-    ++revision_;
 #if defined(DESKTOP_HAVE_AUDIO_CAPTURE) && QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+    if (!recording_) return;
+    auto& state = *recording_;
+    if (state.finishing) {
+        if (!send) state.send = false;
+        return;
+    }
+    state.finishing = true;
+    state.send = send;
+    if (state.camera) state.camera->stop();
+    if (state.recorder.recorderState() == QMediaRecorder::StoppedState) {
+        completeRecording();
+        return;
+    }
+    const auto revision = revision_;
+    QTimer::singleShot(10000, this, [this, revision] {
+        if (revision != revision_ || !recording_ || !recording_->finishing) return;
+        const bool send = recording_->send;
+        recording_.reset();
+        ++revision_;
+        if (send) emit errorOccurred(tr("Could not finish the video message."));
+    });
+    state.recorder.stop();
+#else
+    Q_UNUSED(send);
+#endif
+}
+
+void VideoNoteCapture::completeRecording() {
+#if defined(DESKTOP_HAVE_AUDIO_CAPTURE) && QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+    ++revision_;
     auto capture = std::move(recording_);
-    if (!capture) return;
+    if (!capture->send) return;
     const auto path = capture->recorder.actualLocation().toLocalFile();
-    const auto folder = std::move(capture->folder);
     const bool captured = capture->frames >= 6;
-    if (capture->camera) capture->camera->stop();
-    capture->recorder.stop();
-    capture.reset();
-    if (!send) return;
     if (!captured) {
         emit errorOccurred(tr("The video message was too short."));
         return;
@@ -2549,8 +2580,6 @@ void VideoNoteCapture::finish(bool send) {
         return;
     }
     emit finished(content);
-#else
-    Q_UNUSED(send);
 #endif
 }
 
