@@ -4,6 +4,7 @@ from __future__ import annotations
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -111,6 +112,12 @@ def test_profile_update_validates_display_name() -> None:
     too_long = _profile_update(app, alice, "x" * 65, 3)
     assert too_long["type"] == "error"
     assert too_long["payload"]["code"] == "invalid_registration_payload"
+    invalid_type = _profile_update(app, alice, None, 4)
+    assert invalid_type["type"] == "error" and invalid_type["payload"]["code"] == "invalid_registration_payload"
+    with patch.object(app.state, "save_runtime_state", side_effect=OSError("fixture write failure")):
+        rejected = _profile_update(app, alice, "Uncommitted name", 5)
+    assert rejected["type"] == "error" and rejected["payload"]["code"] == "unknown"
+    assert _profile_get(app, alice, 6)["payload"]["display_name"] == "Alice"
 
 
 def test_user_search_finds_username_display_and_excludes_self() -> None:

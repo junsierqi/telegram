@@ -567,12 +567,7 @@ class ServerApplication:
         if message_type == MessageType.PROFILE_UPDATE_REQUEST:
             try:
                 assert isinstance(payload, ProfileUpdateRequestPayload)
-                display_name = payload.display_name.strip()
-                if not display_name or len(display_name) > 64:
-                    raise ServiceError(ErrorCode.INVALID_REGISTRATION_PAYLOAD)
-                user = self.state.users[session.user_id]
-                user.display_name = display_name
-                self.state.save_runtime_state()
+                user = self.auth_service.update_display_name(session.user_id, payload.display_name)
                 return make_response(
                     MessageType.PROFILE_RESPONSE,
                     correlation_id=correlation_id,
@@ -586,7 +581,7 @@ class ServerApplication:
                         email=user.email,
                     ),
                 ).to_dict()
-            except ValueError as exc:
+            except ServiceError as exc:
                 return self._error_response(
                     correlation_id=correlation_id,
                     session_id=session_id,
