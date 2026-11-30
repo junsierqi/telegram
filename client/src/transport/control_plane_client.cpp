@@ -1258,6 +1258,8 @@ ProfileResult parse_profile_response(const std::string& response) {
     result.display_name = extract_string(*payload_obj, "display_name");
     result.email = extract_string(*payload_obj, "email");
     result.avatar_attachment_id = extract_string(*payload_obj, "avatar_attachment_id");
+    result.bio = extract_string(*payload_obj, "bio");
+    result.bio_limit = static_cast<int>(extract_number(*payload_obj, "bio_limit"));
     return result;
 }
 
@@ -1515,6 +1517,16 @@ ProfileResult ControlPlaneClient::profile_get() {
 
 ProfileResult ControlPlaneClient::profile_update(const std::string& display_name) {
     auto response = send_and_wait("profile_update_request", "{\"display_name\":" + quote(display_name) + "}");
+    if (!response) {
+        ProfileResult result;
+        result.error_code = "transport_error";
+        return result;
+    }
+    return parse_profile_response(*response);
+}
+
+ProfileResult ControlPlaneClient::profile_bio_update(const std::string& bio) {
+    const auto response = send_and_wait("profile_bio_update_request", "{\"bio\":" + quote(bio) + "}");
     if (!response) {
         ProfileResult result;
         result.error_code = "transport_error";

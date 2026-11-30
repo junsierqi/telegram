@@ -28,6 +28,8 @@ struct ProfileResult {
     std::string error_message;
     std::string email;
     std::string avatar_attachment_id;
+    std::string bio;
+    int bio_limit {0};
 };
 
 struct UserSearchEntry {

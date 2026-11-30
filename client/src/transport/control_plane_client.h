@@ -77,6 +77,7 @@ public:
                                                 const std::string& code) override;
     [[nodiscard]] ProfileResult profile_get();
     [[nodiscard]] ProfileResult profile_update(const std::string& display_name);
+    [[nodiscard]] ProfileResult profile_bio_update(const std::string& bio) override;
     [[nodiscard]] UserSearchResult search_users(const std::string& query, int limit = 20);
     [[nodiscard]] MessageSearchResult search_messages(const std::string& query,
                                                       const std::string& conversation_id = {},

@@ -3967,6 +3967,7 @@ public:
     }
     QLabel* countdown() const { return countdown_; }
     int characterLimit() const { return character_limit_; }
+    void setCharacterLimit(int limit) { character_limit_ = limit; refresh(); }
     int remainingCharacters() const {const auto text=toPlainText();return character_limit_-int(text.size()-std::count_if(text.begin(),text.end(),[](QChar ch) {return ch.isHighSurrogate();}));}
 protected:
     void resizeEvent(QResizeEvent* event) override { NativeTaggedTextEdit::resizeEvent(event); refreshHeight(); positionCountdown(); }
@@ -14374,7 +14375,7 @@ protected:
         const auto valid=[this,owner=QPointer<QDialog>(page),provider,generation,actor,scope]{return owner&&owner->isVisible()&&modal_host_->activeDialog()==owner&&provider==client_&&generation==session_generation_&&actor==store_.current_user_id()&&scope==store_.account_scope();};
         const bool preview=provider&&desktop_ui::is_preview_backend(*provider);
         const auto username=args_.gui_smoke?QString("xirmir"):account_username();
-        const auto bio=preview?QSettings().value("preview/account_bio/"+qstr(actor)).toString():QString();
+        const auto bio=preview ? QSettings().value("preview/account_bio/"+qstr(actor)).toString() : page->property("projectProfileBio").toString();
         const auto birthday=preview?QJsonDocument::fromJson(QSettings().value(own_birthday_key()).toByteArray()).object():QJsonObject();
         const auto channel=preview?QJsonDocument::fromJson(QSettings().value(personal_channel_key()).toByteArray()).object():QJsonObject();
         int total=20;
@@ -14935,6 +14936,7 @@ protected:
         present_dialog(dlg);
         if (uses_project_avatars()) {
             const auto revision = project_profile_photo_revision_;
+            const auto bioRevision = project_profile_bio_revision_;
             run_project_invite_task(dlg, [actor](auto& backend) {
                 const auto profile = backend.profile_get();
                 QImage image;
@@ -14942,8 +14944,15 @@ protected:
                     image = decode_project_avatar(backend.fetch_attachment(profile.avatar_attachment_id));
                 }
                 return std::pair{profile, image};
-            }, [this, avatar, actor, revision](const auto& photo) {
-                if (revision!=project_profile_photo_revision_ || !photo.first.ok || photo.first.user_id!=actor) return;
+            }, [this, dlg, avatar, actor, revision, bioRevision](const auto& photo) {
+                if (!photo.first.ok || photo.first.user_id!=actor) return;
+                project_username_ = qstr(photo.first.username);
+                project_username_generation_ = session_generation_;
+                if (bioRevision==project_profile_bio_revision_ && photo.first.bio_limit>0) {
+                    dlg->setProperty("projectProfileBio", qstr(photo.first.bio));
+                }
+                refresh_self_profile_details(dlg);
+                if (revision!=project_profile_photo_revision_) return;
                 own_photo_preview_ = {photo.second, client_, session_generation_, store_.current_user_id(), store_.account_scope()};
                 refresh_own_photo_preview();
                 avatar->setProperty("projectAvatarLoadedAttachment", photo.second.isNull() ? QString() : qstr(photo.first.avatar_attachment_id));
@@ -14987,16 +14996,16 @@ protected:
     enum class ProjectChannelForm { Create, Lookup, Edit };
 
     template <typename Call, typename Complete>
-    void run_project_invite_task(QDialog* dialog, Call call, Complete complete) {
+    void run_project_invite_task(QDialog* dialog, Call call, Complete complete, bool require_visible=true) {
         const auto provider = client_;
         const auto generation = session_generation_;
         const auto scope = store_.account_scope();
         const auto owner = QPointer<DesktopWindow>(this);
         const auto page = QPointer<QDialog>(dialog);
-        std::thread([owner, page, provider, generation, scope, call = std::move(call), complete = std::move(complete)] {
+        std::thread([owner, page, provider, generation, scope, require_visible, call = std::move(call), complete = std::move(complete)] {
             auto result = call(*provider);
-            QMetaObject::invokeMethod(qApp, [owner, page, provider, generation, scope, complete, result = std::move(result)] {
-                if (!owner || !page || !page->isVisible() || owner->shutting_down_ || owner->client_ != provider
+            QMetaObject::invokeMethod(qApp, [owner, page, provider, generation, scope, require_visible, complete, result = std::move(result)] {
+                if (!owner || !page || (require_visible && !page->isVisible()) || owner->shutting_down_ || owner->client_ != provider
                     || owner->session_generation_ != generation || owner->store_.account_scope() != scope) return;
                 const auto id = page->property("projectInviteManagedPeer").toString();
                 if (!id.isEmpty()) {
@@ -16016,7 +16025,10 @@ protected:
     }
 
     QString account_username_key() const { return "preview/account_username/"+qstr(store_.current_user_id()); }
-    QString account_username() const { return client_ && desktop_ui::is_preview_backend(*client_) ? QSettings().value(account_username_key(),"xirmir").toString() : user_->text().trimmed(); }
+    QString account_username() const {
+        if (client_ && desktop_ui::is_preview_backend(*client_)) return QSettings().value(account_username_key(), "xirmir").toString();
+        return project_username_generation_==session_generation_ ? project_username_ : QString();
+    }
 
     void show_account_username_dialog() {
         const bool preview=client_ && desktop_ui::is_preview_backend(*client_); const auto initial=account_username(); const auto modelKey=account_username_key();const auto actor=store_.current_user_id(),scope=store_.account_scope();
@@ -16130,8 +16142,8 @@ protected:
 
     void show_account_information_dialog() {
         // settings/sections/settings_information.cpp Information::setupContent.
-        // Typed production profile currently exposes only name/username.
         const bool preview=client_ && desktop_ui::is_preview_backend(*client_);
+        const bool project=uses_project_avatars();
         const auto accountKey=own_birthday_key(); const QString bioKey="preview/account_bio/"+qstr(store_.current_user_id()); const auto owner=client_; const auto generation=session_generation_;const auto actor=store_.current_user_id();const auto accountScope=store_.account_scope();
         auto sheet=native_settings_sheet("Edit profile","accountInformationModal",600);
         auto* cover=new QWidget(); cover->setObjectName("accountInformationCover"); cover->setFixedHeight(162);
@@ -16148,7 +16160,7 @@ protected:
         request_header_account_features();
         const bool bioPremium=header_features_owner_.lock()==owner && header_features_generation_==generation && header_features_user_==store_.current_user_id() && header_premium_.value_or(false);
         auto* bio=new NativeAccountBioField(bioPremium ? 140 : 70); bio->setEnabled(preview); bio->setPlainText(preview ? QSettings().value(bioKey).toString() : QString());
-        if(!preview) bio->setToolTip("Updating the bio is not supported by this account service.");
+        if(!preview && !project) bio->setToolTip("Updating the bio is not supported by this account service.");
         bio->countdown()->setVisible(preview); bioLayout->addWidget(bio,1); sheet.body->addWidget(bioWrap);
         auto* bioSave=new QTimer(sheet.dialog);bioSave->setObjectName("accountBioSaveTimer"); bioSave->setSingleShot(true); bioSave->setInterval(1000);
         auto updateBio=[bio,bioSave] { if(bio->toPlainText().contains('\n')) { auto cursor=bio->textCursor(); const int position=cursor.position(); bio->setPlainText(QString(bio->toPlainText()).replace('\n',' ')); cursor=bio->textCursor(); cursor.setPosition(std::min(position,bio->document()->characterCount()-1)); bio->setTextCursor(cursor); } bioSave->start(); };
@@ -16156,6 +16168,64 @@ protected:
         const auto saveBio=[this,bio,preview,owner,generation,actor,bioKey,accountScope] { if(preview && owner==client_ && generation==session_generation_ && actor==store_.current_user_id() && accountScope==store_.account_scope() && bio->remainingCharacters()>=0) QSettings().setValue(bioKey,bio->toPlainText()); };
         QObject::connect(bioSave,&QTimer::timeout,sheet.dialog,saveBio); QObject::connect(sheet.dialog,&QDialog::finished,sheet.dialog,[bioSave,saveBio] { if(bioSave->isActive()){bioSave->stop();saveBio();} });
         sheet.body->addWidget(new NativeSettingsHelpDivider("Any details such as age, occupation or city.\nExample: 23 y.o. designer from San Francisco")); sheet.body->addSpacing(6);
+        std::function<void(const backend::ProfileResult&)> applyProjectBio;
+        if (project) {
+            auto* page = sheet.dialog;
+            auto* status = new QLabel("Loading bio...");
+            status->setTextFormat(Qt::PlainText);
+            status->setWordWrap(true);
+            status->setObjectName("accountProjectBioStatus");
+            auto* save = new NativeBoxButton("Save Bio", page);
+            save->setObjectName("accountProjectBioSave");
+            save->setEnabled(false);
+            style_native_box_button(save);
+            sheet.body->addWidget(status);
+            sheet.body->addWidget(save);
+            const auto before = std::make_shared<QString>();
+            const auto updateSave = [before, bio, save] {
+                save->setEnabled(bio->isEnabled() && bio->remainingCharacters()>=0 && bio->toPlainText().trimmed()!=*before);
+            };
+            connect(bio, &QTextEdit::textChanged, page, updateSave);
+            applyProjectBio = [actor, bio, status, before, updateSave](const auto& profile) {
+                if (!profile.ok || profile.user_id!=actor || profile.bio_limit<=0) {
+                    status->setText(profile.ok ? "Bio editing is unavailable." : "Could not load the bio.");
+                    return;
+                }
+                *before = qstr(profile.bio);
+                bio->setCharacterLimit(profile.bio_limit);
+                bio->setPlainText(*before);
+                bio->countdown()->show();
+                bio->setEnabled(true);
+                status->clear();
+                updateSave();
+            };
+            connect(save, &QPushButton::clicked, page, [this, page, bio, save, status, before, updateSave, actor, owner, generation, accountScope] {
+                if (!save->isEnabled() || owner!=client_ || generation!=session_generation_ || accountScope!=store_.account_scope()) return;
+                const auto value = str(bio->toPlainText());
+                ++project_profile_bio_revision_;
+                bio->setEnabled(false);
+                updateSave();
+                status->setText("Saving bio...");
+                run_project_invite_task(page, [value](auto& backend) { return backend.profile_bio_update(value); },
+                    [this, bio, status, before, updateSave, actor](const auto& profile) {
+                        bio->setEnabled(true);
+                        if (profile.ok && profile.user_id==actor && profile.bio_limit>0) {
+                            *before = qstr(profile.bio);
+                            bio->setCharacterLimit(profile.bio_limit);
+                            bio->setPlainText(*before);
+                            status->setText("Bio saved.");
+                            for (auto* profilePage : findChildren<QDialog*>("profileModal")) {
+                                if (!self_profile_owner_current(profilePage)) continue;
+                                profilePage->setProperty("projectProfileBio", *before);
+                                refresh_self_profile_details(profilePage);
+                            }
+                        } else {
+                            status->setText(profile.error_message.empty() ? "Could not save the bio." : qstr(profile.error_message));
+                        }
+                        updateSave();
+                    }, false);
+            });
+        }
         auto row=[&](const QString& label,const QString& value,const QString& key,const char* object) { auto* result=native_settings_row(sheet.body,label,value,key); result->setTrailingChevron(false); result->setObjectName(object); return result; };
         auto* nameRow=row("Name",display,"profile","accountInformationNameRow");
         QObject::connect(nameRow,&QPushButton::clicked,sheet.dialog,[this,name=QPointer<QLabel>(name),nameRow=QPointer<NativeSettingsRow>(nameRow),page=QPointer<QDialog>(sheet.dialog),owner,generation] { if(!name || !page || owner!=client_ || generation!=session_generation_) return; show_edit_profile_dialog(name); if(auto* form=qobject_cast<QDialog*>(first_top_level("editProfileModal"))) QObject::connect(form,&QDialog::finished,page,[this,name,nameRow,page,owner,generation] { if(!name || !nameRow || !page || owner!=client_ || generation!=session_generation_) return; nameRow->setValue(name->text()); if(auto* color=page->findChild<desktop_ui::NativePeerColorRow*>("accountInformationColor")) color->setSample(name->text(),account_name_color(),account_profile_color()); }); });
@@ -16171,11 +16241,21 @@ protected:
             connect(email, &QPushButton::clicked, sheet.dialog, [this, current, page, control] {
                 if (current()) show_verified_email_form(page, nullptr, nullptr, nullptr, {}, 0, control);
             });
-            std::thread([owner, current, control] {
+            std::thread([this, owner, current, page, control, actor, applyProjectBio] {
                 const auto profile = owner->profile_get();
-                QMetaObject::invokeMethod(qApp, [current, control, profile] {
-                    if (current()) control->setValue(profile.ok ? (profile.email.empty() ? QString("Add") : qstr(profile.email))
-                                                                : QString("Could not load"));
+                QMetaObject::invokeMethod(qApp, [this, current, page, control, actor, profile, applyProjectBio] {
+                    if (!current()) return;
+                    control->setValue(profile.ok && profile.user_id==actor ? (profile.email.empty() ? QString("Add") : qstr(profile.email))
+                                                                          : QString("Could not load"));
+                    if (profile.ok && profile.user_id==actor) {
+                        project_username_ = qstr(profile.username);
+                        project_username_generation_ = session_generation_;
+                        if (auto* username = page->findChild<NativeSettingsRow*>("accountInformationUsername")) {
+                            username->setText("Username");
+                            username->setValue(project_username_.isEmpty() ? QString("Add") : "@"+project_username_);
+                        }
+                    }
+                    if (applyProjectBio) applyProjectBio(profile);
                 }, Qt::QueuedConnection);
             }).detach();
         }
@@ -16194,7 +16274,7 @@ protected:
         refreshBirthday(); QObject::connect(birthday,&QPushButton::clicked,sheet.dialog,[this,page=QPointer<QDialog>(sheet.dialog),refreshBirthday,owner,generation] { if(!page || owner!=client_ || generation!=session_generation_) return; show_suggest_birthday_dialog({}, {},true); if(auto* form=qobject_cast<QDialog*>(first_top_level("editBirthdayModal"))) QObject::connect(form,&QDialog::finished,page,refreshBirthday); });
         sheet.body->addSpacing(6); auto* birthdayHelp=birthday_privacy_help(false); birthdayHelp->setObjectName("accountInformationBirthdayHelp"); sheet.body->addWidget(birthdayHelp);
         sheet.body->addSpacing(6); auto* addAccount=row("Add Account",{},"add","accountInformationAddAccount"); QObject::connect(addAccount,&QPushButton::clicked,sheet.dialog,[this] { show_login_dialog(); });
-        sheet.body->addStretch(); sheet.dialog->setAccessibleDescription("Name uses the account provider. Birthday and bio are local preview models; photo saving, phone, username, personal-channel and privacy integration are unverified."); present_dialog(sheet.dialog);
+        sheet.body->addStretch(); sheet.dialog->setAccessibleDescription("Edit account information, profile photo and contact details."); present_dialog(sheet.dialog);
     }
 
     static QString native_history_ttl_label(int seconds) {
@@ -28583,8 +28663,49 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 const auto portrait = client_->profile_get();
                 require(portrait.ok && !portrait.avatar_attachment_id.empty() && portrait.avatar_attachment_id!=photoId,
                         "the profile upload did not persist a distinct portrait");
-                modal_host_->dismissAll();
                 std::cout << "[ok ] desktop cropped, saved and rendered real channel and account avatars\n";
+                QToolButton* pencil = nullptr;
+                for (auto* button : accountProfile->findChildren<QToolButton*>()) {
+                    if (button->accessibleName()=="Edit profile") pencil=button;
+                }
+                require(pencil, "account profile omitted the edit entry point");
+                pencil->click();
+                auto* accountEditor = first_top_level("accountInformationModal");
+                auto* bio = accountEditor ? dynamic_cast<NativeAccountBioField*>(accountEditor->findChild<NativeTaggedTextEdit*>("accountInformationBio")) : nullptr;
+                auto* bioSave = accountEditor ? accountEditor->findChild<QPushButton*>("accountProjectBioSave") : nullptr;
+                auto* bioStatus = accountEditor ? accountEditor->findChild<QLabel*>("accountProjectBioStatus") : nullptr;
+                require(bio && bioSave && bioStatus && wait_for([bio] { return bio->isEnabled(); }) && bio->characterLimit()==70,
+                        "editor did not load the service's account bio and limit");
+                bio->setPlainText(QString(71, QLatin1Char('x')));
+                require(!bioSave->isEnabled(), "editor allowed an over-limit bio to be saved");
+                const auto expectedBio = QString::fromUcs4(U"Desktop account bio \U0001f642");
+                bio->setPlainText(expectedBio);
+                require(bioSave->isEnabled(), "valid bio did not enable Save");
+                bioSave->click();
+                require(wait_for([bioStatus] { return bioStatus->text()=="Bio saved."; }), "bio save did not receive confirmation");
+                auto* nameRow = accountEditor->findChild<QPushButton*>("accountInformationNameRow");
+                require(nameRow, "profile editor omitted the display name action");
+                nameRow->click();
+                auto* nameEditor = first_top_level("editProfileModal");
+                auto* first = nameEditor ? nameEditor->findChild<NativeTaggedTextEdit*>("profileEditFirstName") : nullptr;
+                auto* last = nameEditor ? nameEditor->findChild<NativeTaggedTextEdit*>("profileEditLastName") : nullptr;
+                require(first && last, "display name editor omitted the name fields");
+                first->setPlainText("Alice");
+                last->setPlainText("Desktop");
+                QPushButton* nameSave = nullptr;
+                for (auto* button : nameEditor->findChildren<QPushButton*>()) if (button->text()=="Save") nameSave=button;
+                require(nameSave, "display name editor omitted Save");
+                nameSave->click();
+                require(wait_for([this] { return display_name_->text()=="Alice Desktop"; }), "desktop name did not update after save");
+                const auto savedProfile = client_->profile_get();
+                require(savedProfile.ok && savedProfile.display_name=="Alice Desktop" && qstr(savedProfile.bio)==expectedBio
+                        && savedProfile.avatar_attachment_id==portrait.avatar_attachment_id,
+                        "edited bio and name did not survive together with the saved avatar");
+                modal_host_->dismissTop();
+                auto* displayedBio = accountProfile->findChild<NativeTaggedTextEdit*>("profileModalBio");
+                require(displayedBio && displayedBio->toPlainText()==expectedBio, "My Profile did not refresh the saved bio");
+                modal_host_->dismissAll();
+                std::cout << "[ok ] desktop saved the real account bio and name from the profile editor\n";
                 store_.set_selected_conversation(previous);
                 conversation_->setText(qstr(previous));
                 render_store();
@@ -36173,6 +36294,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     std::shared_ptr<backend::ChatBackend> client_;
     struct OwnPhotoPreview {QImage image;std::weak_ptr<backend::ChatBackend> owner;quint64 generation=0;std::string actor,scope;};
     quint64 project_profile_photo_revision_ {0};
+    quint64 project_profile_bio_revision_ {0};
+    QString project_username_;
+    quint64 project_username_generation_ {0};
     OwnPhotoPreview own_photo_preview_;
     QWidget* contact_status_bar_=nullptr;
     std::weak_ptr<backend::ChatBackend> contact_cache_owner_;

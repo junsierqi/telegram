@@ -160,6 +160,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "desktop approved a channel invitation and joined a private channel by code" in result.stdout
             assert "desktop transferred channel ownership and revoked the former owner's edit action" in result.stdout
             assert "desktop cropped, saved and rendered real channel and account avatars" in result.stdout
+            assert "desktop saved the real account bio and name from the profile editor" in result.stdout
             channel, = [record for record in app.state.conversations.values() if record.channel_username == "desktop_revised_feed"]
             assert channel.title == "Desktop revised channel"
             assert channel.channel_description == "Revised description saved from the desktop"
@@ -227,6 +228,8 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         account_avatar = restored.avatar_blobs[restored.users["u_alice"].avatar_attachment_id]
         assert channel_avatar.conversation_id == saved_channel.conversation_id and channel_avatar.user_id is None
         assert account_avatar.user_id == "u_alice" and account_avatar.conversation_id is None
+        assert restored.users["u_alice"].display_name == "Alice Desktop"
+        assert restored.users["u_alice"].bio == "Desktop account bio 🙂"
         assert len(saved_channel.messages) == 1, "avatar upload wrote into the channel timeline"
         assert not saved_channel.join_requests and not saved_channel.invite_links
         private_fixture, = [record for record in restored.conversations.values() if record.title == "Private invitation fixture"]
@@ -236,7 +239,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert restored.account_settings["u_alice"]["group_invite_always_allow_user_ids"] == ["u_bob"]
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        print("passed 16/16 desktop UI workflow scenarios")
+        print("passed 17/17 desktop UI workflow scenarios")
         return 0
     finally:
         server.shutdown()
