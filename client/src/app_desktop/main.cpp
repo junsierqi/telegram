@@ -29978,6 +29978,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             detail_member_search_shown_=oldSearchShown; update_info_member_search();
         });
         modal_host_->dismissAll(); resize(1100,720);
+        store_.set_current_user("alice");
         store_.apply_sync(gui_smoke_reference_sync());
         store_.set_selected_conversation("ref_group_three"); conversation_->setText("ref_group_three");
         require(store_.selected_conversation(), "right-side info fixture could not select its group");
