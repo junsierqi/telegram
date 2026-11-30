@@ -1984,6 +1984,22 @@ class ServerApplication:
                     correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id, message=exc,
                 )
 
+        if message_type == MessageType.GROUP_PROFILE_UPDATE_REQUEST:
+            try:
+                descriptor, changed = self.chat_service.update_group_profile(payload.conversation_id, session.user_id,
+                                                                            payload.title, payload.description, payload.version)
+                if changed:
+                    self._fanout_to_conversation(
+                        conversation_id=descriptor.conversation_id, origin_session_id=session_id,
+                        actor_user_id=session.user_id, message_type=MessageType.CONVERSATION_UPDATED, payload=descriptor,
+                        correlation_id=f"push_group_profile_{descriptor.conversation_id}",
+                    )
+                return make_response(MessageType.CONVERSATION_UPDATED, correlation_id=correlation_id, session_id=session_id,
+                                     actor_user_id=session.user_id, payload=descriptor).to_dict()
+            except ServiceError as exc:
+                return self._error_response(correlation_id=correlation_id, session_id=session_id,
+                                            actor_user_id=session.user_id, message=exc)
+
         if message_type == MessageType.CONVERSATION_HISTORY_UPDATE_REQUEST:
             try:
                 assert isinstance(payload, ConversationHistoryUpdateRequestPayload)

@@ -1735,6 +1735,35 @@ class ChatService:
                 raise
             return self._descriptor(channel), True
 
+    def update_group_profile(self, conversation_id: str, actor: str, title: str, description: str,
+                             version: int) -> tuple[ConversationDescriptor, bool]:
+        if (not isinstance(conversation_id, str) or not isinstance(title, str) or not isinstance(description, str)
+                or type(version) is not int
+                or any(ord(char) == 0 or 0xD800 <= ord(char) <= 0xDFFF for char in title + description)):
+            raise ServiceError(ErrorCode.INVALID_GROUP_PROFILE)
+        title, description = title.strip(), description.strip()
+        if not 1 <= len(title) <= 128 or len(description) > 255:
+            raise ServiceError(ErrorCode.INVALID_GROUP_PROFILE, "Enter a group name and a description of up to 255 characters.")
+        with self._membership_lock:
+            group = self._require_participant(conversation_id, actor)
+            if group.effective_peer_kind != "group":
+                raise ServiceError(ErrorCode.INVALID_CONVERSATION_KIND)
+            if (self._role_of(group, actor) not in ("owner", "admin")
+                    and not self._group_policy(group).allowed & GroupPermission.CHANGE_INFO):
+                raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED)
+            previous = group.title, group.channel_description
+            if version != group.change_seq:
+                raise ServiceError(ErrorCode.GROUP_PROFILE_CONFLICT, "The group was changed. Reopen its details and try again.")
+            if previous == (title, description):
+                return self._descriptor(group), False
+            group.title, group.channel_description = title, description
+            try:
+                self._save_conversation_change(group)
+            except ServiceError:
+                group.title, group.channel_description = previous
+                raise
+            return self._descriptor(group), True
+
     def _require_available_channel_username(self, username: str) -> None:
         if any(candidate.channel_username == username for candidate in self._state.conversations.values()):
             raise ServiceError(ErrorCode.CHANNEL_USERNAME_TAKEN)

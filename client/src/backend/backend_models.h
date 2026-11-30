@@ -293,6 +293,7 @@ struct SyncedChange {
 };
 
 struct GroupPolicy {
+    static constexpr int kChangeInfo = 1 << 13;
     int allowed {0};
     int supported {0};
     int slowmode_seconds {0};
@@ -324,6 +325,7 @@ struct SyncedConversation {
     std::map<std::string, std::string> roles;
     std::string channel_username;
     std::string channel_description;
+    std::optional<int> group_permissions;
     int auto_delete_seconds {0};
     std::string avatar_attachment_id;
 };

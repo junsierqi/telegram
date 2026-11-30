@@ -212,6 +212,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "desktop created a group with the selected auto-delete period" in result.stdout
             assert "desktop created a group with its selected avatar bytes" in result.stdout
             assert "desktop saved group permissions and enforced slow mode for another account" in result.stdout
+            assert "desktop edited group info and granted another member permission to update it" in result.stdout
             assert "desktop restored a rich draft and another device read its updated spans" in result.stdout
             assert "desktop opened private and public channels through the same wizard and uploaded its selected photo" in result.stdout
             assert "desktop reported one broadcast from its message menu" in result.stdout
@@ -394,6 +395,8 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         avatar = restored.avatar_blobs[timed_group.avatar_attachment_id]
         assert avatar.conversation_id == timed_group.conversation_id and avatar.content_b64
         assert timed_group.group_policy["slowmode_seconds"] == 10 and timed_group.group_policy["revision"] == 2
+        assert timed_group.group_policy["allowed"] & (1 << 13)
+        assert timed_group.channel_description == "Description updated by a permitted member"
         poll, = [message["poll"] for message in timed_group.messages if message["text"] == "Desktop workflow poll"]
         assert poll["closed"] and poll["multiple_choice"] and poll["votes"] == {"u_bob": [1], "u_alice": [0, 1]}
         quiz, = [message["poll"] for message in timed_group.messages if message["text"] == "Desktop timed quiz"]
@@ -434,7 +437,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert report["message_ids"] == [reported_post["message_id"]]
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        scenarios = 54 + int(native_audio) + int(native_video) + int(native_share)
+        scenarios = 55 + int(native_audio) + int(native_video) + int(native_share)
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:

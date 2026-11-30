@@ -57,6 +57,8 @@ class ErrorCode(StrEnum):
     GROUP_SLOW_MODE = "group_slow_mode"
     INVALID_GROUP_POLICY = "invalid_group_policy"
     GROUP_POLICY_CONFLICT = "group_policy_conflict"
+    GROUP_PROFILE_CONFLICT = "group_profile_conflict"
+    INVALID_GROUP_PROFILE = "invalid_group_profile"
     CHANNEL_OWNER_CANNOT_LEAVE = "channel_owner_cannot_leave"
     CHANNEL_NOT_FOUND = "channel_not_found"
     INVALID_CHANNEL_USERNAME = "invalid_channel_username"
@@ -323,6 +325,7 @@ class MessageType(StrEnum):
     AUTO_DELETE_RESPONSE = "auto_delete_response"
     GROUP_POLICY_REQUEST = "group_policy_request"
     GROUP_POLICY_RESPONSE = "group_policy_response"
+    GROUP_PROFILE_UPDATE_REQUEST = "group_profile_update_request"
     CONVERSATION_ADD_PARTICIPANT = "conversation_add_participant"
     CONVERSATION_ACCESS_REVOKED = "conversation_access_revoked"
     CHANNEL_LOOKUP_REQUEST = "channel_lookup_request"
@@ -1191,6 +1194,14 @@ class ConversationChangeDescriptor:
     formatting: dict[str, Any] | None = None
     poll: PollDescriptor | None = None
     checklist: "ChecklistDescriptor | None" = None
+
+
+@dataclass(slots=True)
+class GroupProfileUpdateRequestPayload:
+    conversation_id: str
+    title: str
+    description: str
+    version: int
 
 
 @dataclass(slots=True)
@@ -2229,6 +2240,9 @@ def parse_request(message: dict[str, Any]) -> RequestMessage:
 
 
 def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) -> Any:
+    if message_type == MessageType.GROUP_PROFILE_UPDATE_REQUEST:
+        return GroupProfileUpdateRequestPayload(payload.get("conversation_id", ""), payload.get("title", ""),
+                                                payload.get("description", ""), payload.get("version", -1))
     if message_type == MessageType.PEER_BUSINESS_HOURS_REQUEST:
         return PeerBusinessHoursRequestPayload(payload.get("conversation_id", ""))
     if message_type == MessageType.BUSINESS_HOURS_UPDATE_REQUEST:

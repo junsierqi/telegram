@@ -174,6 +174,9 @@ public:
     virtual ConversationActionResult update_channel_profile(const std::string&, const std::string&, const std::string&, const std::string&) {
         return {false, {}, "unsupported", "Channel editing is unavailable."};
     }
+    virtual ConversationActionResult update_group_profile(const std::string&, const std::string&, const std::string&, int) {
+        return {false, {}, "unsupported", "Group editing is unavailable."};
+    }
     virtual ConversationActionResult transfer_channel_ownership(const std::string&, const std::string&) {
         return {false, {}, "unsupported", "Channel ownership transfer is unavailable."};
     }

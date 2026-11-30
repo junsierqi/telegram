@@ -307,6 +307,7 @@ void ChatStore::apply_sync(const backend::SyncResult& sync) {
         conversation.roles = source.roles;
         conversation.channel_username = source.channel_username;
         conversation.channel_description = source.channel_description;
+        conversation.group_permissions = source.group_permissions.value_or(0);
         conversation.auto_delete_seconds = source.auto_delete_seconds;
         conversation.avatar_attachment_id = source.avatar_attachment_id;
         conversation.participant_user_ids = source.participant_user_ids;
@@ -358,6 +359,7 @@ void ChatStore::apply_incremental_sync(const backend::SyncResult& sync) {
         conversation.roles = source.roles;
         conversation.channel_username = source.channel_username;
         conversation.channel_description = source.channel_description;
+        if (source.group_permissions) conversation.group_permissions = *source.group_permissions;
         conversation.auto_delete_seconds = source.auto_delete_seconds;
         conversation.avatar_attachment_id = source.avatar_attachment_id;
         conversation.participant_user_ids = source.participant_user_ids;
@@ -425,6 +427,7 @@ void ChatStore::apply_history_page(const backend::SyncResult& sync) {
         conversation.roles = source.roles;
         conversation.channel_username = source.channel_username;
         conversation.channel_description = source.channel_description;
+        if (source.group_permissions) conversation.group_permissions = *source.group_permissions;
         conversation.auto_delete_seconds = source.auto_delete_seconds;
         conversation.avatar_attachment_id = source.avatar_attachment_id;
         conversation.participant_user_ids = source.participant_user_ids;
@@ -676,6 +679,8 @@ void ChatStore::apply_push(const std::string& type, const std::string& envelope_
         }
         if (find_member(fields, "channel_username")) conversation.channel_username = string_or_empty(fields, "channel_username");
         if (find_member(fields, "channel_description")) conversation.channel_description = string_or_empty(fields, "channel_description");
+        if (const auto* policy = find_member(fields, "group_policy"); policy && policy->is_object())
+            conversation.group_permissions = static_cast<int>(extract_size(*policy->as_object(), "allowed"));
         if (find_member(fields, "auto_delete_seconds")) conversation.auto_delete_seconds = static_cast<int>(extract_size(fields, "auto_delete_seconds"));
         if (find_member(fields, "avatar_attachment_id")) conversation.avatar_attachment_id = string_or_empty(fields, "avatar_attachment_id");
         const std::string title = string_or_empty(*payload->as_object(), "title");
@@ -884,6 +889,7 @@ bool ChatStore::save_to_stream(std::ostream& out, std::string* error) const {
         write_string(out, conversation.channel_username);
         out << ",\"channel_description\":";
         write_string(out, conversation.channel_description);
+        out << ",\"group_permissions\":" << conversation.group_permissions;
         out << ",\"auto_delete_seconds\":" << conversation.auto_delete_seconds;
         out << ",\"avatar_attachment_id\":";
         write_string(out, conversation.avatar_attachment_id);
@@ -1048,6 +1054,7 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
             conversation.peer_kind = string_or_empty(conv_object, "peer_kind");
             conversation.channel_username = string_or_empty(conv_object, "channel_username");
             conversation.channel_description = string_or_empty(conv_object, "channel_description");
+            conversation.group_permissions = static_cast<int>(extract_size(conv_object, "group_permissions"));
             conversation.auto_delete_seconds = static_cast<int>(extract_size(conv_object, "auto_delete_seconds"));
             conversation.avatar_attachment_id = string_or_empty(conv_object, "avatar_attachment_id");
             if (const auto* roles = find_member(conv_object, "roles"); roles && roles->is_object()) {

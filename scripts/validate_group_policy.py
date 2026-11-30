@@ -16,6 +16,7 @@ from server.server.services.group_policy import GroupPermission
 def check_group_policy(**storage):
     app = ServerApplication(**storage)
     policy = MessageType.GROUP_POLICY_REQUEST
+    change_profile = MessageType.GROUP_PROFILE_UPDATE_REQUEST
     send = MessageType.MESSAGE_SEND
     with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
         alice.login("alice")
@@ -25,6 +26,18 @@ def check_group_policy(**storage):
         })["payload"]
         cid = created["conversation_id"]
         target = {"conversation_id": cid}
+        profile = {**target, "title": "Renamed group", "description": "Shared project notes", "version": created["version"]}
+        error(bob, change_profile, profile, "conversation_permission_denied")
+        error(alice, change_profile, {**profile, "title": " "}, "invalid_group_profile")
+        with patch.object(app.state, "save_runtime_state", side_effect=OSError("fixture write failed")):
+            error(alice, change_profile, profile, "unknown")
+        assert snapshot(bob, cid)["title"] == created["title"]
+        changed = alice.request(change_profile, profile)["payload"]
+        assert changed["title"] == profile["title"] and changed["channel_description"] == profile["description"]
+        assert snapshot(bob, cid)["title"] == profile["title"]
+        assert any(frame["type"] == "conversation_updated" and frame["payload"]["title"] == profile["title"]
+                   for frame in bob.pending)
+        error(alice, change_profile, profile, "group_profile_conflict")
         default = bob.request(policy, target)["payload"]
         assert default == created["group_policy"] and default["revision"] == 0
         assert not default["allowed"] & GroupPermission.ADD_MEMBERS
@@ -59,16 +72,25 @@ def check_group_policy(**storage):
         assert alice.request(send, {**target, "text": "Owner bypasses slow mode"})["type"] == "message_deliver"
         with patch.object(app.chat_service, "_now_ms", return_value=first["payload"]["created_at_ms"] + 11_000):
             assert bob.request(send, {**target, "text": "Allowed after delay"})["type"] == "message_deliver"
+        alice.request(policy, {**wanted, "revision": 1, "allowed": wanted["allowed"] | int(GroupPermission.CHANGE_INFO)})
+        latest = snapshot(bob, cid)
+        member_profile = {**target, "title": "Changed by a member", "description": "Member change", "version": latest["version"]}
+        assert bob.request(change_profile, member_profile)["payload"]["title"] == member_profile["title"]
+        saved = alice.request(policy, {**wanted, "revision": 2})["payload"]
+        member_profile["version"] = snapshot(bob, cid)["version"]
+        error(bob, change_profile, member_profile, "conversation_permission_denied")
     if storage:
         app = ServerApplication(**storage)
     with local_server(app) as endpoint, Peer(endpoint) as bob:
         bob.login("bob")
         assert bob.request(policy, target)["payload"] == saved
         assert snapshot(bob, cid)["group_policy"]["slowmode_seconds"] == 10
+        assert snapshot(bob, cid)["title"] == member_profile["title"]
+        assert snapshot(bob, cid)["channel_description"] == member_profile["description"]
 
 
 if __name__ == "__main__":
     with TemporaryDirectory(prefix="group-policy-") as temp:
         check_group_policy(db_file=str(Path(temp) / "groups.sqlite"))
         check_group_policy(state_file=str(Path(temp) / "groups.json"))
-    print("[ok] group permissions, conflict, slow mode, live fanout and storage reload")
+    print("[ok] group permissions, profile editing, conflict, slow mode, live fanout and storage reload")

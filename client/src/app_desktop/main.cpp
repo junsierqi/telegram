@@ -11117,6 +11117,7 @@ private:
     struct HeaderPeerMenuOptions {
         bool info_visible=false;
         bool can_manage=false;
+        bool can_edit_group_info=false;
         bool premium=false;
         bool skip_creation=false;
     };
@@ -11197,6 +11198,8 @@ private:
         }
         if(!self && !options.info_visible) add(channel ? "View channel info" : group ? "View group info" : "View profile",group || channel ? "info" : "account",[this] { show_chat_info_dialog(); });
         if(options.can_manage && (group || channel)) add(channel ? "Manage Channel" : "Manage Group","header_manage",[this] { show_peer_management(); });
+        else if (group && options.can_edit_group_info)
+            add("Edit Group Info", "edit", [this, id = peer.conversation_id] { show_project_group_profile(id); });
         if(channel || supergroup) add(channel ? "Boost Channel" : "Boost Group","header_boost",[this] { show_native_boost_dialog(); });
         const auto details=provider && desktop_ui::is_preview_backend(*provider) ? desktop_ui::preview_peer_details(*provider,id) : desktop_ui::PreviewPeerDetails{};
         const bool bot=peer.peer_kind=="bot";
@@ -12016,6 +12019,7 @@ private:
         }
         options.can_manage=can_manage_project_invites(*peer)
             || (client_ && desktop_ui::preview_peer_details(*client_,peer->conversation_id).can_manage.value_or(false));
+        options.can_edit_group_info = can_edit_project_group_profile(*peer);
         populate_header_peer_menu(menu,*peer,options);
         header_peer_menu_=menu;
         QObject::connect(menu,&QMenu::aboutToHide,chat_info_btn_,[button=QPointer<QToolButton>(chat_info_btn_)] { if(button) button->update(); });
@@ -15844,6 +15848,95 @@ protected:
         return role != peer.roles.end() && (role->second == "owner" || role->second == "admin");
     }
 
+    bool can_edit_project_group_profile(const desktop_ui::DesktopConversation& group) const {
+        if (!uses_project_backend() || group.peer_kind != "group") return false;
+        return can_manage_project_invites(group) || (group.group_permissions & backend::GroupPolicy::kChangeInfo);
+    }
+
+    void show_project_group_profile(const std::string& id) {
+        const auto* current = loaded_info_conversation(id);
+        if (!current || !can_edit_project_group_profile(*current)) return;
+        const auto version = std::make_shared<int>(-1);
+        auto sheet = native_settings_sheet("Edit Group Info", "projectGroupProfileModal", 440);
+        auto* page = sheet.dialog;
+        auto* title = new QLineEdit(qstr(current->title));
+        title->setObjectName("projectGroupProfileTitle");
+        title->setAccessibleName("Group name");
+        title->setMaxLength(256);
+        auto* description = new QPlainTextEdit(qstr(current->channel_description));
+        description->setObjectName("projectGroupProfileDescription");
+        description->setAccessibleName("Group description");
+        description->setFixedHeight(96);
+        auto* error = new QLabel();
+        error->setObjectName("projectGroupProfileError");
+        error->setWordWrap(true);
+        error->hide();
+        auto* save = new NativeBoxButton("Save");
+        save->setObjectName("projectGroupProfileSave");
+        style_native_box_button(save);
+        sheet.body->addWidget(new QLabel("Group name"));
+        sheet.body->addWidget(title);
+        sheet.body->addWidget(new QLabel("Description"));
+        sheet.body->addWidget(description);
+        sheet.body->addWidget(error);
+        sheet.body->addWidget(save);
+        sheet.body->addStretch();
+        const auto submit = [this, id, version, page, title, description, error, save] {
+            if (!modal_host_ || modal_host_->activeDialog() != page || !save->isEnabled()) return;
+            if (title->text().trimmed().isEmpty() || title->text().trimmed().toUcs4().size() > 128
+                || description->toPlainText().trimmed().toUcs4().size() > 255) {
+                error->setText("Enter a group name and a description of up to 255 characters.");
+                error->show();
+                return;
+            }
+            save->setEnabled(false);
+            error->hide();
+            run_project_invite_task(page,
+                [id, version, name = str(title->text()), about = str(description->toPlainText())](auto& api) {
+                    return api.update_group_profile(id, name, about, *version);
+                }, [this, page, error, save](const auto& result) {
+                    save->setEnabled(true);
+                    if (!result.ok) {
+                        error->setText(qstr(result.error_message.empty() ? "Could not save group info." : result.error_message));
+                        error->show();
+                        if (result.error_code == "group_profile_conflict") sync_after_server_mutation();
+                        return;
+                    }
+                    backend::SyncResult sync;
+                    sync.ok = true;
+                    sync.conversations.push_back(result.conversation);
+                    store_.apply_incremental_sync(sync);
+                    save_cache();
+                    render_store();
+                    page->accept();
+                });
+        };
+        connect(save, &QPushButton::clicked, page, submit);
+        connect(title, &QLineEdit::returnPressed, page, submit);
+        title->setEnabled(false);
+        description->setEnabled(false);
+        save->setEnabled(false);
+        present_dialog(page);
+        run_project_invite_task(page, [id](auto& api) { return api.conversation_history_page(id, {}, 1); },
+            [id, version, title, description, error, save](const auto& result) {
+                const auto found = std::find_if(result.conversations.begin(), result.conversations.end(), [&](const auto& item) {
+                    return item.conversation_id == id && item.peer_kind == "group";
+                });
+                if (!result.ok || found == result.conversations.end()) {
+                    error->setText(qstr(result.error_message.empty() ? "Could not load group info." : result.error_message));
+                    error->show();
+                    return;
+                }
+                *version = found->version;
+                title->setText(qstr(found->title));
+                description->setPlainText(qstr(found->channel_description));
+                title->setEnabled(true);
+                description->setEnabled(true);
+                save->setEnabled(true);
+                title->setFocus();
+            });
+    }
+
     void show_project_invite_manager(const std::string& id) {
         const auto* conversation = loaded_info_conversation(id);
         if (!conversation || !can_manage_project_invites(*conversation) || !client_->is_connected()) return;
@@ -15851,6 +15944,9 @@ protected:
         auto* page = sheet.dialog;
         page->setProperty("projectInviteManagedPeer", qstr(id));
         if(conversation->peer_kind=="group") {
+            auto* edit = native_settings_row(sheet.body, "Edit Group Info");
+            edit->setObjectName("projectGroupProfile");
+            connect(edit, &QPushButton::clicked, page, [this, id] { show_project_group_profile(id); });
             auto* permissions=native_settings_row(sheet.body,"Permissions");
             permissions->setObjectName("projectGroupPermissions");
             connect(permissions,&QPushButton::clicked,page,[this,page,id,permissions] {
@@ -32534,6 +32630,26 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 require(restricted.ok && !(restricted.policy.allowed&1) && restricted.policy.slowmode_seconds==10
                     && member->send_message(groupId,"Forbidden by the desktop group settings").error_code=="group_send_forbidden",
                     "member did not receive or obey the desktop group permissions");
+                const auto member_snapshot = [&] {
+                    const auto result = member->conversation_history_page(groupId, {}, 1);
+                    require(result.ok && result.conversations.size() == 1, "group member could not read the profile");
+                    return result.conversations.front();
+                };
+                const auto initial_profile = member_snapshot();
+                require(member->update_group_profile(groupId, initial_profile.title, "Unauthorized edit", initial_profile.version)
+                        .error_code == "conversation_permission_denied", "a member bypassed the default group profile policy");
+                auto* edit_info = manager->findChild<QPushButton*>("projectGroupProfile");
+                require(edit_info, "Manage Group omitted the group profile entry");
+                edit_info->click();
+                auto* profile_page = first_top_level("projectGroupProfileModal");
+                require(profile_page, "the group profile page did not open");
+                auto* save_profile = profile_page->findChild<QPushButton*>("projectGroupProfileSave");
+                require(save_profile && wait_for([&] { return save_profile->isEnabled(); }), "the group profile did not load the real revision");
+                profile_page->findChild<QPlainTextEdit*>("projectGroupProfileDescription")->setPlainText("Description saved by the desktop owner");
+                save_profile->click();
+                require(wait_for([] { return !first_top_level("projectGroupProfileModal"); })
+                        && member_snapshot().channel_description == "Description saved by the desktop owner",
+                        "the desktop manager's group description did not reach the service and member");
                 page=openPermissions();
                 textRow=dynamic_cast<NativeSettingsToggleRow*>(page->findChild<QWidget*>("groupPermission0"));
                 require(textRow && !textRow->toggleButton()->isChecked(),"permissions reopened with stale toggle state");
@@ -32543,8 +32659,19 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 require(member->send_message(groupId,"Allowed by the desktop group settings").ok
                     && member->send_message(groupId,"Within slow mode delay").error_code=="group_slow_mode",
                     "the service did not enforce the selected slow mode for the group member");
+                const auto granted_profile = member_snapshot();
+                require(granted_profile.group_permissions && (*granted_profile.group_permissions & backend::GroupPolicy::kChangeInfo),
+                        "the group descriptor omitted the new member permission");
+                require(member->update_group_profile(groupId, granted_profile.title, "Description updated by a permitted member",
+                                                     granted_profile.version).ok,
+                        "the service rejected a member granted permission by the desktop group settings");
+                require(wait_for([&] {
+                    const auto* peer = store_.selected_conversation();
+                    return peer && peer->channel_description == "Description updated by a permitted member";
+                }), "the desktop did not apply the live group profile change");
                 modal_host_->dismissAll();
                 std::cout << "[ok ] desktop saved group permissions and enforced slow mode for another account\n";
+                std::cout << "[ok ] desktop edited group info and granted another member permission to update it\n";
                 const auto draft_before_poll = composer_->toPlainText();
                 QMenu group_menu(this);
                 populate_header_peer_menu(&group_menu, *store_.selected_conversation(), false);
@@ -34478,7 +34605,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     QString conversation_profile_summary(const telegram_like::client::app_desktop::DesktopConversation& conversation,DetailPeerKind peer_kind) const {
-        if (peer_kind == DetailPeerKind::BroadcastChannel && client_ && !desktop_ui::is_preview_backend(*client_)) {
+        if ((peer_kind == DetailPeerKind::BroadcastChannel || is_group_detail_kind(peer_kind))
+            && client_ && !desktop_ui::is_preview_backend(*client_)) {
             return qstr(conversation.channel_description);
         }
         return client_ ? qstr(desktop_ui::preview_peer_details(*client_,conversation.conversation_id).bio) : QString();

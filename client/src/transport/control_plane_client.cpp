@@ -259,6 +259,8 @@ SyncedConversation parse_conversation_descriptor(const JsonObject& object) {
     c.muted_until_ms = extract_number(object, "muted_until_ms");
     c.channel_username = extract_string(object, "channel_username");
     c.channel_description = extract_string(object, "channel_description");
+    if (const auto* policy = find_member(object, "group_policy"); policy && policy->is_object())
+        c.group_permissions = static_cast<int>(extract_number(*policy->as_object(), "allowed"));
     c.auto_delete_seconds = static_cast<int>(extract_number(object, "auto_delete_seconds"));
     c.avatar_attachment_id = extract_string(object, "avatar_attachment_id");
     if (const auto* roles = find_member(object, "roles"); roles && roles->is_object()) {
@@ -1856,6 +1858,14 @@ ConversationActionResult ControlPlaneClient::update_channel_profile(const std::s
         + ",\"title\":" + quote(title) + ",\"description\":" + quote(description) + ",\"username\":" + quote(username) + "}");
     if (!response) return {false, {}, "transport_error", {}};
     return parse_conversation_action_response(*response);
+}
+
+ConversationActionResult ControlPlaneClient::update_group_profile(const std::string& conversation_id, const std::string& title,
+    const std::string& description, int version) {
+    const auto payload = "{\"conversation_id\":" + quote(conversation_id) + ",\"title\":" + quote(title)
+        + ",\"description\":" + quote(description) + ",\"version\":" + std::to_string(version) + '}';
+    const auto response = send_and_wait("group_profile_update_request", payload);
+    return response ? parse_conversation_action_response(*response) : ConversationActionResult{false, {}, "transport_error", {}};
 }
 
 ConversationActionResult ControlPlaneClient::join_channel(const std::string& username) {
