@@ -225,6 +225,13 @@ class AccountLifecycleService:
                 if user_id in settings.get(key, ()):
                     settings[key] = [entry for entry in settings[key] if entry != user_id]
         self._state.account_features.pop(user_id, None)
+        for features in self._state.account_features.values():
+            for config in features.get("business_automation", {}).values():
+                rule = config["rule"]
+                if any(user_id in rule[key] for key in ("include_users", "exclude_users")):
+                    for key in ("include_users", "exclude_users"):
+                        rule[key] = [peer for peer in rule[key] if peer != user_id]
+                    config["revision"] += 1
         self._state.contact_aliases.pop(user_id, None)
         for aliases in self._state.contact_aliases.values():
             aliases.pop(user_id, None)

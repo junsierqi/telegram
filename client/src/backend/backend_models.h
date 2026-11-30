@@ -721,6 +721,28 @@ struct BusinessHours : AckResult {
     bool premium = false;
 };
 
+struct BusinessAutomationRule {
+    bool enabled = false;
+    std::string template_id;
+    bool all_except = true;
+    std::vector<std::string> include_types;
+    std::vector<std::string> include_users;
+    std::vector<std::string> exclude_types;
+    std::vector<std::string> exclude_users;
+    int days = 7;
+    std::string schedule = "always";
+    long long from_ms = 0;
+    long long until_ms = 0;
+    bool offline_only = false;
+    long long revision = 0;
+};
+
+struct BusinessAutomation : AckResult {
+    BusinessAutomationRule rule;
+    bool premium = false;
+    bool template_available = false;
+};
+
 struct PeerBusinessHours : AckResult {
     bool available = false;
     bool open_now = false;

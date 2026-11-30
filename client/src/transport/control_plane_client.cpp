@@ -2532,6 +2532,57 @@ backend::BusinessHours ControlPlaneClient::business_hours(const std::optional<ba
     return result;
 }
 
+backend::BusinessAutomation ControlPlaneClient::business_automation(const std::string& kind,
+    const std::optional<backend::BusinessAutomationRule>& update) {
+    std::string payload = "{\"kind\":" + quote(kind);
+    if (update) {
+        const auto& rule = *update;
+        payload += ",\"revision\":" + std::to_string(rule.revision)
+            + ",\"rule\":{\"enabled\":" + (rule.enabled ? "true" : "false")
+            + ",\"template_id\":" + quote(rule.template_id) + ",\"all_except\":" + (rule.all_except ? "true" : "false")
+            + ",\"include_types\":" + quote_string_array(rule.include_types) + ",\"include_users\":" + quote_string_array(rule.include_users)
+            + ",\"exclude_types\":" + quote_string_array(rule.exclude_types) + ",\"exclude_users\":" + quote_string_array(rule.exclude_users)
+            + ",\"days\":" + std::to_string(rule.days) + ",\"schedule\":" + quote(rule.schedule)
+            + ",\"from_ms\":" + std::to_string(rule.from_ms) + ",\"until_ms\":" + std::to_string(rule.until_ms)
+            + ",\"offline_only\":" + (rule.offline_only ? "true" : "false") + '}';
+    }
+    payload += '}';
+    backend::BusinessAutomation result;
+    const auto body = parse_domain_response(send_and_wait(update ? "business_automation_update_request" : "business_automation_get_request",
+        payload), "business_automation_response", result);
+    if (!body || extract_string(*body, "kind") != kind) return result;
+    const auto* ruleEntry = find_member(*body, "rule");
+    const auto* source = ruleEntry ? ruleEntry->as_object() : nullptr;
+    if (!source) return result;
+    auto& rule = result.rule;
+    rule.revision = extract_number(*body, "revision");
+    rule.enabled = extract_bool(*source, "enabled");
+    rule.template_id = extract_string(*source, "template_id");
+    rule.all_except = extract_bool(*source, "all_except");
+    for (const auto& [name, output] : {std::pair{"include_types", &rule.include_types}, std::pair{"include_users", &rule.include_users},
+                                      std::pair{"exclude_types", &rule.exclude_types}, std::pair{"exclude_users", &rule.exclude_users}}) {
+        const auto* values = find_member(*source, name);
+        if (!values || !values->is_array()) return result;
+        for (const auto& item : *values->as_array()) {
+            const auto* value = item.as_string();
+            if (!value || value->empty()) return result;
+            output->push_back(*value);
+        }
+    }
+    if (kind == "greeting") {
+        rule.days = int(extract_number(*source, "days"));
+    } else {
+        rule.schedule = extract_string(*source, "schedule");
+        rule.from_ms = extract_number(*source, "from_ms");
+        rule.until_ms = extract_number(*source, "until_ms");
+        rule.offline_only = extract_bool(*source, "offline_only");
+    }
+    result.premium = extract_bool(*body, "premium");
+    result.template_available = extract_bool(*body, "template_available");
+    result.ok = true;
+    return result;
+}
+
 backend::BusinessTimezones ControlPlaneClient::business_timezones() {
     backend::BusinessTimezones result;
     const auto body = parse_domain_response(send_and_wait("business_timezones_request", "{}"), "business_timezones_response", result);

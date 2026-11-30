@@ -50,6 +50,7 @@ from .attachment_store import AttachmentBlobStore
 from .archive import ArchiveService
 from .rich_text import message_formatting
 from .voice_privacy import VoicePrivacyService
+from .business_automation import BusinessAutomationService
 from .group_policy import (
     DEFAULT_GROUP_PERMISSIONS, GROUP_MEDIA_PERMISSIONS_VERSION, GROUP_SLOW_MODE_INTERVALS, SUPPORTED_GROUP_PERMISSIONS,
     GroupPermission, attachment_permission,
@@ -101,6 +102,9 @@ class ChatService:
     def __init__(self, state: InMemoryState, attachment_store: AttachmentBlobStore | None = None, *,
                  archive_service: ArchiveService | None = None,
                  voice_privacy: VoicePrivacyService | None = None,
+                 business_automation: BusinessAutomationService | None = None,
+                 is_online: Callable[[str], bool] | None = None,
+                 on_business_reply: Callable[[MessageDeliverPayload], None] | None = None,
                  on_preference_change: Callable[[str, ConversationPreferencesChangedPayload], None] | None = None,
                  on_scheduled_delivery: Callable[[MessageDeliverPayload], None] | None = None,
                  on_auto_delete: Callable[[MessageDeletedPayload], None] | None = None,
@@ -109,6 +113,9 @@ class ChatService:
         self._attachment_store = attachment_store or AttachmentBlobStore(None)
         self._archive_service = archive_service
         self._voice_privacy = voice_privacy or VoicePrivacyService(state)
+        self._business_automation = business_automation
+        self._is_online = is_online or (lambda _: False)
+        self._on_business_reply = on_business_reply
         self._on_preference_change = on_preference_change
         self._on_scheduled_delivery = on_scheduled_delivery
         self._on_auto_delete = on_auto_delete
@@ -531,6 +538,8 @@ class ChatService:
                         source = self._require_participant(source_id, actor)
                         if self._find_visible_message(source, message["forwarded_from_message_id"], actor).get("deleted"):
                             raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
+                replies = [] if scheduled else self._business_responses(conversation, actor, now_ms)
+                messages = [*messages, *replies]
                 preferences = (
                     self._archive_service.incoming_message(
                         conversation, actor,
@@ -567,6 +576,33 @@ class ChatService:
             for user, value in changes.items():
                 self._on_preference_change(user, value)
         self._publish_history_reopened(conversation, reopened)
+        self._publish_business_responses(conversation, replies)
+
+    def _business_responses(self, conversation: ConversationRecord, customer: str, now_ms: int) -> list[dict]:
+        if (self._business_automation is None or conversation.effective_peer_kind != "user"
+                or len(conversation.participant_user_ids) != 2):
+            return []
+        owner = next(peer for peer in conversation.participant_user_ids if peer != customer)
+        templates = self._business_automation.reply(owner, customer, conversation.messages, now_ms, is_online=self._is_online)
+        if not templates:
+            return []
+        try:
+            self.require_message_delivery(conversation.conversation_id, owner)
+        except ServiceError:
+            return []
+        return [{
+            "message_id": self._allocate_message_id(conversation), "sender_user_id": owner,
+            "text": template["text"], "formatting": template["formatting"],
+            "created_at_ms": now_ms, "business_reply": template["business_reply"],
+        } for template in templates]
+
+    def _publish_business_responses(self, conversation: ConversationRecord, replies: list[dict]) -> None:
+        if self._on_business_reply is not None:
+            for reply in replies:
+                self._on_business_reply(MessageDeliverPayload(
+                    conversation.conversation_id, reply["message_id"], reply["sender_user_id"],
+                    reply["text"], created_at_ms=reply["created_at_ms"], formatting=reply["formatting"],
+                ))
 
     def commit_poll_message(self, conversation: ConversationRecord, message: dict, now_ms: int) -> None:
         self.require_message_delivery(conversation.conversation_id, message["sender_user_id"])
@@ -771,6 +807,7 @@ class ChatService:
         deferred = []
         archive_updates = []
         reopened_views = []
+        business_responses = []
         with self._delivery_lock:
             while self._scheduled and self._scheduled[0][0] <= now:
                 due_at, conversation_id, message_id = heapq.heappop(self._scheduled)
@@ -786,13 +823,14 @@ class ChatService:
                     continue
                 try:
                     self.require_message_delivery(conversation_id, message["sender_user_id"])
-                    event, updates, reopened = self._deliver_scheduled_message(conversation, message, due_at, now)
+                    event, updates, reopened, replies = self._deliver_scheduled_message(conversation, message, due_at, now)
                 except ServiceError:
                     deferred.append((due_at, conversation_id, message_id))
                     continue
                 released.append(event)
                 archive_updates.extend(updates.items())
                 reopened_views.append((conversation, reopened))
+                business_responses.append((conversation, replies))
             for entry in deferred:
                 heapq.heappush(self._scheduled, entry)
         if self._on_preference_change is not None:
@@ -803,6 +841,8 @@ class ChatService:
         if self._on_scheduled_delivery is not None:
             for event in released:
                 self._on_scheduled_delivery(event)
+        for conversation, replies in business_responses:
+            self._publish_business_responses(conversation, replies)
         return released
 
     def list_scheduled(self, conversation_id: str, actor: str) -> ScheduledMessagesResponsePayload:
@@ -843,13 +883,14 @@ class ChatService:
             conversation = self.require_message_delivery(conversation_id, actor)
             message = self._require_owned_schedule(conversation, message_id, actor)
             now = self._now_ms()
-            delivery, changes, reopened = self._deliver_scheduled_message(conversation, message, now, now)
+            delivery, changes, reopened, replies = self._deliver_scheduled_message(conversation, message, now, now)
         if self._on_preference_change is not None:
             for user, value in changes.items():
                 self._on_preference_change(user, value)
         self._publish_history_reopened(conversation, reopened)
         if self._on_scheduled_delivery is not None:
             self._on_scheduled_delivery(delivery)
+        self._publish_business_responses(conversation, replies)
         return delivery
 
     def _require_owned_schedule(self, conversation: ConversationRecord, message_id: str, actor: str) -> dict:
@@ -859,9 +900,10 @@ class ChatService:
         return message
 
     def _deliver_scheduled_message(self, conversation: ConversationRecord, message: dict,
-                                   due_at: int, now: int) -> tuple[MessageDeliverPayload, dict, list[str]]:
+                                   due_at: int, now: int) -> tuple[MessageDeliverPayload, dict, list[str], list[dict]]:
         self._require_voice_delivery(conversation, message)
         self._require_group_send(conversation, message, now)
+        replies = self._business_responses(conversation, message["sender_user_id"], now)
         preferences = (
             self._archive_service.incoming_message(
                 conversation, message["sender_user_id"],
@@ -877,7 +919,11 @@ class ChatService:
                 message.update(scheduled=False, scheduled_at_ms=0, created_at_ms=timestamp)
                 if conversation.auto_delete_seconds:
                     message["expires_at_ms"] = now + conversation.auto_delete_seconds * 1000
+                    for reply in replies:
+                        reply["expires_at_ms"] = message["expires_at_ms"]
                 sequence, prior_changes = conversation.change_seq, list(conversation.changes)
+                previous_length = len(conversation.messages)
+                conversation.messages.extend(replies)
                 try:
                     self._record_change(
                         conversation, kind="message_deliver", message_id=message["message_id"],
@@ -887,10 +933,13 @@ class ChatService:
                     )
                     self._state.save_runtime_state()
                     self._queue_expiration(conversation, message)
+                    for reply in replies:
+                        self._queue_expiration(conversation, reply)
                     self._schedule_revision += 1
                 except Exception:
                     message.clear()
                     message.update(previous)
+                    del conversation.messages[previous_length:]
                     conversation.change_seq, conversation.changes = sequence, prior_changes
                     raise
         except Exception:
@@ -903,7 +952,7 @@ class ChatService:
             formatting=message.get("formatting"),
             checklist=self._checklist_descriptor(message),
             attachment_id=str(message.get("attachment_id", "")), filename=filename, mime_type=mime, size_bytes=size,
-        ), changes, reopened
+        ), changes, reopened, replies
 
     # ---- chunked upload (M88) ----
 

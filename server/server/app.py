@@ -176,6 +176,7 @@ from .services.emoji_status import EmojiStatusService
 from .services.voice_privacy import VoicePrivacyService
 from .services.business_hours import BusinessHoursService
 from .services.quick_replies import QuickReplyService
+from .services.business_automation import BusinessAutomationService
 from .services.notification_rules import NotificationRulesService
 from .services.chat import ChatService
 from .services.rich_text import notification_text
@@ -242,8 +243,12 @@ class ServerApplication:
         self.voice_privacy = VoicePrivacyService(self.state)
         self.business_hours = BusinessHoursService(self.state)
         self.quick_replies = QuickReplyService(self.state)
+        self.business_automation = BusinessAutomationService(self.state, self.business_hours)
         self.chat_service = ChatService(
             self.state, attachment_store=attachments, voice_privacy=self.voice_privacy,
+            business_automation=self.business_automation,
+            is_online=lambda user_id: self.presence_service.is_user_online(user_id),
+            on_business_reply=lambda delivery: self._publish_sent_message(delivery, ""),
             archive_service=self.archive_service, on_preference_change=self._push_delivery_preferences,
             on_scheduled_delivery=self._push_scheduled_delivery,
             on_auto_delete=self._push_auto_delete,
@@ -1248,6 +1253,24 @@ class ServerApplication:
                     result = self.business_hours.get(session.user_id)
                 return make_response(response_type, correlation_id=correlation_id, session_id=session_id,
                                      actor_user_id=session.user_id, payload=result).to_dict()
+            except ServiceError as exc:
+                return self._error_response(correlation_id=correlation_id, session_id=session_id,
+                                            actor_user_id=session.user_id, message=exc)
+
+        if message_type in (MessageType.BUSINESS_AUTOMATION_GET_REQUEST, MessageType.BUSINESS_AUTOMATION_UPDATE_REQUEST):
+            try:
+                if message_type == MessageType.BUSINESS_AUTOMATION_UPDATE_REQUEST:
+                    result, changed = self.business_automation.update(session.user_id, payload)
+                    if changed:
+                        self._fanout_to_users(
+                            user_ids=[session.user_id], origin_session_id=session_id, actor_user_id=session.user_id,
+                            message_type=MessageType.BUSINESS_AUTOMATION_CHANGED, payload=result,
+                            correlation_id=f"push_business_automation_{result['kind']}",
+                        )
+                else:
+                    result = self.business_automation.get(session.user_id, payload.kind)
+                return make_response(MessageType.BUSINESS_AUTOMATION_RESPONSE, correlation_id=correlation_id,
+                                     session_id=session_id, actor_user_id=session.user_id, payload=result).to_dict()
             except ServiceError as exc:
                 return self._error_response(correlation_id=correlation_id, session_id=session_id,
                                             actor_user_id=session.user_id, message=exc)

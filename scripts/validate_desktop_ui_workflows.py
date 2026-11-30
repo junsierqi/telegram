@@ -248,6 +248,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "desktop saved a notification category and privately added, removed and restored a chat exception" in result.stdout
             assert "desktop muted a notification category for a duration and cleared its exceptions only after confirmation" in result.stdout
             assert "desktop saved voice message privacy and added an account exception enforced by the service" in result.stdout
+            assert "desktop configured both Business automatic replies and received the live deliveries" in result.stdout
             assert "desktop set timed and permanent emoji status and cleared the saved state" in result.stdout
             assert "desktop created, reopened and renamed a durable rich quick reply" in result.stdout
             assert "desktop used a partial slash command to send the full rich quick reply to a real private chat" in result.stdout
@@ -440,7 +441,8 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             "category": "groups", "muted_until_ms": 0, "sound_enabled": False, "preview_enabled": False,
         }
         assert restored.account_features["u_alice"]["emoji_status_v2"] == {"text": "💼", "expires_at_ms": 0, "revision": 3}
-        quick_reply, = restored.account_features["u_alice"]["quick_replies"].values()
+        replies = restored.account_features["u_alice"]["quick_replies"]
+        quick_reply, = (item for item in replies.values() if item["name"] == "renamed_workflow_reply")
         assert quick_reply["name"] == "renamed_workflow_reply" and quick_reply["revision"] == 4
         assert quick_reply["messages"][0]["text"] == "Quick response"
         assert quick_reply["messages"][0]["formatting"]["spans"] == [{"offset": 0, "length": 5, "tags": "**"}]
@@ -451,6 +453,16 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert restored.account_features["u_alice"]["business_hours"] == {
             "enabled": True, "timezone": "America/New_York", "revision": 1, "week": [{"start": 0, "end": 1440}],
         }
+        automation = restored.account_features["u_alice"]["business_automation"]
+        for kind, expected in (("greeting", "Desktop welcome reply"), ("away", "Desktop away reply")):
+            saved = automation[kind]
+            assert saved["revision"] == 2 and not saved["rule"]["enabled"]
+            template = replies[saved["rule"]["template_id"]]
+            template_message, = template["messages"]
+            assert template_message["text"] == expected
+            delivery, = [message for message in restored.conversations["conv_slow"].messages
+                         if message.get("business_reply") == kind]
+            assert delivery["sender_user_id"] == "u_alice" and delivery["text"] == expected
         assert restored.account_features["u_bob"]["business_hours"] == {
             "enabled": False, "timezone": "UTC", "revision": 2, "week": [{"start": 0, "end": 10080}],
         }
@@ -461,7 +473,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert report["message_ids"] == [reported_post["message_id"]]
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        scenarios = 64 + int(native_audio) + int(native_video) + int(native_share)
+        scenarios = 65 + int(native_audio) + int(native_video) + int(native_share)
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:

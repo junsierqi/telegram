@@ -20129,6 +20129,10 @@ protected:
         std::uint64_t generation=0;
         std::string actor,scope;
         desktop_ui::NativeBusinessAutomationDraft draft;
+        std::optional<desktop_ui::NativeBusinessAutomationDraft> persisted;
+        std::string template_id, saved_template_id;
+        long long revision = 0;
+        bool saving = false;
         bool saveUnavailable=false;
     };
     bool business_automation_context_valid(const std::shared_ptr<BusinessAutomationState>& state,bool away)const {
@@ -20139,6 +20143,83 @@ protected:
         auto* label=new NativeSettingsTitle(title);label->setProperty("nativeSettingsSection",true);label->setProperty("nativeSourceActiveText",true);label->setProperty("nativeSourceTextTop",13);label->setContentsMargins(22,0,10,0);label->setFixedHeight(42);label->setStyleSheet("background:transparent;font-size:14px;font-weight:600;");body->addWidget(label);
     }
     static QVector<desktop_ui::NativeBusinessChatType> business_chat_types(){using T=desktop_ui::NativeBusinessChatType;return{T::NewChats,T::ExistingChats,T::Contacts,T::NonContacts};}
+    static std::string business_recipient_key(desktop_ui::NativeBusinessChatType type) {
+        using Type = desktop_ui::NativeBusinessChatType;
+        switch (type) {
+            case Type::NewChats: return "new_chats";
+            case Type::ExistingChats: return "existing_chats";
+            case Type::Contacts: return "contacts";
+            case Type::NonContacts: return "non_contacts";
+        }
+        return {};
+    }
+
+    static desktop_ui::NativeBusinessAutomationDraft project_business_automation_draft(const backend::BusinessAutomationRule& rule) {
+        using Schedule = desktop_ui::NativeBusinessSchedule;
+        desktop_ui::NativeBusinessAutomationDraft draft;
+        draft.enabled = rule.enabled;
+        draft.offlineOnly = rule.offline_only;
+        draft.days = rule.days;
+        draft.schedule = rule.schedule == "outside_hours" ? Schedule::OutsideHours
+            : rule.schedule == "custom" ? Schedule::Custom : Schedule::Always;
+        draft.start = rule.from_ms;
+        draft.end = rule.until_ms;
+        draft.recipients.allExcept = rule.all_except;
+        for (auto type : business_chat_types()) {
+            const auto key = business_recipient_key(type);
+            if (std::find(rule.include_types.begin(), rule.include_types.end(), key) != rule.include_types.end())
+                draft.recipients.included.types.insert(type);
+            if (std::find(rule.exclude_types.begin(), rule.exclude_types.end(), key) != rule.exclude_types.end())
+                draft.recipients.excluded.types.insert(type);
+        }
+        for (const auto& id : rule.include_users) draft.recipients.included.users.push_back(qstr(id));
+        for (const auto& id : rule.exclude_users) draft.recipients.excluded.users.push_back(qstr(id));
+        draft.normalize();
+        return draft;
+    }
+
+    void save_project_business_automation(const std::shared_ptr<BusinessAutomationState>& state, bool away) {
+        if (!business_automation_context_valid(state, away) || !state->persisted || state->saving
+            || (state->draft == *state->persisted && state->template_id == state->saved_template_id)) return;
+        using Schedule = desktop_ui::NativeBusinessSchedule;
+        const auto& draft = state->draft;
+        backend::BusinessAutomationRule rule;
+        rule.enabled = draft.enabled;
+        rule.template_id = state->template_id;
+        rule.all_except = draft.recipients.allExcept;
+        rule.revision = state->revision;
+        rule.days = draft.days;
+        rule.offline_only = draft.offlineOnly;
+        rule.from_ms = draft.start;
+        rule.until_ms = draft.end;
+        rule.schedule = draft.schedule == Schedule::OutsideHours ? "outside_hours"
+            : draft.schedule == Schedule::Custom ? "custom" : "always";
+        for (auto type : business_chat_types()) {
+            if (draft.recipients.included.types.contains(type)) rule.include_types.push_back(business_recipient_key(type));
+            if (draft.recipients.excluded.types.contains(type)) rule.exclude_types.push_back(business_recipient_key(type));
+        }
+        for (const auto& id : draft.recipients.included.users) rule.include_users.push_back(str(id));
+        for (const auto& id : draft.recipients.excluded.users) rule.exclude_users.push_back(str(id));
+        state->saving = true;
+        std::thread([this, owner = QPointer<DesktopWindow>(this), state, away, rule = std::move(rule)] {
+            const auto result = state->provider->business_automation(away ? "away" : "greeting", rule);
+            QMetaObject::invokeMethod(qApp, [this, owner, state, away, result] {
+                if (!owner || !business_automation_context_valid(state, away)) return;
+                state->saving = false;
+                state->saveUnavailable = !result.ok;
+                if (!result.ok) {
+                    show_native_toast(result.error_message.empty() ? QStringLiteral("Couldn't save the automatic reply.") : qstr(result.error_message));
+                    return;
+                }
+                state->draft = project_business_automation_draft(result.rule);
+                state->persisted = state->draft;
+                state->revision = result.rule.revision;
+                state->template_id = result.rule.template_id;
+                state->saved_template_id = state->template_id;
+            }, Qt::QueuedConnection);
+        }).detach();
+    }
+
     struct BusinessPrivatePeer {QString id,name;};
     QVector<BusinessPrivatePeer> business_private_peers()const {
         QVector<BusinessPrivatePeer> result;QSet<QString> seen;
@@ -20201,8 +20282,32 @@ protected:
         auto* save=business_hours_button(box,"lng_settings_save","businessGreetingPeriodSave");auto* cancel=business_hours_button(box,"lng_cancel","businessGreetingPeriodCancel");connect(cancel,&QPushButton::clicked,box.dialog,&QDialog::reject);connect(save,&QPushButton::clicked,box.dialog,[this,page=QPointer<QDialog>(box.dialog),values,drum,apply,valid]{if(!page||!valid()||modal_host_->activeDialog()!=page)return;apply(values[drum->index()]);if(page)page->accept();});present_dialog(box.dialog);drum->setFocus();
     }
     QDialog* show_native_business_automation(bool away) {
-        auto& slot=business_automation_states_[away?1:0];if(!business_automation_context_valid(slot,away)){slot=std::make_shared<BusinessAutomationState>();slot->provider=client_;slot->generation=session_generation_;slot->actor=store_.current_user_id();slot->scope=store_.account_scope();}const auto state=slot;state->draft.normalize();const auto initial=state->draft;
-        auto sheet=native_settings_sheet(desktop_ui::nativeBusinessLabel(away?"lng_away_title":"lng_greeting_title"),away?"businessAwayModal":"businessGreetingModal",700);sheet.dialog->setProperty("nativeBlockBackdropDismiss",true);sheet.dialog->setProperty("businessConfigurationLocalOnly",true);sheet.body->setSizeConstraint(QLayout::SetMinimumSize);
+        auto& slot=business_automation_states_[away?1:0];if(!business_automation_context_valid(slot,away)){slot=std::make_shared<BusinessAutomationState>();slot->provider=client_;slot->generation=session_generation_;slot->actor=store_.current_user_id();slot->scope=store_.account_scope();}
+        const auto state = slot;
+        const bool project = uses_project_backend();
+        bool service_available = false;
+        if (project) {
+            if (state->saving) {
+                show_native_toast("Saving your automatic reply…");
+                return nullptr;
+            }
+            const auto current = state->provider->business_automation(away ? "away" : "greeting");
+            service_available = current.ok && current.premium;
+            if (current.ok) {
+                const auto saved = project_business_automation_draft(current.rule);
+                if (!state->persisted || state->revision != current.rule.revision || !state->saveUnavailable) {
+                    state->draft = saved;
+                    state->template_id = current.rule.template_id;
+                }
+                state->persisted = saved;
+                state->saved_template_id = current.rule.template_id;
+                state->revision = current.rule.revision;
+            }
+            if (service_available) reload_project_quick_replies(business_replies_state());
+        }
+        state->draft.normalize();
+        const auto initial = state->draft;
+        auto sheet=native_settings_sheet(desktop_ui::nativeBusinessLabel(away?"lng_away_title":"lng_greeting_title"),away?"businessAwayModal":"businessGreetingModal",700);sheet.dialog->setProperty("nativeBlockBackdropDismiss",true);sheet.dialog->setProperty("businessConfigurationLocalOnly",!service_available);sheet.body->setSizeConstraint(QLayout::SetMinimumSize);
         connect(sheet.dialog,&QDialog::finished,sheet.dialog,[page=QPointer<QDialog>(sheet.dialog)]{if(page)page->setProperty("businessConfigurationClosed",true);});
         const auto valid=[this,state,away,page=QPointer<QDialog>(sheet.dialog)]{return page&&!page->property("businessConfigurationClosed").toBool()&&business_automation_context_valid(state,away);};const auto active=[this,valid,page=QPointer<QDialog>(sheet.dialog)]{return valid()&&modal_host_&&modal_host_->activeDialog()==page;};
         auto* intro=desktop_ui::nativeBusinessCover(away?"sleep":"greeting",desktop_ui::nativeBusinessLabel(away?"lng_away_about":"lng_greeting_about"));intro->setObjectName("businessAutomationIntro");sheet.body->addWidget(intro);sheet.body->addSpacing(6);
@@ -20210,8 +20315,49 @@ protected:
         QWidget* disabledDivider=nullptr;if(!away){sheet.body->addSpacing(6);disabledDivider=desktop_ui::createNativePromoDivider(nullptr,false);sheet.body->addWidget(disabledDivider);}
         auto* details=new desktop_ui::NativeBusinessContent();details->setObjectName("businessAutomationDetails");auto* body=new QVBoxLayout(details);body->setContentsMargins(0,0,0,0);body->setSpacing(0);if(away)body->addSpacing(6);body->addWidget(new NativeSettingsDivider());body->addSpacing(6);
         auto* create=new NativeSettingsRow(desktop_ui::nativeBusinessLabel(away?"lng_away_create":"lng_greeting_create"));create->setObjectName("businessAutomationTemplate");create->setProperty("nativeSettingsLight",true);body->addWidget(create);body->addSpacing(6);body->addWidget(new NativeSettingsDivider());
-        const auto refreshTemplate=[this,away,create,valid]{if(!valid())return;const auto state=business_replies_state();const auto name=away?QString("away"):QString("hello");const auto found=std::find_if(state->shortcuts.begin(),state->shortcuts.end(),[&](const auto& shortcut){return shortcut.name==name;});create->setText(desktop_ui::nativeBusinessLabel(found==state->shortcuts.end()?(away?"lng_away_create":"lng_greeting_create"):"lng_business_edit_messages"));create->setValue(found!=state->shortcuts.end()&&found->count>0?desktop_ui::nativeBusinessCount("lng_forum_messages",found->count):QString());};refreshTemplate();
-        connect(create,&QPushButton::clicked,sheet.dialog,[this,active,valid,refreshTemplate,page=QPointer<QDialog>(sheet.dialog),away]{if(!active())return;const auto name=away?QString("away"):QString("hello");page->setProperty("businessTemplateRequested",name);page->setProperty("businessTemplateFrontendPending",true);const auto state=business_replies_state();const auto id=desktop_ui::nativeBusinessEmplaceShortcut(state->shortcuts,name);if(!id.isEmpty()){auto* child=show_native_business_template(id,name);connect(child,&QDialog::finished,page,[valid,refreshTemplate]{if(valid())refreshTemplate();});}});
+        const auto templateShortcut = [this, state, away]() -> std::optional<desktop_ui::NativeBusinessShortcut> {
+            const auto replies = business_replies_state();
+            const auto preferred = qstr(state->template_id);
+            const auto fallback = away ? QStringLiteral("away") : QStringLiteral("hello");
+            if (!preferred.isEmpty()) {
+                const auto found = std::find_if(replies->shortcuts.begin(), replies->shortcuts.end(),
+                    [&](const auto& shortcut) { return shortcut.id == preferred; });
+                if (found != replies->shortcuts.end()) return *found;
+            }
+            const auto found = std::find_if(replies->shortcuts.begin(), replies->shortcuts.end(),
+                [&](const auto& shortcut) { return shortcut.name == fallback; });
+            if (found == replies->shortcuts.end()) return std::nullopt;
+            return *found;
+        };
+        const auto refreshTemplate = [away, create, valid, templateShortcut] {
+            if (!valid()) return;
+            const auto current = templateShortcut();
+            create->setText(desktop_ui::nativeBusinessLabel(current ? "lng_business_edit_messages"
+                : away ? "lng_away_create" : "lng_greeting_create"));
+            create->setValue(current && current->count > 0
+                ? desktop_ui::nativeBusinessCount("lng_forum_messages", current->count) : QString());
+        };
+        refreshTemplate();
+        connect(create, &QPushButton::clicked, sheet.dialog,
+            [this, state, active, valid, refreshTemplate, templateShortcut, page = QPointer<QDialog>(sheet.dialog), away, project] {
+                if (!active()) return;
+                const auto current = templateShortcut();
+                const auto name = current ? current->name : away ? QStringLiteral("away") : QStringLiteral("hello");
+                const auto replies = business_replies_state();
+                const auto id = current ? current->id : desktop_ui::nativeBusinessEmplaceShortcut(replies->shortcuts, name);
+                if (id.isEmpty()) return;
+                page->setProperty("businessTemplateRequested", name);
+                page->setProperty("businessTemplateFrontendPending", !project);
+                auto* child = show_native_business_template(id, name);
+                if (!child) return;
+                connect(child, &QDialog::finished, page, [state, replies, id, valid, refreshTemplate, project] {
+                    if (!valid()) return;
+                    const auto saved = std::find_if(replies->shortcuts.begin(), replies->shortcuts.end(),
+                        [&](const auto& shortcut) { return shortcut.id == id && shortcut.count > 0; });
+                    if (project && saved != replies->shortcuts.end()) state->template_id = str(saved->id);
+                    refreshTemplate();
+                });
+            });
         if(away){
             business_section_title(body,desktop_ui::nativeBusinessLabel("lng_away_schedule"));auto* group=new QButtonGroup(details);
             auto* custom=new QWidget();custom->setObjectName("businessAwayCustomDates");auto* dates=new QVBoxLayout(custom);dates->setContentsMargins(0,0,0,0);dates->setSpacing(0);dates->addSpacing(6);dates->addWidget(new NativeSettingsDivider());dates->addSpacing(6);
@@ -20226,8 +20372,28 @@ protected:
         if(!away){body->addSpacing(6);body->addWidget(new NativeSettingsDivider());body->addSpacing(6);auto* period=new NativeSettingsRow(desktop_ui::nativeBusinessLabel("lng_greeting_period_title"),desktop_ui::nativeBusinessCount("lng_days",state->draft.days));period->setObjectName("businessGreetingPeriod");body->addWidget(period);connect(period,&QPushButton::clicked,sheet.dialog,[this,state,active,valid,period]{if(!active())return;show_native_business_period(state->draft.days,[state,valid,period](int days){if(!valid())return;state->draft.days=days;period->setValue(desktop_ui::nativeBusinessCount("lng_days",days));},valid);});body->addSpacing(6);body->addWidget(desktop_ui::nativeBusinessAbout(desktop_ui::nativeBusinessLabel("lng_greeting_period_about"),QMargins(22,8,22,3),false));}else body->addSpacing(4);
         auto* wrap=new NativeSlideWrap(details);sheet.body->addWidget(wrap);sheet.body->addStretch();wrap->setShown(state->draft.enabled,false);if(disabledDivider)disabledDivider->setVisible(!state->draft.enabled);
         connect(enabled->toggleButton(),&QAbstractButton::clicked,sheet.dialog,[state,enabled,wrap,disabledDivider,active](bool value){if(!active()){QSignalBlocker block(enabled->toggleButton());enabled->toggleButton()->setChecked(state->draft.enabled);return;}state->draft.enabled=value;wrap->setShown(value);if(disabledDivider)disabledDivider->setVisible(!value);});
-        connect(sheet.dialog,&QDialog::finished,this,[this,state,away,initial]{if(!business_automation_context_valid(state,away)||state->draft==initial)return;state->saveUnavailable=true;show_native_toast("Business settings couldn't be saved to the server. Your edits remain in this session.",this);});
-        sheet.dialog->setAccessibleDescription("Business server state unavailable; session-local draft. Shared message template editor is still pending.");present_dialog(sheet.dialog);if(!desktop_ui::is_preview_backend(*client_))show_native_toast("This server does not provide these Business settings yet. Edits stay in this session.",sheet.dialog);return sheet.dialog;
+        connect(sheet.dialog, &QDialog::finished, this, [this, state, away, initial, project, service_available, templateShortcut] {
+            if (!business_automation_context_valid(state, away)) return;
+            if (project && service_available) {
+                if (state->draft.enabled && state->template_id.empty()) {
+                    const auto current = templateShortcut();
+                    if (current && current->count > 0) state->template_id = str(current->id);
+                }
+                save_project_business_automation(state, away);
+            } else if (!project && state->draft != initial) {
+                state->saveUnavailable = true;
+                show_native_toast("Business settings couldn't be saved to the server. Your edits remain in this session.", this);
+            }
+        });
+        if (project) {
+            enabled->setEnabled(service_available);
+            details->setEnabled(service_available);
+        }
+        sheet.dialog->setAccessibleDescription(service_available ? "Automatic replies saved to your account."
+            : "Automatic replies are unavailable on this server.");
+        present_dialog(sheet.dialog);
+        if (project && !service_available) show_native_toast("Could not load your automatic reply settings.", sheet.dialog);
+        return sheet.dialog;
     }
 
     struct BusinessHoursState {
@@ -33879,6 +34045,76 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 require(client_->business_hours().schedule.revision == 1, "leaving an unchanged Business Hours page wrote a second revision");
                 modal_host_->dismissAll();
                 std::cout << "[ok ] desktop saved and reloaded Business Hours with a real IANA time zone\n";
+            }
+            {
+                show_settings_hub();
+                auto* settings = first_top_level("settingsHubModal");
+                require(settings, "the automatic reply test could not open Settings");
+                settings->findChild<QPushButton*>("settingsHubBusinessRow")->click();
+                auto* hub = first_top_level("businessModal");
+                auto* business = hub ? hub->findChild<QWidget*>("businessPage") : nullptr;
+                require(business && wait_for([&] { return business->property("premiumSubscribed").toBool(); }),
+                    "Business did not load the automatic reply entitlement");
+                auto peer = backend::make_backend("project");
+                require(peer && peer->connect(str(host_->text()), static_cast<unsigned short>(port_->value()))
+                    && peer->login("bob", "bob_pw", "workflow-business-automatic-replies").ok,
+                    "the customer could not connect for the automatic reply test");
+                store_.set_selected_conversation("conv_slow");
+                conversation_->setText("conv_slow");
+                render_store();
+
+                for (bool away : {false, true}) {
+                    const auto kind = away ? "away" : "greeting";
+                    const auto content = away ? "Desktop away reply" : "Desktop welcome reply";
+                    const auto modal = away ? "businessAwayModal" : "businessGreetingModal";
+                    auto* entry = hub->findChild<QAbstractButton*>(away ? "premiumFeature_away_message" : "premiumFeature_greeting_message");
+                    const auto open_rule = [&] {
+                        require(entry, "the Business automation entry was missing");
+                        entry->click();
+                        auto* page = first_top_level(modal);
+                        require(page && !page->property("businessConfigurationLocalOnly").toBool(),
+                            "the automatic reply page did not load the stored rule");
+                        return page;
+                    };
+                    auto* page = open_rule();
+                    auto* enabled = dynamic_cast<NativeSettingsToggleRow*>(page->findChild<QWidget*>("businessAutomationEnabled"));
+                    require(enabled && !enabled->toggleButton()->isChecked(), "the new automatic reply was already enabled");
+                    enabled->toggleButton()->click();
+                    auto* template_button = page->findChild<QPushButton*>("businessAutomationTemplate");
+                    require(template_button && wait_for([&] { return template_button->isVisible(); }),
+                        "enabling an automatic reply did not reveal the template entry");
+                    template_button->click();
+                    auto* editor_page = qobject_cast<QDialog*>(first_top_level("businessTemplateModal"));
+                    auto* editor = editor_page ? editor_page->findChild<desktop_ui::NativeBusinessTemplateEditor*>() : nullptr;
+                    require(editor, "the automatic reply template editor did not open");
+                    editor->composer()->setText(QString::fromUtf8(content));
+                    editor_page->findChild<QPushButton*>("businessTemplateSend")->click();
+                    editor_page->reject();
+                    page->findChild<QToolButton*>("nativeSettingsBack")->click();
+                    require(wait_for([&] { return !business_automation_states_[away ? 1 : 0]->saving; }),
+                        "the automatic reply did not finish saving");
+                    const auto saved = client_->business_automation(kind);
+                    require(saved.ok && saved.rule.enabled && saved.rule.revision == 1 && saved.template_available,
+                        "the server did not save the enabled automatic reply");
+                    require(peer->send_message("conv_slow", away ? "Customer asks while away" : "Customer returns").ok
+                        && wait_for([&] {
+                            const auto* selected = store_.selected_conversation();
+                            return selected && std::any_of(selected->messages.begin(), selected->messages.end(),
+                                [&](const auto& message) { return message.text == content && message.sender_user_id == "u_alice"; });
+                        }), "the open desktop chat did not receive the selected automatic reply");
+                    page = open_rule();
+                    enabled = dynamic_cast<NativeSettingsToggleRow*>(page->findChild<QWidget*>("businessAutomationEnabled"));
+                    require(enabled && enabled->toggleButton()->isChecked()
+                        && !page->findChild<NativeSettingsRow*>("businessAutomationTemplate")->value().isEmpty(),
+                        "the automatic reply did not reopen with its template");
+                    enabled->toggleButton()->click();
+                    page->findChild<QToolButton*>("nativeSettingsBack")->click();
+                    require(wait_for([&] { return !business_automation_states_[away ? 1 : 0]->saving; })
+                        && !client_->business_automation(kind).rule.enabled,
+                        "disabling the automatic reply did not reach the service");
+                }
+                modal_host_->dismissAll();
+                std::cout << "[ok ] desktop configured both Business automatic replies and received the live deliveries\n";
             }
             {
                 auto peer = backend::make_backend("project");
