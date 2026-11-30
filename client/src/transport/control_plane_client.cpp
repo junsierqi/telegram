@@ -3037,7 +3037,7 @@ backend::EmojiStatus ControlPlaneClient::emoji_status(const std::optional<backen
 
 static std::string people_privacy_payload(const std::optional<backend::PeoplePrivacyRule>& update) {
     if (!update) return "{}";
-    return "{\"revision\":" + std::to_string(update->revision) + ",\"audience\":" + quote(update->audience)
+    auto payload = "{\"revision\":" + std::to_string(update->revision) + ",\"audience\":" + quote(update->audience)
         + ",\"always\":" + quote_string_array(update->exceptions.always_allow_user_ids)
         + ",\"never\":" + quote_string_array(update->exceptions.never_allow_user_ids);
     if (update->hide_read_time) payload += *update->hide_read_time ? ",\"hide_read_time\":true" : ",\"hide_read_time\":false";
