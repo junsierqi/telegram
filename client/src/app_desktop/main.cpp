@@ -12110,8 +12110,8 @@ private:
 
     void apply_frontend_push(const std::string& type,const std::string& envelope,bool update=true) {
         if(type=="typing_pulse") { handle_typing_pulse_push(envelope); return; }
-        if (type == "saved_messages_history_updated") {
-            apply_saved_messages_history(transport::parse_saved_messages_history_event(envelope), update);
+        if (type == "saved_messages_history_updated" || type == "conversation_history_updated") {
+            apply_conversation_history_update(transport::parse_conversation_history_event(envelope), update);
             return;
         }
         if (type == "scheduled_messages_response") {
@@ -30049,6 +30049,62 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 }), "could not send to the fresh Saved Messages conversation");
                 std::cout << "[ok ] desktop canceled, cleared, deleted and reopened real Saved Messages history\n";
             }
+            {
+                auto other = backend::make_backend();
+                require(other && other->connect(str(host_->text()), static_cast<unsigned short>(port_->value()))
+                    && other->login("desktop_history_peer", "fixture-history-password", "desktop-history-other").ok,
+                    "history peer could not sign in");
+                const auto opened = other->open_direct_conversation(store_.current_user_id());
+                require(opened.ok, "history peer could not open the new private conversation");
+                const auto id = opened.conversation.conversation_id;
+                require(other->send_message(id, "Earlier text for the history workflow").ok, "could not send older test text");
+                const auto messageIn = [&](std::string_view text) {
+                    const auto* peer = loaded_info_conversation(id);
+                    return peer && std::any_of(peer->messages.begin(), peer->messages.end(), [&](const auto& message) {
+                        return message.text == text;
+                    });
+                };
+                require(wait_for([&] { return messageIn("Earlier text for the history workflow"); }),
+                    "older history did not reach the desktop");
+                store_.set_selected_conversation(id);
+                conversation_->setText(qstr(id));
+                render_store();
+                const auto confirmHistory = [&](bool remove, bool everyone) {
+                    show_peer_history_removal(remove);
+                    const char* key = remove ? "peerDeleteChatModal" : "peerClearHistoryModal";
+                    auto* box = dynamic_cast<NativeMessageDialog*>(first_top_level(key));
+                    auto* submit = box ? box->standardButton(QMessageBox::Yes) : nullptr;
+                    auto* shared = box ? box->findChild<QCheckBox*>("peerHistoryRevoke") : nullptr;
+                    require(submit && submit->isEnabled() && shared && !shared->isChecked(),
+                        "private history dialog did not default to personal history");
+                    shared->setChecked(everyone);
+                    submit->click();
+                    require(wait_for([&] { return !first_top_level(key); }), "private history did not receive the server confirmation");
+                };
+                const auto otherSaw = [&](std::string_view text) {
+                    const auto sync = other->conversation_sync();
+                    return sync.ok && std::any_of(sync.conversations.begin(), sync.conversations.end(), [&](const auto& peer) {
+                        return peer.conversation_id == id && std::any_of(peer.messages.begin(), peer.messages.end(), [&](const auto& message) {
+                            return message.text == text;
+                        });
+                    });
+                };
+                confirmHistory(false, false);
+                require(!messageIn("Earlier text for the history workflow") && otherSaw("Earlier text for the history workflow"),
+                    "personal clearing affected the other participant");
+                confirmHistory(true, false);
+                require(!loaded_info_conversation(id), "Delete for me left the chat visible");
+                require(other->send_message(id, "Live message returned the removed chat").ok, "the other peer could not send after a personal delete");
+                require(wait_for([&] { return messageIn("Live message returned the removed chat"); })
+                    && !messageIn("Earlier text for the history workflow"), "live reopening restored hidden historical content");
+                store_.set_selected_conversation(id);
+                conversation_->setText(qstr(id));
+                render_store();
+                confirmHistory(false, true);
+                require(!messageIn("Live message returned the removed chat") && !otherSaw("Live message returned the removed chat")
+                    && !otherSaw("Earlier text for the history workflow"), "shared clear retained history for either user");
+                std::cout << "[ok ] desktop cleared history for one account, reopened the chat and cleared history for both\n";
+            }
             const auto former_client = client_;
             const auto before_advanced = advanced_log_->toPlainText();
             auto advanced_complete = std::make_shared<std::atomic<bool>>(false);
@@ -31912,7 +31968,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         statusBar()->showMessage(label + QStringLiteral(" is available from chat settings"), 2200);
     }
 
-    void apply_saved_messages_history(const backend::SavedMessagesHistoryResult& result, bool update = true) {
+    void apply_conversation_history_update(const backend::ConversationHistoryResult& result, bool update = true) {
         if (!uses_project_account_provider() || !result.ok) return;
         const auto id = result.conversation_id;
         const auto* existing = loaded_info_conversation(id);
@@ -31987,23 +32043,27 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 },"peerAutoDeleteModal",true);
             });
         }
-        const bool projectSaved = self && has_project_direct_chat_service();
-        auto* submit=dialog->standardButton(QMessageBox::Yes); submit->setEnabled(preview || projectSaved);
-        if(!preview && !projectSaved) submit->setToolTip("History removal isn't available for this account yet.");
-        dialog->setConfirmationHandler([this,page=QPointer<NativeMessageDialog>(dialog),revoke=QPointer<QCheckBox>(revoke),provider,generation,user,id,deleteChat,projectSaved,submit] {
+        const bool project = has_project_direct_chat_service() && (self || peer.peer_kind == "user" || group);
+        auto* submit=dialog->standardButton(QMessageBox::Yes); submit->setEnabled(preview || project);
+        if(!preview && !project) submit->setToolTip("History removal isn't available for this account yet.");
+        dialog->setConfirmationHandler([this,page=QPointer<NativeMessageDialog>(dialog),revoke=QPointer<QCheckBox>(revoke),
+                                        provider,generation,user,id,deleteChat,project,self,submit] {
             if(!page) return;
             if(client_!=provider || session_generation_!=generation || store_.current_user_id()!=user || store_.selected_conversation_id()!=id) { page->reject(); return; }
             if (projectSaved) {
                 submit->setEnabled(false);
-                run_project_invite_task(page, [id, deleteChat](auto& backend) { return backend.clear_saved_messages(id, deleteChat); },
+                run_project_invite_task(page, [id, deleteChat, self, everyone = revoke && revoke->isChecked()](auto& backend) {
+                        return self ? backend.clear_saved_messages(id, deleteChat)
+                                    : backend.update_conversation_history(id, deleteChat, everyone);
+                    },
                     [this, page, submit](const auto& result) {
                         if (!result.ok) {
                             submit->setEnabled(true);
-                            page->setErrorMessage(result.error_message.empty() ? QString("Could not clear Saved Messages. Try again.")
+                            page->setErrorMessage(result.error_message.empty() ? QString("Could not update the chat history. Try again.")
                                                                               : qstr(result.error_message));
                             return;
                         }
-                        apply_saved_messages_history(result);
+                        apply_conversation_history_update(result);
                         if (page) page->accept();
                     }, false);
                 return;

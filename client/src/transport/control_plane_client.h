@@ -30,7 +30,7 @@ namespace telegram_like::client::transport {
 [[nodiscard]] backend::ChatFoldersResult parse_chat_folders_event(const std::string& envelope);
 [[nodiscard]] backend::ArchiveSettingsResult parse_archive_settings_event(const std::string& envelope);
 [[nodiscard]] backend::ScheduledMessagesResult parse_scheduled_messages_event(const std::string& envelope);
-[[nodiscard]] backend::SavedMessagesHistoryResult parse_saved_messages_history_event(const std::string& envelope);
+[[nodiscard]] backend::ConversationHistoryResult parse_conversation_history_event(const std::string& envelope);
 
 class ControlPlaneClient : public backend::ChatBackend {
 public:
@@ -301,7 +301,9 @@ public:
     [[nodiscard]] MessageResult reschedule_pending_message(const std::string& conversation_id, const std::string& message_id,
                                                            long long due_at_ms) override;
     [[nodiscard]] MessageResult send_pending_message_now(const std::string& conversation_id, const std::string& message_id) override;
-    [[nodiscard]] backend::SavedMessagesHistoryResult clear_saved_messages(const std::string& conversation_id, bool remove) override;
+    [[nodiscard]] backend::ConversationHistoryResult clear_saved_messages(const std::string& conversation_id, bool remove) override;
+    [[nodiscard]] backend::ConversationHistoryResult update_conversation_history(const std::string& conversation_id,
+                                                                                bool remove, bool for_everyone) override;
     // data_json must be a JSON object literal like '{"key":"a"}'
     [[nodiscard]] RemoteInputAckResult remote_input_event(
         const std::string& remote_session_id,

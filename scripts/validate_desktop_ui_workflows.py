@@ -91,6 +91,8 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
     friend_id = friend["user_id"]
     searched = app.auth_service.register(username="desktop_search_friend", password="fixture-search-password",
                                          display_name="Search Service Fixture", device_id="search-ui-fixture")
+    history_peer = app.auth_service.register(username="desktop_history_peer", password="fixture-history-password",
+                                              display_name="History Service Fixture", device_id="history-ui-fixture")
     for index in range(65):
         app.chat_service.send_message(
             conversation_id="conv_alice_bob", sender_user_id="u_alice",
@@ -176,6 +178,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "Archive Settings changed how live messages move archived chats" in result.stdout
             assert "desktop scheduled, rescheduled and sent the same durable message now" in result.stdout
             assert "desktop canceled, cleared, deleted and reopened real Saved Messages history" in result.stdout
+            assert "desktop cleared history for one account, reopened the chat and cleared history for both" in result.stdout
             channel, = [record for record in app.state.conversations.values() if record.channel_username == "desktop_revised_feed"]
             assert channel.title == "Desktop revised channel"
             assert channel.channel_description == "Revised description saved from the desktop"
@@ -275,9 +278,13 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         scheduled, = [message for message in restored.conversations["conv_alice_bob"].messages
                       if message["text"] == "Scheduled by the desktop workflow"]
         assert not scheduled.get("scheduled") and scheduled["scheduled_at_ms"] == 0
+        cleared, = [record for record in restored.conversations.values()
+                    if set(record.participant_user_ids) == {"u_alice", history_peer["user_id"]}]
+        assert cleared.messages == []
+        assert restored.history_views[("u_alice", cleared.conversation_id)].hidden_message_ids
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        print("passed 28/28 desktop UI workflow scenarios")
+        print("passed 29/29 desktop UI workflow scenarios")
         return 0
     finally:
         server.shutdown()

@@ -244,7 +244,10 @@ public:
         result.error_code = "unsupported_provider";
         return result;
     }
-    virtual SavedMessagesHistoryResult clear_saved_messages(const std::string&, bool) {
+    virtual ConversationHistoryResult clear_saved_messages(const std::string&, bool) {
+        return {{false, "unsupported_provider", {}}, {}, false, std::nullopt};
+    }
+    virtual ConversationHistoryResult update_conversation_history(const std::string&, bool, bool) {
         return {{false, "unsupported_provider", {}}, {}, false, std::nullopt};
     }
     virtual RemoteInputAckResult remote_input_event(const std::string& remote_session_id, const std::string& kind, const std::string& data_json) = 0;

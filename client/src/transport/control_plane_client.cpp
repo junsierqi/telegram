@@ -2686,10 +2686,11 @@ MessageResult ControlPlaneClient::send_pending_message_now(const std::string& co
     return parse_scheduled_mutation(send_and_wait("scheduled_message_send_now_request", payload));
 }
 
-backend::SavedMessagesHistoryResult parse_saved_messages_history_event(const std::string& response) {
-    backend::SavedMessagesHistoryResult result;
+backend::ConversationHistoryResult parse_conversation_history_event(const std::string& response) {
+    backend::ConversationHistoryResult result;
     const auto payload = parse_payload(response);
-    if (extract_type(response) != "saved_messages_history_updated" || !payload) {
+    const auto type = extract_type(response);
+    if ((type != "saved_messages_history_updated" && type != "conversation_history_updated") || !payload) {
         capture_error(result, payload ? &*payload : nullptr, "bad_response");
         return result;
     }
@@ -2704,11 +2705,21 @@ backend::SavedMessagesHistoryResult parse_saved_messages_history_event(const std
     return result;
 }
 
-backend::SavedMessagesHistoryResult ControlPlaneClient::clear_saved_messages(const std::string& conversation_id, bool remove) {
+backend::ConversationHistoryResult ControlPlaneClient::clear_saved_messages(const std::string& conversation_id, bool remove) {
     const auto response = send_and_wait("saved_messages_history_update_request", "{\"conversation_id\":" + quote(conversation_id)
         + ",\"remove_conversation\":" + (remove ? "true}" : "false}"));
     if (!response) return {{false, "transport_error", {}}, {}, false, std::nullopt};
-    return parse_saved_messages_history_event(*response);
+    return parse_conversation_history_event(*response);
+}
+
+backend::ConversationHistoryResult ControlPlaneClient::update_conversation_history(
+    const std::string& conversation_id, bool remove, bool for_everyone) {
+    const std::string payload = "{\"conversation_id\":" + quote(conversation_id)
+        + ",\"remove_conversation\":" + (remove ? "true" : "false")
+        + ",\"for_everyone\":" + (for_everyone ? "true}" : "false}");
+    const auto response = send_and_wait("conversation_history_update_request", payload);
+    if (!response) return {{false, "transport_error", {}}, {}, false, std::nullopt};
+    return parse_conversation_history_event(*response);
 }
 
 RemoteInputAckResult ControlPlaneClient::remote_input_event(
