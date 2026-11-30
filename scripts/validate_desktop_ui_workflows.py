@@ -268,7 +268,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             stories_manifest = json.loads((stories_archive / "result.json").read_text(encoding="utf-8"))
             exported_story, = stories_manifest["stories"]
             assert exported_story["caption"] == "Story posted from desktop" and not exported_story["on_profile"]
-            published_story, = list(app.state.stories.values())
+            published_story, = [item for item in app.state.stories.values() if item.owner_user_id == "u_alice"]
             assert (stories_archive / exported_story["file"]).read_bytes() == b64decode(published_story.content_b64)
             assert exported_story["file"] in (stories_archive / "index.html").read_text(encoding="utf-8")
             native_audio = "desktop and peer exchanged encrypted audio and honored microphone mute" in result.stdout
