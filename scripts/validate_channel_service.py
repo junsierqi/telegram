@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sys
+from base64 import b64decode, b64encode
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -219,12 +220,62 @@ def check_channel_ownership(**storage):
         })["type"] == "conversation_updated"
 
 
+def check_avatar_references(**storage):
+    app = ServerApplication(**storage)
+    channel_avatar = MessageType.CONVERSATION_AVATAR_UPDATE_REQUEST
+    profile_avatar = MessageType.PROFILE_AVATAR_UPDATE_REQUEST
+    image = b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR1kAAAAASUVORK5CYII=")
+
+    def upload(peer, conversation_id, data, mimetype):
+        result = peer.request(MessageType.MESSAGE_SEND_ATTACHMENT, {
+            "conversation_id": conversation_id, "filename": "image.png", "mime_type": mimetype,
+            "content_b64": b64encode(data).decode("ascii"), "size_bytes": len(data),
+        })
+        assert result["type"] == "message_deliver"
+        return result["payload"]["attachment_id"]
+
+    with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
+        alice.login("alice")
+        bob.login("bob")
+        created = alice.request(MessageType.CONVERSATION_CREATE, {"peer_kind": "channel", "title": "Avatar service fixture",
+                                                                  "participant_user_ids": ["u_bob"]})
+        cid = created["payload"]["conversation_id"]
+        avatar = upload(alice, cid, image, "image/png")
+        unrelated_image = upload(alice, "conv_alice_bob", image, "image/png")
+        file_id = upload(alice, cid, b"fixture file", "application/octet-stream")
+        target = {"conversation_id": cid, "avatar_attachment_id": avatar}
+        error(bob, channel_avatar, target, "conversation_permission_denied")
+        error(bob, profile_avatar, {"avatar_attachment_id": avatar}, "attachment_access_denied")
+        error(alice, channel_avatar, {**target, "avatar_attachment_id": unrelated_image}, "attachment_access_denied")
+        error(alice, channel_avatar, {**target, "avatar_attachment_id": file_id}, "invalid_attachment_payload")
+        error(alice, profile_avatar, {"avatar_attachment_id": "absent"}, "attachment_access_denied")
+        assert alice.request(channel_avatar, target)["payload"]["avatar_attachment_id"] == avatar
+        assert alice.request(profile_avatar, {"avatar_attachment_id": avatar})["payload"]["avatar_attachment_id"] == avatar
+        assert snapshot(bob, cid)["avatar_attachment_id"] == avatar
+        assert any(frame["type"] == "conversation_updated" and frame["payload"]["avatar_attachment_id"] == avatar
+                   for frame in bob.pending)
+        before = app.state.conversations[cid].change_seq
+        with patch.object(app.state, "save_runtime_state", side_effect=OSError("fixture write failed")):
+            error(alice, channel_avatar, {**target, "avatar_attachment_id": ""}, "unknown")
+            error(alice, profile_avatar, {"avatar_attachment_id": ""}, "unknown")
+        assert app.state.conversations[cid].change_seq == before
+        assert snapshot(alice, cid)["avatar_attachment_id"] == avatar
+        assert app.state.users["u_alice"].avatar_attachment_id == avatar
+    if storage:
+        restored = ServerApplication(**storage)
+        assert restored.state.conversations[cid].avatar_attachment_id == avatar
+        assert restored.state.users["u_alice"].avatar_attachment_id == avatar
+        assert b64decode(restored.chat_service.fetch_attachment(attachment_id=avatar, requester_user_id="u_bob").content_b64) == image
+
+
 if __name__ == "__main__":
     with TemporaryDirectory(prefix="channel-service-") as directory:
         check_channel(state_file=str(Path(directory) / "state.json"))
         check_channel(db_file=str(Path(directory) / "state.sqlite3"))
         check_public_channel(db_file=str(Path(directory) / "public.sqlite3"))
         check_channel_ownership(db_file=str(Path(directory) / "ownership.sqlite3"))
+        check_avatar_references(db_file=str(Path(directory) / "avatars.sqlite3"))
     print("[ok] channel type, subscription, broadcasts, permissions and storage reload")
     print("[ok] public channel usernames, safe lookup, idempotent join and return to private")
     print("[ok] channel ownership transfers atomically and survives reload")
+    print("[ok] avatar attachment ownership, media type, role, rollback, push and reload")

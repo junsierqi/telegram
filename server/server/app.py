@@ -594,31 +594,31 @@ class ServerApplication:
                 )
 
         if message_type == MessageType.PROFILE_AVATAR_UPDATE_REQUEST:
-            assert isinstance(payload, ProfileAvatarUpdateRequestPayload)
-            user = self.state.users[session.user_id]
-            user.avatar_attachment_id = payload.avatar_attachment_id
-            self.state.save_runtime_state()
-            return make_response(
-                MessageType.PROFILE_AVATAR_UPDATE_RESPONSE,
-                correlation_id=correlation_id,
-                session_id=session_id,
-                actor_user_id=session.user_id,
-                payload=ProfileAvatarUpdateResponsePayload(
-                    user_id=user.user_id,
-                    avatar_attachment_id=user.avatar_attachment_id,
-                ),
-            ).to_dict()
+            try:
+                assert isinstance(payload, ProfileAvatarUpdateRequestPayload)
+                avatar = self.chat_service.update_profile_avatar(session.user_id, payload.avatar_attachment_id)
+                return make_response(
+                    MessageType.PROFILE_AVATAR_UPDATE_RESPONSE,
+                    correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id,
+                    payload=ProfileAvatarUpdateResponsePayload(user_id=session.user_id, avatar_attachment_id=avatar),
+                ).to_dict()
+            except ServiceError as exc:
+                return self._error_response(
+                    correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id, message=exc,
+                )
 
         if message_type == MessageType.CONVERSATION_AVATAR_UPDATE_REQUEST:
             try:
                 assert isinstance(payload, ConversationAvatarUpdateRequestPayload)
-                conv = self.state.conversations.get(payload.conversation_id)
-                if conv is None:
-                    raise ServiceError(ErrorCode.UNKNOWN_CONVERSATION)
-                if session.user_id not in conv.participant_user_ids:
-                    raise ServiceError(ErrorCode.CONVERSATION_ACCESS_DENIED)
-                conv.avatar_attachment_id = payload.avatar_attachment_id
-                self.state.save_runtime_state()
+                conv, changed = self.chat_service.update_conversation_avatar(
+                    payload.conversation_id, session.user_id, payload.avatar_attachment_id,
+                )
+                if changed:
+                    self._fanout_to_conversation(
+                        conversation_id=conv.conversation_id, origin_session_id=session_id, actor_user_id=session.user_id,
+                        message_type=MessageType.CONVERSATION_UPDATED, payload=conv,
+                        correlation_id=f"push_avatar_{conv.conversation_id}",
+                    )
                 return make_response(
                     MessageType.CONVERSATION_AVATAR_UPDATE_RESPONSE,
                     correlation_id=correlation_id,

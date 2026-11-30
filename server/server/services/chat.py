@@ -518,6 +518,57 @@ class ChatService:
             content_b64=content_b64,
         )
 
+    def _require_avatar_attachment(self, attachment_id: str, actor: str, conversation_id: str | None = None) -> None:
+        if not isinstance(attachment_id, str):
+            raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
+        if not attachment_id:
+            return
+        attachment = self._state.attachments.get(attachment_id)
+        if attachment is None or attachment.uploader_user_id != actor:
+            raise ServiceError(ErrorCode.ATTACHMENT_ACCESS_DENIED)
+        if conversation_id is not None and attachment.conversation_id != conversation_id:
+            raise ServiceError(ErrorCode.ATTACHMENT_ACCESS_DENIED)
+        self._require_participant(attachment.conversation_id, actor)
+        if not isinstance(attachment.mime_type, str) or not attachment.mime_type.startswith("image/") or attachment.size_bytes <= 0:
+            raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
+
+    def update_profile_avatar(self, actor: str, attachment_id: str) -> str:
+        with self._membership_lock:
+            self._require_avatar_attachment(attachment_id, actor)
+            user = self._state.users[actor]
+            previous = user.avatar_attachment_id
+            if previous == attachment_id:
+                return previous
+            user.avatar_attachment_id = attachment_id
+            try:
+                self._state.save_runtime_state()
+            except Exception:
+                user.avatar_attachment_id = previous
+                raise ServiceError(ErrorCode.UNKNOWN, "Could not save the profile photo. Try again.") from None
+            return attachment_id
+
+    def update_conversation_avatar(self, conversation_id: str, actor: str,
+                                   attachment_id: str) -> tuple[ConversationDescriptor, bool]:
+        with self._membership_lock:
+            conversation = self._require_participant(conversation_id, actor)
+            kind = conversation.effective_peer_kind
+            if kind in ("channel", "group"):
+                if self._role_of(conversation, actor) not in ("owner", "admin"):
+                    raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED)
+            elif attachment_id != "":
+                raise ServiceError(ErrorCode.INVALID_CONVERSATION_KIND)
+            self._require_avatar_attachment(attachment_id, actor, conversation_id)
+            previous = conversation.avatar_attachment_id
+            if previous == attachment_id:
+                return self._descriptor(conversation), False
+            conversation.avatar_attachment_id = attachment_id
+            try:
+                self._save_conversation_change(conversation)
+            except ServiceError:
+                conversation.avatar_attachment_id = previous
+                raise
+            return self._descriptor(conversation), True
+
     def create_conversation(
         self,
         *,
