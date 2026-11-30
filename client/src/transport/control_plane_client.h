@@ -265,6 +265,8 @@ public:
     [[nodiscard]] backend::StoryResult manage_story(const std::string& id, const std::string& operation) override;
     [[nodiscard]] backend::NotificationRules notification_rules(
         const std::optional<backend::NotificationRulesUpdate>& update = {}) override;
+    [[nodiscard]] backend::QuickReplies list_quick_replies() override;
+    [[nodiscard]] backend::QuickReply quick_reply(const std::string& id, const std::optional<backend::QuickReplyUpdate>& update = {}) override;
     [[nodiscard]] backend::EmojiStatus emoji_status(const std::optional<backend::EmojiStatusUpdate>& update = {}) override;
     [[nodiscard]] AckResult account_delete(const std::string& password,
                                            const std::string& two_fa_code = {});

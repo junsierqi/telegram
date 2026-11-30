@@ -74,6 +74,8 @@ class ErrorCode(StrEnum):
     ARCHIVE_SETTINGS_CONFLICT = "archive_settings_conflict"
     NOTIFICATION_RULES_CONFLICT = "notification_rules_conflict"
     EMOJI_STATUS_CONFLICT = "emoji_status_conflict"
+    QUICK_REPLY_CONFLICT = "quick_reply_conflict"
+    QUICK_REPLY_NOT_FOUND = "quick_reply_not_found"
     CONTACT_SELF_NOT_ALLOWED = "contact_self_not_allowed"
     CONTACT_ALREADY_ADDED = "contact_already_added"
     CONTACT_NOT_PRESENT = "contact_not_present"
@@ -407,6 +409,11 @@ class MessageType(StrEnum):
     EMOJI_STATUS_SET_REQUEST = "emoji_status_set_request"
     EMOJI_STATUS_RESPONSE = "emoji_status_response"
     EMOJI_STATUS_CHANGED = "emoji_status_changed"
+    QUICK_REPLIES_LIST_REQUEST = "quick_replies_list_request"
+    QUICK_REPLIES_LIST_RESPONSE = "quick_replies_list_response"
+    QUICK_REPLY_GET_REQUEST = "quick_reply_get_request"
+    QUICK_REPLY_UPDATE_REQUEST = "quick_reply_update_request"
+    QUICK_REPLY_RESPONSE = "quick_reply_response"
     ACCOUNT_FEATURES_RESPONSE = "account_features_response"
     REPORT_CONVERSATION_REQUEST = "report_conversation_request"
     REPORT_CONVERSATION_RESPONSE = "report_conversation_response"
@@ -886,6 +893,18 @@ class ContactShareResponsePayload:
 @dataclass(slots=True)
 class ContactListResponsePayload:
     contacts: list[ContactDescriptor]
+
+
+@dataclass(slots=True)
+class QuickReplyRequestPayload:
+    id: str
+    operation: str
+    revision: int
+    name: str
+    message_id: str
+    message_ids: list[str]
+    text: str
+    formatting: dict | None
 
 
 @dataclass(slots=True)
@@ -2178,6 +2197,14 @@ def parse_request(message: dict[str, Any]) -> RequestMessage:
 
 
 def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) -> Any:
+    if message_type in (MessageType.QUICK_REPLY_GET_REQUEST, MessageType.QUICK_REPLY_UPDATE_REQUEST):
+        return QuickReplyRequestPayload(
+            payload.get("id", ""), payload.get("operation", ""), payload.get("revision", 0),
+            payload.get("name", ""), payload.get("message_id", ""), payload.get("message_ids", []), payload.get("text", ""),
+            payload.get("formatting"),
+        )
+    if message_type == MessageType.QUICK_REPLIES_LIST_REQUEST:
+        return {}
     if message_type == MessageType.EMOJI_STATUS_SET_REQUEST:
         return EmojiStatusSetRequestPayload(
             payload.get("text", ""), payload.get("duration_seconds", 0), payload.get("revision", -1),

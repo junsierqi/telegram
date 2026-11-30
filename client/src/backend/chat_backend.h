@@ -264,6 +264,8 @@ public:
         result.error_code = "unsupported_message_type";
         return result;
     }
+    virtual QuickReplies list_quick_replies() { return {}; }
+    virtual QuickReply quick_reply(const std::string&, const std::optional<QuickReplyUpdate>& = {}) { return {}; }
     virtual EmojiStatus emoji_status(const std::optional<EmojiStatusUpdate>& = {}) {
         EmojiStatus status;
         status.error_code = "unsupported_message_type";

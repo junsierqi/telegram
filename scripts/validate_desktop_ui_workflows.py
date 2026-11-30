@@ -239,6 +239,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "desktop published, opened and changed the profile placement of a private photo story" in result.stdout
             assert "desktop saved a notification category and privately added, removed and restored a chat exception" in result.stdout
             assert "desktop set timed and permanent emoji status and cleared the saved state" in result.stdout
+            assert "desktop created, reopened and renamed a durable rich quick reply" in result.stdout
             assert "desktop scheduled and delivered a silent attachment with its formatted caption" in result.stdout
             account_archive, = list((Path(tmp) / "account-exports").iterdir())
             manifest = json.loads((account_archive / "result.json").read_text(encoding="utf-8"))
@@ -408,6 +409,10 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             "category": "groups", "muted_until_ms": 0, "sound_enabled": False, "preview_enabled": False,
         }
         assert restored.account_features["u_alice"]["emoji_status_v2"] == {"text": "💼", "expires_at_ms": 0, "revision": 3}
+        quick_reply, = restored.account_features["u_alice"]["quick_replies"].values()
+        assert quick_reply["name"] == "renamed_workflow_reply" and quick_reply["revision"] == 3
+        assert quick_reply["messages"][0]["text"] == "Quick response"
+        assert quick_reply["messages"][0]["formatting"]["spans"] == [{"offset": 0, "length": 5, "tags": "**"}]
         report, = [record for record in restored.conversation_reports
                    if record["comment"] == "Report this post from the actual desktop menu"]
         reported_post, = [message for message in joined_fixture.messages if message["text"] == "Broadcast from the owner"]
@@ -415,7 +420,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert report["message_ids"] == [reported_post["message_id"]]
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        scenarios = 50 + int(native_audio) + int(native_video) + int(native_share)
+        scenarios = 51 + int(native_audio) + int(native_video) + int(native_share)
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:

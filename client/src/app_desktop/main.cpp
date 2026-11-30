@@ -19475,6 +19475,8 @@ protected:
         std::string actor,scope;
         QVector<desktop_ui::NativeBusinessShortcut> shortcuts;
         QHash<QString,desktop_ui::NativeRichTextState> drafts;
+        bool quick_reply_service = false;
+        bool quick_reply_premium = false;
     };
     bool business_replies_context_valid(const std::shared_ptr<BusinessRepliesState>& state)const {
         return state&&state==business_replies_state_&&!shutting_down_&&state->provider==client_
@@ -19494,12 +19496,49 @@ protected:
         QString name,editId;
         desktop_ui::NativeRichTextState composeBeforeEdit;
     };
+    void reload_project_quick_replies(const std::shared_ptr<BusinessRepliesState>& state) {
+        if (!uses_project_backend() || !business_replies_context_valid(state)) return;
+        const auto result = state->provider->list_quick_replies();
+        if (!business_replies_context_valid(state)) return;
+        state->quick_reply_service = result.ok;
+        state->quick_reply_premium = result.premium;
+        if (!result.ok) return;
+
+        QVector<desktop_ui::NativeBusinessShortcut> shortcuts;
+        for (const auto& item : result.shortcuts)
+            shortcuts.push_back({qstr(item.id), qstr(item.name), item.count});
+        for (const auto& draft : state->shortcuts) {
+            if (draft.count == 0 && std::none_of(shortcuts.begin(), shortcuts.end(), [&](const auto& item) {
+                return item.id == draft.id || item.name == draft.name;
+            })) shortcuts.push_back(draft);
+        }
+        state->shortcuts = std::move(shortcuts);
+    }
+
+    static desktop_ui::PreviewBusinessTemplateSnapshot project_quick_reply_snapshot(
+        const BusinessRepliesState& state, const backend::QuickReply& reply) {
+        desktop_ui::PreviewBusinessTemplateSnapshot snapshot;
+        snapshot.actor = state.actor;
+        snapshot.account_scope = state.scope;
+        snapshot.id = reply.id;
+        snapshot.name = qstr(reply.name);
+        snapshot.revision = reply.revision;
+        snapshot.premium = reply.premium;
+        snapshot.max_text_length = 4096;
+        for (const auto& message : reply.messages) {
+            auto body = project_contact_note_editor({message.text, message.formatting.spans, message.formatting.blocks});
+            snapshot.messages.push_back({message.id, std::move(body)});
+        }
+        return snapshot;
+    }
+
     QDialog* show_native_business_template(const QString& id,const QString& name) {
         using Operation=desktop_ui::PreviewBusinessTemplateOperation;
         using Mutation=desktop_ui::PreviewBusinessTemplateMutation;
         const auto state=business_replies_state();auto current=std::make_shared<BusinessTemplatePageState>();current->name=name;
         auto sheet=native_settings_sheet(desktop_ui::nativeBusinessTemplateTitle(name),"businessTemplateModal",700);
         auto* page=sheet.dialog;page->setProperty("businessTemplateLocalOnly",true);page->setProperty("businessTemplateId",id);
+        if (state->quick_reply_service) page->setProperty("businessTemplateLocalOnly", false);
         auto* root=qobject_cast<QVBoxLayout*>(page->layout());auto* scroll=root->takeAt(1);delete scroll->widget();delete scroll;
         auto* editor=new desktop_ui::NativeBusinessTemplateEditor(name,page);root->addWidget(editor,1);auto* field=editor->composer();
         auto* preview=new NativeComposePreview(editor);preview->setObjectName("businessTemplateEditBar");preview->cancel->setObjectName("businessTemplateEditCancel");preview->hide();qobject_cast<QVBoxLayout*>(editor->layout())->insertWidget(1,preview);
@@ -19552,9 +19591,27 @@ protected:
             for(auto& shortcut:state->shortcuts)if(shortcut.id==id){shortcut.name=snapshot.name;shortcut.count=static_cast<int>(snapshot.messages.size());}
             sync();return true;
         };
-        const auto opened=desktop_ui::preview_open_business_template(*state->provider,state->actor,state->scope,str(id),name);
-        if(opened.ack.ok&&opened.snapshot)applySnapshot(*opened.snapshot);
-        page->setAccessibleDescription(current->snapshot?"Local preview. Template changes are not saved to a server.":"Template messages are unavailable on this server. Your draft is kept in this session.");
+        if (state->quick_reply_service) {
+            auto opened = state->provider->quick_reply(str(id));
+            if (opened.ok) {
+                applySnapshot(project_quick_reply_snapshot(*state, opened));
+            } else if (opened.error_code == "quick_reply_not_found"
+                && std::any_of(state->shortcuts.begin(), state->shortcuts.end(), [&](const auto& item) {
+                    return item.id == id && item.count == 0;
+                })) {
+                opened.id = str(id);
+                opened.name = str(name);
+                opened.revision = 1;
+                opened.premium = state->quick_reply_premium;
+                applySnapshot(project_quick_reply_snapshot(*state, opened));
+            }
+        } else {
+            const auto opened=desktop_ui::preview_open_business_template(*state->provider,state->actor,state->scope,str(id),name);
+            if(opened.ack.ok&&opened.snapshot)applySnapshot(*opened.snapshot);
+        }
+        page->setAccessibleDescription(state->quick_reply_service && current->snapshot
+            ? QString("Quick reply messages for your account.")
+            : QString(current->snapshot ? "Local preview." : "Template messages are unavailable. Your draft is kept in this session."));
         connect(field,static_cast<void(ComposerField::*)(const QString&)>(&ComposerField::textChanged),page,[state,current,id,field,valid,sync](const QString&){sync();if(valid()&&current->editId.isEmpty())state->drafts.insert(id,field->richState());});
         connect(field->document(),&QTextDocument::contentsChanged,page,[state,current,id,field,valid]{if(valid()&&current->editId.isEmpty())state->drafts.insert(id,field->richState());});
         const auto cancelEdit=[state,current,id,field,valid,sync]{if(!valid()||current->editId.isEmpty())return;const auto draft=current->composeBeforeEdit;current->editId.clear();current->composeBeforeEdit={};field->setRichState(draft);state->drafts.insert(id,draft);sync();field->setFocus();};
@@ -19563,7 +19620,48 @@ protected:
             if(!valid())return false;
             if(!current->snapshot){page->setProperty("businessTemplateSubmitUnavailable",true);show_native_toast("Template messages are not available on this server. Your draft is kept in this session.",page);return false;}
             const auto operation=request.operation;const auto revision=current->snapshot->revision;
-            const auto result=desktop_ui::preview_mutate_business_template(*state->provider,state->actor,state->scope,str(id),revision,std::move(request));
+            desktop_ui::PreviewBusinessTemplateResult result;
+            if (state->quick_reply_service) {
+                using ProjectOperation = backend::QuickReplyOperation;
+                if (revision == 1 && (operation == Operation::Rename || operation == Operation::DeleteShortcut)) {
+                    const bool occupied = operation == Operation::Rename && std::any_of(
+                        state->shortcuts.begin(), state->shortcuts.end(), [&](const auto& item) {
+                            return item.id != id && item.name == request.name;
+                        });
+                    result.ack.ok = !occupied;
+                    if (occupied) result.ack.error_code = "shortcut_occupied";
+                    else if (operation == Operation::DeleteShortcut) result.deleted_id = str(id);
+                    else {
+                        auto renamed = *current->snapshot;
+                        renamed.name = request.name;
+                        return applySnapshot(renamed);
+                    }
+                } else {
+                    backend::QuickReplyUpdate update;
+                    switch (operation) {
+                    case Operation::Append: update.operation = revision == 1 ? ProjectOperation::Create : ProjectOperation::Append; break;
+                    case Operation::Edit: update.operation = ProjectOperation::Edit; break;
+                    case Operation::DeleteMessage: update.operation = ProjectOperation::Remove; break;
+                    case Operation::DeleteMessages: update.operation = ProjectOperation::RemoveMany; break;
+                    case Operation::Rename: update.operation = ProjectOperation::Rename; break;
+                    case Operation::DeleteShortcut: update.operation = ProjectOperation::Delete; break;
+                    }
+                    update.revision = revision;
+                    update.name = str(update.operation == ProjectOperation::Create ? current->name : request.name);
+                    update.message_id = std::move(request.message_id);
+                    update.message_ids = std::move(request.message_ids);
+                    update.text = str(request.body.text);
+                    update.formatting = project_text_formatting(request.body);
+                    const auto reply = state->provider->quick_reply(str(id), update);
+                    result.ack = static_cast<const backend::AckResult&>(reply);
+                    if (reply.ok) {
+                        if (reply.deleted) result.deleted_id = reply.id;
+                        else result.snapshot = project_quick_reply_snapshot(*state, reply);
+                    }
+                }
+            } else {
+                result=desktop_ui::preview_mutate_business_template(*state->provider,state->actor,state->scope,str(id),revision,std::move(request));
+            }
             if(!valid())return false;
             if(!result.ack.ok){
                 page->setProperty("businessTemplateLastError",qstr(result.ack.error_code));
@@ -19571,7 +19669,7 @@ protected:
                 else show_native_toast(result.ack.error_code=="shortcut_occupied"?desktop_ui::nativeBusinessLabel("lng_replies_error_occupied"):qstr(result.ack.error_message.empty()?"This action is unavailable. Your draft has been kept.":result.ack.error_message),page);
                 return false;
             }
-            if(operation==Operation::DeleteShortcut){
+            if(operation==Operation::DeleteShortcut || !result.deleted_id.empty()){
                 if(result.deleted_id!=str(id)||result.snapshot)return false;
                 state->shortcuts.erase(std::remove_if(state->shortcuts.begin(),state->shortcuts.end(),[&](const auto& shortcut){return shortcut.id==id;}),state->shortcuts.end());state->drafts.remove(id);page->accept();return true;
             }
@@ -19626,7 +19724,12 @@ protected:
     }
     QDialog* show_native_business_replies(bool subscribed=false) {
         const auto state=business_replies_state();
+        reload_project_quick_replies(state);
         auto sheet=native_settings_sheet(desktop_ui::nativeBusinessLabel("lng_replies_title"),"businessQuickRepliesModal",700);sheet.body->setSizeConstraint(QLayout::SetMinimumSize);sheet.dialog->setProperty("businessRepliesLocalOnly",true);sheet.dialog->setProperty("businessRepliesSubscribed",subscribed);
+        if (state->quick_reply_service) {
+            sheet.dialog->setProperty("businessRepliesLocalOnly", false);
+            sheet.dialog->setProperty("businessRepliesSubscribed", state->quick_reply_premium);
+        }
         auto* content=new desktop_ui::NativeBusinessQuickReplies();sheet.body->addWidget(content);sheet.body->addStretch();content->setShortcuts(state->shortcuts);
         connect(sheet.dialog,&QDialog::finished,sheet.dialog,[page=QPointer<QDialog>(sheet.dialog)]{if(page)page->setProperty("businessRepliesClosed",true);});
         const auto valid=[this,state,page=QPointer<QDialog>(sheet.dialog)]{return page&&!page->property("businessRepliesClosed").toBool()&&business_replies_context_valid(state);};const auto active=[this,valid,page=QPointer<QDialog>(sheet.dialog)]{return valid()&&modal_host_&&modal_host_->activeDialog()==page;};
@@ -19635,7 +19738,10 @@ protected:
         content->addRequested=[this,state,active,valid,enter,page=QPointer<QDialog>(sheet.dialog),content=QPointer<desktop_ui::NativeBusinessQuickReplies>(content)]{if(!active())return;if(!page->property("businessRepliesSubscribed").toBool()){show_native_promo_feature_preview("quick_replies");return;}if(desktop_ui::nativeBusinessVisibleShortcuts(state->shortcuts).size()>=100)return;
             show_native_business_shortcut_name({},[state,valid,enter,page,content](QString name){if(!valid()||!content)return false;const auto id=desktop_ui::nativeBusinessEmplaceShortcut(state->shortcuts,name);if(id.isEmpty())return false;content->setShortcuts(state->shortcuts);page->setProperty("businessShortcutDraftCreated",id);QTimer::singleShot(0,page,[valid,enter,id]{if(valid())enter(id);});return true;},valid);
         };
-        sheet.dialog->setAccessibleDescription(desktop_ui::preview_business_templates_available(*client_)?"Quick Replies in this preview are stored only for the current app session.":"Quick Reply server state is unavailable; current-session local shortcuts and rich drafts only.");present_dialog(sheet.dialog);if(!desktop_ui::is_preview_backend(*client_))show_native_toast("Quick Replies are unavailable on this server. Edits remain in this session.",sheet.dialog);return sheet.dialog;
+        sheet.dialog->setAccessibleDescription(state->quick_reply_service ? "Quick replies saved to your account." : desktop_ui::preview_business_templates_available(*client_) ? "Local Quick Replies preview." : "Quick Replies are unavailable on this server.");
+        present_dialog(sheet.dialog);
+        if(uses_project_backend() && !state->quick_reply_service) show_native_toast("Could not load your quick replies.",sheet.dialog);
+        return sheet.dialog;
     }
 
     struct BusinessAutomationState {
@@ -32629,6 +32735,78 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 modal_host_->dismissAll();
                 if (native_toast_) native_toast_->hide();
                 std::cout << "[ok ] desktop set timed and permanent emoji status and cleared the saved state\n";
+            }
+            {
+                show_settings_hub();
+                auto* settings = first_top_level("settingsHubModal");
+                require(settings, "Quick Replies Settings entry was missing");
+                auto* business_row = settings->findChild<QPushButton*>("settingsHubBusinessRow");
+                require(business_row, "Settings omitted the Business row");
+                business_row->click();
+                auto* hub = first_top_level("businessModal");
+                require(hub, "Settings could not open the Business page");
+                auto* business = hub->findChild<QWidget*>("businessPage");
+                auto* entry = hub->findChild<QAbstractButton*>("premiumFeature_quick_replies");
+                require(business && entry && wait_for([&] { return business->property("premiumSubscribed").toBool(); }),
+                        "the Business page did not load the real Premium entitlement");
+                const auto open_replies = [&] {
+                    entry->click();
+                    auto* page = qobject_cast<QDialog*>(first_top_level("businessQuickRepliesModal"));
+                    require(page && !page->property("businessRepliesLocalOnly").toBool(),
+                            "Quick Replies did not open against the live service");
+                    return page;
+                };
+                const auto name_shortcut = [&](const QString& name) {
+                    auto* prompt = first_top_level("businessShortcutNameModal");
+                    require(prompt, "the shortcut name dialog did not open");
+                    prompt->findChild<NativeTaggedTextEdit*>("businessShortcutName")->setPlainText(name);
+                    prompt->findChild<QPushButton*>("businessShortcutNameSave")->click();
+                };
+                auto* page = open_replies();
+                page->findChild<QPushButton*>("businessQuickRepliesAdd")->click();
+                name_shortcut("workflow_reply");
+                require(wait_for([] { return first_top_level("businessTemplateModal") != nullptr; }),
+                        "the Quick Replies editor did not open");
+                auto* editor_page = qobject_cast<QDialog*>(first_top_level("businessTemplateModal"));
+                const auto id = editor_page->property("businessTemplateId").toString();
+                require(editor_page->property("businessTemplateServiceAvailable").toBool(),
+                        "the shortcut draft cannot submit to the service");
+                require(client_->list_quick_replies().shortcuts.empty(), "an empty draft was saved on the service");
+                auto* editor = dynamic_cast<desktop_ui::NativeBusinessTemplateEditor*>(editor_page->findChild<QWidget*>("businessTemplateEditor"));
+                require(editor, "the shortcut message editor was missing");
+                desktop_ui::NativeRichTextState rich;
+                rich.text = "Quick response";
+                rich.spans = {{0, 5, "**"}};
+                editor->composer()->setRichState(rich);
+                editor_page->findChild<QPushButton*>("businessTemplateSend")->click();
+                const auto saved = client_->quick_reply(str(id));
+                require(saved.ok && saved.messages.size() == 1 && saved.messages[0].text == "Quick response"
+                        && saved.messages[0].formatting == project_text_formatting(rich)
+                        && editor->composer()->text().isEmpty(), "shortcut did not save the formatted message");
+                editor_page->reject();
+                page->reject();
+                page = open_replies();
+                auto* row = page->findChild<QPushButton*>("businessShortcutRow_" + id);
+                require(row, "the reopened Quick Replies list omitted the saved shortcut");
+                row->click();
+                editor_page = qobject_cast<QDialog*>(first_top_level("businessTemplateModal"));
+                require(editor_page && editor_page->property("businessTemplateRevision").toULongLong() == 2,
+                        "opening the saved shortcut did not load the canonical revision");
+                editor_page->findChild<QToolButton*>("businessTemplateMore")->click();
+                auto* menu = editor_page->findChild<QMenu*>("businessTemplateMoreMenu");
+                require(menu, "the shortcut editor did not open its actions menu");
+                QAction* rename = nullptr;
+                for (auto* action : menu->actions())
+                    if (action->text() == desktop_ui::nativeBusinessLabel("lng_context_edit_shortcut")) rename = action;
+                require(rename, "the shortcut menu omitted Edit Shortcut");
+                rename->trigger();
+                menu->close();
+                name_shortcut("renamed_workflow_reply");
+                const auto updated = client_->quick_reply(str(id));
+                require(updated.ok && updated.name == "renamed_workflow_reply" && updated.revision == 3,
+                        "renaming from the Quick Replies editor did not persist");
+                modal_host_->dismissAll();
+                std::cout << "[ok ] desktop created, reopened and renamed a durable rich quick reply\n";
             }
             const auto former_client = client_;
             const auto before_advanced = advanced_log_->toPlainText();

@@ -2440,6 +2440,69 @@ backend::NotificationRules ControlPlaneClient::notification_rules(const std::opt
     return result;
 }
 
+backend::QuickReplies ControlPlaneClient::list_quick_replies() {
+    backend::QuickReplies result;
+    const auto body = parse_domain_response(send_and_wait("quick_replies_list_request", "{}"), "quick_replies_list_response", result);
+    if (!body) return result;
+    const auto* shortcuts = find_member(*body, "shortcuts");
+    if (!shortcuts || !shortcuts->is_array()) return result;
+    for (const auto& value : *shortcuts->as_array()) {
+        const auto* shortcut = value.as_object();
+        if (!shortcut) return result;
+        auto id = extract_string(*shortcut, "id");
+        auto name = extract_string(*shortcut, "name");
+        const auto count = extract_number(*shortcut, "count");
+        if (id.empty() || name.empty() || count < 1 || count > 20) return result;
+        result.shortcuts.push_back({std::move(id), std::move(name), int(count)});
+    }
+    result.premium = extract_bool(*body, "premium");
+    result.ok = true;
+    return result;
+}
+
+backend::QuickReply ControlPlaneClient::quick_reply(const std::string& id, const std::optional<backend::QuickReplyUpdate>& update) {
+    std::string payload = "{\"id\":" + quote(id);
+    if (update) {
+        const char* operation = "";
+        switch (update->operation) {
+        case backend::QuickReplyOperation::Create: operation = "create"; break;
+        case backend::QuickReplyOperation::Append: operation = "append"; break;
+        case backend::QuickReplyOperation::Edit: operation = "edit"; break;
+        case backend::QuickReplyOperation::Remove: operation = "remove"; break;
+        case backend::QuickReplyOperation::RemoveMany: operation = "remove_many"; break;
+        case backend::QuickReplyOperation::Rename: operation = "rename"; break;
+        case backend::QuickReplyOperation::Delete: operation = "delete"; break;
+        }
+        std::ostringstream formatting;
+        write_text_formatting(formatting, update->formatting, [](auto& out, const auto& value) { out << quote(value); });
+        payload += ",\"operation\":" + quote(operation) + ",\"revision\":" + std::to_string(update->revision)
+            + ",\"name\":" + quote(update->name) + ",\"message_id\":" + quote(update->message_id)
+            + ",\"message_ids\":" + quote_string_array(update->message_ids) + ",\"text\":" + quote(update->text)
+            + ",\"formatting\":" + formatting.str();
+    }
+    backend::QuickReply result;
+    const auto body = parse_domain_response(send_and_wait(update ? "quick_reply_update_request" : "quick_reply_get_request",
+        payload + '}'), "quick_reply_response", result);
+    if (!body) return result;
+    result.id = extract_string(*body, "id");
+    result.name = extract_string(*body, "name");
+    result.revision = extract_number(*body, "revision");
+    result.premium = extract_bool(*body, "premium");
+    result.deleted = extract_bool(*body, "deleted");
+    const auto* messages = find_member(*body, "messages");
+    if (result.id != id || result.name.empty() || result.revision < 2 || !messages || !messages->is_array()) return result;
+    for (const auto& value : *messages->as_array()) {
+        const auto* item = value.as_object();
+        if (!item) return result;
+        auto message_id = extract_string(*item, "id");
+        auto message_text = extract_string(*item, "text");
+        if (message_id.empty() || message_text.empty()) return result;
+        result.messages.push_back({std::move(message_id), std::move(message_text), read_text_formatting(*item)});
+    }
+    result.ok = true;
+    return result;
+}
+
 backend::EmojiStatus ControlPlaneClient::emoji_status(const std::optional<backend::EmojiStatusUpdate>& update) {
     const auto payload = update ? "{\"text\":" + quote(update->text) + ",\"duration_seconds\":" + std::to_string(update->duration_seconds)
         + ",\"revision\":" + std::to_string(update->revision) + '}' : "{}";

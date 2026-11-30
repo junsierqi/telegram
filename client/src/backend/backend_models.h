@@ -636,6 +636,44 @@ struct NotificationRulesUpdate {
     std::vector<NotificationException> exceptions;
 };
 
+struct QuickReplyShortcut {
+    std::string id;
+    std::string name;
+    int count = 0;
+};
+
+struct QuickReplies : AckResult {
+    std::vector<QuickReplyShortcut> shortcuts;
+    bool premium = false;
+};
+
+struct QuickReplyMessage {
+    std::string id;
+    std::string text;
+    TextFormatting formatting;
+};
+
+struct QuickReply : AckResult {
+    std::string id;
+    std::string name;
+    std::vector<QuickReplyMessage> messages;
+    long long revision = 0;
+    bool premium = false;
+    bool deleted = false;
+};
+
+enum class QuickReplyOperation { Create, Append, Edit, Remove, RemoveMany, Rename, Delete };
+
+struct QuickReplyUpdate {
+    QuickReplyOperation operation = QuickReplyOperation::Create;
+    long long revision = 0;
+    std::string name;
+    std::string message_id;
+    std::vector<std::string> message_ids;
+    std::string text;
+    TextFormatting formatting;
+};
+
 struct EmojiStatus : AckResult {
     std::string text;
     long long expires_at_ms {0};

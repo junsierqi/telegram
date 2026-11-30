@@ -172,6 +172,7 @@ from .services.auth import AuthService
 from .services.attachment_store import AttachmentBlobStore
 from .services.stories import StoriesService
 from .services.emoji_status import EmojiStatusService
+from .services.quick_replies import QuickReplyService
 from .services.notification_rules import NotificationRulesService
 from .services.chat import ChatService
 from .services.rich_text import notification_text
@@ -235,6 +236,7 @@ class ServerApplication:
         self.stories_service = StoriesService(self.state, attachments, clock=self.clock)
         self.notification_rules = NotificationRulesService(self.state)
         self.emoji_status = EmojiStatusService(self.state)
+        self.quick_replies = QuickReplyService(self.state)
         self.chat_service = ChatService(
             self.state, attachment_store=attachments,
             archive_service=self.archive_service, on_preference_change=self._push_delivery_preferences,
@@ -1159,6 +1161,23 @@ class ServerApplication:
                     result = self.notification_rules.get(session.user_id)
                 return make_response(MessageType.NOTIFICATION_RULES_RESPONSE, correlation_id=correlation_id,
                                      session_id=session_id, actor_user_id=session.user_id, payload=result).to_dict()
+            except ServiceError as exc:
+                return self._error_response(correlation_id=correlation_id, session_id=session_id,
+                                            actor_user_id=session.user_id, message=exc)
+
+        if message_type in (MessageType.QUICK_REPLIES_LIST_REQUEST, MessageType.QUICK_REPLY_GET_REQUEST,
+                            MessageType.QUICK_REPLY_UPDATE_REQUEST):
+            try:
+                response_type = MessageType.QUICK_REPLY_RESPONSE
+                if message_type == MessageType.QUICK_REPLIES_LIST_REQUEST:
+                    result = self.quick_replies.list(session.user_id)
+                    response_type = MessageType.QUICK_REPLIES_LIST_RESPONSE
+                elif message_type == MessageType.QUICK_REPLY_GET_REQUEST:
+                    result = self.quick_replies.get(session.user_id, payload.id)
+                else:
+                    result = self.quick_replies.update(session.user_id, payload)
+                return make_response(response_type, correlation_id=correlation_id, session_id=session_id,
+                                     actor_user_id=session.user_id, payload=result).to_dict()
             except ServiceError as exc:
                 return self._error_response(correlation_id=correlation_id, session_id=session_id,
                                             actor_user_id=session.user_id, message=exc)
