@@ -650,6 +650,27 @@ class ChatService:
                 raise
             return self._descriptor(channel)
 
+    def transfer_channel_owner(self, conversation_id: str, actor: str, target_user_id: str) -> ConversationDescriptor:
+        with self._membership_lock:
+            channel = self._require_participant(conversation_id, actor)
+            if channel.effective_peer_kind != "channel":
+                raise ServiceError(ErrorCode.INVALID_CONVERSATION_KIND)
+            if self._role_of(channel, actor) != "owner":
+                raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED)
+            if target_user_id not in channel.participant_user_ids or target_user_id not in self._state.users:
+                raise ServiceError(ErrorCode.CONVERSATION_PARTICIPANT_NOT_PRESENT)
+            if target_user_id == actor:
+                return self._descriptor(channel)
+            previous = dict(channel.roles)
+            channel.roles[actor] = "admin"
+            channel.roles[target_user_id] = "owner"
+            try:
+                self._save_conversation_change(channel)
+            except ServiceError:
+                channel.roles = previous
+                raise
+            return self._descriptor(channel)
+
     def _save_conversation_change(self, conversation: ConversationRecord) -> None:
         sequence, changes = conversation.change_seq, list(conversation.changes)
         self._record_change(conversation, kind="conversation_updated")

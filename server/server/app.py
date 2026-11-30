@@ -20,6 +20,7 @@ from .protocol import (
     ConversationCreateRequestPayload,
     ChannelLookupRequestPayload,
     ChannelUsernameUpdateRequestPayload,
+    ChannelTransferOwnerRequestPayload,
     InviteLinkCreateRequestPayload,
     InviteLinkRedeemRequestPayload,
     InviteLinkRevokePayload,
@@ -1583,7 +1584,7 @@ class ServerApplication:
                 )
 
         if message_type in (MessageType.CHANNEL_LOOKUP_REQUEST, MessageType.CHANNEL_JOIN_REQUEST,
-                            MessageType.CHANNEL_USERNAME_UPDATE_REQUEST):
+                            MessageType.CHANNEL_USERNAME_UPDATE_REQUEST, MessageType.CHANNEL_TRANSFER_OWNER_REQUEST):
             try:
                 if message_type == MessageType.CHANNEL_LOOKUP_REQUEST:
                     assert isinstance(payload, ChannelLookupRequestPayload)
@@ -1595,10 +1596,16 @@ class ServerApplication:
                 if message_type == MessageType.CHANNEL_JOIN_REQUEST:
                     assert isinstance(payload, ChannelLookupRequestPayload)
                     descriptor, changed = self.chat_service.join_public_channel(payload.username, session.user_id)
-                else:
+                elif message_type == MessageType.CHANNEL_USERNAME_UPDATE_REQUEST:
                     assert isinstance(payload, ChannelUsernameUpdateRequestPayload)
                     descriptor = self.chat_service.set_public_channel_username(
                         payload.conversation_id, session.user_id, payload.username,
+                    )
+                    changed = True
+                else:
+                    assert isinstance(payload, ChannelTransferOwnerRequestPayload)
+                    descriptor = self.chat_service.transfer_channel_owner(
+                        payload.conversation_id, session.user_id, payload.target_user_id,
                     )
                     changed = True
                 if changed:

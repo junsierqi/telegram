@@ -152,10 +152,47 @@ def check_public_channel(**storage):
         error(bob, join, handle, "channel_not_found")
 
 
+def check_channel_ownership(**storage):
+    app = ServerApplication(**storage)
+    transfer = MessageType.CHANNEL_TRANSFER_OWNER_REQUEST
+    with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
+        alice.login("alice")
+        bob.login("bob")
+        created = alice.request(MessageType.CONVERSATION_CREATE, {
+            "peer_kind": "channel", "title": "Ownership fixture", "participant_user_ids": ["u_bob"],
+        })
+        identifier = created["payload"]["conversation_id"]
+        target = {"conversation_id": identifier}
+        change = {**target, "target_user_id": "u_bob"}
+        error(bob, transfer, {**target, "target_user_id": "u_alice"}, "conversation_permission_denied")
+        error(alice, transfer, {**target, "target_user_id": "unregistered"}, "conversation_participant_not_present")
+        with patch.object(app.state, "save_runtime_state", side_effect=OSError("fixture write failed")):
+            error(alice, transfer, change, "unknown")
+            assert snapshot(alice, identifier)["roles"] == {"u_alice": "owner"}
+        assigned = alice.request(transfer, change)
+        assert assigned["payload"]["roles"] == {"u_alice": "admin", "u_bob": "owner"}
+        error(alice, transfer, {**target, "target_user_id": "u_alice"}, "conversation_permission_denied")
+        error(bob, MessageType.CONVERSATION_LEAVE_REQUEST, {**target, "confirmed": True}, "channel_owner_cannot_leave")
+        assert alice.request(MessageType.CONVERSATION_LEAVE_REQUEST, {**target, "confirmed": True})["type"] == "conversation_updated"
+
+    if storage:
+        app = ServerApplication(**storage)
+    with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
+        alice.login("alice")
+        bob.login("bob")
+        assert snapshot(alice, identifier) is None
+        assert snapshot(bob, identifier)["roles"] == {"u_bob": "owner"}
+        assert bob.request(MessageType.CHANNEL_USERNAME_UPDATE_REQUEST, {
+            **target, "username": "new_owner_fixture",
+        })["type"] == "conversation_updated"
+
+
 if __name__ == "__main__":
     with TemporaryDirectory(prefix="channel-service-") as directory:
         check_channel(state_file=str(Path(directory) / "state.json"))
         check_channel(db_file=str(Path(directory) / "state.sqlite3"))
         check_public_channel(db_file=str(Path(directory) / "public.sqlite3"))
+        check_channel_ownership(db_file=str(Path(directory) / "ownership.sqlite3"))
     print("[ok] channel type, subscription, broadcasts, permissions and storage reload")
     print("[ok] public channel usernames, safe lookup, idempotent join and return to private")
+    print("[ok] channel ownership transfers atomically and survives reload")

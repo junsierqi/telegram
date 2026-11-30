@@ -275,6 +275,7 @@ class MessageType(StrEnum):
     CHANNEL_LOOKUP_RESPONSE = "channel_lookup_response"
     CHANNEL_JOIN_REQUEST = "channel_join_request"
     CHANNEL_USERNAME_UPDATE_REQUEST = "channel_username_update_request"
+    CHANNEL_TRANSFER_OWNER_REQUEST = "channel_transfer_owner_request"
     INVITE_LINK_CREATE_REQUEST = "invite_link_create_request"
     INVITE_LINK_CREATE_RESPONSE = "invite_link_create_response"
     INVITE_LINK_REVOKE_REQUEST = "invite_link_revoke_request"
@@ -950,6 +951,12 @@ class ChannelLookupResponsePayload:
 class ChannelUsernameUpdateRequestPayload:
     conversation_id: str
     username: str
+
+
+@dataclass(slots=True)
+class ChannelTransferOwnerRequestPayload:
+    conversation_id: str
+    target_user_id: str
 
 
 @dataclass(slots=True)
@@ -1748,6 +1755,9 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         return ChannelLookupRequestPayload(username=payload["username"])
     if message_type == MessageType.CHANNEL_USERNAME_UPDATE_REQUEST:
         return ChannelUsernameUpdateRequestPayload(conversation_id=payload["conversation_id"], username=payload["username"])
+    if message_type == MessageType.CHANNEL_TRANSFER_OWNER_REQUEST:
+        return ChannelTransferOwnerRequestPayload(conversation_id=payload["conversation_id"],
+                                                  target_user_id=payload["target_user_id"])
     if message_type == MessageType.INVITE_LINK_CREATE_REQUEST:
         return InviteLinkCreateRequestPayload(conversation_id=payload["conversation_id"],
                                               approval_required=payload.get("approval_required", False),
