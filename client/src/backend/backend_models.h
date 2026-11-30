@@ -75,6 +75,26 @@ struct ContactCard {
     std::string username;
 };
 
+struct TextSpan {
+    int offset {0};
+    int length {0};
+    std::string tags;
+};
+
+struct TextBlock {
+    int position {0};
+    int length {0};
+    std::string tag;
+    int quote_id {0};
+};
+
+struct TextFormatting {
+    std::vector<TextSpan> spans;
+    std::vector<TextBlock> blocks;
+
+    [[nodiscard]] bool empty() const { return spans.empty() && blocks.empty(); }
+};
+
 struct MessageResult {
     bool ok {false};
     std::string message_id;
@@ -98,6 +118,7 @@ struct MessageResult {
     std::string error_code;
     std::string error_message;
     std::optional<ContactCard> contact_card;
+    TextFormatting formatting;
 };
 
 struct MessageReactionResult {
@@ -170,6 +191,7 @@ struct SyncedMessage {
     long long scheduled_at_ms {0};
     bool scheduled {false};
     std::optional<ContactCard> contact_card;
+    TextFormatting formatting;
 };
 
 struct ReadMarker {
@@ -194,6 +216,7 @@ struct SyncedChange {
     bool silent {false};
     long long scheduled_at_ms {0};
     bool scheduled {false};
+    TextFormatting formatting;
 };
 
 struct SyncedConversation {
@@ -250,23 +273,10 @@ struct SyncCursor {
     int version {0};
 };
 
-struct ContactNoteSpan {
-    int offset {0};
-    int length {0};
-    std::string tags;
-};
-
-struct ContactNoteBlock {
-    int position {0};
-    int length {0};
-    std::string tag;
-    int quote_id {0};
-};
-
 struct ContactNote {
     std::string text;
-    std::vector<ContactNoteSpan> spans;
-    std::vector<ContactNoteBlock> blocks;
+    std::vector<TextSpan> spans;
+    std::vector<TextBlock> blocks;
 };
 
 struct ContactEntry {

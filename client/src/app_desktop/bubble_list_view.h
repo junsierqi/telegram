@@ -96,6 +96,7 @@ public:
         GifErrorRole,
         MediaDimensionsRole,
         ContactProfileRole,
+        TextFormattingRole,
     };
 
     explicit BubbleMessageModel(QObject* parent = nullptr);
@@ -184,6 +185,8 @@ public:
     QVector<QPair<QString,QRect>> reactionRects(const QStyleOptionViewItem& option,const QModelIndex& index) const;
     QRect attachmentCardRect(const QStyleOptionViewItem& option,const QModelIndex& index) const;
     QRect contactCardRect(const QStyleOptionViewItem& option,const QModelIndex& index) const;
+    bool revealSpoiler(const QStyleOptionViewItem& option,const QModelIndex& index,QPoint point);
+    void clearRevealedSpoilers() { revealed_spoilers_.clear(); }
     QRect photoRect(const QStyleOptionViewItem& option,const QModelIndex& index) const;
     QRect actionButtonRect(const QStyleOptionViewItem& option,
                            const QModelIndex& index) const;
@@ -218,6 +221,7 @@ private:
     QString formatTime(qint64 ms) const;
 
     QSet<QString> selected_ids_;
+    QSet<QString> revealed_spoilers_;
     QHash<QString,qreal> selected_levels_;
     qreal selection_progress_=0.;
     BubbleSelectionPalette selection_palette_;

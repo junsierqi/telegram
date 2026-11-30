@@ -9656,7 +9656,7 @@ public:
                 if (message_id.isEmpty()) return;
                 const auto* conversation=store_.selected_conversation();
                 if(!conversation || std::none_of(conversation->messages.begin(),conversation->messages.end(),[&](const auto& message) { return qstr(message.message_id)==message_id && !message.deleted; })) return;
-                if(scheduled_history_active()) { if(can_modify_message(str(message_id))) { show_composer_reply_bar(message_id,"Edit"); composer_->setText(message_full_text_for(message_id)); composer_->setFocus(); } return; }
+                if(scheduled_history_active()) { if(can_modify_message(str(message_id))) { show_composer_reply_bar(message_id,"Edit"); load_message_into_composer(message_id); } return; }
                 const auto action=QSettings().value("chat/double_click_action","reply").toString();
                 if(action=="none") return;
                 if(action=="react") {
@@ -10964,7 +10964,7 @@ private:
         }
         add("Reply","reply",[this,messageId] { show_composer_reply_bar(messageId,"Reply"); composer_->setFocus(); });
         const bool own=can_modify_message(str(messageId));
-        if(own && !message->contact_card) add("Edit","edit",[this,messageId] { show_composer_reply_bar(messageId,"Edit"); composer_->setText(message_full_text_for(messageId)); composer_->setFocus(); });
+        if(own && !message->contact_card) add("Edit","edit",[this,messageId] { show_composer_reply_bar(messageId,"Edit"); load_message_into_composer(messageId); });
         if(const auto& card=message->contact_card; card && !card->user_id.empty()) {
             add("View Contact","account",[this,id=qstr(card->user_id),name=qstr(card->display_name)] {
                 open_info_user(id,name);
@@ -13911,11 +13911,15 @@ protected:
     }
 
     static backend::ContactNote project_contact_note(const NativeRichTextState& value) {
-        backend::ContactNote note;
-        note.text = str(value.text);
-        for (const auto& span : value.spans) note.spans.push_back({span.offset, span.length, str(span.tags)});
-        for (const auto& block : value.blocks) note.blocks.push_back({block.position, block.length, str(block.tag), block.quoteId});
-        return note;
+        auto format=project_text_formatting(value);
+        return {str(value.text),std::move(format.spans),std::move(format.blocks)};
+    }
+
+    static backend::TextFormatting project_text_formatting(const NativeRichTextState& value) {
+        backend::TextFormatting format;
+        for (const auto& span : value.spans) format.spans.push_back({span.offset, span.length, str(span.tags)});
+        for (const auto& block : value.blocks) format.blocks.push_back({block.position, block.length, str(block.tag), block.quoteId});
+        return format;
     }
 
     static NativeRichTextState project_contact_note_editor(const backend::ContactNote& value) {
@@ -30642,6 +30646,59 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 std::cout << "[ok ] desktop scheduled, rescheduled and sent the same durable message now\n";
             }
             {
+                const std::string peer="conv_alice_bob";
+                const auto findText=[this,&peer](const std::string& text) -> const desktop_ui::DesktopMessage* {
+                    const auto* chat=loaded_info_conversation(peer);
+                    if(!chat) return nullptr;
+                    const auto position=std::find_if(chat->messages.begin(),chat->messages.end(),[&](const auto& message) {
+                        return message.text==text && message.delivery_state!="pending" && message.delivery_state!="failed";
+                    });
+                    return position==chat->messages.end() ? nullptr : &*position;
+                };
+                NativeRichTextState original;
+                original.text=QString::fromUtf8("Desktop formatted 🙂 test");
+                original.spans={{18,2,"**"}};
+                composer_->setRichState(original);
+                require(composer_->requiresRichSubmission(),"desktop composer lost the UTF-16 bold range");
+                send_->click();
+                const auto text=str(original.text);
+                require(wait_for([&] { return composer_->text().isEmpty() && findText(text); }),
+                    "formatted composer did not persist and clear after acknowledgement");
+                const auto* body=findText(text);
+                require(body->formatting.spans.size()==1 && body->formatting.spans.front().offset==18,
+                    "the acknowledgement lost the formatting range");
+                const auto messageId=qstr(body->message_id);
+                bool rendered=false;
+                auto* model=messages_->model();
+                for(int row=0;row<model->rowCount();++row) {
+                    const auto index=model->index(row,0);
+                    if(index.data(desktop_ui::BubbleMessageModel::MessageIdRole).toString()==messageId) {
+                        rendered=index.data(desktop_ui::BubbleMessageModel::TextFormattingRole).isValid();
+                    }
+                }
+                require(rendered,"timeline did not receive the formatted message body");
+                show_composer_reply_bar(messageId,"Edit");
+                load_message_into_composer(messageId);
+                require(composer_->richState().spans==original.spans,"the edit composer discarded saved format ranges");
+                NativeRichTextState changed;
+                changed.text="Updated formatted desktop message";
+                changed.spans={{0,7,"__"}};
+                composer_->setRichState(changed);
+                send_->click();
+                require(wait_for([&] { return composer_reply_mode_.isEmpty() && findText(str(changed.text)); }),
+                        "formatted edit did not commit");
+                const auto sync=client_->conversation_sync();
+                bool saved=false;
+                for(const auto& chat:sync.conversations) if(chat.conversation_id==peer) {
+                    for(const auto& message:chat.messages) if(qstr(message.message_id)==messageId) {
+                        saved=message.text==str(changed.text) && message.edited && message.formatting.spans.size()==1
+                            && message.formatting.spans.front().tags=="__";
+                    }
+                }
+                require(saved,"fresh service history lost the formatted edit");
+                std::cout << "[ok ] desktop composed, displayed and edited formatted text through the service\n";
+            }
+            {
                 const auto savedSelected = [this] {
                     const auto* peer = store_.selected_conversation();
                     return peer && is_saved_messages_peer(*peer);
@@ -34985,6 +35042,17 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         return {};
     }
 
+    void load_message_into_composer(const QString& id) {
+        const auto* conversation=store_.selected_conversation();
+        if(!conversation) return;
+        for(const auto& message:conversation->messages) {
+            if(qstr(message.message_id)!=id || message.deleted) continue;
+            composer_->setRichState(project_contact_note_editor({message.text,message.formatting.spans,message.formatting.blocks}));
+            composer_->setFocus();
+            return;
+        }
+    }
+
     QString attachment_id_for_message(const QString& message_id) const {
         const auto* conversation = store_.selected_conversation();
         if (conversation == nullptr) return {};
@@ -35407,7 +35475,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             add_peer_menu_action(&menu,"Clear selection","header_checklist",[this,validSelection] { if(validSelection()) messages_->clearMessageSelection(); });
             add_peer_menu_action(&menu,"Reschedule Selected","scheduled_reschedule",[this,selected,validSelection] { if(validSelection()) reschedule_scheduled_messages(selected,true); });
         } else {
-            if(can_modify_message(str(messageId))) add_peer_menu_action(&menu,"Edit","edit",[this,valid,messageId] { if(valid()) { show_composer_reply_bar(messageId,"Edit"); composer_->setText(message_full_text_for(messageId)); composer_->setFocus(); } });
+            if(can_modify_message(str(messageId))) add_peer_menu_action(&menu,"Edit","edit",[this,valid,messageId] { if(valid()) { show_composer_reply_bar(messageId,"Edit"); load_message_into_composer(messageId); } });
             add_peer_menu_action(&menu,"Copy Text","copy",[this,valid,messageId] { if(valid()) QApplication::clipboard()->setText(message_full_text_for(messageId)); });
             add_peer_menu_action(&menu,"Send Now","scheduled_send_now",[this,valid,messageId] { if(valid()) confirm_send_scheduled_now({messageId}); });
             if(can_modify_message(str(messageId))) add_peer_menu_action(&menu,"Delete","delete",[this,valid,messageId] { if(valid()) delete_scheduled_messages({messageId}); },true);
@@ -35777,7 +35845,14 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             if(stash && (provider!=client_ || generation!=session_generation_ || scope!=store_.account_scope() || key!=qstr(store_.selected_conversation_id()) || scheduled!=scheduled_history_active() || !compose_stash_allowed())) return false;
             if(files) { const bool silent=std::exchange(*forcedSilent,false) || bool(page->submitModifiers() & Qt::ControlModifier) || bool(QApplication::keyboardModifiers() & Qt::ControlModifier); files->setScheduleDraft(time,repeat->value(),silent); show_native_toast("Scheduling attachments isn't available for this account yet. Your files and selected time have been kept.",page); return false; }
             if(repeat->value()) { show_native_toast("Repeating scheduled messages isn't available for this account yet.",page); return false; }
-            const bool silent=std::exchange(*forcedSilent,false) || bool(page->submitModifiers() & Qt::ControlModifier) || bool(QApplication::keyboardModifiers() & Qt::ControlModifier); if(stash) return send_compose_stash(silent,time); if(composer_->requiresRichSubmission()) {show_native_toast("Scheduling formatted text isn't available for this account yet. Your draft and selected time have been kept.",page);return false;} send_message(silent,time); return true;
+            const bool silent=std::exchange(*forcedSilent,false) || bool(page->submitModifiers() & Qt::ControlModifier) || bool(QApplication::keyboardModifiers() & Qt::ControlModifier);
+            if(stash) return send_compose_stash(silent,time);
+            if(composer_->requiresRichSubmission() && (!client_ || desktop_ui::is_preview_backend(*client_) || composer_reply_mode_=="Forward")) {
+                show_native_toast("Scheduling formatted text isn't available here. Your draft has been kept.",page);
+                return false;
+            }
+            send_message(silent,time);
+            return true;
         };
         QObject::connect(repeat,&QPushButton::clicked,dialog,[this,page=QPointer<NativeDateTimeDialog>(dialog),repeat=QPointer<NativeScheduleRepeatRow>(repeat)] {
             if(!page || !repeat || (page->contextValid && !page->contextValid())) { if(page) page->reject(); return; }
@@ -35931,26 +36006,38 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     void send_message(bool silent = false, long long scheduled_at_ms = 0) {
-        if(composer_->requiresRichSubmission()) { show_native_toast("Sending formatted text isn't available for this account yet. Your draft has been kept."); return; }
+        if(!client_) return;
+        NativeRichTextState formatted;
+        const bool rich=composer_->requiresRichSubmission();
+        if(rich) {
+            if(!send_->isEnabled()) return;
+            if(desktop_ui::is_preview_backend(*client_) || composer_reply_mode_=="Forward") {
+                show_native_toast("Sending formatted text isn't available here. Your draft has been kept.");
+                return;
+            }
+            formatted=composer_->appliedRichState();
+            if(formatted.text.trimmed().isEmpty()) return;
+        }
         if(composer_reply_mode_=="Forward") { send_forward_draft(silent,scheduled_at_ms); return; }
         if (!client_ || composer_->text().trimmed().isEmpty() || selected_peer_read_only()) return;
         if(scheduled_history_active() && scheduled_at_ms<=0 && composer_reply_mode_!="Edit") { show_schedule_message_dialog(); return; }
         if (composer_reply_bar_ != nullptr && composer_reply_bar_->isVisible()
             && !composer_reply_target_id_.isEmpty()) {
             if (composer_reply_mode_ == QLatin1String("Edit")) {
-                edit_message_action(composer_->text());
+                edit_message_action(composer_->text(),formatted);
                 return;
             }
-            reply_message(silent, scheduled_at_ms);
+            reply_message(silent, scheduled_at_ms, formatted);
             return;
         }
-        const auto text = str(composer_->text());
+        const auto text = str(rich ? formatted.text : composer_->text());
+        const auto formatting=project_text_formatting(formatted);
         const auto conversation = str(conversation_->text());
         if (conversation.empty()) {
             statusBar()->showMessage("Select a chat first");
             return;
         }
-        if (current_conversation_is_service()
+        if (!rich && current_conversation_is_service()
             && composer_->text().trimmed().startsWith(QLatin1Char('/'))) {
             run_service_command(composer_->text().trimmed());
             return;
@@ -35958,17 +36045,18 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const bool scheduled = scheduled_at_ms > QDateTime::currentMSecsSinceEpoch();
         const auto local_message_id = scheduled
             ? std::string()
-            : store_.add_pending_message(conversation, text);
+            : store_.add_pending_message(conversation,text,0,{},formatting);
         const auto submitted=composer_snapshot(); const bool inScheduledView=scheduled_history_active();
-        if(!scheduled) { composer_->clear(); hide_composer_reply_bar(); }
+        if(!scheduled && !rich) { composer_->clear(); hide_composer_reply_bar(); }
         save_cache();
         render_store();
         send_->setEnabled(false);
 
         auto client = client_; const auto generation=session_generation_; const auto user=store_.current_user_id();
-        std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, generation, user, conversation, text, local_message_id, silent, scheduled_at_ms,submitted,inScheduledView,scheduled] {
-            const auto sent = client->send_message(conversation, text, silent, scheduled_at_ms);
-            QMetaObject::invokeMethod(qApp, [this, conversation, local_message_id, sent, window_guard, client, generation, user,submitted,inScheduledView,scheduled] {
+        std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, generation, user, conversation, text, local_message_id, silent, scheduled_at_ms,submitted,inScheduledView,scheduled,rich,formatting] {
+            const auto sent = rich ? client->send_formatted_message(conversation,{},text,formatting,silent,scheduled_at_ms)
+                                   : client->send_message(conversation,text,silent,scheduled_at_ms);
+            QMetaObject::invokeMethod(qApp, [this, conversation, local_message_id, sent, window_guard, client, generation, user,submitted,inScheduledView,scheduled,rich] {
                 if (!window_guard || client_ != client || generation!=session_generation_ || user!=store_.current_user_id()) return;
                 if (shutting_down_) return;
                 send_->setEnabled(true);
@@ -35983,7 +36071,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     if (!local_message_id.empty()) {
                         store_.resolve_pending_message(conversation, local_message_id, sent);
                     }
-                    if(scheduled) { store_.apply_sent_message(conversation,sent); finish_scheduled_composer(conversation,submitted,inScheduledView); }
+                    if(scheduled) store_.apply_sent_message(conversation,sent);
+                    if(scheduled || rich) finish_scheduled_composer(conversation,submitted,inScheduledView);
                     if (!sent.attachment_id.empty() && store_.selected_conversation_id()==conversation) {
                         attachment_id_->setText(qstr(sent.attachment_id));
                     }
@@ -35997,14 +36086,16 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
 
     // Both the conversation composer and notification inline field use one
     // pending/resolve/fail path. Completion never selects a different peer.
-    void submit_reply_request(const std::string& conversation,const std::string& replyTo,const std::string& text,bool silent,long long scheduledAt,const std::function<void(const backend::MessageResult&)>& completed) {
+    void submit_reply_request(const std::string& conversation,const std::string& replyTo,const std::string& text,bool silent,long long scheduledAt,const std::function<void(const backend::MessageResult&)>& completed,
+                              std::optional<backend::TextFormatting> formatting={}) {
         if(!client_ || conversation.empty() || replyTo.empty() || text.empty()) return;
         const bool scheduled=scheduledAt>QDateTime::currentMSecsSinceEpoch();
-        const auto pending=scheduled ? std::string() : store_.add_pending_message(conversation,text,0,replyTo);
+        const auto pending=scheduled ? std::string() : store_.add_pending_message(conversation,text,0,replyTo,formatting.value_or(backend::TextFormatting()));
         save_cache(); render_store();
         const auto client=client_; const auto generation=session_generation_;
-        std::thread([this,guard=QPointer<DesktopWindow>(this),client,generation,conversation,replyTo,text,pending,silent,scheduledAt,completed] {
-            const auto sent=client->reply_message(conversation,replyTo,text,silent,scheduledAt);
+        std::thread([this,guard=QPointer<DesktopWindow>(this),client,generation,conversation,replyTo,text,pending,silent,scheduledAt,completed,formatting=std::move(formatting)] {
+            const auto sent=formatting ? client->send_formatted_message(conversation,replyTo,text,*formatting,silent,scheduledAt)
+                                       : client->reply_message(conversation,replyTo,text,silent,scheduledAt);
             QMetaObject::invokeMethod(qApp,[this,guard,client,generation,conversation,pending,sent,completed] {
                 if(!guard || shutting_down_ || client_!=client || generation!=session_generation_) return;
                 if(!pending.empty()) { if(sent.ok) store_.resolve_pending_message(conversation,pending,sent); else store_.fail_pending_message(conversation,pending,sent.error_code+" "+sent.error_message); }
@@ -36013,18 +36104,21 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }).detach();
     }
 
-    void reply_message(bool silent = false, long long scheduled_at_ms = 0) {
+    void reply_message(bool silent = false, long long scheduled_at_ms = 0, const NativeRichTextState& formatted={}) {
         const auto target=composer_reply_mode_=="Reply" && !composer_reply_target_id_.isEmpty() ? composer_reply_target_id_ : message_action_id_->text().trimmed();
         if(!client_ || target.isEmpty() || composer_->text().trimmed().isEmpty() || selected_peer_read_only()) return;
         const auto conversation=str(conversation_->text()); if(conversation.empty()) return;
-        const auto text=str(composer_->text()); const auto submitted=composer_snapshot(); const bool scheduled=scheduled_at_ms>QDateTime::currentMSecsSinceEpoch(),inScheduledView=scheduled_history_active(); if(!scheduled) { composer_->clear(); hide_composer_reply_bar(); } set_message_action_enabled(false);
-        submit_reply_request(conversation,str(target),text,silent,scheduled_at_ms,[this,conversation,submitted,scheduled,inScheduledView](const backend::MessageResult& sent) {
+        const bool rich=!formatted.text.isEmpty();
+        if(rich && !reply_->isEnabled()) return;
+        const auto text=str(rich ? formatted.text : composer_->text()); const auto submitted=composer_snapshot(); const bool scheduled=scheduled_at_ms>QDateTime::currentMSecsSinceEpoch(),inScheduledView=scheduled_history_active(); if(!scheduled && !rich) { composer_->clear(); hide_composer_reply_bar(); } set_message_action_enabled(false);
+        submit_reply_request(conversation,str(target),text,silent,scheduled_at_ms,[this,conversation,submitted,scheduled,inScheduledView,rich](const backend::MessageResult& sent) {
             set_message_action_enabled(true);
             if(!sent.ok) { statusBar()->showMessage("Reply failed"); return; }
-            if(scheduled) { store_.apply_sent_message(conversation,sent); finish_scheduled_composer(conversation,submitted,inScheduledView); render_store(); }
+            if(scheduled) store_.apply_sent_message(conversation,sent);
+            if(scheduled || rich) { finish_scheduled_composer(conversation,submitted,inScheduledView); render_store(); }
             if(store_.selected_conversation_id()==conversation) message_action_id_->setText(qstr(sent.message_id));
             if(sent.scheduled) statusBar()->showMessage("Message scheduled");
-        });
+        },rich ? std::optional{project_text_formatting(formatted)} : std::nullopt);
     }
 
     void forward_message(const QString& explicitMessage={}) {
@@ -36309,7 +36403,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         present_dialog(dialog); refresh_calls_dialog_palette(dialog);
     }
 
-    void edit_message_action(const QString& inline_text = QString()) {
+    void edit_message_action(const QString& inline_text = QString(), const NativeRichTextState& formatted={}) {
         const auto target=composer_reply_mode_=="Edit" && !composer_reply_target_id_.isEmpty() ? composer_reply_target_id_ : message_action_id_->text().trimmed();
         if (!client_ || target.isEmpty() || !edit_->isEnabled()) return;
         const auto conversation = str(conversation_->text());
@@ -36325,14 +36419,17 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             if (!ok) return;
         }
         if (new_text.trimmed().isEmpty() || client_!=provider || session_generation_!=generation || store_.current_user_id()!=user || store_.selected_conversation_id()!=conversation || scheduled_history_active()!=scheduledEditor) return;
-        const auto text = str(new_text);
+        const bool rich=!formatted.text.isEmpty();
+        const auto text=str(rich ? formatted.text : new_text);
+        const auto formatting=project_text_formatting(formatted);
         const auto submitted=composer_snapshot();
         const bool submitted_inline=submitted.mode=="Edit" && submitted.target==target && submitted.text==new_text;
         set_message_action_enabled(false);
         auto client = provider;
-        std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, conversation, message_id, text, submitted, submitted_inline, generation,user,scheduledEditor] {
-            const auto result = client->edit_message(conversation, message_id, text);
-            QMetaObject::invokeMethod(qApp, [this, conversation, message_id, text, result, window_guard, client, submitted, submitted_inline, generation,user,scheduledEditor] {
+        std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, conversation, message_id, text, submitted, submitted_inline, generation,user,scheduledEditor,rich,formatting] {
+            const auto result = rich ? client->edit_formatted_message(conversation,message_id,text,formatting)
+                                     : client->edit_message(conversation,message_id,text);
+            QMetaObject::invokeMethod(qApp, [this, conversation, message_id, result, window_guard, client, submitted, submitted_inline, generation,user,scheduledEditor] {
                 if (!window_guard || client_ != client || generation!=session_generation_ || user!=store_.current_user_id()) return;
                 if (shutting_down_) return;
                 set_message_action_enabled(true);
@@ -36343,7 +36440,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 }
                 if(submitted_inline) finish_submitted_composer_edit(conversation,submitted,scheduledEditor);
                 // Server fans MESSAGE_EDITED to others; actor must apply locally.
-                store_.apply_message_edited(conversation, message_id, text);
+                store_.apply_message_edited(conversation,message_id,result.text,result.formatting);
                 save_cache();
                 render_store();
 

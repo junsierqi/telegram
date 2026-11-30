@@ -101,6 +101,8 @@ public:
                                              bool silent = false,
                                              long long scheduled_at_ms = 0);
     [[nodiscard]] MessageResult send_contact_card(const std::string& conversation_id, const std::string& target_user_id) override;
+    [[nodiscard]] MessageResult send_formatted_message(const std::string& conversation_id, const std::string& reply_to,
+        const std::string& text, const backend::TextFormatting& formatting, bool silent, long long scheduled_at_ms) override;
     [[nodiscard]] MessageResult service_command(const std::string& conversation_id,
                                                 const std::string& command);
     [[nodiscard]] MessageResult reply_message(const std::string& conversation_id,
@@ -150,6 +152,8 @@ public:
     [[nodiscard]] MessageResult edit_message(const std::string& conversation_id,
                                              const std::string& message_id,
                                              const std::string& new_text);
+    [[nodiscard]] MessageResult edit_formatted_message(const std::string& conversation_id, const std::string& message_id,
+        const std::string& text, const backend::TextFormatting& formatting) override;
     [[nodiscard]] AckResult delete_message(const std::string& conversation_id,
                                            const std::string& message_id);
     [[nodiscard]] ContactListResult list_contacts();
@@ -324,6 +328,10 @@ public:
     [[nodiscard]] const std::string& user_id() const noexcept { return user_id_; }
 
 private:
+    [[nodiscard]] MessageResult send_text(const std::string& conversation_id, const std::string& reply_to,
+        const std::string& text, bool silent, long long scheduled_at_ms, const backend::TextFormatting* formatting);
+    [[nodiscard]] MessageResult edit_text(const std::string& conversation_id, const std::string& message_id,
+        const std::string& text, const backend::TextFormatting* formatting);
     void dispatcher_loop();
     void heartbeat_loop();
 

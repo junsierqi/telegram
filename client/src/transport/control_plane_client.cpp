@@ -1,5 +1,6 @@
 #include "transport/control_plane_client.h"
 #include "transport/contact_card_codec.h"
+#include "transport/text_formatting_codec.h"
 
 #include "transport/json_value.h"
 
@@ -175,6 +176,7 @@ std::string text_preview(std::string_view content, std::size_t limit = 80) {
 
 void fill_message_result(MessageResult& result, const JsonObject& payload) {
     result.contact_card = read_contact_card(payload);
+    result.formatting = read_text_formatting(payload);
     result.ok = true;
     result.message_id = extract_string(payload, "message_id");
     result.sender_user_id = extract_string(payload, "sender_user_id");
@@ -285,6 +287,7 @@ SyncedConversation parse_conversation_descriptor(const JsonObject& object) {
             m.size_bytes = extract_number(*m_obj, "size_bytes");
             m.reply_to_message_id = extract_string(*m_obj, "reply_to_message_id");
             m.contact_card = read_contact_card(*m_obj);
+            m.formatting = read_text_formatting(*m_obj);
             m.forwarded_from_conversation_id = extract_string(*m_obj, "forwarded_from_conversation_id");
             m.forwarded_from_message_id = extract_string(*m_obj, "forwarded_from_message_id");
             m.forwarded_from_sender_user_id = extract_string(*m_obj, "forwarded_from_sender_user_id");
@@ -328,6 +331,7 @@ SyncedConversation parse_conversation_descriptor(const JsonObject& object) {
             change.silent = extract_bool(*change_obj, "silent");
             change.scheduled_at_ms = extract_number(*change_obj, "scheduled_at_ms");
             change.scheduled = extract_bool(*change_obj, "scheduled");
+            change.formatting = read_text_formatting(*change_obj);
             c.changes.push_back(std::move(change));
         }
     }
@@ -718,6 +722,16 @@ MessageResult ControlPlaneClient::reply_message(const std::string& conversation_
                                                 const std::string& text,
                                                 bool silent,
                                                 long long scheduled_at_ms) {
+    return send_text(conversation_id, reply_to_message_id, text, silent, scheduled_at_ms, nullptr);
+}
+
+MessageResult ControlPlaneClient::send_formatted_message(const std::string& conversation_id, const std::string& reply_to,
+    const std::string& text, const backend::TextFormatting& formatting, bool silent, long long scheduled_at_ms) {
+    return send_text(conversation_id, reply_to, text, silent, scheduled_at_ms, &formatting);
+}
+
+MessageResult ControlPlaneClient::send_text(const std::string& conversation_id, const std::string& reply_to_message_id,
+    const std::string& text, bool silent, long long scheduled_at_ms, const backend::TextFormatting* formatting) {
     MessageResult result;
     std::string payload = "{\"conversation_id\":" + quote(conversation_id)
                         + ",\"text\":" + quote(text);
@@ -730,8 +744,13 @@ MessageResult ControlPlaneClient::reply_message(const std::string& conversation_
     if (scheduled_at_ms > 0) {
         payload += ",\"scheduled_at_ms\":" + std::to_string(scheduled_at_ms);
     }
+    if (formatting) {
+        std::ostringstream encoded;
+        write_text_formatting(encoded, *formatting, [](auto& out, const auto& string) { out << quote(string); });
+        payload += ",\"formatting\":" + encoded.str();
+    }
     payload += "}";
-    auto response = send_and_wait("message_send", payload);
+    auto response = send_and_wait(formatting ? "message_send_formatted" : "message_send", payload);
     if (!response) {
         result.error_code = "transport_error";
         return result;
@@ -1051,11 +1070,26 @@ AckResult ControlPlaneClient::mark_read(const std::string& conversation_id,
 MessageResult ControlPlaneClient::edit_message(const std::string& conversation_id,
                                                const std::string& message_id,
                                                const std::string& new_text) {
+    return edit_text(conversation_id, message_id, new_text, nullptr);
+}
+
+MessageResult ControlPlaneClient::edit_formatted_message(const std::string& conversation_id, const std::string& message_id,
+    const std::string& text, const backend::TextFormatting& formatting) {
+    return edit_text(conversation_id, message_id, text, &formatting);
+}
+
+MessageResult ControlPlaneClient::edit_text(const std::string& conversation_id, const std::string& message_id,
+    const std::string& new_text, const backend::TextFormatting* formatting) {
     MessageResult result;
     std::string payload = "{\"conversation_id\":" + quote(conversation_id)
                         + ",\"message_id\":" + quote(message_id)
-                        + ",\"text\":" + quote(new_text) + "}";
-    auto response = send_and_wait("message_edit", payload);
+                        + ",\"text\":" + quote(new_text);
+    if (formatting) {
+        std::ostringstream encoded;
+        write_text_formatting(encoded, *formatting, [](auto& out, const auto& string) { out << quote(string); });
+        payload += ",\"formatting\":" + encoded.str();
+    }
+    auto response = send_and_wait(formatting ? "message_edit_formatted" : "message_edit", payload + "}");
     if (!response) {
         result.error_code = "transport_error";
         return result;
@@ -1075,6 +1109,7 @@ MessageResult ControlPlaneClient::edit_message(const std::string& conversation_i
     result.message_id = extract_string(*payload_obj, "message_id");
     result.sender_user_id = extract_string(*payload_obj, "sender_user_id");
     result.text = extract_string(*payload_obj, "text");
+    result.formatting = read_text_formatting(*payload_obj);
     return result;
 }
 

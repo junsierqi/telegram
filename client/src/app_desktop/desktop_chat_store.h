@@ -35,6 +35,7 @@ struct DesktopMessage {
     long long scheduled_at_ms {0};
     bool scheduled {false};
     std::optional<backend::ContactCard> contact_card;
+    backend::TextFormatting formatting;
 };
 
 struct DesktopConversation {
@@ -111,7 +112,8 @@ public:
     [[nodiscard]] std::string add_pending_message(const std::string& conversation_id,
                                                   const std::string& text,
                                                   long long created_at_ms = 0,
-                                                  const std::string& reply_to_message_id = {});
+                                                  const std::string& reply_to_message_id = {},
+                                                  const backend::TextFormatting& formatting = {});
     [[nodiscard]] std::string add_pending_attachment_message(const std::string& conversation_id,
                                                              const std::string& caption,
                                                              const std::string& filename,
@@ -133,7 +135,8 @@ public:
                          bool pinned);
     void apply_message_edited(const std::string& conversation_id,
                               const std::string& message_id,
-                              const std::string& text);
+                              const std::string& text,
+                              const backend::TextFormatting& formatting = {});
     void apply_message_deleted(const std::string& conversation_id,
                                const std::string& message_id);
     void apply_conversation_flags(const std::string& conversation_id,

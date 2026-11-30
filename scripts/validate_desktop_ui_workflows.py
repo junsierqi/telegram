@@ -185,6 +185,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "Chat Folders saved a selected chat and synchronized changes from a second device" in result.stdout
             assert "Archive Settings changed how live messages move archived chats" in result.stdout
             assert "desktop scheduled, rescheduled and sent the same durable message now" in result.stdout
+            assert "desktop composed, displayed and edited formatted text through the service" in result.stdout
             assert "desktop canceled, cleared, deleted and reopened real Saved Messages history" in result.stdout
             assert "desktop cleared history for one account, reopened the chat and cleared history for both" in result.stdout
             assert "desktop canceled then deleted a channel and removed subscriber access" in result.stdout
@@ -313,7 +314,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert timed_group.auto_delete_seconds == 604_800 and set(timed_group.participant_user_ids) == {"u_alice", "u_bob"}
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        scenarios = 34 + int(native_audio) + int(native_video) + int(native_share)
+        scenarios = 35 + int(native_audio) + int(native_video) + int(native_share)
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:

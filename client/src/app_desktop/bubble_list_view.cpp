@@ -35,6 +35,10 @@
 #include <QScrollBar>
 #include <QTimer>
 #include <QTextLayout>
+#include <QTextBlock>
+#include <QTextCursor>
+#include <QTextDocument>
+#include <QAbstractTextDocumentLayout>
 #include <QStringList>
 #include <QWheelEvent>
 #include <QLocale>
@@ -45,11 +49,55 @@
 #include <optional>
 #include <iterator>
 
+Q_DECLARE_METATYPE(telegram_like::client::backend::TextFormatting)
+
 namespace telegram_like::client::app_desktop {
 
 static bool selectable_timeline_message(const QModelIndex& index);
 
 namespace {
+
+void prepare_formatted_body(QTextDocument& document,const QString& text,const backend::TextFormatting& formatting,
+                            const QFont& font,int width,const QColor& accent,bool reveal) {
+    document.setUndoRedoEnabled(false);
+    document.setDefaultFont(font);
+    document.setDocumentMargin(0);
+    QTextOption options;
+    options.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+    document.setDefaultTextOption(options);
+    document.setPlainText(text);
+    QTextCursor cursor(&document);
+    for (const auto& span : formatting.spans) {
+        if (span.offset<0 || span.offset>=text.size() || span.length<1 || span.length>text.size()-span.offset) continue;
+        const auto tags=QString::fromStdString(span.tags);
+        auto style=native_rich_character_format(font,tags);
+        if (!reveal && tags.split(QChar(92)).contains("||")) {
+            style.setForeground(accent);
+            style.setBackground(accent);
+            style.setFontUnderline(false);
+            style.setFontStrikeOut(false);
+        }
+        cursor.setPosition(span.offset);
+        cursor.setPosition(span.offset+span.length,QTextCursor::KeepAnchor);
+        cursor.setCharFormat(style);
+    }
+    for (const auto& block : formatting.blocks) {
+        if (block.position<0 || block.position>text.size()) continue;
+        const auto paragraph=document.findBlock(block.position);
+        if (!paragraph.isValid() || paragraph.position()!=block.position) continue;
+        const auto tag=QString::fromStdString(block.tag);
+        if (!tag.startsWith('>') && !tag.startsWith("```")) continue;
+        cursor.setPosition(block.position);
+        QTextBlockFormat style;
+        style.setBackground(QColor(accent.red(),accent.green(),accent.blue(),30));
+        style.setLeftMargin(8);
+        style.setRightMargin(6);
+        style.setTopMargin(3);
+        style.setBottomMargin(3);
+        cursor.setBlockFormat(style);
+    }
+    document.setTextWidth(width);
+}
 
 // Telegram Desktop chat.style anchors:
 // msgMaxWidth 430, msgPhotoSize 33, msgPadding 11/8, msgMinWidth 160.
@@ -583,6 +631,8 @@ QVariant BubbleMessageModel::data(const QModelIndex& index, int role) const {
             }
             return QString::fromStdString(m.text);
         case ContactProfileRole: return !m.deleted && m.contact_card && !m.contact_card->user_id.empty();
+        case TextFormattingRole:
+            return !m.deleted && !m.formatting.empty() ? QVariant::fromValue(m.formatting) : QVariant();
         case CreatedAtMsRole:  return static_cast<qlonglong>(scheduled_mode_ && !m.message_id.empty() ? m.scheduled_at_ms : m.created_at_ms);
         case TickRole: {
             if(scheduled_mode_) return QString();
@@ -845,6 +895,38 @@ QRect BubbleDelegate::contactCardRect(const QStyleOptionViewItem& original,const
     return QRect(x+kBubblePaddingX,y,layout.bubbleSize.width()-2*kBubblePaddingX,layout.textHeight);
 }
 
+bool BubbleDelegate::revealSpoiler(const QStyleOptionViewItem& original,const QModelIndex& index,QPoint point) {
+    const auto value=index.data(BubbleMessageModel::TextFormattingRole);
+    if (!value.isValid()) return false;
+    const auto id=index.data(BubbleMessageModel::MessageIdRole).toString();
+    if (revealed_spoilers_.contains(id)) return false;
+    const auto formatting=value.value<backend::TextFormatting>();
+    if (std::none_of(formatting.spans.begin(),formatting.spans.end(),[](const auto& span) {
+        return QString::fromStdString(span.tags).split(QChar(92)).contains("||");
+    })) return false;
+    auto option=original;
+    option.rect.setTop(option.rect.top()+topPadding(original,index));
+    const auto layout=measure(index,option.rect.width());
+    const bool outgoing=index.data(BubbleMessageModel::OutgoingRole).toBool();
+    const bool avatar=!index.data(BubbleMessageModel::AvatarSeedRole).toString().isEmpty();
+    const int x=outgoing ? option.rect.right()-kSideMargin-layout.bubbleSize.width()
+                         : option.rect.left()+kSideMargin+(avatar ? kAvatarSize+kAvatarBubbleGap-1 : 0);
+    const int y=option.rect.top()+message_top_padding(index)+kBubblePaddingY+layout.senderHeight
+        +layout.forwardedHeight+layout.replyHeight+layout.pinnedHeight+layout.thumbnailHeight
+        +layout.fileCardHeight+layout.systemHeight+layout.pollCardHeight;
+    const QRect body(x+kBubblePaddingX,y,layout.bubbleSize.width()-2*kBubblePaddingX,layout.textHeight);
+    if (!body.contains(point)) return false;
+    QTextDocument document;
+    prepare_formatted_body(document,index.data(BubbleMessageModel::TextRole).toString(),formatting,base_font(13),body.width(),Qt::gray,false);
+    const int offset=document.documentLayout()->hitTest(point-body.topLeft(),Qt::ExactHit);
+    const bool covered=std::any_of(formatting.spans.begin(),formatting.spans.end(),[offset](const auto& span) {
+        return offset>=span.offset && offset-span.offset<span.length
+            && QString::fromStdString(span.tags).split(QChar(92)).contains("||");
+    });
+    if (covered) revealed_spoilers_.insert(id);
+    return covered;
+}
+
 QRect BubbleDelegate::actionButtonRect(const QStyleOptionViewItem& original_option,
                                        const QModelIndex& index) const {
     auto option=original_option;
@@ -995,6 +1077,12 @@ BubbleDelegate::LayoutMetrics BubbleDelegate::measure(const QModelIndex& index,
     QFontMetrics fm(base_font(13));
     QRect textRect = fm.boundingRect(QRect(0, 0, contentMax, 1),
                                      Qt::TextWordWrap, shownText);
+    const auto formatting=index.data(BubbleMessageModel::TextFormattingRole);
+    if(formatting.isValid() && !shownText.isEmpty()) {
+        QTextDocument document;
+        prepare_formatted_body(document,shownText,formatting.value<backend::TextFormatting>(),base_font(13),contentMax,Qt::gray,false);
+        textRect=QRect(0,0,contentMax,static_cast<int>(std::ceil(document.size().height())));
+    }
     m.textHeight = shownText.isEmpty() ? 0 : std::max(textRect.height(), fm.lineSpacing());
     if(m.thumbnailHeight>0 && m.textHeight==0) { m.footerHeight=0; if(!photo) m.thumbnailHeight-=6; }
     else if(photo && m.textHeight>0) m.thumbnailHeight+=5; // mediaCaptionSkip
@@ -1433,7 +1521,22 @@ void BubbleDelegate::paint(QPainter* painter,
         painter->setPen(failed ? QColor("#0f1419") : primaryText);
         painter->setFont(base_font(13));
         QRect r(content.left(), y, content.width(), layout.textHeight);
-        painter->drawText(r, Qt::TextWordWrap, shownText);
+        const auto formatting=index.data(BubbleMessageModel::TextFormattingRole);
+        if(formatting.isValid() && !shownText.isEmpty()) {
+            QTextDocument document;
+            prepare_formatted_body(document,shownText,formatting.value<backend::TextFormatting>(),base_font(13),
+                r.width(),accentText,revealed_spoilers_.contains(index.data(BubbleMessageModel::MessageIdRole).toString()));
+            QAbstractTextDocumentLayout::PaintContext context;
+            context.palette.setColor(QPalette::Text,painter->pen().color());
+            context.clip=QRect(QPoint(),r.size());
+            painter->save();
+            painter->setClipRect(r,Qt::IntersectClip);
+            painter->translate(r.topLeft());
+            document.documentLayout()->draw(painter,context);
+            painter->restore();
+        } else {
+            painter->drawText(r, Qt::TextWordWrap, shownText);
+        }
         y += layout.textHeight;
     }
 
@@ -1750,6 +1853,7 @@ void BubbleListView::setStore(const DesktopChatStore* store,const std::string& u
     if(!same_account) { wallpaper_transition_->stop(); wallpaper_phase_=previous_wallpaper_phase_=0; wallpaper_account_scope_=store ? store->account_scope() : std::string(); }
     const bool same=store_==store && current_user_id_==user && conversation_id_==next_id;
     if(!same || !same_account) reply_returns_.clear();
+    if(!same || !same_account) delegate_->clearRevealedSpoilers();
     if(!same || !same_account) clearMessageSelection(false);
     const bool own_pending=same && next && !next->messages.empty() && next->messages.back().message_id!=previous_last_message_id_ && next->messages.back().sender_user_id==user && next->messages.back().delivery_state=="pending";
     const bool follow=!same || own_pending || verticalScrollBar()->value()>=verticalScrollBar()->maximum()-2;
@@ -2022,6 +2126,11 @@ void BubbleListView::mouseReleaseEvent(QMouseEvent* event) {
         QStyleOptionViewItem option;
         initViewItemOption(&option);
         option.rect = visualRect(idx);
+        if(selected_ids_.isEmpty() && delegate_->revealSpoiler(option,idx,event->pos())) {
+            viewport()->update(option.rect);
+            event->accept();
+            return;
+        }
         const auto reply=delegate_->replyRect(option,idx);
         if(reply.contains(event->pos())) {
             const auto target=idx.data(BubbleMessageModel::ReplyToRole).toString(),origin=model_->messageIdAt(idx.row());

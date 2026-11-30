@@ -83,6 +83,12 @@ public:
     virtual SyncResult conversation_sync_since(const std::vector<SyncCursor>& cursors) = 0;
     virtual SyncResult conversation_history_page(const std::string& conversation_id, const std::string& before_message_id = {}, int limit = 50) = 0;
     virtual MessageResult send_message(const std::string& conversation_id, const std::string& text, bool silent = false, long long scheduled_at_ms = 0) = 0;
+    virtual MessageResult send_formatted_message(const std::string&, const std::string&, const std::string&,
+                                                 const TextFormatting&, bool, long long) {
+        MessageResult result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
     virtual MessageResult send_contact_card(const std::string&, const std::string&) {
         MessageResult result;
         result.error_code = "unsupported_provider";
@@ -99,6 +105,12 @@ public:
     virtual AckResult mark_read(const std::string& conversation_id, const std::string& message_id) = 0;
     virtual AckResult send_typing_pulse(const std::string& conversation_id, bool is_typing) = 0;
     virtual MessageResult edit_message(const std::string& conversation_id, const std::string& message_id, const std::string& new_text) = 0;
+    virtual MessageResult edit_formatted_message(const std::string&, const std::string&, const std::string&,
+                                                 const TextFormatting&) {
+        MessageResult result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
     virtual AckResult delete_message(const std::string& conversation_id, const std::string& message_id) = 0;
     virtual ContactListResult list_contacts() = 0;
     virtual ContactListResult add_contact(const std::string& target_user_id) = 0;

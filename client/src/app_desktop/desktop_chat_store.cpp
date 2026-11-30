@@ -2,6 +2,7 @@
 
 #include "transport/json_value.h"
 #include "transport/contact_card_codec.h"
+#include "transport/text_formatting_codec.h"
 
 #include <algorithm>
 #include <cctype>
@@ -281,6 +282,7 @@ DesktopMessage message_from_synced(const std::string& conversation_id,
     message.scheduled_at_ms = source.scheduled_at_ms;
     message.scheduled = source.scheduled;
     message.contact_card = source.contact_card;
+    message.formatting = source.formatting;
     return message;
 }
 
@@ -308,6 +310,7 @@ DesktopMessage message_from_result(const std::string& conversation_id,
     message.scheduled_at_ms = source.scheduled_at_ms;
     message.scheduled = source.scheduled;
     message.contact_card = source.contact_card;
+    message.formatting = source.formatting;
     return message;
 }
 
@@ -443,7 +446,7 @@ void DesktopChatStore::apply_incremental_sync(const backend::SyncResult& sync) {
         }
         for (const auto& change : source.changes) {
             if (change.kind == "message_edited") {
-                apply_message_edited(source.conversation_id, change.message_id, change.text);
+                apply_message_edited(source.conversation_id, change.message_id, change.text, change.formatting);
             } else if (change.kind == "message_deleted") {
                 apply_message_deleted(source.conversation_id, change.message_id);
             } else if (change.kind == "read_marker") {
@@ -540,13 +543,15 @@ void DesktopChatStore::apply_sent_message(const std::string& conversation_id,
 std::string DesktopChatStore::add_pending_message(const std::string& conversation_id,
                                                   const std::string& text,
                                                   long long created_at_ms,
-                                                  const std::string& reply_to_message_id) {
+                                                  const std::string& reply_to_message_id,
+                                                  const backend::TextFormatting& formatting) {
     DesktopMessage message;
     message.conversation_id = conversation_id;
     message.message_id = "local_" + std::to_string(++local_message_counter_);
     message.sender_user_id = current_user_id_;
     message.text = text;
     message.reply_to_message_id = reply_to_message_id;
+    message.formatting = formatting;
     message.created_at_ms = created_at_ms > 0 ? created_at_ms : now_ms();
     message.delivery_state = "pending";
     upsert_message(message, false);
@@ -616,6 +621,7 @@ void DesktopChatStore::apply_push(const std::string& type, const std::string& en
         message.sender_user_id = extract_payload_string(envelope_json, "sender_user_id");
         message.text = extract_payload_string(envelope_json, "text");
         message.contact_card = transport::read_envelope_contact_card(envelope_json);
+        message.formatting = transport::read_envelope_text_formatting(envelope_json);
         message.created_at_ms = extract_payload_number(envelope_json, "created_at_ms");
         message.delivery_state = "sent";
         message.attachment_id = extract_payload_string(envelope_json, "attachment_id");
@@ -635,7 +641,8 @@ void DesktopChatStore::apply_push(const std::string& type, const std::string& en
     if (type == "message_edited") {
         apply_message_edited(conversation_id,
                              extract_payload_string(envelope_json, "message_id"),
-                             extract_payload_string(envelope_json, "text"));
+                             extract_payload_string(envelope_json, "text"),
+                             transport::read_envelope_text_formatting(envelope_json));
         return;
     }
 
@@ -1142,6 +1149,10 @@ bool DesktopChatStore::save_to_file(const std::string& path, std::string* error)
                 write_string(out, card->username);
                 out << '}';
             }
+            if (!message.formatting.empty()) {
+                out << ",\"formatting\":";
+                transport::write_text_formatting(out, message.formatting, write_string);
+            }
             out << "}";
         }
         out << "]}";
@@ -1257,6 +1268,7 @@ bool DesktopChatStore::load_from_file(const std::string& path, std::string* erro
                     message.scheduled_at_ms = extract_number(msg_object, "scheduled_at_ms");
                     message.scheduled = extract_bool(msg_object, "scheduled");
                     message.contact_card = transport::read_contact_card(msg_object);
+                    message.formatting = transport::read_text_formatting(msg_object);
                     preserve_message_deletion(message); conversation.messages.push_back(std::move(message));
                 }
             }
@@ -1296,6 +1308,7 @@ void DesktopChatStore::preserve_message_deletion(DesktopMessage& message) {
     if(message.deleted) {
         message.text.clear();
         message.contact_card.reset();
+        message.formatting = {};
     }
 }
 
@@ -1341,13 +1354,15 @@ void DesktopChatStore::apply_conversation_flags(const std::string& conversation_
 
 void DesktopChatStore::apply_message_edited(const std::string& conversation_id,
                                             const std::string& message_id,
-                                            const std::string& text) {
+                                            const std::string& text,
+                                            const backend::TextFormatting& formatting) {
     auto& conversation = ensure_conversation(conversation_id);
     auto it = std::find_if(conversation.messages.begin(), conversation.messages.end(), [&](const auto& m) {
         return m.message_id == message_id;
     });
     if (it != conversation.messages.end() && !it->deleted) {
         it->text = text;
+        it->formatting = formatting;
         it->edited = true;
     }
 }
