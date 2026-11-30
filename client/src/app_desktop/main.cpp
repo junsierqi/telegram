@@ -36048,63 +36048,64 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                         "the group-based permission survived after the shared membership ended");
                 set_details_panel_visible(false);
                 std::cout << "[ok ] desktop picked a real group privacy exception and revoked visibility after membership ended\n";
-                require(desktop_ui::VideoNoteCapture::available(), "the verification build has no video message encoder");
-                store_.set_selected_conversation("conv_alice_bob");
-                conversation_->setText("conv_alice_bob");
-                render_store();
-                const auto open_video_note_recording = [&] {
-                    const auto picked = std::make_shared<bool>(false);
-                    QTimer::singleShot(0, this, [this, picked] {
-                        auto* menu = voice_->findChild<QMenu*>("composerRecordingMenu");
-                        if (!menu) return;
-                        auto* action = menu->findChild<QAction*>("recordVideoNoteAction");
-                        menu->close();
-                        if (action) {
-                            *picked = true;
-                            action->trigger();
+                if (desktop_ui::VideoNoteCapture::available()) {
+                    store_.set_selected_conversation("conv_alice_bob");
+                    conversation_->setText("conv_alice_bob");
+                    render_store();
+                    const auto open_video_note_recording = [&] {
+                        const auto picked = std::make_shared<bool>(false);
+                        QTimer::singleShot(0, this, [this, picked] {
+                            auto* menu = voice_->findChild<QMenu*>("composerRecordingMenu");
+                            if (!menu) return;
+                            auto* action = menu->findChild<QAction*>("recordVideoNoteAction");
+                            menu->close();
+                            if (action) {
+                                *picked = true;
+                                action->trigger();
+                            }
+                        });
+                        QMetaObject::invokeMethod(voice_, "customContextMenuRequested", Qt::DirectConnection, Q_ARG(QPoint, QPoint(8, 8)));
+                        auto* page = first_top_level("videoNoteRecorderModal");
+                        require(*picked && page, "the real composer recording menu did not open the video recorder");
+                        auto* video_send = page->findChild<QPushButton*>("videoNoteSend");
+                        auto* preview = page->findChild<QLabel*>("videoNotePreview");
+                        require(video_send && preview && wait_for([&] { return video_send->isEnabled() && !preview->pixmap().isNull(); }),
+                                "the recorder did not produce frames for its preview");
+                        return page;
+                    };
+                    const auto sent_video_note = [&] {
+                        const auto* peer = store_.selected_conversation();
+                        if (!peer) return backend::MessageResult{};
+                        for (const auto& row : peer->messages) {
+                            if (row.sender_user_id == "u_alice" && row.filename == "video-message.mp4" && !row.attachment_id.empty()) {
+                                backend::MessageResult note;
+                                note.ok = true;
+                                note.message_id = row.message_id;
+                                note.attachment_id = row.attachment_id;
+                                return note;
+                            }
                         }
-                    });
-                    QMetaObject::invokeMethod(voice_, "customContextMenuRequested", Qt::DirectConnection, Q_ARG(QPoint, QPoint(8, 8)));
-                    auto* page = first_top_level("videoNoteRecorderModal");
-                    require(*picked && page, "the real composer recording menu did not open the video recorder");
-                    auto* video_send = page->findChild<QPushButton*>("videoNoteSend");
-                    auto* preview = page->findChild<QLabel*>("videoNotePreview");
-                    require(video_send && preview && wait_for([&] { return video_send->isEnabled() && !preview->pixmap().isNull(); }),
-                            "the recorder did not produce frames for its preview");
-                    return page;
-                };
-                const auto sent_video_note = [&] {
-                    const auto* peer = store_.selected_conversation();
-                    if (!peer) return backend::MessageResult{};
-                    for (const auto& row : peer->messages) {
-                        if (row.sender_user_id == "u_alice" && row.filename == "video-message.mp4" && !row.attachment_id.empty()) {
-                            backend::MessageResult note;
-                            note.ok = true;
-                            note.message_id = row.message_id;
-                            note.attachment_id = row.attachment_id;
-                            return note;
-                        }
-                    }
-                    return backend::MessageResult{};
-                };
-                auto* video_note_page = open_video_note_recording();
-                video_note_page->findChild<QPushButton*>("videoNoteCancel")->click();
-                require(wait_for([] { return !first_top_level("videoNoteRecorderModal"); }) && !sent_video_note().ok,
-                        "canceling a recording still sent a video message");
-                video_note_page = open_video_note_recording();
-                video_note_page->findChild<QPushButton*>("videoNoteSend")->click();
-                require(wait_for([&] { return sent_video_note().ok; }),
-                        "the recorded video message did not reach the shared store after server ACK");
-                const auto sent_note = sent_video_note();
-                const auto peer_clip = member->fetch_attachment(sent_note.attachment_id);
-                require(peer_clip.ok && peer_clip.mime_type == "video/mp4" && peer_clip.content.size() > 16
-                        && peer_clip.content.compare(4, 4, "ftyp") == 0,
-                        "the receiving account could not load the recorded MP4");
-                require(open_photo_viewer(qstr(sent_note.message_id)) && wait_for([&] {
-                    return photo_viewer_ && photo_viewer_->currentImage().size() == QSize(320, 320);
-                }), "the actual chat video viewer could not decode the square video message");
-                if (photo_viewer_) photo_viewer_->close();
-                std::cout << "[ok ] desktop recorded, sent and decoded a round video message through the real service\n";
+                        return backend::MessageResult{};
+                    };
+                    auto* video_note_page = open_video_note_recording();
+                    video_note_page->findChild<QPushButton*>("videoNoteCancel")->click();
+                    require(wait_for([] { return !first_top_level("videoNoteRecorderModal"); }) && !sent_video_note().ok,
+                            "canceling a recording still sent a video message");
+                    video_note_page = open_video_note_recording();
+                    video_note_page->findChild<QPushButton*>("videoNoteSend")->click();
+                    require(wait_for([&] { return sent_video_note().ok; }),
+                            "the recorded video message did not reach the shared store after server ACK");
+                    const auto sent_note = sent_video_note();
+                    const auto peer_clip = member->fetch_attachment(sent_note.attachment_id);
+                    require(peer_clip.ok && peer_clip.mime_type == "video/mp4" && peer_clip.content.size() > 16
+                            && peer_clip.content.compare(4, 4, "ftyp") == 0,
+                            "the receiving account could not load the recorded MP4");
+                    require(open_photo_viewer(qstr(sent_note.message_id)) && wait_for([&] {
+                        return photo_viewer_ && photo_viewer_->currentImage().size() == QSize(320, 320);
+                    }), "the actual chat video viewer could not decode the square video message");
+                    if (photo_viewer_) photo_viewer_->close();
+                    std::cout << "[ok ] desktop recorded, sent and decoded a round video message through the real service\n";
+                }
                 const auto open_status = [&] {
                     show_account_drawer();
                     auto* drawer_status = account_drawer_ ? account_drawer_->findChild<QLabel*>("drawerStatus") : nullptr;

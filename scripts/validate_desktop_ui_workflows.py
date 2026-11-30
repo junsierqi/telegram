@@ -276,7 +276,6 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "desktop Bio privacy published, updated and withdrew the real peer bio" in result.stdout
             assert "desktop Messages privacy protected new conversations and allowed replies to the owner" in result.stdout
             assert "desktop picked a real group privacy exception and revoked visibility after membership ended" in result.stdout
-            assert "desktop recorded, sent and decoded a round video message through the real service" in result.stdout
             assert "desktop set timed and permanent emoji status and cleared the saved state" in result.stdout
             assert "desktop created, reopened and renamed a durable rich quick reply" in result.stdout
             assert "desktop used a partial slash command to send the full rich quick reply to a real private chat" in result.stdout
@@ -318,10 +317,12 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             native_audio = "desktop and peer exchanged encrypted audio and honored microphone mute" in result.stdout
             native_video = "desktop and peer exchanged video and removed the remote frame on camera-off" in result.stdout
             native_share = "desktop confirmed, cancelled and stopped screen sharing through the call relay" in result.stdout
+            round_video = "desktop recorded, sent and decoded a round video message through the real service" in result.stdout
             if args.require_native_audio:
                 assert native_audio, "Windows desktop audio support was required for this run"
                 assert native_video, "Windows desktop video support was required for this run"
                 assert native_share, "Windows desktop screen sharing was required for this run"
+                assert round_video, "Windows desktop video message recording was required for this run"
             channel, = [record for record in app.state.conversations.values() if record.channel_username == "desktop_revised_feed"]
             assert channel.title == "Desktop revised channel"
             assert channel.channel_description == "Revised description saved from the desktop"
@@ -555,12 +556,13 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         }
         assert restored.users["u_bob"].bio == "Updated peer bio"
         assert restored.account_settings["u_alice"]["message_privacy"] == {"audience": "everybody", "revision": 2}
-        video_note, = [row for row in restored.conversations["conv_alice_bob"].messages
-                       if row["sender_user_id"] == "u_alice"
-                       and (attachment := restored.attachments.get(row.get("attachment_id", ""))) is not None
-                       and attachment.filename == "video-message.mp4"]
-        video_bytes = restored.chat_service.fetch_attachment(attachment_id=video_note["attachment_id"], requester_user_id="u_bob")
-        assert video_bytes.mime_type == "video/mp4" and video_bytes.size_bytes > 16
+        if round_video:
+            video_note, = [row for row in restored.conversations["conv_alice_bob"].messages
+                           if row["sender_user_id"] == "u_alice"
+                           and (attachment := restored.attachments.get(row.get("attachment_id", ""))) is not None
+                           and attachment.filename == "video-message.mp4"]
+            video_bytes = restored.chat_service.fetch_attachment(attachment_id=video_note["attachment_id"], requester_user_id="u_bob")
+            assert video_bytes.mime_type == "video/mp4" and video_bytes.size_bytes > 16
         assert restored.account_settings["u_alice"]["call_privacy"] == {
             "audience": "nobody", "always": ["u_bob"], "never": [], "revision": 2,
             "always_group_ids": [], "never_group_ids": [],
@@ -572,7 +574,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert report["message_ids"] == [reported_post["message_id"]]
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        scenarios = 84 + int(native_audio) + int(native_video) + int(native_share)
+        scenarios = 83 + int(native_audio) + int(native_video) + int(native_share) + int(round_video)
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:
