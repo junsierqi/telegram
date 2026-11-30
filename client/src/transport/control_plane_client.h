@@ -65,6 +65,10 @@ public:
                                                const std::string& password,
                                                const std::string& display_name,
                                                const std::string& device_id);
+    [[nodiscard]] AckResult request_email_registration_code(const std::string& email) override;
+    [[nodiscard]] RegisterResult register_email(const std::string& email, const std::string& password,
+                                                const std::string& display_name, const std::string& device_id,
+                                                const std::string& code) override;
     [[nodiscard]] ProfileResult profile_get();
     [[nodiscard]] ProfileResult profile_update(const std::string& display_name);
     [[nodiscard]] UserSearchResult search_users(const std::string& query, int limit = 20);

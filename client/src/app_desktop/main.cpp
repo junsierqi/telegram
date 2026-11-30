@@ -12848,12 +12848,13 @@ protected:
         if (!(args_.gui_smoke || args_.ui_preview)) {
             welcome_copy->setText("Connect to your messaging server.\nYour account and chats stay with the selected backend.");
             phone_title->setText("Your Account");
-            phone_copy->setText("Enter your username and password\nfor this messaging server.");
+            phone_copy->setText("Sign in with your email and password.");
             country->hide();
             phone_code->hide();
             phone_input->setObjectName("loginAccountUsername");
             phone_input->setValidator(nullptr);
-            phone_input->setPlaceholderText("Username");
+            phone_input->setPlaceholderText("Email or existing username");
+            phone_input->setAccessibleName("Email or existing username");
             phone_input->setText(user_->text());
             user->hide();
             advanced_layout->removeWidget(pass);
@@ -12906,7 +12907,7 @@ protected:
         auto apply_fields = [this, user, pass, device, host, port] {
             user_->setText(user->text().trimmed());
             password_->setText(pass->text());
-            display_name_->setText(user->text().trimmed());
+            display_name_->setText(user->text().contains('@') ? QString() : user->text().trimmed());
             device_->setText(device->text().trimmed());
             host_->setText(host->text().trimmed());
             port_->setValue(port->value());
@@ -12932,7 +12933,7 @@ protected:
             if (!(args_.gui_smoke || args_.ui_preview)) user->setText(phone_input->text().trimmed());
             apply_fields();
             if (user_->text().trimmed().isEmpty() || password_->text().isEmpty()) {
-                status->setText("Enter your username and password.");
+                status->setText("Enter your email or existing username and password.");
                 return;
             }
             if (login_two_factor_ && login_two_factor_->isVisible() && !login_two_factor_->hasAcceptableInput()) {
@@ -12946,30 +12947,138 @@ protected:
             if (phone_next != nullptr) phone_next->setEnabled(false);
             connect_and_sync();
         });
-        QObject::connect(register_btn, &QPushButton::clicked, dlg, [this, dlg, status, apply_fields, phone_next, login_modes, user, phone_input,secondary,context_current] {
-            if (secondary && !context_current()) { dlg->reject(); return; }
-            if (!(args_.gui_smoke || args_.ui_preview) && login_modes->currentIndex() == 0) {
-                login_modes->goForward(1);
-                status->setText("Enter your account details, then choose Create Account.");
-                phone_input->setFocus();
-                return;
-            }
-            if (secondary) {
-                status->setText("Adding another account is unavailable on this server. Your current account remains signed in.");
-                return;
-            }
-            if (!(args_.gui_smoke || args_.ui_preview)) user->setText(phone_input->text().trimmed());
-            apply_fields();
-            if (user_->text().trimmed().isEmpty() || password_->text().isEmpty()) {
-                status->setText("Enter your username and password.");
-                return;
-            }
-            status->setText("Creating account on server...");
-            if (login_submit_) login_submit_->setEnabled(false);
-            if (login_register_) login_register_->setEnabled(false);
-            if (phone_next != nullptr) phone_next->setEnabled(false);
-            register_and_sync();
-        });
+        if (!secondary && !(args_.gui_smoke || args_.ui_preview) && args_.backend_provider == "project") {
+            auto* name = new QLineEdit(phone_page);
+            name->setObjectName("registrationDisplayName");
+            name->setPlaceholderText("Display name");
+            name->setAccessibleName("Display name");
+            name->setMaxLength(64);
+            auto* code = new QLineEdit(phone_page);
+            code->setObjectName("registrationEmailCode");
+            code->setPlaceholderText("Email verification code");
+            code->setAccessibleName("Email verification code");
+            code->setMaxLength(6);
+            code->setEchoMode(QLineEdit::Password);
+            code->setInputMethodHints(Qt::ImhDigitsOnly | Qt::ImhSensitiveData);
+            code->setValidator(new QRegularExpressionValidator(QRegularExpression("[0-9]{6}"), code));
+            auto* resend = new QPushButton("Resend code", phone_page);
+            resend->setObjectName("registrationResend");
+            phone_layout->insertWidget(7, name);
+            phone_layout->insertWidget(8, code);
+            phone_layout->insertWidget(9, resend);
+            name->hide();
+            code->hide();
+            resend->hide();
+
+            const auto challengeAddress = std::make_shared<QString>();
+            const auto pending = std::make_shared<bool>(false);
+            const auto address = [phone_input] { return phone_input->text().trimmed().toLower(); };
+            const auto reset = [challengeAddress, register_btn, name, code, resend, status] {
+                challengeAddress->clear();
+                name->hide();
+                code->clear();
+                code->hide();
+                resend->hide();
+                register_btn->setText("Create Account");
+                status->clear();
+            };
+            connect(phone_input, &QLineEdit::textChanged, dlg, reset);
+            connect(host, &QLineEdit::textChanged, dlg, reset);
+            connect(port, &QSpinBox::valueChanged, dlg, reset);
+            connect(login_modes, &QTabWidget::currentChanged, dlg, [reset](int index) {
+                if (index != 1) reset();
+            });
+
+            const auto requestCode = [this, dlg, address, status, phone_next, login_modes, pass, host, port,
+                                      register_btn, name, code, resend, challengeAddress, pending] {
+                if (*pending || connecting_ || login_modes->currentIndex() != 1) return;
+                const auto email = address();
+                if (!email.contains('@') || pass->text().size() < 8) {
+                    status->setText("Enter your email and a password with at least eight characters.");
+                    return;
+                }
+                const auto target = host->text().trimmed();
+                const auto servicePort = static_cast<unsigned short>(port->value());
+                const auto useTls = tls_->isChecked();
+                const auto skipVerification = tls_insecure_->isChecked();
+                const auto serverName = args_.tls_server_name;
+                const auto generation = session_generation_;
+                *pending = true;
+                phone_next->setEnabled(false);
+                register_btn->setEnabled(false);
+                resend->setEnabled(false);
+                status->setText("Sending verification email...");
+                const auto page = QPointer<QDialog>(dlg);
+                const auto owner = QPointer<DesktopWindow>(this);
+                const auto completed = [owner, page, generation, email, target, servicePort, address, host, port,
+                                        login_modes, status, phone_next, register_btn, name, code, resend,
+                                        challengeAddress, pending](const backend::AckResult& result) {
+                    if (!owner || !page || owner->login_dialog_ != page || owner->shutting_down_
+                        || owner->session_generation_ != generation) return;
+                    *pending = false;
+                    phone_next->setEnabled(true);
+                    register_btn->setEnabled(true);
+                    resend->setEnabled(true);
+                    if (login_modes->currentIndex() != 1 || address() != email
+                        || host->text().trimmed() != target || port->value() != servicePort) return;
+                    if (!result.ok) {
+                        status->setText(result.error_message.empty() ? "Could not request a verification email."
+                                                                     : qstr(result.error_message));
+                        return;
+                    }
+                    *challengeAddress = email;
+                    code->clear();
+                    name->show();
+                    code->show();
+                    resend->show();
+                    register_btn->setText("Verify and Create");
+                    status->setText("Enter the code sent to your email and choose a display name.");
+                    code->setFocus();
+                };
+                std::thread([target, servicePort, useTls, skipVerification, serverName, email, completed] {
+                    const auto api = backend::make_backend("project");
+                    backend::AckResult result;
+                    if (api) {
+                        api->set_timeout_ms(7000);
+                        const auto connected = useTls
+                            ? api->connect_tls(str(target), servicePort, skipVerification, serverName)
+                            : api->connect(str(target), servicePort);
+                        if (connected) result = api->request_email_registration_code(str(email));
+                        api->disconnect();
+                    }
+                    QMetaObject::invokeMethod(qApp, [completed, result = std::move(result)] { completed(result); },
+                                              Qt::QueuedConnection);
+                }).detach();
+            };
+            connect(resend, &QPushButton::clicked, dlg, requestCode);
+            connect(register_btn, &QPushButton::clicked, dlg,
+                    [this, status, apply_fields, phone_next, user, pass, address, register_btn,
+                     challengeAddress, pending, name, code, requestCode] {
+                if (*pending || connecting_) return;
+                if (challengeAddress->isEmpty()) {
+                    requestCode();
+                    return;
+                }
+                if (!code->hasAcceptableInput() || name->text().trimmed().isEmpty() || pass->text().size() < 8) {
+                    status->setText("Enter the six-digit code, your display name and a password of at least eight characters.");
+                    return;
+                }
+                user->setText(address());
+                apply_fields();
+                display_name_->setText(name->text().trimmed());
+                const auto submitted = str(code->text());
+                code->clear();
+                status->setText("Creating account...");
+                if (login_submit_) login_submit_->setEnabled(false);
+                register_btn->setEnabled(false);
+                phone_next->setEnabled(false);
+                authenticate_and_sync(true, submitted);
+            });
+            connect(code, &QLineEdit::returnPressed, register_btn, &QPushButton::click);
+            connect(dlg, &QDialog::finished, dlg, [code] { code->clear(); });
+        } else {
+            register_btn->setEnabled(false);
+        }
         QObject::connect(phone_next, &QPushButton::clicked, login, &QPushButton::click);
         QObject::connect(dlg, &QDialog::destroyed, this, [this, dlg] {
             if (login_dialog_ && login_dialog_.data()!=dlg) return;
@@ -26886,6 +26995,50 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             auto* account = login_dialog_->findChild<QLineEdit*>("loginAccountUsername");
             auto* password = login_dialog_->findChild<QLineEdit*>("loginAccountPassword");
             require(account && password && password->isVisible(), "account input controls are not visible");
+            const auto fixtureMail = qEnvironmentVariable("TELEGRAM_WORKFLOW_EMAIL_OUTBOX");
+            if (!fixtureMail.isEmpty()) {
+                auto* name = login_dialog_->findChild<QLineEdit*>("registrationDisplayName");
+                auto* code = login_dialog_->findChild<QLineEdit*>("registrationEmailCode");
+                require(name && code && login_register_, "email registration controls are missing");
+                account->setText(qstr(args_.user).toUpper());
+                password->setText(qstr(args_.password));
+                login_register_->click();
+                require(wait_for([&] { return code->isVisible() && login_register_ && login_register_->isEnabled(); }),
+                        "email code request did not reach the server");
+                require(login_dialog_->rect().contains(QRect(code->mapTo(login_dialog_, QPoint()), code->size()))
+                        && login_dialog_->rect().contains(QRect(login_register_->mapTo(login_dialog_, QPoint()), login_register_->size())),
+                        "email verification controls overflow the login window");
+                login_dialog_->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("email-registration.png"));
+                QFile mailbox(fixtureMail);
+                require(mailbox.open(QIODevice::ReadOnly), "local mail fixture did not receive the code");
+                const auto sent = QString::fromLatin1(mailbox.readAll()).trimmed();
+                require(sent.size() == 6, "local mail fixture returned an invalid code");
+                code->setText(sent == "000000" ? "000001" : "000000");
+                name->setText("Desktop Email Fixture");
+                login_register_->click();
+                require(wait_for([this] {
+                    return !connecting_ && last_connection_error_.contains("invalid_email_code");
+                }), "wrong verification code was accepted or did not allow retry");
+                require(code->text().isEmpty(), "rejected email code was retained");
+                code->setText(sent);
+                login_register_->click();
+                require(wait_for([this] { return logged_in_ && client_ && !login_dialog_; }),
+                        "verified email registration did not open the account");
+                const auto profile = client_->profile_get();
+                require(profile.ok && profile.display_name == "Desktop Email Fixture" && profile.username.empty(),
+                        "registered profile did not keep the email private");
+                const auto relogin = backend::make_backend("project");
+                require(relogin && relogin->connect(str(host_->text()), static_cast<unsigned short>(port_->value())),
+                        "second local connection failed");
+                const auto signedIn = relogin->login(str(qstr(args_.user).toUpper()), args_.password, current_device_id_);
+                require(signedIn.ok && signedIn.user_id == store_.current_user_id() && relogin->conversation_sync().ok,
+                        "email password login could not restore the registered account");
+                relogin->disconnect();
+                require(!QSettings().contains("auth/password"), "plaintext password persisted in desktop settings");
+                std::cout << "[ok ] email registration and repeat sign-in through the service\n";
+                qApp->exit(0);
+                return;
+            }
             auto* hidden_account = login_dialog_->findChild<QLineEdit*>("loginInput");
             require(hidden_account, "hidden advanced account field missing");
             hidden_account->setText("hidden_account_must_not_be_used");
@@ -30774,7 +30927,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         authenticate_and_sync(true);
     }
 
-    void authenticate_and_sync(bool create_account) {
+    void authenticate_and_sync(bool create_account, std::string email_code = {}) {
         const auto auth_generation = ++session_generation_;
         if (client_) client_->disconnect();
         client_.reset();
@@ -30792,10 +30945,22 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const auto use_tls = tls_->isChecked();
         const auto tls_insecure = tls_insecure_->isChecked();
         const auto tls_server_name = args_.tls_server_name;
+        const bool email_account = user_->text().contains('@');
+        if (email_account) user_->setText(user_->text().trimmed().toLower());
         const auto user = str(user_->text());
         const auto password = str(password_->text());
         const auto display_name = str(display_name_->text());
-        const auto device = str(device_->text());
+        auto device = str(device_->text());
+        if (email_account) {
+            QSettings settings;
+            auto installation = settings.value("desktop/email-installation").toByteArray();
+            if (installation.isEmpty()) {
+                installation = QUuid::createUuid().toByteArray(QUuid::WithoutBraces);
+                settings.setValue("desktop/email-installation", installation);
+            }
+            const auto key = QCryptographicHash::hash(installation + '\n' + user_->text().toUtf8(), QCryptographicHash::Sha256).toHex();
+            device = "desktop-" + key.toStdString();
+        }
         const auto selected_conversation = str(conversation_->text());
 
         sender_names_.clear();
@@ -30815,7 +30980,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         if (login_two_factor_) login_two_factor_->clear();
         const QPointer<DesktopWindow> window_guard(this);
         std::thread([this, provider, ui_preview, auth_generation, window_guard, host, port, use_tls, tls_insecure, tls_server_name,
-                     user, password, two_factor_code, display_name, device, selected_conversation, cursors, cached_user_id, create_account] {
+                     user, password, two_factor_code, display_name, device, selected_conversation, cursors, cached_user_id,
+                     create_account, email_code = std::move(email_code)] {
             auto fail = [window_guard, auth_generation](std::string message) {
                 QMetaObject::invokeMethod(qApp, [window_guard, auth_generation, message = std::move(message)] {
                     if (window_guard) window_guard->post_error(message, auth_generation);
@@ -30836,7 +31002,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 return;
             }
             const auto auth = create_account
-                ? next_client->register_user(user, password, display_name, device)
+                ? (email_code.empty() ? next_client->register_user(user, password, display_name, device)
+                                      : next_client->register_email(user, password, display_name, device, email_code))
                 : next_client->login_with_two_factor(user, password, device, two_factor_code);
             if (!auth.ok) {
                 if (auth.error_code == "two_fa_required" || auth.error_code == "invalid_two_fa_code") {

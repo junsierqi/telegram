@@ -45,7 +45,16 @@ def main() -> int:
         print("[skip] desktop UI workflows require a built app_desktop binary")
         return 0
 
-    app = ServerApplication()
+    email_outbox = []
+    mailbox = None
+    address = "desktop-workflow@example.test"
+
+    def deliver_fixture(recipient, code):
+        assert recipient == address and mailbox is not None
+        mailbox.write_text(code, encoding="ascii")
+        email_outbox.append(recipient)
+
+    app = ServerApplication(email_sender=deliver_fixture)
     fixture_secret, _ = app.two_fa_service.begin_enable("u_alice")
     app.two_fa_service.confirm_enable("u_alice", generate_totp_code(fixture_secret))
     begin_enable = app.two_fa_service.begin_enable
@@ -127,16 +136,31 @@ def main() -> int:
                     or "authenticator settings updated the service" not in result.stdout):
                 print(f"[FAIL] UI workflow process exited {result.returncode}")
                 return 1
+            # One guarded status warmup and three explicit list requests from the first process.
+            assert len(contact_calls) == 4, f"Close issued unexpected contact RPC: {contact_calls}"
+            email_dir = Path(tmp) / "email"
+            email_dir.mkdir()
+            mailbox = email_dir / "mailbox.txt"
+            email_env = {**env, "TELEGRAM_WORKFLOW_EMAIL_OUTBOX": str(mailbox)}
+            email_command = [str(binary.resolve()), "--ui-workflow-smoke", "--host", "127.0.0.1",
+                             "--port", str(server.server_address[1]), "--user", address,
+                             "--password", "desktop-fixture-password", "--cache-file", "",
+                             "--smoke-save-dir", str(email_dir)]
+            email_result = subprocess.run(email_command, cwd=REPO, env=email_env, text=True,
+                                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=40)
+            print(email_result.stdout, end="")
+            assert email_result.returncode == 0, "desktop email registration workflow failed"
+            assert "email registration and repeat sign-in through the service" in email_result.stdout
+            created_account, = [user for user in app.state.users.values() if user.email == address]
+            assert created_account.display_name == "Desktop Email Fixture"
+            assert email_outbox == [address]
         assert offsets == [0, 30, 60], offsets
         created = [c for c in app.state.conversations.values()
                    if c.title == "Workflow Smoke Group"]
         assert len(created) == 1, created
         assert set(created[0].participant_user_ids) == {"u_alice", "u_bob"}
-        # One guarded contact-status warmup plus the three explicit list requests.
-        # Closing the dialog must still leave this exact count unchanged.
-        assert len(contact_calls) == 4, f"Close issued unexpected contact RPC: {contact_calls}"
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        print("passed 7/7 desktop UI workflow scenarios")
+        print("passed 8/8 desktop UI workflow scenarios")
         return 0
     finally:
         server.shutdown()

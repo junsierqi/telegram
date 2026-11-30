@@ -464,15 +464,30 @@ LoginResult ControlPlaneClient::login_with_two_factor(const std::string& usernam
     return result;
 }
 
+AckResult ControlPlaneClient::request_email_registration_code(const std::string& email) {
+    return parse_ack_response(
+        send_and_wait("email_registration_code_request", "{\"email\":" + quote(email) + "}"),
+        "email_registration_code_response");
+}
+
 RegisterResult ControlPlaneClient::register_user(const std::string& username,
                                                  const std::string& password,
                                                  const std::string& display_name,
                                                  const std::string& device_id) {
+    return register_email(username, password, display_name.empty() ? username : display_name, device_id, {});
+}
+
+RegisterResult ControlPlaneClient::register_email(const std::string& email,
+                                                  const std::string& password,
+                                                  const std::string& display_name,
+                                                  const std::string& device_id,
+                                                  const std::string& code) {
     RegisterResult result;
     std::string payload = "{";
-    payload += "\"username\":" + quote(username);
+    payload += "\"username\":" + quote(email);
     payload += ",\"password\":" + quote(password);
-    payload += ",\"display_name\":" + quote(display_name.empty() ? username : display_name);
+    payload += ",\"display_name\":" + quote(display_name);
+    if (!code.empty()) payload += ",\"email_code\":" + quote(code);
     payload += ",\"device_id\":" + quote(device_id);
     payload += ",\"device_label\":" + quote(device_id);
     payload += ",\"platform\":\"desktop\"";

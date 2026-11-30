@@ -38,6 +38,16 @@ public:
         return result;
     }
     virtual RegisterResult register_user(const std::string& username, const std::string& password, const std::string& display_name, const std::string& device_id) = 0;
+    virtual AckResult request_email_registration_code(const std::string&) {
+        return {false, "unsupported", "Email registration is unavailable."};
+    }
+    virtual RegisterResult register_email(const std::string&, const std::string&, const std::string&,
+                                          const std::string&, const std::string&) {
+        RegisterResult result;
+        result.error_code = "unsupported";
+        result.error_message = "Email registration is unavailable.";
+        return result;
+    }
     virtual ProfileResult profile_get() = 0;
     virtual ProfileResult profile_update(const std::string& display_name) = 0;
     virtual UserSearchResult search_users(const std::string& query, int limit = 20) = 0;
