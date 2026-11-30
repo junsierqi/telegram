@@ -10323,12 +10323,13 @@ private:
         auto* capture = new desktop_ui::VideoNoteCapture(page);
         connect(page, &QDialog::finished, capture, [capture] { capture->finish(false); });
         connect(cancel, &QPushButton::clicked, page, &QDialog::reject);
-        connect(send, &QPushButton::clicked, page, [capture, send] {
+        connect(send, &QPushButton::clicked, page, [capture, send, time] {
             send->setEnabled(false);
+            time->setText("Preparing video…");
             capture->finish(true);
         });
         connect(capture, &desktop_ui::VideoNoteCapture::frameReady, page,
-            [current, page, snapshot, time, send](const QImage& frame, int elapsed) {
+            [current, page, snapshot, time, send](const QImage& frame, int elapsed, bool canSend) {
                 if (!current()) {
                     page->reject();
                     return;
@@ -10336,7 +10337,7 @@ private:
                 if (frame.isNull()) return;
                 snapshot->setPixmap(project_avatar_pixmap(frame, snapshot->width()));
                 time->setText(QTime(0, 0).addMSecs(elapsed).toString("m:ss"));
-                send->setEnabled(elapsed >= 400);
+                send->setEnabled(canSend);
             });
         connect(capture, &desktop_ui::VideoNoteCapture::errorOccurred, page, [time, send](const QString& error) {
             time->setText(error);
@@ -36125,9 +36126,13 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     require(wait_for([] { return !first_top_level("videoNoteRecorderModal"); }) && !sent_video_note().ok,
                             "canceling a recording still sent a video message");
                     video_note_page = open_video_note_recording();
+                    const QPointer<QLabel> recording_status(video_note_page->findChild<QLabel*>("videoNoteRecorderStatus"));
                     video_note_page->findChild<QPushButton*>("videoNoteSend")->click();
-                    require(wait_for([&] { return sent_video_note().ok; }),
-                            "the recorded video message did not reach the shared store after server ACK");
+                    if (!wait_for([&] { return sent_video_note().ok; }, 12000)) {
+                        if (recording_status)
+                            std::cerr << "[video-recording] " << str(recording_status->text()) << '\n';
+                        throw std::runtime_error("the recorded video message did not reach the shared store after server ACK");
+                    }
                     const auto sent_note = sent_video_note();
                     const auto peer_clip = member->fetch_attachment(sent_note.attachment_id);
                     require(peer_clip.ok && peer_clip.mime_type == "video/mp4" && peer_clip.content.size() > 16

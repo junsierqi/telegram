@@ -2518,7 +2518,7 @@ void VideoNoteCapture::captureFrame() {
     }
     const auto elapsed = static_cast<int>(state.elapsed.elapsed());
     const auto revision = revision_;
-    emit frameReady(image, elapsed);
+    emit frameReady(image, elapsed, elapsed >= 400 && state.frames >= 6);
     if (active() && revision == revision_ && elapsed >= 60000) finish(true);
     else if (active() && revision == revision_ && elapsed >= 5000 && state.frames == 0) {
         finish(false);

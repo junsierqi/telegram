@@ -612,7 +612,7 @@ public:
     bool active() const;
 
 signals:
-    void frameReady(const QImage& frame, int milliseconds);
+    void frameReady(const QImage& frame, int milliseconds, bool canSend);
     void finished(const QByteArray& mp4);
     void errorOccurred(const QString& error);
 
