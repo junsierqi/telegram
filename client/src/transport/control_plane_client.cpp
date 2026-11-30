@@ -2686,6 +2686,35 @@ backend::EmojiStatus ControlPlaneClient::emoji_status(const std::optional<backen
     return status;
 }
 
+backend::VoicePrivacy ControlPlaneClient::voice_privacy(const std::optional<backend::VoicePrivacyUpdate>& update) {
+    std::string payload = "{}";
+    if (update) {
+        payload = "{\"revision\":" + std::to_string(update->revision) + ",\"audience\":" + quote(update->audience)
+            + ",\"always\":" + quote_string_array(update->exceptions.always_allow_user_ids)
+            + ",\"never\":" + quote_string_array(update->exceptions.never_allow_user_ids) + '}';
+    }
+    backend::VoicePrivacy result;
+    const auto body = parse_domain_response(send_and_wait(update ? "voice_privacy_set_request" : "voice_privacy_get_request",
+        payload), "voice_privacy_response", result);
+    if (!body) return result;
+    result.rule.revision = int(std::clamp(extract_number(*body, "revision"), 0LL, 2147483647LL));
+    result.rule.audience = extract_string(*body, "audience");
+    result.premium = extract_bool(*body, "premium");
+    if (result.rule.audience != "everybody" && result.rule.audience != "contacts" && result.rule.audience != "nobody") return result;
+    for (const auto& [name, output] : {std::pair{"always", &result.rule.exceptions.always_allow_user_ids},
+                                      std::pair{"never", &result.rule.exceptions.never_allow_user_ids}}) {
+        const auto* values = find_member(*body, name);
+        if (!values || !values->is_array()) return result;
+        for (const auto& entry : *values->as_array()) {
+            const auto* id = entry.as_string();
+            if (!id || id->empty()) return result;
+            output->push_back(*id);
+        }
+    }
+    result.ok = true;
+    return result;
+}
+
 AckResult ControlPlaneClient::account_delete(const std::string& password,
                                              const std::string& two_fa_code) {
     const std::string payload = "{\"password\":" + quote(password)

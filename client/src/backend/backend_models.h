@@ -461,10 +461,11 @@ struct SharedMediaPageResult {
     std::string error_message;
 };
 
-struct GroupInviteExceptions {
+struct PrivacyExceptions {
     std::vector<std::string> always_allow_user_ids;
     std::vector<std::string> never_allow_user_ids;
 };
+using GroupInviteExceptions = PrivacyExceptions;
 
 struct AccountSettingsResult {
     bool ok {false};
@@ -516,6 +517,17 @@ struct AckResult {
     bool ok {false};
     std::string error_code;
     std::string error_message;
+};
+
+struct VoicePrivacyUpdate {
+    int revision = 0;
+    std::string audience = "everybody";
+    PrivacyExceptions exceptions;
+};
+
+struct VoicePrivacy : AckResult {
+    VoicePrivacyUpdate rule;
+    bool premium = false;
 };
 
 struct PollVotersResult : AckResult {

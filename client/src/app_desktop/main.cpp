@@ -17704,13 +17704,13 @@ protected:
             });
     }
 
-    void pick_group_invite_accounts(QDialog* owner, const QString& title, const std::vector<std::string>& selected,
+    void pick_privacy_accounts(QDialog* owner, const QString& title, const std::vector<std::string>& selected,
                                     std::function<void(std::vector<std::string>)> saved) {
         const auto sheet = native_settings_sheet(title, "privacyExceptionsModal", 540);
         auto* page = sheet.dialog;
         auto* filter = new QLineEdit();
         filter->setPlaceholderText("Search contacts");
-        filter->setAccessibleName("Search invitation exceptions");
+        filter->setAccessibleName("Search exception accounts");
         auto* list = new QListWidget();
         list->setObjectName("birthdayExceptionPeers");
         list->setAccessibleName(title);
@@ -17782,14 +17782,24 @@ protected:
             });
     }
 
-    void show_project_group_invite_privacy(const backend::AccountSettingsResult& saved, std::function<void()> changed) {
-        if (!saved.ok || !saved.group_invite_exceptions || saved.user_id!=store_.current_user_id()
-            || !client_ || !client_->is_connected()) return;
-        const auto sheet = native_settings_sheet("Groups & Channels", "privacyRuleModal", 560);
+    struct ProjectPeoplePrivacy {
+        QString id, title, question, help;
+        std::string audience;
+        backend::PrivacyExceptions exceptions;
+        bool can_edit = true;
+    };
+
+    using SavePeoplePrivacy = std::function<backend::AckResult(
+        backend::ChatBackend&, const std::string&, const backend::PrivacyExceptions&)>;
+
+    void show_project_people_privacy(const ProjectPeoplePrivacy& settings, SavePeoplePrivacy submit, std::function<void()> changed) {
+        if (!client_ || !client_->is_connected()) return;
+        const auto sheet = native_settings_sheet(settings.title, "privacyRuleModal", 560);
         auto* page = sheet.dialog;
+        page->setProperty("privacyRuleId", settings.id);
         auto* audience = new QButtonGroup(page);
-        const auto draft = std::make_shared<backend::GroupInviteExceptions>(*saved.group_invite_exceptions);
-        native_settings_section(sheet.body, "Who can add me to groups and channels");
+        auto draft = std::make_shared<backend::PrivacyExceptions>(settings.exceptions);
+        native_settings_section(sheet.body, settings.question);
         for (const auto& [value, label] : QVector<QPair<QString,QString>>{
             {"everybody", "Everybody"}, {"contacts", "My Contacts"}, {"nobody", "Nobody"}}) {
             auto* item = new NativeRadioButton(label);
@@ -17797,7 +17807,8 @@ protected:
             item->setProperty("privacyOption", value);
             item->setContentsMargins(22, 8, 16, 8);
             audience->addButton(item);
-            item->setChecked(value == qstr(saved.who_can_add_to_groups));
+            item->setChecked(value == qstr(settings.audience));
+            item->setEnabled(settings.can_edit || value == "everybody");
             sheet.body->addWidget(item);
         }
         native_settings_section(sheet.body, "Add exceptions");
@@ -17819,7 +17830,7 @@ protected:
         for (auto* item : audience->buttons()) connect(item, &QAbstractButton::toggled, page, [refresh](bool checked) { if (checked) refresh(); });
         const auto change = [this, page, draft, refresh](bool allow) {
             auto& users = allow ? draft->always_allow_user_ids : draft->never_allow_user_ids;
-            pick_group_invite_accounts(page, allow ? "Always allow" : "Never allow", users,
+            pick_privacy_accounts(page, allow ? "Always allow" : "Never allow", users,
                 [draft, allow, refresh, page=QPointer<QDialog>(page)](auto picked) {
                     if (!page) return;
                     auto& selected = allow ? draft->always_allow_user_ids : draft->never_allow_user_ids;
@@ -17831,11 +17842,20 @@ protected:
         };
         connect(always, &QPushButton::clicked, page, [change] { change(true); });
         connect(never, &QPushButton::clicked, page, [change] { change(false); });
-        native_settings_help(sheet.body, "These accounts override the invitation setting above.");
+        always->setEnabled(settings.can_edit);
+        never->setEnabled(settings.can_edit);
+        if (settings.can_edit) {
+            native_settings_help(sheet.body, settings.help);
+        } else {
+            auto* premium = native_settings_row(sheet.body, "Telegram Premium");
+            premium->setObjectName("voicePrivacySubscribe");
+            connect(premium, &QPushButton::clicked, page, [this] { show_native_premium_page(); });
+        }
         auto* actions = new QHBoxLayout();
-        auto* cancel = new NativeBoxButton("Cancel", page);
+        auto* cancel = new NativeBoxButton(settings.can_edit ? "Cancel" : "Close", page);
         auto* saveButton = new NativeBoxButton("Save", page);
         saveButton->setObjectName("privacyRuleSave");
+        saveButton->setVisible(settings.can_edit);
         for (auto* button : {cancel, saveButton}) style_native_box_button(button);
         actions->addStretch();
         actions->addWidget(cancel);
@@ -17843,9 +17863,11 @@ protected:
         sheet.body->addStretch();
         sheet.body->addLayout(actions);
         connect(cancel, &QPushButton::clicked, page, &QDialog::reject);
-        connect(saveButton, &QPushButton::clicked, page, [this, page, audience, always, never, draft, changed, saveButton, actor=saved.user_id] {
+        connect(saveButton, &QPushButton::clicked, page, [this, page, audience, always, never, draft, changed,
+            saveButton, submit=std::move(submit), actor=store_.current_user_id(), can_edit=settings.can_edit] {
             const auto* selected = audience->checkedButton();
-            if (!selected || !client_ || !client_->is_connected() || actor!=store_.current_user_id()) return;
+            if (!can_edit || !selected || !client_ || !client_->is_connected() || actor!=store_.current_user_id()
+                || !modal_host_ || modal_host_->activeDialog() != page) return;
             const auto value = str(selected->property("privacyOption").toString());
             const auto editable = [saveButton, audience, always, never](bool enabled) {
                 saveButton->setEnabled(enabled);
@@ -17854,11 +17876,11 @@ protected:
                 for (auto* item : audience->buttons()) item->setEnabled(enabled);
             };
             editable(false);
-            run_project_invite_task(page, [value, exceptions=*draft](auto& backend) { return backend.set_group_invite_privacy(value, exceptions); },
-                [this, page, changed, editable, actor](const auto& response) {
+            run_project_invite_task(page, [submit, value, exceptions=*draft](auto& backend) { return submit(backend, value, exceptions); },
+                [this, page, changed, editable](const auto& response) {
                     editable(true);
-                    if (!response.ok || response.user_id!=actor || !response.group_invite_exceptions) {
-                        show_native_toast(response.error_message.empty() ? "Could not save group invitation privacy." : qstr(response.error_message), page);
+                    if (!response.ok) {
+                        show_native_toast(response.error_message.empty() ? "Could not save these privacy settings." : qstr(response.error_message), page);
                         return;
                     }
                     if (changed) changed();
@@ -17867,6 +17889,55 @@ protected:
         });
         refresh();
         present_dialog(page);
+    }
+
+    void show_project_group_invite_privacy(const backend::AccountSettingsResult& saved, std::function<void()> changed) {
+        if (!saved.ok || !saved.group_invite_exceptions || saved.user_id != store_.current_user_id()) return;
+        show_project_people_privacy({"groups", "Groups & Channels", "Who can add me to groups and channels",
+                "These accounts override the invitation setting above.", saved.who_can_add_to_groups, *saved.group_invite_exceptions},
+            [actor=saved.user_id](auto& api, const auto& value, const auto& exceptions) {
+                const auto response = api.set_group_invite_privacy(value, exceptions);
+                return backend::AckResult{response.ok && response.user_id == actor && response.group_invite_exceptions.has_value(),
+                    response.error_code, response.error_message};
+            }, std::move(changed));
+    }
+
+    static QString voice_privacy_summary(const backend::VoicePrivacy& saved) {
+        QString summary = saved.rule.audience == "contacts" ? "My Contacts"
+            : saved.rule.audience == "nobody" ? "Nobody" : "Everybody";
+        const auto allow = saved.rule.exceptions.always_allow_user_ids.size();
+        const auto deny = saved.rule.exceptions.never_allow_user_ids.size();
+        if (allow || deny) summary += QString(" (+%1, -%2)").arg(allow).arg(deny);
+        return summary;
+    }
+
+    void bind_voice_privacy(QDialog* page, NativeSettingsRow* row) {
+        row->setObjectName("liveVoicePrivacy");
+        connect(row, &QPushButton::clicked, page, [this, page, row] {
+            row->setEnabled(false);
+            run_project_invite_task(page, [](auto& api) { return api.voice_privacy(); },
+                [this, page, row](const auto& saved) {
+                    row->setEnabled(true);
+                    if (!saved.ok) {
+                        show_native_toast("Could not load voice message privacy.", page);
+                        return;
+                    }
+                    row->setValue(voice_privacy_summary(saved));
+                    show_project_people_privacy({"voices", "Voice Messages", "Who can send me voice and video messages",
+                            "These accounts override your voice and video message setting.", saved.rule.audience,
+                            saved.rule.exceptions, saved.premium},
+                        [revision=saved.rule.revision](auto& api, const auto& value, const auto& exceptions) {
+                            return static_cast<backend::AckResult>(api.voice_privacy(backend::VoicePrivacyUpdate{revision, value, exceptions}));
+                        }, [this, page = QPointer<QDialog>(page), row = QPointer<NativeSettingsRow>(row)] {
+                            if (!page || !row) return;
+                            QTimer::singleShot(0, page, [this, page, row] {
+                                if (!page || !row) return;
+                                run_project_invite_task(page, [](auto& api) { return api.voice_privacy(); },
+                                    [row](const auto& result) { if (row && result.ok) row->setValue(voice_privacy_summary(result)); });
+                            });
+                        });
+                });
+        });
     }
 
     void bind_group_invite_privacy(QDialog* page, NativeSettingsRow* row) {
@@ -18062,6 +18133,10 @@ protected:
         QObject::connect(blocked,&QPushButton::clicked,sheet.dialog,[this,blocked=QPointer<NativeSettingsRow>(blocked),client=client_] { show_native_blocked_users(); if(auto* page=qobject_cast<QDialog*>(first_top_level("blockedUsersModal"))) QObject::connect(page,&QDialog::finished,this,[this,blocked,client] { if(blocked && client_==client && client && desktop_ui::is_preview_backend(*client)) blocked->setValue(QString::number(desktop_ui::preview_blocked_users(*client).size())); }); });
         const QStringList labels={"Phone Number","Last Seen & Online","Profile Photos","Date of Birth","Forwarded Messages","Calls","Groups & Channels"};
         for(const auto& title:labels) {
+            if (title == "Groups & Channels" && uses_project_backend()) {
+                auto* voices = native_settings_row(sheet.body, "Voice messages");
+                bind_voice_privacy(sheet.dialog, voices);
+            }
             if (title == "Groups & Channels" && client_ && !preview &&
                 args_.backend_provider == "project" && client_->is_connected()) {
                 auto* row = native_settings_row(sheet.body, "Group Invitations");
@@ -18099,6 +18174,12 @@ protected:
             }
         });
         sheet.body->addStretch(); present_dialog(sheet.dialog);
+        if (auto* voice = sheet.dialog->findChild<NativeSettingsRow*>("liveVoicePrivacy")) {
+            run_project_invite_task(sheet.dialog, [](auto& api) { return api.voice_privacy(); },
+                [row = QPointer<NativeSettingsRow>(voice)](const auto& result) {
+                    if (row && result.ok) row->setValue(voice_privacy_summary(result));
+                });
+        }
         if(projectTimer) run_project_invite_task(sheet.dialog,[](auto& backend) { return backend.auto_delete({}); },
             [updateTimerLabel](const auto& result) { if(result.ok) updateTimerLabel(result.seconds); });
     }
@@ -33539,6 +33620,58 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 std::cout << "[ok ] desktop muted a notification category for a duration and cleared its exceptions only after confirmation\n";
                 modal_host_->dismissAll();
                 std::cout << "[ok ] desktop saved a notification category and privately added, removed and restored a chat exception\n";
+                show_native_privacy_page();
+                auto* privacy_page = first_top_level("privacySettingsModal");
+                auto* voice_privacy = privacy_page ? privacy_page->findChild<NativeSettingsRow*>("liveVoicePrivacy") : nullptr;
+                require(voice_privacy && wait_for([&] { return voice_privacy->value() == "Everybody"; }),
+                        "Privacy and Security did not load the real voice rule");
+                const auto open_voice_privacy = [&] {
+                    voice_privacy->click();
+                    require(wait_for([] {
+                        const auto* page = first_top_level("privacyRuleModal");
+                        return page && page->property("privacyRuleId").toString() == "voices";
+                    }), "Voice Messages did not open its server-backed privacy editor");
+                    return first_top_level("privacyRuleModal");
+                };
+                auto* voice_rule = open_voice_privacy();
+                QAbstractButton* nobody = nullptr;
+                for (auto* option : voice_rule->findChildren<QAbstractButton*>("privacyRuleOption"))
+                    if (option->property("privacyOption").toString() == "nobody") nobody = option;
+                require(nobody && nobody->isEnabled(), "the Premium voice privacy rule could not select Nobody");
+                nobody->click();
+                voice_rule->findChild<QPushButton*>("privacyRuleSave")->click();
+                require(wait_for([&] { return !first_top_level("privacyRuleModal") && voice_privacy->value() == "Nobody"; }),
+                        "saving the voice rule in desktop did not update the settings summary");
+                const auto audio = QByteArray::fromHex("524946462c00000057415645666d74201000000001000100401f0000803e00000200100064617461080000000000000000000000").toStdString();
+                const auto blocked_voice = member->send_attachment("conv_alice_bob", "", "voice-message.wav", "audio/wav", audio);
+                require(!blocked_voice.ok && blocked_voice.error_code == "voice_messages_restricted",
+                        "the service did not enforce the desktop's voice message restriction");
+                require(member->send_attachment("conv_alice_bob", "", "audio-file.wav", "audio/wav", audio).ok,
+                        "voice message privacy rejected an ordinary audio attachment");
+                voice_rule = open_voice_privacy();
+                auto* always = voice_rule->findChild<QPushButton*>("privacyRuleAlways");
+                require(always && always->isVisible(), "Nobody omitted its Always allow exceptions");
+                always->click();
+                auto* exception_picker = first_top_level("privacyExceptionsModal");
+                auto* exception_accounts = exception_picker ? exception_picker->findChild<QListWidget*>("birthdayExceptionPeers") : nullptr;
+                require(exception_accounts && wait_for([&] { return exception_accounts->count() > 0; }),
+                        "the account picker did not load the allowed exception list");
+                QListWidgetItem* allowed_account = nullptr;
+                for (int index = 0; index < exception_accounts->count(); ++index)
+                    if (exception_accounts->item(index)->data(Qt::UserRole).toString() == "u_bob") allowed_account = exception_accounts->item(index);
+                require(allowed_account, "the private chat account was missing from voice exceptions");
+                allowed_account->setSelected(true);
+                QPushButton* save_account = nullptr;
+                for (auto* button : exception_picker->findChildren<QPushButton*>())
+                    if (button->text() == "Save") save_account = button;
+                require(save_account, "voice exception picker omitted Save");
+                save_account->click();
+                voice_rule->findChild<QPushButton*>("privacyRuleSave")->click();
+                require(wait_for([&] { return !first_top_level("privacyRuleModal") && voice_privacy->value().contains("+1"); })
+                        && member->send_attachment("conv_alice_bob", "", "voice-message.wav", "audio/wav", audio).ok,
+                        "the account added in desktop still could not send a voice message");
+                modal_host_->dismissAll();
+                std::cout << "[ok ] desktop saved voice message privacy and added an account exception enforced by the service\n";
                 const auto open_status = [&] {
                     show_account_drawer();
                     auto* drawer_status = account_drawer_ ? account_drawer_->findChild<QLabel*>("drawerStatus") : nullptr;

@@ -214,6 +214,13 @@ class AccountLifecycleService:
 
         self._state.account_settings.pop(user_id, None)
         for settings in self._state.account_settings.values():
+            voices = settings.get("voice_privacy")
+            if voices and (user_id in voices["always"] or user_id in voices["never"]):
+                settings["voice_privacy"] = {
+                    **voices, "always": [peer for peer in voices["always"] if peer != user_id],
+                    "never": [peer for peer in voices["never"] if peer != user_id],
+                    "revision": voices["revision"] + 1,
+                }
             for key in ("group_invite_always_allow_user_ids", "group_invite_never_allow_user_ids"):
                 if user_id in settings.get(key, ()):
                     settings[key] = [entry for entry in settings[key] if entry != user_id]

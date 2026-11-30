@@ -58,6 +58,8 @@ class ErrorCode(StrEnum):
     INVALID_GROUP_POLICY = "invalid_group_policy"
     GROUP_POLICY_CONFLICT = "group_policy_conflict"
     GROUP_PROFILE_CONFLICT = "group_profile_conflict"
+    VOICE_PRIVACY_CONFLICT = "voice_privacy_conflict"
+    VOICE_MESSAGES_RESTRICTED = "voice_messages_restricted"
     INVALID_GROUP_PROFILE = "invalid_group_profile"
     CHANNEL_OWNER_CANNOT_LEAVE = "channel_owner_cannot_leave"
     CHANNEL_NOT_FOUND = "channel_not_found"
@@ -396,6 +398,10 @@ class MessageType(StrEnum):
     ACCOUNT_SETTINGS_GET_REQUEST = "account_settings_get_request"
     ACCOUNT_SETTINGS_UPDATE_REQUEST = "account_settings_update_request"
     GROUP_INVITE_PRIVACY_UPDATE_REQUEST = "group_invite_privacy_update_request"
+    VOICE_PRIVACY_GET_REQUEST = "voice_privacy_get_request"
+    VOICE_PRIVACY_SET_REQUEST = "voice_privacy_set_request"
+    VOICE_PRIVACY_RESPONSE = "voice_privacy_response"
+    VOICE_PRIVACY_CHANGED = "voice_privacy_changed"
     ACCOUNT_SETTINGS_RESPONSE = "account_settings_response"
     CHAT_FOLDERS_GET_REQUEST = "chat_folders_get_request"
     CHAT_FOLDERS_UPDATE_REQUEST = "chat_folders_update_request"
@@ -956,6 +962,14 @@ class EmojiStatusSetRequestPayload:
     text: str
     duration_seconds: int
     revision: int
+
+
+@dataclass(slots=True)
+class VoicePrivacySetRequestPayload:
+    revision: int
+    audience: str
+    always: list[str]
+    never: list[str]
 
 
 @dataclass(slots=True)
@@ -2285,6 +2299,11 @@ def parse_request(message: dict[str, Any]) -> RequestMessage:
 
 
 def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) -> Any:
+    if message_type == MessageType.VOICE_PRIVACY_SET_REQUEST:
+        return VoicePrivacySetRequestPayload(payload.get("revision", -1), payload.get("audience", ""),
+                                             payload.get("always", []), payload.get("never", []))
+    if message_type == MessageType.VOICE_PRIVACY_GET_REQUEST:
+        return {}
     if message_type == MessageType.POLL_ADD_OPTION_REQUEST:
         return PollAddOptionRequestPayload(payload.get("conversation_id", ""), payload.get("message_id", ""),
                                            payload.get("text", ""))

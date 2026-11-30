@@ -49,6 +49,7 @@ from ..state import (
 from .attachment_store import AttachmentBlobStore
 from .archive import ArchiveService
 from .rich_text import message_formatting
+from .voice_privacy import VoicePrivacyService
 from .group_policy import (
     DEFAULT_GROUP_PERMISSIONS, GROUP_SLOW_MODE_INTERVALS, SUPPORTED_GROUP_PERMISSIONS,
     GroupPermission, attachment_permission,
@@ -99,6 +100,7 @@ class _UploadSession:
 class ChatService:
     def __init__(self, state: InMemoryState, attachment_store: AttachmentBlobStore | None = None, *,
                  archive_service: ArchiveService | None = None,
+                 voice_privacy: VoicePrivacyService | None = None,
                  on_preference_change: Callable[[str, ConversationPreferencesChangedPayload], None] | None = None,
                  on_scheduled_delivery: Callable[[MessageDeliverPayload], None] | None = None,
                  on_auto_delete: Callable[[MessageDeletedPayload], None] | None = None,
@@ -106,6 +108,7 @@ class ChatService:
         self._state = state
         self._attachment_store = attachment_store or AttachmentBlobStore(None)
         self._archive_service = archive_service
+        self._voice_privacy = voice_privacy or VoicePrivacyService(state)
         self._on_preference_change = on_preference_change
         self._on_scheduled_delivery = on_scheduled_delivery
         self._on_auto_delete = on_auto_delete
@@ -173,6 +176,19 @@ class ChatService:
                 conversation.group_policy = previous
                 raise
             return self._group_policy(conversation), self._descriptor(conversation)
+
+    def _require_voice_delivery(self, conversation: ConversationRecord, message: dict) -> None:
+        if (conversation.effective_peer_kind != "user" or len(conversation.participant_user_ids) != 2
+                or not message.get("attachment_id")):
+            return
+        filename, mime, _ = self._attachment_meta(message)
+        name = filename.lower()
+        media = mime.split(";", 1)[0].strip().lower()
+        if ((media.startswith("audio/") and name.startswith("voice-message."))
+                or (media.startswith("video/") and name.startswith("video-message."))):
+            sender = message["sender_user_id"]
+            recipient = next(user for user in conversation.participant_user_ids if user != sender)
+            self._voice_privacy.require_delivery(recipient, sender)
 
     def _require_group_send(self, conversation: ConversationRecord, message: dict, now: int,
                             *, enforce_interval: bool = True) -> None:
@@ -505,6 +521,7 @@ class ChatService:
                 if self.require_message_delivery(conversation.conversation_id, actor) is not conversation:
                     raise ServiceError(ErrorCode.UNKNOWN_CONVERSATION)
                 for message in messages:
+                    self._require_voice_delivery(conversation, message)
                     self._require_group_send(conversation, message, now_ms, enforce_interval=not scheduled)
                     if source_id := message.get("forwarded_from_conversation_id"):
                         source = self._require_participant(source_id, actor)
@@ -839,6 +856,7 @@ class ChatService:
 
     def _deliver_scheduled_message(self, conversation: ConversationRecord, message: dict,
                                    due_at: int, now: int) -> tuple[MessageDeliverPayload, dict, list[str]]:
+        self._require_voice_delivery(conversation, message)
         self._require_group_send(conversation, message, now)
         preferences = (
             self._archive_service.incoming_message(

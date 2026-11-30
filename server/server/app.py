@@ -173,6 +173,7 @@ from .services.auth import AuthService
 from .services.attachment_store import AttachmentBlobStore
 from .services.stories import StoriesService
 from .services.emoji_status import EmojiStatusService
+from .services.voice_privacy import VoicePrivacyService
 from .services.business_hours import BusinessHoursService
 from .services.quick_replies import QuickReplyService
 from .services.notification_rules import NotificationRulesService
@@ -238,10 +239,11 @@ class ServerApplication:
         self.stories_service = StoriesService(self.state, attachments, clock=self.clock)
         self.notification_rules = NotificationRulesService(self.state)
         self.emoji_status = EmojiStatusService(self.state)
+        self.voice_privacy = VoicePrivacyService(self.state)
         self.business_hours = BusinessHoursService(self.state)
         self.quick_replies = QuickReplyService(self.state)
         self.chat_service = ChatService(
-            self.state, attachment_store=attachments,
+            self.state, attachment_store=attachments, voice_privacy=self.voice_privacy,
             archive_service=self.archive_service, on_preference_change=self._push_delivery_preferences,
             on_scheduled_delivery=self._push_scheduled_delivery,
             on_auto_delete=self._push_auto_delete,
@@ -1049,6 +1051,23 @@ class ServerApplication:
                 actor_user_id=session.user_id,
                 payload=self._account_settings_payload(session.user_id),
             ).to_dict()
+
+        if message_type in (MessageType.VOICE_PRIVACY_GET_REQUEST, MessageType.VOICE_PRIVACY_SET_REQUEST):
+            try:
+                if message_type == MessageType.VOICE_PRIVACY_SET_REQUEST:
+                    result, changed = self.voice_privacy.update(session.user_id, payload.revision, payload.audience,
+                                                                payload.always, payload.never)
+                    if changed:
+                        self._fanout_to_users(user_ids=[session.user_id], origin_session_id=session_id,
+                            actor_user_id=session.user_id, message_type=MessageType.VOICE_PRIVACY_CHANGED,
+                            payload=result, correlation_id="push_voice_privacy")
+                else:
+                    result = self.voice_privacy.get(session.user_id)
+                return make_response(MessageType.VOICE_PRIVACY_RESPONSE, correlation_id=correlation_id,
+                                     session_id=session_id, actor_user_id=session.user_id, payload=result).to_dict()
+            except ServiceError as exc:
+                return self._error_response(correlation_id=correlation_id, session_id=session_id,
+                                            actor_user_id=session.user_id, message=exc)
 
         if message_type == MessageType.GROUP_INVITE_PRIVACY_UPDATE_REQUEST:
             with self.state.account_settings_lock:
