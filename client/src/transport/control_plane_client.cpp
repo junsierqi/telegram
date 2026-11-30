@@ -2638,6 +2638,30 @@ backend::BusinessLinkResolution ControlPlaneClient::resolve_business_link(const 
     return result;
 }
 
+static backend::BusinessIntroFields read_business_intro(const JsonObject& body) {
+    return {extract_string(body, "title"), extract_string(body, "description"), extract_string(body, "greeting_icon")};
+}
+
+backend::BusinessIntro ControlPlaneClient::business_intro(const std::optional<backend::BusinessIntroUpdate>& update) {
+    const auto payload = update ? "{\"revision\":" + std::to_string(update->revision)
+        + ",\"title\":" + quote(update->title) + ",\"description\":" + quote(update->description)
+        + ",\"greeting_icon\":" + quote(update->greeting_icon) + '}' : "{}";
+    backend::BusinessIntro result;
+    const auto body = parse_domain_response(send_and_wait(update ? "business_intro_update_request" : "business_intro_get_request",
+        payload), "business_intro_response", result);
+    if (!body) return result;
+    static_cast<backend::BusinessIntroFields&>(result.page) = read_business_intro(*body);
+    result.page.revision = extract_number(*body, "revision");
+    result.premium = extract_bool(*body, "premium");
+    const auto* icons = find_member(*body, "greeting_icons");
+    if (!icons || !icons->is_array()) return result;
+    for (const auto& value : *icons->as_array()) {
+        if (const auto* icon = value.as_string()) result.greeting_icons.push_back(*icon);
+    }
+    result.ok = true;
+    return result;
+}
+
 backend::BusinessTimezones ControlPlaneClient::business_timezones() {
     backend::BusinessTimezones result;
     const auto body = parse_domain_response(send_and_wait("business_timezones_request", "{}"), "business_timezones_response", result);
@@ -2687,6 +2711,8 @@ backend::PeerProfileDetails ControlPlaneClient::peer_profile_details(const std::
     read_peer_business_hours(*hours->as_object(), result.business_hours);
     result.emoji_status = extract_string(*emoji->as_object(), "text");
     result.emoji_expires_at_ms = extract_number(*emoji->as_object(), "expires_at_ms");
+    if (const auto* entry = find_member(*body, "business_intro"); entry && entry->is_object())
+        result.business_intro = read_business_intro(*entry->as_object());
     result.ok = result.business_hours.ok;
     return result;
 }

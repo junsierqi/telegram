@@ -84,6 +84,7 @@ class ErrorCode(StrEnum):
     BUSINESS_AUTOMATION_CONFLICT = "business_automation_conflict"
     BUSINESS_LINK_CONFLICT = "business_link_conflict"
     BUSINESS_LINK_MISSING = "business_link_missing"
+    BUSINESS_INTRO_CONFLICT = "business_intro_conflict"
     CONTACT_SELF_NOT_ALLOWED = "contact_self_not_allowed"
     CONTACT_ALREADY_ADDED = "contact_already_added"
     CONTACT_NOT_PRESENT = "contact_not_present"
@@ -444,6 +445,10 @@ class MessageType(StrEnum):
     BUSINESS_LINKS_CHANGED = "business_links_changed"
     BUSINESS_LINK_RESOLVE_REQUEST = "business_link_resolve_request"
     BUSINESS_LINK_RESOLVE_RESPONSE = "business_link_resolve_response"
+    BUSINESS_INTRO_GET_REQUEST = "business_intro_get_request"
+    BUSINESS_INTRO_UPDATE_REQUEST = "business_intro_update_request"
+    BUSINESS_INTRO_RESPONSE = "business_intro_response"
+    BUSINESS_INTRO_CHANGED = "business_intro_changed"
     BUSINESS_TIMEZONES_REQUEST = "business_timezones_request"
     BUSINESS_TIMEZONES_RESPONSE = "business_timezones_response"
     PEER_BUSINESS_HOURS_REQUEST = "peer_business_hours_request"
@@ -965,6 +970,14 @@ class BusinessLinkRequestPayload:
     title: str
     text: str
     formatting: dict | None
+
+
+@dataclass(slots=True)
+class BusinessIntroUpdateRequestPayload:
+    title: str
+    description: str
+    greeting_icon: str
+    revision: int
 
 
 @dataclass(slots=True)
@@ -2357,8 +2370,11 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
     if message_type in (MessageType.BUSINESS_LINK_MUTATE_REQUEST, MessageType.BUSINESS_LINK_RESOLVE_REQUEST):
         return BusinessLinkRequestPayload(payload.get("id", ""), payload.get("operation", ""), payload.get("revision", -1),
                                           payload.get("title", ""), payload.get("text", ""), payload.get("formatting"))
-    if message_type == MessageType.BUSINESS_LINKS_GET_REQUEST:
+    if message_type in (MessageType.BUSINESS_LINKS_GET_REQUEST, MessageType.BUSINESS_INTRO_GET_REQUEST):
         return {}
+    if message_type == MessageType.BUSINESS_INTRO_UPDATE_REQUEST:
+        return BusinessIntroUpdateRequestPayload(payload.get("title", ""), payload.get("description", ""),
+                                                 payload.get("greeting_icon", ""), payload.get("revision", -1))
     if message_type == MessageType.QUICK_REPLY_SEND_REQUEST:
         return QuickReplySendRequestPayload(
             payload.get("conversation_id", ""), payload.get("id", ""),

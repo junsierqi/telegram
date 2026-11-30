@@ -274,6 +274,7 @@ public:
         const std::optional<BusinessAutomationRule>& = {}) { return {}; }
     virtual BusinessLinks business_links(const std::optional<BusinessLinkMutation>& = {}) { return {}; }
     virtual BusinessLinkResolution resolve_business_link(const std::string&) { return {}; }
+    virtual BusinessIntro business_intro(const std::optional<BusinessIntroUpdate>& = {}) { return {}; }
     virtual BusinessTimezones business_timezones() { return {}; }
     virtual PeerBusinessHours peer_business_hours(const std::string&) { return {}; }
     virtual PeerProfileDetails peer_profile_details(const std::string&) { return {}; }

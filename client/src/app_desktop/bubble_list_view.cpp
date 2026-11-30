@@ -1916,6 +1916,19 @@ void BubbleListView::setEmptyStateText(const QString& text) {
     viewport()->update();
 }
 
+void BubbleListView::setBusinessIntro(backend::BusinessIntroFields intro) {
+    business_intro_ = std::move(intro);
+    if (business_intro_.title.empty() && business_intro_.description.empty() && business_intro_.greeting_icon.empty()) {
+        setAccessibleDescription(empty_state_text_);
+    } else {
+        QStringList lines;
+        for (const auto* text : {&business_intro_.title, &business_intro_.description, &business_intro_.greeting_icon})
+            if (!text->empty()) lines.push_back(QString::fromStdString(*text));
+        setAccessibleDescription(lines.join('\n'));
+    }
+    viewport()->update();
+}
+
 void BubbleListView::refresh() {
     reaction_pressed_id_.clear(); reaction_pressed_token_.clear();
     // setStore() re-snapshots the model and preserves the current anchor.
@@ -2037,6 +2050,41 @@ void BubbleListView::paintEvent(QPaintEvent* event) {
         paintTelegramDoodleWallpaper(background, event->rect());
     }
     QListView::paintEvent(event);
+    if (model_ && model_->rowCount() == 0 && (!business_intro_.title.empty()
+            || !business_intro_.description.empty() || !business_intro_.greeting_icon.empty())) {
+        QPainter painter(viewport());
+        painter.setRenderHint(QPainter::Antialiasing);
+        const int width = std::min(306, viewport()->width() - 28);
+        if (width < 80 || viewport()->height() < 64) return;
+        const int flags = Qt::TextWordWrap | Qt::AlignHCenter;
+        QFont heading("Open Sans"), body("Open Sans"), icon("Segoe UI Emoji");
+        heading.setPixelSize(16);
+        heading.setWeight(QFont::DemiBold);
+        body.setPixelSize(14);
+        icon.setPixelSize(28);
+        const auto title = QString::fromStdString(business_intro_.title);
+        const auto description = QString::fromStdString(business_intro_.description);
+        const auto greeting = QString::fromStdString(business_intro_.greeting_icon);
+        const QRect textArea(0, 0, width - 32, viewport()->height());
+        const int titleHeight = title.isEmpty() ? 0 : QFontMetrics(heading).boundingRect(textArea, flags, title).height() + 8;
+        const int bodyHeight = description.isEmpty() ? 0 : QFontMetrics(body).boundingRect(textArea, flags, description).height() + 8;
+        const int iconHeight = greeting.isEmpty() ? 0 : 42;
+        const int height = titleHeight + bodyHeight + iconHeight + 26;
+        const QRect box((viewport()->width() - width) / 2, std::max(4, (viewport()->height() - height) / 2), width, height);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(QColor(palette_.peer_bubble));
+        painter.drawRoundedRect(box, 12, 12);
+        painter.setPen(QColor(palette_.peer_bubble_text));
+        int top = box.top() + 13;
+        for (const auto& [text, font, rowHeight] : {std::tuple{greeting, icon, iconHeight},
+                std::tuple{title, heading, titleHeight}, std::tuple{description, body, bodyHeight}}) {
+            if (rowHeight == 0) continue;
+            painter.setFont(font);
+            painter.drawText(QRect(box.left() + 16, top, textArea.width(), rowHeight), flags, text);
+            top += rowHeight;
+        }
+        return;
+    }
     if (model_ != nullptr && model_->rowCount() == 0 && !empty_state_text_.isEmpty()) {
         QPainter painter(viewport());
         painter.save();

@@ -126,6 +126,10 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         messages=[{"message_id": "slow_link", "sender_user_id": "u_bob",
                    "text": "https://example.test/old-peer", "created_at_ms": 1}],
     )
+    app.state.conversations["conv_intro_empty"] = ConversationRecord(
+        conversation_id="conv_intro_empty", title="Business start page fixture",
+        participant_user_ids=["u_alice", "u_bob"],
+    )
     offsets: list[int] = []
     contact_calls: list[str] = []
     shared_media = app.chat_service.shared_media_page
@@ -250,6 +254,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "desktop saved voice message privacy and added an account exception enforced by the service" in result.stdout
             assert "desktop configured both Business automatic replies and received the live deliveries" in result.stdout
             assert "desktop created, opened and revoked Business chat links against the service" in result.stdout
+            assert "desktop saved and reset its start page and displayed the peer's welcome in an empty chat" in result.stdout
             assert "desktop set timed and permanent emoji status and cleared the saved state" in result.stdout
             assert "desktop created, reopened and renamed a durable rich quick reply" in result.stdout
             assert "desktop used a partial slash command to send the full rich quick reply to a real private chat" in result.stdout
@@ -472,6 +477,10 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert bob_business_links["revision"] == 1
         customer_link, = bob_business_links["links"].values()
         assert customer_link["text"] == "Question from a chat link" and customer_link["clicks"] == 1
+        assert restored.account_features["u_alice"]["business_intro"] == {
+            "title": "", "description": "", "greeting_icon": "", "revision": 2,
+        }
+        assert restored.account_features["u_bob"]["business_intro"]["title"] == "Bob's start page"
         report, = [record for record in restored.conversation_reports
                    if record["comment"] == "Report this post from the actual desktop menu"]
         reported_post, = [message for message in joined_fixture.messages if message["text"] == "Broadcast from the owner"]
@@ -479,7 +488,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert report["message_ids"] == [reported_post["message_id"]]
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        scenarios = 66 + int(native_audio) + int(native_video) + int(native_share)
+        scenarios = 67 + int(native_audio) + int(native_video) + int(native_share)
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:

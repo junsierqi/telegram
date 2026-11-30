@@ -20613,6 +20613,112 @@ protected:
         return true;
     }
 
+    QDialog* show_project_business_intro() {
+        auto sheet = native_settings_sheet("Chat Start Page", "projectBusinessIntroModal", 460);
+        auto* title = new QLineEdit();
+        title->setObjectName("projectBusinessIntroTitle");
+        title->setPlaceholderText("Title");
+        title->setMaxLength(32);
+        auto* description = new QLineEdit();
+        description->setObjectName("projectBusinessIntroDescription");
+        description->setPlaceholderText("Message");
+        description->setMaxLength(70);
+        auto* icons = new QComboBox();
+        icons->setObjectName("projectBusinessIntroIcon");
+        icons->setAccessibleName("Greeting icon");
+        icons->addItem("Default greeting icon", QString());
+        auto* preview = new QLabel();
+        preview->setObjectName("projectBusinessIntroPreview");
+        preview->setAlignment(Qt::AlignCenter);
+        preview->setTextFormat(Qt::PlainText);
+        preview->setWordWrap(true);
+        preview->setContentsMargins(20, 18, 20, 18);
+        auto* status = new QLabel("Loading your start page…");
+        status->setObjectName("projectBusinessIntroStatus");
+        status->setTextFormat(Qt::PlainText);
+        status->setWordWrap(true);
+        auto* form = new QWidget();
+        auto* fields = new QVBoxLayout(form);
+        fields->setContentsMargins(22, 10, 22, 14);
+        for (auto* control : {static_cast<QWidget*>(title), static_cast<QWidget*>(description), static_cast<QWidget*>(icons)}) {
+            control->setMinimumHeight(36);
+            fields->addWidget(control);
+        }
+        fields->addWidget(status);
+        auto* buttons = new QHBoxLayout();
+        auto* reset = new NativeBoxButton("Reset");
+        reset->setObjectName("projectBusinessIntroReset");
+        auto* save = new NativeBoxButton("Save");
+        save->setObjectName("projectBusinessIntroSave");
+        buttons->addWidget(reset);
+        buttons->addStretch();
+        buttons->addWidget(save);
+        fields->addLayout(buttons);
+        sheet.body->addWidget(preview);
+        sheet.body->addWidget(form);
+        sheet.body->addStretch();
+        const auto refresh = [preview, title, description, icons] {
+            QStringList lines;
+            if (!icons->currentData().toString().isEmpty()) lines.push_back(icons->currentData().toString());
+            lines.push_back(title->text().isEmpty() ? QStringLiteral("Start a conversation") : title->text());
+            if (!description->text().isEmpty()) lines.push_back(description->text());
+            preview->setText(lines.join('\n'));
+        };
+        connect(title, &QLineEdit::textChanged, sheet.dialog, refresh);
+        connect(description, &QLineEdit::textChanged, sheet.dialog, refresh);
+        connect(icons, &QComboBox::currentIndexChanged, sheet.dialog, refresh);
+        connect(reset, &QPushButton::clicked, sheet.dialog, [title, description, icons] {
+            title->clear();
+            description->clear();
+            icons->setCurrentIndex(0);
+        });
+        auto revision = std::make_shared<long long>(0);
+        const auto set_available = [title, description, icons, reset, save](bool available) {
+            for (auto* control : {static_cast<QWidget*>(title), static_cast<QWidget*>(description), static_cast<QWidget*>(icons),
+                    static_cast<QWidget*>(reset), static_cast<QWidget*>(save)}) control->setEnabled(available);
+        };
+        set_available(false);
+        const auto page = QPointer<QDialog>(sheet.dialog);
+        present_dialog(sheet.dialog);
+        run_project_invite_task(sheet.dialog, [](auto& api) { return api.business_intro(); },
+            [page, status, title, description, icons, revision, set_available, refresh](const auto& result) {
+                if (!page) return;
+                if (!result.ok || !result.premium) {
+                    status->setText(result.ok ? "The start page requires Premium." : "Could not load your start page.");
+                    return;
+                }
+                for (const auto& icon : result.greeting_icons) icons->addItem(qstr(icon), qstr(icon));
+                title->setText(qstr(result.page.title));
+                description->setText(qstr(result.page.description));
+                icons->setCurrentIndex(std::max(0, icons->findData(qstr(result.page.greeting_icon))));
+                *revision = result.page.revision;
+                status->clear();
+                set_available(true);
+                refresh();
+            });
+        connect(save, &QPushButton::clicked, sheet.dialog, [this, page, title, description, icons, revision, set_available, status] {
+            if (!page) return;
+            backend::BusinessIntroUpdate update;
+            update.title = str(title->text());
+            update.description = str(description->text());
+            update.greeting_icon = str(icons->currentData().toString());
+            update.revision = *revision;
+            set_available(false);
+            run_project_invite_task(page, [update](auto& api) { return api.business_intro(update); },
+                [page, set_available, status](const auto& result) {
+                    if (!page) return;
+                    if (result.ok) page->accept();
+                    else {
+                        status->setText(result.error_message.empty() ? QStringLiteral("Could not save your start page.")
+                            : qstr(result.error_message));
+                        set_available(true);
+                    }
+                });
+        });
+        refresh();
+        return sheet.dialog;
+    }
+
     struct NativeBusinessLinksContext {
         QPointer<QDialog> page;
         std::shared_ptr<backend::ChatBackend> provider;
@@ -20660,6 +20766,32 @@ protected:
         const auto result = state.provider->business_links(request);
         auto view = result.ok ? business_links_view(state.actor, result) : load_business_links(state);
         return {result, std::move(view), request.link.id};
+    }
+
+    void update_project_business_intro_card() {
+        const auto* peer = store_.selected_conversation();
+        const auto id = logged_in_ && has_project_direct_chat_service() && peer && peer->peer_kind == "user"
+            && peer->participant_user_ids.size() == 2 && peer->messages.empty() && !scheduled_history_active()
+            ? peer->conversation_id : std::string();
+        if (id != business_intro_peer_ || business_intro_session_generation_ != session_generation_) {
+            business_intro_peer_ = id;
+            business_intro_session_generation_ = session_generation_;
+            business_intro_fields_ = {};
+            const auto request = ++business_intro_request_;
+            if (!id.empty()) {
+                const auto provider = client_;
+                std::thread([owner = QPointer<DesktopWindow>(this), provider, request, id] {
+                    const auto result = provider->peer_profile_details(id);
+                    QMetaObject::invokeMethod(qApp, [owner, provider, request, result] {
+                        if (!owner || owner->shutting_down_ || owner->client_ != provider || owner->business_intro_request_ != request
+                            || owner->business_intro_session_generation_ != owner->session_generation_ || !result.ok) return;
+                        owner->business_intro_fields_ = result.business_intro;
+                        owner->messages_->setBusinessIntro(owner->business_intro_fields_);
+                    }, Qt::QueuedConnection);
+                }).detach();
+            }
+        }
+        messages_->setBusinessIntro(business_intro_fields_);
     }
 
     void open_project_business_link(const std::string& id) {
@@ -20774,7 +20906,7 @@ protected:
         page->featureRequested=[this,valid,page=QPointer<desktop_ui::NativePremiumPage>(page)](const QString& id){
             if(!valid())return;
             if(id=="folder_tags"||(!page->property("premiumSubscribed").toBool()&&id!="business_bots")){show_native_promo_feature_preview(id);return;}
-            page->setProperty("businessEditorRequested",id);if(id=="business_hours"){show_native_business_hours_page();return;}if(id=="greeting_message"||id=="away_message"){show_native_business_automation(id=="away_message");return;}if(id=="quick_replies"){show_native_business_replies(page->property("premiumSubscribed").toBool());return;}if(id=="business_links"){show_native_business_links();return;}show_native_toast("These Business settings are unavailable.",page);
+            page->setProperty("businessEditorRequested",id);if(id=="business_hours"){show_native_business_hours_page();return;}if(id=="greeting_message"||id=="away_message"){show_native_business_automation(id=="away_message");return;}if(id=="quick_replies"){show_native_business_replies(page->property("premiumSubscribed").toBool());return;}if(id=="business_links"){show_native_business_links();return;}if(id=="business_intro"){show_project_business_intro();return;}show_native_toast("These Business settings are unavailable.",page);
         };
         auto* sponsored=new QWidget();sponsored->setObjectName("businessSponsoredPanel");auto* rows=new QVBoxLayout(sponsored);rows->setContentsMargins(0,0,0,0);rows->setSpacing(0);rows->addWidget(new NativeSettingsDivider());
         auto* pending=new NativeSourceTextLabel(desktop_ui::nativePromoSourceLabel("lng_contacts_loading"),"windowSubTextFg",13,false,sponsored);pending->setObjectName("businessSponsoredPending");pending->setWordWrap(true);pending->setContentsMargins(22,8,22,8);rows->addWidget(pending);
@@ -34362,6 +34494,69 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 std::cout << "[ok ] desktop created, opened and revoked Business chat links against the service\n";
             }
             {
+                show_settings_hub();
+                auto* settings = first_top_level("settingsHubModal");
+                require(settings, "the chat start page test could not open Settings");
+                settings->findChild<QPushButton*>("settingsHubBusinessRow")->click();
+                auto* hub = first_top_level("businessModal");
+                auto* business = hub ? hub->findChild<QWidget*>("businessPage") : nullptr;
+                require(business && wait_for([&] { return business->property("premiumSubscribed").toBool(); }),
+                    "Business did not load the start page entitlement");
+                auto* entry = hub->findChild<QAbstractButton*>("premiumFeature_business_intro");
+                require(entry, "the start page entry was missing");
+                const auto open_intro = [&] {
+                    entry->click();
+                    auto* page = first_top_level("projectBusinessIntroModal");
+                    require(page && wait_for([&] {
+                        return page->findChild<QPushButton*>("projectBusinessIntroSave")->isEnabled();
+                    }), "the desktop start page settings did not load");
+                    return page;
+                };
+                auto* page = open_intro();
+                page->findChild<QLineEdit*>("projectBusinessIntroTitle")->setText("Welcome from the desktop");
+                page->findChild<QLineEdit*>("projectBusinessIntroDescription")->setText("Please include your reference.");
+                page->findChild<QComboBox*>("projectBusinessIntroIcon")->setCurrentIndex(1);
+                require(page->findChild<QLabel*>("projectBusinessIntroPreview")->text().contains("Please include your reference."),
+                    "editing a start page did not refresh its preview");
+                page->findChild<QPushButton*>("projectBusinessIntroSave")->click();
+                require(wait_for([] { return !first_top_level("projectBusinessIntroModal"); }),
+                    "the desktop could not save its start page");
+
+                auto peer = backend::make_backend("project");
+                require(peer && peer->connect(str(host_->text()), static_cast<unsigned short>(port_->value()))
+                    && peer->login("bob", "bob_pw", "workflow-business-intro").ok, "the start page visitor could not connect");
+                const auto published = peer->peer_profile_details("conv_intro_empty");
+                require(published.ok && published.business_intro.title == "Welcome from the desktop"
+                    && !published.business_intro.greeting_icon.empty(), "the visitor did not receive the saved start page");
+                page = open_intro();
+                require(page->findChild<QLineEdit*>("projectBusinessIntroTitle")->text() == "Welcome from the desktop",
+                    "the start page did not reopen with its saved title");
+                page->findChild<QPushButton*>("projectBusinessIntroReset")->click();
+                page->findChild<QPushButton*>("projectBusinessIntroSave")->click();
+                require(wait_for([] { return !first_top_level("projectBusinessIntroModal"); })
+                    && peer->peer_profile_details("conv_intro_empty").business_intro.title.empty(),
+                    "resetting the start page did not withdraw it from visitors");
+                modal_host_->dismissAll();
+
+                backend::BusinessIntroUpdate peer_intro;
+                peer_intro.title = "Bob's start page";
+                peer_intro.description = "Ask a question here.";
+                peer_intro.greeting_icon = str(QString::fromUtf8("\xf0\x9f\x91\x8b"));
+                require(peer->business_intro(peer_intro).ok, "the other account could not publish its start page");
+                store_.set_selected_conversation("conv_intro_empty");
+                conversation_->setText("conv_intro_empty");
+                render_store();
+                require(wait_for([&] {
+                    return messages_->accessibleDescription().contains("Bob's start page")
+                        && messages_->accessibleDescription().contains("Ask a question here.");
+                }), "the empty desktop chat did not display its peer's published start page");
+                require(peer->send_message("conv_intro_empty", "First message after the start page").ok && wait_for([&] {
+                    const auto* selected = store_.selected_conversation();
+                    return selected && !selected->messages.empty() && !messages_->accessibleDescription().contains("Bob's start page");
+                }), "the start page was left visible after the conversation began");
+                std::cout << "[ok ] desktop saved and reset its start page and displayed the peer's welcome in an empty chat\n";
+            }
+            {
                 auto peer = backend::make_backend("project");
                 require(peer && peer->connect(str(host_->text()), static_cast<unsigned short>(port_->value()))
                         && peer->login("bob", "bob_pw", "workflow-peer-business-hours").ok,
@@ -38074,6 +38269,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }
         messages_->setScheduledMode(scheduled_history_active());
         messages_->setStore(&store_, store_.current_user_id());
+        update_project_business_intro_card();
         refresh_compose_stash();
         apply_selected_chat_wallpaper();
         messages_->setSearchHighlight(message_search_->text().trimmed(), qstr(focused_id));
@@ -42818,6 +43014,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     QWidget* detail_business_hours_section_ = nullptr;
     NativeSettingsRow* detail_business_hours_row_ = nullptr;
     QLabel* detail_business_hours_schedule_ = nullptr;
+    std::string business_intro_peer_;
+    std::uint64_t business_intro_session_generation_ = 0, business_intro_request_ = 0;
+    backend::BusinessIntroFields business_intro_fields_;
     NativeSettingsRow* detail_project_stories_ = nullptr;
     std::string peer_business_hours_conversation_;
     std::uint64_t peer_business_hours_request_ = 0;

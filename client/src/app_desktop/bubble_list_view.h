@@ -256,6 +256,7 @@ public:
     void setCustomWallpaper(const QImage& image,bool tiled=false);
     bool focusMessage(const QString& id);
     void setEmptyStateText(const QString& text);
+    void setBusinessIntro(backend::BusinessIntroFields intro);
     void refresh();
     void setSearchHighlight(const QString& query,
                             const QString& focused_message_id);
@@ -327,6 +328,7 @@ private:
     int wallpaper_phase_=0,previous_wallpaper_phase_=0;
     std::string wallpaper_account_scope_;
     QString empty_state_text_ {QStringLiteral("Select a chat to start messaging")};
+    backend::BusinessIntroFields business_intro_;
     int hovered_row_ {-1};
     int pressed_row_ {-1};
     const DesktopChatStore* store_ {nullptr};

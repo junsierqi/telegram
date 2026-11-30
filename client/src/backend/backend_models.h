@@ -775,6 +775,22 @@ struct BusinessLinkResolution : AckResult {
     TextFormatting formatting;
 };
 
+struct BusinessIntroFields {
+    std::string title;
+    std::string description;
+    std::string greeting_icon;
+};
+
+struct BusinessIntroUpdate : BusinessIntroFields {
+    long long revision = 0;
+};
+
+struct BusinessIntro : AckResult {
+    BusinessIntroUpdate page;
+    std::vector<std::string> greeting_icons;
+    bool premium = false;
+};
+
 struct PeerBusinessHours : AckResult {
     bool available = false;
     bool open_now = false;
@@ -786,6 +802,7 @@ struct PeerProfileDetails : AckResult {
     PeerBusinessHours business_hours;
     std::string emoji_status;
     long long emoji_expires_at_ms = 0;
+    BusinessIntroFields business_intro;
 };
 
 struct BusinessTimezone {
