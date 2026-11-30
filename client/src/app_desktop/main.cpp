@@ -11921,8 +11921,28 @@ private:
 
     void apply_frontend_push(const std::string& type,const std::string& envelope,bool update=true) {
         if(type=="typing_pulse") { handle_typing_pulse_push(envelope); return; }
-        clear_typing_for_delivered_message(type,envelope);
-        store_.apply_push(type,envelope);
+        if (type == "conversation_access_revoked") {
+            const auto payload = QJsonDocument::fromJson(QByteArray::fromStdString(envelope)).object().value("payload").toObject();
+            const auto conversation = payload.value("conversation_id").toString();
+            if (conversation.isEmpty()) return;
+            const auto previous = store_.selected_conversation_id();
+            const bool keepSelection = !previous.empty() && previous != str(conversation);
+            const bool wasReading = store_.selected_read_active();
+            auto revoked = backend::SyncResult{};
+            revoked.full_snapshot = false;
+            revoked.removed_conversation_ids.push_back(str(conversation));
+            if (!keepSelection) store_.set_selected_read_active(false);
+            store_.apply_incremental_sync(revoked);
+            if (!keepSelection) {
+                store_.set_selected_conversation({});
+                store_.set_selected_read_active(wasReading);
+            }
+            if (conversation_->text() == conversation) conversation_->clear();
+            if (info_subject_ && right_info_peer_id() == str(conversation)) go_info_back();
+        } else {
+            clear_typing_for_delivered_message(type,envelope);
+            store_.apply_push(type,envelope);
+        }
         if(update) { save_cache(); render_store(); }
     }
 
@@ -27450,6 +27470,34 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     "group invitation privacy affected other account settings");
             modal_host_->dismissAll();
             std::cout << "[ok ] group invitation privacy updated without overwriting other preferences\n";
+            {
+                auto owner = backend::make_backend("project");
+                require(owner && owner->connect(str(host_->text()), static_cast<unsigned short>(port_->value())),
+                        "group owner fixture could not connect");
+                require(owner->login("bob", "bob_pw", "desktop-revocation-owner").ok, "group owner could not sign in");
+                const auto created = owner->create_conversation({"u_alice"}, "Membership update fixture");
+                require(created.ok, "group owner could not create the membership fixture");
+                const auto id = created.conversation.conversation_id;
+                const auto listed = [this, &id] {
+                    const auto& conversations = store_.conversation_view();
+                    return std::any_of(conversations.begin(), conversations.end(), [&id](const auto& item) {
+                        return item.conversation_id == id;
+                    });
+                };
+                require(wait_for(listed), "member was not notified of the new group");
+                const auto previous = store_.selected_conversation_id();
+                store_.set_selected_conversation(id);
+                conversation_->setText(qstr(id));
+                render_store();
+                require(owner->remove_conversation_participant(id, "u_alice").ok, "group owner could not remove the member");
+                require(wait_for([&] { return !listed() && store_.selected_conversation_id().empty() && conversation_->text().isEmpty(); }),
+                        "removed member retained the group or selected chat");
+                store_.set_selected_conversation(previous);
+                conversation_->setText(qstr(previous));
+                render_store();
+                owner->disconnect();
+                std::cout << "[ok ] group access revocation removed the selected chat immediately\n";
+            }
             show_suggest_birthday_dialog("blake","Hello Blake"); auto* unavailable_birthday=first_top_level("suggestBirthdayModal"); require(unavailable_birthday,"normal-provider birthday picker missing"); QPushButton* unavailable_suggest=nullptr; for(auto* action:unavailable_birthday->findChildren<QPushButton*>()) if(action->text()=="Suggest") unavailable_suggest=action; require(unavailable_suggest && !unavailable_suggest->isEnabled(),"unmapped production birthday suggestion can report success"); unavailable_birthday->close(); qApp->processEvents();
             show_birthday_privacy_dialog(true); auto* unavailable_privacy=first_top_level("birthdayPrivacyModal"); require(unavailable_privacy,"normal-provider birthday privacy missing"); QPushButton* unavailable_privacy_save=nullptr; for(auto* action:unavailable_privacy->findChildren<QPushButton*>()) if(action->text()=="Save") unavailable_privacy_save=action; require(unavailable_privacy_save && !unavailable_privacy_save->isEnabled(),"unsupported production birthday privacy can report success"); unavailable_privacy->close(); qApp->processEvents();
             show_account_username_dialog(); auto* unavailable_username=first_top_level("accountUsernameModal"); require(unavailable_username,"normal-provider username form missing"); QPushButton* unavailable_username_save=nullptr; for(auto* action:unavailable_username->findChildren<QPushButton*>()) if(action->text()=="Save") unavailable_username_save=action; require(unavailable_username_save && !unavailable_username_save->isEnabled(),"unmapped production username update can report success"); unavailable_username->close(); qApp->processEvents();

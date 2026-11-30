@@ -150,6 +150,7 @@ def main() -> int:
                 print(f"[FAIL] UI workflow process exited {result.returncode}")
                 return 1
             assert "group invitation privacy updated without overwriting other preferences" in result.stdout
+            assert "group access revocation removed the selected chat immediately" in result.stdout
             settings = app.state.account_settings["u_alice"]
             assert settings["who_can_add_to_groups"] == "contacts" and not settings["notifications_enabled"]
             # One guarded status warmup and three explicit list requests from the first process.
@@ -199,7 +200,7 @@ def main() -> int:
         assert len(created) == 1, created
         assert set(created[0].participant_user_ids) == {"u_alice", "u_bob"}
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        print("passed 11/11 desktop UI workflow scenarios")
+        print("passed 12/12 desktop UI workflow scenarios")
         return 0
     finally:
         server.shutdown()
