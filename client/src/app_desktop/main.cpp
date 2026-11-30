@@ -10353,8 +10353,8 @@ private:
                 render_store();
                 std::thread([this, guard = QPointer<DesktopWindow>(this), conversation, provider, generation, scope,
                              pending, bytes = content.toStdString()] {
-                    const auto result = provider->send_configured_attachment(conversation, "", "video-message.mp4",
-                        "video/mp4", bytes, {});
+                    const auto result = provider->send_attachment_chunked(conversation, "", "video-message.mp4",
+                        "video/mp4", bytes);
                     QMetaObject::invokeMethod(qApp, [this, guard, conversation, provider, generation, scope, pending, result] {
                         if (!guard || shutting_down_ || provider != client_ || generation != session_generation_
                             || scope != store_.account_scope()) return;
