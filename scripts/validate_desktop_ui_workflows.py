@@ -179,6 +179,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "desktop scheduled, rescheduled and sent the same durable message now" in result.stdout
             assert "desktop canceled, cleared, deleted and reopened real Saved Messages history" in result.stdout
             assert "desktop cleared history for one account, reopened the chat and cleared history for both" in result.stdout
+            assert "desktop canceled then deleted a channel and removed subscriber access" in result.stdout
             channel, = [record for record in app.state.conversations.values() if record.channel_username == "desktop_revised_feed"]
             assert channel.title == "Desktop revised channel"
             assert channel.channel_description == "Revised description saved from the desktop"
@@ -282,9 +283,10 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
                     if set(record.participant_user_ids) == {"u_alice", history_peer["user_id"]}]
         assert cleared.messages == []
         assert restored.history_views[("u_alice", cleared.conversation_id)].hidden_message_ids
+        assert all(record.title != "Channel to delete from the desktop" for record in restored.conversations.values())
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        print("passed 29/29 desktop UI workflow scenarios")
+        print("passed 30/30 desktop UI workflow scenarios")
         return 0
     finally:
         server.shutdown()

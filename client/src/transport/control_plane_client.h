@@ -304,6 +304,7 @@ public:
     [[nodiscard]] backend::ConversationHistoryResult clear_saved_messages(const std::string& conversation_id, bool remove) override;
     [[nodiscard]] backend::ConversationHistoryResult update_conversation_history(const std::string& conversation_id,
                                                                                 bool remove, bool for_everyone) override;
+    [[nodiscard]] backend::ConversationHistoryResult delete_channel(const std::string& conversation_id) override;
     // data_json must be a JSON object literal like '{"key":"a"}'
     [[nodiscard]] RemoteInputAckResult remote_input_event(
         const std::string& remote_session_id,

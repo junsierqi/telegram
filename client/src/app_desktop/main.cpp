@@ -15600,6 +15600,46 @@ protected:
         present_dialog(confirm);
     }
 
+    void confirm_project_channel_deletion(QDialog* editor, const std::string& id) {
+        const auto* channel = loaded_info_conversation(id);
+        if (!editor || !channel || !project_channel_owned(*channel)) return;
+        auto* dialog = new NativeMessageDialog(this, "Delete Channel",
+            "Delete this channel and its history for all members?",
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No, "Delete", "Cancel", true);
+        dialog->setObjectName("projectChannelDeleteConfirmation");
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        const auto provider = client_;
+        const auto generation = session_generation_;
+        auto* submit = dialog->standardButton(QMessageBox::Yes);
+        auto* cancel = dialog->standardButton(QMessageBox::No);
+        dialog->setConfirmationHandler([this, page=QPointer<NativeMessageDialog>(dialog),
+            editor=QPointer<QDialog>(editor), id, submit, cancel, provider, generation] {
+            if (!page || !editor || client_ != provider || generation != session_generation_) return;
+            const auto* channel = loaded_info_conversation(id);
+            if (!channel || !project_channel_owned(*channel)) {
+                page->reject();
+                return;
+            }
+            submit->setEnabled(false);
+            cancel->setEnabled(false);
+            page->setErrorMessage({});
+            run_project_invite_task(page, [id](auto& backend) { return backend.delete_channel(id); },
+                [this, page, editor, submit, cancel](const auto& result) {
+                    if (!result.ok) {
+                        submit->setEnabled(true);
+                        cancel->setEnabled(true);
+                        page->setErrorMessage(result.error_message.empty() ? QString("Could not delete the channel. Try again.")
+                                                                          : qstr(result.error_message));
+                        return;
+                    }
+                    apply_conversation_history_update(result);
+                    page->accept();
+                    if (editor) editor->accept();
+                });
+        });
+        present_dialog(dialog);
+    }
+
     void show_project_channel_form(ProjectChannelForm mode, const QString& initial_username = {},
                                    const std::string& edit_id = {}) {
         const auto provider = client_;
@@ -15686,6 +15726,13 @@ protected:
             sheet.body->addWidget(transfer);
             connect(transfer, &QPushButton::clicked, page, [this, page, current, edit_id] {
                 if (current()) show_project_channel_ownership(page, edit_id);
+            });
+            auto* removeChannel = new NativeSettingsRow("Delete Channel");
+            removeChannel->setObjectName("projectChannelDelete");
+            removeChannel->setProperty("nativeSettingsAttention", true);
+            sheet.body->addWidget(removeChannel);
+            connect(removeChannel, &QPushButton::clicked, page, [this, page, current, edit_id] {
+                if (current()) confirm_project_channel_deletion(page, edit_id);
             });
         }
         sheet.body->addStretch();
@@ -30104,6 +30151,50 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 require(!messageIn("Live message returned the removed chat") && !otherSaw("Live message returned the removed chat")
                     && !otherSaw("Earlier text for the history workflow"), "shared clear retained history for either user");
                 std::cout << "[ok ] desktop cleared history for one account, reopened the chat and cleared history for both\n";
+            }
+            {
+                show_conversation_create_dialog(true);
+                auto* creation = first_top_level("projectChannelCreateModal");
+                require(creation, "channel deletion fixture did not open its creation form");
+                creation->findChild<QLineEdit*>("projectChannelTitle")->setText("Channel to delete from the desktop");
+                creation->findChild<QCheckBox*>("projectChannelPublic")->setChecked(true);
+                creation->findChild<QLineEdit*>("projectChannelUsername")->setText("desktop_delete_fixture");
+                creation->findChild<QPushButton*>("projectChannelAction")->click();
+                require(wait_for([&] {
+                    const auto* selected = store_.selected_conversation();
+                    return selected && selected->channel_username == "desktop_delete_fixture";
+                }), "deletion fixture was not selected after creation");
+                const auto channelId = store_.selected_conversation_id();
+                auto subscriber = backend::make_backend();
+                require(subscriber && subscriber->connect(str(host_->text()), static_cast<unsigned short>(port_->value()))
+                        && subscriber->login("desktop_history_peer", "fixture-history-password", "desktop-channel-delete-subscriber").ok
+                        && subscriber->join_channel("desktop_delete_fixture").ok, "independent subscriber could not join deletion fixture");
+                show_peer_management();
+                auto* edit = first_top_level("projectChannelEditModal");
+                auto* remove = edit ? edit->findChild<QPushButton*>("projectChannelDelete") : nullptr;
+                require(remove, "channel management omitted the owner's Delete Channel action");
+                const auto deletionDialog = [&] {
+                    remove->click();
+                    return dynamic_cast<NativeMessageDialog*>(first_top_level("projectChannelDeleteConfirmation"));
+                };
+                auto* confirmation = deletionDialog();
+                require(confirmation, "deleting the channel skipped confirmation");
+                confirmation->standardButton(QMessageBox::No)->click();
+                require(wait_for([&] { return !first_top_level("projectChannelDeleteConfirmation"); })
+                        && subscriber->lookup_channel("desktop_delete_fixture").ok,
+                        "canceling deletion removed the public channel");
+                confirmation = deletionDialog();
+                require(confirmation, "delete confirmation did not reopen");
+                confirmation->standardButton(QMessageBox::Yes)->click();
+                require(wait_for([&] { return !loaded_info_conversation(channelId)
+                    && !first_top_level("projectChannelEditModal") && !first_top_level("projectChannelDeleteConfirmation"); }),
+                    "channel still appeared after confirmed deletion");
+                const auto sync = subscriber->conversation_sync();
+                require(sync.ok && !subscriber->lookup_channel("desktop_delete_fixture").ok
+                    && std::none_of(sync.conversations.begin(), sync.conversations.end(), [&](const auto& conversation) {
+                        return conversation.conversation_id == channelId;
+                    }), "subscriber retained access to the deleted channel");
+                std::cout << "[ok ] desktop canceled then deleted a channel and removed subscriber access\n";
             }
             const auto former_client = client_;
             const auto before_advanced = advanced_log_->toPlainText();

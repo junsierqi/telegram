@@ -2722,6 +2722,13 @@ backend::ConversationHistoryResult ControlPlaneClient::update_conversation_histo
     return parse_conversation_history_event(*response);
 }
 
+backend::ConversationHistoryResult ControlPlaneClient::delete_channel(const std::string& conversation_id) {
+    const std::string payload = "{\"conversation_id\":" + quote(conversation_id) + ",\"confirmed\":true}";
+    const auto response = send_and_wait("channel_delete_request", payload);
+    if (!response) return {{false, "transport_error", {}}, {}, false, std::nullopt};
+    return parse_conversation_history_event(*response);
+}
+
 RemoteInputAckResult ControlPlaneClient::remote_input_event(
     const std::string& remote_session_id,
     const std::string& kind,
