@@ -34,6 +34,8 @@ from .protocol import (
     EmailRegistrationCodeResponsePayload,
     EmailPasswordResetRequestPayload,
     EmailPasswordResetResponsePayload,
+    EmailAddressUpdateRequestPayload,
+    EmailAddressUpdateResponsePayload,
     LoginResponsePayload,
     RegisterRequestPayload,
     RegisterResponsePayload,
@@ -163,6 +165,7 @@ class ServerApplication:
         phone_otp_sender: Sender | None = None,
         email_sender: Callable[[str, str], None] | None = None,
         password_reset_sender: Callable[[str, str], None] | None = None,
+        email_update_sender: Callable[[str, str], None] | None = None,
     ) -> None:
         self.state = InMemoryState(
             state_file=state_file,
@@ -200,6 +203,9 @@ class ServerApplication:
         self.email_registration = EmailChallenge(email_sender, clock=self.clock)
         self.email_password_reset = EmailChallenge(
             password_reset_sender, unavailable=ErrorCode.EMAIL_RESET_UNAVAILABLE, clock=self.clock,
+        )
+        self.email_address_update = EmailChallenge(
+            email_update_sender, unavailable=ErrorCode.EMAIL_UPDATE_UNAVAILABLE, clock=self.clock,
         )
         self.observability = Observability(clock=self.clock)
         self.rate_limiter = RateLimiter()
@@ -323,7 +329,8 @@ class ServerApplication:
                 if limited is not None:
                     return limited
                 challenge = self.email_password_reset if reset_password else self.email_registration
-                length, ttl = challenge.request(address)
+                account_scope = self._email_account_id(address) if reset_password else ""
+                length, ttl = challenge.request(address, scope=account_scope)
                 return make_response(
                     MessageType.EMAIL_PASSWORD_RESET_CODE_RESPONSE if reset_password
                     else MessageType.EMAIL_REGISTRATION_CODE_RESPONSE,
@@ -345,9 +352,10 @@ class ServerApplication:
                 )
                 if limited is not None:
                     return limited
-                with self.email_password_reset.confirm(address, payload.email_code):
+                account_scope = self._email_account_id(address)
+                with self.email_password_reset.confirm(address, payload.email_code, scope=account_scope):
                     revoked = self.auth_service.reset_verified_email_password(
-                        address, payload.new_password, payload.two_fa_code,
+                        account_scope, address, payload.new_password, payload.two_fa_code,
                     )
                 self._forget_revoked_sessions(revoked)
                 return make_response(
@@ -497,6 +505,37 @@ class ServerApplication:
                 code=ErrorCode.SESSION_ACTOR_MISMATCH,
             )
 
+        if message_type in (MessageType.EMAIL_ADDRESS_UPDATE_CODE_REQUEST, MessageType.EMAIL_ADDRESS_UPDATE_REQUEST):
+            try:
+                address = canonical_email(payload.email)
+                limited = self._rate_check(
+                    op=message_type.value, key=session.user_id, correlation_id=correlation_id,
+                    session_id=session_id, actor_user_id=session.user_id,
+                )
+                if limited is not None:
+                    return limited
+                if message_type == MessageType.EMAIL_ADDRESS_UPDATE_CODE_REQUEST:
+                    assert isinstance(payload, EmailRegistrationCodeRequestPayload)
+                    length, ttl = self.email_address_update.request(address, scope=session.user_id)
+                    response_type = MessageType.EMAIL_ADDRESS_UPDATE_CODE_RESPONSE
+                    result = EmailRegistrationCodeResponsePayload(code_length=length, expires_in_seconds=ttl)
+                else:
+                    assert isinstance(payload, EmailAddressUpdateRequestPayload)
+                    with self.email_address_update.confirm(address, payload.email_code, scope=session.user_id):
+                        self.auth_service.update_verified_email(
+                            session.user_id, address, payload.password, payload.two_fa_code,
+                        )
+                    response_type = MessageType.EMAIL_ADDRESS_UPDATE_RESPONSE
+                    result = EmailAddressUpdateResponsePayload(email=address)
+                return make_response(
+                    response_type, correlation_id=correlation_id, session_id=session_id,
+                    actor_user_id=session.user_id, payload=result,
+                ).to_dict()
+            except ServiceError as exc:
+                return self._error_response(
+                    correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id, message=exc,
+                )
+
         if message_type == MessageType.PROFILE_GET_REQUEST:
             user = self.state.users[session.user_id]
             return make_response(
@@ -509,6 +548,7 @@ class ServerApplication:
                     username=user.public_username,
                     display_name=user.public_display_name,
                     avatar_attachment_id=user.avatar_attachment_id,
+                    email=user.email,
                 ),
             ).to_dict()
 
@@ -531,6 +571,7 @@ class ServerApplication:
                         username=user.public_username,
                         display_name=user.public_display_name,
                         avatar_attachment_id=user.avatar_attachment_id,
+                        email=user.email,
                     ),
                 ).to_dict()
             except ValueError as exc:
@@ -2415,6 +2456,9 @@ class ServerApplication:
             self.connection_registry.unregister(session_id)
             self.auth_service.invalidate_session_cache(session_id)
 
+    def _email_account_id(self, address: str) -> str:
+        return next((user.user_id for user in self.state.users.values() if user.email == address), "")
+
     def _fanout_to_conversation(
         self,
         *,
@@ -2740,6 +2784,7 @@ def create_app(
     phone_otp_sender: Sender | None = None,
     email_sender: Callable[[str, str], None] | None = None,
     password_reset_sender: Callable[[str, str], None] | None = None,
+    email_update_sender: Callable[[str, str], None] | None = None,
 ) -> ServerApplication:
     return ServerApplication(
         state_file=state_file,
@@ -2752,4 +2797,5 @@ def create_app(
         phone_otp_sender=phone_otp_sender,
         email_sender=email_sender,
         password_reset_sender=password_reset_sender,
+        email_update_sender=email_update_sender,
     )

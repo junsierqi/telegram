@@ -171,60 +171,61 @@ class AuthService:
         if not device_id.strip():
             raise ServiceError(ErrorCode.INVALID_REGISTRATION_PAYLOAD)
 
-        for existing in self._state.users.values():
-            if verified_email and existing.email == verified_email:
-                raise ServiceError(ErrorCode.EMAIL_TAKEN)
-            if not verified_email and existing.username.lower() == username.lower():
-                raise ServiceError(ErrorCode.USERNAME_TAKEN)
-        if device_id in self._state.devices:
-            raise ServiceError(ErrorCode.DEVICE_ID_TAKEN)
+        with self._credentials_lock:
+            for existing in self._state.users.values():
+                if verified_email and existing.email == verified_email:
+                    raise ServiceError(ErrorCode.EMAIL_TAKEN)
+                if not verified_email and existing.username.lower() == username.lower():
+                    raise ServiceError(ErrorCode.USERNAME_TAKEN)
+            if device_id in self._state.devices:
+                raise ServiceError(ErrorCode.DEVICE_ID_TAKEN)
 
-        session_id = self._new_session_id()
-        user_id = f"u_auto_{self._user_counter}"
-        self._user_counter += 1
-        self._state.users[user_id] = UserRecord(
-            user_id=user_id,
-            username=f"email:{user_id}" if verified_email else username,
-            password_hash=hash_password(password),
-            display_name=display_name,
-            email=verified_email,
-        )
-        self._state.devices[device_id] = DeviceRecord(
-            device_id=device_id,
-            user_id=user_id,
-            label=device_label or ("Desktop" if verified_email else username),
-            platform=platform,
-        )
+            session_id = self._new_session_id()
+            user_id = f"u_auto_{self._user_counter}"
+            self._user_counter += 1
+            self._state.users[user_id] = UserRecord(
+                user_id=user_id,
+                username=f"email:{user_id}" if verified_email else username,
+                password_hash=hash_password(password),
+                display_name=display_name,
+                email=verified_email,
+            )
+            self._state.devices[device_id] = DeviceRecord(
+                device_id=device_id,
+                user_id=user_id,
+                label=device_label or ("Desktop" if verified_email else username),
+                platform=platform,
+            )
 
-        now = self._clock()
-        self._state.sessions[session_id] = SessionRecord(
-            session_id=session_id,
-            user_id=user_id,
-            device_id=device_id,
-            last_seen_at=now,
-        )
-        try:
-            self._state.save_runtime_state()
-        except Exception:
-            self._state.sessions.pop(session_id, None)
-            self._state.devices.pop(device_id, None)
-            self._state.users.pop(user_id, None)
-            raise ServiceError(ErrorCode.UNKNOWN, "Could not save the account. Try again.") from None
-        self._write_session_cache(session_id, user_id, device_id, now)
-        return {
-            "session_id": session_id,
-            "user_id": user_id,
-            "display_name": display_name,
-            "device_id": device_id,
-        }
+            now = self._clock()
+            self._state.sessions[session_id] = SessionRecord(
+                session_id=session_id,
+                user_id=user_id,
+                device_id=device_id,
+                last_seen_at=now,
+            )
+            try:
+                self._state.save_runtime_state()
+            except Exception:
+                self._state.sessions.pop(session_id, None)
+                self._state.devices.pop(device_id, None)
+                self._state.users.pop(user_id, None)
+                raise ServiceError(ErrorCode.UNKNOWN, "Could not save the account. Try again.") from None
+            self._write_session_cache(session_id, user_id, device_id, now)
+            return {
+                "session_id": session_id,
+                "user_id": user_id,
+                "display_name": display_name,
+                "device_id": device_id,
+            }
 
-    def reset_verified_email_password(self, address: str, password: str, two_fa_code: str) -> list[str]:
+    def reset_verified_email_password(self, user_id: str, address: str, password: str, two_fa_code: str) -> list[str]:
         """Called after the dispatcher verifies a single-purpose email challenge."""
         if not isinstance(password, str) or len(password) < MIN_PASSWORD_LENGTH:
             raise ServiceError(ErrorCode.WEAK_PASSWORD)
         with self._credentials_lock:
-            user = next((user for user in self._state.users.values() if user.email == address), None)
-            if user is None:
+            user = self._state.users.get(user_id)
+            if user is None or user.email != address:
                 raise ServiceError(ErrorCode.INVALID_EMAIL_CODE)
             require_second_factor(user, two_fa_code, self._clock())
             new_hash = hash_password(password)
@@ -240,6 +241,22 @@ class AuthService:
                 self._state.sessions.update(sessions)
                 raise ServiceError(ErrorCode.UNKNOWN, "Could not save the new password. Try again.") from None
             return list(sessions)
+
+    def update_verified_email(self, user_id: str, address: str, password: str, two_fa_code: str) -> None:
+        with self._credentials_lock:
+            user = self._state.users.get(user_id)
+            if user is None or not isinstance(password, str) or not verify_password(password, user.password_hash):
+                raise ServiceError(ErrorCode.INVALID_CREDENTIALS)
+            require_second_factor(user, two_fa_code, self._clock())
+            if any(other.user_id != user_id and other.email == address for other in self._state.users.values()):
+                raise ServiceError(ErrorCode.EMAIL_TAKEN)
+            previous = user.email
+            user.email = address
+            try:
+                self._state.save_runtime_state()
+            except Exception:
+                user.email = previous
+                raise ServiceError(ErrorCode.UNKNOWN, "Could not save the new email. Try again.") from None
 
     def resolve_session(self, session_id: str) -> SessionRecord:
         # Numeric legacy IDs are guessable, including persisted or cached IDs.

@@ -130,11 +130,68 @@ def check_registration_transaction():
     assert len(app.state.users) == len(app.state.devices) == len(app.state.sessions) == 1
 
 
+def check_existing_account_email_update(**storage):
+    mailbox = {}
+    reset_mailbox = {}
+    clock = FakeClock()
+    app = ServerApplication(clock=clock, email_update_sender=mailbox.__setitem__,
+                            password_reset_sender=reset_mailbox.__setitem__, **storage)
+    address = "bind@example.test"
+    updated_address = "updated@example.test"
+    login = MessageType.LOGIN_REQUEST
+    send_code = MessageType.EMAIL_ADDRESS_UPDATE_CODE_REQUEST
+    update = MessageType.EMAIL_ADDRESS_UPDATE_REQUEST
+    alice = dispatch(app, login, {"username": "alice", "password": "alice_pw", "device_id": "email-alice"})["payload"]
+    bob = dispatch(app, login, {"username": "bob", "password": "bob_pw", "device_id": "email-bob"})["payload"]
+    assert dispatch(app, send_code, {"email": address})["payload"]["code"] == "invalid_session"
+    assert dispatch(app, send_code, {"email": address}, alice)["type"] == "email_address_update_code_response"
+    alice_code = {"email": address.upper(), "email_code": mailbox[address], "password": "alice_pw"}
+    assert dispatch(app, update, {**alice_code, "password": "bob_pw"}, bob)["payload"]["code"] == "invalid_email_code"
+    assert dispatch(app, update, {**alice_code, "password": "wrong"}, alice)["payload"]["code"] == "invalid_credentials"
+    assert dispatch(app, update, alice_code, alice)["payload"]["email"] == address
+    assert dispatch(app, MessageType.PROFILE_GET_REQUEST, {}, alice)["payload"]["email"] == address
+    assert dispatch(app, MessageType.PROFILE_GET_REQUEST, {}, bob)["payload"]["email"] == ""
+    assert not dispatch(app, MessageType.USER_SEARCH_REQUEST, {"query": address}, bob)["payload"]["results"]
+
+    assert dispatch(app, MessageType.EMAIL_PASSWORD_RESET_CODE_REQUEST, {"email": address})["type"] == (
+        "email_password_reset_code_response"
+    )
+    stale_reset_code = reset_mailbox[address]
+    assert dispatch(app, send_code, {"email": address}, bob)["type"] == "email_address_update_code_response"
+    bob_code = {"email": address, "email_code": mailbox[address], "password": "bob_pw"}
+    assert dispatch(app, update, bob_code, bob)["payload"]["code"] == "email_taken"
+
+    secret, _ = app.two_fa_service.begin_enable(alice["user_id"])
+    factor = generate_totp_code(secret, at=clock())
+    app.two_fa_service.confirm_enable(alice["user_id"], factor)
+    assert dispatch(app, send_code, {"email": updated_address}, alice)["type"] == "email_address_update_code_response"
+    changed = {"email": updated_address, "email_code": mailbox[updated_address], "password": "alice_pw"}
+    assert dispatch(app, update, changed, alice)["payload"]["code"] == "two_fa_required"
+    assert dispatch(app, update, {**changed, "two_fa_code": factor}, alice)["payload"]["email"] == updated_address
+    assert dispatch(app, update, bob_code, bob)["payload"]["email"] == address
+    stale = dispatch(app, MessageType.EMAIL_PASSWORD_RESET_REQUEST, {
+        "email": address, "email_code": stale_reset_code, "new_password": "fixture-stale-password",
+    })
+    assert stale["payload"]["code"] == "invalid_email_code"
+
+    if storage:
+        app = ServerApplication(clock=clock, **storage)
+    alice_login = {"username": updated_address, "password": "alice_pw", "device_id": "email-alice", "two_fa_code": factor}
+    assert dispatch(app, login, alice_login)["payload"]["user_id"] == alice["user_id"]
+    assert dispatch(app, login, {**alice_login, "username": "alice"})["payload"]["user_id"] == alice["user_id"]
+    assert dispatch(app, login, {**alice_login, "username": address})["payload"]["code"] == "invalid_credentials"
+    bob_login = {"username": address, "password": "bob_pw", "device_id": "email-bob"}
+    assert dispatch(app, login, bob_login)["payload"]["user_id"] == bob["user_id"]
+
+
 if __name__ == "__main__":
     check_delivery()
     check_registration()
     check_registration_transaction()
+    check_existing_account_email_update()
     with TemporaryDirectory(prefix="email-registration-") as directory:
         check_registration(state_file=str(Path(directory) / "state.json"))
         check_registration(db_file=str(Path(directory) / "state.sqlite3"))
-    print("[ok] verified email registration, sign-in, privacy, 2FA and durable reload")
+        check_existing_account_email_update(state_file=str(Path(directory) / "address-update.json"))
+        check_existing_account_email_update(db_file=str(Path(directory) / "address-update.sqlite3"))
+    print("[ok] verified email registration, sign-in, binding, address changes, privacy, 2FA and durable reload")

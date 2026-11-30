@@ -77,6 +77,7 @@ class ErrorCode(StrEnum):
     EMAIL_TAKEN = "email_taken"
     EMAIL_REGISTRATION_UNAVAILABLE = "email_registration_unavailable"
     EMAIL_RESET_UNAVAILABLE = "email_reset_unavailable"
+    EMAIL_UPDATE_UNAVAILABLE = "email_update_unavailable"
     EMAIL_DELIVERY_FAILED = "email_delivery_failed"
     RATE_LIMITED = "rate_limited"
     TWO_FA_ALREADY_ENABLED = "two_fa_already_enabled"
@@ -173,6 +174,7 @@ _ERROR_MESSAGES: dict[ErrorCode, str] = {
     ErrorCode.EMAIL_TAKEN: "This email already has an account. Sign in instead.",
     ErrorCode.EMAIL_REGISTRATION_UNAVAILABLE: "Email registration is unavailable on this server.",
     ErrorCode.EMAIL_RESET_UNAVAILABLE: "Password reset by email is unavailable on this server.",
+    ErrorCode.EMAIL_UPDATE_UNAVAILABLE: "Email changes are unavailable on this server.",
     ErrorCode.EMAIL_DELIVERY_FAILED: "Could not send the verification email. Wait before retrying.",
     ErrorCode.RATE_LIMITED: "Too many requests for this session; slow down and retry.",
     ErrorCode.TWO_FA_ALREADY_ENABLED: "Two-factor authentication is already enabled for this account.",
@@ -225,6 +227,10 @@ class MessageType(StrEnum):
     EMAIL_PASSWORD_RESET_CODE_RESPONSE = "email_password_reset_code_response"
     EMAIL_PASSWORD_RESET_REQUEST = "email_password_reset_request"
     EMAIL_PASSWORD_RESET_RESPONSE = "email_password_reset_response"
+    EMAIL_ADDRESS_UPDATE_CODE_REQUEST = "email_address_update_code_request"
+    EMAIL_ADDRESS_UPDATE_CODE_RESPONSE = "email_address_update_code_response"
+    EMAIL_ADDRESS_UPDATE_REQUEST = "email_address_update_request"
+    EMAIL_ADDRESS_UPDATE_RESPONSE = "email_address_update_response"
     REGISTER_REQUEST = "register_request"
     REGISTER_RESPONSE = "register_response"
     PROFILE_GET_REQUEST = "profile_get_request"
@@ -483,6 +489,19 @@ class EmailPasswordResetResponsePayload:
 
 
 @dataclass(slots=True)
+class EmailAddressUpdateRequestPayload:
+    email: str
+    email_code: str
+    password: str
+    two_fa_code: str = ""
+
+
+@dataclass(slots=True)
+class EmailAddressUpdateResponsePayload:
+    email: str
+
+
+@dataclass(slots=True)
 class RegisterResponsePayload:
     session_id: str
     user_id: str
@@ -501,6 +520,7 @@ class ProfileResponsePayload:
     username: str
     display_name: str
     avatar_attachment_id: str = ""  # M101
+    email: str = ""
 
 
 @dataclass(slots=True)
@@ -1647,11 +1667,17 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         )
     if message_type == MessageType.ATTACHMENT_FETCH_REQUEST:
         return AttachmentFetchRequestPayload(attachment_id=payload["attachment_id"])
-    if message_type in (MessageType.EMAIL_REGISTRATION_CODE_REQUEST, MessageType.EMAIL_PASSWORD_RESET_CODE_REQUEST):
+    if message_type in (MessageType.EMAIL_REGISTRATION_CODE_REQUEST, MessageType.EMAIL_PASSWORD_RESET_CODE_REQUEST,
+                        MessageType.EMAIL_ADDRESS_UPDATE_CODE_REQUEST):
         return EmailRegistrationCodeRequestPayload(email=payload["email"])
     if message_type == MessageType.EMAIL_PASSWORD_RESET_REQUEST:
         return EmailPasswordResetRequestPayload(
             email=payload["email"], email_code=payload["email_code"], new_password=payload["new_password"],
+            two_fa_code=payload.get("two_fa_code", ""),
+        )
+    if message_type == MessageType.EMAIL_ADDRESS_UPDATE_REQUEST:
+        return EmailAddressUpdateRequestPayload(
+            email=payload["email"], email_code=payload["email_code"], password=payload["password"],
             two_fa_code=payload.get("two_fa_code", ""),
         )
     if message_type == MessageType.REGISTER_REQUEST:
