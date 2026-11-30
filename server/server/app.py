@@ -26,6 +26,7 @@ from .protocol import (
     ContactTargetRequestPayload,
     ConversationCreateRequestPayload,
     ConversationOpenDirectRequestPayload,
+    SavedMessagesHistoryUpdateRequestPayload,
     ChannelLookupRequestPayload,
     ChannelUsernameUpdateRequestPayload,
     ChannelProfileUpdateRequestPayload,
@@ -1747,6 +1748,28 @@ class ServerApplication:
                 return make_response(
                     MessageType.CONVERSATION_UPDATED, correlation_id=correlation_id,
                     session_id=session_id, actor_user_id=session.user_id, payload=descriptor,
+                ).to_dict()
+            except ServiceError as exc:
+                return self._error_response(
+                    correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id, message=exc,
+                )
+
+        if message_type == MessageType.SAVED_MESSAGES_HISTORY_UPDATE_REQUEST:
+            try:
+                assert isinstance(payload, SavedMessagesHistoryUpdateRequestPayload)
+                updated = self.chat_service.clear_saved_messages(
+                    payload.conversation_id, session.user_id, payload.remove_conversation,
+                )
+                if updated.conversation is not None:
+                    self._apply_conversation_preferences(session.user_id, updated.conversation)
+                self._fanout_to_users(
+                    user_ids=[session.user_id], origin_session_id=session_id, actor_user_id=session.user_id,
+                    message_type=MessageType.SAVED_MESSAGES_HISTORY_UPDATED, payload=updated,
+                    correlation_id=f"push_saved_history_{updated.conversation_id}",
+                )
+                return make_response(
+                    MessageType.SAVED_MESSAGES_HISTORY_UPDATED, correlation_id=correlation_id,
+                    session_id=session_id, actor_user_id=session.user_id, payload=updated,
                 ).to_dict()
             except ServiceError as exc:
                 return self._error_response(

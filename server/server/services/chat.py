@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import binascii
 import heapq
+from dataclasses import replace
 import hashlib
 import re
 import secrets
@@ -31,6 +32,7 @@ from ..protocol import (
     MessagePinUpdatedPayload,
     MessageSearchResultDescriptor,
     ScheduledMessagesResponsePayload,
+    SavedMessagesHistoryUpdatedPayload,
     MessageReadUpdatePayload,
     MessageReactionUpdatedPayload,
     ServiceError,
@@ -187,7 +189,7 @@ class ChatService:
         scheduled_at_ms = max(0, int(scheduled_at_ms or 0))
         is_scheduled = scheduled_at_ms > now_ms
         message = {
-            "message_id": self._allocate_message_id(),
+            "message_id": self._allocate_message_id(conversation),
             "sender_user_id": sender_user_id,
             "text": text,
             "created_at_ms": scheduled_at_ms if is_scheduled else now_ms,
@@ -266,13 +268,13 @@ class ChatService:
         )
         now_ms = self._now_ms()
         user_message = {
-            "message_id": self._allocate_message_id(),
+            "message_id": self._allocate_message_id(conversation),
             "sender_user_id": sender_user_id,
             "text": normalized,
             "created_at_ms": now_ms,
         }
         service_message = {
-            "message_id": self._allocate_message_id(),
+            "message_id": self._allocate_message_id(conversation),
             "sender_user_id": "telegram",
             "text": reply_text,
             "created_at_ms": now_ms + 1,
@@ -517,8 +519,7 @@ class ChatService:
         # write through the blob store when it has a backing root, otherwise
         # keep the bytes inline so fetch_attachment can still serve them.
         decoded = bytes(session.buffer)
-        attachment_id = f"att_{self._attachment_counter}"
-        self._attachment_counter += 1
+        attachment_id = self._allocate_attachment_id(conversation)
         storage_key = self._attachment_store.put(attachment_id, decoded)
         inline_b64 = "" if storage_key else base64.b64encode(decoded).decode("ascii")
         self._state.attachments[attachment_id] = AttachmentRecord(
@@ -531,7 +532,7 @@ class ChatService:
             content_b64=inline_b64,
             storage_key=storage_key,
         )
-        message_id = self._allocate_message_id()
+        message_id = self._allocate_message_id(conversation)
         message = {
             "message_id": message_id,
             "sender_user_id": user_id,
@@ -581,8 +582,7 @@ class ChatService:
         if len(decoded) > MAX_ATTACHMENT_SIZE_BYTES:
             raise ServiceError(ErrorCode.ATTACHMENT_TOO_LARGE)
 
-        attachment_id = f"att_{self._attachment_counter}"
-        self._attachment_counter += 1
+        attachment_id = self._allocate_attachment_id(conversation)
         storage_key = self._attachment_store.put(attachment_id, decoded)
         self._state.attachments[attachment_id] = AttachmentRecord(
             attachment_id=attachment_id,
@@ -595,7 +595,7 @@ class ChatService:
             storage_key=storage_key,
         )
 
-        message_id = self._allocate_message_id()
+        message_id = self._allocate_message_id(conversation)
         message = {
             "message_id": message_id,
             "sender_user_id": sender_user_id,
@@ -645,7 +645,14 @@ class ChatService:
             raise ServiceError(ErrorCode.UNKNOWN_ATTACHMENT)
         conversation = self._state.conversations.get(attachment.conversation_id)
         if conversation is None or requester_user_id not in conversation.participant_user_ids:
-            raise ServiceError(ErrorCode.ATTACHMENT_ACCESS_DENIED)
+            visible_copy = any(
+                requester_user_id in peer.participant_user_ids and any(
+                    entry.get("attachment_id") == attachment_id and not entry.get("deleted")
+                    and not entry.get("scheduled") for entry in peer.messages
+                ) for peer in self._state.conversations.copy().values()
+            )
+            if not visible_copy:
+                raise ServiceError(ErrorCode.ATTACHMENT_ACCESS_DENIED)
         content_b64 = attachment.content_b64
         if attachment.storage_key:
             content_b64 = base64.b64encode(
@@ -845,8 +852,11 @@ class ChatService:
                            key=lambda conversation: conversation.conversation_id, default=None)
             if existing is not None:
                 return self._descriptor(existing, viewer_user_id=actor), []
-            conversation_id = f"conv_{self._conversation_counter}"
-            self._conversation_counter += 1
+            if actor == target:
+                conversation_id = "conv_" + secrets.token_hex(16)
+            else:
+                conversation_id = f"conv_{self._conversation_counter}"
+                self._conversation_counter += 1
             conversation = ConversationRecord(conversation_id=conversation_id, participant_user_ids=participants,
                                               messages=[], peer_kind="user")
             self._state.conversations[conversation_id] = conversation
@@ -857,6 +867,80 @@ class ChatService:
                 raise ServiceError(ErrorCode.UNKNOWN, "Could not open the chat. Try again.") from None
             updates = [(user, self._descriptor(conversation, viewer_user_id=user)) for user in participants]
             return updates[0][1], updates
+
+    def clear_saved_messages(self, conversation_id: str, actor: str, remove: bool) -> SavedMessagesHistoryUpdatedPayload:
+        if type(remove) is not bool:
+            raise ServiceError(ErrorCode.INVALID_CONVERSATION_KIND)
+        with self._membership_lock, self._delivery_lock, self._state.conversation_preferences_lock:
+            conversation = self._require_participant(conversation_id, actor)
+            if conversation.effective_peer_kind != "user" or conversation.participant_user_ids != [actor]:
+                raise ServiceError(ErrorCode.CONVERSATION_ACCESS_DENIED)
+            pending = [message for message in conversation.messages
+                       if not remove and message.get("scheduled") and not message.get("deleted")]
+            removed_ids = {str(message.get("attachment_id", "")) for message in conversation.messages}
+            if remove:
+                removed_ids.update(key for key, attachment in self._state.attachments.copy().items()
+                                   if attachment.conversation_id == conversation_id)
+            old_history = conversation.messages, conversation.read_markers, conversation.changes, conversation.change_seq
+            queue_key = (actor, conversation_id)
+            records = (self._state.drafts, self._state.conversation_mutes)
+            previous = [mapping.get(queue_key) for mapping in records]
+            flags = (self._state.pinned_conversations, self._state.archived_conversations)
+            previous_flags = [set(mapping[actor]) if actor in mapping else None for mapping in flags]
+            if remove:
+                self._state.conversations.pop(conversation_id)
+                for mapping in records:
+                    mapping.pop(queue_key, None)
+                for mapping in flags:
+                    if actor in mapping:
+                        mapping[actor].discard(conversation_id)
+                        if not mapping[actor]:
+                            mapping.pop(actor)
+            else:
+                conversation.messages = pending
+                conversation.read_markers = {}
+                conversation.changes = []
+                conversation.change_seq += 1
+            referenced = {}
+            for record in sorted(self._state.conversations.copy().values(), key=lambda item: item.conversation_id):
+                for message in record.messages:
+                    attachment_id = message.get("attachment_id")
+                    if attachment_id in removed_ids and not message.get("deleted"):
+                        referenced.setdefault(attachment_id, record.conversation_id)
+            orphaned = {key: self._state.attachments[key] for key in removed_ids - referenced.keys() if key in self._state.attachments}
+            moved = {}
+            for key in orphaned:
+                self._state.attachments.pop(key)
+            if remove:
+                for key, retained_conversation in referenced.items():
+                    attachment = self._state.attachments.get(key)
+                    if attachment is not None and attachment.conversation_id == conversation_id:
+                        moved[key] = attachment
+                        self._state.attachments[key] = replace(attachment, conversation_id=retained_conversation)
+            try:
+                self._state.save_runtime_state()
+            except Exception:
+                self._state.attachments.update(orphaned)
+                self._state.attachments.update(moved)
+                if remove:
+                    self._state.conversations[conversation_id] = conversation
+                    for mapping, value in zip(records, previous):
+                        if value is not None:
+                            mapping[queue_key] = value
+                    for mapping, value in zip(flags, previous_flags):
+                        if value is not None:
+                            mapping[actor] = value
+                else:
+                    conversation.messages, conversation.read_markers, conversation.changes, conversation.change_seq = old_history
+                raise ServiceError(ErrorCode.UNKNOWN, "Could not clear Saved Messages. Try again.") from None
+        for record in orphaned.values():
+            try:
+                self._attachment_store.discard(record.storage_key)
+            except OSError:
+                pass  # Bytes are no longer addressable from the durable attachment index.
+        return SavedMessagesHistoryUpdatedPayload(
+            conversation_id, remove, None if remove else self._descriptor(conversation, viewer_user_id=actor),
+        )
 
     def add_participant(
         self, *, conversation_id: str, actor_user_id: str, new_user_id: str
@@ -1351,7 +1435,7 @@ class ChatService:
         if not text.strip() and not source.get("attachment_id"):
             raise ServiceError(ErrorCode.EMPTY_MESSAGE)
         message = {
-            "message_id": self._allocate_message_id(),
+            "message_id": self._allocate_message_id(target_conversation),
             "sender_user_id": actor_user_id,
             "text": text,
             "created_at_ms": self._now_ms(),
@@ -1872,11 +1956,21 @@ class ChatService:
     def _now_ms(self) -> int:
         return int(time.time() * 1000)
 
-    def _allocate_message_id(self) -> str:
+    def _allocate_message_id(self, conversation: ConversationRecord) -> str:
+        if conversation.effective_peer_kind == "user" and len(conversation.participant_user_ids) == 1:
+            return "msg_" + secrets.token_hex(16)
         with self._delivery_lock:
             message_id = f"msg_{self._message_counter}"
             self._message_counter += 1
             return message_id
+
+    def _allocate_attachment_id(self, conversation: ConversationRecord) -> str:
+        if conversation.effective_peer_kind == "user" and len(conversation.participant_user_ids) == 1:
+            return "att_" + secrets.token_hex(16)
+        with self._delivery_lock:
+            attachment_id = f"att_{self._attachment_counter}"
+            self._attachment_counter += 1
+            return attachment_id
 
     def _next_message_counter(self) -> int:
         highest = 1
