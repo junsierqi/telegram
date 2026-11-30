@@ -85,6 +85,7 @@ class ErrorCode(StrEnum):
     BUSINESS_LINK_CONFLICT = "business_link_conflict"
     BUSINESS_LINK_MISSING = "business_link_missing"
     BUSINESS_INTRO_CONFLICT = "business_intro_conflict"
+    BUSINESS_LOCATION_CONFLICT = "business_location_conflict"
     GROUP_MEMBER_TAG_CONFLICT = "group_member_tag_conflict"
     STORY_ALBUM_CONFLICT = "story_album_conflict"
     CONTACT_SELF_NOT_ALLOWED = "contact_self_not_allowed"
@@ -453,6 +454,10 @@ class MessageType(StrEnum):
     BUSINESS_INTRO_UPDATE_REQUEST = "business_intro_update_request"
     BUSINESS_INTRO_RESPONSE = "business_intro_response"
     BUSINESS_INTRO_CHANGED = "business_intro_changed"
+    BUSINESS_LOCATION_GET_REQUEST = "business_location_get_request"
+    BUSINESS_LOCATION_UPDATE_REQUEST = "business_location_update_request"
+    BUSINESS_LOCATION_RESPONSE = "business_location_response"
+    BUSINESS_LOCATION_CHANGED = "business_location_changed"
     BUSINESS_TIMEZONES_REQUEST = "business_timezones_request"
     BUSINESS_TIMEZONES_RESPONSE = "business_timezones_response"
     PEER_BUSINESS_HOURS_REQUEST = "peer_business_hours_request"
@@ -988,6 +993,14 @@ class BusinessIntroUpdateRequestPayload:
     title: str
     description: str
     greeting_icon: str
+    revision: int
+
+
+@dataclass(slots=True)
+class BusinessLocationUpdateRequestPayload:
+    address: str
+    latitude_e6: int | None
+    longitude_e6: int | None
     revision: int
 
 
@@ -2412,11 +2425,15 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
     if message_type in (MessageType.BUSINESS_LINK_MUTATE_REQUEST, MessageType.BUSINESS_LINK_RESOLVE_REQUEST):
         return BusinessLinkRequestPayload(payload.get("id", ""), payload.get("operation", ""), payload.get("revision", -1),
                                           payload.get("title", ""), payload.get("text", ""), payload.get("formatting"))
-    if message_type in (MessageType.BUSINESS_LINKS_GET_REQUEST, MessageType.BUSINESS_INTRO_GET_REQUEST):
+    if message_type in (MessageType.BUSINESS_LINKS_GET_REQUEST, MessageType.BUSINESS_INTRO_GET_REQUEST,
+                        MessageType.BUSINESS_LOCATION_GET_REQUEST):
         return {}
     if message_type == MessageType.BUSINESS_INTRO_UPDATE_REQUEST:
         return BusinessIntroUpdateRequestPayload(payload.get("title", ""), payload.get("description", ""),
                                                  payload.get("greeting_icon", ""), payload.get("revision", -1))
+    if message_type == MessageType.BUSINESS_LOCATION_UPDATE_REQUEST:
+        return BusinessLocationUpdateRequestPayload(payload.get("address", ""), payload.get("latitude_e6"),
+                                                     payload.get("longitude_e6"), payload.get("revision", -1))
     if message_type == MessageType.QUICK_REPLY_SEND_REQUEST:
         return QuickReplySendRequestPayload(
             payload.get("conversation_id", ""), payload.get("id", ""),

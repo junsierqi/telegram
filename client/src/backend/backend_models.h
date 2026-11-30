@@ -843,6 +843,21 @@ struct BusinessIntro : AckResult {
     bool premium = false;
 };
 
+struct BusinessLocationFields {
+    std::string address;
+    std::optional<int> latitude_e6;
+    std::optional<int> longitude_e6;
+};
+
+struct BusinessLocationUpdate : BusinessLocationFields {
+    long long revision = 0;
+};
+
+struct BusinessLocation : AckResult {
+    BusinessLocationUpdate location;
+    bool premium = false;
+};
+
 struct PeerBusinessHours : AckResult {
     bool available = false;
     bool open_now = false;
@@ -855,6 +870,7 @@ struct PeerProfileDetails : AckResult {
     std::string emoji_status;
     long long emoji_expires_at_ms = 0;
     BusinessIntroFields business_intro;
+    BusinessLocationFields business_location;
 };
 
 struct BusinessTimezone {

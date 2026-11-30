@@ -258,6 +258,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "desktop configured both Business automatic replies and received the live deliveries" in result.stdout
             assert "desktop created, opened and revoked Business chat links against the service" in result.stdout
             assert "desktop saved and reset its start page and displayed the peer's welcome in an empty chat" in result.stdout
+            assert "desktop saved a Business location and read, copied and hid an authorized peer address" in result.stdout
             assert "desktop set timed and permanent emoji status and cleared the saved state" in result.stdout
             assert "desktop created, reopened and renamed a durable rich quick reply" in result.stdout
             assert "desktop used a partial slash command to send the full rich quick reply to a real private chat" in result.stdout
@@ -507,6 +508,10 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             "title": "", "description": "", "greeting_icon": "", "revision": 2,
         }
         assert restored.account_features["u_bob"]["business_intro"]["title"] == "Bob's start page"
+        assert restored.account_features["u_alice"]["business_location"] == {
+            "address": "Desktop Studio\n101 Main Street", "latitude_e6": 0, "longitude_e6": -122123456, "revision": 1,
+        }
+        assert restored.account_features["u_bob"]["business_location"]["address"] == ""
         report, = [record for record in restored.conversation_reports
                    if record["comment"] == "Report this post from the actual desktop menu"]
         reported_post, = [message for message in joined_fixture.messages if message["text"] == "Broadcast from the owner"]
@@ -514,7 +519,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert report["message_ids"] == [reported_post["message_id"]]
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        scenarios = 71 + int(native_audio) + int(native_video) + int(native_share)
+        scenarios = 72 + int(native_audio) + int(native_video) + int(native_share)
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:

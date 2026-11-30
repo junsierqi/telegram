@@ -2784,6 +2784,37 @@ backend::BusinessIntro ControlPlaneClient::business_intro(const std::optional<ba
     return result;
 }
 
+static backend::BusinessLocationFields read_business_location(const JsonObject& body) {
+    backend::BusinessLocationFields location;
+    location.address = extract_string(body, "address");
+    const auto* latitude = find_member(body, "latitude_e6");
+    const auto* longitude = find_member(body, "longitude_e6");
+    const auto* lat = latitude ? std::get_if<double>(&latitude->storage) : nullptr;
+    const auto* lon = longitude ? std::get_if<double>(&longitude->storage) : nullptr;
+    if (lat && lon && *lat >= -90'000'000 && *lat <= 90'000'000 && *lon >= -180'000'000 && *lon <= 180'000'000
+        && int(*lat) == *lat && int(*lon) == *lon) {
+        location.latitude_e6 = int(*lat);
+        location.longitude_e6 = int(*lon);
+    }
+    return location;
+}
+
+backend::BusinessLocation ControlPlaneClient::business_location(const std::optional<backend::BusinessLocationUpdate>& update) {
+    const auto payload = update ? "{\"revision\":" + std::to_string(update->revision)
+        + ",\"address\":" + quote(update->address)
+        + ",\"latitude_e6\":" + (update->latitude_e6 ? std::to_string(*update->latitude_e6) : "null")
+        + ",\"longitude_e6\":" + (update->longitude_e6 ? std::to_string(*update->longitude_e6) : "null") + '}' : "{}";
+    backend::BusinessLocation result;
+    const auto body = parse_domain_response(send_and_wait(update ? "business_location_update_request" : "business_location_get_request",
+        payload), "business_location_response", result);
+    if (!body) return result;
+    static_cast<backend::BusinessLocationFields&>(result.location) = read_business_location(*body);
+    result.location.revision = extract_number(*body, "revision");
+    result.premium = extract_bool(*body, "premium");
+    result.ok = true;
+    return result;
+}
+
 backend::BusinessTimezones ControlPlaneClient::business_timezones() {
     backend::BusinessTimezones result;
     const auto body = parse_domain_response(send_and_wait("business_timezones_request", "{}"), "business_timezones_response", result);
@@ -2835,6 +2866,8 @@ backend::PeerProfileDetails ControlPlaneClient::peer_profile_details(const std::
     result.emoji_expires_at_ms = extract_number(*emoji->as_object(), "expires_at_ms");
     if (const auto* entry = find_member(*body, "business_intro"); entry && entry->is_object())
         result.business_intro = read_business_intro(*entry->as_object());
+    if (const auto* entry = find_member(*body, "business_location"); entry && entry->is_object())
+        result.business_location = read_business_location(*entry->as_object());
     result.ok = result.business_hours.ok;
     return result;
 }

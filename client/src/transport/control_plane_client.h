@@ -284,6 +284,7 @@ public:
     [[nodiscard]] backend::BusinessLinks business_links(const std::optional<backend::BusinessLinkMutation>& update = {}) override;
     [[nodiscard]] backend::BusinessLinkResolution resolve_business_link(const std::string& id) override;
     [[nodiscard]] backend::BusinessIntro business_intro(const std::optional<backend::BusinessIntroUpdate>& update = {}) override;
+    [[nodiscard]] backend::BusinessLocation business_location(const std::optional<backend::BusinessLocationUpdate>& update = {}) override;
     [[nodiscard]] backend::BusinessTimezones business_timezones() override;
     [[nodiscard]] backend::PeerBusinessHours peer_business_hours(const std::string& conversation_id) override;
     [[nodiscard]] backend::PeerProfileDetails peer_profile_details(const std::string& conversation_id) override;

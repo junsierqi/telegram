@@ -98,6 +98,8 @@
 #include <QCursor>
 #include <QFile>
 #include <QComboBox>
+#include <QDoubleSpinBox>
+#include <QFormLayout>
 #include <QDialog>
 #include <QDir>
 #include <QFileDialog>
@@ -8797,6 +8799,27 @@ public:
         });
         detail_business_hours_section_->hide();
         info_layout->addWidget(detail_business_hours_section_);
+        detail_business_location_section_ = new QWidget();
+        detail_business_location_section_->setObjectName("detailBusinessLocationSection");
+        auto* location_layout = new QVBoxLayout(detail_business_location_section_);
+        location_layout->setContentsMargins(22, 8, 20, 12);
+        location_layout->setSpacing(4);
+        detail_business_location_address_ = new QLabel();
+        detail_business_location_address_->setObjectName("detailBusinessLocationAddress");
+        detail_business_location_address_->setTextFormat(Qt::PlainText);
+        detail_business_location_address_->setWordWrap(true);
+        detail_business_location_address_->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
+        location_layout->addWidget(detail_business_location_address_);
+        auto* copy_address = new NativeBoxButton("Copy address");
+        copy_address->setObjectName("detailCopyBusinessAddress");
+        location_layout->addWidget(copy_address, 0, Qt::AlignLeft);
+        connect(copy_address, &QPushButton::clicked, this, [this] {
+            if (!detail_business_location_section_->isVisible() || detail_business_location_address_->text().isEmpty()) return;
+            QApplication::clipboard()->setText(detail_business_location_address_->text());
+            show_native_toast("Address copied.");
+        });
+        detail_business_location_section_->hide();
+        info_layout->addWidget(detail_business_location_section_);
 
         detail_project_stories_ = new NativeSettingsRow("Stories", {}, line_icon("story_recent", 22, native_settings_muted_ink()));
         detail_project_stories_->setObjectName("detailProjectStories");
@@ -20982,6 +21005,108 @@ protected:
         present_dialog(sheet.dialog); state->refresh(); return sheet.dialog;
     }
 
+    QDialog* show_project_business_location() {
+        auto sheet = native_settings_sheet("Business Location", "projectBusinessLocationModal", 475);
+        const auto page = QPointer<QDialog>(sheet.dialog);
+        auto* form = new QWidget();
+        auto* fields = new QVBoxLayout(form);
+        fields->setContentsMargins(22, 8, 22, 14);
+        auto* address = new QPlainTextEdit();
+        address->setAccessibleName("Business address");
+        address->setPlaceholderText("Enter your business address");
+        address->setObjectName("projectBusinessLocationAddress");
+        address->setFixedHeight(84);
+        fields->addWidget(address);
+        auto* use_coordinates = new NativeCheckBox("Include coordinates");
+        use_coordinates->setObjectName("projectBusinessLocationCoordinates");
+        fields->addWidget(use_coordinates);
+        auto* coordinates = new QWidget();
+        auto* point = new QFormLayout(coordinates);
+        point->setContentsMargins(0, 0, 0, 0);
+        auto* latitude = new QDoubleSpinBox();
+        auto* longitude = new QDoubleSpinBox();
+        latitude->setObjectName("projectBusinessLocationLatitude");
+        longitude->setObjectName("projectBusinessLocationLongitude");
+        latitude->setRange(-90, 90);
+        longitude->setRange(-180, 180);
+        latitude->setDecimals(6);
+        longitude->setDecimals(6);
+        point->addRow("Latitude", latitude);
+        point->addRow("Longitude", longitude);
+        fields->addWidget(coordinates);
+        coordinates->hide();
+        connect(use_coordinates, &QCheckBox::toggled, coordinates, &QWidget::setVisible);
+        auto* status = new QLabel("Loading your business location…");
+        status->setObjectName("projectBusinessLocationStatus");
+        status->setTextFormat(Qt::PlainText);
+        status->setWordWrap(true);
+        fields->addWidget(status);
+        auto* buttons = new QHBoxLayout();
+        auto* clear = new NativeBoxButton("Clear");
+        clear->setObjectName("projectBusinessLocationClear");
+        auto* save = new NativeBoxButton("Save");
+        save->setObjectName("projectBusinessLocationSave");
+        buttons->addWidget(clear);
+        buttons->addStretch();
+        buttons->addWidget(save);
+        fields->addLayout(buttons);
+        sheet.body->addWidget(form);
+        sheet.body->addStretch();
+        const auto set_available = [address, use_coordinates, coordinates, clear, save](bool available) {
+            for (auto* control : {static_cast<QWidget*>(address), static_cast<QWidget*>(use_coordinates), coordinates,
+                    static_cast<QWidget*>(clear), static_cast<QWidget*>(save)}) control->setEnabled(available);
+        };
+        const auto revision = std::make_shared<long long>(0);
+        set_available(false);
+        present_dialog(page);
+        run_project_invite_task(page, [](auto& api) { return api.business_location(); },
+            [status, address, use_coordinates, latitude, longitude, revision, set_available](const auto& result) {
+                if (!result.ok || !result.premium) {
+                    status->setText(result.ok ? "Business locations require Premium." : "Could not load the location.");
+                    return;
+                }
+                address->setPlainText(qstr(result.location.address));
+                const bool configured = result.location.latitude_e6 && result.location.longitude_e6;
+                use_coordinates->setChecked(configured);
+                if (configured) {
+                    latitude->setValue(*result.location.latitude_e6 / 1000000.0);
+                    longitude->setValue(*result.location.longitude_e6 / 1000000.0);
+                }
+                *revision = result.location.revision;
+                status->clear();
+                set_available(true);
+            });
+        connect(clear, &QPushButton::clicked, page, [address, use_coordinates] {
+            address->clear();
+            use_coordinates->setChecked(false);
+        });
+        connect(save, &QPushButton::clicked, page, [this, page, address, use_coordinates, latitude, longitude, status, revision, set_available] {
+            if (!page) return;
+            backend::BusinessLocationUpdate update;
+            const auto text = address->toPlainText().trimmed();
+            if (text.size() > 256 || (text.isEmpty() && use_coordinates->isChecked())) {
+                status->setText("Enter an address of up to 256 characters before adding coordinates.");
+                return;
+            }
+            update.address = str(text);
+            update.revision = *revision;
+            if (use_coordinates->isChecked()) {
+                update.latitude_e6 = qRound(latitude->value() * 1000000.0);
+                update.longitude_e6 = qRound(longitude->value() * 1000000.0);
+            }
+            set_available(false);
+            run_project_invite_task(page, [update](auto& api) { return api.business_location(update); },
+                [page, status, set_available](const auto& result) {
+                    if (result.ok) page->accept();
+                    else {
+                        status->setText(result.error_message.empty() ? QStringLiteral("Could not save the location.") : qstr(result.error_message));
+                        set_available(true);
+                    }
+                });
+        });
+        return sheet.dialog;
+    }
+
     QDialog* show_native_business_page() {
         auto* dialog=new QDialog(this);dialog->setObjectName("businessModal");dialog->setAttribute(Qt::WA_DeleteOnClose);
         dialog->setWindowTitle(desktop_ui::nativePromoSourceLabel("lng_business_title"));dialog->resize(392,std::max(260,std::min(700,centralWidget()->height()-30)));
@@ -20996,7 +21121,7 @@ protected:
         page->featureRequested=[this,valid,page=QPointer<desktop_ui::NativePremiumPage>(page)](const QString& id){
             if(!valid())return;
             if(id=="folder_tags"||(!page->property("premiumSubscribed").toBool()&&id!="business_bots")){show_native_promo_feature_preview(id);return;}
-            page->setProperty("businessEditorRequested",id);if(id=="business_hours"){show_native_business_hours_page();return;}if(id=="greeting_message"||id=="away_message"){show_native_business_automation(id=="away_message");return;}if(id=="quick_replies"){show_native_business_replies(page->property("premiumSubscribed").toBool());return;}if(id=="business_links"){show_native_business_links();return;}if(id=="business_intro"){show_project_business_intro();return;}show_native_toast("These Business settings are unavailable.",page);
+            page->setProperty("businessEditorRequested",id);if(id=="business_hours"){show_native_business_hours_page();return;}if(id=="greeting_message"||id=="away_message"){show_native_business_automation(id=="away_message");return;}if(id=="quick_replies"){show_native_business_replies(page->property("premiumSubscribed").toBool());return;}if(id=="business_links"){show_native_business_links();return;}if(id=="business_intro"){show_project_business_intro();return;}if(id=="business_location"){show_project_business_location();return;}show_native_toast("These Business settings are unavailable.",page);
         };
         auto* sponsored=new QWidget();sponsored->setObjectName("businessSponsoredPanel");auto* rows=new QVBoxLayout(sponsored);rows->setContentsMargins(0,0,0,0);rows->setSpacing(0);rows->addWidget(new NativeSettingsDivider());
         auto* pending=new NativeSourceTextLabel(desktop_ui::nativePromoSourceLabel("lng_contacts_loading"),"windowSubTextFg",13,false,sponsored);pending->setObjectName("businessSponsoredPending");pending->setWordWrap(true);pending->setContentsMargins(22,8,22,8);rows->addWidget(pending);
@@ -35160,6 +35285,68 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 std::cout << "[ok ] desktop saved and reset its start page and displayed the peer's welcome in an empty chat\n";
             }
             {
+                show_settings_hub();
+                auto* settings = first_top_level("settingsHubModal");
+                require(settings, "the Business Location test could not open Settings");
+                settings->findChild<QPushButton*>("settingsHubBusinessRow")->click();
+                auto* hub = first_top_level("businessModal");
+                auto* business = hub ? hub->findChild<QWidget*>("businessPage") : nullptr;
+                require(business && wait_for([&] { return business->property("premiumSubscribed").toBool(); }),
+                    "Business did not load the location entitlement");
+                auto* entry = hub->findChild<QAbstractButton*>("premiumFeature_business_location");
+                require(entry, "the Business Location entry was missing");
+                const auto open_location = [&] {
+                    entry->click();
+                    auto* page = first_top_level("projectBusinessLocationModal");
+                    require(page && wait_for([&] {
+                        return page->findChild<QPushButton*>("projectBusinessLocationSave")->isEnabled();
+                    }), "Business Location settings did not load");
+                    return page;
+                };
+                auto* page = open_location();
+                page->findChild<QPlainTextEdit*>("projectBusinessLocationAddress")->setPlainText("Desktop Studio\n101 Main Street");
+                page->findChild<QCheckBox*>("projectBusinessLocationCoordinates")->click();
+                page->findChild<QDoubleSpinBox*>("projectBusinessLocationLatitude")->setValue(0);
+                page->findChild<QDoubleSpinBox*>("projectBusinessLocationLongitude")->setValue(-122.123456);
+                page->findChild<QPushButton*>("projectBusinessLocationSave")->click();
+                require(wait_for([] { return !first_top_level("projectBusinessLocationModal"); }), "the real location did not save");
+                auto peer = backend::make_backend("project");
+                require(peer && peer->connect(str(host_->text()), static_cast<unsigned short>(port_->value()))
+                    && peer->login("bob", "bob_pw", "workflow-business-location").ok, "the location viewer could not connect");
+                const auto remote = peer->peer_profile_details("conv_alice_bob");
+                require(remote.ok && remote.business_location.address == "Desktop Studio\n101 Main Street"
+                    && remote.business_location.latitude_e6 == 0 && remote.business_location.longitude_e6 == -122123456,
+                    "the published address lost its text or coordinate precision");
+                page = open_location();
+                require(page->findChild<QDoubleSpinBox*>("projectBusinessLocationLongitude")->value() == -122.123456
+                    && page->findChild<QCheckBox*>("projectBusinessLocationCoordinates")->isChecked(),
+                    "the location did not reopen with its saved coordinates");
+                page->reject();
+                modal_host_->dismissAll();
+                backend::BusinessLocationUpdate peer_location;
+                peer_location.address = "Bob's workshop";
+                require(peer->business_location(peer_location).ok, "the other account could not publish an address without coordinates");
+                store_.set_selected_conversation("conv_alice_bob");
+                conversation_->setText("conv_alice_bob");
+                render_store();
+                set_details_panel_visible(true);
+                require(wait_for([&] {
+                    return detail_business_location_section_->isVisible()
+                        && detail_business_location_address_->text() == "Bob's workshop";
+                }), "the peer profile did not show the published address");
+                detail_business_location_section_->findChild<QPushButton*>("detailCopyBusinessAddress")->click();
+                require(QApplication::clipboard()->text() == "Bob's workshop", "copying the location changed the address");
+                set_details_panel_visible(false);
+                peer_location.address.clear();
+                peer_location.revision = 1;
+                require(peer->business_location(peer_location).ok, "the other account could not withdraw its address");
+                set_details_panel_visible(true);
+                require(wait_for([&] { return !detail_business_location_section_->isVisible(); }),
+                    "the withdrawn address was exposed after reopening the profile");
+                set_details_panel_visible(false);
+                std::cout << "[ok ] desktop saved a Business location and read, copied and hid an authorized peer address\n";
+            }
+            {
                 auto peer = backend::make_backend("project");
                 require(peer && peer->connect(str(host_->text()), static_cast<unsigned short>(port_->value()))
                         && peer->login("bob", "bob_pw", "workflow-peer-business-hours").ok,
@@ -36777,6 +36964,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         peer_business_hours_checked_ = 0;
         detail_business_hours_schedule_->hide();
         detail_business_hours_section_->hide();
+        detail_business_location_address_->clear();
+        detail_business_location_section_->hide();
         detail_project_stories_->hide();
         detail_title_label_->setStatusEmoji({});
     }
@@ -36817,7 +37006,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             }
             QMetaObject::invokeMethod(qApp, [this, owner, provider, generation, scope, conversation, request, result,
                                           has_visible_stories, profile_stories_only,
-                                          status = qstr(details.emoji_status), expiry = details.emoji_expires_at_ms] {
+                                          status = qstr(details.emoji_status), expiry = details.emoji_expires_at_ms,
+                                          address = qstr(details.business_location.address)] {
                 if (!owner || shutting_down_ || client_ != provider || session_generation_ != generation
                     || store_.account_scope() != scope || request != peer_business_hours_request_
                     || peer_business_hours_conversation_ != conversation || !info_context_valid()) return;
@@ -36825,6 +37015,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 detail_project_stories_->setProperty("profileStoriesOnly", profile_stories_only);
                 const auto status_now = QDateTime::currentMSecsSinceEpoch();
                 detail_title_label_->setStatusEmoji(!expiry || expiry > status_now ? status : QString());
+                detail_business_location_address_->setText(address);
+                detail_business_location_section_->setVisible(!address.isEmpty());
                 const bool visible = result.ok && result.available;
                 detail_business_hours_section_->setVisible(visible);
                 if (visible) {
@@ -43619,6 +43811,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     QWidget* detail_business_hours_section_ = nullptr;
     NativeSettingsRow* detail_business_hours_row_ = nullptr;
     QLabel* detail_business_hours_schedule_ = nullptr;
+    QWidget* detail_business_location_section_ = nullptr;
+    QLabel* detail_business_location_address_ = nullptr;
     std::string business_intro_peer_;
     std::uint64_t business_intro_session_generation_ = 0, business_intro_request_ = 0;
     backend::BusinessIntroFields business_intro_fields_;

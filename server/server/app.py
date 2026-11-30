@@ -180,6 +180,7 @@ from .services.quick_replies import QuickReplyService
 from .services.business_automation import BusinessAutomationService
 from .services.business_links import BusinessLinkService
 from .services.business_intro import BusinessIntroService
+from .services.business_location import BusinessLocationService
 from .services.notification_rules import NotificationRulesService
 from .services.chat import ChatService
 from .services.rich_text import notification_text
@@ -249,6 +250,7 @@ class ServerApplication:
         self.business_automation = BusinessAutomationService(self.state, self.business_hours)
         self.business_links = BusinessLinkService(self.state)
         self.business_intro = BusinessIntroService(self.state)
+        self.business_location = BusinessLocationService(self.state)
         self.chat_service = ChatService(
             self.state, attachment_store=attachments, voice_privacy=self.voice_privacy,
             business_automation=self.business_automation,
@@ -1281,7 +1283,8 @@ class ServerApplication:
                 hours = self.business_hours.published(target, now)
                 if message_type == MessageType.PEER_PROFILE_DETAILS_REQUEST:
                     result = {"business_hours": hours, "emoji_status": self.emoji_status.published(target, int(now * 1000)),
-                              "business_intro": self.business_intro.published(target) if target != session.user_id else {}}
+                              "business_intro": self.business_intro.published(target) if target != session.user_id else {},
+                              "business_location": self.business_location.published(target)}
                     response_type = MessageType.PEER_PROFILE_DETAILS_RESPONSE
                 else:
                     result = hours
@@ -1370,6 +1373,22 @@ class ServerApplication:
                     result = self.business_intro.get(session.user_id)
                 return make_response(MessageType.BUSINESS_INTRO_RESPONSE, correlation_id=correlation_id, session_id=session_id,
                                      actor_user_id=session.user_id, payload=result).to_dict()
+            except ServiceError as exc:
+                return self._error_response(correlation_id=correlation_id, session_id=session_id,
+                                            actor_user_id=session.user_id, message=exc)
+
+        if message_type in (MessageType.BUSINESS_LOCATION_GET_REQUEST, MessageType.BUSINESS_LOCATION_UPDATE_REQUEST):
+            try:
+                if message_type == MessageType.BUSINESS_LOCATION_UPDATE_REQUEST:
+                    result, changed = self.business_location.update(session.user_id, payload)
+                    if changed:
+                        self._fanout_to_users(user_ids=[session.user_id], origin_session_id=session_id,
+                            actor_user_id=session.user_id, message_type=MessageType.BUSINESS_LOCATION_CHANGED,
+                            payload=result, correlation_id="push_business_location")
+                else:
+                    result = self.business_location.get(session.user_id)
+                return make_response(MessageType.BUSINESS_LOCATION_RESPONSE, correlation_id=correlation_id,
+                                     session_id=session_id, actor_user_id=session.user_id, payload=result).to_dict()
             except ServiceError as exc:
                 return self._error_response(correlation_id=correlation_id, session_id=session_id,
                                             actor_user_id=session.user_id, message=exc)
