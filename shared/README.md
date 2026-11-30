@@ -1,25 +1,11 @@
-# Shared contracts
+# shared
 
-This directory contains existing cross-language protocol declarations under
-`include/shared/protocol`. Coverage is partial; these C++ headers are not an
-implemented schema generator or the sole authoritative specification of every
-current Python/C++ payload.
+Shared protocol and model placeholders used to keep client and server aligned.
 
-The current source of each wire mapping must be traced through the C++ transport
-codec and Python protocol/service implementation. Domain snapshots and UI view
-models may differ from wire DTOs; keep explicit, tested mappings rather than
-merging similarly named structures mechanically.
+Current scope:
 
-The [architecture baseline](../docs/architecture/core-boundaries.md) defines the
-current contract inventory and architecture-first validation order. Record
-identity/scope, errors, optional capabilities, numeric ranges and units,
-pagination/sync, idempotency, revisions and compatibility before extending APIs.
-Client-supplied identity fields never grant server authorization.
-
-The common C++ client core can serve multiple frontends while Python remains the
-authoritative service. The project protocol and the future official Telegram
-adapter keep separate wire/authentication mappings. Client caches, runtime
-service databases, platform resources and skill ledgers do not belong here.
+- control-plane message type vocabulary
+- future shared schemas for auth, chat, presence and remote-session negotiation
 
 ## Project privacy contracts
 
