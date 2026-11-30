@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import time
-from dataclasses import replace
+from dataclasses import asdict, replace
 from typing import Any, Callable
 
 from .protocol import (
@@ -1380,6 +1380,27 @@ class ServerApplication:
                     correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id, message=exc,
                 )
 
+        if message_type == MessageType.QUICK_REPLY_SEND_REQUEST:
+            limited = self._rate_check(op="message_send", key=session_id, correlation_id=correlation_id,
+                                       session_id=session_id, actor_user_id=session.user_id)
+            if limited is not None:
+                return limited
+            try:
+                if not isinstance(payload.conversation_id, str) or len(payload.conversation_id) > 128:
+                    raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Invalid conversation.")
+                reply = self.quick_replies.for_send(session.user_id, payload.id, payload.revision, payload.send_key)
+                deliveries, replayed = self.chat_service.send_quick_reply(payload.conversation_id, session.user_id,
+                                                                         reply, payload.send_key)
+                for message in deliveries:
+                    self._publish_sent_message(message, session_id)
+                return make_response(MessageType.QUICK_REPLY_SEND_RESPONSE, correlation_id=correlation_id,
+                                     session_id=session_id, actor_user_id=session.user_id,
+                                     payload={"messages": [asdict(message) for message in deliveries],
+                                              "replayed": replayed}).to_dict()
+            except ServiceError as exc:
+                return self._error_response(correlation_id=correlation_id, session_id=session_id,
+                                            actor_user_id=session.user_id, message=exc)
+
         if message_type in (MessageType.MESSAGE_SEND, MessageType.MESSAGE_SEND_FORMATTED):
             limited = self._rate_check(
                 op="message_send", key=session_id,
@@ -1401,20 +1422,7 @@ class ServerApplication:
                     formatting=payload.formatting,
                 )
                 if not message_result.scheduled:
-                    self._fanout_to_conversation(
-                        conversation_id=payload.conversation_id,
-                        origin_session_id=session_id,
-                        actor_user_id=session.user_id,
-                        message_type=MessageType.MESSAGE_DELIVER,
-                        payload=message_result,
-                        correlation_id=f"push_{message_result.message_id}",
-                    )
-                    if not message_result.silent:
-                        self._enqueue_mock_pushes_for_offline_recipients(
-                            conversation_id=payload.conversation_id,
-                            sender_user_id=session.user_id,
-                            body_summary=notification_text(message_result.text, message_result.formatting),
-                        )
+                    self._publish_sent_message(message_result, session_id)
                 else:
                     self._push_scheduled_snapshot(payload.conversation_id, session.user_id, session_id)
                 # M99: a successful send clears any draft this user had for
@@ -3175,6 +3183,18 @@ class ServerApplication:
             self._push_scheduled_snapshot(payload.conversation_id, actor_user_id, origin_session_id)
         else:
             self._fanout_to_conversation(conversation_id=payload.conversation_id, **common)
+
+    def _publish_sent_message(self, message: MessageDeliverPayload, origin_session_id: str) -> None:
+        self._fanout_to_conversation(
+            conversation_id=message.conversation_id, origin_session_id=origin_session_id,
+            actor_user_id=message.sender_user_id, message_type=MessageType.MESSAGE_DELIVER, payload=message,
+            correlation_id=f"push_{message.message_id}",
+        )
+        if not message.silent:
+            self._enqueue_mock_pushes_for_offline_recipients(
+                conversation_id=message.conversation_id, sender_user_id=message.sender_user_id,
+                body_summary=notification_text(message.text, message.formatting),
+            )
 
     def _push_scheduled_snapshot(self, conversation_id: str, actor_user_id: str, origin_session_id: str) -> None:
         try:

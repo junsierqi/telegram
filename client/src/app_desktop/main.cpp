@@ -9626,6 +9626,7 @@ public:
             if (voice_ != nullptr) voice_->setVisible(empty && logged_in_);
             if (send_ != nullptr) send_->setVisible(!empty);
             show_service_command_suggestions(text);
+            refresh_project_quick_reply_suggestions(text);
         });
         QObject::connect(composer_->document(),&QTextDocument::contentsChanged,this,[this] { queue_server_draft(); });
         QObject::connect(composer_,&NativeTaggedTextEdit::formattingChanged,this,[this] { queue_server_draft(); });
@@ -13022,6 +13023,25 @@ private:
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override {
         if(route_composer_drag(watched,event)) return true;
+        if (watched == composer_ && event->type() == QEvent::KeyPress
+            && quick_reply_suggestions_ && quick_reply_suggestions_->isVisible() && quick_reply_suggestions_->count()) {
+            auto* key = static_cast<QKeyEvent*>(event);
+            if (key->key() == Qt::Key_Escape) {
+                quick_reply_suggestions_->hide();
+                return true;
+            }
+            if (key->key() == Qt::Key_Down || key->key() == Qt::Key_Up) {
+                const int row = quick_reply_suggestions_->currentRow();
+                const int next = key->key() == Qt::Key_Down ? row + 1 : row - 1;
+                quick_reply_suggestions_->setCurrentRow(std::clamp(next, 0, quick_reply_suggestions_->count() - 1));
+                return true;
+            }
+            if ((key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) && !key->modifiers()
+                && quick_reply_suggestions_->currentItem()) {
+                activate_project_quick_reply_suggestion(quick_reply_suggestions_->currentItem());
+                return true;
+            }
+        }
         if(watched==emoji_panel_&&!shutting_down_){
             if(event->type()==QEvent::Enter&&!emoji_dock_enabled_){show_emoji_sticker_panel(false);if(native_emoji_popup_)native_emoji_popup_->hoverAnchorEntered(static_cast<QEnterEvent*>(event)->globalPosition().toPoint());}
             else if(event->type()==QEvent::Leave&&native_emoji_popup_)native_emoji_popup_->hoverAnchorLeft(QCursor::pos());
@@ -19477,6 +19497,14 @@ protected:
         QHash<QString,desktop_ui::NativeRichTextState> drafts;
         bool quick_reply_service = false;
         bool quick_reply_premium = false;
+        bool loading_suggestions = false;
+        bool suggestions_loaded = false;
+        struct SendAttempt {
+            std::string conversation, id, key;
+            QString trigger;
+            long long revision = 0;
+            bool pending = false;
+        } send;
     };
     bool business_replies_context_valid(const std::shared_ptr<BusinessRepliesState>& state)const {
         return state&&state==business_replies_state_&&!shutting_down_&&state->provider==client_
@@ -19496,9 +19524,7 @@ protected:
         QString name,editId;
         desktop_ui::NativeRichTextState composeBeforeEdit;
     };
-    void reload_project_quick_replies(const std::shared_ptr<BusinessRepliesState>& state) {
-        if (!uses_project_backend() || !business_replies_context_valid(state)) return;
-        const auto result = state->provider->list_quick_replies();
+    void apply_project_quick_reply_list(const std::shared_ptr<BusinessRepliesState>& state, const backend::QuickReplies& result) {
         if (!business_replies_context_valid(state)) return;
         state->quick_reply_service = result.ok;
         state->quick_reply_premium = result.premium;
@@ -19513,6 +19539,11 @@ protected:
             })) shortcuts.push_back(draft);
         }
         state->shortcuts = std::move(shortcuts);
+    }
+
+    void reload_project_quick_replies(const std::shared_ptr<BusinessRepliesState>& state) {
+        if (uses_project_backend() && business_replies_context_valid(state))
+            apply_project_quick_reply_list(state, state->provider->list_quick_replies());
     }
 
     static desktop_ui::PreviewBusinessTemplateSnapshot project_quick_reply_snapshot(
@@ -32786,6 +32817,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                         && saved.messages[0].formatting.spans[0].length == 5
                         && saved.messages[0].formatting.spans[0].tags == "**"
                         && editor->composer()->text().isEmpty(), "shortcut did not save the formatted message");
+                editor->composer()->setText("Quick follow-up");
+                editor_page->findChild<QPushButton*>("businessTemplateSend")->click();
                 editor_page->reject();
                 page->reject();
                 page = open_replies();
@@ -32793,7 +32826,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 require(row, "the reopened Quick Replies list omitted the saved shortcut");
                 row->click();
                 editor_page = qobject_cast<QDialog*>(first_top_level("businessTemplateModal"));
-                require(editor_page && editor_page->property("businessTemplateRevision").toULongLong() == 2,
+                require(editor_page && editor_page->property("businessTemplateRevision").toULongLong() == 3,
                         "opening the saved shortcut did not load the canonical revision");
                 editor_page->findChild<QToolButton*>("businessTemplateMore")->click();
                 auto* menu = editor_page->findChild<QMenu*>("businessTemplateMoreMenu");
@@ -32806,10 +32839,34 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 menu->close();
                 name_shortcut("renamed_workflow_reply");
                 const auto updated = client_->quick_reply(str(id));
-                require(updated.ok && updated.name == "renamed_workflow_reply" && updated.revision == 3,
+                require(updated.ok && updated.name == "renamed_workflow_reply" && updated.revision == 4,
                         "renaming from the Quick Replies editor did not persist");
                 modal_host_->dismissAll();
                 std::cout << "[ok ] desktop created, reopened and renamed a durable rich quick reply\n";
+                store_.set_selected_conversation("conv_alice_bob");
+                conversation_->setText("conv_alice_bob");
+                render_store();
+                composer_->setText("/renamed");
+                require(wait_for([&] { return quick_reply_suggestions_ && quick_reply_suggestions_->isVisible(); }),
+                        "a private chat did not offer saved quick replies for a partial slash command");
+                require(quick_reply_suggestions_->count() == 2
+                        && quick_reply_suggestions_->item(1)->data(Qt::UserRole).toString() == id,
+                        "quick reply suggestions did not contain the account's matching shortcut");
+                QKeyEvent down(QEvent::KeyPress, Qt::Key_Down, Qt::NoModifier);
+                QApplication::sendEvent(composer_, &down);
+                QApplication::sendEvent(composer_, &down);
+                QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+                QApplication::sendEvent(composer_, &enter);
+                require(wait_for([&] {
+                    const auto* chat = store_.selected_conversation();
+                    if (!chat || !composer_->text().isEmpty()) return false;
+                    const auto first = std::find_if(chat->messages.begin(), chat->messages.end(), [](const auto& message) {
+                        return message.text == "Quick response" && !message.formatting.spans.empty();
+                    });
+                    return first != chat->messages.end() && std::next(first) != chat->messages.end()
+                        && std::next(first)->text == "Quick follow-up";
+                }), "selecting the quick reply did not deliver both formatted messages in order");
+                std::cout << "[ok ] desktop used a partial slash command to send the full rich quick reply to a real private chat\n";
             }
             const auto former_client = client_;
             const auto before_advanced = advanced_log_->toPlainText();
@@ -35121,6 +35178,126 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             composer_->mapToGlobal(QPoint(0, -service_command_menu_->sizeHint().height())));
     }
 
+    bool project_quick_reply_chat() const {
+        const auto* peer = store_.selected_conversation();
+        return logged_in_ && uses_project_backend() && peer && peer->peer_kind == "user"
+            && !selected_peer_read_only() && !scheduled_history_active() && composer_reply_mode_.isEmpty()
+            && (!modal_host_ || !modal_host_->activeDialog());
+    }
+
+    void refresh_project_quick_reply_suggestions(const QString& typed) {
+        if (quick_reply_suggestions_) quick_reply_suggestions_->hide();
+        const auto prefix = typed.mid(1);
+        if (!project_quick_reply_chat() || !typed.startsWith('/') || composer_->requiresRichSubmission()
+            || (!prefix.isEmpty() && !desktop_ui::nativeBusinessShortcutNameValid(prefix))) {
+            if (business_replies_state_) business_replies_state_->suggestions_loaded = false;
+            return;
+        }
+        const auto state = business_replies_state();
+        if (!state->suggestions_loaded) {
+            if (state->loading_suggestions) return;
+            state->loading_suggestions = true;
+            std::thread([this, owner = QPointer<DesktopWindow>(this), state] {
+                auto result = state->provider->list_quick_replies();
+                QMetaObject::invokeMethod(qApp, [this, owner, state, result = std::move(result)] {
+                    if (!owner || !business_replies_context_valid(state)) return;
+                    state->loading_suggestions = false;
+                    apply_project_quick_reply_list(state, result);
+                    if (!result.ok) return;
+                    state->suggestions_loaded = true;
+                    refresh_project_quick_reply_suggestions(composer_->text());
+                }, Qt::QueuedConnection);
+            }).detach();
+            return;
+        }
+        const auto shortcuts = desktop_ui::nativeBusinessVisibleShortcuts(state->shortcuts);
+        if (std::none_of(shortcuts.begin(), shortcuts.end(), [&](const auto& shortcut) {
+            return shortcut.name.startsWith(prefix, Qt::CaseInsensitive);
+        })) return;
+        if (!quick_reply_suggestions_) {
+            quick_reply_suggestions_ = new QListWidget(centralWidget());
+            quick_reply_suggestions_->setObjectName("quickReplySuggestions");
+            quick_reply_suggestions_->setAccessibleName("Quick Replies");
+            quick_reply_suggestions_->setFocusPolicy(Qt::NoFocus);
+            quick_reply_suggestions_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+            connect(quick_reply_suggestions_, &QListWidget::itemClicked, this, &DesktopWindow::activate_project_quick_reply_suggestion);
+        }
+        quick_reply_suggestions_->clear();
+        new QListWidgetItem("Edit Quick Replies", quick_reply_suggestions_);
+        for (const auto& shortcut : shortcuts) {
+            if (!shortcut.name.startsWith(prefix, Qt::CaseInsensitive)) continue;
+            auto* item = new QListWidgetItem("/" + shortcut.name + "   ·   " + tr("%n message(s)", nullptr, shortcut.count), quick_reply_suggestions_);
+            item->setData(Qt::UserRole, shortcut.id);
+        }
+        quick_reply_suggestions_->setCurrentRow(-1);
+        const int height = qMin(6, quick_reply_suggestions_->count()) * quick_reply_suggestions_->sizeHintForRow(0) + 2;
+        const auto origin = composer_->mapTo(centralWidget(), QPoint(0, 0));
+        quick_reply_suggestions_->setGeometry(origin.x(), qMax(0, origin.y() - height), composer_->width(), height);
+        quick_reply_suggestion_conversation_ = store_.selected_conversation_id();
+        quick_reply_suggestions_->show();
+        quick_reply_suggestions_->raise();
+    }
+
+    void activate_project_quick_reply_suggestion(QListWidgetItem* item) {
+        if (!item || !project_quick_reply_chat() || store_.selected_conversation_id() != quick_reply_suggestion_conversation_)
+            return;
+        quick_reply_suggestions_->hide();
+        const auto state = business_replies_state();
+        const auto id = str(item->data(Qt::UserRole).toString());
+        if (id.empty()) {
+            show_native_business_replies(state->quick_reply_premium);
+            return;
+        }
+        if (!state->quick_reply_premium) {
+            show_native_promo_feature_preview("quick_replies");
+            return;
+        }
+        auto& attempt = state->send;
+        if (attempt.pending) return;
+        const auto conversation = store_.selected_conversation_id();
+        const auto trigger = composer_->text();
+        if (attempt.id != id || attempt.conversation != conversation || attempt.trigger != trigger) {
+            auto key = QUuid::createUuid().toString(QUuid::WithoutBraces).remove('-');
+            attempt = {conversation, id, str(key), trigger};
+        }
+        attempt.pending = true;
+        std::thread([this, owner = QPointer<DesktopWindow>(this), state, attempt] {
+            auto revision = attempt.revision;
+            backend::QuickReplySendResult result;
+            if (!revision) {
+                const auto reply = state->provider->quick_reply(attempt.id);
+                if (reply.ok) revision = reply.revision;
+                else static_cast<backend::AckResult&>(result) = reply;
+            }
+            if (revision) result = state->provider->send_quick_reply(attempt.conversation, attempt.id, revision, attempt.key);
+            QMetaObject::invokeMethod(qApp, [this, owner, state, attempt, revision, result = std::move(result)] {
+                if (!owner || !business_replies_context_valid(state)) return;
+                state->send.pending = false;
+                state->send.revision = revision;
+                const bool same_composer = store_.selected_conversation_id() == attempt.conversation && composer_->text() == attempt.trigger;
+                if (!result.ok) {
+                    if (result.error_code == "quick_reply_not_found" || result.error_code == "quick_reply_conflict") {
+                        state->send = {};
+                        state->suggestions_loaded = false;
+                    }
+                    if (same_composer) {
+                        show_native_toast(qstr(result.error_message.empty() ? "Couldn't send quick reply." : result.error_message));
+                        refresh_project_quick_reply_suggestions(composer_->text());
+                    }
+                    return;
+                }
+                state->send = {};
+                if (same_composer) composer_->setText({});
+                for (const auto& message : result.messages) store_.apply_sent_message(attempt.conversation, message);
+                if (result.replayed) sync_after_server_mutation();
+                else {
+                    save_cache();
+                    render_store();
+                }
+            }, Qt::QueuedConnection);
+        }).detach();
+    }
+
     void show_detail_row_context_menu(QListWidget* list, const QPoint& pos) {
         if (list == nullptr) return;
         auto* item = list->itemAt(pos);
@@ -36184,6 +36361,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     void render_store() {
+        if (quick_reply_suggestions_ && !project_quick_reply_chat()) quick_reply_suggestions_->hide();
+        if (quick_reply_suggestions_ && store_.selected_conversation_id() != quick_reply_suggestion_conversation_)
+            quick_reply_suggestions_->hide();
+        refresh_native_window_title();
         const auto restoreEmojiDock=qScopeGuard([this]{sync_emoji_dock();});
         if(native_emoji_popup_){
             if(native_emoji_actor_valid_&&!native_emoji_actor_valid_()){emoji_dock_enabled_=false;detach_emoji_selector(true);native_emoji_popup_->hide();native_emoji_popup_->deleteLater();native_emoji_popup_=nullptr;native_emoji_actor_valid_={};}
@@ -40777,6 +40958,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     quint64 forward_generation_=0;
     ComposerField* composer_ {nullptr};
     QMenu* service_command_menu_ {nullptr};
+    QPointer<QListWidget> quick_reply_suggestions_;
+    std::string quick_reply_suggestion_conversation_;
     QPushButton* attach_ {nullptr};
     QPushButton* emoji_panel_ {nullptr};
     QToolButton* send_as_ {nullptr};

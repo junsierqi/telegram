@@ -36,6 +36,17 @@ class QuickReplyService:
                 raise ServiceError(ErrorCode.QUICK_REPLY_NOT_FOUND)
             return self._descriptor(identifier, reply, bool(features.get("premium")))
 
+    def for_send(self, actor: str, identifier: str, revision: int, send_key: str) -> dict:
+        if (type(revision) is not int or revision < 2 or not isinstance(send_key, str)
+                or not re.fullmatch(r"[0-9a-f]{32}", send_key)):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Invalid shortcut send request.")
+        reply = self.get(actor, identifier)
+        if not reply["premium"]:
+            raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED, "Sending quick replies requires Premium.")
+        if reply["revision"] != revision:
+            raise ServiceError(ErrorCode.QUICK_REPLY_CONFLICT, "The shortcut was changed on another device.")
+        return reply
+
     def update(self, actor: str, request: QuickReplyRequestPayload) -> dict:
         operation, identifier = request.operation, request.id
         if (not isinstance(operation, str) or not isinstance(identifier, str) or len(identifier) > 64

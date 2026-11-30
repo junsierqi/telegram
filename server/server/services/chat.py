@@ -467,42 +467,77 @@ class ChatService:
         return ContactCardPayload(**card) if card and not message.get("deleted") else None
 
     def _commit_new_message(self, conversation: ConversationRecord, message: dict, now_ms: int) -> None:
+        self._commit_new_messages(conversation, [message], now_ms)
+
+    def send_quick_reply(self, conversation_id: str, actor: str, reply: dict, send_key: str) -> tuple[list[MessageDeliverPayload], bool]:
+        with self._delivery_lock:
+            conversation = self.require_message_delivery(conversation_id, actor)
+            if conversation.effective_peer_kind != "user":
+                raise ServiceError(ErrorCode.INVALID_CONVERSATION_KIND, "Use quick replies in a private chat.")
+            for item in reversed(conversation.messages):
+                if item.get("quick_reply_send_key") == send_key and item["sender_user_id"] == actor:
+                    if (item["quick_reply_id"], item["quick_reply_revision"]) != (reply["id"], reply["revision"]):
+                        raise ServiceError(ErrorCode.QUICK_REPLY_CONFLICT, "This send was already used for another shortcut.")
+                    return [], True
+            now = self._now_ms()
+            messages = [
+                {
+                    "message_id": self._allocate_message_id(conversation), "sender_user_id": actor,
+                    "text": item["text"], "created_at_ms": now, "formatting": item["formatting"],
+                    "quick_reply_send_key": send_key,
+                    "quick_reply_id": reply["id"], "quick_reply_revision": reply["revision"],
+                }
+                for item in reply["messages"]
+            ]
+            self._commit_new_messages(conversation, messages, now)
+            return [
+                MessageDeliverPayload(conversation_id, item["message_id"], actor, item["text"],
+                                      created_at_ms=now, formatting=item["formatting"])
+                for item in messages
+            ], False
+
+    def _commit_new_messages(self, conversation: ConversationRecord, messages: list[dict], now_ms: int) -> None:
+        first = messages[0]
+        scheduled = first.get("scheduled")
         try:
             with self._delivery_lock:
-                actor = message["sender_user_id"]
+                actor = first["sender_user_id"]
                 if self.require_message_delivery(conversation.conversation_id, actor) is not conversation:
                     raise ServiceError(ErrorCode.UNKNOWN_CONVERSATION)
-                self._require_group_send(conversation, message, now_ms, enforce_interval=not message.get("scheduled"))
-                if source_id := message.get("forwarded_from_conversation_id"):
-                    source = self._require_participant(source_id, actor)
-                    if self._find_visible_message(source, message["forwarded_from_message_id"], actor).get("deleted"):
-                        raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
+                for message in messages:
+                    self._require_group_send(conversation, message, now_ms, enforce_interval=not scheduled)
+                    if source_id := message.get("forwarded_from_conversation_id"):
+                        source = self._require_participant(source_id, actor)
+                        if self._find_visible_message(source, message["forwarded_from_message_id"], actor).get("deleted"):
+                            raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
                 preferences = (
                     self._archive_service.incoming_message(
-                        conversation, message["sender_user_id"],
+                        conversation, actor,
                         first=not any(not item.get("scheduled") for item in conversation.messages),
                         now_ms=now_ms,
                     )
-                    if self._archive_service is not None and not message.get("scheduled")
+                    if self._archive_service is not None and not scheduled
                     else nullcontext({})
                 )
-                reveal = nullcontext(()) if message.get("scheduled") else self._reveal_history(conversation)
+                reveal = nullcontext(()) if scheduled else self._reveal_history(conversation)
                 with preferences as changes, reveal as reopened:
-                    if not message.get("scheduled") and conversation.auto_delete_seconds:
-                        message["expires_at_ms"] = now_ms + conversation.auto_delete_seconds * 1000
-                    conversation.messages.append(message)
+                    if not scheduled and conversation.auto_delete_seconds:
+                        for message in messages:
+                            message["expires_at_ms"] = now_ms + conversation.auto_delete_seconds * 1000
+                    conversation.messages.extend(messages)
                     try:
                         self._state.save_runtime_state()
                     except Exception:
-                        conversation.messages.remove(message)
+                        del conversation.messages[-len(messages):]
                         raise
-                if message.get("scheduled"):
-                    self._schedule_revision += 1
-                    heapq.heappush(self._scheduled, (
-                        message["scheduled_at_ms"], conversation.conversation_id, message["message_id"],
-                    ))
-                else:
-                    self._queue_expiration(conversation, message)
+                for message in messages:
+                    if scheduled:
+                        self._schedule_revision += 1
+                        heapq.heappush(self._scheduled, (
+                            message["scheduled_at_ms"], conversation.conversation_id, message["message_id"],
+                        ))
+                    else:
+                        self._queue_expiration(conversation, message)
         except ServiceError:
             raise
         except Exception:

@@ -2503,6 +2503,29 @@ backend::QuickReply ControlPlaneClient::quick_reply(const std::string& id, const
     return result;
 }
 
+backend::QuickReplySendResult ControlPlaneClient::send_quick_reply(const std::string& conversation, const std::string& id,
+                                                                  long long revision, const std::string& send_key) {
+    const auto payload = "{\"conversation_id\":" + quote(conversation) + ",\"id\":" + quote(id)
+        + ",\"revision\":" + std::to_string(revision) + ",\"send_key\":" + quote(send_key) + '}';
+    backend::QuickReplySendResult result;
+    const auto body = parse_domain_response(send_and_wait("quick_reply_send_request", payload), "quick_reply_send_response", result);
+    if (!body) return result;
+    const auto* messages = find_member(*body, "messages");
+    if (!messages || !messages->is_array()) return result;
+    for (const auto& value : *messages->as_array()) {
+        const auto* item = value.as_object();
+        if (!item || extract_string(*item, "conversation_id") != conversation) return result;
+        backend::MessageResult message;
+        fill_message_result(message, *item);
+        if (message.message_id.empty()) return result;
+        message.ok = true;
+        result.messages.push_back(std::move(message));
+    }
+    result.replayed = extract_bool(*body, "replayed");
+    result.ok = result.replayed || !result.messages.empty();
+    return result;
+}
+
 backend::EmojiStatus ControlPlaneClient::emoji_status(const std::optional<backend::EmojiStatusUpdate>& update) {
     const auto payload = update ? "{\"text\":" + quote(update->text) + ",\"duration_seconds\":" + std::to_string(update->duration_seconds)
         + ",\"revision\":" + std::to_string(update->revision) + '}' : "{}";

@@ -414,6 +414,8 @@ class MessageType(StrEnum):
     QUICK_REPLY_GET_REQUEST = "quick_reply_get_request"
     QUICK_REPLY_UPDATE_REQUEST = "quick_reply_update_request"
     QUICK_REPLY_RESPONSE = "quick_reply_response"
+    QUICK_REPLY_SEND_REQUEST = "quick_reply_send_request"
+    QUICK_REPLY_SEND_RESPONSE = "quick_reply_send_response"
     ACCOUNT_FEATURES_RESPONSE = "account_features_response"
     REPORT_CONVERSATION_REQUEST = "report_conversation_request"
     REPORT_CONVERSATION_RESPONSE = "report_conversation_response"
@@ -893,6 +895,14 @@ class ContactShareResponsePayload:
 @dataclass(slots=True)
 class ContactListResponsePayload:
     contacts: list[ContactDescriptor]
+
+
+@dataclass(slots=True)
+class QuickReplySendRequestPayload:
+    conversation_id: str
+    id: str
+    revision: int
+    send_key: str
 
 
 @dataclass(slots=True)
@@ -2197,6 +2207,11 @@ def parse_request(message: dict[str, Any]) -> RequestMessage:
 
 
 def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) -> Any:
+    if message_type == MessageType.QUICK_REPLY_SEND_REQUEST:
+        return QuickReplySendRequestPayload(
+            payload.get("conversation_id", ""), payload.get("id", ""),
+            payload.get("revision", 0), payload.get("send_key", ""),
+        )
     if message_type in (MessageType.QUICK_REPLY_GET_REQUEST, MessageType.QUICK_REPLY_UPDATE_REQUEST):
         return QuickReplyRequestPayload(
             payload.get("id", ""), payload.get("operation", ""), payload.get("revision", 0),

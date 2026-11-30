@@ -674,6 +674,11 @@ struct QuickReplyUpdate {
     TextFormatting formatting;
 };
 
+struct QuickReplySendResult : AckResult {
+    std::vector<MessageResult> messages;
+    bool replayed = false;
+};
+
 struct EmojiStatus : AckResult {
     std::string text;
     long long expires_at_ms {0};

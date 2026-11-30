@@ -19,6 +19,7 @@ def verify(**storage):
     list_replies = MessageType.QUICK_REPLIES_LIST_REQUEST
     get_reply = MessageType.QUICK_REPLY_GET_REQUEST
     update = MessageType.QUICK_REPLY_UPDATE_REQUEST
+    send = MessageType.QUICK_REPLY_SEND_REQUEST
     shortcut = "local:00000000-0000-4000-a000-000000000001"
     another = "local:00000000-0000-4000-a000-000000000002"
     formatting = {"spans": [{"offset": 3, "length": 5, "tags": "**"}], "blocks": []}
@@ -63,10 +64,29 @@ def verify(**storage):
         renamed = second.request(update, {"id": shortcut, "operation": "rename", "revision": 4, "name": "greeting"})[
             "payload"]
         assert renamed["id"] == shortcut and renamed["revision"] == 5 and renamed["name"] == "greeting"
+        send_request = {"conversation_id": "conv_alice_bob", "id": shortcut, "revision": 5, "send_key": "a" * 32}
+        assert bob.request(send, send_request)["payload"]["code"] == "quick_reply_not_found"
+        assert alice.request(send, {**send_request, "revision": 4})["payload"]["code"] == "quick_reply_conflict"
+        with patch.object(app.state, "save_runtime_state", side_effect=OSError("disk")):
+            assert alice.request(send, send_request)["type"] == "error"
+        history = app.state.conversations["conv_alice_bob"].messages
+        assert not any(message.get("quick_reply_send_key") == "a" * 32 for message in history)
+        sent = alice.request(send, send_request)["payload"]
+        assert not sent["replayed"] and [item["text"] for item in sent["messages"]] == ["Edited greeting", "Second message"]
+        assert [item["message_id"] for item in history if item.get("quick_reply_send_key") == "a" * 32] == [
+            item["message_id"] for item in sent["messages"]
+        ]
+        assert alice.request(send, send_request)["payload"] == {"messages": [], "replayed": True}
+        assert alice.request(send, {**send_request, "id": another, "revision": 2})["payload"]["code"] == "quick_reply_conflict"
+        bob.request(list_replies, {})
+        assert [frame["payload"]["text"] for frame in bob.pending if frame["type"] == "message_deliver"] == [
+            "Edited greeting", "Second message",
+        ]
 
     restored = ServerApplication(**storage)
     with local_server(restored) as endpoint, Peer(endpoint) as alice:
         alice.login("alice")
+        assert alice.request(send, send_request)["payload"] == {"messages": [], "replayed": True}
         assert alice.request(list_replies, {})["payload"]["shortcuts"] == [
             {"id": shortcut, "name": "greeting", "count": 2}, {"id": another, "name": "follow_up", "count": 1},
         ]
