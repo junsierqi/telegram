@@ -147,6 +147,7 @@ public:
                                            const std::string& message_id);
     [[nodiscard]] ContactListResult list_contacts();
     [[nodiscard]] ContactListResult add_contact(const std::string& target_user_id);
+    [[nodiscard]] ContactListResult add_contact_with_alias(const std::string& target_user_id, const std::string& display_name) override;
     [[nodiscard]] ContactListResult remove_contact(const std::string& target_user_id);
     [[nodiscard]] ContactListResult edit_contact(const std::string& target_user_id,
                                                  const std::string& display_name);
@@ -186,6 +187,7 @@ public:
         const std::string& target_user_id) override;
     [[nodiscard]] backend::ChannelLookupResult lookup_channel(const std::string& username) override;
     [[nodiscard]] ConversationActionResult join_channel(const std::string& username) override;
+    [[nodiscard]] ConversationActionResult open_direct_conversation(const std::string& target_user_id) override;
     [[nodiscard]] backend::CreateConversationInviteResult create_conversation_invite(
         const std::string& conversation_id, bool approval_required, long long expires_at_ms) override;
     [[nodiscard]] backend::ConversationInvitesResult conversation_invites(const std::string& conversation_id) override;

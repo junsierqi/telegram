@@ -86,6 +86,11 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
     app.drafts_service.save("u_alice", "conv_alice_bob", "Draft from another device")
     app.state.account_settings["u_alice"] = {"notifications_enabled": False}
     app.contacts_service.add(owner_user_id="u_alice", target_user_id="u_bob")
+    friend = app.auth_service.register(username="contacts_ui_friend", password="fixture-contact-password",
+                                       display_name="Contact Service Fixture", device_id="contacts-ui-fixture")
+    friend_id = friend["user_id"]
+    searched = app.auth_service.register(username="desktop_search_friend", password="fixture-search-password",
+                                         display_name="Search Service Fixture", device_id="search-ui-fixture")
     for index in range(65):
         app.chat_service.send_message(
             conversation_id="conv_alice_bob", sender_user_id="u_alice",
@@ -161,6 +166,9 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "desktop transferred channel ownership and revoked the former owner's edit action" in result.stdout
             assert "desktop cropped, saved and rendered real channel and account avatars" in result.stdout
             assert "desktop saved the real account bio and name from the profile editor" in result.stdout
+            assert "desktop added a contact and sent a message in a new private chat" in result.stdout
+            assert "desktop opened and sent to real Saved Messages" in result.stdout
+            assert "desktop searched for a public account, opened its profile and started a real chat" in result.stdout
             channel, = [record for record in app.state.conversations.values() if record.channel_username == "desktop_revised_feed"]
             assert channel.title == "Desktop revised channel"
             assert channel.channel_description == "Revised description saved from the desktop"
@@ -171,8 +179,8 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             settings = app.state.account_settings["u_alice"]
             assert settings["who_can_add_to_groups"] == "contacts" and not settings["notifications_enabled"]
             assert settings["group_invite_always_allow_user_ids"] == ["u_bob"]
-            # Guarded warmup, privacy picker and three explicit list requests from the first process.
-            assert len(contact_calls) == 5, f"Close issued unexpected contact RPC: {contact_calls}"
+            # Guarded warmup, privacy picker, four explicit lists, and the canonical list returned by Add.
+            assert len(contact_calls) == 7, f"Close issued unexpected contact RPC: {contact_calls}"
             email_dir = Path(tmp) / "email"
             email_dir.mkdir()
             mailbox = email_dir / "mailbox.txt"
@@ -240,9 +248,19 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert restored.users[created_account.user_id].email == updated_address
         assert restored.users[created_account.user_id].public_username == "public_desktop_account"
         assert restored.account_settings["u_alice"]["group_invite_always_allow_user_ids"] == ["u_bob"]
+        assert restored.contact_aliases["u_alice"][friend_id] == "Personal contact alias"
+        direct, = [record for record in restored.conversations.values()
+                   if set(record.participant_user_ids) == {"u_alice", friend_id} and record.peer_kind == "user"]
+        saved, = [record for record in restored.conversations.values()
+                  if record.participant_user_ids == ["u_alice"] and record.peer_kind == "user"]
+        assert direct.messages[-1]["text"] == "Desktop message to a new contact"
+        assert saved.messages[-1]["text"] == "Desktop private saved note"
+        from_search, = [record for record in restored.conversations.values()
+                        if set(record.participant_user_ids) == {"u_alice", searched["user_id"]} and record.peer_kind == "user"]
+        assert from_search.messages[-1]["text"] == "Desktop message from public search"
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        print("passed 18/18 desktop UI workflow scenarios")
+        print("passed 21/21 desktop UI workflow scenarios")
         return 0
     finally:
         server.shutdown()

@@ -1375,8 +1375,13 @@ ContactListResult ControlPlaneClient::list_contacts() {
 }
 
 ContactListResult ControlPlaneClient::add_contact(const std::string& target_user_id) {
-    std::string payload = "{\"target_user_id\":" + quote(target_user_id) + "}";
-    auto response = send_and_wait("contact_add", payload);
+    return add_contact_with_alias(target_user_id, {});
+}
+
+ContactListResult ControlPlaneClient::add_contact_with_alias(const std::string& target_user_id, const std::string& display_name) {
+    auto payload = "{\"target_user_id\":" + quote(target_user_id);
+    if (!display_name.empty()) payload += ",\"display_name\":" + quote(display_name);
+    auto response = send_and_wait("contact_add", payload + "}");
     if (!response) {
         ContactListResult r;
         r.error_code = "transport_error";
@@ -1623,6 +1628,12 @@ ConversationActionResult ControlPlaneClient::create_conversation(
         result.error_code = "transport_error";
         return result;
     }
+    return parse_conversation_action_response(*response);
+}
+
+ConversationActionResult ControlPlaneClient::open_direct_conversation(const std::string& target_user_id) {
+    const auto response = send_and_wait("conversation_open_direct_request", "{\"target_user_id\":" + quote(target_user_id) + "}");
+    if (!response) return {false, {}, "transport_error", {}};
     return parse_conversation_action_response(*response);
 }
 

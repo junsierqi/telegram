@@ -99,6 +99,11 @@ public:
     virtual ContactListResult add_contact(const std::string& target_user_id) = 0;
     virtual ContactListResult remove_contact(const std::string& target_user_id) = 0;
     virtual ContactListResult edit_contact(const std::string& target_user_id, const std::string& display_name) = 0;
+    virtual ContactListResult add_contact_with_alias(const std::string& target_user_id, const std::string& display_name) {
+        auto result = add_contact(target_user_id);
+        if (result.ok && !display_name.empty()) return edit_contact(target_user_id, display_name);
+        return result;
+    }
     virtual ContactShareResult share_contact(const std::string& target_user_id) = 0;
     virtual AccountSettingsResult account_settings_get() = 0;
     virtual AccountSettingsResult set_group_invite_privacy(const std::string&,
@@ -112,6 +117,9 @@ public:
     virtual AccountFeaturesResult account_features_get() = 0;
     virtual AccountFeaturesResult account_features_update(const std::string& emoji_status, const std::string& story_title, const std::string& story_text, const std::string& gift_title, const std::string& gift_recipient_user_id) = 0;
     virtual ConversationActionResult create_conversation(const std::vector<std::string>& participant_user_ids, const std::string& title) = 0;
+    virtual ConversationActionResult open_direct_conversation(const std::string&) {
+        return {false, {}, "unsupported_provider", {}};
+    }
     virtual ConversationActionResult create_channel(const std::string&, const std::string&, const std::string&) {
         return {false, {}, "unsupported", "Channel creation is unavailable."};
     }
