@@ -186,8 +186,10 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             print(email_result.stdout, end="")
             assert email_result.returncode == 0, "desktop email registration workflow failed"
             assert "email registration and repeat sign-in through the service" in email_result.stdout
+            assert "desktop saved a discoverable public username without exposing the login email" in email_result.stdout
             created_account, = [user for user in app.state.users.values() if user.email == address]
             assert created_account.display_name == "Desktop Email Fixture"
+            assert created_account.public_username == "public_desktop_account"
             assert email_outbox == [address]
 
             reset_dir = Path(tmp) / "reset"
@@ -236,10 +238,11 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert not private_fixture.channel_username and set(private_fixture.participant_user_ids) == {"u_alice", "u_bob"}
         assert restored.conversations[joined_fixture.conversation_id].participant_user_ids == ["u_bob"]
         assert restored.users[created_account.user_id].email == updated_address
+        assert restored.users[created_account.user_id].public_username == "public_desktop_account"
         assert restored.account_settings["u_alice"]["group_invite_always_allow_user_ids"] == ["u_bob"]
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        print("passed 17/17 desktop UI workflow scenarios")
+        print("passed 18/18 desktop UI workflow scenarios")
         return 0
     finally:
         server.shutdown()

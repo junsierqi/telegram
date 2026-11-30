@@ -14074,7 +14074,7 @@ protected:
     }
     void choose_own_photo(QDialog* page,std::function<bool()> valid) {
         if(!valid()||!page->isVisible())return;
-        if (uses_project_avatars()) {
+        if (uses_project_backend()) {
             choose_project_avatar(page, {});
             return;
         }
@@ -14202,7 +14202,7 @@ protected:
     }
     NativeOwnPhotoAction* attach_own_photo_action(QLabel* label,QDialog* page,bool changeOverlay,const QString& name) {
         bind_own_photo_label(label);auto valid=own_photo_context(page);auto* action=new NativeOwnPhotoAction(changeOverlay,label);action->setObjectName(name);action->setGeometry(label->rect());action->contextValid=valid;action->hasPhoto=[this]{return own_photo_can_open();};action->openPhoto=[this,valid]{open_own_photo(valid);};action->choosePhoto=[this,page=QPointer<QDialog>(page),valid]{if(page)choose_own_photo(page,valid);};action->refreshAvailability();
-        if (uses_project_avatars()) {
+        if (uses_project_backend()) {
             action->setContextMenuPolicy(Qt::CustomContextMenu);
             connect(action, &QWidget::customContextMenuRequested, page, [this, page=QPointer<QDialog>(page), action, valid](const QPoint& at) {
                 if (!page || !valid() || own_local_photo_image().isNull()) return;
@@ -14879,7 +14879,7 @@ protected:
         auto* avatar = new QLabel(hero); avatar->setObjectName("profileModalAvatar"); avatar->setGeometry(156,24,80,80);
         const QString display = args_.gui_smoke ? QStringLiteral("XZMQ") : display_name_->text().isEmpty() ? user_->text() : display_name_->text();
         avatar->setPixmap(avatar_pixmap_for(str(user_->text()), display, 80));
-        attach_own_photo_action(avatar,dlg,uses_project_avatars(),"profileModalPhotoAction");
+        attach_own_photo_action(avatar,dlg,uses_project_backend(),"profileModalPhotoAction");
         auto* name = new desktop_ui::NativeProfileHeaderLabel(display,hero);name->setTextFormat(Qt::PlainText);name->setTextInteractionFlags(Qt::TextSelectableByMouse|Qt::TextSelectableByKeyboard);name->setContextMenuPolicy(Qt::CustomContextMenu);name->setObjectName("profileModalName");
         name->setGeometry(24,113,344,20); name->setAlignment(Qt::AlignCenter);install_self_name_menu(name,dlg);
         auto* online = new desktop_ui::NativeProfileHeaderLabel("online",hero); online->setObjectName("profileModalOnline");
@@ -14934,7 +14934,7 @@ protected:
         QObject::connect(qApp,&QGuiApplication::applicationStateChanged,clock,[clock](Qt::ApplicationState state){if(state==Qt::ApplicationActive)clock->poll();});
         new desktop_ui::NativeProfileHeader(scroll,{hero,avatar,name,online,hero->findChild<QWidget*>("profileModalBack"),edit,close},[scroll](int top){scroll->setOverlayTopSkip(top);},dlg);
         present_dialog(dlg);
-        if (uses_project_avatars()) {
+        if (uses_project_backend()) {
             const auto revision = project_profile_photo_revision_;
             const auto bioRevision = project_profile_bio_revision_;
             run_project_invite_task(dlg, [actor](auto& backend) {
@@ -15319,12 +15319,12 @@ protected:
         present_dialog(page);
     }
 
-    bool uses_project_avatars() const {
+    bool uses_project_backend() const {
         return client_ && client_->is_connected() && args_.backend_provider=="project" && !desktop_ui::is_preview_backend(*client_);
     }
 
     void save_project_avatar(QDialog* page, const std::string& id, QImage image) {
-        if (!page || !uses_project_avatars() || page->property("projectAvatarBusy").toBool()) return;
+        if (!page || !uses_project_backend() || page->property("projectAvatarBusy").toBool()) return;
         if (!id.empty()) {
             const auto* peer = loaded_info_conversation(id);
             if (!peer || !can_manage_project_invites(*peer)) return;
@@ -15362,14 +15362,14 @@ protected:
     }
 
     void choose_project_avatar(QDialog* page, const std::string& id) {
-        if (!page || !uses_project_avatars() || page->property("projectAvatarBusy").toBool()) return;
+        if (!page || !uses_project_backend() || page->property("projectAvatarBusy").toBool()) return;
         show_photo_selection(page, {}, "Save Photo", true, [this, page=QPointer<QDialog>(page), id](QImage photo) {
             if (page && !photo.isNull()) save_project_avatar(page, id, std::move(photo));
         });
     }
 
     void confirm_remove_project_avatar(QDialog* page, const std::string& id) {
-        if (!page || !uses_project_avatars() || page->property("projectAvatarBusy").toBool()) return;
+        if (!page || !uses_project_backend() || page->property("projectAvatarBusy").toBool()) return;
         auto* confirm = new NativeMessageDialog(this, "Remove Photo", "Remove the current photo?", QMessageBox::Yes | QMessageBox::No,
             QMessageBox::No, "Remove", "Cancel", true);
         confirm->setObjectName("projectAvatarRemoveConfirmation");
@@ -16030,7 +16030,130 @@ protected:
         return project_username_generation_==session_generation_ ? project_username_ : QString();
     }
 
+    void show_project_account_username_dialog() {
+        const auto sheet = native_settings_sheet("Username", "accountUsernameModal", 440);
+        auto* page = sheet.dialog;
+        const auto actor = store_.current_user_id();
+        auto* field = new NativeFloatingLineEdit();
+        field->setObjectName("accountUsernameInput");
+        field->setAccessibleName("Public username");
+        field->setPlaceholderText("@username");
+        field->setMaxLength(33);
+        field->setEnabled(false);
+        auto* status = new QLabel("Loading username...");
+        status->setObjectName("accountUsernameCheck");
+        status->setTextFormat(Qt::PlainText);
+        status->setWordWrap(true);
+        auto* save = new NativeBoxButton("Save", page);
+        save->setObjectName("projectAccountUsernameSave");
+        save->setEnabled(false);
+        auto* copy = new NativeBoxButton("Copy Link", page);
+        copy->setObjectName("projectAccountUsernameCopy");
+        copy->hide();
+        auto* cancel = new NativeBoxButton("Cancel", page);
+        for (auto* button : {save, copy, cancel}) style_native_box_button(button);
+        auto* actions = new QHBoxLayout();
+        actions->addStretch();
+        actions->addWidget(cancel);
+        actions->addWidget(save);
+        sheet.body->addWidget(field);
+        sheet.body->addWidget(status);
+        native_settings_help(sheet.body, "Use 5 to 32 letters, digits or underscores, starting with a letter.");
+        sheet.body->addWidget(copy);
+        sheet.body->addStretch();
+        sheet.body->addLayout(actions);
+        auto* timer = new QTimer(page);
+        timer->setSingleShot(true);
+        timer->setInterval(250);
+        const auto saved = std::make_shared<QString>();
+        const auto revision = std::make_shared<quint64>(0);
+        const auto normalized = [field] {
+            const auto raw = field->text().trimmed();
+            return (raw.startsWith('@') ? raw.mid(1) : raw).toLower();
+        };
+        connect(cancel, &QPushButton::clicked, page, &QDialog::reject);
+        connect(copy, &QPushButton::clicked, page, [this, page, saved] {
+            if (saved->isEmpty()) return;
+            QApplication::clipboard()->setText("telegram-like://user/" + *saved);
+            show_native_toast("Link copied.", page);
+        });
+        connect(field, &QLineEdit::textChanged, page, [field, status, save, timer, saved, revision, normalized] {
+            ++*revision;
+            timer->stop();
+            save->setEnabled(false);
+            status->clear();
+            if (!field->isEnabled()) return;
+            const auto candidate = normalized();
+            if (candidate==*saved && (candidate.size()>0 || field->text().trimmed().isEmpty())) return;
+            if (field->text().trimmed().isEmpty()) {
+                save->setEnabled(true);
+                status->setText("The public username will be removed.");
+                return;
+            }
+            const auto raw = field->text().trimmed();
+            if (!QRegularExpression("^@?[A-Za-z][A-Za-z0-9_]{4,31}$").match(raw).hasMatch()) {
+                status->setText("Enter a valid username.");
+                return;
+            }
+            status->setText("Checking availability...");
+            timer->start();
+        });
+        connect(timer, &QTimer::timeout, page, [this, page, status, save, revision, normalized] {
+            if (!uses_project_backend()) return;
+            const auto current = *revision;
+            const auto requested = str(normalized());
+            run_project_invite_task(page, [requested](auto& backend) { return backend.profile_username_check(requested); },
+                [status, save, revision, current, requested](const auto& result) {
+                    if (*revision!=current) return;
+                    const bool available = result.ok && result.username==requested;
+                    save->setEnabled(available);
+                    status->setText(available ? "Username available." : result.error_message.empty()
+                        ? "Could not check username availability." : qstr(result.error_message));
+                });
+        });
+        connect(save, &QPushButton::clicked, page, [this, page, actor, field, status, save, timer, normalized] {
+            if (!save->isEnabled() || !uses_project_backend() || actor!=store_.current_user_id()) return;
+            const auto value = str(normalized());
+            timer->stop();
+            field->setEnabled(false);
+            save->setEnabled(false);
+            status->setText("Saving username...");
+            run_project_invite_task(page, [value](auto& backend) { return backend.profile_username_update(value); },
+                [this, page, actor, field, status, save, value](const auto& result) {
+                    if (!result.ok || result.user_id!=actor || result.username!=value) {
+                        field->setEnabled(true);
+                        save->setEnabled(true);
+                        status->setText(result.error_message.empty() ? "Could not save the username." : qstr(result.error_message));
+                        return;
+                    }
+                    project_username_ = qstr(result.username);
+                    project_username_generation_ = session_generation_;
+                    for (auto* profile : findChildren<QDialog*>("profileModal")) refresh_self_profile_details(profile);
+                    page->accept();
+                });
+        });
+        connect(field, &QLineEdit::returnPressed, save, &QPushButton::click);
+        present_dialog(page);
+        run_project_invite_task(page, [](auto& backend) { return backend.profile_get(); },
+            [actor, field, status, copy, saved](const auto& result) {
+                if (!result.ok || result.user_id!=actor || !result.can_change_username) {
+                    status->setText(result.ok ? "Username editing is unavailable." : "Could not load the username.");
+                    return;
+                }
+                *saved = qstr(result.username);
+                field->setText(saved->isEmpty() ? QString() : "@"+*saved);
+                field->setEnabled(true);
+                field->setFocus();
+                copy->setVisible(!saved->isEmpty());
+                status->clear();
+            });
+    }
+
     void show_account_username_dialog() {
+        if (uses_project_backend()) {
+            show_project_account_username_dialog();
+            return;
+        }
         const bool preview=client_ && desktop_ui::is_preview_backend(*client_); const auto initial=account_username(); const auto modelKey=account_username_key();const auto actor=store_.current_user_id(),scope=store_.account_scope();
         auto* dialog=new QDialog(this); dialog->setObjectName("accountUsernameModal"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->resize(320,540);
         auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0); auto* title=new NativeSettingsTitle("Username"); title->setFixedHeight(48); title->setContentsMargins(24,0,24,0); root->addWidget(title);
@@ -16143,7 +16266,7 @@ protected:
     void show_account_information_dialog() {
         // settings/sections/settings_information.cpp Information::setupContent.
         const bool preview=client_ && desktop_ui::is_preview_backend(*client_);
-        const bool project=uses_project_avatars();
+        const bool project=uses_project_backend();
         const auto accountKey=own_birthday_key(); const QString bioKey="preview/account_bio/"+qstr(store_.current_user_id()); const auto owner=client_; const auto generation=session_generation_;const auto actor=store_.current_user_id();const auto accountScope=store_.account_scope();
         auto sheet=native_settings_sheet("Edit profile","accountInformationModal",600);
         auto* cover=new QWidget(); cover->setObjectName("accountInformationCover"); cover->setFixedHeight(162);
@@ -16261,9 +16384,9 @@ protected:
         }
         auto* phone=row("Phone number",preview ? "+1 302 276 8530" : QString(),"settings_account_phone","accountInformationPhone");
         QObject::connect(phone,&QPushButton::clicked,sheet.dialog,[this] { show_information(this,"Phone number","Changing your phone number is unavailable for this account."); });
-        auto* username=row(account_username().isEmpty() ? "t.me/username" : "Username",account_username().isEmpty() ? "Add" : "@"+account_username(),"settings_account_username","accountInformationUsername");
-        QObject::connect(username,&QPushButton::clicked,sheet.dialog,[this,username=QPointer<NativeSettingsRow>(username),page=QPointer<QDialog>(sheet.dialog),owner,generation] { if(!page || owner!=client_ || generation!=session_generation_) return; show_account_username_dialog(); if(auto* form=qobject_cast<QDialog*>(first_top_level("accountUsernameModal"))) QObject::connect(form,&QDialog::finished,page,[this,username,owner,generation] { if(!username || owner!=client_ || generation!=session_generation_) return; const auto value=account_username(); username->setText(value.isEmpty() ? "t.me/username" : "Username"); username->setAccessibleName(username->text()); username->setValue(value.isEmpty() ? "Add" : "@"+value); }); });
-        sheet.body->addSpacing(6); sheet.body->addWidget(new NativeSettingsHelpDivider("Username lets people contact you on Telegram without needing your phone number.")); sheet.body->addSpacing(6);
+        auto* username=row(preview && account_username().isEmpty() ? "t.me/username" : "Username",account_username().isEmpty() ? "Add" : "@"+account_username(),"settings_account_username","accountInformationUsername");
+        QObject::connect(username,&QPushButton::clicked,sheet.dialog,[this,username=QPointer<NativeSettingsRow>(username),page=QPointer<QDialog>(sheet.dialog),owner,generation,preview] { if(!page || owner!=client_ || generation!=session_generation_) return; show_account_username_dialog(); if(auto* form=qobject_cast<QDialog*>(first_top_level("accountUsernameModal"))) QObject::connect(form,&QDialog::finished,page,[this,username,owner,generation,preview] { if(!username || owner!=client_ || generation!=session_generation_) return; const auto value=account_username(); username->setText(preview && value.isEmpty() ? "t.me/username" : "Username"); username->setAccessibleName(username->text()); username->setValue(value.isEmpty() ? "Add" : "@"+value); }); });
+        sheet.body->addSpacing(6); sheet.body->addWidget(new NativeSettingsHelpDivider(preview ? "Username lets people contact you on Telegram without needing your phone number." : "A public username lets people find you without your email address.")); sheet.body->addSpacing(6);
         const auto channelValue=[this,preview] { const auto value=preview ? QJsonDocument::fromJson(QSettings().value(personal_channel_key()).toByteArray()).object() : QJsonObject(); return value.isEmpty() ? (preview ? QString("Add") : QString()) : value.value("title").toString(); };
         auto* channel=row("Personal channel",channelValue(),"channel","accountInformationChannel"); QObject::connect(channel,&QPushButton::clicked,sheet.dialog,[this,channel=QPointer<NativeSettingsRow>(channel),page=QPointer<QDialog>(sheet.dialog),channelValue,owner,generation] { if(!page || owner!=client_ || generation!=session_generation_) return; show_personal_channel_dialog(); if(auto* form=qobject_cast<QDialog*>(first_top_level("personalChannelModal"))) QObject::connect(form,&QDialog::finished,page,[this,channel,channelValue,owner,generation] { if(channel && owner==client_ && generation==session_generation_) channel->setValue(channelValue()); }); });
         sheet.body->addSpacing(6); sheet.body->addWidget(new NativeSettingsDivider()); sheet.body->addSpacing(6);
@@ -28248,6 +28371,41 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 const auto profile = client_->profile_get();
                 require(profile.ok && profile.display_name == "Desktop Email Fixture" && profile.username.empty(),
                         "registered profile did not keep the email private");
+                show_profile_reference_dialog();
+                auto* profilePage = first_top_level("profileModal");
+                require(profilePage && wait_for([this] { return project_username_generation_==session_generation_; })
+                        && !profilePage->findChild<QLabel*>("profileLink"), "email sign-in exposed the credential as a public username");
+                show_account_information_dialog();
+                auto* info = first_top_level("accountInformationModal");
+                auto* usernameRow = info ? dynamic_cast<NativeSettingsRow*>(info->findChild<QPushButton*>("accountInformationUsername")) : nullptr;
+                auto* emailRow = info ? dynamic_cast<NativeSettingsRow*>(info->findChild<QPushButton*>("accountInformationEmail")) : nullptr;
+                require(usernameRow && emailRow && wait_for([emailRow, this] { return emailRow->value()==qstr(args_.user); })
+                        && usernameRow->value()=="Add", "verified email and public username were not shown separately");
+                usernameRow->click();
+                auto* usernameEditor = first_top_level("accountUsernameModal");
+                auto* usernameInput = usernameEditor ? usernameEditor->findChild<QLineEdit*>("accountUsernameInput") : nullptr;
+                auto* saveUsername = usernameEditor ? usernameEditor->findChild<QPushButton*>("projectAccountUsernameSave") : nullptr;
+                require(usernameInput && saveUsername && wait_for([usernameInput] { return usernameInput->isEnabled(); }),
+                        "public username editor did not load the authenticated account");
+                usernameInput->setText(qstr(args_.user));
+                require(!saveUsername->isEnabled(), "public username editor accepted a private email address");
+                usernameInput->setText("@Public_Desktop_Account");
+                require(wait_for([saveUsername] { return saveUsername->isEnabled(); }), "server did not validate the proposed public username");
+                saveUsername->click();
+                require(wait_for([usernameRow] { return usernameRow->value()=="@public_desktop_account"; }), "public username did not refresh after save");
+                modal_host_->dismissTop();
+                auto* handle = profilePage->findChild<QLabel*>("profileLink");
+                require(handle && handle->text().contains("@public_desktop_account") && !handle->text().contains(qstr(args_.user)),
+                        "My Profile showed a private credential instead of the saved handle");
+                modal_host_->dismissAll();
+                auto viewer = backend::make_backend("project");
+                require(viewer && viewer->connect(str(host_->text()), static_cast<unsigned short>(port_->value()))
+                        && viewer->login("bob", "bob_pw", "desktop-public-username-reader").ok, "public username lookup fixture could not connect");
+                const auto found = viewer->search_users("@public_desktop_account", 5);
+                require(found.ok && found.results.size()==1 && found.results.front().user_id==store_.current_user_id(),
+                        "another account could not find the saved public username");
+                viewer->disconnect();
+                std::cout << "[ok ] desktop saved a discoverable public username without exposing the login email\n";
                 const auto relogin = backend::make_backend("project");
                 require(relogin && relogin->connect(str(host_->text()), static_cast<unsigned short>(port_->value())),
                         "second local connection failed");

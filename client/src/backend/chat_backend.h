@@ -68,6 +68,15 @@ public:
         result.error_message = "Changing the bio is unavailable.";
         return result;
     }
+    virtual ProfileUsernameCheckResult profile_username_check(const std::string&) {
+        return {{false, "unsupported", "Username checks are unavailable."}, {}};
+    }
+    virtual ProfileResult profile_username_update(const std::string&) {
+        ProfileResult result;
+        result.error_code = "unsupported";
+        result.error_message = "Changing the username is unavailable.";
+        return result;
+    }
     virtual UserSearchResult search_users(const std::string& query, int limit = 20) = 0;
     virtual MessageSearchResult search_messages(const std::string& query, const std::string& conversation_id = {}, int limit = 50, int offset = 0) = 0;
     virtual SyncResult conversation_sync() = 0;

@@ -1260,6 +1260,7 @@ ProfileResult parse_profile_response(const std::string& response) {
     result.avatar_attachment_id = extract_string(*payload_obj, "avatar_attachment_id");
     result.bio = extract_string(*payload_obj, "bio");
     result.bio_limit = static_cast<int>(extract_number(*payload_obj, "bio_limit"));
+    result.can_change_username = extract_bool(*payload_obj, "can_change_username");
     return result;
 }
 
@@ -1527,6 +1528,29 @@ ProfileResult ControlPlaneClient::profile_update(const std::string& display_name
 
 ProfileResult ControlPlaneClient::profile_bio_update(const std::string& bio) {
     const auto response = send_and_wait("profile_bio_update_request", "{\"bio\":" + quote(bio) + "}");
+    if (!response) {
+        ProfileResult result;
+        result.error_code = "transport_error";
+        return result;
+    }
+    return parse_profile_response(*response);
+}
+
+backend::ProfileUsernameCheckResult ControlPlaneClient::profile_username_check(const std::string& username) {
+    backend::ProfileUsernameCheckResult result;
+    const auto response = send_and_wait("profile_username_check_request", "{\"username\":" + quote(username) + "}");
+    static_cast<AckResult&>(result) = parse_ack_response(response, "profile_username_check_response");
+    if (!result.ok) return result;
+    if (const auto payload = parse_payload(*response)) result.username = extract_string(*payload, "username");
+    if (!username.empty() && result.username.empty()) {
+        result.ok = false;
+        result.error_code = "bad_response";
+    }
+    return result;
+}
+
+ProfileResult ControlPlaneClient::profile_username_update(const std::string& username) {
+    const auto response = send_and_wait("profile_username_update_request", "{\"username\":" + quote(username) + "}");
     if (!response) {
         ProfileResult result;
         result.error_code = "transport_error";

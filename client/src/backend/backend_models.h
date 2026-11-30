@@ -30,6 +30,7 @@ struct ProfileResult {
     std::string avatar_attachment_id;
     std::string bio;
     int bio_limit {0};
+    bool can_change_username {false};
 };
 
 struct UserSearchEntry {
@@ -372,6 +373,10 @@ struct AckResult {
 
 struct AvatarUploadResult : AckResult {
     std::string attachment_id;
+};
+
+struct ProfileUsernameCheckResult : AckResult {
+    std::string username;
 };
 
 struct ConversationInvite {

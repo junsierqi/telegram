@@ -78,6 +78,8 @@ public:
     [[nodiscard]] ProfileResult profile_get();
     [[nodiscard]] ProfileResult profile_update(const std::string& display_name);
     [[nodiscard]] ProfileResult profile_bio_update(const std::string& bio) override;
+    [[nodiscard]] backend::ProfileUsernameCheckResult profile_username_check(const std::string& username) override;
+    [[nodiscard]] ProfileResult profile_username_update(const std::string& username) override;
     [[nodiscard]] UserSearchResult search_users(const std::string& query, int limit = 20);
     [[nodiscard]] MessageSearchResult search_messages(const std::string& query,
                                                       const std::string& conversation_id = {},
