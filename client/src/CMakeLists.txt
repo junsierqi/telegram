@@ -56,6 +56,9 @@ target_link_libraries(core_service_chain_test PRIVATE chat_client_core)
 add_executable(chat_store_core_test chat/chat_store_test.cpp)
 target_link_libraries(chat_store_core_test PRIVATE chat_client_core)
 
+add_executable(export_options_test exports/export_options_test.cpp)
+target_link_libraries(export_options_test PRIVATE chat_client_core)
+
 find_package(Qt6 QUIET COMPONENTS Widgets Quick QuickControls2 Qml)
 if(Qt6_FOUND)
     # Apple platform detection. Qt's iOS toolchain (qt-cmake from a Qt-for-iOS
@@ -120,7 +123,18 @@ if(Qt6_FOUND)
               app_desktop/assets/application/tray_monochrome.svg
               ${TELEGRAM_SECURITY_ASSETS})
     find_package(Qt6 REQUIRED COMPONENTS Svg)
+    add_library(chat_client_downloads STATIC downloads/download_preferences.cpp)
+    target_include_directories(chat_client_downloads PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_link_libraries(chat_client_downloads PUBLIC Qt6::Core)
+    add_library(chat_client_exports STATIC exports/export_preferences.cpp)
+    target_link_libraries(chat_client_exports PUBLIC chat_client_downloads)
+    target_link_libraries(app_desktop PRIVATE chat_client_exports)
+
+    add_executable(export_preferences_test exports/export_preferences_test.cpp)
+    target_link_libraries(export_preferences_test PRIVATE chat_client_exports)
+
     target_sources(app_desktop PRIVATE
+        app_desktop/exports/native_export_panel.cpp app_desktop/exports/native_export_panel.h
         app_desktop/prepared_files.cpp app_desktop/prepared_files.h
         app_desktop/prepared_archive.cpp app_desktop/prepared_archive.h
         app_desktop/desktop_chat_export.cpp app_desktop/desktop_chat_export.h

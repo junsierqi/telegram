@@ -442,6 +442,8 @@ class MessageType(StrEnum):
     # M95 GDPR-style account lifecycle
     ACCOUNT_EXPORT_REQUEST = "account_export_request"
     ACCOUNT_EXPORT_RESPONSE = "account_export_response"
+    ACCOUNT_ARCHIVE_INDEX_REQUEST = "account_archive_index_request"
+    ACCOUNT_ARCHIVE_INDEX_RESPONSE = "account_archive_index_response"
     ACCOUNT_DELETE_REQUEST = "account_delete_request"
     ACCOUNT_DELETE_RESPONSE = "account_delete_response"
     # M98 block + mute
@@ -1745,10 +1747,8 @@ class TwoFaDisableRequestPayload:
 
 @dataclass(slots=True)
 class AccountExportResponsePayload:
-    """User-readable JSON dump of everything the server keeps about this
-    account: profile, devices, sessions, contacts, push tokens, and the
-    messages this user authored (with conversation context). Treat as
-    PII-grade output: must only flow back to the requester themselves."""
+    """Account summary and visible activity. Device and push registrations
+    carry descriptive metadata without live credentials."""
     exported_at_ms: int
     user_id: str
     profile: dict[str, Any]
@@ -1757,6 +1757,21 @@ class AccountExportResponsePayload:
     contacts: list[dict[str, Any]]
     push_tokens: list[dict[str, Any]]
     authored_messages: list[dict[str, Any]]
+    call_history: list[dict[str, Any]] = field(default_factory=list)
+
+@dataclass(slots=True)
+class AccountArchiveIndexRequestPayload:
+    after_chat_id: str
+    include_chats: bool
+    sections: list[str]
+
+
+@dataclass(slots=True)
+class AccountArchiveIndexResponsePayload:
+    user_id: str
+    metadata_json: str
+    chats: list[dict[str, Any]]
+    next_after_chat_id: str
 
 
 @dataclass(slots=True)
@@ -2430,6 +2445,12 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         return TwoFaDisableRequestPayload(code=payload.get("code", ""))
     if message_type == MessageType.ACCOUNT_EXPORT_REQUEST:
         return {}
+    if message_type == MessageType.ACCOUNT_ARCHIVE_INDEX_REQUEST:
+        return AccountArchiveIndexRequestPayload(
+            after_chat_id=payload.get("after_chat_id", ""),
+            include_chats=payload.get("include_chats", True),
+            sections=payload.get("sections", []),
+        )
     if message_type == MessageType.ACCOUNT_DELETE_REQUEST:
         return AccountDeleteRequestPayload(
             password=payload.get("password", ""),

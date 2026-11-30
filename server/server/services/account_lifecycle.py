@@ -2,8 +2,8 @@
 
 Two RPC entry points (post-authenticated only):
 
-  ACCOUNT_EXPORT_REQUEST  -> dict snapshot of everything the server keeps
-                              about the user. Read-only.
+  ACCOUNT_EXPORT_REQUEST  -> read-only snapshot of the viewer's account
+                              metadata, visible authored messages and calls.
   ACCOUNT_DELETE_REQUEST  -> verify password + (optional) TOTP, then scrub
                               the user, sessions, devices, push tokens,
                               and replace authored messages with a
@@ -49,6 +49,27 @@ class AccountLifecycleService:
     # ---- export ----
 
     def export(self, user_id: str) -> dict:
+        result = self.archive_metadata(user_id)
+        authored_messages: list[dict] = []
+        for conv in self._state.conversations.copy().values():
+            if user_id not in conv.participant_user_ids:
+                continue
+            history = self._state.history_views.get((user_id, conv.conversation_id))
+            hidden = history.hidden_message_ids if history is not None else ()
+            for msg in conv.messages:
+                if (msg.get("sender_user_id") == user_id and not msg.get("deleted")
+                        and not msg.get("scheduled") and msg.get("message_id") not in hidden):
+                    authored_messages.append({
+                        "conversation_id": conv.conversation_id,
+                        "message_id": msg.get("message_id"),
+                        "text": msg.get("text", ""),
+                        "created_at_ms": msg.get("created_at_ms"),
+                        "attachment_id": msg.get("attachment_id", ""),
+                    })
+        result["authored_messages"] = authored_messages
+        return result
+
+    def archive_metadata(self, user_id: str) -> dict:
         user = self._state.users.get(user_id)
         if user is None:
             raise ServiceError(ErrorCode.UNKNOWN_USER)
@@ -57,18 +78,19 @@ class AccountLifecycleService:
             "username": user.public_username,
             "email": user.email,
             "display_name": user.display_name,
+            "bio": user.bio,
+            "avatar_attachment_id": user.avatar_attachment_id,
             "two_fa_enabled": bool(user.two_fa_secret),
         }
         devices = [
-            asdict(d) for d in self._state.devices.values() if d.user_id == user_id
+            asdict(d) for d in self._state.devices.copy().values() if d.user_id == user_id
         ]
         sessions = [
             {
-                "session_id": s.session_id,
                 "device_id": s.device_id,
                 "last_seen_at": s.last_seen_at,
             }
-            for s in self._state.sessions.values()
+            for s in self._state.sessions.copy().values()
             if s.user_id == user_id
         ]
         with self._state.contacts_lock:
@@ -77,22 +99,12 @@ class AccountLifecycleService:
                 {"target_user_id": target, **({"note": contact_notes[target]} if target in contact_notes else {})}
                 for target in self._state.contacts.get(user_id, [])
             ]
-        # also list users who have me as a contact (read-only — we don't
-        # leak who, just that there are inbound references)
+        # Registration metadata is useful in an archive. Live delivery
+        # credentials and session identifiers must stay with the service.
         push_tokens = [
-            asdict(t) for t in self._state.push_tokens if t.user_id == user_id
+            {"device_id": t.device_id, "platform": t.platform, "registered_at_ms": t.registered_at_ms}
+            for t in self._state.push_tokens if t.user_id == user_id
         ]
-        authored_messages: list[dict] = []
-        for conv in self._state.conversations.values():
-            for msg in conv.messages:
-                if msg.get("sender_user_id") == user_id:
-                    authored_messages.append({
-                        "conversation_id": conv.conversation_id,
-                        "message_id": msg.get("message_id"),
-                        "text": msg.get("text", ""),
-                        "created_at_ms": msg.get("created_at_ms"),
-                        "attachment_id": msg.get("attachment_id", ""),
-                    })
         with self._state.calls_lock:
             call_history = [
                 {key: value for key, value in asdict(call).items() if key != "hidden_for_user_ids"}
@@ -107,7 +119,6 @@ class AccountLifecycleService:
             "sessions": sessions,
             "contacts": contacts,
             "push_tokens": push_tokens,
-            "authored_messages": authored_messages,
             "call_history": call_history,
         }
 

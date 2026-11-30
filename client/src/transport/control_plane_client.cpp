@@ -2219,6 +2219,45 @@ AccountExportResult ControlPlaneClient::account_export() {
     return result;
 }
 
+backend::AccountArchiveIndex ControlPlaneClient::account_archive_index(const std::string& after_chat_id,
+    bool include_chats, const std::vector<std::string>& sections) {
+    backend::AccountArchiveIndex result;
+    std::string payload = "{\"after_chat_id\":" + quote(after_chat_id)
+        + ",\"include_chats\":" + (include_chats ? "true" : "false") + ",\"sections\":[";
+    bool first = true;
+    for (const auto& section : sections) {
+        if (!first) payload += ',';
+        first = false;
+        payload += quote(section);
+    }
+    payload += "]}";
+    const auto response = send_and_wait("account_archive_index_request", payload);
+    if (!response) { result.error_code = "transport_error"; return result; }
+    const auto data = parse_payload(*response);
+    if (!data) { result.error_code = "bad_response"; return result; }
+    if (extract_type(*response) != "account_archive_index_response") {
+        result.error_code = extract_string(*data, "code");
+        result.error_message = extract_string(*data, "message");
+        return result;
+    }
+    const auto* chats = find_member(*data, "chats");
+    if (!chats || !chats->is_array()) { result.error_code = "bad_response"; return result; }
+    for (const auto& chat : *chats->as_array()) {
+        const auto* entry = chat.as_object();
+        if (!entry) { result.error_code = "bad_response"; return result; }
+        auto id = extract_string(*entry, "id");
+        if (id.empty()) { result.error_code = "bad_response"; return result; }
+        result.chats.push_back({std::move(id), extract_string(*entry, "title"),
+            extract_string(*entry, "kind"), extract_bool(*entry, "public")});
+    }
+    result.user_id = extract_string(*data, "user_id");
+    result.metadata_json = extract_string(*data, "metadata_json");
+    result.next_after_chat_id = extract_string(*data, "next_after_chat_id");
+    result.ok = !result.user_id.empty() && !result.metadata_json.empty();
+    if (!result.ok) result.error_code = "bad_response";
+    return result;
+}
+
 AckResult ControlPlaneClient::account_delete(const std::string& password,
                                              const std::string& two_fa_code) {
     const std::string payload = "{\"password\":" + quote(password)

@@ -252,6 +252,8 @@ public:
     [[nodiscard]] AckResult two_fa_confirm_enable(const std::string& code);
     [[nodiscard]] AckResult two_fa_disable(const std::string& code);
     [[nodiscard]] AccountExportResult account_export();
+    [[nodiscard]] backend::AccountArchiveIndex account_archive_index(const std::string& after_chat_id,
+        bool include_chats, const std::vector<std::string>& sections) override;
     [[nodiscard]] AckResult account_delete(const std::string& password,
                                            const std::string& two_fa_code = {});
     [[nodiscard]] backend::BlockedUsersResult list_blocked_users() override;

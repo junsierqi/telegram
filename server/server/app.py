@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import time
 from dataclasses import replace
 from typing import Any, Callable
@@ -112,6 +113,8 @@ from .protocol import (
     TypingPulsePayload,
     TwoFaDisableRequestPayload,
     AccountExportResponsePayload,
+    AccountArchiveIndexRequestPayload,
+    AccountArchiveIndexResponsePayload,
     AccountDeleteRequestPayload,
     AccountDeleteResponsePayload,
     BlockUserRequestPayload,
@@ -2628,7 +2631,42 @@ class ServerApplication:
                     contacts=export["contacts"],
                     push_tokens=export["push_tokens"],
                     authored_messages=export["authored_messages"],
+                    call_history=export["call_history"],
                 ),
+            ).to_dict()
+
+        if message_type == MessageType.ACCOUNT_ARCHIVE_INDEX_REQUEST:
+            assert isinstance(payload, AccountArchiveIndexRequestPayload)
+            groups = {
+                "profile": ("profile",),
+                "avatar": (),
+                "contacts": ("contacts",),
+                "sessions": ("devices", "sessions"),
+                "other": ("push_tokens", "call_history"),
+            }
+            if (not isinstance(payload.after_chat_id, str) or len(payload.after_chat_id) > 160
+                    or type(payload.include_chats) is not bool or not isinstance(payload.sections, list)
+                    or len(payload.sections) > len(groups)
+                    or any(not isinstance(section, str) or section not in groups for section in payload.sections)):
+                return self._error_response(correlation_id=correlation_id, session_id=session_id,
+                                            actor_user_id=session.user_id, message=ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD))
+            metadata = {}
+            if payload.sections:
+                snapshot = self.account_lifecycle_service.archive_metadata(session.user_id)
+                metadata = {key: snapshot[key] for section in payload.sections for key in groups[section]}
+                metadata["exported_at_ms"] = snapshot["exported_at_ms"]
+                avatar = snapshot["profile"]["avatar_attachment_id"]
+                if "profile" in metadata:
+                    metadata["profile"].pop("avatar_attachment_id")
+                if "avatar" in payload.sections:
+                    metadata["avatar_attachment_id"] = avatar
+            chats, after = self.chat_service.account_archive_page(session.user_id, payload.after_chat_id) if payload.include_chats else ([], "")
+            return make_response(
+                MessageType.ACCOUNT_ARCHIVE_INDEX_RESPONSE,
+                correlation_id=correlation_id,
+                session_id=session_id,
+                actor_user_id=session.user_id,
+                payload=AccountArchiveIndexResponsePayload(session.user_id, json.dumps(metadata), chats, after),
             ).to_dict()
 
         if message_type == MessageType.ACCOUNT_DELETE_REQUEST:

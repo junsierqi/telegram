@@ -16,6 +16,7 @@ Drives an in-process ServerApplication through register → operate → export
 """
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -24,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from server.server.app import ServerApplication  # noqa: E402
 from server.server.protocol import MessageType, make_envelope  # noqa: E402
 from server.server.services.two_fa import generate_totp_code  # noqa: E402
+from server.server.state import ConversationRecord  # noqa: E402
 
 
 def _login(app, user, password, device, seq, two_fa_code: str = ""):
@@ -95,11 +97,58 @@ def scenario_export_returns_full_snapshot():
     # contacts captured
     assert any(c["target_user_id"] == "u_bob" for c in body["contacts"])
     # push tokens captured
-    assert any(t["token"] == "fcm_token_alice" for t in body["push_tokens"])
+    assert any(t["platform"] == "fcm" and t["device_id"] == "dev_alice" for t in body["push_tokens"])
+    encoded = json.dumps(body)
+    assert "fcm_token_alice" not in encoded and alice["session_id"] not in encoded
+    assert "two_fa_secret" not in body["profile"] and "password_hash" not in body["profile"]
     # authored messages: at least the two we sent (plus whatever was in seed)
     sent_texts = {m["text"] for m in body["authored_messages"] if m["text"]}
     assert "hello world" in sent_texts and "second message" in sent_texts
     print("[ok ] export populates every expected section")
+
+
+def scenario_archive_index_respects_selection_and_membership():
+    print("[scenario] archive index pages through only visible chats and requested account data")
+    app = ServerApplication()
+    alice = _login(app, "alice", "alice_pw", "archive-alice", 1)["payload"]
+    bob = _login(app, "bob", "bob_pw", "archive-bob", 2)["payload"]
+    _add_contact(app, alice, "u_bob", 3)
+    _push_register(app, alice, "fcm", "archive-test-push-token", 4)
+    _send(app, alice, "conv_alice_bob", "Private conversation before clearing", 5)
+    app.chat_service.update_conversation_history("conv_alice_bob", "u_alice", True, False)
+    for sequence in range(51):
+        identifier = f"index_archive_{sequence:02d}"
+        app.state.conversations[identifier] = ConversationRecord(
+            identifier, ["u_alice"], title=f"Archive {sequence}", peer_kind="channel")
+    app.state.conversations["archive_bob_only"] = ConversationRecord(
+        "archive_bob_only", ["u_bob"], title="Bob's private group", peer_kind="group")
+
+    def index(session, sequence, params):
+        return app.dispatch({
+            **make_envelope(MessageType.ACCOUNT_ARCHIVE_INDEX_REQUEST, correlation_id=f"corr_archive_{sequence}",
+                            session_id=session["session_id"], actor_user_id=session["user_id"], sequence=sequence),
+            "payload": params,
+        })
+
+    first = index(alice, 6, {"sections": ["contacts", "sessions", "other"]})["payload"]
+    assert first["user_id"] == "u_alice" and len(first["chats"]) == 50
+    assert first["next_after_chat_id"] == "index_archive_49"
+    meta = json.loads(first["metadata_json"])
+    assert set(meta) == {"exported_at_ms", "contacts", "devices", "sessions", "push_tokens", "call_history"}
+    assert meta["contacts"] == [{"target_user_id": "u_bob"}]
+    assert "archive-test-push-token" not in first["metadata_json"] and alice["session_id"] not in first["metadata_json"]
+    second = index(alice, 7, {"after_chat_id": first["next_after_chat_id"]})["payload"]
+    assert [row["id"] for row in second["chats"]] == ["index_archive_50"]
+    assert not second["next_after_chat_id"] and json.loads(second["metadata_json"]) == {}
+    foreign = index(bob, 8, {})["payload"]
+    assert {row["id"] for row in foreign["chats"]} == {"archive_bob_only", "conv_alice_bob"}
+    profile = index(alice, 9, {"include_chats": False, "sections": ["profile"]})["payload"]
+    assert not profile["chats"] and "avatar_attachment_id" not in json.loads(profile["metadata_json"])["profile"]
+    invalid = index(alice, 10, {"sections": {"profile": True}})
+    assert invalid["type"] == "error" and invalid["payload"]["code"] == "invalid_input_payload"
+    assert all(row["text"] != "Private conversation before clearing"
+               for row in _export(app, alice, 11)["payload"]["authored_messages"])
+    print("[ok ] stable page cursor, hidden chats, account separation and credential-free sections")
 
 
 def scenario_delete_with_wrong_password_keeps_account():
@@ -195,6 +244,7 @@ def scenario_delete_with_2fa_requires_totp():
 def main() -> int:
     scenarios = [
         scenario_export_returns_full_snapshot,
+        scenario_archive_index_respects_selection_and_membership,
         scenario_delete_with_wrong_password_keeps_account,
         scenario_delete_tombstones_messages,
         scenario_login_after_delete_fails,

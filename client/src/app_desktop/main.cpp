@@ -1,6 +1,8 @@
 #include "app_desktop/bubble_list_view.h"
 #include "app_desktop/desktop_animation_policy.h"
 #include "app_desktop/desktop_chat_export.h"
+#include "app_desktop/exports/native_export_panel.h"
+#include "exports/export_preferences.h"
 #include "app_desktop/design_tokens.h"
 #include "app_desktop/desktop_widgets.h"
 #include "app_desktop/desktop_assets.h"
@@ -18197,12 +18199,69 @@ protected:
         sheet.body->addStretch(); present_dialog(sheet.dialog);
     }
 
+    QPointer<desktop_ui::NativeExportPanel> native_export_panel_;
+    std::function<void(QString,std::function<void(QString)>)> export_directory_picker_;
+    QString native_export_settings_key()const{return telegram_like::client::exports::preference_key({qstr(store_.account_scope()),qstr(store_.current_user_id())});}
+    void show_native_export_panel(){
+        namespace model=telegram_like::client::exports;
+        if(!client_||store_.current_user_id().empty())return;
+        if(native_export_panel_&&native_export_panel_->isVisible()&&(!native_export_panel_->valid||native_export_panel_->valid())){native_export_panel_->raise();native_export_panel_->activateWindow();return;}
+        if(native_export_panel_)native_export_panel_->reject();
+        const auto provider=client_;const auto generation=session_generation_;const auto actor=store_.current_user_id(),scope=store_.account_scope();
+        auto* panel=new desktop_ui::NativeExportPanel([](QWidget* parent)->QAbstractButton*{auto* result=new NativeTopBarButton("close",parent);result->setProperty("nativeInfoTopBarAction",true);return result;},[](QString text,QWidget* parent)->QAbstractButton*{auto* result=new NativeBoxButton(text,parent);result->setProperty("nativeCallFooter",true);style_native_box_button(result);result->setAutoDefault(false);return result;},[](QString key,QColor fallback){return native_resolved_color(key,fallback);},this);
+        native_export_panel_=panel;
+        const auto valid=[this,life=QPointer<DesktopWindow>(this),page=QPointer<desktop_ui::NativeExportPanel>(panel),provider,generation,actor,scope]{return life&&!shutting_down_&&page&&provider==client_&&generation==session_generation_&&actor==store_.current_user_id()&&scope==store_.account_scope();};panel->valid=valid;
+        auto base=QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);if(base.isEmpty())base=QDir::tempPath();const auto defaultDirectory=QDir(base).filePath("Telegram Desktop");
+        QSettings settings;const auto saved=model::read_preferences(settings,{qstr(scope),qstr(actor)},defaultDirectory);panel->setState(saved.options,saved.directory);
+        panel->changed=[valid,actor,scope,page=QPointer<desktop_ui::NativeExportPanel>(panel)]{if(!page||!valid())return;QSettings prefs;if(!model::write_preferences(prefs,{qstr(scope),qstr(actor)},{page->options(),page->directory()}))page->setError("Your export settings could not be saved.");};
+        panel->chooseDirectory=[this,valid,page=QPointer<desktop_ui::NativeExportPanel>(panel)](QString initial,std::function<void(QString)> done){if(!page||!valid())return;if(args_.preview_smoke&&export_directory_picker_){export_directory_picker_(std::move(initial),std::move(done));return;}const auto selected=QFileDialog::getExistingDirectory(page,"Choose export folder",initial,QFileDialog::ShowDirsOnly);if(page&&valid())done(selected);};
+        panel->requestExport = [this, valid, actor, provider, page = QPointer<desktop_ui::NativeExportPanel>(panel)](
+                                   model::ExportOptions options, QString directory) {
+            if (!page || !valid() || !model::can_start(options)) return;
+            if (directory.isEmpty()) { page->setError("Choose a folder for your export."); return; }
+            if (args_.backend_provider != "project" || desktop_ui::is_preview_backend(*provider)) {
+                page->setError("Data export is unavailable right now. Please try again later.");
+                return;
+            }
+            if (args_.ui_workflow_smoke && !args_.smoke_save_dir.empty()) {
+                directory = QDir(qstr(args_.smoke_save_dir)).filePath("account-exports");
+            }
+            page->setError({});
+            page->setRunning(true);
+            auto cancelled = std::make_shared<std::atomic_bool>(false);
+            connect(page, &QDialog::finished, page, [cancelled] { cancelled->store(true); });
+            auto* check = new QTimer(page);
+            check->setInterval(100);
+            connect(check, &QTimer::timeout, page, [page, valid, cancelled] {
+                if (valid()) return;
+                cancelled->store(true);
+                page->reject();
+            });
+            check->start();
+            run_project_invite_task(page, [actor, options, directory, cancelled](auto& backend) {
+                return desktop_ui::export_account_archive(backend, actor, options, directory, *cancelled);
+            }, [this, page, check, valid](const auto& result) {
+                check->stop();
+                check->deleteLater();
+                if (!valid()) { page->reject(); return; }
+                if (!result.error.isEmpty()) {
+                    page->setRunning(false);
+                    page->setError(result.error);
+                    return;
+                }
+                page->accept();
+                show_native_toast("Account data exported to " + QDir::toNativeSeparators(result.directory), this, 5000);
+            });
+        };
+        panel->move(mapToGlobal(rect().center())-panel->rect().center());panel->show();panel->raise();panel->activateWindow();
+    }
+
     void show_native_advanced_page() {
         auto sheet=native_settings_sheet("Advanced","nativeAdvancedModal"); native_settings_section(sheet.body,"Settings");
         auto* storage=native_settings_row(sheet.body,"Manage Local Storage",{},"battery"); QObject::connect(storage,&QPushButton::clicked,sheet.dialog,[this] { show_native_storage_page(true); });
         auto* connection=native_settings_row(sheet.body,"Connection Type",{},"link"); QObject::connect(connection,&QPushButton::clicked,sheet.dialog,[this] { show_proxy_settings_dialog(); });
-        auto* export_data=native_settings_row(sheet.body,"Export Data",{},"download"); QObject::connect(export_data,&QPushButton::clicked,sheet.dialog,[this] {
-            auto export_sheet=native_settings_sheet("Export Your Data","nativeExportModal",540); native_settings_help(export_sheet.body,"Select the information you want to export."); for(const auto& text:{QString("Contacts"),QString("Personal chats"),QString("Private groups"),QString("Photos"),QString("Videos"),QString("Files")}) { auto* check=new NativeCheckBox(text); check->setChecked(true); check->setFixedHeight(40); check->setStyleSheet("padding:0 22px;background:transparent;"); export_sheet.body->addWidget(check); } native_settings_help(export_sheet.body,"Your account service does not provide an export archive yet."); auto* start=new QPushButton("Export"); start->setEnabled(false); export_sheet.body->addWidget(start); present_dialog(export_sheet.dialog);
+        auto* export_data=native_settings_row(sheet.body,"Export Data",{},"download");
+        connect(export_data,&QPushButton::clicked,sheet.dialog,[this] { show_native_export_panel();
         });
         add_auto_download_settings_rows(sheet.body,sheet.dialog);
         native_settings_section(sheet.body,"Version and updates"); native_settings_row(sheet.body,"Version",QCoreApplication::applicationVersion().isEmpty() ? QStringLiteral("0.1") : QCoreApplication::applicationVersion())->setEnabled(false); auto* updates=native_settings_row(sheet.body,"Check for Updates"); QObject::connect(updates,&QPushButton::clicked,sheet.dialog,[this] { statusBar()->showMessage("Updates are unavailable from this account service",3500); }); sheet.body->addStretch(); present_dialog(sheet.dialog);
@@ -29994,6 +30053,30 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 require(!blocked_export.error.isEmpty() && blocked_export.directory.isEmpty(),
                         "unauthorized export produced a readable archive");
                 std::cout << "[ok ] desktop exported paginated live chat history and its selected photo\n";
+                show_native_advanced_page();
+                auto* advanced = first_top_level("nativeAdvancedModal");
+                QPushButton* archive_action = nullptr;
+                if (advanced) for (auto* item : advanced->findChildren<QPushButton*>()) {
+                    if (item->text() == "Export Data") archive_action = item;
+                }
+                require(archive_action, "Advanced settings omitted account export");
+                archive_action->click();
+                auto archive_panel = native_export_panel_;
+                require(archive_panel && archive_panel->isVisible(), "Advanced did not open the export panel");
+                telegram_like::client::exports::ExportOptions archive_options;
+                archive_options.types = telegram_like::client::exports::data::personal_info
+                    | telegram_like::client::exports::data::contacts
+                    | telegram_like::client::exports::data::sessions
+                    | telegram_like::client::exports::data::public_channels;
+                archive_options.format = telegram_like::client::exports::Format::Both;
+                require(archive_panel->setState(archive_options, qstr(args_.smoke_save_dir)),
+                        "account export rejected a valid selection");
+                archive_panel->findChild<QAbstractButton*>("exportSettingsStart")->click();
+                require(wait_for([&] { return !archive_panel || !archive_panel->isVisible(); }),
+                        "account data export did not finish");
+                modal_host_->dismissAll();
+                if (native_toast_) native_toast_->hide();
+                std::cout << "[ok ] desktop exported selected account data from Advanced settings\n";
                 require(channel_compose_action_->isVisible() && channel_compose_action_->text() == "MUTE",
                         "subscriber notification control was not available");
                 channel_compose_action_->click();
@@ -38195,26 +38278,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     void advanced_export_action() {
-        if (!client_) return;
-        set_advanced_action_enabled(false);
-        auto client = client_;
-        std::thread([window_guard = QPointer<DesktopWindow>(this), this, client] {
-            const auto r = client->account_export();
-            QMetaObject::invokeMethod(qApp, [this, r, window_guard, client] {
-                if (!window_guard || client_ != client) return;
-                if (shutting_down_) return;
-                set_advanced_action_enabled(true);
-                if (!r.ok) {
-                    append_advanced_log(qstr("[account export error] " + r.error_code + " " + r.error_message));
-                    return;
-                }
-                append_advanced_log(qstr("[account export ok] user_id=" + r.user_id
-                    + " devices=" + std::to_string(r.devices)
-                    + " sessions=" + std::to_string(r.sessions)
-                    + " contacts=" + std::to_string(r.contacts)
-                    + " messages=" + std::to_string(r.authored_messages)));
-            }, Qt::QueuedConnection);
-        }).detach();
+        show_native_export_panel();
     }
 
     void advanced_delete_action() {

@@ -9,6 +9,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSaveFile>
+#include <QStringList>
 #include <QTemporaryDir>
 #include <QTimeZone>
 #include <QUuid>
@@ -46,6 +47,7 @@ bool write_file(const QString& path, const QByteArray& bytes) {
 
 bool in_range(const backend::SyncedMessage& message, const ChatExportOptions& options) {
     return !message.deleted && !message.scheduled
+        && (options.author_id.empty() || message.sender_user_id == options.author_id)
         && (!options.from.isValid() || message.created_at_ms >= options.from.toMSecsSinceEpoch())
         && (!options.till.isValid() || message.created_at_ms <= options.till.toMSecsSinceEpoch());
 }
@@ -103,6 +105,23 @@ bool assemble(const QDir& parts, const QString& suffix, int count, const QString
         if (index > 0 && out.write(separator) != separator.size()) return false;
     }
     return out.write(footer) == footer.size() && out.commit();
+}
+
+QString publish_archive(QDir& destination, QTemporaryDir& staged, const QString& prefix) {
+    const auto name = prefix + QDateTime::currentDateTime().toString("yyyy-MM-dd_HHmmss")
+        + "_" + QUuid::createUuid().toString(QUuid::Id128).left(12);
+    if (!destination.rename(QFileInfo(staged.path()).fileName(), name)) return {};
+    staged.setAutoRemove(false);
+    return destination.filePath(name);
+}
+
+exports::Mask chat_category(const backend::AccountArchiveChat& chat) {
+    using namespace exports::data;
+    if (chat.kind == "user") return personal_chats;
+    if (chat.kind == "bot") return bot_chats;
+    if (chat.kind == "group") return chat.is_public ? public_groups : private_groups;
+    if (chat.kind == "channel") return chat.is_public ? public_channels : private_channels;
+    return 0;
 }
 
 } // namespace
@@ -187,11 +206,110 @@ ChatExportResult export_chat_history(backend::ChatBackend& service,
         return write_error;
 
     if (cancelled.load()) return {};
-    const auto name = "ChatExport_" + QDateTime::currentDateTime().toString("yyyy-MM-dd_HHmmss")
-        + "_" + QUuid::createUuid().toString(QUuid::Id128).left(12);
-    if (!destination.rename(QFileInfo(staging.path()).fileName(), name)) return write_error;
-    staging.setAutoRemove(false);
-    return {destination.filePath(name), {}};
+    const auto directory = publish_archive(destination, staging, "ChatExport_");
+    return directory.isEmpty() ? write_error : ChatExportResult{directory, {}};
+}
+
+ChatExportResult export_account_archive(backend::ChatBackend& service, const std::string& user_id,
+    const exports::ExportOptions& options, const QString& path, const std::atomic_bool& cancelled) {
+    using namespace exports::data;
+    const ChatExportResult write_error{{}, "The account archive could not be written to the selected folder."};
+    if (cancelled.load()) return {};
+    if (!exports::can_start(options) || !(options.types & ~(stories | profile_music))) {
+        return {{}, "Select account data available for export."};
+    }
+    if (path.isEmpty() || !QDir().mkpath(path)) return write_error;
+    QDir destination(path);
+    QTemporaryDir staged(destination.filePath(".account-export-XXXXXX"));
+    if (!staged.isValid()) return write_error;
+    const QDir output(staged.path());
+    const bool include_chats = (options.types & chats) != 0;
+    const bool html = options.format != exports::Format::Json;
+    const bool json = options.format != exports::Format::Html;
+    std::vector<std::string> sections;
+    if (options.types & personal_info) sections.emplace_back("profile");
+    if (options.types & userpics) sections.emplace_back("avatar");
+    if (options.types & contacts) sections.emplace_back("contacts");
+    if (options.types & sessions) sections.emplace_back("sessions");
+    if (options.types & other) sections.emplace_back("other");
+
+    QJsonObject metadata;
+    QJsonArray entries;
+    QString html_links;
+    std::string cursor;
+    for (;;) {
+        if (cancelled.load()) return {};
+        const auto page = service.account_archive_index(cursor, include_chats, sections);
+        if (!page.ok || page.user_id != user_id) return {{}, "The account archive is unavailable from this service."};
+        sections.clear();
+        if (cursor.empty()) {
+            const auto document = QJsonDocument::fromJson(QByteArray::fromStdString(page.metadata_json));
+            if (!document.isObject()) return {{}, "The service returned incomplete account data."};
+            metadata = document.object();
+            const auto avatar_id = metadata.take("avatar_attachment_id").toString();
+            if (!avatar_id.isEmpty()) {
+                const auto image = service.fetch_attachment(avatar_id.toStdString());
+                if (cancelled.load()) return {};
+                if (!image.ok || image.attachment_id != avatar_id.toStdString() || image.mime_type != "image/png"
+                        || image.uploader_user_id != user_id || !image.conversation_id.empty()) {
+                    return {{}, "The profile picture could not be downloaded."};
+                }
+                if (!write_file(output.filePath("profile-photo.png"), QByteArray::fromStdString(image.content)))
+                    return write_error;
+                metadata.insert("profile_photo", "profile-photo.png");
+            }
+        }
+        std::string last = cursor;
+        for (const auto& chat : page.chats) {
+            if (cancelled.load()) return {};
+            if (chat.id <= last) return {{}, "The service returned an invalid chat list."};
+            last = chat.id;
+            const auto category = chat_category(chat);
+            if (!(options.types & category)) continue;
+            const auto parent = "chat-" + QString::number(entries.size() + 1);
+            const auto title = QString::fromStdString(chat.title);
+            ChatExportOptions chat_options{output.filePath(parent), title, {}, {}, html, json,
+                int(options.media_types), options.media_size_limit};
+            if (!(options.full_chats & category)) chat_options.author_id = user_id;
+            const auto exported = export_chat_history(service, chat.id, chat_options, cancelled);
+            if (cancelled.load()) return {};
+            if (exported.directory.isEmpty()) return exported;
+            const auto relative = output.relativeFilePath(exported.directory);
+            QJsonObject entry{{"id", QString::fromStdString(chat.id)}, {"title", title},
+                {"kind", QString::fromStdString(chat.kind)}, {"only_own_messages", !chat_options.author_id.empty()}};
+            if (json) entry.insert("json", relative + "/result.json");
+            if (html) {
+                entry.insert("html", relative + "/messages.html");
+                html_links += "<li><a href=\"" + relative + "/messages.html\">" + title.toHtmlEscaped() + "</a></li>\n";
+            }
+            entries.append(entry);
+        }
+        if (page.next_after_chat_id.empty()) break;
+        if (last == cursor || page.next_after_chat_id != last) return {{}, "The service returned an invalid chat list."};
+        cursor = last;
+    }
+
+    QJsonArray unavailable;
+    if (options.types & stories) unavailable.append("Stories");
+    if (options.types & profile_music) unavailable.append("Profile music");
+    QJsonObject manifest{{"account", metadata}, {"chats", entries}, {"unavailable_sections", unavailable}};
+    if (json && !write_file(output.filePath("result.json"), QJsonDocument(manifest).toJson())) return write_error;
+    if (html) {
+        QString info;
+        if (metadata.contains("profile_photo")) info = "<p><a href=\"profile-photo.png\">Profile picture</a></p>";
+        if (!unavailable.isEmpty()) {
+            QStringList missing;
+            for (const auto& section : unavailable) missing.push_back(section.toString());
+            info += "<p>Unavailable sections: " + missing.join(", ").toHtmlEscaped() + "</p>";
+        }
+        const auto details = QString::fromUtf8(QJsonDocument(metadata).toJson()).toHtmlEscaped();
+        const auto index = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Account data</title>"
+            "<body><h1>Account data</h1>" + info + "<pre>" + details + "</pre><ul>" + html_links + "</ul></body></html>";
+        if (!write_file(output.filePath("index.html"), index.toUtf8())) return write_error;
+    }
+    if (cancelled.load()) return {};
+    const auto directory = publish_archive(destination, staged, "AccountExport_");
+    return directory.isEmpty() ? write_error : ChatExportResult{directory, {}};
 }
 
 } // namespace telegram_like::client::app_desktop

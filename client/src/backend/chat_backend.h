@@ -223,6 +223,11 @@ public:
     virtual AckResult two_fa_confirm_enable(const std::string& code) = 0;
     virtual AckResult two_fa_disable(const std::string& code) = 0;
     virtual AccountExportResult account_export() = 0;
+    virtual AccountArchiveIndex account_archive_index(const std::string&, bool, const std::vector<std::string>&) {
+        AccountArchiveIndex result;
+        result.error_code = "unsupported_message_type";
+        return result;
+    }
     virtual AckResult account_delete(const std::string& password, const std::string& two_fa_code = {}) = 0;
     virtual BlockedUsersResult list_blocked_users() {
         return {false, {}, "unsupported", "Blocked users are unavailable for this account service."};

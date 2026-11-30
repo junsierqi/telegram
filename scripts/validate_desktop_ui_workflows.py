@@ -222,6 +222,22 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "<script>" not in html and "&lt;script&gt;export safety&lt;/script&gt;" in html
             assert "Broadcast published from desktop" not in html
             assert not list((Path(tmp) / "denied-export").iterdir())
+            assert "desktop exported selected account data from Advanced settings" in result.stdout
+            account_archive, = list((Path(tmp) / "account-exports").iterdir())
+            manifest = json.loads((account_archive / "result.json").read_text(encoding="utf-8"))
+            assert set(manifest["account"]) == {"profile", "contacts", "devices", "sessions", "exported_at_ms"}
+            assert manifest["account"]["profile"]["user_id"] == "u_alice"
+            assert any(contact["target_user_id"] == "u_bob" for contact in manifest["account"]["contacts"])
+            assert all("session_id" not in session for session in manifest["account"]["sessions"])
+            exported_channels = {entry["title"]: entry for entry in manifest["chats"]}
+            assert set(exported_channels) == {"Desktop revised channel", "Public service fixture"}
+            assert all(entry["only_own_messages"] for entry in exported_channels.values())
+            own = json.loads((account_archive / exported_channels["Desktop revised channel"]["json"]).read_text(encoding="utf-8"))
+            subscribed = json.loads((account_archive / exported_channels["Public service fixture"]["json"]).read_text(encoding="utf-8"))
+            assert [row["text"] for row in own["messages"]] == ["Broadcast published from desktop"]
+            assert subscribed["messages"] == [] and manifest["unavailable_sections"] == []
+            account_index = (account_archive / "index.html").read_text(encoding="utf-8")
+            assert all(entry["html"] in account_index for entry in exported_channels.values())
             native_audio = "desktop and peer exchanged encrypted audio and honored microphone mute" in result.stdout
             native_video = "desktop and peer exchanged video and removed the remote frame on camera-off" in result.stdout
             native_share = "desktop confirmed, cancelled and stopped screen sharing through the call relay" in result.stdout
@@ -351,7 +367,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert report["message_ids"] == [reported_post["message_id"]]
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        scenarios = 42 + int(native_audio) + int(native_video) + int(native_share)
+        scenarios = 43 + int(native_audio) + int(native_video) + int(native_share)
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:

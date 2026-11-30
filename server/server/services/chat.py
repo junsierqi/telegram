@@ -2168,6 +2168,25 @@ class ChatService:
         return (view is None or not view.hidden_from_list
                 or any(not message.get("deleted") for message in self._visible_history(conversation, user_id)))
 
+    def account_archive_page(self, viewer: str, after: str) -> tuple[list[dict], str]:
+        with self._membership_lock:
+            records = sorted((identifier, conversation)
+                             for identifier, conversation in self._state.conversations.copy().items()
+                             if identifier > after and self.conversation_visible(viewer, identifier))
+            page = [
+                {"id": identifier, "title": self._viewer_title(conversation, viewer),
+                 "kind": conversation.effective_peer_kind, "public": bool(conversation.channel_username)}
+                for identifier, conversation in records[:50]
+            ]
+        return page, page[-1]["id"] if len(records) > len(page) else ""
+
+    def _viewer_title(self, conversation: ConversationRecord, viewer: str) -> str:
+        if conversation.title or not viewer or conversation.effective_peer_kind != "user":
+            return conversation.title
+        other = next((uid for uid in conversation.participant_user_ids if uid != viewer), None)
+        user = self._state.users.get(other) if other else None
+        return user.public_display_name if user is not None else "Saved Messages" if other is None else other
+
     def _find_message(self, conversation: ConversationRecord, message_id: str) -> dict:
         for message in conversation.messages:
             if message.get("message_id") == message_id:
@@ -2248,11 +2267,7 @@ class ChatService:
             message for message in source_messages
             if (include_scheduled or not message.get("scheduled")) and message["message_id"] not in hidden
         ]
-        title = conversation.title
-        if not title and viewer_user_id and conversation.effective_peer_kind == "user":
-            other = next((uid for uid in conversation.participant_user_ids if uid != viewer_user_id), None)
-            user = self._state.users.get(other) if other else None
-            title = user.public_display_name if user is not None else "Saved Messages" if other is None else other
+        title = self._viewer_title(conversation, viewer_user_id)
         return ConversationDescriptor(
             conversation_id=conversation.conversation_id,
             participant_user_ids=list(conversation.participant_user_ids),

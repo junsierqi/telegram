@@ -508,6 +508,20 @@ struct AccountExportResult {
     std::string error_message;
 };
 
+struct AccountArchiveChat {
+    std::string id;
+    std::string title;
+    std::string kind;
+    bool is_public {false};
+};
+
+struct AccountArchiveIndex : AckResult {
+    std::string user_id;
+    std::string metadata_json;
+    std::vector<AccountArchiveChat> chats;
+    std::string next_after_chat_id;
+};
+
 struct PollActionResult {
     bool ok {false};
     std::string conversation_id;
