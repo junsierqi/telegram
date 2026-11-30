@@ -149,6 +149,7 @@ def check_group_poll_photo(**storage):
     create = MessageType.POLL_CREATE_CONFIGURED_REQUEST
     policy = MessageType.GROUP_POLICY_REQUEST
     photo = base64.b64encode(png()).decode("ascii")
+    blob_dir = Path(storage["attachment_dir"]) if storage.get("attachment_dir") else None
 
     with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
         alice.login("alice")
@@ -169,10 +170,15 @@ def check_group_poll_photo(**storage):
         with patch.object(app.state, "save_runtime_state", side_effect=OSError("fixture write failed")):
             error(bob, create, request, "unknown")
         assert set(app.state.attachments) == before
+        if blob_dir is not None:
+            assert not list(blob_dir.glob("*.bin"))
         created = bob.request(create, request)
         assert created["type"] == "poll_updated", created
         row = created["payload"]
         assert row["filename"] == "poll-photo.png" and row["mime_type"] == "image/png"
+        if blob_dir is not None:
+            attachment = app.state.attachments[row["attachment_id"]]
+            assert attachment.content_b64 == "" and (blob_dir / attachment.storage_key).read_bytes() == png()
         vote = alice.request(MessageType.POLL_VOTE_REQUEST, {**target, "message_id": row["message_id"],
                                                             "option_indices": [1]})
         assert vote["payload"]["poll"]["my_choices"] == [1]
@@ -199,7 +205,8 @@ if __name__ == "__main__":
         check_group_policy(state_file=str(Path(temp) / "groups.json"))
         check_group_video_notes(db_file=str(Path(temp) / "group-video.sqlite"))
         check_group_video_notes(state_file=str(Path(temp) / "group-video.json"))
-        check_group_poll_photo(db_file=str(Path(temp) / "group-poll-photo.sqlite"))
+        check_group_poll_photo(db_file=str(Path(temp) / "group-poll-photo.sqlite"),
+                               attachment_dir=str(Path(temp) / "poll-photo-blobs"))
         check_group_poll_photo(state_file=str(Path(temp) / "group-poll-photo.json"))
     print("[ok] group permissions, profile editing, conflict, slow mode, live fanout and storage reload")
     print("[ok] legacy video permissions, independent video notes and storage reload")
