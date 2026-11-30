@@ -1597,6 +1597,14 @@ backend::ChannelLookupResult ControlPlaneClient::lookup_channel(const std::strin
     return result;
 }
 
+ConversationActionResult ControlPlaneClient::update_channel_profile(const std::string& conversation_id,
+    const std::string& title, const std::string& description, const std::string& username) {
+    const auto response = send_and_wait("channel_profile_update_request", "{\"conversation_id\":" + quote(conversation_id)
+        + ",\"title\":" + quote(title) + ",\"description\":" + quote(description) + ",\"username\":" + quote(username) + "}");
+    if (!response) return {false, {}, "transport_error", {}};
+    return parse_conversation_action_response(*response);
+}
+
 ConversationActionResult ControlPlaneClient::join_channel(const std::string& username) {
     const auto response = send_and_wait("channel_join_request", "{\"username\":" + quote(username) + "}");
     if (!response) return {false, {}, "transport_error", {}};

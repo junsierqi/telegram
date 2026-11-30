@@ -21,7 +21,7 @@ sys.path.insert(0, str(REPO))
 
 from server.server.app import ServerApplication
 from server.server.control_plane import ThreadedControlPlaneServer
-from server.server.state import ConversationRecord
+from server.server.state import ConversationRecord, InMemoryState
 from server.server.services.two_fa import generate_totp_code, verify_totp
 
 
@@ -45,6 +45,11 @@ def main() -> int:
         print("[skip] desktop UI workflows require a built app_desktop binary")
         return 0
 
+    with tempfile.TemporaryDirectory(prefix="telegram-ui-workflow-storage-") as directory:
+        return run_workflows(args, binary, str(Path(directory) / "service.sqlite3"))
+
+
+def run_workflows(args, binary: Path, database_path: str) -> int:
     email_outbox = []
     mailbox = None
     reset_mailbox = None
@@ -65,7 +70,7 @@ def main() -> int:
         assert recipient == updated_address and update_mailbox is not None
         update_mailbox.write_text(code, encoding="ascii")
 
-    app = ServerApplication(email_sender=deliver_fixture, password_reset_sender=deliver_reset_fixture,
+    app = ServerApplication(db_file=database_path, email_sender=deliver_fixture, password_reset_sender=deliver_reset_fixture,
                             email_update_sender=deliver_update_fixture)
     fixture_secret, _ = app.two_fa_service.begin_enable("u_alice")
     app.two_fa_service.confirm_enable("u_alice", generate_totp_code(fixture_secret))
@@ -152,10 +157,13 @@ def main() -> int:
             assert "group invitation privacy updated without overwriting other preferences" in result.stdout
             assert "group access revocation removed the selected chat immediately" in result.stdout
             assert "desktop created, found and joined real channels with posting permissions" in result.stdout
-            channel, = [record for record in app.state.conversations.values() if record.channel_username == "desktop_service_feed"]
-            assert channel.channel_description == "Description saved from the desktop"
+            channel, = [record for record in app.state.conversations.values() if record.channel_username == "desktop_revised_feed"]
+            assert channel.title == "Desktop revised channel"
+            assert channel.channel_description == "Revised description saved from the desktop"
             assert any(message["text"] == "Broadcast published from desktop" and message["sender_user_id"] == "u_alice"
                        for message in channel.messages), "desktop broadcast was not saved by the service"
+            joined_fixture, = [record for record in app.state.conversations.values() if record.channel_username == "desktop_lookup_feed"]
+            assert joined_fixture.participant_user_ids == ["u_bob"], "leaving from the desktop did not update membership"
             settings = app.state.account_settings["u_alice"]
             assert settings["who_can_add_to_groups"] == "contacts" and not settings["notifications_enabled"]
             # One guarded status warmup and three explicit list requests from the first process.
@@ -204,6 +212,14 @@ def main() -> int:
                    if c.title == "Workflow Smoke Group"]
         assert len(created) == 1, created
         assert set(created[0].participant_user_ids) == {"u_alice", "u_bob"}
+        restored = InMemoryState(db_file=database_path, seed_defaults=False)
+        saved_channel = restored.conversations[channel.conversation_id]
+        assert (saved_channel.title, saved_channel.channel_username, saved_channel.channel_description) == (
+            channel.title, channel.channel_username, channel.channel_description)
+        assert any(message["text"] == "Broadcast published from desktop" for message in saved_channel.messages)
+        assert restored.conversations[joined_fixture.conversation_id].participant_user_ids == ["u_bob"]
+        assert restored.users[created_account.user_id].email == updated_address
+        print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
         print("passed 13/13 desktop UI workflow scenarios")
         return 0

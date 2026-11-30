@@ -11332,10 +11332,21 @@ private:
         present_dialog(dialog);
     }
 
+    bool project_channel_owned(const desktop_ui::DesktopConversation& peer) const {
+        if (!client_ || args_.backend_provider != "project" || desktop_ui::is_preview_backend(*client_)
+            || peer.peer_kind != "channel") return false;
+        const auto role = peer.roles.find(store_.current_user_id());
+        return role != peer.roles.end() && role->second == "owner";
+    }
+
     void show_peer_management(std::string infoTarget={}) {
         const bool fromInfo=!infoTarget.empty();
         if(fromInfo && (!info_context_valid() || right_info_peer_id()!=infoTarget)) return;
         const auto* selected=fromInfo ? loaded_info_conversation(infoTarget) : store_.selected_conversation(); const auto provider=client_;
+        if (selected && project_channel_owned(*selected)) {
+            show_project_channel_form(ProjectChannelForm::Edit, {}, selected->conversation_id);
+            return;
+        }
         if(!selected || !provider || !desktop_ui::preview_peer_details(*provider,selected->conversation_id).can_manage.value_or(false)) return;
         const auto peer=*selected; const auto id=peer.conversation_id,user=store_.current_user_id(),scope=store_.account_scope(); const auto generation=session_generation_;
         const auto mainPeer=store_.selected_conversation_id(); const auto infoGeneration=info_context_generation_;
@@ -11411,7 +11422,8 @@ private:
             const auto blocked=desktop_ui::preview_blocked_users(*client_); const auto user=peer_user_id_for(*peer);
             options.skip_creation=std::any_of(blocked.begin(),blocked.end(),[&](const auto& entry) { return qstr(entry.user_id)==user; });
         }
-        options.can_manage=client_ && desktop_ui::preview_peer_details(*client_,peer->conversation_id).can_manage.value_or(false);
+        options.can_manage=project_channel_owned(*peer)
+            || (client_ && desktop_ui::preview_peer_details(*client_,peer->conversation_id).can_manage.value_or(false));
         populate_header_peer_menu(menu,*peer,options);
         header_peer_menu_=menu;
         QObject::connect(menu,&QMenu::aboutToHide,chat_info_btn_,[button=QPointer<QToolButton>(chat_info_btn_)] { if(button) button->update(); });
@@ -14932,14 +14944,21 @@ protected:
         dialog->resize(320,root->sizeHint().height()); present_dialog(dialog); picker->setFocus();
     }
 
-    void show_project_channel_form(bool creating, const QString& initial_username = {}) {
+    enum class ProjectChannelForm { Create, Lookup, Edit };
+
+    void show_project_channel_form(ProjectChannelForm mode, const QString& initial_username = {},
+                                   const std::string& edit_id = {}) {
         const auto provider = client_;
         if (!provider || !provider->is_connected() || desktop_ui::is_preview_backend(*provider)
             || args_.backend_provider != "project") return;
         const auto generation = session_generation_;
         const auto scope = store_.account_scope();
-        auto sheet = native_settings_sheet(creating ? "New Channel" : "Find Channel",
-                                          creating ? "projectChannelCreateModal" : "projectChannelLookupModal", 520);
+        const bool editing = mode == ProjectChannelForm::Edit;
+        const bool has_profile_fields = mode != ProjectChannelForm::Lookup;
+        const auto* existing = editing ? loaded_info_conversation(edit_id) : nullptr;
+        if (editing && (!existing || !project_channel_owned(*existing))) return;
+        auto sheet = native_settings_sheet(editing ? "Edit Channel" : has_profile_fields ? "New Channel" : "Find Channel",
+            editing ? "projectChannelEditModal" : has_profile_fields ? "projectChannelCreateModal" : "projectChannelLookupModal", 520);
         const auto page = QPointer<QDialog>(sheet.dialog);
         const auto owner = QPointer<DesktopWindow>(this);
         const auto current = [owner, page, provider, generation, scope] {
@@ -14959,16 +14978,21 @@ protected:
         description->setAcceptRichText(false);
         auto* publicChannel = new QCheckBox("Public channel");
         publicChannel->setObjectName("projectChannelPublic");
-        auto* username = new QLineEdit(initial_username);
+        auto* username = new QLineEdit(existing ? qstr(existing->channel_username) : initial_username);
         username->setObjectName("projectChannelUsername");
         username->setAccessibleName("Channel username");
-        username->setPlaceholderText(creating ? "Public username" : "@channel_username");
+        username->setPlaceholderText(has_profile_fields ? "Public username" : "@channel_username");
         username->setMaxLength(33);
+        if (existing) {
+            title->setText(qstr(existing->title));
+            description->setPlainText(qstr(existing->channel_description));
+            publicChannel->setChecked(!existing->channel_username.empty());
+        }
         auto* status = new QLabel();
         status->setTextFormat(Qt::PlainText);
         status->setWordWrap(true);
         status->setObjectName("projectChannelStatus");
-        auto* action = new NativeBoxButton(creating ? "Create Channel" : "Find Channel", page);
+        auto* action = new NativeBoxButton(editing ? "Save" : has_profile_fields ? "Create Channel" : "Find Channel", page);
         action->setObjectName("projectChannelAction");
         style_native_box_button(action);
         sheet.body->addWidget(title);
@@ -14978,50 +15002,52 @@ protected:
         sheet.body->addWidget(status);
         sheet.body->addWidget(action);
         sheet.body->addStretch();
-        title->setVisible(creating);
-        description->setVisible(creating);
-        publicChannel->setVisible(creating);
-        username->setVisible(!creating);
+        title->setVisible(has_profile_fields);
+        description->setVisible(has_profile_fields);
+        publicChannel->setVisible(has_profile_fields);
+        username->setVisible(!has_profile_fields || publicChannel->isChecked());
         connect(publicChannel, &QCheckBox::toggled, username, &QWidget::setVisible);
         const auto found = std::make_shared<backend::ChannelLookupResult>();
-        connect(username, &QLineEdit::textChanged, page, [found, creating, action, status] {
+        connect(username, &QLineEdit::textChanged, page, [found, has_profile_fields, action, status] {
             *found = {};
-            if (!creating) action->setText("Find Channel");
+            if (!has_profile_fields) action->setText("Find Channel");
             status->clear();
         });
-        connect(action, &QPushButton::clicked, page, [current, owner, page, provider, creating, found,
+        connect(action, &QPushButton::clicked, page, [current, owner, page, provider, editing, has_profile_fields, edit_id, found,
                                                        title, description, publicChannel, username, status, action] {
             if (!current() || !action->isEnabled()) return;
             const auto name = title->text().trimmed();
             const auto about = description->toPlainText().trimmed();
             const auto handle = username->text().trimmed();
-            if (creating && (name.isEmpty() || about.size() > 255)) {
+            if (has_profile_fields && (name.isEmpty() || about.toUcs4().size() > 255)) {
                 status->setText("Enter a channel name and a description of at most 255 characters.");
                 return;
             }
-            const bool publish = creating && publicChannel->isChecked();
+            const bool publish = has_profile_fields && publicChannel->isChecked();
             const QRegularExpression validHandle("^@?[A-Za-z][A-Za-z0-9_]{4,31}$");
-            if ((!creating || publish) && !validHandle.match(handle).hasMatch()) {
+            if ((!has_profile_fields || publish) && !validHandle.match(handle).hasMatch()) {
                 status->setText("Use 5 to 32 letters, digits or underscores, starting with a letter.");
                 return;
             }
-            const bool joining = !creating && found->ok;
+            const bool joining = !has_profile_fields && found->ok;
             action->setEnabled(false);
             username->setEnabled(false);
-            status->setText(creating ? "Creating channel..." : joining ? "Opening channel..." : "Finding channel...");
-            std::thread([current, owner, page, provider, creating, joining, publish, found,
+            status->setText(editing ? "Saving channel..." : has_profile_fields ? "Creating channel..."
+                : joining ? "Opening channel..." : "Finding channel...");
+            std::thread([current, owner, page, provider, editing, has_profile_fields, edit_id, joining, publish, found,
                          name, about, handle, username, status, action] {
                 backend::ConversationActionResult result;
                 backend::ChannelLookupResult lookup;
-                if (creating) result = provider->create_channel(str(name), str(about), publish ? str(handle) : std::string{});
+                if (editing) result = provider->update_channel_profile(edit_id, str(name), str(about), publish ? str(handle) : std::string{});
+                else if (has_profile_fields) result = provider->create_channel(str(name), str(about), publish ? str(handle) : std::string{});
                 else if (joining) result = provider->join_channel(str(handle));
                 else lookup = provider->lookup_channel(str(handle));
-                QMetaObject::invokeMethod(qApp, [current, owner, page, creating, joining, found, username, status, action,
+                QMetaObject::invokeMethod(qApp, [current, owner, page, editing, has_profile_fields, joining, found, username, status, action,
                                                  result = std::move(result), lookup = std::move(lookup)] {
                     if (!current()) return;
                     action->setEnabled(true);
                     username->setEnabled(true);
-                    if (!creating && !joining) {
+                    if (!has_profile_fields && !joining) {
                         *found = lookup;
                         if (!lookup.ok) {
                             status->setText(lookup.error_message.empty() ? "Could not find the channel." : qstr(lookup.error_message));
@@ -15032,25 +15058,26 @@ protected:
                         return;
                     }
                     if (!result.ok || result.conversation.peer_kind != "channel" || result.conversation.conversation_id.empty()) {
-                        status->setText(result.error_message.empty() ? "Could not open the channel." : qstr(result.error_message));
+                        status->setText(!result.error_message.empty() ? qstr(result.error_message)
+                            : editing ? "Could not save the channel." : "Could not open the channel.");
                         return;
                     }
-                    owner->apply_conversation_action(result);
+                    owner->apply_conversation_action(result, !editing);
                     page->accept();
-                    owner->request_open_chat_focus();
+                    if (!editing) owner->request_open_chat_focus();
                 }, Qt::QueuedConnection);
             }).detach();
         });
         connect(username, &QLineEdit::returnPressed, action, &QPushButton::click);
         present_dialog(page);
-        if (creating) title->setFocus();
+        if (has_profile_fields) title->setFocus();
         else username->setFocus();
     }
 
     void show_conversation_create_dialog(bool channel_mode) {
         if (channel_mode && client_ && client_->is_connected()
             && args_.backend_provider == "project" && !desktop_ui::is_preview_backend(*client_)) {
-            show_project_channel_form(true);
+            show_project_channel_form(ProjectChannelForm::Create);
             return;
         }
         auto* dlg = new QDialog(this);
@@ -15341,7 +15368,7 @@ protected:
             auto* channels = new QPushButton("Find Channel", dlg);
             channels->setObjectName("searchFindChannel");
             root->addWidget(channels);
-            connect(channels, &QPushButton::clicked, dlg, [this, input] { show_project_channel_form(false, input->text().trimmed()); });
+            connect(channels, &QPushButton::clicked, dlg, [this, input] { show_project_channel_form(ProjectChannelForm::Lookup, input->text().trimmed()); });
         }
         list->setFrameShape(QFrame::NoFrame);
         list->setFocusPolicy(Qt::NoFocus);
@@ -27628,6 +27655,32 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                             return message.text == "Broadcast published from desktop";
                         });
                 }), "channel owner could not publish from the desktop composer");
+                show_header_peer_menu();
+                auto* channelMenu = header_peer_menu_.data();
+                require(channelMenu, "channel owner menu did not open");
+                QAction* manageChannel = nullptr;
+                for (auto* item : channelMenu->actions()) {
+                    if (item->text() == "Manage Channel") manageChannel = item;
+                }
+                require(manageChannel && manageChannel->isEnabled(), "owner menu omitted channel management");
+                channelMenu->close();
+                manageChannel->trigger();
+                auto* editor = first_top_level("projectChannelEditModal");
+                auto* editTitle = editor ? editor->findChild<QLineEdit*>("projectChannelTitle") : nullptr;
+                auto* editDescription = editor ? editor->findChild<QTextEdit*>("projectChannelDescription") : nullptr;
+                auto* editUsername = editor ? editor->findChild<QLineEdit*>("projectChannelUsername") : nullptr;
+                auto* saveChannel = editor ? editor->findChild<QPushButton*>("projectChannelAction") : nullptr;
+                require(editTitle && editDescription && editUsername && saveChannel && editUsername->text() == "desktop_service_feed",
+                        "channel editor did not load the saved profile");
+                editTitle->setText("Desktop revised channel");
+                editDescription->setPlainText("Revised description saved from the desktop");
+                editUsername->setText("desktop_revised_feed");
+                saveChannel->click();
+                require(wait_for([this, &ownedChannel] {
+                    const auto* peer = store_.selected_conversation();
+                    return peer && peer->conversation_id == ownedChannel && peer->title == "Desktop revised channel"
+                        && peer->channel_username == "desktop_revised_feed";
+                }), "desktop did not update the selected channel after saving the profile");
                 auto other = backend::make_backend("project");
                 require(other && other->connect(str(host_->text()), static_cast<unsigned short>(port_->value()))
                         && other->login("bob", "bob_pw", "desktop-channel-owner").ok, "channel lookup fixture did not connect");
@@ -27652,8 +27705,40 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     return store_.selected_conversation_id() == remote.conversation.conversation_id && selected_peer_read_only();
                 }), "joined channel did not open read-only for a subscriber");
                 require(!store_.selected_conversation()->messages.empty(), "joined channel did not load its broadcast history");
+                modal_host_->dismissAll();
+                require(channel_compose_action_->isVisible() && channel_compose_action_->text() == "MUTE",
+                        "subscriber notification control was not available");
+                channel_compose_action_->click();
+                require(wait_for([this] { return channel_compose_action_->text() == "UNMUTE"; }),
+                        "channel mute did not refresh from service");
+                channel_compose_action_->click();
+                require(wait_for([this] { return channel_compose_action_->text() == "MUTE"; }),
+                        "channel unmute did not refresh from service");
+                show_chat_info_dialog();
+                require(wait_for([this] {
+                    return detail_link_label_->isVisible() && detail_link_label_->text().contains("@desktop_lookup_feed")
+                        && detail_description_label_->isVisible() && detail_description_label_->text() == "Public description";
+                }), "channel profile did not show the username and description received from service");
+                require(detail_peer_qr_->isHidden(), "project channel profile offered an external Telegram QR code");
                 require(client_->send_message(remote.conversation.conversation_id, "Unauthorized post").error_code == "channel_post_forbidden",
                         "the server accepted a post from a subscriber");
+                bool confirmed = false;
+                QTimer::singleShot(0, this, [this, &confirmed] {
+                    auto* dialog = dynamic_cast<NativeMessageDialog*>(first_top_level("nativeMessageModal"));
+                    if (!dialog) return;
+                    auto* button = dialog->standardButton(QMessageBox::Yes);
+                    if (button && dialog->windowTitle() == "Leave Channel") {
+                        confirmed = true;
+                        button->click();
+                    } else {
+                        dialog->reject();
+                    }
+                });
+                detail_leave_button_->click();
+                require(confirmed, "channel profile did not expose a leave confirmation");
+                require(wait_for([this, &remote] { return loaded_info_conversation(remote.conversation.conversation_id) == nullptr; }),
+                        "leaving a channel did not remove it from desktop state");
+                set_details_panel_visible(false);
                 modal_host_->dismissAll();
                 store_.set_selected_conversation(previous);
                 conversation_->setText(qstr(previous));
@@ -29230,6 +29315,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const telegram_like::client::app_desktop::DesktopConversation& conversation,
         const QString& title) const {
         Q_UNUSED(title);
+        if (client_ && !desktop_ui::is_preview_backend(*client_)) {
+            return conversation.channel_username.empty() ? QString()
+                : QStringLiteral("@%1\nPublic username").arg(qstr(conversation.channel_username));
+        }
         const auto details=client_ ? desktop_ui::preview_peer_details(*client_,conversation.conversation_id) : desktop_ui::PreviewPeerDetails{};
         return details.username.empty() ? QString() : QStringLiteral("t.me/%1\nPublic link").arg(qstr(details.username));
     }
@@ -29240,7 +29329,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     QString conversation_profile_summary(const telegram_like::client::app_desktop::DesktopConversation& conversation,DetailPeerKind peer_kind) const {
-        Q_UNUSED(peer_kind);
+        if (peer_kind == DetailPeerKind::BroadcastChannel && client_ && !desktop_ui::is_preview_backend(*client_)) {
+            return qstr(conversation.channel_description);
+        }
         return client_ ? qstr(desktop_ui::preview_peer_details(*client_,conversation.conversation_id).bio) : QString();
     }
 
@@ -29592,7 +29683,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         // Call/discussion/live-call entries need their own provider capabilities.
         if(!group && !channel && !service) add("Message","message");
         if(!self && !service) add(peer->muted_until_ms ? "Unmute" : "Mute",peer->muted_until_ms ? "unmute" : "mute");
-        if((group || channel) && details.can_manage.value_or(false)) add("Manage","manage");
+        if((group || channel) && (project_channel_owned(*peer) || details.can_manage.value_or(false))) add("Manage","manage");
         if(!self && !service && peer_kind!=DetailPeerKind::Bot && (!channel || !details.is_creator.value_or(false))) {
             const auto recipient=channel ? peer->conversation_id : str(peer_user_id_for(*peer));
             const auto catalog=client_ ? desktop_ui::preview_gift_catalog(*client_,recipient) : std::nullopt;
@@ -34566,13 +34657,15 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }).detach();
     }
 
-    void apply_conversation_action(const telegram_like::client::transport::ConversationActionResult& result) {
+    void apply_conversation_action(const telegram_like::client::transport::ConversationActionResult& result, bool select = true) {
         telegram_like::client::transport::SyncResult sync;
         sync.ok = true;
         sync.conversations.push_back(result.conversation);
         store_.apply_incremental_sync(sync);
-        store_.set_selected_conversation(result.conversation.conversation_id);
-        conversation_->setText(qstr(result.conversation.conversation_id));
+        if (select) {
+            store_.set_selected_conversation(result.conversation.conversation_id);
+            conversation_->setText(qstr(result.conversation.conversation_id));
+        }
         save_cache();
         render_store();
     }
