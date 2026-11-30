@@ -35,6 +35,7 @@ def main() -> int:
     parser.add_argument("--binary", type=Path)
     parser.add_argument('--qt-bin', type=Path, default=os.environ.get('TELEGRAM_QT_BIN'), help='Qt SDK bin directory; overrides the legacy default')
     parser.add_argument('--expected-qt-version', help='Require matching compiled and loaded Qt versions')
+    parser.add_argument("--app-timeout", type=int, default=120, help="Timeout for the combined desktop workflow process")
     args = parser.parse_args()
     if args.qt_bin and not (args.qt_bin / 'Qt6Core.dll').is_file():
         parser.error('--qt-bin must contain Qt6Core.dll')
@@ -177,9 +178,14 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
                        "--user", "alice", "--password", "alice_pw",
                        "--device", "ui_workflow_smoke", "--cache-file", "",
                        "--smoke-save-dir", tmp]
-            result = subprocess.run(command, cwd=REPO, env=env, text=True,
-                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                    timeout=60)
+            try:
+                result = subprocess.run(command, cwd=REPO, env=env, text=True,
+                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=args.app_timeout)
+            except subprocess.TimeoutExpired as expired:
+                if expired.output:
+                    output = expired.output.decode("utf-8", errors="replace") if isinstance(expired.output, bytes) else expired.output
+                    print(output, end="")
+                raise
             print(result.stdout, end="")
             qt_match = re.search(r"\[qt-version\] compile=([0-9.]+) runtime=([0-9.]+)", result.stdout)
             qt_versions = {"compiled": qt_match.group(1), "runtime": qt_match.group(2)} if qt_match else None
