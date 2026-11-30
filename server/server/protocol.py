@@ -295,6 +295,8 @@ class MessageType(StrEnum):
     CONVERSATION_HISTORY_UPDATE_REQUEST = "conversation_history_update_request"
     CONVERSATION_HISTORY_UPDATED = "conversation_history_updated"
     CHANNEL_DELETE_REQUEST = "channel_delete_request"
+    AUTO_DELETE_REQUEST = "auto_delete_request"
+    AUTO_DELETE_RESPONSE = "auto_delete_response"
     CONVERSATION_ADD_PARTICIPANT = "conversation_add_participant"
     CONVERSATION_ACCESS_REVOKED = "conversation_access_revoked"
     CHANNEL_LOOKUP_REQUEST = "channel_lookup_request"
@@ -1069,6 +1071,7 @@ class ConversationDescriptor:
     full_snapshot: bool = True
     channel_username: str = ""
     channel_description: str = ""
+    auto_delete_seconds: int = 0
 
 
 @dataclass(slots=True)
@@ -1354,6 +1357,19 @@ class ConversationHistoryUpdateRequestPayload:
 class ChannelDeleteRequestPayload:
     conversation_id: str
     confirmed: bool
+
+
+@dataclass(slots=True)
+class AutoDeleteRequestPayload:
+    conversation_id: str
+    seconds: int | None
+    conversation_ids: list[str] | None = None
+
+
+@dataclass(slots=True)
+class AutoDeleteResponsePayload:
+    conversation_id: str
+    seconds: int
 
 
 @dataclass(slots=True)
@@ -1980,6 +1996,9 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
     if message_type == MessageType.CHANNEL_DELETE_REQUEST:
         return ChannelDeleteRequestPayload(conversation_id=payload["conversation_id"],
                                            confirmed=payload.get("confirmed", False))
+    if message_type == MessageType.AUTO_DELETE_REQUEST:
+        return AutoDeleteRequestPayload(conversation_id=payload.get("conversation_id", ""),
+                                        seconds=payload.get("seconds"), conversation_ids=payload.get("conversation_ids"))
     if message_type in (MessageType.CHANNEL_LOOKUP_REQUEST, MessageType.CHANNEL_JOIN_REQUEST):
         return ChannelLookupRequestPayload(username=payload["username"])
     if message_type == MessageType.CHANNEL_USERNAME_UPDATE_REQUEST:

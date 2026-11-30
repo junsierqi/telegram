@@ -110,6 +110,7 @@ class ConversationRecord:
     peer_kind: str = ""
     channel_username: str = ""
     channel_description: str = ""
+    auto_delete_seconds: int = 0
     invite_links: dict[str, InviteLinkRecord] = field(default_factory=dict)
     join_requests: dict[str, JoinRequestRecord] = field(default_factory=dict)
 
@@ -509,6 +510,7 @@ class InMemoryState:
                     peer_kind=entry.get("peer_kind", ""),
                     channel_username=entry.get("channel_username", ""),
                     channel_description=entry.get("channel_description", ""),
+                    auto_delete_seconds=int(entry.get("auto_delete_seconds", 0)),
                     invite_links={key: InviteLinkRecord(**record) for key, record in entry.get("invite_links", {}).items()},
                     join_requests={key: JoinRequestRecord(**record) for key, record in entry.get("join_requests", {}).items()},
                 )
@@ -745,6 +747,8 @@ class InMemoryState:
             conn.execute("ALTER TABLE conversations ADD COLUMN channel_username TEXT NOT NULL DEFAULT ''")
         if "channel_description" not in columns:
             conn.execute("ALTER TABLE conversations ADD COLUMN channel_description TEXT NOT NULL DEFAULT ''")
+        if "auto_delete_seconds" not in columns:
+            conn.execute("ALTER TABLE conversations ADD COLUMN auto_delete_seconds INTEGER NOT NULL DEFAULT 0")
         if "invite_links_json" not in columns:
             conn.execute("ALTER TABLE conversations ADD COLUMN invite_links_json TEXT NOT NULL DEFAULT '{}'")
         if "join_requests_json" not in columns:
@@ -866,8 +870,8 @@ class InMemoryState:
                 INSERT INTO conversations
                 (conversation_id, participant_user_ids_json, messages_json, title, read_markers_json,
                  change_seq, changes_json, roles_json, avatar_attachment_id, peer_kind, channel_username,
-                 invite_links_json, join_requests_json, channel_description)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 invite_links_json, join_requests_json, channel_description, auto_delete_seconds)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 [
                     (
@@ -885,6 +889,7 @@ class InMemoryState:
                         json.dumps({key: asdict(record) for key, record in c.invite_links.items()}),
                         json.dumps({key: asdict(record) for key, record in c.join_requests.items()}),
                         c.channel_description,
+                        c.auto_delete_seconds,
                     )
                     for c in self.conversations.values()
                 ],
@@ -1009,12 +1014,14 @@ class InMemoryState:
                         "invite_links": json.loads(row[11]),
                         "join_requests": json.loads(row[12]),
                         "channel_description": row[13],
+                        "auto_delete_seconds": row[14],
                     }
                     for row in conn.execute(
                         """
                         SELECT conversation_id, participant_user_ids_json, messages_json,
                                title, read_markers_json, change_seq, changes_json, roles_json, avatar_attachment_id,
-                               peer_kind, channel_username, invite_links_json, join_requests_json, channel_description
+                               peer_kind, channel_username, invite_links_json, join_requests_json, channel_description,
+                               auto_delete_seconds
                         FROM conversations
                         """
                     ).fetchall()

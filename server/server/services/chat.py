@@ -91,12 +91,14 @@ class ChatService:
                  archive_service: ArchiveService | None = None,
                  on_preference_change: Callable[[str, ConversationPreferencesChangedPayload], None] | None = None,
                  on_scheduled_delivery: Callable[[MessageDeliverPayload], None] | None = None,
+                 on_auto_delete: Callable[[MessageDeletedPayload], None] | None = None,
                  on_history_reopened: Callable[[str, ConversationDescriptor], None] | None = None) -> None:
         self._state = state
         self._attachment_store = attachment_store or AttachmentBlobStore(None)
         self._archive_service = archive_service
         self._on_preference_change = on_preference_change
         self._on_scheduled_delivery = on_scheduled_delivery
+        self._on_auto_delete = on_auto_delete
         self._on_history_reopened = on_history_reopened
         self._message_counter = self._next_message_counter()
         self._upload_counter = 0
@@ -111,12 +113,160 @@ class ChatService:
             if message.get("scheduled") and not message.get("deleted")
         ]
         heapq.heapify(self._scheduled)
+        self._expiry = [
+            (int(message["expires_at_ms"]), conversation.conversation_id, message["message_id"])
+            for conversation in self._state.conversations.values()
+            for message in conversation.messages
+            if message.get("expires_at_ms") and not message.get("deleted")
+        ]
+        heapq.heapify(self._expiry)
 
     def describe(self) -> str:
         return "chat service ready for conversation membership, message persistence and fan-out"
 
+    @staticmethod
+    def _validate_auto_delete_seconds(seconds: int) -> None:
+        if type(seconds) is not int or (seconds != 0 and not 5 <= seconds <= 365 * 86400):
+            raise ServiceError(ErrorCode.INVALID_REGISTRATION_PAYLOAD, "Choose a valid auto-delete period.")
+
+    def _default_auto_delete(self, actor: str) -> int:
+        with self._state.account_settings_lock:
+            return int(self._state.account_settings.get(actor, {}).get("default_auto_delete_seconds", 0))
+
+    def update_default_auto_delete(self, actor: str, seconds: int | None) -> int:
+        if seconds is None:
+            return self._default_auto_delete(actor)
+        self._validate_auto_delete_seconds(seconds)
+        with self._state.account_settings_lock:
+            previous = self._state.account_settings.get(actor)
+            self._state.account_settings[actor] = {**(previous or {}), "default_auto_delete_seconds": seconds}
+            try:
+                self._state.save_runtime_state()
+            except Exception:
+                if previous is None:
+                    self._state.account_settings.pop(actor)
+                else:
+                    self._state.account_settings[actor] = previous
+                raise ServiceError(ErrorCode.UNKNOWN, "Could not save the default auto-delete period. Try again.") from None
+        return seconds
+
+    def update_auto_delete(self, conversation_id: str, actor: str,
+                           seconds: int | None) -> tuple[int, ConversationDescriptor | None]:
+        with self._membership_lock, self._delivery_lock:
+            conversation = self._require_participant(conversation_id, actor)
+            if seconds is None:
+                return conversation.auto_delete_seconds, None
+            self._validate_auto_delete_seconds(seconds)
+            self._require_auto_delete_manager(conversation, actor)
+            if seconds == conversation.auto_delete_seconds:
+                return seconds, None
+            previous = conversation.auto_delete_seconds
+            conversation.auto_delete_seconds = seconds
+            try:
+                self._save_conversation_change(conversation)
+            except ServiceError:
+                conversation.auto_delete_seconds = previous
+                raise
+            return seconds, self._descriptor(conversation)
+
+    def _require_auto_delete_manager(self, conversation: ConversationRecord, actor: str) -> None:
+        if conversation.effective_peer_kind == "user":
+            allowed = len(conversation.participant_user_ids) == 2
+        else:
+            allowed = self._role_of(conversation, actor) in ("owner", "admin")
+        if not allowed:
+            raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED)
+
+    def apply_default_auto_delete(self, actor: str, ids: list[str]
+                                  ) -> tuple[int, list[ConversationDescriptor]]:
+        if not isinstance(ids, list) or not 1 <= len(ids) <= 1000 or any(not isinstance(value, str) or not value for value in ids):
+            raise ServiceError(ErrorCode.INVALID_CONVERSATION_KIND)
+        with self._membership_lock, self._delivery_lock, self._state.account_settings_lock:
+            seconds = self._default_auto_delete(actor)
+            targets = [self._require_participant(cid, actor) for cid in dict.fromkeys(ids)]
+            for conversation in targets:
+                if conversation.effective_peer_kind == "channel":
+                    raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED)
+                self._require_auto_delete_manager(conversation, actor)
+            previous = [(conversation, conversation.auto_delete_seconds, conversation.change_seq, list(conversation.changes))
+                        for conversation in targets if conversation.auto_delete_seconds != seconds]
+            if not previous:
+                return seconds, []
+            for conversation, _, _, _ in previous:
+                conversation.auto_delete_seconds = seconds
+                self._record_change(conversation, kind="conversation_updated")
+            try:
+                self._state.save_runtime_state()
+            except Exception:
+                for conversation, old_seconds, sequence, changes in previous:
+                    conversation.auto_delete_seconds = old_seconds
+                    conversation.change_seq = sequence
+                    conversation.changes = changes
+                raise ServiceError(ErrorCode.UNKNOWN, "Could not apply auto-delete to the selected chats. Try again.") from None
+            return seconds, [self._descriptor(conversation) for conversation, _, _, _ in previous]
+
+    def _queue_expiration(self, conversation: ConversationRecord, message: dict) -> None:
+        if expires_at := message.get("expires_at_ms"):
+            heapq.heappush(self._expiry, (expires_at, conversation.conversation_id, message["message_id"]))
+
+    def expire_messages(self, *, now_ms: int | None = None) -> None:
+        now = self._now_ms() if now_ms is None else now_ms
+        deleted = []
+        orphaned = []
+        retry = []
+        with self._delivery_lock:
+            while self._expiry and self._expiry[0][0] <= now:
+                expires_at, cid, mid = entry = heapq.heappop(self._expiry)
+                conversation = self._state.conversations.get(cid)
+                if conversation is None:
+                    continue
+                message = next((row for row in conversation.messages if row["message_id"] == mid), None)
+                if not message or message.get("deleted") or message.get("expires_at_ms") != expires_at:
+                    continue
+                actor = message["sender_user_id"]
+                attachment_id = message.get("attachment_id")
+                previous = self._state.attachments.get(attachment_id)
+                retained = []
+                if previous is not None:
+                    retained = [
+                        peer.conversation_id for peer in self._state.conversations.values()
+                        if any(row is not message and row.get("attachment_id") == attachment_id and not row.get("deleted")
+                               for row in peer.messages)
+                    ]
+                try:
+                    with self._save_message_mutation(conversation, message):
+                        if previous is not None:
+                            if not retained:
+                                self._state.attachments.pop(attachment_id)
+                            elif previous.conversation_id not in retained:
+                                self._state.attachments[attachment_id] = replace(previous, conversation_id=retained[0])
+                        created = message["created_at_ms"]
+                        message.clear()
+                        message.update(message_id=mid, sender_user_id=actor, created_at_ms=created, text="", deleted=True)
+                        conversation.changes = [change for change in conversation.changes if change.get("message_id") != mid]
+                        self._record_change(conversation, kind="message_deleted", message_id=mid, sender_user_id=actor)
+                except ServiceError:
+                    if previous is not None:
+                        self._state.attachments[attachment_id] = previous
+                    retry.append(entry)
+                    continue
+                if previous is not None and not retained:
+                    orphaned.append(previous.storage_key)
+                deleted.append(MessageDeletedPayload(cid, mid, actor))
+            for entry in retry:
+                heapq.heappush(self._expiry, entry)
+        for key in orphaned:
+            try:
+                self._attachment_store.discard(key)
+            except OSError:
+                pass  # The attachment is no longer present in the durable index.
+        if self._on_auto_delete is not None:
+            for event in deleted:
+                self._on_auto_delete(event)
+
     def sync_for_user(self, user_id: str) -> list[ConversationDescriptor]:
         self.release_due_scheduled()
+        self.expire_messages()
         return [
             self._descriptor(conversation, viewer_user_id=user_id)
             for conversation in self._state.conversations.values()
@@ -135,6 +285,7 @@ class ChatService:
         history_limits = history_limits or {}
         before_message_ids = before_message_ids or {}
         self.release_due_scheduled()
+        self.expire_messages()
         conversations: list[ConversationDescriptor] = []
         for conversation in self._state.conversations.values():
             if not self.conversation_visible(user_id, conversation.conversation_id):
@@ -238,6 +389,8 @@ class ChatService:
                 )
                 reveal = nullcontext(()) if message.get("scheduled") else self._reveal_history(conversation)
                 with preferences as changes, reveal as reopened:
+                    if not message.get("scheduled") and conversation.auto_delete_seconds:
+                        message["expires_at_ms"] = now_ms + conversation.auto_delete_seconds * 1000
                     conversation.messages.append(message)
                     try:
                         self._state.save_runtime_state()
@@ -249,6 +402,8 @@ class ChatService:
                     heapq.heappush(self._scheduled, (
                         message["scheduled_at_ms"], conversation.conversation_id, message["message_id"],
                     ))
+                else:
+                    self._queue_expiration(conversation, message)
         except ServiceError:
             raise
         except Exception:
@@ -452,6 +607,8 @@ class ChatService:
             with preferences as changes, self._reveal_history(conversation) as reopened:
                 previous = dict(message)
                 message.update(scheduled=False, scheduled_at_ms=0, created_at_ms=timestamp)
+                if conversation.auto_delete_seconds:
+                    message["expires_at_ms"] = now + conversation.auto_delete_seconds * 1000
                 sequence, prior_changes = conversation.change_seq, list(conversation.changes)
                 try:
                     self._record_change(
@@ -461,6 +618,7 @@ class ChatService:
                         silent=bool(message.get("silent")),
                     )
                     self._state.save_runtime_state()
+                    self._queue_expiration(conversation, message)
                     self._schedule_revision += 1
                 except Exception:
                     message.clear()
@@ -877,6 +1035,7 @@ class ChatService:
                 peer_kind=peer_kind,
                 channel_username=channel_username,
                 channel_description=channel_description,
+                auto_delete_seconds=self._default_auto_delete(creator_user_id) if peer_kind == "group" else 0,
             )
             # M103: creator becomes the owner. Other participants are
             # implicit members (no entry until promoted).
@@ -918,7 +1077,8 @@ class ChatService:
             else:
                 conversation_id = "conv_chat_" + secrets.token_hex(16)
             conversation = ConversationRecord(conversation_id=conversation_id, participant_user_ids=participants,
-                                              messages=[], peer_kind="user")
+                                              messages=[], peer_kind="user",
+                                              auto_delete_seconds=self._default_auto_delete(actor) if actor != target else 0)
             self._state.conversations[conversation_id] = conversation
             try:
                 self._state.save_runtime_state()
@@ -1988,6 +2148,7 @@ class ChatService:
             peer_kind=conversation.effective_peer_kind,
             channel_username=conversation.channel_username,
             channel_description=conversation.channel_description,
+            auto_delete_seconds=conversation.auto_delete_seconds,
             full_snapshot=messages is None,
         )
 

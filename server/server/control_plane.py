@@ -109,6 +109,7 @@ class ThreadedControlPlaneServer(socketserver.ThreadingTCPServer):
     def service_actions(self) -> None:
         self.app.expire_ringing_calls()
         self.app.chat_service.release_due_scheduled()
+        self.app.chat_service.expire_messages()
 
 
 def serve_tcp(

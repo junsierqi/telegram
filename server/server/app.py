@@ -28,6 +28,8 @@ from .protocol import (
     ConversationOpenDirectRequestPayload,
     ConversationHistoryUpdateRequestPayload,
     ChannelDeleteRequestPayload,
+    AutoDeleteRequestPayload,
+    AutoDeleteResponsePayload,
     SavedMessagesHistoryUpdateRequestPayload,
     ChannelLookupRequestPayload,
     ChannelUsernameUpdateRequestPayload,
@@ -67,6 +69,7 @@ from .protocol import (
     ProfileBioUpdateRequestPayload,
     ProfileUsernamePayload,
     MessageDeleteRequestPayload,
+    MessageDeletedPayload,
     MessageDeliverPayload,
     MessageEditRequestPayload,
     MessageForwardRequestPayload,
@@ -216,6 +219,7 @@ class ServerApplication:
             self.state, attachment_store=AttachmentBlobStore(attachment_dir),
             archive_service=self.archive_service, on_preference_change=self._push_delivery_preferences,
             on_scheduled_delivery=self._push_scheduled_delivery,
+            on_auto_delete=self._push_auto_delete,
             on_history_reopened=self._push_reopened_history,
         )
         # M116: optional Redis hot-state cache. Default None preserves the
@@ -1794,6 +1798,38 @@ class ServerApplication:
                     correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id, message=exc,
                 )
 
+        if message_type == MessageType.AUTO_DELETE_REQUEST:
+            try:
+                assert isinstance(payload, AutoDeleteRequestPayload)
+                if not isinstance(payload.conversation_id, str):
+                    raise ServiceError(ErrorCode.INVALID_CONVERSATION_KIND)
+                if payload.conversation_ids is not None:
+                    if payload.conversation_id or payload.seconds is not None:
+                        raise ServiceError(ErrorCode.INVALID_CONVERSATION_KIND)
+                    seconds, updates = self.chat_service.apply_default_auto_delete(session.user_id, payload.conversation_ids)
+                elif payload.conversation_id:
+                    seconds, updated = self.chat_service.update_auto_delete(
+                        payload.conversation_id, session.user_id, payload.seconds)
+                    updates = [updated] if updated is not None else []
+                else:
+                    seconds = self.chat_service.update_default_auto_delete(session.user_id, payload.seconds)
+                    updates = []
+                for updated in updates:
+                    self._fanout_to_conversation(
+                        conversation_id=updated.conversation_id, origin_session_id=session_id,
+                        actor_user_id=session.user_id, message_type=MessageType.CONVERSATION_UPDATED,
+                        payload=updated, correlation_id=f"push_auto_delete_{updated.conversation_id}",
+                    )
+                return make_response(
+                    MessageType.AUTO_DELETE_RESPONSE, correlation_id=correlation_id, session_id=session_id,
+                    actor_user_id=session.user_id,
+                    payload=AutoDeleteResponsePayload(payload.conversation_id, seconds),
+                ).to_dict()
+            except ServiceError as exc:
+                return self._error_response(
+                    correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id, message=exc,
+                )
+
         if message_type == MessageType.CHANNEL_DELETE_REQUEST:
             try:
                 assert isinstance(payload, ChannelDeleteRequestPayload)
@@ -2907,6 +2943,13 @@ class ServerApplication:
             user_ids=[actor_user_id], origin_session_id=origin_session_id, actor_user_id=actor_user_id,
             message_type=MessageType.SCHEDULED_MESSAGES_RESPONSE, payload=pending,
             correlation_id=f"push_scheduled_{conversation_id}",
+        )
+
+    def _push_auto_delete(self, event: MessageDeletedPayload) -> None:
+        self._fanout_message_mutation(
+            origin_session_id="", actor_user_id=event.sender_user_id,
+            message_type=MessageType.MESSAGE_DELETED, payload=event,
+            correlation_id=f"push_expired_{event.message_id}",
         )
 
     def _push_scheduled_delivery(self, delivery: MessageDeliverPayload) -> None:
