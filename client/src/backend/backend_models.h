@@ -315,6 +315,7 @@ struct SyncedChange {
 
 struct GroupPolicy {
     static constexpr int kChangeInfo = 1 << 13;
+    static constexpr int kEditOwnTag = 1 << 12;
     int allowed {0};
     int supported {0};
     int slowmode_seconds {0};
@@ -326,6 +327,17 @@ struct GroupPolicyResult {
     GroupPolicy policy;
     std::string error_code;
     std::string error_message;
+};
+
+struct GroupMemberTagUpdate {
+    std::string target_user_id;
+    std::string tag;
+    long long revision = 0;
+};
+
+struct GroupMemberTagSnapshot {
+    long long revision = 0;
+    std::map<std::string, std::string> tags;
 };
 
 struct SyncedConversation {
@@ -349,6 +361,7 @@ struct SyncedConversation {
     std::optional<int> group_permissions;
     int auto_delete_seconds {0};
     std::string avatar_attachment_id;
+    std::optional<GroupMemberTagSnapshot> group_member_tags;
 };
 
 struct SyncResult {
@@ -520,6 +533,13 @@ struct AckResult {
     bool ok {false};
     std::string error_code;
     std::string error_message;
+};
+
+struct GroupMemberTags : AckResult {
+    std::string conversation_id;
+    GroupMemberTagSnapshot current;
+    bool can_manage = false;
+    bool can_edit_own = false;
 };
 
 struct VoicePrivacyUpdate {

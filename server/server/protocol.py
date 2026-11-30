@@ -85,6 +85,7 @@ class ErrorCode(StrEnum):
     BUSINESS_LINK_CONFLICT = "business_link_conflict"
     BUSINESS_LINK_MISSING = "business_link_missing"
     BUSINESS_INTRO_CONFLICT = "business_intro_conflict"
+    GROUP_MEMBER_TAG_CONFLICT = "group_member_tag_conflict"
     STORY_ALBUM_CONFLICT = "story_album_conflict"
     CONTACT_SELF_NOT_ALLOWED = "contact_self_not_allowed"
     CONTACT_ALREADY_ADDED = "contact_already_added"
@@ -332,6 +333,8 @@ class MessageType(StrEnum):
     AUTO_DELETE_REQUEST = "auto_delete_request"
     AUTO_DELETE_RESPONSE = "auto_delete_response"
     GROUP_POLICY_REQUEST = "group_policy_request"
+    GROUP_MEMBER_TAGS_REQUEST = "group_member_tags_request"
+    GROUP_MEMBER_TAGS_RESPONSE = "group_member_tags_response"
     GROUP_POLICY_RESPONSE = "group_policy_response"
     GROUP_PROFILE_UPDATE_REQUEST = "group_profile_update_request"
     CONVERSATION_ADD_PARTICIPANT = "conversation_add_participant"
@@ -1303,6 +1306,14 @@ class GroupPolicyPayload:
 
 
 @dataclass(slots=True)
+class GroupMemberTagsRequestPayload:
+    conversation_id: str
+    target_user_id: str
+    tag: str | None
+    revision: int | None
+
+
+@dataclass(slots=True)
 class ConversationDescriptor:
     conversation_id: str
     participant_user_ids: list[str]
@@ -1333,6 +1344,8 @@ class ConversationDescriptor:
     channel_description: str = ""
     auto_delete_seconds: int = 0
     group_policy: GroupPolicyPayload | None = None
+    group_member_tags: dict[str, str] = field(default_factory=dict)
+    group_member_tag_revision: int = 0
 
 
 @dataclass(slots=True)
@@ -2467,6 +2480,9 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         return GroupPolicyRequestPayload(conversation_id=payload["conversation_id"],
                                          allowed=payload.get("allowed"), slowmode_seconds=payload.get("slowmode_seconds"),
                                          revision=payload.get("revision"))
+    if message_type == MessageType.GROUP_MEMBER_TAGS_REQUEST:
+        return GroupMemberTagsRequestPayload(payload.get("conversation_id", ""), payload.get("target_user_id", ""),
+                                            payload.get("tag"), payload.get("revision"))
     if message_type in (MessageType.CHANNEL_LOOKUP_REQUEST, MessageType.CHANNEL_JOIN_REQUEST):
         return ChannelLookupRequestPayload(username=payload["username"])
     if message_type == MessageType.CHANNEL_USERNAME_UPDATE_REQUEST:

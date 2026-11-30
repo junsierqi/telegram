@@ -119,7 +119,7 @@ class ConversationRecord:
     channel_username: str = ""
     channel_description: str = ""
     auto_delete_seconds: int = 0
-    group_policy: dict[str, int] = field(default_factory=dict)
+    group_policy: dict[str, int | dict[str, str]] = field(default_factory=dict)
     invite_links: dict[str, InviteLinkRecord] = field(default_factory=dict)
     join_requests: dict[str, JoinRequestRecord] = field(default_factory=dict)
 

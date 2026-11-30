@@ -171,6 +171,9 @@ public:
     virtual GroupPolicyResult group_policy(const std::string&, const std::optional<GroupPolicy>& = std::nullopt) {
         return {false, {}, "unsupported_provider", {}};
     }
+    virtual GroupMemberTags group_member_tags(const std::string&, const std::optional<GroupMemberTagUpdate>& = {}) {
+        return {};
+    }
     virtual ConversationActionResult update_channel_profile(const std::string&, const std::string&, const std::string&, const std::string&) {
         return {false, {}, "unsupported", "Channel editing is unavailable."};
     }

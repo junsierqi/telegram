@@ -620,7 +620,10 @@ QVariant BubbleMessageModel::data(const QModelIndex& index, int role) const {
             if(adjacent(row-1)) return QString();
             if(conv->peer_kind=="channel") return QString::fromStdString(conv->title);
             const QString id=QString::fromStdString(m.sender_user_id);
-            return sender_names_.value(id,conv->peer_kind=="channel" ? QString::fromStdString(conv->title) : id);
+            const auto name = sender_names_.value(id, id);
+            const auto tag = conv->group_member_tags.tags.find(m.sender_user_id);
+            return tag == conv->group_member_tags.tags.end()
+                ? name : QStringLiteral("%1 · %2").arg(name, QString::fromStdString(tag->second));
         }
         case TextRole:
             if (m.deleted) return QStringLiteral("<deleted>");

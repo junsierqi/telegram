@@ -254,6 +254,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "desktop saved a notification category and privately added, removed and restored a chat exception" in result.stdout
             assert "desktop muted a notification category for a duration and cleared its exceptions only after confirmation" in result.stdout
             assert "desktop saved voice message privacy and added an account exception enforced by the service" in result.stdout
+            assert "desktop edited group member tags and displayed the member's live self-edit" in result.stdout
             assert "desktop configured both Business automatic replies and received the live deliveries" in result.stdout
             assert "desktop created, opened and revoked Business chat links against the service" in result.stdout
             assert "desktop saved and reset its start page and displayed the peer's welcome in an empty chat" in result.stdout
@@ -423,6 +424,9 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert avatar.conversation_id == timed_group.conversation_id and avatar.content_b64
         assert timed_group.group_policy["slowmode_seconds"] == 10 and timed_group.group_policy["revision"] == 2
         assert timed_group.group_policy["allowed"] & (1 << 13)
+        assert timed_group.group_policy["allowed"] & (1 << 12)
+        assert timed_group.group_policy["member_tags"] == {"u_bob": "Reviewer"}
+        assert timed_group.group_policy["tag_revision"] == 2
         assert timed_group.channel_description == "Description updated by a permitted member"
         poll, = [message["poll"] for message in timed_group.messages if message["text"] == "Desktop workflow poll"]
         assert poll["closed"] and poll["multiple_choice"] and poll["votes"] == {"u_bob": [1], "u_alice": [0, 1]}
@@ -510,7 +514,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert report["message_ids"] == [reported_post["message_id"]]
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        scenarios = 70 + int(native_audio) + int(native_video) + int(native_share)
+        scenarios = 71 + int(native_audio) + int(native_video) + int(native_share)
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:

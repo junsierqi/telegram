@@ -23,6 +23,7 @@ from ..protocol import (
     ConversationPreferencesChangedPayload,
     ErrorCode,
     GroupPolicyPayload,
+    GroupMemberTagsRequestPayload,
     InviteLinkCreateResponsePayload,
     InviteLinkDescriptor,
     InviteLinkListResponsePayload,
@@ -181,6 +182,7 @@ class ChatService:
                 return current, None
             previous = conversation.group_policy
             conversation.group_policy = {
+                **previous,
                 "allowed": allowed, "slowmode_seconds": slowmode_seconds, "revision": revision + 1,
                 "media_version": GROUP_MEDIA_PERMISSIONS_VERSION,
             }
@@ -190,6 +192,56 @@ class ChatService:
                 conversation.group_policy = previous
                 raise
             return self._group_policy(conversation), self._descriptor(conversation)
+
+    @staticmethod
+    def _visible_group_tags(conversation: ConversationRecord) -> dict[str, str]:
+        tags = conversation.group_policy.get("member_tags", {})
+        return {user: tags[user] for user in conversation.participant_user_ids if user in tags}
+
+    def group_member_tags(self, actor: str, request: GroupMemberTagsRequestPayload) -> tuple[dict, ConversationDescriptor | None]:
+        invalid = ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Enter a member tag of up to 16 characters.")
+        if not isinstance(request.conversation_id, str):
+            raise invalid
+        with self._membership_lock, self._delivery_lock:
+            conversation = self._require_participant(request.conversation_id, actor)
+            if conversation.effective_peer_kind != "group":
+                raise ServiceError(ErrorCode.INVALID_CONVERSATION_KIND)
+            previous = conversation.group_policy
+            revision = previous.get("tag_revision", 0)
+            tags = self._visible_group_tags(conversation)
+            can_manage = self._role_of(conversation, actor) in ("owner", "admin")
+            can_edit_own = can_manage or bool(self._group_policy(conversation).allowed & GroupPermission.EDIT_OWN_TAG)
+            result = {"conversation_id": conversation.conversation_id, "tags": tags, "revision": revision,
+                      "can_manage": can_manage, "can_edit_own": can_edit_own}
+            if request.tag is None and request.revision is None and request.target_user_id == "":
+                return result, None
+            target = request.target_user_id
+            if not isinstance(target, str) or target not in conversation.participant_user_ids:
+                raise ServiceError(ErrorCode.CONVERSATION_PARTICIPANT_NOT_PRESENT)
+            if not can_manage and not (target == actor and can_edit_own):
+                raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED)
+            if type(request.revision) is not int or request.revision < 0 or not isinstance(request.tag, str):
+                raise invalid
+            if request.revision != revision:
+                raise ServiceError(ErrorCode.GROUP_MEMBER_TAG_CONFLICT, "Member tags changed on another device.")
+            tag = request.tag.strip()
+            if (len(tag) > 16 or any(ord(char) < 32 or 0xD800 <= ord(char) <= 0xDFFF for char in tag)
+                    or len(tag.encode("utf-16-le")) > 32):
+                raise invalid
+            if tags.get(target, "") == tag:
+                return result, None
+            if tag:
+                tags[target] = tag
+            else:
+                tags.pop(target, None)
+            conversation.group_policy = {**previous, "member_tags": tags, "tag_revision": revision + 1}
+            try:
+                self._save_conversation_change(conversation)
+            except ServiceError:
+                conversation.group_policy = previous
+                raise
+            result["revision"] = revision + 1
+            return result, self._descriptor(conversation)
 
     def _require_voice_delivery(self, conversation: ConversationRecord, message: dict) -> None:
         if (conversation.effective_peer_kind != "user" or len(conversation.participant_user_ids) != 2
@@ -2073,14 +2125,20 @@ class ChatService:
                 if target_role == "admin" and actor_role != "owner":
                     raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED)
             participants, roles = list(conversation.participant_user_ids), dict(conversation.roles)
+            policy = conversation.group_policy
             conversation.participant_user_ids.remove(target_user_id)
             # Drop the role entry too — it's meaningless once they're gone.
             conversation.roles.pop(target_user_id, None)
+            tags = policy.get("member_tags", {})
+            if target_user_id in tags:
+                conversation.group_policy = {**policy, "tag_revision": policy["tag_revision"] + 1,
+                    "member_tags": {user: tag for user, tag in tags.items() if user != target_user_id}}
             try:
                 self._save_conversation_change(conversation)
             except ServiceError:
                 conversation.participant_user_ids = participants
                 conversation.roles = roles
+                conversation.group_policy = policy
                 raise
             return self._descriptor(conversation)
 
@@ -2688,6 +2746,8 @@ class ChatService:
             channel_description=conversation.channel_description,
             auto_delete_seconds=conversation.auto_delete_seconds,
             group_policy=self._group_policy(conversation) if conversation.effective_peer_kind == "group" else None,
+            group_member_tags=self._visible_group_tags(conversation) if conversation.effective_peer_kind == "group" else {},
+            group_member_tag_revision=conversation.group_policy.get("tag_revision", 0),
             full_snapshot=messages is None,
         )
 

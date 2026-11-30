@@ -2230,6 +2230,22 @@ class ServerApplication:
                     correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id, message=exc,
                 )
 
+        if message_type == MessageType.GROUP_MEMBER_TAGS_REQUEST:
+            try:
+                result, updated = self.chat_service.group_member_tags(session.user_id, payload)
+                if updated is not None:
+                    self._fanout_to_conversation(
+                        conversation_id=updated.conversation_id, origin_session_id=session_id,
+                        actor_user_id=session.user_id, message_type=MessageType.CONVERSATION_UPDATED,
+                        payload=replace(updated, messages=[], read_markers={}, changes=[]),
+                        correlation_id=f"push_group_tags_{updated.conversation_id}",
+                    )
+                return make_response(MessageType.GROUP_MEMBER_TAGS_RESPONSE, correlation_id=correlation_id,
+                                     session_id=session_id, actor_user_id=session.user_id, payload=result).to_dict()
+            except ServiceError as exc:
+                return self._error_response(correlation_id=correlation_id, session_id=session_id,
+                                            actor_user_id=session.user_id, message=exc)
+
         if message_type == MessageType.GROUP_POLICY_REQUEST:
             try:
                 assert isinstance(payload, GroupPolicyRequestPayload)

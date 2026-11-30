@@ -61,6 +61,7 @@ struct Conversation {
     std::string channel_username;
     std::string channel_description;
     int group_permissions = 0;
+    backend::GroupMemberTagSnapshot group_member_tags;
     int auto_delete_seconds {0};
     std::string avatar_attachment_id;
 };
@@ -84,6 +85,7 @@ struct DeliverySnapshot {
 // by mutations. Presentation, network clients and GUI ownership live elsewhere.
 class ChatStore {
 public:
+    void apply_group_member_tags(const std::string& conversation_id, const backend::GroupMemberTagSnapshot& tags);
     void clear();
     void set_account_scope(std::string scope);
     [[nodiscard]] const std::string& account_scope() const noexcept { return account_scope_; }

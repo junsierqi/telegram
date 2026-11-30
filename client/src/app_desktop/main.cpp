@@ -8926,6 +8926,24 @@ public:
         detail_requests_section_->hide(); info_layout->addWidget(detail_requests_section_);
         QObject::connect(detail_members_list_, &QListWidget::itemClicked,
                          [this](QListWidgetItem* item) { handle_detail_member_activated(item); });
+        detail_members_list_->setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(detail_members_list_, &QWidget::customContextMenuRequested, this, [this](const QPoint& at) {
+            const auto* member = detail_members_list_->itemAt(at);
+            const auto* group = loaded_info_conversation(right_info_peer_id());
+            if (!member || !group || !uses_project_backend() || group->peer_kind != "group") return;
+            const auto target = str(member->data(Qt::UserRole).toString());
+            if (target.empty() || (!can_manage_project_invites(*group)
+                    && (target != store_.current_user_id() || !(group->group_permissions & backend::GroupPolicy::kEditOwnTag)))) return;
+            auto* menu = new QMenu(detail_members_list_);
+            menu->setObjectName("projectGroupMemberMenu");
+            menu->setAttribute(Qt::WA_DeleteOnClose);
+            configure_telegram_menu(menu);
+            const auto title = group->group_member_tags.tags.contains(target) ? "Edit member tag" : "Add member tag";
+            menu->addAction(title, this, [this, id = group->conversation_id, target] {
+                if (right_info_peer_id() == id) show_project_group_member_tag(id, target);
+            });
+            menu->popup(detail_members_list_->viewport()->mapToGlobal(at));
+        });
         QObject::connect(member_search, &QLineEdit::textChanged, this, [this] {
             details_panel_->verticalScrollBar()->setValue(0);
             update_details_profile_panel();
@@ -15893,6 +15911,76 @@ protected:
             || (peer.peer_kind != "group" && peer.peer_kind != "channel")) return false;
         const auto role = peer.roles.find(store_.current_user_id());
         return role != peer.roles.end() && (role->second == "owner" || role->second == "admin");
+    }
+
+    void show_project_group_member_tag(const std::string& group, const std::string& target) {
+        auto sheet = native_settings_sheet("Member Tag", "projectGroupMemberTag", 400);
+        const auto page = QPointer<QDialog>(sheet.dialog);
+        auto* form = new QWidget();
+        auto* fields = new QVBoxLayout(form);
+        fields->setContentsMargins(22, 8, 22, 14);
+        auto* tag = new QLineEdit();
+        tag->setObjectName("projectGroupTagText");
+        tag->setMaxLength(16);
+        tag->setPlaceholderText("Member tag");
+        tag->setEnabled(false);
+        fields->addWidget(tag);
+        auto* status = new QLabel("Loading member tags…");
+        status->setTextFormat(Qt::PlainText);
+        status->setWordWrap(true);
+        fields->addWidget(status);
+        auto* buttons = new QHBoxLayout();
+        auto* clear = new NativeBoxButton("Clear Tag");
+        clear->setObjectName("projectGroupTagClear");
+        clear->setEnabled(false);
+        auto* save = new NativeBoxButton("Save");
+        save->setObjectName("projectGroupTagSave");
+        save->setEnabled(false);
+        buttons->addWidget(clear);
+        buttons->addStretch();
+        buttons->addWidget(save);
+        fields->addLayout(buttons);
+        sheet.body->addWidget(form);
+        sheet.body->addStretch();
+        const auto set_available = [tag, clear, save](bool available) {
+            for (auto* widget : {static_cast<QWidget*>(tag), static_cast<QWidget*>(clear), static_cast<QWidget*>(save)})
+                widget->setEnabled(available);
+        };
+        auto revision = std::make_shared<long long>(0);
+        const auto actor = store_.current_user_id();
+        present_dialog(page);
+        run_project_invite_task(page, [group](auto& api) { return api.group_member_tags(group); },
+            [actor, target, tag, status, revision, set_available](const auto& result) {
+                if (!result.ok || !(result.can_manage || (actor == target && result.can_edit_own))) {
+                    status->setText(result.ok ? "You cannot edit this member tag." : "Could not load member tags.");
+                    return;
+                }
+                const auto entry = result.current.tags.find(target);
+                if (entry != result.current.tags.end()) tag->setText(qstr(entry->second));
+                *revision = result.current.revision;
+                status->clear();
+                set_available(true);
+            });
+        const auto submit = [this, page, group, target, status, revision, set_available, save](QString value) {
+            if (!page || right_info_peer_id() != group || !save->isEnabled()) return;
+            set_available(false);
+            const backend::GroupMemberTagUpdate request{target, str(value.trimmed()), *revision};
+            run_project_invite_task(page, [group, request](auto& api) { return api.group_member_tags(group, request); },
+                [this, page, group, status, set_available](const auto& result) {
+                    if (!result.ok) {
+                        status->setText(result.error_message.empty() ? QStringLiteral("Could not save the member tag.")
+                            : qstr(result.error_message));
+                        set_available(true);
+                        return;
+                    }
+                    store_.apply_group_member_tags(group, result.current);
+                    page->accept();
+                    render_store();
+                });
+        };
+        connect(clear, &QPushButton::clicked, page, [submit] { submit({}); });
+        connect(save, &QPushButton::clicked, page, [submit, tag] { submit(tag->text()); });
+        connect(tag, &QLineEdit::returnPressed, page, [submit, tag] { submit(tag->text()); });
     }
 
     bool can_edit_project_group_profile(const desktop_ui::DesktopConversation& group) const {
@@ -33836,6 +33924,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 require(edit_rule && edit_rule->isEnabled() && !edit_rule->toggleButton()->isChecked(),
                         "the server-backed Change Group Info rule was missing");
                 edit_rule->toggleButton()->click();
+                auto* tag_rule = dynamic_cast<NativeSettingsToggleRow*>(page->findChild<QWidget*>("groupPermission12"));
+                require(tag_rule && tag_rule->isEnabled() && !tag_rule->toggleButton()->isChecked(),
+                        "the self-tag permission was not connected to the server");
+                tag_rule->toggleButton()->click();
                 page->findChild<QPushButton*>("groupPermissionsSave")->click();
                 require(wait_for([] { return !first_top_level("peerPermissionsModal"); }),"restored send permission did not save");
                 require(member->send_message(groupId,"Allowed by the desktop group settings").ok
@@ -33855,6 +33947,44 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 set_details_panel_visible(true);
                 require(detail_description_label_->text() == "Description updated by a permitted member",
                         "the group profile did not display the canonical description");
+                const auto bob_row = [&]() -> QListWidgetItem* {
+                    for (int i = 0; i < detail_members_list_->count(); ++i) {
+                        auto* row = detail_members_list_->item(i);
+                        if (row->data(Qt::UserRole).toString() == "u_bob") return row;
+                    }
+                    return nullptr;
+                };
+                require(bob_row(), "the group profile did not list the tagged member");
+                emit detail_members_list_->customContextMenuRequested(detail_members_list_->visualItemRect(bob_row()).center());
+                auto* member_menu = qobject_cast<QMenu*>(first_top_level("projectGroupMemberMenu"));
+                require(member_menu && !member_menu->actions().empty(), "the group member did not offer Add Member Tag");
+                const QPointer<QMenu> tag_menu_guard(member_menu);
+                member_menu->actions().front()->trigger();
+                if (tag_menu_guard) tag_menu_guard->close();
+                auto* tag_editor = first_top_level("projectGroupMemberTag");
+                require(tag_editor, "the member tag editor did not open");
+                auto* save_tag = tag_editor->findChild<QPushButton*>("projectGroupTagSave");
+                require(save_tag && wait_for([&] { return save_tag->isEnabled(); }), "the editor did not load member tags");
+                tag_editor->findChild<QLineEdit*>("projectGroupTagText")->setText("Release captain");
+                save_tag->click();
+                require(wait_for([&] {
+                    return !first_top_level("projectGroupMemberTag") && bob_row() && bob_row()->text().contains("Release captain");
+                }), "the new tag did not appear in the live member list");
+                const auto member_tags = member->group_member_tags(groupId);
+                require(member_tags.ok && member_tags.can_edit_own && !member_tags.can_manage
+                    && member_tags.current.tags.contains("u_bob"), "the ordinary member did not receive the canonical tag and permissions");
+                const backend::GroupMemberTagUpdate self_tag{"u_bob", "Reviewer", member_tags.current.revision};
+                require(member->group_member_tags(groupId, self_tag).ok && wait_for([&] {
+                    return bob_row() && bob_row()->text().contains("Reviewer");
+                }), "editing an allowed personal tag did not update the other desktop");
+                require(wait_for([&] {
+                    const auto* model = messages_->model();
+                    for (int row = 0; row < model->rowCount(); ++row)
+                        if (model->index(row, 0).data(desktop_ui::BubbleMessageModel::SenderRole).toString().contains("Reviewer"))
+                            return true;
+                    return false;
+                }), "the real group chat did not display the sender's current tag");
+                std::cout << "[ok ] desktop edited group member tags and displayed the member's live self-edit\n";
                 set_details_panel_visible(false);
                 std::cout << "[ok ] desktop saved group permissions and enforced slow mode for another account\n";
                 std::cout << "[ok ] desktop edited group info and granted another member permission to update it\n";
@@ -37961,7 +38091,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             }
             // Presence comes from the provider; membership order does not establish presence or ownership.
             const auto presence=client_ ? desktop_ui::preview_peer_details(*client_,uid) : desktop_ui::PreviewPeerDetails{};
-            const QString status=presence.last_seen.empty() ? QStringLiteral("member") : qstr(presence.last_seen);
+            auto status = presence.last_seen.empty() ? QStringLiteral("member") : qstr(presence.last_seen);
+            const auto tag = conversation.group_member_tags.tags.find(uid);
+            if (tag != conversation.group_member_tags.tags.end()) status += QStringLiteral(" · ") + qstr(tag->second);
             auto* item = new QListWidgetItem(
                 QIcon(avatar_pixmap_for(uid, name, 46)),
                 QStringLiteral("%1\n%2").arg(name, status));

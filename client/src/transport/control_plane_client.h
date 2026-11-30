@@ -206,6 +206,8 @@ public:
         const std::string& description, const std::string& username, const std::string& photo_png) override;
     [[nodiscard]] backend::GroupPolicyResult group_policy(const std::string& conversation_id,
         const std::optional<backend::GroupPolicy>& update = std::nullopt) override;
+    [[nodiscard]] backend::GroupMemberTags group_member_tags(const std::string& conversation_id,
+        const std::optional<backend::GroupMemberTagUpdate>& update = {}) override;
     [[nodiscard]] ConversationActionResult update_channel_profile(const std::string& conversation_id,
         const std::string& title, const std::string& description, const std::string& username) override;
     [[nodiscard]] ConversationActionResult update_group_profile(const std::string& conversation_id,

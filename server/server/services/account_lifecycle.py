@@ -179,6 +179,10 @@ class AccountLifecycleService:
                 conv.participant_user_ids = [
                     p for p in conv.participant_user_ids if p != user_id
                 ]
+            tags = conv.group_policy.get("member_tags", {})
+            if user_id in tags:
+                conv.group_policy = {**conv.group_policy, "tag_revision": conv.group_policy["tag_revision"] + 1,
+                    "member_tags": {peer: tag for peer, tag in tags.items() if peer != user_id}}
             for msg in conv.messages:
                 if msg.get("sender_user_id") == user_id:
                     msg["sender_user_id"] = TOMBSTONE_USER_ID

@@ -13,6 +13,7 @@ class GroupPermission(IntFlag):
     POLL = 1 << 9
     ADD_MEMBERS = 1 << 10
     PIN = 1 << 11
+    EDIT_OWN_TAG = 1 << 12
     CHANGE_INFO = 1 << 13
 
 
@@ -20,7 +21,8 @@ DEFAULT_GROUP_PERMISSIONS = int(
     GroupPermission.TEXT | GroupPermission.PHOTO | GroupPermission.VIDEO | GroupPermission.VIDEO_NOTE | GroupPermission.MUSIC
     | GroupPermission.VOICE | GroupPermission.FILE | GroupPermission.GIF | GroupPermission.POLL | GroupPermission.PIN
 )
-SUPPORTED_GROUP_PERMISSIONS = DEFAULT_GROUP_PERMISSIONS | GroupPermission.ADD_MEMBERS | GroupPermission.CHANGE_INFO
+SUPPORTED_GROUP_PERMISSIONS = (DEFAULT_GROUP_PERMISSIONS | GroupPermission.ADD_MEMBERS | GroupPermission.CHANGE_INFO
+                               | GroupPermission.EDIT_OWN_TAG)
 GROUP_SLOW_MODE_INTERVALS = (0, 10, 30, 60, 300, 900, 3600)
 GROUP_MEDIA_PERMISSIONS_VERSION = 2
 
