@@ -9,6 +9,7 @@
 #include "app_desktop/desktop_media_playback.h"
 #ifdef TELEGRAM_NATIVE_CALL_AUDIO
 #include "app_desktop/native_call_audio.h"
+#include <QtMultimedia/QWindowCapture>
 #endif
 #include "app_desktop/desktop_media_pip.h"
 #include "app_desktop/desktop_media_timestamps.h"
@@ -10444,6 +10445,11 @@ private:
 
     void show_call_share_picker(QPointer<QMainWindow> call) {
         if(!call) return;
+#ifdef TELEGRAM_NATIVE_CALL_AUDIO
+        const auto audio=native_call_window_==call && native_call_session_
+            ? native_call_session_->audio : QPointer<desktop_ui::NativeCallAudio>();
+        if(audio && audio->isScreenSharing()) { audio->stopScreenShare(); return; }
+#endif
         if(auto* open=call->findChild<QDialog*>("callSharePicker")) { open->showNormal(); open->raise(); return; }
         auto* dialog=new QDialog(call,Qt::Window); dialog->setObjectName("callSharePicker"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->setWindowTitle("Share Screen"); dialog->setWindowIcon(native_application_icon());
         dialog->setFixedSize(733,502); dialog->setStyleSheet("QDialog#callSharePicker {background:#2c333d;} QLabel {color:white;background:transparent;} QPushButton {font-size:14px;font-weight:600;border:none;border-radius:4px;background:transparent;color:#4db8ff;padding:0 15px;} QPushButton:hover {background:#323a45;} QPushButton:disabled {color:#708499;}");
@@ -10455,16 +10461,51 @@ private:
         auto* cancel=new QPushButton("CANCEL"); cancel->setFixedHeight(34); auto* share=new QPushButton("SHARE SCREEN"); share->setObjectName("callShareSubmit"); share->setFixedHeight(34); share->setStyleSheet("QPushButton {background:#0992ef;color:white;border:none;border-radius:4px;padding:0 15px;font-size:14px;font-weight:600;} QPushButton:hover {background:#168fe7;} QPushButton:disabled {background:#323a45;color:#708499;}"); share->setEnabled(false); actions->addWidget(cancel); actions->addSpacing(12); actions->addWidget(share); root->addWidget(footer);
         QObject::connect(cancel,&QPushButton::clicked,dialog,&QDialog::reject);
         const bool preview=client_ && desktop_ui::is_preview_backend(*client_); auto* selection=new QButtonGroup(dialog); selection->setExclusive(true);
-        if(preview) {
-            const QStringList names={"Screen 1","Telegram"};
+        QStringList names;
+        std::vector<std::function<bool()>> startShare;
+        if(preview) names={"Screen 1","Telegram"};
+#ifdef TELEGRAM_NATIVE_CALL_AUDIO
+        else if(audio) {
+            if(args_.ui_workflow_smoke) {
+                names.append("Test display");
+                startShare.push_back([audio] { return audio && audio->startScreenShare(nullptr,{}); });
+            } else {
+                const auto displays=QGuiApplication::screens();
+                for(int i=0;i<displays.size();++i) {
+                    const QPointer<QScreen> screen(displays[i]);
+                    const auto name=screen->name();
+                    names.append(name.isEmpty() ? QString("Screen %1").arg(i+1) : QString("Screen %1 · %2").arg(i+1).arg(name));
+                    startShare.push_back([audio,screen] { return audio && screen && audio->startScreenShare(screen,{}); });
+                }
+                for(const auto& window:QWindowCapture::capturableWindows()) {
+                    if(!window.isValid() || window.description().trimmed().isEmpty()) continue;
+                    names.append(window.description());
+                    startShare.push_back([audio,window] { return audio && window.isValid() && audio->startScreenShare(nullptr,window); });
+                }
+            }
+        }
+#endif
+        if(!names.isEmpty()) {
             for(int i=0;i<names.size();++i) {
-                auto* source=new QPushButton(); source->setObjectName("callShareSource"); source->setAccessibleName(names[i]); source->setAccessibleDescription("Local preview source fixture; no screen capture is active."); source->setCheckable(true); source->setFixedSize(235,165); selection->addButton(source,i);
+                auto* source=new QPushButton(); source->setObjectName("callShareSource"); source->setAccessibleName(names[i]); source->setToolTip(names[i]); source->setCheckable(true); source->setFixedSize(235,165); selection->addButton(source,i);
+                if(preview) source->setAccessibleDescription("Local preview source fixture; no screen capture is active.");
                 source->setStyleSheet("QPushButton {background:transparent;border:none;border-radius:8px;padding:0;} QPushButton:hover {background:#323a45;} QPushButton:checked {background:#0992ef;}");
-                auto* label=new QLabel(names[i],source); label->setAlignment(Qt::AlignHCenter|Qt::AlignBottom); label->setGeometry(7,138,221,20); label->setAttribute(Qt::WA_TransparentForMouseEvents); label->setStyleSheet("font-size:13px;font-weight:600;color:white;background:transparent;");
-                grid->addWidget(source,0,i); if(i==0) { source->setChecked(true); share->setEnabled(true); } QObject::connect(source,&QPushButton::clicked,dialog,[share,error] { share->setEnabled(true); error->hide(); });
+                auto* label=new QLabel(source); label->setAlignment(Qt::AlignHCenter|Qt::AlignBottom); label->setGeometry(7,138,221,20); label->setAttribute(Qt::WA_TransparentForMouseEvents); label->setStyleSheet("font-size:13px;font-weight:600;color:white;background:transparent;");
+                label->setTextFormat(Qt::PlainText); label->setText(label->fontMetrics().elidedText(names[i],Qt::ElideRight,label->width()));
+                if(!preview) {
+                    auto* icon=new QLabel(source);
+                    icon->setGeometry(87,43,60,60); icon->setAlignment(Qt::AlignCenter); icon->setAttribute(Qt::WA_TransparentForMouseEvents);
+                    icon->setPixmap(desktop_assets::native_icon("call_screencast",48,Qt::white).pixmap(48,48));
+                }
+                grid->addWidget(source,i/3,i%3); if(preview && i==0) { source->setChecked(true); share->setEnabled(true); } QObject::connect(source,&QPushButton::clicked,dialog,[share,error] { share->setEnabled(true); error->hide(); });
             }
         } else { auto* unavailable=new QLabel("Screen sharing is not available for this call."); unavailable->setWordWrap(true); unavailable->setContentsMargins(7,7,7,7); grid->addWidget(unavailable,0,0,1,3); }
-        QObject::connect(share,&QPushButton::clicked,dialog,[error] { error->setText("Screen sharing is not available for this call."); error->show(); });
+        QObject::connect(share,&QPushButton::clicked,dialog,[dialog,selection,error,preview,startShare=std::move(startShare)] {
+            const auto index=selection->checkedId();
+            if(index>=0 && static_cast<size_t>(index)<startShare.size() && startShare[index]()) { dialog->accept(); return; }
+            error->setText(preview ? "Screen sharing is not available for this call." : "Could not share this source. Select an available screen or window.");
+            error->show();
+        });
         dialog->move(call->geometry().center()-QPoint(dialog->width()/2,dialog->height()/2)); dialog->show();
     }
 
@@ -10510,6 +10551,16 @@ private:
                 call->audio=audio;
                 audio->statusChanged=[status](const QString& text) { if(status) status->setText(text); };
                 audio->videoFrameReceived=[body](QImage frame) { if(body) body->showRemoteFrame(std::move(frame)); };
+                const QPointer<NativeCallControl> share(dynamic_cast<NativeCallControl*>(window->findChild<QPushButton*>("callScreencast")));
+                if(share) {
+                    share->show();
+                    audio->screenShareChanged=[share](bool active,const QString& error) {
+                        if(!share) return;
+                        share->setAppearance("call_screencast",active ? "Stop Sharing" : "Screencast",
+                            active ? QColor("#d75a5a") : QColor(255,255,255,229),active ? QColor(Qt::white) : QColor("#222222"));
+                        share->setToolTip(error);
+                    };
+                }
                 audio->setMuted(microphone->isChecked());
                 QObject::connect(microphone,&QPushButton::toggled,audio,[audio](bool muted) { audio->setMuted(muted); });
                 if(camera) {
@@ -10616,7 +10667,14 @@ private:
             camera->setAppearance(enabled ? "call_camera_active" : "call_camera_muted",enabled ? "Stop Video" : "Start Video",QColor(255,255,255,enabled ? 31 : 229),enabled ? QColor(Qt::white) : QColor("#222222"));
         });
         camera->setChecked(video);
-        if(!incoming) { auto* screen=control("call_screencast","Screencast",QColor(255,255,255,229)); screen->setAppearance("call_screencast","Screencast",QColor(255,255,255,229),QColor("#222222")); screen->setObjectName("callScreencast"); row->addWidget(screen); QObject::connect(screen,&QPushButton::clicked,window,[this,window=QPointer<QMainWindow>(window)] { show_call_share_picker(window); }); }
+        if(!incoming || (client_ && !desktop_ui::is_preview_backend(*client_))) {
+            auto* screen=control("call_screencast","Screencast",QColor(255,255,255,229));
+            screen->setAppearance("call_screencast","Screencast",QColor(255,255,255,229),QColor("#222222"));
+            screen->setObjectName("callScreencast");
+            row->addWidget(screen);
+            screen->setVisible(!incoming);
+            QObject::connect(screen,&QPushButton::clicked,window,[this,window=QPointer<QMainWindow>(window)] { show_call_share_picker(window); });
+        }
         row->addWidget(camera);
         auto* cameraDevice=camera->addDeviceButton("Camera devices"); cameraDevice->setObjectName("callCameraDevices");
         auto* audioDevice=microphone->addDeviceButton("Audio devices"); audioDevice->setObjectName("callAudioDevices");
@@ -30345,6 +30403,42 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 require(wait_for([&] { return peerVideoStopped && !video->isVisible(); }),
                         "switching off the cameras left a remote video frame visible");
                 std::cout << "[ok ] desktop and peer exchanged video and removed the remote frame on camera-off\n";
+                auto* screencast=native_call_window_->findChild<QPushButton*>("callScreencast");
+                require(screencast && !audio->sendVideoFrame(frame),"screen sharing started without consent");
+                screencast->click();
+                QPointer<QDialog> picker=native_call_window_->findChild<QDialog*>("callSharePicker");
+                require(picker && !audio->isScreenSharing(),"opening the share picker captured the screen");
+                auto* source=picker->findChild<QPushButton*>("callShareSource");
+                auto* share=picker->findChild<QPushButton*>("callShareSubmit");
+                require(source && share && !share->isEnabled(),"screen sharing did not require a source selection");
+                source->click();
+                picker->reject();
+                require(wait_for([&] { return !picker; }) && !audio->isScreenSharing(),"cancelling the picker started capture");
+                screencast->click();
+                picker=native_call_window_->findChild<QDialog*>("callSharePicker");
+                require(picker,"the screen picker did not reopen");
+                picker->findChild<QPushButton*>("callShareSource")->click();
+                picker->findChild<QPushButton*>("callShareSubmit")->click();
+                peerSawVideo=false;
+                require(audio->isScreenSharing() && screencast->text()=="Stop Sharing"
+                    && audio->sendVideoFrame(frame) && wait_for([&] { return peerSawVideo && !picker; }),
+                    "confirmed screen sharing did not deliver a frame to the peer");
+                peerVideoStopped=false;
+                screencast->click();
+                require(!audio->isScreenSharing() && screencast->text()=="Screencast" && !audio->sendVideoFrame(frame)
+                    && wait_for([&] { return peerVideoStopped; }),"stopping share left video active");
+                camera->click();
+                screencast->click();
+                picker=native_call_window_->findChild<QDialog*>("callSharePicker");
+                require(picker,"screen picker did not reopen with the camera enabled");
+                picker->findChild<QPushButton*>("callShareSource")->click();
+                picker->findChild<QPushButton*>("callShareSubmit")->click();
+                require(audio->isScreenSharing(),"could not start sharing with the camera enabled");
+                screencast->click();
+                require(!audio->isScreenSharing() && camera->isChecked() && audio->sendVideoFrame(frame),
+                    "stopping share did not restore the opted-in camera");
+                camera->click();
+                std::cout << "[ok ] desktop confirmed, cancelled and stopped screen sharing through the call relay\n";
 #endif
                 hangup->click();
                 require(wait_for([&] { return !native_call_window_ && ended->load(); }),

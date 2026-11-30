@@ -18,6 +18,9 @@
 #include <QVector>
 #include <QVideoFrame>
 #include <QVideoSink>
+#include <QPointer>
+#include <QScreenCapture>
+#include <QWindowCapture>
 #include <QtEndian>
 
 #ifndef NOMINMAX
@@ -74,7 +77,7 @@ QAudioFormat pcmFormat(const QAudioDevice& device) {
 struct NativeCallAudio::State {
     ~State() {
         stopDevices();
-        stopCamera();
+        stopVideoCapture();
         if (key) BCryptDestroyKey(key);
         if (algorithm) BCryptCloseAlgorithmProvider(algorithm, 0);
         if (!keyObject.isEmpty()) SecureZeroMemory(keyObject.data(), keyObject.size());
@@ -186,40 +189,66 @@ struct NativeCallAudio::State {
         return sendEncrypted(header);
     }
 
-    void stopCamera() {
+    void stopVideoCapture() {
         QObject::disconnect(videoConnection);
         QObject::disconnect(cameraErrorConnection);
+        QObject::disconnect(shareErrorConnection);
+        QObject::disconnect(shareActiveConnection);
         if(camera) camera->stop();
+        if(screenCapture) screenCapture->stop();
+        if(windowCapture) windowCapture->stop();
         delete cameraSession;
         delete cameraSink;
         delete camera;
+        delete screenCapture;
+        delete windowCapture;
         cameraSession=nullptr;
         cameraSink=nullptr;
         camera=nullptr;
+        screenCapture=nullptr;
+        windowCapture=nullptr;
         videoInterval.invalidate();
     }
 
+    void prepareVideoCapture(NativeCallAudio* owner) {
+        cameraSink=new QVideoSink(owner);
+        cameraSession=new QMediaCaptureSession(owner);
+        cameraSession->setVideoSink(cameraSink);
+        videoConnection=QObject::connect(cameraSink,&QVideoSink::videoFrameChanged,owner,[owner,this](const QVideoFrame& frame) {
+            if(!frame.isValid() || (videoInterval.isValid() && !videoInterval.hasExpired(249))) return;
+            videoInterval.start();
+            owner->sendVideoFrame(frame.toImage());
+        });
+    }
+
     void startCamera(NativeCallAudio* owner) {
-        if(!cameraEnabled || synthetic) return;
+        if(!cameraEnabled || sharingScreen || synthetic) return;
         const auto device=chooseDevice(QMediaDevices::videoInputs(),cameraId,QMediaDevices::defaultVideoInput());
         if(device.isNull()) {
             if(owner->cameraUnavailable) owner->cameraUnavailable();
             return;
         }
         camera=new QCamera(device,owner);
-        cameraSink=new QVideoSink(owner);
-        cameraSession=new QMediaCaptureSession(owner);
+        prepareVideoCapture(owner);
         cameraSession->setCamera(camera);
-        cameraSession->setVideoSink(cameraSink);
         cameraErrorConnection=QObject::connect(camera,&QCamera::errorOccurred,owner,[owner](QCamera::Error,const QString&) {
             if(owner->cameraUnavailable) owner->cameraUnavailable();
         });
-        videoConnection=QObject::connect(cameraSink,&QVideoSink::videoFrameChanged,owner,[owner,this](const QVideoFrame& frame) {
-            if(!cameraEnabled || !frame.isValid() || (videoInterval.isValid() && !videoInterval.hasExpired(249))) return;
-            videoInterval.start();
-            owner->sendVideoFrame(frame.toImage());
-        });
         camera->start();
+    }
+
+    template<typename Capture>
+    bool beginShare(NativeCallAudio* owner, Capture* source) {
+        const auto stopped=[owner, source=QPointer<Capture>(source)](QString error) {
+            if(!source || !owner->isScreenSharing()) return;
+            owner->stopScreenShare(std::move(error));
+        };
+        shareErrorConnection=QObject::connect(source,&Capture::errorOccurred,owner,
+            [stopped](typename Capture::Error, const QString& error) { stopped(error); },Qt::QueuedConnection);
+        shareActiveConnection=QObject::connect(source,&Capture::activeChanged,owner,
+            [stopped](bool active) { if(!active) stopped(QStringLiteral("The shared source stopped.")); },Qt::QueuedConnection);
+        source->start();
+        return source->isActive();
     }
 
     bool startDevices(NativeCallAudio* owner) {
@@ -290,12 +319,16 @@ struct NativeCallAudio::State {
     QAudioSink* sink = nullptr;
     QMetaObject::Connection captureConnection;
     QMetaObject::Connection videoConnection, cameraErrorConnection;
+    QMetaObject::Connection shareErrorConnection, shareActiveConnection;
     QMediaCaptureSession* cameraSession = nullptr;
     QCamera* camera = nullptr;
     QVideoSink* cameraSink = nullptr;
+    QScreenCapture* screenCapture = nullptr;
+    QWindowCapture* windowCapture = nullptr;
     QElapsedTimer videoInterval;
     QByteArray cameraId;
     bool cameraEnabled = false;
+    bool sharingScreen = false;
     QIODevice* capture = nullptr;
     QIODevice* playback = nullptr;
     int inputChannels = 1;
@@ -417,10 +450,53 @@ void NativeCallAudio::setCamera(bool enabled, const QByteArray& device) {
     const bool closing=state.cameraEnabled && !enabled;
     state.cameraEnabled=enabled;
     state.cameraId=device;
-    if(!state.ready) return;
-    state.stopCamera();
+    if(!state.ready || state.sharingScreen) return;
+    state.stopVideoCapture();
     if(closing) state.stopVideoSending();
     state.startCamera(this);
+}
+
+bool NativeCallAudio::startScreenShare(QScreen* screen, const QCapturableWindow& window) {
+    auto& state=*state_;
+    if(!state.ready || state.sharingScreen || (!state.synthetic && !screen && !window.isValid())) return false;
+    state.stopVideoCapture();
+    state.stopVideoSending();
+    state.sharingScreen=true;
+    bool active=state.synthetic;
+    if(!state.synthetic) {
+        state.prepareVideoCapture(this);
+        if(screen) {
+            state.screenCapture=new QScreenCapture(this);
+            state.screenCapture->setScreen(screen);
+            state.cameraSession->setScreenCapture(state.screenCapture);
+            active=state.beginShare(this,state.screenCapture);
+        } else {
+            state.windowCapture=new QWindowCapture(this);
+            state.windowCapture->setWindow(window);
+            state.cameraSession->setWindowCapture(state.windowCapture);
+            active=state.beginShare(this,state.windowCapture);
+        }
+    }
+    if(!active) {
+        stopScreenShare();
+        return false;
+    }
+    if(screenShareChanged) screenShareChanged(true,{});
+    return true;
+}
+
+void NativeCallAudio::stopScreenShare(QString error) {
+    auto& state=*state_;
+    if(!state.sharingScreen) return;
+    state.sharingScreen=false;
+    state.stopVideoCapture();
+    state.stopVideoSending();
+    state.startCamera(this);
+    if(screenShareChanged) screenShareChanged(false,std::move(error));
+}
+
+bool NativeCallAudio::isScreenSharing() const {
+    return state_->sharingScreen;
 }
 
 void NativeCallAudio::setMuted(bool muted) {
@@ -440,7 +516,8 @@ bool NativeCallAudio::sendFrame(const QByteArray& monoPcm) {
 
 bool NativeCallAudio::sendVideoFrame(const QImage& image) {
     auto& state=*state_;
-    if(!state.ready || image.isNull() || state.outboundVideoId==std::numeric_limits<quint32>::max()) return false;
+    if(!state.ready || (!state.cameraEnabled && !state.sharingScreen) || image.isNull()
+        || state.outboundVideoId==std::numeric_limits<quint32>::max()) return false;
     const auto scaled=image.scaled(kVideoWidth,kVideoHeight,Qt::KeepAspectRatio,Qt::SmoothTransformation);
     QByteArray encoded;
     QBuffer buffer(&encoded);
