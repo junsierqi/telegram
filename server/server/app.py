@@ -161,6 +161,7 @@ from .connection_registry import ConnectionRegistry
 from .services.auth import AuthService
 from .services.attachment_store import AttachmentBlobStore
 from .services.chat import ChatService
+from .services.rich_text import notification_text
 from .services.contacts import ContactsService
 from .services.input import InputService
 from .services.observability import Observability
@@ -1279,7 +1280,7 @@ class ServerApplication:
                         self._enqueue_mock_pushes_for_offline_recipients(
                             conversation_id=payload.conversation_id,
                             sender_user_id=session.user_id,
-                            body_summary=message_result.text[:80],
+                            body_summary=notification_text(message_result.text, message_result.formatting),
                         )
                 else:
                     self._push_scheduled_snapshot(payload.conversation_id, session.user_id, session_id)
@@ -2992,7 +2993,7 @@ class ServerApplication:
         if not delivery.silent:
             self._enqueue_mock_pushes_for_offline_recipients(
                 conversation_id=delivery.conversation_id, sender_user_id=delivery.sender_user_id,
-                body_summary=delivery.text[:80],
+                body_summary=notification_text(delivery.text, delivery.formatting),
             )
 
     def _push_reopened_history(self, user_id: str, descriptor: ConversationDescriptor) -> None:

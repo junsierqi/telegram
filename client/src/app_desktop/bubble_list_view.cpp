@@ -71,7 +71,7 @@ void prepare_formatted_body(QTextDocument& document,const QString& text,const ba
         if (span.offset<0 || span.offset>=text.size() || span.length<1 || span.length>text.size()-span.offset) continue;
         const auto tags=QString::fromStdString(span.tags);
         auto style=native_rich_character_format(font,tags);
-        if (!reveal && tags.split(QChar(92)).contains("||")) {
+        if (!reveal && span.is_spoiler()) {
             style.setForeground(accent);
             style.setBackground(accent);
             style.setFontUnderline(false);
@@ -659,6 +659,7 @@ QVariant BubbleMessageModel::data(const QModelIndex& index, int role) const {
             if(target<0) return QStringLiteral("Message unavailable");
             const auto& other=messages_[target];
             if(other.deleted) return QStringLiteral("Deleted message");
+            if(other.formatting.has_spoilers()) return QStringLiteral("Spoiler");
             if(other.text.empty() && !other.attachment_id.empty()) return other.mime_type.rfind("audio/",0)==0 ? QStringLiteral("Voice message") : other.mime_type.rfind("image/",0)==0 ? QStringLiteral("Photo") : QString::fromStdString(other.filename);
             return QString::fromStdString(other.text);
         }
@@ -901,9 +902,7 @@ bool BubbleDelegate::revealSpoiler(const QStyleOptionViewItem& original,const QM
     const auto id=index.data(BubbleMessageModel::MessageIdRole).toString();
     if (revealed_spoilers_.contains(id)) return false;
     const auto formatting=value.value<backend::TextFormatting>();
-    if (std::none_of(formatting.spans.begin(),formatting.spans.end(),[](const auto& span) {
-        return QString::fromStdString(span.tags).split(QChar(92)).contains("||");
-    })) return false;
+    if (!formatting.has_spoilers()) return false;
     auto option=original;
     option.rect.setTop(option.rect.top()+topPadding(original,index));
     const auto layout=measure(index,option.rect.width());
@@ -920,8 +919,7 @@ bool BubbleDelegate::revealSpoiler(const QStyleOptionViewItem& original,const QM
     prepare_formatted_body(document,index.data(BubbleMessageModel::TextRole).toString(),formatting,base_font(13),body.width(),Qt::gray,false);
     const int offset=document.documentLayout()->hitTest(point-body.topLeft(),Qt::ExactHit);
     const bool covered=std::any_of(formatting.spans.begin(),formatting.spans.end(),[offset](const auto& span) {
-        return offset>=span.offset && offset-span.offset<span.length
-            && QString::fromStdString(span.tags).split(QChar(92)).contains("||");
+        return offset>=span.offset && offset-span.offset<span.length && span.is_spoiler();
     });
     if (covered) revealed_spoilers_.insert(id);
     return covered;

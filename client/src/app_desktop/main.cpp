@@ -9920,6 +9920,7 @@ private:
         }
         auto* title=notice->findChild<QLabel*>("notificationTitle"); if(!title) { title=new QLabel(notice); title->setObjectName("notificationTitle"); } title->setGeometry(titleLeft,7,289-titleLeft,18); title->setAlignment(Qt::AlignLeft|Qt::AlignTop); title->setTextFormat(Qt::PlainText); title->setAttribute(Qt::WA_TransparentForMouseEvents); title->setFont(titleFont); title->setText(title->fontMetrics().elidedText(names ? reminder ? QStringLiteral("Reminder") : peer_display_title(conversation) : QStringLiteral("Telegram Desktop"),Qt::ElideRight,title->width())); title->setStyleSheet(QString("background:transparent;color:%1;").arg(theme.text_primary));
         QString text=previews ? qstr(message.text) : QStringLiteral("You have a new message"); if(previews&&is_sample_message_prefix(message.text,"[system]")) text=text.mid(8).trimmed(); if(text.isEmpty()) text=message.mime_type.rfind("image/",0)==0 ? "Photo" : message.mime_type.rfind("video/",0)==0 ? "Video" : message.mime_type.rfind("audio/",0)==0 ? "Voice message" : !message.filename.empty() ? qstr(message.filename) : "New message";
+        if(previews && message.formatting.has_spoilers()) text=QStringLiteral("Spoiler");
         if(previews && (conversation.peer_kind=="group" || conversation.peer_kind=="supergroup")) text=sender_names_.value(qstr(message.sender_user_id),"Member")+": "+text;
         auto* body=notice->findChild<QLabel*>("notificationBody"); if(!body) { body=new QLabel(notice); body->setObjectName("notificationBody"); } body->setGeometry(83,30,206,36); body->setTextFormat(Qt::PlainText); body->setWordWrap(true); body->setAlignment(Qt::AlignLeft|Qt::AlignTop); body->setAttribute(Qt::WA_TransparentForMouseEvents); QFont bodyFont("Open Sans"); bodyFont.setPixelSize(13); body->setFont(bodyFont); body->setText(body->fontMetrics().elidedText(text,Qt::ElideRight,400)); body->setStyleSheet(QString("background:transparent;color:%1;").arg(previews ? QString::fromUtf8(theme.text_muted) : hiddenInk.name()));
         const auto details=client_ ? desktop_ui::preview_peer_details(*client_,conversation.conversation_id) : desktop_ui::PreviewPeerDetails{};
@@ -30697,6 +30698,51 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 }
                 require(saved,"fresh service history lost the formatted edit");
                 std::cout << "[ok ] desktop composed, displayed and edited formatted text through the service\n";
+                show_composer_reply_bar(messageId,"Reply");
+                composer_->setText("**Formatted reply from desktop**");
+                send_->click();
+                require(wait_for([&] {
+                    const auto* reply=findText("Formatted reply from desktop");
+                    return composer_reply_mode_.isEmpty() && reply && reply->reply_to_message_id==str(messageId)
+                        && !reply->formatting.spans.empty() && reply->formatting.spans.front().tags=="**";
+                }),"the real reply lost its quoted message or typed bold");
+                composer_->setText("||Secret from the formatted stash||");
+                require(exchange_compose_stash(),"formatted text could not be put in the stash");
+                composer_->setText("Keep this visible draft while sending the stash");
+                require(send_compose_stash(),"formatted stash refused to send");
+                require(wait_for([&] {
+                    const auto* message=findText("Secret from the formatted stash");
+                    return message && message->formatting.has_spoilers() && compose_stashes(false).isEmpty();
+                }) && composer_->text()=="Keep this visible draft while sending the stash",
+                    "sending the stash lost the spoiler or cleared the visible draft");
+                const auto* stashed=findText("Secret from the formatted stash");
+                auto* notice=make_native_message_notification(*loaded_info_conversation(peer),*stashed);
+                auto* noticeBody=notice->findChild<QLabel*>("notificationBody");
+                require(noticeBody && !noticeBody->text().contains("Secret from the formatted stash"),
+                    "notification exposed hidden text");
+                notice->deleteLater();
+                composer_->clear();
+                forward_messages({messageId});
+                auto* recipient=first_top_level("forwardRecipientModal");
+                auto* recipients=recipient ? recipient->findChild<QListWidget*>("forwardRecipients") : nullptr;
+                QListWidgetItem* row=nullptr;
+                if(recipients) for(int i=0;i<recipients->count();++i) {
+                    if(recipients->item(i)->data(Qt::UserRole).toString()==qstr(peer)) row=recipients->item(i);
+                }
+                require(recipients && row,"formatted forward could not find the destination");
+                recipients->itemClicked(row);
+                require(composer_reply_mode_=="Forward","recipient click did not stage the formatted forward");
+                composer_->setText("__Formatted forward comment__");
+                send_->click();
+                require(wait_for([&] {
+                    const auto* comment=findText("Formatted forward comment");
+                    const auto* chat=loaded_info_conversation(peer);
+                    return composer_reply_mode_.isEmpty() && comment && !comment->formatting.spans.empty()
+                        && chat && std::any_of(chat->messages.begin(),chat->messages.end(),[&](const auto& copy) {
+                            return copy.forwarded_from_message_id==str(messageId) && !copy.formatting.spans.empty();
+                        });
+                }),"forward lost the formatted comment or the original message format");
+                std::cout << "[ok ] desktop preserved formatting on replies, stash sends and forwarded messages\n";
             }
             {
                 const auto savedSelected = [this] {
@@ -34527,7 +34573,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     ? (last.attachment_id.empty() ? QStringLiteral("Message") : QStringLiteral("Photo"))
                     : qstr(last.text);
                 const bool service_text=is_sample_message_prefix(last.text,"[system]");
-                const auto clean_text=service_text ? text.mid(8).trimmed() : text;
+                const auto clean_text=last.formatting.has_spoilers() ? QStringLiteral("Spoiler")
+                    : service_text ? text.mid(8).trimmed() : text;
                 snippet = !service_text && (conversation.peer_kind=="group" || conversation.peer_kind=="supergroup") && !sender.isEmpty() ? sender + QStringLiteral(": ") + clean_text : clean_text;
                 if (last.created_at_ms > 0) {
                     const auto dt = QDateTime::fromMSecsSinceEpoch(last.created_at_ms);
@@ -35206,7 +35253,14 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const bool scheduledView=scheduled_history_active(); const auto peer=store_.selected_conversation_id(),user=store_.current_user_id(); const auto key=qstr(peer);
         auto& stashes=compose_stashes(scheduledView); auto it=stashes.find(key); if(it==stashes.end() || it->sending) return false;
         const auto draft=it->draft;
-        if(native_requires_rich_submission(composer_snapshot_state(draft)) || prepared_files_have_formatting(it->files)) { show_native_toast("Sending formatted text isn't available for this account yet. Your stash has been kept."); return false; }
+        const auto raw=composer_snapshot_state(draft);
+        const bool rich=native_requires_rich_submission(raw);
+        if(prepared_files_have_formatting(it->files) || (rich && (!it->files.empty() || desktop_ui::is_preview_backend(*client_)))) {
+            show_native_toast("Sending formatted text isn't available here. Your stash has been kept.");
+            return false;
+        }
+        const auto formatted=rich ? desktop_ui::native_apply_typed_markdown(raw) : NativeRichTextState{};
+        if(rich && formatted.text.trimmed().isEmpty()) return false;
         const auto scope=store_.account_scope(); const auto request=++compose_stash_request_; it->request=request;
         if(!it->files.empty()) {
             if(silent || scheduledAt>0 || scheduledView || !draft.mode.isEmpty()) { show_native_toast("These attachment send options aren't available for this account yet. Your stash has been kept."); return false; }
@@ -35229,12 +35283,18 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         if(draft.text.trimmed().isEmpty()) return false;
         // Submit the captured stash directly. Never install it in the visible
         // composer: an asynchronous acknowledgement must not clear a kept draft.
-        const auto owner=client_; const auto generation=session_generation_; const bool service=current_conversation_is_service() && draft.text.trimmed().startsWith('/');
+        const auto owner=client_; const auto generation=session_generation_; const bool service=!rich && current_conversation_is_service() && draft.text.trimmed().startsWith('/');
         const bool scheduled=scheduledAt>QDateTime::currentMSecsSinceEpoch();
-        const auto pending=scheduled || service ? std::string() : store_.add_pending_message(peer,str(draft.text),0,draft.mode=="Reply" ? str(draft.target) : std::string());
+        const auto text=str(rich ? formatted.text : draft.text);
+        const auto formatting=project_text_formatting(formatted);
+        const auto reply=draft.mode=="Reply" ? str(draft.target) : std::string();
+        const auto pending=scheduled || service ? std::string() : store_.add_pending_message(peer,text,0,reply,formatting);
         it->sending=true; refresh_compose_stash(); save_cache(); render_store();
-        std::thread([this,guard=QPointer<DesktopWindow>(this),owner,generation,user,peer,key,scheduledView,draft,silent,scheduledAt,pending,service,scope,request] {
-            const auto result=service ? owner->service_command(peer,str(draft.text.trimmed())) : draft.mode=="Reply" ? owner->reply_message(peer,str(draft.target),str(draft.text),silent,scheduledAt) : owner->send_message(peer,str(draft.text),silent,scheduledAt);
+        std::thread([this,guard=QPointer<DesktopWindow>(this),owner,generation,user,peer,key,scheduledView,text,reply,rich,formatting,silent,scheduledAt,pending,service,scope,request] {
+            const auto result=service ? owner->service_command(peer,str(qstr(text).trimmed()))
+                : rich ? owner->send_formatted_message(peer,reply,text,formatting,silent,scheduledAt)
+                : reply.empty() ? owner->send_message(peer,text,silent,scheduledAt)
+                : owner->reply_message(peer,reply,text,silent,scheduledAt);
             QMetaObject::invokeMethod(qApp,[this,guard,owner,generation,user,peer,key,scheduledView,pending,result,scope,request] {
                 if(!guard || shutting_down_ || owner!=client_ || generation!=session_generation_ || scope!=store_.account_scope() || user!=store_.current_user_id()) return;
                 auto& map=compose_stashes(scheduledView);
@@ -35597,6 +35657,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 const auto author=message.forwarded_from_sender_user_id.empty() ? message.sender_user_id : message.forwarded_from_sender_user_id;
                 title=sender_names_.value(qstr(author),author==store_.current_user_id() ? display_name_->text() : peer_display_title(peer));
                 preview=message.deleted ? "Deleted message" : !message.text.empty() ? qstr(message.text) : !message.filename.empty() ? qstr(message.filename) : "Message";
+                if(message.formatting.has_spoilers()) preview=QStringLiteral("Spoiler");
                 if(!message.attachment_id.empty()) thumbnail=thumbnail_cache_.value(qstr(message.attachment_id));
             }
             if(composer_forward_targets_.size()>1) {
@@ -35620,6 +35681,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 if(title=="Unknown user" && !is_group_detail_kind(kind) && kind!=DetailPeerKind::BroadcastChannel && qstr(message.sender_user_id)==peer_user_id_for(*peer)) title=peer_display_title(*peer);
             }
             preview=message.deleted ? QStringLiteral("Deleted message") : !message.text.empty() ? qstr(message.text) : !message.filename.empty() ? qstr(message.filename) : !message.attachment_id.empty() ? (qstr(message.mime_type).startsWith("image/") ? QStringLiteral("Photo") : QStringLiteral("Attachment")) : QStringLiteral("Message");
+            if(composer_reply_mode_!="Edit" && message.formatting.has_spoilers()) preview=QStringLiteral("Spoiler");
             preview.replace('\n',' '); if(!message.attachment_id.empty()) thumbnail=thumbnail_cache_.value(qstr(message.attachment_id)); break;
         }
         composer_reply_preview_->setPreview(composer_reply_mode_,title,preview,thumbnail);
@@ -36011,7 +36073,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const bool rich=composer_->requiresRichSubmission();
         if(rich) {
             if(!send_->isEnabled()) return;
-            if(desktop_ui::is_preview_backend(*client_) || composer_reply_mode_=="Forward") {
+            if(desktop_ui::is_preview_backend(*client_)) {
                 show_native_toast("Sending formatted text isn't available here. Your draft has been kept.");
                 return;
             }
@@ -36258,7 +36320,17 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
 
     void submit_forward_draft(const std::string& destination,const ComposerSnapshot& submitted,const std::string& previousDraftPeer={},const std::function<void(const ComposerSnapshot&)>& stashedCompletion={}) {
         if(!client_ || destination.empty() || forward_inflight_) return;
-        if(native_requires_rich_submission(composer_snapshot_state(submitted))) {show_native_toast("Sending a formatted forward comment isn't available for this account yet. Your draft has been kept.");return;}
+        const auto raw=composer_snapshot_state(submitted);
+        const bool rich=native_requires_rich_submission(raw);
+        if(rich && desktop_ui::is_preview_backend(*client_)) {
+            show_native_toast("Sending a formatted forward comment isn't available here. Your draft has been kept.");
+            return;
+        }
+        const auto formatted=rich ? desktop_ui::native_apply_typed_markdown(raw) : NativeRichTextState{};
+        if(rich && formatted.text.trimmed().isEmpty()) return;
+        const auto text=str(rich ? formatted.text : submitted.text);
+        const auto formatting=project_text_formatting(formatted);
+        const bool hasComment=!(rich ? formatted.text : submitted.text).trimmed().isEmpty();
         if(preview_content_sharing_disabled(str(submitted.forward_source))) { show_native_toast("Forwarding is disabled in this chat. Your draft has been kept."); return; }
         if(submitted.forward_options!=0) { show_native_toast("Forwarding without sender names or captions isn't available for this account yet. Your draft has been kept."); return; }
         const auto targets=submitted.forward_targets.isEmpty() ? QStringList{submitted.target} : submitted.forward_targets;
@@ -36266,9 +36338,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const auto draftPeer=previousDraftPeer.empty() ? destination : previousDraftPeer;
         const auto owner=client_; const auto generation=session_generation_; const auto user=store_.current_user_id(); const auto scope=store_.account_scope();
         forward_generation_=generation; forward_inflight_=true; send_->setEnabled(false); update_message_selection_bar();
-        std::thread([this,guard=QPointer<DesktopWindow>(this),owner,generation,user,destination,draftPeer,submitted,targets,stashedCompletion,scope] {
-            backend::MessageResult comment; const bool hasComment=!submitted.text.trimmed().isEmpty();
-            if(hasComment) comment=owner->send_message(destination,str(submitted.text),false,0);
+        std::thread([this,guard=QPointer<DesktopWindow>(this),owner,generation,user,destination,draftPeer,submitted,targets,stashedCompletion,scope,hasComment,rich,text,formatting] {
+            backend::MessageResult comment;
+            if(hasComment) comment=rich ? owner->send_formatted_message(destination,{},text,formatting,false,0)
+                                       : owner->send_message(destination,text,false,0);
             std::vector<std::pair<QString,backend::MessageResult>> results;
             if(!hasComment || comment.ok) for(const auto& id:targets) results.emplace_back(id,owner->forward_message(str(submitted.forward_source),str(id),destination));
             QMetaObject::invokeMethod(qApp,[this,guard,owner,generation,user,destination,draftPeer,submitted,targets,hasComment,comment,stashedCompletion,scope,results=std::move(results)] {

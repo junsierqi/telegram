@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from server.server.app import ServerApplication  # noqa: E402
 from server.server.connection_registry import ConnectionRegistry  # noqa: E402
 from server.server.protocol import MessageType, make_envelope  # noqa: E402
+from server.server.services.rich_text import notification_text  # noqa: E402
 
 
 class Inbox:
@@ -265,6 +266,12 @@ def test_formatted_messages_round_trip() -> None:
         assert "formatting" not in messages[scheduled]
 
 
+def test_spoilers_stay_out_of_notification_payloads() -> None:
+    spoiler = {"spans": [{"offset": 0, "length": 6, "tags": "**\\||"}], "blocks": []}
+    assert notification_text("Secret", spoiler) == "Spoiler"
+    assert notification_text("a" * 81, None) == "a" * 80
+
+
 SCENARIOS = [
     ("edit_own_message_pushes_update", test_edit_own_message_pushes_update),
     ("edit_others_message_denied", test_edit_others_message_denied),
@@ -275,6 +282,7 @@ SCENARIOS = [
     ("delete_others_denied", test_delete_others_denied),
     ("edit_unknown_message_rejected", test_edit_unknown_message_rejected),
     ("formatted_messages_round_trip", test_formatted_messages_round_trip),
+    ("spoilers_stay_out_of_notification_payloads", test_spoilers_stay_out_of_notification_payloads),
 ]
 
 

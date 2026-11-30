@@ -3,6 +3,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace telegram_like::client::backend {
@@ -79,6 +80,16 @@ struct TextSpan {
     int offset {0};
     int length {0};
     std::string tags;
+
+    [[nodiscard]] bool is_spoiler() const {
+        std::string_view rest(tags);
+        for (;;) {
+            const auto split=rest.find('\\');
+            if (rest.substr(0,split)=="||") return true;
+            if (split==rest.npos) return false;
+            rest.remove_prefix(split+1);
+        }
+    }
 };
 
 struct TextBlock {
@@ -93,6 +104,12 @@ struct TextFormatting {
     std::vector<TextBlock> blocks;
 
     [[nodiscard]] bool empty() const { return spans.empty() && blocks.empty(); }
+    [[nodiscard]] bool has_spoilers() const {
+        for (const auto& span : spans) {
+            if (span.is_spoiler()) return true;
+        }
+        return false;
+    }
 };
 
 struct MessageResult {

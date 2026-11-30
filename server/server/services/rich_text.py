@@ -57,3 +57,9 @@ def message_formatting(text: str, layout: object) -> dict | None:
                                     code=ErrorCode.INVALID_REGISTRATION_PAYLOAD,
                                     error="Invalid message formatting.")
     return normalized if normalized["spans"] or normalized["blocks"] else None
+
+
+def notification_text(text: str, formatting: dict | None) -> str:
+    if formatting and any("||" in span["tags"].split("\\") for span in formatting["spans"]):
+        return "Spoiler"
+    return text[:80]
